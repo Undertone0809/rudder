@@ -287,7 +287,9 @@ qualification profile that is still safe for the changed paths. The planner
 and the `Qualification summary` job are always present, so the workflow keeps
 one required status check while recording which families actually ran.
 
-- Every pull request runs `architecture`. Docs-only changes also run `docs`.
+- Every pull request runs `architecture`. Changes limited to documentation
+  and the listed docs tooling also run `docs`, including metadata, analytics,
+  and docs search tests. Paths outside that list follow the normal impact rules.
 - Other bounded pull requests run `affected` and add `docs` when documentation
   paths are included.
 - Workflow, release, dependency, shared-contract, database, native, Desktop,
@@ -296,6 +298,9 @@ one required status check while recording which families actually ran.
 - `merge_group`, trusted `workflow_dispatch`, and pushes to `main` use the full
   qualification profile. A manual run may provide `source_sha` to qualify an
   immutable source commit.
+
+Path collection includes both the removed and added paths when a file moves
+between areas.
 
 The plan records changed paths, comparison SHA, selected families, escalation
 reasons, and a content digest as an artifact. Skipped families are intentional
