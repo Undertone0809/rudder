@@ -13,6 +13,7 @@ import { useEffect } from "react";
 import { useBreadcrumbs } from "../context/BreadcrumbContext";
 import { useI18n } from "../context/I18nContext";
 import { useTheme } from "../context/ThemeContext";
+import { useThemeWave } from "../lib/use-theme-wave";
 
 type DesignStyle = "default" | "mira" | "luma";
 type BaseColor = "neutral" | "stone" | "zinc" | "mauve" | "olive" | "mist" | "taupe";
@@ -391,6 +392,7 @@ export function InstanceAppearanceSettings() {
     setAccentTheme,
     setShowToolCallFailureIndicators,
   } = useTheme();
+  const selectTheme = useThemeWave(setTheme);
 
   useEffect(() => {
     setBreadcrumbs([
@@ -413,21 +415,21 @@ export function InstanceAppearanceSettings() {
             label={t("general.appearance.light.label")}
             description={t("general.appearance.light.description")}
             selected={theme === "light"}
-            onClick={() => setTheme("light")}
+            onClick={() => selectTheme("light")}
             preview={<ThemePreview mode="light" />}
           />
           <SettingsChoiceCard
             label={t("general.appearance.system.label")}
             description={t("general.appearance.system.description")}
             selected={theme === "system"}
-            onClick={() => setTheme("system")}
+            onClick={() => selectTheme("system")}
             preview={<ThemePreview mode="system" />}
           />
           <SettingsChoiceCard
             label={t("general.appearance.dark.label")}
             description={t("general.appearance.dark.description")}
             selected={theme === "dark"}
-            onClick={() => setTheme("dark")}
+            onClick={() => selectTheme("dark")}
             preview={<ThemePreview mode="dark" />}
           />
         </SettingsChoiceGrid>
