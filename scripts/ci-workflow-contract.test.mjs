@@ -49,6 +49,12 @@ test("keeps the full graph behind planner outputs and affected checks separate",
   }
 });
 
+test("collects both sides of moves and runs the docs analytics test in the docs job", () => {
+  assert.match(workflowJob("plan"), /git diff --no-renames --name-only/);
+  assert.match(workflowJob("plan"), /git diff-tree --no-renames --no-commit-id --name-only/);
+  assert.match(workflowJob("docs"), /run: node --test scripts\/docs-analytics\.test\.mjs/);
+});
+
 test("caches native PostgreSQL runtime payloads by runner and architecture", () => {
   const native = workflowJob("native-foundations");
   assert.match(native, /name: Cache PostgreSQL runtime payload/);

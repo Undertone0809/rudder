@@ -100,10 +100,11 @@ jobs:
           BASE_SHA: ${{ steps.comparison.outputs.sha }}
         run: |
           set -euo pipefail
+          # A move across areas must qualify the removed path as well as the added path.
           if [[ -n "$BASE_SHA" ]]; then
-            git diff --name-only "$BASE_SHA" "$HEAD_SHA" > "$RUNNER_TEMP/changed-files.txt"
+            git diff --no-renames --name-only "$BASE_SHA" "$HEAD_SHA" > "$RUNNER_TEMP/changed-files.txt"
           else
-            git diff-tree --no-commit-id --name-only -r "$HEAD_SHA" > "$RUNNER_TEMP/changed-files.txt"
+            git diff-tree --no-renames --no-commit-id --name-only -r "$HEAD_SHA" > "$RUNNER_TEMP/changed-files.txt"
           fi
 
       - name: Verify Rust backend authority inventory and ratchet
@@ -141,6 +142,9 @@ jobs:
             node --test scripts/rust-backend-authority-inventory.test.mjs
             node scripts/rust-backend-authority-inventory.mjs compare --root "$GITHUB_WORKSPACE" --compare-ref "$BASE_SHA"
           fi
+
+      - name: Test qualification routing
+        run: node --test scripts/ci-impact-plan.test.mjs scripts/ci-workflow-contract.test.mjs
 
       - name: Select deterministic qualification profile
         id: impact
@@ -311,6 +315,9 @@ jobs:
 
       - name: Docs structure
         run: pnpm docs:structure:test
+
+      - name: Docs analytics regression tests
+        run: node --test scripts/docs-analytics.test.mjs
 
       - name: Docs metadata integrity
         run: node scripts/docs-content-map.mjs integrity
