@@ -368,3 +368,152 @@ async fn oauth_refresh_rotates_fences_and_invalid_authorizer_revokes() {
             .unwrap();
     assert!(!exists);
 }
+
+#[cfg(unix)]
+#[actix_web::test]
+#[ignore = "requires disposable PostgreSQL and a prebuilt RUDDER_TEST_PROCESS_HOST"]
+async fn signed_public_stdio_call_selects_only_an_executable_path_candidate() {
+    use crate::public_ingress_config::NativeIdentityAuthConfig;
+    use std::{fs, os::unix::fs::PermissionsExt, sync::Arc};
+
+    let command = "rudder-fixture-tool";
+    let fixture = Fixture::new("custom", json!({"command":command}), None, None).await;
+    sqlx::query("UPDATE mcp_connections SET transport='stdio' WHERE id=$1::uuid")
+        .bind(&fixture.connection)
+        .execute(&fixture.database.pool)
+        .await
+        .unwrap();
+    let root = fixture.root.path().canonicalize().unwrap();
+    let dirs = [
+        root.join("directory"),
+        root.join("unexecutable"),
+        root.join("executable"),
+    ];
+    for dir in &dirs {
+        fs::create_dir(dir).unwrap();
+    }
+    fs::create_dir(dirs[0].join(command)).unwrap();
+    let decoy = dirs[1].join(command);
+    let entry = dirs[2].join(command);
+    fs::write(&decoy, "#!/bin/sh\nexit 12\n").unwrap();
+    fs::set_permissions(&decoy, fs::Permissions::from_mode(0o644)).unwrap();
+    let marker = root.join("children");
+    fs::write(&entry, r#"#!/bin/sh
+printf '%s\n' "$$" >> "$1"
+while IFS= read -r message; do
+  case "$message" in
+    *'"method":"server/discover"'*) printf '%s\n' '{"jsonrpc":"2.0","id":1,"error":{"code":-32601,"message":"Legacy peer"}}' ;;
+    *'"method":"initialize"'*) printf '%s\n' '{"jsonrpc":"2.0","id":2,"result":{"protocolVersion":"2025-11-25","capabilities":{"tools":{}},"serverInfo":{"name":"fixture","version":"1"}}}' ;;
+    *'"method":"tools/call"'*) printf '%s\n' '{"jsonrpc":"2.0","id":3,"result":{"content":[{"type":"text","text":"selected executable fixture"}]}}' ;;
+  esac
+done
+"#).unwrap();
+    fs::set_permissions(&entry, fs::Permissions::from_mode(0o755)).unwrap();
+    sqlx::query("UPDATE mcp_connections SET safe_config=$1 WHERE id=$2::uuid")
+        .bind(json!({"command":command,"args":[marker],"cwd":root}))
+        .bind(&fixture.connection)
+        .execute(&fixture.database.pool)
+        .await
+        .unwrap();
+
+    // The wrapper observes every attempt to launch the real process host, even if
+    // the child would never start or return protocol output.
+    let observed_host = root.join("observed-host");
+    let host_starts = root.join("host-starts");
+    let process_host = std::env::var_os("RUDDER_TEST_PROCESS_HOST").expect("prebuilt process host");
+    std::os::unix::fs::symlink(process_host, root.join("real-host")).unwrap();
+    fs::write(&observed_host, "#!/bin/sh\nbase=${0%/*}\nprintf '%s\\n' \"$$\" >> \"$base/host-starts\"\nexec \"$base/real-host\" \"$@\"\n").unwrap();
+    fs::set_permissions(&observed_host, fs::Permissions::from_mode(0o755)).unwrap();
+    let mut host = fixture.host("");
+    host.process_host = observed_host;
+    host.runtime_root = root.join("runtime");
+    fs::create_dir(&host.runtime_root).unwrap();
+    host.environment.insert(
+        "PATH".into(),
+        std::env::join_paths(&dirs).unwrap().into_string().unwrap(),
+    );
+
+    let identity = NativeIdentityAuthConfig::new(
+        "synthetic-managed-mcp-identity-assertion-key",
+        "synthetic-managed-mcp-agent-jwt-signing-key",
+        "fixture",
+        "rudder-api",
+        false,
+    )
+    .unwrap();
+    let token = crate::native_agent_jwt::sign_local_agent_jwt(
+        &fixture.identity.agent_id,
+        support::ORG,
+        "process",
+        &fixture.identity.run_id,
+        &identity.agent_jwt,
+    )
+    .unwrap();
+    let mut config = crate::PublicIngressConfig::new(
+        "127.0.0.1:0".parse().unwrap(),
+        "http://127.0.0.1:1",
+        "synthetic-managed-mcp-forwarding-key",
+    )
+    .unwrap();
+    config.identity_auth = Some(identity);
+    config.managed_mcp_host = Some(Arc::new(host));
+    let mut app = crate::AppState::new(crate::ServerConfig {
+        actor_envelope_key: Some(
+            rudder_auth_core::SigningKey::new(b"synthetic-managed-mcp-envelope-key").unwrap(),
+        ),
+        workers: 1,
+        ..Default::default()
+    })
+    .unwrap();
+    app.database = crate::DatabaseState::Configured(fixture.database.pool.clone());
+    let runtime = crate::PublicIngressRuntime::bind(config, Arc::new(app)).unwrap();
+    let url = format!(
+        "http://{}/api/mcp/runtime/bindings/{}",
+        runtime.bound_addr(),
+        fixture.binding
+    );
+    let control = runtime.control();
+    let task = actix_web::rt::spawn(runtime.run());
+    let client = reqwest::Client::new();
+    let call = || {
+        client.post(&url).bearer_auth(&token).json(&json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"external.synthetic.fixture_read","arguments":{}}})).send()
+    };
+    let response = call()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json::<Value>()
+        .await
+        .unwrap();
+    assert_eq!(
+        response["result"]["content"][0]["text"], "selected executable fixture",
+        "{response}"
+    );
+    let children = fs::read_to_string(&marker).unwrap();
+    let launches = fs::read_to_string(&host_starts).unwrap();
+    assert_eq!(
+        children.lines().count(),
+        2,
+        "discovery probe and legacy peer"
+    );
+    assert_eq!(launches.lines().count(), children.lines().count());
+    fs::remove_file(&entry).unwrap();
+    let failure = call()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json::<Value>()
+        .await
+        .unwrap();
+    assert_eq!(
+        failure["error"]["data"]["code"], "mcp_transport_failed",
+        "{failure}"
+    );
+    assert_eq!(fs::read_to_string(&host_starts).unwrap(), launches);
+    assert_eq!(fs::read_to_string(&marker).unwrap(), children);
+
+    control.stop(true).await;
+    task.await.unwrap().unwrap();
+}
