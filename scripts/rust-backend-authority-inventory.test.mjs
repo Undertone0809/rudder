@@ -1578,7 +1578,7 @@ test("retained-client review records are stale when their source is unchanged", 
   assert(result.failures.some((failure) => failure.includes(`stale or unrelated reviewed_node_changes record: ${sourcePath}`)));
 });
 
-test("CLI retires diff-local Node reviews after their source changes enter the comparison base", (t) => {
+test("CLI tolerates only unchanged historical Node reviews after their source changes enter the comparison base", (t) => {
   const root = temporaryTree(t);
   const sourcePath = "server/src/services/compat.ts";
   const original = "export const value = 1;\n";
@@ -1613,12 +1613,21 @@ test("CLI retires diff-local Node reviews after their source changes enter the c
   git("commit", "-m", "fixture: reviewed Node boundary");
 
   assert.equal(run("generate").status, 0);
-  assert.deepEqual(read().reviewed_node_changes, [admission], "generation must retain review metadata");
-  const stale = run("compare", "--compare-ref", "HEAD");
-  assert.equal(stale.status, 1, stale.stdout + stale.stderr);
-  assert.match(stale.stdout, /stale or unrelated reviewed_node_changes record/);
-
   const beforeRetirement = read();
+  assert.deepEqual(beforeRetirement.reviewed_node_changes, [admission], "generation must retain review metadata");
+  const inherited = run("compare", "--compare-ref", "HEAD");
+  assert.equal(inherited.status, 0, inherited.stdout + inherited.stderr);
+  for (const [records, failure] of [
+    [[{ ...admission, reviewer: "changed@example.test" }], /stale or unrelated reviewed_node_changes record/],
+    [[admission, { ...admission, path: "server/src/services/unrelated.ts" }], /stale or unrelated reviewed_node_changes record/],
+    [[admission, admission], /duplicate reviewed_node_changes record/],
+  ]) {
+    write({ ...beforeRetirement, reviewed_node_changes: records });
+    const invalid = run("compare", "--compare-ref", "HEAD");
+    assert.equal(invalid.status, 1, invalid.stdout + invalid.stderr);
+    assert.match(invalid.stdout, failure);
+  }
+
   write({ ...beforeRetirement, reviewed_node_changes: [] });
   assert.equal(run("check").status, 0);
   const retired = run("compare", "--compare-ref", "HEAD");
@@ -1633,7 +1642,21 @@ test("CLI retires diff-local Node reviews after their source changes enter the c
   write({ ...read(), reviewed_node_changes: [admission] });
   const wrongHashes = run("compare", "--compare-ref", "HEAD");
   assert.equal(wrongHashes.status, 1, wrongHashes.stdout + wrongHashes.stderr);
+  assert.match(wrongHashes.stdout, /base_sha256 does not match trusted base source/);
   assert.match(wrongHashes.stdout, /head_sha256 does not match candidate source/);
+  write({ ...read(), reviewed_node_changes: [boundaryRecord(sourcePath, sha256(reviewed), sha256(next))] });
+  const freshlyReviewed = run("compare", "--compare-ref", "HEAD");
+  assert.equal(freshlyReviewed.status, 0, freshlyReviewed.stdout + freshlyReviewed.stderr);
+
+  fs.unlinkSync(path.join(root, sourcePath));
+  write({ ...read(), reviewed_node_changes: [admission] });
+  assert.equal(run("generate").status, 0);
+  const deletedWithReview = run("compare", "--compare-ref", "HEAD");
+  assert.equal(deletedWithReview.status, 1, deletedWithReview.stdout + deletedWithReview.stderr);
+  assert.match(deletedWithReview.stdout, /stale or unrelated reviewed_node_changes record/);
+  write({ ...read(), reviewed_node_changes: [] });
+  const deleted = run("compare", "--compare-ref", "HEAD");
+  assert.equal(deleted.status, 0, deleted.stdout + deleted.stderr);
 
   put(root, sourcePath, reviewed);
   put(root, "server/src/transport/new-bridge.ts", "export const forward = true;\n");
@@ -1642,6 +1665,22 @@ test("CLI retires diff-local Node reviews after their source changes enter the c
   const newSource = run("compare", "--compare-ref", "HEAD");
   assert.equal(newSource.status, 1, newSource.stdout + newSource.stderr);
   assert.match(newSource.stdout, /missing reviewed_node_changes record/);
+});
+
+test("a historical Node review must still uniquely match the unchanged source hash", (t) => {
+  const root = temporaryTree(t);
+  const sourcePath = "server/src/services/compat.ts";
+  const source = "export const value = 2;\n";
+  put(root, sourcePath, source);
+  const valid = boundaryRecord(sourcePath, sha256("export const value = 1;\n"), sha256(source));
+  const expired = { ...valid, head_sha256: sha256("export const value = 3;\n") };
+  for (const [baseRecords, headRecord] of [[[expired], expired], [[valid, valid], valid]]) {
+    const base = buildInventory(root, baseRecords);
+    const head = buildInventory(root, [headRecord]);
+    const contents = contentsFor(root, base);
+    const comparison = compareProductionInventories(base, head, contents, contents);
+    assert(comparison.failures.some((failure) => failure.includes(`stale or unrelated reviewed_node_changes record: ${sourcePath}`)));
+  }
 });
 
 test("new transport adapter requires a reviewed boundary and cannot add Node authority surfaces", (t) => {
