@@ -10,7 +10,8 @@ import type { RustFoundationBridge } from "../services/rust-foundation-bridge.js
 
 const activityRead = vi.fn();
 const activityLinkRead = vi.fn();
-const readBridge = { activityRead, activityLinkRead } as unknown as RustFoundationBridge;
+const activityCreate = vi.fn();
+const readBridge = { activityRead, activityLinkRead, activityCreate } as unknown as RustFoundationBridge;
 const runReference = vi.hoisted(() => vi.fn());
 vi.mock("../services/heartbeat-run-reference.js", () => ({ resolveHeartbeatRunIdReference: runReference }));
 
@@ -21,7 +22,6 @@ const mockActivityService = vi.hoisted(() => ({
   forIssue: vi.fn(),
   runsForIssue: vi.fn(),
   issuesForRun: vi.fn(),
-  create: vi.fn(),
   organizationIntelligenceProfileService: () => ({
     list: vi.fn(),
     getByPurpose: vi.fn(),
@@ -108,7 +108,7 @@ describe("activity routes", () => {
       status: 403,
       message: "User does not have access to this organization",
     });
-    expect(mockActivityService.create).not.toHaveBeenCalled();
+    expect(activityCreate).not.toHaveBeenCalled();
   });
 
   it("resolves issue references and passes the authorized target to native reads", async () => {

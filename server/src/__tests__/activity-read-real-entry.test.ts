@@ -1,9 +1,11 @@
-import { activityLog, agentApiKeys, agents, applyPendingMigrations, authUsers, boardApiKeys, chatContextLinks, chatConversations, createDb, issues, organizationMemberships, organizations, resolveOfficialPostgresBinDir, resolveOfficialPostgresBinaries } from "@rudderhq/db";
+import { activityLog, agentApiKeys, agents, applyPendingMigrations, authAccounts, authSessions, authUsers, authVerifications, boardApiKeys, chatContextLinks, chatConversations, createDb, issues, organizationMemberships, organizations, resolveOfficialPostgresBinDir, resolveOfficialPostgresBinaries } from "@rudderhq/db";
 import { isLowSignalIssueContentOnlyUpdate } from "@rudderhq/shared";
+import { betterAuth } from "better-auth";
+import { drizzleAdapter } from "better-auth/adapters/drizzle";
 import { and, desc, eq, isNotNull, ne, or, sql } from "drizzle-orm";
 import express from "express";
 import { execFile as execFileCallback } from "node:child_process";
-import { createHash, randomUUID } from "node:crypto";
+import { createHash, createHmac, randomUUID } from "node:crypto";
 import { once } from "node:events";
 import fs from "node:fs";
 import type { Server } from "node:http";
@@ -12,9 +14,13 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
+import { gzipSync } from "node:zlib";
 import request from "supertest";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import { resolveBetterAuthSession } from "../auth/better-auth.js";
+import { accountSessionRequired } from "../middleware/account-session-required.js";
 import { actorMiddleware } from "../middleware/auth.js";
+import { boardMutationGuard } from "../middleware/board-mutation-guard.js";
 import { errorHandler } from "../middleware/error-handler.js";
 import { activityRoutes } from "../routes/activity.js";
 import { activityService } from "../services/activity.js";
@@ -250,6 +256,7 @@ describe.each(["off", "required"] as const)("Activity native public ingress %s",
   let fixture: Database, bridge: RustFoundationBridge, server: Server, target: Server | string;
   let orgId: string, foreign: string, empty: string, volume: string, agentId: string, issueId: string, hiddenId: string, foreignIssue: string, dateIssue: string;
   const agentToken = `activity-agent-${randomUUID()}`, boardToken = `activity-board-${randomUUID()}`, userId = randomUUID();
+  const sessionSecret = "local-activity-session-fixture-secret-only";
   const contaminated: string[] = [];
   const nativeIdentity = nativeIdentityIngressFixture();
   let activeIssueReadHook: null | (() => Promise<void>) = null;
@@ -263,9 +270,21 @@ describe.each(["off", "required"] as const)("Activity native public ingress %s",
     return values;
   }
   async function startApp(selectedBridge?: RustFoundationBridge, listenPort = 0, beforeIssueRead: null | (() => Promise<void>) = null) {
-    const app = express(); if (ingress === "required") app.use(nativeIdentity.middleware()); app.use(express.json());
+    const app = express(); if (ingress === "required") app.use(nativeIdentity.middleware()); app.use(express.json({ limit: "10mb" }));
     app.get("/api/health", (_req, res) => res.json({ status: "ok" }));
-    app.use(actorMiddleware(fixture.db, { deploymentMode: "authenticated", authRequirement: "required" }));
+    const auth = betterAuth({
+      baseURL: "http://127.0.0.1:3100", secret: sessionSecret,
+      database: drizzleAdapter(fixture.db, { provider: "pg", schema: {
+        user: authUsers, session: authSessions, account: authAccounts, verification: authVerifications,
+      } }),
+      session: { disableSessionRefresh: true },
+    });
+    app.use(actorMiddleware(fixture.db, {
+      deploymentMode: "authenticated", authRequirement: "required",
+      ...(ingress === "off" ? { resolveSession: (req: express.Request) => resolveBetterAuthSession(auth, req) } : {}),
+    }));
+    app.use(accountSessionRequired("required"));
+    app.use("/api", boardMutationGuard());
     routeConstruction.native = true;
     const dispatcher = selectedBridge ? { ...selectedBridge,
       activityRead: async (...args: Parameters<NonNullable<RustFoundationBridge["activityRead"]>>) => {
@@ -283,6 +302,12 @@ describe.each(["off", "required"] as const)("Activity native public ingress %s",
   }
   async function close(listening?: Server) {
     if (listening) await new Promise<void>((resolve, reject) => { listening.close((error) => error ? reject(error) : resolve()); listening.closeAllConnections(); });
+  }
+  function publicUrl(pathname: string) {
+    if (typeof target === "string") return new URL(pathname, target);
+    const address = server.address();
+    if (!address || typeof address === "string") throw new Error("Activity fixture failed to bind");
+    return new URL(pathname, `http://127.0.0.1:${address.port}`);
   }
   function get(url: string, token = agentToken, selected = target) {
     return request(selected).get(`/api/${url}`).set("authorization", `Bearer ${token}`);
@@ -391,7 +416,10 @@ describe.each(["off", "required"] as const)("Activity native public ingress %s",
     fs.accessSync(binary, process.platform === "win32" ? fs.constants.F_OK : fs.constants.X_OK);
     const listenPort = ingress === "required" ? await port() : 0;
     bridge = createRustFoundationBridge({ databaseUrl: fixture.url, binaryPath: binary, mode: "off", organizationBrandingMode: "off", projectGoalSetMode: "off", requestTimeoutMs: 10000,
-      ...(ingress === "required" ? { publicIngress: { identityAuth: nativeIdentity.identityAuth, listenAddr: "127.0.0.1:0", nodeUpstream: `http://127.0.0.1:${listenPort}`, authorizationKey: "activity-read-ingress-synthetic-key-32-bytes" } } : {}) });
+      ...(ingress === "required" ? { publicIngress: {
+        identityAuth: nativeIdentity.identityAuth, listenAddr: "127.0.0.1:0", nodeUpstream: `http://127.0.0.1:${listenPort}`, authorizationKey: "activity-read-ingress-synthetic-key-32-bytes",
+        sessionAuth: { kind: "better_auth", secret: sessionSecret, secureCookie: false, assertionKey: nativeIdentity.identityAuth.assertionKey },
+      } } : {}) });
     server = await startApp(bridge, listenPort); await bridge.start(); target = server;
     if (ingress === "required") { await bridge.waitForPublicIngressReady!(); target = bridge.publicIngressBaseUrl!; }
   }, 120000);
@@ -399,17 +427,196 @@ describe.each(["off", "required"] as const)("Activity native public ingress %s",
 
   it("persists a new event for a board member in their organization", async () => {
     const entityId = randomUUID();
-    const event = { actorType: "user", actorId: userId, action: "project.updated", entityType: "project", entityId };
+    const event = { actorId: userId, action: "project.updated", entityType: "project", entityId };
+    const details = { apiKey: "synthetic", nested: { visible: "kept", password: "synthetic" } };
     const eventScope = and(eq(activityLog.orgId, orgId), eq(activityLog.entityId, entityId));
     try {
       const response = await request(target).post(`/api/orgs/${orgId}/activity`)
-        .set("authorization", `Bearer ${boardToken}`).send(event);
+        .set("authorization", `Bearer ${boardToken}`).send({ ...event, orgId: foreign, details, runId: "ignored" });
       expect(response.status, response.text).toBe(201);
-      expect(response.body).toMatchObject({ ...event, orgId });
+      expect(response.body).toMatchObject({
+        ...event, orgId, actorType: "system", runId: null, idempotencyKey: null,
+        details: { apiKey: "***REDACTED***", nested: { visible: "kept", password: "***REDACTED***" } },
+      });
       const rows = await fixture.db.select().from(activityLog).where(eventScope);
       expect(rows).toHaveLength(1);
       expect(wire(rows[0])).toEqual(response.body);
     } finally {
+      await fixture.db.delete(activityLog).where(eventScope);
+    }
+  });
+
+  it("denies invalid Activity inputs and unauthorized actors without inserting rows", async () => {
+    const entityId = randomUUID();
+    const event = { actorId: userId, action: "project.updated", entityType: "project", entityId };
+    const post = (org: string, token: string) => request(target).post(`/api/orgs/${org}/activity`)
+      .set("authorization", `Bearer ${token}`);
+
+    const invalid = await post(orgId, boardToken).send({ ...event, actorType: "invalid", details: [] });
+    expect(invalid.status).toBe(400);
+    expect(invalid.body).toEqual({
+      error: "Validation error",
+      details: [
+        { code: "invalid_enum_value", options: ["agent", "user", "system"], path: ["actorType"], received: "invalid", message: "Invalid enum value. Expected 'agent' | 'user' | 'system', received 'invalid'" },
+        { code: "invalid_type", expected: "object", received: "array", path: ["details"], message: "Expected object, received array" },
+      ],
+    });
+    const wrongOrg = await post(foreign, boardToken).send(event);
+    expect(wrongOrg.status).toBe(403);
+    expect(wrongOrg.body).toEqual({ error: "User does not have access to this organization" });
+    const agent = await post(orgId, agentToken).send(event);
+    expect(agent.status).toBe(403);
+    expect(agent.body).toEqual({ error: "Board access required" });
+    expect(await fixture.db.select({ id: activityLog.id }).from(activityLog).where(eq(activityLog.entityId, entityId))).toEqual([]);
+  });
+
+  it("requires a trusted browser origin and current session for Activity writes", async () => {
+    const entityId = randomUUID();
+    const session = { id: randomUUID(), token: randomUUID(), userId, expiresAt: new Date(Date.now() + 3_600_000), createdAt: new Date(), updatedAt: new Date() };
+    await fixture.db.insert(authSessions).values(session);
+    const signature = createHmac("sha256", sessionSecret).update(session.token).digest("base64");
+    const cookie = `better-auth.session_token=${encodeURIComponent(`${session.token}.${signature}`)}`;
+    const event = { actorId: userId, action: "project.updated", entityType: "project", entityId };
+    const post = () => request(target).post(`/api/orgs/${orgId}/activity`).set("cookie", cookie);
+    const eventScope = and(eq(activityLog.orgId, orgId), eq(activityLog.entityId, entityId));
+    try {
+      const denied = await post().set("origin", "https://untrusted.example.test").send(event);
+      expect(denied.status, denied.text).toBe(403);
+      expect(denied.body).toEqual({ error: "Board mutation requires trusted browser origin" });
+      const created = await post().set("origin", "http://127.0.0.1:3100").send(event);
+      expect(created.status, created.text).toBe(201);
+      await fixture.db.delete(authSessions).where(eq(authSessions.id, session.id));
+      const expired = await post().set("origin", "http://127.0.0.1:3100").send(event);
+      expect(expired.status, expired.text).toBe(401);
+      expect(await fixture.db.select({ id: activityLog.id }).from(activityLog).where(eventScope)).toEqual([{ id: created.body.id }]);
+    } finally {
+      await fixture.db.delete(authSessions).where(eq(authSessions.id, session.id));
+      await fixture.db.delete(activityLog).where(eventScope);
+    }
+  });
+
+  it("accepts gzip Activity JSON above the private bridge default cap", async () => {
+    const entityId = randomUUID();
+    const event = { actorId: userId, action: "project.updated", entityType: "project", entityId };
+    const eventScope = and(eq(activityLog.orgId, orgId), eq(activityLog.entityId, entityId));
+    const post = (size: number) => fetch(publicUrl(`/API/ORGS/${orgId}/ACTIVITY/`), {
+      method: "POST",
+      headers: { authorization: `Bearer ${boardToken}`, "content-type": "application/json", "content-encoding": "gzip" },
+      body: gzipSync(JSON.stringify({ ...event, details: { text: "x".repeat(size) } })) as unknown as BodyInit,
+    });
+    try {
+      const response = await post(1_100_000);
+      const text = await response.text();
+      expect(response.status, text.slice(0, 300)).toBe(201);
+      const row = JSON.parse(text);
+      expect(row.details.text).toHaveLength(1_100_000);
+      const oversized = await post(10 * 1024 * 1024);
+      expect(oversized.status).toBe(500);
+      expect(await oversized.json()).toEqual({ error: "Internal server error" });
+      expect(await fixture.db.select({ id: activityLog.id }).from(activityLog).where(eventScope)).toEqual([{ id: row.id }]);
+    } finally {
+      await fixture.db.delete(activityLog).where(eventScope);
+    }
+  });
+
+  it("keeps Activity's Unicode text and ignores unknown JSON properties", async () => {
+    const entityId = randomUUID();
+    const event = { actorId: "Synthetic\ud800雪", action: "project.updated", entityType: "project", entityId, ["\ud800"]: true };
+    const eventScope = and(eq(activityLog.orgId, orgId), eq(activityLog.entityId, entityId));
+    try {
+      const response = await request(target).post(`/api/orgs/${orgId}/activity`).set("authorization", `Bearer ${boardToken}`).send(event);
+      expect(response.status, response.text).toBe(201);
+      expect(response.body.actorId).toBe("Synthetic\ufffd雪");
+      expect(await fixture.db.select({ actorId: activityLog.actorId }).from(activityLog).where(eventScope)).toEqual([{ actorId: "Synthetic\ufffd雪" }]);
+    } finally {
+      await fixture.db.delete(activityLog).where(eventScope);
+    }
+  });
+
+  it("accepts Activity JSON encoded as UTF-32LE", async () => {
+    const entityId = randomUUID();
+    const event = { actorId: "Synthetic UTF32 雪", action: "project.updated", entityType: "project", entityId };
+    function post(text: string) {
+      const characters = Array.from(text);
+      const body = Buffer.alloc(characters.length * 4);
+      characters.forEach((character, index) => body.writeUInt32LE(character.codePointAt(0)!, index * 4));
+      return fetch(publicUrl(`/api/orgs/${orgId}/activity`), {
+        method: "POST",
+        headers: { authorization: `Bearer ${boardToken}`, "content-type": "application/json; charset=utf-32le" },
+        body: body as unknown as BodyInit,
+      });
+    }
+    const eventScope = and(eq(activityLog.orgId, orgId), eq(activityLog.entityId, entityId));
+    try {
+      const json = JSON.stringify(event);
+      const response = await post(json);
+      const activity = await response.json();
+      expect(response.status).toBe(201);
+      expect(activity.actorId).toBe(event.actorId);
+      const invalid = await post(json.replace(event.actorId, String.fromCharCode(0x5c, 0xd800)));
+      expect(invalid.status).toBe(500);
+      expect(await invalid.json()).toEqual({ error: "Internal server error" });
+      expect(await fixture.db.select({ actorId: activityLog.actorId }).from(activityLog).where(eventScope)).toEqual([{ actorId: event.actorId }]);
+    } finally {
+      await fixture.db.delete(activityLog).where(eventScope);
+    }
+  });
+
+  it.skipIf(!process.env.RUDDER_ACTIVITY_CREATE_OLD_FOUNDATION_PATH)("rejects a released Foundation without Activity write authority", async () => {
+    const oldBridge = createRustFoundationBridge({
+      databaseUrl: fixture.url, binaryPath: process.env.RUDDER_ACTIVITY_CREATE_OLD_FOUNDATION_PATH,
+      ...(ingress === "required" ? { publicIngress: {
+        identityAuth: nativeIdentity.identityAuth,
+        listenAddr: "127.0.0.1:0", nodeUpstream: "http://127.0.0.1:3100", authorizationKey: "old-activity-writer-synthetic-key-32-bytes",
+      } } : {}),
+    });
+    const original = await snapshot();
+    try {
+      await expect(oldBridge.start()).rejects.toMatchObject({ code: "startup_failed", message: "Rust Activity write authority was not confirmed" });
+      expect(oldBridge.publicIngressBaseUrl).toBeNull();
+      expect(await snapshot()).toEqual(original);
+    } finally {
+      await oldBridge.close();
+    }
+  });
+
+  it.skipIf(ingress !== "off")("waits for a blocked Activity insert beyond the bridge deadline", async () => {
+    const delayedBridge = createRustFoundationBridge({
+      databaseUrl: fixture.url, binaryPath: process.env.RUDDER_SERVER_FOUNDATION_PATH, requestTimeoutMs: 50,
+    });
+    const delayedServer = await startApp(delayedBridge);
+    const reserved = await fixture.db.$client.reserve();
+    const entityId = randomUUID();
+    const eventScope = and(eq(activityLog.orgId, orgId), eq(activityLog.entityId, entityId));
+    let pending: Promise<request.Response> | undefined;
+    let transactionOpen = false;
+    try {
+      await delayedBridge.start();
+      await reserved`BEGIN`;
+      transactionOpen = true;
+      await reserved`LOCK TABLE activity_log IN ACCESS EXCLUSIVE MODE`;
+      const event = { actorId: userId, action: "project.updated", entityType: "project", entityId };
+      let settled = false;
+      pending = request(delayedServer).post(`/api/orgs/${orgId}/activity`).set("authorization", `Bearer ${boardToken}`)
+        .send(event).then((response) => { settled = true; return response; });
+      await expect.poll(async () => {
+        const [row] = await fixture.db.execute(sql`SELECT EXISTS (SELECT FROM pg_stat_activity
+          WHERE wait_event_type = 'Lock' AND query LIKE '%INSERT INTO activity_log%') AS waiting`);
+        return row?.waiting;
+      }).toBe(true);
+      await new Promise((resolve) => setTimeout(resolve, 110));
+      expect(settled).toBe(false);
+      await reserved`COMMIT`;
+      transactionOpen = false;
+      const response = await pending;
+      expect(response.status, response.text).toBe(201);
+      expect(await fixture.db.select({ id: activityLog.id }).from(activityLog).where(eventScope)).toEqual([{ id: response.body.id }]);
+    } finally {
+      if (transactionOpen) await reserved`ROLLBACK`;
+      reserved.release();
+      await pending?.catch(() => {});
+      await close(delayedServer);
+      await delayedBridge.close();
       await fixture.db.delete(activityLog).where(eventScope);
     }
   });

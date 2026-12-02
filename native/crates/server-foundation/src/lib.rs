@@ -63,6 +63,7 @@ mod run_workspace_updates;
 pub use calendar::CALENDAR_ACTION;
 mod secrets;
 pub use secrets::SECRETS_ACTION;
+mod activity_create;
 mod activity_link_reads;
 mod activity_reads;
 mod approval_reads;
@@ -155,6 +156,7 @@ const PRIVATE_MUTATION_AUTHORITIES: &[&str] = &[
     "runtime_spans",
     "messenger_state",
     "calendar",
+    "activity_create",
     "secrets",
     "agent_core",
     "run_workspace_ordinary_update",
@@ -2810,6 +2812,14 @@ async fn request_guard(
         // metadata sidecar. This bound is specific to the ordinary command.
         "/internal/run-workspace-ordinary-update" => 80 * 1024 * 1024,
         "/internal/agent-core" => 20 * 1024 * 1024,
+        path if path
+            .strip_prefix("/internal/orgs/")
+            .and_then(|path| path.split_once('/'))
+            .is_some_and(|(_, tail)| tail == "activity-create") =>
+        {
+            // The adapter serializes the established 10 MiB public JSON body again.
+            activity_create::PRIVATE_BODY_LIMIT
+        }
         _ => state.config.max_request_bytes,
     };
     let body = match payload.to_bytes_limited(limit).await {
@@ -3058,6 +3068,11 @@ impl ServerRuntime {
                 .route(
                     "/internal/orgs/{org_id}/activity-reads",
                     web::post().to(activity_reads::activity_reads),
+                )
+                .service(
+                    web::resource("/internal/orgs/{org_id}/activity-create")
+                        .app_data(web::PayloadConfig::new(activity_create::PRIVATE_BODY_LIMIT))
+                        .route(web::post().to(activity_create::private_create)),
                 )
                 .route(
                     "/internal/orgs/{org_id}/approval-reads",

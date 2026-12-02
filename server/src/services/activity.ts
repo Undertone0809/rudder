@@ -1112,12 +1112,5 @@ export function activityService(db: Db) {
       if (!fromContext) return fromActivity;
       return [fromContext, ...fromActivity];
     },
-
-    create: (data: typeof activityLog.$inferInsert) =>
-      db
-        .insert(activityLog)
-        .values(data)
-        .returning()
-        .then((rows) => rows[0]),
   };
 }
