@@ -8,6 +8,14 @@ where
     sqlx::query_scalar(sql).fetch_one(pool).await.unwrap()
 }
 
+async fn prepared_statements(pool: &PgPool) -> Vec<String> {
+    sqlx::query_scalar("SELECT name FROM pg_prepared_statements ORDER BY name")
+        .persistent(false)
+        .fetch_all(pool)
+        .await
+        .unwrap()
+}
+
 #[tokio::test]
 #[ignore = "requires an empty disposable RUDDER_IDENTITY_RECOVERY_TEST_DATABASE_URL"]
 async fn recovery_interoperates_with_leases_and_commits_epochs_credentials_and_audit_together() {
@@ -66,6 +74,7 @@ async fn recovery_interoperates_with_leases_and_commits_epochs_credentials_and_a
     .await
     .unwrap();
     let run = |limit| recover_credential_revocation_intents(&db, "rust-worker", limit);
+    let prepared = prepared_statements(&db).await;
     assert_eq!(
         run(1).await.unwrap(),
         RecoveryReport {
@@ -74,6 +83,7 @@ async fn recovery_interoperates_with_leases_and_commits_epochs_credentials_and_a
             escalated: 2
         }
     );
+    assert_eq!(prepared_statements(&db).await, prepared);
     let completed: Vec<String> = scalar(
         &db,
         "SELECT array_agg(id ORDER BY id) FROM rudder_identity.credential_revocation_intent
@@ -157,6 +167,7 @@ async fn recovery_interoperates_with_leases_and_commits_epochs_credentials_and_a
       ALTER TABLE rudder_identity.security_event ADD CONSTRAINT fixture_completion_failure
         CHECK (user_id <> 'retry' OR event_type <> 'credential.revocation.completed');
     "#).execute(&db).await.unwrap();
+    let prepared = prepared_statements(&db).await;
     assert_eq!(
         run(1).await.unwrap(),
         RecoveryReport {
@@ -165,6 +176,7 @@ async fn recovery_interoperates_with_leases_and_commits_epochs_credentials_and_a
             escalated: 0
         }
     );
+    assert_eq!(prepared_statements(&db).await, prepared);
     assert_eq!(
         scalar::<i32>(
             &db,

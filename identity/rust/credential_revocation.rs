@@ -35,6 +35,7 @@ pub async fn recover_credential_revocation_intents(
                                   ELSE 'retry_budget_exhausted' END)
         FROM moved"#,
     )
+    .persistent(false)
     .bind(now)
     .execute(pool)
     .await?
@@ -55,7 +56,8 @@ pub async fn recover_credential_revocation_intents(
                    ORDER BY next_attempt_at, created_at LIMIT 1 FOR UPDATE SKIP LOCKED
                ) RETURNING intent.id"#,
         )
-        .bind(now)
+        .persistent(false)
+    .bind(now)
         .bind(claim_owner)
         .fetch_optional(pool)
         .await?;
@@ -79,6 +81,7 @@ async fn complete(pool: &PgPool, id: &str, owner: &str) -> Result<(), sqlx::Erro
         "SELECT user_id, operation, device_scope FROM rudder_identity.credential_revocation_intent
          WHERE id = $1 AND state = 'pending-rudder' AND claim_owner = $2 FOR UPDATE",
     )
+    .persistent(false)
     .bind(id)
     .bind(owner)
     .fetch_one(&mut *tx)
@@ -97,6 +100,7 @@ async fn complete(pool: &PgPool, id: &str, owner: &str) -> Result<(), sqlx::Erro
              claim_owner = NULL, claimed_at = NULL, last_error = NULL
          WHERE id = $1",
     )
+    .persistent(false)
     .bind(id)
     .execute(&mut *tx)
     .await?;
@@ -104,6 +108,7 @@ async fn complete(pool: &PgPool, id: &str, owner: &str) -> Result<(), sqlx::Erro
         "INSERT INTO rudder_identity.security_event (id, user_id, event_type, metadata)
          VALUES (gen_random_uuid()::text, $1, 'credential.revocation.completed', $2)",
     )
+    .persistent(false)
     .bind(user_id)
     .bind(json!({ "intentId": id, "operation": operation }))
     .execute(&mut *tx)
@@ -118,6 +123,7 @@ async fn revoke_devices(
 ) -> Result<(), sqlx::Error> {
     // Match the Node revoker: advance the account epoch even with zero active devices.
     sqlx::query(r#"UPDATE rudder_identity."user" SET auth_epoch = auth_epoch + 1 WHERE id = $1"#)
+        .persistent(false)
         .bind(user_id)
         .execute(&mut **tx)
         .await?;
@@ -136,6 +142,7 @@ async fn revoke_devices(
         SELECT gen_random_uuid()::text, $1, 'device.sessions.revoked',
                jsonb_build_object('reason', $2::text, 'count', count(*)) FROM revoked"#,
     )
+    .persistent(false)
     .bind(user_id).bind(reason).execute(&mut **tx).await?;
     Ok(())
 }
@@ -162,6 +169,7 @@ async fn record_failure(
                jsonb_build_object('intentId', $1::text, 'operation', operation, 'stage', 'rudder')
         FROM failed"#,
     )
+    .persistent(false)
     .bind(id).bind(owner).bind(message).bind(now).execute(pool).await?;
     Ok(())
 }
