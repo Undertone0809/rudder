@@ -562,16 +562,28 @@ describe("Messenger state through public HTTP, real Rust and disposable PostgreS
     const table = chat ? "chat_conversation_user_states" : "messenger_thread_user_states";
     const matches = (row: JsonRow) => row.org_id === orgId && row.user_id === userId
       && (chat ? row.conversation_id === key.slice("chat:".length) : row.thread_key === key);
-    const before = baseline[table].find(matches);
+    let previous = baseline[table].find(matches);
     const { events, state } = await capture(async () => {
       for (const pinned of [true, false]) {
         expect(await http("post", `/threads/${encodeURIComponent(key)}/user-state`, { pinned }))
           .toEqual({ status: 200, body: { threadKey: key, pinned } });
         const rows = (await snapshot())[table].filter(matches);
         expect(rows).toHaveLength(1);
-        expect(new Date(String(rows[0].last_read_at))).toEqual(readAt);
-        expect(rows[0].pinned_at).toEqual(pinned ? expect.any(String) : null);
-        if (before) expect(rows[0].id).toBe(before.id);
+        const [row] = rows;
+        expect(new Date(String(row.last_read_at))).toEqual(readAt);
+        expect(row.pinned_at).toEqual(pinned ? row.updated_at : null);
+        const updatedAt = Date.parse(String(row.updated_at));
+        expect(Math.abs(Date.now() - updatedAt)).toBeLessThan(120_000);
+        if (previous) {
+          expect(row.id).toBe(previous.id);
+          expect(row.created_at).toBe(previous.created_at);
+          expect(updatedAt).toBeGreaterThanOrEqual(Date.parse(String(previous.updated_at)));
+          expect(row.updated_at).not.toBe(previous.updated_at);
+        } else {
+          expect(row.id).toEqual(expect.any(String));
+          expect(Math.abs(Date.now() - Date.parse(String(row.created_at)))).toBeLessThan(120_000);
+        }
+        previous = row;
       }
     }, true);
     expect(state).toEqual({
