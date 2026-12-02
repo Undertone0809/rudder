@@ -190,22 +190,34 @@ test("migration test writes use isolated profiles and failed evidence is retaine
 });
 
 test("Node-native suites are explicitly dispatched outside Vitest", async () => {
+  const nodeSuitesByProject = {
+    scripts: ["rollback-latest.test.mjs", "release-candidate-manifest.test.mjs"],
+    server: ["scripts/stage-native.test.mjs"],
+    cli: ["scripts/stage-native-packages.test.mjs"],
+  };
   const serverRoot = new URL("../server/", import.meta.url);
   const serverFiles = await listTestFiles(fileURLToPath(serverRoot));
-  assert.ok(!serverFiles.includes("scripts/stage-native.test.mjs"));
+  for (const suite of nodeSuitesByProject.server) {
+    assert.ok(!serverFiles.includes(suite), `the server launcher must skip ${suite}`);
+  }
 
   const packageManifest = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8"));
+  const suites = Object.entries(nodeSuitesByProject)
+    .flatMap(([project, files]) => files.map((file) => `${project}/${file}`));
   assert.equal(
     packageManifest.scripts["test:node-suites"],
-    "node --test scripts/release-candidate-manifest.test.mjs server/scripts/stage-native.test.mjs",
+    `node --test ${suites.join(" ")}`,
   );
-  assert.ok(packageManifest.scripts["test:run"].includes("pnpm test:node-suites"));
+  assert.ok(packageManifest.scripts["test:run"].split(" && ").includes("pnpm test:node-suites"));
 
-  const scriptsVitestConfig = readFileSync(new URL("./vitest.config.ts", import.meta.url), "utf8");
-  assert.match(
-    scriptsVitestConfig,
-    /exclude:\s*\[\.\.\.configDefaults\.exclude,\s*"release-candidate-manifest\.test\.mjs"\]/u,
-  );
+  for (const [project, files] of Object.entries(nodeSuitesByProject)) {
+    const config = readFileSync(new URL(`../${project}/vitest.config.ts`, import.meta.url), "utf8");
+    const exclusions = config.match(/exclude:\s*\[([^\]]*)\]/u)?.[1] ?? "";
+    assert.ok(exclusions.includes("...configDefaults.exclude"), `${project} must preserve Vitest's default exclusions`);
+    for (const file of files) {
+      assert.ok(exclusions.includes(JSON.stringify(file)), `${project} must exclude ${file} from Vitest`);
+    }
+  }
 });
 
 test("ordinary failure aggregation and later projects are preserved", async () => {
