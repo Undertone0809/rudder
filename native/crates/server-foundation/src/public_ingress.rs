@@ -695,14 +695,16 @@ async fn ingress_readiness(state: web::Data<IngressState>, request: HttpRequest)
     }
     match probe_private_node_readiness(&state, &request).await {
         Ok(()) => database,
-        Err(response) => response,
+        Err(reason) => state
+            .foundation
+            .json_error(StatusCode::SERVICE_UNAVAILABLE, reason),
     }
 }
 
 pub(super) async fn probe_private_node_readiness(
     state: &IngressState,
     request: &HttpRequest,
-) -> Result<(), HttpResponse> {
+) -> Result<(), &'static str> {
     let client = awc::Client::builder()
         .disable_redirects()
         .timeout(Duration::from_secs(3))
@@ -734,15 +736,8 @@ pub(super) async fn probe_private_node_readiness(
         // private-hop proof guard as public requests, including identity-only
         // configurations without Cookie session authority.
         let anonymous = NativeIngressIdentity::None;
-        let proof = match issue_assertion(assertion_key, "GET", target, &anonymous) {
-            Ok(proof) => proof,
-            Err(_) => {
-                return Err(state.foundation.json_error(
-                    StatusCode::SERVICE_UNAVAILABLE,
-                    "native_session_assertion_unavailable",
-                ));
-            }
-        };
+        let proof = issue_assertion(assertion_key, "GET", target, &anonymous)
+            .map_err(|_| "native_session_assertion_unavailable")?;
         probe = probe.insert_header(("x-rudder-native-session-proof", proof));
     }
     match probe.send().await {
@@ -750,9 +745,7 @@ pub(super) async fn probe_private_node_readiness(
             Ok(())
         }
         Ok(response) if !uses_runtime_health && response.status().is_success() => Ok(()),
-        _ => Err(state
-            .foundation
-            .json_error(StatusCode::SERVICE_UNAVAILABLE, "private_node_not_ready")),
+        _ => Err("private_node_not_ready"),
     }
 }
 

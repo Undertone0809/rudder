@@ -121,8 +121,10 @@ pub(super) async fn get(
         Ok(permit) => permit,
         Err(_) => return unavailable(),
     };
-    if let Err(response) = probe_private_node_readiness(&state, &request).await {
-        return response;
+    if let Err(reason) = probe_private_node_readiness(&state, &request).await {
+        return state
+            .foundation
+            .json_error(StatusCode::SERVICE_UNAVAILABLE, reason);
     }
     let deployment_mode = state.config.deployment_mode.as_str();
     let (general, bootstrap) = match read(pool, deployment_mode == "authenticated").await {
