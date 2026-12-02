@@ -35,6 +35,8 @@ import {
   messengerSavedViewMutations,
   messengerSavedViews,
   messengerThreadUserStates,
+  organizationMemberships,
+  organizationMutationOutbox,
   organizations,
   organizationSecrets,
   productAnalyticsEvents,
@@ -63,13 +65,9 @@ import { chatSteerMessageService } from "../services/chat-steer-messages.ts";
 import { chatService } from "../services/chats.ts";
 import { heartbeatService } from "../services/heartbeat.ts";
 import { issueService } from "../services/issues.ts";
-import {
-  messengerSavedViewCanonicalResourceKey,
-  messengerSavedViewResourceKey,
-  messengerSavedViewsService,
-} from "../services/messenger-saved-views.ts";
 import { messengerService } from "../services/messenger.ts";
 import * as productAnalyticsService from "../services/product-analytics.ts";
+import { savedViewsHttpFixture } from "./helpers/saved-views-http.js";
 
 type EmbeddedPostgresInstance = {
   initialise(): Promise<void>;
@@ -162,7 +160,7 @@ describe("messengerService and issue follows", () => {
   let chatSvc!: ReturnType<typeof chatService>;
   let issueSvc!: ReturnType<typeof issueService>;
   let messengerSvc!: ReturnType<typeof messengerService>;
-  let savedViewsSvc!: ReturnType<typeof messengerSavedViewsService>;
+  let savedViewsApi!: ReturnType<typeof savedViewsHttpFixture>;
   let instance: EmbeddedPostgresInstance | null = null;
   let dataDir = "";
 
@@ -171,6 +169,7 @@ describe("messengerService and issue follows", () => {
     userId: string,
     input: {
       target: MessengerSavedViewTarget;
+      canonicalResourceKey: string;
       title: string;
       subtitle?: string | null;
       favicon?: string | null;
@@ -186,9 +185,9 @@ describe("messengerService and issue follows", () => {
       userId,
       targetKind: input.target.kind,
       targetPayload: input.target,
-      resourceKey: messengerSavedViewResourceKey(input.target),
+      resourceKey: `view-instance:${input.target.viewInstanceId}`,
       instanceId: input.target.viewInstanceId,
-      canonicalResourceKey: messengerSavedViewCanonicalResourceKey(input.target),
+      canonicalResourceKey: input.canonicalResourceKey,
       title: input.title,
       subtitle: input.subtitle ?? null,
       favicon: input.favicon ?? null,
@@ -222,7 +221,8 @@ describe("messengerService and issue follows", () => {
     chatSvc = chatService(db);
     issueSvc = issueService(db);
     messengerSvc = messengerService(db);
-    savedViewsSvc = messengerSavedViewsService(db);
+    vi.stubEnv("RUDDER_HOME", path.join(started.dataDir, "rudder-home"));
+    savedViewsApi = savedViewsHttpFixture(db, started.connectionString);
     instance = started.instance;
     dataDir = started.dataDir;
   }, 20_000);
@@ -250,6 +250,7 @@ describe("messengerService and issue follows", () => {
     await db.delete(automationRuns);
     await db.delete(automations);
     await db.delete(agentIssueCreationRequests);
+    await db.delete(organizationMutationOutbox);
     await db.delete(activityLog);
     await db.delete(heartbeatRuns);
     await db.delete(agentWakeupRequests);
@@ -263,10 +264,13 @@ describe("messengerService and issue follows", () => {
     await db.delete(agentIntegrations);
     await db.delete(organizationSecrets);
     await db.delete(agents);
+    await db.delete(organizationMemberships);
     await db.delete(organizations);
   });
 
   afterAll(async () => {
+    await savedViewsApi?.close();
+    vi.unstubAllEnvs();
     await instance?.stop();
     if (dataDir) {
       fs.rmSync(dataDir, { recursive: true, force: true });
@@ -6226,6 +6230,7 @@ describe("messengerService and issue follows", () => {
     });
     const anchorItemKey = `chat:${conversationId}`;
     const left = await insertSavedViewFixture(orgId, userId, {
+      canonicalResourceKey: "browser:anchor-left",
       target: {
         kind: "browser",
         tabId: "anchor-left",
@@ -6235,6 +6240,7 @@ describe("messengerService and issue follows", () => {
       title: "Left",
     });
     const right = await insertSavedViewFixture(orgId, userId, {
+      canonicalResourceKey: "browser:anchor-right",
       target: {
         kind: "browser",
         tabId: "anchor-right",
@@ -13372,14 +13378,14 @@ describe("messengerService and issue follows", () => {
     });
     const group = await messengerSvc.createCustomGroup(orgId, userId, "References");
     const mutationOne = randomUUID();
-    const first = await savedViewsSvc.keep(orgId, userId, {
+    const first = await savedViewsApi.keep(orgId, userId, {
       target: { kind: "library_file", filePath: "docs/guide.md", viewInstanceId: "file-view-1" },
       title: "Guide one",
       clientMutationId: mutationOne,
       placement: { kind: "group", groupId: group.id },
     });
     const activityAfterFirst = await db.select().from(activityLog).where(eq(activityLog.entityId, first.savedView.id));
-    const retriedByMutation = await savedViewsSvc.keep(orgId, userId, {
+    const retriedByMutation = await savedViewsApi.keep(orgId, userId, {
       target: { kind: "library_file", filePath: "docs/guide.md", viewInstanceId: "file-view-1" },
       title: "Guide one",
       clientMutationId: mutationOne,
@@ -13388,7 +13394,7 @@ describe("messengerService and issue follows", () => {
     expect(await db.select().from(activityLog).where(eq(activityLog.entityId, first.savedView.id)))
       .toHaveLength(activityAfterFirst.length);
     const mutationTwo = randomUUID();
-    const retriedByFreshMutation = await savedViewsSvc.keep(orgId, userId, {
+    const retriedByFreshMutation = await savedViewsApi.keep(orgId, userId, {
       target: { kind: "library_file", filePath: "docs/guide.md", viewInstanceId: "file-view-1" },
       title: "Guide one",
       clientMutationId: mutationTwo,
@@ -13402,7 +13408,7 @@ describe("messengerService and issue follows", () => {
       messengerSavedViewMutations.savedViewId,
       first.savedView.id,
     ))).toHaveLength(2);
-    const updatedByFreshMutation = await savedViewsSvc.keep(orgId, userId, {
+    const updatedByFreshMutation = await savedViewsApi.keep(orgId, userId, {
       target: { kind: "library_file", filePath: "docs/guide.md", viewInstanceId: "file-view-1" },
       title: "Guide one renamed",
       clientMutationId: randomUUID(),
@@ -13414,7 +13420,7 @@ describe("messengerService and issue follows", () => {
     });
     expect(await db.select().from(activityLog).where(eq(activityLog.entityId, first.savedView.id)))
       .toHaveLength(activityAfterFirst.length + 1);
-    const second = await savedViewsSvc.keep(orgId, userId, {
+    const second = await savedViewsApi.keep(orgId, userId, {
       target: { kind: "library_file", filePath: "docs/guide.md", viewInstanceId: "file-view-2" },
       title: "Guide two",
       clientMutationId: randomUUID(),
@@ -13432,48 +13438,30 @@ describe("messengerService and issue follows", () => {
     expect(await db.select().from(messengerCustomGroupEntries)).toHaveLength(2);
 
     const otherGroup = await messengerSvc.createCustomGroup(orgId, userId, "Other references");
-    await expect(savedViewsSvc.keep(orgId, userId, {
+    await expect(savedViewsApi.keep(orgId, userId, {
       target: { kind: "library_file", filePath: "docs/guide.md", viewInstanceId: "file-view-1" },
       title: "Conflicting placement",
       clientMutationId: mutationOne,
       placement: { kind: "group", groupId: otherGroup.id },
     })).rejects.toMatchObject({ status: 409 });
-    await expect(savedViewsSvc.keep(orgId, userId, {
+    await expect(savedViewsApi.keep(orgId, userId, {
       target: { kind: "library_file", filePath: "docs/other.md", viewInstanceId: "file-view-1" },
       title: "Conflicting target",
       clientMutationId: randomUUID(),
       placement: { kind: "group", groupId: group.id },
     })).rejects.toMatchObject({ status: 409 });
-    await expect(savedViewsSvc.keep(orgId, userId, {
+    await expect(savedViewsApi.keep(orgId, userId, {
       target: { kind: "library_file", filePath: "docs/other.md", viewInstanceId: "file-view-other" },
       title: "Conflicting mutation",
       clientMutationId: mutationOne,
       placement: { kind: "group", groupId: group.id },
     })).rejects.toMatchObject({ status: 409 });
-    await expect(savedViewsSvc.keep(orgId, userId, {
+    await expect(savedViewsApi.keep(orgId, userId, {
       target: { kind: "library_file", filePath: "docs/other.md", viewInstanceId: "fresh-mutation-other" },
       title: "Conflicting fresh mutation replay",
       clientMutationId: mutationTwo,
       placement: { kind: "group", groupId: group.id },
     })).rejects.toMatchObject({ status: 409 });
-  });
-
-  it("encodes opaque local app canonical identity without delimiter collisions", () => {
-    const first = messengerSavedViewCanonicalResourceKey({
-      kind: "local_app",
-      desktopInstallationId: "desktop:a",
-      appPublicId: "app",
-      localBindingId: "binding",
-      viewInstanceId: "local-view-a",
-    });
-    const second = messengerSavedViewCanonicalResourceKey({
-      kind: "local_app",
-      desktopInstallationId: "desktop",
-      appPublicId: "a:app",
-      localBindingId: "binding",
-      viewInstanceId: "local-view-b",
-    });
-    expect(first).not.toBe(second);
   });
 
   it("atomically creates or reuses anchor groups for Chat and Issue hosts", async () => {
@@ -13507,8 +13495,8 @@ describe("messengerService and issue follows", () => {
       placement: { kind: "anchor" as const, anchor: { kind: "chat" as const, conversationId } },
     };
     const concurrent = await Promise.all([
-      savedViewsSvc.keep(orgId, userId, chatInput),
-      savedViewsSvc.keep(orgId, userId, chatInput),
+      savedViewsApi.keep(orgId, userId, chatInput),
+      savedViewsApi.keep(orgId, userId, chatInput),
     ]);
     expect(new Set(concurrent.map((result) => result.savedView.id)).size).toBe(1);
     expect(new Set(concurrent.map((result) => result.group.id)).size).toBe(1);
@@ -13518,7 +13506,7 @@ describe("messengerService and issue follows", () => {
     expect((await db.select().from(messengerCustomGroupEntries).where(eq(messengerCustomGroupEntries.groupId, chatGroup.id)))
       .map((entry) => entry.threadKey)).toEqual([`chat:${conversationId}`, `saved-view:${concurrent[0]!.savedView.id}`]);
 
-    const issueResult = await savedViewsSvc.keep(orgId, userId, {
+    const issueResult = await savedViewsApi.keep(orgId, userId, {
       target: { kind: "automation", automationId: randomUUID(), viewInstanceId: "automation-view-1" },
       title: "Launch automation",
       clientMutationId: randomUUID(),
@@ -13532,7 +13520,7 @@ describe("messengerService and issue follows", () => {
     const groupedConversationId = randomUUID();
     await db.insert(chatConversations).values({ id: groupedConversationId, orgId, title: "Grouped", createdByUserId: userId });
     await messengerSvc.assignThreadToCustomGroup(orgId, userId, existing.id, `chat:${groupedConversationId}`);
-    const grouped = await savedViewsSvc.keep(orgId, userId, {
+    const grouped = await savedViewsApi.keep(orgId, userId, {
       target: { kind: "library_directory", directoryPath: "plans", viewInstanceId: "plans-view" },
       title: "Plans",
       clientMutationId: randomUUID(),
@@ -13562,12 +13550,12 @@ describe("messengerService and issue follows", () => {
       placement: { kind: "loose" as const },
     };
 
-    const first = await savedViewsSvc.keep(orgId, userId, input);
+    const first = await savedViewsApi.keep(orgId, userId, input);
     expect(first.group).toBeNull();
     expect(await db.select().from(messengerCustomGroupEntries)
       .where(eq(messengerCustomGroupEntries.threadKey, `saved-view:${first.savedView.id}`))).toEqual([]);
 
-    const replay = await savedViewsSvc.keep(orgId, userId, input);
+    const replay = await savedViewsApi.keep(orgId, userId, input);
     expect(replay).toEqual(first);
     expect((await db.select().from(messengerSavedViewMutations)
       .where(eq(messengerSavedViewMutations.clientMutationId, clientMutationId)))[0]).toMatchObject({
@@ -13575,7 +13563,7 @@ describe("messengerService and issue follows", () => {
       groupId: null,
     });
 
-    await expect(savedViewsSvc.keep(orgId, userId, {
+    await expect(savedViewsApi.keep(orgId, userId, {
       ...input,
       title: "Conflicting loose replay",
     })).rejects.toMatchObject({ status: 409 });
@@ -13583,7 +13571,7 @@ describe("messengerService and issue follows", () => {
     await db.update(messengerSavedViews)
       .set({ hiddenAt: new Date("2026-01-01T00:00:00.000Z") })
       .where(eq(messengerSavedViews.id, first.savedView.id));
-    const restored = await savedViewsSvc.keep(orgId, userId, {
+    const restored = await savedViewsApi.keep(orgId, userId, {
       ...input,
       clientMutationId: randomUUID(),
       title: "Restored loose notes",
@@ -13609,14 +13597,14 @@ describe("messengerService and issue follows", () => {
       automationId: randomUUID(),
       viewInstanceId: "grouped-to-loose",
     };
-    const grouped = await savedViewsSvc.keep(orgId, userId, {
+    const grouped = await savedViewsApi.keep(orgId, userId, {
       target,
       title: "Grouped automation",
       clientMutationId: randomUUID(),
       placement: { kind: "group", groupId: group.id },
     });
 
-    const moved = await savedViewsSvc.keep(orgId, userId, {
+    const moved = await savedViewsApi.keep(orgId, userId, {
       target,
       title: "Grouped automation",
       clientMutationId: randomUUID(),
@@ -13642,8 +13630,10 @@ describe("messengerService and issue follows", () => {
       urlKey: deriveOrganizationUrlKey("Loose Removal Org"),
       issuePrefix: "LRO",
     });
+    const removalIssueTarget = randomUUID();
     const savedView = await insertSavedViewFixture(orgId, userId, {
-      target: { kind: "automation", automationId: randomUUID(), viewInstanceId: "loosen-removal" },
+      canonicalResourceKey: `automation:${removalIssueTarget}`,
+      target: { kind: "automation", automationId: removalIssueTarget, viewInstanceId: "loosen-removal" },
       title: "Keep this view",
     });
 
@@ -13654,19 +13644,19 @@ describe("messengerService and issue follows", () => {
       userId,
       `saved-view:${savedView.id}`,
     )).resolves.toEqual({ itemKey: `saved-view:${savedView.id}` });
-    await expect(savedViewsSvc.get(orgId, userId, savedView.id)).resolves.toMatchObject({ id: savedView.id });
+    await expect(savedViewsApi.get(orgId, userId, savedView.id)).resolves.toMatchObject({ id: savedView.id });
 
     const secondGroup = await messengerSvc.createCustomGroup(orgId, userId, "Second");
     await messengerSvc.assignThreadToCustomGroup(orgId, userId, secondGroup.id, `saved-view:${savedView.id}`);
     await expect(messengerSvc.separateCustomGroup(orgId, userId, secondGroup.id))
       .resolves.toMatchObject({ id: secondGroup.id });
-    await expect(savedViewsSvc.get(orgId, userId, savedView.id)).resolves.toMatchObject({ id: savedView.id });
+    await expect(savedViewsApi.get(orgId, userId, savedView.id)).resolves.toMatchObject({ id: savedView.id });
 
     const thirdGroup = await messengerSvc.createCustomGroup(orgId, userId, "Third");
     await messengerSvc.assignThreadToCustomGroup(orgId, userId, thirdGroup.id, `saved-view:${savedView.id}`);
     await expect(messengerSvc.deleteCustomGroup(orgId, userId, thirdGroup.id))
       .resolves.toMatchObject({ id: thirdGroup.id });
-    await expect(savedViewsSvc.get(orgId, userId, savedView.id)).resolves.toMatchObject({ id: savedView.id });
+    await expect(savedViewsApi.get(orgId, userId, savedView.id)).resolves.toMatchObject({ id: savedView.id });
     expect(await db.select().from(messengerCustomGroupEntries)
       .where(eq(messengerCustomGroupEntries.threadKey, `saved-view:${savedView.id}`))).toEqual([]);
     const removalEvidence = await db
@@ -13732,12 +13722,12 @@ describe("messengerService and issue follows", () => {
       clientMutationId: randomUUID(),
       placement: { kind: "anchor" as const, anchor: { kind: "chat" as const, conversationId: foreignChatId } },
     };
-    await expect(savedViewsSvc.keep(orgId, userId, invalidInput)).rejects.toMatchObject({ status: 404 });
+    await expect(savedViewsApi.keep(orgId, userId, invalidInput)).rejects.toMatchObject({ status: 404 });
     expect(await db.select().from(messengerSavedViews)).toEqual([]);
     expect(await db.select().from(messengerCustomGroups)).toEqual([]);
 
     const group = await messengerSvc.createCustomGroup(orgId, userId, "Protected");
-    const kept = await savedViewsSvc.keep(orgId, userId, {
+    const kept = await savedViewsApi.keep(orgId, userId, {
       target: {
         kind: "local_app",
         desktopInstallationId: "desktop-1",
@@ -13756,23 +13746,23 @@ describe("messengerService and issue follows", () => {
       localBindingId: "binding-1",
       viewInstanceId: "local-app-view",
     });
-    const invalidVisibilityPatch = { hidden: true } as unknown as Parameters<typeof savedViewsSvc.update>[3];
-    await expect(savedViewsSvc.update(
+    const invalidVisibilityPatch = { hidden: true } as unknown as Parameters<typeof savedViewsApi.update>[3];
+    await expect(savedViewsApi.update(
       orgId,
       userId,
       kept.savedView.id,
       invalidVisibilityPatch,
     )).rejects.toMatchObject({ status: 400 });
-    await expect(savedViewsSvc.get(orgId, userId, kept.savedView.id)).resolves.toMatchObject({ hiddenAt: null });
+    await expect(savedViewsApi.get(orgId, userId, kept.savedView.id)).resolves.toMatchObject({ hiddenAt: null });
     await expect(messengerSvc.removeThreadFromCustomGroups(
       orgId,
       userId,
       `saved-view:${kept.savedView.id}`,
     )).resolves.toEqual({ itemKey: `saved-view:${kept.savedView.id}` });
     expect(await db.select().from(messengerCustomGroupEntries).where(eq(messengerCustomGroupEntries.groupId, group.id))).toHaveLength(0);
-    await expect(savedViewsSvc.get(orgId, userId, kept.savedView.id)).resolves.toMatchObject({ id: kept.savedView.id });
+    await expect(savedViewsApi.get(orgId, userId, kept.savedView.id)).resolves.toMatchObject({ id: kept.savedView.id });
     expect(await db.select().from(messengerCustomGroups).where(eq(messengerCustomGroups.id, group.id))).toHaveLength(0);
-    await savedViewsSvc.remove(orgId, userId, kept.savedView.id);
+    await savedViewsApi.remove(orgId, userId, kept.savedView.id);
   });
 
   it("persists, updates, restores, and isolates Messenger Saved Views by instance identity", async () => {
@@ -13795,14 +13785,16 @@ describe("messengerService and issue follows", () => {
     ]);
 
     const firstBrowser = await insertSavedViewFixture(orgId, userId, {
+      canonicalResourceKey: "browser:tab-a",
       target: { kind: "browser", tabId: "tab-a", url: "https://example.test/shared", viewInstanceId: "tab-a" },
       title: "First browser",
     });
-    const repeatedTab = await savedViewsSvc.update(orgId, userId, firstBrowser.id, {
+    const repeatedTab = await savedViewsApi.update(orgId, userId, firstBrowser.id, {
       target: { kind: "browser", tabId: "tab-a", url: "https://example.test/updated", viewInstanceId: "tab-a" },
       title: "Updated browser",
     });
     const sameUrlDifferentTab = await insertSavedViewFixture(orgId, userId, {
+      canonicalResourceKey: "browser:tab-b",
       target: { kind: "browser", tabId: "tab-b", url: "https://example.test/updated", viewInstanceId: "tab-b" },
       title: "Second browser",
     });
@@ -13812,6 +13804,7 @@ describe("messengerService and issue follows", () => {
 
     const automationId = randomUUID();
     const automation = await insertSavedViewFixture(orgId, userId, {
+      canonicalResourceKey: `automation:${automationId}`,
       target: { kind: "automation", automationId, viewInstanceId: "automation-view" },
       title: "Missing automation remains saved",
     });
@@ -13823,11 +13816,11 @@ describe("messengerService and issue follows", () => {
     await db.update(messengerSavedViews)
       .set({ hiddenAt: new Date("2026-01-01T00:00:00.000Z") })
       .where(eq(messengerSavedViews.id, automation.id));
-    expect((await savedViewsSvc.list(orgId, userId, { visibility: "hidden" })).items.map((view) => view.id)).toEqual([automation.id]);
-    expect((await savedViewsSvc.list(orgId, userId, { visibility: "visible" })).items.map((view) => view.id)).not.toContain(automation.id);
+    expect((await savedViewsApi.list(orgId, userId, { visibility: "hidden" })).items.map((view) => view.id)).toEqual([automation.id]);
+    expect((await savedViewsApi.list(orgId, userId, { visibility: "visible" })).items.map((view) => view.id)).not.toContain(automation.id);
     expect((await messengerSvc.listCustomGroups(orgId, userId)).groups[0]?.entries).toEqual([]);
     expect(await db.select().from(messengerCustomGroupEntries)).toHaveLength(1);
-    const restored = await savedViewsSvc.update(orgId, userId, automation.id, {
+    const restored = await savedViewsApi.update(orgId, userId, automation.id, {
       hidden: false,
       title: "Restored missing automation",
     });
@@ -13841,18 +13834,18 @@ describe("messengerService and issue follows", () => {
     expect(restoredEntry).not.toHaveProperty("threadKey");
     expect(restoredEntry).not.toHaveProperty("thread");
 
-    const metadataUpdated = await savedViewsSvc.update(orgId, userId, automation.id, {
+    const metadataUpdated = await savedViewsApi.update(orgId, userId, automation.id, {
       subtitle: "Metadata remains editable",
     });
     expect(metadataUpdated.subtitle).toBe("Metadata remains editable");
 
-    await expect(savedViewsSvc.update(orgId, userId, automation.id, {
+    await expect(savedViewsApi.update(orgId, userId, automation.id, {
       target: { kind: "automation", automationId: randomUUID(), viewInstanceId: "different-automation-view" },
     })).rejects.toMatchObject({ status: 400 });
 
-    await expect(savedViewsSvc.get(orgId, "another-user", automation.id)).rejects.toMatchObject({ status: 404 });
-    await expect(savedViewsSvc.get(otherOrgId, userId, automation.id)).rejects.toMatchObject({ status: 404 });
-    expect((await savedViewsSvc.list(orgId, "another-user", { visibility: "all" })).items).toEqual([]);
+    await expect(savedViewsApi.get(orgId, "another-user", automation.id)).rejects.toMatchObject({ status: 404 });
+    await expect(savedViewsApi.get(otherOrgId, userId, automation.id)).rejects.toMatchObject({ status: 404 });
+    expect((await savedViewsApi.list(orgId, "another-user", { visibility: "all" })).items).toEqual([]);
 
     const savedViewActivity = await db
       .select()
@@ -13861,7 +13854,7 @@ describe("messengerService and issue follows", () => {
     expect(savedViewActivity.length).toBeGreaterThanOrEqual(3);
     expect(new Set(savedViewActivity.map((event) => event.actorId))).toEqual(new Set([userId]));
 
-    await savedViewsSvc.remove(orgId, userId, automation.id);
+    await savedViewsApi.remove(orgId, userId, automation.id);
     expect(await db.select().from(messengerCustomGroups).where(eq(messengerCustomGroups.id, group.id))).toEqual([]);
   });
 
@@ -13884,6 +13877,7 @@ describe("messengerService and issue follows", () => {
       },
     ]);
     const localApp = await insertSavedViewFixture(orgId, userId, {
+      canonicalResourceKey: 'local-app:["desktop-a","public-a","binding-a"]',
       target: {
         kind: "local_app",
         desktopInstallationId: "desktop-a",
@@ -13894,6 +13888,7 @@ describe("messengerService and issue follows", () => {
       title: "Pinned dashboard",
     });
     const browser = await insertSavedViewFixture(orgId, userId, {
+      canonicalResourceKey: "browser:tab-a",
       target: {
         kind: "browser",
         tabId: "tab-a",
@@ -13903,19 +13898,19 @@ describe("messengerService and issue follows", () => {
       title: "Browser",
     });
 
-    const pinned = await savedViewsSvc.update(orgId, userId, localApp.id, { primaryRailPinned: true });
-    expect(pinned.primaryRailPinnedAt).toBeInstanceOf(Date);
+    const pinned = await savedViewsApi.update(orgId, userId, localApp.id, { primaryRailPinned: true });
+    expect(Date.parse(pinned.primaryRailPinnedAt!)).toBeGreaterThan(0);
     expect((await db.select().from(activityLog).where(
       eq(activityLog.entityId, localApp.id),
     )).some((event) => (
       (event.details as { primaryRailPinned?: boolean } | null)?.primaryRailPinned === true
     ))).toBe(true);
-    expect((await savedViewsSvc.list(orgId, userId, { primaryRailPinned: true })).items).toMatchObject([
+    expect((await savedViewsApi.list(orgId, userId, { primaryRailPinned: true })).items).toMatchObject([
       { id: localApp.id, title: "Pinned dashboard" },
     ]);
-    expect((await savedViewsSvc.list(orgId, "other-user", { primaryRailPinned: true })).items).toEqual([]);
-    expect((await savedViewsSvc.list(otherOrgId, userId, { primaryRailPinned: true })).items).toEqual([]);
-    await expect(savedViewsSvc.update(orgId, userId, browser.id, { primaryRailPinned: true }))
+    expect((await savedViewsApi.list(orgId, "other-user", { primaryRailPinned: true })).items).toEqual([]);
+    expect((await savedViewsApi.list(otherOrgId, userId, { primaryRailPinned: true })).items).toEqual([]);
+    await expect(savedViewsApi.update(orgId, userId, browser.id, { primaryRailPinned: true }))
       .rejects.toMatchObject({ status: 400 });
 
     await db.insert(messengerSavedViews).values(Array.from({ length: 99 }, (_, index) => {
@@ -13932,21 +13927,22 @@ describe("messengerService and issue follows", () => {
         userId,
         targetKind: target.kind,
         targetPayload: target,
-        resourceKey: messengerSavedViewResourceKey(target),
+        resourceKey: `view-instance:${target.viewInstanceId}`,
         instanceId: viewInstanceId,
-        canonicalResourceKey: messengerSavedViewCanonicalResourceKey(target),
+        canonicalResourceKey: `local-app:["desktop-a","public-limit-${index}","binding-limit-${index}"]`,
         title: `Pinned limit ${index}`,
         sortOrder: index + 2,
         primaryRailPinnedAt: new Date(),
       };
     }));
-    await expect(savedViewsSvc.update(
+    await expect(savedViewsApi.update(
       orgId,
       userId,
       localApp.id,
       { primaryRailPinned: true },
     )).resolves.toMatchObject({ id: localApp.id });
     const overLimit = await insertSavedViewFixture(orgId, userId, {
+      canonicalResourceKey: 'local-app:["desktop-a","public-over-limit","binding-over-limit"]',
       target: {
         kind: "local_app",
         desktopInstallationId: "desktop-a",
@@ -13956,7 +13952,7 @@ describe("messengerService and issue follows", () => {
       },
       title: "Over pin limit",
     });
-    await expect(savedViewsSvc.update(
+    await expect(savedViewsApi.update(
       orgId,
       userId,
       overLimit.id,
@@ -13968,7 +13964,7 @@ describe("messengerService and issue follows", () => {
       memberships: await db.select().from(messengerCustomGroupEntries),
       activities: await db.select().from(activityLog),
     };
-    await expect(savedViewsSvc.keep(orgId, userId, {
+    await expect(savedViewsApi.keep(orgId, userId, {
       target: {
         kind: "local_app",
         desktopInstallationId: "desktop-a",
@@ -13986,14 +13982,14 @@ describe("messengerService and issue follows", () => {
     expect(await db.select().from(messengerCustomGroupEntries)).toEqual(overLimitKeepBaseline.memberships);
     expect(await db.select().from(activityLog)).toEqual(overLimitKeepBaseline.activities);
 
-    const unpinned = await savedViewsSvc.update(orgId, userId, localApp.id, { primaryRailPinned: false });
+    const unpinned = await savedViewsApi.update(orgId, userId, localApp.id, { primaryRailPinned: false });
     expect(unpinned.primaryRailPinnedAt).toBeNull();
     expect((await db.select().from(activityLog).where(
       eq(activityLog.entityId, localApp.id),
     )).some((event) => (
       (event.details as { primaryRailPinned?: boolean } | null)?.primaryRailPinned === false
     ))).toBe(true);
-    const remainingPins = await savedViewsSvc.list(
+    const remainingPins = await savedViewsApi.list(
       orgId,
       userId,
       { primaryRailPinned: true, limit: 100 },
@@ -14036,7 +14032,7 @@ describe("messengerService and issue follows", () => {
       { kind: "group" as const, groupId: group.id },
       { kind: "anchor" as const, anchor: { kind: "chat" as const, conversationId: randomUUID() } },
     ]) {
-      await expect(savedViewsSvc.keep(orgId, userId, {
+      await expect(savedViewsApi.keep(orgId, userId, {
         ...input,
         clientMutationId: randomUUID(),
         placement,
@@ -14047,16 +14043,16 @@ describe("messengerService and issue follows", () => {
       expect(await db.select().from(activityLog)).toEqual(baseline.activities);
     }
 
-    const first = await savedViewsSvc.keep(orgId, userId, input);
+    const first = await savedViewsApi.keep(orgId, userId, input);
     expect(first).toMatchObject({
       savedView: {
         title: "Pinned from Local Apps",
-        primaryRailPinnedAt: expect.any(Date),
+        primaryRailPinnedAt: expect.any(String),
       },
       group: null,
     });
-    await expect(savedViewsSvc.keep(orgId, userId, input)).resolves.toEqual(first);
-    expect((await savedViewsSvc.list(orgId, userId, { primaryRailPinned: true })).items)
+    await expect(savedViewsApi.keep(orgId, userId, input)).resolves.toEqual(first);
+    expect((await savedViewsApi.list(orgId, userId, { primaryRailPinned: true })).items)
       .toEqual([first.savedView]);
     expect((await db.select().from(activityLog).where(
       eq(activityLog.entityId, first.savedView.id),
@@ -14064,7 +14060,7 @@ describe("messengerService and issue follows", () => {
       (event.details as { primaryRailPinned?: boolean } | null)?.primaryRailPinned === true
     ))).toBe(true);
 
-    await expect(savedViewsSvc.keep(orgId, userId, {
+    await expect(savedViewsApi.keep(orgId, userId, {
       ...input,
       target: {
         kind: "browser",
@@ -14086,30 +14082,34 @@ describe("messengerService and issue follows", () => {
       issuePrefix: `O${orgId.replace(/-/g, "").slice(0, 6).toUpperCase()}`,
     });
     const first = await insertSavedViewFixture(orgId, userId, {
+      canonicalResourceKey: "library-file:missing/first.md",
       target: { kind: "library_file", filePath: "missing/first.md", viewInstanceId: "missing-first" },
       title: "First stale file",
     });
     const second = await insertSavedViewFixture(orgId, userId, {
+      canonicalResourceKey: "library-directory:missing/directory",
       target: { kind: "library_directory", directoryPath: "missing/directory", viewInstanceId: "missing-directory" },
       title: "Missing directory",
     });
+    const missingLibraryId = randomUUID();
     const third = await insertSavedViewFixture(orgId, userId, {
-      target: { kind: "library_entry", entryId: randomUUID(), path: "missing/entry.md", viewInstanceId: "missing-entry" },
+      canonicalResourceKey: `library-entry:${missingLibraryId}`,
+      target: { kind: "library_entry", entryId: missingLibraryId, path: "missing/entry.md", viewInstanceId: "missing-entry" },
       title: "Missing library entry",
     });
 
-    const reordered = await savedViewsSvc.reorder(orgId, userId, [third.id, first.id]);
+    const reordered = await savedViewsApi.reorder(orgId, userId, [third.id, first.id]);
     expect(reordered.items.map((view) => view.id)).toEqual([third.id, first.id, second.id]);
     expect(reordered.items.map((view) => view.sortOrder)).toEqual([0, 1, 2]);
 
     const group = await messengerSvc.createCustomGroup(orgId, userId, "Library");
     await messengerSvc.assignThreadToCustomGroup(orgId, userId, group.id, `saved-view:${first.id}`);
     expect(await db.select().from(messengerCustomGroupEntries)).toHaveLength(1);
-    const deleted = await savedViewsSvc.remove(orgId, userId, first.id);
+    const deleted = await savedViewsApi.remove(orgId, userId, first.id);
     expect(deleted.id).toBe(first.id);
     expect(await db.select().from(messengerCustomGroupEntries)).toHaveLength(0);
     expect(await db.select().from(messengerCustomGroups).where(eq(messengerCustomGroups.id, group.id))).toEqual([]);
-    await expect(savedViewsSvc.get(orgId, userId, first.id)).rejects.toMatchObject({ status: 404 });
+    await expect(savedViewsApi.get(orgId, userId, first.id)).rejects.toMatchObject({ status: 404 });
   });
 
   it("updates and restores every Library Saved View without changing instance identity", async () => {
@@ -14126,18 +14126,22 @@ describe("messengerService and issue follows", () => {
     const entryId = randomUUID();
     const cases = [
       {
+        canonicalResourceKey: `library-document:${documentId}`,
         initial: { kind: "library_document" as const, documentId, viewInstanceId: "library-document-view" },
         repeated: { kind: "library_document" as const, documentId, viewInstanceId: "library-document-view" },
       },
       {
+        canonicalResourceKey: `library-entry:${entryId}`,
         initial: { kind: "library_entry" as const, entryId, path: "docs/old-name.md", viewInstanceId: "library-entry-view" },
         repeated: { kind: "library_entry" as const, entryId, path: "docs/new-name.md", viewInstanceId: "library-entry-view" },
       },
       {
+        canonicalResourceKey: "library-file:workspace/missing.md",
         initial: { kind: "library_file" as const, filePath: "workspace/missing.md", viewInstanceId: "library-file-view" },
         repeated: { kind: "library_file" as const, filePath: "workspace/missing.md", viewInstanceId: "library-file-view" },
       },
       {
+        canonicalResourceKey: "library-directory:workspace/missing",
         initial: { kind: "library_directory" as const, directoryPath: "workspace/missing", viewInstanceId: "library-directory-view" },
         repeated: { kind: "library_directory" as const, directoryPath: "workspace/missing", viewInstanceId: "library-directory-view" },
       },
@@ -14145,12 +14149,13 @@ describe("messengerService and issue follows", () => {
 
     for (const [index, targetCase] of cases.entries()) {
       const created = await insertSavedViewFixture(orgId, userId, {
+        canonicalResourceKey: targetCase.canonicalResourceKey,
         target: targetCase.initial,
         title: `Library target ${index}`,
         subtitle: "Initial metadata",
       });
       const originalSortOrder = created.sortOrder;
-      const repeated = await savedViewsSvc.update(orgId, userId, created.id, {
+      const repeated = await savedViewsApi.update(orgId, userId, created.id, {
         target: targetCase.repeated,
         title: `Updated library target ${index}`,
         subtitle: "Updated metadata",
@@ -14166,7 +14171,7 @@ describe("messengerService and issue follows", () => {
       await db.update(messengerSavedViews)
         .set({ hiddenAt: new Date("2026-01-01T00:00:00.000Z") })
         .where(eq(messengerSavedViews.id, created.id));
-      const restored = await savedViewsSvc.update(orgId, userId, created.id, {
+      const restored = await savedViewsApi.update(orgId, userId, created.id, {
         hidden: false,
         title: `Restored library target ${index}`,
       });
@@ -14178,8 +14183,8 @@ describe("messengerService and issue follows", () => {
       });
     }
 
-    expect((await savedViewsSvc.list(orgId, userId, { visibility: "hidden" })).items).toEqual([]);
-    expect((await savedViewsSvc.list(orgId, userId)).items.map((view) => view.targetKind)).toEqual([
+    expect((await savedViewsApi.list(orgId, userId, { visibility: "hidden" })).items).toEqual([]);
+    expect((await savedViewsApi.list(orgId, userId)).items.map((view) => view.targetKind)).toEqual([
       "library_document",
       "library_entry",
       "library_file",
@@ -14198,7 +14203,7 @@ describe("messengerService and issue follows", () => {
     });
 
     const group = await messengerSvc.createCustomGroup(orgId, userId, "Concurrent Keeps");
-    const distinct = await Promise.all(Array.from({ length: 12 }, (_, index) => savedViewsSvc.keep(orgId, userId, {
+    const distinct = await Promise.all(Array.from({ length: 12 }, (_, index) => savedViewsApi.keep(orgId, userId, {
       target: { kind: "browser", tabId: `concurrent-${index}`, url: `https://example.test/${index}`, viewInstanceId: `concurrent-${index}` },
       title: `Concurrent ${index}`,
       clientMutationId: randomUUID(),
@@ -14206,7 +14211,7 @@ describe("messengerService and issue follows", () => {
     })));
     expect(new Set(distinct.map((result) => result.savedView.sortOrder)).size).toBe(12);
 
-    const sameTarget = await Promise.all(Array.from({ length: 8 }, (_, index) => savedViewsSvc.keep(orgId, userId, {
+    const sameTarget = await Promise.all(Array.from({ length: 8 }, (_, index) => savedViewsApi.keep(orgId, userId, {
       target: { kind: "browser", tabId: "same-live-tab", url: `https://example.test/same/${index}`, viewInstanceId: "same-live-tab" },
       title: `Same target ${index}`,
       clientMutationId: randomUUID(),
@@ -14231,6 +14236,7 @@ describe("messengerService and issue follows", () => {
     const orderedViews = [];
     for (const tabId of ["a", "b", "c", "d"]) {
       orderedViews.push(await insertSavedViewFixture(orgId, userId, {
+        canonicalResourceKey: `browser:${tabId}`,
         target: { kind: "browser", tabId, url: `https://example.test/${tabId}`, viewInstanceId: `ordered-${tabId}` },
         title: tabId.toUpperCase(),
       }));
@@ -14239,11 +14245,11 @@ describe("messengerService and issue follows", () => {
     await db.update(messengerSavedViews)
       .set({ hiddenAt: new Date("2026-01-01T00:00:00.000Z") })
       .where(eq(messengerSavedViews.id, b.id));
-    await savedViewsSvc.reorder(orgId, userId, [d.id, c.id, a.id]);
+    await savedViewsApi.reorder(orgId, userId, [d.id, c.id, a.id]);
     const hiddenPlacement = await db.select().from(messengerSavedViews).where(eq(messengerSavedViews.id, b.id));
     expect(hiddenPlacement[0]?.sortOrder).toBe(1);
-    await savedViewsSvc.update(orgId, userId, b.id, { hidden: false });
-    expect((await savedViewsSvc.list(orgId, userId)).items.map((view) => view.title)).toEqual(["D", "B", "C", "A"]);
+    await savedViewsApi.update(orgId, userId, b.id, { hidden: false });
+    expect((await savedViewsApi.list(orgId, userId)).items.map((view) => view.title)).toEqual(["D", "B", "C", "A"]);
 
     const group = await messengerSvc.createCustomGroupWithEntries(orgId, userId, "Saved order", null, [
       `saved-view:${a.id}`,
@@ -14263,7 +14269,7 @@ describe("messengerService and issue follows", () => {
       .from(messengerCustomGroupEntries)
       .where(eq(messengerCustomGroupEntries.threadKey, `saved-view:${b.id}`));
     expect(hiddenGroupPlacement[0]?.sortOrder).toBe(1);
-    await savedViewsSvc.update(orgId, userId, b.id, { hidden: false });
+    await savedViewsApi.update(orgId, userId, b.id, { hidden: false });
     expect((await messengerSvc.listCustomGroups(orgId, userId)).groups[0]?.entries.map((entry) => entry.item.title)).toEqual([
       "C", "B", "A",
     ]);
@@ -14300,13 +14306,14 @@ describe("messengerService and issue follows", () => {
       issuePrefix: `DA${orgId.replace(/-/g, "").slice(0, 4).toUpperCase()}`,
     });
     const savedView = await insertSavedViewFixture(orgId, userId, {
+      canonicalResourceKey: "browser:delete-assign",
       target: { kind: "browser", tabId: "delete-assign", url: "https://example.test/delete-assign", viewInstanceId: "delete-assign" },
       title: "Delete assign race",
     });
     const group = await messengerSvc.createCustomGroup(orgId, userId, "Race group");
 
     await Promise.allSettled([
-      savedViewsSvc.remove(orgId, userId, savedView.id),
+      savedViewsApi.remove(orgId, userId, savedView.id),
       messengerSvc.assignThreadToCustomGroup(orgId, userId, group.id, `saved-view:${savedView.id}`),
     ]);
 
@@ -14314,7 +14321,7 @@ describe("messengerService and issue follows", () => {
       .select()
       .from(messengerCustomGroupEntries)
       .where(eq(messengerCustomGroupEntries.threadKey, `saved-view:${savedView.id}`))).toEqual([]);
-    await expect(savedViewsSvc.get(orgId, userId, savedView.id)).rejects.toMatchObject({ status: 404 });
+    await expect(savedViewsApi.get(orgId, userId, savedView.id)).rejects.toMatchObject({ status: 404 });
   });
 
   it("serializes concurrent mixed Saved View and thread assignments into unique stable group slots", async () => {
@@ -14329,6 +14336,7 @@ describe("messengerService and issue follows", () => {
     const savedViews = [];
     for (const index of Array.from({ length: 6 }, (_, value) => value)) {
       savedViews.push(await insertSavedViewFixture(orgId, userId, {
+        canonicalResourceKey: `browser:mixed-${index}`,
         target: { kind: "browser", tabId: `mixed-${index}`, url: `https://example.test/mixed/${index}`, viewInstanceId: `mixed-${index}` },
         title: `Mixed saved ${index}`,
       }));
@@ -14376,12 +14384,16 @@ describe("messengerService and issue follows", () => {
       urlKey: deriveOrganizationUrlKey("Saved View Removal Audit Org"),
       issuePrefix: `RA${orgId.replace(/-/g, "").slice(0, 4).toUpperCase()}`,
     });
+    const groupedTargetId = randomUUID();
     const grouped = await insertSavedViewFixture(orgId, userId, {
-      target: { kind: "automation", automationId: randomUUID(), viewInstanceId: "grouped-removal" },
+      canonicalResourceKey: `automation:${groupedTargetId}`,
+      target: { kind: "automation", automationId: groupedTargetId, viewInstanceId: "grouped-removal" },
       title: "Grouped removal audit",
     });
+    const ungroupedTargetId = randomUUID();
     const ungrouped = await insertSavedViewFixture(orgId, userId, {
-      target: { kind: "automation", automationId: randomUUID(), viewInstanceId: "ungrouped-removal" },
+      canonicalResourceKey: `automation:${ungroupedTargetId}`,
+      target: { kind: "automation", automationId: ungroupedTargetId, viewInstanceId: "ungrouped-removal" },
       title: "Ungrouped no-op",
     });
     const group = await messengerSvc.createCustomGroup(orgId, userId, "Delete audit group");
@@ -14418,7 +14430,7 @@ describe("messengerService and issue follows", () => {
           }),
         }),
       ]);
-    await expect(savedViewsSvc.get(orgId, userId, grouped.id)).resolves.toMatchObject({ id: grouped.id });
+    await expect(savedViewsApi.get(orgId, userId, grouped.id)).resolves.toMatchObject({ id: grouped.id });
 
     await expect(messengerSvc.removeThreadFromCustomGroups(
       orgId,
@@ -14460,10 +14472,10 @@ describe("messengerService and issue follows", () => {
       sortOrder: index,
     })));
 
-    const first = await savedViewsSvc.list(orgId, userId);
+    const first = await savedViewsApi.list(orgId, userId);
     expect(first.items).toHaveLength(50);
     expect(first.pageInfo).toEqual({ limit: 50, offset: 0, total: 125, hasMore: true, nextOffset: 50 });
-    const second = await savedViewsSvc.list(orgId, userId, { limit: 100, offset: 50 });
+    const second = await savedViewsApi.list(orgId, userId, { limit: 100, offset: 50 });
     expect(second.items).toHaveLength(75);
     expect(second.pageInfo).toEqual({ limit: 100, offset: 50, total: 125, hasMore: false, nextOffset: null });
   });
@@ -14477,18 +14489,19 @@ describe("messengerService and issue follows", () => {
       urlKey: deriveOrganizationUrlKey("Saved View Validation Org"),
       issuePrefix: `N${orgId.replace(/-/g, "").slice(0, 6).toUpperCase()}`,
     });
-    await expect(savedViewsSvc.get(orgId, userId, "not-a-uuid")).rejects.toMatchObject({ status: 400 });
+    await expect(savedViewsApi.get(orgId, userId, "not-a-uuid")).rejects.toMatchObject({ status: 400 });
     await expect(messengerSvc.assignThreadToCustomGroup(orgId, userId, randomUUID(), "saved-view:not-a-uuid"))
       .rejects.toMatchObject({ status: 400 });
     await expect(messengerSvc.reorderCustomGroupEntries(orgId, userId, randomUUID(), ["chat:duplicate", "chat:duplicate"]))
       .rejects.toMatchObject({ status: 400 });
-    await expect(savedViewsSvc.keep(orgId, userId, {
+    await expect(savedViewsApi.keep(orgId, userId, {
       target: { kind: "library_file", filePath: "/absolute/path.md", viewInstanceId: "invalid-path" },
       title: "Invalid",
       clientMutationId: randomUUID(),
       placement: { kind: "group", groupId: randomUUID() },
     })).rejects.toMatchObject({ status: 400 });
     const root = await insertSavedViewFixture(orgId, userId, {
+      canonicalResourceKey: "library-directory:",
       target: { kind: "library_directory", directoryPath: "", viewInstanceId: "library-root" },
       title: "Library root",
     });
@@ -14505,6 +14518,7 @@ describe("messengerService and issue follows", () => {
       issuePrefix: `T${orgId.replace(/-/g, "").slice(0, 6).toUpperCase()}`,
     });
     const existing = await insertSavedViewFixture(orgId, userId, {
+      canonicalResourceKey: "browser:atomic-existing",
       target: { kind: "browser", tabId: "atomic-existing", url: "https://example.test/existing", viewInstanceId: "atomic-existing" },
       title: "Existing",
     });
@@ -14526,13 +14540,13 @@ describe("messengerService and issue follows", () => {
       for each row execute function fail_saved_view_activity_for_test();
     `));
     try {
-      await expect(savedViewsSvc.keep(orgId, userId, {
+      await expect(savedViewsApi.keep(orgId, userId, {
         target: { kind: "browser", tabId: "atomic-new", url: "https://example.test/new", viewInstanceId: "atomic-new" },
         title: "Must roll back",
         clientMutationId: randomUUID(),
         placement: { kind: "group", groupId: group.id },
       })).rejects.toThrow();
-      expect((await savedViewsSvc.list(orgId, userId, { visibility: "all" })).pageInfo.total).toBe(1);
+      expect((await savedViewsApi.list(orgId, userId, { visibility: "all" })).pageInfo.total).toBe(1);
 
       await expect(messengerSvc.assignThreadToCustomGroup(
         orgId,
