@@ -59005,7 +59005,36 @@
     "excluded_retained_electron_shell_source_files": 116,
     "reason": "Unknown/unclassified Node surfaces or any remaining backend Node source block a full Rust-backend completion claim. Electron shell source is inventoried as an explicit retained exception. Structural inventory is not semantic acceptance."
   },
-  "reviewed_node_changes": [],
+  "reviewed_node_changes": [
+    {
+      "path": "server/src/routes/orgs.ts",
+      "change_kind": "modified_node_compatibility",
+      "node_role": "transport_adapter",
+      "rust_authority": "native/crates/server-foundation/src/organization_catalog_reads.rs, native/crates/server-foundation/src/public_ingress/organization_reads.rs, native/crates/d1-persistence/src/organization_reads.rs",
+      "scope": "Route organization detail GET and HEAD through the existing signed Rust catalog when the Rust public listener is disabled.",
+      "compatibility_boundary": "Express keeps its existing organization access check and response transport in ingress-off deployments. The selected organization detail query and projection are Rust-owned. The native public listener continues to serve the route directly when required.",
+      "retirement_criterion": "Remove the Express detail adapter when supported deployments use the native public organization detail route.",
+      "reviewer": "/root/execution",
+      "review_reference": "Independent source-stage accept of 1dca21b7298c3438fed56efeb7ef7a4417e33454 on 2026-12-03; installed route observations in /private/tmp/rudder-orgdetail-stage.B5hioqwr.",
+      "review_status": "reviewed",
+      "base_sha256": "2228a0d20dbacb517b0a1f9cbf4f034ba42654da5c24c7b6bb469e3b500a60de",
+      "head_sha256": "87f3dad28547f6c69c105941afd58c5813273edd345605ba503aa55fca6c7ec9"
+    },
+    {
+      "path": "server/src/services/organization-catalog-read-bridge.ts",
+      "change_kind": "modified_node_compatibility",
+      "node_role": "transport_adapter",
+      "rust_authority": "native/crates/server-foundation/src/organization_catalog_reads.rs, native/crates/d1-persistence/src/organization_catalog_reads.rs",
+      "scope": "Send organization detail through the existing organization-scoped signed catalog bridge.",
+      "compatibility_boundary": "The detail operation passes the existing signed organization, actor and body context without the database timezone lookup used by the other catalog readers. The Rust result is forwarded without a Node projection.",
+      "retirement_criterion": "Remove the detail transport once all supported callers use the native public route. Existing resource and intelligence profile transports retain their own retirement boundary.",
+      "reviewer": "/root/execution",
+      "review_reference": "Independent source-stage accept of 1dca21b7298c3438fed56efeb7ef7a4417e33454 on 2026-12-03; installed route observations in /private/tmp/rudder-orgdetail-stage.B5hioqwr.",
+      "review_status": "reviewed",
+      "base_sha256": "296d63bfe81a137878769efa751cf6e0de5fae88a183235f7c6c5075aa410720",
+      "head_sha256": "022596686544d4c629a7d073621a6e1b4384a9b26af0346706d8b0ffaff1227d"
+    }
+  ],
   "reviewed_legacy_fence_changes": [],
   "reviewed_transport_admissions": [
     {
