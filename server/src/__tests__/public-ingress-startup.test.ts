@@ -3,15 +3,22 @@ import os from "node:os";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { RudderAppHandle } from "../app.js";
 import { selectAvailablePort } from "../bootstrap/port-selection.js";
-import { assertPublicIngressExposure, preparePublicIngressStartup } from "../bootstrap/public-ingress-startup.js";
+import { preparePublicIngressStartup, resolvePublicIngressBindHost } from "../bootstrap/public-ingress-startup.js";
 import type { Config } from "../config.js";
 
+const { lookup } = vi.hoisted(() => ({
+  lookup: vi.fn<(hostname: string) => Promise<{ address: string; family: number }>>(),
+}));
+vi.mock("node:dns/promises", () => ({ lookup }));
 vi.mock("../bootstrap/port-selection.js", () => ({ selectAvailablePort: vi.fn() }));
 const config = (overrides: Partial<Config> = {}) => ({
   host: "127.0.0.1", deploymentMode: "local_trusted", deploymentExposure: "private", allowedHostnames: [], rustPublicIngressMode: "required",
   storageProvider: "local_disk", storageLocalDiskBaseDir: "/tmp/rudder-test-storage", ...overrides,
 }) as Config;
-beforeEach(() => vi.mocked(selectAvailablePort).mockReset());
+beforeEach(() => {
+  lookup.mockReset();
+  vi.mocked(selectAvailablePort).mockReset();
+});
 afterEach(() => vi.unstubAllEnvs());
 
 describe("explicit public ingress startup", () => {
@@ -66,14 +73,36 @@ describe("explicit public ingress startup", () => {
     });
   });
 
-  it("rejects implicit Board exposure and nonnumeric topology before resource acquisition", () => {
-    expect(() => assertPublicIngressExposure(config({ host: "0.0.0.0" }), false)).toThrow("implicit local Board");
-    expect(() => assertPublicIngressExposure(config({ host: "localhost" }), false)).toThrow("numeric listener");
-    expect(() => assertPublicIngressExposure(config(), false, "desktop")).toThrow("Desktop account authentication");
+  it("checks the local implicit bind and Desktop account before resource acquisition", async () => {
+    await expect(resolvePublicIngressBindHost(config({ host: "0.0.0.0" }), false)).rejects.toThrow("loopback listener");
+    await expect(resolvePublicIngressBindHost(config({ host: "board.example.test" }), false)).rejects.toThrow("loopback listener");
+    expect(lookup).not.toHaveBeenCalled();
+    await expect(resolvePublicIngressBindHost(config(), false, "desktop")).rejects.toThrow("Desktop account authentication");
     vi.stubEnv("RUDDER_DESKTOP_SMOKE_LOCAL_IMPLICIT_AUTH", "1");
-    expect(() => assertPublicIngressExposure(config(), false, "desktop")).not.toThrow();
-    expect(() => assertPublicIngressExposure(config({ host: "::1" }), false)).not.toThrow();
-    expect(() => assertPublicIngressExposure(config({ host: "0.0.0.0", deploymentMode: "authenticated" }), false)).not.toThrow();
+    await expect(resolvePublicIngressBindHost(config(), false, "desktop")).resolves.toBe("127.0.0.1");
+    await expect(resolvePublicIngressBindHost(config({ host: "::1" }), false)).resolves.toBe("::1");
+    await expect(resolvePublicIngressBindHost(config({ host: "0.0.0.0", deploymentMode: "authenticated" }), false)).resolves.toBe("0.0.0.0");
+  });
+
+  it("pins an allowed hostname to its resolved address while preserving the public URL and Host gate", async () => {
+    vi.mocked(selectAvailablePort).mockResolvedValue(3101);
+    lookup.mockResolvedValueOnce({ address: "::1", family: 6 });
+    const loopback = await preparePublicIngressStartup(config({ host: "localhost" }), 3100);
+    expect(loopback.appOptions.rustPublicIngress).toMatchObject({ listenAddr: "[::1]:3100", nodeUpstream: "http://127.0.0.1:3101" });
+    expect(loopback.publicApiUrl).toBe("http://localhost:3100");
+    lookup.mockResolvedValueOnce({ address: "192.0.2.6", family: 4 });
+    await expect(resolvePublicIngressBindHost(config({ host: "localhost" }), false)).rejects.toThrow("loopback listener");
+
+    vi.stubEnv("BETTER_AUTH_SECRET", "synthetic-test-server-secret");
+    lookup.mockResolvedValueOnce({ address: "192.0.2.6", family: 4 });
+    const host = "board.example.test";
+    const authenticated = await preparePublicIngressStartup(config({ host, deploymentMode: "authenticated" }), 3100);
+    expect(authenticated.publicApiUrl).toBe("http://board.example.test:3100");
+    expect(authenticated.appOptions.rustPublicIngress).toMatchObject({
+      listenAddr: "192.0.2.6:3100",
+      identityAuth: { localImplicitEnabled: false },
+      privateHostGate: { enabled: true, bindHost: host },
+    });
   });
 
   it("separates private ports and authorization keys while preserving an explicit actor signer", async () => {

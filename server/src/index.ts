@@ -35,8 +35,8 @@ import {
   type LocalAccountAuthOptions,
 } from "./bootstrap/auth-runtime.js";
 import { selectAvailablePort } from "./bootstrap/port-selection.js";
-import { assertPublicIngressExposure, preparePublicIngressStartup } from "./bootstrap/public-ingress-startup.js";
-import { loadConfig, type Config } from "./config.js";
+import { preparePublicIngressStartup, resolvePublicIngressBindHost } from "./bootstrap/public-ingress-startup.js";
+import { loadConfig, resolveRustPublicIngressMode, type Config } from "./config.js";
 import { runScheduledDatabaseBackupOnce } from "./database-backup-scheduler.js";
 import {
   reconcileOrganizationStorageRoots,
@@ -291,19 +291,26 @@ export async function startManagedLocalServer(
         const runtimeOwnerKind = probe.health.runtimeOwnerKind ?? probe.descriptor.ownerKind;
         const shouldTakeOverForOwner = preferredOwner && runtimeOwnerKind !== options.ownerKind;
         const shouldTakeOverForVersion = !probe.versionMatches && takeoverOnVersionMismatch;
-        let shouldTakeOverForNativeIngress = false;
-        if (process.env.RUDDER_RUST_PUBLIC_INGRESS_MODE?.trim() === "required") {
+        if (!shouldTakeOverForOwner && !shouldTakeOverForVersion && resolveRustPublicIngressMode() === "required") {
+          const requireNativeChat = process.env.RUDDER_RUST_PUBLIC_INGRESS_MODE?.trim() === "required";
+          const route = requireNativeChat ? "/api/native-chat/capabilities" : "/healthz";
+          let hasRequiredIngress = false;
           try {
-            const response = await fetch(new URL("/api/native-chat/capabilities", probe.descriptor.apiUrl), {
+            const response = await fetch(new URL(route, probe.descriptor.apiUrl), {
               signal: AbortSignal.timeout(2_000), redirect: "error",
             });
-            const capabilities = response.ok ? await response.json() as Record<string, unknown> : null;
-            shouldTakeOverForNativeIngress = capabilities?.executionAuthority !== "native_rust" || capabilities?.firstSend !== true;
+            const receipt = response.ok ? await response.json() as Record<string, unknown> : null;
+            hasRequiredIngress = requireNativeChat
+              ? receipt?.executionAuthority === "native_rust" && receipt?.firstSend === true
+              : receipt?.schema === "rudder.native.server.health.v1" && receipt?.component === "server-foundation"
+                && receipt?.status === "ok";
           } catch {
-            shouldTakeOverForNativeIngress = true;
+            // No suitable receipt means this process cannot safely attach.
           }
-          if (shouldTakeOverForNativeIngress && !shouldTakeOverForOwner && !shouldTakeOverForVersion) {
-            throw new Error("The existing local runtime does not provide Rust Native Chat. Stop that runtime, then reopen Desktop to enable native conversations.");
+          if (!hasRequiredIngress) {
+            throw new Error(requireNativeChat
+              ? "The existing local runtime does not provide Rust Native Chat. Stop that runtime, then reopen Desktop to enable native conversations."
+              : "The existing local runtime does not provide Rust public ingress. Stop that runtime before starting Rudder with the new default.");
           }
         }
         if (shouldTakeOverForOwner || shouldTakeOverForVersion) {
@@ -419,7 +426,7 @@ async function startServerRuntime(
     process.env.RUDDER_RUNTIME_OWNER_KIND = runtimeOwnerKind;
   }
   const config = mergeRuntimeConfig(loadConfig(), options.runtimeOverrides);
-  assertPublicIngressExposure(config, Boolean(options.localAccountAuth), runtimeOwnerKind);
+  const publicBindHost = await resolvePublicIngressBindHost(config, Boolean(options.localAccountAuth), runtimeOwnerKind);
   if (process.env.RUDDER_SECRETS_PROVIDER === undefined) {
     process.env.RUDDER_SECRETS_PROVIDER = config.secretsProvider;
   }
@@ -839,7 +846,7 @@ async function startServerRuntime(
     ensureLocalTrustedBoardPrincipal: () => ensureLocalTrustedBoardPrincipal(db as any),
   });
   
-  const listenPort = await selectAvailablePort(config.port, config.host);
+  const listenPort = await selectAvailablePort(config.port, publicBindHost);
   const nativeChatOrigin = config.authPublicBaseUrl && (browserSessionAuth || options.localAccountAuth)
     ? new URL(config.authPublicBaseUrl).origin
     : `http://${config.host === "0.0.0.0" || config.host === "::" ? "localhost" : config.host.includes(":") ? `[${config.host}]` : config.host}:${listenPort}`;
@@ -878,6 +885,7 @@ async function startServerRuntime(
       : undefined,
     nativeChatHost,
     browserSessionAuth,
+    publicBindHost,
   );
   const uiMode = config.uiDevMiddleware ? "vite-dev" : config.serveUi ? "static" : "none";
   const storageService = createStorageServiceFromConfig(config);
