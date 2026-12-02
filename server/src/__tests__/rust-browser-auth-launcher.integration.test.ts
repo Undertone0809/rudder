@@ -224,7 +224,8 @@ describe("constructed issuer through the real Rust application launcher", () => 
     const instanceRoot = path.join(root, "instance");
     const workspaceHome = path.join(root, "workspace");
     const operatorHome = path.join(root, "operator");
-    await Promise.all([instanceRoot, workspaceHome, operatorHome].map((directory) =>
+    const executableSearchPath = path.join(root, "provider-bin");
+    await Promise.all([instanceRoot, workspaceHome, operatorHome, executableSearchPath].map((directory) =>
       mkdir(directory, { recursive: true }),
     ));
     return {
@@ -234,7 +235,7 @@ describe("constructed issuer through the real Rust application launcher", () => 
       operatorHome,
       // Native recovery is available without an installed provider. Keep the
       // test installation isolated and make provider discovery explicitly empty.
-      executableSearchPath: "",
+      executableSearchPath,
       friendlyWorkspaceHome: false,
       deploymentMode: "authenticated",
       deploymentExposure: "private",

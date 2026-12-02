@@ -358,7 +358,7 @@ fn read_visual(
     }
     let current_path = std::fs::canonicalize(&path).map_err(|_| "path_escape")?;
     let current = std::fs::metadata(&current_path).map_err(|_| "path_escape")?;
-    if !current_path.starts_with(root) {
+    if !current_path.starts_with(root) || !current.is_file() {
         return Err("path_escape");
     }
     #[cfg(unix)]

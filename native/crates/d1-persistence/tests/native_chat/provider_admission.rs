@@ -914,6 +914,7 @@ async fn set_pi_candidate(pool: &PgPool, rows: &RunRows, checkpoint: Value, phas
     tx.commit().await.expect("commit Pi selector fixture");
 }
 
+#[track_caller]
 fn assert_conflict<T>(result: Result<T, Error>) {
     assert!(
         matches!(result, Err(Error::Http(409, _))),
@@ -1479,28 +1480,40 @@ async fn pi_resume_rejects_missing_foreign_and_malformed_session_checkpoint_cand
     );
     assert_conflict(execute_native(&database.pool, &actor, ORG, &rejected, &host.context).await);
     assert_eq!(row_counts(&database.pool, &target_chat).await, before);
+}
 
+#[tokio::test(flavor = "multi_thread")]
+async fn unknown_process_registry_runtime_rejects_malformed_command_before_admission() {
+    let database = Database::start().await;
+    prepare(&database).await;
+    let host = ProviderHost::new();
+    let actor = verified_actor(USER, "provider-unknown-process-command");
     let unknown_runtime_chat = unique_id("unknown-runtime-chat");
     seed_chat(&database.pool, &unknown_runtime_chat).await;
     sqlx::query(
-        "UPDATE agents SET agent_runtime_type='unknown_local', agent_runtime_config='{}'::jsonb
+        "UPDATE agents SET agent_runtime_type='unknown_local', agent_runtime_config=$3,
+           workspace_key='provider-admission-ceo'
          WHERE org_id=$1::uuid AND id=$2::uuid",
     )
     .bind(ORG)
     .bind(CEO)
+    .bind(json!({"command": false}))
     .execute(&database.pool)
     .await
-    .expect("select unsupported runtime for negative admission");
+    .expect("configure malformed fallback Process command");
     let before_unknown = row_counts(&database.pool, &unknown_runtime_chat).await;
-    assert_conflict(
-        execute_native(
-            &database.pool,
-            &actor,
-            ORG,
-            &request(&unknown_runtime_chat, "unknown-provider", "must not admit"),
-            &host.context,
-        )
-        .await,
+    let result = execute_native(
+        &database.pool,
+        &actor,
+        ORG,
+        &request(&unknown_runtime_chat, "unknown-provider", "must not admit"),
+        &host.context,
+    )
+    .await;
+    assert!(
+        matches!(result, Err(Error::Http(409, ref error))
+            if error == "Native Codex Chat configuration is invalid: Process adapter command must be a string"),
+        "expected malformed Process command rejection, got {result:?}"
     );
     assert_eq!(
         row_counts(&database.pool, &unknown_runtime_chat).await,

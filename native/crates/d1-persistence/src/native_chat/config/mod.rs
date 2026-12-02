@@ -86,7 +86,16 @@ pub(crate) async fn resolve_model_attempt_config(
 ) -> std::result::Result<Option<ResolvedCodexConfig>, Error> {
     use sqlx::Row;
     let row = sqlx::query("SELECT a.agent_runtime_type,a.agent_runtime_config,c.model_override FROM chat_conversations c JOIN agents a ON a.org_id=c.org_id AND a.id=COALESCE(c.preferred_agent_id,c.routed_agent_id) WHERE c.org_id=$1::uuid AND c.id=$2::uuid FOR UPDATE OF c FOR SHARE OF a NOWAIT")
-        .bind(organization_id).bind(conversation_id).fetch_optional(&mut **tx).await?
+        .bind(organization_id)
+        .bind(conversation_id)
+        .fetch_optional(&mut **tx)
+        .await
+        .map_err(|error| match error {
+            sqlx::Error::Database(ref database) if database.code().as_deref() == Some("55P03") => {
+                super::http(409, "Native Chat Agent is being changed or removed")
+            }
+            other => other.into(),
+        })?
         .ok_or_else(|| invalid("selected Agent is unavailable"))?;
     let runtime: String = row.try_get("agent_runtime_type")?;
     let mut raw: serde_json::Value = row.try_get("agent_runtime_config")?;
