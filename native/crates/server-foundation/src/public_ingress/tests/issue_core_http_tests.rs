@@ -635,6 +635,12 @@ async fn public_issue_reads_and_agent_board_checkout_use_rust_without_node_fallb
             database_url: Some(database_url),
             actor_envelope_key: Some(SigningKey::new(ACTOR_ENVELOPE_KEY).unwrap()),
             workers: 1,
+            issue_asset_storage: Some(crate::IssueAssetStorageConfig::LocalDisk {
+                local_disk_base_dir: asset_storage_directory
+                    .path()
+                    .to_string_lossy()
+                    .into_owned(),
+            }),
             ..crate::ServerConfig::default()
         })
         .unwrap(),
@@ -645,17 +651,6 @@ async fn public_issue_reads_and_agent_board_checkout_use_rust_without_node_fallb
         "native-issue-core-http-forwarding-key",
     )
     .unwrap();
-    ingress.issue_asset_storage = Some(
-        crate::issue_asset_storage::NativeIssueAssetStorage::from_config(
-            crate::issue_asset_storage::IssueAssetStorageConfig::LocalDisk {
-                local_disk_base_dir: asset_storage_directory
-                    .path()
-                    .to_string_lossy()
-                    .into_owned(),
-            },
-        )
-        .unwrap(),
-    );
     ingress.deployment_mode = "local_trusted".to_owned();
     ingress.identity_auth = Some(
         crate::public_ingress_config::NativeIdentityAuthConfig::new(

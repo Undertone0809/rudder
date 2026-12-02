@@ -14,10 +14,16 @@ const config = (overrides: Partial<Config> = {}) => ({
 beforeEach(() => vi.mocked(selectAvailablePort).mockReset());
 afterEach(() => vi.unstubAllEnvs());
 
+const localAssetStorage = {
+  provider: "local_disk",
+  localDiskBaseDir: "/tmp/rudder-test-storage",
+};
+
 describe("explicit public ingress startup", () => {
   it("keeps the ordinary listener and app options when off", async () => {
     const ingress = await preparePublicIngressStartup(config({ host: "0.0.0.0", rustPublicIngressMode: "off" }), 3100);
-    expect(ingress).toMatchObject({ nodeListenHost: "0.0.0.0", nodeListenPort: 3100, publicApiUrl: "http://localhost:3100", appOptions: {} });
+    expect(ingress).toMatchObject({ nodeListenHost: "0.0.0.0", nodeListenPort: 3100, publicApiUrl: "http://localhost:3100" });
+    expect(ingress.appOptions).toEqual({ rustIssueAssetStorage: localAssetStorage });
     expect(selectAvailablePort).not.toHaveBeenCalled();
     const ready = vi.fn();
     const reject = vi.fn();
@@ -26,13 +32,10 @@ describe("explicit public ingress startup", () => {
     expect(reject).not.toHaveBeenCalled();
   });
 
-  it("passes the configured Issue asset provider to Rust public ingress", async () => {
+  it("passes the configured Issue asset provider to Foundation in both ingress modes", async () => {
     vi.mocked(selectAvailablePort).mockResolvedValue(3101);
     const localIngress = await preparePublicIngressStartup(config(), 3100);
-    expect(localIngress.appOptions.rustPublicIngress?.issueAssetStorage).toEqual({
-      provider: "local_disk",
-      localDiskBaseDir: "/tmp/rudder-test-storage",
-    });
+    expect(localIngress.appOptions.rustIssueAssetStorage).toEqual(localAssetStorage);
 
     const s3Ingress = await preparePublicIngressStartup(config({
       storageProvider: "s3",
@@ -42,7 +45,7 @@ describe("explicit public ingress startup", () => {
       storageS3Prefix: "rudder-assets",
       storageS3ForcePathStyle: true,
     }), 3100);
-    expect(s3Ingress.appOptions.rustPublicIngress?.issueAssetStorage).toEqual({
+    expect(s3Ingress.appOptions.rustIssueAssetStorage).toEqual({
       provider: "s3",
       bucket: "rudder-test",
       region: "us-east-2",
@@ -62,7 +65,7 @@ describe("explicit public ingress startup", () => {
     expect(ingress).toMatchObject({
       nodeListenHost: "127.0.0.1",
       nodeListenPort: 3100,
-      appOptions: {},
+      appOptions: { rustIssueAssetStorage: localAssetStorage },
     });
   });
 
@@ -102,7 +105,7 @@ describe("explicit public ingress startup", () => {
     const ingress = await preparePublicIngressStartup(config(), 3100, undefined, undefined, undefined, undefined, descriptor);
     expect(ingress.appOptions.rustPublicIngress?.browserSessionAuth).toBe(descriptor);
     const disabled = await preparePublicIngressStartup(config({ rustPublicIngressMode: "off" }), 3100, undefined, undefined, undefined, undefined, descriptor);
-    expect(disabled.appOptions).toEqual({});
+    expect(disabled.appOptions).toEqual({ rustIssueAssetStorage: localAssetStorage });
   });
 
   it("uses the constructed issuer for both Rust resolvers and rejects conflicting local handoffs", async () => {

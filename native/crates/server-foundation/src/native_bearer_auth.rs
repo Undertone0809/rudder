@@ -448,25 +448,44 @@ pub(super) async fn revalidate_native_agent_jwt_in_snapshot(
     identity: &NativeAgentJwtIdentity,
     requested_org_id: Option<&str>,
 ) -> Result<NativeBearerAccess, sqlx::Error> {
+    revalidate_agent_claims_in_snapshot(
+        connection,
+        &identity.agent_id,
+        &identity.org_id,
+        identity.expires_at,
+        requested_org_id,
+    )
+    .await
+}
+
+/// Recheck Agent identity established by either a native JWT verifier or a
+/// signed private adapter, using the transaction's current organization state.
+pub(super) async fn revalidate_agent_claims_in_snapshot(
+    connection: &mut PgConnection,
+    agent_id: &str,
+    organization_id: &str,
+    expires_at: f64,
+    requested_org_id: Option<&str>,
+) -> Result<NativeBearerAccess, sqlx::Error> {
     // Long-lived AgentCore mutations may wait on organization fences after
     // signature verification; expiry must still be current when that lock wait
     // ends, using the existing Node-compatible exp < now boundary.
-    if identity.expires_at < crate::unix_time_seconds() as f64 {
+    if expires_at < crate::unix_time_seconds() as f64 {
         return Ok(NativeBearerAccess::Unauthorized);
     }
     let agent = sqlx::query_as::<_, (String, String)>(
         "SELECT org_id::text, status FROM agents WHERE id = $1::uuid LIMIT 1",
     )
-    .bind(&identity.agent_id)
+    .bind(agent_id)
     .fetch_optional(&mut *connection)
     .await?;
     let Some((agent_org_id, status)) = agent else {
         return Ok(NativeBearerAccess::Unauthorized);
     };
-    if agent_org_id != identity.org_id || status == "terminated" || status == "pending_approval" {
+    if agent_org_id != organization_id || status == "terminated" || status == "pending_approval" {
         return Ok(NativeBearerAccess::Unauthorized);
     }
-    if requested_org_id.is_some_and(|org_id| org_id != identity.org_id) {
+    if requested_org_id.is_some_and(|org_id| org_id != organization_id) {
         return Ok(NativeBearerAccess::Forbidden);
     }
     Ok(NativeBearerAccess::Authorized)

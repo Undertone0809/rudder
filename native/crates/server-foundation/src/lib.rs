@@ -88,7 +88,9 @@ use public_ingress_config::NativeSessionAuthKind;
 mod goal_run_worker;
 pub mod native_chat_worker;
 
+mod asset_content;
 mod issue_asset_storage;
+pub use issue_asset_storage::IssueAssetStorageConfig;
 mod native_chat_startup;
 #[cfg(all(test, unix))]
 #[allow(unused_imports)]
@@ -185,6 +187,7 @@ const MAX_QUEUE_DEPTH: usize = 1024;
 const MAX_DATABASE_CONNECTIONS: u32 = 64;
 const MAX_WORKERS: usize = 32;
 const READ_ONLY_AUTHORITIES: &[&str] = &[
+    "asset_content",
     "workspace_backup_list",
     "workspace_backup_files_list",
     "workspace_backup_file_read",
@@ -652,6 +655,7 @@ pub struct ServerConfig {
     pub database_url: Option<String>,
     pub database_required: bool,
     pub actor_envelope_key: Option<SigningKey>,
+    pub issue_asset_storage: Option<IssueAssetStorageConfig>,
     pub workers: usize,
 }
 
@@ -670,6 +674,7 @@ impl Default for ServerConfig {
             database_url: None,
             database_required: false,
             actor_envelope_key: None,
+            issue_asset_storage: None,
             workers: DEFAULT_WORKERS,
         }
     }
@@ -751,6 +756,26 @@ impl ServerConfig {
                 SigningKey::new(value.as_bytes()).map_err(|_| {
                     ConfigError::invalid("RUDDER_NATIVE_ACTOR_ENVELOPE_KEY", "non-empty UTF-8 text")
                 })
+            })
+            .transpose()?;
+        // The private spelling lets an older Foundation keep starting with public ingress off.
+        let asset_storage_env = "RUDDER_NATIVE_ISSUE_ASSET_STORAGE_CONFIG";
+        let private_storage_env = "RUDDER_NATIVE_PRIVATE_ASSET_STORAGE_CONFIG";
+        let public_storage = optional_env(asset_storage_env)?;
+        let private_storage = optional_env(private_storage_env)?;
+        if public_storage.is_some() && private_storage.is_some() {
+            return Err(ConfigError::invalid(
+                asset_storage_env,
+                "configure asset storage once",
+            ));
+        }
+        let storage = public_storage
+            .map(|raw| (asset_storage_env, raw))
+            .or_else(|| private_storage.map(|raw| (private_storage_env, raw)));
+        config.issue_asset_storage = storage
+            .map(|(key, raw)| {
+                serde_json::from_str(&raw)
+                    .map_err(|_| ConfigError::invalid(key, "invalid storage configuration JSON"))
             })
             .transpose()?;
         config.validate()?;
@@ -1013,6 +1038,7 @@ enum DatabaseState {
 struct AppState {
     config: Arc<ServerConfig>,
     database: DatabaseState,
+    issue_asset_storage: Option<Arc<issue_asset_storage::NativeIssueAssetStorage>>,
     session_revocation: NativeSessionRevocationRegistry,
     d1_mutations: Option<MutationStore>,
     native_chat_worker: Option<native_chat_worker::Supervisor>,
@@ -1170,6 +1196,17 @@ impl Drop for RequestPermit {
 impl AppState {
     fn new(config: ServerConfig) -> Result<Self, ConfigError> {
         config.validate()?;
+        let issue_asset_storage = config
+            .issue_asset_storage
+            .clone()
+            .map(issue_asset_storage::NativeIssueAssetStorage::from_config)
+            .transpose()
+            .map_err(|_| {
+                ConfigError::invalid(
+                    "RUDDER_NATIVE_ISSUE_ASSET_STORAGE_CONFIG",
+                    "invalid storage provider settings",
+                )
+            })?;
         let database = match config.database_url.as_deref() {
             Some(url) => {
                 let pool = PgPoolOptions::new()
@@ -1201,6 +1238,7 @@ impl AppState {
             actor_envelope_replay: Arc::new(Mutex::new(NonceReplayGuard::new())),
             config: Arc::new(config),
             database,
+            issue_asset_storage,
             session_revocation: NativeSessionRevocationRegistry::default(),
             d1_mutations,
             native_chat_worker,
@@ -3009,6 +3047,10 @@ impl ServerRuntime {
                 .route("/healthz", web::get().to(health))
                 .route("/readyz", web::get().to(readiness))
                 .route("/v1/capabilities", web::get().to(capabilities))
+                .route(
+                    "/internal/asset-content",
+                    web::post().to(asset_content::private_asset_content),
+                )
                 .service(
                     web::resource("/internal/run-workspace-ordinary-update")
                         .app_data(web::PayloadConfig::new(80 * 1024 * 1024))

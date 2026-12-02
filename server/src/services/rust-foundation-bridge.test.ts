@@ -11,6 +11,7 @@ import {
   createRustActorEnvelope,
   createRustFoundationBridge,
   type RustFoundationBridge,
+  type RustFoundationBridgeOptions,
   type RustPublicIngressOptions,
 } from "./rust-foundation-bridge.js";
 
@@ -243,6 +244,7 @@ function createBridge(
     organizationBrandingMode?: "off" | "shadow" | "required";
     projectGoalSetMode?: "off" | "shadow" | "required";
     publicIngress?: RustPublicIngressOptions;
+    issueAssetStorage?: RustFoundationBridgeOptions["issueAssetStorage"];
     requestTimeoutMs?: number;
     workspaceBackupListTimeoutMs?: number;
   } = {},
@@ -257,6 +259,7 @@ function createBridge(
     requestTimeoutMs: options.requestTimeoutMs ?? 25,
     workspaceBackupListTimeoutMs: options.workspaceBackupListTimeoutMs,
     publicIngress: options.publicIngress,
+    issueAssetStorage: options.issueAssetStorage,
   });
   activeBridges.add(bridge);
   return bridge;
@@ -569,12 +572,9 @@ describe("rust foundation bridge lifecycle", () => {
         secureCookie: true,
         assertionKey: "0123456789abcdef0123456789abcdef",
       },
-      issueAssetStorage: {
-        provider: "local_disk" as const,
-        localDiskBaseDir: "/tmp/rudder-issue-assets",
-      },
     };
-    const bridge = createBridge(fixture, { mode: "off", publicIngress });
+    const issueAssetStorage = { provider: "local_disk" as const, localDiskBaseDir: "/tmp/rudder-issue-assets" };
+    const bridge = createBridge(fixture, { mode: "off", publicIngress, issueAssetStorage });
     expect(bridge.requiresStartup).toBe(true);
     await bridge.start();
     expect(bridge.publicIngressBaseUrl).toMatch(/^http:\/\/127\.0\.0\.1:\d+$/);
@@ -589,7 +589,7 @@ describe("rust foundation bridge lifecycle", () => {
       RUDDER_NATIVE_SESSION_AUTH_SECRET: publicIngress.sessionAuth.secret,
       RUDDER_NATIVE_SESSION_COOKIE_SECURE: "true",
       RUDDER_NATIVE_SESSION_ASSERTION_KEY: publicIngress.sessionAuth.assertionKey,
-      RUDDER_NATIVE_ISSUE_ASSET_STORAGE_CONFIG: JSON.stringify(publicIngress.issueAssetStorage),
+      RUDDER_NATIVE_ISSUE_ASSET_STORAGE_CONFIG: JSON.stringify(issueAssetStorage),
     });
     await bridge.close();
     expect(bridge.publicIngressBaseUrl).toBeNull();

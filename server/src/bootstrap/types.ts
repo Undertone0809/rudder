@@ -11,6 +11,7 @@ import type { LocalAccountExchangePolicy } from "../services/local-account-auth.
 import type { LocalAccountSessionRevocation } from "../services/local-account-session-revocation.js";
 import type { McpDeploymentAllowlists } from "../services/mcp/security-policy.js";
 import type { RustFoundationMode, RustPublicIngressOptions } from "../services/rust-foundation-bridge.js";
+import type { RustIssueAssetStorage } from "../services/rust-public-ingress-config.js";
 import type { StorageService } from "../storage/types.js";
 
 export type UiMode = "none" | "static" | "vite-dev";
@@ -62,6 +63,7 @@ export interface RudderAppOptions {
   rustProjectGoalSetMode?: RustFoundationMode;
   rustFoundationBinaryPath?: string;
   rustFoundationActorEnvelopeKey?: string;
+  rustIssueAssetStorage?: RustIssueAssetStorage;
   /** Explicit private authorization adapter for the public Actix ingress. */
   rustPublicIngressAuthKey?: string;
   rustPublicIngress?: RustPublicIngressOptions;

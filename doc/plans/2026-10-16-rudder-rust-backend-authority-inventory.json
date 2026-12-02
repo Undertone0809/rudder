@@ -4340,7 +4340,7 @@
     },
     {
       "path": "server/src/bootstrap/create-http-app.ts",
-      "sha256": "06ab8d223e65b879ea8d8d8b224f0880ef059b0377f285d3e68c369cf6981afb",
+      "sha256": "170e2fe8a922e1ae215366ca8919a8b0ebe2a7024e16dc2c2d00db5740997623",
       "families": [
         "database_queries_and_writers",
         "http_middleware_and_auth",
@@ -4359,7 +4359,7 @@
     },
     {
       "path": "server/src/bootstrap/public-ingress-startup.ts",
-      "sha256": "0df378ac886369f522dc998257a2ee58679310ed95acc5843dc1b828425ced1b",
+      "sha256": "cb52e389936c4c257ddf15dabacab5c4816fdbe8a1091048814a774385f7e360",
       "families": [
         "http_middleware_and_auth",
         "public_http_and_routes",
@@ -4368,7 +4368,7 @@
     },
     {
       "path": "server/src/bootstrap/register-api-routes.ts",
-      "sha256": "3c6e8b20b607bc9af456bede2fcaf060ca8c99b6e333d45cc7650d525e4729d0",
+      "sha256": "b117fa99accf2e737ba75543e87bac79e424eb056015727963e1807a9853d376",
       "families": [
         "http_middleware_and_auth",
         "public_http_and_routes",
@@ -4377,7 +4377,7 @@
     },
     {
       "path": "server/src/bootstrap/types.ts",
-      "sha256": "121405712cd7fffe7645e0732e0976c2426558db5571b4b0208f308b6a10a056",
+      "sha256": "6f11d24d2abf266221857c61e3b2fa7dcf95dd912b9e2f40c743170cc252fcaf",
       "families": [
         "http_middleware_and_auth",
         "public_http_and_routes",
@@ -4704,7 +4704,7 @@
     },
     {
       "path": "server/src/routes/assets.ts",
-      "sha256": "a356c945453e8f9892c888be56977ea6352c4a5c6592850bafc7905a3438d786",
+      "sha256": "90fc8a49ac59dfe3d49131420bd1cd2617e6924969ab0a01921280fdef48d58d",
       "families": [
         "identity_and_sessions",
         "public_http_and_routes",
@@ -6945,14 +6945,14 @@
     },
     {
       "path": "server/src/services/rust-foundation-bridge.ts",
-      "sha256": "240463ace3fbacbae13e13a8fb6c0beb82fce3e4b10c637711d1f2bf21b00a95",
+      "sha256": "f51f8e572c7dd619e0e1b5df14b58db88312cd4d2c5e76b866ffa5d81d5462b6",
       "families": [
         "server_lifecycle_and_workers"
       ]
     },
     {
       "path": "server/src/services/rust-public-ingress-config.ts",
-      "sha256": "9331b3d2a5a51361ab4bc4ac0fcf99a9f7932ce02a880f37e7d9c742c1391d62",
+      "sha256": "2fb6a0698acbeef7a2ac67bcaabd564e8024a942cee678519a5ef9ee1e3c25f7",
       "families": [
         "server_lifecycle_and_workers"
       ]
@@ -14690,7 +14690,7 @@
       "type": "database_call_candidate",
       "family": "database_queries_and_writers",
       "source": "server/src/bootstrap/create-http-app.ts",
-      "line": 339,
+      "line": 340,
       "signature": "server/src/bootstrap/create-http-app.ts|db-call|db|transaction|async (tx) => { if (rustFoundationBridge.organizationBrandingMode === \"required\" && organizationB… [sha256:e9d605f1cc73ce914bab97f4f5b91a596949268b2e01488f30ef022684d409a4]",
       "receiver": "db",
       "method": "transaction",
@@ -14701,7 +14701,7 @@
       "type": "http_route",
       "family": "public_http_and_routes",
       "source": "server/src/bootstrap/create-http-app.ts",
-      "line": 244,
+      "line": 245,
       "signature": "server/src/bootstrap/create-http-app.ts|http-route|app|ALL|/api/auth/*authPath",
       "receiver": "app",
       "method": "ALL",
@@ -14711,7 +14711,7 @@
       "type": "http_route",
       "family": "public_http_and_routes",
       "source": "server/src/bootstrap/create-http-app.ts",
-      "line": 285,
+      "line": 286,
       "signature": "server/src/bootstrap/create-http-app.ts|http-route|app|GET|/.*/",
       "receiver": "app",
       "method": "GET",
@@ -14721,7 +14721,7 @@
       "type": "http_route",
       "family": "public_http_and_routes",
       "source": "server/src/bootstrap/create-http-app.ts",
-      "line": 317,
+      "line": 318,
       "signature": "server/src/bootstrap/create-http-app.ts|http-route|app|GET|/.*/",
       "receiver": "app",
       "method": "GET",
@@ -14731,7 +14731,7 @@
       "type": "http_route",
       "family": "public_http_and_routes",
       "source": "server/src/bootstrap/create-http-app.ts",
-      "line": 226,
+      "line": 227,
       "signature": "server/src/bootstrap/create-http-app.ts|http-route|app|GET|/api/auth/get-session",
       "receiver": "app",
       "method": "GET",
@@ -14741,7 +14741,7 @@
       "type": "middleware_mount",
       "family": "http_middleware_and_auth",
       "source": "server/src/bootstrap/create-http-app.ts",
-      "line": 225,
+      "line": 226,
       "signature": "server/src/bootstrap/create-http-app.ts|middleware|app|/api",
       "receiver": "app",
       "mount_path": "/api"
@@ -14750,7 +14750,7 @@
       "type": "middleware_mount",
       "family": "http_middleware_and_auth",
       "source": "server/src/bootstrap/create-http-app.ts",
-      "line": 258,
+      "line": 259,
       "signature": "server/src/bootstrap/create-http-app.ts|middleware|app|/api",
       "receiver": "app",
       "mount_path": "/api"
@@ -14759,7 +14759,7 @@
       "type": "middleware_mount",
       "family": "http_middleware_and_auth",
       "source": "server/src/bootstrap/create-http-app.ts",
-      "line": 271,
+      "line": 272,
       "signature": "server/src/bootstrap/create-http-app.ts|middleware|app|/api",
       "receiver": "app",
       "mount_path": "/api"
@@ -14768,7 +14768,7 @@
       "type": "middleware_mount",
       "family": "http_middleware_and_auth",
       "source": "server/src/bootstrap/create-http-app.ts",
-      "line": 166,
+      "line": 167,
       "signature": "server/src/bootstrap/create-http-app.ts|middleware|app|/workspace-preview",
       "receiver": "app",
       "mount_path": "/workspace-preview"
@@ -14777,7 +14777,7 @@
       "type": "middleware_mount",
       "family": "http_middleware_and_auth",
       "source": "server/src/bootstrap/create-http-app.ts",
-      "line": 202,
+      "line": 203,
       "signature": "server/src/bootstrap/create-http-app.ts|middleware|app|<handler:(req, res, next) => { if (isNativeEmailAuthRequest(req.method, req.originalUrl)) { res.status(404).json({ error: \"API route not found\" }); return; } next(); }>",
       "receiver": "app",
       "expression": "(req, res, next) => { if (isNativeEmailAuthRequest(req.method, req.originalUrl)) { res.status(404).json({ error: \"API route not found\" }); return; } next(); }",
@@ -14787,7 +14787,7 @@
       "type": "middleware_mount",
       "family": "http_middleware_and_auth",
       "source": "server/src/bootstrap/create-http-app.ts",
-      "line": 224,
+      "line": 225,
       "signature": "server/src/bootstrap/create-http-app.ts|middleware|app|<handler:accountSessionRequired(authRequirement)>",
       "receiver": "app",
       "expression": "accountSessionRequired(authRequirement)"
@@ -14796,7 +14796,7 @@
       "type": "middleware_mount",
       "family": "http_middleware_and_auth",
       "source": "server/src/bootstrap/create-http-app.ts",
-      "line": 217,
+      "line": 218,
       "signature": "server/src/bootstrap/create-http-app.ts|middleware|app|<handler:actorMiddleware(db, { deploymentMode: opts.deploymentMode, authRequirement, resolveSession: opts.resolveSession, })>",
       "receiver": "app",
       "expression": "actorMiddleware(db, { deploymentMode: opts.deploymentMode, authRequirement, resolveSession: opts.resolveSession, })"
@@ -14805,7 +14805,7 @@
       "type": "middleware_mount",
       "family": "http_middleware_and_auth",
       "source": "server/src/bootstrap/create-http-app.ts",
-      "line": 162,
+      "line": 163,
       "signature": "server/src/bootstrap/create-http-app.ts|middleware|app|<handler:async (req, res, next) => { if (await workspacePreview.handlePreviewHostRequest(req, res)) return; next(); }>",
       "receiver": "app",
       "expression": "async (req, res, next) => { if (await workspacePreview.handlePreviewHostRequest(req, res)) return; next(); }"
@@ -14814,7 +14814,7 @@
       "type": "middleware_mount",
       "family": "http_middleware_and_auth",
       "source": "server/src/bootstrap/create-http-app.ts",
-      "line": 333,
+      "line": 334,
       "signature": "server/src/bootstrap/create-http-app.ts|middleware|app|<handler:errorHandler>",
       "receiver": "app",
       "expression": "errorHandler"
@@ -14823,7 +14823,7 @@
       "type": "middleware_mount",
       "family": "http_middleware_and_auth",
       "source": "server/src/bootstrap/create-http-app.ts",
-      "line": 182,
+      "line": 183,
       "signature": "server/src/bootstrap/create-http-app.ts|middleware|app|<handler:express.json({ // Organization import/export payloads can inline full portable packages. limit: … [sha256:dbf52b14b8832a75108643dba62fa1c21b97f91122eb6e20cbbc9004f69c636d]",
       "receiver": "app",
       "expression": "express.json({ // Organization import/export payloads can inline full portable packages. limit: \"10mb\", verify: (req, _res, buf) => { (req as unknown as { rawBody: Buffer }).rawBody = buf; }, })"
@@ -14832,7 +14832,7 @@
       "type": "middleware_mount",
       "family": "http_middleware_and_auth",
       "source": "server/src/bootstrap/create-http-app.ts",
-      "line": 284,
+      "line": 285,
       "signature": "server/src/bootstrap/create-http-app.ts|middleware|app|<handler:express.static(uiDist)>",
       "receiver": "app",
       "expression": "express.static(uiDist)"
@@ -14841,7 +14841,7 @@
       "type": "middleware_mount",
       "family": "http_middleware_and_auth",
       "source": "server/src/bootstrap/create-http-app.ts",
-      "line": 190,
+      "line": 191,
       "signature": "server/src/bootstrap/create-http-app.ts|middleware|app|<handler:httpLogger>",
       "receiver": "app",
       "expression": "httpLogger"
@@ -14850,7 +14850,7 @@
       "type": "middleware_mount",
       "family": "http_middleware_and_auth",
       "source": "server/src/bootstrap/create-http-app.ts",
-      "line": 246,
+      "line": 247,
       "signature": "server/src/bootstrap/create-http-app.ts|middleware|app|<handler:llmRoutes(db)>",
       "receiver": "app",
       "expression": "llmRoutes(db)"
@@ -14859,7 +14859,7 @@
       "type": "middleware_mount",
       "family": "http_middleware_and_auth",
       "source": "server/src/bootstrap/create-http-app.ts",
-      "line": 189,
+      "line": 190,
       "signature": "server/src/bootstrap/create-http-app.ts|middleware|app|<handler:markBrowserHttpRequestBodySensitive>",
       "receiver": "app",
       "expression": "markBrowserHttpRequestBodySensitive"
@@ -14868,7 +14868,7 @@
       "type": "middleware_mount",
       "family": "http_middleware_and_auth",
       "source": "server/src/bootstrap/create-http-app.ts",
-      "line": 177,
+      "line": 178,
       "signature": "server/src/bootstrap/create-http-app.ts|middleware|app|<handler:nativeSessionAssertionMiddleware({ key: nativeIdentityAssertionKey, })>",
       "receiver": "app",
       "expression": "nativeSessionAssertionMiddleware({ key: nativeIdentityAssertionKey, })",
@@ -14878,7 +14878,7 @@
       "type": "middleware_mount",
       "family": "http_middleware_and_auth",
       "source": "server/src/bootstrap/create-http-app.ts",
-      "line": 191,
+      "line": 192,
       "signature": "server/src/bootstrap/create-http-app.ts|middleware|app|<handler:privateHostnameGuard({ enabled: privateHostnameGateEnabled, allowedHostnames: opts.allowedHostnames, bindHost: opts.bindHost, })>",
       "receiver": "app",
       "expression": "privateHostnameGuard({ enabled: privateHostnameGateEnabled, allowedHostnames: opts.allowedHostnames, bindHost: opts.bindHost, })"
@@ -14887,7 +14887,7 @@
       "type": "middleware_mount",
       "family": "http_middleware_and_auth",
       "source": "server/src/bootstrap/create-http-app.ts",
-      "line": 316,
+      "line": 317,
       "signature": "server/src/bootstrap/create-http-app.ts|middleware|app|<handler:vite.middlewares>",
       "receiver": "app",
       "expression": "vite.middlewares"
@@ -14989,9 +14989,10 @@
       "family": "http_middleware_and_auth",
       "source": "server/src/bootstrap/register-api-routes.ts",
       "line": 103,
-      "signature": "server/src/bootstrap/register-api-routes.ts|middleware|api|<handler:assetRoutes(db, opts.storageService)>",
+      "signature": "server/src/bootstrap/register-api-routes.ts|middleware|api|<handler:assetRoutes(db, opts.storageService, rustFoundationBridge)>",
       "receiver": "api",
-      "expression": "assetRoutes(db, opts.storageService)"
+      "expression": "assetRoutes(db, opts.storageService, rustFoundationBridge)",
+      "transport_admission": "rust-native-asset-content-router-v1"
     },
     {
       "type": "middleware_mount",
@@ -17729,7 +17730,7 @@
       "type": "http_route",
       "family": "public_http_and_routes",
       "source": "server/src/routes/assets.ts",
-      "line": 324,
+      "line": 362,
       "signature": "server/src/routes/assets.ts|http-route|router|GET|/assets/:assetId/content",
       "receiver": "router",
       "method": "GET",
@@ -17739,7 +17740,7 @@
       "type": "http_route",
       "family": "public_http_and_routes",
       "source": "server/src/routes/assets.ts",
-      "line": 112,
+      "line": 150,
       "signature": "server/src/routes/assets.ts|http-route|router|POST|/orgs/:orgId/assets/images",
       "receiver": "router",
       "method": "POST",
@@ -17749,7 +17750,7 @@
       "type": "http_route",
       "family": "public_http_and_routes",
       "source": "server/src/routes/assets.ts",
-      "line": 220,
+      "line": 258,
       "signature": "server/src/routes/assets.ts|http-route|router|POST|/orgs/:orgId/logo",
       "receiver": "router",
       "method": "POST",
@@ -57036,7 +57037,7 @@
       "type": "worker_schedule_candidate",
       "family": "server_lifecycle_and_workers",
       "source": "server/src/services/rust-foundation-bridge.ts",
-      "line": 395,
+      "line": 413,
       "signature": "server/src/services/rust-foundation-bridge.ts|worker-schedule-candidate|setTimeout|() => finish(false)",
       "receiver": null,
       "method": "setTimeout",
@@ -57046,7 +57047,7 @@
       "type": "worker_schedule_candidate",
       "family": "server_lifecycle_and_workers",
       "source": "server/src/services/rust-foundation-bridge.ts",
-      "line": 1210,
+      "line": 655,
       "signature": "server/src/services/rust-foundation-bridge.ts|worker-schedule-candidate|setTimeout|() => headerDeadline.abort()",
       "receiver": null,
       "method": "setTimeout",
@@ -58972,28 +58973,28 @@
     {
       "type": "dynamic_http_route_path",
       "source": "server/src/bootstrap/create-http-app.ts",
-      "line": 285,
+      "line": 286,
       "method": "GET",
       "expression": "/.*/"
     },
     {
       "type": "dynamic_http_route_path",
       "source": "server/src/bootstrap/create-http-app.ts",
-      "line": 317,
+      "line": 318,
       "method": "GET",
       "expression": "/.*/"
     },
     {
       "type": "dynamic_middleware_mount",
       "source": "server/src/bootstrap/create-http-app.ts",
-      "line": 191,
+      "line": 192,
       "receiver": "app",
       "expression": "privateHostnameGuard({ enabled: privateHostnameGateEnabled, allowedHostnames: opts.allowedHostnames, bindHost: opts.bindHost, })"
     },
     {
       "type": "dynamic_middleware_mount",
       "source": "server/src/bootstrap/create-http-app.ts",
-      "line": 217,
+      "line": 218,
       "receiver": "app",
       "expression": "actorMiddleware(db, { deploymentMode: opts.deploymentMode, authRequirement, resolveSession: opts.resolveSession, })"
     }
@@ -59005,7 +59006,99 @@
     "excluded_retained_electron_shell_source_files": 116,
     "reason": "Unknown/unclassified Node surfaces or any remaining backend Node source block a full Rust-backend completion claim. Electron shell source is inventoried as an explicit retained exception. Structural inventory is not semantic acceptance."
   },
-  "reviewed_node_changes": [],
+  "reviewed_node_changes": [
+    {
+      "path": "server/src/bootstrap/create-http-app.ts",
+      "change_kind": "modified_node_compatibility",
+      "node_role": "transport_adapter",
+      "base_sha256": "06ab8d223e65b879ea8d8d8b224f0880ef059b0377f285d3e68c369cf6981afb",
+      "head_sha256": "170e2fe8a922e1ae215366ca8919a8b0ebe2a7024e16dc2c2d00db5740997623",
+      "rust_authority": "native/crates/server-foundation/src/asset_content.rs",
+      "compatibility_boundary": "Pass the configured storage options to the existing per-app Foundation bridge. The existing identity assertion, actor middleware and their order remain unchanged.",
+      "retirement_criterion": "Remove this Node asset content adapter when the remaining supported callers can use Rust public ingress directly.",
+      "reviewer": "/root/execution",
+      "review_reference": "/private/tmp/rudder-asset-stage.u719sE1r/stage.md (SHA-256 c2bcb5da2331a1760651461034d201ef4dab521df4721f2d9e37805b193ac756; product 473cecce95b1c541007f5b4499041268fb2886f8)",
+      "review_status": "reviewed"
+    },
+    {
+      "path": "server/src/bootstrap/public-ingress-startup.ts",
+      "change_kind": "modified_node_compatibility",
+      "node_role": "transport_adapter",
+      "base_sha256": "0df378ac886369f522dc998257a2ee58679310ed95acc5843dc1b828425ced1b",
+      "head_sha256": "cb52e389936c4c257ddf15dabacab5c4816fdbe8a1091048814a774385f7e360",
+      "rust_authority": "native/crates/server-foundation/src/asset_content.rs",
+      "compatibility_boundary": "Select the existing configured local disk or S3 provider for the managed Foundation in either ingress mode.",
+      "retirement_criterion": "Remove this Node asset content adapter when the remaining supported callers can use Rust public ingress directly.",
+      "reviewer": "/root/execution",
+      "review_reference": "/private/tmp/rudder-asset-stage.u719sE1r/stage.md (SHA-256 c2bcb5da2331a1760651461034d201ef4dab521df4721f2d9e37805b193ac756; product 473cecce95b1c541007f5b4499041268fb2886f8)",
+      "review_status": "reviewed"
+    },
+    {
+      "path": "server/src/bootstrap/register-api-routes.ts",
+      "change_kind": "modified_node_compatibility",
+      "node_role": "transport_adapter",
+      "base_sha256": "3c6e8b20b607bc9af456bede2fcaf060ca8c99b6e333d45cc7650d525e4729d0",
+      "head_sha256": "b117fa99accf2e737ba75543e87bac79e424eb056015727963e1807a9853d376",
+      "rust_authority": "native/crates/server-foundation/src/asset_content.rs",
+      "compatibility_boundary": "Inject the existing bridge at the same Asset router position after managed MCP agent bindings and before Project reads.",
+      "retirement_criterion": "Remove this Node asset content adapter when the remaining supported callers can use Rust public ingress directly.",
+      "reviewer": "/root/execution",
+      "review_reference": "/private/tmp/rudder-asset-stage.u719sE1r/stage.md (SHA-256 c2bcb5da2331a1760651461034d201ef4dab521df4721f2d9e37805b193ac756; product 473cecce95b1c541007f5b4499041268fb2886f8)",
+      "review_status": "reviewed"
+    },
+    {
+      "path": "server/src/bootstrap/types.ts",
+      "change_kind": "modified_node_compatibility",
+      "node_role": "transport_adapter",
+      "base_sha256": "121405712cd7fffe7645e0732e0976c2426558db5571b4b0208f308b6a10a056",
+      "head_sha256": "6f11d24d2abf266221857c61e3b2fa7dcf95dd912b9e2f40c743170cc252fcaf",
+      "rust_authority": "native/crates/server-foundation/src/asset_content.rs",
+      "compatibility_boundary": "Describe the existing storage configuration supplied to the Foundation bridge.",
+      "retirement_criterion": "Remove this Node asset content adapter when the remaining supported callers can use Rust public ingress directly.",
+      "reviewer": "/root/execution",
+      "review_reference": "/private/tmp/rudder-asset-stage.u719sE1r/stage.md (SHA-256 c2bcb5da2331a1760651461034d201ef4dab521df4721f2d9e37805b193ac756; product 473cecce95b1c541007f5b4499041268fb2886f8)",
+      "review_status": "reviewed"
+    },
+    {
+      "path": "server/src/routes/assets.ts",
+      "change_kind": "modified_node_compatibility",
+      "node_role": "compatibility_adapter",
+      "base_sha256": "a356c945453e8f9892c888be56977ea6352c4a5c6592850bafc7905a3438d786",
+      "head_sha256": "90fc8a49ac59dfe3d49131420bd1cd2617e6924969ab0a01921280fdef48d58d",
+      "rust_authority": "native/crates/server-foundation/src/asset_content.rs",
+      "compatibility_boundary": "Project an authenticated fixed-size credential proof and forward the Rust response headers, stream and cancellation for GET and HEAD. Rust owns current scope, row lookup and object access. Existing upload handlers remain separately owned.",
+      "retirement_criterion": "Remove this Node asset content adapter when the remaining supported callers can use Rust public ingress directly.",
+      "reviewer": "/root/execution",
+      "review_reference": "/private/tmp/rudder-asset-stage.u719sE1r/stage.md (SHA-256 c2bcb5da2331a1760651461034d201ef4dab521df4721f2d9e37805b193ac756; product 473cecce95b1c541007f5b4499041268fb2886f8)",
+      "review_status": "reviewed"
+    },
+    {
+      "path": "server/src/services/rust-foundation-bridge.ts",
+      "change_kind": "modified_node_compatibility",
+      "node_role": "transport_adapter",
+      "base_sha256": "240463ace3fbacbae13e13a8fb6c0beb82fce3e4b10c637711d1f2bf21b00a95",
+      "head_sha256": "f51f8e572c7dd619e0e1b5df14b58db88312cd4d2c5e76b866ffa5d81d5462b6",
+      "rust_authority": "native/crates/server-foundation/src/asset_content.rs",
+      "compatibility_boundary": "Send a capability-gated signed and cancelable request to the private Foundation and forward its response stream. The existing workspace stream uses the same transport.",
+      "retirement_criterion": "Remove this Node asset content adapter when the remaining supported callers can use Rust public ingress directly.",
+      "reviewer": "/root/execution",
+      "review_reference": "/private/tmp/rudder-asset-stage.u719sE1r/stage.md (SHA-256 c2bcb5da2331a1760651461034d201ef4dab521df4721f2d9e37805b193ac756; product 473cecce95b1c541007f5b4499041268fb2886f8)",
+      "review_status": "reviewed"
+    },
+    {
+      "path": "server/src/services/rust-public-ingress-config.ts",
+      "change_kind": "modified_node_compatibility",
+      "node_role": "transport_adapter",
+      "base_sha256": "9331b3d2a5a51361ab4bc4ac0fcf99a9f7932ce02a880f37e7d9c742c1391d62",
+      "head_sha256": "2fb6a0698acbeef7a2ac67bcaabd564e8024a942cee678519a5ef9ee1e3c25f7",
+      "rust_authority": "native/crates/server-foundation/src/asset_content.rs",
+      "compatibility_boundary": "Pass the existing storage options and configured AWS environment into the owned Foundation child for both ingress modes.",
+      "retirement_criterion": "Remove this Node asset content adapter when the remaining supported callers can use Rust public ingress directly.",
+      "reviewer": "/root/execution",
+      "review_reference": "/private/tmp/rudder-asset-stage.u719sE1r/stage.md (SHA-256 c2bcb5da2331a1760651461034d201ef4dab521df4721f2d9e37805b193ac756; product 473cecce95b1c541007f5b4499041268fb2886f8)",
+      "review_status": "reviewed"
+    }
+  ],
   "reviewed_legacy_fence_changes": [],
   "reviewed_transport_admissions": [
     {
@@ -59027,8 +59120,8 @@
     {
       "mount_receiver": "api",
       "compatibility_boundary": "The API continues mounting the unchanged Agent router for compatibility. When native identity ingress is configured, it passes the startup-selected nativeAgentCorePaths flag: Rust owns roster/detail/me/permissions and six configuration/revision public paths, while Node registers no duplicate handlers for those paths. Other legacy Agent operations remain explicit migration debt.",
-      "reviewer": "/root/rust_delivery_review_r15",
-      "review_reference": "/private/tmp/rudder-rust-migration-authority-20261025/api-delivery-r1/approval-read-stage-r1/independent-stage-review-r1.json",
+      "reviewer": "/root/rust_delivery_review_r15; /root/execution (caller digest only)",
+      "review_reference": "/private/tmp/rudder-rust-migration-authority-20261025/api-delivery-r1/approval-read-stage-r1/independent-stage-review-r1.json; /private/tmp/rudder-asset-stage.u719sE1r/stage.md (SHA-256 c2bcb5da2331a1760651461034d201ef4dab521df4721f2d9e37805b193ac756; product 473cecce95b1c541007f5b4499041268fb2886f8) (unchanged admission caller only)",
       "mount_source_path": "server/src/bootstrap/register-api-routes.ts",
       "order_after": "api_route_registration",
       "rust_proof_owner": "native/crates/server-foundation/src/public_ingress/agent_core.rs",
@@ -59036,15 +59129,15 @@
       "review_status": "reviewed",
       "mount_expression": "agentRoutes( db, opts.storageService, rustFoundationBridge, Boolean(opts.rustPublicIngress?.identityAuth), )",
       "id": "rust-native-agent-core-router-v1",
-      "mount_source_sha256": "3c6e8b20b607bc9af456bede2fcaf060ca8c99b6e333d45cc7650d525e4729d0",
+      "mount_source_sha256": "b117fa99accf2e737ba75543e87bac79e424eb056015727963e1807a9853d376",
       "mount_guard": "Boolean(opts.rustPublicIngress?.identityAuth)",
       "order_before": "agent_core_compatibility_handlers"
     },
     {
       "mount_receiver": "api",
       "compatibility_boundary": "The existing access router receives only the exact immutable startup-mode option. When Rust public ingress is configured, Rust owns all six CLI-auth operations and Node registers no CLI-auth handlers or lifecycle service; when ingress is off, only unchanged legacy behavior remains explicit migration debt. This admission allows the router mount, not new Node auth/business authority.",
-      "reviewer": "/root/rust_delivery_review_r15",
-      "review_reference": "/private/tmp/rudder-rust-migration-authority-20261025/api-delivery-r1/approval-read-stage-r1/independent-stage-review-r1.json",
+      "reviewer": "/root/rust_delivery_review_r15; /root/execution (caller digest only)",
+      "review_reference": "/private/tmp/rudder-rust-migration-authority-20261025/api-delivery-r1/approval-read-stage-r1/independent-stage-review-r1.json; /private/tmp/rudder-asset-stage.u719sE1r/stage.md (SHA-256 c2bcb5da2331a1760651461034d201ef4dab521df4721f2d9e37805b193ac756; product 473cecce95b1c541007f5b4499041268fb2886f8) (unchanged admission caller only)",
       "mount_source_path": "server/src/bootstrap/register-api-routes.ts",
       "order_after": "rudder_plugin_routes",
       "rust_proof_owner": "native/crates/server-foundation/src/public_ingress/cli_auth.rs",
@@ -59052,14 +59145,14 @@
       "review_status": "reviewed",
       "mount_expression": "accessRoutes(db, { deploymentMode: opts.deploymentMode, deploymentExposure: opts.deploymentExposure, bindHost: opts.bindHost, allowedHostnames: opts.allowedHostnames, nativeCliAuthOwner: Boolean(opts.rustPublicIngress), })",
       "id": "rust-native-cli-auth-router-v1",
-      "mount_source_sha256": "3c6e8b20b607bc9af456bede2fcaf060ca8c99b6e333d45cc7650d525e4729d0",
+      "mount_source_sha256": "b117fa99accf2e737ba75543e87bac79e424eb056015727963e1807a9853d376",
       "mount_guard": "Boolean(opts.rustPublicIngress)",
       "order_before": "api_return"
     },
     {
       "id": "rust-native-goal-writes-router-v1",
       "mount_source_path": "server/src/bootstrap/register-api-routes.ts",
-      "mount_source_sha256": "3c6e8b20b607bc9af456bede2fcaf060ca8c99b6e333d45cc7650d525e4729d0",
+      "mount_source_sha256": "b117fa99accf2e737ba75543e87bac79e424eb056015727963e1807a9853d376",
       "mount_receiver": "api",
       "mount_expression": "goalRoutes(db, rustFoundationBridge, { nativeGoalWrites: Boolean(opts.rustPublicIngress), })",
       "mount_guard": "Boolean(opts.rustPublicIngress)",
@@ -59068,8 +59161,8 @@
       "rust_proof_owner": "native/crates/server-foundation/src/public_ingress/goal_writes.rs",
       "compatibility_boundary": "This exact startup-selected Goal route adapter passes opts.rustPublicIngress to the compatibility router. In native public-ingress mode the seven migrated Goal write handlers are not registered; ingress-off legacy behavior remains available, and unmigrated Goal operations continue through their existing Node handlers. There is no request-time fallback.",
       "retirement_criterion": "Remove the Goal router admission after legacy Goal compatibility handlers are retired in every supported deployment and the corresponding Rust routes remain the supported owner.",
-      "reviewer": "/root/rust_delivery_review_r15",
-      "review_reference": "/private/tmp/rudder-rust-migration-authority-20261025/api-delivery-r1/approval-read-stage-r1/independent-stage-review-r1.json",
+      "reviewer": "/root/rust_delivery_review_r15; /root/execution (caller digest only)",
+      "review_reference": "/private/tmp/rudder-rust-migration-authority-20261025/api-delivery-r1/approval-read-stage-r1/independent-stage-review-r1.json; /private/tmp/rudder-asset-stage.u719sE1r/stage.md (SHA-256 c2bcb5da2331a1760651461034d201ef4dab521df4721f2d9e37805b193ac756; product 473cecce95b1c541007f5b4499041268fb2886f8) (unchanged admission caller only)",
       "review_status": "reviewed",
       "allowed_node_duties": [
         "Preserve only the existing ingress-off compatibility handlers and unmigrated Goal operations."
@@ -59081,7 +59174,7 @@
     {
       "id": "rust-native-identity-proof-v1",
       "mount_source_path": "server/src/bootstrap/create-http-app.ts",
-      "mount_source_sha256": "06ab8d223e65b879ea8d8d8b224f0880ef059b0377f285d3e68c369cf6981afb",
+      "mount_source_sha256": "170e2fe8a922e1ae215366ca8919a8b0ebe2a7024e16dc2c2d00db5740997623",
       "mount_receiver": "app",
       "mount_expression": "nativeSessionAssertionMiddleware({ key: nativeIdentityAssertionKey, })",
       "mount_guard": "nativeIdentityAssertionKey",
@@ -59093,14 +59186,14 @@
       "rust_proof_owner": "native/crates/server-foundation/src/native_session_auth.rs::issue_assertion",
       "compatibility_boundary": "Node validates only the Rust-signed identity envelope and binds its resolved identity to the exact request. Rust owns public credential resolution/proof issuance. Node retains existing req.actor/current-permission projection and legacy non-Rust auth as separately visible debt; this record grants no second actor owner.",
       "retirement_criterion": "Remove verifier when Node no longer receives Rust public-ingress private-hop requests; retire actorMiddleware/direct Node auth only through separate scoped review.",
-      "reviewer": "independent agent /root/auth_next_integration_review; independent auth stage reviewer r36-r2 (caller fence only)",
-      "review_reference": "doc/plans/artifacts/2026-10-17-rust-identity-transport-stage-review.json; /private/tmp/rudder-rust-migration-authority-20261022/email-auth-next/independent-auth-stage-review-r36-r2.json (proof mount/factory/order unchanged; negative fence source accepted, broader stage still NME)",
+      "reviewer": "independent agent /root/auth_next_integration_review; independent auth stage reviewer r36-r2 (caller fence only); /root/execution (caller digest only)",
+      "review_reference": "doc/plans/artifacts/2026-10-17-rust-identity-transport-stage-review.json; /private/tmp/rudder-rust-migration-authority-20261022/email-auth-next/independent-auth-stage-review-r36-r2.json (proof mount/factory/order unchanged; negative fence source accepted, broader stage still NME); /private/tmp/rudder-asset-stage.u719sE1r/stage.md (SHA-256 c2bcb5da2331a1760651461034d201ef4dab521df4721f2d9e37805b193ac756; product 473cecce95b1c541007f5b4499041268fb2886f8) (unchanged admission caller only)",
       "review_status": "reviewed"
     },
     {
       "id": "rust-native-project-reads-router-v1",
       "mount_source_path": "server/src/bootstrap/register-api-routes.ts",
-      "mount_source_sha256": "3c6e8b20b607bc9af456bede2fcaf060ca8c99b6e333d45cc7650d525e4729d0",
+      "mount_source_sha256": "b117fa99accf2e737ba75543e87bac79e424eb056015727963e1807a9853d376",
       "mount_receiver": "api",
       "mount_expression": "projectRoutes(db, rustFoundationBridge, { nativeProjectReads: Boolean(opts.rustPublicIngress), })",
       "mount_guard": "Boolean(opts.rustPublicIngress)",
@@ -59109,14 +59202,14 @@
       "rust_proof_owner": "native/crates/server-foundation/src/public_ingress/project_reads.rs",
       "compatibility_boundary": "The existing compatibility-named nativeProjectReads startup flag selects Rust ownership for migrated Project reads and writes together. Node exposes no corresponding handlers in configured public Rust mode. The reviewed Node boundary explicitly records the Rust Project write owner; this mount keeps the exact existing trusted expression.",
       "retirement_criterion": "Remove the Node Project read adapter after Rust owns these endpoints in every supported deployment and default no-Node acceptance covers collection/detail reads.",
-      "reviewer": "/root/rust_delivery_review_r15",
-      "review_reference": "/private/tmp/rudder-rust-migration-authority-20261025/api-delivery-r1/approval-read-stage-r1/independent-stage-review-r1.json",
+      "reviewer": "/root/rust_delivery_review_r15; /root/execution (caller digest only)",
+      "review_reference": "/private/tmp/rudder-rust-migration-authority-20261025/api-delivery-r1/approval-read-stage-r1/independent-stage-review-r1.json; /private/tmp/rudder-asset-stage.u719sE1r/stage.md (SHA-256 c2bcb5da2331a1760651461034d201ef4dab521df4721f2d9e37805b193ac756; product 473cecce95b1c541007f5b4499041268fb2886f8) (unchanged admission caller only)",
       "review_status": "reviewed"
     },
     {
       "id": "rust-native-issue-approval-reads-router-v1",
       "mount_source_path": "server/src/bootstrap/register-api-routes.ts",
-      "mount_source_sha256": "3c6e8b20b607bc9af456bede2fcaf060ca8c99b6e333d45cc7650d525e4729d0",
+      "mount_source_sha256": "b117fa99accf2e737ba75543e87bac79e424eb056015727963e1807a9853d376",
       "mount_receiver": "api",
       "mount_expression": "issueRoutes(db, opts.storageService, rustFoundationBridge, { nativeApprovalReads: Boolean(opts.rustPublicIngress), })",
       "mount_guard": "Boolean(opts.rustPublicIngress)",
@@ -59125,14 +59218,14 @@
       "rust_proof_owner": "native/crates/server-foundation/src/public_ingress/approval_reads.rs",
       "compatibility_boundary": "Pass the immutable startup nativeApprovalReads selection. In native mode omit this slice of existing Node GETs; all five public reads, permissions, reference resolution and response projection run in Rust. Preserve unrelated legacy Issue/Approval operations as debt.",
       "retirement_criterion": "Delete the corresponding Node read compatibility when native reads are supported in every deployment.",
-      "reviewer": "/root/rust_delivery_review_r15",
-      "review_reference": "/private/tmp/rudder-rust-migration-authority-20261025/api-delivery-r1/approval-read-stage-r1/independent-stage-review-r1.json",
+      "reviewer": "/root/rust_delivery_review_r15; /root/execution (caller digest only)",
+      "review_reference": "/private/tmp/rudder-rust-migration-authority-20261025/api-delivery-r1/approval-read-stage-r1/independent-stage-review-r1.json; /private/tmp/rudder-asset-stage.u719sE1r/stage.md (SHA-256 c2bcb5da2331a1760651461034d201ef4dab521df4721f2d9e37805b193ac756; product 473cecce95b1c541007f5b4499041268fb2886f8) (unchanged admission caller only)",
       "review_status": "reviewed"
     },
     {
       "id": "rust-native-approval-reads-router-v1",
       "mount_source_path": "server/src/bootstrap/register-api-routes.ts",
-      "mount_source_sha256": "3c6e8b20b607bc9af456bede2fcaf060ca8c99b6e333d45cc7650d525e4729d0",
+      "mount_source_sha256": "b117fa99accf2e737ba75543e87bac79e424eb056015727963e1807a9853d376",
       "mount_receiver": "api",
       "mount_expression": "approvalRoutes(db, rustFoundationBridge, { nativeApprovalReads: Boolean(opts.rustPublicIngress), })",
       "mount_guard": "Boolean(opts.rustPublicIngress)",
@@ -59141,8 +59234,27 @@
       "rust_proof_owner": "native/crates/server-foundation/src/public_ingress/approval_reads.rs",
       "compatibility_boundary": "Pass the immutable startup nativeApprovalReads selection. In native mode omit this slice of existing Node GETs; all five public reads, permissions, reference resolution and response projection run in Rust. Preserve unrelated legacy Issue/Approval operations as debt.",
       "retirement_criterion": "Delete the corresponding Node read compatibility when native reads are supported in every deployment.",
-      "reviewer": "/root/rust_delivery_review_r15",
-      "review_reference": "/private/tmp/rudder-rust-migration-authority-20261025/api-delivery-r1/approval-read-stage-r1/independent-stage-review-r1.json",
+      "reviewer": "/root/rust_delivery_review_r15; /root/execution (caller digest only)",
+      "review_reference": "/private/tmp/rudder-rust-migration-authority-20261025/api-delivery-r1/approval-read-stage-r1/independent-stage-review-r1.json; /private/tmp/rudder-asset-stage.u719sE1r/stage.md (SHA-256 c2bcb5da2331a1760651461034d201ef4dab521df4721f2d9e37805b193ac756; product 473cecce95b1c541007f5b4499041268fb2886f8) (unchanged admission caller only)",
+      "review_status": "reviewed"
+    },
+    {
+      "id": "rust-native-asset-content-router-v1",
+      "mount_source_path": "server/src/bootstrap/register-api-routes.ts",
+      "mount_source_sha256": "b117fa99accf2e737ba75543e87bac79e424eb056015727963e1807a9853d376",
+      "mount_receiver": "api",
+      "mount_expression": "assetRoutes(db, opts.storageService, rustFoundationBridge)",
+      "mount_guard": "rustFoundationBridge",
+      "order_after": "managed_mcp_agent_binding_routes",
+      "order_before": "project_routes",
+      "factory_path": "server/src/routes/assets.ts",
+      "factory_export": "assetRoutes",
+      "factory_sha256": "90fc8a49ac59dfe3d49131420bd1cd2617e6924969ab0a01921280fdef48d58d",
+      "rust_proof_owner": "native/crates/server-foundation/src/asset_content.rs",
+      "compatibility_boundary": "Use the existing Asset mount to relay authenticated GET and HEAD through a signed Foundation bridge when Express serves the public listener. Rust owns asset lookup, current credential and organization authorization, provider reads, and content headers. Existing uploads remain separately visible.",
+      "retirement_criterion": "Remove this Node asset content adapter when the remaining supported callers can use Rust public ingress directly.",
+      "reviewer": "/root/execution",
+      "review_reference": "/private/tmp/rudder-asset-stage.u719sE1r/stage.md (SHA-256 c2bcb5da2331a1760651461034d201ef4dab521df4721f2d9e37805b193ac756; product 473cecce95b1c541007f5b4499041268fb2886f8)",
       "review_status": "reviewed"
     }
   ]

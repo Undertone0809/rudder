@@ -57,7 +57,7 @@ pub(super) async fn upload(
     {
         return attachment_error(error);
     }
-    let Some(storage) = state.config.issue_asset_storage.as_deref() else {
+    let Some(storage) = state.foundation.issue_asset_storage.as_deref() else {
         return storage_unavailable();
     };
     let body = match read_upload_body(&mut payload).await {
@@ -151,7 +151,7 @@ pub(super) async fn import_workspace_file(
     {
         return attachment_error(error);
     }
-    let Some(storage) = state.config.issue_asset_storage.as_deref() else {
+    let Some(storage) = state.foundation.issue_asset_storage.as_deref() else {
         return storage_unavailable();
     };
     let workspace_root = match super::agent_core::ensure_organization_workspace_root(&org_id) {
@@ -224,7 +224,7 @@ pub(super) async fn content(
     }) else {
         return super::not_found("Attachment not found");
     };
-    let Some(storage) = state.config.issue_asset_storage.as_deref() else {
+    let Some(storage) = state.foundation.issue_asset_storage.as_deref() else {
         return storage_unavailable();
     };
     let object = match storage
@@ -296,7 +296,7 @@ pub(super) async fn delete(
         &write_actor,
         attachment_id,
         state
-            .config
+            .foundation
             .issue_asset_storage
             .as_deref()
             .map(|storage| storage as &dyn IssueAssetStorage),

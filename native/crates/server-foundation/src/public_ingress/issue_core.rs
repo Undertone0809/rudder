@@ -778,7 +778,7 @@ async fn execute_issue_write(
         comment_reopen_wakeup: None,
     };
     let asset_storage: Option<&dyn IssueAssetStorage> = state
-        .config
+        .foundation
         .issue_asset_storage
         .as_deref()
         .map(|storage| storage as &dyn IssueAssetStorage);

@@ -113,6 +113,7 @@ export async function createHttpApp(
     projectGoalSetMode: opts.rustProjectGoalSetMode,
     binaryPath: opts.rustFoundationBinaryPath,
     actorEnvelopeKey: opts.rustFoundationActorEnvelopeKey,
+    issueAssetStorage: opts.rustIssueAssetStorage,
     publicIngress: opts.rustPublicIngress,
   });
   let closeVite: (() => Promise<void>) | null = null;
