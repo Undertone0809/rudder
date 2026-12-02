@@ -70,12 +70,18 @@ it("preserves thin-install help and the full-runtime diagnostic without database
       await symlink(path.join(cliRoot, "node_modules", name), destination,
         process.platform === "win32" ? "junction" : "dir");
     }
+    const env = {
+      ...process.env,
+      NODE_OPTIONS: "",
+      RUDDER_HOME: path.join(fixture, "home"),
+      RUDDER_CONFIG: path.join(fixture, "absent.json"),
+      NO_COLOR: "1",
+    };
+    const run = (args: string[]) => spawnSync(process.execPath, [path.join(fixture, "dist/index.js"), ...args], {
+      cwd: fixture, env, encoding: "utf8", timeout: 20_000,
+    });
     for (const args of [["--help"], ["db:backup"], ["worktree", "init", "--name", "thin-probe"]]) {
-      const result = spawnSync(process.execPath, [path.join(fixture, "dist/index.js"), ...args], {
-        cwd: fixture,
-        env: { ...process.env, NODE_OPTIONS: "", RUDDER_HOME: path.join(fixture, "home"), RUDDER_CONFIG: path.join(fixture, "absent.json"), NO_COLOR: "1" },
-        encoding: "utf8", timeout: 20_000,
-      });
+      const result = run(args);
       expect(result.error).toBeUndefined();
       expect(result.status).toBe(args[0] === "--help" ? 0 : 1);
       if (args[0] !== "--help") {
@@ -83,6 +89,13 @@ it("preserves thin-install help and the full-runtime diagnostic without database
         expect(result.stdout + result.stderr).not.toContain("Cannot find package");
       }
     }
+    const members = run(["org", "members", "-O", "fixture", "--json"]);
+    expect(members.error).toBeUndefined();
+    expect(members.status).toBe(1);
+    expect(members.stdout).toBe("");
+    expect(JSON.parse(members.stderr)).toMatchObject({
+      error: expect.stringContaining(`@rudderhq/cli-native-${process.platform}-${process.arch}`),
+    });
   } finally {
     await rm(fixture, { recursive: true, force: true });
   }

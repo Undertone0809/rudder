@@ -3,6 +3,7 @@ import { EventEmitter, once } from "node:events";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { CommanderError } from "commander";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   buildMcpServerEnv,
@@ -160,6 +161,29 @@ describe("organization members command", () => {
     expect(spawnNative).toHaveBeenCalledTimes(1);
     expect(fetchMock).not.toHaveBeenCalled();
     expect(error).not.toHaveBeenCalled();
+  });
+
+  it("reports startup errors in the existing JSON envelope", async () => {
+    const child = new EventEmitter();
+    spawnNative.mockImplementationOnce(() => {
+      queueMicrotask(() => child.emit("error", new Error("fixture executable unavailable")));
+      return child;
+    });
+    const argv = process.argv;
+    process.argv = [process.execPath, "rudder", "org", "members", "-O", seededOrganizationId, "--json"];
+    const stderr = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
+    vi.spyOn(process, "exit").mockImplementation((status) => {
+      throw new CommanderError(Number(status), "fixture.exit", "");
+    });
+    try {
+      await expect(runCli()).resolves.toBe(1);
+      expect(stderr).toHaveBeenCalledTimes(1);
+      expect(JSON.parse(String(stderr.mock.calls[0]?.[0]))).toEqual(expect.objectContaining({
+        error: expect.stringContaining("fixture executable unavailable"),
+      }));
+    } finally {
+      process.argv = argv;
+    }
   });
 
   it("keeps the existing Node MCP member read scoped and paginated", async () => {

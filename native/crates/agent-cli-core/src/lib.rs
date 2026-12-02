@@ -17,10 +17,9 @@ use std::collections::BTreeMap;
 use std::env;
 use std::fs;
 use std::io::{self, Read, Write};
-use std::net::IpAddr;
 use std::path::PathBuf;
 use std::time::Duration;
-use url::Url;
+use url::{Host, Url};
 
 mod board_auth;
 pub(crate) mod issue_transport_budget;
@@ -469,7 +468,7 @@ fn build_request_url(api_base: &str, path: &str, query: &str) -> Result<Url, Cli
             "invalid API base URL; credentials, query, and fragment are not allowed",
         ));
     }
-    if base.scheme() == "http" && !is_loopback_host(base.host_str()) {
+    if base.scheme() == "http" && !is_loopback_host(base.host()) {
         return Err(CliError::cli(
             "refusing to send a bearer token over unencrypted HTTP; use HTTPS or a loopback URL",
         ));
@@ -822,16 +821,16 @@ fn positive_port(value: &str) -> Option<u16> {
     value.parse::<u16>().ok().filter(|port| *port > 0)
 }
 
-fn is_loopback_host(host: Option<&str>) -> bool {
-    let Some(host) = host else {
-        return false;
-    };
-    let normalized = host.trim_end_matches('.');
-    normalized.eq_ignore_ascii_case("localhost")
-        || normalized.to_ascii_lowercase().ends_with(".localhost")
-        || normalized
-            .parse::<IpAddr>()
-            .is_ok_and(|address| address.is_loopback())
+fn is_loopback_host(host: Option<Host<&str>>) -> bool {
+    match host {
+        Some(Host::Ipv4(address)) => address.is_loopback(),
+        Some(Host::Ipv6(address)) => address.is_loopback(),
+        Some(Host::Domain(domain)) => {
+            let normalized = domain.trim_end_matches('.').to_ascii_lowercase();
+            normalized == "localhost" || normalized.ends_with(".localhost")
+        }
+        None => false,
+    }
 }
 
 fn env_value<'a>(environment: &'a BTreeMap<String, String>, name: &str) -> Option<&'a str> {

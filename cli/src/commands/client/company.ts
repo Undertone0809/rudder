@@ -1094,19 +1094,24 @@ async function runOrganizationMembers(options: OrganizationMembersOptions): Prom
   if (options.json) args.push("--json");
   if (options.fullIds) args.push("--full-ids");
 
-  const executable = resolveMembersExecutable();
-  const env = { ...process.env };
-  if (options.apiKey?.trim()) env.RUDDER_API_KEY = options.apiKey.trim();
-  await new Promise<void>((resolve, reject) => {
-    const child = spawn(executable, args, { env, stdio: "inherit" });
-    child.once("error", (error) => {
-      reject(new Error(`Could not start the native Rudder CLI at ${executable}: ${error.message}`));
+  try {
+    const executable = resolveMembersExecutable();
+    const env = { ...process.env };
+    if (options.apiKey?.trim()) env.RUDDER_API_KEY = options.apiKey.trim();
+    await new Promise<void>((resolve, reject) => {
+      const child = spawn(executable, args, { env, stdio: "inherit" });
+      child.once("error", (error) => {
+        reject(new Error(`Could not start the native Rudder CLI at ${executable}: ${error.message}`));
+      });
+      child.once("close", (status) => {
+        if (status === 0) resolve();
+        else reject(new CommanderError(status ?? 1, "rudder.nativeExit", ""));
+      });
     });
-    child.once("close", (status) => {
-      if (status === 0) resolve();
-      else reject(new CommanderError(status ?? 1, "rudder.nativeExit", ""));
-    });
-  });
+  } catch (error) {
+    if (error instanceof CommanderError) throw error;
+    handleCommandError(error);
+  }
 }
 
 export function registerCompanyCommands(program: Command): void {

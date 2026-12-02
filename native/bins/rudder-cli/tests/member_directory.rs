@@ -29,6 +29,10 @@ impl ResponseSpec {
 
 fn start_server(spec: ResponseSpec) -> (String, JoinHandle<String>) {
     let listener = TcpListener::bind("127.0.0.1:0").expect("fixture binds");
+    serve(listener, spec)
+}
+
+fn serve(listener: TcpListener, spec: ResponseSpec) -> (String, JoinHandle<String>) {
     let address = listener.local_addr().expect("fixture address");
     let worker = thread::spawn(move || {
         let mut stream = accept_with_timeout(&listener, Duration::from_secs(15))
@@ -556,4 +560,42 @@ fn executable_refuses_to_send_bearer_to_non_loopback_plain_http() {
             .contains("unencrypted HTTP")
     );
     assert!(!text(&output.stderr).contains(TOKEN));
+}
+
+#[test]
+fn executable_reads_member_pages_over_ipv4_ipv6_and_localhost() {
+    let page = serde_json::json!({
+        "total": 0, "items": [], "nextCursor": null, "hasMore": false
+    });
+    let home = tempfile::tempdir().expect("disposable auth directory");
+    for (bind, endpoint) in [
+        ("127.0.0.1:0", "127.0.0.1"),
+        ("127.0.0.1:0", "localhost"),
+        ("[::1]:0", "[::1]"),
+    ] {
+        let listener = TcpListener::bind(bind).expect("fixture binds on loopback");
+        let port = listener.local_addr().unwrap().port();
+        let (_, server) = serve(listener, ResponseSpec::json(200, page.clone()));
+        let base = format!("http://{endpoint}:{port}");
+        let output = isolated_cli_command()
+            .env("RUDDER_HOME", home.path())
+            .args([
+                "org",
+                "members",
+                "--org-id",
+                "org-1",
+                "--api-base",
+                &base,
+                "--json",
+            ])
+            .output()
+            .expect("run actual rudder-cli executable");
+        assert!(output.status.success(), "{base}: {}", text(&output.stderr));
+        let request = server.join().expect("fixture server completes");
+        assert_eq!(header(&request, "authorization"), None);
+        assert_eq!(
+            serde_json::from_slice::<serde_json::Value>(&output.stdout).unwrap(),
+            page
+        );
+    }
 }
