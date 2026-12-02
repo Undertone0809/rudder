@@ -24,7 +24,7 @@ vi.mock("../services/run-intelligence.js", () => ({
   getObservedRunDetail: mockGetObservedRunDetail,
 }));
 
-function createExpressApp() {
+function createExpressApp(nativeRunEvents = false) {
   const app = express();
   app.use(express.json());
   app.use((req, _res, next) => {
@@ -37,7 +37,7 @@ function createExpressApp() {
     };
     next();
   });
-  app.use("/api", runIntelligenceRoutes({} as never));
+  app.use("/api", runIntelligenceRoutes({} as never, { nativeRunEvents }));
   app.use(errorHandler);
   return app;
 }
@@ -276,6 +276,16 @@ describe("run intelligence routes", () => {
     expect(mockGetObservedRunLog).toHaveBeenCalledWith(expect.anything(), "run-1", {
       orgIds: ["org-1"],
     }, { offset: 100, limitBytes: 12, signal: expect.any(AbortSignal) });
+  });
+
+  it("leaves run events solely to native ingress when it owns the public listener", async () => {
+    const app = createExpressApp(true);
+    const events = await request(app).get("/api/run-intelligence/runs/run-1/events");
+    expect(events.status).toBe(404);
+    expect(mockGetObservedRunEvents).not.toHaveBeenCalled();
+    const log = await request(app).get("/api/run-intelligence/runs/run-1/log");
+    expect(log.status).toBe(200);
+    expect(mockGetObservedRunLog).toHaveBeenCalledOnce();
   });
 
   it("enforces org access on bounded evidence", async () => {

@@ -557,32 +557,35 @@ impl Masker {
             }
             units = replaced;
         }
-        output.push('"');
-        for character in char::decode_utf16(units) {
-            match character {
-                Ok('"') => output.push_str("\\\""),
-                Ok('\\') => output.push_str("\\\\"),
-                Ok('\n') => output.push_str("\\n"),
-                Ok('\r') => output.push_str("\\r"),
-                Ok('\t') => output.push_str("\\t"),
-                Ok('\u{0008}') => output.push_str("\\b"),
-                Ok('\u{000c}') => output.push_str("\\f"),
-                Ok(character) if character <= '\u{001f}' => {
-                    use std::fmt::Write as _;
-                    write!(output, "\\u{:04x}", character as u32).expect("write to String");
-                }
-                Ok(character) => output.push(character),
-                Err(error) => {
-                    // JS trimmed[0] preserves just the first UTF-16 code unit,
-                    // including a lone high surrogate for an astral username.
-                    use std::fmt::Write as _;
-                    write!(output, "\\u{:04x}", error.unpaired_surrogate())
-                        .expect("write to String");
-                }
+        write_quoted_utf16(output, units);
+    }
+}
+
+pub(super) fn write_quoted_utf16(output: &mut String, units: impl IntoIterator<Item = u16>) {
+    output.push('"');
+    for character in char::decode_utf16(units) {
+        match character {
+            Ok('"') => output.push_str("\\\""),
+            Ok('\\') => output.push_str("\\\\"),
+            Ok('\n') => output.push_str("\\n"),
+            Ok('\r') => output.push_str("\\r"),
+            Ok('\t') => output.push_str("\\t"),
+            Ok('\u{0008}') => output.push_str("\\b"),
+            Ok('\u{000c}') => output.push_str("\\f"),
+            Ok(character) if character <= '\u{001f}' => {
+                use std::fmt::Write as _;
+                write!(output, "\\u{:04x}", character as u32).expect("write to String");
+            }
+            Ok(character) => output.push(character),
+            Err(error) => {
+                // JS trimmed[0] preserves just the first UTF-16 code unit,
+                // including a lone high surrogate for an astral username.
+                use std::fmt::Write as _;
+                write!(output, "\\u{:04x}", error.unpaired_surrogate()).expect("write to String");
             }
         }
-        output.push('"');
     }
+    output.push('"');
 }
 
 enum Emit<'a> {

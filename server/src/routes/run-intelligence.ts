@@ -253,7 +253,7 @@ function buildRunErrors(detail: ObservedRunDetail, maxChars: number) {
   ];
 }
 
-export function runIntelligenceRoutes(db: Db) {
+export function runIntelligenceRoutes(db: Db, options: { nativeRunEvents?: boolean } = {}) {
   const router = Router();
 
   router.get("/run-intelligence/orgs/:orgId/runs", async (req, res) => {
@@ -318,19 +318,21 @@ export function runIntelligenceRoutes(db: Db) {
     res.json(summary);
   });
 
-  router.get("/run-intelligence/runs/:runId/events", async (req, res) => {
-    const runId = req.params.runId as string;
-    const scope = { orgIds: getAuthorizedOrgScope(req) };
-    const result = await getObservedRunEvents(db, runId, scope, {
-      cursor: asString(req.query.cursor),
-      afterSeq: asNonNegativeInteger(req.query.afterSeq, 0),
-      limit: asPositiveInteger(req.query.limit, 200, 200),
-      includePayload: req.query.projection === "full",
-      maxPayloadChars: asPositiveInteger(req.query.maxChars, 1_200, 4_000),
+  if (!options.nativeRunEvents) {
+    router.get("/run-intelligence/runs/:runId/events", async (req, res) => {
+      const runId = req.params.runId as string;
+      const scope = { orgIds: getAuthorizedOrgScope(req) };
+      const result = await getObservedRunEvents(db, runId, scope, {
+        cursor: asString(req.query.cursor),
+        afterSeq: asNonNegativeInteger(req.query.afterSeq, 0),
+        limit: asPositiveInteger(req.query.limit, 200, 200),
+        includePayload: req.query.projection === "full",
+        maxPayloadChars: asPositiveInteger(req.query.maxChars, 1_200, 4_000),
+      });
+      assertCompanyAccess(req, result.orgId);
+      res.json(result.response);
     });
-    assertCompanyAccess(req, result.orgId);
-    res.json(result.response);
-  });
+  }
 
   router.get("/run-intelligence/runs/:runId/log", async (req, res) => {
     const runId = req.params.runId as string;

@@ -4368,7 +4368,7 @@
     },
     {
       "path": "server/src/bootstrap/register-api-routes.ts",
-      "sha256": "3c6e8b20b607bc9af456bede2fcaf060ca8c99b6e333d45cc7650d525e4729d0",
+      "sha256": "4272f41f6f337f9d609e8f5f8b1109069c394bd9fbe23afa77848ec9c4c601dd",
       "families": [
         "http_middleware_and_auth",
         "public_http_and_routes",
@@ -5211,7 +5211,7 @@
     },
     {
       "path": "server/src/routes/run-intelligence.ts",
-      "sha256": "1cbc25c8783672434e9492b28ea11c05ac93d3086e3e8c7e5acd735ba43ee10b",
+      "sha256": "aae1e78c5e6b2ff55c4897496390ae52a6c7c879cfb6e02afc2d4fbf610190d0",
       "families": [
         "identity_and_sessions",
         "public_http_and_routes",
@@ -15214,9 +15214,9 @@
       "family": "http_middleware_and_auth",
       "source": "server/src/bootstrap/register-api-routes.ts",
       "line": 149,
-      "signature": "server/src/bootstrap/register-api-routes.ts|middleware|api|<handler:runIntelligenceRoutes(db)>",
+      "signature": "server/src/bootstrap/register-api-routes.ts|middleware|api|<handler:runIntelligenceRoutes(db, { nativeRunEvents: Boolean(opts.rustPublicIngress) })>",
       "receiver": "api",
-      "expression": "runIntelligenceRoutes(db)"
+      "expression": "runIntelligenceRoutes(db, { nativeRunEvents: Boolean(opts.rustPublicIngress) })"
     },
     {
       "type": "middleware_mount",
@@ -21533,7 +21533,7 @@
       "type": "http_route",
       "family": "public_http_and_routes",
       "source": "server/src/routes/run-intelligence.ts",
-      "line": 422,
+      "line": 424,
       "signature": "server/src/routes/run-intelligence.ts|http-route|router|GET|/run-intelligence/runs/:runId/errors",
       "receiver": "router",
       "method": "GET",
@@ -21543,7 +21543,7 @@
       "type": "http_route",
       "family": "public_http_and_routes",
       "source": "server/src/routes/run-intelligence.ts",
-      "line": 321,
+      "line": 322,
       "signature": "server/src/routes/run-intelligence.ts|http-route|router|GET|/run-intelligence/runs/:runId/events",
       "receiver": "router",
       "method": "GET",
@@ -21553,7 +21553,7 @@
       "type": "http_route",
       "family": "public_http_and_routes",
       "source": "server/src/routes/run-intelligence.ts",
-      "line": 335,
+      "line": 337,
       "signature": "server/src/routes/run-intelligence.ts|http-route|router|GET|/run-intelligence/runs/:runId/log",
       "receiver": "router",
       "method": "GET",
@@ -21563,7 +21563,7 @@
       "type": "http_route",
       "family": "public_http_and_routes",
       "source": "server/src/routes/run-intelligence.ts",
-      "line": 355,
+      "line": 357,
       "signature": "server/src/routes/run-intelligence.ts|http-route|router|GET|/run-intelligence/runs/:runId/transcript",
       "receiver": "router",
       "method": "GET",

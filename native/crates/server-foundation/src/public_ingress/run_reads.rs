@@ -26,6 +26,7 @@ enum RunOperation {
     Detail,
     Log,
     Events,
+    IntelligenceEvents,
     WorkspaceOperations,
 }
 
@@ -121,6 +122,18 @@ fn endpoint_for_path(path: &str, method: &Method) -> Option<Endpoint> {
                 } else {
                     RunOperation::WorkspaceOperations
                 },
+            })
+        }
+        [api, intelligence, runs, raw_reference, events]
+            if api.eq_ignore_ascii_case("api")
+                && intelligence.eq_ignore_ascii_case("run-intelligence")
+                && runs.eq_ignore_ascii_case("runs")
+                && events.eq_ignore_ascii_case("events") =>
+        {
+            Some(Endpoint::Run {
+                reference: decode_capture(raw_reference)?,
+                surface: Surface::Agent,
+                operation: RunOperation::IntelligenceEvents,
             })
         }
         [api, operations, raw_id, log]
@@ -308,6 +321,18 @@ async fn execute(
                     "limit":number_query(&query, "limit", 200.0),
                     "redaction":redaction,
                 }),
+                RunOperation::IntelligenceEvents => json!({
+                    "operation":"intelligenceEvents",
+                    "runId":run_id,
+                    "page":{
+                        "cursor":single_query(&query, "cursor").filter(|value| !value.trim().is_empty()),
+                        "afterSeq":number_query(&query, "afterSeq", 0.0).max(0.0).floor(),
+                        "limit":number_query(&query, "limit", 200.0).clamp(1.0, 200.0).floor() as u16,
+                        "includePayload":single_query(&query, "projection") == Some("full"),
+                        "maxPayloadChars":number_query(&query, "maxChars", 1_200.0).clamp(100.0, 4_000.0).floor() as u16,
+                    },
+                    "redaction":redaction,
+                }),
                 RunOperation::WorkspaceOperations => json!({
                     "operation":"workspaceOperations",
                     "runId":run_id,
@@ -462,6 +487,13 @@ fn query_value(query: &QueryValues, key: &str) -> Value {
         None | Some([]) => Value::Null,
         Some([one]) => Value::String(one.clone()),
         Some(values) => Value::Array(values.iter().cloned().map(Value::String).collect()),
+    }
+}
+
+fn single_query<'a>(query: &'a QueryValues, key: &str) -> Option<&'a str> {
+    match query.get(key)?.as_slice() {
+        [value] => Some(value),
+        _ => None,
     }
 }
 

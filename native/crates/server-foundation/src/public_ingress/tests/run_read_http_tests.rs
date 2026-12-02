@@ -171,6 +171,24 @@ async fn public_run_reads_revalidate_scope_owner_and_never_fall_back() {
     .await
     .unwrap();
     sqlx::query(
+        r#"INSERT INTO heartbeat_run_events
+           (org_id, agent_id, run_id, seq, event_type, message, payload, created_at)
+           VALUES
+           ($1::uuid, $2::uuid, $3::uuid, 1, 'adapter.output', 'CURSOR_TIE',
+             jsonb_build_object('message', repeat('x', 125), 'api_key', 'NEVER_RETURN_EVENT_TOKEN'), '2044-04-05T10:02:01Z'),
+           ($1::uuid, $2::uuid, $3::uuid, 2, 'runtime.status', 'CURSOR_END', '{"delay":0.000001}'::jsonb, '2044-04-05T10:03:00Z'),
+           ($1::uuid, $2::uuid, $3::uuid, 3, 'issue.execution_released', 'HIDDEN_RELEASE_EVENT', NULL, '2044-04-05T10:03:01Z'),
+           ($4::uuid, $5::uuid, $3::uuid, 4, 'runtime.status', 'FOREIGN_EVENT_SENTINEL', NULL, '2044-04-05T10:03:02Z')"#,
+    )
+    .bind(&org_id)
+    .bind(&agent_id)
+    .bind(&normal_run_id)
+    .bind(&foreign_org_id)
+    .bind(&foreign_agent_id)
+    .execute(&pool)
+    .await
+    .unwrap();
+    sqlx::query(
         "INSERT INTO workspace_operations (org_id, heartbeat_run_id, phase, command, cwd, status, stdout_excerpt, metadata, started_at, created_at) VALUES ($1::uuid, $2::uuid, 'verify', 'echo OWNER_PRIVATE_OPERATION', '/private/owner', 'succeeded', 'OWNER_PRIVATE_OPERATION_SENTINEL', '{\"owner\":\"private\"}'::jsonb, '2044-04-05T09:03:00Z', '2044-04-05T09:03:00Z')",
     )
     .bind(&org_id)
@@ -310,6 +328,102 @@ async fn public_run_reads_revalidate_scope_owner_and_never_fall_back() {
         get_json(&client, &private_events, Some(&agent_token)).await;
     let (normal_events_status, normal_events_body) =
         get_json(&client, &normal_events, Some(&agent_token)).await;
+    let intelligence_events = format!("{base}/api/run-intelligence/runs/{normal_run_id}/events");
+    let first_page = format!("{intelligence_events}?limit=1");
+    let (status, first) = get_json(&client, &first_page, Some(&owner_token)).await;
+    assert_eq!(status, StatusCode::OK, "{first}");
+    assert_eq!(first["items"][0]["message"], "PUBLIC_EVENT");
+    assert_eq!(first["items"][0]["payload"], Value::Null);
+    assert_eq!(
+        first["items"][0]["payloadPreview"]["text"],
+        r#"{"value":"PUBLIC_EVENT_SENTINEL"}"#
+    );
+    let first_cursor = first["page"]["nextCursor"].as_str().unwrap();
+    let second_page = format!(
+        "{intelligence_events}?cursor={first_cursor}&afterSeq=99&limit=1&projection=full&maxChars=1"
+    );
+    let (status, second) = get_json(&client, &second_page, Some(&agent_token)).await;
+    assert_eq!(status, StatusCode::OK, "{second}");
+    assert_eq!(second["items"][0]["seq"], first["items"][0]["seq"]);
+    assert_eq!(second["items"][0]["message"], "CURSOR_TIE");
+    assert_eq!(second["items"][0]["payload"]["api_key"], "***REDACTED***");
+    assert!(!second.to_string().contains("NEVER_RETURN_EVENT_TOKEN"));
+    assert_eq!(second["items"][0]["payloadPreview"]["clipped"], true);
+    assert_eq!(
+        second["items"][0]["payloadPreview"]["text"]
+            .as_str()
+            .unwrap()
+            .encode_utf16()
+            .count(),
+        100
+    );
+    assert_eq!(second["page"]["afterSeq"], Value::Null);
+    assert_eq!(second["page"]["nextAfterSeq"], 1);
+    let last_page = format!(
+        "{intelligence_events}?cursor={}",
+        second["page"]["nextCursor"].as_str().unwrap()
+    );
+    let (status, last) = get_json(&client, &last_page, Some(&owner_token)).await;
+    assert_eq!(status, StatusCode::OK, "{last}");
+    let last_items = last["items"].as_array().unwrap();
+    assert_eq!(last_items.len(), 1);
+    assert_eq!(last_items[0]["message"], "CURSOR_END");
+    assert_eq!(
+        last_items[0]["payloadPreview"]["text"],
+        r#"{"delay":0.000001}"#
+    );
+    assert_eq!(last["page"]["hasMore"], false);
+    assert!(last["page"]["nextCursor"].is_null() && last["page"]["nextAfterSeq"].is_null());
+    let (status, legacy) = get_json(
+        &client,
+        &format!("{intelligence_events}?afterSeq=1"),
+        Some(&owner_token),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{legacy}");
+    assert_eq!(legacy["items"], last["items"]);
+    assert_eq!(legacy["page"]["afterSeq"], 1);
+
+    let private_intelligence = format!("{base}/api/run-intelligence/runs/{private_run_id}/events");
+    let short = normal_run_id.replace('-', "");
+    let short_path = format!(
+        "{base}/api/run-intelligence/runs/run_{}/events?limit=1",
+        &short[..12]
+    );
+    let (status, alias_page) = get_json(&client, &short_path, Some(&owner_token)).await;
+    assert_eq!(status, StatusCode::OK, "{alias_page}");
+    assert_eq!(alias_page, first);
+    let (status, empty) = get_json(
+        &client,
+        &format!("{base}/api/run-intelligence/runs/{older_run_id}/events"),
+        Some(&owner_token),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{empty}");
+    assert_eq!(empty["items"], json!([]));
+    assert_eq!(empty["page"]["hasMore"], false);
+    for (url, who, expected) in [
+        (
+            private_intelligence,
+            Some(other_token.as_str()),
+            StatusCode::NOT_FOUND,
+        ),
+        (
+            format!("{base}/api/run-intelligence/runs/{foreign_run_id}/events"),
+            Some(agent_token.as_str()),
+            StatusCode::FORBIDDEN,
+        ),
+        (
+            format!("{intelligence_events}?cursor=bad-cursor"),
+            Some(owner_token.as_str()),
+            StatusCode::BAD_REQUEST,
+        ),
+        (intelligence_events.clone(), None, StatusCode::UNAUTHORIZED),
+    ] {
+        let (status, result) = get_json(&client, &url, who).await;
+        assert_eq!(status, expected, "{url}: {result}");
+        assert!(result["items"].is_null());
+    }
     let (owner_ops_status, owner_ops) =
         get_json(&client, &private_operations, Some(&owner_token)).await;
     let (other_ops_status, other_ops) =
@@ -346,6 +460,7 @@ async fn public_run_reads_revalidate_scope_owner_and_never_fall_back() {
         normal_detail.clone(),
         private_events.clone(),
         normal_events.clone(),
+        intelligence_events,
         private_operations.clone(),
         normal_operations.clone(),
         active_run.clone(),

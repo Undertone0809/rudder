@@ -146,7 +146,7 @@ export function registerApiRoutes(
   api.use(secretRoutes(db, rustFoundationBridge));
   api.use(costRoutes(db, rustFoundationBridge));
   api.use(activityRoutes(db, rustFoundationBridge));
-  api.use(runIntelligenceRoutes(db));
+  api.use(runIntelligenceRoutes(db, { nativeRunEvents: Boolean(opts.rustPublicIngress) }));
   api.use(dashboardRoutes(db, rustFoundationBridge));
   api.use(sidebarBadgeRoutes(db));
   api.use(websiteMetadataRoutes());
