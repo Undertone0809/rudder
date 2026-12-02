@@ -1,17 +1,17 @@
 # Rust CLI entry
 
-This explicit Rust executable provides board authentication and the read-only
+This Rust executable provides board authentication and the read-only
 `organization.members.list` capability, plus the shared Rust core MCP transport.
-Build or run it with `cargo run -p rudder-cli -- org members ...`.
-It does not replace or select the existing `rudder` CLI, does not launch Node,
-and has no fallback implementation.
+Run `rudder org members` through the usual CLI. Commander applies the shared
+environment and data-directory options before starting the Rust member command.
+Rust owns the request, authentication and output for this command.
 
 For npm distribution, the release pipeline packs the executable into the matching
 `@rudderhq/cli-native-<platform>-<arch>` optional dependency of `@rudderhq/cli`.
-A local install exposes that package's `./executable` export for explicit native
-invocations. The default `rudder org members` entry still uses Commander. Its
-cutover must preserve the global and client options, including `--data-dir` and
-existing credential selection, before retiring the Node action.
+The installed CLI uses that package's `./executable` export. For source
+development, run `cargo build --manifest-path native/Cargo.toml -p rudder-cli`
+before launching the CLI source. If set, the development entry uses the debug
+executable under `CARGO_TARGET_DIR`.
 
 The server owns `/api/cli-auth/*` in Rust when
 `RUDDER_RUST_PUBLIC_INGRESS_MODE=required`. The supported standalone `off`
@@ -27,14 +27,20 @@ rudder-cli org members [--org-id <id>] [--query <text>]
   [--profile <name>] [--config <path>] [--json] [--full-ids]
 ```
 
-The command calls the canonical `organization.members.list` API with a bearer
-token, requires an organization ID, preserves the returned page and opaque
+The command calls the canonical `organization.members.list` API. It accepts an
+anonymous response from a local-trusted instance, requires an organization ID,
+preserves the returned page and opaque
 cursor, and prints either JSON or the existing CLI-style `total=` and member
 records. A response is capped at 1,000,000 bytes, requests time out after 10
 seconds by default, and redirects are not followed. Set
 `RUDDER_CLI_HTTP_TIMEOUT_MS` to a value from 50 through 120000 to change the
 request timeout.
 Bearer credentials are sent only to HTTPS URLs or loopback HTTP URLs.
+
+When both stdin and stdout are terminals, a 401, or a 403 requiring Board or
+instance-admin access, starts Board approval if the caller supplied no explicit
+credential. Approval stores the new Board credential and retries the original
+request once. Member lookups are read-only and omit the agent and run headers.
 
 `--context` and `--profile` read the existing context JSON shape. Profile API
 keys are read only from the environment variable named by
@@ -76,6 +82,6 @@ still depend on their respective API owners; a Rust MCP transport does not
 retire an API's remaining Node business implementation. Browser and Computer
 servers are separate surfaces and are not selected by this command.
 
-The existing Node CLI remains the default. Its other commands and interactive
-member-command login are not replaced by this explicit entry.
-`--data-dir` and `--run-id` remain unsupported by `org members`.
+Use the `rudder` entry for the shared Commander options, including `--data-dir`
+and `--run-id`. The separate `rudder-cli` executable supports the flags listed
+above.

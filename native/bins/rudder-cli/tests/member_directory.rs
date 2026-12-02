@@ -193,7 +193,7 @@ fn executable_sends_scoped_bearer_and_opaque_pagination_and_returns_json_page() 
 }
 
 #[test]
-fn executable_uses_contract_defaults_and_human_member_format() {
+fn executable_uses_server_defaults_and_human_member_format() {
     let page = serde_json::json!({
         "total": 1,
         "items": [{ "name": "Ada Lovelace", "type": "human", "role": "operator", "ref": "usr_14ff96a7" }],
@@ -204,13 +204,67 @@ fn executable_uses_contract_defaults_and_human_member_format() {
     let output = run_cli(&base, &["--org-id", "org-1"], None);
     let request = server.join().expect("fixture server completes");
     assert!(output.status.success(), "{}", text(&output.stderr));
-    assert!(
-        request.starts_with("GET /api/orgs/org-1/members/directory?type=all&limit=50 HTTP/1.1")
-    );
+    assert!(request.starts_with("GET /api/orgs/org-1/members/directory HTTP/1.1"));
     assert_eq!(
         text(&output.stdout),
         "total=1\nname=Ada Lovelace type=human role=operator ref=usr_14ff96a7\nnextCursor=opaque-next\n"
     );
+}
+
+#[test]
+fn executable_allows_a_tokenless_read_and_does_not_recover_without_a_terminal() {
+    let home = tempfile::tempdir().expect("disposable auth directory");
+    let page = serde_json::json!({
+        "total": 0, "items": [], "nextCursor": null, "hasMore": false
+    });
+    let (base, server) = start_server(ResponseSpec::json(200, page.clone()));
+    let run = |base: &str| {
+        isolated_cli_command()
+            .env("RUDDER_HOME", home.path())
+            .env("RUDDER_AGENT_ID", "agent-context-ignored")
+            .env("RUDDER_RUN_ID", "run-context-ignored")
+            .args([
+                "org",
+                "members",
+                "--org-id",
+                "org-1",
+                "--api-base",
+                base,
+                "--json",
+            ])
+            .output()
+            .expect("run actual rudder-cli executable")
+    };
+    let success = run(&base);
+    let request = server.join().expect("fixture server completes");
+    assert!(success.status.success(), "{}", text(&success.stderr));
+    assert_eq!(
+        serde_json::from_slice::<serde_json::Value>(&success.stdout).unwrap(),
+        page
+    );
+    assert_eq!(header(&request, "authorization"), None);
+    assert_eq!(header(&request, "x-rudder-run-id"), None);
+    assert_eq!(header(&request, "x-rudder-agent-id"), None);
+
+    let (base, server) = start_server(ResponseSpec::json(
+        401,
+        serde_json::json!({"error":"Unauthorized"}),
+    ));
+    let failure = run(&base);
+    assert_eq!(failure.status.code(), Some(1));
+    assert!(failure.stdout.is_empty());
+    assert_eq!(
+        serde_json::from_slice::<serde_json::Value>(&failure.stderr).unwrap()["status"],
+        401
+    );
+    assert_eq!(
+        header(
+            &server.join().expect("fixture server completes"),
+            "authorization"
+        ),
+        None
+    );
+    assert!(!home.path().join("auth.json").exists());
 }
 
 #[test]
@@ -335,7 +389,7 @@ fn executable_uses_context_profile_for_api_org_and_environment_token() {
         .expect("run actual rudder-cli executable");
     let request = server.join().expect("fixture server completes");
     assert!(output.status.success(), "{}", text(&output.stderr));
-    assert!(request.starts_with("GET /api/orgs/org-context/members/directory?type=all&limit=50 "));
+    assert!(request.starts_with("GET /api/orgs/org-context/members/directory HTTP/1.1"));
     assert_eq!(
         header(&request, "authorization"),
         Some("Bearer fixture-bearer-secret")
@@ -356,7 +410,7 @@ fn executable_reports_foreign_organization_api_error_without_echoing_credentials
     let request = server.join().expect("fixture server completes");
     let stderr = text(&output.stderr);
     assert_eq!(output.status.code(), Some(1));
-    assert!(request.starts_with("GET /api/orgs/org-foreign/members/directory?type=all&limit=50 "));
+    assert!(request.starts_with("GET /api/orgs/org-foreign/members/directory HTTP/1.1"));
     assert_eq!(
         header(&request, "authorization"),
         Some("Bearer fixture-bearer-secret")
@@ -474,7 +528,7 @@ fn executable_does_not_forward_bearer_to_redirect_target() {
         header(&request, "authorization"),
         Some("Bearer fixture-bearer-secret")
     );
-    assert!(request.starts_with("GET /api/orgs/org-1/members/directory?type=all&limit=50 "));
+    assert!(request.starts_with("GET /api/orgs/org-1/members/directory HTTP/1.1"));
     match redirect_target.accept() {
         Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {}
         Ok((mut stream, _)) => {

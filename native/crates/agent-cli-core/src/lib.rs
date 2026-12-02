@@ -108,6 +108,7 @@ pub fn execute(
     environment: &BTreeMap<String, String>,
     stdout: &mut dyn Write,
     stderr: &mut dyn Write,
+    interactive: bool,
 ) -> i32 {
     match parse_command(args) {
         Ok(Command::Help) => {
@@ -133,16 +134,18 @@ pub fn execute(
                 1
             }
         },
-        Ok(Command::Members(options)) => match run_members(*options, environment) {
-            Ok(output) => {
-                let _ = writeln!(stdout, "{output}");
-                0
+        Ok(Command::Members(options)) => {
+            match run_members(*options, environment, stderr, interactive) {
+                Ok(output) => {
+                    let _ = writeln!(stdout, "{output}");
+                    0
+                }
+                Err(error) => {
+                    write_error(&error, options_json_requested(args), stderr);
+                    1
+                }
             }
-            Err(error) => {
-                write_error(&error, options_json_requested(args), stderr);
-                1
-            }
-        },
+        }
         Err(error) => {
             write_error(&error, options_json_requested(args), stderr);
             1
@@ -263,6 +266,8 @@ fn write_error(error: &CliError, json_output: bool, stderr: &mut dyn Write) {
 fn run_members(
     options: Options,
     environment: &BTreeMap<String, String>,
+    stderr: &mut dyn Write,
+    interactive: bool,
 ) -> Result<String, CliError> {
     let profile = load_profile(&options, environment)?;
     let api_base = nonempty(options.api_base.as_deref())
@@ -284,35 +289,33 @@ fn run_members(
     } else {
         None
     };
-    let api_key = explicit_key.or(stored_key)
-        .ok_or_else(|| {
-            CliError::cli(
-                "API key is required. Pass --api-key, set RUDDER_API_KEY, configure profile apiKeyEnvVarName, or run rudder-cli auth login.",
-            )
-        })?;
+    let api_key = explicit_key
+        .as_deref()
+        .or(stored_key.as_deref())
+        .unwrap_or_default();
     let org_id = nonempty(options.org_id.as_deref())
         .or_else(|| env_value(environment, "RUDDER_ORG_ID"))
         .or(profile.org_id.as_deref())
         .map(str::to_owned)
         .ok_or_else(|| {
             CliError::cli(
-                "Organization ID is required. Pass --org-id, set RUDDER_ORG_ID, or set context profile orgId.",
+                "Organization ID is required. Pass --org-id, set RUDDER_ORG_ID, or set context profile orgId via `rudder context set`.",
             )
         })?;
-    let identity = resolve_identity(&api_base, &api_key, &org_id)?;
+    let identity = resolve_identity(&api_base, api_key, &org_id)?;
 
     let mut arguments = Map::new();
-    if let Some(query) = options
-        .query
-        .as_deref()
-        .filter(|value| !value.trim().is_empty())
-    {
+    if let Some(query) = nonempty(options.query.as_deref()) {
         arguments.insert("query".to_owned(), Value::String(query.to_owned()));
     }
     if let Some(member_type) = options.member_type.as_deref() {
-        arguments.insert("type".to_owned(), Value::String(member_type.to_owned()));
+        arguments.insert(
+            "type".to_owned(),
+            Value::String(member_type.trim().to_ascii_lowercase()),
+        );
     }
-    if let Some(limit) = options.limit.as_deref() {
+    let limit = nonempty(options.limit.as_deref());
+    if let Some(limit) = limit {
         let parsed = limit.parse::<u64>().map_err(|_| {
             CliError::cli(
                 "invalid argument for organization.members.list: limit must be an integer",
@@ -320,18 +323,14 @@ fn run_members(
         })?;
         arguments.insert("limit".to_owned(), json!(parsed));
     }
-    if let Some(cursor) = options
-        .cursor
-        .as_deref()
-        .filter(|value| !value.trim().is_empty())
-    {
+    if let Some(cursor) = nonempty(options.cursor.as_deref()) {
         arguments.insert("cursor".to_owned(), Value::String(cursor.to_owned()));
     }
     let runtime = ManagedRuntimeIdentity {
         organization_id: identity.org_id().map(str::to_owned),
         ..ManagedRuntimeIdentity::default()
     };
-    let PlanOutcome::Direct(request) =
+    let PlanOutcome::Direct(mut request) =
         plan_request(MEMBERS_CAPABILITY, Value::Object(arguments), &runtime).map_err(|error| {
             CliError::cli(format!(
                 "invalid argument for {MEMBERS_CAPABILITY}: {error}"
@@ -343,6 +342,11 @@ fn run_members(
         ));
     };
 
+    // The shared planner supplies defaults for MCP. The public CLI has always
+    // let the API select those defaults when the caller leaves them unset.
+    request.query.retain(|(name, value)| {
+        (name != "type" || value != "all") && (name != "limit" || limit.is_some())
+    });
     let mut query = query_string(&request.query);
     if options.full_ids {
         if !query.is_empty() {
@@ -359,39 +363,27 @@ fn run_members(
         .map_err(|_| {
             CliError::transport("api_transport_error", "could not initialize API client")
         })?;
-    let authorization =
-        HeaderValue::from_str(&format!("Bearer {}", identity.api_key())).map_err(|_| {
-            CliError::cli("API key contains characters that are invalid in an HTTP header")
-        })?;
-    let response = client
-        .get(url)
-        .header(ACCEPT, "application/json")
-        .header(AUTHORIZATION, authorization)
-        .send()
-        .map_err(|error| {
-            if error.is_timeout() {
-                CliError::transport("request_timeout", "API request timed out")
-            } else {
-                CliError::transport(
-                    "api_transport_error",
-                    "API request failed before receiving a response",
-                )
+    let page = match request_member_page(&client, &url, identity.api_key()) {
+        Err(error) if interactive && explicit_key.is_none() => {
+            let instance_admin = error.message.contains("Instance admin required");
+            let can_recover = error.status == Some(401)
+                || (error.status == Some(403)
+                    && (instance_admin || error.message.contains("Board access required")));
+            if !can_recover {
+                return Err(error);
             }
-        })?;
-
-    let status = response.status().as_u16();
-    let body = read_bounded(response)?;
-    if !(200..300).contains(&status) {
-        return Err(api_response_error(status, &body, identity.api_key()));
-    }
-    let mut page: Value = serde_json::from_slice(&body).map_err(|_| {
-        CliError::transport(
-            "api_response_invalid",
-            "API returned invalid member directory JSON",
-        )
-    })?;
-    validate_member_page(&page)?;
-    redact_json(&mut page, identity.api_key());
+            let token = board_auth::login_for_members(
+                &client,
+                identity.api_url(),
+                &org_id,
+                instance_admin,
+                environment,
+                stderr,
+            )?;
+            request_member_page(&client, &url, &token)?
+        }
+        result => result?,
+    };
 
     if options.json {
         serde_json::to_string_pretty(&page).map_err(|_| {
@@ -400,6 +392,45 @@ fn run_members(
     } else {
         Ok(format_member_page(&page))
     }
+}
+
+fn request_member_page(client: &Client, url: &Url, api_key: &str) -> Result<Value, CliError> {
+    let mut request = client.get(url.clone()).header(ACCEPT, "application/json");
+    if !api_key.is_empty() {
+        let mut authorization =
+            HeaderValue::from_str(&format!("Bearer {api_key}")).map_err(|_| {
+                CliError::cli("API key contains characters that are invalid in an HTTP header")
+            })?;
+        authorization.set_sensitive(true);
+        request = request.header(AUTHORIZATION, authorization);
+    }
+    let response = request.send().map_err(|error| {
+        if error.is_timeout() {
+            CliError::transport("request_timeout", "API request timed out")
+        } else {
+            CliError::transport(
+                "api_transport_error",
+                "API request failed before receiving a response",
+            )
+        }
+    })?;
+
+    let status = response.status().as_u16();
+    let body = read_bounded(response)?;
+    if !(200..300).contains(&status) {
+        return Err(api_response_error(status, &body, api_key));
+    }
+    let mut page: Value = serde_json::from_slice(&body).map_err(|_| {
+        CliError::transport(
+            "api_response_invalid",
+            "API returned invalid member directory JSON",
+        )
+    })?;
+    validate_member_page(&page)?;
+    if !api_key.is_empty() {
+        redact_json(&mut page, api_key);
+    }
+    Ok(page)
 }
 
 fn resolve_identity(
@@ -415,7 +446,7 @@ fn resolve_identity(
         &environment,
         IdentityRequirements {
             require_api_url: true,
-            require_api_key: true,
+            require_api_key: false,
             require_org_id: true,
             require_agent_id: false,
             require_run_id: false,
@@ -691,7 +722,7 @@ fn load_profile(
             context
                 .get("currentProfile")
                 .and_then(Value::as_str)
-                .filter(|value| !value.trim().is_empty())
+                .and_then(|value| nonempty(Some(value)))
         })
         .unwrap_or("default");
     let profile = context
@@ -709,6 +740,7 @@ fn load_profile(
             .and_then(trimmed_owned),
         org_id: profile
             .get("orgId")
+            .filter(|value| !value.is_null())
             .or_else(|| profile.get("companyId"))
             .and_then(Value::as_str)
             .and_then(trimmed_owned),

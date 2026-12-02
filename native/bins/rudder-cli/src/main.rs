@@ -1,6 +1,6 @@
 use rudder_agent_cli_core::execute;
 use std::collections::BTreeMap;
-use std::io;
+use std::io::{self, IsTerminal};
 
 fn main() {
     let args = std::env::args().skip(1).collect::<Vec<_>>();
@@ -20,8 +20,9 @@ fn main() {
         }
         return;
     }
+    let interactive = io::stdin().is_terminal() && io::stdout().is_terminal();
     let mut stdout = io::stdout().lock();
     let mut stderr = io::stderr().lock();
-    let code = execute(&args, &environment, &mut stdout, &mut stderr);
+    let code = execute(&args, &environment, &mut stdout, &mut stderr, interactive);
     std::process::exit(code);
 }
