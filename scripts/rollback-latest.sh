@@ -54,29 +54,8 @@ if [ "$dry_run" = false ] && ! npm whoami >/dev/null 2>&1; then
   exit 1
 fi
 
-release_tag="refs/tags/v${version}"
-release_commit="$(git -C "$REPO_ROOT" rev-parse --verify "${release_tag}^{commit}")"
-snapshot="$(mktemp -d)"
-trap 'rm -rf "$snapshot"' EXIT
-git -C "$REPO_ROOT" archive "$release_commit" -- scripts/release-package-map.mjs ':(glob)**/package.json' | tar -xf - -C "$snapshot"
-package_map="$(node "$snapshot/scripts/release-package-map.mjs" list)"
-if [ -z "$package_map" ]; then
-  echo "Error: no public packages in $release_tag." >&2
-  exit 1
+args=(--version "$version" --tag latest)
+if [ "$dry_run" = true ]; then
+  args+=(--dry-run)
 fi
-while IFS=$'\t' read -r _ package_name declared_version; do
-  if [ "$declared_version" != "$version" ] || [ "$(npm view "${package_name}@${version}" version)" != "$version" ]; then
-    echo "Error: $release_tag and the registry must both contain ${package_name}@${version}." >&2
-    exit 1
-  fi
-done <<< "$package_map"
-
-while IFS=$'\t' read -r _ package_name _; do
-  [ -z "$package_name" ] && continue
-  if [ "$dry_run" = true ]; then
-    echo "[dry-run] npm dist-tag add ${package_name}@${version} latest"
-  else
-    npm dist-tag add "${package_name}@${version}" latest
-    echo "Updated latest -> ${package_name}@${version}"
-  fi
-done <<< "$package_map"
+exec node "$REPO_ROOT/scripts/promote-npm-dist-tag.mjs" "${args[@]}"

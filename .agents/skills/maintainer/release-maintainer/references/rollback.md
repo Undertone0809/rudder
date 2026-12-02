@@ -17,6 +17,11 @@ does not unpublish packages, rewrite stable tags, or erase canary history.
 ./scripts/rollback-latest.sh X.Y.Z --dry-run
 ```
 
+   The manual `npm-dist-tag.yml` workflow accepts the same version and a
+   destination dist-tag. Its dry-run uses the same tagged package map and
+   registry preflight. Stable releases resolve `vX.Y.Z`, and canaries
+   resolve `canary/vX.Y.Z-canary.N`.
+
 4. Under explicit rollback authority, execute:
 
 ```bash
