@@ -8,6 +8,7 @@ use super::*;
 use crate::{
     member_directory_auth::{MemberDirectoryNativeAccess, MemberDirectoryNativeAuth},
     native_session_auth::NativeIngressIdentity,
+    public_ingress_proxy::{RESPONSE_HEADERS_TIMEOUT, proxy_error},
     run_reads::Surface,
 };
 use actix_web::http::Method;
@@ -182,11 +183,6 @@ pub(super) async fn dispatch_alias(
     let Some(endpoint) = endpoint_for_path(request.uri().path(), request.method()) else {
         return HttpResponse::NotFound().json(json!({"error":"Run route not found"}));
     };
-    let max_bytes = state
-        .foundation
-        .config
-        .max_request_bytes
-        .min(MAX_BODY_BYTES);
     let paged_events = matches!(
         &endpoint,
         Endpoint::Run {
@@ -195,8 +191,13 @@ pub(super) async fn dispatch_alias(
         } | Endpoint::InvalidIntelligenceReference
     );
     if paged_events {
-        return execute(state, request, endpoint, Some((payload, max_bytes))).await;
+        return execute(state, request, endpoint, Some(payload)).await;
     }
+    let max_bytes = state
+        .foundation
+        .config
+        .max_request_bytes
+        .min(MAX_BODY_BYTES);
     let mut body = Vec::new();
     while let Some(chunk) = payload.next().await {
         let Ok(chunk) = chunk else {
@@ -218,7 +219,7 @@ async fn execute(
     state: web::Data<IngressState>,
     request: HttpRequest,
     endpoint: Endpoint,
-    events_body: Option<(web::Payload, usize)>,
+    events_body: Option<web::Payload>,
 ) -> HttpResponse {
     let paged_events = events_body.is_some();
     if let Some(response) = private_host_rejection(&state, &request) {
@@ -227,11 +228,9 @@ async fn execute(
     if !paged_events && state.config.forwarding_policy.identity(&request).is_err() {
         return json_error(StatusCode::BAD_REQUEST, "invalid_forwarding_identity");
     }
-    let _permit = match state.foundation.admission.acquire().await {
+    let permit = match acquire_run_read_permit(&state).await {
         Ok(permit) => permit,
-        Err(AdmissionError::QueueFull) => {
-            return json_error(StatusCode::SERVICE_UNAVAILABLE, "request_queue_full");
-        }
+        Err(response) => return response,
     };
     if state.config.identity_auth.is_none() {
         return json_error(
@@ -253,21 +252,35 @@ async fn execute(
         return response;
     }
     if paged_events && state.config.forwarding_policy.identity(&request).is_err() {
-        return HttpResponse::BadRequest()
-            .content_type("text/plain; charset=utf-8")
-            .body("invalid_forwarding_identity");
+        return proxy_error(StatusCode::BAD_REQUEST, "invalid_forwarding_identity");
     }
-    if let Some((payload, limit)) = events_body
-        && let Some(response) = public_json_body_error(&request, payload, limit).await
+    let permit = if let Some(payload) =
+        events_body.filter(|_| has_public_json_content_type(&request))
     {
-        return response;
-    }
+        // Keep header authorization ahead of the legacy JSON parser while
+        // allowing other database reads during the client's body upload.
+        drop(permit);
+        if let Some(response) = events_body_error(&request, payload, RESPONSE_HEADERS_TIMEOUT).await
+        {
+            return response;
+        }
+        None
+    } else {
+        Some(permit)
+    };
     if matches!(&identity, NativeIngressIdentity::None) {
         if paged_events {
             return crate::local_account_ingress::session_required();
         }
         return json_error(StatusCode::UNAUTHORIZED, "Unauthorized");
     }
+    let _permit = match permit {
+        Some(permit) => permit,
+        None => match acquire_run_read_permit(&state).await {
+            Ok(permit) => permit,
+            Err(response) => return response,
+        },
+    };
     let Some((actor, session_id)) = agent_core::actor_and_session(&identity) else {
         return json_error(StatusCode::UNAUTHORIZED, "Unauthorized");
     };
@@ -428,6 +441,34 @@ async fn execute(
             .await
         }
     }
+}
+
+async fn events_body_error(
+    request: &HttpRequest,
+    payload: web::Payload,
+    timeout: std::time::Duration,
+) -> Option<HttpResponse> {
+    // The old public route was streamed to Express, whose JSON parser allows
+    // 10 MiB after decompression. The Foundation command-body limit is separate.
+    tokio::time::timeout(
+        timeout,
+        public_json_body_error(request, payload, MAX_BODY_BYTES),
+    )
+    .await
+    .unwrap_or_else(|_| Some(proxy_error(StatusCode::GATEWAY_TIMEOUT, "upstream_timeout")))
+}
+
+async fn acquire_run_read_permit(
+    state: &IngressState,
+) -> Result<crate::RequestPermit, HttpResponse> {
+    state
+        .foundation
+        .admission
+        .acquire()
+        .await
+        .map_err(|AdmissionError::QueueFull| {
+            json_error(StatusCode::SERVICE_UNAVAILABLE, "request_queue_full")
+        })
 }
 
 fn list_input(surface: Surface, query: &QueryValues) -> Option<Value> {
@@ -1176,6 +1217,30 @@ mod tests {
         assert_eq!(
             number_query(&query_values("afterSeq=-0b10"), "afterSeq", 7.0),
             7.0
+        );
+    }
+
+    #[actix_web::test]
+    async fn unfinished_events_json_body_uses_the_legacy_proxy_timeout_response() {
+        use actix_web::FromRequest as _;
+        let request = actix_web::test::TestRequest::get()
+            .insert_header((header::CONTENT_TYPE, "application/json"))
+            .to_http_request();
+        let mut incoming: actix_web::dev::Payload = actix_web::dev::Payload::Stream {
+            payload: Box::pin(futures_util::stream::pending()),
+        };
+        let payload = web::Payload::from_request(&request, &mut incoming)
+            .await
+            .unwrap();
+        let response = events_body_error(&request, payload, std::time::Duration::from_millis(5))
+            .await
+            .expect("an unfinished upload reaches the deadline");
+        assert_eq!(response.status(), StatusCode::GATEWAY_TIMEOUT);
+        assert_eq!(
+            actix_web::body::to_bytes(response.into_body())
+                .await
+                .unwrap(),
+            "upstream_timeout"
         );
     }
 }

@@ -3073,6 +3073,7 @@ dependencies = [
  "aws-smithy-http-client",
  "base64 0.22.1",
  "crc32fast",
+ "flate2",
  "futures-util",
  "hmac 0.12.1",
  "libc",

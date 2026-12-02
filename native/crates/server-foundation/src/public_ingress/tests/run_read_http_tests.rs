@@ -440,6 +440,14 @@ async fn public_run_reads_revalidate_scope_owner_and_never_fall_back() {
         &normal_run_id,
     )
     .await;
+    verify_slow_events_body_does_not_hold_database_admission(
+        &client,
+        &intelligence_events,
+        &pool,
+        &owner_key_id,
+        &owner_token,
+    )
+    .await;
     let (owner_ops_status, owner_ops) =
         get_json(&client, &private_operations, Some(&owner_token)).await;
     let (other_ops_status, other_ops) =
@@ -895,6 +903,7 @@ async fn verify_events_request_precedence(
         .await
         .unwrap();
     assert_eq!(valid_utf16.status(), StatusCode::OK);
+    verify_events_json_body_limit(client, url, owner_token).await;
     let unknown_encoding = json_request(owner_token)
         .insert_header((header::CONTENT_ENCODING, "unsupported"))
         .send_body("{}")
@@ -912,6 +921,111 @@ async fn verify_events_request_precedence(
             .unwrap();
         assert_eq!(denied.status(), expected);
     }
+}
+
+async fn verify_events_json_body_limit(client: &awc::Client, url: &str, token: &str) {
+    use std::io::Write as _;
+
+    const EXPRESS_LIMIT: usize = 10 * 1024 * 1024;
+    const PREFIX: &[u8] = br#"{"fixture":""#;
+    const SUFFIX: &[u8] = br#""}"#;
+    let cases = [
+        (1_150_013, None, StatusCode::OK),
+        (EXPRESS_LIMIT, None, StatusCode::OK),
+        (EXPRESS_LIMIT, Some("gzip"), StatusCode::OK),
+        // The prior Express final error handler turns entity.too.large into
+        // this generic public 500, even though the parser raises an internal 413.
+        (EXPRESS_LIMIT + 1, None, StatusCode::INTERNAL_SERVER_ERROR),
+        (
+            EXPRESS_LIMIT + 1,
+            Some("gzip"),
+            StatusCode::INTERNAL_SERVER_ERROR,
+        ),
+    ];
+    for (expanded_bytes, encoding, expected) in cases {
+        let mut body = PREFIX.to_vec();
+        body.resize(expanded_bytes - SUFFIX.len(), b'x');
+        body.extend_from_slice(SUFFIX);
+        let mut request = client
+            .get(url)
+            .bearer_auth(token)
+            .insert_header((header::CONTENT_TYPE, "application/json"));
+        if let Some(encoding) = encoding {
+            let mut gzip = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+            gzip.write_all(&body).unwrap();
+            body = gzip.finish().unwrap();
+            assert!(body.len() < 1_048_576);
+            request = request.insert_header((header::CONTENT_ENCODING, encoding));
+        }
+        let mut response = request.send_body(body).await.unwrap();
+        assert_eq!(
+            response.status(),
+            expected,
+            "{expanded_bytes} expanded bytes, {encoding:?}"
+        );
+        if expected == StatusCode::INTERNAL_SERVER_ERROR {
+            assert_eq!(
+                response.json::<Value>().await.unwrap(),
+                json!({"error":"Internal server error"})
+            );
+        }
+    }
+}
+
+async fn verify_slow_events_body_does_not_hold_database_admission(
+    client: &awc::Client,
+    url: &str,
+    pool: &PgPool,
+    key_id: &str,
+    token: &str,
+) {
+    use std::time::Duration;
+    use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+
+    sqlx::query("UPDATE board_api_keys SET last_used_at=NULL WHERE id=$1::uuid")
+        .bind(key_id)
+        .execute(pool)
+        .await
+        .unwrap();
+    let (address, path) = url
+        .strip_prefix("http://")
+        .unwrap()
+        .split_once('/')
+        .unwrap();
+    let mut slow = tokio::net::TcpStream::connect(address).await.unwrap();
+    slow.write_all(format!(
+        "GET /{path} HTTP/1.1\r\nHost: {address}\r\nAuthorization: Bearer {token}\r\nContent-Type: application/json\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{{"
+    ).as_bytes()).await.unwrap();
+
+    let test_deadline = Duration::from_secs(3);
+    tokio::time::timeout(test_deadline, async {
+        loop {
+            let authenticated: bool = sqlx::query_scalar(
+                "SELECT last_used_at IS NOT NULL FROM board_api_keys WHERE id=$1::uuid",
+            )
+            .bind(key_id)
+            .fetch_one(pool)
+            .await
+            .unwrap();
+            if authenticated {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .expect("the server has authenticated the incomplete request");
+    let (status, _) = tokio::time::timeout(test_deadline, get_json(client, url, Some(token)))
+        .await
+        .expect("the sole database admission permit must serve a parallel request");
+    assert_eq!(status, StatusCode::OK);
+    slow.write_all(b"}").await.unwrap();
+    let mut response = Vec::new();
+    tokio::time::timeout(test_deadline, slow.read_to_end(&mut response))
+        .await
+        .expect("the first request can finish after its body arrives")
+        .unwrap();
+    assert!(response.starts_with(b"HTTP/1.1 200 "));
 }
 
 fn run_reads_identity_config() -> crate::public_ingress_config::NativeIdentityAuthConfig {
