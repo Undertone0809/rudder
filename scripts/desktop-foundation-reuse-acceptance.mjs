@@ -13,6 +13,8 @@ export const TARGETS = [
   "aarch64-unknown-linux-gnu", "x86_64-unknown-linux-gnu",
   "aarch64-pc-windows-msvc", "x86_64-pc-windows-msvc",
 ];
+// Allow the 10-minute plan and 90-minute Intel producer, plus runner queue time.
+export const READINESS_MINUTES = 120;
 const REPOSITORY = "Undertone0809/rudder";
 const sha256 = (bytes) => createHash("sha256").update(bytes).digest("hex");
 const json = (file) => JSON.parse(readFileSync(file, "utf8"));
@@ -144,9 +146,8 @@ function readPlan(artifact) {
 async function waitForArtifacts({ once = false } = {}) {
   const context = sourceContext();
   const workflow = api(`repos/${REPOSITORY}/actions/workflows/ci.yml`);
-  const deadline = Date.now() + (once ? 0 : 65 * 60_000);
   const startedAt = new Date().toISOString();
-  do {
+  const ready = await pollForReadiness(async () => {
     const runs = once
       ? [api(`repos/${REPOSITORY}/actions/runs/${process.env.FOUNDATION_RUN_ID}`)]
       : pages(`repos/${REPOSITORY}/actions/workflows/ci.yml/runs?event=pull_request&head_sha=${context.headSha}&per_page=100`, "workflow_runs");
@@ -173,13 +174,26 @@ async function waitForArtifacts({ once = false } = {}) {
         `source_sha=${context.sourceSha}`, `tree_sha=${context.treeSha}`, `version=${version}`,
       ].join("\n") + "\n", { flag: "a" });
       console.log(`Exact Test ${run.id}, synthetic merge ${context.sourceSha}, tree ${context.treeSha}: all six artifacts qualified`);
-      return;
+      return true;
     }
-    if (once || Date.now() >= deadline) break;
+    return false;
+  }, once ? 0 : READINESS_MINUTES * 60_000);
+  if (!ready) {
+    throw new Error(once
+      ? "Exact-source Test run is not ready during package recheck"
+      : `Exact-source artifact readiness did not complete within its separate ${READINESS_MINUTES}-minute bound`);
+  }
+}
+
+export async function pollForReadiness(check, timeout, now = Date.now, sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms))) {
+  const deadline = now() + timeout;
+  for (;;) {
+    if (await check()) return true;
+    const remaining = deadline - now();
+    if (remaining <= 0) return false;
     console.log("Waiting for exact PR Test qualification and all six successful artifact producers");
-    await new Promise((resolve) => setTimeout(resolve, 30_000));
-  } while (Date.now() < deadline);
-  throw new Error("Exact-source artifact readiness did not complete within its separate 65-minute bound");
+    await sleep(Math.min(30_000, remaining));
+  }
 }
 
 // The only diagnostic source transformation. Fail closed if the upstream

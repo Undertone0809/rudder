@@ -1251,3 +1251,123 @@
     filter: none !important;
   }
 }
+
+/* Adapted from Mova Theme Wave Transition (https://mova-ui.com/components/animations/theme-wave-transition). */
+
+html[data-theme-wave] { --motion-duration-theme-wave: 560ms; }
+html[data-theme-wave="bottom-to-top"] { --theme-wave-origin-y: 100%; }
+html[data-theme-wave="top-to-bottom"] { --theme-wave-origin-y: 0%; }
+
+#rudder-theme-wave-seam {
+  position: fixed;
+  inset: 0;
+  display: none;
+  pointer-events: none;
+  user-select: none;
+}
+
+html[data-theme-wave] #rudder-theme-wave-seam {
+  display: block;
+  contain: layout paint;
+  view-transition-name: rudder-theme-wave-seam;
+  background-image:
+    radial-gradient(
+      50% 100% at 50% var(--theme-wave-origin-y, 100%),
+      transparent 94.4%, rgb(56 82 118 / 0.22) 95.3%, rgb(255 255 255 / 0.84) 96%,
+      rgb(38 58 88 / 0.24) 96.7%, transparent 98.4%
+    ),
+    linear-gradient(
+      90deg,
+      rgb(106 150 198 / 0.42), rgb(132 184 198 / 0.54) 28%, rgb(174 206 232 / 0.62) 50%,
+      rgb(148 158 208 / 0.54) 72%, rgb(106 150 198 / 0.42)
+    );
+  mask-image: radial-gradient(
+    50% 100% at 50% var(--theme-wave-origin-y, 100%),
+    transparent 82%, rgb(0 0 0 / 0.14) 88%, rgb(0 0 0 / 0.45) 93.2%,
+    rgb(0 0 0 / 0.92) 95.4%, #000 96%, rgb(0 0 0 / 0.52) 97.2%, transparent 99.2%
+  );
+  mask-repeat: no-repeat;
+  mask-size: 100% 100%;
+}
+
+html[data-theme-wave]::view-transition,
+html[data-theme-wave]::view-transition-group(root),
+html[data-theme-wave]::view-transition-group(rudder-theme-wave-seam) {
+  pointer-events: none;
+}
+
+html[data-theme-wave]::view-transition-group(root) { z-index: 1; animation: none; }
+html[data-theme-wave]::view-transition-group(rudder-theme-wave-seam) { z-index: 3; overflow: hidden; animation: none; }
+html[data-theme-wave]::view-transition-old(root) { z-index: 1; mix-blend-mode: normal; animation: none; }
+html[data-theme-wave]::view-transition-old(rudder-theme-wave-seam) { display: none; animation: none; }
+
+html[data-theme-wave]::view-transition-new(root),
+html[data-theme-wave]::view-transition-new(rudder-theme-wave-seam) {
+  mix-blend-mode: normal;
+  animation-name: none;
+  animation-duration: var(--motion-duration-theme-wave);
+  animation-timing-function: var(--motion-ease-standard);
+  animation-fill-mode: both;
+}
+
+html[data-theme-wave]::view-transition-new(root) { z-index: 2; }
+html[data-theme-wave]::view-transition-new(rudder-theme-wave-seam) {
+  width: 100%;
+  height: 100%;
+  transform-origin: 50% var(--theme-wave-origin-y, 100%);
+}
+
+html[data-theme-wave="bottom-to-top"]::view-transition-new(root) { animation-name: rudder-theme-wave-reveal-up; }
+html[data-theme-wave="top-to-bottom"]::view-transition-new(root) { animation-name: rudder-theme-wave-reveal-down; }
+html[data-theme-wave="bottom-to-top"]::view-transition-new(rudder-theme-wave-seam) { animation-name: rudder-theme-wave-seam-up, rudder-theme-wave-seam-fade; }
+html[data-theme-wave="top-to-bottom"]::view-transition-new(rudder-theme-wave-seam) { animation-name: rudder-theme-wave-seam-down, rudder-theme-wave-seam-fade; }
+
+@keyframes rudder-theme-wave-reveal-up {
+  from { clip-path: ellipse(48% 2.4% at 50% 104%); }
+  to { clip-path: ellipse(132% 120% at 50% 100%); }
+}
+
+@keyframes rudder-theme-wave-reveal-down {
+  from { clip-path: ellipse(48% 2.4% at 50% -4%); }
+  to { clip-path: ellipse(132% 120% at 50% 0%); }
+}
+
+@keyframes rudder-theme-wave-seam-up {
+  from { transform: translateY(4%) scale(1, 0.025); }
+  to { transform: translateY(0%) scale(2.75, 1.25); }
+}
+
+@keyframes rudder-theme-wave-seam-down {
+  from { transform: translateY(-4%) scale(1, 0.025); }
+  to { transform: translateY(0%) scale(2.75, 1.25); }
+}
+
+@keyframes rudder-theme-wave-seam-fade {
+  0% { opacity: 0; }
+  12% { opacity: 1; }
+  74% { opacity: 0.9; }
+  100% { opacity: 0; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  html[data-theme-wave] { --motion-duration-theme-wave: 0ms; }
+  html[data-theme-wave] #rudder-theme-wave-seam { display: none; view-transition-name: none; }
+  html[data-theme-wave]::view-transition-group(rudder-theme-wave-seam),
+  html[data-theme-wave]::view-transition-old(rudder-theme-wave-seam),
+  html[data-theme-wave]::view-transition-new(rudder-theme-wave-seam) { display: none; animation: none; }
+  html[data-theme-wave]::view-transition-group(root),
+  html[data-theme-wave]::view-transition-old(root),
+  html[data-theme-wave]::view-transition-new(root) { animation: none; }
+}
+
+html:is([data-theme-wave], [data-theme-color-commit]) [data-slot="settings-page"] [data-slot="settings-choice-card"],
+html:is([data-theme-wave], [data-theme-color-commit]) .settings-modal-shell [data-testid="workspace-sidebar"] :is(a, button) {
+  transition: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  [data-slot="settings-page"] [data-slot="settings-choice-card"],
+  .settings-modal-shell [data-testid="workspace-sidebar"] :is(a, button) {
+    transition: none;
+  }
+}

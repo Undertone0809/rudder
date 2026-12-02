@@ -11,6 +11,15 @@ export const FULL_QUALIFICATION_FAMILIES = [
   "desktop",
 ];
 
+const DOCS_TOOL_PATHS = new Set([
+  "scripts/docs-analytics.test.mjs",
+  "scripts/docs-content-map.mjs",
+  "scripts/docs-content-map.test.mjs",
+  "scripts/docs-content-map.yml",
+  "scripts/postprocess-docs-export.mjs",
+  "scripts/postprocess-docs-export.test.mjs",
+]);
+
 const PATH_RULES = [
   ["workflow", (file) => file.startsWith(".github/") || file === "AGENTS.md"],
   ["release", (file) => file.startsWith("scripts/release") || file.startsWith("scripts/collect-desktop-release") || file.startsWith("scripts/publish-github-release")],
@@ -28,7 +37,8 @@ const PATH_RULES = [
   ["authority-policy", (file) =>
     file === "scripts/rust-backend-authority-inventory.mjs"
       || file === "scripts/rust-backend-authority-inventory.test.mjs"],
-  ["docs", (file) => file.startsWith("docs/") || file.startsWith("doc/") || /(?:^|\/)(?:README|CHANGELOG)(?:\.|$)/i.test(file)],
+  ["docs", (file) => file.startsWith("docs/") || file.startsWith("doc/") || DOCS_TOOL_PATHS.has(file)
+    || /(?:^|\/)(?:README|CHANGELOG)(?:\.|$)/i.test(file)],
 ];
 
 const HIGH_RISK_RULES = [
