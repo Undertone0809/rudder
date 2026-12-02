@@ -317,7 +317,7 @@ async function main() {
   }
   if (artifactDir) {
     const staged = await stageFoundationArtifacts({ artifactDir: path.resolve(artifactDir), resourcesDir });
-    stageAnalyticsCollectorHostExecutable(resourcesDir);
+    stageAnalyticsCollectorHostExecutable({ resourcesDir });
     console.log(`[server:stage-native] staged ${staged.length} target artifacts under resources/native`);
     return;
   }
@@ -347,7 +347,7 @@ async function main() {
   await publishFoundationArtifact(postgresOwnerSourcePath, path.join(resourcesDir, "native", target, postgresOwnerBinaryName(target)), target);
   await publishFoundationArtifact(nativeMcpSourcePath, path.join(resourcesDir, "native", target, nativeMcpBinaryName(target)), target);
   await publishFoundationArtifact(analyticsCollectorSourcePath, path.join(resourcesDir, "native", target, analyticsCollectorBinaryName(target)), target);
-  stageAnalyticsCollectorHostExecutable(resourcesDir);
+  stageAnalyticsCollectorHostExecutable({ resourcesDir });
   console.log(`[server:stage-native] staged ${target} server binaries and analytics collector`);
 }
 

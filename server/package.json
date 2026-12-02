@@ -29,7 +29,6 @@
   "files": [
     "dist",
     "resources",
-    "!resources/native/bin",
     "ui-dist",
     "skills"
   ],

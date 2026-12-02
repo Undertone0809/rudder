@@ -34,23 +34,37 @@ export function restoreFoundationExecutableMode({
   return { status: "restored", target, path: binaryPath };
 }
 
-export function stageAnalyticsCollectorHostExecutable(resourcesDir = path.dirname(fileURLToPath(import.meta.url))) {
-  const target = HOST_TARGETS[`${process.platform}/${process.arch}`];
+export function stageAnalyticsCollectorHostExecutable({
+  resourcesDir = path.dirname(fileURLToPath(import.meta.url)),
+  platform = process.platform,
+  arch = process.arch,
+} = {}) {
+  const target = HOST_TARGETS[`${platform}/${arch}`];
   if (!target) return;
-  const filename = `rudder-product-analytics-collector${process.platform === "win32" ? ".exe" : ""}`;
+  const collectorName = "rudder-product-analytics-collector";
+  const filename = platform === "win32" ? `${collectorName}.exe` : collectorName;
+  const foreignFilename = platform === "win32" ? collectorName : `${collectorName}.exe`;
   const source = path.join(resourcesDir, "native", target, filename);
   const stat = lstatSync(source, { throwIfNoEntry: false });
-  if (!stat) return;
-  if (!stat.isFile()) throw new Error(`Analytics collector payload is not a regular file: ${source}`);
+  if (stat && !stat.isFile()) throw new Error(`Analytics collector payload is not a regular file: ${source}`);
 
   const bin = path.join(resourcesDir, "native", "bin");
+  const binStat = lstatSync(bin, { throwIfNoEntry: false });
+  if (binStat && !binStat.isDirectory()) throw new Error(`Analytics collector bin path is not a directory: ${bin}`);
+  const destination = path.join(bin, filename);
+  if (binStat) rmSync(path.join(bin, foreignFilename), { force: true });
+  if (!stat) {
+    if (binStat) rmSync(destination, { force: true });
+    return;
+  }
+
   mkdirSync(bin, { recursive: true });
   const temporary = mkdtempSync(path.join(bin, ".collector-stage-"));
   try {
     const staged = path.join(temporary, filename);
     copyFileSync(source, staged);
-    if (process.platform !== "win32") chmodSync(staged, 0o755);
-    renameSync(staged, path.join(bin, filename));
+    if (platform !== "win32") chmodSync(staged, 0o755);
+    renameSync(staged, destination);
   } finally {
     rmSync(temporary, { recursive: true, force: true });
   }
@@ -64,5 +78,5 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
   restoreFoundationExecutableMode({ binaryName: "rudder-postgres-owner" });
   restoreFoundationExecutableMode({ binaryName: "rudder-native" });
   restoreFoundationExecutableMode({ binaryName: "rudder-product-analytics-collector" });
-  stageAnalyticsCollectorHostExecutable();
+  stageAnalyticsCollectorHostExecutable({ arch: process.env.RUDDER_DESKTOP_TARGET_ARCH || process.arch });
 }
