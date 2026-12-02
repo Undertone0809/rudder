@@ -2,7 +2,10 @@
 mod support;
 
 use rudder_d1_persistence::{
-    activity_write::{ActivityCreateError, ActivityCreateInput, create_activity},
+    activity_write::{
+        ActivityCreateError, ActivityCreateInput, activity_create_fields, create_activity,
+        decode_activity_text,
+    },
     agent_core::{NativeAgentAccess, NativeAgentAuthorizer},
 };
 use serde_json::{Value, json};
@@ -18,6 +21,10 @@ impl NativeAgentAuthorizer for Board {
         org: &'a str,
     ) -> Pin<Box<dyn Future<Output = Result<NativeAgentAccess, sqlx::Error>> + Send + 'a>> {
         Box::pin(async move {
+            let isolation: String = sqlx::query_scalar("SHOW transaction_isolation")
+                .fetch_one(&mut *connection)
+                .await?;
+            assert_eq!(isolation, "repeatable read");
             let current = sqlx::query_scalar::<_, String>(
                 "SELECT status FROM organization_memberships WHERE org_id=$1::uuid AND principal_type='user' AND principal_id='activity-fixture-board' FOR SHARE",
             )
@@ -38,6 +45,32 @@ async fn counts(pool: &PgPool) -> (i64, i64) {
 
 fn input(raw: &str) -> ActivityCreateInput {
     serde_json::from_str(raw).unwrap()
+}
+
+#[test]
+fn text_parameters_preserve_pairs_and_replace_only_unpaired_surrogates() {
+    for (raw, expected) in [
+        (r#""\ud83d\ude80雪""#, Some("🚀雪")),
+        (r#""a\ud800\ud800b\udc00c""#, Some("a��b�c")),
+        (r#""\\ud800""#, Some(r"\ud800")),
+        (r#""""#, Some("")),
+        ("null", None),
+        ("123", None),
+    ] {
+        assert_eq!(
+            decode_activity_text(serde_json::from_str(raw).unwrap()).as_deref(),
+            expected
+        );
+    }
+}
+
+#[test]
+fn fields_ignore_unknown_utf16_keys_and_keep_last_decoded_duplicate() {
+    let raw = r#"{"\ud800":{"\udfff":"\ud801"},"actorId":"first","actor\u0049d":"last","details":{"v":"\ud820"}}"#;
+    let fields = activity_create_fields(serde_json::from_str(raw).unwrap()).unwrap();
+    assert_eq!(fields.len(), 2);
+    assert_eq!(fields["actorId"].get(), r#""last""#);
+    assert_eq!(fields["details"].get(), r#"{"v":"\ud820"}"#);
 }
 
 #[tokio::test]

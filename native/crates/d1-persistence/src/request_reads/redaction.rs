@@ -113,6 +113,13 @@ pub(crate) fn row(raw: &str, approval: bool) -> Result<String, serde_json::Error
     output.push('}');
     Ok(output)
 }
+/// Text parameters bound by the Node PostgreSQL driver use a lossy UTF-8
+/// conversion of JavaScript strings, replacing each unpaired UTF-16 surrogate.
+pub fn decode_postgres_text(raw: &serde_json::value::RawValue) -> Option<String> {
+    let units = decode_string_token(raw.get().trim()).ok()?;
+    Some(String::from_utf16_lossy(&units.0))
+}
+
 /// Decode only a JSON string token into JavaScript UTF-16 code units. The
 /// enclosing document is already validated by IgnoredAny. Keeping each \u
 /// escape as its original unit preserves both pairs and lone surrogates.
