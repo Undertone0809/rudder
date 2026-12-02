@@ -1,8 +1,8 @@
 //! Standalone Asset persistence shares the Issue attachment storage and native authorizer.
 use crate::{
-    StoreError,
     activity::{ActivityActor, ActivityOptions, ActivityWrite, write_activity_options},
     agent_core::{NativeAgentAccess, NativeAgentAuthorizer},
+    goal_writes::lock_organization,
     issue_attachments::{IssueAttachmentActor, IssueAttachmentError},
     issue_core_writes::IssueAssetStorage,
     legacy_read_json::normalize_legacy_read_json,
@@ -31,7 +31,7 @@ pub struct AssetContent {
     pub filename: Option<String>,
 }
 
-pub async fn authorize(
+async fn authorize(
     tx: &mut Transaction<'_, Postgres>,
     org: &str,
     authorizer: &dyn NativeAgentAuthorizer,
@@ -64,15 +64,10 @@ pub async fn create(
     storage: &dyn IssueAssetStorage,
 ) -> Result<String, Error> {
     let mut tx = pool.begin().await?;
+    lock_organization(&mut tx, input.org_id).await?;
     authorize(&mut tx, input.org_id, actor.authorizer).await?;
-    let exists: bool =
-        sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM organizations WHERE id=$1::uuid)")
-            .bind(input.org_id)
-            .fetch_one(&mut *tx)
-            .await?;
-    if !exists {
-        return Err(StoreError::NotFound.into());
-    }
+    let size = i32::try_from(input.body.len())
+        .map_err(|_| Error::Http(422, "Image is too large".into()))?;
     let date = OffsetDateTime::now_utc();
     let (stem, extension) = crate::issue_attachments::split_filename(input.filename);
     let namespace = input
@@ -98,7 +93,6 @@ pub async fn create(
             Error::Http(500, "Internal server error".into())
         })?;
     let result = async {
-        let size = i32::try_from(input.body.len()).map_err(|_| Error::Http(422,"Image is too large".into()))?;
         let asset_id: String = sqlx::query_scalar("INSERT INTO assets (org_id,provider,object_key,content_type,byte_size,sha256,original_filename,created_by_agent_id,created_by_user_id) VALUES ($1::uuid,$2,$3,$4,$5,$6,$7,$8::uuid,$9) RETURNING id::text")
             .bind(input.org_id).bind(storage.provider()).bind(&key).bind(input.content_type).bind(size)
             .bind(format!("{:x}",Sha256::digest(input.body))).bind(input.filename)
@@ -116,19 +110,26 @@ pub async fn create(
             .bind(&asset_id).fetch_one(&mut *tx).await?;
         Ok::<_,Error>(normalize_legacy_read_json(&raw)?)
     }.await;
-    match result {
-        Ok(response) => {
-            tx.commit().await?;
-            Ok(response)
-        }
+    let error = match result {
+        Ok(response) => match tx.commit().await {
+            Ok(()) => return Ok(response),
+            // A PostgreSQL rejection rolls the write back. A connection error can
+            // leave the commit outcome unknown, so retain the object in that case.
+            Err(error @ sqlx::Error::Database(_)) => Error::Database(error),
+            Err(error) => {
+                tracing::warn!(%error, org_id = input.org_id, object_key = key, "Asset commit outcome unknown");
+                return Err(error.into());
+            }
+        },
         Err(error) => {
             let _ = tx.rollback().await;
-            if let Err(cleanup) = storage.delete_object(input.org_id, &key).await {
-                tracing::warn!(%cleanup,"Asset rollback storage cleanup failed");
-            }
-            Err(error)
+            error
         }
+    };
+    if let Err(cleanup) = storage.delete_object(input.org_id, &key).await {
+        tracing::warn!(%cleanup, org_id = input.org_id, object_key = key, "Asset rollback storage cleanup failed");
     }
+    Err(error)
 }
 
 pub async fn content(

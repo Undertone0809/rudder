@@ -1,13 +1,14 @@
 //! Standalone Assets use the same native storage, auth, audit, and rows as Issues.
 use super::*;
 use actix_multipart::Multipart;
+use actix_web::body::SizedStream;
 use futures_util::{StreamExt, stream};
 use rudder_d1_persistence::{
-    assets as domain,
+    StoreError, assets as domain,
     issue_attachments::{IssueAttachmentActor, IssueAttachmentError},
-    issue_core_writes::IssueAssetStorage,
 };
 use serde_json::json;
+use tokio_util::io::ReaderStream;
 
 const SVG: &str = "image/svg+xml";
 const DEFAULT_MAX: usize = 10 * 1024 * 1024;
@@ -98,7 +99,7 @@ pub(super) async fn handle(
         let Some(storage) = state.config.issue_asset_storage.as_deref() else {
             return error(503, "Rust asset storage is unavailable");
         };
-        let object = match storage.get_object(&asset.org_id, &asset.object_key).await {
+        let object = match storage.open_object(&asset.org_id, &asset.object_key).await {
             Ok(object) => object,
             Err(err) => {
                 tracing::warn!(%err,"Asset read failed");
@@ -132,14 +133,6 @@ pub(super) async fn handle(
             header::CONTENT_TYPE,
             if html { "application/octet-stream" } else { ct },
         ));
-        response.insert_header((
-            header::CONTENT_LENGTH,
-            if asset.byte_size > 0 {
-                asset.byte_size.to_string()
-            } else {
-                object.body.len().to_string()
-            },
-        ));
         response.insert_header((header::CACHE_CONTROL, "private, max-age=60"));
         response.insert_header(("x-content-type-options", "nosniff"));
         if ct == SVG {
@@ -158,7 +151,15 @@ pub(super) async fn handle(
                 filename
             ),
         ));
-        return response.body(object.body);
+        let length = u64::try_from(asset.byte_size)
+            .ok()
+            .filter(|size| *size > 0)
+            .or(object.content_length);
+        let body = ReaderStream::new(object.reader);
+        return match length {
+            Some(length) => response.body(SizedStream::new(length, body)),
+            None => response.streaming(body),
+        };
     }
     let logo = matches!(endpoint, Endpoint::Logo(_));
     let org = match endpoint {
@@ -349,6 +350,7 @@ fn error(status: u16, message: &str) -> HttpResponse {
 fn domain_error(err: IssueAttachmentError) -> HttpResponse {
     match err {
         IssueAttachmentError::Http(status, msg) => error(status, &msg),
+        IssueAttachmentError::Store(StoreError::NotFound) => error(404, "Organization not found"),
         err => {
             tracing::warn!(%err,"Native Asset operation failed");
             error(500, "Internal server error")

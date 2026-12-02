@@ -3,6 +3,9 @@ use actix_web::{App, HttpServer};
 use serde_json::{Value, json};
 use std::{net::TcpListener, sync::Arc};
 
+const SESSION_SECRET: &str = "asset-http-fixture-session-secret";
+const ASSERTION_KEY: &str = "asset-http-identity-assertion-key";
+
 fn multipart(
     filename: &str,
     content_type: &str,
@@ -57,6 +60,15 @@ async fn public_assets_persist_sanitize_scope_and_fail_without_node() {
     let agent:String=sqlx::query_scalar("INSERT INTO agents(org_id,name,role,status) VALUES($1::uuid,'Asset agent','general','idle') RETURNING id::text").bind(org).fetch_one(&pool).await.unwrap();
     let token = format!("pcp_asset_{suffix}");
     sqlx::query("INSERT INTO agent_api_keys(agent_id,org_id,name,key_hash) VALUES($1::uuid,$2::uuid,'Asset HTTP',$3)").bind(&agent).bind(org).bind(crate::native_bearer_auth::hash_token(&token)).execute(&pool).await.unwrap();
+    let board_user = format!("asset-board-user-{suffix}");
+    let session_token = format!("asset-board-session-{suffix}");
+    sqlx::query(r#"INSERT INTO "user" (id,name,email,created_at,updated_at) VALUES ($1,'Asset board user',$2,now(),now())"#)
+        .bind(&board_user).bind(format!("{board_user}@invalid.test")).execute(&pool).await.unwrap();
+    sqlx::query("INSERT INTO organization_memberships (org_id,principal_type,principal_id,status) VALUES ($1::uuid,'user',$2,'active')")
+        .bind(org).bind(&board_user).execute(&pool).await.unwrap();
+    sqlx::query("INSERT INTO session (id,token,user_id,expires_at,created_at,updated_at) VALUES ($1,$2,$3,now()+interval '1 hour',now(),now())")
+        .bind(format!("asset-board-session-id-{suffix}")).bind(&session_token).bind(&board_user).execute(&pool).await.unwrap();
+    let cookie = super::signed_cookie("better-auth.session_token", &session_token, SESSION_SECRET);
     let dir = tempfile::tempdir().unwrap();
     let storage_root = dir.path().join("storage");
     std::fs::create_dir(&storage_root).unwrap();
@@ -102,11 +114,20 @@ async fn public_assets_persist_sanitize_scope_and_fail_without_node() {
     .unwrap();
     config.identity_auth = Some(
         crate::public_ingress_config::NativeIdentityAuthConfig::new(
-            "asset-http-identity-assertion-key",
+            ASSERTION_KEY,
             "asset-http-agent-jwt-secret",
             "rudder-test",
             "rudder-api",
             false,
+        )
+        .unwrap(),
+    );
+    config.session_auth = Some(
+        NativeSessionAuthConfig::new(
+            NativeSessionAuthKind::BetterAuth,
+            SESSION_SECRET,
+            false,
+            ASSERTION_KEY,
         )
         .unwrap(),
     );
@@ -187,6 +208,10 @@ async fn public_assets_persist_sanitize_scope_and_fail_without_node() {
         .await
         .unwrap();
     assert_eq!(response.status(), reqwest::StatusCode::OK);
+    assert_eq!(
+        response.headers()["content-length"],
+        stored.len().to_string()
+    );
     assert!(
         response.headers()["content-disposition"]
             .to_str()
@@ -194,13 +219,56 @@ async fn public_assets_persist_sanitize_scope_and_fail_without_node() {
             .starts_with("attachment;")
     );
     assert!(response.bytes().await.unwrap().is_empty());
+    // Older rows may rely on the object's length, including for a multi-chunk response.
+    let legacy_body = vec![0x5A; 130 * 1024];
+    let legacy_key = format!("{org}/legacy.png");
+    std::fs::write(storage_root.join(&legacy_key), &legacy_body).unwrap();
+    let legacy_id: String = sqlx::query_scalar(
+        "INSERT INTO assets (org_id,provider,object_key,content_type,byte_size,sha256) VALUES ($1::uuid,'local_disk',$2,'image/png',0,'legacy') RETURNING id::text",
+    )
+    .bind(org)
+    .bind(&legacy_key)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    let legacy = client
+        .get(format!("{base}/api/assets/{legacy_id}/content"))
+        .bearer_auth(&token)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(legacy.status(), 200);
+    assert_eq!(
+        legacy.headers()["content-length"],
+        legacy_body.len().to_string()
+    );
+    assert_eq!(
+        legacy.bytes().await.unwrap().as_ref(),
+        legacy_body.as_slice()
+    );
+    let logo_url = format!("{base}/api/orgs/{org}/logo");
+    let logo = client
+        .post(&logo_url)
+        .header("cookie", &cookie)
+        .header("content-type", form_type)
+        .body(multipart("logo.png", "image/png", b"png", None));
+    let rejected = logo.try_clone().unwrap().send().await.unwrap();
+    assert_eq!(rejected.status(), 403);
+    let accepted = logo.header("origin", &base).send().await.unwrap();
+    assert_eq!(accepted.status(), 201);
+    let logo: Value = accepted.json().await.unwrap();
+    assert_eq!(logo["createdByUserId"], board_user);
+    assert!(logo["createdByAgentId"].is_null());
+    let logo_namespace: String = sqlx::query_scalar(
+        "SELECT details->>'namespace' FROM activity_log WHERE org_id=$1::uuid AND entity_id=$2 AND action='asset.created'",
+    )
+    .bind(org)
+    .bind(logo["assetId"].as_str().unwrap())
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(logo_namespace, "assets/orgs");
     for (route, ct, bytes, expected) in [
-        (
-            format!("/api/orgs/{org}/logo"),
-            "image/png",
-            b"png".as_slice(),
-            201,
-        ),
         (
             format!("/api/orgs/{org}/logo"),
             "text/html",
@@ -356,6 +424,57 @@ async fn public_assets_persist_sanitize_scope_and_fail_without_node() {
         .execute(&pool)
         .await
         .unwrap();
+
+    // A deferred rejection happens after the Asset, audit, and outbox inserts.
+    let trigger = format!("asset_commit_rejection_{}", &suffix[..12]);
+    sqlx::query(&format!(
+        "CREATE FUNCTION {trigger}() RETURNS trigger LANGUAGE plpgsql AS $$ \
+         BEGIN RAISE EXCEPTION 'asset test commit rejection'; END $$"
+    ))
+    .execute(&pool)
+    .await
+    .unwrap();
+    sqlx::query(&format!(
+        "CREATE CONSTRAINT TRIGGER {trigger} AFTER INSERT ON assets DEFERRABLE INITIALLY DEFERRED \
+         FOR EACH ROW WHEN (NEW.original_filename = 'commit-failure-{suffix}.png') \
+         EXECUTE FUNCTION {trigger}()"
+    ))
+    .execute(&pool)
+    .await
+    .unwrap();
+    let response = client
+        .post(format!("{base}/api/orgs/{org}/assets/images"))
+        .bearer_auth(&token)
+        .header("content-type", form_type)
+        .body(multipart(
+            &format!("commit-failure-{suffix}.png"),
+            "image/png",
+            b"commit failure",
+            None,
+        ))
+        .send()
+        .await
+        .unwrap();
+    sqlx::query(&format!("DROP TRIGGER {trigger} ON assets"))
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query(&format!("DROP FUNCTION {trigger}()"))
+        .execute(&pool)
+        .await
+        .unwrap();
+    assert_eq!(response.status(), 500);
+    assert_eq!(file_count(&storage_root), before);
+    let failure_counts: (i64, i64) = sqlx::query_as(
+        "SELECT (SELECT count(*) FROM assets WHERE org_id=$1::uuid AND original_filename=$2), \
+         (SELECT count(*) FROM activity_log WHERE org_id=$1::uuid AND details->>'originalFilename'=$2)",
+    )
+    .bind(org)
+    .bind(format!("commit-failure-{suffix}.png"))
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(failure_counts, (0, 0));
     let unavailable = PublicIngressRuntime::bind(unavailable_config, foundation).unwrap();
     let unavailable_base = format!("http://{}", unavailable.bound_addr());
     let unavailable_control = unavailable.control();
@@ -384,13 +503,39 @@ async fn public_assets_persist_sanitize_scope_and_fail_without_node() {
     task.await.unwrap().unwrap();
     node_control.stop(true).await;
     node_task.await.unwrap().unwrap();
+    let mut cleanup = pool.begin().await.unwrap();
     for org in orgs {
+        for table in [
+            "organization_mutation_outbox",
+            "activity_log",
+            "assets",
+            "agent_api_keys",
+            "agents",
+            "organization_memberships",
+        ] {
+            sqlx::query(&format!("DELETE FROM {table} WHERE org_id=$1::uuid"))
+                .bind(&org)
+                .execute(&mut *cleanup)
+                .await
+                .unwrap();
+        }
         sqlx::query("DELETE FROM organizations WHERE id=$1::uuid")
-            .bind(org)
-            .execute(&pool)
+            .bind(&org)
+            .execute(&mut *cleanup)
             .await
             .unwrap();
     }
+    sqlx::query("DELETE FROM session WHERE user_id=$1")
+        .bind(&board_user)
+        .execute(&mut *cleanup)
+        .await
+        .unwrap();
+    sqlx::query(r#"DELETE FROM "user" WHERE id=$1"#)
+        .bind(&board_user)
+        .execute(&mut *cleanup)
+        .await
+        .unwrap();
+    cleanup.commit().await.unwrap();
 }
 fn file_count(path: &std::path::Path) -> usize {
     std::fs::read_dir(path)
