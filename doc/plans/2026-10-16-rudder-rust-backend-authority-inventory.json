@@ -57,7 +57,7 @@
         "packages/identity-db/src"
       ],
       "source_files": 284,
-      "structural_surfaces": 3724
+      "structural_surfaces": 3723
     },
     {
       "id": "schema_and_migration_apply",
@@ -5890,7 +5890,7 @@
     },
     {
       "path": "server/src/services/execution-workspaces.ts",
-      "sha256": "c5d7fcd4d4c2fee10a14316634ef45b59087eb710eafdefd00e0d28eade63a92",
+      "sha256": "85344445e4ad9bbf6122d5b05e5504c828f635af9b71214b6a98c3b84d060fb6",
       "families": [
         "database_queries_and_writers",
         "server_lifecycle_and_workers"
@@ -8887,7 +8887,7 @@
   },
   "structural_surface_counts": {
     "cli_command_candidate": 189,
-    "database_call_candidate": 2587,
+    "database_call_candidate": 2586,
     "database_write_candidate": 1137,
     "http_route": 526,
     "http_server_construction": 6,
@@ -34543,7 +34543,7 @@
       "type": "database_call_candidate",
       "family": "database_queries_and_writers",
       "source": "server/src/services/execution-workspaces.ts",
-      "line": 81,
+      "line": 51,
       "signature": "server/src/services/execution-workspaces.ts|db-call|db|insert|executionWorkspaces",
       "receiver": "db",
       "method": "insert",
@@ -34554,7 +34554,7 @@
       "type": "database_call_candidate",
       "family": "database_queries_and_writers",
       "source": "server/src/services/execution-workspaces.ts",
-      "line": 63,
+      "line": 42,
       "signature": "server/src/services/execution-workspaces.ts|db-call|db|select|",
       "receiver": "db",
       "method": "select",
@@ -34565,18 +34565,7 @@
       "type": "database_call_candidate",
       "family": "database_queries_and_writers",
       "source": "server/src/services/execution-workspaces.ts",
-      "line": 72,
-      "signature": "server/src/services/execution-workspaces.ts|db-call|db|select|",
-      "receiver": "db",
-      "method": "select",
-      "target": "",
-      "certainty": "structural_candidate_requires_semantic_review"
-    },
-    {
-      "type": "database_call_candidate",
-      "family": "database_queries_and_writers",
-      "source": "server/src/services/execution-workspaces.ts",
-      "line": 90,
+      "line": 60,
       "signature": "server/src/services/execution-workspaces.ts|db-call|db|update|executionWorkspaces",
       "receiver": "db",
       "method": "update",
@@ -34587,7 +34576,7 @@
       "type": "database_write_candidate",
       "family": "database_queries_and_writers",
       "source": "server/src/services/execution-workspaces.ts",
-      "line": 81,
+      "line": 51,
       "signature": "server/src/services/execution-workspaces.ts|db-write-candidate|db|insert|executionWorkspaces",
       "receiver": "db",
       "method": "insert",
@@ -34598,7 +34587,7 @@
       "type": "database_write_candidate",
       "family": "database_queries_and_writers",
       "source": "server/src/services/execution-workspaces.ts",
-      "line": 90,
+      "line": 60,
       "signature": "server/src/services/execution-workspaces.ts|db-write-candidate|db|update|executionWorkspaces",
       "receiver": "db",
       "method": "update",
