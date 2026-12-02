@@ -8,6 +8,7 @@ import path from "node:path";
 import postgres from "postgres";
 import { afterEach, describe, expect, it } from "vitest";
 import { runDatabaseBackup, runDatabaseRestore } from "./backup-lib.js";
+import { applyMigrationsWithRust } from "./migration-operator.js";
 import {
   applyPendingMigrations,
   ensurePostgresDatabase,
@@ -290,21 +291,108 @@ describe("migration catalog", () => {
 
     expect(latestEntry).toMatchObject({
       idx: journal.entries.length - 1,
-      tag: "0184_goal_run_ownership",
+      tag: "0185_native_agent_execution",
     });
     expect(fs.existsSync(new URL(`${latestEntry.tag}.sql`, migrationsUrl))).toBe(true);
 
     const latestSnapshot = JSON.parse(
-      fs.readFileSync(new URL("meta/0184_snapshot.json", migrationsUrl), "utf8"),
+      fs.readFileSync(new URL("meta/0185_snapshot.json", migrationsUrl), "utf8"),
     ) as { id: string; prevId: string };
     const previousSnapshot = JSON.parse(
-      fs.readFileSync(new URL("meta/0183_snapshot.json", migrationsUrl), "utf8"),
+      fs.readFileSync(new URL("meta/0184_snapshot.json", migrationsUrl), "utf8"),
     ) as { id: string };
     expect(latestSnapshot.prevId).toBe(previousSnapshot.id);
   });
 });
 
 describe("applyPendingMigrations", () => {
+  it("upgrades saved 0184 Runs and admits native wakeups with or without Goal ownership", async () => {
+    const databaseUrl = await createTempDatabase();
+    const through = (idx: number) => {
+      const dir = createCurrentMigrationsFolderThrough(idx);
+      for (const legacy of ["0055_illegal_sheva_callister.sql", "0128_modern_jetstream.sql"]) {
+        fs.copyFileSync(new URL(`./migrations/${legacy}`, import.meta.url), path.join(dir, legacy));
+      }
+      return dir;
+    };
+    const previous = through(184);
+    const current = through(185);
+    const upgrade = (directory: string) => applyMigrationsWithRust({
+      databaseUrl,
+      migrationsDir: directory,
+      journalFile: path.join(directory, "meta/_journal.json"),
+      recoveryDirectory: path.join(previous, "recovery"),
+    });
+    await upgrade(previous);
+    const sql = postgres(databaseUrl, { max: 1, onnotice: () => {} });
+    try {
+      const [{ id: org }] = await sql`INSERT INTO organizations (name,url_key,issue_prefix)
+        VALUES ('Fixture','schema-fixture','SCH') RETURNING id`;
+      const [{ id: agent }] = await sql`INSERT INTO agents (org_id,name) VALUES (${org},'Agent') RETURNING id`;
+      const [{ id: goal }] = await sql`INSERT INTO goals (org_id,title) VALUES (${org},'Goal') RETURNING id`;
+      const [{ id: chat }] = await sql`INSERT INTO chat_conversations (org_id) VALUES (${org}) RETURNING id`;
+      const [{ id: msg }] = await sql`INSERT INTO chat_messages (org_id,conversation_id,role,body)
+        VALUES (${org},${chat},'user','Test') RETURNING id`;
+      const [{ id: oldRun }] = await sql`INSERT INTO heartbeat_runs (org_id,agent_id,status,session_id_after)
+        VALUES (${org},${agent},'succeeded','legacy-session') RETURNING id`;
+      const intent = { kind: "fresh", reuseScope: "none", sourceRunId: null, sessionId: null, sessionParams: null };
+      const native = <T>(write: (tx: postgres.TransactionSql) => Promise<T>) => sql.begin(async (tx) => {
+        await tx.unsafe("SELECT set_config('rudder.native_chat_write','native_chat:schema_fixture',true)");
+        return write(tx);
+      });
+      const [{ id: chatRun }] = await native(async (tx) => {
+        const [{ id: generation }] = await tx.unsafe(`INSERT INTO chat_generations
+          (org_id,conversation_id,source_message_id,source_turn_variant,execution_authority)
+          VALUES ($1,$2,$3,0,'native_rust') RETURNING id`, [org, chat, msg]);
+        return tx.unsafe(`INSERT INTO heartbeat_runs (org_id,agent_id,execution_authority,chat_generation_id,
+          chat_conversation_id,scene,target_type,target_id,idempotency_key,session_intent_json)
+          VALUES ($1,$2,'native_rust',$3,$4::uuid,'chat','chat_conversation',
+          $4::uuid::text,'chat-fixture',$5) RETURNING id`, [org, agent, generation, chat, tx.json(intent)]);
+      });
+      const heartbeat = (goalId: string | null, key: string) => native(async (tx) => {
+        const [{ id: wakeup }] = await tx.unsafe(`INSERT INTO agent_wakeup_requests
+          (org_id,agent_id,source,execution_authority) VALUES ($1,$2,'on_demand','native_rust') RETURNING id`,
+          [org, agent]);
+        return tx.unsafe(`INSERT INTO heartbeat_runs (org_id,agent_id,execution_authority,wakeup_request_id,scene,
+          target_type,target_id,idempotency_key,session_intent_json,goal_id)
+          VALUES ($1,$2,'native_rust',$3::uuid,'heartbeat','wakeup_request',$3::uuid::text,$4,$5,$6) RETURNING id`,
+          [org, agent, wakeup, key, tx.json(intent), goalId]);
+      });
+      const shapeError = { code: "23514", constraint_name: "heartbeat_runs_native_authority_shape_check" };
+      await heartbeat(goal, "existing-goal");
+      await expect(heartbeat(null, "generic")).rejects.toMatchObject(shapeError);
+      const rows = () => sql`SELECT * FROM heartbeat_runs ORDER BY id`;
+      const before = await rows();
+      const report = await upgrade(current);
+      expect(report.appliedMigrations).toEqual(["0185_native_agent_execution.sql"]);
+      expect(await rows()).toEqual(before);
+      const [{ id: goalRun }] = await heartbeat(goal, "new-goal");
+      const [{ id: generic }] = await heartbeat(null, "generic");
+      await native((tx) => tx.unsafe(`UPDATE heartbeat_runs SET session_id_before='resume',session_id_after='next'
+        WHERE id=$1`, [generic]));
+      await expect(native((tx) => tx.unsafe(`UPDATE heartbeat_runs SET session_id_after='disallowed'
+        WHERE id=$1`, [chatRun]))).rejects.toMatchObject({ code: "23514", constraint_name: "native_chat_private_session_locator_required" });
+      await expect(sql`UPDATE heartbeat_runs SET status='running' WHERE id=${generic}`)
+        .rejects.toMatchObject({ code: "42501", constraint_name: "native_chat_authority_write_required" });
+      await expect(native((tx) => tx.unsafe("UPDATE heartbeat_runs SET native_admission_hold=true WHERE id=$1",
+        [generic]))).rejects.toMatchObject(shapeError);
+      await expect(sql`UPDATE heartbeat_runs SET native_admission_hold=true WHERE id=${oldRun}`)
+        .rejects.toMatchObject(shapeError);
+      await sql`UPDATE heartbeat_runs SET session_id_after='legacy-next' WHERE id=${oldRun}`;
+      expect(await sql`SELECT goal_id,session_id_before,session_id_after FROM heartbeat_runs WHERE id=${generic}`)
+        .toEqual([{ goal_id: null, session_id_before: "resume", session_id_after: "next" }]);
+      const after = await rows();
+      expect(after).toHaveLength(5);
+      expect(after.find((row) => row.id === goalRun)?.goal_id).toBe(goal);
+      expect(after.find((row) => row.id === oldRun)?.session_id_after).toBe("legacy-next");
+      expect(after.find((row) => row.id === chatRun)?.session_id_after).toBeNull();
+      expect((await upgrade(current)).alreadyCurrent).toBe(true);
+      expect(await rows()).toEqual(after);
+    } finally {
+      await sql.end();
+    }
+  }, migrationTestTimeout(60_000));
+
   it(
     "serializes migration attempts with a database advisory lock",
     async () => {
@@ -1008,6 +1096,7 @@ describe("applyPendingMigrations", () => {
           "0182_native_chat_finalization_guards.sql",
           "0183_runtime_retention_expiry_lifecycle.sql",
           "0184_goal_run_ownership.sql",
+          "0185_native_agent_execution.sql",
         ],
         reason: "pending-migrations",
       });
@@ -1213,6 +1302,7 @@ describe("applyPendingMigrations", () => {
           "0182_native_chat_finalization_guards.sql",
           "0183_runtime_retention_expiry_lifecycle.sql",
           "0184_goal_run_ownership.sql",
+          "0185_native_agent_execution.sql",
         ],
         reason: "pending-migrations",
       });
