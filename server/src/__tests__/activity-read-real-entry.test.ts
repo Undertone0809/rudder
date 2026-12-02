@@ -9,6 +9,7 @@ import { createHash, createHmac, randomUUID } from "node:crypto";
 import { once } from "node:events";
 import fs from "node:fs";
 import type { Server } from "node:http";
+import { createRequire } from "node:module";
 import net from "node:net";
 import os from "node:os";
 import path from "node:path";
@@ -557,6 +558,54 @@ describe.each(["off", "required"] as const)("Activity native public ingress %s",
       expect(invalid.status).toBe(500);
       expect(await invalid.json()).toEqual({ error: "Internal server error" });
       expect(await fixture.db.select({ actorId: activityLog.actorId }).from(activityLog).where(eventScope)).toEqual([{ actorId: event.actorId }]);
+    } finally {
+      await fixture.db.delete(activityLog).where(eventScope);
+    }
+  });
+
+  it("matches the released JSON charset gate and aliases for Activity writes", async () => {
+    const localRequire = createRequire(import.meta.url);
+    const expressRequire = createRequire(localRequire.resolve("express"));
+    const bodyParserRequire = createRequire(expressRequire.resolve("body-parser"));
+    const rawBodyRequire = createRequire(bodyParserRequire.resolve("raw-body"));
+    const iconv = rawBodyRequire("iconv-lite") as { encode(text: string, charset: string): Buffer };
+    const entityId = randomUUID();
+    const event = { actorId: "Synthetic 雪 + & 𐐷 \u4fff", action: "project.updated", entityType: "project", entityId };
+    const eventScope = and(eq(activityLog.orgId, orgId), eq(activityLog.entityId, entityId));
+    const bodyText = JSON.stringify(event);
+    const supported = [
+      ["utf-8", "utf8"], ["UTF-8:2000", "utf8"],
+      ["utf-16", "utf16"], ["utf-16le", "utf16le"], ["utf-16-be", "utf16be"], ["utf-16_be", "utf16be"],
+      ["utf-32", "utf32"], ["utf-32le", "utf32le"], ["utf-32-be", "utf32be"],
+      ["utf-7", "utf7"], ["utf-7-imap", "utf7imap"], ["utf-7imap", "utf7imap"], ["UTF-7:1994", "utf7"],
+    ] as const;
+    const unsupported = [
+      ["utf8", "utf8"], ["unicode-1-1-utf-7", "utf7"], ["ucs-2", "utf16le"], ["utf-7-unknown", "utf7"],
+    ] as const;
+    const post = (charset: string, body: Buffer) => fetch(publicUrl(`/api/orgs/${orgId}/activity`), {
+      method: "POST",
+      headers: { authorization: `Bearer ${boardToken}`, "content-type": `application/json; charset="${charset}"` },
+      body: body as unknown as BodyInit,
+    });
+
+    try {
+      for (const [charset, codec] of supported) {
+        const response = await post(charset, iconv.encode(bodyText, codec));
+        expect(response.status, charset).toBe(201);
+        expect(await response.json()).toMatchObject({ actorId: event.actorId, entityId });
+        const invalid = await post(charset, iconv.encode(bodyText.slice(0, -1), codec));
+        expect(invalid.status, charset).toBe(500);
+        expect(await invalid.json()).toEqual({ error: "Internal server error" });
+      }
+      for (const [charset, codec] of unsupported) {
+        for (const body of [iconv.encode(bodyText, codec), Buffer.alloc(0)]) {
+          const response = await post(charset, body);
+          expect(response.status, charset).toBe(500);
+          expect(await response.json()).toEqual({ error: "Internal server error" });
+        }
+      }
+      const stored = await fixture.db.select({ actorId: activityLog.actorId }).from(activityLog).where(eventScope);
+      expect(stored).toEqual(supported.map(() => ({ actorId: event.actorId })));
     } finally {
       await fixture.db.delete(activityLog).where(eventScope);
     }

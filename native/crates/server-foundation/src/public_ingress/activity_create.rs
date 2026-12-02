@@ -2,6 +2,10 @@
 use super::*;
 use crate::activity_create as contract;
 use actix_web::HttpMessage;
+use base64::{
+    alphabet,
+    engine::{DecodePaddingMode, GeneralPurpose, GeneralPurposeConfig},
+};
 use serde_json::value::RawValue;
 use std::{borrow::Cow, fmt::Write as _, time::Duration};
 
@@ -120,6 +124,12 @@ async fn parsed_body(
     else {
         return Ok(None);
     };
+    if !request.headers().contains_key(header::CONTENT_LENGTH)
+        && !request.headers().contains_key(header::TRANSFER_ENCODING)
+    {
+        return Ok(None);
+    }
+    let charset = JsonCharset::from_header(mime.get_param("charset").map(|value| value.as_str()))?;
     let mut encodings = request.headers().get_all(header::CONTENT_ENCODING);
     let encoding = encodings.next();
     if encodings.next().is_some()
@@ -142,91 +152,169 @@ async fn parsed_body(
         .await
         .map_err(|_| ())?
         .map_err(|_| ())?;
-    if body.is_empty() {
-        return if request.headers().contains_key(header::CONTENT_LENGTH)
-            || request.headers().contains_key(header::TRANSFER_ENCODING)
-        {
-            serde_json::from_str("{}").map(Some).map_err(|_| ())
-        } else {
-            Ok(None)
-        };
-    }
-    let charset = mime
-        .get_param("charset")
-        .map(|value| value.as_str().to_ascii_lowercase());
-    let body = decode_json_charset(&body, charset.as_deref())?;
-    let raw: Box<RawValue> = serde_json::from_str(&body).map_err(|_| ())?;
+    let body = charset.decode(&body)?;
+    let raw: Box<RawValue> =
+        serde_json::from_str(if body.is_empty() { "{}" } else { &body }).map_err(|_| ())?;
     if !raw.get().starts_with(['{', '[']) {
         return Err(());
     }
     Ok(Some(raw))
 }
 
-fn decode_json_charset<'a>(body: &'a [u8], charset: Option<&str>) -> Result<Cow<'a, str>, ()> {
-    let (little_endian, data) = match charset {
-        None | Some("utf-8") => {
-            return Ok(String::from_utf8_lossy(
-                body.strip_prefix(&[0xef, 0xbb, 0xbf]).unwrap_or(body),
-            ));
+enum Endian {
+    Little,
+    Big,
+    Auto,
+}
+
+impl Endian {
+    fn is_little(&self, body: &[u8], big_endian_bom: &[u8]) -> bool {
+        match self {
+            Self::Little => true,
+            Self::Big => false,
+            // After a BOM, valid JSON starts with an ASCII token or whitespace.
+            Self::Auto => !body.starts_with(big_endian_bom) && body.first() != Some(&0),
         }
-        Some("utf-16le") => (true, body.strip_prefix(&[0xff, 0xfe]).unwrap_or(body)),
-        Some("utf-16be") => (false, body.strip_prefix(&[0xfe, 0xff]).unwrap_or(body)),
-        Some("utf-16") => {
-            if let Some(data) = body.strip_prefix(&[0xfe, 0xff]) {
-                (false, data)
-            } else if let Some(data) = body.strip_prefix(&[0xff, 0xfe]) {
-                (true, data)
-            } else {
-                (body.first() != Some(&0), body)
-            }
-        }
-        Some(charset @ ("utf-32" | "utf-32le" | "utf-32be")) => {
-            let little_endian = match charset {
-                "utf-32le" => true,
-                "utf-32be" => false,
-                _ => body.starts_with(&[0xff, 0xfe, 0, 0]) || body.first() != Some(&0),
-            };
-            let (units, _) = body.as_chunks::<4>();
-            let decode = if little_endian {
-                u32::from_le_bytes
-            } else {
-                u32::from_be_bytes
-            };
-            let mut points = units.iter().copied().map(decode).peekable();
-            if points.peek() == Some(&0xfeff) {
-                points.next();
-            }
-            let mut output = String::new();
-            for point in points {
-                if (0xd800..=0xdfff).contains(&point) {
-                    append_unpaired_surrogate(&mut output, point)?;
-                } else {
-                    output.push(char::from_u32(point).unwrap_or(char::REPLACEMENT_CHARACTER));
-                }
-            }
-            return Ok(output.into());
-        }
-        _ => return Err(()),
-    };
-    let (units, remainder) = data.as_chunks::<2>();
-    if !remainder.is_empty() {
-        return Err(());
     }
-    let units = units.iter().copied().map(if little_endian {
-        u16::from_le_bytes
+}
+
+enum JsonCharset {
+    Utf8,
+    Utf16(Endian),
+    Utf32(Endian),
+    Utf7,
+    Utf7Imap,
+}
+
+impl JsonCharset {
+    fn from_header(charset: Option<&str>) -> Result<Self, ()> {
+        use Endian::{Auto, Big, Little};
+        let charset = charset.unwrap_or("utf-8").to_ascii_lowercase();
+        // body-parser first requires the utf- prefix. Only then does iconv-lite
+        // fold punctuation and the optional four-digit standards suffix.
+        if !charset.starts_with("utf-") {
+            return Err(());
+        }
+        let name = charset
+            .rsplit_once(':')
+            .filter(|(_, year)| year.len() == 4 && year.bytes().all(|byte| byte.is_ascii_digit()))
+            .map_or(charset.as_str(), |(name, _)| name);
+        let canonical: String = name.chars().filter(char::is_ascii_alphanumeric).collect();
+        match canonical.as_str() {
+            "utf8" => Ok(Self::Utf8),
+            "utf16" => Ok(Self::Utf16(Auto)),
+            "utf16le" => Ok(Self::Utf16(Little)),
+            "utf16be" => Ok(Self::Utf16(Big)),
+            "utf32" => Ok(Self::Utf32(Auto)),
+            "utf32le" => Ok(Self::Utf32(Little)),
+            "utf32be" => Ok(Self::Utf32(Big)),
+            "utf7" => Ok(Self::Utf7),
+            "utf7imap" => Ok(Self::Utf7Imap),
+            _ => Err(()),
+        }
+    }
+
+    fn decode<'a>(&self, body: &'a [u8]) -> Result<Cow<'a, str>, ()> {
+        let mut output = String::new();
+        match self {
+            Self::Utf8 => {
+                return Ok(String::from_utf8_lossy(
+                    body.strip_prefix(&[0xef, 0xbb, 0xbf]).unwrap_or(body),
+                ));
+            }
+            Self::Utf16(endian) => {
+                decode_utf16(&mut output, body, endian.is_little(body, &[0xfe, 0xff]))?
+            }
+            Self::Utf32(endian) => decode_utf32(
+                &mut output,
+                body,
+                endian.is_little(body, &[0, 0, 0xfe, 0xff]),
+            )?,
+            Self::Utf7 => decode_utf7(&mut output, body, b'+')?,
+            Self::Utf7Imap => decode_utf7(&mut output, body, b'&')?,
+        }
+        Ok(output.into())
+    }
+}
+
+fn decode_utf16(output: &mut String, body: &[u8], little: bool) -> Result<(), ()> {
+    let (bom, decode) = if little {
+        ([0xff, 0xfe], u16::from_le_bytes as fn([u8; 2]) -> u16)
     } else {
-        u16::from_be_bytes
-    });
-    let mut output = String::new();
-    for point in char::decode_utf16(units) {
+        ([0xfe, 0xff], u16::from_be_bytes as fn([u8; 2]) -> u16)
+    };
+    let (units, _) = body.strip_prefix(&bom).unwrap_or(body).as_chunks::<2>();
+    for point in char::decode_utf16(units.iter().copied().map(decode)) {
         match point {
             Ok(character) => output.push(character),
-            Err(error) => {
-                append_unpaired_surrogate(&mut output, error.unpaired_surrogate().into())?
-            }
+            Err(error) => append_unpaired_surrogate(output, error.unpaired_surrogate().into())?,
         }
     }
-    Ok(output.into())
+    Ok(())
+}
+
+fn decode_utf32(output: &mut String, body: &[u8], little: bool) -> Result<(), ()> {
+    let (units, _) = body.as_chunks::<4>();
+    let decode = if little {
+        u32::from_le_bytes
+    } else {
+        u32::from_be_bytes
+    };
+    let mut points = units.iter().copied().map(decode).peekable();
+    if points.peek() == Some(&0xfeff) {
+        points.next();
+    }
+    for point in points {
+        if (0xd800..=0xdfff).contains(&point) {
+            append_unpaired_surrogate(output, point)?;
+        } else {
+            output.push(char::from_u32(point).unwrap_or(char::REPLACEMENT_CHARACTER));
+        }
+    }
+    Ok(())
+}
+
+fn decode_utf7(output: &mut String, mut input: &[u8], shift: u8) -> Result<(), ()> {
+    const LEGACY_BASE64: GeneralPurpose = GeneralPurpose::new(
+        &alphabet::STANDARD,
+        GeneralPurposeConfig::new()
+            .with_decode_padding_mode(DecodePaddingMode::Indifferent)
+            .with_decode_allow_trailing_bits(true),
+    );
+    while let Some(start) = input.iter().position(|byte| *byte == shift) {
+        output.extend(input[..start].iter().map(|byte| (byte & 0x7f) as char));
+        input = &input[start + 1..];
+        let length = input
+            .iter()
+            .position(|byte| {
+                !(byte.is_ascii_alphanumeric()
+                    || matches!(byte, b'+' | b'/')
+                    || shift == b'&' && *byte == b',')
+            })
+            .unwrap_or(input.len());
+        let (sequence, tail) = input.split_at(length);
+        if sequence.is_empty() && tail.first() == Some(&b'-') {
+            output.push(shift as char);
+        } else {
+            // Node's Buffer base64 decoder discards a final isolated sextet.
+            let sequence = &sequence[..length - usize::from(length % 4 == 1)];
+            let sequence = if shift == b'&' && sequence.contains(&b',') {
+                Cow::Owned(
+                    sequence
+                        .iter()
+                        .map(|byte| if *byte == b',' { b'/' } else { *byte })
+                        .collect(),
+                )
+            } else {
+                Cow::Borrowed(sequence)
+            };
+            let bytes = LEGACY_BASE64.decode(sequence).map_err(|_| ())?;
+            decode_utf16(output, &bytes, false)?;
+        }
+        input = tail.strip_prefix(b"-").unwrap_or(tail);
+    }
+    output.extend(input.iter().map(|byte| (byte & 0x7f) as char));
+    Ok(())
 }
 
 fn append_unpaired_surrogate(output: &mut String, unit: u32) -> Result<(), ()> {
