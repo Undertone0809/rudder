@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import test from "node:test";
-import { TARGETS, disablePublishing, summarizeJobs, validateArtifacts, validatePlan, validateProducers, validateRun, validateSource, verifyCopiedBytes } from "./desktop-foundation-reuse-acceptance.mjs";
+import { READINESS_MINUTES, TARGETS, disablePublishing, pollForReadiness, summarizeJobs, validateArtifacts, validatePlan, validateProducers, validateRun, validateSource, verifyCopiedBytes } from "./desktop-foundation-reuse-acceptance.mjs";
 
 const sha = (c) => c.repeat(40);
 const context = { repository: "Undertone0809/rudder", headRepository: "Undertone0809/rudder", pr: 123, headSha: sha("a"), sourceSha: sha("b"), treeSha: sha("c"), baseSha: sha("d"), attempt: 1 };
@@ -110,10 +110,27 @@ test("workflow is PR-only, read-only, no secrets/OIDC/environment, with checkout
 });
 test("workflow preserves the actual macOS Intel 25-minute ceiling and isolates readiness waiting", () => {
   assert.match(jobSection("package"), /runs-on: macos-15-intel\n    timeout-minutes: 25/);
-  assert.match(jobSection("readiness"), /runs-on: ubuntu-latest\n    timeout-minutes: 70/);
+  assert(READINESS_MINUTES >= 100, "Readiness must cover the plan and 90-minute Intel producer");
+  assert.match(jobSection("readiness"), new RegExp(`runs-on: ubuntu-latest\n    timeout-minutes: ${READINESS_MINUTES + 5}\n`));
   assert.doesNotMatch(jobSection("package"), /acceptance\.mjs wait|sleep /);
   assert.match(jobSection("terminal"), /needs: \[readiness, package\]/);
   assert.match(jobSection("terminal"), /if: always\(\)/);
+});
+
+test("polls once more at the deadline and performs a single immediate package recheck", async () => {
+  let time = 0;
+  const observations = [];
+  const check = () => {
+    observations.push(time);
+    return time >= 65_000;
+  };
+  const sleep = async (ms) => { time += ms; };
+  assert.equal(await pollForReadiness(check, 65_000, () => time, sleep), true);
+  assert.deepEqual(observations, [0, 30_000, 60_000, 65_000]);
+  time = 0;
+  observations.length = 0;
+  assert.equal(await pollForReadiness(check, 0, () => time, sleep), false);
+  assert.deepEqual(observations, [0]);
 });
 
 test("archive and release repairs trigger the same targeted Cargo-cache acceptance path", () => {

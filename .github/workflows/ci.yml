@@ -626,6 +626,20 @@ jobs:
           cargo test --locked --manifest-path native/Cargo.toml -p rudder-codex-app-server --test external_transport -- --ignored --test-threads=1
           cargo test --locked --manifest-path native/Cargo.toml -p rudder-native-chat-executor --test workflow -- --ignored --test-threads=1
 
+      - name: Verify public native agent execution with PostgreSQL and the process host
+        if: matrix.target == 'x86_64-unknown-linux-gnu'
+        env:
+          RUDDER_TEST_PROCESS_HOST: ${{ github.workspace }}/native/target/debug/rudder-process-host
+          RUN_LOG_BASE_PATH: ${{ runner.temp }}/native-agent-execution-logs
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUN_LOG_BASE_PATH"
+          test_name=public_ingress::agent_execution::http_tests::public_goal_and_generic_execution_stream_stop_retry_and_failures_are_native
+          log_file="$RUNNER_TEMP/public-native-agent-execution.log"
+          cargo test --locked --manifest-path native/Cargo.toml -p rudder-server-foundation-core \
+            --lib "$test_name" -- --exact --ignored --test-threads=1 | tee "$log_file"
+          grep -F 'test result: ok. 1 passed; 0 failed;' "$log_file"
+
       - name: Verify New York DST planner parity
         if: matrix.target == 'x86_64-unknown-linux-gnu'
         run: >-
