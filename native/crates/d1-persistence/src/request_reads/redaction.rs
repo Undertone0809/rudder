@@ -60,7 +60,20 @@ fn encode(raw: &str, sanitize_payload: bool) -> Result<String, serde_json::Error
     {
         return Ok("{}".into());
     }
-    let normalized = normalize_legacy_read_json(&raw)?;
+    encode_value(&raw, sanitize_payload)
+}
+
+/// Redact a public write's already validated record using the same rules as
+/// the legacy Node sanitizeRecord. Incoming JSON has no database column decode.
+pub(crate) fn sanitize_record(raw: &str) -> Result<String, serde_json::Error> {
+    if !raw.trim_start().starts_with('{') {
+        return Err(serde_json::Error::custom("expected an object"));
+    }
+    encode_value(raw, true)
+}
+
+fn encode_value(raw: &str, sanitize_payload: bool) -> Result<String, serde_json::Error> {
+    let normalized = normalize_legacy_read_json(raw)?;
     let nodes = parse_validated(&normalized)?;
     let mut actions = vec![Action::Keep; nodes.len()];
     let mut rebuilt = vec![false; nodes.len()];
