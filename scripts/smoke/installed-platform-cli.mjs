@@ -12,6 +12,8 @@ import { promisify } from "node:util";
 
 const exec = promisify(execFile);
 const dir = path.resolve(process.argv[2]);
+const sourceVersion = process.argv[3];
+assert.ok(sourceVersion, "provide the version declared in the qualified source");
 const archives = new Map((await readFile(path.join(dir, "manifest.tsv"), "utf8")).trim().split(/\r?\n/).map((row) => {
   const [name, version, filename] = row.split("\t");
   return [name, { name, version, filename }];
@@ -82,11 +84,17 @@ try {
   const context = path.join(root, "context.json");
   await writeFile(context, JSON.stringify({ currentProfile: "existing", profiles: { existing: { apiBase: origin, orgId: "org-1", apiKeyEnvVarName: "RUDDER_SMOKE_KEY" } } }));
   const nativeOptions = { cwd: root, env: { RUDDER_HOME: root, RUDDER_SMOKE_KEY: token }, timeout: 10_000 };
+  assert.equal((await exec(binary, ["--version"], nativeOptions)).stdout.trim(), `rudder-cli ${sourceVersion}`);
+  const initialized = exec(binary, ["mcp-server"], nativeOptions);
+  initialized.child.stdin.end(JSON.stringify({ jsonrpc: "2.0", id: 1, method: "initialize", params: {
+    protocolVersion: "2025-11-25", capabilities: {}, clientInfo: { name: "installed-cli-smoke", version: "1" },
+  } }) + "\n");
+  assert.equal(JSON.parse((await initialized).stdout).result.serverInfo.version, sourceVersion);
   const args = ["org", "members", "--context", context, "--json"];
   assert.deepEqual(JSON.parse((await exec(binary, args, nativeOptions)).stdout), page);
   await assert.rejects(exec(binary, args, nativeOptions), (error) => error.code === 1 && /403|Fixture denied/u.test(error.stderr));
   assert.deepEqual(requests, [`Bearer ${token}`, `Bearer ${token}`]);
-  console.log(`Installed ${cli.name}@${cli.version} and ${expected} with npm. The native command read the existing profile, returned the directory, and propagated the refusal.`);
+  console.log(`Installed ${cli.name}@${cli.version} and ${expected} with npm. Native --version and MCP initialize both reported ${sourceVersion}. The native command read the existing profile, returned the directory, and propagated the refusal.`);
 } finally {
   await new Promise((resolve) => server.close(resolve));
   await rm(root, { recursive: true, force: true });

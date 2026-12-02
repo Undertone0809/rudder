@@ -697,11 +697,11 @@ jobs:
             target: x86_64-apple-darwin
             extension: ""
             build_mode: native-build
-          - runner: ubuntu-24.04
+          - runner: ubuntu-22.04
             target: aarch64-unknown-linux-gnu
             extension: ""
             build_mode: cross-compile
-          - runner: ubuntu-24.04
+          - runner: ubuntu-22.04
             target: x86_64-unknown-linux-gnu
             extension: ""
             build_mode: native-build
@@ -734,7 +734,7 @@ jobs:
         if: matrix.target == 'aarch64-unknown-linux-gnu'
         run: |
           sudo apt-get update
-          sudo apt-get install --yes gcc-aarch64-linux-gnu
+          sudo apt-get install --yes gcc-aarch64-linux-gnu qemu-user
           echo "CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER=aarch64-linux-gnu-gcc" >> "$GITHUB_ENV"
           echo "CC_aarch64_unknown_linux_gnu=aarch64-linux-gnu-gcc" >> "$GITHUB_ENV"
 
@@ -790,6 +790,24 @@ jobs:
             echo "build_mode=$SERVER_FOUNDATION_BUILD_MODE"
             echo "execution=not-attempted"
           } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Verify native CLI on the supported glibc baseline
+        if: runner.os == 'Linux'
+        env:
+          TARGET: ${{ matrix.target }}
+        run: |
+          set -euo pipefail
+          binary="dist/server-foundation-artifacts/$TARGET/rudder-cli"
+          required="$(readelf --version-info "$binary" | sed -n 's/.*Name: GLIBC_\([0-9][0-9.]*\).*/\1/p' | sort -Vu | tail -1)"
+          test -n "$required"
+          dpkg --compare-versions "$required" le 2.35
+          test "$(getconf GNU_LIBC_VERSION)" = "glibc 2.35"
+          version="$(node -p "require('./cli/package.json').version")"
+          if [[ "$TARGET" == "aarch64-unknown-linux-gnu" ]]; then
+            test "$(qemu-aarch64 -L /usr/aarch64-linux-gnu "$binary" --version)" = "rudder-cli $version"
+          else
+            test "$("$binary" --version)" = "rudder-cli $version"
+          fi
 
       - uses: actions/upload-artifact@v7
         with:

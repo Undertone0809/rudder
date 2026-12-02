@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -230,7 +230,7 @@ describe("unified delivery workflows", () => {
     expect(desktop).toMatch(/platform: linux\n\s+arch: x64\n\s+runner: ubuntu-24\.04\n\s+native_target: x86_64-unknown-linux-gnu\n/);
     const foundations = workflowJob(testWorkflow, "server-foundation-artifacts");
     for (const target of ["aarch64-unknown-linux-gnu", "x86_64-unknown-linux-gnu"]) {
-      expect(foundations).toMatch(new RegExp(`- runner: ubuntu-24\\.04\\n\\s+target: ${target}\\n`));
+      expect(foundations).toMatch(new RegExp(`- runner: ubuntu-22\\.04\\n\\s+target: ${target}\\n`));
     }
     expect(releaseWorkflow).toContain("Smoke packaged App Builder");
     expect(releaseWorkflow).toContain("Smoke staged PostgreSQL runtime");
@@ -246,9 +246,30 @@ describe("unified delivery workflows", () => {
       .toBeLessThan(desktop.indexOf("pnpm desktop:dist"));
   });
 
+  it("selects the legacy or native package capability from the checked-out source", () => {
+    const job = workflowJob(releaseWorkflow, "npm-candidate");
+    const logic = job.match(/node --input-type=module >> "\$GITHUB_OUTPUT" <<'NODE'\n([\s\S]*?)\n\s+NODE/)?.[1];
+    expect(logic).toBeTruthy();
+    expect(job.match(/if: steps\.source_packages\.outputs\.native_cli == 'true'/g)).toHaveLength(2);
+    for (const [count, expected] of [[0, 14], [6, 20]]) {
+      const root = mkdtempSync(join(tmpdir(), "rudder-release-source-capability-"));
+      try {
+        mkdirSync(join(root, "scripts"));
+        mkdirSync(join(root, "cli"));
+        writeFileSync(join(root, "scripts/release-candidate-manifest.mjs"), `export const EXPECTED_NPM_ARTIFACT_COUNT = ${expected};`);
+        const optionalDependencies = Object.fromEntries(Array.from({ length: count }, (_, i) => [`@rudderhq/cli-native-${i}`, "workspace:*"]));
+        writeFileSync(join(root, "cli/package.json"), JSON.stringify({ version: "0.7.25", optionalDependencies }));
+        expect(execFileSync(process.execPath, ["--input-type=module"], { cwd: root, input: logic, encoding: "utf8" }).trim().split("\n"))
+          .toEqual([`native_cli=${count === 6}`, "source_version=0.7.25", `artifact_count=${expected}`]);
+      } finally {
+        rmSync(root, { recursive: true, force: true });
+      }
+    }
+  });
+
   it("packs the current package map and promotes the verified manifest count", () => {
-    expect(releaseWorkflow.match(/test "\$\(wc -l < "\$package_map" \| xargs\)" = "20"/gu)).toHaveLength(1);
-    expect(releaseWorkflow).toContain('test "$(wc -l < dist/npm-payloads/manifest.tsv | xargs)" = "20"');
+    expect(releaseWorkflow.match(/test "\$\(wc -l < "\$package_map" \| xargs\)" = "\$EXPECTED_PACKAGE_COUNT"/gu)).toHaveLength(1);
+    expect(releaseWorkflow).toContain('test "$(wc -l < dist/npm-payloads/manifest.tsv | xargs)" = "$EXPECTED_PACKAGE_COUNT"');
   });
 
   it("publishes only frozen run artifacts without dispatching or rebuilding Desktop", () => {

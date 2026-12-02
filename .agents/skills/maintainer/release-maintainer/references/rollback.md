@@ -5,8 +5,10 @@ does not unpublish packages, rewrite stable tags, or erase canary history.
 
 ## Procedure
 
-1. Resolve the exact target version and verify it exists for every public
-   package.
+1. Read the public package map from the target stable Git tag. Verify the
+   target version exists for every package in that map before the first
+   dist-tag change. A rollback to a release preceding native CLI packages
+   leaves the newer platform packages outside its package map.
 2. Verify the target GitHub Release and Desktop assets are complete enough for
    the user-facing install path.
 3. Dry-run:
