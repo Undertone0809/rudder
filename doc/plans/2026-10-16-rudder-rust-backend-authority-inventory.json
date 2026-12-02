@@ -59042,7 +59042,22 @@
     "excluded_retained_electron_shell_source_files": 116,
     "reason": "Unknown/unclassified Node surfaces or any remaining backend Node source block a full Rust-backend completion claim. Electron shell source is inventoried as an explicit retained exception. Structural inventory is not semantic acceptance."
   },
-  "reviewed_node_changes": [],
+  "reviewed_node_changes": [
+    {
+      "path": "cli/src/commands/client/company.ts",
+      "change_kind": "modified_node_compatibility",
+      "node_role": "transport_adapter",
+      "rust_authority": "native/bins/rudder-cli/src/main.rs, native/crates/agent-cli-core/src/lib.rs, native/crates/agent-cli-core/src/board_auth.rs",
+      "scope": "Route the public organization member lookup command to the platform-specific Rust executable.",
+      "compatibility_boundary": "Commander applies the shared profile and data-directory configuration, resolves the installed native companion, and inherits terminal streams. Rust owns member requests, Board login, retry, and output.",
+      "retirement_criterion": "Retire the Node command adapter when the native public CLI owns the shared command settings and member command dispatch.",
+      "reviewer": "/root/execution",
+      "review_reference": "Independent source-stage accept for b57088e8d869d6842808481d341ae89e134c3906 on 2026-12-03 after installed-package reproduction of IPv6 loopback and missing-companion JSON behavior.",
+      "review_status": "reviewed",
+      "base_sha256": "a582cc3a41cd6ca4f1ae868728e01188245e03d7670ee7c0f13cdf404872cd71",
+      "head_sha256": "1b99a42133acad220eadeb8d2483eb86419558e570da18e0041cae14642c3961"
+    }
+  ],
   "reviewed_legacy_fence_changes": [],
   "reviewed_transport_admissions": [
     {
