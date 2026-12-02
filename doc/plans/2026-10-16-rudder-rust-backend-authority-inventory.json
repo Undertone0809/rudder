@@ -57,7 +57,7 @@
         "packages/identity-db/src"
       ],
       "source_files": 284,
-      "structural_surfaces": 3723
+      "structural_surfaces": 3718
     },
     {
       "id": "schema_and_migration_apply",
@@ -5333,7 +5333,7 @@
     },
     {
       "path": "server/src/services/activity.ts",
-      "sha256": "24086f5087dd1b53385764fd9caf3a57ef51787b2728ce90d8cead59d31c6862",
+      "sha256": "950d423e475aa8a24988b4a511609124e04ff962be6ed0acd964fbbf76087cd7",
       "families": [
         "database_queries_and_writers",
         "server_lifecycle_and_workers"
@@ -8887,7 +8887,7 @@
   },
   "structural_surface_counts": {
     "cli_command_candidate": 189,
-    "database_call_candidate": 2586,
+    "database_call_candidate": 2581,
     "database_write_candidate": 1137,
     "http_route": 526,
     "http_server_construction": 6,
@@ -22328,7 +22328,7 @@
       "type": "database_call_candidate",
       "family": "database_queries_and_writers",
       "source": "server/src/services/activity.ts",
-      "line": 1118,
+      "line": 496,
       "signature": "server/src/services/activity.ts|db-call|db|insert|activityLog",
       "receiver": "db",
       "method": "insert",
@@ -22339,7 +22339,7 @@
       "type": "database_call_candidate",
       "family": "database_queries_and_writers",
       "source": "server/src/services/activity.ts",
-      "line": 902,
+      "line": 280,
       "signature": "server/src/services/activity.ts|db-call|db|select|{ activityLog, conversationTitle: chatConversations.title, }",
       "receiver": "db",
       "method": "select",
@@ -22350,7 +22350,7 @@
       "type": "database_call_candidate",
       "family": "database_queries_and_writers",
       "source": "server/src/services/activity.ts",
-      "line": 795,
+      "line": 173,
       "signature": "server/src/services/activity.ts|db-call|db|select|{ activityLog, issueIdentifier: issues.identifier, issueTitle: issues.title, }",
       "receiver": "db",
       "method": "select",
@@ -22361,7 +22361,7 @@
       "type": "database_call_candidate",
       "family": "database_queries_and_writers",
       "source": "server/src/services/activity.ts",
-      "line": 839,
+      "line": 217,
       "signature": "server/src/services/activity.ts|db-call|db|select|{ activityLog, issueIdentifier: issues.identifier, issueTitle: issues.title, cursorCreatedAt: activityCursorCreatedAt, }",
       "receiver": "db",
       "method": "select",
@@ -22372,29 +22372,7 @@
       "type": "database_call_candidate",
       "family": "database_queries_and_writers",
       "source": "server/src/services/activity.ts",
-      "line": 585,
-      "signature": "server/src/services/activity.ts|db-call|db|select|{ comment: approvalComments, approvalType: approvals.type, approvalStatus: approvals.status, requestedByAgentId: approvals.requestedByAgentId, }",
-      "receiver": "db",
-      "method": "select",
-      "target": "{ comment: approvalComments, approvalType: approvals.type, approvalStatus: approvals.status, requestedByAgentId: approvals.requestedByAgentId, }",
-      "certainty": "structural_candidate_requires_semantic_review"
-    },
-    {
-      "type": "database_call_candidate",
-      "family": "database_queries_and_writers",
-      "source": "server/src/services/activity.ts",
-      "line": 498,
-      "signature": "server/src/services/activity.ts|db-call|db|select|{ comment: issueComments, issueIdentifier: issues.identifier, issueTitle: issues.title, issueStatus: issues.st… [sha256:c676c1bfee4fd094a2a103da92d8716b17d531e14747860f9b4d9fb0f4d0564f]",
-      "receiver": "db",
-      "method": "select",
-      "target": "{ comment: issueComments, issueIdentifier: issues.identifier, issueTitle: issues.title, issueStatus: issues.status, projectId: issues.projectId, goalId: issues.… [sha256:d2f28838b4246686593106f7c5773cebca5ba9bb327733e736f1e382ae82c957]",
-      "certainty": "structural_candidate_requires_semantic_review"
-    },
-    {
-      "type": "database_call_candidate",
-      "family": "database_queries_and_writers",
-      "source": "server/src/services/activity.ts",
-      "line": 888,
+      "line": 266,
       "signature": "server/src/services/activity.ts|db-call|db|select|{ event: activityLog }",
       "receiver": "db",
       "method": "select",
@@ -22405,18 +22383,7 @@
       "type": "database_call_candidate",
       "family": "database_queries_and_writers",
       "source": "server/src/services/activity.ts",
-      "line": 678,
-      "signature": "server/src/services/activity.ts|db-call|db|select|{ event: activityLog, issueIdentifier: issues.identifier, issueTitle: issues.title, issueProjectId: issues.pro… [sha256:1d2aca9fd041630a88d8c35e51a89523d2ab584bc3d6432d4e03a9fe1000350a]",
-      "receiver": "db",
-      "method": "select",
-      "target": "{ event: activityLog, issueIdentifier: issues.identifier, issueTitle: issues.title, issueProjectId: issues.projectId, issueGoalId: issues.goalId, agentName: age… [sha256:fa6a7a1afa445c16c4fae672e0d4d3180176c4367669088600302b9270802f29]",
-      "certainty": "structural_candidate_requires_semantic_review"
-    },
-    {
-      "type": "database_call_candidate",
-      "family": "database_queries_and_writers",
-      "source": "server/src/services/activity.ts",
-      "line": 1095,
+      "line": 473,
       "signature": "server/src/services/activity.ts|db-call|db|select|{ issueId: issues.id, identifier: issues.identifier, title: issues.title, status: issues.status, priority: issues.priority, }",
       "receiver": "db",
       "method": "select",
@@ -22427,29 +22394,7 @@
       "type": "database_call_candidate",
       "family": "database_queries_and_writers",
       "source": "server/src/services/activity.ts",
-      "line": 397,
-      "signature": "server/src/services/activity.ts|db-call|db|select|{ message: chatMessages, conversationTitle: chatConversations.title, preferredAgentId: chatConversations.prefe… [sha256:9a687435418f96bf7348de41acd8f89664c6798473c45aaf54e312b12215530d]",
-      "receiver": "db",
-      "method": "select",
-      "target": "{ message: chatMessages, conversationTitle: chatConversations.title, preferredAgentId: chatConversations.preferredAgentId, routedAgentId: chatConversations.rout… [sha256:02e911a12adaa6dcbd693b21d53af6c0db57fccd629a710b5b0666d0d75a7d9a]",
-      "certainty": "structural_candidate_requires_semantic_review"
-    },
-    {
-      "type": "database_call_candidate",
-      "family": "database_queries_and_writers",
-      "source": "server/src/services/activity.ts",
-      "line": 364,
-      "signature": "server/src/services/activity.ts|db-call|db|select|{ nickname: operatorProfiles.nickname }",
-      "receiver": "db",
-      "method": "select",
-      "target": "{ nickname: operatorProfiles.nickname }",
-      "certainty": "structural_candidate_requires_semantic_review"
-    },
-    {
-      "type": "database_call_candidate",
-      "family": "database_queries_and_writers",
-      "source": "server/src/services/activity.ts",
-      "line": 1056,
+      "line": 434,
       "signature": "server/src/services/activity.ts|db-call|db|select|{ orgId: heartbeatRuns.orgId, contextSnapshot: heartbeatRuns.contextSnapshot, }",
       "receiver": "db",
       "method": "select",
@@ -22460,7 +22405,7 @@
       "type": "database_call_candidate",
       "family": "database_queries_and_writers",
       "source": "server/src/services/activity.ts",
-      "line": 877,
+      "line": 255,
       "signature": "server/src/services/activity.ts|db-call|db|select|{ orgId: issues.orgId }",
       "receiver": "db",
       "method": "select",
@@ -22471,7 +22416,7 @@
       "type": "database_call_candidate",
       "family": "database_queries_and_writers",
       "source": "server/src/services/activity.ts",
-      "line": 967,
+      "line": 345,
       "signature": "server/src/services/activity.ts|db-call|db|select|{ runId: heartbeatRuns.id, status: heartbeatRuns.status, agentId: heartbeatRuns.agentId, startedAt: heartbeatR… [sha256:ab36ab557b1d94bdfb45e25006ed0b8974ff190e22145edda67bf4811073cc68]",
       "receiver": "db",
       "method": "select",
@@ -22482,7 +22427,7 @@
       "type": "database_write_candidate",
       "family": "database_queries_and_writers",
       "source": "server/src/services/activity.ts",
-      "line": 1118,
+      "line": 496,
       "signature": "server/src/services/activity.ts|db-write-candidate|db|insert|activityLog",
       "receiver": "db",
       "method": "insert",
@@ -58994,21 +58939,7 @@
     "excluded_retained_electron_shell_source_files": 116,
     "reason": "Unknown/unclassified Node surfaces or any remaining backend Node source block a full Rust-backend completion claim. Electron shell source is inventoried as an explicit retained exception. Structural inventory is not semantic acceptance."
   },
-  "reviewed_node_changes": [
-    {
-      "path": "server/src/services/execution-workspaces.ts",
-      "change_kind": "modified_node_compatibility",
-      "node_role": "compatibility_adapter",
-      "base_sha256": "c5d7fcd4d4c2fee10a14316634ef45b59087eb710eafdefd00e0d28eade63a92",
-      "head_sha256": "85344445e4ad9bbf6122d5b05e5504c828f635af9b71214b6a98c3b84d060fb6",
-      "rust_authority": "native/crates/d1-persistence/src/run_workspace_reads.rs owns the list query for both public aliases, directly or through the signed private Foundation reader.",
-      "compatibility_boundary": "This change removes only the unused Node list operation. The remaining Node getById, create and update operations still serve issue, heartbeat and workspace lifecycle callers.",
-      "retirement_criterion": "The list operation is retired in this change. Retire each remaining Node operation when its last issue, heartbeat or workspace lifecycle caller uses Rust.",
-      "reviewer": "/root/ledger_review",
-      "review_reference": "Workspace list source-stage review 2026-12-03, SHA-256 05b8dc589ff3a0b12725e06682f47e5a8e979eecd05171b46ace5d1894922e5a.",
-      "review_status": "reviewed"
-    }
-  ],
+  "reviewed_node_changes": [],
   "reviewed_legacy_fence_changes": [],
   "reviewed_transport_admissions": [
     {

@@ -16,7 +16,6 @@ vi.mock("../services/heartbeat-run-reference.js", () => ({ resolveHeartbeatRunId
 const mockActivityService = vi.hoisted(() => ({
   list: vi.fn(),
   listPage: vi.fn(),
-  listUserActivityLedger: vi.fn(),
   forIssue: vi.fn(),
   runsForIssue: vi.fn(),
   issuesForRun: vi.fn(),
