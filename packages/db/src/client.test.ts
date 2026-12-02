@@ -349,17 +349,19 @@ describe("applyPendingMigrations", () => {
           VALUES ($1,$2,'native_rust',$3,$4::uuid,'chat','chat_conversation',
           $4::uuid::text,'chat-fixture',$5) RETURNING id`, [org, agent, generation, chat, tx.json(intent)]);
       });
-      const heartbeat = (goalId: string | null, key: string) => native(async (tx) => {
+      const heartbeat = (goalId: string | null, key: string | null) => native(async (tx) => {
         const [{ id: wakeup }] = await tx.unsafe(`INSERT INTO agent_wakeup_requests
           (org_id,agent_id,source,execution_authority) VALUES ($1,$2,'on_demand','native_rust') RETURNING id`,
           [org, agent]);
         return tx.unsafe(`INSERT INTO heartbeat_runs (org_id,agent_id,execution_authority,wakeup_request_id,scene,
           target_type,target_id,idempotency_key,session_intent_json,goal_id)
-          VALUES ($1,$2,'native_rust',$3::uuid,'heartbeat','wakeup_request',$3::uuid::text,$4,$5,$6) RETURNING id`,
-          [org, agent, wakeup, key, tx.json(intent), goalId]);
+          VALUES ($1,$2,'native_rust',$3,$4,$5,$6,$7,$8,$9) RETURNING id`,
+          [org, agent, wakeup, key && "heartbeat", key && "wakeup_request", key && wakeup,
+            key, key && tx.json(intent), goalId]);
       });
       const shapeError = { code: "23514", constraint_name: "heartbeat_runs_native_authority_shape_check" };
       await heartbeat(goal, "existing-goal");
+      const [{ id: historicalGoal }] = await heartbeat(goal, null);
       await expect(heartbeat(null, "generic")).rejects.toMatchObject(shapeError);
       const rows = () => sql`SELECT * FROM heartbeat_runs ORDER BY id`;
       const before = await rows();
@@ -368,6 +370,11 @@ describe("applyPendingMigrations", () => {
       expect(await rows()).toEqual(before);
       const [{ id: goalRun }] = await heartbeat(goal, "new-goal");
       const [{ id: generic }] = await heartbeat(null, "generic");
+      await expect(heartbeat(null, null)).rejects.toMatchObject(shapeError);
+      await expect(native((tx) => tx.unsafe("UPDATE heartbeat_runs SET idempotency_key=NULL WHERE id=$1",
+        [generic]))).rejects.toMatchObject({ code: "23514", constraint_name: "heartbeat_runs_common_run_identity_check" });
+      await expect(native((tx) => tx.unsafe("UPDATE heartbeat_runs SET target_id='unrelated' WHERE id=$1",
+        [generic]))).rejects.toMatchObject(shapeError);
       await native((tx) => tx.unsafe(`UPDATE heartbeat_runs SET session_id_before='resume',session_id_after='next'
         WHERE id=$1`, [generic]));
       await expect(native((tx) => tx.unsafe(`UPDATE heartbeat_runs SET session_id_after='disallowed'
@@ -382,11 +389,18 @@ describe("applyPendingMigrations", () => {
       expect(await sql`SELECT goal_id,session_id_before,session_id_after FROM heartbeat_runs WHERE id=${generic}`)
         .toEqual([{ goal_id: null, session_id_before: "resume", session_id_after: "next" }]);
       const after = await rows();
-      expect(after).toHaveLength(5);
+      expect(after).toHaveLength(6);
+      expect(after.find((row) => row.id === historicalGoal)).toMatchObject({
+        goal_id: goal, scene: null, target_type: null, target_id: null, idempotency_key: null, session_intent_json: null,
+      });
       expect(after.find((row) => row.id === goalRun)?.goal_id).toBe(goal);
       expect(after.find((row) => row.id === oldRun)?.session_id_after).toBe("legacy-next");
       expect(after.find((row) => row.id === chatRun)?.session_id_after).toBeNull();
       expect((await upgrade(current)).alreadyCurrent).toBe(true);
+      const history = () => sql`SELECT * FROM drizzle.__drizzle_migrations ORDER BY id`;
+      const currentHistory = await history();
+      await expect(upgrade(previous)).rejects.toMatchObject({ code: "migration_apply_failed" });
+      expect(await history()).toEqual(currentHistory);
       expect(await rows()).toEqual(after);
     } finally {
       await sql.end();
