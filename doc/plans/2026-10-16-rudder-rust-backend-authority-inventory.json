@@ -58939,7 +58939,21 @@
     "excluded_retained_electron_shell_source_files": 116,
     "reason": "Unknown/unclassified Node surfaces or any remaining backend Node source block a full Rust-backend completion claim. Electron shell source is inventoried as an explicit retained exception. Structural inventory is not semantic acceptance."
   },
-  "reviewed_node_changes": [],
+  "reviewed_node_changes": [
+    {
+      "path": "server/src/services/activity.ts",
+      "change_kind": "modified_node_compatibility",
+      "node_role": "compatibility_adapter",
+      "base_sha256": "24086f5087dd1b53385764fd9caf3a57ef51787b2728ce90d8cead59d31c6862",
+      "head_sha256": "950d423e475aa8a24988b4a511609124e04ff962be6ed0acd964fbbf76087cd7",
+      "rust_authority": "native/crates/d1-persistence/src/activity_link_reads/ledger.rs owns user activity ledger reads for both required public ingress and the signed private bridge used in off mode.",
+      "compatibility_boundary": "This change retires the unused Node user ledger reader and its exclusive helpers. Node create and the separate organization activity, issue and run methods remain available to their callers.",
+      "retirement_criterion": "The Node user ledger reader is retired. Retire a remaining operation when all its supported callers use a verified Rust implementation.",
+      "reviewer": "/root/ledger_review",
+      "review_reference": "Activity ledger retirement source-stage review 2026-12-03, commit 07dc8b8912ef7b3021c3df634142fa4fbe2bb608.",
+      "review_status": "reviewed"
+    }
+  ],
   "reviewed_legacy_fence_changes": [],
   "reviewed_transport_admissions": [
     {
