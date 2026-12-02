@@ -58972,7 +58972,22 @@
     "excluded_retained_electron_shell_source_files": 116,
     "reason": "Unknown/unclassified Node surfaces or any remaining backend Node source block a full Rust-backend completion claim. Electron shell source is inventoried as an explicit retained exception. Structural inventory is not semantic acceptance."
   },
-  "reviewed_node_changes": [],
+  "reviewed_node_changes": [
+    {
+      "path": "server/src/services/messenger.ts",
+      "change_kind": "modified_node_compatibility",
+      "node_role": "compatibility_adapter",
+      "rust_authority": "native/crates/server-foundation/src/messenger_state/threads.rs",
+      "scope": "Delete the unused Messenger pin writer and its pin-only state reader from the Node service.",
+      "compatibility_boundary": "The existing public Messenger thread user-state route delegates pinning to Rust in both ingress modes. Separate Chat user-state and active Messenger queries retain their existing callers.",
+      "retirement_criterion": "The legacy Messenger pin writer and reader are removed in this change. Remaining Messenger service paths retire when their supported callers use the corresponding Rust operations.",
+      "reviewer": "/root/ledger_review",
+      "review_reference": "Independent stage acceptance for Messenger service SHA-256 81a041ee4d6a89593fdccc9bc02b0f72a14a3f1ddc712352266a1c13b841e164 and integration test SHA-256 ef0114e1aa3a716e69b15481dd77a3a6153c2d7ecd68fc2972834ac5991490e0, frozen together in 1019c58fcc0dfdba1dfdb314d5e7f30b2b42cb6d.",
+      "review_status": "reviewed",
+      "base_sha256": "3f972025737c50255b67490e61b855720080baa7ce95711ad5803282ddfa0c50",
+      "head_sha256": "81a041ee4d6a89593fdccc9bc02b0f72a14a3f1ddc712352266a1c13b841e164"
+    }
+  ],
   "reviewed_legacy_fence_changes": [],
   "reviewed_transport_admissions": [
     {
