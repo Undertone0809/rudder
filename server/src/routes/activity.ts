@@ -144,6 +144,7 @@ export function activityRoutes(db: Db, rustFoundationBridge?: RustFoundationBrid
   router.post("/orgs/:orgId/activity", validate(createActivitySchema), async (req, res) => {
     assertBoard(req);
     const orgId = req.params.orgId as string;
+    assertCompanyAccess(req, orgId);
     const event = await svc.create({
       orgId,
       ...req.body,

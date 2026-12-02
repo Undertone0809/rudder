@@ -397,6 +397,23 @@ describe.each(["off", "required"] as const)("Activity native public ingress %s",
   }, 120000);
   afterAll(async () => { await close(server); await bridge?.close(); await fixture?.close(); });
 
+  it("persists a new event for a board member in their organization", async () => {
+    const entityId = randomUUID();
+    const event = { actorType: "user", actorId: userId, action: "project.updated", entityType: "project", entityId };
+    const eventScope = and(eq(activityLog.orgId, orgId), eq(activityLog.entityId, entityId));
+    try {
+      const response = await request(target).post(`/api/orgs/${orgId}/activity`)
+        .set("authorization", `Bearer ${boardToken}`).send(event);
+      expect(response.status, response.text).toBe(201);
+      expect(response.body).toMatchObject({ ...event, orgId });
+      const rows = await fixture.db.select().from(activityLog).where(eventScope);
+      expect(rows).toHaveLength(1);
+      expect(wire(rows[0])).toEqual(response.body);
+    } finally {
+      await fixture.db.delete(activityLog).where(eventScope);
+    }
+  });
+
   it("pairs deep details and JSONB primitive hydration without a structural depth limit", async () => {
     const expected = await activityService(fixture.db).list({ orgId, entityType: "issue", entityId: issueId });
     const response = await get(`orgs/${orgId}/activity`).query({ entityType: "issue", entityId: issueId });
