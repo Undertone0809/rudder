@@ -219,33 +219,53 @@ async fn public_assets_persist_sanitize_scope_and_fail_without_node() {
             .starts_with("attachment;")
     );
     assert!(response.bytes().await.unwrap().is_empty());
-    // Older rows may rely on the object's length, including for a multi-chunk response.
-    let legacy_body = vec![0x5A; 130 * 1024];
-    let legacy_key = format!("{org}/legacy.png");
+    // Older rows may store a MIME type with parameters or rely on the object's length.
+    let legacy_body = format!(
+        "<svg xmlns=\"http://www.w3.org/2000/svg\"><!--{}--></svg>",
+        "z".repeat(130 * 1024)
+    )
+    .into_bytes();
+    let legacy_content_type = "Image/SVG+XML; charset=UTF-8";
+    let legacy_key = format!("{org}/legacy.svg");
     std::fs::write(storage_root.join(&legacy_key), &legacy_body).unwrap();
     let legacy_id: String = sqlx::query_scalar(
-        "INSERT INTO assets (org_id,provider,object_key,content_type,byte_size,sha256) VALUES ($1::uuid,'local_disk',$2,'image/png',0,'legacy') RETURNING id::text",
+        "INSERT INTO assets (org_id,provider,object_key,content_type,byte_size,sha256) VALUES ($1::uuid,'local_disk',$2,$3,0,'legacy') RETURNING id::text",
     )
     .bind(org)
     .bind(&legacy_key)
+    .bind(legacy_content_type)
     .fetch_one(&pool)
     .await
     .unwrap();
-    let legacy = client
-        .get(format!("{base}/api/assets/{legacy_id}/content"))
-        .bearer_auth(&token)
-        .send()
-        .await
-        .unwrap();
-    assert_eq!(legacy.status(), 200);
-    assert_eq!(
-        legacy.headers()["content-length"],
-        legacy_body.len().to_string()
-    );
-    assert_eq!(
-        legacy.bytes().await.unwrap().as_ref(),
-        legacy_body.as_slice()
-    );
+    for method in [reqwest::Method::GET, reqwest::Method::HEAD] {
+        let legacy = client
+            .request(
+                method.clone(),
+                format!("{base}/api/assets/{legacy_id}/content"),
+            )
+            .bearer_auth(&token)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(legacy.status(), 200);
+        assert_eq!(legacy.headers()["content-type"], legacy_content_type);
+        assert_eq!(
+            legacy.headers()["content-length"],
+            legacy_body.len().to_string()
+        );
+        assert!(
+            legacy.headers()["content-security-policy"]
+                .to_str()
+                .unwrap()
+                .starts_with("sandbox;")
+        );
+        let body = legacy.bytes().await.unwrap();
+        if method == reqwest::Method::GET {
+            assert_eq!(body.as_ref(), legacy_body.as_slice());
+        } else {
+            assert!(body.is_empty());
+        }
+    }
     let logo_url = format!("{base}/api/orgs/{org}/logo");
     let logo = client
         .post(&logo_url)

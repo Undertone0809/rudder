@@ -114,12 +114,8 @@ pub(super) async fn handle(
         } else {
             &asset.content_type
         };
-        let html = ct
-            .split(';')
-            .next()
-            .unwrap_or_default()
-            .trim()
-            .eq_ignore_ascii_case("text/html");
+        let mime_essence = ct.split(';').next().unwrap_or_default().trim();
+        let html = mime_essence.eq_ignore_ascii_case("text/html");
         let download = html
             || url::form_urlencoded::parse(request.query_string().as_bytes())
                 .any(|(k, v)| k == "download" && v == "1");
@@ -135,7 +131,7 @@ pub(super) async fn handle(
         ));
         response.insert_header((header::CACHE_CONTROL, "private, max-age=60"));
         response.insert_header(("x-content-type-options", "nosniff"));
-        if ct == SVG {
+        if mime_essence.eq_ignore_ascii_case(SVG) {
             response.insert_header((
                 "content-security-policy",
                 "sandbox; default-src 'none'; img-src 'self' data:; style-src 'unsafe-inline'",
