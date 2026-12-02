@@ -89,7 +89,7 @@ async fn public_approval_lifecycle_comments_and_domain_effects_run_without_node(
         PathBuf::from(env::var_os("RUDDER_TEST_PROCESS_HOST").expect("frozen process host"));
     assert!(process_host.is_file());
     let pool = super::disposable_native_auth_pool().await;
-    let root = tempfile::tempdir().unwrap();
+    let root = tempfile::tempdir_in(std::env::temp_dir().canonicalize().unwrap()).unwrap();
     let suffix = Uuid::new_v4().simple().to_string();
     let org = Uuid::new_v4().to_string();
     let foreign = Uuid::new_v4().to_string();
@@ -212,7 +212,7 @@ async fn public_approval_lifecycle_comments_and_domain_effects_run_without_node(
     .unwrap();
     config.identity_auth = Some(
         crate::public_ingress_config::NativeIdentityAuthConfig::new(
-            "synthetic-approval-identity-key",
+            "synthetic-approval-identity-assertion-key",
             "synthetic-approval-agent-jwt-key",
             "rudder-test",
             "rudder-api",
