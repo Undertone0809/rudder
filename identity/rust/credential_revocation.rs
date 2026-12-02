@@ -16,6 +16,9 @@ pub async fn recover_credential_revocation_intents(
     max_claims: usize,
 ) -> Result<RecoveryReport, sqlx::Error> {
     let now = Utc::now();
+    // SQLx describes and executes unnamed statements in separate protocol rounds.
+    // A transaction keeps both rounds on one backend with transaction-mode PgBouncer.
+    let mut tx = pool.begin().await?;
     let escalated = sqlx::query(
         r#"WITH moved AS (
             UPDATE rudder_identity.credential_revocation_intent
@@ -37,15 +40,17 @@ pub async fn recover_credential_revocation_intents(
     )
     .persistent(false)
     .bind(now)
-    .execute(pool)
+    .execute(&mut *tx)
     .await?
     .rows_affected();
+    tx.commit().await?;
 
     let mut report = RecoveryReport {
         escalated,
         ..Default::default()
     };
     for _ in 0..max_claims {
+        let mut tx = pool.begin().await?;
         let id: Option<String> = sqlx::query_scalar(
             r#"UPDATE rudder_identity.credential_revocation_intent AS intent
                SET claim_owner = $2, claimed_at = $1, updated_at = $1
@@ -59,8 +64,9 @@ pub async fn recover_credential_revocation_intents(
         .persistent(false)
     .bind(now)
         .bind(claim_owner)
-        .fetch_optional(pool)
+        .fetch_optional(&mut *tx)
         .await?;
+        tx.commit().await?;
         let Some(id) = id else { break };
         match complete(pool, &id, claim_owner).await {
             Ok(()) => report.completed += 1,
@@ -154,6 +160,7 @@ async fn record_failure(
     now: DateTime<Utc>,
     error: &sqlx::Error,
 ) -> Result<(), sqlx::Error> {
+    let mut tx = pool.begin().await?;
     let message = error.to_string().chars().take(1000).collect::<String>();
     sqlx::query(
         r#"WITH failed AS (
@@ -170,8 +177,8 @@ async fn record_failure(
         FROM failed"#,
     )
     .persistent(false)
-    .bind(id).bind(owner).bind(message).bind(now).execute(pool).await?;
-    Ok(())
+    .bind(id).bind(owner).bind(message).bind(now).execute(&mut *tx).await?;
+    tx.commit().await
 }
 
 #[cfg(test)]
