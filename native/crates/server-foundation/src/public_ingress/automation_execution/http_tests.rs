@@ -414,24 +414,31 @@ async fn manual_webhook_and_schedule_execution_use_native_admission_receipts_and
             .insert_header(("idempotency-key", "fixture-webhook"))
             .send_body(body)
     };
-    let counts_before_signing_checks: (i64, i64, i64, i64) = sqlx::query_as(domain_counts)
-        .bind(support::ORG)
-        .fetch_one(&db.pool)
-        .await
-        .unwrap();
-    let expired = now - 600;
-    for (stamp, signature) in [(now, "0".repeat(64)), (expired, signature_for(expired))] {
-        let mut rejected = deliver(stamp, signature).await.unwrap();
-        assert_eq!(rejected.status(), StatusCode::UNAUTHORIZED);
-        let _ = rejected.body().await.unwrap();
-        let counts: (i64, i64, i64, i64) = sqlx::query_as(domain_counts)
-            .bind(support::ORG)
-            .fetch_one(&db.pool)
-            .await
-            .unwrap();
-        assert_eq!(counts, counts_before_signing_checks);
-        assert_eq!(hits.load(Ordering::SeqCst), 0);
-    }
+    let webhook_counts = format!(
+        "{domain_counts}, (SELECT count(*) FROM heartbeat_run_attempts WHERE org_id=$1::uuid)"
+    );
+    let assert_rejected_deliveries = async || {
+        let counts_before_signing_checks: (i64, i64, i64, i64, i64) =
+            sqlx::query_as(&webhook_counts)
+                .bind(support::ORG)
+                .fetch_one(&db.pool)
+                .await
+                .unwrap();
+        let expired = now - 600;
+        for (stamp, signature) in [(now, "0".repeat(64)), (expired, signature_for(expired))] {
+            let mut rejected = deliver(stamp, signature).await.unwrap();
+            assert_eq!(rejected.status(), StatusCode::UNAUTHORIZED);
+            let _ = rejected.body().await.unwrap();
+            let counts: (i64, i64, i64, i64, i64) = sqlx::query_as(&webhook_counts)
+                .bind(support::ORG)
+                .fetch_one(&db.pool)
+                .await
+                .unwrap();
+            assert_eq!(counts, counts_before_signing_checks);
+            assert_eq!(hits.load(Ordering::SeqCst), 0);
+        }
+    };
+    assert_rejected_deliveries().await;
     let signature = signature_for(now);
     let mut first = deliver(now, signature.clone()).await.unwrap();
     let mut replay = deliver(now, signature).await.unwrap();
@@ -473,6 +480,8 @@ async fn manual_webhook_and_schedule_execution_use_native_admission_receipts_and
         (1, 1, 1, 1, true),
         "one receipt, Issue, assignment wake, and owned child attempt"
     );
+    // A durable idempotency hit must still authenticate every delivery.
+    assert_rejected_deliveries().await;
     assert_eq!(hits.load(Ordering::SeqCst), 0);
     let (status, _) = call(
         &client,
