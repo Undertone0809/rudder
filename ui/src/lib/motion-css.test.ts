@@ -25,6 +25,15 @@ describe("Motion V1 CSS", () => {
     expect(motionCss).toMatch(/@media \(prefers-reduced-motion: reduce\)[\s\S]*?\.motion-skeleton[\s\S]*?animation: none !important/);
   });
 
+  it("scopes the theme wave to active theme transitions and hides the seam in reduced motion", () => {
+    expect(motionCss).toContain('html[data-theme-wave="bottom-to-top"]::view-transition-new(root)');
+    expect(motionCss).toContain('html[data-theme-wave="top-to-bottom"]::view-transition-new(root)');
+    expect(motionCss).toContain("animation-timing-function: var(--motion-ease-standard)");
+    expect(motionCss).toMatch(
+      /@media \(prefers-reduced-motion: reduce\)\s*\{\s*html\[data-theme-wave\][\s\S]*?#rudder-theme-wave-seam\s*\{[^}]*display: none/,
+    );
+  });
+
   it("moves top-side popovers upward as they open and preserves an exit animation", () => {
     expect(motionCss).toContain('.motion-surface-pop[data-side="top"]');
     expect(motionCss).toContain("@keyframes rudder-surface-pop-in-top");

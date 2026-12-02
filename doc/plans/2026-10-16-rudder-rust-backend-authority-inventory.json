@@ -2296,7 +2296,7 @@
     },
     {
       "path": "packages/agent-runtimes/codex-local/src/index.ts",
-      "sha256": "a2023c6ae48b0cd9e79b43b7c6967d3a6759a4a7fa24d3f31a7736cd22b0ea4a",
+      "sha256": "96b70afb7bf3decc25b8c640489603401ae5edc697d6ad19c3b870e93a38febf",
       "families": [
         "rudder_owned_runtime_adapters"
       ]

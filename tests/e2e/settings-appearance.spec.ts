@@ -1,4 +1,4 @@
-import { expect, test } from "@playwright/test";
+import { expect, test, type Page } from "@playwright/test";
 
 let issuePrefixSequence = 0;
 
@@ -9,7 +9,220 @@ function uniqueIssuePrefix() {
     .slice(0, 12);
 }
 
+async function openThemeChoices(page: Page) {
+  const response = await page.request.post("/api/orgs", {
+    data: { name: "Theme Wave Acceptance", issuePrefix: uniqueIssuePrefix() },
+  });
+  expect(response.ok()).toBe(true);
+  const organization = await response.json() as { issuePrefix: string };
+  await page.goto(`/${organization.issuePrefix}/dashboard`);
+  await page.getByRole("button", { name: "System settings" }).click();
+  const modal = page.getByTestId("settings-modal-shell");
+  await modal.getByRole("link", { name: "Appearance" }).click();
+  await expect(modal.getByRole("heading", { name: "Appearance" })).toBeVisible();
+  return {
+    light: modal.getByRole("button", { name: /^Light Warm paper surfaces$/ }),
+    auto: modal.getByRole("button", { name: "Auto Follow system appearance", exact: true }),
+    dark: modal.getByRole("button", { name: /^Dark Low-glare workspace$/ }),
+  };
+}
+
+async function observeThemeTransitions(page: Page) {
+  await page.evaluate(() => {
+    const root = document.documentElement;
+    const start = document.startViewTransition.bind(document);
+    root.dataset.e2eTransitionsStarted = "0";
+    root.dataset.e2eTransitionsReady = "0";
+    root.dataset.e2eTransitionsFinished = "0";
+    document.startViewTransition = (update) => {
+      root.dataset.e2eTransitionsStarted = String(Number(root.dataset.e2eTransitionsStarted) + 1);
+      const transition = start(update);
+      void transition.ready.then(() => {
+        root.dataset.e2eThemeWaveDirection = root.dataset.themeWave ?? "none";
+        root.dataset.e2eThemeWaveColor = root.style.colorScheme;
+        root.dataset.e2eTransitionsReady = String(Number(root.dataset.e2eTransitionsReady) + 1);
+      }, () => {});
+      const countFinished = () => {
+        root.dataset.e2eTransitionsFinished = String(Number(root.dataset.e2eTransitionsFinished) + 1);
+      };
+      void transition.finished.then(countFinished, countFinished);
+      return transition;
+    };
+  });
+}
+
+async function holdNativeThemeUpdate(page: Page) {
+  const resume = await page.evaluateHandle(() => {
+    let release = () => {};
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    const start = document.startViewTransition.bind(document);
+    document.startViewTransition = (update) => start(async () => {
+      await gate;
+      const callback = typeof update === "function" ? update : update?.update;
+      await callback?.();
+    });
+    return release;
+  });
+  return async () => {
+    await resume.evaluate((release) => release());
+    await resume.dispose();
+  };
+}
+
 test.describe("Settings appearance", () => {
+  test("@smoke sweeps both ways and keeps the latest appearance across reload and system changes", async ({ page }) => {
+    await page.emulateMedia({ colorScheme: "light", reducedMotion: "no-preference" });
+    const { light, auto, dark } = await openThemeChoices(page);
+    const root = page.locator("html");
+    await observeThemeTransitions(page);
+    await expect(auto).toHaveAttribute("aria-pressed", "true");
+
+    await dark.click();
+    await expect(root).toHaveAttribute("data-e2e-transitions-ready", "1");
+    await expect(root).toHaveAttribute("data-e2e-theme-wave-direction", "bottom-to-top");
+    await expect(root).toHaveAttribute("data-e2e-theme-wave-color", "dark");
+    await expect(root).toHaveClass(/\bdark\b/);
+    await expect(dark).toHaveAttribute("aria-pressed", "true");
+    await expect(root).not.toHaveAttribute("data-theme-wave", /.+/);
+
+    await light.press("Enter");
+    await expect(root).toHaveAttribute("data-e2e-transitions-ready", "2");
+    await expect(root).toHaveAttribute("data-e2e-theme-wave-direction", "top-to-bottom");
+    await expect(root).toHaveAttribute("data-e2e-theme-wave-color", "light");
+    await expect(root).not.toHaveClass(/\bdark\b/);
+    await expect(light).toHaveAttribute("aria-pressed", "true");
+    await expect(light).toBeFocused();
+    await expect(root).not.toHaveAttribute("data-theme-wave", /.+/);
+
+    const darkHandle = await dark.elementHandle();
+    await light.evaluate((lightButton, darkButton) => {
+      if (!(darkButton instanceof HTMLButtonElement) || !(lightButton instanceof HTMLButtonElement)) {
+        throw new Error("Appearance mode buttons are missing");
+      }
+      darkButton.click();
+      lightButton.click();
+    }, darkHandle);
+    await darkHandle.dispose();
+    const started = await root.getAttribute("data-e2e-transitions-started");
+    await expect(root).toHaveAttribute("data-e2e-transitions-finished", started ?? "");
+    await expect(root).not.toHaveAttribute("data-theme-wave", /.+/);
+    await expect(light).toHaveAttribute("aria-pressed", "true");
+    await expect(root).not.toHaveClass(/\bdark\b/);
+
+    await auto.click();
+    await expect(auto).toHaveAttribute("aria-pressed", "true");
+    await expect.poll(() => page.evaluate(() => localStorage.getItem("rudder.theme"))).toBe("system");
+    await page.emulateMedia({ colorScheme: "dark" });
+    await expect(root).toHaveClass(/\bdark\b/);
+    await expect(root).toHaveAttribute("data-e2e-transitions-started", started ?? "");
+
+    await page.reload();
+    await expect(root).toHaveClass(/\bdark\b/);
+    await expect.poll(() => page.evaluate(() => localStorage.getItem("rudder.theme"))).toBe("system");
+  });
+
+  test("@smoke switches appearance with reduced motion and without the View Transition API", async ({ page }) => {
+    await page.emulateMedia({ colorScheme: "light", reducedMotion: "no-preference" });
+    const { light, dark } = await openThemeChoices(page);
+    const root = page.locator("html");
+    await observeThemeTransitions(page);
+
+    const resumeNativeUpdate = await holdNativeThemeUpdate(page);
+    try {
+      await dark.press("Enter");
+      await expect(root).toHaveAttribute("data-theme-wave", "bottom-to-top");
+      await expect(dark).toHaveCSS("transition-property", "none");
+      await page.emulateMedia({ reducedMotion: "reduce" });
+      await expect(root).toHaveClass(/\bdark\b/);
+      await expect(dark).toBeFocused();
+      await expect(dark).toHaveAttribute("aria-pressed", "true");
+      await expect(root).not.toHaveAttribute("data-theme-wave", /.+/);
+    } finally {
+      await resumeNativeUpdate();
+    }
+    await expect(root).toHaveAttribute("data-e2e-transitions-finished", "1");
+
+    await light.press("Enter");
+    await expect(root).not.toHaveClass(/\bdark\b/);
+    await expect(light).toHaveAttribute("aria-pressed", "true");
+    await expect(light).toHaveCSS("transition-property", "none");
+    await expect(root).toHaveAttribute("data-e2e-transitions-started", "1");
+    await expect(root).not.toHaveAttribute("data-theme-wave", /.+/);
+
+    await page.emulateMedia({ reducedMotion: "no-preference" });
+    await page.evaluate(() => Object.defineProperty(document, "startViewTransition", { value: undefined }));
+    await dark.click();
+    await expect(root).toHaveClass(/\bdark\b/);
+    await expect(dark).toHaveAttribute("aria-pressed", "true");
+    await expect.poll(() => page.evaluate(() => localStorage.getItem("rudder.theme"))).toBe("dark");
+    await expect(root).toHaveAttribute("data-e2e-transitions-started", "1");
+
+    await page.evaluate(() => {
+      Object.defineProperty(document, "startViewTransition", {
+        value: () => { throw new Error("View Transition unavailable"); },
+      });
+    });
+    await light.click();
+    await expect(root).not.toHaveClass(/\bdark\b/);
+    await expect(light).toHaveAttribute("aria-pressed", "true");
+    await expect(root).not.toHaveAttribute("data-theme-wave", /.+/);
+    await expect(root).not.toHaveAttribute("data-theme-color-commit", /.+/);
+  });
+
+  test("@smoke settles the chosen theme when the system appearance changes or settings close mid-transition", async ({ page }) => {
+    await page.emulateMedia({ colorScheme: "light", reducedMotion: "no-preference" });
+    const { light, dark } = await openThemeChoices(page);
+    const root = page.locator("html");
+    await observeThemeTransitions(page);
+
+    const resumeDark = await holdNativeThemeUpdate(page);
+    try {
+      await dark.press("Enter");
+      await expect(root).toHaveAttribute("data-theme-wave", "bottom-to-top");
+      await page.emulateMedia({ colorScheme: "dark" });
+      await expect(root).toHaveClass(/\bdark\b/);
+    } finally {
+      await resumeDark();
+    }
+    await expect(root).toHaveAttribute("data-e2e-transitions-finished", "1");
+    await expect(root).toHaveAttribute("data-e2e-transitions-ready", "0");
+    await expect.poll(() => page.evaluate(() => localStorage.getItem("rudder.theme"))).toBe("dark");
+
+    const resumeLight = await holdNativeThemeUpdate(page);
+    try {
+      await light.press("Enter");
+      await expect(root).toHaveAttribute("data-theme-wave", "top-to-bottom");
+      await page.keyboard.press("Escape");
+      await expect(page.getByTestId("settings-modal-shell")).not.toBeVisible();
+      await expect(root).not.toHaveClass(/\bdark\b/);
+      await expect(root).not.toHaveAttribute("data-theme-wave", /.+/);
+    } finally {
+      await resumeLight();
+    }
+    await expect(root).toHaveAttribute("data-e2e-transitions-finished", "2");
+    await expect(page.locator("#rudder-theme-wave-seam")).toHaveCount(0);
+    await expect.poll(() => page.evaluate(() => localStorage.getItem("rudder.theme"))).toBe("light");
+  });
+
+  test("@smoke switches colors immediately on the standalone mobile appearance page", async ({ page }) => {
+    await page.setViewportSize({ width: 430, height: 860 });
+    await page.emulateMedia({ colorScheme: "light", reducedMotion: "reduce" });
+    const response = await page.request.post("/api/orgs", {
+      data: { name: "Standalone Appearance Acceptance", issuePrefix: uniqueIssuePrefix() },
+    });
+    expect(response.ok()).toBe(true);
+    await page.goto("/instance/settings/appearance");
+    await expect(page.getByRole("heading", { name: "Appearance" })).toBeVisible();
+    await expect(page.getByTestId("settings-modal-shell")).toHaveCount(0);
+
+    const dark = page.getByRole("button", { name: "Dark Low-glare workspace", exact: true });
+    await expect(dark).toHaveCSS("transition-property", "none");
+    await dark.click();
+    await expect(dark).toHaveAttribute("aria-pressed", "true");
+    await expect(page.locator("html")).toHaveClass(/\bdark\b/);
+    await expect(page.locator("html")).not.toHaveAttribute("data-theme-wave", /.+/);
+  });
+
   test("keeps failed tool calls neutral by default and restores opt-in failure indicators", async ({ page }) => {
     const orgRes = await page.request.post("/api/orgs", {
       data: {

@@ -75,7 +75,9 @@ async fn settled(pool: &sqlx::PgPool, run: &str) {
 async fn public_goal_and_generic_execution_stream_stop_retry_and_failures_are_native() {
     let database = support::Database::start().await;
     let root = tempfile::tempdir().unwrap();
-    let path = root.path();
+    // macOS tempdir paths can start with /var, a symlink. The instruction
+    // bundle reader intentionally requires a physical workspace path.
+    let path = root.path().canonicalize().unwrap();
     let cwd = path.join("cwd");
     let operator = path.join("operator");
     let runtime_root = path.join("runtime");

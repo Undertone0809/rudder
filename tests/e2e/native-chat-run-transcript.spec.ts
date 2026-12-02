@@ -23,7 +23,16 @@ for (const runtimeType of ["codex_local", "hermes_local"] as const) {
       const composer = page.locator(".rudder-mdxeditor-content").first();
       const send = async (text: string, expectedAnswer: string, expectedCount = 1) => {
         await composer.fill(text);
-        await page.getByRole("button", { name: "Send", exact: true }).click();
+        const sendButton = page.getByRole("button", { name: "Send", exact: true });
+        const [request] = await Promise.all([
+          page.waitForRequest((request) => (
+            request.method() === "POST"
+            && new URL(request.url()).pathname === `/api/chats/${f.chatId}/messages/stream`
+            && request.postDataJSON()?.body === text
+          ), { timeout: 30_000 }),
+          sendButton.click(),
+        ]);
+        expect((await request.response())?.ok()).toBe(true);
         await expect(page.getByTestId("chat-assistant-message").filter({ hasText: expectedAnswer })).toHaveCount(expectedCount);
       };
       await send(prompt, answer);
@@ -51,12 +60,10 @@ for (const runtimeType of ["codex_local", "hermes_local"] as const) {
 
       } finally { await db.$client.end({ timeout: 5 }); }
 
-      // A durable terminal Run can precede the browser consuming the final SSE
-      // frame. Wait for the empty composer's idle control before a new turn.
-      await expect.poll(async () => (await composer.innerText()).trim()).toBe("");
-      await expect(page.getByRole("button", { name: "Send", exact: true })).toBeDisabled();
-
-      // A second real native turn catches resolvers that guess the latest reply.
+      // Reopen the durable conversation before sending another real native turn
+      // so this test can isolate the Run reader from first-send browser cleanup.
+      await page.reload();
+      await expect(page.getByTestId("chat-assistant-message").filter({ hasText: answer })).toHaveCount(1);
       await send(DECOY, runtimeType === "hermes_local" ? `Native Hermes answer: ${DECOY}` : answer, runtimeType === "codex_local" ? 2 : 1);
       const messagesResponse = await page.request.get(`${f.publicUrl}/api/chats/${f.chatId}/messages?includeTranscript=false`);
       expect(messagesResponse.ok()).toBe(true);

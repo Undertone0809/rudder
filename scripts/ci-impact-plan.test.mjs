@@ -34,6 +34,49 @@ test("runs docs checks for docs-only pull requests without escalating", () => {
   assert.deepEqual(plan.changedAreas, ["docs"]);
 });
 
+test("keeps the documented analytics change in docs qualification", () => {
+  const plan = createImpactPlan({
+    event: "pull_request",
+    files: [
+      "docs/ga.js",
+      "docs/vercel.production.redirects.json",
+      "scripts/docs-analytics.test.mjs",
+      "scripts/docs-content-map.mjs",
+    ],
+  });
+
+  assert.equal(plan.qualification, "affected");
+  assert.deepEqual(plan.requiredFamilies, ["architecture", "docs"]);
+  assert.deepEqual(plan.changedAreas, ["docs"]);
+});
+
+test("keeps docs tooling scoped without hiding native, database, or unknown scripts", () => {
+  const docsTools = [
+    "scripts/docs-content-map.test.mjs",
+    "scripts/docs-content-map.yml",
+    "scripts/postprocess-docs-export.mjs",
+    "scripts/postprocess-docs-export.test.mjs",
+  ];
+  assert.deepEqual(createImpactPlan({ event: "pull_request", files: docsTools }).requiredFamilies, [
+    "architecture", "docs",
+  ]);
+  const docsAndUi = createImpactPlan({
+    event: "pull_request",
+    files: [...docsTools, "ui/src/pages/IssueDetail.tsx"],
+  });
+  assert.deepEqual(docsAndUi.requiredFamilies, ["architecture", "affected", "docs"]);
+
+  for (const path of [
+    "native/crates/server-foundation/src/lib.rs",
+    "packages/db/src/schema/issues.ts",
+    "scripts/docs-content-map-helper.mjs",
+  ]) {
+    const plan = createImpactPlan({ event: "pull_request", files: [...docsTools, path] });
+    assert.equal(plan.fullQualification, true, path);
+    assert.deepEqual(plan.requiredFamilies, ["architecture", "docs", "verify", "native", "desktop"]);
+  }
+});
+
 test("keeps the exact authority inventory policy scripts in affected qualification", () => {
   const plan = createImpactPlan({
     event: "pull_request",

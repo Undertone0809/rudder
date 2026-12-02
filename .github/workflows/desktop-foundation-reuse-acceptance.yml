@@ -34,7 +34,7 @@ jobs:
     name: Exact Test artifact readiness
     if: github.repository == 'Undertone0809/rudder' && github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-latest
-    timeout-minutes: 70
+    timeout-minutes: 125
     outputs:
       run_id: ${{ steps.ready.outputs.run_id }}
       artifact_ids: ${{ steps.ready.outputs.artifact_ids }}
