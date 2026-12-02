@@ -100,10 +100,11 @@ jobs:
           BASE_SHA: ${{ steps.comparison.outputs.sha }}
         run: |
           set -euo pipefail
+          # A move across areas must qualify the removed path as well as the added path.
           if [[ -n "$BASE_SHA" ]]; then
-            git diff --name-only "$BASE_SHA" "$HEAD_SHA" > "$RUNNER_TEMP/changed-files.txt"
+            git diff --no-renames --name-only "$BASE_SHA" "$HEAD_SHA" > "$RUNNER_TEMP/changed-files.txt"
           else
-            git diff-tree --no-commit-id --name-only -r "$HEAD_SHA" > "$RUNNER_TEMP/changed-files.txt"
+            git diff-tree --no-renames --no-commit-id --name-only -r "$HEAD_SHA" > "$RUNNER_TEMP/changed-files.txt"
           fi
 
       - name: Verify Rust backend authority inventory and ratchet
@@ -142,6 +143,9 @@ jobs:
             node scripts/rust-backend-authority-inventory.mjs compare --root "$GITHUB_WORKSPACE" --compare-ref "$BASE_SHA"
           fi
 
+      - name: Test qualification routing
+        run: node --test scripts/ci-impact-plan.test.mjs scripts/ci-workflow-contract.test.mjs
+
       - name: Select deterministic qualification profile
         id: impact
         env:
@@ -178,7 +182,8 @@ jobs:
     name: Affected qualification
     needs: plan
     if: needs.plan.outputs.run_affected == 'true'
-    runs-on: ubuntu-latest
+    # The lockfile's Playwright version supports Ubuntu 24.04.
+    runs-on: ubuntu-24.04
     timeout-minutes: 30
     env:
       CI: true
@@ -262,7 +267,8 @@ jobs:
     name: Docs qualification
     needs: plan
     if: needs.plan.outputs.run_docs == 'true'
-    runs-on: ubuntu-latest
+    # The lockfile's Playwright version supports Ubuntu 24.04.
+    runs-on: ubuntu-24.04
     timeout-minutes: 20
     env:
       CI: true
@@ -309,6 +315,9 @@ jobs:
 
       - name: Docs structure
         run: pnpm docs:structure:test
+
+      - name: Docs analytics regression tests
+        run: node --test scripts/docs-analytics.test.mjs
 
       - name: Docs metadata integrity
         run: node scripts/docs-content-map.mjs integrity
@@ -480,7 +489,7 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - runner: macos-14
+          - runner: macos-15
             target: aarch64-apple-darwin
             arch: arm64
             extension: ""
@@ -599,6 +608,10 @@ jobs:
         if: runner.os == 'Windows'
         run: cargo test --locked --manifest-path native/Cargo.toml -p rudder-migration-service --test process_tree_windows -- --test-threads=1
 
+      - name: Build native MCP fixture for Agent seed tests
+        if: runner.os != 'Windows'
+        run: cargo build --locked --manifest-path native/Cargo.toml -p rudder-native --bin rudder-native
+
       - name: Rust tests serially
         run: cargo test --locked --manifest-path native/Cargo.toml --all-targets --no-fail-fast -- --test-threads=1
 
@@ -676,7 +689,7 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - runner: macos-14
+          - runner: macos-15
             target: aarch64-apple-darwin
             extension: ""
             build_mode: native-build
@@ -684,11 +697,11 @@ jobs:
             target: x86_64-apple-darwin
             extension: ""
             build_mode: native-build
-          - runner: ubuntu-latest
+          - runner: ubuntu-24.04
             target: aarch64-unknown-linux-gnu
             extension: ""
             build_mode: cross-compile
-          - runner: ubuntu-latest
+          - runner: ubuntu-24.04
             target: x86_64-unknown-linux-gnu
             extension: ""
             build_mode: native-build
@@ -713,9 +726,9 @@ jobs:
         uses: actions/cache@v5
         with:
           path: native/target
-          key: rudder-server-foundation-${{ runner.os }}-${{ matrix.target }}-release-${{ hashFiles('native/Cargo.lock', 'native/Cargo.toml', 'native/**/Cargo.toml') }}
+          key: rudder-server-foundation-${{ runner.os == 'Linux' && matrix.runner || runner.os }}-${{ matrix.target }}-release-${{ hashFiles('native/Cargo.lock', 'native/Cargo.toml', 'native/**/Cargo.toml') }}
           restore-keys: |
-            rudder-server-foundation-${{ runner.os }}-${{ matrix.target }}-release-
+            rudder-server-foundation-${{ runner.os == 'Linux' && matrix.runner || runner.os }}-${{ matrix.target }}-release-
 
       - name: Install Linux ARM64 cross linker
         if: matrix.target == 'aarch64-unknown-linux-gnu'
@@ -786,7 +799,7 @@ jobs:
     name: Desktop packaged smoke macOS arm64
     needs: plan
     if: needs.plan.outputs.run_desktop == 'true'
-    runs-on: macos-14
+    runs-on: macos-15
     timeout-minutes: 40
     env:
       CI: true
