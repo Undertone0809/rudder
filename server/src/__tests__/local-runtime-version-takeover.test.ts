@@ -13,9 +13,11 @@ describe("local runtime version takeover", () => {
   });
 
   it.each([
-    { nativeRequired: false, version: "0.0.0-active-run", expected: "already running version 0.0.0-active-run" },
-    { nativeRequired: true, version: serverVersion, expected: "does not provide Rust Native Chat" },
-  ])("preserves an existing runtime rather than attaching with an incompatible contract ($nativeRequired)", async ({ nativeRequired, version, expected }) => {
+    { ownerKind: "cli", nativeRequired: false, firstSend: false, version: "0.0.0-active-run", expected: "already running version 0.0.0-active-run", capabilityPath: null },
+    { ownerKind: "cli", nativeRequired: true, firstSend: false, version: serverVersion, expected: null, capabilityPath: "/healthz" },
+    { ownerKind: "desktop", nativeRequired: true, firstSend: false, version: serverVersion, expected: "does not provide Rust Native Chat", capabilityPath: "/api/native-chat/capabilities" },
+    { ownerKind: "desktop", nativeRequired: true, firstSend: true, version: serverVersion, expected: null, capabilityPath: "/api/native-chat/capabilities" },
+  ] as const)("uses the $ownerKind attach contract with firstSend=$firstSend and version=$version", async ({ ownerKind, nativeRequired, firstSend, version, expected, capabilityPath }) => {
     const previousIngressMode = process.env.RUDDER_RUST_PUBLIC_INGRESS_MODE;
     process.env.RUDDER_RUST_PUBLIC_INGRESS_MODE = nativeRequired ? "required" : "off";
     const previousHome = process.env.RUDDER_HOME;
@@ -23,14 +25,25 @@ describe("local runtime version takeover", () => {
     const previousLocalEnv = process.env.RUDDER_LOCAL_ENV;
     const home = await mkdtemp(path.join(tmpdir(), "rudder-runtime-version-guard."));
     const oldVersion = version;
-    const healthServer = createServer((_request, response) => {
+    const runtimeOwnerKind = ownerKind === "cli" ? "desktop" : "cli";
+    const requests: Array<string | undefined> = [];
+    const healthServer = createServer((request, response) => {
+      requests.push(request.url);
       response.setHeader("content-type", "application/json");
+      if (request.url === "/healthz") {
+        response.end(JSON.stringify({ schema: "rudder.native.server.health.v1", component: "server-foundation", status: "ok" }));
+        return;
+      }
+      if (request.url === "/api/native-chat/capabilities") {
+        response.end(JSON.stringify({ executionAuthority: "native_rust", firstSend }));
+        return;
+      }
       response.end(JSON.stringify({
         status: "ok",
         version: oldVersion,
         instanceId: "default",
         localEnv: "prod_local",
-        runtimeOwnerKind: "desktop",
+        runtimeOwnerKind,
         activeRunCount: 1,
       }));
     });
@@ -54,17 +67,21 @@ describe("local runtime version takeover", () => {
       listenPort: address.port,
       apiUrl,
       version: oldVersion,
-      ownerKind: "desktop",
+      ownerKind: runtimeOwnerKind,
       startedAt: new Date().toISOString(),
       activeRunCount: 1,
     })}\n`, "utf8");
     const killSpy = vi.spyOn(process, "kill").mockImplementation(() => true);
 
     try {
-      await expect(startManagedLocalServer({
-        ownerKind: "cli",
-        takeoverOnVersionMismatch: false,
-      })).rejects.toThrow(expected);
+      const attach = startManagedLocalServer({ ownerKind, takeoverOnVersionMismatch: false });
+      if (expected) {
+        await expect(attach).rejects.toThrow(expected);
+      } else {
+        await expect(attach).resolves.toMatchObject({ apiUrl, runtime: { mode: "attached", ownerKind: runtimeOwnerKind } });
+      }
+      const capabilityRequests = requests.filter((url) => url !== "/api/health");
+      expect(capabilityRequests).toEqual(capabilityPath ? [capabilityPath] : []);
       expect(killSpy.mock.calls.some(([, signal]) => signal === "SIGTERM")).toBe(false);
     } finally {
       await new Promise<void>((resolve) => healthServer.close(() => resolve()));

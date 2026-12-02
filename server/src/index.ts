@@ -292,7 +292,7 @@ export async function startManagedLocalServer(
         const shouldTakeOverForOwner = preferredOwner && runtimeOwnerKind !== options.ownerKind;
         const shouldTakeOverForVersion = !probe.versionMatches && takeoverOnVersionMismatch;
         if (!shouldTakeOverForOwner && !shouldTakeOverForVersion && resolveRustPublicIngressMode() === "required") {
-          const requireNativeChat = process.env.RUDDER_RUST_PUBLIC_INGRESS_MODE?.trim() === "required";
+          const requireNativeChat = options.ownerKind === "desktop";
           const route = requireNativeChat ? "/api/native-chat/capabilities" : "/healthz";
           let hasRequiredIngress = false;
           try {
