@@ -4,9 +4,10 @@ use rudder_d1_persistence::issue_core_writes::{
 use serde::Deserialize;
 use std::{
     path::{Path, PathBuf},
+    pin::Pin,
     sync::Arc,
 };
-use tokio::sync::OnceCell;
+use tokio::{io::AsyncRead, sync::OnceCell};
 use uuid::Uuid;
 
 #[derive(Clone, Deserialize)]
@@ -45,6 +46,12 @@ enum ProviderConfig {
 pub(crate) struct NativeIssueAssetStorage {
     config: ProviderConfig,
     s3_client: OnceCell<aws_sdk_s3::Client>,
+}
+
+pub(crate) struct NativeAssetObject {
+    pub(crate) reader: Pin<Box<dyn AsyncRead + Send>>,
+    pub(crate) content_type: Option<String>,
+    pub(crate) content_length: Option<u64>,
 }
 
 impl NativeIssueAssetStorage {
@@ -129,6 +136,52 @@ impl NativeIssueAssetStorage {
             Ok(format!("{prefix}/{object_key}"))
         }
     }
+
+    pub(crate) async fn open_object(
+        &self,
+        org_id: &str,
+        object_key: &str,
+    ) -> Result<NativeAssetObject, String> {
+        ensure_org_object_key(org_id, object_key)?;
+        match &self.config {
+            ProviderConfig::LocalDisk { base_dir } => {
+                let path = resolve_local_path(base_dir, object_key)?;
+                let file = tokio::fs::File::open(path)
+                    .await
+                    .map_err(|error| format!("failed to open local storage object: {error}"))?;
+                let metadata = file.metadata().await.map_err(|error| {
+                    format!("failed to read local storage object metadata: {error}")
+                })?;
+                if !metadata.is_file() {
+                    return Err("local storage object is not a file".to_owned());
+                }
+                Ok(NativeAssetObject {
+                    reader: Box::pin(file),
+                    content_type: None,
+                    content_length: Some(metadata.len()),
+                })
+            }
+            ProviderConfig::S3 { bucket, .. } => {
+                let key = self.s3_object_key(object_key)?;
+                let response = self
+                    .s3_client()
+                    .await?
+                    .get_object()
+                    .bucket(bucket.as_str())
+                    .key(key)
+                    .send()
+                    .await
+                    .map_err(|error| format!("failed to read S3 storage object: {error}"))?;
+                Ok(NativeAssetObject {
+                    content_type: response.content_type().map(ToOwned::to_owned),
+                    content_length: response
+                        .content_length()
+                        .and_then(|size| size.try_into().ok()),
+                    reader: Box::pin(response.body.into_async_read()),
+                })
+            }
+        }
+    }
 }
 
 impl IssueAssetStorage for NativeIssueAssetStorage {
@@ -145,40 +198,19 @@ impl IssueAssetStorage for NativeIssueAssetStorage {
         object_key: &'a str,
     ) -> IssueAssetStorageFuture<'a, Result<IssueAssetObject, String>> {
         Box::pin(async move {
-            ensure_org_object_key(org_id, object_key)?;
-            match &self.config {
-                ProviderConfig::LocalDisk { base_dir } => {
-                    let path = resolve_local_path(base_dir, object_key)?;
-                    let body = tokio::fs::read(path)
-                        .await
-                        .map_err(|error| format!("failed to read local storage object: {error}"))?;
-                    Ok(IssueAssetObject {
-                        body,
-                        content_type: None,
-                    })
-                }
-                ProviderConfig::S3 { bucket, .. } => {
-                    let key = self.s3_object_key(object_key)?;
-                    let response = self
-                        .s3_client()
-                        .await?
-                        .get_object()
-                        .bucket(bucket.as_str())
-                        .key(key)
-                        .send()
-                        .await
-                        .map_err(|error| format!("failed to read S3 storage object: {error}"))?;
-                    let content_type = response.content_type().map(ToOwned::to_owned);
-                    let body = response
-                        .body
-                        .collect()
-                        .await
-                        .map_err(|error| format!("failed to read S3 object body: {error}"))?
-                        .into_bytes()
-                        .to_vec();
-                    Ok(IssueAssetObject { body, content_type })
-                }
-            }
+            use tokio::io::AsyncReadExt;
+
+            let mut object = self.open_object(org_id, object_key).await?;
+            let mut body = Vec::new();
+            object
+                .reader
+                .read_to_end(&mut body)
+                .await
+                .map_err(|error| format!("failed to read storage object body: {error}"))?;
+            Ok(IssueAssetObject {
+                body,
+                content_type: object.content_type,
+            })
         })
     }
 
