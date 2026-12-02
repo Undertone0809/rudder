@@ -228,9 +228,9 @@ async fn execute(
     if !paged_events && state.config.forwarding_policy.identity(&request).is_err() {
         return json_error(StatusCode::BAD_REQUEST, "invalid_forwarding_identity");
     }
-    let permit = match acquire_run_read_permit(&state).await {
+    let permit = match state.foundation.admission.acquire().await {
         Ok(permit) => permit,
-        Err(response) => return response,
+        Err(AdmissionError::QueueFull) => return run_read_queue_full(),
     };
     if state.config.identity_auth.is_none() {
         return json_error(
@@ -276,9 +276,9 @@ async fn execute(
     }
     let _permit = match permit {
         Some(permit) => permit,
-        None => match acquire_run_read_permit(&state).await {
+        None => match state.foundation.admission.acquire().await {
             Ok(permit) => permit,
-            Err(response) => return response,
+            Err(AdmissionError::QueueFull) => return run_read_queue_full(),
         },
     };
     let Some((actor, session_id)) = agent_core::actor_and_session(&identity) else {
@@ -458,17 +458,8 @@ async fn events_body_error(
     .unwrap_or_else(|_| Some(proxy_error(StatusCode::GATEWAY_TIMEOUT, "upstream_timeout")))
 }
 
-async fn acquire_run_read_permit(
-    state: &IngressState,
-) -> Result<crate::RequestPermit, HttpResponse> {
-    state
-        .foundation
-        .admission
-        .acquire()
-        .await
-        .map_err(|AdmissionError::QueueFull| {
-            json_error(StatusCode::SERVICE_UNAVAILABLE, "request_queue_full")
-        })
+fn run_read_queue_full() -> HttpResponse {
+    json_error(StatusCode::SERVICE_UNAVAILABLE, "request_queue_full")
 }
 
 fn list_input(surface: Surface, query: &QueryValues) -> Option<Value> {
