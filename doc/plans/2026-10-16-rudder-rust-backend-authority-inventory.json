@@ -46,7 +46,7 @@
         "server/src",
         "identity/src"
       ],
-      "source_files": 383,
+      "source_files": 381,
       "structural_surfaces": 87
     },
     {
@@ -56,8 +56,8 @@
         "packages/db/src",
         "packages/identity-db/src"
       ],
-      "source_files": 282,
-      "structural_surfaces": 3644
+      "source_files": 281,
+      "structural_surfaces": 3642
     },
     {
       "id": "schema_and_migration_apply",
@@ -6565,13 +6565,6 @@
       ]
     },
     {
-      "path": "server/src/services/organization-workspace.ts",
-      "sha256": "3741f5dcc9e3bd19c90189ae070912defbffb9b72129ed216615de3f6128d8ea",
-      "families": [
-        "server_lifecycle_and_workers"
-      ]
-    },
-    {
       "path": "server/src/services/orgs.ts",
       "sha256": "d5f67c2a12b02e578bbf30091df96bf39018e9554714598870a63b079e472a3a",
       "families": [
@@ -7001,14 +6994,6 @@
     {
       "path": "server/src/services/workspace-operations.ts",
       "sha256": "0bc63e4c8bb1bd44ba4565e55aacf443e0a6f1da1cb7c085b88b54494cb42854",
-      "families": [
-        "database_queries_and_writers",
-        "server_lifecycle_and_workers"
-      ]
-    },
-    {
-      "path": "server/src/services/workspace-restore-reconciliation.ts",
-      "sha256": "2104faed26ec0c4feb15e8c38663313bea0d1b56ce6a280235999791e3f06096",
       "families": [
         "database_queries_and_writers",
         "server_lifecycle_and_workers"
@@ -8840,8 +8825,8 @@
   },
   "structural_surface_counts": {
     "cli_command_candidate": 189,
-    "database_call_candidate": 2540,
-    "database_write_candidate": 1104,
+    "database_call_candidate": 2539,
+    "database_write_candidate": 1103,
     "http_route": 518,
     "http_server_construction": 5,
     "listener_start": 4,
@@ -57684,28 +57669,6 @@
     {
       "type": "database_call_candidate",
       "family": "database_queries_and_writers",
-      "source": "server/src/services/workspace-restore-reconciliation.ts",
-      "line": 118,
-      "signature": "server/src/services/workspace-restore-reconciliation.ts|db-call|db|update|workspaceBackups",
-      "receiver": "db",
-      "method": "update",
-      "target": "workspaceBackups",
-      "certainty": "structural_candidate_requires_semantic_review"
-    },
-    {
-      "type": "database_write_candidate",
-      "family": "database_queries_and_writers",
-      "source": "server/src/services/workspace-restore-reconciliation.ts",
-      "line": 118,
-      "signature": "server/src/services/workspace-restore-reconciliation.ts|db-write-candidate|db|update|workspaceBackups",
-      "receiver": "db",
-      "method": "update",
-      "target": "workspaceBackups",
-      "certainty": "structural_candidate_requires_semantic_review"
-    },
-    {
-      "type": "database_call_candidate",
-      "family": "database_queries_and_writers",
       "source": "server/src/services/workspace-runtime.services.ts",
       "line": 148,
       "signature": "server/src/services/workspace-runtime.services.ts|db-call|db|insert|workspaceRuntimeServices",
@@ -57931,7 +57894,7 @@
   "completion_gate": {
     "blocked": true,
     "blocking_unknown_count": 9,
-    "remaining_backend_node_source_files": 796,
+    "remaining_backend_node_source_files": 794,
     "excluded_retained_electron_shell_source_files": 116,
     "reason": "Unknown/unclassified Node surfaces or any remaining backend Node source block a full Rust-backend completion claim. Electron shell source is inventoried as an explicit retained exception. Structural inventory is not semantic acceptance."
   },
