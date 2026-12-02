@@ -16,10 +16,6 @@ const runReference = vi.hoisted(() => vi.fn());
 vi.mock("../services/heartbeat-run-reference.js", () => ({ resolveHeartbeatRunIdReference: runReference }));
 
 const mockActivityService = vi.hoisted(() => ({
-  list: vi.fn(),
-  listPage: vi.fn(),
-  listUserActivityLedger: vi.fn(),
-  forIssue: vi.fn(),
   runsForIssue: vi.fn(),
   issuesForRun: vi.fn(),
   organizationIntelligenceProfileService: () => ({
@@ -118,11 +114,9 @@ describe("activity routes", () => {
     expect(activityRead).toHaveBeenCalledWith(expect.anything(), "organization-1", {
       operation: "issue", issueId: "issue-uuid-1", legacyDateTimezone: "UTC",
     });
-    expect(mockActivityService.forIssue).not.toHaveBeenCalled();
   });
 
-  it("passes activity list principal filters to the service", async () => {
-    mockActivityService.list.mockResolvedValue([]);
+  it("passes activity list principal filters to the native reader", async () => {
 
     const res = await request(await createApp())
       .get("/api/orgs/organization-1/activity")
@@ -171,7 +165,6 @@ describe("activity routes", () => {
       limit: 25,
       cursor,
     });
-    expect(mockActivityService.list).not.toHaveBeenCalled();
     expect(res.body).toEqual({
       items: [{ id: "activity-1" }],
       nextCursor: "next-page",
@@ -214,8 +207,6 @@ describe("activity routes", () => {
     expect(unavailable.status).toBe(503);
     activityRead.mockResolvedValueOnce({ status: 500, contentType: "application/json", body: Buffer.from('{"error":"Internal server error"}') });
     expect((await request(await createApp()).get("/api/orgs/organization-1/activity")).status).toBe(500);
-    expect(mockActivityService.list).not.toHaveBeenCalled();
-    expect(mockActivityService.listPage).not.toHaveBeenCalled();
   });
 
   it("passes parsed user activity filters to native authority", async () => {
