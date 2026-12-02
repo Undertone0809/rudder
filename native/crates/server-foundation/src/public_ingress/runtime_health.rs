@@ -74,7 +74,11 @@ pub(super) fn is_route(state: &IngressState, request: &HttpRequest) -> bool {
             .eq_ignore_ascii_case("/api/health")
 }
 
-pub(super) async fn get(state: web::Data<IngressState>, request: HttpRequest) -> HttpResponse {
+pub(super) async fn get(
+    state: web::Data<IngressState>,
+    request: HttpRequest,
+    payload: web::Payload,
+) -> HttpResponse {
     let unavailable = || {
         state.foundation.json_error(
             StatusCode::SERVICE_UNAVAILABLE,
@@ -89,19 +93,26 @@ pub(super) async fn get(state: web::Data<IngressState>, request: HttpRequest) ->
             .foundation
             .json_error(StatusCode::BAD_REQUEST, "invalid_forwarding_identity");
     }
-    if state.config.identity_auth.is_some() {
-        match resolve_public_http_identity(&state, &request).await {
-            Ok(NativeIngressIdentity::None)
-                if !matches!(request.path(), "/api/health" | "/api/health/") =>
-            {
-                return HttpResponse::Unauthorized().json(json!({
-                    "error": "Rudder Account session required",
-                    "code": "account_session_required",
-                }));
-            }
-            Ok(_) => {}
+    let anonymous = if state.config.identity_auth.is_some() {
+        let identity = match resolve_public_http_identity(&state, &request).await {
+            Ok(identity) => identity,
             Err((status, code)) => return state.foundation.json_error(status, code),
+        };
+        if let Some(response) = agent_run_context_mismatch_response(&request, &identity) {
+            return response;
         }
+        matches!(identity, NativeIngressIdentity::None)
+    } else {
+        false
+    };
+    if let Some(response) = public_json_body_rejection(&request, payload).await {
+        return response;
+    }
+    if anonymous && !matches!(request.path(), "/api/health" | "/api/health/") {
+        return HttpResponse::Unauthorized().json(json!({
+            "error": "Rudder Account session required",
+            "code": "account_session_required",
+        }));
     }
     let DatabaseState::Configured(pool) = &state.foundation.database else {
         return unavailable();

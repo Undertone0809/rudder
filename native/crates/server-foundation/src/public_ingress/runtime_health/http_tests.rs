@@ -88,6 +88,29 @@ async fn public_runtime_health_owns_payload_and_preserves_private_readiness() {
         )
         .unwrap(),
     );
+    let org = Uuid::new_v4();
+    let agent = Uuid::new_v4();
+    let signed_run = Uuid::new_v4().to_string();
+    sqlx::query("INSERT INTO organizations (id, name, url_key) VALUES ($1::uuid,'Health fixture','health-fixture')")
+        .bind(org.to_string())
+        .execute(&database.pool)
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO agents (id, org_id, name, role, status) VALUES ($1::uuid,$2::uuid,'Health Agent','general','idle')")
+        .bind(agent.to_string())
+        .bind(org.to_string())
+        .execute(&database.pool)
+        .await
+        .unwrap();
+    let token = crate::native_agent_jwt::sign_local_agent_jwt(
+        &agent.to_string(),
+        &org.to_string(),
+        "process",
+        &signed_run,
+        &config.identity_auth.as_ref().unwrap().agent_jwt,
+    )
+    .unwrap();
+    let bearer = format!("Bearer {token}");
     config.private_host_gate = Some(NativePrivateHostGate {
         enabled: true,
         allowed_hostnames: vec![],
@@ -223,6 +246,79 @@ async fn public_runtime_health_owns_payload_and_preserves_private_readiness() {
         .unwrap();
     assert_eq!(rejected_bearer.status(), StatusCode::UNAUTHORIZED);
     assert_eq!(readiness_probes.load(Ordering::SeqCst), probe_count);
+
+    for (method, payload, expected) in [
+        (Method::GET, "{", StatusCode::INTERNAL_SERVER_ERROR),
+        (Method::GET, "null", StatusCode::INTERNAL_SERVER_ERROR),
+        (Method::HEAD, "{", StatusCode::INTERNAL_SERVER_ERROR),
+    ] {
+        let mut response = client
+            .request(method.clone(), &health_url)
+            .insert_header((header::CONTENT_TYPE, "application/json"))
+            .send_body(payload)
+            .await
+            .unwrap();
+        assert_eq!(response.status(), expected);
+        if method == Method::HEAD {
+            assert!(response.body().await.unwrap().is_empty());
+        } else {
+            assert_eq!(
+                response.json::<Value>().await.unwrap(),
+                json!({"error":"Internal server error"})
+            );
+        }
+    }
+    let denied_malformed = client
+        .get(&health_url)
+        .insert_header((header::HOST, "outside.invalid"))
+        .insert_header((header::CONTENT_TYPE, "application/json"))
+        .send_body("{")
+        .await
+        .unwrap();
+    assert_eq!(denied_malformed.status(), StatusCode::INTERNAL_SERVER_ERROR);
+    let invalid_credential = client
+        .get(&health_url)
+        .insert_header((header::AUTHORIZATION, "Bearer invalid"))
+        .insert_header((header::CONTENT_TYPE, "application/json"))
+        .send_body("{")
+        .await
+        .unwrap();
+    assert_eq!(invalid_credential.status(), StatusCode::UNAUTHORIZED);
+    for (first_run, second_run, requested_run) in [
+        ("wrong-run", None, "wrong-run"),
+        (signed_run.as_str(), Some(signed_run.as_str()), ""),
+    ] {
+        let mut request = client
+            .get(&health_url)
+            .insert_header((header::AUTHORIZATION, bearer.as_str()))
+            .insert_header((header::CONTENT_TYPE, "application/json"))
+            .append_header(("x-rudder-run-id", first_run));
+        if let Some(second_run) = second_run {
+            request = request.append_header(("x-rudder-run-id", second_run));
+        }
+        let mut response = request.send_body("{").await.unwrap();
+        assert_eq!(response.status(), StatusCode::FORBIDDEN);
+        assert_eq!(
+            response.json::<Value>().await.unwrap(),
+            json!({
+                "error": "Agent run header does not match the signed runtime context",
+                "code": "agent_run_context_mismatch",
+                "details": { "signedRunId": signed_run, "requestedRunId": requested_run },
+            })
+        );
+    }
+    assert_eq!(readiness_probes.load(Ordering::SeqCst), probe_count);
+    for payload in ["{}", "[]"] {
+        let response = client
+            .get(&health_url)
+            .insert_header((header::AUTHORIZATION, bearer.as_str()))
+            .insert_header((header::CONTENT_TYPE, "application/json"))
+            .insert_header(("x-rudder-run-id", signed_run.as_str()))
+            .send_body(payload)
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+    }
 
     let readiness_url = format!("{base}/readyz");
     for status in [StatusCode::OK, StatusCode::SERVICE_UNAVAILABLE] {

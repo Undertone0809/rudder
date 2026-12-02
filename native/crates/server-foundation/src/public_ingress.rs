@@ -81,6 +81,27 @@ pub(crate) fn private_host_rejection(
         .and_then(|gate: &NativePrivateHostGate| gate.rejection(request))
 }
 
+fn has_public_json_media_type(request: &HttpRequest) -> bool {
+    request
+        .headers()
+        .get(header::CONTENT_TYPE)
+        .and_then(|value| value.to_str().ok())
+        .is_some_and(|value| {
+            value
+                .split(';')
+                .next()
+                .unwrap_or_default()
+                .trim()
+                .eq_ignore_ascii_case("application/json")
+        })
+}
+
+fn public_body_parse_error() -> HttpResponse {
+    HttpResponse::InternalServerError().json(serde_json::json!({
+        "error": "Internal server error"
+    }))
+}
+
 /// `express.json()` runs before Node's private-host middleware. Actix's direct
 /// handlers accept raw bytes, so retain parser-error precedence for native
 /// handlers that otherwise would reject bodies or authorize first.
@@ -88,20 +109,45 @@ pub(crate) fn malformed_public_json_response(
     request: &HttpRequest,
     body: &[u8],
 ) -> Option<HttpResponse> {
-    let content_type = request
-        .headers()
-        .get(header::CONTENT_TYPE)
-        .and_then(|value| value.to_str().ok())
-        .unwrap_or_default();
-    let media_type = content_type.split(';').next().unwrap_or_default().trim();
-    if !media_type.eq_ignore_ascii_case("application/json") || body.is_empty() {
+    if !has_public_json_media_type(request) || body.is_empty() {
         return None;
     }
     match serde_json::from_slice::<serde_json::Value>(body) {
         Ok(value) if value.is_object() || value.is_array() => None,
-        _ => Some(HttpResponse::InternalServerError().json(serde_json::json!({
-            "error": "Internal server error"
-        }))),
+        _ => Some(public_body_parse_error()),
+    }
+}
+
+/// Reject malformed JSON for direct handlers which do not use request data.
+/// Apply the same limit and wire encodings used by the private-host guard.
+async fn public_json_body_rejection(
+    request: &HttpRequest,
+    payload: web::Payload,
+) -> Option<HttpResponse> {
+    if !has_public_json_media_type(request) {
+        return None;
+    }
+    let mut encodings = request.headers().get_all(header::CONTENT_ENCODING);
+    let first = encodings.next();
+    if encodings.next().is_some()
+        || first.is_some_and(|value| {
+            !value.to_str().is_ok_and(|value| {
+                matches!(
+                    value.trim().to_ascii_lowercase().as_str(),
+                    "" | "identity" | "gzip" | "deflate" | "br"
+                )
+            })
+        })
+    {
+        return Some(public_body_parse_error());
+    }
+    let stream = actix_web::body::BodyStream::new(actix_web::dev::Decompress::from_headers(
+        payload.into_inner(),
+        request.headers(),
+    ));
+    match actix_web::body::to_bytes_limited(stream, 10 * 1024 * 1024).await {
+        Ok(Ok(body)) => malformed_public_json_response(request, &body),
+        _ => Some(public_body_parse_error()),
     }
 }
 
@@ -117,53 +163,9 @@ async fn enforce_private_host_gate(
     if !matches!(request.path(), "/healthz" | "/readyz")
         && let Some(rejection) = private_host_rejection(&state, request.request())
     {
-        let is_json = request
-            .headers()
-            .get(header::CONTENT_TYPE)
-            .and_then(|value| value.to_str().ok())
-            .is_some_and(|value| {
-                value
-                    .split(';')
-                    .next()
-                    .unwrap_or_default()
-                    .trim()
-                    .eq_ignore_ascii_case("application/json")
-            });
-        let response = if is_json {
-            let supported_encoding = {
-                let mut values = request.headers().get_all(header::CONTENT_ENCODING);
-                let first = values.next();
-                values.next().is_none()
-                    && first.is_none_or(|value| {
-                        value.to_str().is_ok_and(|value| {
-                            matches!(
-                                value.trim().to_ascii_lowercase().as_str(),
-                                "" | "identity" | "gzip" | "deflate" | "br"
-                            )
-                        })
-                    })
-            };
-            if !supported_encoding {
-                return Ok(request
-                    .into_response(HttpResponse::InternalServerError().json(serde_json::json!({
-                        "error": "Internal server error"
-                    })))
-                    .map_into_right_body());
-            }
-            let stream = actix_web::body::BodyStream::new(
-                actix_web::dev::Decompress::from_headers(payload.into_inner(), request.headers()),
-            );
-            match actix_web::body::to_bytes_limited(stream, 10 * 1024 * 1024).await {
-                Ok(Ok(body)) => {
-                    malformed_public_json_response(request.request(), &body).unwrap_or(rejection)
-                }
-                _ => HttpResponse::InternalServerError().json(serde_json::json!({
-                    "error": "Internal server error"
-                })),
-            }
-        } else {
-            rejection
-        };
+        let response = public_json_body_rejection(request.request(), payload)
+            .await
+            .unwrap_or(rejection);
         return Ok(request.into_response(response).map_into_right_body());
     }
     request.set_payload(payload.into_inner());
@@ -762,7 +764,7 @@ async fn proxy_request(
     payload: web::Payload,
 ) -> HttpResponse {
     if runtime_health::is_route(&state, &request) {
-        return runtime_health::get(state, request).await;
+        return runtime_health::get(state, request, payload).await;
     }
     if let Some(reference) = agent_runs::cancellation_reference(&request) {
         let target = match &state.foundation.database {
