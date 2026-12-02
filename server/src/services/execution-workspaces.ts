@@ -1,7 +1,7 @@
 import type { Db } from "@rudderhq/db";
 import { executionWorkspaces } from "@rudderhq/db";
 import type { RunWorkspace } from "@rudderhq/shared";
-import { and, desc, eq, inArray } from "drizzle-orm";
+import { eq } from "drizzle-orm";
 
 type ExecutionWorkspaceRow = typeof executionWorkspaces.$inferSelect;
 
@@ -37,36 +37,6 @@ function toRunWorkspace(row: ExecutionWorkspaceRow): RunWorkspace {
 
 export function runWorkspaceService(db: Db) {
   return {
-    list: async (orgId: string, filters?: {
-      projectId?: string;
-      projectWorkspaceId?: string;
-      issueId?: string;
-      status?: string;
-      reuseEligible?: boolean;
-    }) => {
-      const conditions = [eq(executionWorkspaces.orgId, orgId)];
-      if (filters?.projectId) conditions.push(eq(executionWorkspaces.projectId, filters.projectId));
-      if (filters?.projectWorkspaceId) {
-        conditions.push(eq(executionWorkspaces.projectWorkspaceId, filters.projectWorkspaceId));
-      }
-      if (filters?.issueId) conditions.push(eq(executionWorkspaces.sourceIssueId, filters.issueId));
-      if (filters?.status) {
-        const statuses = filters.status.split(",").map((value) => value.trim()).filter(Boolean);
-        if (statuses.length === 1) conditions.push(eq(executionWorkspaces.status, statuses[0]!));
-        else if (statuses.length > 1) conditions.push(inArray(executionWorkspaces.status, statuses));
-      }
-      if (filters?.reuseEligible) {
-        conditions.push(inArray(executionWorkspaces.status, ["active", "idle", "in_review"]));
-      }
-
-      const rows = await db
-        .select()
-        .from(executionWorkspaces)
-        .where(and(...conditions))
-        .orderBy(desc(executionWorkspaces.lastUsedAt), desc(executionWorkspaces.createdAt));
-      return rows.map(toRunWorkspace);
-    },
-
     getById: async (id: string) => {
       const row = await db
         .select()
