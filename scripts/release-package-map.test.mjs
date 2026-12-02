@@ -108,7 +108,7 @@ describe("release package map", () => {
     const packageCount = result.stdout.trim().split(/\r?\n/u).filter(Boolean).length;
 
     expect(result.status).toBe(0);
-    expect(EXPECTED_NPM_ARTIFACT_COUNT).toBe(14);
+    expect(EXPECTED_NPM_ARTIFACT_COUNT).toBe(20);
     expect(packageCount).toBe(EXPECTED_NPM_ARTIFACT_COUNT);
   });
 

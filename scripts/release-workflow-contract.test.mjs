@@ -246,9 +246,9 @@ describe("unified delivery workflows", () => {
       .toBeLessThan(desktop.indexOf("pnpm desktop:dist"));
   });
 
-  it("pins npm release package-count checks to the current 14-package map", () => {
-    expect(releaseWorkflow.match(/test "\$\(wc -l < "\$package_map" \| xargs\)" = "14"/gu)).toHaveLength(3);
-    expect(releaseWorkflow).toContain('test "$(wc -l < dist/npm-payloads/manifest.tsv | xargs)" = "14"');
+  it("packs the current package map and promotes the verified manifest count", () => {
+    expect(releaseWorkflow.match(/test "\$\(wc -l < "\$package_map" \| xargs\)" = "20"/gu)).toHaveLength(1);
+    expect(releaseWorkflow).toContain('test "$(wc -l < dist/npm-payloads/manifest.tsv | xargs)" = "20"');
   });
 
   it("publishes only frozen run artifacts without dispatching or rebuilding Desktop", () => {

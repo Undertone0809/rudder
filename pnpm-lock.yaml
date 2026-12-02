@@ -72,6 +72,25 @@ importers:
       zod:
         specifier: ^3.25.76
         version: 3.25.76
+    optionalDependencies:
+      '@rudderhq/cli-native-darwin-arm64':
+        specifier: workspace:*
+        version: link:../packages/cli-native-darwin-arm64
+      '@rudderhq/cli-native-darwin-x64':
+        specifier: workspace:*
+        version: link:../packages/cli-native-darwin-x64
+      '@rudderhq/cli-native-linux-arm64':
+        specifier: workspace:*
+        version: link:../packages/cli-native-linux-arm64
+      '@rudderhq/cli-native-linux-x64':
+        specifier: workspace:*
+        version: link:../packages/cli-native-linux-x64
+      '@rudderhq/cli-native-win32-arm64':
+        specifier: workspace:*
+        version: link:../packages/cli-native-win32-arm64
+      '@rudderhq/cli-native-win32-x64':
+        specifier: workspace:*
+        version: link:../packages/cli-native-win32-x64
     devDependencies:
       '@rudderhq/agent-runtime-claude-local':
         specifier: workspace:*
@@ -329,6 +348,18 @@ importers:
       typescript:
         specifier: ^5.9.3
         version: 5.9.3
+
+  packages/cli-native-darwin-arm64: {}
+
+  packages/cli-native-darwin-x64: {}
+
+  packages/cli-native-linux-arm64: {}
+
+  packages/cli-native-linux-x64: {}
+
+  packages/cli-native-win32-arm64: {}
+
+  packages/cli-native-win32-x64: {}
 
   packages/db:
     dependencies:

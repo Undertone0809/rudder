@@ -31,6 +31,16 @@ Those workspace references are valid in development but not in a publishable npm
 
 ## Server Foundation Payload
 
+The CLI release consists of `@rudderhq/cli` and six native platform packages.
+The CLI pins the platform packages to its exact version through npm optional
+dependencies. npm selects the matching OS and CPU on macOS, Windows, or glibc
+Linux. Each platform package exports its prebuilt binary at `./executable`.
+The qualification build produces `<artifact-root>/<target>/rudder-cli[.exe]`
+beside the server artifacts. Release packaging checks its machine type,
+stages it in the corresponding platform package, and tests a normal npm
+installation against the candidate tarballs before promotion. Set up npm
+publishing authorization for each new platform package before its first release.
+
 The published `@rudderhq/server` package includes its generic Rust foundation
 payloads under `resources/native/<target>/`. This six-target npm set is
 independent of the smaller Desktop packaging matrix:
