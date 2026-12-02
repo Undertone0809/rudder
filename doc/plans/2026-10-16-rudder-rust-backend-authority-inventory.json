@@ -445,7 +445,7 @@
     },
     {
       "path": "cli/src/commands/client/common.ts",
-      "sha256": "6f734e222306add8989b912127f213ec7a31025a3526658bb8e8af8479ed89b9",
+      "sha256": "25045434fc0310c549e9a8070bb6441f2bd601ddf4adc3e6def8bfa6ba470763",
       "families": [
         "first_party_cli_and_mcp"
       ]
@@ -466,7 +466,7 @@
     },
     {
       "path": "cli/src/commands/client/company.ts",
-      "sha256": "1b99a42133acad220eadeb8d2483eb86419558e570da18e0041cae14642c3961",
+      "sha256": "b41bd8e295afb5033c1ba31c3719c7fcfd05175a3656f1575b96bad7be5b59ab",
       "families": [
         "first_party_cli_and_mcp"
       ]
@@ -9788,7 +9788,7 @@
       "type": "cli_command_candidate",
       "family": "first_party_cli_and_mcp",
       "source": "cli/src/commands/client/company.ts",
-      "line": 1456,
+      "line": 1423,
       "signature": "cli/src/commands/client/company.ts|cli_command_candidate|company|command|delete",
       "receiver": "company",
       "method": "command",
@@ -9798,7 +9798,7 @@
       "type": "cli_command_candidate",
       "family": "first_party_cli_and_mcp",
       "source": "cli/src/commands/client/company.ts",
-      "line": 1174,
+      "line": 1141,
       "signature": "cli/src/commands/client/company.ts|cli_command_candidate|company|command|export",
       "receiver": "company",
       "method": "command",
@@ -9808,7 +9808,7 @@
       "type": "cli_command_candidate",
       "family": "first_party_cli_and_mcp",
       "source": "cli/src/commands/client/company.ts",
-      "line": 1232,
+      "line": 1199,
       "signature": "cli/src/commands/client/company.ts|cli_command_candidate|company|command|import",
       "receiver": "company",
       "method": "command",
@@ -9818,7 +9818,7 @@
       "type": "cli_command_candidate",
       "family": "first_party_cli_and_mcp",
       "source": "cli/src/commands/client/company.ts",
-      "line": 1122,
+      "line": 1089,
       "signature": "cli/src/commands/client/company.ts|cli_command_candidate|company|command|list",
       "receiver": "company",
       "method": "command",
@@ -9828,7 +9828,7 @@
       "type": "cli_command_candidate",
       "family": "first_party_cli_and_mcp",
       "source": "cli/src/commands/client/company.ts",
-      "line": 1157,
+      "line": 1124,
       "signature": "cli/src/commands/client/company.ts|cli_command_candidate|company|command|members",
       "receiver": "company",
       "method": "command",
@@ -9838,7 +9838,7 @@
       "type": "cli_command_candidate",
       "family": "first_party_cli_and_mcp",
       "source": "cli/src/commands/client/company.ts",
-      "line": 1118,
+      "line": 1085,
       "signature": "cli/src/commands/client/company.ts|cli_command_candidate|program|command|org",
       "receiver": "program",
       "method": "command",
@@ -59044,18 +59044,32 @@
   },
   "reviewed_node_changes": [
     {
+      "path": "cli/src/commands/client/common.ts",
+      "change_kind": "modified_node_compatibility",
+      "node_role": "transport_adapter",
+      "rust_authority": "native/bins/rudder-cli/src/main.rs, native/crates/agent-cli-core/src/lib.rs, native/crates/agent-cli-core/src/board_auth.rs",
+      "scope": "Resolve and execute the existing Rust CLI companion on demand, preserving Cargo target and installed package lookup, inherited terminal streams, environment and exit behavior.",
+      "compatibility_boundary": "The helper resolves the optional package and launches the native executable only when called. Loading the module leaves credentials, optional package resolution and ordinary commands untouched.",
+      "retirement_criterion": "Retire this bridge when the native CLI owns the installed public entrypoint.",
+      "reviewer": "/root/ledger_review",
+      "review_reference": "/private/tmp/rudder421-process-transport-review.y4x93p/stage-review.md (6c055621bbea63b1a88bbc55f0db8da9752107a5c34b1c149d3bc175f5e46f09), source-stage accept for 6a27827f286be6d4d9a6732d209d20ba8a4d360e",
+      "review_status": "reviewed",
+      "base_sha256": "6f734e222306add8989b912127f213ec7a31025a3526658bb8e8af8479ed89b9",
+      "head_sha256": "25045434fc0310c549e9a8070bb6441f2bd601ddf4adc3e6def8bfa6ba470763"
+    },
+    {
       "path": "cli/src/commands/client/company.ts",
       "change_kind": "modified_node_compatibility",
       "node_role": "transport_adapter",
       "rust_authority": "native/bins/rudder-cli/src/main.rs, native/crates/agent-cli-core/src/lib.rs, native/crates/agent-cli-core/src/board_auth.rs",
-      "scope": "Route the public organization member lookup command to the platform-specific Rust executable.",
-      "compatibility_boundary": "Commander applies the shared profile and data-directory configuration, resolves the installed native companion, and inherits terminal streams. Rust owns member requests, Board login, retry, and output.",
+      "scope": "Register the organization members command with Commander and project its arguments to the existing Rust CLI through the shared process helper.",
+      "compatibility_boundary": "Commander preserves the existing flags and shared context and data-directory hooks. The explicit API key travels in the child environment. Rust owns member requests, authorization, retries and output.",
       "retirement_criterion": "Retire the Node command adapter when the native public CLI owns the shared command settings and member command dispatch.",
-      "reviewer": "/root/execution",
-      "review_reference": "Independent source-stage accept for b57088e8d869d6842808481d341ae89e134c3906 on 2026-12-03 after installed-package reproduction of IPv6 loopback and missing-companion JSON behavior.",
+      "reviewer": "/root/ledger_review",
+      "review_reference": "/private/tmp/rudder421-process-transport-review.y4x93p/stage-review.md (6c055621bbea63b1a88bbc55f0db8da9752107a5c34b1c149d3bc175f5e46f09), source-stage accept for 6a27827f286be6d4d9a6732d209d20ba8a4d360e",
       "review_status": "reviewed",
       "base_sha256": "a582cc3a41cd6ca4f1ae868728e01188245e03d7670ee7c0f13cdf404872cd71",
-      "head_sha256": "1b99a42133acad220eadeb8d2483eb86419558e570da18e0041cae14642c3961"
+      "head_sha256": "b41bd8e295afb5033c1ba31c3719c7fcfd05175a3656f1575b96bad7be5b59ab"
     }
   ],
   "reviewed_legacy_fence_changes": [],
