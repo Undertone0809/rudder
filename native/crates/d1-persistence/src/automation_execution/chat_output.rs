@@ -412,39 +412,32 @@ async fn settle_output(
                     .replace(&format!("::rudder-inline-vis{{slot=\"{slot}\"}}"), "");
             }
         }
+        let target = AttachmentTarget {
+            org,
+            conversation: &conversation,
+            message: &message,
+            agent: &agent,
+        };
         for file in &files {
-            match store_file(
-                tx,
-                storage,
-                org,
-                &conversation,
-                &message,
-                &agent,
-                file,
-                attachment_max_bytes,
-            )
-            .await?
-            {
+            match store_file(tx, storage, &target, file, attachment_max_bytes).await? {
                 Ok(receipt) => {
-                    if file["source"] == "codex_inline_visual" {
-                        if let Some(mapping) = codex_mappings
+                    if file["source"] == "codex_inline_visual"
+                        && let Some(mapping) = codex_mappings
                             .iter_mut()
                             .find(|v| v["directiveIndex"] == file["directiveIndex"])
-                        {
-                            mapping["status"] = json!("ready");
-                            mapping["attachmentId"] = receipt["attachmentId"].clone();
-                        }
+                    {
+                        mapping["status"] = json!("ready");
+                        mapping["attachmentId"] = receipt["attachmentId"].clone();
                     }
-                    if file["source"] == "rudder_inline_visual" {
-                        if let Some(mapping) =
+                    if file["source"] == "rudder_inline_visual"
+                        && let Some(mapping) =
                             mappings.iter_mut().find(|v| v["slot"] == file["slot"])
-                        {
-                            mapping["status"] = json!("ready");
-                            mapping["attachmentId"] = receipt["attachmentId"].clone();
-                            mapping["contentType"] = json!("text/html");
-                            mapping["byteSize"] = receipt["byteSize"].clone();
-                            mapping["sha256"] = receipt["sha256"].clone();
-                        }
+                    {
+                        mapping["status"] = json!("ready");
+                        mapping["attachmentId"] = receipt["attachmentId"].clone();
+                        mapping["contentType"] = json!("text/html");
+                        mapping["byteSize"] = receipt["byteSize"].clone();
+                        mapping["sha256"] = receipt["sha256"].clone();
                     }
                 }
                 Err(error) => {
@@ -476,13 +469,17 @@ async fn settle_output(
     sqlx::query("UPDATE heartbeat_runs SET context_snapshot=(context_snapshot-'automationGeneratedAttachments')||$3::jsonb WHERE org_id=$1::uuid AND id=$2::uuid").bind(org).bind(run).bind(json!({"automationOutputSettled":true,"automationOutputFailure":failure,"automationOutputFallbackAccepted":fallback_accepted})).execute(&mut **tx).await?;
     Ok(())
 }
+struct AttachmentTarget<'a> {
+    org: &'a str,
+    conversation: &'a str,
+    message: &'a str,
+    agent: &'a str,
+}
+
 async fn store_file(
     tx: &mut Tx<'_>,
     storage: Option<&dyn IssueAssetStorage>,
-    org: &str,
-    conversation: &str,
-    message: &str,
-    agent: &str,
+    target: &AttachmentTarget<'_>,
     file: &Value,
     attachment_max_bytes: f64,
 ) -> Result<std::result::Result<Value, String>> {
@@ -510,6 +507,12 @@ async fn store_file(
             }
         })
         .collect();
+    let AttachmentTarget {
+        org,
+        conversation,
+        message,
+        agent,
+    } = *target;
     let key = format!(
         "{org}/chats/{conversation}/generated/{}-{safe}",
         Uuid::new_v4()
@@ -523,6 +526,16 @@ async fn store_file(
     Ok(Ok(
         json!({"attachmentId":attachment,"byteSize":body.len(),"sha256":format!("{:x}",Sha256::digest(&body))}),
     ))
+}
+
+fn decode_attachment(encoded: &str, limit: f64) -> std::result::Result<Vec<u8>, String> {
+    let body = STANDARD
+        .decode(encoded)
+        .map_err(|_| "Generated attachment data is invalid".to_string())?;
+    if body.len() as f64 > limit {
+        return Err(format!("Generated attachment exceeds {limit} bytes"));
+    }
+    Ok(body)
 }
 
 #[cfg(test)]
@@ -577,14 +590,4 @@ mod tests {
             .is_err()
         );
     }
-}
-
-fn decode_attachment(encoded: &str, limit: f64) -> std::result::Result<Vec<u8>, String> {
-    let body = STANDARD
-        .decode(encoded)
-        .map_err(|_| "Generated attachment data is invalid".to_string())?;
-    if body.len() as f64 > limit {
-        return Err(format!("Generated attachment exceeds {limit} bytes"));
-    }
-    Ok(body)
 }

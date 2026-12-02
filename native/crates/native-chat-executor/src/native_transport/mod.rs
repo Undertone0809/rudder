@@ -259,6 +259,31 @@ fn request_terminal_settled(observed: &AgentRunExecutionObservation) -> bool {
         )
 }
 
+pub(super) fn failure(
+    state: AgentRunExecutionState,
+    code: &str,
+    error: impl Into<String>,
+) -> AgentRunExecutionObservation {
+    AgentRunExecutionObservation::failure(state, code, error)
+}
+
+fn redact_value(value: &mut Value, secret: &str) {
+    match value {
+        Value::String(text) => *text = text.replace(secret, "[REDACTED]"),
+        Value::Array(items) => {
+            for item in items {
+                redact_value(item, secret)
+            }
+        }
+        Value::Object(object) => {
+            for value in object.values_mut() {
+                redact_value(value, secret)
+            }
+        }
+        _ => (),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -286,30 +311,5 @@ mod tests {
             observed.result = json!({"requestOutcome":outcome});
             assert!(request_terminal_settled(&observed));
         }
-    }
-}
-
-pub(super) fn failure(
-    state: AgentRunExecutionState,
-    code: &str,
-    error: impl Into<String>,
-) -> AgentRunExecutionObservation {
-    AgentRunExecutionObservation::failure(state, code, error)
-}
-
-fn redact_value(value: &mut Value, secret: &str) {
-    match value {
-        Value::String(text) => *text = text.replace(secret, "[REDACTED]"),
-        Value::Array(items) => {
-            for item in items {
-                redact_value(item, secret)
-            }
-        }
-        Value::Object(object) => {
-            for value in object.values_mut() {
-                redact_value(value, secret)
-            }
-        }
-        _ => (),
     }
 }

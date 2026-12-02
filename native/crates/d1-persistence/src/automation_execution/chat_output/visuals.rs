@@ -189,24 +189,6 @@ pub(super) fn capture(body: &str, reserved: usize) -> (String, Vec<Value>, Vec<V
     }
     (output.trim().into(), files, mappings)
 }
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn visual_capture_preserves_code_and_rejects_active_html() {
-        let source = "Before\n:::rudder-inline-visual:v1\n<div id=\"widget\">Hello 🧭</div>\n:::rudder-inline-visual:end\nAfter";
-        let (body, files, mappings) = capture(source, 0);
-        assert_eq!(body, "Before\n::rudder-inline-vis{slot=\"0\"}\nAfter");
-        assert_eq!(files.len(), 1);
-        assert_eq!(mappings[0]["status"], "captured");
-        assert_eq!(capture(&format!("```html\n{source}\n```"), 0).1.len(), 0);
-        let (_, files, mappings) =
-            capture(&source.replace("Hello 🧭", "<script>bad()</script>"), 0);
-        assert!(files.is_empty());
-        assert_eq!(mappings[0]["reason"], "unsafe_fragment");
-    }
-}
-
 /// Legacy Codex HTML files are scoped to this provider thread/date and the
 /// actual invocation time window; no arbitrary assistant path is opened.
 pub(super) fn capture_codex(
@@ -399,4 +381,22 @@ fn read_visual(
         return Err("unreadable");
     }
     Ok(bytes)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn visual_capture_preserves_code_and_rejects_active_html() {
+        let source = "Before\n:::rudder-inline-visual:v1\n<div id=\"widget\">Hello 🧭</div>\n:::rudder-inline-visual:end\nAfter";
+        let (body, files, mappings) = capture(source, 0);
+        assert_eq!(body, "Before\n::rudder-inline-vis{slot=\"0\"}\nAfter");
+        assert_eq!(files.len(), 1);
+        assert_eq!(mappings[0]["status"], "captured");
+        assert_eq!(capture(&format!("```html\n{source}\n```"), 0).1.len(), 0);
+        let (_, files, mappings) =
+            capture(&source.replace("Hello 🧭", "<script>bad()</script>"), 0);
+        assert!(files.is_empty());
+        assert_eq!(mappings[0]["reason"], "unsafe_fragment");
+    }
 }

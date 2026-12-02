@@ -54,13 +54,17 @@ pub(super) async fn execute(
                     if let Some((state,code,message))=stopping {observation.state=state;observation.error_code=Some(code);observation.error=Some(message);}
                     return (observation,stop);
                 },
-                Some(event)=output.recv()=>match event {
-                    AgentRunOutput::ApprovalRequest{provider_run_id,session_id,event,timeout,reply,..}=>{
-                        if approval.is_none() { approval=Some(Box::pin(resolve_approval(pool,principal,fence,provider_run_id,session_id,event,timeout,reply,Arc::clone(&request.cancelled)))); }
+                Some(output) = output.recv() => {
+                    // Other gateway protocol events are retained in the
+                    // bounded observation and do not grant terminal authority.
+                    if let AgentRunOutput::ApprovalRequest { provider_run_id, session_id, event, timeout, reply, .. } = output
+                        && approval.is_none()
+                    {
+                        approval = Some(Box::pin(resolve_approval(
+                            pool, principal, fence, provider_run_id, session_id, event, timeout,
+                            reply, Arc::clone(&request.cancelled),
+                        )));
                     }
-                    // Gateway protocol events are retained in the returned
-                    // bounded observation; they cannot grant terminal authority.
-                    _=>(),
                 },
                 ()=async { if let Some(approval)=approval.as_mut(){approval.await}else{std::future::pending().await} }=>{approval=None;},
                 _=tick.tick()=>{
@@ -94,7 +98,7 @@ pub(super) async fn execute(
     }).await;
     (
         observation,
-        Some(TransportCleanupProof::Request(proof)),
+        Some(TransportCleanupProof::Request(Box::new(proof))),
         stop,
     )
 }

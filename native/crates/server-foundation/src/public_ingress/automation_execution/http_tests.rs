@@ -2,9 +2,8 @@
 //! process cleanup -> native Issue/Automation readback, with no Node fallback.
 use serde_json::Value;
 
-#[path = "../../../../d1-persistence/tests/support/mod.rs"]
-mod support;
 use super::*;
+use crate::postgres_test_support as support;
 use crate::{agent_run_context::AgentRunContextHost, native_bearer_auth::hash_token};
 use actix_web::{App, HttpServer};
 use hmac::{Hmac, Mac};
@@ -42,10 +41,32 @@ async fn call(
     )
 }
 async fn settled_native_run(pool: &sqlx::PgPool, issue: &str) -> String {
-    tokio::time::timeout(Duration::from_secs(20),async{loop {
-        let run=sqlx::query_scalar::<_,String>("SELECT id::text FROM heartbeat_runs WHERE context_snapshot->>'issueId'=$1 AND status='succeeded' AND process_exited_at IS NOT NULL AND NOT terminal_effects_pending ORDER BY started_at DESC LIMIT 1").bind(issue).fetch_optional(pool).await.unwrap();
-        if let Some(run)=run{return run;}tokio::time::sleep(Duration::from_millis(50)).await;
-    }}).await.expect("actual generic execution and owned cleanup settle")
+    let result = tokio::time::timeout(Duration::from_secs(20), async {
+        loop {
+            let run = sqlx::query_as::<_, (String, String, Option<String>, bool, bool)>(
+                "SELECT id::text, status, error, process_exited_at IS NOT NULL, terminal_effects_pending
+                 FROM heartbeat_runs WHERE context_snapshot->>'issueId'=$1
+                 AND context_snapshot->>'source'='automation.dispatch'
+                 AND context_snapshot->>'wakeReason'='issue_assigned'
+                 ORDER BY created_at DESC LIMIT 1",
+            )
+            .bind(issue)
+            .fetch_optional(pool)
+            .await
+            .unwrap();
+            if let Some((run, status, error, exited, effects_pending)) = run {
+                match status.as_str() {
+                    "succeeded" if exited && !effects_pending => return run,
+                    "queued" | "running" | "succeeded" => {}
+                    _ => panic!("execution {run} for issue {issue} settled as {status}: {error:?}"),
+                }
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await;
+    result
+        .unwrap_or_else(|_| panic!("execution for issue {issue} did not settle with owned cleanup"))
 }
 #[actix_web::test]
 #[ignore = "requires disposable PostgreSQL with current journal, isolated logs/secrets and prebuilt RUDDER_TEST_PROCESS_HOST"]
@@ -55,7 +76,7 @@ async fn manual_webhook_and_schedule_execution_use_native_admission_receipts_and
     assert!(std::env::var_os("RUDDER_SECRETS_MASTER_KEY_FILE").is_some());
     let db = support::Database::start().await;
     let root = tempfile::tempdir().unwrap();
-    let path = root.path();
+    let path = root.path().canonicalize().unwrap();
     let cwd = path.join("cwd");
     let operator = path.join("operator");
     let runtime_root = path.join("runtime");

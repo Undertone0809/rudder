@@ -762,6 +762,7 @@ describe("constructed issuer through the real Rust application launcher", () => 
             deploymentExposure: "private", host: "127.0.0.1", allowedHostnames: [],
             rustPublicIngressMode: "required", authBaseUrlMode: "explicit",
             authPublicBaseUrl: origin, authDisableSignUp: false,
+            heartbeatSchedulerEnabled: false, heartbeatSchedulerIntervalMs: 30_000,
             storageProvider: "local_disk", storageLocalDiskBaseDir: issueAssetStorageBaseDir,
           } as Config;
           const runtime = await createAuthRuntime({
@@ -1128,6 +1129,7 @@ describe("constructed issuer through the real Rust application launcher", () => 
       authBaseUrlMode: "explicit",
       authPublicBaseUrl: origin,
       authDisableSignUp: false,
+      heartbeatSchedulerEnabled: false, heartbeatSchedulerIntervalMs: 30_000,
       storageProvider: "local_disk", storageLocalDiskBaseDir: issueAssetStorageBaseDir,
     } as Config;
     const runtime = await createAuthRuntime({

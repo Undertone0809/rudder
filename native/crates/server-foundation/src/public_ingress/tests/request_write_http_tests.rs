@@ -90,9 +90,10 @@ async fn public_assistance_resolution_executes_owned_process_and_settles_native_
     );
     let pool = super::disposable_native_auth_pool().await;
     let root = tempfile::tempdir().unwrap();
-    let cwd = root.path().join("cwd");
-    let operator = root.path().join("operator");
-    let runtime_root = root.path().join("runtime");
+    let path = root.path().canonicalize().unwrap();
+    let cwd = path.join("cwd");
+    let operator = path.join("operator");
+    let runtime_root = path.join("runtime");
     for directory in [&cwd, &operator, &runtime_root] {
         std::fs::create_dir_all(directory).unwrap();
     }
@@ -153,9 +154,9 @@ async fn public_assistance_resolution_executes_owned_process_and_settles_native_
     let mut config = ingress_config(&upstream);
     config.agent_run_host = Some(Arc::new(AgentRunContextHost {
         workspace: OrganizationWorkspaceHost {
-            instance_root: root.path().display().to_string(),
-            workspace_home: root.path().join("workspaces").display().to_string(),
-            previous_documents_root: root.path().join("old-documents").display().to_string(),
+            instance_root: path.display().to_string(),
+            workspace_home: path.join("workspaces").display().to_string(),
+            previous_documents_root: path.join("old-documents").display().to_string(),
             friendly_workspace_home: false,
             hostname: "request-worker-fixture".into(),
         },

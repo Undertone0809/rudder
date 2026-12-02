@@ -1073,6 +1073,15 @@ pub async fn finalize_before_launch_failure(
     .map(|value| value.result)
 }
 
+type ContinuationHost<'a> = (
+    &'a crate::native_chat::config::LocalHostContext,
+    &'a (dyn Fn(&crate::native_chat::config::ResolvedCodexConfig) -> Result<()> + Sync),
+);
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "One transaction settles typed terminal evidence and may claim a continuation"
+)]
 async fn finalize_inner(
     pool: &PgPool,
     actor: &impl NativeChatExecutionActor,
@@ -1081,10 +1090,7 @@ async fn finalize_inner(
     cleanup: ProviderCleanup<'_>,
     stop: Option<&super::stopping::StopIntent>,
     mode: FinalizationMode,
-    continuation_host: Option<(
-        &crate::native_chat::config::LocalHostContext,
-        &(dyn Fn(&crate::native_chat::config::ResolvedCodexConfig) -> Result<()> + Sync),
-    )>,
+    continuation_host: Option<ContinuationHost<'_>>,
 ) -> Result<FinalizationResult> {
     let unlaunched = mode == FinalizationMode::Unlaunched;
     let output_limit_failure = mode == FinalizationMode::OutputLimit;
@@ -1912,20 +1918,19 @@ async fn finalize_inner(
          usage_delta_json=$6,cost_cents=NULL WHERE org_id=$1::uuid AND run_id=$2::uuid AND id=$3::uuid",
     ).bind(id.organization_id).bind(id.run_id).bind(id.attempt_id).bind(run_status)
         .bind(checkpoint).bind(&usage).execute(&mut *tx).await?;
-    if let Some(ProviderTurn::Codex(turn)) = turn {
-        if !turn.generated_attachments().is_empty() {
-            sqlx::query("UPDATE heartbeat_runs SET context_snapshot=context_snapshot||jsonb_build_object('automationGeneratedAttachments',COALESCE(context_snapshot->'automationGeneratedAttachments','[]'::jsonb)||$3::jsonb) WHERE org_id=$1::uuid AND id=$2::uuid AND context_snapshot ? 'automationRunId'").bind(id.organization_id).bind(id.run_id).bind(json!(turn.generated_attachments())).execute(&mut *tx).await?;
-        }
+    if let Some(ProviderTurn::Codex(turn)) = turn
+        && !turn.generated_attachments().is_empty()
+    {
+        sqlx::query("UPDATE heartbeat_runs SET context_snapshot=context_snapshot||jsonb_build_object('automationGeneratedAttachments',COALESCE(context_snapshot->'automationGeneratedAttachments','[]'::jsonb)||$3::jsonb) WHERE org_id=$1::uuid AND id=$2::uuid AND context_snapshot ? 'automationRunId'").bind(id.organization_id).bind(id.run_id).bind(json!(turn.generated_attachments())).execute(&mut *tx).await?;
     }
-    if let Some(ProviderTurn::Transport(turn)) = turn {
-        if let Some(files) = turn
+    if let Some(ProviderTurn::Transport(turn)) = turn
+        && let Some(files) = turn
             .evidence
             .get("generatedAttachments")
             .filter(|v| v.is_array())
-        {
-            sqlx::query("UPDATE heartbeat_runs SET context_snapshot=context_snapshot||jsonb_build_object('automationGeneratedAttachments',COALESCE(context_snapshot->'automationGeneratedAttachments','[]'::jsonb)||$3::jsonb) WHERE org_id=$1::uuid AND id=$2::uuid AND context_snapshot ? 'automationRunId'")
+    {
+        sqlx::query("UPDATE heartbeat_runs SET context_snapshot=context_snapshot||jsonb_build_object('automationGeneratedAttachments',COALESCE(context_snapshot->'automationGeneratedAttachments','[]'::jsonb)||$3::jsonb) WHERE org_id=$1::uuid AND id=$2::uuid AND context_snapshot ? 'automationRunId'")
                 .bind(id.organization_id).bind(id.run_id).bind(files).execute(&mut *tx).await?;
-        }
     }
     if let Some(config) = next_config {
         // Preserve the settled failed receipt before replacing the two live

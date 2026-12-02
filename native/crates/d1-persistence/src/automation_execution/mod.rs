@@ -148,7 +148,7 @@ pub async fn run_manual(
         host,
     )
     .await?;
-    dispatch::audit(&mut tx, &org, &actor.kind, actor.id, actor.run_id, &value).await?;
+    dispatch::audit(&mut tx, &org, actor.kind, actor.id, actor.run_id, &value).await?;
     tx.commit().await?;
     Ok(value)
 }

@@ -136,7 +136,7 @@ pub(crate) fn execute_turn(
             || attempt_id.is_empty()
             || owner_token.is_empty()
         {
-            return Err(ClaudeExecutionError::InvalidConfiguration.into());
+            return Err(ClaudeExecutionError::InvalidConfiguration);
         }
         if local
             .grace_sec
@@ -145,7 +145,7 @@ pub(crate) fn execute_turn(
                 .max_turns_per_run
                 .is_some_and(|turns| !(1..=1000).contains(&turns))
         {
-            return Err(ClaudeExecutionError::InvalidConfiguration.into());
+            return Err(ClaudeExecutionError::InvalidConfiguration);
         }
         let timeout = local
             .timeout_sec
@@ -184,7 +184,7 @@ pub(crate) fn execute_turn(
                 || key.contains('\0')
                 || value.contains('\0')
             {
-                return Err(ClaudeExecutionError::InvalidConfiguration.into());
+                return Err(ClaudeExecutionError::InvalidConfiguration);
             }
             env.insert(key.clone(), value.clone());
         }
@@ -199,7 +199,7 @@ pub(crate) fn execute_turn(
                 || key.contains('\0')
                 || value.contains('\0')
             {
-                return Err(ClaudeExecutionError::InvalidConfiguration.into());
+                return Err(ClaudeExecutionError::InvalidConfiguration);
             }
             env.insert(key.clone(), value.clone());
         }
@@ -250,7 +250,7 @@ pub(crate) fn execute_turn(
             return Err(HostExecutionFailure {
                 error,
                 cleanup: None,
-                unspent_launch_permit: Some(permit),
+                unspent_launch_permit: Some(Box::new(permit)),
             });
         }
     };

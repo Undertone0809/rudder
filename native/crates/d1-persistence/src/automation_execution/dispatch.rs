@@ -148,13 +148,33 @@ pub(super) async fn dispatch(
         sqlx::query("UPDATE automation_triggers SET last_fired_at=to_timestamp($3::double precision/1000),last_result=$4,next_run_at=CASE WHEN $5 THEN $6::timestamptz ELSE next_run_at END,updated_at=statement_timestamp() WHERE org_id=$1::uuid AND id=$2::uuid")
             .bind(&org).bind(trigger_id).bind(now).bind(result).bind(schedule).bind(next).execute(&mut **tx).await?;
     }
-    if status == "issue_created" && producer.automation["notifyOnIssueCreated"] == true {
-        if let (Some(user), Some(issue)) = (
+    if status == "issue_created"
+        && producer.automation["notifyOnIssueCreated"] == true
+        && let (Some(user), Some(issue)) = (
             text(&producer.automation, "notifyOnIssueCreatedUserId"),
             issue_id.as_deref(),
-        ) {
-            write_event(tx,&org,"system","automation-issue-notifier",None,"automation.issue_created_notification","issue",issue,json!({"issueId":issue,"automationId":automation_id,"automationTitle":producer.automation["title"],"userId":user,"source":"automation.issue_created_notification"})).await?;
-        }
+        )
+    {
+        activity::write_activity(
+            tx,
+            &org,
+            &ActivityActor {
+                actor_type: "system",
+                actor_id: "automation-issue-notifier".into(),
+                run_id: None,
+            },
+            "automation.issue_created_notification",
+            "issue",
+            issue,
+            Some(&json!({
+                "issueId": issue,
+                "automationId": automation_id,
+                "automationTitle": producer.automation["title"],
+                "userId": user,
+                "source": "automation.issue_created_notification",
+            })),
+        )
+        .await?;
     }
     project_run(tx, &org, &run_id).await
 }
@@ -192,31 +212,6 @@ pub(super) async fn audit(
         .await?
         .into();
     }
-    write_event(
-        tx,
-        org,
-        kind,
-        actor,
-        actor_run,
-        "automation.run_triggered",
-        "automation_run",
-        text(run, "id").unwrap_or_default(),
-        details,
-    )
-    .await
-}
-
-async fn write_event(
-    tx: &mut Tx<'_>,
-    org: &str,
-    kind: &str,
-    actor: &str,
-    actor_run: Option<&str>,
-    action: &str,
-    entity: &str,
-    id: &str,
-    details: Value,
-) -> Result<()> {
     activity::write_activity_options(
         tx,
         ActivityWrite {
@@ -230,9 +225,9 @@ async fn write_event(
                 actor_id: actor.into(),
                 run_id: actor_run.map(str::to_owned),
             },
-            action,
-            entity_type: entity,
-            entity_id: id,
+            action: "automation.run_triggered",
+            entity_type: "automation_run",
+            entity_id: text(run, "id").unwrap_or_default(),
             details: Some(&details),
             options: ActivityOptions {
                 agent_id: (kind == "agent").then_some(actor),

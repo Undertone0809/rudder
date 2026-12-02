@@ -92,12 +92,14 @@ fn verify(trigger: &Value, secret: &str, input: &PublicFireInput<'_>, now: i64) 
         if signature.len() != 64 {
             return Err(unauthorized());
         }
-        let bytes = signature
-            .as_bytes()
-            .chunks_exact(2)
-            .map(|pair| {
-                let a = (pair[0] as char).to_digit(16)?;
-                let b = (pair[1] as char).to_digit(16)?;
+        let (hex_pairs, []) = signature.as_bytes().as_chunks::<2>() else {
+            return Err(unauthorized());
+        };
+        let bytes = hex_pairs
+            .iter()
+            .map(|&[high, low]| {
+                let a = (high as char).to_digit(16)?;
+                let b = (low as char).to_digit(16)?;
                 Some(((a << 4) | b) as u8)
             })
             .collect::<Option<Vec<_>>>()

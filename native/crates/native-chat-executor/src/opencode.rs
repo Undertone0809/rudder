@@ -132,7 +132,7 @@ pub(crate) fn execute_turn(
             || attempt_id.is_empty()
             || owner_token.is_empty()
         {
-            return Err(OpenCodeExecutionError::InvalidConfiguration.into());
+            return Err(OpenCodeExecutionError::InvalidConfiguration);
         }
         // Validate the provider selection before launching any child. A malformed
         // model must never create an owned Server that can only be cleaned up via
@@ -172,7 +172,7 @@ pub(crate) fn execute_turn(
             return Err(HostExecutionFailure {
                 error,
                 cleanup: None,
-                unspent_launch_permit: Some(permit),
+                unspent_launch_permit: Some(Box::new(permit)),
             });
         }
     };

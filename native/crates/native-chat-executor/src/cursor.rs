@@ -235,7 +235,7 @@ pub(crate) fn execute_turn(
             || attempt_id.is_empty()
             || owner_token.is_empty()
         {
-            return Err(CursorExecutionError::InvalidConfiguration.into());
+            return Err(CursorExecutionError::InvalidConfiguration);
         }
         let timeout = local
             .timeout_sec
@@ -250,7 +250,7 @@ pub(crate) fn execute_turn(
                 || key.contains('\0')
                 || value.contains('\0')
             {
-                return Err(CursorExecutionError::InvalidConfiguration.into());
+                return Err(CursorExecutionError::InvalidConfiguration);
             }
             env.insert(key.clone(), value.clone());
         }
@@ -267,7 +267,7 @@ pub(crate) fn execute_turn(
                 .as_ref()
                 .is_some_and(|content| !content.is_empty())
             {
-                return Err(CursorExecutionError::InvalidConfiguration.into());
+                return Err(CursorExecutionError::InvalidConfiguration);
             }
             None
         };
@@ -302,7 +302,7 @@ pub(crate) fn execute_turn(
             return Err(HostExecutionFailure {
                 error,
                 cleanup: None,
-                unspent_launch_permit: Some(permit),
+                unspent_launch_permit: Some(Box::new(permit)),
             });
         }
     };

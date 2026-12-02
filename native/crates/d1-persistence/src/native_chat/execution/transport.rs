@@ -19,7 +19,7 @@ pub struct TransportTurnReceipt {
 
 pub enum TransportCleanupProof {
     Process(rudder_native_process_transport::HostCleanupProof),
-    Request(TransportRequestProof),
+    Request(Box<TransportRequestProof>),
 }
 
 impl TransportCleanupProof {

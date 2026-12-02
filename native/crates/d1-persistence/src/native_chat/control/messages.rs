@@ -143,13 +143,13 @@ pub async fn read_turn(
                 .bind(approval)
                 .fetch_optional(&mut *tx)
                 .await?;
-                message["approval"] = value.map(|v| camel_record(v)).unwrap_or(Value::Null);
+                message["approval"] = value.map(camel_record).unwrap_or(Value::Null);
             }
             let attachments:Vec<Value>=sqlx::query_scalar("SELECT to_jsonb(ca)||jsonb_build_object('provider',a.provider,'object_key',a.object_key,'content_type',a.content_type,'byte_size',a.byte_size,'sha256',a.sha256,'original_filename',a.original_filename,'created_by_agent_id',a.created_by_agent_id,'created_by_user_id',a.created_by_user_id,'content_path','/api/assets/'||a.id::text||'/content') FROM chat_attachments ca JOIN assets a ON a.org_id=ca.org_id AND a.id=ca.asset_id WHERE ca.org_id=$1::uuid AND ca.message_id=$2::uuid ORDER BY ca.created_at,ca.id").bind(org).bind(&id).fetch_all(&mut *tx).await?;
             message["attachments"] = json!(
                 attachments
                     .into_iter()
-                    .map(|v| camel_record(v))
+                    .map(camel_record)
                     .collect::<Vec<_>>()
             );
         }

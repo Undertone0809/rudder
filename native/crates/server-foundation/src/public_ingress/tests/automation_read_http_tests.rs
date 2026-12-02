@@ -9,7 +9,7 @@ use std::{
 
 #[actix_web::test]
 #[ignore = "requires RUDDER_NATIVE_AUTH_TEST_DATABASE_URL pointing at a migrated disposable DB"]
-async fn native_automation_reads_revalidate_scope_and_keep_writes_on_node() {
+async fn native_automation_reads_revalidate_scope_and_never_fall_back() {
     let database_url = env::var("RUDDER_NATIVE_AUTH_TEST_DATABASE_URL")
         .expect("set RUDDER_NATIVE_AUTH_TEST_DATABASE_URL to a migrated disposable DB");
     let pool = super::disposable_native_auth_pool().await;
@@ -259,7 +259,7 @@ async fn native_automation_reads_revalidate_scope_and_keep_writes_on_node() {
     let invalid_trigger_status = invalid_trigger.status();
     let invalid_trigger_body: serde_json::Value = invalid_trigger.json().await.unwrap();
     let node_requests_after_invalid_trigger = node_requests.load(Ordering::SeqCst);
-    // Management writes are native now; execution still belongs to Node.
+    // A readiness failure at the native run endpoint must not fall back to Node.
     let mut write = client
         .post(format!("{base}/api/automations/{automation_id}/run"))
         .insert_header((header::AUTHORIZATION, format!("Bearer {board_token}")))
@@ -441,16 +441,16 @@ async fn native_automation_reads_revalidate_scope_and_keep_writes_on_node() {
         node_requests_after_invalid_trigger, 0,
         "native management validation must not fall back to Node"
     );
-    assert_eq!(write_status, StatusCode::OK);
+    assert_eq!(write_status, StatusCode::SERVICE_UNAVAILABLE);
     assert_eq!(
-        write_body["nodePath"],
-        format!("/api/automations/{automation_id}/run")
+        write_body["error"],
+        "Rust Automation execution is unavailable"
     );
     assert_eq!(node_requests_before_write, 0);
-    assert_eq!(node_requests_after_write, 1);
+    assert_eq!(node_requests_after_write, 0);
     assert!(database_failure_status.is_server_error());
     assert_eq!(
-        node_requests_after_failure, 1,
+        node_requests_after_failure, 0,
         "native database failures must not fall back to Node"
     );
 }

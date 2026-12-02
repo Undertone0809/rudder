@@ -123,7 +123,7 @@ pub struct HostPaths {
 pub(crate) struct HostExecutionFailure<E> {
     pub(crate) error: E,
     pub(crate) cleanup: Option<Box<rudder_native_process_transport::HostCleanupProof>>,
-    pub(crate) unspent_launch_permit: Option<rudder_codex_app_server::ConnectionLaunchPermit>,
+    pub(crate) unspent_launch_permit: Option<Box<rudder_codex_app_server::ConnectionLaunchPermit>>,
 }
 
 impl<E> From<E> for HostExecutionFailure<E> {
@@ -938,21 +938,21 @@ fn run_claimed_native(
             connection_launch_permit,
         ));
     }
-    if let Some(context) = automation_context {
-        if let Err(error) = automation_context::append(
+    if let Some(context) = automation_context
+        && let Err(error) = automation_context::append(
             &mut claimed_config,
             &context,
             paths,
             request.run_id,
             request.attempt_id,
-        ) {
-            return Err(ExecutionFailure::before_launch_with_permit(
-                error,
-                execution_principal,
-                claimed_fence,
-                connection_launch_permit,
-            ));
-        }
+        )
+    {
+        return Err(ExecutionFailure::before_launch_with_permit(
+            error,
+            execution_principal,
+            claimed_fence,
+            connection_launch_permit,
+        ));
     }
     if claimed_config.transport.is_some() {
         return native_transport::run_claimed(
@@ -1321,7 +1321,7 @@ fn run_claimed_native(
                         Error::UnsupportedConfiguration,
                         execution_principal,
                         claimed_fence,
-                        permit,
+                        *permit,
                     ))
                 } else {
                     Err(ExecutionFailure::after_claim_host(

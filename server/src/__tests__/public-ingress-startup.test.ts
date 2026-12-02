@@ -9,6 +9,7 @@ import type { Config } from "../config.js";
 vi.mock("../bootstrap/port-selection.js", () => ({ selectAvailablePort: vi.fn() }));
 const config = (overrides: Partial<Config> = {}) => ({
   host: "127.0.0.1", deploymentMode: "local_trusted", deploymentExposure: "private", allowedHostnames: [], rustPublicIngressMode: "required",
+  heartbeatSchedulerEnabled: true, heartbeatSchedulerIntervalMs: 30_000,
   storageProvider: "local_disk", storageLocalDiskBaseDir: "/tmp/rudder-test-storage", ...overrides,
 }) as Config;
 beforeEach(() => vi.mocked(selectAvailablePort).mockReset());
@@ -24,6 +25,14 @@ describe("explicit public ingress startup", () => {
     await ingress.onListening({} as RudderAppHandle, reject, ready)();
     expect(ready).toHaveBeenCalledOnce();
     expect(reject).not.toHaveBeenCalled();
+  });
+
+  it("passes configured scheduler settings to Rust public ingress", async () => {
+    vi.mocked(selectAvailablePort).mockResolvedValue(3101);
+    const ingress = await preparePublicIngressStartup(config({
+      heartbeatSchedulerEnabled: false, heartbeatSchedulerIntervalMs: 15_000,
+    }), 3100);
+    expect(ingress.appOptions.rustPublicIngress?.scheduler).toEqual({ enabled: false, intervalMs: 15_000 });
   });
 
   it("passes the configured Issue asset provider to Rust public ingress", async () => {
