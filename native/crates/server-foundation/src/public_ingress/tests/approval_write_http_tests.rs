@@ -63,6 +63,20 @@ async fn create(
     .await;
     value["id"].as_str().unwrap().to_owned()
 }
+fn stored_file_count(directory: &std::path::Path) -> usize {
+    std::fs::read_dir(directory)
+        .unwrap()
+        .map(|entry| {
+            let entry = entry.unwrap();
+            if entry.file_type().unwrap().is_dir() {
+                stored_file_count(&entry.path())
+            } else {
+                1
+            }
+        })
+        .sum()
+}
+
 async fn wait_issue(pool: &PgPool, issue: &str) -> String {
     tokio::time::timeout(Duration::from_secs(30),async {loop {
         let run:Option<String>=sqlx::query_scalar("SELECT id::text FROM heartbeat_runs WHERE execution_authority='native_rust' AND context_snapshot->>'issueId'=$1 AND status='succeeded' AND process_exited_at IS NOT NULL AND NOT terminal_effects_pending ORDER BY created_at DESC LIMIT 1").bind(issue).fetch_optional(pool).await.unwrap();
@@ -217,6 +231,15 @@ async fn public_approval_lifecycle_comments_and_domain_effects_run_without_node(
             "rudder-test",
             "rudder-api",
             false,
+        )
+        .unwrap(),
+    );
+    let asset_root = root.path().join("asset-storage");
+    config.issue_asset_storage = Some(
+        crate::issue_asset_storage::NativeIssueAssetStorage::from_config(
+            crate::issue_asset_storage::IssueAssetStorageConfig::LocalDisk {
+                local_disk_base_dir: asset_root.to_string_lossy().into_owned(),
+            },
         )
         .unwrap(),
     );
@@ -493,7 +516,38 @@ async fn public_approval_lifecycle_comments_and_domain_effects_run_without_node(
     // owner/label policy before approving or creating an Issue.
     let conversation = Uuid::new_v4().to_string();
     sqlx::query("INSERT INTO chat_conversations(id,org_id,title,created_by_user_id) VALUES ($1::uuid,$2::uuid,'Approval conversation',$3)").bind(&conversation).bind(&org).bind(&user).execute(&pool).await.unwrap();
-    let chat=create(&client,&base,&token,&org,"chat_issue_creation",json!({"chatConversationId":conversation,"proposedByAgentId":agent,"proposedIssue":{"title":"Approved chat Issue","description":"Public Approval conversion","assigneeAgentId":agent}})).await;
+    // The same board identity belongs to both organizations, with tasks:assign only in org.
+    sqlx::query("INSERT INTO organization_memberships(org_id,principal_type,principal_id,membership_role,status) VALUES ($1::uuid,'user',$2,'member','active')")
+        .bind(&foreign).bind(&user).execute(&pool).await.unwrap();
+    let foreign_chat = Uuid::new_v4().to_string();
+    sqlx::query("INSERT INTO chat_conversations(id,org_id,title,created_by_user_id) VALUES ($1::uuid,$2::uuid,'Foreign approval conversation',$3)")
+        .bind(&foreign_chat).bind(&foreign).bind(&user).execute(&pool).await.unwrap();
+    let foreign_approval = create(&client, &base, &other_token, &foreign, "chat_issue_creation",
+        json!({"chatConversationId":foreign_chat,"proposedIssue":{"title":"Foreign scoped assignment","description":"Check permission scope","assigneeUserId":user}})).await;
+    let denied = post(
+        &client,
+        &base,
+        &token,
+        &format!("/api/approvals/{foreign_approval}/approve"),
+        json!({}),
+        403,
+    )
+    .await;
+    assert_eq!(denied["error"], "Missing permission: tasks:assign");
+    let unchanged: (String, bool) = sqlx::query_as("SELECT a.status, c.primary_issue_id IS NULL FROM approvals a JOIN chat_conversations c ON c.org_id=a.org_id WHERE a.id=$1::uuid AND c.id=$2::uuid")
+        .bind(&foreign_approval).bind(&foreign_chat).fetch_one(&pool).await.unwrap();
+    assert_eq!(unchanged, ("pending".to_owned(), true));
+
+    let source_id = Uuid::new_v4().to_string();
+    let source_key = format!("{org}/source.png");
+    let source_bytes = b"Original synthetic image";
+    std::fs::create_dir_all(asset_root.join(&org)).unwrap();
+    std::fs::write(asset_root.join(&source_key), source_bytes).unwrap();
+    sqlx::query("INSERT INTO assets(id,org_id,provider,object_key,content_type,byte_size,sha256,original_filename) VALUES($1::uuid,$2::uuid,'local_disk',$3,'image/png',$4,'fixture','source.png')")
+        .bind(&source_id).bind(&org).bind(&source_key).bind(source_bytes.len() as i32).execute(&pool).await.unwrap();
+    let description =
+        format!("Public Approval conversion ![image](/api/assets/{source_id}/content)");
+    let chat=create(&client,&base,&token,&org,"chat_issue_creation",json!({"chatConversationId":conversation,"proposedByAgentId":agent,"proposedIssue":{"title":"Approved chat Issue","description":description,"assigneeAgentId":agent}})).await;
     post(
         &client,
         &base,
@@ -503,6 +557,60 @@ async fn public_approval_lifecycle_comments_and_domain_effects_run_without_node(
         403,
     )
     .await;
+    // A sequence survives a SQL rollback, proving we reached a deferred COMMIT
+    // rejection after the file, attachment, and audit entry had been staged.
+    let guard = format!("approval_commit_{}", &suffix[..12]);
+    sqlx::raw_sql(&format!(
+        "CREATE SEQUENCE {guard}_seen;
+         CREATE FUNCTION {guard}() RETURNS trigger LANGUAGE plpgsql AS $$
+         BEGIN
+           IF EXISTS (SELECT 1 FROM issue_attachments WHERE org_id=NEW.org_id)
+             AND EXISTS (SELECT 1 FROM activity_log WHERE entity_id=NEW.id::text AND action='approval.approved')
+           THEN PERFORM nextval('{guard}_seen'); END IF;
+           RAISE EXCEPTION 'Deferred approval rejection'; END $$;
+         CREATE CONSTRAINT TRIGGER {guard} AFTER UPDATE ON approvals DEFERRABLE INITIALLY DEFERRED
+         FOR EACH ROW WHEN (NEW.id='{chat}'::uuid AND NEW.status='approved') EXECUTE FUNCTION {guard}();"
+    )).execute(&pool).await.unwrap();
+    let (status, failure) = call(
+        &client,
+        &base,
+        &token,
+        reqwest::Method::POST,
+        &format!("/api/approvals/{chat}/approve"),
+        json!({}),
+    )
+    .await;
+    let reached_commit: bool = sqlx::query_scalar(&format!("SELECT is_called FROM {guard}_seen"))
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    sqlx::raw_sql(&format!(
+        "DROP TRIGGER {guard} ON approvals; DROP FUNCTION {guard}(); DROP SEQUENCE {guard}_seen;"
+    ))
+    .execute(&pool)
+    .await
+    .unwrap();
+    assert_eq!(status, 500, "{failure}");
+    assert!(reached_commit);
+    assert_eq!(stored_file_count(&asset_root), 1);
+    assert_eq!(
+        std::fs::read(asset_root.join(&source_key)).unwrap(),
+        source_bytes
+    );
+    let rolled_back: (String, i64, i64, i64) = sqlx::query_as(
+        "SELECT status,
+           (SELECT count(*) FROM issue_attachments WHERE org_id=$2::uuid),
+           (SELECT count(*) FROM assets WHERE org_id=$2::uuid),
+           (SELECT count(*) FROM activity_log WHERE entity_id=$1 AND action='approval.approved')
+         FROM approvals WHERE id=$1::uuid",
+    )
+    .bind(&chat)
+    .bind(&org)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(rolled_back, ("pending".to_owned(), 0, 1, 0));
+
     let approved = post(
         &client,
         &base,
@@ -513,6 +621,7 @@ async fn public_approval_lifecycle_comments_and_domain_effects_run_without_node(
     )
     .await;
     assert_eq!(approved["status"], "approved");
+    assert_eq!(stored_file_count(&asset_root), 2);
     let converted: String = sqlx::query_scalar(
         "SELECT primary_issue_id::text FROM chat_conversations WHERE id=$1::uuid",
     )

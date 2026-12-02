@@ -230,33 +230,36 @@ pub async fn apply_approval_write(
     };
     Ok(output)
     }.await;
-    match result {
-        Ok(output) => {
-            // Match the existing Issue writer: an unknown COMMIT outcome is
-            // not proof that copied asset objects are unreferenced.
-            tx.commit().await?;
-            if let Some(id) = post_commit.created_agent_id {
-                crate::agent_core::finish_approved_agent_create(
-                    pool,
-                    context.actor,
-                    context.agent_host,
-                    &org,
-                    &id,
-                    context.authorizer,
-                )
-                .await;
+    let committed = match result {
+        Ok(output) => match tx.commit().await {
+            Ok(()) => Ok(output),
+            // PostgreSQL can reject an otherwise successful transaction at COMMIT
+            // (e.g. deferred constraints). A lost connection gives no such proof.
+            Err(sqlx::Error::Database(error))
+                if error
+                    .try_downcast_ref::<sqlx::postgres::PgDatabaseError>()
+                    .is_some_and(|pg| {
+                        pg.severity() == sqlx::postgres::PgSeverity::Error
+                            && !pg.code().starts_with("08")
+                            && pg.code() != "40003" // statement completion unknown
+                    }) =>
+            {
+                Err(sqlx::Error::Database(error).into())
             }
-            for update in post_commit.issue_updates {
-                update.apply(pool).await?;
-            }
-            Ok(output)
-        }
+            Err(error) => return Err(error.into()),
+        },
         Err(error @ ApprovalWriteError::StaleGoal(_)) => {
             tx.commit().await?;
-            Err(error)
+            return Err(error);
         }
         Err(error) => {
             tx.rollback().await?;
+            Err(error)
+        }
+    };
+    let output = match committed {
+        Ok(output) => output,
+        Err(error) => {
             if let Some(storage) = context.asset_storage {
                 crate::issue_core_writes::cleanup_staged_issue_asset_objects(
                     storage,
@@ -265,9 +268,24 @@ pub async fn apply_approval_write(
                 )
                 .await;
             }
-            Err(error)
+            return Err(error);
         }
+    };
+    if let Some(id) = post_commit.created_agent_id {
+        crate::agent_core::finish_approved_agent_create(
+            pool,
+            context.actor,
+            context.agent_host,
+            &org,
+            &id,
+            context.authorizer,
+        )
+        .await;
     }
+    for update in post_commit.issue_updates {
+        update.apply(pool).await?;
+    }
+    Ok(output)
 }
 
 async fn revalidate(tx: &mut Tx<'_>, context: &ApprovalWriteContext<'_>, org: &str) -> Result<()> {
