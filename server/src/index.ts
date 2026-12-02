@@ -81,6 +81,7 @@ import {
 import { feishuIntegrationRuntimeService } from "./services/integrations/feishu/runtime.js";
 import { startManagedMcpOAuthSessionGc } from "./services/mcp/oauth-session-gc.js";
 import { managedMcpOAuthService } from "./services/mcp/oauth.js";
+import { resolveRuntimeHealthIdentity } from "./routes/health.js";
 import { NativeMigrationApplyError, runNativeMigrationStartup } from "./services/migration-apply.js";
 import { resolveNativeChatProviderHostFields } from "./services/rust-public-ingress-config.js";
 import { printStartupBanner } from "./startup-banner.js";
@@ -879,6 +880,18 @@ async function startServerRuntime(
     nativeChatHost,
     browserSessionAuth,
   );
+  if (ingress.appOptions.rustPublicIngress) {
+    const previewOrigin = config.workspacePreviewOrigin ?? `http://preview.localhost:${listenPort}`;
+    const devServerStatusFile = process.env.RUDDER_DEV_SERVER_STATUS_FILE?.trim();
+    ingress.appOptions.rustPublicIngress.runtimeHealth = {
+      ...resolveRuntimeHealthIdentity({ instanceId, localEnv, runtimeOwnerKind }),
+      deploymentExposure: config.deploymentExposure,
+      authReady,
+      companyDeletionEnabled: config.companyDeletionEnabled,
+      previewHost: new URL(previewOrigin).host.toLowerCase(),
+      ...(devServerStatusFile ? { devServerStatusFile: resolve(devServerStatusFile) } : {}),
+    };
+  }
   const uiMode = config.uiDevMiddleware ? "vite-dev" : config.serveUi ? "static" : "none";
   const storageService = createStorageServiceFromConfig(config);
   options.onEvent?.({ stage: "app", message: "Creating Rudder app" });

@@ -191,7 +191,12 @@ type StartupReceipt = {
   boundAddr?: unknown;
   publicListener?: unknown;
   productWriteAuthority?: unknown;
-  publicIngress?: { boundAddr?: unknown; publicListener?: unknown; localAccountLifecycle?: { authority?: unknown; protocolVersion?: unknown; routes?: unknown } };
+  publicIngress?: {
+    boundAddr?: unknown;
+    publicListener?: unknown;
+    runtimeHealth?: { authority?: unknown; protocolVersion?: unknown };
+    localAccountLifecycle?: { authority?: unknown; protocolVersion?: unknown; routes?: unknown };
+  };
 };
 
 type RustFoundationChild = ChildProcessByStdio<null, Readable, Readable>;
@@ -548,6 +553,12 @@ export function createRustFoundationBridge(options: RustFoundationBridgeOptions)
           || Number(publicAddr.slice(publicAddr.lastIndexOf(":") + 1)) > 65535
           || publicAddr === boundAddr) {
           throw new RustFoundationBridgeError("startup_failed", "Rust public ingress binding did not match the requested listener");
+        }
+        if (options.publicIngress.runtimeHealth) {
+          const health = receipt.publicIngress?.runtimeHealth;
+          if (health?.authority !== "rust" || health.protocolVersion !== 1) {
+            throw new RustFoundationBridgeError("startup_failed", "Rust public runtime health authority was not confirmed");
+          }
         }
         if (options.publicIngress.localAccountLifecycle) {
           const lifecycle = receipt.publicIngress?.localAccountLifecycle;

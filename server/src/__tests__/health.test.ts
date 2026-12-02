@@ -1,6 +1,7 @@
 import express from "express";
 import request from "supertest";
 import { afterEach, describe, expect, it } from "vitest";
+import { nativeSessionAssertionMiddleware, signNativeSessionAssertion } from "../auth/native-session-assertion.js";
 import { healthRoutes } from "../routes/health.js";
 import { serverVersion } from "../version.js";
 
@@ -35,6 +36,21 @@ describe("GET /health", () => {
       runtimeOwnerKind: null,
       uiLocale: "en",
     });
+  });
+
+  it("returns an empty readiness receipt only for the signed private probe", async () => {
+    const app = express();
+    const key = "synthetic-runtime-health-assertion-key";
+    const target = "/api/health?rudderPrivateReadiness=1";
+    app.use(nativeSessionAssertionMiddleware({ key }));
+    app.use("/api/health", healthRoutes());
+
+    expect((await request(app).get(target)).status).toBe(401);
+    const res = await request(app).get(target).set("x-rudder-native-session-proof", signNativeSessionAssertion({
+      key, method: "GET", target, identity: { kind: "none" },
+    }));
+    expect(res.status).toBe(204);
+    expect(res.text).toBe("");
   });
 
   it("surfaces runtime owner metadata from the process environment", async () => {

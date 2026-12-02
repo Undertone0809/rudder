@@ -52,6 +52,18 @@ Actix public listener and a separate loopback Node transition service. The
 default remains `off`; this does not retire Node auth or unmigrated business
 services. Missing Rust assets or listener readiness fails startup.
 
+With the Actix listener selected, Rust serves public `GET /api/health` and
+`HEAD /api/health`. It reads bootstrap and feature state directly from
+PostgreSQL. The private Node listener answers an authenticated, empty readiness
+probe for `/api/health` while it still serves compatibility routes. If that
+listener goes down, the public health and readiness endpoints report the
+instance unavailable. Rust's `/healthz` continues to report process liveness.
+
+The Node health payload remains in use when Actix is off. This includes the
+default standalone server entry, Docker, and the installed server runtime
+prepared by `rudder start --server-only` and launched by `rudder run`, unless
+the operator explicitly selects the Actix listener.
+
 The HTTP listener derives client IP and protocol from the actual socket and
 ignores client-supplied forwarding assertions by default, including loopback
 clients. When a reverse proxy terminates TLS, explicitly configure

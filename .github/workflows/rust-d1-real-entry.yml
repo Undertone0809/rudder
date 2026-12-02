@@ -121,6 +121,11 @@ jobs:
             2>&1 | tee -a "$RUNNER_TEMP/rust-d1-real-entry.log"
           cargo test --locked --manifest-path native/Cargo.toml \
             --package rudder-server-foundation-core --lib \
+            public_ingress::runtime_health::http_tests::public_runtime_health_owns_payload_and_preserves_private_readiness \
+            -- --exact --ignored --nocapture --test-threads=1 \
+            2>&1 | tee -a "$RUNNER_TEMP/rust-d1-real-entry.log"
+          cargo test --locked --manifest-path native/Cargo.toml \
+            --package rudder-server-foundation-core --lib \
             public_ingress::tests::issue_core_http_tests::public_issue_reads_and_agent_board_checkout_use_rust_without_node_fallback \
             -- --exact --ignored --nocapture --test-threads=1 \
             2>&1 | tee -a "$RUNNER_TEMP/rust-d1-real-entry.log"

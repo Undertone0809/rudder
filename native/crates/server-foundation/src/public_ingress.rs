@@ -46,6 +46,7 @@ mod project_writes;
 mod request_reads;
 mod run_reads;
 mod runtime_bindings;
+pub(crate) mod runtime_health;
 mod secret_writes;
 
 pub(crate) fn ensure_project_organization_workspace_root(org_id: &str) -> Result<String, ()> {
@@ -178,6 +179,7 @@ pub struct PublicIngressRuntime {
     native_identity_enabled: bool,
     local_implicit_enabled: bool,
     local_account_lifecycle_enabled: bool,
+    runtime_health_enabled: bool,
     browser_session_auth_enabled: bool,
     better_auth_email_auth_enabled: bool,
 }
@@ -294,6 +296,7 @@ impl PublicIngressRuntime {
         let native_identity_enabled = config.identity_auth.is_some();
         let session_auth_kind = config.session_auth.as_ref().map(|settings| settings.kind);
         let local_account_lifecycle_enabled = config.local_account_auth.is_some();
+        let runtime_health_enabled = config.runtime_health.is_some();
         let goal_run_runtime = config.native_chat_runtime.clone();
         let goal_run_identity = config.identity_auth.clone();
         let local_implicit_enabled = config
@@ -490,6 +493,7 @@ impl PublicIngressRuntime {
             session_auth_kind,
             native_identity_enabled,
             local_account_lifecycle_enabled,
+            runtime_health_enabled,
             browser_session_auth_enabled,
             better_auth_email_auth_enabled,
             local_implicit_enabled,
@@ -508,6 +512,12 @@ impl PublicIngressRuntime {
             self.browser_session_auth_enabled,
             self.better_auth_email_auth_enabled,
         );
+        if self.runtime_health_enabled {
+            receipt["runtimeHealth"] = serde_json::json!({
+                "authority": "rust",
+                "protocolVersion": 1,
+            });
+        }
         if self.local_account_lifecycle_enabled {
             receipt["localAccountLifecycle"] = serde_json::json!({
                 "authority": "rust",
@@ -681,11 +691,27 @@ async fn ingress_readiness(state: web::Data<IngressState>, request: HttpRequest)
     if !database.status().is_success() {
         return database;
     }
+    match probe_private_node_readiness(&state, &request).await {
+        Ok(()) => database,
+        Err(response) => response,
+    }
+}
+
+pub(super) async fn probe_private_node_readiness(
+    state: &IngressState,
+    request: &HttpRequest,
+) -> Result<(), HttpResponse> {
     let client = awc::Client::builder()
         .disable_redirects()
         .timeout(Duration::from_secs(3))
         .finish();
-    let mut probe = client.get(format!("{}/api/health", state.config.node_upstream));
+    let uses_runtime_health = state.config.runtime_health.is_some();
+    let target = if uses_runtime_health {
+        "/api/health?rudderPrivateReadiness=1"
+    } else {
+        "/api/health"
+    };
+    let mut probe = client.get(format!("{}{target}", state.config.node_upstream));
     if let Some(host) = request.headers().get(header::HOST) {
         probe = probe.insert_header((header::HOST, host.clone()));
     }
@@ -706,22 +732,25 @@ async fn ingress_readiness(state: web::Data<IngressState>, request: HttpRequest)
         // private-hop proof guard as public requests, including identity-only
         // configurations without Cookie session authority.
         let anonymous = NativeIngressIdentity::None;
-        let proof = match issue_assertion(assertion_key, "GET", "/api/health", &anonymous) {
+        let proof = match issue_assertion(assertion_key, "GET", target, &anonymous) {
             Ok(proof) => proof,
             Err(_) => {
-                return state.foundation.json_error(
+                return Err(state.foundation.json_error(
                     StatusCode::SERVICE_UNAVAILABLE,
                     "native_session_assertion_unavailable",
-                );
+                ));
             }
         };
         probe = probe.insert_header(("x-rudder-native-session-proof", proof));
     }
     match probe.send().await {
-        Ok(response) if response.status().is_success() => database,
-        _ => state
+        Ok(response) if uses_runtime_health && response.status() == StatusCode::NO_CONTENT => {
+            Ok(())
+        }
+        Ok(response) if !uses_runtime_health && response.status().is_success() => Ok(()),
+        _ => Err(state
             .foundation
-            .json_error(StatusCode::SERVICE_UNAVAILABLE, "private_node_not_ready"),
+            .json_error(StatusCode::SERVICE_UNAVAILABLE, "private_node_not_ready")),
     }
 }
 
@@ -732,6 +761,9 @@ async fn proxy_request(
     request: HttpRequest,
     payload: web::Payload,
 ) -> HttpResponse {
+    if runtime_health::is_route(&state, &request) {
+        return runtime_health::get(state, request).await;
+    }
     if let Some(reference) = agent_runs::cancellation_reference(&request) {
         let target = match &state.foundation.database {
             DatabaseState::Configured(pool) => match agent_runs::resolve_native_goal_cancel_target(
