@@ -151,7 +151,7 @@ const TRUSTED_TRANSPORT_ADMISSIONS = Object.freeze({
     factory_path: "server/src/routes/assets.ts",
     factory_import: "../routes/assets.js",
     factory_export: "assetRoutes",
-    factory_sha256: "bc7bcd9c2bc9f2007186a299156ce417c17ca3e8fab5046e386bfbb000e4d07e",
+    factory_sha256: "90fc8a49ac59dfe3d49131420bd1cd2617e6924969ab0a01921280fdef48d58d",
     mount_expression: ASSET_CONTENT_MOUNT,
     mount_guard: "rustFoundationBridge",
     order_after: "managed_mcp_agent_binding_routes",
