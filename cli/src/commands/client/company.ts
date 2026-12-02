@@ -7,12 +7,9 @@ import type {
   OrganizationPortabilityInclude,
   OrganizationPortabilityPreviewResult,
 } from "@rudderhq/shared";
-import { Command, CommanderError } from "commander";
-import { spawn } from "node:child_process";
-import { createRequire } from "node:module";
+import { Command } from "commander";
 import { mkdir, readdir, readFile, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
-import { fileURLToPath } from "node:url";
 import pc from "picocolors";
 import { openUrl } from "../../client/board-auth.js";
 import { ApiRequestError } from "../../client/http.js";
@@ -22,6 +19,7 @@ import {
   handleCommandError,
   printOutput,
   resolveCommandContext,
+  runNativeCliCommand,
   type BaseClientOptions,
 } from "./common.js";
 import { registerOrganizationBrandColorCommand } from "./company-brand-color.js";
@@ -1061,21 +1059,7 @@ function assertDeleteFlags(opts: CompanyDeleteOptions): void {
   }
 }
 
-function resolveMembersExecutable(): string {
-  if (import.meta.url.endsWith(".ts")) {
-    const defaultTarget = fileURLToPath(new URL("../../../../native/target/", import.meta.url));
-    const name = process.platform === "win32" ? "rudder-cli.exe" : "rudder-cli";
-    return path.resolve(process.env.CARGO_TARGET_DIR || defaultTarget, "debug", name);
-  }
-  const packageName = `@rudderhq/cli-native-${process.platform}-${process.arch}`;
-  try {
-    return createRequire(import.meta.url).resolve(`${packageName}/executable`);
-  } catch {
-    throw new Error(`The native Rudder CLI is unavailable. Install @rudderhq/cli with the matching optional dependency ${packageName}.`);
-  }
-}
-
-async function runOrganizationMembers(options: OrganizationMembersOptions): Promise<void> {
+function runOrganizationMembers(options: OrganizationMembersOptions): Promise<void> {
   const args = ["org", "members"];
   const values = [
     ["--api-base", options.apiBase],
@@ -1094,24 +1078,7 @@ async function runOrganizationMembers(options: OrganizationMembersOptions): Prom
   if (options.json) args.push("--json");
   if (options.fullIds) args.push("--full-ids");
 
-  try {
-    const executable = resolveMembersExecutable();
-    const env = { ...process.env };
-    if (options.apiKey?.trim()) env.RUDDER_API_KEY = options.apiKey.trim();
-    await new Promise<void>((resolve, reject) => {
-      const child = spawn(executable, args, { env, stdio: "inherit" });
-      child.once("error", (error) => {
-        reject(new Error(`Could not start the native Rudder CLI at ${executable}: ${error.message}`));
-      });
-      child.once("close", (status) => {
-        if (status === 0) resolve();
-        else reject(new CommanderError(status ?? 1, "rudder.nativeExit", ""));
-      });
-    });
-  } catch (error) {
-    if (error instanceof CommanderError) throw error;
-    handleCommandError(error);
-  }
+  return runNativeCliCommand(args, options.apiKey);
 }
 
 export function registerCompanyCommands(program: Command): void {
