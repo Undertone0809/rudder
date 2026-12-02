@@ -46,7 +46,7 @@
         "server/src",
         "identity/src"
       ],
-      "source_files": 390,
+      "source_files": 388,
       "structural_surfaces": 90
     },
     {
@@ -56,8 +56,8 @@
         "packages/db/src",
         "packages/identity-db/src"
       ],
-      "source_files": 285,
-      "structural_surfaces": 3726
+      "source_files": 284,
+      "structural_surfaces": 3723
     },
     {
       "id": "schema_and_migration_apply",
@@ -5890,7 +5890,7 @@
     },
     {
       "path": "server/src/services/execution-workspaces.ts",
-      "sha256": "c5d7fcd4d4c2fee10a14316634ef45b59087eb710eafdefd00e0d28eade63a92",
+      "sha256": "85344445e4ad9bbf6122d5b05e5504c828f635af9b71214b6a98c3b84d060fb6",
       "families": [
         "database_queries_and_writers",
         "server_lifecycle_and_workers"
@@ -6604,13 +6604,6 @@
       ]
     },
     {
-      "path": "server/src/services/organization-workspace.ts",
-      "sha256": "3741f5dcc9e3bd19c90189ae070912defbffb9b72129ed216615de3f6128d8ea",
-      "families": [
-        "server_lifecycle_and_workers"
-      ]
-    },
-    {
       "path": "server/src/services/orgs.ts",
       "sha256": "d5f67c2a12b02e578bbf30091df96bf39018e9554714598870a63b079e472a3a",
       "families": [
@@ -7063,14 +7056,6 @@
     {
       "path": "server/src/services/workspace-operations.ts",
       "sha256": "0bc63e4c8bb1bd44ba4565e55aacf443e0a6f1da1cb7c085b88b54494cb42854",
-      "families": [
-        "database_queries_and_writers",
-        "server_lifecycle_and_workers"
-      ]
-    },
-    {
-      "path": "server/src/services/workspace-restore-reconciliation.ts",
-      "sha256": "2104faed26ec0c4feb15e8c38663313bea0d1b56ce6a280235999791e3f06096",
       "families": [
         "database_queries_and_writers",
         "server_lifecycle_and_workers"
@@ -8902,8 +8887,8 @@
   },
   "structural_surface_counts": {
     "cli_command_candidate": 189,
-    "database_call_candidate": 2588,
-    "database_write_candidate": 1138,
+    "database_call_candidate": 2586,
+    "database_write_candidate": 1137,
     "http_route": 526,
     "http_server_construction": 6,
     "listener_start": 5,
@@ -34558,7 +34543,7 @@
       "type": "database_call_candidate",
       "family": "database_queries_and_writers",
       "source": "server/src/services/execution-workspaces.ts",
-      "line": 81,
+      "line": 51,
       "signature": "server/src/services/execution-workspaces.ts|db-call|db|insert|executionWorkspaces",
       "receiver": "db",
       "method": "insert",
@@ -34569,7 +34554,7 @@
       "type": "database_call_candidate",
       "family": "database_queries_and_writers",
       "source": "server/src/services/execution-workspaces.ts",
-      "line": 63,
+      "line": 42,
       "signature": "server/src/services/execution-workspaces.ts|db-call|db|select|",
       "receiver": "db",
       "method": "select",
@@ -34580,18 +34565,7 @@
       "type": "database_call_candidate",
       "family": "database_queries_and_writers",
       "source": "server/src/services/execution-workspaces.ts",
-      "line": 72,
-      "signature": "server/src/services/execution-workspaces.ts|db-call|db|select|",
-      "receiver": "db",
-      "method": "select",
-      "target": "",
-      "certainty": "structural_candidate_requires_semantic_review"
-    },
-    {
-      "type": "database_call_candidate",
-      "family": "database_queries_and_writers",
-      "source": "server/src/services/execution-workspaces.ts",
-      "line": 90,
+      "line": 60,
       "signature": "server/src/services/execution-workspaces.ts|db-call|db|update|executionWorkspaces",
       "receiver": "db",
       "method": "update",
@@ -34602,7 +34576,7 @@
       "type": "database_write_candidate",
       "family": "database_queries_and_writers",
       "source": "server/src/services/execution-workspaces.ts",
-      "line": 81,
+      "line": 51,
       "signature": "server/src/services/execution-workspaces.ts|db-write-candidate|db|insert|executionWorkspaces",
       "receiver": "db",
       "method": "insert",
@@ -34613,7 +34587,7 @@
       "type": "database_write_candidate",
       "family": "database_queries_and_writers",
       "source": "server/src/services/execution-workspaces.ts",
-      "line": 90,
+      "line": 60,
       "signature": "server/src/services/execution-workspaces.ts|db-write-candidate|db|update|executionWorkspaces",
       "receiver": "db",
       "method": "update",
@@ -58791,28 +58765,6 @@
     {
       "type": "database_call_candidate",
       "family": "database_queries_and_writers",
-      "source": "server/src/services/workspace-restore-reconciliation.ts",
-      "line": 118,
-      "signature": "server/src/services/workspace-restore-reconciliation.ts|db-call|db|update|workspaceBackups",
-      "receiver": "db",
-      "method": "update",
-      "target": "workspaceBackups",
-      "certainty": "structural_candidate_requires_semantic_review"
-    },
-    {
-      "type": "database_write_candidate",
-      "family": "database_queries_and_writers",
-      "source": "server/src/services/workspace-restore-reconciliation.ts",
-      "line": 118,
-      "signature": "server/src/services/workspace-restore-reconciliation.ts|db-write-candidate|db|update|workspaceBackups",
-      "receiver": "db",
-      "method": "update",
-      "target": "workspaceBackups",
-      "certainty": "structural_candidate_requires_semantic_review"
-    },
-    {
-      "type": "database_call_candidate",
-      "family": "database_queries_and_writers",
       "source": "server/src/services/workspace-runtime.services.ts",
       "line": 148,
       "signature": "server/src/services/workspace-runtime.services.ts|db-call|db|insert|workspaceRuntimeServices",
@@ -59038,7 +58990,7 @@
   "completion_gate": {
     "blocked": true,
     "blocking_unknown_count": 9,
-    "remaining_backend_node_source_files": 803,
+    "remaining_backend_node_source_files": 801,
     "excluded_retained_electron_shell_source_files": 116,
     "reason": "Unknown/unclassified Node surfaces or any remaining backend Node source block a full Rust-backend completion claim. Electron shell source is inventoried as an explicit retained exception. Structural inventory is not semantic acceptance."
   },
