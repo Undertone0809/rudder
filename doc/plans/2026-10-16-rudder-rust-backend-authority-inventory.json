@@ -4368,7 +4368,7 @@
     },
     {
       "path": "server/src/bootstrap/register-api-routes.ts",
-      "sha256": "4272f41f6f337f9d609e8f5f8b1109069c394bd9fbe23afa77848ec9c4c601dd",
+      "sha256": "3c6e8b20b607bc9af456bede2fcaf060ca8c99b6e333d45cc7650d525e4729d0",
       "families": [
         "http_middleware_and_auth",
         "public_http_and_routes",
@@ -5211,7 +5211,7 @@
     },
     {
       "path": "server/src/routes/run-intelligence.ts",
-      "sha256": "aae1e78c5e6b2ff55c4897496390ae52a6c7c879cfb6e02afc2d4fbf610190d0",
+      "sha256": "1cbc25c8783672434e9492b28ea11c05ac93d3086e3e8c7e5acd735ba43ee10b",
       "families": [
         "identity_and_sessions",
         "public_http_and_routes",
@@ -15214,9 +15214,9 @@
       "family": "http_middleware_and_auth",
       "source": "server/src/bootstrap/register-api-routes.ts",
       "line": 149,
-      "signature": "server/src/bootstrap/register-api-routes.ts|middleware|api|<handler:runIntelligenceRoutes(db, { nativeRunEvents: Boolean(opts.rustPublicIngress) })>",
+      "signature": "server/src/bootstrap/register-api-routes.ts|middleware|api|<handler:runIntelligenceRoutes(db)>",
       "receiver": "api",
-      "expression": "runIntelligenceRoutes(db, { nativeRunEvents: Boolean(opts.rustPublicIngress) })"
+      "expression": "runIntelligenceRoutes(db)"
     },
     {
       "type": "middleware_mount",
@@ -21533,7 +21533,7 @@
       "type": "http_route",
       "family": "public_http_and_routes",
       "source": "server/src/routes/run-intelligence.ts",
-      "line": 424,
+      "line": 422,
       "signature": "server/src/routes/run-intelligence.ts|http-route|router|GET|/run-intelligence/runs/:runId/errors",
       "receiver": "router",
       "method": "GET",
@@ -21543,7 +21543,7 @@
       "type": "http_route",
       "family": "public_http_and_routes",
       "source": "server/src/routes/run-intelligence.ts",
-      "line": 322,
+      "line": 321,
       "signature": "server/src/routes/run-intelligence.ts|http-route|router|GET|/run-intelligence/runs/:runId/events",
       "receiver": "router",
       "method": "GET",
@@ -21553,7 +21553,7 @@
       "type": "http_route",
       "family": "public_http_and_routes",
       "source": "server/src/routes/run-intelligence.ts",
-      "line": 337,
+      "line": 335,
       "signature": "server/src/routes/run-intelligence.ts|http-route|router|GET|/run-intelligence/runs/:runId/log",
       "receiver": "router",
       "method": "GET",
@@ -21563,7 +21563,7 @@
       "type": "http_route",
       "family": "public_http_and_routes",
       "source": "server/src/routes/run-intelligence.ts",
-      "line": 357,
+      "line": 355,
       "signature": "server/src/routes/run-intelligence.ts|http-route|router|GET|/run-intelligence/runs/:runId/transcript",
       "receiver": "router",
       "method": "GET",
@@ -59042,22 +59042,7 @@
     "excluded_retained_electron_shell_source_files": 116,
     "reason": "Unknown/unclassified Node surfaces or any remaining backend Node source block a full Rust-backend completion claim. Electron shell source is inventoried as an explicit retained exception. Structural inventory is not semantic acceptance."
   },
-  "reviewed_node_changes": [
-    {
-      "path": "server/src/routes/assets.ts",
-      "change_kind": "modified_node_compatibility",
-      "node_role": "compatibility_adapter",
-      "rust_authority": "native/crates/server-foundation/src/public_ingress/assets.rs; native/crates/d1-persistence/src/assets.rs",
-      "scope": "Return 404 before legacy behavior on the three Asset upload/logo/content handlers only when the existing verified Rust private-hop assertion is present.",
-      "compatibility_boundary": "Registration/request fence only; Rust owns the reserved methods. Ingress-off legacy behavior remains explicit debt; no fallback for verified Rust requests.",
-      "retirement_criterion": "Remove these compatibility handlers with complete Rust default/no-Node cutover.",
-      "reviewer": "/root/messenger_merge_review",
-      "review_reference": "/Users/zeeland/.codex/rudder-rust-delivery/2026-10-28/asset-authority-source-r1/stage-review.md (sha256=cfdf6e056b2e3a4021f1ca90b8cf3ed4239ed580a4a41e50acce3058dd562a8c; source-stage accept)",
-      "review_status": "reviewed",
-      "base_sha256": "330df11904ef6473eaa737fb7c27368626000465480a06f51d5bc1ef63b07050",
-      "head_sha256": "a356c945453e8f9892c888be56977ea6352c4a5c6592850bafc7905a3438d786"
-    }
-  ],
+  "reviewed_node_changes": [],
   "reviewed_legacy_fence_changes": [],
   "reviewed_transport_admissions": [
     {

@@ -32,6 +32,7 @@ enum RunOperation {
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 enum Endpoint {
+    InvalidIntelligenceReference,
     List {
         organization_id: String,
         surface: Surface,
@@ -130,10 +131,13 @@ fn endpoint_for_path(path: &str, method: &Method) -> Option<Endpoint> {
                 && runs.eq_ignore_ascii_case("runs")
                 && events.eq_ignore_ascii_case("events") =>
         {
-            Some(Endpoint::Run {
-                reference: decode_capture(raw_reference)?,
-                surface: Surface::Agent,
-                operation: RunOperation::IntelligenceEvents,
+            Some(match decode_capture(raw_reference) {
+                Some(reference) => Endpoint::Run {
+                    reference,
+                    surface: Surface::Agent,
+                    operation: RunOperation::IntelligenceEvents,
+                },
+                None => Endpoint::InvalidIntelligenceReference,
             })
         }
         [api, operations, raw_id, log]
@@ -183,6 +187,16 @@ pub(super) async fn dispatch_alias(
         .config
         .max_request_bytes
         .min(MAX_BODY_BYTES);
+    let paged_events = matches!(
+        &endpoint,
+        Endpoint::Run {
+            operation: RunOperation::IntelligenceEvents,
+            ..
+        } | Endpoint::InvalidIntelligenceReference
+    );
+    if paged_events {
+        return execute(state, request, endpoint, Some((payload, max_bytes))).await;
+    }
     let mut body = Vec::new();
     while let Some(chunk) = payload.next().await {
         let Ok(chunk) = chunk else {
@@ -197,18 +211,20 @@ pub(super) async fn dispatch_alias(
     if let Some(response) = malformed_public_json_response(&request, &body) {
         return response;
     }
-    execute(state, request, endpoint).await
+    execute(state, request, endpoint, None).await
 }
 
 async fn execute(
     state: web::Data<IngressState>,
     request: HttpRequest,
     endpoint: Endpoint,
+    events_body: Option<(web::Payload, usize)>,
 ) -> HttpResponse {
+    let paged_events = events_body.is_some();
     if let Some(response) = private_host_rejection(&state, &request) {
         return response;
     }
-    if state.config.forwarding_policy.identity(&request).is_err() {
+    if !paged_events && state.config.forwarding_policy.identity(&request).is_err() {
         return json_error(StatusCode::BAD_REQUEST, "invalid_forwarding_identity");
     }
     let _permit = match state.foundation.admission.acquire().await {
@@ -228,12 +244,28 @@ async fn execute(
     };
     let identity = match resolve_public_http_identity(&state, &request).await {
         Ok(identity) => identity,
+        Err((status, code)) if events_body.is_some() => {
+            return state.foundation.json_error(status, code);
+        }
         Err((status, code)) => return json_error(status, code),
     };
     if let Some(response) = agent_run_context_mismatch_response(&request, &identity) {
         return response;
     }
+    if paged_events && state.config.forwarding_policy.identity(&request).is_err() {
+        return HttpResponse::BadRequest()
+            .content_type("text/plain; charset=utf-8")
+            .body("invalid_forwarding_identity");
+    }
+    if let Some((payload, limit)) = events_body
+        && let Some(response) = public_json_body_error(&request, payload, limit).await
+    {
+        return response;
+    }
     if matches!(&identity, NativeIngressIdentity::None) {
+        if paged_events {
+            return crate::local_account_ingress::session_required();
+        }
         return json_error(StatusCode::UNAUTHORIZED, "Unauthorized");
     }
     let Some((actor, session_id)) = agent_core::actor_and_session(&identity) else {
@@ -245,6 +277,7 @@ async fn execute(
     };
 
     match endpoint {
+        Endpoint::InvalidIntelligenceReference => internal_error(),
         Endpoint::List {
             organization_id,
             surface,

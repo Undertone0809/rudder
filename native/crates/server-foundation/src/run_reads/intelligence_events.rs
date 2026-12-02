@@ -150,7 +150,7 @@ fn event_item(
     if *payload == "null" {
         preview.push_str("null}");
     } else {
-        let text = stringify_legacy_read_json(payload)?;
+        let text = redaction::stringify_event_preview(payload)?;
         let original_length = text.encode_utf16().count();
         let clipped = original_length > limit;
         preview.push_str(r#"{"text":"#);
@@ -210,6 +210,16 @@ mod tests {
         assert_eq!(
             output,
             r#"{"payload":null,"payloadPreview":{"text":"\"a\ud83d…","clipped":true,"originalLength":6}}"#
+        );
+    }
+
+    #[test]
+    fn preview_enumerates_array_indices_recursively() {
+        let payload = r#"{"a":[{"z":1,"23":2,"2":3,"01":4,"4294967295":5}],"1234567890":"first"}"#;
+        let serialized = redaction::stringify_event_preview(payload).unwrap();
+        assert_eq!(
+            serialized,
+            r#"{"1234567890":"first","a":[{"2":3,"23":2,"z":1,"01":4,"4294967295":5}]}"#
         );
     }
 }

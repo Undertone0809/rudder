@@ -11,6 +11,7 @@ use crate::private_host_gate::NativePrivateHostGate;
 use crate::public_ingress_config::{NativeSessionAuthKind, NativeWebSocketCookieFallback};
 use crate::public_ingress_proxy::{PRIVATE_LLM_REFLECTION_AUTH_ADAPTER_PATH, PublicIngressProxy};
 use crate::public_ingress_websocket::PublicIngressWebSocketProxy;
+use actix_web::HttpMessage;
 use actix_web::guard;
 use actix_web::http::Method;
 use actix_web::http::header::HeaderMap;
@@ -87,21 +88,109 @@ pub(crate) fn malformed_public_json_response(
     request: &HttpRequest,
     body: &[u8],
 ) -> Option<HttpResponse> {
-    let content_type = request
-        .headers()
-        .get(header::CONTENT_TYPE)
-        .and_then(|value| value.to_str().ok())
-        .unwrap_or_default();
-    let media_type = content_type.split(';').next().unwrap_or_default().trim();
-    if !media_type.eq_ignore_ascii_case("application/json") || body.is_empty() {
+    if !has_public_json_content_type(request) || body.is_empty() {
         return None;
     }
     match serde_json::from_slice::<serde_json::Value>(body) {
         Ok(value) if value.is_object() || value.is_array() => None,
-        _ => Some(HttpResponse::InternalServerError().json(serde_json::json!({
-            "error": "Internal server error"
-        }))),
+        _ => Some(malformed_json_error()),
     }
+}
+
+fn has_public_json_content_type(request: &HttpRequest) -> bool {
+    request
+        .headers()
+        .get(header::CONTENT_TYPE)
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.split(';').next())
+        .is_some_and(|media_type| media_type.trim().eq_ignore_ascii_case("application/json"))
+}
+
+fn malformed_json_error() -> HttpResponse {
+    HttpResponse::InternalServerError().json(serde_json::json!({"error":"Internal server error"}))
+}
+
+async fn public_json_body_error(
+    request: &HttpRequest,
+    payload: web::Payload,
+    max_bytes: usize,
+) -> Option<HttpResponse> {
+    if !has_public_json_content_type(request) {
+        return None;
+    }
+    let mut values = request.headers().get_all(header::CONTENT_ENCODING);
+    let first = values.next();
+    let supported_encoding = values.next().is_none()
+        && first.is_none_or(|value| {
+            value.to_str().is_ok_and(|value| {
+                matches!(
+                    value.trim().to_ascii_lowercase().as_str(),
+                    "" | "identity" | "gzip" | "deflate" | "br"
+                )
+            })
+        });
+    if !supported_encoding {
+        return Some(malformed_json_error());
+    }
+    let stream = actix_web::body::BodyStream::new(actix_web::dev::Decompress::from_headers(
+        payload.into_inner(),
+        request.headers(),
+    ));
+    match actix_web::body::to_bytes_limited(stream, max_bytes).await {
+        Ok(Ok(body)) if body.is_empty() => None,
+        Ok(Ok(body)) => match decode_public_json_charset(request, &body) {
+            Some(utf8) => malformed_public_json_response(request, &utf8),
+            None => Some(malformed_json_error()),
+        },
+        _ => Some(malformed_json_error()),
+    }
+}
+
+fn decode_public_json_charset<'a>(
+    request: &HttpRequest,
+    body: &'a [u8],
+) -> Option<std::borrow::Cow<'a, [u8]>> {
+    let mime = request.mime_type().ok().flatten();
+    let charset = mime
+        .as_ref()
+        .and_then(|mime| mime.get_param("charset"))
+        .map(|value| value.as_str().to_ascii_lowercase());
+    let (little_endian, body) = match charset.as_deref() {
+        None | Some("utf-8") => {
+            return Some(
+                body.strip_prefix(&[0xef, 0xbb, 0xbf])
+                    .unwrap_or(body)
+                    .into(),
+            );
+        }
+        Some("utf-16le") => (true, body.strip_prefix(&[0xff, 0xfe]).unwrap_or(body)),
+        Some("utf-16be") => (false, body.strip_prefix(&[0xfe, 0xff]).unwrap_or(body)),
+        Some("utf-16") => {
+            if let Some(body) = body.strip_prefix(&[0xfe, 0xff]) {
+                (false, body)
+            } else if let Some(body) = body.strip_prefix(&[0xff, 0xfe]) {
+                (true, body)
+            } else {
+                (body.first() != Some(&0), body)
+            }
+        }
+        _ => return None,
+    };
+    let (units, remainder) = body.as_chunks::<2>();
+    if !remainder.is_empty() {
+        return None;
+    }
+    let decoded = units.iter().map(|bytes| {
+        if little_endian {
+            u16::from_le_bytes(*bytes)
+        } else {
+            u16::from_be_bytes(*bytes)
+        }
+    });
+    char::decode_utf16(decoded)
+        .collect::<Result<String, _>>()
+        .ok()
+        .map(|text| text.into_bytes().into())
 }
 
 /// Guard the public boundary before Actix chooses a route or returns 405.
@@ -116,53 +205,9 @@ async fn enforce_private_host_gate(
     if !matches!(request.path(), "/healthz" | "/readyz")
         && let Some(rejection) = private_host_rejection(&state, request.request())
     {
-        let is_json = request
-            .headers()
-            .get(header::CONTENT_TYPE)
-            .and_then(|value| value.to_str().ok())
-            .is_some_and(|value| {
-                value
-                    .split(';')
-                    .next()
-                    .unwrap_or_default()
-                    .trim()
-                    .eq_ignore_ascii_case("application/json")
-            });
-        let response = if is_json {
-            let supported_encoding = {
-                let mut values = request.headers().get_all(header::CONTENT_ENCODING);
-                let first = values.next();
-                values.next().is_none()
-                    && first.is_none_or(|value| {
-                        value.to_str().is_ok_and(|value| {
-                            matches!(
-                                value.trim().to_ascii_lowercase().as_str(),
-                                "" | "identity" | "gzip" | "deflate" | "br"
-                            )
-                        })
-                    })
-            };
-            if !supported_encoding {
-                return Ok(request
-                    .into_response(HttpResponse::InternalServerError().json(serde_json::json!({
-                        "error": "Internal server error"
-                    })))
-                    .map_into_right_body());
-            }
-            let stream = actix_web::body::BodyStream::new(
-                actix_web::dev::Decompress::from_headers(payload.into_inner(), request.headers()),
-            );
-            match actix_web::body::to_bytes_limited(stream, 10 * 1024 * 1024).await {
-                Ok(Ok(body)) => {
-                    malformed_public_json_response(request.request(), &body).unwrap_or(rejection)
-                }
-                _ => HttpResponse::InternalServerError().json(serde_json::json!({
-                    "error": "Internal server error"
-                })),
-            }
-        } else {
-            rejection
-        };
+        let response = public_json_body_error(request.request(), payload, 10 * 1024 * 1024)
+            .await
+            .unwrap_or(rejection);
         return Ok(request.into_response(response).map_into_right_body());
     }
     request.set_payload(payload.into_inner());

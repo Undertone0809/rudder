@@ -175,7 +175,8 @@ async fn public_run_reads_revalidate_scope_owner_and_never_fall_back() {
            (org_id, agent_id, run_id, seq, event_type, message, payload, created_at)
            VALUES
            ($1::uuid, $2::uuid, $3::uuid, 1, 'adapter.output', 'CURSOR_TIE',
-             jsonb_build_object('message', repeat('x', 125), 'api_key', 'NEVER_RETURN_EVENT_TOKEN'), '2044-04-05T10:02:01Z'),
+             jsonb_build_object('a', repeat('x', 125), '1234567890', 'INDEX_KEY',
+               'api_key', 'NEVER_RETURN_EVENT_TOKEN'), '2044-04-05T10:02:01Z'),
            ($1::uuid, $2::uuid, $3::uuid, 2, 'runtime.status', 'CURSOR_END', '{"delay":0.000001}'::jsonb, '2044-04-05T10:03:00Z'),
            ($1::uuid, $2::uuid, $3::uuid, 3, 'issue.execution_released', 'HIDDEN_RELEASE_EVENT', NULL, '2044-04-05T10:03:01Z'),
            ($4::uuid, $5::uuid, $3::uuid, 4, 'runtime.status', 'FOREIGN_EVENT_SENTINEL', NULL, '2044-04-05T10:03:02Z')"#,
@@ -349,6 +350,12 @@ async fn public_run_reads_revalidate_scope_owner_and_never_fall_back() {
     assert_eq!(second["items"][0]["payload"]["api_key"], "***REDACTED***");
     assert!(!second.to_string().contains("NEVER_RETURN_EVENT_TOKEN"));
     assert_eq!(second["items"][0]["payloadPreview"]["clipped"], true);
+    assert!(
+        second["items"][0]["payloadPreview"]["text"]
+            .as_str()
+            .unwrap()
+            .starts_with(r#"{"1234567890":"INDEX_KEY","a":""#)
+    );
     assert_eq!(
         second["items"][0]["payloadPreview"]["text"]
             .as_str()
@@ -418,12 +425,21 @@ async fn public_run_reads_revalidate_scope_owner_and_never_fall_back() {
             Some(owner_token.as_str()),
             StatusCode::BAD_REQUEST,
         ),
-        (intelligence_events.clone(), None, StatusCode::UNAUTHORIZED),
     ] {
         let (status, result) = get_json(&client, &url, who).await;
         assert_eq!(status, expected, "{url}: {result}");
         assert!(result["items"].is_null());
     }
+    verify_events_request_precedence(
+        &client,
+        &intelligence_events,
+        &owner_token,
+        &agent_id,
+        &org_id,
+        &private_run_id,
+        &normal_run_id,
+    )
+    .await;
     let (owner_ops_status, owner_ops) =
         get_json(&client, &private_operations, Some(&owner_token)).await;
     let (other_ops_status, other_ops) =
@@ -807,6 +823,108 @@ async fn public_run_reads_revalidate_scope_owner_and_never_fall_back() {
     assert_eq!(after_database_failure, after_passthrough);
 }
 
+async fn verify_events_request_precedence(
+    client: &awc::Client,
+    url: &str,
+    owner_token: &str,
+    agent_id: &str,
+    org_id: &str,
+    private_run_id: &str,
+    normal_run_id: &str,
+) {
+    let (status, unauthenticated) = get_json(client, url, None).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    assert_eq!(
+        unauthenticated,
+        json!({"error":"Rudder Account session required","code":"account_session_required"})
+    );
+    let jwt = crate::native_agent_jwt::sign_local_agent_jwt(
+        agent_id,
+        org_id,
+        "process",
+        private_run_id,
+        &run_reads_identity_config().agent_jwt,
+    )
+    .unwrap();
+    let json_request = |token: &str| {
+        client
+            .get(url)
+            .bearer_auth(token)
+            .insert_header((header::CONTENT_TYPE, "application/json"))
+    };
+    let mut mismatched = json_request(&jwt)
+        .insert_header(("x-rudder-run-id", normal_run_id))
+        .send_body("{")
+        .await
+        .unwrap();
+    assert_eq!(mismatched.status(), StatusCode::FORBIDDEN);
+    assert_eq!(
+        mismatched.json::<Value>().await.unwrap()["code"],
+        "agent_run_context_mismatch"
+    );
+    let mut wrong_bearer = json_request("invalid-run-read-test-token")
+        .send_body("{")
+        .await
+        .unwrap();
+    assert_eq!(wrong_bearer.status(), StatusCode::UNAUTHORIZED);
+    assert_eq!(
+        wrong_bearer.json::<Value>().await.unwrap()["reason"],
+        "unauthorized"
+    );
+    let mut authorized_bad_body = json_request(owner_token).send_body("{").await.unwrap();
+    assert_eq!(
+        authorized_bad_body.status(),
+        StatusCode::INTERNAL_SERVER_ERROR
+    );
+    assert_eq!(
+        authorized_bad_body.json::<Value>().await.unwrap(),
+        json!({"error":"Internal server error"})
+    );
+    let gzip_json = vec![
+        31, 139, 8, 0, 0, 0, 0, 0, 2, 255, 171, 174, 5, 0, 67, 191, 166, 163, 2, 0, 0, 0,
+    ];
+    let valid_gzip = json_request(owner_token)
+        .insert_header((header::CONTENT_ENCODING, "gzip"))
+        .send_body(gzip_json)
+        .await
+        .unwrap();
+    assert_eq!(valid_gzip.status(), StatusCode::OK);
+    let valid_utf16 = json_request(owner_token)
+        .insert_header((header::CONTENT_TYPE, "application/json; charset=utf-16le"))
+        .send_body(vec![0xff, 0xfe, b'{', 0, b'}', 0])
+        .await
+        .unwrap();
+    assert_eq!(valid_utf16.status(), StatusCode::OK);
+    let unknown_encoding = json_request(owner_token)
+        .insert_header((header::CONTENT_ENCODING, "unsupported"))
+        .send_body("{}")
+        .await
+        .unwrap();
+    assert_eq!(unknown_encoding.status(), StatusCode::INTERNAL_SERVER_ERROR);
+    for (body, expected) in [
+        ("{}", StatusCode::FORBIDDEN),
+        ("{", StatusCode::INTERNAL_SERVER_ERROR),
+    ] {
+        let denied = json_request(owner_token)
+            .insert_header((header::HOST, "denied-fixture.invalid"))
+            .send_body(body)
+            .await
+            .unwrap();
+        assert_eq!(denied.status(), expected);
+    }
+}
+
+fn run_reads_identity_config() -> crate::public_ingress_config::NativeIdentityAuthConfig {
+    crate::public_ingress_config::NativeIdentityAuthConfig::new(
+        INTERNAL,
+        "native-run-read-agent-jwt-secret",
+        "rudder-test",
+        "rudder-api",
+        false,
+    )
+    .unwrap()
+}
+
 fn run_reads_runtime(
     database_url: Option<String>,
     upstream: &str,
@@ -822,16 +940,12 @@ fn run_reads_runtime(
     );
     let mut ingress =
         PublicIngressConfig::new("127.0.0.1:0".parse().unwrap(), upstream, INTERNAL).unwrap();
-    ingress.identity_auth = Some(
-        crate::public_ingress_config::NativeIdentityAuthConfig::new(
-            INTERNAL,
-            "native-run-read-agent-jwt-secret",
-            "rudder-test",
-            "rudder-api",
-            false,
-        )
-        .unwrap(),
-    );
+    ingress.identity_auth = Some(run_reads_identity_config());
+    ingress.private_host_gate = Some(NativePrivateHostGate {
+        enabled: true,
+        allowed_hostnames: Vec::new(),
+        bind_host: "127.0.0.1".to_owned(),
+    });
     (
         foundation.clone(),
         PublicIngressRuntime::bind(ingress, foundation).unwrap(),
