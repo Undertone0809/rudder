@@ -394,40 +394,86 @@ async fn manual_webhook_and_schedule_execution_use_native_admission_receipts_and
     let public = created["trigger"]["publicId"].as_str().unwrap();
     let secret = created["secretMaterial"]["webhookSecret"].as_str().unwrap();
     let body = "{\"fixture\": true}";
-    let stamp = time::OffsetDateTime::now_utc().unix_timestamp().to_string();
-    let mut mac = Hmac::<Sha256>::new_from_slice(secret.as_bytes()).unwrap();
-    mac.update(format!("{stamp}.{body}").as_bytes());
-    let signature = mac
-        .finalize()
-        .into_bytes()
-        .iter()
-        .map(|b| format!("{b:02x}"))
-        .collect::<String>();
+    let now = time::OffsetDateTime::now_utc().unix_timestamp();
+    let signature_for = |stamp: i64| {
+        let mut mac = Hmac::<Sha256>::new_from_slice(secret.as_bytes()).unwrap();
+        mac.update(format!("{stamp}.{body}").as_bytes());
+        mac.finalize()
+            .into_bytes()
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect::<String>()
+    };
     let fire = format!("{base}/api/automation-triggers/public/{public}/fire");
-    let mut rejected = client
-        .post(&fire)
-        .insert_header(("content-type", "application/json"))
-        .insert_header(("x-rudder-timestamp", stamp.clone()))
-        .insert_header(("x-rudder-signature", "0".repeat(64)))
-        .send_body(body)
+    let deliver = |stamp: i64, signature: String| {
+        client
+            .post(&fire)
+            .insert_header(("content-type", "application/json"))
+            .insert_header(("x-rudder-timestamp", stamp.to_string()))
+            .insert_header(("x-rudder-signature", signature))
+            .insert_header(("idempotency-key", "fixture-webhook"))
+            .send_body(body)
+    };
+    let counts_before_signing_checks: (i64, i64, i64, i64) = sqlx::query_as(domain_counts)
+        .bind(support::ORG)
+        .fetch_one(&db.pool)
         .await
         .unwrap();
-    assert_eq!(rejected.status(), StatusCode::UNAUTHORIZED);
-    let _ = rejected.body().await.unwrap();
-    let mut response = client
-        .post(&fire)
-        .insert_header(("content-type", "application/json"))
-        .insert_header(("x-rudder-timestamp", stamp))
-        .insert_header(("x-rudder-signature", signature))
-        .insert_header(("idempotency-key", "fixture-webhook"))
-        .send_body(body)
-        .await
-        .unwrap();
-    assert_eq!(response.status(), StatusCode::ACCEPTED);
-    let fired: Value = response.json().await.unwrap();
+    let expired = now - 600;
+    for (stamp, signature) in [(now, "0".repeat(64)), (expired, signature_for(expired))] {
+        let mut rejected = deliver(stamp, signature).await.unwrap();
+        assert_eq!(rejected.status(), StatusCode::UNAUTHORIZED);
+        let _ = rejected.body().await.unwrap();
+        let counts: (i64, i64, i64, i64) = sqlx::query_as(domain_counts)
+            .bind(support::ORG)
+            .fetch_one(&db.pool)
+            .await
+            .unwrap();
+        assert_eq!(counts, counts_before_signing_checks);
+        assert_eq!(hits.load(Ordering::SeqCst), 0);
+    }
+    let signature = signature_for(now);
+    let mut first = deliver(now, signature.clone()).await.unwrap();
+    let mut replay = deliver(now, signature).await.unwrap();
+    assert_eq!(first.status(), StatusCode::ACCEPTED);
+    assert_eq!(replay.status(), StatusCode::ACCEPTED);
+    let fired: Value = first.json().await.unwrap();
+    let replayed: Value = replay.json().await.unwrap();
     assert_eq!(fired["source"], "webhook");
+    assert_eq!(replayed["id"], fired["id"]);
+    assert_eq!(replayed["linkedIssueId"], fired["linkedIssueId"]);
     let issue = fired["linkedIssueId"].as_str().unwrap();
-    settled_native_run(&db.pool, issue).await;
+    let native_run = settled_native_run(&db.pool, issue).await;
+    let linkage: (i64, i64, i64, i64, bool) = sqlx::query_as(
+        "SELECT
+          (SELECT count(*) FROM automation_runs WHERE org_id=$1::uuid AND automation_id=$2::uuid
+            AND trigger_id=$3::uuid AND source='webhook' AND idempotency_key='fixture-webhook'),
+          (SELECT count(*) FROM issues WHERE org_id=$1::uuid AND origin_kind='automation_execution'
+            AND origin_id=$2 AND origin_run_id=$4),
+          (SELECT count(*) FROM agent_wakeup_requests w JOIN heartbeat_runs h
+            ON h.org_id=w.org_id AND h.wakeup_request_id=w.id
+            WHERE w.org_id=$1::uuid AND w.reason='issue_assigned'
+            AND h.context_snapshot->>'issueId'=$5 AND h.context_snapshot->>'source'='automation.dispatch'),
+          (SELECT count(*) FROM heartbeat_run_attempts WHERE org_id=$1::uuid AND run_id=$6::uuid),
+          EXISTS (SELECT 1 FROM heartbeat_runs WHERE org_id=$1::uuid AND id=$6::uuid
+            AND status='succeeded' AND process_pid > 0 AND process_started_at IS NOT NULL
+            AND process_exited_at IS NOT NULL)",
+    )
+    .bind(support::ORG)
+    .bind(automation)
+    .bind(created["trigger"]["id"].as_str().unwrap())
+    .bind(fired["id"].as_str().unwrap())
+    .bind(issue)
+    .bind(&native_run)
+    .fetch_one(&db.pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        linkage,
+        (1, 1, 1, 1, true),
+        "one receipt, Issue, assignment wake, and owned child attempt"
+    );
+    assert_eq!(hits.load(Ordering::SeqCst), 0);
     let (status, _) = call(
         &client,
         &base,
