@@ -58300,7 +58300,21 @@
     "excluded_retained_electron_shell_source_files": 116,
     "reason": "Unknown/unclassified Node surfaces or any remaining backend Node source block a full Rust-backend completion claim. Electron shell source is inventoried as an explicit retained exception. Structural inventory is not semantic acceptance."
   },
-  "reviewed_node_changes": [],
+  "reviewed_node_changes": [
+    {
+      "path": "packages/db/src/schema/heartbeat_runs.ts",
+      "change_kind": "modified_node_compatibility",
+      "node_role": "compatibility_adapter",
+      "base_sha256": "f79e10c616c67ab6e2abdfccb76181e9c5a381ffa953942322c196018a7efcd2",
+      "head_sha256": "da1f6913a2baf8477c134995cebc90d7f96297868f330282a4699df896cfe043",
+      "rust_authority": "native/crates/migration-service/src/apply.rs applies the 0185 PostgreSQL heartbeat authority constraint through the Rust migration operator.",
+      "compatibility_boundary": "Keep the Drizzle declaration in sync with 0185. The native non-Chat wakeup may omit Goal only with complete common Run identity. Existing legacy, Chat and Goal row shapes and existing ownership guards remain supported. This change enables no execution worker, writer or HTTP route.",
+      "retirement_criterion": "Retire this Node schema declaration when the remaining supported Drizzle schema consumers move to the authoritative migration representation.",
+      "reviewer": "/root/ledger_review",
+      "review_reference": "Independent 0185 source-stage review 2026-12-03, commit c5b43b9d565da26c0c21e07ec8892abb516c94dc.",
+      "review_status": "reviewed"
+    }
+  ],
   "reviewed_legacy_fence_changes": [],
   "reviewed_transport_admissions": [
     {
