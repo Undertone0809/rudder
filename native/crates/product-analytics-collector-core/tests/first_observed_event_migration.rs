@@ -20,11 +20,6 @@ const QUALITY_COUNTERS: &str = include_str!(concat!(
     env!("CARGO_MANIFEST_DIR"),
     "/../../../packages/db/src/migrations/0142_product_analytics_quality_counters.sql"
 ));
-const FIRST_OBSERVED_EVENT: &str = include_str!(concat!(
-    env!("CARGO_MANIFEST_DIR"),
-    "/migrations/rust_product_analytics_collector_first_observed_event.sql"
-));
-
 #[tokio::test]
 async fn migration_backfills_only_consent_supported_events_and_is_atomic_and_idempotent() {
     let postgres = PostgresHarness::start();
@@ -427,18 +422,40 @@ async fn migration_backfills_only_consent_supported_events_and_is_atomic_and_ide
         .execute(&pool)
         .await
         .expect("seed a previously persisted cohort timestamp");
-    apply_migration(&pool, FIRST_OBSERVED_EVENT).await;
+    migrate(&config)
+        .await
+        .expect("repeat native migration after seeding a persisted cohort");
     let prior_value_preserved: bool = sqlx::query_scalar(
         "SELECT first_observed_event_at = $1::timestamptz FROM rudder_analytics.product_analytics_collector_installations WHERE installation_id='migration-backfill-candidate'",
     )
     .bind(preserved)
     .fetch_one(&pool)
     .await
-    .expect("read cohort after direct idempotent migration replay");
+    .expect("read cohort after idempotent migration replay");
     assert!(
         prior_value_preserved,
         "migration replay must not overwrite an existing cohort timestamp"
     );
+
+    // Writes by the previous collector during a rollback only populate the
+    // old columns. Rerunning the native job must recover an earlier event.
+    let old_event_timestamp = "2024-02-14T11:22:33.444555Z";
+    sqlx::query("INSERT INTO rudder_analytics.product_analytics_collector_events (event_id, installation_id, event_name, schema_version, occurred_at, effective_at, environment, app_version, release_channel, deployment_mode, actor_kind, origin, is_internal, confidence, consent_version, consent_epoch, payload_sha256) VALUES ('00000000-0000-4000-8000-000000009999'::uuid, 'migration-backfill-candidate', 'organization_created', 1, $1::timestamptz, $1::timestamptz, 'production', 'legacy', 'stable', 'desktop_local', 'user', 'human', false, 'exact', 'migration-test-v1', 1, repeat('e', 64))")
+        .bind(old_event_timestamp)
+        .execute(&pool)
+        .await
+        .expect("store an earlier event using the previous collector schema");
+    migrate(&config)
+        .await
+        .expect("reconcile retained writes after switching back to Rust");
+    let recovered_old_event: bool = sqlx::query_scalar(
+        "SELECT first_observed_event_at = $1::timestamptz FROM rudder_analytics.product_analytics_collector_installations WHERE installation_id='migration-backfill-candidate'",
+    )
+    .bind(old_event_timestamp)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert!(recovered_old_event);
 
     pool.close().await;
 }
@@ -520,7 +537,9 @@ impl PostgresHarness {
             .arg("-l")
             .arg(&log_path)
             .arg("-o")
-            .arg(format!("-h 127.0.0.1 -p {port} -F -k /tmp"))
+            .arg(format!(
+                "-h 127.0.0.1 -p {port} -F -c unix_socket_directories="
+            ))
             .args(["-w", "start"])
             .output()
             .expect("run pg_ctl start");

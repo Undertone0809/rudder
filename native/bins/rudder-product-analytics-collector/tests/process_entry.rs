@@ -685,10 +685,139 @@ async fn hashed_binary_migrates_and_serves_real_loopback_report() {
     .await
     .expect("read back accepted event through admin connection");
     assert!(migrated_event_exists);
+
+    // A pre-existing account-linked row must not authorize anonymous upload,
+    // even with the same consent metadata. This was the old installation-wide
+    // layout before per-subject state became the only signed authority.
+    sqlx::query(&format!(
+        "UPDATE {INSTALLATIONS} SET consent_version='process-test-v1', consent_epoch=1, revoked=false WHERE installation_id=$1 AND mode='account_linked'"
+    ))
+    .bind(identity_installation)
+    .execute(&admin)
+    .await
+    .unwrap();
+    let mode_event = creation_event(&event_uuid(95_002), &identity_pseudo, now);
+    let no_anonymous_grant = anonymous_batch(
+        address,
+        identity_installation,
+        &identity_pseudo,
+        &mode_event,
+    );
+    assert_eq!(no_anonymous_grant.0, 422);
+    assert_eq!(no_anonymous_grant.1["rejected"][0]["errorCode"], "revoked");
+    let anonymous_grant = anonymous_consent(address, identity_installation, &identity_pseudo);
+    assert_eq!(anonymous_grant.0, 200, "{}", anonymous_grant.1);
+    assert_eq!(
+        anonymous_batch(
+            address,
+            identity_installation,
+            &identity_pseudo,
+            &mode_event
+        )
+        .1["accepted"],
+        1
+    );
+    let both_modes: (String, i32) = sqlx::query_as(&format!(
+        "SELECT installation.mode, subject.consent_epoch FROM {INSTALLATIONS} installation JOIN {SUBJECTS} subject USING (installation_id) WHERE installation.installation_id = $1 AND subject.analytics_subject = $2"
+    ))
+    .bind(identity_installation)
+    .bind(&subject_a)
+    .fetch_one(&admin)
+    .await
+    .unwrap();
+    assert_eq!(both_modes, ("anonymous".into(), 3));
+    assert_eq!(
+        identity_batch(
+            address,
+            identity_installation,
+            &identity_pseudo,
+            &subject_a,
+            3,
+            95_003
+        )
+        .1["accepted"],
+        1
+    );
+    replay_node_event(address, &admin, now).await;
+    drop(process);
+    let listener_port = unused_loopback_port();
+    let mut process = CollectorProcess::spawn(&binary, &postgres, listener_port, &binary_sha256);
+    let restarted = SocketAddr::from(([127, 0, 0, 1], listener_port));
+    wait_for_health(&mut process, restarted);
+    assert_eq!(
+        anonymous_batch(
+            restarted,
+            identity_installation,
+            &identity_pseudo,
+            &mode_event
+        )
+        .1["duplicate"],
+        1
+    );
+    assert_eq!(
+        identity_batch(
+            restarted,
+            identity_installation,
+            &identity_pseudo,
+            &subject_a,
+            3,
+            95_004
+        )
+        .1["accepted"],
+        1
+    );
+
     println!(
         "loopback_entry=PASS binary_sha256={binary_sha256} health={} batch={} metrics={} retention_w1={} retention_w4={}",
         health["ok"], batch.1["accepted"], metrics, w1, w4
     );
+}
+
+async fn replay_node_event(address: SocketAddr, admin: &PgPool, now: OffsetDateTime) {
+    // This fixture captures the original Node collector's canonical string
+    // and digest, including JavaScript number rounding and Unicode escaping.
+    let fixture: Value =
+        serde_json::from_str(include_str!("fixtures/legacy-node-event.json")).unwrap();
+    let fixture_hash = |value: &str| format!("{:x}", Sha256::digest(value.as_bytes()));
+    let mut event = fixture["event"].clone();
+    let canonical = fixture["canonical"].as_str().unwrap();
+    assert_eq!(fixture_hash(canonical), fixture["payloadSha256"]);
+    let timestamp = format_time(now);
+    let old_timestamp = event["occurredAt"].as_str().unwrap();
+    let digest = fixture_hash(&canonical.replace(old_timestamp, &timestamp));
+    event["occurredAt"] = json!(timestamp);
+    let event_id = event["eventId"].as_str().unwrap();
+    let installation = "legacy-digest-replay-installation";
+    let pseudo = event["pseudonymousInstallationId"].as_str().unwrap();
+    assert_eq!(anonymous_consent(address, installation, pseudo).0, 200);
+    sqlx::query(&format!(
+        "INSERT INTO {EVENTS} (event_id, installation_id, event_name, schema_version, occurred_at, effective_at, environment, app_version, release_channel, deployment_mode, actor_kind, origin, pseudonymous_installation_id, properties, confidence, is_backfill, late, consent_version, consent_epoch, payload_sha256) VALUES ($1::uuid, $2, 'organization_created', 1, $3::timestamptz, $3::timestamptz, 'test', '0.7.25', 'stable', 'self_hosted', 'user', 'human', $4, $5::jsonb, 'exact', false, false, 'process-test-v1', 1, $6)"
+    ))
+    .bind(event_id)
+    .bind(installation)
+    .bind(&timestamp)
+    .bind(pseudo)
+    .bind(event["properties"].to_string())
+    .bind(&digest)
+    .execute(admin)
+    .await
+    .unwrap();
+    let replay = anonymous_batch(address, installation, pseudo, &event);
+    assert_eq!(replay.0, 200, "{}", replay.1);
+    assert_eq!(replay.1["duplicate"], 1);
+    let mut conflict = event.clone();
+    conflict["properties"]["creation_path"] = json!(1e-8);
+    let rejected = anonymous_batch(address, installation, pseudo, &conflict);
+    assert_eq!(rejected.0, 409, "{}", rejected.1);
+    assert_eq!(rejected.1["rejected"][0]["errorCode"], "conflict");
+    let stored: String = sqlx::query_scalar(&format!(
+        "SELECT payload_sha256 FROM {EVENTS} WHERE event_id=$1::uuid"
+    ))
+    .bind(event_id)
+    .fetch_one(admin)
+    .await
+    .unwrap();
+    assert_eq!(stored, digest);
 }
 
 async fn create_runtime_roles(admin: &PgPool) {
@@ -2222,8 +2351,7 @@ impl PostgresHarness {
                 .arg(&log_path)
                 .arg("-o")
                 .arg(format!(
-                    "-h 127.0.0.1 -p {port} -F -k {}",
-                    temp.path().display()
+                    "-h 127.0.0.1 -p {port} -F -c unix_socket_directories="
                 ))
                 .args(["-w", "start"]),
             "pg_ctl start",

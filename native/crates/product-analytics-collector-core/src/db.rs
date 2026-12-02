@@ -2,7 +2,7 @@ use crate::{
     CollectorConfig, CollectorError, MigrationConfig,
     contract::{
         AckErrorCode, Authorization, AuthorizationMode, BatchResponse, EventAck, ValidatedEvent,
-        accepted, batch_size, duplicate, event_ids, rejected, validate_event,
+        accepted, batch_size, canonical_json, duplicate, event_ids, rejected, validate_event,
     },
 };
 use serde_json::Value;
@@ -343,7 +343,7 @@ pub async fn ingest_batch(
     let _database_consent_epoch = database_integer_epoch(authorization.consent_epoch)?;
     let received_at = format_time(now)?;
     if events.len() > crate::contract::MAX_BATCH_EVENTS
-        || batch_size(events)? > crate::contract::MAX_BATCH_BYTES
+        || batch_size(events) > crate::contract::MAX_BATCH_BYTES
     {
         record_quality(pool, now, 0, 0, 1, 0).await?;
         return Ok(BatchResponse {
@@ -502,7 +502,7 @@ pub async fn advance_consent(
         return Ok(state);
     }
     sqlx::query(&format!(
-        "INSERT INTO {INSTALLATIONS} (installation_id, mode, consent_version, consent_epoch, analytics_subject, revoked, first_seen_at, last_seen_at, updated_at) VALUES ($1, 'anonymous', $2, $3, NULL, $4, now(), now(), now()) ON CONFLICT (installation_id) DO UPDATE SET consent_version = EXCLUDED.consent_version, consent_epoch = EXCLUDED.consent_epoch, revoked = EXCLUDED.revoked, updated_at = now() WHERE {INSTALLATIONS}.consent_epoch < EXCLUDED.consent_epoch"
+        "INSERT INTO {INSTALLATIONS} (installation_id, mode, consent_version, consent_epoch, analytics_subject, revoked, first_seen_at, last_seen_at, updated_at) VALUES ($1, 'anonymous', $2, $3, NULL, $4, now(), now(), now()) ON CONFLICT (installation_id) DO UPDATE SET mode = EXCLUDED.mode, consent_version = EXCLUDED.consent_version, consent_epoch = EXCLUDED.consent_epoch, revoked = EXCLUDED.revoked, updated_at = now() WHERE {INSTALLATIONS}.mode <> 'anonymous' OR {INSTALLATIONS}.consent_epoch < EXCLUDED.consent_epoch"
     )).bind(installation_id).bind(consent_version).bind(consent_epoch as i32).bind(revoked).execute(&mut *tx).await?;
     let row = sqlx::query(&format!("SELECT consent_version, consent_epoch, revoked FROM {INSTALLATIONS} WHERE installation_id=$1"))
         .bind(installation_id).fetch_one(&mut *tx).await?;
@@ -535,7 +535,7 @@ async fn read_consent_state(
             })
             .transpose();
     }
-    let row = sqlx::query(&format!("SELECT consent_version, consent_epoch, revoked FROM {INSTALLATIONS} WHERE installation_id=$1 FOR UPDATE"))
+    let row = sqlx::query(&format!("SELECT consent_version, consent_epoch, revoked FROM {INSTALLATIONS} WHERE installation_id=$1 AND mode='anonymous' FOR UPDATE"))
         .bind(&authorization.installation_id).fetch_optional(&mut **tx).await?;
     row.map(|row| {
         Ok(ConsentState {
@@ -561,8 +561,7 @@ async fn insert_or_dedupe(
     event: &ValidatedEvent,
     now: OffsetDateTime,
 ) -> Result<EventAck, CollectorError> {
-    let properties = serde_json::to_string(&Value::Object(event.properties.clone()))
-        .map_err(|error| CollectorError::Internal(error.to_string()))?;
+    let properties = canonical_json(&Value::Object(event.properties.clone()));
     let occurred_at = event.occurred_at_raw.as_str();
     let effective_at = if event.late {
         format_time(now)?
@@ -709,6 +708,14 @@ pub async fn migrate(config: &MigrationConfig) -> Result<(), CollectorError> {
             .await?;
     }
     assert_migration_ownership(&mut tx, &config.expected_role).await?;
+    // The previous collector can write during a rollback. Reconcile retained
+    // events every time without forgetting older observations outside retention.
+    sqlx::query(include_str!(
+        "../migrations/reconcile_first_observed_event.sql"
+    ))
+    .bind(crate::contract::EVENT_NAMES)
+    .execute(&mut *tx)
+    .await?;
     grant_roles(
         &mut tx,
         &config.collector_role,

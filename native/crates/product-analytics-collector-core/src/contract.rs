@@ -1,7 +1,9 @@
-use crate::error::CollectorError;
+use icu_collator::{Collator, CollatorBorrowed};
+use icu_locale_core::locale;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use sha2::{Digest, Sha256};
+use std::sync::LazyLock;
 use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 
 pub const MAX_BATCH_EVENTS: usize = 100;
@@ -159,7 +161,7 @@ pub fn validate_event(value: &Value, now: OffsetDateTime) -> Result<ValidatedEve
     };
     let event_name = required_string(object, "eventName").unwrap_or_default();
     if !EVENT_NAMES.contains(&event_name.as_str())
-        || object.get("schemaVersion").and_then(Value::as_i64) != Some(1)
+        || object.get("schemaVersion").and_then(Value::as_f64) != Some(1.0)
     {
         return Err(rejected(&event_id, AckErrorCode::InvalidEvent, false));
     }
@@ -190,7 +192,7 @@ pub fn validate_event(value: &Value, now: OffsetDateTime) -> Result<ValidatedEve
         || object
             .get("appVersion")
             .and_then(Value::as_str)
-            .is_none_or(|value| value.len() > 80)
+            .is_none_or(|value| value.encode_utf16().count() > 80)
         || object.get("isBackfill").and_then(Value::as_bool).is_none()
     {
         return Err(rejected(&event_id, AckErrorCode::InvalidEvent, late));
@@ -204,15 +206,19 @@ pub fn validate_event(value: &Value, now: OffsetDateTime) -> Result<ValidatedEve
     ];
     for key in optional_ids {
         if let Some(value) = object.get(key).filter(|value| !value.is_null())
-            && value.as_str().is_none_or(|value| value.len() > 128)
+            && value
+                .as_str()
+                .is_none_or(|value| value.encode_utf16().count() > 128)
         {
             return Err(rejected(&event_id, AckErrorCode::InvalidEvent, late));
         }
     }
     let completion_revision = match object.get("completionRevision") {
         Some(Value::Null) => None,
-        Some(Value::Number(value)) => match value.as_i64() {
-            Some(value) if (1..=i32::MAX as i64).contains(&value) => Some(value as i32),
+        Some(Value::Number(value)) => match value.as_f64() {
+            Some(value) if (1.0..=f64::from(i32::MAX)).contains(&value) && value.fract() == 0.0 => {
+                Some(value as i32)
+            }
             _ => return Err(rejected(&event_id, AckErrorCode::InvalidEvent, late)),
         },
         _ => return Err(rejected(&event_id, AckErrorCode::InvalidEvent, late)),
@@ -225,7 +231,9 @@ pub fn validate_event(value: &Value, now: OffsetDateTime) -> Result<ValidatedEve
         if !property_allowed(&event_name, key)
             || is_sensitive_key(key)
             || !is_scalar(value)
-            || value.as_str().is_some_and(|value| value.len() > 80)
+            || value
+                .as_str()
+                .is_some_and(|value| value.encode_utf16().count() > 80)
             || value.as_f64().is_some_and(|value| !value.is_finite())
         {
             return Err(rejected(&event_id, AckErrorCode::InvalidEvent, late));
@@ -235,11 +243,10 @@ pub fn validate_event(value: &Value, now: OffsetDateTime) -> Result<ValidatedEve
         .get("pseudonymousInstallationId")
         .and_then(Value::as_str)
     {
-        Some(value) if !value.is_empty() && value.len() <= 128 => value.to_owned(),
+        Some(value) if value.encode_utf16().count() <= 128 => value.to_owned(),
         _ => return Err(rejected(&event_id, AckErrorCode::InvalidEvent, late)),
     };
-    let serialized = serde_json::to_vec(value)
-        .map_err(|_| rejected(&event_id, AckErrorCode::InvalidSchema, late))?;
+    let serialized = canonical_json(value);
     if serialized.len() > MAX_EVENT_BYTES {
         return Err(rejected(&event_id, AckErrorCode::TooLarge, late));
     }
@@ -268,28 +275,34 @@ pub fn validate_event(value: &Value, now: OffsetDateTime) -> Result<ValidatedEve
             .and_then(Value::as_bool)
             .unwrap_or(false),
         late,
-        payload_sha256: hash_payload(value),
+        payload_sha256: hash_canonical_json(&serialized),
     })
 }
 
 pub fn hash_payload(value: &Value) -> String {
-    let mut digest = Sha256::new();
-    digest.update(canonical_json(value).as_bytes());
-    digest
-        .finalize()
+    hash_canonical_json(&canonical_json(value))
+}
+
+fn hash_canonical_json(json: &str) -> String {
+    Sha256::digest(json.as_bytes())
         .iter()
         .map(|byte| format!("{byte:02x}"))
         .collect()
 }
 
 pub fn canonical_json(value: &Value) -> String {
+    // Old collectors used Node's en-US localeCompare and JSON.stringify. The
+    // digest must survive a cutover in either direction for stored events.
+    static LEGACY_COLLATOR: LazyLock<CollatorBorrowed<'static>> = LazyLock::new(|| {
+        Collator::try_new(locale!("en-US").into(), Default::default())
+            .expect("compiled collation data for en-US")
+    });
     match value {
         Value::Null => "null".into(),
         Value::Bool(value) => value.to_string(),
-        Value::Number(value) => {
-            let text = value.to_string();
-            text.strip_suffix(".0").unwrap_or(&text).to_owned()
-        }
+        Value::Number(value) => ryu_js::Buffer::new()
+            .format_finite(value.as_f64().expect("a JSON number is finite"))
+            .to_owned(),
         Value::String(value) => {
             serde_json::to_string(value).expect("string serialization cannot fail")
         }
@@ -303,7 +316,7 @@ pub fn canonical_json(value: &Value) -> String {
         ),
         Value::Object(values) => {
             let mut entries = values.iter().collect::<Vec<_>>();
-            entries.sort_by_key(|(key, _)| *key);
+            entries.sort_by(|(left, _), (right, _)| LEGACY_COLLATOR.compare(left, right));
             format!(
                 "{{{}}}",
                 entries
@@ -347,10 +360,12 @@ pub fn accepted(event_id: &str, late: bool) -> EventAck {
     }
 }
 
-pub fn batch_size(events: &[Value]) -> Result<usize, CollectorError> {
-    serde_json::to_vec(events)
-        .map(|bytes| bytes.len())
-        .map_err(|_| CollectorError::InvalidRequest("invalid_json"))
+pub fn batch_size(events: &[Value]) -> usize {
+    2 + events.len().saturating_sub(1)
+        + events
+            .iter()
+            .map(|event| canonical_json(event).len())
+            .sum::<usize>()
 }
 
 fn required_string(object: &Map<String, Value>, key: &str) -> Option<String> {
@@ -510,6 +525,18 @@ mod tests {
         let left = serde_json::json!({"b": 2, "a": {"z": true, "y": 1}});
         let right = serde_json::json!({"a": {"y": 1, "z": true}, "b": 2});
         assert_eq!(hash_payload(&left), hash_payload(&right));
+    }
+
+    #[test]
+    fn canonical_json_matches_node_stringify_and_locale_order() {
+        let value = serde_json::from_str(
+            r#"{"a":[-0,1e-6,1e-7,1e20,1e21,9007199254740993],"A":"é🌏\n\u0001","a_b":3,"a-b":4}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            canonical_json(&value),
+            r#"{"a":[0,0.000001,1e-7,100000000000000000000,1e+21,9007199254740992],"A":"é🌏\n\u0001","a_b":3,"a-b":4}"#
+        );
     }
 
     #[test]

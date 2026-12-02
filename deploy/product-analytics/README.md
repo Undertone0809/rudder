@@ -76,21 +76,41 @@ collector database dumps into Uranus or source control. An Uranus integration
 must consume only the JSON returned by this aggregate endpoint and must record
 window, timezone, freshness, threshold, and coverage alongside the values.
 
-## Rollout and rollback
+## Rollout
 
-1. Apply migrations to a private database and verify all four roles with
-   `SELECT current_user`, `has_schema_privilege`, and table grants.
-2. Deploy the collector with a non-public preview hostname and verify
-   `/healthz`, Identity consent sync, assertion acceptance, duplicate ACK, and
-   revoke/old-epoch rejection using a disposable installation.
-3. Configure proxy redaction and inspect logs for one full observation window.
-4. Enable anonymous telemetry only with an explicit deployment credential and
+1. Record the previous image digest and its Compose definition. Pause outbox
+   delivery and drain requests at the proxy, including consent writes. Stop the
+   current collector and its maintenance loop. Take a private database backup
+   and confirm the application and Identity databases are separate.
+2. Run the Rust migration job against the same private database. Verify all
+   four roles using `SELECT current_user`, `has_schema_privilege`, and table
+   grants.
+3. Start the Rust collector on a non-public preview hostname and verify
+   `/healthz`, Identity consent sync, assertion acceptance, a duplicate ACK
+   for an event stored before the upgrade, and revoke/old-epoch rejection.
+   Resume publisher and proxy traffic after these checks.
+4. Configure proxy redaction and inspect logs for one full observation window.
+5. Enable anonymous telemetry only with an explicit deployment credential and
    an owner-granted local consent; leave account-linked mode off for canary.
-5. Watch rejected, duplicate, late, delivery-lag, dead-letter, and privacy
+6. Watch rejected, duplicate, late, delivery-lag, dead-letter, and privacy
    threshold metrics before widening rollout.
-6. Roll back by disabling new outbox claims/scheduler and rejecting new schema
-   versions. Keep local facts and migrations intact; do not delete the
-   workspace database or force-push the release.
+
+## Rollback to the previous image
+
+1. Pause delivery, drain requests, and stop the Rust collector and maintenance
+   loop. Keep the collector database, migration history, and outbox intact.
+2. Use the recorded previous Compose definition and image digest. Run its
+   one-shot `telemetry-migrate` job against the same private database as the
+   original migration role. Its `node scripts/product-analytics-migrate.mjs`
+   command reapplies the previous rollup grants even when its three SQL
+   migrations are already recorded. Wait for the job to exit successfully.
+3. Start the previous collector against that database. Verify health,
+   aggregate report access, duplicate replay of an event accepted by Rust, and
+   rejection of a conflicting event with the same ID before restoring traffic.
+4. To return to Rust, pause and drain traffic again and stop the previous
+   collector. Run Rust `--migrate` to restore its role restrictions and
+   reconcile first-observed timestamps for retained events written during the
+   rollback. Start Rust and verify the rollout checks before restoring traffic.
 
 The source cutover retires the Node collector commands. A deployment running
 an older image keeps that image until an authorized rollout applies the Rust

@@ -1,6 +1,5 @@
-use crate::{CollectorError, contract::canonical_json};
+use crate::{CollectorError, contract::hash_payload};
 use serde_json::Value;
-use sha2::{Digest, Sha256};
 use sqlx::{PgPool, Postgres, Row, Transaction};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use time::{OffsetDateTime, format_description::well_known::Rfc3339};
@@ -178,7 +177,7 @@ async fn rebuild_daily_rollups(
         let dimensions_text: String = row.try_get("dimensions")?;
         let dimensions: Value = serde_json::from_str(&dimensions_text)
             .map_err(|error| CollectorError::Maintenance(error.to_string()))?;
-        let dimension_hash = hash_json(&dimensions);
+        let dimension_hash = hash_payload(&dimensions);
         sqlx::query(&format!(
             "INSERT INTO {DAILY_ROLLUPS} (day, installation_id, event_name, origin, dimension_hash, dimensions, event_count, first_occurred_at, last_occurred_at, updated_at) VALUES ($1::date, $2, $3, $4, $5, $6::jsonb, $7, $8::timestamptz, $9::timestamptz, now()) ON CONFLICT (day, installation_id, event_name, origin, dimension_hash) DO UPDATE SET dimensions=EXCLUDED.dimensions, event_count=EXCLUDED.event_count, first_occurred_at=EXCLUDED.first_occurred_at, last_occurred_at=EXCLUDED.last_occurred_at, updated_at=now()"
         )).bind(&day).bind(row.try_get::<String, _>("installation_id")?).bind(row.try_get::<String, _>("event_name")?).bind(row.try_get::<String, _>("origin")?).bind(dimension_hash).bind(dimensions_text).bind(database_integer(row.try_get::<i64, _>("event_count")?)?).bind(row.try_get::<String, _>("first_occurred_at")?).bind(row.try_get::<String, _>("last_occurred_at")?).execute(&mut **tx).await?;
@@ -452,18 +451,8 @@ async fn insert_privacy(
         .map_err(|error| CollectorError::Maintenance(error.to_string()))?;
     sqlx::query(&format!(
         "INSERT INTO {PRIVACY_AGGREGATES} (day, metric_name, dimension_set_version, dimension_hash, dimension_values, metric_value, contributing_installations, privacy_threshold, created_at, updated_at) VALUES ($1::date, $2, 1, $3, $4::jsonb, $5, $6, $7, now(), now()) ON CONFLICT (day, metric_name, dimension_set_version, dimension_hash) DO UPDATE SET dimension_values=EXCLUDED.dimension_values, metric_value=EXCLUDED.metric_value, contributing_installations=EXCLUDED.contributing_installations, privacy_threshold=EXCLUDED.privacy_threshold, updated_at=now()"
-    )).bind(day).bind(metric_name).bind(hash_json(dimensions)).bind(text).bind(database_integer(metric_value)?).bind(database_integer(contributing)?).bind(database_integer(threshold)?).execute(&mut **tx).await?;
+    )).bind(day).bind(metric_name).bind(hash_payload(dimensions)).bind(text).bind(database_integer(metric_value)?).bind(database_integer(contributing)?).bind(database_integer(threshold)?).execute(&mut **tx).await?;
     Ok(())
-}
-
-fn hash_json(value: &Value) -> String {
-    let mut digest = Sha256::new();
-    digest.update(canonical_json(value).as_bytes());
-    digest
-        .finalize()
-        .iter()
-        .map(|byte| format!("{byte:02x}"))
-        .collect()
 }
 
 fn format_date(value: OffsetDateTime) -> String {
