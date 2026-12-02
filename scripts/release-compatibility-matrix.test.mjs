@@ -56,8 +56,8 @@ function manifest(tags, sqlByTag, label) {
 
 describe("release migration compatibility matrix", () => {
   it.each([
-    ["0.7.24", "stable"],
-    ["0.7.24-canary.0", "canary"],
+    ["0.7.25", "stable"],
+    ["0.7.25-canary.0", "canary"],
   ])("accepts %s with the current Rust authority migration fingerprint", (candidateVersion, channel) => {
     const result = runCompatibilityPreflight({ candidateVersion, channel });
     expect(result.candidateFingerprint).toBe(
@@ -66,6 +66,7 @@ describe("release migration compatibility matrix", () => {
     expect(result.candidateMigrations).toBe(186);
     expect(result.candidateSqlFiles).toBe(188);
     expect(result.fixtures.map((fixture) => fixture.version)).toEqual([
+      "0.7.24",
       "0.7.23",
       "0.7.22",
       "0.7.21",
@@ -75,6 +76,18 @@ describe("release migration compatibility matrix", () => {
       "0.7.16",
       "0.7.15",
     ]);
+  }, 60_000);
+
+  it("preserves the released 0.7.24 declaration and migration history", () => {
+    const result = validateCompatibilityMatrix({
+      candidateManifest: readFixtureManifest(repoRoot, { version: "0.7.24", ref: "v0.7.24" }),
+      candidateVersion: "0.7.24",
+      channel: "stable",
+      loadFixture: (fixture) => readFixtureManifest(repoRoot, fixture),
+    });
+    expect(result.candidateFingerprint).toBe("fb22327dbc6c8e8241a5599ea0de0499177aa83af7038db1c1cb5a17f4a07729");
+    expect(result.candidateMigrations).toBe(185);
+    expect(result.candidateSqlFiles).toBe(187);
   }, 60_000);
 
   it.each([
