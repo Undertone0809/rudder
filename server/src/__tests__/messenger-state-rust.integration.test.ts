@@ -124,6 +124,7 @@ describe("Messenger state through public HTTP, real Rust and disposable PostgreS
   const foreignChatId = randomUUID();
   const issueId = randomUUID();
   const privateIssueId = randomUUID();
+  const untrackedAutomationIssueId = randomUUID();
   const followedIssueId = randomUUID();
   const notificationIssueId = randomUUID();
   const foreignIssueId = randomUUID();
@@ -364,6 +365,7 @@ describe("Messenger state through public HTTP, real Rust and disposable PostgreS
     await db.insert(issues).values([
       { id: issueId, orgId, title: "Assigned", assigneeUserId: userId, ...fixed },
       { id: privateIssueId, orgId, title: "Someone else's issue", createdByUserId: otherUserId, ...fixed },
+      { id: untrackedAutomationIssueId, orgId, title: "Untracked automation", originKind: "automation_execution", ...fixed },
       { id: followedIssueId, orgId, title: "Followed automation", originKind: "automation_execution", ...fixed },
       { id: notificationIssueId, orgId, title: "Notified automation", originKind: "automation_execution", ...fixed },
       { id: foreignIssueId, orgId: foreignOrgId, title: "Foreign", assigneeUserId: userId, ...fixed },
@@ -548,27 +550,56 @@ describe("Messenger state through public HTTP, real Rust and disposable PostgreS
     await differential(() => legacy(() => messengerService(db).removeThreadFromCustomGroups(orgId, userId, key)), () => http("delete", `/groups/entries/${encodeURIComponent(key)}`), typeof entry === "string" ? [{ action: "messenger.group_entry_removed", entityType: "messenger_thread", entityId: key, details: {} }] : []);
   });
 
-  it.each(["issues", "approvals", "budget-alerts", "chat", "hidden-chat", "issue", "followed", "notification", "private", "foreign-issue"])("pins and unpins %s with owner access and read-position parity", async (kind) => {
-    const key = ({ chat: `chat:${chatId}`, "hidden-chat": `chat:${hiddenChatId}`, issue: `issue:${issueId}`, followed: `issue:${followedIssueId}`, notification: `issue:${notificationIssueId}`, private: `issue:${privateIssueId}`, "foreign-chat": `chat:${foreignChatId}`, "foreign-issue": `issue:${foreignIssueId}` } as Record<string, string>)[kind] ?? kind;
-    await differential(async () => {
-      const output: Result[] = [];
+  it.each([
+    ["issues", "issues", early], ["approvals", "approvals", new Date(0)],
+    ["budget-alerts", "budget-alerts", new Date(0)],
+    ["chat", `chat:${chatId}`, early], ["hidden chat", `chat:${hiddenChatId}`, later],
+    ["assigned issue", `issue:${issueId}`, new Date(0)],
+    ["followed automation", `issue:${followedIssueId}`, new Date(0)],
+    ["notified automation", `issue:${notificationIssueId}`, new Date(0)],
+  ] as const)("pins and unpins %s while preserving the owner's read position", async (_, key, readAt) => {
+    const chat = key.startsWith("chat:");
+    const table = chat ? "chat_conversation_user_states" : "messenger_thread_user_states";
+    const matches = (row: JsonRow) => row.org_id === orgId && row.user_id === userId
+      && (chat ? row.conversation_id === key.slice("chat:".length) : row.thread_key === key);
+    const before = baseline[table].find(matches);
+    const { events, state } = await capture(async () => {
       for (const pinned of [true, false]) {
-        const result = await messengerService(db).setThreadPinned(orgId, userId, key, pinned);
-        output.push(result ? { status: 200, body: wire(result) } : { status: 404, body: { error: "Messenger thread not found" } });
+        expect(await http("post", `/threads/${encodeURIComponent(key)}/user-state`, { pinned }))
+          .toEqual({ status: 200, body: { threadKey: key, pinned } });
+        const rows = (await snapshot())[table].filter(matches);
+        expect(rows).toHaveLength(1);
+        expect(new Date(String(rows[0].last_read_at))).toEqual(readAt);
+        expect(rows[0].pinned_at).toEqual(pinned ? expect.any(String) : null);
+        if (before) expect(rows[0].id).toBe(before.id);
       }
-      return output;
-    }, async () => [await http("post", `/threads/${encodeURIComponent(key)}/user-state`, { pinned: true }), await http("post", `/threads/${encodeURIComponent(key)}/user-state`, { pinned: false })], ["private", "foreign-issue"].includes(kind) ? [] : [true, false].map(() => ({ action: "messenger.thread_user_state_updated", entityType: "messenger_thread", entityId: key, details: {} })));
+    }, true);
+    expect(state).toEqual({
+      ...baseline,
+      [table]: state[table],
+      activity_log: state.activity_log,
+    });
+    expect(state[table].filter((row) => !matches(row))).toEqual(baseline[table].filter((row) => !matches(row)));
+    expect(state.activity_log).toEqual(expect.arrayContaining(baseline.activity_log));
+    expect(state.activity_log).toHaveLength(baseline.activity_log.length + 2);
+    const event = {
+      orgId, type: "activity.logged", payload: {
+        actorType: "user", actorId: userId, action: "messenger.thread_user_state_updated",
+        entityType: "messenger_thread", entityId: key, agentId: null, runId: null, details: {},
+      },
+    };
+    expect(events).toEqual([event, event]);
   });
 
-  it("rejects a foreign chat before legacy hydration can create cross-organization state", async () => {
-    // The former getById hydrated a per-user state before checking orgId.
-    // Preserve its 404 result, intentionally eliminate that unauthorized write.
-    expect(await messengerService(db).setThreadPinned(orgId, userId, `chat:${foreignChatId}`, true)).toBeNull();
-    const legacyState = await snapshot();
-    expect(legacyState.chat_conversation_user_states.some((row) => row.org_id === foreignOrgId && row.conversation_id === foreignChatId && row.user_id === userId)).toBe(true);
-    await reset();
+  it.each([
+    ["private issue", `issue:${privateIssueId}`],
+    ["untracked automation", `issue:${untrackedAutomationIssueId}`],
+    ["foreign issue", `issue:${foreignIssueId}`],
+    ["foreign chat", `chat:${foreignChatId}`],
+  ])("rejects pin and unpin for a %s without creating state or events", async (_, key) => {
     for (const pinned of [true, false]) {
-      expect(await http("post", `/threads/${encodeURIComponent(`chat:${foreignChatId}`)}/user-state`, { pinned })).toEqual({ status: 404, body: { error: "Messenger thread not found" } });
+      expect(await http("post", `/threads/${encodeURIComponent(key)}/user-state`, { pinned }))
+        .toEqual({ status: 404, body: { error: "Messenger thread not found" } });
       expect(await snapshot()).toEqual(baseline);
       const outbox = await db.execute(sql`SELECT count(*)::int AS count FROM organization_mutation_outbox`);
       expect(outbox[0].count).toBe(0);

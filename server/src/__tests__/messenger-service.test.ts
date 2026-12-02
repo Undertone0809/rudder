@@ -7642,10 +7642,11 @@ describe("messengerService and issue follows", () => {
       },
     });
 
-    const pinnedState = await messengerSvc.setThreadPinned(orgId, userId, `issue:${issueId}`, true);
+    await db.insert(messengerThreadUserStates).values({
+      orgId, userId, threadKey: `issue:${issueId}`, lastReadAt: new Date(0), pinnedAt: issueUpdatedAt,
+    });
     const pinnedSummaries = await messengerSvc.listThreadSummaries(orgId, userId, { splitIssues: true });
 
-    expect(pinnedState).toEqual({ threadKey: `issue:${issueId}`, pinned: true });
     expect(pinnedSummaries.map((item) => item.threadKey)).toEqual([
       `issue:${issueId}`,
       `chat:${chatId}`,
@@ -7974,8 +7975,6 @@ describe("messengerService and issue follows", () => {
     });
     expect(thread.detail.unreadCount).toBe(2);
     await expect(messengerSvc.countUnreadIssueThreadEntries(orgId, userId)).resolves.toBe(2);
-    const pinnedState = await messengerSvc.setThreadPinned(orgId, userId, `issue:${followedAutomationIssueId}`, true);
-    expect(pinnedState).toEqual({ threadKey: `issue:${followedAutomationIssueId}`, pinned: true });
     const notifiedReadState = await messengerSvc.setThreadRead(
       orgId,
       userId,
@@ -7986,9 +7985,6 @@ describe("messengerService and issue follows", () => {
     const afterNotifiedRead = await messengerSvc.listThreadSummaries(orgId, userId, { splitIssues: true });
     const notifiedAfterRead = afterNotifiedRead.find((item) => item.threadKey === `issue:${notifiedAutomationIssueId}`);
     expect(notifiedAfterRead?.unreadCount).toBe(0);
-    const notifiedPinnedState = await messengerSvc.setThreadPinned(orgId, userId, `issue:${notifiedAutomationIssueId}`, true);
-    expect(notifiedPinnedState).toEqual({ threadKey: `issue:${notifiedAutomationIssueId}`, pinned: true });
-    await expect(messengerSvc.setThreadPinned(orgId, userId, `issue:${hiddenAutomationIssueId}`, true)).resolves.toBeNull();
   });
 
   it("includes issue status transitions in Messenger issue update cards", async () => {
@@ -13355,7 +13351,13 @@ describe("messengerService and issue follows", () => {
     const state = await messengerSvc.setThreadRead(orgId, userId, "issues", readAt);
     expect(state?.lastReadAt.toISOString()).toBe(readAt.toISOString());
 
-    const persisted = await messengerSvc.getThreadState(orgId, userId, "issues");
+    const [persisted] = await db.select({ lastReadAt: messengerThreadUserStates.lastReadAt })
+      .from(messengerThreadUserStates)
+      .where(and(
+        eq(messengerThreadUserStates.orgId, orgId),
+        eq(messengerThreadUserStates.userId, userId),
+        eq(messengerThreadUserStates.threadKey, "issues"),
+      ));
     expect(persisted?.lastReadAt.toISOString()).toBe(readAt.toISOString());
   });
 

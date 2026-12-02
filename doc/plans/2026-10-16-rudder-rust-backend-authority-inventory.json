@@ -57,7 +57,7 @@
         "packages/identity-db/src"
       ],
       "source_files": 284,
-      "structural_surfaces": 3724
+      "structural_surfaces": 3721
     },
     {
       "id": "schema_and_migration_apply",
@@ -6440,7 +6440,7 @@
     },
     {
       "path": "server/src/services/messenger.ts",
-      "sha256": "3f972025737c50255b67490e61b855720080baa7ce95711ad5803282ddfa0c50",
+      "sha256": "81a041ee4d6a89593fdccc9bc02b0f72a14a3f1ddc712352266a1c13b841e164",
       "families": [
         "database_queries_and_writers",
         "server_lifecycle_and_workers"
@@ -8887,8 +8887,8 @@
   },
   "structural_surface_counts": {
     "cli_command_candidate": 189,
-    "database_call_candidate": 2587,
-    "database_write_candidate": 1137,
+    "database_call_candidate": 2585,
+    "database_write_candidate": 1136,
     "http_route": 526,
     "http_server_construction": 6,
     "listener_start": 5,
@@ -45968,18 +45968,7 @@
       "type": "database_call_candidate",
       "family": "database_queries_and_writers",
       "source": "server/src/services/messenger.ts",
-      "line": 3055,
-      "signature": "server/src/services/messenger.ts|db-call|db|insert|messengerThreadUserStates",
-      "receiver": "db",
-      "method": "insert",
-      "target": "messengerThreadUserStates",
-      "certainty": "structural_candidate_requires_semantic_review"
-    },
-    {
-      "type": "database_call_candidate",
-      "family": "database_queries_and_writers",
-      "source": "server/src/services/messenger.ts",
-      "line": 3154,
+      "line": 3047,
       "signature": "server/src/services/messenger.ts|db-call|db|insert|messengerThreadUserStates",
       "receiver": "db",
       "method": "insert",
@@ -46067,17 +46056,6 @@
       "type": "database_call_candidate",
       "family": "database_queries_and_writers",
       "source": "server/src/services/messenger.ts",
-      "line": 3027,
-      "signature": "server/src/services/messenger.ts|db-call|db|select|",
-      "receiver": "db",
-      "method": "select",
-      "target": "",
-      "certainty": "structural_candidate_requires_semantic_review"
-    },
-    {
-      "type": "database_call_candidate",
-      "family": "database_queries_and_writers",
-      "source": "server/src/services/messenger.ts",
       "line": 2411,
       "signature": "server/src/services/messenger.ts|db-call|db|select|{ approvalId: approvalComments.approvalId, body: approvalComments.body, createdAt: approvalComments.createdAt, }",
       "receiver": "db",
@@ -46155,7 +46133,7 @@
       "type": "database_call_candidate",
       "family": "database_queries_and_writers",
       "source": "server/src/services/messenger.ts",
-      "line": 3101,
+      "line": 3093,
       "signature": "server/src/services/messenger.ts|db-call|db|select|{ id: issues.id }",
       "receiver": "db",
       "method": "select",
@@ -46573,18 +46551,7 @@
       "type": "database_write_candidate",
       "family": "database_queries_and_writers",
       "source": "server/src/services/messenger.ts",
-      "line": 3055,
-      "signature": "server/src/services/messenger.ts|db-write-candidate|db|insert|messengerThreadUserStates",
-      "receiver": "db",
-      "method": "insert",
-      "target": "messengerThreadUserStates",
-      "certainty": "structural_candidate_requires_semantic_review"
-    },
-    {
-      "type": "database_write_candidate",
-      "family": "database_queries_and_writers",
-      "source": "server/src/services/messenger.ts",
-      "line": 3154,
+      "line": 3047,
       "signature": "server/src/services/messenger.ts|db-write-candidate|db|insert|messengerThreadUserStates",
       "receiver": "db",
       "method": "insert",
