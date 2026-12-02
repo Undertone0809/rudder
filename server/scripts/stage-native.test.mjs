@@ -8,6 +8,7 @@ import test from "node:test";
 import { fileURLToPath } from "node:url";
 import {
   FOUNDATION_TARGETS,
+  analyticsCollectorBinaryName,
   checkPackagedFoundationArtifacts,
   foundationBinaryName,
   migrationApplyBinaryName,
@@ -57,6 +58,7 @@ function makeArtifactRoot(targets = Object.keys(FOUNDATION_TARGETS)) {
     writeFileSync(path.join(dir, processHostBinaryName(target)), fakeBinary(target), { mode: 0o600 });
     writeFileSync(path.join(dir, postgresOwnerBinaryName(target)), fakeBinary(target), { mode: 0o600 });
     writeFileSync(path.join(dir, nativeMcpBinaryName(target)), fakeBinary(target), { mode: 0o600 });
+    writeFileSync(path.join(dir, analyticsCollectorBinaryName(target)), fakeBinary(target), { mode: 0o600 });
   }
   return root;
 }
@@ -89,6 +91,7 @@ test("CI produces every native executable required by server artifact staging", 
     processHostBinaryName(target),
     postgresOwnerBinaryName(target),
     nativeMcpBinaryName(target),
+    analyticsCollectorBinaryName(target),
   ]) {
     assert.ok(requested.has(binary), `CI does not build required executable ${binary}`);
     assert.ok(
@@ -136,6 +139,7 @@ test("stages all required payloads into the generic server resource path", async
       assert.deepEqual(readFileSync(postgresOwnerPath), fakeBinary(target));
       const nativeMcpPath = path.join(resourcesDir, "native", target, nativeMcpBinaryName(target));
       assert.deepEqual(readFileSync(nativeMcpPath), fakeBinary(target));
+      assert.deepEqual(readFileSync(path.join(resourcesDir, "native", target, analyticsCollectorBinaryName(target))), fakeBinary(target));
       if (process.platform !== "win32") assert.notEqual(statSync(destination).mode & 0o111, 0);
     }
   } finally {
@@ -189,7 +193,7 @@ test("replaces a staged executable without changing bytes seen by an existing re
     assert.deepEqual(readFileSync(destinationPath), replacementBytes);
     assert.deepEqual(await previousReader.readFile(), previousBytes);
     if (process.platform !== "win32") assert.notEqual(statSync(destinationPath).ino, previousStat.ino);
-     assert.deepEqual(readdirSync(path.dirname(destinationPath)).sort(), [foundationBinaryName(target), migrationPreflightBinaryName(target), migrationApplyBinaryName(target), processHostBinaryName(target), postgresOwnerBinaryName(target), nativeMcpBinaryName(target)].sort());
+     assert.deepEqual(readdirSync(path.dirname(destinationPath)).sort(), [foundationBinaryName(target), migrationPreflightBinaryName(target), migrationApplyBinaryName(target), processHostBinaryName(target), postgresOwnerBinaryName(target), nativeMcpBinaryName(target), analyticsCollectorBinaryName(target)].sort());
 
     writeFileSync(sourcePath, Buffer.from("invalid replacement"));
     await assert.rejects(stageFoundationArtifacts({ artifactDir, resourcesDir, targets: [target] }), /Unrecognized/u);
@@ -208,7 +212,7 @@ test("validates every artifact before writing any package payload", async () => 
   mkdirSync(path.dirname(sentinel), { recursive: true });
   writeFileSync(sentinel, "preserve");
   try {
-    await assert.rejects(stageFoundationArtifacts({ artifactDir, resourcesDir }), /(rudder-server-foundation|rudder-process-host|rudder-native)\.exe/u);
+    await assert.rejects(stageFoundationArtifacts({ artifactDir, resourcesDir }), /(rudder-server-foundation|rudder-process-host|rudder-native|rudder-product-analytics-collector)\.exe/u);
     assert.equal(readFileSync(sentinel, "utf8"), "preserve");
     assert.deepEqual(requireNativeTargets(resourcesDir), []);
   } finally {
@@ -280,6 +284,7 @@ test("keeps all required payloads in the server npm package without adding insta
       assert.ok(packagedPaths.has(`resources/native/${target}/${processHostBinaryName(target)}`));
       assert.ok(packagedPaths.has(`resources/native/${target}/${postgresOwnerBinaryName(target)}`));
       assert.ok(packagedPaths.has(`resources/native/${target}/${nativeMcpBinaryName(target)}`));
+      assert.ok(packagedPaths.has(`resources/native/${target}/${analyticsCollectorBinaryName(target)}`));
       if (process.platform !== "win32") {
         const entry = result.files.find(({ path: packagedPath }) => packagedPath === filename);
         assert.notEqual(entry.mode & 0o111, 0);
@@ -317,6 +322,8 @@ test("restores a normalized native mode through a real npm tarball install lifec
     writeFileSync(path.join(packageRoot, "resources", postgresOwnerRelativePath), fakeBinary(target), { mode: 0o644 });
     const nativeMcpRelativePath = path.join("native", target, nativeMcpBinaryName(target));
     writeFileSync(path.join(packageRoot, "resources", nativeMcpRelativePath), fakeBinary(target), { mode: 0o644 });
+    const analyticsRelativePath = path.join("native", target, analyticsCollectorBinaryName(target));
+    writeFileSync(path.join(packageRoot, "resources", analyticsRelativePath), fakeBinary(target), { mode: 0o644 });
     for (const script of ["postinstall-native-mode.mjs", "postinstall-postgres-compat.mjs"]) {
       copyFileSync(path.join(serverRoot, "resources", script), path.join(packageRoot, "resources", script));
     }
@@ -365,6 +372,11 @@ test("restores a normalized native mode through a real npm tarball install lifec
     assert.notEqual(statSync(installedPostgresOwner).mode & 0o111, 0, "postinstall did not restore PostgreSQL owner executable mode");
     const installedNativeMcp = path.join(installPrefix, "node_modules", "@rudderhq", "server", "resources", nativeMcpRelativePath);
     assert.notEqual(statSync(installedNativeMcp).mode & 0o111, 0, "postinstall did not restore native MCP executable mode");
+    const installedAnalytics = path.join(installPrefix, "node_modules", "@rudderhq", "server", "resources", analyticsRelativePath);
+    assert.notEqual(statSync(installedAnalytics).mode & 0o111, 0, "postinstall did not restore analytics collector executable mode");
+    const direct = path.join(path.dirname(installedAnalytics), "..", "bin", analyticsCollectorBinaryName(target));
+    assert.deepEqual(readFileSync(direct), readFileSync(installedAnalytics));
+    assert.notEqual(statSync(direct).mode & 0o111, 0);
   } finally {
     rmSync(fixtureRoot, { recursive: true, force: true });
   }

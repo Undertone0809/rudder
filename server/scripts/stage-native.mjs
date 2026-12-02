@@ -2,6 +2,7 @@ import { spawn } from "node:child_process";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { stageAnalyticsCollectorHostExecutable } from "../resources/postinstall-native-mode.mjs";
 
 const scriptDir = path.dirname(fileURLToPath(import.meta.url));
 const serverRoot = path.resolve(scriptDir, "..");
@@ -56,6 +57,12 @@ export function nativeMcpBinaryName(target) {
   const config = FOUNDATION_TARGETS[target];
   if (!config) throw new Error(`Unsupported native MCP target: ${target}`);
   return `rudder-native${config.extension}`;
+}
+
+export function analyticsCollectorBinaryName(target) {
+  const config = FOUNDATION_TARGETS[target];
+  if (!config) throw new Error(`Unsupported analytics collector target: ${target}`);
+  return `rudder-product-analytics-collector${config.extension}`;
 }
 
 function inspectBinary(buffer, target) {
@@ -149,6 +156,10 @@ export async function stageFoundationArtifacts({ artifactDir, resourcesDir, targ
   const nativeMcpSources = Object.fromEntries(targets.map((target) => [
     target, path.join(artifactDir, target, nativeMcpBinaryName(target)),
   ]));
+  const analyticsCollectorSources = Object.fromEntries(targets.map((target) => [
+    target, path.join(artifactDir, target, analyticsCollectorBinaryName(target)),
+  ]));
+  await validateFoundationArtifacts(analyticsCollectorSources);
   await validateFoundationArtifacts(nativeMcpSources);
   await validateFoundationArtifacts(processHostSources);
   await validateFoundationArtifacts(postgresOwnerSources);
@@ -172,7 +183,9 @@ export async function stageFoundationArtifacts({ artifactDir, resourcesDir, targ
     await publishFoundationArtifact(postgresOwnerSources[target], postgresOwnerPath, target);
     const nativeMcpPath = path.join(resourceRoot, "native", target, nativeMcpBinaryName(target));
     await publishFoundationArtifact(nativeMcpSources[target], nativeMcpPath, target);
-    staged.push({ target, path: destinationPath, migrationPreflightPath, migrationApplyPath, processHostPath, postgresOwnerPath, nativeMcpPath });
+    const analyticsCollectorPath = path.join(resourceRoot, "native", target, analyticsCollectorBinaryName(target));
+    await publishFoundationArtifact(analyticsCollectorSources[target], analyticsCollectorPath, target);
+    staged.push({ target, path: destinationPath, migrationPreflightPath, migrationApplyPath, processHostPath, postgresOwnerPath, nativeMcpPath, analyticsCollectorPath });
   }
   return staged;
 }
@@ -198,13 +211,17 @@ export async function checkPackagedFoundationArtifacts({ resourcesDir, targets =
   const nativeMcpSources = Object.fromEntries(targets.map((target) => [
     target, path.join(resourceRoot, "native", target, nativeMcpBinaryName(target)),
   ]));
+  const analyticsCollectorSources = Object.fromEntries(targets.map((target) => [
+    target, path.join(resourceRoot, "native", target, analyticsCollectorBinaryName(target)),
+  ]));
+  await validateFoundationArtifacts(analyticsCollectorSources, { requireExecutable: true });
   await validateFoundationArtifacts(nativeMcpSources, { requireExecutable: true });
   await validateFoundationArtifacts(processHostSources, { requireExecutable: true });
   await validateFoundationArtifacts(postgresOwnerSources, { requireExecutable: true });
   await validateFoundationArtifacts(sources, { requireExecutable: true });
   await validateFoundationArtifacts(migrationSources, { requireExecutable: true });
   await validateFoundationArtifacts(migrationApplySources, { requireExecutable: true });
-  return targets.map((target) => ({ target, path: sources[target], migrationPreflightPath: migrationSources[target], migrationApplyPath: migrationApplySources[target], processHostPath: processHostSources[target], postgresOwnerPath: postgresOwnerSources[target], nativeMcpPath: nativeMcpSources[target] }));
+  return targets.map((target) => ({ target, path: sources[target], migrationPreflightPath: migrationSources[target], migrationApplyPath: migrationApplySources[target], processHostPath: processHostSources[target], postgresOwnerPath: postgresOwnerSources[target], nativeMcpPath: nativeMcpSources[target], analyticsCollectorPath: analyticsCollectorSources[target] }));
 }
 
 export function resolveCargoFoundationExecutable(output, binaryName = "rudder-server-foundation") {
@@ -247,7 +264,7 @@ function buildCargoFoundation(command, args) {
       if (signal) return reject(new Error(`${command} exited with signal ${signal}`));
       if (code !== 0) return reject(new Error(`${command} exited with code ${code ?? 1}`));
       try {
-      resolve(["rudder-server-foundation", "migration-preflight", "migration-apply", "rudder-process-host", "rudder-postgres-owner", "rudder-native"].map((name) => resolveCargoFoundationExecutable(stdout, name)));
+      resolve(["rudder-server-foundation", "migration-preflight", "migration-apply", "rudder-process-host", "rudder-postgres-owner", "rudder-native", "rudder-product-analytics-collector"].map((name) => resolveCargoFoundationExecutable(stdout, name)));
       } catch (error) {
         reject(error);
       }
@@ -300,6 +317,7 @@ async function main() {
   }
   if (artifactDir) {
     const staged = await stageFoundationArtifacts({ artifactDir: path.resolve(artifactDir), resourcesDir });
+    stageAnalyticsCollectorHostExecutable(resourcesDir);
     console.log(`[server:stage-native] staged ${staged.length} target artifacts under resources/native`);
     return;
   }
@@ -311,15 +329,16 @@ async function main() {
   if (cargoBuildTarget && cargoBuildTarget !== target) {
     throw new Error(`Cannot stage ${cargoBuildTarget} as the current host target ${target}`);
   }
-  const cargoArgs = ["build", "--manifest-path", path.join(nativeRoot, "Cargo.toml"), "-p", "rudder-server-foundation", "--bin", "rudder-server-foundation", "-p", "rudder-migration-service", "--bin", "migration-preflight", "--bin", "migration-apply", "-p", "rudder-process-host", "--bin", "rudder-process-host", "-p", "rudder-postgres-lifecycle", "--bin", "rudder-postgres-owner", "-p", "rudder-native", "--bin", "rudder-native", "--message-format=json-render-diagnostics"];
+  const cargoArgs = ["build", "--manifest-path", path.join(nativeRoot, "Cargo.toml"), "-p", "rudder-server-foundation", "--bin", "rudder-server-foundation", "-p", "rudder-migration-service", "--bin", "migration-preflight", "--bin", "migration-apply", "-p", "rudder-process-host", "--bin", "rudder-process-host", "-p", "rudder-postgres-lifecycle", "--bin", "rudder-postgres-owner", "-p", "rudder-native", "--bin", "rudder-native", "-p", "rudder-product-analytics-collector", "--bin", "rudder-product-analytics-collector", "--message-format=json-render-diagnostics"];
   if (release) cargoArgs.push("--release");
-  const [sourcePath, migrationSourcePath, migrationApplySourcePath, processHostSourcePath, postgresOwnerSourcePath, nativeMcpSourcePath] = await buildCargoFoundation(process.platform === "win32" ? "cargo.exe" : "cargo", cargoArgs);
+  const [sourcePath, migrationSourcePath, migrationApplySourcePath, processHostSourcePath, postgresOwnerSourcePath, nativeMcpSourcePath, analyticsCollectorSourcePath] = await buildCargoFoundation(process.platform === "win32" ? "cargo.exe" : "cargo", cargoArgs);
   await inspectSource(sourcePath, target);
   await inspectSource(migrationSourcePath, target);
   await inspectSource(migrationApplySourcePath, target);
   await inspectSource(processHostSourcePath, target);
   await inspectSource(postgresOwnerSourcePath, target);
   await inspectSource(nativeMcpSourcePath, target);
+  await inspectSource(analyticsCollectorSourcePath, target);
   const destinationPath = path.join(resourcesDir, "native", target, binaryName);
   await publishFoundationArtifact(sourcePath, destinationPath, target);
   await publishFoundationArtifact(migrationSourcePath, path.join(resourcesDir, "native", target, migrationPreflightBinaryName(target)), target);
@@ -327,7 +346,9 @@ async function main() {
   await publishFoundationArtifact(processHostSourcePath, path.join(resourcesDir, "native", target, processHostBinaryName(target)), target);
   await publishFoundationArtifact(postgresOwnerSourcePath, path.join(resourcesDir, "native", target, postgresOwnerBinaryName(target)), target);
   await publishFoundationArtifact(nativeMcpSourcePath, path.join(resourcesDir, "native", target, nativeMcpBinaryName(target)), target);
-  console.log(`[server:stage-native] staged ${target}/${binaryName}, migration-preflight, migration-apply, rudder-process-host, rudder-postgres-owner, and rudder-native`);
+  await publishFoundationArtifact(analyticsCollectorSourcePath, path.join(resourcesDir, "native", target, analyticsCollectorBinaryName(target)), target);
+  stageAnalyticsCollectorHostExecutable(resourcesDir);
+  console.log(`[server:stage-native] staged ${target} server binaries and analytics collector`);
 }
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {

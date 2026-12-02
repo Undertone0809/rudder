@@ -1,6 +1,6 @@
 # Product analytics collector deployment
 
-This package runs the telemetry collector as a separate service and database.
+The Rust telemetry collector runs as a separate service with its own database.
 It is intentionally separate from the Rudder app database and from Identity.
 The compose file is a deployment template and local integration harness; it is
 not production authorization or evidence of a deployed `telemetry.rudderhq.dev`.
@@ -15,8 +15,11 @@ private database:
 - `rudder_analytics_rollup`: SELECT raw events and maintain rollups/retention;
 - `rudder_analytics_reader`: SELECT aggregate-only report tables.
 
-The compose migration step applies only the three telemetry migrations in this
-deployment (`0140` through `0142`); it never bootstraps the application schema.
+The one-shot Compose migration job runs the same Rust binary with `--migrate`.
+It preserves the three existing collector migration tags (`0140` through `0142`)
+and appends the collector-only capability and first-observed-event migrations.
+It applies changes and updates grants in one serialized transaction. The
+collector-only migration ledger lives in `rudder_analytics`.
 The collector, rollup, and report connections are separate. The report route
 reads installation daily rollups and thresholded aggregates only, while raw
 events remain behind the maintenance role.
@@ -39,6 +42,13 @@ docker compose --env-file deploy/product-analytics/.env \
   -f deploy/product-analytics/docker-compose.yml up --build
 curl http://127.0.0.1:4318/healthz
 ```
+
+For a source checkout, `pnpm collector:dev` builds and watches the Rust sources.
+The `@rudderhq/server` package supplies the native executable for supported
+hosts. Its `collector:start` script invokes the host executable staged during
+installation. To migrate or retrieve a report with the installed executable,
+use `collector:start --migrate` or `collector:start --report` with the same
+connection or report environment variables described here.
 
 The compose stack only proves that the image, migrations, role boundary, and
 liveness route can be started with a real PostgreSQL. It does not prove a
@@ -82,5 +92,7 @@ window, timezone, freshness, threshold, and coverage alongside the values.
    versions. Keep local facts and migrations intact; do not delete the
    workspace database or force-push the release.
 
-Production remains `Operational Rollout Pending` until these external checks
-have terminal evidence.
+The source cutover retires the Node collector commands. A deployment running
+an older image keeps that image until an authorized rollout applies the Rust
+migrations and replaces the collector. Production remains `Operational Rollout
+Pending` until these external checks have terminal evidence.

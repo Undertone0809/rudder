@@ -1,0 +1,15 @@
+*
+!native/
+!native/Cargo.toml
+!native/Cargo.lock
+!native/crates/
+!native/crates/**
+!native/bins/
+!native/bins/**
+!packages/
+!packages/db/
+!packages/db/src/
+!packages/db/src/migrations/
+!packages/db/src/migrations/0140_faulty_kitty_pryde.sql
+!packages/db/src/migrations/0141_product_analytics_revision_origin.sql
+!packages/db/src/migrations/0142_product_analytics_quality_counters.sql

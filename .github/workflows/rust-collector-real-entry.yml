@@ -1,0 +1,41 @@
+name: Rust analytics collector image
+
+on:
+  pull_request:
+    paths:
+      - .github/workflows/rust-collector-real-entry.yml
+      - deploy/product-analytics/**
+      - native/bins/rudder-product-analytics-collector/**
+      - native/crates/product-analytics-collector-core/**
+      - native/Cargo.toml
+      - native/Cargo.lock
+
+permissions:
+  contents: read
+
+jobs:
+  compose:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      COMPOSE_PROJECT_NAME: rudder-collector-fixture-${{ github.run_id }}
+      COMPOSE_FILE: deploy/product-analytics/docker-compose.yml
+      IDENTITY_TELEMETRY_PUBLIC_KEY: AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=
+    steps:
+      - uses: actions/checkout@v6
+      - name: Build and start collector and PostgreSQL
+        run: docker compose --env-file deploy/product-analytics/.env.example up --build --detach
+      - name: Verify the deployed collector entry point
+        run: |
+          set -euo pipefail
+          collector=(docker compose --env-file deploy/product-analytics/.env.example)
+          curl --retry 20 --retry-connrefused --retry-delay 1 --fail --silent --show-error \
+            http://127.0.0.1:4318/healthz | jq -e '. == {"ok":true,"service":"product-analytics-collector","schema":"rudder_analytics"}'
+          "${collector[@]}" exec -T telemetry-collector rudder-product-analytics-collector --version
+          test "$(curl --silent --output /dev/null --write-out '%{http_code}' http://127.0.0.1:4318/api/analytics/v1/report)" = 401
+      - name: Read fixture logs and stop its services
+        if: always()
+        run: |
+          collector=(docker compose --env-file deploy/product-analytics/.env.example)
+          "${collector[@]}" logs --no-color
+          "${collector[@]}" down --volumes

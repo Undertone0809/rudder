@@ -2995,6 +2995,40 @@ dependencies = [
 ]
 
 [[package]]
+name = "rudder-product-analytics-collector"
+version = "0.7.25"
+dependencies = [
+ "base64 0.22.1",
+ "reqwest",
+ "ring",
+ "rudder-product-analytics-collector-core",
+ "serde_json",
+ "sha2 0.10.9",
+ "sqlx",
+ "tempfile",
+ "time",
+ "tokio",
+ "tracing-subscriber",
+]
+
+[[package]]
+name = "rudder-product-analytics-collector-core"
+version = "0.7.25"
+dependencies = [
+ "actix-web",
+ "base64 0.22.1",
+ "ring",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "sqlx",
+ "thiserror 2.0.21",
+ "time",
+ "tokio",
+ "tracing",
+]
+
+[[package]]
 name = "rudder-project-goal-link-core"
 version = "0.7.25"
 dependencies = [
