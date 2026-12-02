@@ -57,7 +57,7 @@
         "packages/identity-db/src"
       ],
       "source_files": 284,
-      "structural_surfaces": 3723
+      "structural_surfaces": 3720
     },
     {
       "id": "schema_and_migration_apply",
@@ -6440,7 +6440,7 @@
     },
     {
       "path": "server/src/services/messenger.ts",
-      "sha256": "3f972025737c50255b67490e61b855720080baa7ce95711ad5803282ddfa0c50",
+      "sha256": "81a041ee4d6a89593fdccc9bc02b0f72a14a3f1ddc712352266a1c13b841e164",
       "families": [
         "database_queries_and_writers",
         "server_lifecycle_and_workers"
@@ -8887,8 +8887,8 @@
   },
   "structural_surface_counts": {
     "cli_command_candidate": 189,
-    "database_call_candidate": 2586,
-    "database_write_candidate": 1137,
+    "database_call_candidate": 2584,
+    "database_write_candidate": 1136,
     "http_route": 526,
     "http_server_construction": 6,
     "listener_start": 5,
@@ -45957,18 +45957,7 @@
       "type": "database_call_candidate",
       "family": "database_queries_and_writers",
       "source": "server/src/services/messenger.ts",
-      "line": 3055,
-      "signature": "server/src/services/messenger.ts|db-call|db|insert|messengerThreadUserStates",
-      "receiver": "db",
-      "method": "insert",
-      "target": "messengerThreadUserStates",
-      "certainty": "structural_candidate_requires_semantic_review"
-    },
-    {
-      "type": "database_call_candidate",
-      "family": "database_queries_and_writers",
-      "source": "server/src/services/messenger.ts",
-      "line": 3154,
+      "line": 3047,
       "signature": "server/src/services/messenger.ts|db-call|db|insert|messengerThreadUserStates",
       "receiver": "db",
       "method": "insert",
@@ -46056,17 +46045,6 @@
       "type": "database_call_candidate",
       "family": "database_queries_and_writers",
       "source": "server/src/services/messenger.ts",
-      "line": 3027,
-      "signature": "server/src/services/messenger.ts|db-call|db|select|",
-      "receiver": "db",
-      "method": "select",
-      "target": "",
-      "certainty": "structural_candidate_requires_semantic_review"
-    },
-    {
-      "type": "database_call_candidate",
-      "family": "database_queries_and_writers",
-      "source": "server/src/services/messenger.ts",
       "line": 2411,
       "signature": "server/src/services/messenger.ts|db-call|db|select|{ approvalId: approvalComments.approvalId, body: approvalComments.body, createdAt: approvalComments.createdAt, }",
       "receiver": "db",
@@ -46144,7 +46122,7 @@
       "type": "database_call_candidate",
       "family": "database_queries_and_writers",
       "source": "server/src/services/messenger.ts",
-      "line": 3101,
+      "line": 3093,
       "signature": "server/src/services/messenger.ts|db-call|db|select|{ id: issues.id }",
       "receiver": "db",
       "method": "select",
@@ -46562,18 +46540,7 @@
       "type": "database_write_candidate",
       "family": "database_queries_and_writers",
       "source": "server/src/services/messenger.ts",
-      "line": 3055,
-      "signature": "server/src/services/messenger.ts|db-write-candidate|db|insert|messengerThreadUserStates",
-      "receiver": "db",
-      "method": "insert",
-      "target": "messengerThreadUserStates",
-      "certainty": "structural_candidate_requires_semantic_review"
-    },
-    {
-      "type": "database_write_candidate",
-      "family": "database_queries_and_writers",
-      "source": "server/src/services/messenger.ts",
-      "line": 3154,
+      "line": 3047,
       "signature": "server/src/services/messenger.ts|db-write-candidate|db|insert|messengerThreadUserStates",
       "receiver": "db",
       "method": "insert",
@@ -58996,17 +58963,18 @@
   },
   "reviewed_node_changes": [
     {
-      "path": "server/src/services/execution-workspaces.ts",
+      "path": "server/src/services/messenger.ts",
       "change_kind": "modified_node_compatibility",
       "node_role": "compatibility_adapter",
-      "base_sha256": "c5d7fcd4d4c2fee10a14316634ef45b59087eb710eafdefd00e0d28eade63a92",
-      "head_sha256": "85344445e4ad9bbf6122d5b05e5504c828f635af9b71214b6a98c3b84d060fb6",
-      "rust_authority": "native/crates/d1-persistence/src/run_workspace_reads.rs owns the list query for both public aliases, directly or through the signed private Foundation reader.",
-      "compatibility_boundary": "This change removes only the unused Node list operation. The remaining Node getById, create and update operations still serve issue, heartbeat and workspace lifecycle callers.",
-      "retirement_criterion": "The list operation is retired in this change. Retire each remaining Node operation when its last issue, heartbeat or workspace lifecycle caller uses Rust.",
+      "rust_authority": "native/crates/server-foundation/src/messenger_state/threads.rs",
+      "scope": "Delete the unused Messenger pin writer and its pin-only state reader from the Node service.",
+      "compatibility_boundary": "The existing public Messenger thread user-state route delegates pinning to Rust in both ingress modes. Separate Chat user-state and active Messenger queries retain their existing callers.",
+      "retirement_criterion": "The legacy Messenger pin writer and reader are removed in this change. Remaining Messenger service paths retire when their supported callers use the corresponding Rust operations.",
       "reviewer": "/root/ledger_review",
-      "review_reference": "Workspace list source-stage review 2026-12-03, SHA-256 05b8dc589ff3a0b12725e06682f47e5a8e979eecd05171b46ace5d1894922e5a.",
-      "review_status": "reviewed"
+      "review_reference": "Independent stage acceptance for Messenger service SHA-256 81a041ee4d6a89593fdccc9bc02b0f72a14a3f1ddc712352266a1c13b841e164 and integration test SHA-256 ef0114e1aa3a716e69b15481dd77a3a6153c2d7ecd68fc2972834ac5991490e0, frozen together in 1019c58fcc0dfdba1dfdb314d5e7f30b2b42cb6d.",
+      "review_status": "reviewed",
+      "base_sha256": "3f972025737c50255b67490e61b855720080baa7ce95711ad5803282ddfa0c50",
+      "head_sha256": "81a041ee4d6a89593fdccc9bc02b0f72a14a3f1ddc712352266a1c13b841e164"
     }
   ],
   "reviewed_legacy_fence_changes": [],
