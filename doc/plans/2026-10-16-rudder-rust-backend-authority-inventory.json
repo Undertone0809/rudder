@@ -58400,22 +58400,7 @@
     "excluded_retained_electron_shell_source_files": 116,
     "reason": "Unknown/unclassified Node surfaces or any remaining backend Node source block a full Rust-backend completion claim. Electron shell source is inventoried as an explicit retained exception. Structural inventory is not semantic acceptance."
   },
-  "reviewed_node_changes": [
-    {
-      "path": "server/src/services/messenger-saved-views.ts",
-      "change_kind": "modified_node_compatibility",
-      "node_role": "compatibility_adapter",
-      "rust_authority": "native/crates/server-foundation/src/messenger_state/saved_views.rs",
-      "scope": "Delete the unused Node Saved Views list, get, keep, update, reorder and remove methods and their private identity helpers.",
-      "compatibility_boundary": "Public Saved Views requests in both ingress modes use the Rust messenger_state saved_views, keep and store modules. Shared advisory locks and group cleanup still serve Node Chat, Issue, onboarding, groups and legacy operator recovery.",
-      "retirement_criterion": "The Node Saved Views business implementation is removed. Retire the remaining placement helpers when their production callers move to Rust.",
-      "reviewer": "/root/ledger_review",
-      "review_reference": "Independent stage acceptance on 2026-12-03 for the service and transaction/HTTP tests at 4b305671ae851a214619076d260a4097fe31830d, tree bd0b6c4a64514aae071188dd634f45f09b085598. Seven canonical keys and released fingerprints, scoped mutations, timestamps and audit contracts were verified.",
-      "review_status": "reviewed",
-      "base_sha256": "8f42d564f6e5fd63e1a2d0076c2511b2b79f73043f3276d7b53b6202cd060203",
-      "head_sha256": "5779d8d105d4181756dd18c732cd5898accf18e42de6a9ecd2c891b98f74597a"
-    }
-  ],
+  "reviewed_node_changes": [],
   "reviewed_legacy_fence_changes": [],
   "reviewed_transport_admissions": [
     {
