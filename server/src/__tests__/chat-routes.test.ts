@@ -114,9 +114,9 @@ const mockCompanyService = vi.hoisted(() => ({
   getById: vi.fn(),
 }));
 
+const mockApprovalRead = vi.hoisted(() => vi.fn());
 const mockIssueService = vi.hoisted(() => ({
   getById: vi.fn(),
-  listLabels: vi.fn(),
 }));
 
 const mockProjectService = vi.hoisted(() => ({
@@ -418,7 +418,7 @@ function createApp(
   });
   app.use(
     "/api",
-    chatRoutes({} as any, mockStorage as any, runtime, registerNetworkWaitingRunHandler, rustFoundationBridge),
+    chatRoutes({} as any, mockStorage as any, runtime, registerNetworkWaitingRunHandler, { approvalRead: mockApprovalRead, ...rustFoundationBridge }),
   );
   app.use(errorHandler);
   return app;
@@ -556,7 +556,7 @@ describe("chat routes", { retry: 2 }, () => {
       },
       secretMaterial: null,
     });
-    mockIssueService.listLabels.mockResolvedValue([]);
+    mockApprovalRead.mockResolvedValue({ status: 200, contentType: "application/json", body: Buffer.from("[]") });
     mockOperatorProfileService.get.mockResolvedValue({
       nickname: "Zee",
       moreAboutYou: "Prefers concise answers",
@@ -1727,7 +1727,9 @@ describe("chat routes", { retry: 2 }, () => {
     expect(mockChatService.createWithInitialMessage).not.toHaveBeenCalled();
   });
 
-  it("atomically accepts a first turn and includes the conversation in the stream ack", async () => {
+  it("accepts the first turn and loads the organization's Rust label catalog", async () => {
+    const catalog = [{ id: "10000000-0000-4000-8000-000000000002", name: "Operations" }];
+    mockApprovalRead.mockResolvedValueOnce({ status: 200, contentType: "application/json", body: Buffer.from(JSON.stringify(catalog)) });
     const conversation = createConversation({
       title: "Start atomically",
       modelOverride: "gpt-5.6-terra",
@@ -1778,6 +1780,12 @@ describe("chat routes", { retry: 2 }, () => {
       conversation: expect.objectContaining({ id: "chat-1" }),
       userMessage: expect.objectContaining({ id: "message-user", body: "Start atomically" }),
     }));
+    expect(mockApprovalRead).toHaveBeenCalledWith(
+      expect.objectContaining({ type: "none" }), "organization-1", { operation: "internal-label-catalog" },
+    );
+    expect(mockChatAssistantService.streamChatAssistantReply).toHaveBeenCalledWith(
+      expect.objectContaining({ issueLabels: catalog }),
+    );
     expect(mockChatService.createWithInitialMessage).toHaveBeenCalledTimes(1);
     expect(mockChatService.createWithInitialMessage).toHaveBeenCalledWith(
       "organization-1",
@@ -5011,7 +5019,16 @@ describe("chat routes", { retry: 2 }, () => {
     expect(res.body.messages).toHaveLength(2);
   });
 
-  it("still auto-creates non-plan issue proposals when auto-create mode is enabled", async () => {
+  it.each([0, 5])("respects the label selection gate in auto-create mode with %i catalog labels", async (labelCount) => {
+    const labels = Array.from({ length: labelCount }, (_, index) => ({
+      id: `10000000-0000-4000-8000-${String(index + 1).padStart(12, "0")}`,
+      name: `Label ${index + 1}`,
+    }));
+    mockApprovalRead.mockResolvedValue({
+      status: 200,
+      contentType: "application/json",
+      body: Buffer.from(JSON.stringify(labels)),
+    });
     const conversation = createConversation({ issueCreationMode: "auto_create" });
     const userMessage = createMessage("message-user", "user", "message", "Create the issue directly");
     const proposalMessage = {
@@ -5046,6 +5063,20 @@ describe("chat routes", { retry: 2 }, () => {
     mockChatService.addMessage.mockResolvedValueOnce(proposalMessage);
     mockChatService.addMessage.mockResolvedValueOnce(systemMessage);
     mockChatService.convertToIssue.mockResolvedValue(issue);
+    mockChatService.createProposalApproval.mockResolvedValue({
+      id: "approval-1",
+      orgId: "organization-1",
+      type: "chat_issue_creation",
+      status: "pending",
+      payload: {},
+      requestedByAgentId: null,
+      requestedByUserId: "user-1",
+      decisionNote: null,
+      decidedByUserId: null,
+      decidedAt: null,
+      createdAt: new Date("2026-03-26T08:01:00.000Z"),
+      updatedAt: new Date("2026-03-26T08:01:00.000Z"),
+    });
     mockChatAssistantService.streamChatAssistantReply.mockResolvedValue({
       outcome: "completed",
       partialBody: "This should become an issue.",
@@ -5063,6 +5094,16 @@ describe("chat routes", { retry: 2 }, () => {
       .send({ body: "Create the issue directly" });
 
     expect(res.status).toBe(201);
+    if (labelCount === 5) {
+      expect(mockChatService.convertToIssue).not.toHaveBeenCalled();
+      expect(mockChatService.createProposalApproval).toHaveBeenCalledWith(
+        "organization-1",
+        expect.objectContaining({ type: "chat_issue_creation" }),
+      );
+      expect(res.body.messages).toHaveLength(2);
+      return;
+    }
+
     expect(mockChatService.createProposalApproval).not.toHaveBeenCalled();
     expect(mockChatService.convertToIssue).toHaveBeenCalledWith("chat-1", {
       actorUserId: "user-1",

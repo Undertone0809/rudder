@@ -47,6 +47,7 @@ import { logger } from "../middleware/logger.js";
 import { getStorageService } from "../storage/index.js";
 import type { StorageService } from "../storage/types.js";
 import { logActivity } from "./activity-log.js";
+import { readLabelCatalog } from "./approval-read-bridge.js";
 import {
   assertTimeZone,
   LIVE_HEARTBEAT_RUN_STATUSES,
@@ -70,10 +71,10 @@ import { secretService } from "./secrets.js";
 
 type Actor = { agentId?: string | null; userId?: string | null };
 type AutomationRow = typeof automations.$inferSelect;
-type ChatAssistantService = ReturnType<typeof chatAssistantService>;
 type AutomationServiceDeps = {
   heartbeat?: IssueAssignmentWakeupDeps;
-  chatAssistant?: Pick<ChatAssistantService, "enrichConversation" | "streamChatAssistantReply">;
+  chatAssistant?: Pick<ReturnType<typeof chatAssistantService>, "enrichConversation" | "streamChatAssistantReply">;
+  labelCatalogBridge?: Parameters<typeof readLabelCatalog>[0];
   storage?: StorageService;
   autoStartChatOutputRuns?: boolean;
 };
@@ -108,7 +109,6 @@ export function automationService(db: Db, deps: AutomationServiceDeps = {}) {
   const assistantSvc = deps.chatAssistant ?? chatAssistantService(db, storageSvc ?? undefined);
   const secretsSvc = secretService(db);
   const heartbeat = deps.heartbeat ?? heartbeatService(db);
-  const autoStartChatOutputRuns = deps.autoStartChatOutputRuns ?? true;
 
   async function getAutomationById(id: string) {
     return db
@@ -587,7 +587,7 @@ export function automationService(db: Db, deps: AutomationServiceDeps = {}) {
     if (!conversation) throw notFound("Automation chat conversation not found");
     const enriched = await assistantSvc.enrichConversation(conversation as ChatConversation);
     const messages = (await chatSvc.listMessages(conversationId)).filter((message) => !message.supersededAt) as ChatMessage[];
-    const issueLabels = await issueSvc.listLabels(conversation.orgId);
+    const issueLabels = await readLabelCatalog(deps.labelCatalogBridge, conversation.orgId);
     return {
       conversation: enriched as ChatConversation,
       messages,
@@ -1545,7 +1545,7 @@ export function automationService(db: Db, deps: AutomationServiceDeps = {}) {
 
     await notifyAutomationIssueCreated({ automation: input.automation, run });
 
-    if (autoStartChatOutputRuns && input.automation.outputMode === "chat_output" && run.status === "running") {
+    if (deps.autoStartChatOutputRuns !== false && input.automation.outputMode === "chat_output" && run.status === "running") {
       void executeChatOutputAutomationRun(run.id).catch((err) => {
         logger.warn({ err, automationId: input.automation.id, runId: run.id }, "automation chat output worker failed");
       });

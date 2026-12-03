@@ -1,17 +1,25 @@
 import { approvals, issues, type Db } from "@rudderhq/db";
+import type { IssueLabel } from "@rudderhq/shared";
 import { eq, sql } from "drizzle-orm";
 import type { Response } from "express";
 import { randomUUID } from "node:crypto";
+import { z } from "zod";
+import { HttpError } from "../errors.js";
 import {
   createRustActorEnvelope, RustFoundationBridgeError,
   type RustFoundationActor, type RustFoundationBridge, type RustFoundationResponse,
 } from "./rust-foundation-bridge.js";
 
-export type ApprovalReadInput = (
+type PublicApprovalReadInput = (
   | { operation: "list"; status?: string }
   | { operation: "detail" | "issues" | "issue-approvals"; targetId: string }
   | { operation: "labels" }
 ) & { legacyDateTimezone?: string };
+
+export type ApprovalReadInput = PublicApprovalReadInput | { operation: "internal-label-catalog" };
+export type LabelCatalogEntry = Pick<IssueLabel, "id" | "name">;
+
+const labelCatalogEntries = z.array(z.object({ id: z.string(), name: z.string() }));
 
 /** Match the legacy postgres-js text binding after Express's simple parser. */
 export function approvalStatusQuery(value: unknown): string | undefined {
@@ -33,11 +41,13 @@ export async function requestApprovalRead(
   orgId: string,
   input: ApprovalReadInput,
 ): Promise<RustFoundationResponse> {
-  const path = `/internal/orgs/${encodeURIComponent(orgId)}/approval-reads`;
-  const body = Buffer.from(JSON.stringify(input));
+  const internalCatalog = input.operation === "internal-label-catalog";
+  const resource = internalCatalog ? "label-catalog" : "approval-reads";
+  const path = `/internal/orgs/${encodeURIComponent(orgId)}/${resource}`;
+  const body = Buffer.from(JSON.stringify(internalCatalog ? { operation: "labels" } : input));
   const requestId = randomUUID();
   const envelope = createRustActorEnvelope({ actor, organizationId: orgId, method: "POST", path,
-    action: "approval.read", body, secret, requestId });
+    action: internalCatalog ? "label_catalog.read" : "approval.read", body, secret, requestId, allowAnonymous: internalCatalog });
   try {
     const response = await fetch(`${baseUrl}${path}`, {
       method: "POST",
@@ -51,13 +61,26 @@ export async function requestApprovalRead(
   }
 }
 
+export async function readLabelCatalog(
+  bridge: Pick<RustFoundationBridge, "approvalRead"> | undefined,
+  orgId: string,
+): Promise<LabelCatalogEntry[]> {
+  try {
+    const response = await bridge?.approvalRead?.({ type: "none", source: "none" }, orgId, { operation: "internal-label-catalog" });
+    if (response?.status === 200) return labelCatalogEntries.parse(JSON.parse(response.body.toString("utf8")));
+  } catch {
+    // Unavailable or malformed native replies cannot substitute for the organization's label catalog.
+  }
+  throw new HttpError(503, "Rust label catalog is unavailable");
+}
+
 /** Selected GETs never fall back to Node projection or mutation ownership. */
 export async function sendApprovalRead(
   res: Response,
   bridge: RustFoundationBridge | undefined,
   actor: RustFoundationActor,
   orgId: string,
-  input: ApprovalReadInput,
+  input: PublicApprovalReadInput,
   db: Db,
 ): Promise<void> {
   if (!bridge?.approvalRead) {

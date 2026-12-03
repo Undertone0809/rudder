@@ -5,7 +5,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { errorHandler } from "../middleware/error-handler.js";
 import { approvalRoutes } from "../routes/approvals.js";
 import { issueRoutes } from "../routes/issues.js";
-import { requestApprovalRead } from "../services/approval-read-bridge.js";
+import { readLabelCatalog, requestApprovalRead } from "../services/approval-read-bridge.js";
 import type { RustFoundationBridge } from "../services/rust-foundation-bridge.js";
 import type { StorageService } from "../storage/types.js";
 const { identity } = vi.hoisted(() => ({ identity: vi.fn() }));
@@ -80,6 +80,58 @@ describe("Approval read public dispatch", () => {
         }
         finally {
             fetch.mockRestore();
+        }
+    });
+});
+
+describe("Internal Label catalog transport", () => {
+    it("binds the trusted catalog read to its organization, private action, and Labels body", async () => {
+        const fetch = vi.spyOn(globalThis, "fetch").mockResolvedValue(new Response(
+            JSON.stringify([{ id: ID, name: "Operations", color: "#112233" }]),
+            { status: 200 },
+        ));
+        const bridge = {
+            approvalRead: (actor, orgId, input) =>
+                requestApprovalRead("http://127.0.0.1:1", "synthetic-key", 1000, actor, orgId, input),
+        } satisfies Pick<RustFoundationBridge, "approvalRead">;
+        try {
+            await expect(readLabelCatalog(bridge, ORG)).resolves.toEqual([{ id: ID, name: "Operations" }]);
+            const [url, options] = fetch.mock.calls[0]!;
+            const envelope = JSON.parse((options!.headers as Record<string, string>)["x-rudder-actor-envelope"]!);
+            const path = `/internal/orgs/${ORG}/label-catalog`;
+            expect(url).toBe(`http://127.0.0.1:1${path}`);
+            expect(envelope).toMatchObject({
+                actor: { kind: "anonymous", id: "anonymous" },
+                organizationId: ORG,
+                method: "POST",
+                path,
+                action: "label_catalog.read",
+            });
+            expect(Buffer.from(options!.body as Uint8Array).toString()).toBe('{"operation":"labels"}');
+
+            await expect(bridge.approvalRead({ type: "none", source: "none" }, ORG, { operation: "labels" }))
+                .rejects.toThrow("Rust bridge requires an authenticated actor");
+            expect(fetch).toHaveBeenCalledTimes(1);
+        } finally {
+            fetch.mockRestore();
+        }
+    });
+
+    it("keeps a genuine empty catalog distinct from an unavailable or invalid native response", async () => {
+        const response = (status: number, body: string) => ({
+            status, body: Buffer.from(body), contentType: "application/json",
+        });
+        const approvalRead = vi.fn()
+            .mockResolvedValueOnce(response(200, "[]"))
+            .mockResolvedValueOnce(response(503, "[]"))
+            .mockResolvedValueOnce(response(200, '[{"id":"invalid"}]'))
+            .mockRejectedValueOnce(new Error("backend transport detail"));
+        const bridge = { approvalRead };
+        await expect(readLabelCatalog(bridge, ORG)).resolves.toEqual([]);
+        for (const candidate of [bridge, bridge, bridge, undefined]) {
+            await expect(readLabelCatalog(candidate, ORG)).rejects.toMatchObject({
+                status: 503, message: "Rust label catalog is unavailable",
+            });
         }
     });
 });

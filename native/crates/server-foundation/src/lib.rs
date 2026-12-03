@@ -1427,7 +1427,9 @@ impl AppState {
                         && request.path() == "/internal/agent-core")
                     || (org_id == "run-workspace-ordinary-update"
                         && action == "run_workspace.ordinary_update"
-                        && request.path() == "/internal/run-workspace-ordinary-update"))
+                        && request.path() == "/internal/run-workspace-ordinary-update")
+                    || (action == approval_reads::LABEL_CATALOG_ACTION
+                        && approval_reads::matches_label_catalog_path(request.path(), org_id)))
                 && request.method() == actix_web::http::Method::POST)
         {
             return Err(ActorEnvelopeVerificationError::Invalid);
@@ -3094,6 +3096,10 @@ impl ServerRuntime {
                 .route(
                     "/internal/orgs/{org_id}/approval-reads",
                     web::post().to(approval_reads::approval_reads),
+                )
+                .route(
+                    approval_reads::LABEL_CATALOG_PATH,
+                    web::post().to(approval_reads::label_catalog),
                 )
                 .route(
                     "/internal/orgs/{org_id}/overview-reads",

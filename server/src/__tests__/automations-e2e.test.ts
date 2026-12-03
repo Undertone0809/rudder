@@ -14,6 +14,7 @@ import {
   heartbeatRuns,
   instanceSettings,
   issues,
+  labels,
   organizationMemberships,
   organizations,
   principalPermissionGrants,
@@ -36,6 +37,8 @@ import { accessService } from "../services/access.js";
 import { issueService } from "../services/issues.js";
 import { createRustFoundationBridge, type RustFoundationBridge } from "../services/rust-foundation-bridge.js";
 
+const observeCatalog = vi.fn();
+
 function mockServicesIndex() {
   vi.doMock("../services/index.js", async () => {
     const actual = await vi.importActual<typeof import("../services/index.js")>("../services/index.js");
@@ -45,8 +48,10 @@ function mockServicesIndex() {
 
     return {
       ...actual,
-      automationService: (db: any) =>
-        actual.automationService(db, {
+      automationService: (...args: Parameters<typeof actual.automationService>) => {
+        const [db, deps] = args;
+        return actual.automationService(db, {
+          ...deps,
           heartbeat: {
             wakeup: async (agentId: string, wakeupOpts: any) => {
               const issueId =
@@ -96,6 +101,7 @@ function mockServicesIndex() {
               },
             }),
             streamChatAssistantReply: async (input: any) => {
+              observeCatalog(input.issueLabels);
               await input.onTranscriptEntry?.({ type: "message", message: "Generated result" });
               await input.onAssistantDelta?.("Final result ");
               await input.onAssistantDelta?.("ready for follow-up.");
@@ -111,7 +117,8 @@ function mockServicesIndex() {
               };
             },
           },
-        }),
+        });
+      },
     };
   });
 }
@@ -212,11 +219,13 @@ describe("automation routes end-to-end", { timeout: 20_000 }, () => {
   let db!: ReturnType<typeof createDb>;
   let instance: EmbeddedPostgresInstance | null = null;
   let dataDir = "";
+  let databaseUrl: string;
   let rustBridge: RustFoundationBridge | undefined;
 
   beforeAll(async () => {
     const started = await startTempDatabase();
-    db = createDb(started.connectionString);
+    databaseUrl = started.connectionString;
+    db = createDb(databaseUrl);
     instance = started.instance;
     dataDir = started.dataDir;
     rustBridge = createRustFoundationBridge({
@@ -234,6 +243,7 @@ describe("automation routes end-to-end", { timeout: 20_000 }, () => {
       server.close((error) => error ? reject(error) : resolve());
     })));
     activeServers.clear();
+    observeCatalog.mockClear();
     vi.doUnmock("../services/index.js");
     vi.resetModules();
     await db.delete(activityLog);
@@ -281,7 +291,7 @@ describe("automation routes end-to-end", { timeout: 20_000 }, () => {
       next();
     });
     app.use("/api", automationRoutes(db, rustBridge));
-    app.use("/api", chatRoutes(db, {} as any));
+    app.use("/api", chatRoutes(db, {} as any, undefined, undefined, rustBridge));
     app.use(errorHandler);
     const server = app.listen(0, "127.0.0.1");
     activeServers.add(server);
@@ -584,6 +594,12 @@ describe("automation routes end-to-end", { timeout: 20_000 }, () => {
 
   it("creates a chat-output automation result chat and publishes the final output", async () => {
     const { orgId, agentId, projectId, userId } = await seedFixture();
+    const foreign = await seedFixture();
+    const id = randomUUID();
+    await db.insert(labels).values([
+      { orgId, id, name: "Operations", color: "#0088cc" },
+      { orgId: foreign.orgId, name: "Other organization's label", color: "#0088cc" },
+    ]);
     const app = await createApp({
       type: "board",
       userId,
@@ -636,6 +652,8 @@ describe("automation routes end-to-end", { timeout: 20_000 }, () => {
       return run?.status === "completed" ? run : null;
     });
 
+    expect(observeCatalog).toHaveBeenCalledExactlyOnceWith([{ id, name: "Operations" }]);
+
     const automationIssues = await db
       .select()
       .from(issues)
@@ -668,5 +686,37 @@ describe("automation routes end-to-end", { timeout: 20_000 }, () => {
         status: "completed",
       },
     });
+
+    const triggerRes = await request(app)
+      .post(`/api/automations/${createRes.body.id}/triggers`)
+      .send({ kind: "schedule", cronExpression: "0 * * * *", timezone: "UTC" });
+    expect(triggerRes.status).toBe(201);
+    const { createRudderApp } = await import("../app.js");
+    const { automationService } = await import("../services/index.js");
+    const scheduledApp = await createRudderApp(db, {
+      uiMode: "none",
+      serverPort: (app.address() as net.AddressInfo).port,
+      storageService: {} as never,
+      deploymentMode: "local_trusted",
+      deploymentExposure: "private",
+      bindHost: "127.0.0.1",
+      allowedHostnames: [],
+      authReady: true,
+      companyDeletionEnabled: false,
+      databaseUrl,
+      rustFoundationActorEnvelopeKey: "synthetic-scheduler-catalog-key",
+    });
+    try {
+      const scheduler = automationService(db, { labelCatalogBridge: scheduledApp.labelCatalogBridge });
+      await expect(scheduler.tickScheduledTriggers(new Date(triggerRes.body.trigger.nextRunAt))).resolves.toEqual({ triggered: 1 });
+      const scheduled = await waitFor(async () => {
+        const [run] = await db.select().from(automationRuns).where(eq(automationRuns.triggerId, triggerRes.body.trigger.id));
+        return run?.status === "completed" ? run : null;
+      });
+      expect(scheduled.source).toBe("schedule");
+      expect(observeCatalog).toHaveBeenNthCalledWith(2, [{ id, name: "Operations" }]);
+    } finally {
+      await scheduledApp.close();
+    }
   }, 20_000);
 });

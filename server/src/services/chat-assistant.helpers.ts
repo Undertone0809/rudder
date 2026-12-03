@@ -143,7 +143,7 @@ export interface GenerateChatAssistantReplyInput {
   conversation: ChatConversation;
   messages: ChatMessage[];
   contextLinks: ChatContextLink[];
-  issueLabels?: IssueLabel[] | null;
+  issueLabels?: Pick<IssueLabel, "id" | "name">[] | null;
   operatorProfile?: OperatorProfileSettings | null;
   agentIdSnapshot?: string | null;
   modelSnapshot?: string | null;
@@ -499,7 +499,7 @@ export function buildSelectedGoalPromptSection(contextLinks: ChatContextLink[]) 
   return lines.join("\n");
 }
 
-export function buildIssueLabelsPromptSection(labels: IssueLabel[] | null | undefined) {
+export function buildIssueLabelsPromptSection(labels: Pick<IssueLabel, "id" | "name">[] | null | undefined) {
   if (!labels || labels.length === 0) return null;
   const lines = [
     "Organization issue labels:",

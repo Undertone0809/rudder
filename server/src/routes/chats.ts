@@ -32,6 +32,7 @@ import type { NetworkWaitingRun } from "../bootstrap/types.js";
 import { conflict, forbidden, HttpError, notFound, unauthorized, unprocessable } from "../errors.js";
 import { logger } from "../middleware/logger.js";
 import { validate } from "../middleware/validate.js";
+import { readLabelCatalog } from "../services/approval-read-bridge.js";
 import { assertTimeZone } from "../services/automations.scheduler.js";
 import { chatAgentRunService } from "../services/chat-agent-runs.js";
 import { buildChatNativeSteerFeedback } from "../services/chat-assistant.annotations.js";
@@ -135,7 +136,7 @@ export function chatRoutes(
   const issuesSvc = issueService(db, storage);
   const projectsSvc = projectService(db);
   const agentsSvc = agentService(db);
-  const automationsSvc = automationService(db);
+  const automationsSvc = automationService(db, { labelCatalogBridge: rustFoundationBridge });
   const goalsSvc = goalService(db);
   const access = accessService(db);
   const assistantSvc = chatAssistantService(db, storage, {
@@ -623,13 +624,12 @@ export function chatRoutes(
   async function loadAssistantInput(conversation: ChatConversation, actor: ActorInfo) {
     const freshConversation = await svc.getById(conversation.id);
     const hydratedConversation = await assistantSvc.enrichConversation((freshConversation ?? conversation) as ChatConversation);
-    const rawMessages = await svc.listMessages(conversation.id);
-    const freshMessages = rawMessages.filter((m) => !m.supersededAt);
+    const freshMessages = (await svc.listMessages(conversation.id)).filter((message) => !message.supersededAt);
     const operatorProfile =
       actor.actorType === "user"
         ? await operatorProfiles.get(actor.actorId)
         : null;
-    const issueLabels = await issuesSvc.listLabels(conversation.orgId);
+    const issueLabels = await readLabelCatalog(rustFoundationBridge, conversation.orgId);
 
     return {
       conversation: hydratedConversation,
@@ -705,7 +705,7 @@ export function chatRoutes(
       ? proposal.labelIds.filter((value): value is string => typeof value === "string" && value.trim().length > 0)
       : [];
     if (labelIds.length > 0) return false;
-    const labels = await issuesSvc.listLabels(orgId);
+    const labels = await readLabelCatalog(rustFoundationBridge, orgId);
     return labels.length >= 5;
   }
 

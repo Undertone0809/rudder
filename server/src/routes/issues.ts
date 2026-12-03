@@ -108,7 +108,7 @@ export function issueRoutes(
   const issueApprovalsSvc = issueApprovalService(db);
   const executionWorkspacesSvc = runWorkspaceService(db);
   const workProductsSvc = workProductService(db);
-  const automationsSvc = automationService(db);
+  const automationsSvc = automationService(db, { labelCatalogBridge: rustFoundationBridge });
   const agentIssueCreationSvc = agentIssueCreationService(db);
   const workspaceBrowser = organizationWorkspaceBrowserService(db);
   const upload = multer({

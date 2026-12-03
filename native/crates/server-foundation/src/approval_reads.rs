@@ -8,6 +8,14 @@ use rudder_d1_persistence::{
 };
 
 pub const APPROVAL_READ_ACTION: &str = "approval.read";
+pub(super) const LABEL_CATALOG_ACTION: &str = "label_catalog.read";
+pub(super) const LABEL_CATALOG_PATH: &str = "/internal/orgs/{org_id}/label-catalog";
+
+pub(super) fn matches_label_catalog_path(path: &str, org_id: &str) -> bool {
+    path.strip_prefix("/internal/orgs/")
+        .and_then(|suffix| suffix.strip_suffix("/label-catalog"))
+        == Some(org_id)
+}
 
 fn approval_read_error(status: StatusCode, code: &str) -> HttpResponse {
     // These bytes cross the public API unchanged. Preserve the Node error
@@ -32,6 +40,22 @@ pub(super) async fn approval_reads(
         .await
 }
 
+pub(super) async fn label_catalog(
+    state: web::Data<AppState>,
+    request: HttpRequest,
+    body: web::Bytes,
+    org_id: web::Path<String>,
+) -> HttpResponse {
+    state
+        .read_approval_projection(
+            &request,
+            org_id.as_str(),
+            body.as_ref(),
+            LABEL_CATALOG_ACTION,
+        )
+        .await
+}
+
 impl AppState {
     async fn approval_read(
         &self,
@@ -39,22 +63,39 @@ impl AppState {
         org_id: &str,
         body: &[u8],
     ) -> HttpResponse {
+        self.read_approval_projection(request, org_id, body, APPROVAL_READ_ACTION)
+            .await
+    }
+
+    async fn read_approval_projection(
+        &self,
+        request: &HttpRequest,
+        org_id: &str,
+        body: &[u8],
+        action: &str,
+    ) -> HttpResponse {
         // Authenticate before accepting any filters. The existing verifier
         // binds actor/org/method/path/action/body and consumes the signed nonce.
-        match self.verify_actor_envelope(request, org_id, APPROVAL_READ_ACTION, None, body) {
-            Ok(_) => (),
+        let catalog_only = action == LABEL_CATALOG_ACTION;
+        match self.verify_actor_envelope(request, org_id, action, None, body) {
+            Ok(actor) if !catalog_only || actor.actor().kind == "anonymous" => (),
             Err(ActorEnvelopeVerificationError::Unconfigured) => {
                 return approval_read_error(
                     StatusCode::SERVICE_UNAVAILABLE,
                     "actor_envelope_unconfigured",
                 );
             }
-            Err(ActorEnvelopeVerificationError::Invalid) => {
+            _ => {
                 return approval_read_error(StatusCode::UNAUTHORIZED, "actor_envelope_invalid");
             }
         }
         let input = match serde_json::from_slice::<ApprovalReadInput>(body) {
-            Ok(input) if input.validate().is_ok() => input,
+            Ok(input)
+                if input.validate().is_ok()
+                    && (!catalog_only || input.operation == ApprovalReadOperation::Labels) =>
+            {
+                input
+            }
             _ => {
                 return approval_read_error(
                     StatusCode::UNPROCESSABLE_ENTITY,
@@ -93,6 +134,8 @@ mod tests {
 
     const ORG: &str = "10000000-0000-4000-8000-000000000001";
     const PATH: &str = "/internal/orgs/10000000-0000-4000-8000-000000000001/approval-reads";
+    const CATALOG_PATH: &str = "/internal/orgs/10000000-0000-4000-8000-000000000001/label-catalog";
+    const LABELS: &[u8] = br#"{"operation":"labels"}"#;
     const KEY: &[u8] = b"synthetic-request-read-test-key";
 
     fn body() -> Vec<u8> {
@@ -100,16 +143,42 @@ mod tests {
     }
 
     fn signed_request(body: &[u8], field: &str) -> HttpRequest {
+        signed_read_request(
+            ActorIdentity::new("user", "synthetic").unwrap(),
+            PATH,
+            APPROVAL_READ_ACTION,
+            body,
+            field,
+        )
+    }
+
+    fn signed_catalog_request(body: &[u8], field: &str) -> HttpRequest {
+        signed_read_request(
+            ActorIdentity::new("anonymous", "anonymous").unwrap(),
+            CATALOG_PATH,
+            LABEL_CATALOG_ACTION,
+            body,
+            field,
+        )
+    }
+
+    fn signed_read_request(
+        actor: ActorIdentity,
+        path: &str,
+        action: &str,
+        body: &[u8],
+        field: &str,
+    ) -> HttpRequest {
         let now = unix_time_seconds();
         let mut envelope = ActorEnvelope::new(
-            ActorIdentity::new("user", "synthetic").unwrap(),
+            actor,
             ORG,
             "session",
             1,
             ACTOR_ENVELOPE_AUDIENCE,
             "POST",
-            PATH,
-            APPROVAL_READ_ACTION,
+            path,
+            action,
             body,
             "request",
             format!("nonce-{field}"),
@@ -121,13 +190,13 @@ mod tests {
             "org" => envelope.organization_id = "10000000-0000-4000-8000-000000000002".to_owned(),
             "action" => envelope.action = "request.create".to_owned(),
             "method" => envelope.method = "GET".to_owned(),
-            "path" => envelope.path = format!("{PATH}?unexpected=true"),
+            "path" => envelope.path = format!("{path}?unexpected=true"),
             "request" => envelope.request_id = "other".to_owned(),
             _ => (),
         }
         let envelope = envelope.sign(KEY).unwrap();
         TestRequest::post()
-            .uri(PATH)
+            .uri(path)
             .insert_header((
                 ACTOR_ENVELOPE_HEADER,
                 serde_json::to_string(&envelope).unwrap(),
@@ -257,6 +326,89 @@ mod tests {
         assert_eq!(
             state()
                 .approval_read(&TestRequest::post().uri(PATH).to_http_request(), ORG, &body)
+                .await
+                .status(),
+            StatusCode::UNAUTHORIZED
+        );
+    }
+
+    async fn catalog_status(
+        state: &web::Data<AppState>,
+        request: HttpRequest,
+        body: &'static [u8],
+    ) -> StatusCode {
+        label_catalog(
+            state.clone(),
+            request,
+            web::Bytes::from_static(body),
+            web::Path::from(ORG.to_owned()),
+        )
+        .await
+        .status()
+    }
+
+    #[actix_web::test]
+    async fn label_catalog_binds_the_worker_envelope_and_rejects_replay() {
+        let state = web::Data::new(state());
+        for field in ["org", "action", "method", "path", "request"] {
+            let request = signed_catalog_request(LABELS, field);
+            assert_eq!(
+                catalog_status(&state, request, LABELS).await,
+                StatusCode::UNAUTHORIZED,
+                "{field}"
+            );
+        }
+
+        let request = signed_catalog_request(LABELS, "valid-worker");
+        assert_eq!(
+            catalog_status(&state, request.clone(), br#"{"operation":"list"}"#).await,
+            StatusCode::UNAUTHORIZED,
+            "mutated body"
+        );
+        assert_eq!(
+            catalog_status(&state, request.clone(), LABELS).await,
+            StatusCode::SERVICE_UNAVAILABLE,
+            "valid worker reaches the disabled database"
+        );
+        assert_eq!(
+            catalog_status(&state, request, LABELS).await,
+            StatusCode::UNAUTHORIZED,
+            "nonce replay"
+        );
+    }
+
+    #[actix_web::test]
+    async fn label_catalog_worker_is_limited_to_its_private_label_operation() {
+        let state = web::Data::new(state());
+        let other_operation = br#"{"operation":"list"}"#;
+        let outside_scope = signed_catalog_request(other_operation, "other-operation");
+        assert_eq!(
+            catalog_status(&state, outside_scope, other_operation).await,
+            StatusCode::UNPROCESSABLE_ENTITY
+        );
+
+        let user_catalog_request = signed_read_request(
+            ActorIdentity::new("user", "synthetic").unwrap(),
+            CATALOG_PATH,
+            LABEL_CATALOG_ACTION,
+            LABELS,
+            "wrong-identity",
+        );
+        assert_eq!(
+            catalog_status(&state, user_catalog_request, LABELS).await,
+            StatusCode::UNAUTHORIZED
+        );
+
+        let worker_approval_request = signed_read_request(
+            ActorIdentity::new("anonymous", "anonymous").unwrap(),
+            PATH,
+            APPROVAL_READ_ACTION,
+            LABELS,
+            "wrong-lane",
+        );
+        assert_eq!(
+            state
+                .approval_read(&worker_approval_request, ORG, LABELS)
                 .await
                 .status(),
             StatusCode::UNAUTHORIZED

@@ -1,5 +1,5 @@
 import { agentApiKeys, agents, applyPendingMigrations, approvals, authUsers, boardApiKeys, createDb, createLocalPostgresInstance, ensurePostgresDatabase, issueApprovals, issueLabels, issues, labels, organizationIssuePrefixAliases, organizationMemberships, organizations, type LocalPostgresInstance } from "@rudderhq/db";
-import { and, eq, sql } from "drizzle-orm";
+import { and, asc, eq, sql } from "drizzle-orm";
 import express from "express";
 import { createHash, randomUUID } from "node:crypto";
 import { once } from "node:events";
@@ -17,7 +17,7 @@ import { redactApprovalPayload } from "../redaction.js";
 import { approvalRoutes } from "../routes/approvals.js";
 import { assertCompanyAccess, getAuthorizedOrgScope } from "../routes/authz.js";
 import { issueRoutes } from "../routes/issues.js";
-import { requestApprovalRead } from "../services/approval-read-bridge.js";
+import { readLabelCatalog, requestApprovalRead } from "../services/approval-read-bridge.js";
 import { approvalService } from "../services/approvals.js";
 import { issueApprovalService } from "../services/issue-approvals.js";
 import { resolveIssueReference } from "../services/issue-references.js";
@@ -31,7 +31,7 @@ vi.mock("../services/index.js", async (original) => {
     return { ...services,
         approvalService: (...args: Parameters<typeof approvalService>) => ({ ...services.approvalService(...args), list: forbidden, getById: forbidden }),
         issueApprovalService: (...args: Parameters<typeof issueApprovalService>) => ({ ...services.issueApprovalService(...args), listApprovalsForIssue: forbidden, listIssuesForApproval: forbidden }),
-        issueService: (...args: Parameters<typeof issueService>) => ({ ...services.issueService(...args), listLabels: forbidden, getById: forbidden }),
+        issueService: (...args: Parameters<typeof issueService>) => ({ ...services.issueService(...args), getById: forbidden }),
     };
 });
 // The independently isolated legacy helpers remain an executable projection oracle.
@@ -50,7 +50,7 @@ function legacyRoutes(db: ReturnType<typeof createDb>) {
         res.status(404).json({ error: "Issue not found" });
         return;
     } assertCompanyAccess(req, row.orgId); res.json(await associations.listApprovalsForIssue(row.id, row.orgId)); });
-    router.get("/orgs/:orgId/labels", async (req, res) => { const org = req.params.orgId as string; assertCompanyAccess(req, org); res.json(await issues.listLabels(org)); });
+    router.get("/orgs/:orgId/labels", async (req, res) => { const org = req.params.orgId as string; assertCompanyAccess(req, org); res.json(await db.select().from(labels).where(eq(labels.orgId, org)).orderBy(asc(labels.name), asc(labels.id))); });
     return router;
 }
 async function freePort() { const socket = net.createServer(); socket.listen(0, "127.0.0.1"); await once(socket, "listening"); const port = (socket.address() as net.AddressInfo).port; await new Promise<void>((resolve) => socket.close(() => resolve())); return port; }
@@ -207,12 +207,18 @@ describe.each(modes)("Approval and association public read isolation (%s)", (mod
         expect((await get(`/approvals/${goodApproval}`)).status).toBe(403);
         await db.update(approvals).set({ orgId: org }).where(eq(approvals.id, goodApproval));
     });
-    it("keeps direct labels org-scoped and name/id sorted", async () => {
+    it("keeps public and internal label catalogs org-scoped and name/id sorted", async () => {
         const result = await get(`/orgs/${org}/labels`);
         expect(result.status).toBe(200);
         expect(result.body.map((v: {
             id: string;
         }) => v.id)).toEqual([badLinkLabel, ownLabel]);
+        if (mode !== "node") {
+            expect(await readLabelCatalog(bridge, org)).toEqual([
+                { id: badLinkLabel, name: "B dirty link" },
+                { id: ownLabel, name: "C good" },
+            ]);
+        }
     });
     it("pins the scalar database encoding of repeated status values", async () => {
         for (const status of ["pending,approved", "{pending,approved}", '["pending","approved"]', "", ",", " pending "]) {
