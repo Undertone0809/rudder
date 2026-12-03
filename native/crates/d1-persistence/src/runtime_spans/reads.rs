@@ -2,7 +2,7 @@ use std::collections::{HashMap, HashSet};
 
 use rudder_auth_core::VerifiedActor;
 use serde_json::Value;
-use sqlx::{PgPool, Row};
+use sqlx::{PgPool, Postgres, Row, Transaction};
 
 use crate::runtime_bindings;
 
@@ -259,10 +259,8 @@ pub(super) async fn read_message_transcript(
     .fetch_optional(&mut *tx)
     .await?;
     let Some(row) = native_row else {
-        // Legacy/detached Side Chat messages remain readable during the
-        // migration. This path is read-only, organization-scoped, and uses
-        // the same target authorization as the native ledger path; it never
-        // becomes a second writer or a provider authority.
+        // Detached transcripts belong to Side Chat or to an exact Automation
+        // output message. Both must pass the conversation's read authorization.
         let message = sqlx::query(
             "SELECT m.id::text AS message_id, m.structured_payload,
                     COALESCE(c.preferred_agent_id, c.routed_agent_id)::text AS agent_id,
@@ -279,7 +277,16 @@ pub(super) async fn read_message_transcript(
         .await?
         .ok_or_else(|| http(404, "Chat message not found"))?;
         let conversation_kind: String = message.try_get("conversation_kind")?;
-        if conversation_kind != "side_chat" {
+        if conversation_kind != "side_chat"
+            && (conversation_kind != "chat"
+                || !are_automation_outputs(
+                    &mut tx,
+                    organization_id,
+                    &conversation_id,
+                    std::slice::from_ref(&message_id),
+                )
+                .await?)
+        {
             return Err(http(404, "Native transcript message not found"));
         }
         let agent_id: Option<String> = message.try_get("agent_id")?;
@@ -292,7 +299,7 @@ pub(super) async fn read_message_transcript(
                 agent_id,
             )
             .await?;
-        } else {
+        } else if conversation_kind == "side_chat" {
             runtime_bindings::authorize_chat_target_read_without_agent_tx(
                 &mut tx,
                 actor,
@@ -300,6 +307,8 @@ pub(super) async fn read_message_transcript(
                 &conversation_id,
             )
             .await?;
+        } else {
+            return Err(http(409, "Native Chat conversation has no selected Agent"));
         }
         let detached = sqlx::query(
             "SELECT entry_seq, payload
@@ -472,6 +481,39 @@ pub(super) async fn read_message_transcript(
     }))
 }
 
+/// Automation runs store an output message and its source turn directly.
+/// Validate both relations before reading an output without a native generation.
+async fn are_automation_outputs(
+    tx: &mut Transaction<'_, Postgres>,
+    organization_id: &str,
+    conversation_id: &str,
+    message_ids: &[String],
+) -> Result<bool> {
+    if message_ids.is_empty() {
+        return Ok(true);
+    }
+    let count = sqlx::query_scalar::<_, i64>(
+        "SELECT COUNT(DISTINCT output.id)
+         FROM automation_runs run
+         JOIN chat_messages source
+           ON source.org_id=run.org_id AND source.conversation_id=run.linked_chat_conversation_id
+           AND source.id=run.started_chat_message_id AND source.role='user'
+         JOIN chat_messages output
+           ON output.org_id=source.org_id AND output.conversation_id=source.conversation_id
+           AND output.id=COALESCE(run.terminal_chat_message_id, run.last_chat_message_id)
+           AND output.role='assistant'
+           AND output.chat_turn_id=source.chat_turn_id AND output.turn_variant=source.turn_variant
+         WHERE run.org_id=$1::uuid AND run.linked_chat_conversation_id=$2::uuid
+           AND output.id=ANY($3::text[]::uuid[])",
+    )
+    .bind(organization_id)
+    .bind(conversation_id)
+    .bind(message_ids)
+    .fetch_one(&mut **tx)
+    .await?;
+    Ok(count == message_ids.len() as i64)
+}
+
 /// Read the bounded user-visible message projection for a Native Chat
 /// conversation. This is deliberately separate from the legacy TypeScript
 /// transcript hydrator. Structured payloads, approvals, and attachments are
@@ -570,6 +612,32 @@ pub(super) async fn read_conversation_messages(
     .bind(limit + 1)
     .fetch_all(&mut *tx)
     .await?;
+    if conversation_kind == "chat" {
+        let mut detached_assistant_ids = Vec::new();
+        for row in rows.iter().take(limit as usize) {
+            if row.try_get::<String, _>("role")? == "assistant"
+                && row
+                    .try_get::<Option<String>, _>("execution_authority")?
+                    .as_deref()
+                    != Some("native_rust")
+            {
+                detached_assistant_ids.push(row.try_get("id")?);
+            }
+        }
+        if !are_automation_outputs(
+            &mut tx,
+            organization_id,
+            &conversation_id,
+            &detached_assistant_ids,
+        )
+        .await?
+        {
+            return Err(http(
+                409,
+                "Native Chat Reader found a legacy assistant projection",
+            ));
+        }
+    }
     let has_more = rows.len() > limit as usize;
     let next_cursor = rows
         .get(limit.saturating_sub(1) as usize)
@@ -890,16 +958,6 @@ pub(super) async fn read_conversation_messages(
     for row in rows.into_iter().take(limit as usize) {
         let role: String = row.try_get("role")?;
         let run_id: Option<String> = row.try_get("run_id")?;
-        let execution_authority: Option<String> = row.try_get("execution_authority")?;
-        if conversation_kind == "chat"
-            && role == "assistant"
-            && execution_authority.as_deref() != Some("native_rust")
-        {
-            return Err(http(
-                409,
-                "Native Chat Reader found a legacy assistant projection",
-            ));
-        }
         let body: String = row.try_get("body")?;
         if body.len() > 262_144 {
             return Err(http(422, "Native Chat message exceeds the read bound"));
