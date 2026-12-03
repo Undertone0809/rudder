@@ -31,7 +31,7 @@ const MANAGED_MCP_NATIVE_RUNTIME_MOUNT = "managedMcpConnectionRoutes(db, { nativ
 const MANAGED_MCP_NATIVE_RUNTIME_CALLER_SHA256 = "fd67c7bdbb39f6e77c8d290c36de5354ff765f003e337566e3978b40da779443";
 const LEGACY_ASSET_MOUNT = "assetRoutes(db, opts.storageService)";
 const ASSET_CONTENT_MOUNT = "assetRoutes(db, opts.storageService, rustFoundationBridge)";
-const ASSET_CONTENT_ROUTER_CALLER_SHA256 = "b117fa99accf2e737ba75543e87bac79e424eb056015727963e1807a9853d376";
+const ASSET_CONTENT_ROUTER_CALLER_SHA256 = "be3f9439ba5670ae4e2af9c54ec2e02da95efe5bbbcadfb79f24ae1599f11bca";
 const TRUSTED_TRANSPORT_ADMISSIONS = Object.freeze({
   "rust-native-session-proof-v1": Object.freeze({
     id: "rust-native-session-proof-v1",
