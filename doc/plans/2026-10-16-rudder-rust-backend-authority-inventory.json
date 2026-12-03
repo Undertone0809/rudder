@@ -1040,7 +1040,7 @@
     },
     {
       "path": "desktop/src/browser-agent-advanced.ts",
-      "sha256": "52ef5c9959c35cf741b67be8065bfccef82b856bdbbb1a9b67c3d11308aa6c77",
+      "sha256": "d5f63915244e2fd66ea604d6cd6c956dff55dc93d7c8821680fa83ca7994d45b",
       "families": [
         "electron_process_graph"
       ]
@@ -58277,11 +58277,11 @@
       "scope": "Correct same-origin iframe snapshots through the existing Electron renderer bridge.",
       "compatibility_boundary": "Keep the existing Browser tool and DOM read boundary. Use owner-document element and style checks, carry embedding visibility and include iframe border offsets.",
       "retirement_criterion": "Retire the compatibility bridge when Browser observation projection moves to the native Browser owner and Chromium page access uses a dedicated renderer transport.",
-      "reviewer": "/root/label_review",
-      "review_reference": "Independent Browser source-stage review accepted 06d6f884e9c406f25af2a57bff37eb333b0ed577 over 523a5ad6b9b7fe8ac2918e531d3ba6396589fadc, with real Electron fixture acceptance.",
+      "reviewer": "/root/computer_upstream_scope",
+      "review_reference": "Independent source stage acceptance for the Browser snapshot driver at 706c2a3f6d21277c5632d02258210ee2ced7f0e4.",
       "review_status": "reviewed",
       "base_sha256": "1badb911d5b12e17133d14c8c2183e3c96750a308dca42ac8df8df1ce6cd1aa0",
-      "head_sha256": "52ef5c9959c35cf741b67be8065bfccef82b856bdbbb1a9b67c3d11308aa6c77"
+      "head_sha256": "d5f63915244e2fd66ea604d6cd6c956dff55dc93d7c8821680fa83ca7994d45b"
     }
   ],
   "reviewed_legacy_fence_changes": [],
