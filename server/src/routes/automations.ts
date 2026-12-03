@@ -18,10 +18,11 @@ import {
 import { Router, type Request } from "express";
 import { forbidden, unauthorized } from "../errors.js";
 import { validate } from "../middleware/validate.js";
-import { hashBearerToken } from "../services/board-auth.js";
 import { sendAutomationRead } from "../services/automation-read-bridge.js";
+import type { RustAutomationDeleteCredential } from "../services/automation-write-bridge.js";
+import { hashBearerToken } from "../services/board-auth.js";
 import { accessService, automationService, logActivity } from "../services/index.js";
-import type { RustAutomationDeleteCredential, RustFoundationBridge } from "../services/rust-foundation-bridge.js";
+import type { RustFoundationBridge } from "../services/rust-foundation-bridge.js";
 import { assertCompanyAccess, getActorInfo } from "./authz.js";
 
 function automationDeleteCredential(req: Request): RustAutomationDeleteCredential {

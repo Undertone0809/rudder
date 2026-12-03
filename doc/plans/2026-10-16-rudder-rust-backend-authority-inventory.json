@@ -46,7 +46,7 @@
         "server/src",
         "identity/src"
       ],
-      "source_files": 388,
+      "source_files": 389,
       "structural_surfaces": 90
     },
     {
@@ -4724,7 +4724,7 @@
     },
     {
       "path": "server/src/routes/automations.ts",
-      "sha256": "474f51037f99d02004af11256f7fdeb68ede1ff91d2e1deeecac64d2a5cf226d",
+      "sha256": "6f5b482e320d692cbf9f1c6797aef293dbc10d50cd5b0433c22ed159851bdca6",
       "families": [
         "identity_and_sessions",
         "public_http_and_routes",
@@ -5465,6 +5465,13 @@
     {
       "path": "server/src/services/automation-read-bridge.ts",
       "sha256": "fdbcb499c98936393c8cccca0609108a32d48d90a31e2454e9c202f3a697bf02",
+      "families": [
+        "server_lifecycle_and_workers"
+      ]
+    },
+    {
+      "path": "server/src/services/automation-write-bridge.ts",
+      "sha256": "82e9b8125791ef37514761fc9931280ce89a9e6cb49029f9bcf26e94d1683e40",
       "families": [
         "server_lifecycle_and_workers"
       ]
@@ -6945,7 +6952,7 @@
     },
     {
       "path": "server/src/services/rust-foundation-bridge.ts",
-      "sha256": "8edfbc3e251aad685947bcc533682b1066675e97788cac680a130f20f291fef4",
+      "sha256": "aa421c9fc2f0e19d34dd2ca8fab46cff5b6fdd952e603d732a682ab5238780df",
       "families": [
         "server_lifecycle_and_workers"
       ]
@@ -17759,7 +17766,7 @@
       "type": "http_route",
       "family": "public_http_and_routes",
       "source": "server/src/routes/automations.ts",
-      "line": 268,
+      "line": 269,
       "signature": "server/src/routes/automations.ts|http-route|router|DELETE|/automation-triggers/:id",
       "receiver": "router",
       "method": "DELETE",
@@ -17769,7 +17776,7 @@
       "type": "http_route",
       "family": "public_http_and_routes",
       "source": "server/src/routes/automations.ts",
-      "line": 166,
+      "line": 167,
       "signature": "server/src/routes/automations.ts|http-route|router|DELETE|/automations/:id",
       "receiver": "router",
       "method": "DELETE",
@@ -17779,7 +17786,7 @@
       "type": "http_route",
       "family": "public_http_and_routes",
       "source": "server/src/routes/automations.ts",
-      "line": 123,
+      "line": 124,
       "signature": "server/src/routes/automations.ts|http-route|router|GET|/automations/:id",
       "receiver": "router",
       "method": "GET",
@@ -17789,7 +17796,7 @@
       "type": "http_route",
       "family": "public_http_and_routes",
       "source": "server/src/routes/automations.ts",
-      "line": 192,
+      "line": 193,
       "signature": "server/src/routes/automations.ts|http-route|router|GET|/automations/:id/runs",
       "receiver": "router",
       "method": "GET",
@@ -17799,7 +17806,7 @@
       "type": "http_route",
       "family": "public_http_and_routes",
       "source": "server/src/routes/automations.ts",
-      "line": 90,
+      "line": 91,
       "signature": "server/src/routes/automations.ts|http-route|router|GET|/orgs/:orgId/automations",
       "receiver": "router",
       "method": "GET",
@@ -17809,7 +17816,7 @@
       "type": "http_route",
       "family": "public_http_and_routes",
       "source": "server/src/routes/automations.ts",
-      "line": 235,
+      "line": 236,
       "signature": "server/src/routes/automations.ts|http-route|router|PATCH|/automation-triggers/:id",
       "receiver": "router",
       "method": "PATCH",
@@ -17819,7 +17826,7 @@
       "type": "http_route",
       "family": "public_http_and_routes",
       "source": "server/src/routes/automations.ts",
-      "line": 135,
+      "line": 136,
       "signature": "server/src/routes/automations.ts|http-route|router|PATCH|/automations/:id",
       "receiver": "router",
       "method": "PATCH",
@@ -17829,7 +17836,7 @@
       "type": "http_route",
       "family": "public_http_and_routes",
       "source": "server/src/routes/automations.ts",
-      "line": 297,
+      "line": 298,
       "signature": "server/src/routes/automations.ts|http-route|router|POST|/automation-triggers/:id/rotate-secret",
       "receiver": "router",
       "method": "POST",
@@ -17839,7 +17846,7 @@
       "type": "http_route",
       "family": "public_http_and_routes",
       "source": "server/src/routes/automations.ts",
-      "line": 355,
+      "line": 356,
       "signature": "server/src/routes/automations.ts|http-route|router|POST|/automation-triggers/public/:publicId/fire",
       "receiver": "router",
       "method": "POST",
@@ -17849,7 +17856,7 @@
       "type": "http_route",
       "family": "public_http_and_routes",
       "source": "server/src/routes/automations.ts",
-      "line": 332,
+      "line": 333,
       "signature": "server/src/routes/automations.ts|http-route|router|POST|/automations/:id/run",
       "receiver": "router",
       "method": "POST",
@@ -17859,7 +17866,7 @@
       "type": "http_route",
       "family": "public_http_and_routes",
       "source": "server/src/routes/automations.ts",
-      "line": 207,
+      "line": 208,
       "signature": "server/src/routes/automations.ts|http-route|router|POST|/automations/:id/triggers",
       "receiver": "router",
       "method": "POST",
@@ -17869,7 +17876,7 @@
       "type": "http_route",
       "family": "public_http_and_routes",
       "source": "server/src/routes/automations.ts",
-      "line": 98,
+      "line": 99,
       "signature": "server/src/routes/automations.ts|http-route|router|POST|/orgs/:orgId/automations",
       "receiver": "router",
       "method": "POST",
@@ -56233,7 +56240,7 @@
       "type": "worker_schedule_candidate",
       "family": "server_lifecycle_and_workers",
       "source": "server/src/services/rust-foundation-bridge.ts",
-      "line": 415,
+      "line": 408,
       "signature": "server/src/services/rust-foundation-bridge.ts|worker-schedule-candidate|setTimeout|() => finish(false)",
       "receiver": null,
       "method": "setTimeout",
@@ -56243,7 +56250,7 @@
       "type": "worker_schedule_candidate",
       "family": "server_lifecycle_and_workers",
       "source": "server/src/services/rust-foundation-bridge.ts",
-      "line": 1300,
+      "line": 1275,
       "signature": "server/src/services/rust-foundation-bridge.ts|worker-schedule-candidate|setTimeout|() => headerDeadline.abort()",
       "receiver": null,
       "method": "setTimeout",
@@ -58198,7 +58205,7 @@
   "completion_gate": {
     "blocked": true,
     "blocking_unknown_count": 9,
-    "remaining_backend_node_source_files": 801,
+    "remaining_backend_node_source_files": 802,
     "excluded_retained_electron_shell_source_files": 116,
     "reason": "Unknown/unclassified Node surfaces or any remaining backend Node source block a full Rust-backend completion claim. Electron shell source is inventoried as an explicit retained exception. Structural inventory is not semantic acceptance."
   },
