@@ -114,7 +114,7 @@ pub(super) async fn handle(
     contract::create_response(&state.foundation, &org, &input, &authorization).await
 }
 
-async fn parsed_body(
+pub(super) async fn parsed_body(
     request: &HttpRequest,
     payload: web::Payload,
 ) -> Result<Option<Box<RawValue>>, ()> {
