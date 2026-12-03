@@ -141,6 +141,9 @@ describe.skipIf(!realEntry)("Browser liveness through both public ingress modes 
       await handle.waitForPublicIngressReady?.();
       const target = mode === "required" ? handle.publicIngressBaseUrl! : `http://127.0.0.1:${nodePort}`;
       const probe = (bearer = token()) => request(target).post(pathname).set("authorization", `Bearer ${bearer}`);
+      // A public readiness probe can initialize settings through the ordinary
+      // health route. Reset only this disposable database before the first poll.
+      await db.delete(instanceSettings).where(eq(instanceSettings.singletonKey, "default"));
       const initialSettings = await db.select().from(instanceSettings);
       expect(initialSettings).toHaveLength(0);
       const live = await probe().send({});
