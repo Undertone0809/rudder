@@ -18,7 +18,7 @@ import {
   organizations,
 } from "@rudderhq/db";
 import { deriveOrganizationUrlKey, type KeepMessengerSavedView, type MessengerSavedViewTarget } from "@rudderhq/shared";
-import { sql } from "drizzle-orm";
+import { eq, sql } from "drizzle-orm";
 import express from "express";
 import { createHash, randomUUID } from "node:crypto";
 import { once } from "node:events";
@@ -37,11 +37,6 @@ import { issueRoutes } from "../routes/issues.js";
 import { messengerRoutes } from "../routes/messenger.js";
 import { chatService } from "../services/chats.js";
 import { subscribeCompanyLiveEvents } from "../services/live-events.js";
-import {
-  messengerSavedViewCanonicalResourceKey,
-  messengerSavedViewResourceKey,
-  messengerSavedViewsService,
-} from "../services/messenger-saved-views.js";
 import { messengerService } from "../services/messenger.js";
 import { startOrganizationMutationOutboxPublisher } from "../services/organization-mutation-outbox.js";
 import { createRustFoundationBridge, type RustFoundationBridge } from "../services/rust-foundation-bridge.js";
@@ -124,6 +119,7 @@ describe("Messenger state through public HTTP, real Rust and disposable PostgreS
   const foreignChatId = randomUUID();
   const issueId = randomUUID();
   const privateIssueId = randomUUID();
+  const untrackedAutomationIssueId = randomUUID();
   const followedIssueId = randomUUID();
   const notificationIssueId = randomUUID();
   const foreignIssueId = randomUUID();
@@ -364,6 +360,7 @@ describe("Messenger state through public HTTP, real Rust and disposable PostgreS
     await db.insert(issues).values([
       { id: issueId, orgId, title: "Assigned", assigneeUserId: userId, ...fixed },
       { id: privateIssueId, orgId, title: "Someone else's issue", createdByUserId: otherUserId, ...fixed },
+      { id: untrackedAutomationIssueId, orgId, title: "Untracked automation", originKind: "automation_execution", ...fixed },
       { id: followedIssueId, orgId, title: "Followed automation", originKind: "automation_execution", ...fixed },
       { id: notificationIssueId, orgId, title: "Notified automation", originKind: "automation_execution", ...fixed },
       { id: foreignIssueId, orgId: foreignOrgId, title: "Foreign", assigneeUserId: userId, ...fixed },
@@ -376,6 +373,7 @@ describe("Messenger state through public HTTP, real Rust and disposable PostgreS
       { id: foreignGroupId, orgId: foreignOrgId, userId, name: "Foreign", sortOrder: 0, ...fixed },
       { id: otherGroupId, orgId, userId: otherUserId, name: "Other", sortOrder: 0, ...fixed },
     ]);
+    const singletonDocumentId = randomUUID();
     const targets: MessengerSavedViewTarget[] = [
       baseTarget,
       { kind: "library_file", filePath: "资料/隐藏.md", viewInstanceId: "hidden-library" },
@@ -383,12 +381,16 @@ describe("Messenger state through public HTTP, real Rust and disposable PostgreS
       { kind: "library_directory", directoryPath: "", viewInstanceId: "root-library" },
       { kind: "browser", tabId: "foreign", url: "https://example.test/foreign", viewInstanceId: "foreign" },
       { kind: "browser", tabId: "other", url: "https://example.test/other", viewInstanceId: "other" },
-      { kind: "library_document", documentId: randomUUID(), viewInstanceId: "singleton-document" },
+      { kind: "library_document", documentId: singletonDocumentId, viewInstanceId: "singleton-document" },
+    ];
+    const canonicalKeys = [
+      "browser:浏览器-☃", "library-file:资料/隐藏.md", 'local-app:["desktop-雪","终端","binding-☃"]',
+      "library-directory:", "browser:foreign", "browser:other", `library-document:${singletonDocumentId}`,
     ];
     await db.insert(messengerSavedViews).values(targets.map((target, index) => ({
       id: viewIds[index], orgId: index === 4 ? foreignOrgId : orgId, userId: index === 5 ? otherUserId : userId,
-      targetKind: target.kind, targetPayload: target, resourceKey: messengerSavedViewResourceKey(target), instanceId: target.viewInstanceId,
-      canonicalResourceKey: messengerSavedViewCanonicalResourceKey(target), title: `视图 ${index} 🧭 e\u0301`, subtitle: index === 0 ? "" : null, favicon: index === 0 ? "data:image/svg+xml,<svg>☃</svg>" : null,
+      targetKind: target.kind, targetPayload: target, resourceKey: `view-instance:${target.viewInstanceId}`, instanceId: target.viewInstanceId,
+      canonicalResourceKey: canonicalKeys[index], title: `视图 ${index} 🧭 e\u0301`, subtitle: index === 0 ? "" : null, favicon: index === 0 ? "data:image/svg+xml,<svg>☃</svg>" : null,
       sortOrder: [3, 7, 11, 19, 0, 0, 23][index], hiddenAt: index === 1 ? early : null, primaryRailPinnedAt: index === 2 ? early : null, ...fixed,
     })));
     // Read compatibility must preserve historical payloads even though new
@@ -428,19 +430,46 @@ describe("Messenger state through public HTTP, real Rust and disposable PostgreS
     }
   }, 30_000);
 
-  it("returns exact legacy list/get metadata, nested JSON, nulls, Unicode, filters and pageInfo without mutation", async () => {
-    const svc = messengerSavedViewsService(db);
-    for (const options of [{}, { visibility: "all" as const, limit: 2, offset: 1 }, { visibility: "hidden" as const }, { primaryRailPinned: true }, { limit: 1, offset: 50 }]) {
-      const query = new URLSearchParams(Object.entries(options).map(([key, value]) => [key, String(value)]));
-      const expected = wire(await svc.list(orgId, userId, options));
-      const actual = await http("get", `/saved-views?${query}`);
-      expect(actual).toEqual({ status: 200, body: expected });
+  async function storedView(id: string) {
+    const [row] = await db.select().from(messengerSavedViews).where(eq(messengerSavedViews.id, id));
+    expect(row, `persisted saved view ${id}`).toBeDefined();
+    return wire(row);
+  }
+  function expectActivity(state: Snapshot, action: string, id: string, details: JsonRow) {
+    expect(state.activity_log.filter((row) => row.action === action)).toEqual([expect.objectContaining({
+      org_id: orgId, actor_type: "user", actor_id: userId, entity_type: "messenger_saved_view",
+      entity_id: id, details, agent_id: null, run_id: null,
+    })]);
+  }
+
+  function expectOtherRowsUnchanged(state: Snapshot, affected: Partial<Record<typeof tables[number], (row: JsonRow) => boolean>>) {
+    for (const table of tables) {
+      const keep = (row: JsonRow) => !affected[table]?.(row);
+      expect(state[table].filter(keep), table).toEqual(baseline[table].filter(keep));
     }
-    for (const id of [viewIds[0], viewIds[1], viewIds[2], viewIds[3]]) expect(await http("get", `/saved-views/${id}`)).toEqual({ status: 200, body: wire(await svc.get(orgId, userId, id)) });
+  }
+
+  it("returns exact stored metadata, nested JSON, nulls, Unicode, filters and pagination without mutation", async () => {
+    const pages = [
+      { query: "", indexes: [0, 2, 3, 6], limit: 50, offset: 0, total: 4, nextOffset: null },
+      { query: "visibility=all&limit=2&offset=1", indexes: [1, 2], limit: 2, offset: 1, total: 5, nextOffset: 3 },
+      { query: "visibility=hidden", indexes: [1], limit: 50, offset: 0, total: 1, nextOffset: null },
+      { query: "primaryRailPinned=true", indexes: [2], limit: 50, offset: 0, total: 1, nextOffset: null },
+      { query: "limit=1&offset=50", indexes: [], limit: 1, offset: 50, total: 4, nextOffset: null },
+    ];
+    for (const { query, indexes, limit, offset, total, nextOffset } of pages) {
+      const items = await Promise.all(indexes.map((i) => storedView(viewIds[i])));
+      expect(await http("get", `/saved-views?${query}`)).toEqual({
+        status: 200, body: { items, pageInfo: { limit, offset, total, hasMore: nextOffset !== null, nextOffset } },
+      });
+    }
+    for (const i of [0, 1, 2, 3, 6]) {
+      expect(await http("get", `/saved-views/${viewIds[i]}`)).toEqual({ status: 200, body: await storedView(viewIds[i]) });
+    }
     expect(await snapshot()).toEqual(baseline);
   });
 
-  it("keeps all seven target kinds with exact response, durable fingerprint, placement and audit parity", async () => {
+  it("keeps all seven target kinds with durable released fingerprints and matching audit events", async () => {
     const targets: MessengerSavedViewTarget[] = [
       keepInput().target,
       { kind: "automation", automationId: "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb", viewInstanceId: "new-automation" },
@@ -450,23 +479,87 @@ describe("Messenger state through public HTTP, real Rust and disposable PostgreS
       { kind: "library_directory", directoryPath: "", viewInstanceId: "new-directory" },
       { kind: "local_app", desktopInstallationId: "机\"器", appPublicId: "app\\☃", localBindingId: "绑定", viewInstanceId: "new-app" },
     ];
-    for (const target of targets) {
+    const canonicalKeys = [
+      "browser:new-tab-雪", "automation:bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
+      "library-document:cccccccc-cccc-4ccc-8ccc-cccccccccccc", "library-entry:dddddddd-dddd-4ddd-8ddd-dddddddddddd",
+      "library-file:资料/e\u0301.md", "library-directory:", 'local-app:["机\\"器","app\\\\☃","绑定"]',
+    ];
+    // Values produced by the shipped 0.7.24 serializer, including the v2 pinned Local App.
+    const fingerprints = [
+      "531f55329fb755f7bb207970373c4eb5bb8d1a6fd8c88003adaa2438e52164af",
+      "ff0c15a2b4cad29ac44728cdf8ee87f66cd281c241d71ad3a2b2c9ca6feb638a",
+      "01f113adc7c19f8b3ffddd4ca2608148975012165d55b83ecf962f3f07f6339f",
+      "6c77660766ebf9c82d87644a25fdf2c1a795da0c2e7dada55a2b6d6f1410e9f6",
+      "fa174077dc5508a79ed5a66abd6823754b9dd5e26bc7f2f84c77bd2cb1106e97",
+      "22cfc8dcba6e2827815daf552b7149aefdf836c70cf3cd17d54d0a256ba36a9f",
+      "99576f051d0aefb0387bb66bee5ad7180a1f0ce1f16932cdf374a49137ab06e2",
+    ];
+    for (const [i, target] of targets.entries()) {
       await reset();
-      const input = keepInput({ target, placement: { kind: "loose" }, ...(target.kind === "local_app" ? { primaryRailPinned: true } : {}) });
-      await differential(() => legacy(() => messengerSavedViewsService(db).keep(orgId, userId, input), 201), () => http("post", "/saved-views/keep", input));
+      const pinned = target.kind === "local_app";
+      const input = keepInput({ target, placement: { kind: "loose" }, ...(pinned ? { primaryRailPinned: true } : {}) });
+      const startedAt = Date.now();
+      const { result, state, events } = await capture(() => http("post", "/saved-views/keep", input), true);
+      const finishedAt = Date.now();
+      const { savedView } = (result as Result).body as { savedView: { id: string } };
+      const row = await storedView(savedView.id);
+      expect(result).toEqual({ status: 201, body: { savedView: row, group: null } });
+      expect(row).toMatchObject({ orgId, userId, instanceId: target.viewInstanceId, targetKind: target.kind,
+        targetPayload: target, title: input.title, subtitle: null, favicon: input.favicon,
+        resourceKey: `view-instance:${target.viewInstanceId}`, clientMutationId: input.clientMutationId,
+        canonicalResourceKey: canonicalKeys[i], hiddenAt: null, sortOrder: 24, primaryRailPinnedAt: pinned ? row.updatedAt : null });
+      expect(row.id).toMatch(/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/);
+      expect(baselineIds.has(row.id)).toBe(false);
+      for (const timestamp of [row.createdAt, row.updatedAt]) {
+        const milliseconds = Date.parse(String(timestamp));
+        expect(milliseconds).toBeGreaterThanOrEqual(startedAt);
+        expect(milliseconds).toBeLessThanOrEqual(finishedAt);
+      }
+      expectOtherRowsUnchanged(state, {
+        messenger_saved_views: (r) => r.id === row.id,
+        messenger_saved_view_mutations: (r) => r.saved_view_id === row.id,
+        activity_log: (r) => r.entity_id === row.id,
+      });
+      expect(state.messenger_saved_view_mutations).toEqual([expect.objectContaining({ org_id: orgId, user_id: userId,
+        saved_view_id: row.id, group_id: null, client_mutation_id: input.clientMutationId, request_fingerprint: fingerprints[i] })]);
+      expectActivity(state, "messenger.saved_view_created", row.id, { targetKind: target.kind, resourceKey: row.resourceKey,
+        source: "keep", ...(pinned ? { primaryRailPinned: true } : {}) });
+      expect(events).toHaveLength(1);
     }
   }, 30_000);
 
+  it("preserves distinct opaque Local App identity tuples containing delimiters", async () => {
+    for (const [desktop, app] of [["desktop:a", "app"], ["desktop", "a:app"]]) {
+      const target = { kind: "local_app" as const, desktopInstallationId: desktop, appPublicId: app, localBindingId: "binding", viewInstanceId: randomUUID() };
+      const result = await http("post", "/saved-views/keep", keepInput({ target, placement: { kind: "loose" }, clientMutationId: randomUUID() }));
+      expect(result.status).toBe(201);
+      const row = await storedView((result.body as { savedView: { id: string } }).savedView.id);
+      expect(row.canonicalResourceKey).toBe(`local-app:${JSON.stringify([desktop, app, "binding"])}`);
+    }
+  });
+
   it.each(["group", "chat", "issue"] as const)("keeps with %s placement and replays once without duplicate audit", async (placement) => {
-    const input = keepInput({ placement: placement === "group" ? { kind: "group", groupId } : { kind: "anchor", anchor: placement === "chat" ? { kind: "chat", conversationId: hiddenChatId } : { kind: "issue", issueId } } });
-    // The visible chat is already grouped; a separate visible chat below tests
-    // atomic group creation while the existing anchor tests group reuse.
-    if (placement === "chat") input.placement = { kind: "anchor", anchor: { kind: "chat", conversationId: chatId } };
-    const changed = { ...input, title: "Changed mutation must conflict" };
-    await differential(async () => {
-      const svc = messengerSavedViewsService(db);
-      return [await legacy(() => svc.keep(orgId, userId, input), 201), await legacy(() => svc.keep(orgId, userId, input), 201), await legacy(() => svc.keep(orgId, userId, changed), 201)];
-    }, async () => [await http("post", "/saved-views/keep", input), await http("post", "/saved-views/keep", input), await http("post", "/saved-views/keep", changed)]);
+    const input = keepInput({ placement: placement === "group" ? { kind: "group", groupId } : {
+      kind: "anchor", anchor: placement === "chat" ? { kind: "chat", conversationId: chatId } : { kind: "issue", issueId },
+    } });
+    const { result, state } = await capture(() => http("post", "/saved-views/keep", input), true);
+    const { savedView, group } = (result as Result).body as { savedView: { id: string }, group: { id: string, name: string } };
+    expect(result).toEqual({ status: 201, body: { savedView: await storedView(savedView.id), group } });
+    if (placement === "issue") {
+      expect(group.id).not.toBe(groupId);
+      expect(state.messenger_custom_group_entries).toContainEqual(expect.objectContaining({ group_id: group.id, thread_key: `issue:${issueId}` }));
+    } else expect(group.id).toBe(groupId);
+    expect(state.messenger_custom_groups).toContainEqual(expect.objectContaining({ id: group.id, name: group.name, user_id: userId, org_id: orgId }));
+    expect(state.messenger_custom_group_entries).toContainEqual(expect.objectContaining({ group_id: group.id, thread_key: `saved-view:${savedView.id}` }));
+    expectActivity(state, "messenger.saved_view_group_assigned", savedView.id, {
+      targetKind: input.target.kind, resourceKey: `view-instance:${input.target.viewInstanceId}`, groupId: group.id, source: "keep",
+    });
+    expect(await http("post", "/saved-views/keep", input)).toEqual(result);
+    expect(await http("post", "/saved-views/keep", { ...input, title: "Changed mutation" })).toEqual({
+      status: 409, body: { error: "This Saved View mutation id was already used with different input" },
+    });
+    expect(await snapshot()).toEqual(state);
+    expect(await db.execute(sql`SELECT id FROM organization_mutation_outbox WHERE state <> 'published'`)).toHaveLength(0);
   });
 
   it.each([
@@ -479,7 +572,17 @@ describe("Messenger state through public HTTP, real Rust and disposable PostgreS
     try {
       const username = os.userInfo().username;
       const input = keepInput({ target: { ...baseTarget, viewInstanceId: `${username} /home/${username} /Users/${username} é 雪` }, placement: { kind: "loose" } });
-      await differential(() => legacy(() => messengerSavedViewsService(db).keep(orgId, userId, input), 201), () => http("post", "/saved-views/keep", input));
+      const { result, state, events } = await capture(() => http("post", "/saved-views/keep", input), true);
+      const { savedView } = (result as Result).body as { savedView: { id: string } };
+      const row = await storedView(savedView.id);
+      expect(result).toEqual({ status: 201, body: { savedView: row, group: null } });
+      expect(row.resourceKey).toBe(`view-instance:${input.target.viewInstanceId}`);
+      const chars = [...username];
+      const visible = "unknownLegacyOption" in general ? username : chars[0] + "*".repeat(Math.max(1, chars.length - 1));
+      expectActivity(state, "messenger.saved_view_created", row.id, {
+        resourceKey: `view-instance:${visible} /home/${visible} /Users/${visible} é 雪`, targetKind: "browser", source: "keep",
+      });
+      expect(events).toHaveLength(1);
     } finally {
       if (previous.length) await db.execute(sql`UPDATE instance_settings SET general=${previous[0].general as string}::jsonb WHERE singleton_key='default'`);
       else await db.execute(sql`DELETE FROM instance_settings WHERE singleton_key='default'`);
@@ -500,30 +603,76 @@ describe("Messenger state through public HTTP, real Rust and disposable PostgreS
   });
 
   it.each([
-    { id: 0, patch: { title: "更新 🧭", subtitle: null, favicon: null } },
-    { id: 1, patch: { hidden: false as const } },
-    { id: 2, patch: { primaryRailPinned: false } },
-    { id: 2, patch: { primaryRailPinned: true } },
-    { id: 0, patch: { target: { ...baseTarget, url: "https://example.test/new#雪" } } },
-    { id: 0, patch: { target: { ...baseTarget, tabId: "changed-identity" } } },
-    { id: 0, patch: { primaryRailPinned: true } },
-  ])("updates $id with contract and transactional audit parity: $patch", async ({ id, patch }) => {
-    await differential(() => legacy(() => messengerSavedViewsService(db).update(orgId, userId, viewIds[id], patch)), () => http("patch", `/saved-views/${viewIds[id]}`, patch));
+    { index: 0, patch: { title: "更新 🧭", subtitle: null, favicon: null }, fields: { title: "更新 🧭", subtitle: null, favicon: null } },
+    { index: 1, patch: { hidden: false }, fields: { hiddenAt: null } },
+    { index: 2, patch: { primaryRailPinned: false }, fields: { primaryRailPinnedAt: null } },
+    { index: 2, patch: { primaryRailPinned: true }, fields: {} },
+    { index: 0, patch: { target: { ...baseTarget, url: "https://example.test/new#雪" } }, fields: { targetPayload: { ...baseTarget, url: "https://example.test/new#雪" } } },
+  ])("persists $patch with the matching audit event for view $index", async ({ index, patch, fields }) => {
+    const id = viewIds[index];
+    const before = await storedView(id);
+    const { result, state, events } = await capture(() => http("patch", `/saved-views/${id}`, patch), true);
+    const row = await storedView(id);
+    expect(result).toEqual({ status: 200, body: row });
+    expectOtherRowsUnchanged(state, {
+      messenger_saved_views: (r) => r.id === id,
+      activity_log: (r) => r.entity_id === id,
+    });
+    expect(row.updatedAt).not.toEqual(before.updatedAt);
+    expect(row).toEqual({ ...before, ...fields, updatedAt: row.updatedAt, ...(patch.primaryRailPinned ? { primaryRailPinnedAt: row.updatedAt } : {}) });
+    expectActivity(state, index === 1 ? "messenger.saved_view_restored" : "messenger.saved_view_updated", id, {
+      targetKind: row.targetKind, resourceKey: row.resourceKey, ...("primaryRailPinned" in patch ? { primaryRailPinned: patch.primaryRailPinned } : {}),
+    });
+    expect(events).toHaveLength(1);
+  });
+
+  it.each([
+    { patch: { target: { ...baseTarget, tabId: "changed-identity" } }, error: "Saved View target identity cannot be changed" },
+    { patch: { primaryRailPinned: true }, error: "Only Local App Saved Views can be pinned to the Primary Rail" },
+  ])("rejects invalid edits atomically: $error", async ({ patch, error }) => {
+    const { result, state, events } = await capture(() => http("patch", `/saved-views/${viewIds[0]}`, patch), true);
+    expect(result).toEqual({ status: 400, body: { error } });
+    expect(state).toEqual(baseline);
+    expect(events).toEqual([]);
   });
 
   it("reorders only visible slots, keeps hidden positions and appends omitted views", async () => {
     const ids = [viewIds[3], viewIds[0]];
-    await differential(() => legacy(() => messengerSavedViewsService(db).reorder(orgId, userId, ids)), () => http("patch", "/saved-views/reorder", { ids }));
-    const rows = await snapshot();
-    expect(rows.messenger_saved_views.find((row) => row.id === viewIds[1])?.sort_order).toBe(7);
-    expect(rows.messenger_saved_views.find((row) => row.id === viewIds[3])?.sort_order).toBe(3);
-    const before = await snapshot();
+    const { result, state, events } = await capture(() => http("patch", "/saved-views/reorder", { ids }), true);
+    const ordered = [...ids, viewIds[2], viewIds[6]];
+    const items = await Promise.all(ordered.map(storedView));
+    expect(result).toEqual({ status: 200, body: { items, pageInfo: { limit: 50, offset: 0, total: 4, hasMore: false, nextOffset: null } } });
+    expect(items.map((item) => item.sortOrder)).toEqual([3, 11, 19, 23]);
+    expectOtherRowsUnchanged(state, {
+      messenger_saved_views: (r) => ordered.includes(String(r.id)),
+      activity_log: (r) => r.entity_id === ordered[0],
+    });
+    expect((await storedView(viewIds[1])).sortOrder).toBe(7);
+    expectActivity(state, "messenger.saved_views_reordered", ordered[0], { targetKind: items[0].targetKind, resourceKey: items[0].resourceKey, ids: ordered });
+    expect(events).toHaveLength(1);
     expect((await http("patch", "/saved-views/reorder", { ids: [viewIds[1]] })).status).toBe(404);
-    expect(await snapshot()).toEqual(before);
+    expect(await snapshot()).toEqual(state);
   });
 
   it.each([0, 6])("deletes saved view %s, removes membership and cleans an empty group", async (index) => {
-    await differential(() => legacy(() => messengerSavedViewsService(db).remove(orgId, userId, viewIds[index])), () => http("delete", `/saved-views/${viewIds[index]}`));
+    const id = viewIds[index];
+    const before = await storedView(id);
+    const { result, state, events } = await capture(() => http("delete", `/saved-views/${id}`), true);
+    expect(result).toEqual({ status: 200, body: before });
+    expectOtherRowsUnchanged(state, {
+      messenger_saved_views: (r) => r.id === id,
+      messenger_custom_group_entries: (r) => r.thread_key === `saved-view:${id}`,
+      messenger_custom_groups: (r) => index === 6 && r.id === singletonGroupId,
+      activity_log: (r) => r.entity_id === id,
+    });
+    expect(state.messenger_saved_views.some((row) => row.id === id)).toBe(false);
+    expect(state.messenger_custom_group_entries.some((row) => row.thread_key === `saved-view:${id}`)).toBe(false);
+    expect(state.messenger_custom_groups.some((row) => row.id === groupId)).toBe(true);
+    expect(state.messenger_custom_groups.some((row) => row.id === singletonGroupId)).toBe(index !== 6);
+    expectActivity(state, "messenger.saved_view_deleted", id, { targetKind: before.targetKind, resourceKey: before.resourceKey });
+    expect(events).toHaveLength(1);
+    expect((await http("delete", `/saved-views/${id}`)).status).toBe(404);
+    expect(await snapshot()).toEqual(state);
   });
 
   it("creates and updates custom group metadata, pinning, collapse and sort order", async () => {
@@ -548,27 +697,68 @@ describe("Messenger state through public HTTP, real Rust and disposable PostgreS
     await differential(() => legacy(() => messengerService(db).removeThreadFromCustomGroups(orgId, userId, key)), () => http("delete", `/groups/entries/${encodeURIComponent(key)}`), typeof entry === "string" ? [{ action: "messenger.group_entry_removed", entityType: "messenger_thread", entityId: key, details: {} }] : []);
   });
 
-  it.each(["issues", "approvals", "budget-alerts", "chat", "hidden-chat", "issue", "followed", "notification", "private", "foreign-issue"])("pins and unpins %s with owner access and read-position parity", async (kind) => {
-    const key = ({ chat: `chat:${chatId}`, "hidden-chat": `chat:${hiddenChatId}`, issue: `issue:${issueId}`, followed: `issue:${followedIssueId}`, notification: `issue:${notificationIssueId}`, private: `issue:${privateIssueId}`, "foreign-chat": `chat:${foreignChatId}`, "foreign-issue": `issue:${foreignIssueId}` } as Record<string, string>)[kind] ?? kind;
-    await differential(async () => {
-      const output: Result[] = [];
+  it.each([
+    ["issues", "issues", early], ["approvals", "approvals", new Date(0)],
+    ["budget-alerts", "budget-alerts", new Date(0)],
+    ["chat", `chat:${chatId}`, early], ["hidden chat", `chat:${hiddenChatId}`, later],
+    ["assigned issue", `issue:${issueId}`, new Date(0)],
+    ["followed automation", `issue:${followedIssueId}`, new Date(0)],
+    ["notified automation", `issue:${notificationIssueId}`, new Date(0)],
+  ] as const)("pins and unpins %s while preserving the owner's read position", async (_, key, readAt) => {
+    const chat = key.startsWith("chat:");
+    const table = chat ? "chat_conversation_user_states" : "messenger_thread_user_states";
+    const matches = (row: JsonRow) => row.org_id === orgId && row.user_id === userId
+      && (chat ? row.conversation_id === key.slice("chat:".length) : row.thread_key === key);
+    let previous = baseline[table].find(matches);
+    const { events, state } = await capture(async () => {
       for (const pinned of [true, false]) {
-        const result = await messengerService(db).setThreadPinned(orgId, userId, key, pinned);
-        output.push(result ? { status: 200, body: wire(result) } : { status: 404, body: { error: "Messenger thread not found" } });
+        expect(await http("post", `/threads/${encodeURIComponent(key)}/user-state`, { pinned }))
+          .toEqual({ status: 200, body: { threadKey: key, pinned } });
+        const rows = (await snapshot())[table].filter(matches);
+        expect(rows).toHaveLength(1);
+        const [row] = rows;
+        expect(new Date(String(row.last_read_at))).toEqual(readAt);
+        expect(row.pinned_at).toEqual(pinned ? row.updated_at : null);
+        const updatedAt = Date.parse(String(row.updated_at));
+        expect(Math.abs(Date.now() - updatedAt)).toBeLessThan(120_000);
+        if (previous) {
+          expect(row.id).toBe(previous.id);
+          expect(row.created_at).toBe(previous.created_at);
+          expect(updatedAt).toBeGreaterThanOrEqual(Date.parse(String(previous.updated_at)));
+          expect(row.updated_at).not.toBe(previous.updated_at);
+        } else {
+          expect(row.id).toEqual(expect.any(String));
+          expect(Math.abs(Date.now() - Date.parse(String(row.created_at)))).toBeLessThan(120_000);
+        }
+        previous = row;
       }
-      return output;
-    }, async () => [await http("post", `/threads/${encodeURIComponent(key)}/user-state`, { pinned: true }), await http("post", `/threads/${encodeURIComponent(key)}/user-state`, { pinned: false })], ["private", "foreign-issue"].includes(kind) ? [] : [true, false].map(() => ({ action: "messenger.thread_user_state_updated", entityType: "messenger_thread", entityId: key, details: {} })));
+    }, true);
+    expect(state).toEqual({
+      ...baseline,
+      [table]: state[table],
+      activity_log: state.activity_log,
+    });
+    expect(state[table].filter((row) => !matches(row))).toEqual(baseline[table].filter((row) => !matches(row)));
+    expect(state.activity_log).toEqual(expect.arrayContaining(baseline.activity_log));
+    expect(state.activity_log).toHaveLength(baseline.activity_log.length + 2);
+    const event = {
+      orgId, type: "activity.logged", payload: {
+        actorType: "user", actorId: userId, action: "messenger.thread_user_state_updated",
+        entityType: "messenger_thread", entityId: key, agentId: null, runId: null, details: {},
+      },
+    };
+    expect(events).toEqual([event, event]);
   });
 
-  it("rejects a foreign chat before legacy hydration can create cross-organization state", async () => {
-    // The former getById hydrated a per-user state before checking orgId.
-    // Preserve its 404 result, intentionally eliminate that unauthorized write.
-    expect(await messengerService(db).setThreadPinned(orgId, userId, `chat:${foreignChatId}`, true)).toBeNull();
-    const legacyState = await snapshot();
-    expect(legacyState.chat_conversation_user_states.some((row) => row.org_id === foreignOrgId && row.conversation_id === foreignChatId && row.user_id === userId)).toBe(true);
-    await reset();
+  it.each([
+    ["private issue", `issue:${privateIssueId}`],
+    ["untracked automation", `issue:${untrackedAutomationIssueId}`],
+    ["foreign issue", `issue:${foreignIssueId}`],
+    ["foreign chat", `chat:${foreignChatId}`],
+  ])("rejects pin and unpin for a %s without creating state or events", async (_, key) => {
     for (const pinned of [true, false]) {
-      expect(await http("post", `/threads/${encodeURIComponent(`chat:${foreignChatId}`)}/user-state`, { pinned })).toEqual({ status: 404, body: { error: "Messenger thread not found" } });
+      expect(await http("post", `/threads/${encodeURIComponent(key)}/user-state`, { pinned }))
+        .toEqual({ status: 404, body: { error: "Messenger thread not found" } });
       expect(await snapshot()).toEqual(baseline);
       const outbox = await db.execute(sql`SELECT count(*)::int AS count FROM organization_mutation_outbox`);
       expect(outbox[0].count).toBe(0);

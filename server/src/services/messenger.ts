@@ -3022,14 +3022,6 @@ export function messengerService(db: Db) {
     };
   }
 
-  async function getThreadState(orgId: string, userId: string, threadKey: string) {
-    return db
-      .select()
-      .from(messengerThreadUserStates)
-      .where(and(eq(messengerThreadUserStates.orgId, orgId), eq(messengerThreadUserStates.userId, userId), eq(messengerThreadUserStates.threadKey, threadKey)))
-      .then((rows) => rows[0] ?? null);
-  }
-
   async function markThreadRead(orgId: string, userId: string, threadKey: string, readAt = new Date()) {
     if (threadKey.startsWith("chat:")) {
       const conversationId = threadKey.slice("chat:".length);
@@ -3134,47 +3126,6 @@ export function messengerService(db: Db) {
     return Boolean(row);
   }
 
-  async function setThreadPinned(orgId: string, userId: string, threadKey: string, pinned: boolean) {
-    if (threadKey.startsWith("chat:")) {
-      const conversationId = threadKey.slice("chat:".length);
-      const conversation = await chatsSvc.getById(conversationId, userId);
-      if (!conversation || conversation.orgId !== orgId) return null;
-      await chatsSvc.setPinned(conversationId, orgId, userId, pinned);
-      return { threadKey, pinned };
-    }
-
-    if (threadKey.startsWith("issue:")) {
-      const issueId = threadKey.slice("issue:".length);
-      if (!await canUseIssueThread(orgId, userId, issueId)) return null;
-    }
-
-    const now = new Date();
-    const existing = await getThreadState(orgId, userId, threadKey);
-    const [row] = await db
-      .insert(messengerThreadUserStates)
-      .values({
-        orgId,
-        userId,
-        threadKey,
-        lastReadAt: existing?.lastReadAt ?? new Date(0),
-        pinnedAt: pinned ? now : null,
-        updatedAt: now,
-      })
-      .onConflictDoUpdate({
-        target: [
-          messengerThreadUserStates.orgId,
-          messengerThreadUserStates.threadKey,
-          messengerThreadUserStates.userId,
-        ],
-        set: {
-          pinnedAt: pinned ? now : null,
-          updatedAt: now,
-        },
-      })
-      .returning();
-    return row ? { threadKey, pinned: Boolean(row.pinnedAt) } : null;
-  }
-
   return {
     listCustomGroups,
     listThreadTitles,
@@ -3195,10 +3146,8 @@ export function messengerService(db: Db) {
     countUnreadIssueThreadEntries,
     getApprovalsThread,
     getSystemThread,
-    getThreadState,
     dismissUnreadThreads,
     markThreadRead,
     setThreadRead: markThreadRead,
-    setThreadPinned,
   };
 }
