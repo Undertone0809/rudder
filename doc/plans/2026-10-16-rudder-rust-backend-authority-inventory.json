@@ -4610,7 +4610,7 @@
     },
     {
       "path": "server/src/routes/activity.ts",
-      "sha256": "db0c9521cb95a82c0e305f3bcd47875abfe9255ae17d2be18fe56e3125bd0276",
+      "sha256": "cd8cf443b665d409ff08640b1197a5678bef0913ead573dae100bba8d78f4dc8",
       "families": [
         "database_queries_and_writers",
         "identity_and_sessions",
@@ -16562,7 +16562,7 @@
       "type": "database_call_candidate",
       "family": "database_queries_and_writers",
       "source": "server/src/routes/activity.ts",
-      "line": 184,
+      "line": 185,
       "signature": "server/src/routes/activity.ts|db-call|db|select|{ orgId: heartbeatRuns.orgId }",
       "receiver": "db",
       "method": "select",
@@ -16573,7 +16573,7 @@
       "type": "http_route",
       "family": "public_http_and_routes",
       "source": "server/src/routes/activity.ts",
-      "line": 198,
+      "line": 199,
       "signature": "server/src/routes/activity.ts|http-route|router|GET|/agent-runs/:runId/issues",
       "receiver": "router",
       "method": "GET",
@@ -16583,7 +16583,7 @@
       "type": "http_route",
       "family": "public_http_and_routes",
       "source": "server/src/routes/activity.ts",
-      "line": 196,
+      "line": 197,
       "signature": "server/src/routes/activity.ts|http-route|router|GET|/heartbeat-runs/:runId/issues",
       "receiver": "router",
       "method": "GET",
@@ -16593,7 +16593,7 @@
       "type": "http_route",
       "family": "public_http_and_routes",
       "source": "server/src/routes/activity.ts",
-      "line": 155,
+      "line": 156,
       "signature": "server/src/routes/activity.ts|http-route|router|GET|/issues/:id/activity",
       "receiver": "router",
       "method": "GET",
@@ -16603,7 +16603,7 @@
       "type": "http_route",
       "family": "public_http_and_routes",
       "source": "server/src/routes/activity.ts",
-      "line": 166,
+      "line": 167,
       "signature": "server/src/routes/activity.ts|http-route|router|GET|/issues/:id/runs",
       "receiver": "router",
       "method": "GET",
@@ -58301,6 +58301,19 @@
     "reason": "Unknown/unclassified Node surfaces or any remaining backend Node source block a full Rust-backend completion claim. Electron shell source is inventoried as an explicit retained exception. Structural inventory is not semantic acceptance."
   },
   "reviewed_node_changes": [
+    {
+      "path": "server/src/routes/activity.ts",
+      "change_kind": "modified_node_compatibility",
+      "node_role": "compatibility_adapter",
+      "base_sha256": "db0c9521cb95a82c0e305f3bcd47875abfe9255ae17d2be18fe56e3125bd0276",
+      "head_sha256": "cd8cf443b665d409ff08640b1197a5678bef0913ead573dae100bba8d78f4dc8",
+      "rust_authority": "Rust owns the selected public observational reads and supplies the authenticated identity to the existing Activity writer in required ingress mode.",
+      "compatibility_boundary": "The existing Activity writer uses the same organization authorization helper as its neighboring routes before inserting. Both ingress modes retain the same writer and response contract.",
+      "retirement_criterion": "Retire the Node writer when the Rust Activity writer handles this route in all supported ingress modes.",
+      "reviewer": "Codex maintainer (root)",
+      "review_reference": "root independent source review of Activity organization authorization cd8cf443b665d409ff08640b1197a5678bef0913ead573dae100bba8d78f4dc8",
+      "review_status": "reviewed"
+    },
     {
       "path": "packages/db/src/schema/heartbeat_runs.ts",
       "change_kind": "modified_node_compatibility",

@@ -1856,6 +1856,7 @@ test("trusted-base policy pins the exact Rust identity-proof source and mount wi
   assert.equal(identityPolicy.rust_proof_owner, "native/crates/server-foundation/src/native_session_auth.rs::issue_assertion");
   assert.deepEqual(identityPolicy.conditional_source_variants.map((variant) => variant.source_sha256), [
     "06ab8d223e65b879ea8d8d8b224f0880ef059b0377f285d3e68c369cf6981afb",
+    "170e2fe8a922e1ae215366ca8919a8b0ebe2a7024e16dc2c2d00db5740997623",
   ]);
   assert.deepEqual(identityPolicy.conditional_source_variants[0].additional_mounts, [{
     expression: '(req, res, next) => { if (isNativeEmailAuthRequest(req.method, req.originalUrl)) { res.status(404).json({ error: "API route not found" }); return; } next(); }',
@@ -1870,6 +1871,7 @@ test("trusted-base policy pins the exact Rust identity-proof source and mount wi
     "rust-native-agent-core-handler-v1",
     "rust-native-agent-core-router-v1",
     APPROVAL_READS_ADMISSION_ID,
+    "rust-native-asset-content-router-v1",
     CLI_AUTH_ADMISSION_ID,
     GOAL_WRITES_ADMISSION_ID,
     IDENTITY_ADMISSION_ID,
@@ -1931,6 +1933,73 @@ test("trusted policy admits only the exact Rust CLI auth and Project reads route
   for (const id of [CLI_AUTH_ADMISSION_ID, PROJECT_READS_ADMISSION_ID]) {
     assert.equal(accepted.head.structural_surfaces.filter((surface) => surface.transport_admission === id).length, 1);
   }
+});
+
+test("Asset content admits one exact bridge dependency at the existing router position", (t) => {
+  const policy = TRUSTED_TRANSPORT_ADMISSIONS["rust-native-asset-content-router-v1"];
+  const projectPolicy = TRUSTED_TRANSPORT_ADMISSIONS[PROJECT_READS_ADMISSION_ID];
+  assert.equal(policy.existing_mount_replacement.before, projectPolicy.order_after_expression);
+  assert.equal(policy.order_before_expression, projectPolicy.mount_expression);
+  assert.deepEqual(projectPolicy.conditional_source_variants, [{
+    source_sha256: policy.source_sha256,
+    order_after_expression: policy.mount_expression,
+    additional_mounts: [],
+  }]);
+  const identityPolicy = TRUSTED_TRANSPORT_ADMISSIONS[IDENTITY_ADMISSION_ID];
+  const [original, withStorage] = identityPolicy.conditional_source_variants;
+  assert.equal(withStorage.source_sha256, "170e2fe8a922e1ae215366ca8919a8b0ebe2a7024e16dc2c2d00db5740997623");
+  assert.deepEqual(withStorage.additional_mounts, original.additional_mounts);
+
+  const projectAnchor = "projectRoutes(db, rustFoundationBridge)";
+  const factory = "export function assetRoutes(db, storage, bridge) { return router; }\n";
+  const after = `api.use(${policy.order_after_expression});`;
+  const before = `api.use(${projectAnchor});`;
+  const oldMount = `api.use(${policy.existing_mount_replacement.before});`;
+  const mount = `api.use(${policy.mount_expression});`;
+  const source = (calls) => `import { assetRoutes } from "../routes/assets.js";\nfunction register(api, opts) {\n${calls.join("\n")}\n}\n`;
+  const originalCaller = source([after, oldMount, before]);
+  const updatedCaller = source([after, mount, before]);
+  const trusted = {
+    ...policy,
+    source_sha256: sha256(updatedCaller),
+    factory_sha256: sha256(factory),
+    order_before_expression: projectAnchor,
+  };
+
+  const compare = (headSource, trustedPolicy = trusted, headFactory = factory) => {
+    const baseRoot = temporaryTree(t);
+    const headRoot = temporaryTree(t);
+    put(baseRoot, policy.source_path, originalCaller);
+    put(headRoot, policy.source_path, headSource);
+    put(baseRoot, policy.factory_path, factory);
+    put(headRoot, policy.factory_path, headFactory);
+    const base = buildInventory(baseRoot);
+    const head = buildInventory(headRoot, [
+      boundaryRecord(policy.source_path, sha256(originalCaller), sha256(headSource)),
+      ...(headFactory === factory ? [] : [boundaryRecord(policy.factory_path, sha256(factory), sha256(headFactory))]),
+    ], [identityAdmissionReviewRecord(trustedPolicy, headSource)]);
+    return compareInventoriesWithTransportPolicyForTests(
+      base, head, contentsFor(baseRoot, base), contentsFor(headRoot, head), trustedPolicy,
+    );
+  };
+
+  assert.deepEqual(compare(updatedCaller).failures, []);
+  assert(compare(source([after, mount, oldMount, before])).failures.some((entry) => entry.includes("replaced exactly once")));
+  const reordered = source([after, before, mount]);
+  assert(compare(reordered).failures.some((entry) => entry.includes("trusted caller variant")));
+  assert(compare(reordered, { ...trusted, source_sha256: sha256(reordered) }).failures
+    .some((entry) => entry.includes("before its order-before anchor")));
+  const wrongDependency = updatedCaller.replace(policy.mount_expression, policy.mount_expression.replace("rustFoundationBridge", "otherBridge"));
+  assert(compare(wrongDependency).failures.some((entry) => entry.includes("new Node authority surface is forbidden")));
+  const wrongImport = updatedCaller.replace("../routes/assets.js", "../routes/other-assets.js");
+  assert(compare(wrongImport, { ...trusted, source_sha256: sha256(wrongImport) }).failures
+    .some((entry) => entry.includes("exact named export")));
+  assert(compare(updatedCaller, trusted, factory.replace("return router", "return otherRouter")).failures
+    .some((entry) => entry.includes("factory source hash does not match")));
+  const wrongActor = identityAdmissionAppSource({ emailFence: true })
+    .replace(identityPolicy.existing_mount_replacement.after, identityPolicy.existing_mount_replacement.before);
+  assert(compareIdentityAdmissionFixture(t, { headSource: wrongActor, emailFenceHash: sha256(wrongActor) }).result.failures
+    .some((entry) => entry.includes("existing actor mount must be replaced exactly once")));
 });
 
 const MANAGED_MCP_FENCE_ADMISSION_ID = "rust-native-managed-mcp-runtime-fence-v1";

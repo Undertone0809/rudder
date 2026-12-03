@@ -20,6 +20,7 @@ import { createRustFoundationBridge, type RustFoundationBridge } from "../servic
 import { nativeIdentityIngressFixture } from "./helpers/native-identity-ingress.js";
 
 const execFile = promisify(execFileCallback);
+const wire = (value: unknown) => JSON.parse(JSON.stringify(value));
 async function port() {
   return await new Promise<number>((resolve, reject) => {
     const server = net.createServer();
@@ -238,6 +239,23 @@ describe.each(["off", "required"] as const)("Activity native public ingress %s",
     if (ingress === "required") { await bridge.waitForPublicIngressReady!(); target = bridge.publicIngressBaseUrl!; }
   }, 120000);
   afterAll(async () => { await close(server); await bridge?.close(); await fixture?.close(); });
+
+  it("persists a new event for a board member in their organization", async () => {
+    const entityId = randomUUID();
+    const event = { actorType: "user", actorId: userId, action: "project.updated", entityType: "project", entityId };
+    const eventScope = and(eq(activityLog.orgId, orgId), eq(activityLog.entityId, entityId));
+    try {
+      const response = await request(target).post(`/api/orgs/${orgId}/activity`)
+        .set("authorization", `Bearer ${boardToken}`).send(event);
+      expect(response.status, response.text).toBe(201);
+      expect(response.body).toMatchObject({ ...event, orgId });
+      const rows = await fixture.db.select().from(activityLog).where(eventScope);
+      expect(rows).toHaveLength(1);
+      expect(wire(rows[0])).toEqual(response.body);
+    } finally {
+      await fixture.db.delete(activityLog).where(eventScope);
+    }
+  });
 
   it("hydrates historical JSONB records and primitives with issue metadata", async () => {
     const response = await get(`orgs/${orgId}/activity`).query({ entityType: "issue", entityId: issueId });
