@@ -18,7 +18,7 @@ vi.mock("../services/index.js", () => ({
 }));
 
 describe("native observational public ingress", () => {
-  it("omits all twelve GET/HEAD shapes from Node while retaining writes and skill analytics", async () => {
+  it("omits native Activity and observational routes from Node while retaining workspace updates and skill analytics", async () => {
     const db = new Proxy({} as Db, { get() { throw new Error("Node DB authority executed"); } });
     const read = vi.fn(() => { throw new Error("Node read bridge executed"); });
     const bridge = { publicIngressEnabled: true, activityRead: read, activityLinkRead: read,
@@ -37,7 +37,7 @@ describe("native observational public ingress", () => {
     }
     expect(read).not.toHaveBeenCalled();
     const registered = routers.flatMap((router) => router.stack.flatMap((layer) => layer.route ? [layer.route] : []));
-    expect(registered.some((route) => route.path === "/orgs/:orgId/activity" && route.methods.post)).toBe(true);
+    expect(registered.some((route) => route.path === "/orgs/:orgId/activity" && route.methods.post)).toBe(false);
     expect(registered.some((route) => Array.isArray(route.path) && route.path.includes("/run-workspaces/:id") && route.methods.patch)).toBe(true);
     expect(registered.some((route) => route.path === "/orgs/:orgId/dashboard/skills/analytics" && route.methods.get)).toBe(true);
   });

@@ -26,11 +26,12 @@ const DATABASE_RECEIVER = /^(?:db|tx|database|dbOrTx|txDb|identityDb|transaction
 // Exact existing mount replacement for the native managed-MCP runtime fence.
 // Connection-management handlers remain visible Node migration debt.
 const MANAGED_MCP_LEGACY_MOUNT = "managedMcpConnectionRoutes(db, { deploymentMode: opts.deploymentMode, serverPort: opts.serverPort, authPublicBaseUrl: opts.authPublicBaseUrl, allowlists: opts.mcpDeploymentAllowlists ?? { httpOrigins: [], stdioCommands: [], stdioWorkingDirectories: [], stdioEnvironmentNames: [], }, hostEnv: opts.mcpHostEnv ?? process.env, })";
+const MANAGED_MCP_BRIDGE_MOUNT = MANAGED_MCP_LEGACY_MOUNT.replace(/ \}\)$/, " rustFoundationBridge, })");
 const MANAGED_MCP_NATIVE_RUNTIME_MOUNT = "managedMcpConnectionRoutes(db, { nativeRuntime: Boolean(opts.rustPublicIngress?.identityAuth), deploymentMode: opts.deploymentMode, serverPort: opts.serverPort, authPublicBaseUrl: opts.authPublicBaseUrl, allowlists: opts.mcpDeploymentAllowlists ?? { httpOrigins: [], stdioCommands: [], stdioWorkingDirectories: [], stdioEnvironmentNames: [], }, hostEnv: opts.mcpHostEnv ?? process.env, })";
 const MANAGED_MCP_NATIVE_RUNTIME_CALLER_SHA256 = "fd67c7bdbb39f6e77c8d290c36de5354ff765f003e337566e3978b40da779443";
 const LEGACY_ASSET_MOUNT = "assetRoutes(db, opts.storageService)";
 const ASSET_CONTENT_MOUNT = "assetRoutes(db, opts.storageService, rustFoundationBridge)";
-const ASSET_CONTENT_ROUTER_CALLER_SHA256 = "b117fa99accf2e737ba75543e87bac79e424eb056015727963e1807a9853d376";
+const ASSET_CONTENT_ROUTER_CALLER_SHA256 = "be3f9439ba5670ae4e2af9c54ec2e02da95efe5bbbcadfb79f24ae1599f11bca";
 const TRUSTED_TRANSPORT_ADMISSIONS = Object.freeze({
   "rust-native-session-proof-v1": Object.freeze({
     id: "rust-native-session-proof-v1",
@@ -52,11 +53,13 @@ const TRUSTED_TRANSPORT_ADMISSIONS = Object.freeze({
     admission_label: "native identity proof",
     source_path: "server/src/bootstrap/create-http-app.ts",
     source_sha256: "ed30faf4b741ee06323d27d6c60d1189ab912961902c2d20f2819dfaaef214d9",
-    // Keep the private email-auth fence under the same checks when the caller
-    // also passes native asset storage configuration to the bridge.
+    // Use the same private email-auth fence for bootstrap callers with native
+    // asset storage configuration or a label catalog bridge on the app handle.
     conditional_source_variants: Object.freeze([
       "06ab8d223e65b879ea8d8d8b224f0880ef059b0377f285d3e68c369cf6981afb",
       "170e2fe8a922e1ae215366ca8919a8b0ebe2a7024e16dc2c2d00db5740997623",
+      "cb9d064e907a700ef30a90f786042876d0122be5c460015b6b62f0df4e2f2db1",
+      "5fe3bdda7c8e7b7c09b9d5bda617224d086bd94b15be30163a01ac146c75bcd0",
     ].map((source_sha256) => Object.freeze({
       source_sha256,
       additional_mounts: Object.freeze([
@@ -1389,7 +1392,11 @@ function validateTransportAdmissionSource(policy, source, sourcePath, sourceHash
       const anchorIndex = (expression, callAware) => {
         if (!expression) return -1;
         if (callAware) {
-          const anchor = calls.find((call) => call.expression === expression);
+          const managedMcpAnchor = expression === MANAGED_MCP_LEGACY_MOUNT;
+          const anchors = calls.filter((call) => call.expression === expression
+            || (managedMcpAnchor && call.expression === MANAGED_MCP_BRIDGE_MOUNT));
+          const [anchor] = anchors;
+          if (managedMcpAnchor && (anchors.length !== 1 || anchor.argument_count !== 1)) return -1;
           return anchor ? tokens.findIndex((token) => token.start === anchor.start) : -1;
         }
         return findTokenSequence(tokens, expression);
@@ -2384,6 +2391,54 @@ function surfaceChangeCounts(before, after, types) {
   return { added, removed };
 }
 
+function normalizeExistingRouterBridgeWiring(baseInventory, headInventory, baseContents, headContents, changes) {
+  const sourcePath = "server/src/bootstrap/register-api-routes.ts";
+  const changedMount = (inventory, counts) => {
+    const mounts = inventory.structural_surfaces.filter((surface) =>
+      surface.source === sourcePath && surface.type === "middleware_mount"
+      && surface.receiver === "api" && counts.has(surface.signature));
+    const [mount] = mounts;
+    return mounts.length === 1 && counts.get(mount.signature) === 1 && !mount.transport_admission ? mount : null;
+  };
+  const prior = changedMount(baseInventory, changes.removed);
+  const wired = changedMount(headInventory, changes.added);
+  const before = baseContents.get(sourcePath);
+  const after = headContents.get(sourcePath);
+  if (!prior || !wired || prior.line !== wired.line || !before || !after) return;
+
+  const managedMcpWiring = prior.expression === storedExpression(MANAGED_MCP_LEGACY_MOUNT)
+    && wired.expression === storedExpression(MANAGED_MCP_BRIDGE_MOUNT);
+  let restoredSource;
+  if (managedMcpWiring) {
+    const { calls } = findAppUseCalls(after.content, wired.receiver);
+    const matches = calls.filter((call) => call.expression === MANAGED_MCP_BRIDGE_MOUNT);
+    const [call] = matches;
+    const bridgeLine = "    rustFoundationBridge,\n";
+    const suffix = `${bridgeLine}  }))`;
+    if (matches.length !== 1 || call.argument_count !== 1
+      || !after.content.slice(call.start, call.end).endsWith(suffix)) return;
+    const bridgeStart = call.end - suffix.length;
+    restoredSource = after.content.slice(0, bridgeStart) + after.content.slice(bridgeStart + bridgeLine.length);
+  } else {
+    const lines = after.content.split("\n");
+    const index = wired.line - 1;
+    const match = /^  api\.use\(([A-Za-z_$][\w$]*\(db, \{ (.+)), rustFoundationBridge( \}\))\);$/.exec(lines[index]);
+    if (!match) return;
+    const [, callStart, options, callEnd] = match;
+    const plainOption = /^(?!rustFoundationBridge:|__proto__:)([A-Za-z_$][\w$]*): opts\.\1$/;
+    if (!options.split(", ").every((option) => plainOption.test(option))) return;
+    if (prior.expression !== storedExpression(callStart + callEnd)
+      || wired.expression !== storedExpression(callStart + ", rustFoundationBridge" + callEnd)) return;
+    lines[index] = lines[index].replace(", rustFoundationBridge }", " }");
+    restoredSource = lines.join("\n");
+  }
+
+  // Removing the one property must restore the full registry, including mount order and bindings.
+  if (sha256(after.content) !== after.sha256 || sha256(restoredSource) !== before.sha256) return;
+  changes.removed.delete(prior.signature);
+  changes.added.delete(wired.signature);
+}
+
 function compareLegacyFenceChanges(baseInventory, headInventory, baseContents, headContents, addedSurfaceCounts, removedSurfaceCounts, trustedCallers, goalOwnerBridgePolicy) {
   const failures = [];
   const records = Array.isArray(headInventory.reviewed_legacy_fence_changes)
@@ -2724,6 +2779,7 @@ function compareInventoriesWithPolicy(baseInventory, headInventory, baseContents
     "listener_start", "http_server_construction",
   ]);
   const surfaceChanges = surfaceChangeCounts(baseInventory.structural_surfaces, headInventory.structural_surfaces, routeAndWriterTypes);
+  normalizeExistingRouterBridgeWiring(baseInventory, headInventory, baseContents, headContents, surfaceChanges);
   const addedSurfaces = [...surfaceChanges.added].map(([signature, count]) => ({ signature, count }));
   const removedSurfaces = [...surfaceChanges.removed].map(([signature, count]) => ({ signature, count }));
 
