@@ -178,6 +178,12 @@ const TRUSTED_TRANSPORT_ADMISSIONS = Object.freeze({
     validation_kind: "compatibility_mount",
     source_path: "server/src/bootstrap/register-api-routes.ts",
     source_sha256: MANAGED_MCP_NATIVE_RUNTIME_CALLER_SHA256,
+    conditional_source_variants: Object.freeze([
+      Object.freeze({
+        source_sha256: MANAGED_MCP_BROWSER_LIVENESS_CALLER_SHA256,
+        additional_mounts: Object.freeze([]),
+      }),
+    ]),
     receiver: "api",
     factory_path: "server/src/routes/managed-mcp-connections.ts",
     factory_import: "../routes/managed-mcp-connections.js",
