@@ -8,7 +8,7 @@ import {
 } from "@rudderhq/shared";
 import { and, eq, inArray, sql } from "drizzle-orm";
 import { Router, type Request } from "express";
-import { forbidden, unprocessable } from "../errors.js";
+import { forbidden, HttpError, unprocessable } from "../errors.js";
 import { logger } from "../middleware/logger.js";
 import { validate } from "../middleware/validate.js";
 import { redactApprovalPayload } from "../redaction.js";
@@ -25,7 +25,7 @@ import {
   secretService,
 } from "../services/index.js";
 import type { RustFoundationBridge } from "../services/rust-foundation-bridge.js";
-import { assertBoard, assertCompanyAccess, getActorInfo } from "./authz.js";
+import { assertBoard, assertCompanyAccess, getActorInfo, signedBoardCredential } from "./authz.js";
 import {
   wakeIssueAssigneeAfterChatConversion,
   type ChatConvertedIssue,
@@ -674,28 +674,22 @@ export function approvalRoutes(
     validate(requestApprovalRevisionSchema),
     async (req, res) => {
       assertBoard(req);
-      const id = req.params.id as string;
-      const existing = await svc.getById(id);
-      if (existing?.type === "goal_change") {
-        throw unprocessable("Reject this Goal update with feedback so the Owner can submit a new proposal");
+      if (!rustFoundationBridge?.requestApprovalRevision) {
+        throw new HttpError(503, "Rust Approval revision is unavailable");
       }
-      const approval = await svc.requestRevision(
-        id,
-        req.body.decidedByUserId ?? "board",
-        req.body.decisionNote,
-      );
-
-      await logActivity(db, {
-        orgId: approval.orgId,
-        actorType: "user",
-        actorId: req.actor.userId ?? "board",
-        action: "approval.revision_requested",
-        entityType: "approval",
-        entityId: approval.id,
-        details: { type: approval.type },
-      });
-
-      res.json(redactApprovalPayload(approval));
+      const credential = signedBoardCredential(req);
+      let response;
+      try {
+        response = await rustFoundationBridge.requestApprovalRevision(req.actor, {
+          approvalId: req.params.id as string,
+          credential,
+          decidedByUserId: req.body.decidedByUserId,
+          decisionNote: req.body.decisionNote,
+        });
+      } catch {
+        throw new HttpError(503, "Rust Approval revision is unavailable");
+      }
+      res.status(response.status).setHeader("content-type", response.contentType).send(response.body);
     },
   );
 

@@ -251,11 +251,12 @@ jobs:
             src/__tests__/activity-read-real-entry.test.ts \
             2>&1 | tee -a "$RUNNER_TEMP/rust-d1-real-entry.log"
 
-      - name: Verify Rust Approval, association and label reads against legacy data
+      - name: Verify Rust Approval revisions and legacy association reads
         run: |
           set -o pipefail
           pnpm exec vitest run --root server --config vitest.config.ts \
             src/__tests__/approval-read-real-entry.test.ts \
+            src/__tests__/approval-revision-real-entry.test.ts \
             2>&1 | tee -a "$RUNNER_TEMP/rust-d1-real-entry.log"
 
       - name: Verify Rust Overview and run workspace reads against legacy data

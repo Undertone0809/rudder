@@ -1,5 +1,23 @@
 import type { Request } from "express";
 import { forbidden, unauthorized } from "../errors.js";
+import { hashBearerToken } from "../services/board-auth.js";
+import type { RustBoardCredential } from "../services/rust-foundation-bridge.js";
+
+export function signedBoardCredential(req: Request): RustBoardCredential {
+  const actor = req.actor;
+  if (actor.source === "local_implicit" && actor.userId === "local-board" && actor.sessionId === "local-implicit") {
+    return { kind: "localImplicit" };
+  }
+  if (actor.source === "session" && actor.userId && actor.sessionId) return { kind: "session" };
+  if (actor.source === "board_key" && actor.userId && actor.keyId) {
+    const authorization = req.get("authorization");
+    if (authorization?.toLowerCase().startsWith("bearer ")) {
+      const token = authorization.slice("bearer ".length).trim();
+      if (token) return { kind: "bearerKey", tokenHash: hashBearerToken(token) };
+    }
+  }
+  throw unauthorized();
+}
 
 export function assertBoard(req: Request) {
   if (req.actor.type !== "board") {
