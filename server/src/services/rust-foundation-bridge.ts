@@ -27,6 +27,7 @@ import { requestActivityLinkRead, type ActivityLinkReadInput } from "./activity-
 import { requestActivityRead, type ActivityReadInput } from "./activity-read-bridge.js";
 import { requestApprovalRead, type ApprovalReadInput } from "./approval-read-bridge.js";
 import { requestAutomationRead, type AutomationReadInput } from "./automation-read-bridge.js";
+import { assertAutomationWriteAuthorities, createAutomationWriteBridge, type AutomationWriteBridge } from "./automation-write-bridge.js";
 import { requestCostRead, type CostReadInput } from "./cost-read-bridge.js";
 import { requestIssueMetadataRead, type IssueMetadataReadInput } from "./issue-metadata-read-bridge.js";
 import type { LiveRunReadInput } from "./live-run-read-bridge.js";
@@ -72,7 +73,7 @@ export type RustActivityCreateCredential =
   | { kind: "session" }
   | { kind: "localImplicit" };
 
-export interface RustFoundationBridge {
+export interface RustFoundationBridge extends AutomationWriteBridge {
   browserLiveness?(actor: RustFoundationActor, deploymentMode: DeploymentMode): Promise<RustFoundationResponse>;
   runtimeBinding?(actor: RustFoundationActor, orgId: string, input: RuntimeBindingInput): Promise<RustFoundationResponse>;
   nativeChatTranscript?(actor: RustFoundationActor, orgId: string, input: NativeChatTranscriptInput): Promise<RustFoundationResponse>;
@@ -551,6 +552,7 @@ export function createRustFoundationBridge(options: RustFoundationBridgeOptions)
       if (!Array.isArray(receipt.readOnlyAuthorities) || !receipt.readOnlyAuthorities.includes("browser_liveness")) {
         throw new RustFoundationBridgeError("startup_failed", "Rust Browser liveness authority was not confirmed");
       }
+      if (!options.publicIngress) assertAutomationWriteAuthorities(receipt.privateMutationAuthorities);
       baseUrl = `http://${boundAddr}`;
       if (options.publicIngress) {
         const publicAddr = receipt.publicIngress?.boundAddr;
@@ -791,6 +793,7 @@ export function createRustFoundationBridge(options: RustFoundationBridgeOptions)
       if (!baseUrl) throw new RustFoundationBridgeError("request_failed", "Rust foundation bridge is not running");
       return requestAutomationRead(baseUrl, actorEnvelopeKey, requestTimeoutMs, actor, orgId, input);
     },
+    ...createAutomationWriteBridge({ ensureStarted, getBaseUrl: () => baseUrl, actorEnvelopeKey }),
     async activityLinkRead(actor, orgId, input) {
       await ensureStarted();
       if (!baseUrl) throw new RustFoundationBridgeError("request_failed", "Rust foundation bridge is not running");
