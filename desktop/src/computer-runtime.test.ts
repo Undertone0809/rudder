@@ -150,6 +150,51 @@ describe("Computer runtime", () => {
     }, undefined);
   });
 
+  it("forwards explicit coordinates without the driver's element snapshot ID", async () => {
+    const driver = createDriver();
+    const runtime = createComputerRuntime({ createDriver: async () => driver });
+    const observed = await runtime.execute(command("get_app_state", { pid: 42, windowId: 7 })) as { observationId: string };
+
+    await runtime.execute(command("click", { observationId: observed.observationId, x: 60, y: 50 }));
+    expect(driver.callTool).toHaveBeenLastCalledWith("click", {
+      session: "run-1", pid: 42, window_id: 7, x: 60, y: 50,
+    }, undefined);
+  });
+
+  it("shows click feedback from the active run's observation and hides it on Stop", async () => {
+    const driver = createDriver();
+    const feedback = { windowId: () => undefined, show: vi.fn(async () => {}), hide: vi.fn(), close: vi.fn() };
+    const runtime = createComputerRuntime({ createDriver: async () => driver, feedback });
+    vi.mocked(driver.callTool).mockResolvedValueOnce({
+      text: "state",
+      structured: { snapshot_id: "snapshot-1", elements: [
+        { role: "AXWindow", frame: { x: 100, y: 150, w: 400, h: 250 } },
+        { element_index: 3, frame: { x: 180, y: 210, w: 60, h: 30 } },
+      ] },
+      images: [],
+    });
+    vi.mocked(driver.callTool).mockResolvedValueOnce({
+      text: "action", structured: { effect: "confirmed", route: "accessibility", delivery: { mode: "background" } }, images: [],
+    });
+    vi.mocked(driver.callTool).mockResolvedValueOnce({
+      text: "windows", images: [], structured: { windows: [
+        { pid: 42, window_id: 7, z_index: 1, bounds: { x: 100, y: 150, width: 400, height: 250 } },
+      ] },
+    });
+
+    const observed = await runtime.execute(command("get_app_state", { pid: 42, windowId: 7 })) as { observationId: string };
+    expect(feedback.show).not.toHaveBeenCalled();
+    await expect(runtime.execute(command("click", { observationId: observed.observationId, elementIndex: 3 })))
+      .resolves.toMatchObject({ effect: "confirmed" });
+    await vi.waitFor(() => expect(feedback.show).toHaveBeenCalledWith("run-1", {
+      windowId: 7,
+      bounds: { x: 100, y: 150, width: 400, height: 250 },
+      cursor: null,
+    }, expect.any(Function)));
+    await runtime.execute(command("stop"));
+    expect(feedback.hide).toHaveBeenCalledWith("run-1");
+  });
+
   it("launches an installed app through the Driver and preserves the returned target", async () => {
     const driver = createDriver();
     vi.mocked(driver.callTool).mockResolvedValueOnce({

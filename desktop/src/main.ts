@@ -103,6 +103,7 @@ import {
 import { createDesktopUpdatePolicyLoader } from "./desktop-update-policy-loader.js";
 import { resolveDesktopUpdateTrustKeys } from "./desktop-update-trust.js";
 import {
+  createComputerUseFeedbackWindow,
   resolveDesktopWindowChromeOptions,
   resolveDesktopWindowEffectMode,
   resolveDesktopWindowEffects,
@@ -1341,7 +1342,12 @@ function replaceBrowserRuntimeLifecycle(): void {
 }
 
 function replaceComputerRuntimeLifecycle(): void {
-  const runtime = createComputerRuntime({ createDriver: createCuaComputerDriver });
+  const runtime = createComputerRuntime({
+    createDriver: createCuaComputerDriver,
+    ...(process.platform === "darwin" ? {
+      feedback: createComputerUseFeedbackWindow(BrowserWindow, screen),
+    } : {}),
+  });
   const computerApi = createDesktopComputerApiClient(
     (input, init) => session.defaultSession.fetch(
       input instanceof URL ? input.toString() : input,
