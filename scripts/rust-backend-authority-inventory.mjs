@@ -1354,7 +1354,11 @@ function validateTransportAdmissionSource(policy, source, sourcePath, sourceHash
       const anchorIndex = (expression, callAware) => {
         if (!expression) return -1;
         if (callAware) {
-          const anchor = calls.find((call) => call.expression === expression);
+          const managedMcpAnchor = expression === MANAGED_MCP_LEGACY_MOUNT;
+          const anchors = calls.filter((call) => call.expression === expression
+            || (managedMcpAnchor && call.expression === MANAGED_MCP_BRIDGE_MOUNT));
+          const [anchor] = anchors;
+          if (managedMcpAnchor && (anchors.length !== 1 || anchor.argument_count !== 1)) return -1;
           return anchor ? tokens.findIndex((token) => token.start === anchor.start) : -1;
         }
         return findTokenSequence(tokens, expression);
@@ -2395,7 +2399,6 @@ function normalizeExistingRouterBridgeWiring(baseInventory, headInventory, baseC
   if (sha256(after.content) !== after.sha256 || sha256(restoredSource) !== before.sha256) return;
   changes.removed.delete(prior.signature);
   changes.added.delete(wired.signature);
-  return managedMcpWiring;
 }
 
 function compareLegacyFenceChanges(baseInventory, headInventory, baseContents, headContents, addedSurfaceCounts, removedSurfaceCounts, trustedCallers, goalOwnerBridgePolicy) {
@@ -2738,7 +2741,7 @@ function compareInventoriesWithPolicy(baseInventory, headInventory, baseContents
     "listener_start", "http_server_construction",
   ]);
   const surfaceChanges = surfaceChangeCounts(baseInventory.structural_surfaces, headInventory.structural_surfaces, routeAndWriterTypes);
-  const managedMcpWiring = normalizeExistingRouterBridgeWiring(baseInventory, headInventory, baseContents, headContents, surfaceChanges);
+  normalizeExistingRouterBridgeWiring(baseInventory, headInventory, baseContents, headContents, surfaceChanges);
   const addedSurfaces = [...surfaceChanges.added].map(([signature, count]) => ({ signature, count }));
   const removedSurfaces = [...surfaceChanges.removed].map(([signature, count]) => ({ signature, count }));
 
@@ -2785,10 +2788,7 @@ function compareInventoriesWithPolicy(baseInventory, headInventory, baseContents
       failures.push(`${id}: missing reviewed_transport_admissions record`);
       continue;
     }
-    const admissionPolicy = managedMcpWiring && policy.order_after_expression === MANAGED_MCP_LEGACY_MOUNT
-      ? { ...policy, order_after_expression: MANAGED_MCP_BRIDGE_MOUNT }
-      : policy;
-    const problems = validateTransportAdmissionRecord(record, admissionPolicy, headInventory, headContents);
+    const problems = validateTransportAdmissionRecord(record, policy, headInventory, headContents);
     const surface = primarySurfaces[0];
     if (!surface || surface.type !== "middleware_mount" || surface.source !== policy.source_path
       || surface.receiver !== policy.receiver || surface.expression !== storedExpression(policy.mount_expression)) {
