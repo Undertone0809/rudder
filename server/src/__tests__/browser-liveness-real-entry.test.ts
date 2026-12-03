@@ -138,7 +138,7 @@ describe.skipIf(!realEntry)("Browser liveness through both public ingress modes 
           },
         } : {}),
       });
-      await handle.waitForPublicIngressReady?.();
+      if (mode === "required") await handle.waitForPublicIngressReady?.();
       const target = mode === "required" ? handle.publicIngressBaseUrl! : `http://127.0.0.1:${nodePort}`;
       const probe = (bearer = token()) => request(target).post(pathname).set("authorization", `Bearer ${bearer}`);
       // A public readiness probe can initialize settings through the ordinary
@@ -188,7 +188,12 @@ describe.skipIf(!realEntry)("Browser liveness through both public ingress modes 
       expect((await probe(ids.agentToken).send({}))).toMatchObject({ status: 403, body: {
         code: "browser_run_credential_required", error: "Rudder Browser tools require a run-scoped runtime credential.",
       } });
-      expect((await probe(expiredToken(token())).send({}))).toMatchObject({ status: 403, body: { error: "Agent access required" } });
+      const expired = await probe(expiredToken(token())).send({});
+      if (mode === "required") {
+        expect(expired).toMatchObject({ status: 401, body: { reason: "unauthorized" } });
+      } else {
+        expect(expired).toMatchObject({ status: 403, body: { error: "Agent access required" } });
+      }
       expect((await probe().set("x-rudder-run-id", otherRunId).send({}))).toMatchObject({
         status: 403, body: { code: "agent_run_context_mismatch" },
       });
