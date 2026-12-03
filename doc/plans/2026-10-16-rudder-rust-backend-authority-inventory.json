@@ -58299,14 +58299,14 @@
       "path": "server/src/services/rust-foundation-bridge.ts",
       "change_kind": "modified_node_compatibility",
       "node_role": "transport_adapter",
-      "base_sha256": "240463ace3fbacbae13e13a8fb6c0beb82fce3e4b10c637711d1f2bf21b00a95",
-      "head_sha256": "49372a1d2c9e0b9e295dd14336acebd32f45dd77dc2b627abef3915953d71559",
-      "rust_authority": "Foundation public and signed private Activity Create converge on native/crates/d1-persistence/src/activity_write.rs.",
-      "compatibility_boundary": "A startup receipt confirms Activity Create authority. The off-mode bridge forwards one signed request bound to the organization, action, request, and body and waits for the transaction outcome.",
-      "retirement_criterion": "Retire the private Activity Create transport when off ingress compatibility is retired.",
-      "reviewer": "/root/ledger_review",
-      "review_reference": "Independent Activity create source-stage boundary review 2026-12-03.",
-      "review_status": "reviewed"
+      "base_sha256": "49372a1d2c9e0b9e295dd14336acebd32f45dd77dc2b627abef3915953d71559",
+      "head_sha256": "9e6eec14562396adcc03ae33c529afa2ee2bb2cf22ae6c114beda079e80f873a",
+      "rust_authority": "native/crates/server-foundation/src/public_ingress.rs owns health responses and startup health authority; the existing Rust Activity writer stays authoritative.",
+      "compatibility_boundary": "Add the public health authority/protocol receipt check. Keep the mandatory private Activity Create capability and existing request and transport behavior.",
+      "retirement_criterion": "Remove this receipt wiring when the Rust runtime owns bootstrap.",
+      "reviewer": "/root/automation",
+      "review_status": "reviewed",
+      "review_reference": "Health and Activity actual protected-main integration, 38dd16d8970839c0abb1c295580eade2012bc7e5; private signed-scope review SHA256 29adf3ad49281d6310be3bb016725c7b0467731a0af05da6d6fd3230c5b35420."
     },
     {
       "path": "server/src/index.ts",
