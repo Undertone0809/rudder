@@ -47,6 +47,7 @@ import { logger } from "../middleware/logger.js";
 import { getStorageService } from "../storage/index.js";
 import type { StorageService } from "../storage/types.js";
 import { logActivity } from "./activity-log.js";
+import type { SettleAutomationChatTerminal } from "./automation-chat-terminal-bridge.js";
 import {
   assertTimeZone,
   LIVE_HEARTBEAT_RUN_STATUSES,
@@ -76,6 +77,7 @@ type AutomationServiceDeps = {
   chatAssistant?: Pick<ChatAssistantService, "enrichConversation" | "streamChatAssistantReply">;
   storage?: StorageService;
   autoStartChatOutputRuns?: boolean;
+  settleChatTerminal?: SettleAutomationChatTerminal;
 };
 
 const CHAT_OUTPUT_STALE_RUN_MS = 30 * 60 * 1000;
@@ -556,7 +558,7 @@ export function automationService(db: Db, deps: AutomationServiceDeps = {}) {
           completedAt: new Date(),
           updatedAt: new Date(),
         })
-        .where(eq(automationRuns.id, staleRun.id));
+        .where(and(eq(automationRuns.id, staleRun.id), inArray(automationRuns.status, ["received", "running"]), lte(automationRuns.updatedAt, staleBefore)));
     }
   }
 
@@ -627,12 +629,12 @@ export function automationService(db: Db, deps: AutomationServiceDeps = {}) {
     const transcript: TranscriptEntry[] = [];
     let assistantDraftBody = "";
     let assistantProgressMessage: ChatMessage | null = null;
-    let assistantProgressMessageId: string | null = null;
+    const currentProgressMessageId = () => assistantProgressMessage?.id ?? null;
     let userMessage: ChatMessage | null = run.startedChatMessageId
       ? await chatSvc.getMessage(conversation.id, run.startedChatMessageId)
       : null;
     let lastRunProgressTouchMs = 0;
-
+    let terminal: { status: "completed" | "failed"; terminalChatMessageId: string | null; failureReason?: string } | undefined;
     const touchRunChatProgress = async (messageId: string | null) => {
       const nowMs = Date.now();
       if (nowMs - lastRunProgressTouchMs < 15_000) return;
@@ -643,7 +645,7 @@ export function automationService(db: Db, deps: AutomationServiceDeps = {}) {
           lastChatMessageId: messageId,
           updatedAt: new Date(nowMs),
         })
-        .where(eq(automationRuns.id, run.id));
+        .where(and(eq(automationRuns.id, run.id), eq(automationRuns.status, "running")));
     };
 
     const persistProgress = async (
@@ -669,7 +671,6 @@ export function automationService(db: Db, deps: AutomationServiceDeps = {}) {
         const updated = await chatSvc.updateMessage(progressConversation.id, assistantProgressMessage.id, input);
         if (updated) {
           assistantProgressMessage = updated as ChatMessage;
-          assistantProgressMessageId = assistantProgressMessage.id;
           notifyChatChanged(progressConversation.orgId, progressConversation.id, {
             messageId: assistantProgressMessage.id,
             status,
@@ -691,7 +692,6 @@ export function automationService(db: Db, deps: AutomationServiceDeps = {}) {
         chatTurnId: userMessage.chatTurnId,
         turnVariant: userMessage.turnVariant,
       }) as ChatMessage;
-      assistantProgressMessageId = assistantProgressMessage.id;
       await logChatMessageAdded({
         orgId: progressConversation.orgId,
         conversationId: progressConversation.id,
@@ -786,12 +786,10 @@ export function automationService(db: Db, deps: AutomationServiceDeps = {}) {
           replyingAgentId: streamed.replyingAgentId,
         })
         : finalMessage;
-      await finalizeRun(run.id, {
+      terminal = {
         status: finalStatus === "completed" ? "completed" : "failed",
-        terminalChatMessageId: finalMessageWithAttachments?.id ?? assistantProgressMessageId,
-        lastChatMessageId: finalMessageWithAttachments?.id ?? assistantProgressMessageId ?? userMessage.id,
-        completedAt: new Date(),
-      });
+        terminalChatMessageId: finalMessageWithAttachments?.id ?? currentProgressMessageId(),
+      };
     } catch (error) {
       const partialBody = userVisiblePartialBodyFromError(error);
       const failureReason = error instanceof Error ? error.message : String(error);
@@ -815,20 +813,21 @@ export function automationService(db: Db, deps: AutomationServiceDeps = {}) {
           },
         },
       );
-      await finalizeRun(run.id, {
-        status: "failed",
-        failureReason,
-        terminalChatMessageId: failedMessage?.id ?? assistantProgressMessageId,
-        lastChatMessageId: failedMessage?.id ?? assistantProgressMessageId ?? userMessage?.id ?? null,
-        completedAt: new Date(),
-      });
+      terminal = { status: "failed", failureReason, terminalChatMessageId: failedMessage?.id ?? currentProgressMessageId() };
       logger.warn({ err: error, automationId: automation.id, runId: run.id }, "automation chat output run failed");
     } finally {
-      releaseGeneration();
-      notifyChatChanged(conversation.orgId, conversation.id, {
-        automationId: automation.id,
-        runId: run.id,
-      });
+      try {
+        if (terminal?.terminalChatMessageId && userMessage) {
+          if (!deps.settleChatTerminal) throw new Error("Rust Automation terminal settlement is unavailable");
+          await deps.settleChatTerminal({ orgId: run.orgId, runId: run.id, sourceChatMessageId: userMessage.id,
+            terminalChatMessageId: terminal.terminalChatMessageId });
+        } else if (terminal) {
+          await finalizeRun(run.id, { ...terminal, lastChatMessageId: userMessage?.id ?? null, completedAt: new Date() });
+        }
+      } finally {
+        releaseGeneration();
+        notifyChatChanged(conversation.orgId, conversation.id, { automationId: automation.id, runId: run.id });
+      }
     }
   }
 
@@ -1283,7 +1282,7 @@ export function automationService(db: Db, deps: AutomationServiceDeps = {}) {
     payload?: Record<string, unknown> | null;
     idempotencyKey?: string | null;
   }) {
-    const run = await db.transaction(async (tx) => {
+    const dispatch = await db.transaction(async (tx) => {
       const txDb = tx as unknown as Db;
       await tx.execute(
         sql`select id from ${automations} where ${automations.id} = ${input.automation.id} and ${automations.orgId} = ${input.automation.orgId} for update`,
@@ -1305,7 +1304,7 @@ export function automationService(db: Db, deps: AutomationServiceDeps = {}) {
           .orderBy(desc(automationRuns.createdAt))
           .limit(1)
           .then((rows) => rows[0] ?? null);
-        if (existing) return existing;
+        if (existing) return { replay: existing };
       }
 
       const triggeredAt = new Date();
@@ -1519,7 +1518,8 @@ export function automationService(db: Db, deps: AutomationServiceDeps = {}) {
         return await getAutomationRunById(createdRun.id, txDb) ?? failed ?? createdRun;
       }
     });
-
+    const replayed = "replay" in dispatch;
+    const run = replayed ? dispatch.replay : dispatch;
     if (input.source === "schedule" || input.source === "webhook") {
       const actorId = input.source === "schedule" ? "automation-scheduler" : "automation-webhook";
       try {
@@ -1545,7 +1545,7 @@ export function automationService(db: Db, deps: AutomationServiceDeps = {}) {
 
     await notifyAutomationIssueCreated({ automation: input.automation, run });
 
-    if (autoStartChatOutputRuns && input.automation.outputMode === "chat_output" && run.status === "running") {
+    if (!replayed && autoStartChatOutputRuns && input.automation.outputMode === "chat_output" && run.status === "running") {
       void executeChatOutputAutomationRun(run.id).catch((err) => {
         logger.warn({ err, automationId: input.automation.id, runId: run.id }, "automation chat output worker failed");
       });

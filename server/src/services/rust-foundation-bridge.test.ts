@@ -6,6 +6,7 @@ import { homedir, hostname, tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { createAutomationChatTerminalBridge } from "./automation-chat-terminal-bridge.js";
 import {
   buildRustAgentCreateCommand,
   createRustActorEnvelope,
@@ -62,7 +63,7 @@ vi.mock("node:url", async (importOriginal) => {
 });
 
 type FixtureMode = "invalid" | "not-ready" | "ready" | "ignore-term" | "public-ready" | "public-local-account" | "delayed"
-  | "old-private" | "old-public" | "old-browser-private" | "old-browser-public"
+  | "old-private" | "old-public" | "old-automation-terminal" | "old-browser-private" | "old-browser-public"
   | "stream-missing-terminal" | "stream-bad-checksum" | "stream-transport-error"
   | "stream-invalid-json" | "stream-invalid-frame" | "stream-invalid-utf8"
   | "stream-wrong-content-type" | "stream-count-mismatch";
@@ -185,7 +186,7 @@ if (mode === "invalid") {
       boundAddr: "127.0.0.1:" + address.port,
       publicListener: false,
       productWriteAuthority: false,
-      ...(mode === "old-private" || mode === "old-public" ? {} : { privateMutationAuthorities: ["activity_create"] }),
+      ...(mode === "old-private" || mode === "old-public" ? {} : { privateMutationAuthorities: mode === "old-automation-terminal" ? ["activity_create"] : ["activity_create", "automation_chat_terminal"] }),
       ...(mode.startsWith("old-browser-") ? {} : { readOnlyAuthorities: ["browser_liveness"] }),
     };
     const emit = () => process.stdout.write(JSON.stringify(receipt) + "\\n");
@@ -573,6 +574,43 @@ describe("rust foundation bridge lifecycle", () => {
       actor, organizationId: "fixture-org", method: "POST", path: captured.url,
       action: "activity.create", body: Buffer.from(captured.body),
     }, "bridge-test-secret");
+  });
+
+  it("rejects a Foundation without the Automation terminal writer", async () => {
+    const fixture = await createFixture("old-automation-terminal");
+    const bridge = createBridge(fixture);
+    await expect(bridge.start()).rejects.toMatchObject({
+      code: "startup_failed", message: "Rust Automation terminal settlement authority was not confirmed",
+    });
+    await waitForProcessExit(await fixture.readPid());
+  });
+
+  it("reacquires the Foundation listener when retrying the same Automation terminal receipt", async () => {
+    const listeners = ["http://127.0.0.1:40100", "http://127.0.0.1:40101"];
+    let starts = 0;
+    const send = createAutomationChatTerminalBridge({
+      ensureStarted: async () => { starts += 1; },
+      getBaseUrl: () => listeners[starts - 1] ?? null,
+      actorEnvelopeKey: "bridge-test-secret",
+    });
+    const fetch = vi.spyOn(globalThis, "fetch")
+      .mockRejectedValueOnce(new Error("Foundation exited"))
+      .mockResolvedValueOnce(new Response('{"outcome":"applied"}'));
+    try {
+      const input = {
+        orgId: "fixture-org", runId: "fixture-run",
+        sourceChatMessageId: "fixture-source", terminalChatMessageId: "fixture-terminal",
+      };
+      await send(input);
+      expect(fetch.mock.calls.map(([url]) => url)).toEqual(listeners.map((url) => `${url}/internal/automation-chat-terminal`));
+      const [first, second] = fetch.mock.calls.map(([, init]) => init!);
+      expect(first!.body).toEqual(second!.body);
+      const firstHeaders = new Headers(first!.headers);
+      const secondHeaders = new Headers(second!.headers);
+      expect(firstHeaders.get("x-rudder-request-id")).not.toBe(secondHeaders.get("x-rudder-request-id"));
+    } finally {
+      fetch.mockRestore();
+    }
   });
 
   it.each(["old-private", "old-public"] as const)("rejects a stale %s Foundation before Activity can write", async (mode) => {
