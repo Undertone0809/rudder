@@ -1040,7 +1040,7 @@
     },
     {
       "path": "desktop/src/browser-agent-advanced.ts",
-      "sha256": "1badb911d5b12e17133d14c8c2183e3c96750a308dca42ac8df8df1ce6cd1aa0",
+      "sha256": "52ef5c9959c35cf741b67be8065bfccef82b856bdbbb1a9b67c3d11308aa6c77",
       "families": [
         "electron_process_graph"
       ]
