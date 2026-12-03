@@ -58347,6 +58347,32 @@
       "reviewer": "/root/execution_slices",
       "review_reference": "Independent Asset #427 protected-main composition stage review for 3f146f59576e17c67b52a9c52d349e01c1d0f666, SHA-256 c273c886fdd333cbc71220fbec87be74e5c93b0d545201176694f90d92facb03.",
       "review_status": "reviewed"
+    },
+    {
+      "path": "server/src/bootstrap/register-api-routes.ts",
+      "change_kind": "modified_node_compatibility",
+      "node_role": "transport_adapter",
+      "base_sha256": "1e1a98240b9cac8773f7ac6d3f838981570178d1d1c52945da001bf99f40352f",
+      "head_sha256": "be3f9439ba5670ae4e2af9c54ec2e02da95efe5bbbcadfb79f24ae1599f11bca",
+      "rust_authority": "native/crates/server-foundation/src/asset_content.rs",
+      "compatibility_boundary": "Inject the existing bridge at the same Asset router position after managed MCP agent bindings and before Project reads.",
+      "retirement_criterion": "Remove this Node asset content adapter when the remaining supported callers can use Rust public ingress directly.",
+      "reviewer": "/root/disk_candidates",
+      "review_status": "reviewed",
+      "review_reference": "Independent source stage review of exact composed Asset source c50bae1169f9b02e5f3d69468a098a31d2630a3e against protected main, authorizing this source and factory digest."
+    },
+    {
+      "path": "server/src/services/rust-foundation-bridge.ts",
+      "change_kind": "modified_node_compatibility",
+      "node_role": "transport_adapter",
+      "compatibility_boundary": "Read the advertised Asset capability without changing the existing mandatory Browser and Activity startup checks. Sign and stream Asset reads and preserve the existing Backup header deadline, caller cancellation and NDJSON verifier. The signed Activity request still waits for its write outcome.",
+      "base_sha256": "fcb9dfd17f4b3a4c535eff2fb47ca11ad6ef3bfd808845449f388247865b8945",
+      "head_sha256": "274b88ea04c417e717b26a99c3e01188315f380787182e312602f6873362052d",
+      "rust_authority": "Asset reads use native/crates/server-foundation/src/asset_content.rs::private_asset_content. Browser liveness and Activity Create retain their existing native handlers.",
+      "retirement_criterion": "Retire each bridge method as supported entries call its equivalent Rust owner without the Node relay.",
+      "reviewer": "/root/disk_candidates",
+      "review_status": "reviewed",
+      "review_reference": "Independent source stage review of exact composed Asset source c50bae1169f9b02e5f3d69468a098a31d2630a3e against protected main, authorizing this source and factory digest."
     }
   ],
   "reviewed_legacy_fence_changes": [],
@@ -58487,6 +58513,25 @@
       "reviewer": "/root/rust_delivery_review_r15; /root/execution (caller digest only)",
       "review_reference": "/private/tmp/rudder-rust-migration-authority-20261025/api-delivery-r1/approval-read-stage-r1/independent-stage-review-r1.json; /private/tmp/rudder-asset-stage.u719sE1r/stage.md (SHA-256 c2bcb5da2331a1760651461034d201ef4dab521df4721f2d9e37805b193ac756; product 473cecce95b1c541007f5b4499041268fb2886f8) (unchanged admission caller only)",
       "review_status": "reviewed"
+    },
+    {
+      "id": "rust-native-asset-content-router-v1",
+      "mount_source_path": "server/src/bootstrap/register-api-routes.ts",
+      "mount_source_sha256": "be3f9439ba5670ae4e2af9c54ec2e02da95efe5bbbcadfb79f24ae1599f11bca",
+      "mount_receiver": "api",
+      "mount_expression": "assetRoutes(db, opts.storageService, rustFoundationBridge)",
+      "mount_guard": "rustFoundationBridge",
+      "order_after": "managed_mcp_agent_binding_routes",
+      "order_before": "project_routes",
+      "factory_path": "server/src/routes/assets.ts",
+      "factory_export": "assetRoutes",
+      "factory_sha256": "90fc8a49ac59dfe3d49131420bd1cd2617e6924969ab0a01921280fdef48d58d",
+      "rust_proof_owner": "native/crates/server-foundation/src/asset_content.rs",
+      "compatibility_boundary": "Use the existing Asset mount to relay authenticated GET and HEAD through a signed Foundation bridge when Express serves the public listener. Rust owns asset lookup, current credential and organization authorization, provider reads, and content headers. Existing uploads remain separately visible.",
+      "retirement_criterion": "Remove this Node asset content adapter when the remaining supported callers can use Rust public ingress directly.",
+      "reviewer": "/root/disk_candidates",
+      "review_status": "reviewed",
+      "review_reference": "Independent source stage review of exact composed Asset source c50bae1169f9b02e5f3d69468a098a31d2630a3e against protected main, authorizing this source and factory digest."
     }
   ]
 }
