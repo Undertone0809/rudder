@@ -54,7 +54,7 @@ async fn integrations(tx: &mut Tx<'_>, org: &str, id: &str) -> Result<Value> {
     Ok(json!(output))
 }
 
-fn browser_enabled(value: &Value) -> bool {
+pub fn browser_enabled(value: &Value) -> bool {
     // instanceBrowserSettingsSchema is strict. Any invalid property makes the
     // entire persisted object fall back to enabled=true, as the Node service.
     let Some(object) = value.as_object() else {
@@ -76,6 +76,13 @@ fn browser_enabled(value: &Value) -> bool {
         .unwrap_or(true)
 }
 
+pub fn supports_browser(adapter: &str) -> bool {
+    matches!(
+        adapter,
+        "claude_local" | "codex_local" | "opencode_local" | "pi_local"
+    )
+}
+
 async fn tools(tx: &mut Tx<'_>, ctx: &Context<'_>, row: &Value) -> Result<Value> {
     sqlx::query("INSERT INTO instance_settings(singleton_key,browser,general,notifications) VALUES('default','{}','{}','{}') ON CONFLICT(singleton_key) DO NOTHING")
         .execute(&mut **tx).await?;
@@ -88,10 +95,7 @@ async fn tools(tx: &mut Tx<'_>, ctx: &Context<'_>, row: &Value) -> Result<Value>
         super::json_boundary::parse(&raw).map_err(|_| http(500, "Internal server error"))?;
     let available = ctx.request.deployment_mode == "local_trusted"
         && browser_enabled(&settings)
-        && matches!(
-            text(row, "agentRuntimeType"),
-            "claude_local" | "codex_local" | "opencode_local" | "pi_local"
-        );
+        && supports_browser(text(row, "agentRuntimeType"));
     let names: Vec<String> =
         serde_json::from_str(include_str!("detail-tools.json")).expect("tool constants");
     let (browser, core): (Vec<_>, Vec<_>) = names
