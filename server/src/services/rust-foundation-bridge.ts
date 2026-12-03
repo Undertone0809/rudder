@@ -11,7 +11,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { resolveRustAgentInstructionsHost, type RustAgentCreateCommand } from "./agent-create-bridge.js";
 import { requestIssueCheckout } from "./issue-checkout-rust-bridge.js";
-import { createRustActorEnvelope, type RustFoundationActor } from "./rust-actor-envelope.js";
+import { createRustActorEnvelope, requestSignedStream, type RustFoundationActor } from "./rust-actor-envelope.js";
 import { RustFoundationBridgeError } from "./rust-foundation-bridge-error.js";
 export { buildRustAgentCreateCommand, type RustAgentCreateCommand, type RustAgentCreateInput, type RustAgentCreateInstructionsBundle, type RustAgentCreateIntelligenceDefaults, type RustAgentCreateNodeOwned } from "./agent-create-bridge.js";
 export type { CostReadInput, CostReadOperation } from "./cost-read-bridge.js";
@@ -83,6 +83,11 @@ export type RustFoundationResponse = {
   body: Buffer;
 };
 
+export type RustActivityCreateCredential =
+  | { kind: "bearerKey"; tokenHash: string }
+  | { kind: "session" }
+  | { kind: "localImplicit" };
+
 export interface RustFoundationBridge {
   assetContentRead?: RustAssetContentRead;
   runtimeBinding?(actor: RustFoundationActor, orgId: string, input: RuntimeBindingInput): Promise<RustFoundationResponse>;
@@ -97,6 +102,10 @@ export interface RustFoundationBridge {
   overviewRead?(actor: RustFoundationActor, orgId: string, input: OverviewReadInput): Promise<RustFoundationResponse>;
   runWorkspaceRead?(actor: RustFoundationActor, orgId: string, input: RunWorkspaceReadInput): Promise<RustFoundationResponse>;
   activityRead?(actor: RustFoundationActor, orgId: string, input: ActivityReadInput): Promise<RustFoundationResponse>;
+  activityCreate?(actor: RustFoundationActor, orgId: string, input: {
+    credential: RustActivityCreateCredential;
+    event: unknown;
+  }): Promise<RustFoundationResponse>;
   runWorkspaceOrdinaryUpdate?(actor: RustFoundationActor, input: Record<string, unknown>): Promise<RustFoundationResponse>;
   agentCore?(actor: RustFoundationActor, input: Record<string, unknown>): Promise<RustFoundationResponse>;
   agentInstructions?(actor: RustFoundationActor, input: Record<string, unknown>): Promise<RustFoundationResponse>;
@@ -209,6 +218,7 @@ type StartupReceipt = {
   publicListener?: unknown;
   productWriteAuthority?: unknown;
   readOnlyAuthorities?: unknown;
+  privateMutationAuthorities?: unknown;
   publicIngress?: { boundAddr?: unknown; publicListener?: unknown; localAccountLifecycle?: { authority?: unknown; protocolVersion?: unknown; routes?: unknown } };
 };
 
@@ -554,6 +564,9 @@ export function createRustFoundationBridge(options: RustFoundationBridgeOptions)
       if (!boundAddr || !isLoopbackBoundAddress(boundAddr) || receipt.publicListener === true || receipt.productWriteAuthority === true) {
         throw new RustFoundationBridgeError("startup_failed", "Rust foundation startup receipt violated the private bridge contract");
       }
+      if (!Array.isArray(receipt.privateMutationAuthorities) || !receipt.privateMutationAuthorities.includes("activity_create")) {
+        throw new RustFoundationBridgeError("startup_failed", "Rust Activity write authority was not confirmed");
+      }
       baseUrl = `http://${boundAddr}`;
       assetContentAvailable = Array.isArray(receipt.readOnlyAuthorities)
         && receipt.readOnlyAuthorities.includes("asset_content");
@@ -627,50 +640,6 @@ export function createRustFoundationBridge(options: RustFoundationBridgeOptions)
     if (lifecycleState === "ready" && child && baseUrl && !childHasExited(child)) return;
     await start();
   });
-
-  async function requestSignedStream(input: {
-    actor: RustFoundationActor;
-    organizationId: string;
-    path: string;
-    action: string;
-    payload: object;
-    timeoutMs: number;
-    signal?: AbortSignal;
-    errorMessage: string;
-  }): Promise<Response> {
-    if (!baseUrl) throw new RustFoundationBridgeError("request_failed", "Rust foundation bridge is not running");
-    const body = Buffer.from(JSON.stringify(input.payload), "utf8");
-    const requestId = randomUUID();
-    const envelope = createRustActorEnvelope({
-      actor: input.actor,
-      organizationId: input.organizationId,
-      method: "POST",
-      path: input.path,
-      action: input.action,
-      body,
-      secret: actorEnvelopeKey,
-      requestId,
-    });
-    const headerDeadline = new AbortController();
-    const deadlineTimer = setTimeout(() => headerDeadline.abort(), input.timeoutMs);
-    try {
-      return await fetch(`${baseUrl}${input.path}`, {
-        method: "POST",
-        headers: {
-          "content-type": "application/json",
-          "x-rudder-actor-envelope": JSON.stringify(envelope),
-          "x-rudder-request-id": requestId,
-        },
-        body: body as unknown as BodyInit,
-        signal: input.signal ? AbortSignal.any([input.signal, headerDeadline.signal]) : headerDeadline.signal,
-      });
-    } catch (error) {
-      throw new RustFoundationBridgeError("request_failed", input.errorMessage, { cause: error });
-    } finally {
-      // Bound header preparation and leave stream lifetime tied to disconnects.
-      clearTimeout(deadlineTimer);
-    }
-  }
 
   async function requestAgentCore(
     actor: RustFoundationActor,
@@ -854,6 +823,25 @@ export function createRustFoundationBridge(options: RustFoundationBridgeOptions)
       await ensureStarted();
       if (!baseUrl) throw new RustFoundationBridgeError("request_failed", "Rust foundation bridge is not running");
       return requestActivityRead(baseUrl, actorEnvelopeKey, requestTimeoutMs, actor, orgId, input);
+    },
+    async activityCreate(actor, orgId, input) {
+      await ensureStarted();
+      if (!baseUrl) throw new RustFoundationBridgeError("request_failed", "Rust foundation bridge is not running");
+      const requestPath = `/internal/orgs/${encodeURIComponent(orgId)}/activity-create`;
+      const method = "POST";
+      const body = Buffer.from(JSON.stringify(input), "utf8");
+      const requestId = randomUUID();
+      const envelope = createRustActorEnvelope({ actor, organizationId: orgId, method, path: requestPath,
+        action: "activity.create", body, secret: actorEnvelopeKey, requestId });
+      const response = await fetch(`${baseUrl}${requestPath}`, {
+        method,
+        body: body as unknown as BodyInit,
+        headers: { "content-type": "application/json", "x-rudder-actor-envelope": JSON.stringify(envelope), "x-rudder-request-id": requestId },
+        // An admitted insert may commit while waiting for a response. Keep
+        // waiting for its outcome instead of inviting a duplicate retry.
+      });
+      return { status: response.status, contentType: response.headers.get("content-type") ?? "application/json",
+        body: Buffer.from(await response.arrayBuffer()) };
     },
     async runWorkspaceOrdinaryUpdate(actor, input) {
       await ensureStarted();
@@ -1263,6 +1251,8 @@ export function createRustFoundationBridge(options: RustFoundationBridgeOptions)
         throw new RustFoundationBridgeError("request_failed", "Rust asset content is unavailable");
       }
       return requestSignedStream({
+        baseUrl,
+        actorEnvelopeKey,
         actor,
         organizationId: "asset-content",
         path: "/internal/asset-content",
@@ -1276,6 +1266,8 @@ export function createRustFoundationBridge(options: RustFoundationBridgeOptions)
     async workspaceBackupRead(req, orgId, input, signal) {
       await ensureStarted();
       return requestSignedStream({
+        baseUrl,
+        actorEnvelopeKey,
         actor: req.actor,
         organizationId: orgId,
         path: `/internal/orgs/${encodeURIComponent(orgId)}/workspace/backup-reads`,

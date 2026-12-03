@@ -128,3 +128,50 @@ export function createRustActorEnvelope(input: {
   ).update(canonicalSigningBytes(unsigned)).digest("hex");
   return { ...unsigned, signature };
 }
+
+/** Send a signed read, bounding response headers while the caller controls the stream lifetime. */
+export async function requestSignedStream(input: {
+  baseUrl: string | null;
+  actorEnvelopeKey: string;
+  actor: RustFoundationActor;
+  organizationId: string;
+  path: string;
+  action: string;
+  payload: object;
+  timeoutMs: number;
+  signal?: AbortSignal;
+  errorMessage: string;
+}): Promise<Response> {
+  if (!input.baseUrl) throw new RustFoundationBridgeError("request_failed", "Rust foundation bridge is not running");
+  const body = Buffer.from(JSON.stringify(input.payload), "utf8");
+  const requestId = randomUUID();
+  const envelope = createRustActorEnvelope({
+    actor: input.actor,
+    organizationId: input.organizationId,
+    method: "POST",
+    path: input.path,
+    action: input.action,
+    body,
+    secret: input.actorEnvelopeKey,
+    requestId,
+  });
+  const headerDeadline = new AbortController();
+  const deadlineTimer = setTimeout(() => headerDeadline.abort(), input.timeoutMs);
+  try {
+    return await fetch(`${input.baseUrl}${input.path}`, {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        "x-rudder-actor-envelope": JSON.stringify(envelope),
+        "x-rudder-request-id": requestId,
+      },
+      body: body as unknown as BodyInit,
+      signal: input.signal ? AbortSignal.any([input.signal, headerDeadline.signal]) : headerDeadline.signal,
+    });
+  } catch (error) {
+    throw new RustFoundationBridgeError("request_failed", input.errorMessage, { cause: error });
+  } finally {
+    // Bound header preparation and leave stream lifetime tied to disconnects.
+    clearTimeout(deadlineTimer);
+  }
+}

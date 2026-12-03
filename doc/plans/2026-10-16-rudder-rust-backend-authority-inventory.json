@@ -57,7 +57,7 @@
         "packages/identity-db/src"
       ],
       "source_files": 284,
-      "structural_surfaces": 3659
+      "structural_surfaces": 3657
     },
     {
       "id": "schema_and_migration_apply",
@@ -4610,7 +4610,7 @@
     },
     {
       "path": "server/src/routes/activity.ts",
-      "sha256": "cd8cf443b665d409ff08640b1197a5678bef0913ead573dae100bba8d78f4dc8",
+      "sha256": "a30065c85b78e4e495f8b7387c974a8ce45f68f2977c42778675db5ef058fce7",
       "families": [
         "database_queries_and_writers",
         "identity_and_sessions",
@@ -5333,7 +5333,7 @@
     },
     {
       "path": "server/src/services/activity.ts",
-      "sha256": "31b329c9d5aff11488bb314d638afeaed9c164946ca3868ef4c5cb324f538cc6",
+      "sha256": "65b4e6a209be7145fe1f9ce0dd9ee3d4275c161ed45631825407e56ea1c78cb4",
       "families": [
         "database_queries_and_writers",
         "server_lifecycle_and_workers"
@@ -6931,7 +6931,7 @@
     },
     {
       "path": "server/src/services/rust-actor-envelope.ts",
-      "sha256": "5d6f29e79d983d1d3396e91526a3b39d43a47c91d5aee47b323ab304eba66599",
+      "sha256": "3040529e8d469d248321a43f203307e76444f13d97818124d90c7ec862a22da3",
       "families": [
         "server_lifecycle_and_workers"
       ]
@@ -6945,7 +6945,7 @@
     },
     {
       "path": "server/src/services/rust-foundation-bridge.ts",
-      "sha256": "f51f8e572c7dd619e0e1b5df14b58db88312cd4d2c5e76b866ffa5d81d5462b6",
+      "sha256": "8bb5bb222144e750fb0a770b4e241c0613b0afd1794f91cd16ff534b6f807ca0",
       "families": [
         "server_lifecycle_and_workers"
       ]
@@ -8887,8 +8887,8 @@
   },
   "structural_surface_counts": {
     "cli_command_candidate": 189,
-    "database_call_candidate": 2535,
-    "database_write_candidate": 1124,
+    "database_call_candidate": 2534,
+    "database_write_candidate": 1123,
     "http_route": 526,
     "http_server_construction": 6,
     "listener_start": 5,
@@ -16553,7 +16553,7 @@
       "type": "database_call_candidate",
       "family": "database_queries_and_writers",
       "source": "server/src/routes/activity.ts",
-      "line": 185,
+      "line": 202,
       "signature": "server/src/routes/activity.ts|db-call|db|select|{ orgId: heartbeatRuns.orgId }",
       "receiver": "db",
       "method": "select",
@@ -16564,7 +16564,7 @@
       "type": "http_route",
       "family": "public_http_and_routes",
       "source": "server/src/routes/activity.ts",
-      "line": 199,
+      "line": 216,
       "signature": "server/src/routes/activity.ts|http-route|router|GET|/agent-runs/:runId/issues",
       "receiver": "router",
       "method": "GET",
@@ -16574,7 +16574,7 @@
       "type": "http_route",
       "family": "public_http_and_routes",
       "source": "server/src/routes/activity.ts",
-      "line": 197,
+      "line": 214,
       "signature": "server/src/routes/activity.ts|http-route|router|GET|/heartbeat-runs/:runId/issues",
       "receiver": "router",
       "method": "GET",
@@ -16584,7 +16584,7 @@
       "type": "http_route",
       "family": "public_http_and_routes",
       "source": "server/src/routes/activity.ts",
-      "line": 156,
+      "line": 173,
       "signature": "server/src/routes/activity.ts|http-route|router|GET|/issues/:id/activity",
       "receiver": "router",
       "method": "GET",
@@ -16594,7 +16594,7 @@
       "type": "http_route",
       "family": "public_http_and_routes",
       "source": "server/src/routes/activity.ts",
-      "line": 167,
+      "line": 184,
       "signature": "server/src/routes/activity.ts|http-route|router|GET|/issues/:id/runs",
       "receiver": "router",
       "method": "GET",
@@ -16604,7 +16604,7 @@
       "type": "http_route",
       "family": "public_http_and_routes",
       "source": "server/src/routes/activity.ts",
-      "line": 103,
+      "line": 117,
       "signature": "server/src/routes/activity.ts|http-route|router|GET|/orgs/:orgId/activity",
       "receiver": "router",
       "method": "GET",
@@ -16614,7 +16614,7 @@
       "type": "http_route",
       "family": "public_http_and_routes",
       "source": "server/src/routes/activity.ts",
-      "line": 120,
+      "line": 134,
       "signature": "server/src/routes/activity.ts|http-route|router|GET|/orgs/:orgId/users/:userId/activity-ledger",
       "receiver": "router",
       "method": "GET",
@@ -16624,7 +16624,7 @@
       "type": "http_route",
       "family": "public_http_and_routes",
       "source": "server/src/routes/activity.ts",
-      "line": 144,
+      "line": 158,
       "signature": "server/src/routes/activity.ts|http-route|router|POST|/orgs/:orgId/activity",
       "receiver": "router",
       "method": "POST",
@@ -22329,17 +22329,6 @@
       "type": "database_call_candidate",
       "family": "database_queries_and_writers",
       "source": "server/src/services/activity.ts",
-      "line": 179,
-      "signature": "server/src/services/activity.ts|db-call|db|insert|activityLog",
-      "receiver": "db",
-      "method": "insert",
-      "target": "activityLog",
-      "certainty": "structural_candidate_requires_semantic_review"
-    },
-    {
-      "type": "database_call_candidate",
-      "family": "database_queries_and_writers",
-      "source": "server/src/services/activity.ts",
       "line": 156,
       "signature": "server/src/services/activity.ts|db-call|db|select|{ issueId: issues.id, identifier: issues.identifier, title: issues.title, status: issues.status, priority: issues.priority, }",
       "receiver": "db",
@@ -22367,17 +22356,6 @@
       "receiver": "db",
       "method": "select",
       "target": "{ runId: heartbeatRuns.id, status: heartbeatRuns.status, agentId: heartbeatRuns.agentId, startedAt: heartbeatRuns.startedAt, finishedAt: heartbeatRuns.finishedA… [sha256:fabbcf306d457eea7157096b424e299e182791c73413ac5857782741647f8133]",
-      "certainty": "structural_candidate_requires_semantic_review"
-    },
-    {
-      "type": "database_write_candidate",
-      "family": "database_queries_and_writers",
-      "source": "server/src/services/activity.ts",
-      "line": 179,
-      "signature": "server/src/services/activity.ts|db-write-candidate|db|insert|activityLog",
-      "receiver": "db",
-      "method": "insert",
-      "target": "activityLog",
       "certainty": "structural_candidate_requires_semantic_review"
     },
     {
@@ -56321,22 +56299,22 @@
     {
       "type": "worker_schedule_candidate",
       "family": "server_lifecycle_and_workers",
-      "source": "server/src/services/rust-foundation-bridge.ts",
-      "line": 413,
-      "signature": "server/src/services/rust-foundation-bridge.ts|worker-schedule-candidate|setTimeout|() => finish(false)",
+      "source": "server/src/services/rust-actor-envelope.ts",
+      "line": 159,
+      "signature": "server/src/services/rust-actor-envelope.ts|worker-schedule-candidate|setTimeout|() => headerDeadline.abort()",
       "receiver": null,
       "method": "setTimeout",
-      "expression": "() => finish(false)"
+      "expression": "() => headerDeadline.abort()"
     },
     {
       "type": "worker_schedule_candidate",
       "family": "server_lifecycle_and_workers",
       "source": "server/src/services/rust-foundation-bridge.ts",
-      "line": 655,
-      "signature": "server/src/services/rust-foundation-bridge.ts|worker-schedule-candidate|setTimeout|() => headerDeadline.abort()",
+      "line": 423,
+      "signature": "server/src/services/rust-foundation-bridge.ts|worker-schedule-candidate|setTimeout|() => finish(false)",
       "receiver": null,
       "method": "setTimeout",
-      "expression": "() => headerDeadline.abort()"
+      "expression": "() => finish(false)"
     },
     {
       "type": "database_call_candidate",
@@ -58293,6 +58271,45 @@
   },
   "reviewed_node_changes": [
     {
+      "path": "server/src/routes/activity.ts",
+      "change_kind": "modified_node_compatibility",
+      "node_role": "transport_adapter",
+      "base_sha256": "cd8cf443b665d409ff08640b1197a5678bef0913ead573dae100bba8d78f4dc8",
+      "head_sha256": "a30065c85b78e4e495f8b7387c974a8ce45f68f2977c42778675db5ef058fce7",
+      "rust_authority": "Foundation public and signed private Activity Create converge on native/crates/d1-persistence/src/activity_write.rs.",
+      "compatibility_boundary": "The off-mode adapter retains Zod validation, Board and organization authorization, fixed-size credential proof and signed forwarding. Rust owns Activity persistence and redaction.",
+      "retirement_criterion": "Retire the Node Activity write transport when off ingress compatibility is retired.",
+      "reviewer": "/root/ledger_review",
+      "review_reference": "Independent Activity create source-stage boundary review 2026-12-03.",
+      "review_status": "reviewed"
+    },
+    {
+      "path": "server/src/services/activity.ts",
+      "change_kind": "modified_node_compatibility",
+      "node_role": "compatibility_adapter",
+      "base_sha256": "31b329c9d5aff11488bb314d638afeaed9c164946ca3868ef4c5cb324f538cc6",
+      "head_sha256": "65b4e6a209be7145fe1f9ce0dd9ee3d4275c161ed45631825407e56ea1c78cb4",
+      "rust_authority": "Rust d1-persistence activity_write.rs owns public and signed-adapter Activity Create.",
+      "compatibility_boundary": "Remove the sole remaining legacy Activity Create insert. Retain ActivityFilters, runsForIssue and issuesForRun. The previously retired readers remain deleted.",
+      "retirement_criterion": "Handle the remaining Run and Issue link callers in their own migration.",
+      "reviewer": "/root/ledger_review",
+      "review_reference": "Independent Activity serial source composition review 2026-12-03, preview 1f9c0607b48ea199dea2d30047d83793ded62470.",
+      "review_status": "reviewed"
+    },
+    {
+      "path": "server/src/services/rust-foundation-bridge.ts",
+      "change_kind": "modified_node_compatibility",
+      "node_role": "transport_adapter",
+      "base_sha256": "240463ace3fbacbae13e13a8fb6c0beb82fce3e4b10c637711d1f2bf21b00a95",
+      "head_sha256": "49372a1d2c9e0b9e295dd14336acebd32f45dd77dc2b627abef3915953d71559",
+      "rust_authority": "Foundation public and signed private Activity Create converge on native/crates/d1-persistence/src/activity_write.rs.",
+      "compatibility_boundary": "A startup receipt confirms Activity Create authority. The off-mode bridge forwards one signed request bound to the organization, action, request, and body and waits for the transaction outcome.",
+      "retirement_criterion": "Retire the private Activity Create transport when off ingress compatibility is retired.",
+      "reviewer": "/root/ledger_review",
+      "review_reference": "Independent Activity create source-stage boundary review 2026-12-03.",
+      "review_status": "reviewed"
+    },
+    {
       "path": "server/src/bootstrap/create-http-app.ts",
       "change_kind": "modified_node_compatibility",
       "node_role": "transport_adapter",
@@ -58345,19 +58362,6 @@
       "review_status": "reviewed"
     },
     {
-      "path": "server/src/routes/activity.ts",
-      "change_kind": "modified_node_compatibility",
-      "node_role": "compatibility_adapter",
-      "base_sha256": "db0c9521cb95a82c0e305f3bcd47875abfe9255ae17d2be18fe56e3125bd0276",
-      "head_sha256": "cd8cf443b665d409ff08640b1197a5678bef0913ead573dae100bba8d78f4dc8",
-      "rust_authority": "Rust owns the selected public observational reads and supplies the authenticated identity to the existing Activity writer in required ingress mode.",
-      "compatibility_boundary": "The existing Activity writer uses the same organization authorization helper as its neighboring routes before inserting. Both ingress modes retain the same writer and response contract.",
-      "retirement_criterion": "Retire the Node writer when the Rust Activity writer handles this route in all supported ingress modes.",
-      "reviewer": "Codex maintainer (root)",
-      "review_reference": "root independent source review of Activity organization authorization cd8cf443b665d409ff08640b1197a5678bef0913ead573dae100bba8d78f4dc8",
-      "review_status": "reviewed"
-    },
-    {
       "path": "server/src/routes/assets.ts",
       "change_kind": "modified_node_compatibility",
       "node_role": "compatibility_adapter",
@@ -58365,19 +58369,6 @@
       "head_sha256": "90fc8a49ac59dfe3d49131420bd1cd2617e6924969ab0a01921280fdef48d58d",
       "rust_authority": "native/crates/server-foundation/src/asset_content.rs",
       "compatibility_boundary": "Project an authenticated fixed-size credential proof and forward the Rust response headers, stream and cancellation for GET and HEAD. Rust owns current scope, row lookup and object access. Existing upload handlers remain separately owned.",
-      "retirement_criterion": "Remove this Node asset content adapter when the remaining supported callers can use Rust public ingress directly.",
-      "reviewer": "/root/execution",
-      "review_reference": "/private/tmp/rudder-asset-stage.u719sE1r/stage.md (SHA-256 c2bcb5da2331a1760651461034d201ef4dab521df4721f2d9e37805b193ac756; product 473cecce95b1c541007f5b4499041268fb2886f8)",
-      "review_status": "reviewed"
-    },
-    {
-      "path": "server/src/services/rust-foundation-bridge.ts",
-      "change_kind": "modified_node_compatibility",
-      "node_role": "transport_adapter",
-      "base_sha256": "240463ace3fbacbae13e13a8fb6c0beb82fce3e4b10c637711d1f2bf21b00a95",
-      "head_sha256": "f51f8e572c7dd619e0e1b5df14b58db88312cd4d2c5e76b866ffa5d81d5462b6",
-      "rust_authority": "native/crates/server-foundation/src/asset_content.rs",
-      "compatibility_boundary": "Send a capability-gated signed and cancelable request to the private Foundation and forward its response stream. The existing workspace stream uses the same transport.",
       "retirement_criterion": "Remove this Node asset content adapter when the remaining supported callers can use Rust public ingress directly.",
       "reviewer": "/root/execution",
       "review_reference": "/private/tmp/rudder-asset-stage.u719sE1r/stage.md (SHA-256 c2bcb5da2331a1760651461034d201ef4dab521df4721f2d9e37805b193ac756; product 473cecce95b1c541007f5b4499041268fb2886f8)",
