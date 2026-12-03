@@ -1,5 +1,5 @@
 import { agents, heartbeatRuns, instanceSettings } from "@rudderhq/db";
-import { eq } from "drizzle-orm";
+import { eq, sql } from "drizzle-orm";
 import { spawn } from "node:child_process";
 import { createHmac, randomBytes, randomUUID } from "node:crypto";
 import { once } from "node:events";
@@ -151,6 +151,13 @@ describe.skipIf(!realEntry)("Browser liveness through both public ingress modes 
       expect(live.text).toBe("");
       const [settings] = await db.select().from(instanceSettings);
       expect(settings).toMatchObject({ singletonKey: "default", browser: {}, general: {}, notifications: {} });
+      const alias = "/api/BROWSER/LIVENESS/?ignored=1";
+      const viaAlias = await request(target).post(alias).set("authorization", `Bearer ${token()}`).send({});
+      expect(viaAlias.status).toBe(204);
+      expect(viaAlias.text).toBe("");
+      const malformed = await probe().type("application/json").send('{"missing":');
+      expect(malformed).toMatchObject({ status: 500, body: { error: "Internal server error" } });
+      expect(pathsSeenInNode.includes(alias)).toBe(mode === "off");
 
       for (const invalid of [{ enabled: false, openLinksIn: "external" }, { enabled: false, obsolete: true }, { enabled: "false" }]) {
         await db.update(instanceSettings).set({ browser: invalid }).where(eq(instanceSettings.id, settings!.id));
@@ -163,6 +170,14 @@ describe.skipIf(!realEntry)("Browser liveness through both public ingress modes 
       expect((await probe().send({}))).toMatchObject({ status: 409, body: {
         code: "browser_disabled", error: "Rudder Browser is disabled in Settings.",
       } });
+      // Already-stored JSONB string documents receive Drizzle's second parse.
+      const historical = JSON.stringify(JSON.stringify({ enabled: false }));
+      await db.update(instanceSettings).set({ browser: sql`${historical}::jsonb` }).where(eq(instanceSettings.id, settings!.id));
+      const historicalSnapshot = await snapshot(db, ["instance_settings", "heartbeat_runs", "activity_log"]);
+      expect((await probe().send({}))).toMatchObject({ status: 409, body: {
+        code: "browser_disabled", error: "Rudder Browser is disabled in Settings.",
+      } });
+      expect(await snapshot(db, ["instance_settings", "heartbeat_runs", "activity_log"])).toEqual(historicalSnapshot);
       await db.update(instanceSettings).set({ browser: { enabled: true } }).where(eq(instanceSettings.id, settings!.id));
       expect((await probe(token(runId, "openclaw_gateway")).send({}))).toMatchObject({ status: 403, body: {
         code: "browser_runtime_unsupported", error: "The current Agent runtime does not support Rudder Browser tools.",
@@ -198,7 +213,7 @@ describe.skipIf(!realEntry)("Browser liveness through both public ingress modes 
       expect(await snapshot(db, ["instance_settings", "heartbeat_runs", "activity_log"])).toEqual(stoppedSnapshot);
       const nodeProbes = pathsSeenInNode.filter((candidate) => candidate === pathname);
       if (mode === "required") expect(nodeProbes).toHaveLength(0);
-      else expect(nodeProbes.length).toBeGreaterThanOrEqual(14);
+      else expect(nodeProbes.length).toBeGreaterThanOrEqual(16);
     } finally {
       if (server?.listening) {
         const active = server;
