@@ -12,6 +12,8 @@ use rudder_d1_persistence::automation_management::{
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
+use uuid::Uuid;
+
 pub(crate) const PRIVATE_DELETE_PATH: &str = "/internal/automation-delete";
 const DELETE_SCOPE: &str = "automation-delete";
 const DELETE_ACTION: &str = "automation.delete";
@@ -109,6 +111,10 @@ pub(crate) async fn private_delete(
         }
         _ => return error(401, "Unauthorized"),
     };
+    let Some(automation_id) = legacy_automation_id(&input.automation_id) else {
+        return error(500, "Internal server error");
+    };
+    let automation_id = automation_id.to_string();
     let _permit = match state.admission.acquire().await {
         Ok(permit) => permit,
         Err(_) => return state.json_error(StatusCode::SERVICE_UNAVAILABLE, "request_queue_full"),
@@ -128,7 +134,7 @@ pub(crate) async fn private_delete(
         Command {
             operation: Operation::Delete,
             organization_id: None,
-            id: Some(&input.automation_id),
+            id: Some(&automation_id),
             input: &Value::Null,
             api_url: "",
         },
@@ -139,6 +145,32 @@ pub(crate) async fn private_delete(
         return error(403, "Agent key cannot access another organization");
     }
     response(result)
+}
+
+// The previous Express route passed its capture directly to PostgreSQL's uuid
+// comparison. PostgreSQL allows optional hyphens after every four hex digits
+// and optional enclosing braces. Apply that grammar only to the off adapter.
+fn legacy_automation_id(raw: &str) -> Option<Uuid> {
+    let raw = match raw.strip_prefix('{') {
+        Some(braced) => braced.strip_suffix('}')?,
+        None => raw,
+    };
+    let mut rest = raw.as_bytes();
+    let mut hex = [0; 32];
+    let mut groups = hex.chunks_exact_mut(4).peekable();
+    while let Some(group) = groups.next() {
+        let (digits, suffix) = rest.split_at_checked(group.len())?;
+        group.copy_from_slice(digits);
+        rest = if groups.peek().is_some() {
+            suffix.strip_prefix(b"-").unwrap_or(suffix)
+        } else {
+            suffix
+        };
+    }
+    if !rest.is_empty() {
+        return None;
+    }
+    Uuid::try_parse_ascii(&hex).ok()
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -376,6 +408,30 @@ mod http_tests;
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn off_delete_matches_postgres_uuid_spellings() {
+        let expected = Uuid::parse_str("a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11").unwrap();
+        for raw in [
+            "A0EEBC99-9C0B-4EF8-BB6D-6BB9BD380A11",
+            "a0eebc999c0b4ef8bb6d6bb9bd380a11",
+            "a0ee-bc99-9c0b-4ef8-bb6d-6bb9-bd38-0a11",
+            "{a0eebc99-9c0b4ef8-bb6d6bb9-bd380a11}",
+        ] {
+            assert_eq!(legacy_automation_id(raw), Some(expected), "{raw}");
+        }
+        for raw in [
+            "urn:uuid:a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11",
+            "a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11-",
+            "a0ee--bc999c0b4ef8bb6d6bb9bd380a11",
+            "a0eebc9-99c0b4ef8bb6d6bb9bd380a11",
+            "{a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11",
+            " a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11",
+            "a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a1雪",
+        ] {
+            assert_eq!(legacy_automation_id(raw), None, "{raw}");
+        }
+    }
+
     #[test]
     fn reserves_only_management_writes_and_decodes_express_captures() {
         assert_eq!(

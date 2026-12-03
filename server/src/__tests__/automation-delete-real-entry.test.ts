@@ -20,13 +20,15 @@ it.each(["off", "required"] as const)("deletes through the %s public Automation 
       { orgId: foreign, name: "Separate organization Agent", role: "general" },
     ]).returning({ id: agents.id });
     const title = "Weekly check-in 雪";
-    const [board, assigned, unassigned, outOfScope, rollback, revoked] = await db.insert(automations).values([
+    const [board, assigned, unassigned, outOfScope, rollback, revoked, grouped, urn] = await db.insert(automations).values([
       { orgId, assigneeAgentId: agentId, title },
       { orgId, assigneeAgentId: agentId, title: "Agent-managed reports" },
       { orgId, assigneeAgentId: other!.id, title: "Another Agent's checks" },
       { orgId: foreign, assigneeAgentId: foreignAgent!.id, title: "Separate reports" },
       { orgId, assigneeAgentId: agentId, title: "Retry after a database failure" },
       { orgId, assigneeAgentId: agentId, title: "Wait for current authorization" },
+      { orgId, assigneeAgentId: agentId, title: "PostgreSQL grouped UUID spelling" },
+      { orgId, assigneeAgentId: agentId, title: "URN UUID spelling" },
     ]).returning({ id: automations.id });
     async function addHistory(automationId: string) {
       const [secret] = await db.insert(organizationSecrets).values({
@@ -44,6 +46,8 @@ it.each(["off", "required"] as const)("deletes through the %s public Automation 
     const boardSecret = await addHistory(board!.id);
     const rollbackSecret = await addHistory(rollback!.id);
     const unrelatedSecret = await addHistory(unassigned!.id);
+    const groupedSecret = await addHistory(grouped!.id);
+    const urnSecret = await addHistory(urn!.id);
     server = await publicServer(fixture, ingress, (app, bridge) => app.use("/api", automationRoutes(db, bridge)));
     const target = server.target;
     const remove = (id: string, token?: string) => {
@@ -81,6 +85,18 @@ it.each(["off", "required"] as const)("deletes through the %s public Automation 
     expect(written).toMatchObject([{ orgId, actorType: "user", actorId: userId, details: { title } }]);
     expect(await db.select().from(organizationMutationOutbox).where(eq(organizationMutationOutbox.activityId, written[0]!.id)))
       .toMatchObject([{ eventType: "activity.logged" }]);
+
+    const groupedPath = grouped!.id.replaceAll("-", "").match(/.{4}/g)!.join("-");
+    for (const [id, secret, path, deletes] of [
+      [grouped!.id, groupedSecret, groupedPath, ingress === "off"],
+      [urn!.id, urnSecret, `urn:uuid:${urn!.id}`, ingress === "required"],
+    ] as const) {
+      const result = await remove(path, boardToken);
+      expect(result.status).toBe(deletes ? 204 : 500);
+      expect(await relatedRows(id, secret)).toEqual(Array(5).fill(deletes ? 0 : 1));
+      expect(await audits(id)).toHaveLength(deletes ? 1 : 0);
+    }
+    expect(await relatedRows(unassigned!.id, unrelatedSecret)).toEqual([1, 1, 1, 1, 1]);
 
     expect((await remove(assigned!.id, agentToken)).status).toBe(204);
     expect(await audits(assigned!.id)).toMatchObject([{ actorType: "agent", actorId: agentId, agentId }]);
