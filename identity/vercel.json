@@ -3,12 +3,31 @@
   "functions": {
     "api/index.ts": {
       "maxDuration": 15
+    },
+    "api/server-exchange-rust.rs": {
+      "maxDuration": 15
     }
   },
-  "rewrites": [
+  "routes": [
     {
-      "source": "/(.*)",
-      "destination": "/api/index"
+      "src": "^/api/server/exchange/verify$",
+      "methods": ["POST"],
+      "caseSensitive": true,
+      "dest": "/api/server-exchange-rust"
+    },
+    {
+      "src": "^/api/server-exchange-rust(?:\\.rs)?(?:/.*)?$",
+      "dest": "/api/index"
+    },
+    {
+      "src": "^/(?:Cargo\\.toml|Cargo\\.lock|rust(?:/.*)?)$",
+      "dest": "/api/index"
+    },
+    { "handle": "filesystem" },
+    {
+      "src": "^(?:/(.*))$",
+      "dest": "/api/index",
+      "check": true
     }
   ],
   "regions": ["sin1"]
