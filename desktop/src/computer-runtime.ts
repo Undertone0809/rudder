@@ -8,6 +8,15 @@ import { randomUUID } from "node:crypto";
 import { ComputerDriverError, type ComputerDriver, type ComputerDriverResult } from "./computer-driver.js";
 
 const OBSERVATION_TTL_MS = 2 * 60_000;
+const VERIFICATION_UNKNOWN_REASONS = [
+  "invalid_predicate",
+  "unsupported_predicate",
+  "untrusted_source",
+  "multi_match",
+  "target_missing",
+  "observation_unavailable",
+  "stability_unproven",
+];
 
 type Observation = {
   id: string;
@@ -36,6 +45,25 @@ function serializeResult(result: ComputerDriverResult, extra: Record<string, unk
     text: result.text,
     images: result.images,
     ...(result.action ? { action: result.action } : {}),
+  };
+}
+
+function serializeVerificationResult({ status, stable, elapsed_ms, samples, predicates }: ComputerDriverResult["structured"]) {
+  if ((status !== "satisfied" && status !== "unsatisfied" && status !== "unknown")
+    || typeof stable !== "boolean"
+    || typeof elapsed_ms !== "number" || !Number.isSafeInteger(elapsed_ms) || elapsed_ms < 0
+    || typeof samples !== "number" || !Number.isSafeInteger(samples) || samples < 0
+    || !Array.isArray(predicates) || predicates.length !== 1 || record(predicates[0]).index !== 0) {
+    throw new ComputerDriverError("computer_driver_error", "The Computer Use driver returned an invalid verification result.");
+  }
+  const unknownReason = record(predicates[0]).unknown_reason;
+  return {
+    status,
+    stable,
+    elapsedMs: elapsed_ms,
+    samples,
+    ...(status === "unknown" && typeof unknownReason === "string" && VERIFICATION_UNKNOWN_REASONS.includes(unknownReason)
+      ? { unknownReason } : {}),
   };
 }
 
@@ -215,6 +243,27 @@ export function createComputerRuntime(options: {
         windowId: target.windowId,
         expiresAt: new Date(now() + OBSERVATION_TTL_MS).toISOString(),
       });
+    }
+
+    if (command.action === "verify_state") {
+      const result = await activeDriver.callTool("verify_state", {
+        session: runId,
+        pid: args.pid,
+        window_id: args.windowId,
+        expect: [{
+          element: {
+            selector: {
+              label_contains: args.labelContains,
+              ...(typeof args.role === "string" ? { role: args.role } : {}),
+            },
+            exists: true,
+            ...(typeof args.valueEquals === "string" ? { value_equals: args.valueEquals } : {}),
+          },
+        }],
+        ...(typeof args.timeoutMs === "number" ? { timeout_ms: args.timeoutMs } : {}),
+        include_screenshot: false,
+      }, command.signal);
+      return serializeVerificationResult(result.structured);
     }
 
     const observation = observationFor(runId, args.observationId);
