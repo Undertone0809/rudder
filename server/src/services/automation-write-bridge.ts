@@ -12,19 +12,23 @@ type AutomationDeleteInput = {
   runId?: string;
 };
 
-type AutomationTriggerUpdateInput = {
+type AutomationTriggerDeleteInput = {
   triggerId: string;
   credential: RustAutomationWriteCredential;
   runId?: string;
+};
+type AutomationTriggerUpdateInput = AutomationTriggerDeleteInput & {
   patch: unknown;
 };
 
 type SignedAutomationWrite =
   | { scope: "automation-delete"; action: "automation.delete"; input: AutomationDeleteInput }
+  | { scope: "automation-trigger-delete"; action: "automation.trigger.delete"; input: AutomationTriggerDeleteInput }
   | { scope: "automation-trigger-update"; action: "automation.trigger_update"; input: AutomationTriggerUpdateInput };
 
 export interface AutomationWriteBridge {
   automationDelete?(actor: RustFoundationActor, input: AutomationDeleteInput): Promise<RustFoundationResponse>;
+  automationTriggerDelete?(actor: RustFoundationActor, input: AutomationTriggerDeleteInput): Promise<RustFoundationResponse>;
   automationTriggerUpdate?(actor: RustFoundationActor, input: AutomationTriggerUpdateInput): Promise<RustFoundationResponse>;
 }
 
@@ -40,6 +44,7 @@ export function assertAutomationWriteAuthorities(authorities: readonly string[])
 export function createAutomationWriteBridge(options: {
   ensureStarted: () => Promise<void>;
   getBaseUrl: () => string | null;
+  getAuthorities: () => readonly string[];
   actorEnvelopeKey: string;
 }): Required<AutomationWriteBridge> {
   async function requestWrite(
@@ -49,6 +54,9 @@ export function createAutomationWriteBridge(options: {
     await options.ensureStarted();
     const baseUrl = options.getBaseUrl();
     if (!baseUrl) throw new RustFoundationBridgeError("request_failed", "Rust foundation bridge is not running");
+    if (scope === "automation-trigger-delete" && !options.getAuthorities().includes("automation_trigger_delete")) {
+      throw new RustFoundationBridgeError("request_failed", "Rust Automation trigger deletion authority was not confirmed");
+    }
     const requestPath = `/internal/${scope}`;
     const body = Buffer.from(JSON.stringify(input), "utf8");
     const requestId = randomUUID();
@@ -76,6 +84,9 @@ export function createAutomationWriteBridge(options: {
   return {
     automationDelete(actor, input) {
       return requestWrite(actor, { scope: "automation-delete", action: "automation.delete", input });
+    },
+    automationTriggerDelete(actor, input) {
+      return requestWrite(actor, { scope: "automation-trigger-delete", action: "automation.trigger.delete", input });
     },
     automationTriggerUpdate(actor, input) {
       return requestWrite(actor, { scope: "automation-trigger-update", action: "automation.trigger_update", input });
