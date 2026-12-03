@@ -263,33 +263,12 @@ export function automationRoutes(db: Db, rustBridge?: RustFoundationBridge) {
       "/automation-triggers/:id/rotate-secret",
       validate(rotateAutomationTriggerSecretSchema),
       async (req, res) => {
-        const trigger = await svc.getTrigger(req.params.id as string);
-        if (!trigger) {
-          res.status(404).json({ error: "Automation trigger not found" });
-          return;
-        }
-        const automation = await assertCanManageExistingAutomation(req, trigger.automationId);
-        if (!automation) {
-          res.status(404).json({ error: "Automation not found" });
-          return;
-        }
-        const rotated = await svc.rotateTriggerSecret(trigger.id, {
-          agentId: req.actor.type === "agent" ? req.actor.agentId : null,
-          userId: req.actor.type === "board" ? req.actor.userId ?? "board" : null,
-        });
-        const actor = getActorInfo(req);
-        await logActivity(db, {
-          orgId: automation.orgId,
-          actorType: actor.actorType,
-          actorId: actor.actorId,
-          agentId: actor.agentId,
-          runId: actor.runId,
-          action: "automation.trigger_secret_rotated",
-          entityType: "automation_trigger",
-          entityId: trigger.id,
-          details: { automationId: automation.id },
-        });
-        res.json(rotated);
+        const credential = automationWriteCredential(req);
+        await sendAutomationWrite(res, () => rustBridge?.automationTriggerRotateSecret?.(req.actor, {
+          triggerId: req.params.id as string,
+          credential,
+          runId: req.actor.runId,
+        }));
       },
     );
   }

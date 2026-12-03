@@ -57,7 +57,7 @@
         "packages/identity-db/src"
       ],
       "source_files": 284,
-      "structural_surfaces": 3647
+      "structural_surfaces": 3645
     },
     {
       "id": "schema_and_migration_apply",
@@ -4724,7 +4724,7 @@
     },
     {
       "path": "server/src/routes/automations.ts",
-      "sha256": "aac29e6627d1f79304ebd44a08eace2466af22351aa9eb6915001b47602fc03e",
+      "sha256": "efc8e0746ce7ebee2c59d5d8c617b18674246a59d0af02cfc75571f999ab4060",
       "families": [
         "identity_and_sessions",
         "public_http_and_routes",
@@ -5471,7 +5471,7 @@
     },
     {
       "path": "server/src/services/automation-write-bridge.ts",
-      "sha256": "7ba5d045842de6f7ea578f56b5ef7d6902af7e7f76c22e05974be0ff14ab9ddc",
+      "sha256": "a542d9d3032771232e5cc4eec4b9ceef1d0fe0996bf8209d0060c2a384d9f5cc",
       "families": [
         "server_lifecycle_and_workers"
       ]
@@ -5485,7 +5485,7 @@
     },
     {
       "path": "server/src/services/automations.ts",
-      "sha256": "8e23f337a5369bb1f8a786b45d8e4b26c90eff711970e0f6659268d1eb276433",
+      "sha256": "282c59af1affdf8c3236eed86ad3f3edce040002ea7723f6d51e820fae01a603",
       "families": [
         "database_queries_and_writers",
         "server_lifecycle_and_workers"
@@ -8894,8 +8894,8 @@
   },
   "structural_surface_counts": {
     "cli_command_candidate": 189,
-    "database_call_candidate": 2528,
-    "database_write_candidate": 1119,
+    "database_call_candidate": 2527,
+    "database_write_candidate": 1118,
     "http_route": 526,
     "http_server_construction": 6,
     "listener_start": 5,
@@ -17846,7 +17846,7 @@
       "type": "http_route",
       "family": "public_http_and_routes",
       "source": "server/src/routes/automations.ts",
-      "line": 320,
+      "line": 299,
       "signature": "server/src/routes/automations.ts|http-route|router|POST|/automation-triggers/public/:publicId/fire",
       "receiver": "router",
       "method": "POST",
@@ -17856,7 +17856,7 @@
       "type": "http_route",
       "family": "public_http_and_routes",
       "source": "server/src/routes/automations.ts",
-      "line": 297,
+      "line": 276,
       "signature": "server/src/routes/automations.ts|http-route|router|POST|/automations/:id/run",
       "receiver": "router",
       "method": "POST",
@@ -24348,7 +24348,7 @@
       "type": "database_call_candidate",
       "family": "database_queries_and_writers",
       "source": "server/src/services/automations.ts",
-      "line": 1906,
+      "line": 1874,
       "signature": "server/src/services/automations.ts|db-call|db|select|",
       "receiver": "db",
       "method": "select",
@@ -24381,7 +24381,7 @@
       "type": "database_call_candidate",
       "family": "database_queries_and_writers",
       "source": "server/src/services/automations.ts",
-      "line": 1963,
+      "line": 1931,
       "signature": "server/src/services/automations.ts|db-call|db|select|{ id: automationRuns.id, orgId: automationRuns.orgId, automationId: automationRuns.automationId, triggerId:… [sha256:d938fdb83ec17571c1c81e23ea68548b726eda12489fd5a0a0eff11cd10f660f]",
       "receiver": "db",
       "method": "select",
@@ -24414,7 +24414,7 @@
       "type": "database_call_candidate",
       "family": "database_queries_and_writers",
       "source": "server/src/services/automations.ts",
-      "line": 2112,
+      "line": 2080,
       "signature": "server/src/services/automations.ts|db-call|db|select|{ id: issues.id, status: issues.status, originKind: issues.originKind, originId: issues.originId, originRunId: issues.originRunId, }",
       "receiver": "db",
       "method": "select",
@@ -24436,7 +24436,7 @@
       "type": "database_call_candidate",
       "family": "database_queries_and_writers",
       "source": "server/src/services/automations.ts",
-      "line": 2046,
+      "line": 2014,
       "signature": "server/src/services/automations.ts|db-call|db|select|{ trigger: automationTriggers, automation: automations, }",
       "receiver": "db",
       "method": "select",
@@ -24480,18 +24480,7 @@
       "type": "database_call_candidate",
       "family": "database_queries_and_writers",
       "source": "server/src/services/automations.ts",
-      "line": 1862,
-      "signature": "server/src/services/automations.ts|db-call|db|update|automationTriggers",
-      "receiver": "db",
-      "method": "update",
-      "target": "automationTriggers",
-      "certainty": "structural_candidate_requires_semantic_review"
-    },
-    {
-      "type": "database_call_candidate",
-      "family": "database_queries_and_writers",
-      "source": "server/src/services/automations.ts",
-      "line": 2081,
+      "line": 2049,
       "signature": "server/src/services/automations.ts|db-call|db|update|automationTriggers",
       "receiver": "db",
       "method": "update",
@@ -24766,18 +24755,7 @@
       "type": "database_write_candidate",
       "family": "database_queries_and_writers",
       "source": "server/src/services/automations.ts",
-      "line": 1862,
-      "signature": "server/src/services/automations.ts|db-write-candidate|db|update|automationTriggers",
-      "receiver": "db",
-      "method": "update",
-      "target": "automationTriggers",
-      "certainty": "structural_candidate_requires_semantic_review"
-    },
-    {
-      "type": "database_write_candidate",
-      "family": "database_queries_and_writers",
-      "source": "server/src/services/automations.ts",
-      "line": 2081,
+      "line": 2049,
       "signature": "server/src/services/automations.ts|db-write-candidate|db|update|automationTriggers",
       "receiver": "db",
       "method": "update",

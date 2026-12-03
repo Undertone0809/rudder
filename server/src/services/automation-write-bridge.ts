@@ -12,23 +12,25 @@ type AutomationDeleteInput = {
   runId?: string;
 };
 
-type AutomationTriggerDeleteInput = {
+type AutomationTriggerInput = {
   triggerId: string;
   credential: RustAutomationWriteCredential;
   runId?: string;
 };
-type AutomationTriggerUpdateInput = AutomationTriggerDeleteInput & {
+type AutomationTriggerUpdateInput = AutomationTriggerInput & {
   patch: unknown;
 };
 
 type SignedAutomationWrite =
   | { scope: "automation-delete"; action: "automation.delete"; input: AutomationDeleteInput }
-  | { scope: "automation-trigger-delete"; action: "automation.trigger.delete"; input: AutomationTriggerDeleteInput }
+  | { scope: "automation-trigger-delete"; action: "automation.trigger.delete"; input: AutomationTriggerInput }
+  | { scope: "automation-trigger-rotate-secret"; action: "automation.trigger.rotate_secret"; input: AutomationTriggerInput & { apiUrl: string } }
   | { scope: "automation-trigger-update"; action: "automation.trigger_update"; input: AutomationTriggerUpdateInput };
 
 export interface AutomationWriteBridge {
   automationDelete?(actor: RustFoundationActor, input: AutomationDeleteInput): Promise<RustFoundationResponse>;
-  automationTriggerDelete?(actor: RustFoundationActor, input: AutomationTriggerDeleteInput): Promise<RustFoundationResponse>;
+  automationTriggerDelete?(actor: RustFoundationActor, input: AutomationTriggerInput): Promise<RustFoundationResponse>;
+  automationTriggerRotateSecret?(actor: RustFoundationActor, input: AutomationTriggerInput): Promise<RustFoundationResponse>;
   automationTriggerUpdate?(actor: RustFoundationActor, input: AutomationTriggerUpdateInput): Promise<RustFoundationResponse>;
 }
 
@@ -56,6 +58,9 @@ export function createAutomationWriteBridge(options: {
     if (!baseUrl) throw new RustFoundationBridgeError("request_failed", "Rust foundation bridge is not running");
     if (scope === "automation-trigger-delete" && !options.getAuthorities().includes("automation_trigger_delete")) {
       throw new RustFoundationBridgeError("request_failed", "Rust Automation trigger deletion authority was not confirmed");
+    }
+    if (scope === "automation-trigger-rotate-secret" && !options.getAuthorities().includes("automation_trigger_rotate_secret")) {
+      throw new RustFoundationBridgeError("request_failed", "Rust Automation trigger secret rotation authority was not confirmed");
     }
     const requestPath = `/internal/${scope}`;
     const body = Buffer.from(JSON.stringify(input), "utf8");
@@ -87,6 +92,12 @@ export function createAutomationWriteBridge(options: {
     },
     automationTriggerDelete(actor, input) {
       return requestWrite(actor, { scope: "automation-trigger-delete", action: "automation.trigger.delete", input });
+    },
+    automationTriggerRotateSecret(actor, input) {
+      return requestWrite(actor, {
+        scope: "automation-trigger-rotate-secret", action: "automation.trigger.rotate_secret",
+        input: { ...input, apiUrl: String(process.env.RUDDER_API_URL) },
+      });
     },
     automationTriggerUpdate(actor, input) {
       return requestWrite(actor, { scope: "automation-trigger-update", action: "automation.trigger_update", input });
