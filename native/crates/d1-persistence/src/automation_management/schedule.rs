@@ -307,9 +307,10 @@ pub(super) fn next_tick(expression: &str, time_zone: &str, after: i64) -> Result
                 // IANA 2026a records Moldova following EU transitions from
                 // 2022, while the bundled chrono-tz data is still 2025b.
                 // https://www.iana.org/time-zones/releases#2026a
-                let zone = match zone {
-                    Chisinau | Tiraspol if date.year() >= 2022 => Athens,
-                    _ => zone,
+                let zone = if (zone == Chisinau || zone == Tiraspol) && date.year() >= 2022 {
+                    Athens
+                } else {
+                    zone
                 };
                 local_parts(date.with_timezone(&zone))
             }
