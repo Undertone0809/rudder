@@ -3346,7 +3346,7 @@
     },
     {
       "path": "packages/db/src/schema/heartbeat_runs.ts",
-      "sha256": "f79e10c616c67ab6e2abdfccb76181e9c5a381ffa953942322c196018a7efcd2",
+      "sha256": "da1f6913a2baf8477c134995cebc90d7f96297868f330282a4699df896cfe043",
       "families": [
         "database_queries_and_writers",
         "schema_and_migration_apply"
@@ -8112,8 +8112,13 @@
       "kind": "sql"
     },
     {
+      "path": "packages/db/src/migrations/0185_native_agent_execution.sql",
+      "sha256": "f0bfad94eb80bbcc242ff86357fa539bf493f74ed0cca38e954977fb7c3b5d68",
+      "kind": "sql"
+    },
+    {
       "path": "packages/db/src/migrations/meta/_journal.json",
-      "sha256": "75209b02c40e4556c09afc4a91d3eb6917ba515cccacaf1e7f27fb17e8a0a37d",
+      "sha256": "bf9353077ed16defc1167c95838ee3ec359cddb7e961c6dab838ccd227cc9f73",
       "kind": "journal"
     },
     {
@@ -8817,6 +8822,11 @@
       "kind": "snapshot"
     },
     {
+      "path": "packages/db/src/migrations/meta/0185_snapshot.json",
+      "sha256": "245d1d67213ed586a468d5442509708be8922f177f6ba70601f3c6280e5a6f39",
+      "kind": "snapshot"
+    },
+    {
       "path": "packages/identity-db/src/migrations/0000_identity_base.sql",
       "sha256": "3509619befc69138bf154637f2390d7c94f02d088e736d96e7ce9d3654438750",
       "kind": "sql"
@@ -8858,14 +8868,14 @@
     }
   ],
   "migration_summary": {
-    "sql_files": 194,
+    "sql_files": 195,
     "journal_files": 2,
-    "snapshot_files": 140,
+    "snapshot_files": 141,
     "journals": [
       {
         "path": "packages/db/src/migrations/meta/_journal.json",
-        "entries": 185,
-        "latest_tag": "0184_goal_run_ownership",
+        "entries": 186,
+        "latest_tag": "0185_native_agent_execution",
         "unjournaled_sql_files": [
           "packages/db/src/migrations/0055_illegal_sheva_callister.sql",
           "packages/db/src/migrations/0128_modern_jetstream.sql"
@@ -58310,6 +58320,19 @@
       "review_status": "reviewed",
       "base_sha256": "49372a1d2c9e0b9e295dd14336acebd32f45dd77dc2b627abef3915953d71559",
       "head_sha256": "fcb9dfd17f4b3a4c535eff2fb47ca11ad6ef3bfd808845449f388247865b8945"
+    },
+    {
+      "path": "packages/db/src/schema/heartbeat_runs.ts",
+      "change_kind": "modified_node_compatibility",
+      "node_role": "compatibility_adapter",
+      "base_sha256": "f79e10c616c67ab6e2abdfccb76181e9c5a381ffa953942322c196018a7efcd2",
+      "head_sha256": "da1f6913a2baf8477c134995cebc90d7f96297868f330282a4699df896cfe043",
+      "rust_authority": "native/crates/migration-service/src/apply.rs applies the 0185 PostgreSQL heartbeat authority constraint through the Rust migration operator.",
+      "compatibility_boundary": "Keep the Drizzle declaration in sync with 0185. The native non-Chat wakeup may omit Goal only with complete common Run identity. Existing legacy, Chat and Goal row shapes and existing ownership guards remain supported. This change enables no execution worker, writer or HTTP route.",
+      "retirement_criterion": "Retire this Node schema declaration when the remaining supported Drizzle schema consumers move to the authoritative migration representation.",
+      "reviewer": "/root/ledger_review",
+      "review_reference": "Independent 0185 source-stage review 2026-12-03, commit c5b43b9d565da26c0c21e07ec8892abb516c94dc.",
+      "review_status": "reviewed"
     }
   ],
   "reviewed_legacy_fence_changes": [],
