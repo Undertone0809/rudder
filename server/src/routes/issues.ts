@@ -8,13 +8,11 @@
  */
 import type { Db } from "@rudderhq/db";
 import {
-  createIssueLabelSchema,
   createIssueWorkProductSchema,
   isUuidLike,
   linkIssueApprovalSchema,
   parseShortRef,
   reorderIssueSchema,
-  updateIssueLabelSchema,
   updateIssueWorkProductSchema,
   type IssueSearchField
 } from "@rudderhq/shared";
@@ -44,6 +42,7 @@ import {
 } from "../services/index.js";
 import { issueMetadataReadIdentity, sendIssueMetadataRead } from "../services/issue-metadata-read-bridge.js";
 import { resolveIssueReference } from "../services/issue-references.js";
+import { sendLabelWrite } from "../services/label-write-bridge.js";
 import { sendMessengerState } from "../services/messenger-state-bridge.js";
 import { organizationWorkspaceBrowserService } from "../services/organization-workspace-browser.js";
 import type { RustFoundationBridge } from "../services/rust-foundation-bridge.js";
@@ -613,79 +612,22 @@ export function issueRoutes(
     });
   }
 
-  if (!nativePublicIssueIngress) router.post("/orgs/:orgId/labels", validate(createIssueLabelSchema), async (req, res) => {
-    const orgId = req.params.orgId as string;
-    assertCompanyAccess(req, orgId);
-    const label = await svc.createLabel(orgId, req.body);
-    const actor = getActorInfo(req);
-    await logActivity(db, {
-      orgId,
-      actorType: actor.actorType,
-      actorId: actor.actorId,
-      agentId: actor.agentId,
-      runId: actor.runId,
-      action: "label.created",
-      entityType: "label",
-      entityId: label.id,
-      details: { name: label.name, color: label.color },
+  if (!nativePublicIssueIngress) router.post("/orgs/:orgId/labels", async (req, res) => {
+    await sendLabelWrite(req, res, rustFoundationBridge, {
+      operation: "create", reference: req.params.orgId as string, body: req.body,
     });
-    res.status(201).json(label);
   });
 
-  if (!nativePublicIssueIngress) router.patch("/labels/:labelId", validate(updateIssueLabelSchema), async (req, res) => {
-    const labelId = req.params.labelId as string;
-    const existing = await svc.getLabelById(labelId);
-    if (!existing) {
-      res.status(404).json({ error: "Label not found" });
-      return;
-    }
-    assertCompanyAccess(req, existing.orgId);
-    const updated = await svc.updateLabel(labelId, req.body);
-    if (!updated) {
-      res.status(404).json({ error: "Label not found" });
-      return;
-    }
-    const actor = getActorInfo(req);
-    await logActivity(db, {
-      orgId: updated.orgId,
-      actorType: actor.actorType,
-      actorId: actor.actorId,
-      agentId: actor.agentId,
-      runId: actor.runId,
-      action: "label.updated",
-      entityType: "label",
-      entityId: updated.id,
-      details: { name: updated.name, color: updated.color },
+  if (!nativePublicIssueIngress) router.patch("/labels/:labelId", async (req, res) => {
+    await sendLabelWrite(req, res, rustFoundationBridge, {
+      operation: "update", reference: req.params.labelId as string, body: req.body,
     });
-    res.json(updated);
   });
 
   if (!nativePublicIssueIngress) router.delete("/labels/:labelId", async (req, res) => {
-    const labelId = req.params.labelId as string;
-    const existing = await svc.getLabelById(labelId);
-    if (!existing) {
-      res.status(404).json({ error: "Label not found" });
-      return;
-    }
-    assertCompanyAccess(req, existing.orgId);
-    const removed = await svc.deleteLabel(labelId);
-    if (!removed) {
-      res.status(404).json({ error: "Label not found" });
-      return;
-    }
-    const actor = getActorInfo(req);
-    await logActivity(db, {
-      orgId: removed.orgId,
-      actorType: actor.actorType,
-      actorId: actor.actorId,
-      agentId: actor.agentId,
-      runId: actor.runId,
-      action: "label.deleted",
-      entityType: "label",
-      entityId: removed.id,
-      details: { name: removed.name, color: removed.color },
+    await sendLabelWrite(req, res, rustFoundationBridge, {
+      operation: "delete", reference: req.params.labelId as string,
     });
-    res.json(removed);
   });
 
   if (!nativePublicIssueIngress) router.get("/issues/:id", async (req, res) => {

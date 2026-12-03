@@ -110,6 +110,7 @@ mod run_workspace_reads;
 pub use public_ingress::PublicIngressRuntime;
 mod workspace_backup_files;
 mod workspace_backup_reads;
+use public_ingress::label_writes;
 pub use public_ingress_config::{
     NativeChatPublicRuntime, PublicIngressConfig, PublicIngressConfigError,
 };
@@ -158,6 +159,7 @@ const PRIVATE_MUTATION_AUTHORITIES: &[&str] = &[
     "messenger_state",
     "calendar",
     "activity_create",
+    "label_writes",
     "secrets",
     "agent_core",
     "run_workspace_ordinary_update",
@@ -2817,6 +2819,7 @@ async fn request_guard(
         // metadata sidecar. This bound is specific to the ordinary command.
         "/internal/run-workspace-ordinary-update" => 80 * 1024 * 1024,
         "/internal/agent-core" => 20 * 1024 * 1024,
+        label_writes::PRIVATE_PATH => label_writes::PRIVATE_BODY_LIMIT,
         path if path
             .strip_prefix("/internal/orgs/")
             .and_then(|path| path.split_once('/'))
@@ -3033,6 +3036,11 @@ impl ServerRuntime {
                     web::resource("/internal/agent-core")
                         .app_data(web::PayloadConfig::new(20 * 1024 * 1024))
                         .route(web::post().to(agent_core::agent_core)),
+                )
+                .service(
+                    web::resource(label_writes::PRIVATE_PATH)
+                        .app_data(web::PayloadConfig::new(label_writes::PRIVATE_BODY_LIMIT))
+                        .route(web::post().to(label_writes::private_write)),
                 )
                 .route(
                     "/internal/orgs/{org_id}/calendar",
