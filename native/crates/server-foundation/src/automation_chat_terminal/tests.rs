@@ -33,8 +33,8 @@ fn sign(
         path,
         action,
         body,
-        &Uuid::new_v4().to_string(),
-        &Uuid::new_v4().to_string(),
+        Uuid::new_v4().to_string(),
+        Uuid::new_v4().to_string(),
         now - 1,
         now + 30,
     )
