@@ -12,6 +12,7 @@ import { fileURLToPath } from "node:url";
 import { resolveRustAgentInstructionsHost, type RustAgentCreateCommand } from "./agent-create-bridge.js";
 import { requestIssueCheckout } from "./issue-checkout-rust-bridge.js";
 import { createRustActorEnvelope, type RustFoundationActor } from "./rust-actor-envelope.js";
+import { requestManagedMcpTools } from "./managed-mcp-tools-read-bridge.js";
 import { RustFoundationBridgeError } from "./rust-foundation-bridge-error.js";
 export { buildRustAgentCreateCommand, type RustAgentCreateCommand, type RustAgentCreateInput, type RustAgentCreateInstructionsBundle, type RustAgentCreateIntelligenceDefaults, type RustAgentCreateNodeOwned } from "./agent-create-bridge.js";
 export type { CostReadInput, CostReadOperation } from "./cost-read-bridge.js";
@@ -777,31 +778,7 @@ export function createRustFoundationBridge(options: RustFoundationBridgeOptions)
     },
     async listManagedMcpTools(actor, bindingId, localTrusted) {
       await ensureStarted();
-      if (!baseUrl || !actor.orgId || !actor.runId) {
-        throw new RustFoundationBridgeError("request_failed", "Rust Managed MCP catalog is unavailable");
-      }
-      const requestPath = `/internal/orgs/${encodeURIComponent(actor.orgId)}/managed-mcp-tools`;
-      const body = Buffer.from(JSON.stringify({ bindingId, localTrusted, runId: actor.runId }));
-      const requestId = randomUUID();
-      const envelope = createRustActorEnvelope({
-        actor, organizationId: actor.orgId, method: "POST", path: requestPath,
-        action: "managed_mcp.tools.list", body, secret: actorEnvelopeKey, requestId,
-      });
-      const response = await fetch(`${baseUrl}${requestPath}`, {
-        method: "POST",
-        body: body as unknown as BodyInit,
-        headers: {
-          "content-type": "application/json",
-          "x-rudder-actor-envelope": JSON.stringify(envelope),
-          "x-rudder-request-id": requestId,
-        },
-        signal: AbortSignal.timeout(requestTimeoutMs),
-      });
-      return {
-        status: response.status,
-        contentType: response.headers.get("content-type") ?? "application/json",
-        body: Buffer.from(await response.arrayBuffer()),
-      };
+      return requestManagedMcpTools(baseUrl, actorEnvelopeKey, requestTimeoutMs, actor, bindingId, localTrusted);
     },
     async runtimeBinding(actor, orgId, input) {
       await ensureStarted();

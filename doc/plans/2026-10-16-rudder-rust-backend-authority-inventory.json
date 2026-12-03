@@ -46,7 +46,7 @@
         "server/src",
         "identity/src"
       ],
-      "source_files": 388,
+      "source_files": 389,
       "structural_surfaces": 90
     },
     {
@@ -104,7 +104,7 @@
         "server/src/services/managed-mcp-",
         "server/src/services/rudder-plugins"
       ],
-      "source_files": 3,
+      "source_files": 4,
       "structural_surfaces": 0
     },
     {
@@ -6276,6 +6276,14 @@
       ]
     },
     {
+      "path": "server/src/services/managed-mcp-tools-read-bridge.ts",
+      "sha256": "fb0770d518e64241090f57ba940ac588eb8c88c1266f2f294c63c93fd6701364",
+      "families": [
+        "managed_mcp_and_plugins",
+        "server_lifecycle_and_workers"
+      ]
+    },
+    {
       "path": "server/src/services/managed-workspace-preflight.ts",
       "sha256": "8ac74d234f765e8b7965f97ea8a0293c97b95bf54269d368240eff93952edbdf",
       "families": [
@@ -6945,7 +6953,7 @@
     },
     {
       "path": "server/src/services/rust-foundation-bridge.ts",
-      "sha256": "76d57b09dd6b293e981cc774d06448a43efdb79813f25dbcf5a64c732d3eefa7",
+      "sha256": "ec8bea77ef10afe8288be9c1a47dd39f9ad84808695b3538ffc2cf51a60fa904",
       "families": [
         "server_lifecycle_and_workers"
       ]
@@ -56277,7 +56285,7 @@
       "type": "worker_schedule_candidate",
       "family": "server_lifecycle_and_workers",
       "source": "server/src/services/rust-foundation-bridge.ts",
-      "line": 408,
+      "line": 409,
       "signature": "server/src/services/rust-foundation-bridge.ts|worker-schedule-candidate|setTimeout|() => finish(false)",
       "receiver": null,
       "method": "setTimeout",
@@ -56287,7 +56295,7 @@
       "type": "worker_schedule_candidate",
       "family": "server_lifecycle_and_workers",
       "source": "server/src/services/rust-foundation-bridge.ts",
-      "line": 1304,
+      "line": 1281,
       "signature": "server/src/services/rust-foundation-bridge.ts|worker-schedule-candidate|setTimeout|() => headerDeadline.abort()",
       "receiver": null,
       "method": "setTimeout",
@@ -58242,7 +58250,7 @@
   "completion_gate": {
     "blocked": true,
     "blocking_unknown_count": 9,
-    "remaining_backend_node_source_files": 801,
+    "remaining_backend_node_source_files": 802,
     "excluded_retained_electron_shell_source_files": 116,
     "reason": "Unknown/unclassified Node surfaces or any remaining backend Node source block a full Rust-backend completion claim. Electron shell source is inventoried as an explicit retained exception. Structural inventory is not semantic acceptance."
   },
@@ -58317,13 +58325,26 @@
       "path": "server/src/services/rust-foundation-bridge.ts",
       "change_kind": "modified_node_compatibility",
       "base_sha256": "fcb9dfd17f4b3a4c535eff2fb47ca11ad6ef3bfd808845449f388247865b8945",
-      "head_sha256": "76d57b09dd6b293e981cc774d06448a43efdb79813f25dbcf5a64c732d3eefa7",
+      "head_sha256": "ec8bea77ef10afe8288be9c1a47dd39f9ad84808695b3538ffc2cf51a60fa904",
       "node_role": "transport_adapter",
-      "rust_authority": "Foundation managed_mcp_tools and d1-persistence managed_mcp_tools own catalog discovery and its PostgreSQL decision.",
-      "compatibility_boundary": "Confirm catalog capability in the startup receipt and send one body-bound signed read with the existing bridge timeout.",
+      "rust_authority": "native/crates/server-foundation/src/managed_mcp_tools.rs and native/crates/d1-persistence/src/managed_mcp_tools.rs own catalog discovery.",
+      "compatibility_boundary": "Preserves the startup capability check and delegates Managed MCP discovery to the signed private HTTP transport.",
       "retirement_criterion": "Retire the private catalog transport when its caller no longer uses Node.",
-      "reviewer": "/root/assets",
-      "review_reference": "Independent final Managed MCP source-stage review 890329f4 against ac7d142b.",
+      "reviewer": "/root/automation",
+      "review_reference": "Independent Managed MCP architecture repair source-stage review 16eae9889782b80cdbcdf8122f107ba2cbb39c9f77e4c3fa3c787d10dc476513 against ac7d142b.",
+      "review_status": "reviewed"
+    },
+    {
+      "path": "server/src/services/managed-mcp-tools-read-bridge.ts",
+      "change_kind": "new_transport_adapter",
+      "base_sha256": null,
+      "head_sha256": "fb0770d518e64241090f57ba940ac588eb8c88c1266f2f294c63c93fd6701364",
+      "node_role": "transport_adapter",
+      "rust_authority": "native/crates/server-foundation/src/managed_mcp_tools.rs and native/crates/d1-persistence/src/managed_mcp_tools.rs own catalog discovery.",
+      "compatibility_boundary": "Sends one signed, time-bounded request to Rust and forwards the authoritative status, content type and body.",
+      "retirement_criterion": "Retire this adapter when supported requests reach the Rust catalog without the Node public HTTP lifecycle.",
+      "reviewer": "/root/automation",
+      "review_reference": "Independent Managed MCP architecture repair source-stage review 16eae9889782b80cdbcdf8122f107ba2cbb39c9f77e4c3fa3c787d10dc476513 against ac7d142b.",
       "review_status": "reviewed"
     }
   ],
