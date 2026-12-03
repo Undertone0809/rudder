@@ -839,7 +839,7 @@ fn authorization_selects_bearer(request: &HttpRequest) -> bool {
         .is_some_and(|prefix| prefix.eq_ignore_ascii_case("Bearer "))
 }
 
-pub(super) fn session_required() -> HttpResponse {
+pub(crate) fn session_required() -> HttpResponse {
     HttpResponse::Unauthorized().json(json!({
         "error": SESSION_REQUIRED_ERROR,
         "code": "account_session_required",
