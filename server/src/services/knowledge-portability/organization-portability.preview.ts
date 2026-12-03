@@ -47,7 +47,7 @@ export function createOrganizationPortabilityPreviewHandlers(context: PreviewCon
   async function buildPreview(
     input: OrganizationPortabilityPreview,
     options?: ImportBehaviorOptions,
-  ): Promise<ImportPlanInternal> {
+  ): Promise<ImportPlanInternal & { requiresAutomationTriggerCreation: boolean }> {
     const mode = resolveImportMode(options);
     const requestedInclude = normalizeInclude(input.include);
     const source = applySelectedFilesToSource(await resolveSource(input.source), input.selectedFiles);
