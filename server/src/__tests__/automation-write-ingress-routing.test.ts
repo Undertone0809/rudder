@@ -11,7 +11,7 @@ const org = "22222222-2222-4222-8222-222222222222";
 const agent = "11111111-1111-4111-8111-111111111111";
 const id = "33333333-3333-4333-8333-333333333333";
 const trigger = "44444444-4444-4444-8444-444444444444";
-const mocks = vi.hoisted(() => Object.fromEntries(["get", "getTrigger", "create", "automationUpdate", "automationDelete", "automationTriggerCreate", "automationTriggerUpdate", "automationTriggerDelete", "automationTriggerRotateSecret", "runAutomation", "firePublicTrigger", "audit", "canUser"].map((key) => [key, vi.fn()])));
+const mocks = vi.hoisted(() => Object.fromEntries(["get", "getTrigger", "automationCreate", "automationUpdate", "automationDelete", "automationTriggerCreate", "automationTriggerUpdate", "automationTriggerDelete", "automationTriggerRotateSecret", "runAutomation", "firePublicTrigger", "audit", "canUser"].map((key) => [key, vi.fn()])));
 vi.mock("../services/index.js", () => ({ automationService: () => mocks, accessService: () => ({ canUser: mocks.canUser }), logActivity: (...args: unknown[]) => mocks.audit(...args) }));
 const writes = [
   { method: "post", path: `/api/orgs/${org}/automations`, body: { title: "Synthetic automation", assigneeAgentId: agent } },
@@ -25,7 +25,7 @@ const writes = [
 function app(selected: boolean) {
   const app = express(); app.use(express.json());
   app.use((req, _res, next) => { req.actor = { type: "board", source: "local_implicit", userId: "local-board", sessionId: "local-implicit" }; next(); });
-  app.use("/api", automationRoutes({} as never, { publicIngressEnabled: selected, automationUpdate: mocks.automationUpdate, automationDelete: mocks.automationDelete, automationTriggerCreate: mocks.automationTriggerCreate, automationTriggerUpdate: mocks.automationTriggerUpdate, automationTriggerDelete: mocks.automationTriggerDelete, automationTriggerRotateSecret: mocks.automationTriggerRotateSecret } as RustFoundationBridge));
+  app.use("/api", automationRoutes({} as never, { publicIngressEnabled: selected, automationCreate: mocks.automationCreate, automationUpdate: mocks.automationUpdate, automationDelete: mocks.automationDelete, automationTriggerCreate: mocks.automationTriggerCreate, automationTriggerUpdate: mocks.automationTriggerUpdate, automationTriggerDelete: mocks.automationTriggerDelete, automationTriggerRotateSecret: mocks.automationTriggerRotateSecret } as RustFoundationBridge));
   app.use(errorHandler); return app;
 }
 beforeEach(() => {
@@ -37,6 +37,9 @@ beforeEach(() => {
     body: Buffer.from(JSON.stringify({ trigger: { id: trigger, kind: "api" }, secretMaterial: null })),
   });
   mocks.canUser.mockResolvedValue(true);
+  mocks.automationCreate.mockResolvedValue({
+    status: 201, contentType: "application/json", body: Buffer.from(JSON.stringify({ id, title: "Synthetic automation" })),
+  });
   mocks.automationUpdate.mockResolvedValue({
     status: 200, contentType: "application/json", body: Buffer.from(JSON.stringify({ id, title: "Updated" })),
   });
@@ -124,7 +127,7 @@ describe("Automation management authority at public native ingress", () => {
     expect((await request(server).post(`/api/automations/${id}/run`).send({})).status).toBe(202);
     expect((await request(server).post("/api/automation-triggers/public/synthetic/fire").send({ synthetic: true })).status).toBe(202);
     expect(mocks.runAutomation).toHaveBeenCalledOnce(); expect(mocks.firePublicTrigger).toHaveBeenCalledOnce();
-    expect(mocks.create).not.toHaveBeenCalled(); expect(mocks.automationTriggerCreate).not.toHaveBeenCalled();
+    expect(mocks.automationCreate).not.toHaveBeenCalled(); expect(mocks.automationTriggerCreate).not.toHaveBeenCalled();
   });
 });
 

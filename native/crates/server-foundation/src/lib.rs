@@ -158,6 +158,7 @@ const PRIVATE_MUTATION_AUTHORITIES: &[&str] = &[
     "messenger_state",
     "calendar",
     "activity_create",
+    "automation_create",
     "automation_update",
     "automation_delete",
     "automation_trigger_create",
@@ -1432,6 +1433,10 @@ impl AppState {
                     || (org_id == "run-workspace-ordinary-update"
                         && action == "run_workspace.ordinary_update"
                         && request.path() == "/internal/run-workspace-ordinary-update")
+                    || (org_id == public_ingress::automation_writes::CREATE_HOST_SCOPE
+                        && action == public_ingress::automation_writes::CREATE_HOST_ACTION
+                        && request.path()
+                            == public_ingress::automation_writes::PRIVATE_CREATE_HOST_PATH)
                     || (org_id == public_ingress::automation_writes::TRIGGER_CREATE_HOST_SCOPE
                         && action == public_ingress::automation_writes::TRIGGER_CREATE_HOST_ACTION
                         && request.path()
@@ -2827,6 +2832,10 @@ async fn request_guard(
         // metadata sidecar. This bound is specific to the ordinary command.
         "/internal/run-workspace-ordinary-update" => 80 * 1024 * 1024,
         "/internal/agent-core" => 20 * 1024 * 1024,
+        public_ingress::automation_writes::PRIVATE_CREATE_PATH
+        | public_ingress::automation_writes::PRIVATE_CREATE_HOST_PATH => {
+            public_ingress::automation_writes::PRIVATE_CREATE_BODY_LIMIT
+        }
         public_ingress::automation_writes::PRIVATE_TRIGGER_CREATE_PATH
         | public_ingress::automation_writes::PRIVATE_TRIGGER_CREATE_HOST_PATH => {
             public_ingress::automation_writes::PRIVATE_TRIGGER_CREATE_BODY_LIMIT
@@ -3091,6 +3100,23 @@ impl ServerRuntime {
                 .route(
                     browser_liveness::PRIVATE_PATH,
                     web::post().to(browser_liveness::private_probe),
+                )
+                .service(
+                    web::resource(public_ingress::automation_writes::PRIVATE_CREATE_PATH)
+                        .app_data(web::PayloadConfig::new(
+                            public_ingress::automation_writes::PRIVATE_CREATE_BODY_LIMIT,
+                        ))
+                        .route(web::post().to(public_ingress::automation_writes::private_create)),
+                )
+                .service(
+                    web::resource(public_ingress::automation_writes::PRIVATE_CREATE_HOST_PATH)
+                        .app_data(web::PayloadConfig::new(
+                            public_ingress::automation_writes::PRIVATE_CREATE_BODY_LIMIT,
+                        ))
+                        .route(
+                            web::post()
+                                .to(public_ingress::automation_writes::private_create_from_host),
+                        ),
                 )
                 .service(
                     web::resource(public_ingress::automation_writes::PRIVATE_UPDATE_PATH)

@@ -8,13 +8,22 @@ use crate::{
 use actix_web::http::Method;
 use futures_util::StreamExt;
 use rudder_d1_persistence::automation_management::{
-    Actor, Command, Error, HostTriggerCreate, Operation, execute, execute_host_trigger_create,
-    normalize_input,
+    Actor, Command, Error, HostCreate, HostTriggerCreate, Operation, execute, execute_host_create,
+    execute_host_trigger_create, normalize_input,
 };
 use serde::Deserialize;
 use serde_json::{Value, json, value::RawValue};
+use sha2::{Digest, Sha256};
+use std::path::PathBuf;
 use uuid::Uuid;
 
+pub(crate) const PRIVATE_CREATE_PATH: &str = "/internal/automation-create";
+pub(crate) const PRIVATE_CREATE_HOST_PATH: &str = "/internal/automation-create-from-host";
+pub(crate) const PRIVATE_CREATE_BODY_LIMIT: usize = 11 * 1024 * 1024;
+pub(crate) const CREATE_SCOPE: &str = "automation-create";
+const CREATE_ACTION: &str = "automation.create";
+pub(crate) const CREATE_HOST_SCOPE: &str = "automation-create-from-host";
+pub(crate) const CREATE_HOST_ACTION: &str = "automation.create_from_host";
 pub(crate) const PRIVATE_UPDATE_PATH: &str = "/internal/automation-update";
 pub(crate) const PRIVATE_UPDATE_BODY_LIMIT: usize = 11 * 1024 * 1024;
 const UPDATE_SCOPE: &str = "automation-update";
@@ -41,6 +50,48 @@ pub(crate) const PRIVATE_TRIGGER_UPDATE_PATH: &str = "/internal/automation-trigg
 pub(crate) const PRIVATE_TRIGGER_UPDATE_BODY_LIMIT: usize = 11 * 1024 * 1024;
 const TRIGGER_UPDATE_SCOPE: &str = "automation-trigger-update";
 const TRIGGER_UPDATE_ACTION: &str = "automation.trigger_update";
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct CreateRequest {
+    organization_id: String,
+    credential: AutomationWriteCredential,
+    run_id: Option<String>,
+    definition: Box<RawValue>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct HostCreateFile {
+    command_file: PathBuf,
+    sha256: String,
+}
+
+async fn read_host_create_file(file: HostCreateFile) -> Option<HostCreate> {
+    let path = file.command_file;
+    let directory = path.parent()?;
+    if !path.is_absolute()
+        || path.file_name().is_none_or(|name| name != "command.json")
+        || !directory
+            .file_name()
+            .and_then(|name| name.to_str())
+            .is_some_and(|name| name.starts_with("rudder-automation-create-"))
+    {
+        return None;
+    }
+    let directory_type = tokio::fs::symlink_metadata(directory).await;
+    let file_type = tokio::fs::symlink_metadata(&path).await;
+    if !directory_type.is_ok_and(|entry| entry.is_dir())
+        || !file_type.is_ok_and(|entry| entry.is_file())
+    {
+        return None;
+    }
+    let body = tokio::fs::read(path).await.ok()?;
+    if format!("{:x}", Sha256::digest(&body)) != file.sha256 {
+        return None;
+    }
+    serde_json::from_slice(&body).ok()
+}
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -116,12 +167,48 @@ enum AutomationWriteCredential {
 }
 
 enum PrivateWrite {
+    Create,
     Update,
     Delete,
     TriggerCreate,
     TriggerDelete,
     TriggerRotateSecret,
     TriggerUpdate,
+}
+
+pub(crate) async fn private_create(
+    state: web::Data<AppState>,
+    request: HttpRequest,
+    body: web::Bytes,
+) -> HttpResponse {
+    private_write(state, request, body, PrivateWrite::Create).await
+}
+
+pub(crate) async fn private_create_from_host(
+    state: web::Data<AppState>,
+    request: HttpRequest,
+    body: web::Bytes,
+) -> HttpResponse {
+    match state.verify_actor_envelope(&request, CREATE_HOST_SCOPE, CREATE_HOST_ACTION, None, &body)
+    {
+        Ok(envelope) if envelope.actor().kind == "anonymous" => (),
+        Ok(_) | Err(ActorEnvelopeVerificationError::Invalid) => return error(401, "Unauthorized"),
+        Err(ActorEnvelopeVerificationError::Unconfigured) => return unavailable(),
+    }
+    let DatabaseState::Configured(pool) = &state.database else {
+        return unavailable();
+    };
+    let command = match serde_json::from_slice::<HostCreate>(&body) {
+        Ok(command) => command,
+        Err(_) => match serde_json::from_slice::<HostCreateFile>(&body) {
+            Ok(file) => match read_host_create_file(file).await {
+                Some(command) => command,
+                None => return error(400, "Invalid Automation host creation file"),
+            },
+            Err(_) => return error(400, "Invalid Automation host creation request"),
+        },
+    };
+    response(execute_host_create(pool, command).await)
 }
 
 pub(crate) async fn private_update(
@@ -198,7 +285,7 @@ pub(crate) async fn private_trigger_update(
 }
 
 /// The adapter sends current, signed authentication evidence only. Automation
-/// ownership and assignment are both determined under the existing row lock.
+/// authorization and assignment are both verified in the write transaction.
 async fn private_write(
     state: web::Data<AppState>,
     request: HttpRequest,
@@ -206,6 +293,7 @@ async fn private_write(
     write: PrivateWrite,
 ) -> HttpResponse {
     let (scope, action, operation) = match write {
+        PrivateWrite::Create => (CREATE_SCOPE, CREATE_ACTION, Operation::Create),
         PrivateWrite::Update => (UPDATE_SCOPE, UPDATE_ACTION, Operation::Update),
         PrivateWrite::Delete => (DELETE_SCOPE, DELETE_ACTION, Operation::Delete),
         PrivateWrite::TriggerCreate => (
@@ -235,6 +323,18 @@ async fn private_write(
         Err(ActorEnvelopeVerificationError::Unconfigured) => return unavailable(),
     };
     let (id, credential, run_id, input, api_url) = match write {
+        PrivateWrite::Create => {
+            let Ok(input) = serde_json::from_slice::<CreateRequest>(&body) else {
+                return error(400, "Invalid Automation creation request");
+            };
+            (
+                input.organization_id,
+                input.credential,
+                input.run_id,
+                Some(input.definition),
+                String::new(),
+            )
+        }
         PrivateWrite::Update => {
             let Ok(input) = serde_json::from_slice::<UpdateRequest>(&body) else {
                 return error(400, "Invalid Automation update request");
@@ -361,6 +461,11 @@ async fn private_write(
         return error(500, "Internal server error");
     };
     let id = id.to_string();
+    let (organization_id, id) = if matches!(operation, Operation::Create) {
+        (Some(id.as_str()), None)
+    } else {
+        (None, Some(id.as_str()))
+    };
     let input = match input {
         Some(raw) => {
             let Ok(input) = rudder_d1_persistence::agent_core::parse_public_json_value(raw.get())
@@ -386,8 +491,8 @@ async fn private_write(
         },
         Command {
             operation,
-            organization_id: None,
-            id: Some(&id),
+            organization_id,
+            id,
             input: &input,
             api_url: &api_url,
         },

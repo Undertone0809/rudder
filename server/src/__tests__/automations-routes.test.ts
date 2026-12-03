@@ -61,7 +61,6 @@ const mockAutomationService = vi.hoisted(() => ({
   list: vi.fn(),
   get: vi.fn(),
   getDetail: vi.fn(),
-  create: vi.fn(),
   listRuns: vi.fn(),
   getTrigger: vi.fn(),
   runAutomation: vi.fn(),
@@ -107,7 +106,6 @@ async function createApp(actor: Record<string, unknown>, bridge?: import("../ser
 describe("automation routes", () => {
   beforeEach(() => {
     vi.resetAllMocks();
-    mockAutomationService.create.mockResolvedValue(automation);
     mockAutomationService.get.mockResolvedValue(automation);
     mockAutomationService.getTrigger.mockResolvedValue(trigger);
     mockAutomationService.runAutomation.mockResolvedValue({
@@ -126,26 +124,18 @@ describe("automation routes", () => {
     activeServers.clear();
   });
 
-  it("requires tasks:assign permission for non-admin board automation creation", async () => {
-    const app = await createApp({
-      type: "board",
-      userId: "board-user",
-      source: "session",
-      isInstanceAdmin: false,
-      orgIds: [orgId],
+  it("relays the Rust tasks:assign denial for definition creation", async () => {
+    const actor = { type: "board", userId: "board-user", sessionId: "session-id", source: "session", orgIds: [orgId] };
+    const create = vi.fn().mockResolvedValue({
+      status: 403, contentType: "application/json", body: Buffer.from(JSON.stringify({ error: "Missing permission: tasks:assign" })),
     });
-
-    const res = await request(app)
-      .post(`/api/orgs/${orgId}/automations`)
-      .send({
-        projectId,
-        title: "Daily automation",
-        assigneeAgentId: agentId,
-      });
-
+    const app = await createApp(actor, { automationCreate: create } as never);
+    const res = await request(app).post(`/api/orgs/${orgId}/automations`).send({ title: "Daily automation", assigneeAgentId: agentId });
     expect(res.status).toBe(403);
     expect(res.body.error).toContain("tasks:assign");
-    expect(mockAutomationService.create).not.toHaveBeenCalled();
+    expect(create).toHaveBeenCalledOnce();
+    expect(mockAccessService.canUser).not.toHaveBeenCalled();
+    expect(mockLogActivity).not.toHaveBeenCalled();
   });
 
   it.each([{ assigneeAgentId: otherAgentId }, { status: "active" }])(
@@ -253,62 +243,20 @@ describe("automation routes", () => {
     expect(mockLogActivity).not.toHaveBeenCalled();
   });
 
-  it("allows automation creation when the board user has tasks:assign", async () => {
-    mockAccessService.canUser.mockResolvedValue(true);
-    const app = await createApp({
-      type: "board",
-      userId: "board-user",
-      source: "session",
-      isInstanceAdmin: false,
-      orgIds: [orgId],
+  it.each([projectId, null])("forwards validated creation with project %s", async (project) => {
+    const actor = { type: "board", userId: "board-user", sessionId: "session-id", source: "session", orgIds: [orgId] };
+    const create = vi.fn().mockResolvedValue({
+      status: 201, contentType: "application/json", body: Buffer.from(JSON.stringify(automation)),
     });
-
-    const res = await request(app)
-      .post(`/api/orgs/${orgId}/automations`)
-      .send({
-        projectId,
-        title: "Daily automation",
-        assigneeAgentId: agentId,
-      });
-
+    const app = await createApp(actor, { automationCreate: create } as never);
+    const res = await request(app).post(`/api/orgs/${orgId}/automations`).send({ projectId: project, title: "Daily automation", assigneeAgentId: agentId });
     expect(res.status).toBe(201);
-    expect(mockAutomationService.create).toHaveBeenCalledWith(orgId, expect.objectContaining({
-      projectId,
-      title: "Daily automation",
-      assigneeAgentId: agentId,
-      outputMode: "track_issue",
-    }), {
-      agentId: null,
-      userId: "board-user",
+    expect(create).toHaveBeenCalledExactlyOnceWith(actor, {
+      organizationId: orgId,
+      credential: { kind: "session" },
+      runId: undefined,
+      definition: expect.objectContaining({ projectId: project, title: "Daily automation", assigneeAgentId: agentId, outputMode: "track_issue" }),
     });
-  });
-
-  it("allows automation creation without a project", async () => {
-    mockAccessService.canUser.mockResolvedValue(true);
-    const app = await createApp({
-      type: "board",
-      userId: "board-user",
-      source: "session",
-      isInstanceAdmin: false,
-      orgIds: [orgId],
-    });
-
-    const res = await request(app)
-      .post(`/api/orgs/${orgId}/automations`)
-      .send({
-        projectId: null,
-        title: "Inbox sweep",
-        assigneeAgentId: agentId,
-      });
-
-    expect(res.status).toBe(201);
-    expect(mockAutomationService.create).toHaveBeenCalledWith(orgId, expect.objectContaining({
-      projectId: null,
-      title: "Inbox sweep",
-      assigneeAgentId: agentId,
-    }), {
-      agentId: null,
-      userId: "board-user",
-    });
+    expect(mockLogActivity).not.toHaveBeenCalled();
   });
 });

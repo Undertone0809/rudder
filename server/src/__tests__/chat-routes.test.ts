@@ -133,10 +133,7 @@ const mockAccessService = vi.hoisted(() => ({
   hasPermission: vi.fn(),
 }));
 
-const mockAutomationService = vi.hoisted(() => ({
-  create: vi.fn(),
-}));
-const mockHostTriggerCreate = vi.hoisted(() => vi.fn());
+const mockHostAutomationCreate = vi.hoisted(() => vi.fn());
 
 const mockHeartbeatService = vi.hoisted(() => ({
   wakeup: vi.fn(),
@@ -194,7 +191,6 @@ const mockStorage = vi.hoisted(() => ({
 vi.mock("../services/index.js", () => ({
   accessService: () => mockAccessService,
   agentService: () => mockAgentService,
-  automationService: () => mockAutomationService,
   chatService: () => mockChatService,
   heartbeatService: () => mockHeartbeatService,
   organizationService: () => mockCompanyService,
@@ -505,59 +501,12 @@ describe("chat routes", { retry: 2 }, () => {
     mockHeartbeatService.wakeup.mockResolvedValue({ id: "wake-1" });
     mockAccessService.canUser.mockResolvedValue(true);
     mockAccessService.hasPermission.mockResolvedValue(true);
-    mockAutomationService.create.mockResolvedValue({
-      id: "automation-1",
-      orgId: "organization-1",
-      title: "每天中午 12 点发送 AI HOT 日报",
-      description: "每天北京时间 12:00 使用 aihot 生成中文短日报并发送到 chat。",
-      assigneeAgentId: "agent-1",
-      projectId: null,
-      goalId: null,
-      parentIssueId: null,
-      outputMode: "chat_output",
-      chatConversationId: null,
-      priority: "medium",
-      status: "active",
-      concurrencyPolicy: "coalesce_if_active",
-      catchUpPolicy: "skip_missed",
-      createdByAgentId: "agent-1",
-      createdByUserId: "user-1",
-      updatedByAgentId: "agent-1",
-      updatedByUserId: "user-1",
-      lastTriggeredAt: null,
-      lastEnqueuedAt: null,
-      createdAt: new Date("2026-03-26T08:02:00.000Z"),
-      updatedAt: new Date("2026-03-26T08:02:00.000Z"),
-    });
-    mockHostTriggerCreate.mockResolvedValue({
+    mockHostAutomationCreate.mockResolvedValue({
       status: 201,
       contentType: "application/json",
       body: Buffer.from(JSON.stringify({
-        trigger: {
-          id: "trigger-1",
-          orgId: "organization-1",
-          automationId: "automation-1",
-          kind: "schedule",
-          label: "daily noon",
-          enabled: true,
-          cronExpression: "0 12 * * *",
-          timezone: "Asia/Shanghai",
-          nextRunAt: new Date("2026-03-27T04:00:00.000Z"),
-          lastFiredAt: null,
-          publicId: null,
-          secretId: null,
-          signingMode: null,
-          replayWindowSec: null,
-          lastRotatedAt: null,
-          lastResult: null,
-          createdByAgentId: "agent-1",
-          createdByUserId: "user-1",
-          updatedByAgentId: "agent-1",
-          updatedByUserId: "user-1",
-          createdAt: new Date("2026-03-26T08:02:00.000Z"),
-          updatedAt: new Date("2026-03-26T08:02:00.000Z"),
-        },
-        secretMaterial: null,
+        automation: { id: "automation-1", title: "每天中午 12 点发送 AI HOT 日报", assigneeAgentId: "agent-1" },
+        triggers: [{ id: "trigger-1", kind: "schedule", cronExpression: "0 12 * * *", timezone: "Asia/Shanghai" }],
       })),
     });
     mockIssueService.listLabels.mockResolvedValue([]);
@@ -5155,27 +5104,21 @@ describe("chat routes", { retry: 2 }, () => {
     });
 
     const res = await request(createApp(undefined, undefined, undefined, {
-      ensureAutomationTriggerCreate: async () => {},
-      automationTriggerCreateFromHost: mockHostTriggerCreate,
+      automationCreateFromHost: mockHostAutomationCreate,
     }))
       .post("/api/chats/chat-1/messages")
       .send({ body: "每天中午 12 点自动发 AI HOT 日报" });
 
     expect(res.status).toBe(201);
     expect(mockChatService.createProposalApproval).not.toHaveBeenCalled();
-    expect(mockAutomationService.create).toHaveBeenCalledWith(
-      "organization-1",
-      expect.objectContaining({
+    expect(mockHostAutomationCreate).toHaveBeenCalledExactlyOnceWith({
+      organizationId: "organization-1",
+      definition: expect.objectContaining({
         title: "每天中午 12 点发送 AI HOT 日报",
         assigneeAgentId: "agent-1",
         outputMode: "chat_output",
       }),
-      { agentId: "agent-1", userId: "user-1" },
-    );
-    expect(mockHostTriggerCreate).toHaveBeenCalledExactlyOnceWith({
-      organizationId: "organization-1",
-      automationId: "automation-1",
-      trigger: { kind: "schedule", enabled: true, cronExpression: "0 12 * * *", timezone: "Asia/Shanghai" },
+      triggers: [{ kind: "schedule", enabled: true, cronExpression: "0 12 * * *", timezone: "Asia/Shanghai" }],
       origin: { kind: "chat", agentId: "agent-1", userId: "user-1", runId: null, conversationId: "chat-1" },
     });
     expect(mockChatService.addMessage).toHaveBeenNthCalledWith(
@@ -5204,7 +5147,7 @@ describe("chat routes", { retry: 2 }, () => {
     expect(res.body.messages).toHaveLength(3);
   });
 
-  it("rejects invalid automation_create schedules before creating an automation", async () => {
+  it("relays Rust schedule rejection without emitting a success event", async () => {
     const conversation = createConversation();
     const userMessage = createMessage("message-user", "user", "message", "每天中午 12 点自动发 AI HOT 日报");
 
@@ -5233,13 +5176,20 @@ describe("chat routes", { retry: 2 }, () => {
       },
     });
 
-    const res = await request(createApp())
+    mockHostAutomationCreate.mockResolvedValueOnce({
+      status: 422,
+      contentType: "application/json",
+      body: Buffer.from(JSON.stringify({ error: "Invalid schedule" })),
+    });
+    const res = await request(createApp(undefined, undefined, undefined, {
+      automationCreateFromHost: mockHostAutomationCreate,
+    }))
       .post("/api/chats/chat-1/messages")
       .send({ body: "每天中午 12 点自动发 AI HOT 日报" });
 
     expect(res.status).toBe(422);
-    expect(mockAutomationService.create).not.toHaveBeenCalled();
-    expect(mockHostTriggerCreate).not.toHaveBeenCalled();
+    expect(mockHostAutomationCreate).toHaveBeenCalledOnce();
+    expect(mockLogActivity).not.toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ action: "chat.automation_created" }));
     expect(mockChatService.createProposalApproval).not.toHaveBeenCalled();
   });
 

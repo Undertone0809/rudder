@@ -120,6 +120,11 @@ Evidence:
   ingress modes. It commits the definition and `automation.updated` activity
   together. `server/src/__tests__/automation-definition-update-real-entry.test.ts`
   covers permissions, rollback, and concurrent edits through the public API.
+- Public definition creation uses the Rust writer in both ingress modes. Chat
+  and organization import commit each definition and its initial triggers in a
+  single transaction. An import can retain other work committed before that
+  Automation. Definition creation and trigger creation are separate operations
+  on the public management API.
 - `server/src/__tests__/automations-service.test.ts` and
   `server/src/__tests__/automations-routes.test.ts` are the primary regression
   evidence for definition validation and permission boundaries.

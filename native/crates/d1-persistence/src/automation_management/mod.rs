@@ -1,5 +1,5 @@
 //! Automation definition/trigger management. Execution and scheduling retain
-//! their existing owner; these seven commands never dispatch agent work.
+//! their existing owner; these commands never dispatch agent work.
 mod definitions;
 mod host;
 mod projection;
@@ -12,7 +12,7 @@ use crate::{
     activity::{ActivityActor, ActivityOptions, ActivityWrite, write_activity_options},
     agent_core::{NativeAgentAccess, NativeAgentAuthorizer},
 };
-pub use host::{HostTriggerCreate, execute_host_trigger_create};
+pub use host::{HostCreate, HostTriggerCreate, execute_host_create, execute_host_trigger_create};
 use serde_json::{Value, json};
 use sqlx::{PgPool, Postgres, Transaction};
 use uuid::Uuid;
@@ -51,11 +51,42 @@ impl Operation {
         )
     }
 }
+#[derive(Clone, Copy)]
 pub struct Actor<'a> {
     pub kind: &'a str,
     pub id: &'a str,
     pub run_id: Option<&'a str>,
     pub local_implicit: bool,
+}
+impl<'a> Actor<'a> {
+    fn attribution(&self) -> (Option<&'a str>, Option<&'a str>) {
+        (
+            (self.kind == "agent").then_some(self.id),
+            (self.kind == "user").then_some(self.id),
+        )
+    }
+}
+
+#[derive(Clone, Copy)]
+enum Creator<'a> {
+    Request(Actor<'a>),
+    Chat {
+        actor: Actor<'a>,
+        user_id: Option<&'a str>,
+        conversation_id: &'a str,
+    },
+    Import {
+        user_id: Option<&'a str>,
+    },
+}
+impl<'a> Creator<'a> {
+    fn attribution(&self) -> (Option<&'a str>, Option<&'a str>) {
+        match *self {
+            Self::Request(actor) => actor.attribution(),
+            Self::Chat { actor, user_id, .. } => (Some(actor.id), user_id),
+            Self::Import { user_id } => (None, user_id),
+        }
+    }
 }
 pub struct Command<'a> {
     pub operation: Operation,
@@ -193,7 +224,7 @@ pub async fn execute(
     let result = match command.operation {
         Operation::Create => (
             201,
-            definitions::create(&mut tx, &org, &actor, &input).await?,
+            definitions::create(&mut tx, &org, Creator::Request(actor), &input).await?,
         ),
         Operation::Update => (
             200,
@@ -208,12 +239,13 @@ pub async fn execute(
             triggers::create(
                 &mut tx,
                 &org,
-                triggers::Creator::Request(&actor),
+                Creator::Request(actor),
                 current.as_ref().unwrap(),
                 &input,
-                command.api_url,
+                Some(command.api_url),
             )
-            .await?,
+            .await?
+            .receipt(),
         ),
         Operation::TriggerUpdate => (
             200,
@@ -301,11 +333,7 @@ async fn audit(
     .await?;
     Ok(())
 }
-fn actor_fields(actor: &Actor<'_>, create: bool) -> Value {
-    let mut value = json!({"updatedByAgentId":if actor.kind=="agent"{Some(actor.id)}else{None},"updatedByUserId":if actor.kind=="user"{Some(actor.id)}else{None}});
-    if create {
-        value["createdByAgentId"] = value["updatedByAgentId"].clone();
-        value["createdByUserId"] = value["updatedByUserId"].clone();
-    }
-    value
+fn actor_fields(actor: &Actor<'_>) -> Value {
+    let (agent_id, user_id) = actor.attribution();
+    json!({"updatedByAgentId":agent_id,"updatedByUserId":user_id})
 }

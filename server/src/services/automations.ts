@@ -15,11 +15,10 @@ import {
   automationTriggers,
   chatConversations,
   chatMessages,
-  goals,
   heartbeatRuns,
   issues,
   organizationSecrets,
-  projects,
+  projects
 } from "@rudderhq/db";
 import type {
   AgentRuntimeType,
@@ -31,14 +30,13 @@ import type {
   ChatAttachment,
   ChatConversation,
   ChatMessage,
-  CreateAutomation,
   RunAutomation,
 } from "@rudderhq/shared";
 import { chatIssueProposalFromStructuredPayload } from "@rudderhq/shared";
 import { and, asc, desc, eq, inArray, isNotNull, isNull, lte, ne, sql } from "drizzle-orm";
 import crypto from "node:crypto";
 import { MAX_ATTACHMENT_BYTES } from "../attachment-types.js";
-import { conflict, forbidden, notFound, unauthorized, unprocessable } from "../errors.js";
+import { conflict, forbidden, notFound, unauthorized } from "../errors.js";
 import { logger } from "../middleware/logger.js";
 import { getStorageService } from "../storage/index.js";
 import type { StorageService } from "../storage/types.js";
@@ -62,7 +60,6 @@ import { publishLiveEvent } from "./live-events.js";
 import { isPostgresError } from "./postgres-errors.js";
 import { secretService } from "./secrets.js";
 
-type Actor = { agentId?: string | null; userId?: string | null };
 type AutomationRow = typeof automations.$inferSelect;
 type ChatAssistantService = ReturnType<typeof chatAssistantService>;
 type AutomationServiceDeps = {
@@ -120,55 +117,6 @@ export function automationService(db: Db, deps: AutomationServiceDeps = {}) {
       .then((rows) => rows[0] ?? null);
   }
 
-  async function assertAutomationAccess(orgId: string, automationId: string) {
-    const automation = await getAutomationById(automationId);
-    if (!automation) throw notFound("Automation not found");
-    if (automation.orgId !== orgId) throw forbidden("Automation must belong to same organization");
-    return automation;
-  }
-
-  async function assertAssignableAgent(orgId: string, agentId: string) {
-    const agent = await db
-      .select({ id: agents.id, orgId: agents.orgId, status: agents.status })
-      .from(agents)
-      .where(eq(agents.id, agentId))
-      .then((rows) => rows[0] ?? null);
-    if (!agent) throw notFound("Assignee agent not found");
-    if (agent.orgId !== orgId) throw unprocessable("Assignee must belong to same organization");
-    if (agent.status === "pending_approval") throw conflict("Cannot assign automations to pending approval agents");
-    if (agent.status === "terminated") throw conflict("Cannot assign automations to terminated agents");
-  }
-
-  async function assertProject(orgId: string, projectId: string) {
-    const project = await db
-      .select({ id: projects.id, orgId: projects.orgId })
-      .from(projects)
-      .where(eq(projects.id, projectId))
-      .then((rows) => rows[0] ?? null);
-    if (!project) throw notFound("Project not found");
-    if (project.orgId !== orgId) throw unprocessable("Project must belong to same organization");
-  }
-
-  async function assertGoal(orgId: string, goalId: string) {
-    const goal = await db
-      .select({ id: goals.id, orgId: goals.orgId })
-      .from(goals)
-      .where(eq(goals.id, goalId))
-      .then((rows) => rows[0] ?? null);
-    if (!goal) throw notFound("Goal not found");
-    if (goal.orgId !== orgId) throw unprocessable("Goal must belong to same organization");
-  }
-
-  async function assertParentIssue(orgId: string, issueId: string) {
-    const parentIssue = await db
-      .select({ id: issues.id, orgId: issues.orgId })
-      .from(issues)
-      .where(eq(issues.id, issueId))
-      .then((rows) => rows[0] ?? null);
-    if (!parentIssue) throw notFound("Parent issue not found");
-    if (parentIssue.orgId !== orgId) throw unprocessable("Parent issue must belong to same organization");
-  }
-
   async function notifyAutomationIssueCreated(input: {
     automation: AutomationRow;
     run: typeof automationRuns.$inferSelect;
@@ -205,14 +153,6 @@ export function automationService(db: Db, deps: AutomationServiceDeps = {}) {
         "failed to publish automation issue-created notification",
       );
     }
-  }
-
-  function normalizeCreateNotification(input: CreateAutomation, actor: Actor) {
-    const enabled = input.outputMode === "track_issue" && input.notifyOnIssueCreated && Boolean(actor.userId);
-    return {
-      enabled,
-      userId: enabled ? actor.userId! : null,
-    };
   }
 
   async function resolveAutomationRunChatConversationId(input: {
@@ -1631,43 +1571,6 @@ export function automationService(db: Db, deps: AutomationServiceDeps = {}) {
         recentRuns,
         activeIssue,
       };
-    },
-
-    create: async (orgId: string, input: CreateAutomation, actor: Actor): Promise<Automation> => {
-      if (input.projectId) await assertProject(orgId, input.projectId);
-      await assertAssignableAgent(orgId, input.assigneeAgentId);
-      if (input.goalId) await assertGoal(orgId, input.goalId);
-      if (input.parentIssueId) await assertParentIssue(orgId, input.parentIssueId);
-      if (input.outputMode === "chat_output" && input.chatConversationId) {
-        throw unprocessable("Chat output creates an automation-owned conversation; existing chats cannot be selected");
-      }
-      const notification = normalizeCreateNotification(input, actor);
-      const [created] = await db
-        .insert(automations)
-        .values({
-          orgId,
-          projectId: input.projectId ?? null,
-          goalId: input.goalId ?? null,
-          parentIssueId: input.parentIssueId ?? null,
-          title: input.title,
-          description: input.description ?? null,
-          assigneeAgentId: input.assigneeAgentId,
-          assigneeAgentRuntimeOverrides: input.assigneeAgentRuntimeOverrides ?? null,
-          outputMode: input.outputMode,
-          chatConversationId: null,
-          notifyOnIssueCreated: notification.enabled,
-          notifyOnIssueCreatedUserId: notification.userId,
-          priority: input.priority,
-          status: input.status,
-          concurrencyPolicy: input.concurrencyPolicy,
-          catchUpPolicy: input.catchUpPolicy,
-          createdByAgentId: actor.agentId ?? null,
-          createdByUserId: actor.userId ?? null,
-          updatedByAgentId: actor.agentId ?? null,
-          updatedByUserId: actor.userId ?? null,
-        })
-        .returning();
-      return toAutomation(created);
     },
 
     runAutomation: async (id: string, input: RunAutomation) => {
