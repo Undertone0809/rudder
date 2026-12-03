@@ -311,9 +311,9 @@ pub(super) async fn read_message_transcript(
             return Err(http(409, "Native Chat conversation has no selected Agent"));
         }
         let detached = sqlx::query(
-            "SELECT entry_seq, payload
+            "SELECT entry_seq + 1 AS entry_seq, payload
              FROM chat_message_transcript_entries
-             WHERE org_id=$1::uuid AND message_id=$2::uuid AND entry_seq>$3
+             WHERE org_id=$1::uuid AND message_id=$2::uuid AND entry_seq>=$3
              ORDER BY entry_seq ASC LIMIT $4",
         )
         .bind(organization_id)
@@ -481,8 +481,8 @@ pub(super) async fn read_message_transcript(
     }))
 }
 
-/// Automation runs store an output message and its source turn directly.
-/// Validate both relations before reading an output without a native generation.
+/// Match the run's exact output, then verify either its source turn or the
+/// result event stored by older issue-backed runs.
 async fn are_automation_outputs(
     tx: &mut Transaction<'_, Postgres>,
     organization_id: &str,
@@ -495,16 +495,26 @@ async fn are_automation_outputs(
     let count = sqlx::query_scalar::<_, i64>(
         "SELECT COUNT(DISTINCT output.id)
          FROM automation_runs run
-         JOIN chat_messages source
-           ON source.org_id=run.org_id AND source.conversation_id=run.linked_chat_conversation_id
-           AND source.id=run.started_chat_message_id AND source.role='user'
          JOIN chat_messages output
-           ON output.org_id=source.org_id AND output.conversation_id=source.conversation_id
+           ON output.org_id=run.org_id AND output.conversation_id=run.linked_chat_conversation_id
            AND output.id=COALESCE(run.terminal_chat_message_id, run.last_chat_message_id)
            AND output.role='assistant'
-           AND output.chat_turn_id=source.chat_turn_id AND output.turn_variant=source.turn_variant
+         LEFT JOIN chat_messages source
+           ON source.org_id=run.org_id AND source.conversation_id=run.linked_chat_conversation_id
+           AND source.id=run.started_chat_message_id AND source.role='user'
          WHERE run.org_id=$1::uuid AND run.linked_chat_conversation_id=$2::uuid
-           AND output.id=ANY($3::text[]::uuid[])",
+           AND output.id=ANY($3::text[]::uuid[])
+           AND (
+             (output.chat_turn_id=source.chat_turn_id AND output.turn_variant=source.turn_variant)
+             OR (
+               output.id=run.terminal_chat_message_id
+               AND output.structured_payload->>'eventType'='automation_run_result'
+               AND output.structured_payload->>'automationId'=run.automation_id::text
+               AND output.structured_payload->>'runId'=run.id::text
+               AND (run.linked_issue_id IS NULL
+                    OR output.structured_payload->>'issueId'=run.linked_issue_id::text)
+             )
+           )",
     )
     .bind(organization_id)
     .bind(conversation_id)
@@ -751,7 +761,8 @@ pub(super) async fn read_conversation_messages(
         }
     }
     let mut detached_by_message_id: HashMap<String, Vec<Value>> = HashMap::new();
-    if !message_ids.is_empty() {
+    let mut detached_summary_by_message_id: HashMap<String, Value> = HashMap::new();
+    if !message_ids.is_empty() && *include_transcript {
         let detached_rows = sqlx::query(
             "SELECT message_id::text AS message_id, entry_seq, payload
              FROM chat_message_transcript_entries
@@ -767,6 +778,33 @@ pub(super) async fn read_conversation_messages(
                 .entry(row.try_get("message_id")?)
                 .or_default()
                 .push(row.try_get("payload")?);
+        }
+    } else if !message_ids.is_empty() {
+        let summaries = sqlx::query(
+            "SELECT message_id::text AS message_id, COUNT(*) AS entry_count,
+                    MIN((payload->>'ts') COLLATE \"C\") FILTER (
+                        WHERE jsonb_typeof(payload->'ts')='string'
+                    ) AS started_at,
+                    MAX((payload->>'ts') COLLATE \"C\") FILTER (
+                        WHERE jsonb_typeof(payload->'ts')='string'
+                    ) AS ended_at
+             FROM chat_message_transcript_entries
+             WHERE org_id=$1::uuid AND message_id=ANY($2::text[]::uuid[])
+             GROUP BY message_id",
+        )
+        .bind(organization_id)
+        .bind(&message_ids)
+        .fetch_all(&mut *tx)
+        .await?;
+        for row in summaries {
+            detached_summary_by_message_id.insert(
+                row.try_get("message_id")?,
+                serde_json::json!({
+                    "entryCount": row.try_get::<i64, _>("entry_count")?,
+                    "startedAt": row.try_get::<Option<String>, _>("started_at")?,
+                    "endedAt": row.try_get::<Option<String>, _>("ended_at")?,
+                }),
+            );
         }
     }
     let mut transcript_by_generation: HashMap<String, Vec<Value>> = HashMap::new();
@@ -969,25 +1007,31 @@ pub(super) async fn read_conversation_messages(
             .and_then(|id| transcript_by_generation.get(id))
             .cloned()
             .unwrap_or_default();
-        let detached_transcript = detached_by_message_id.get(&id).cloned().unwrap_or_default();
-        let legacy_transcript = row
-            .try_get::<Option<Value>, _>("structured_payload")?
-            .as_ref()
-            .map(transcript_from_payload)
-            .unwrap_or_default();
+        let detached_summary = detached_summary_by_message_id.remove(&id);
         let selected_transcript = if !ledger_transcript.is_empty() {
             ledger_transcript
-        } else if !detached_transcript.is_empty() {
-            detached_transcript
+        } else if let Some(entries) = detached_by_message_id.remove(&id) {
+            entries
+        } else if detached_summary.is_some() {
+            Vec::new()
         } else {
-            legacy_transcript
+            row.try_get::<Option<Value>, _>("structured_payload")?
+                .as_ref()
+                .map(transcript_from_payload)
+                .unwrap_or_default()
         };
         let mut transcript_summary = generation_id
             .as_ref()
             .and_then(|id| transcript_summary_by_generation.get(id))
             .cloned()
             .filter(|summary| !summary.is_null())
-            .unwrap_or_else(|| transcript_summary(&selected_transcript));
+            .unwrap_or_else(|| {
+                if selected_transcript.is_empty() {
+                    detached_summary.unwrap_or(Value::Null)
+                } else {
+                    transcript_summary(&selected_transcript)
+                }
+            });
         if transcript_summary.is_null()
             && selected_transcript.is_empty()
             && generation_id
