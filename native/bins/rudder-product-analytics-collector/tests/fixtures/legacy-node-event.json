@@ -1,0 +1,31 @@
+{
+  "event": {
+    "eventId": "00000000-0000-4000-8000-000000095001",
+    "eventName": "organization_created",
+    "schemaVersion": 1,
+    "occurredAt": "2026-10-20T08:30:00.000Z",
+    "environment": "test",
+    "appVersion": "0.7.25",
+    "releaseChannel": "stable",
+    "deploymentMode": "self_hosted",
+    "actorKind": "user",
+    "origin": "human",
+    "pseudonymousInstallationId": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+    "pseudonymousOrgId": null,
+    "pseudonymousWorkId": null,
+    "pseudonymousWorkCycleId": null,
+    "pseudonymousRootRunId": null,
+    "pseudonymousRunId": null,
+    "completionRevision": null,
+    "properties": {
+      "creation_path": 0.000001,
+      "template_kind": 100000000000000000000,
+      "is_first_organization": 9007199254740992,
+      "is_user_initiated": "é🌏 \"\\\n\u0001"
+    },
+    "confidence": "exact",
+    "isBackfill": false
+  },
+  "canonical": "{\"actorKind\":\"user\",\"appVersion\":\"0.7.25\",\"completionRevision\":null,\"confidence\":\"exact\",\"deploymentMode\":\"self_hosted\",\"environment\":\"test\",\"eventId\":\"00000000-0000-4000-8000-000000095001\",\"eventName\":\"organization_created\",\"isBackfill\":false,\"occurredAt\":\"2026-10-20T08:30:00.000Z\",\"origin\":\"human\",\"properties\":{\"creation_path\":0.000001,\"is_first_organization\":9007199254740992,\"is_user_initiated\":\"é🌏 \\\"\\\\\\n\\u0001\",\"template_kind\":100000000000000000000},\"pseudonymousInstallationId\":\"dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd\",\"pseudonymousOrgId\":null,\"pseudonymousRootRunId\":null,\"pseudonymousRunId\":null,\"pseudonymousWorkCycleId\":null,\"pseudonymousWorkId\":null,\"releaseChannel\":\"stable\",\"schemaVersion\":1}",
+  "payloadSha256": "4e0eed445f6758dbebe2230cba92b257538d221de78ee767f4c028dc8150255d"
+}

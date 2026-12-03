@@ -15,8 +15,8 @@
         "server/src/routes",
         "server/src/app.ts"
       ],
-      "source_files": 74,
-      "structural_surfaces": 526
+      "source_files": 71,
+      "structural_surfaces": 518
     },
     {
       "id": "http_middleware_and_auth",
@@ -26,8 +26,8 @@
         "server/src/auth",
         "server/src/bootstrap"
       ],
-      "source_files": 23,
-      "structural_surfaces": 65
+      "source_files": 22,
+      "structural_surfaces": 61
     },
     {
       "id": "websocket_and_streaming",
@@ -36,7 +36,7 @@
         "server/src/realtime",
         "server/src/routes"
       ],
-      "source_files": 67,
+      "source_files": 65,
       "structural_surfaces": 3
     },
     {
@@ -46,8 +46,8 @@
         "server/src",
         "identity/src"
       ],
-      "source_files": 388,
-      "structural_surfaces": 90
+      "source_files": 381,
+      "structural_surfaces": 87
     },
     {
       "id": "database_queries_and_writers",
@@ -56,8 +56,8 @@
         "packages/db/src",
         "packages/identity-db/src"
       ],
-      "source_files": 284,
-      "structural_surfaces": 3657
+      "source_files": 281,
+      "structural_surfaces": 3575
     },
     {
       "id": "schema_and_migration_apply",
@@ -81,7 +81,7 @@
         "server/src/auth",
         "server/src/routes"
       ],
-      "source_files": 107,
+      "source_files": 105,
       "structural_surfaces": 0
     },
     {
@@ -92,7 +92,7 @@
         "server/src/product-analytics",
         "identity/src/analytics"
       ],
-      "source_files": 2,
+      "source_files": 0,
       "structural_surfaces": 0
     },
     {
@@ -4542,24 +4542,6 @@
       ]
     },
     {
-      "path": "server/src/product-analytics-collector-config.ts",
-      "sha256": "ed2f54779e38f417890bb447694ba0916f791c3b8ad4b4e6609fbbbdd9645738",
-      "families": [
-        "analytics_collection",
-        "server_lifecycle_and_workers"
-      ]
-    },
-    {
-      "path": "server/src/product-analytics-collector-server.ts",
-      "sha256": "628d965dfee853d4818d0414b7fdf619ac27b45b4f3652768a8435737860276f",
-      "families": [
-        "analytics_collection",
-        "http_middleware_and_auth",
-        "public_http_and_routes",
-        "server_lifecycle_and_workers"
-      ]
-    },
-    {
       "path": "server/src/realtime/live-events-ws.ts",
       "sha256": "a3874fdf3837bc6ed7140f3e02a5ddd07a6dd6aa7f859fd1be7167e87a5fd9b9",
       "families": [
@@ -5130,27 +5112,6 @@
     {
       "path": "server/src/routes/orgs.ts",
       "sha256": "2228a0d20dbacb517b0a1f9cbf4f034ba42654da5c24c7b6bb469e3b500a60de",
-      "families": [
-        "identity_and_sessions",
-        "public_http_and_routes",
-        "server_lifecycle_and_workers",
-        "websocket_and_streaming"
-      ]
-    },
-    {
-      "path": "server/src/routes/product-analytics-collector-report.ts",
-      "sha256": "60a69e4b570258ef34d25d667a3ac2e03c0409b8855a84275a5d055f59ba547a",
-      "families": [
-        "database_queries_and_writers",
-        "identity_and_sessions",
-        "public_http_and_routes",
-        "server_lifecycle_and_workers",
-        "websocket_and_streaming"
-      ]
-    },
-    {
-      "path": "server/src/routes/product-analytics-collector.ts",
-      "sha256": "b085f8b64533e4c381eb08d15763231cb4e042de795e11d26944c1cd14dd2c86",
       "families": [
         "identity_and_sessions",
         "public_http_and_routes",
@@ -6643,29 +6604,6 @@
     {
       "path": "server/src/services/postgres-json.ts",
       "sha256": "503ece3fb982160fd61932a38990bf83b88875327eb55a1f2f4a7b2282cf68cc",
-      "families": [
-        "server_lifecycle_and_workers"
-      ]
-    },
-    {
-      "path": "server/src/services/product-analytics-collector-maintenance.ts",
-      "sha256": "ade0a6b12ad9cf188025d1dabce85649e1b05fb84d040a044aaf56b6894ff5bd",
-      "families": [
-        "database_queries_and_writers",
-        "server_lifecycle_and_workers"
-      ]
-    },
-    {
-      "path": "server/src/services/product-analytics-collector.ts",
-      "sha256": "f88834e49f48be305d5b80137f1a90b06484cd6b226d2db7bc70f658d38d714c",
-      "families": [
-        "database_queries_and_writers",
-        "server_lifecycle_and_workers"
-      ]
-    },
-    {
-      "path": "server/src/services/product-analytics-fixture.ts",
-      "sha256": "aa5c1e9a1c97b76b685d5beeaaf0a7b964fec0faac1b9dc5c3c248bfd5a35776",
       "families": [
         "server_lifecycle_and_workers"
       ]
@@ -8887,16 +8825,16 @@
   },
   "structural_surface_counts": {
     "cli_command_candidate": 189,
-    "database_call_candidate": 2534,
-    "database_write_candidate": 1123,
-    "http_route": 526,
-    "http_server_construction": 6,
-    "listener_start": 5,
-    "middleware_mount": 65,
+    "database_call_candidate": 2486,
+    "database_write_candidate": 1089,
+    "http_route": 518,
+    "http_server_construction": 5,
+    "listener_start": 4,
+    "middleware_mount": 61,
     "runtime_resource_ownership": 14,
     "sql_dml_candidate": 38,
     "websocket_event": 3,
-    "worker_schedule_candidate": 65
+    "worker_schedule_candidate": 64
   },
   "structural_surfaces": [
     {
@@ -15711,89 +15649,6 @@
       "certainty": "structural_candidate_requires_semantic_review"
     },
     {
-      "type": "http_route",
-      "family": "public_http_and_routes",
-      "source": "server/src/product-analytics-collector-server.ts",
-      "line": 25,
-      "signature": "server/src/product-analytics-collector-server.ts|http-route|app|GET|/api/health",
-      "receiver": "app",
-      "method": "GET",
-      "path": "/api/health"
-    },
-    {
-      "type": "http_route",
-      "family": "public_http_and_routes",
-      "source": "server/src/product-analytics-collector-server.ts",
-      "line": 25,
-      "signature": "server/src/product-analytics-collector-server.ts|http-route|app|GET|/healthz",
-      "receiver": "app",
-      "method": "GET",
-      "path": "/healthz"
-    },
-    {
-      "type": "http_server_construction",
-      "family": "server_lifecycle_and_workers",
-      "source": "server/src/product-analytics-collector-server.ts",
-      "line": 104,
-      "signature": "server/src/product-analytics-collector-server.ts|http-server|app",
-      "expression": "app"
-    },
-    {
-      "type": "listener_start",
-      "family": "server_lifecycle_and_workers",
-      "source": "server/src/product-analytics-collector-server.ts",
-      "line": 117,
-      "signature": "server/src/product-analytics-collector-server.ts|listener|server|config.port",
-      "receiver": "server",
-      "expression": "config.port"
-    },
-    {
-      "type": "middleware_mount",
-      "family": "http_middleware_and_auth",
-      "source": "server/src/product-analytics-collector-server.ts",
-      "line": 47,
-      "signature": "server/src/product-analytics-collector-server.ts|middleware|app|<handler:(error: unknown, _req: express.Request, res: express.Response, _next: express.NextFunct… [sha256:9bdb3143c3e0697f901ede46fec693710b954623d7f14c004a9a5ac6b0f27fc2]",
-      "receiver": "app",
-      "expression": "(error: unknown, _req: express.Request, res: express.Response, _next: express.NextFunction) => { const message = error instanceof Error ? error.message : \"colle… [sha256:bf78f61ac7c4c51b18e7f7ad5a6c4c8833cb01193fac3126261dbd64cfdf490f]"
-    },
-    {
-      "type": "middleware_mount",
-      "family": "http_middleware_and_auth",
-      "source": "server/src/product-analytics-collector-server.ts",
-      "line": 24,
-      "signature": "server/src/product-analytics-collector-server.ts|middleware|app|<handler:express.json({ limit: \"64kb\", strict: true, type: \"application/json\" })>",
-      "receiver": "app",
-      "expression": "express.json({ limit: \"64kb\", strict: true, type: \"application/json\" })"
-    },
-    {
-      "type": "middleware_mount",
-      "family": "http_middleware_and_auth",
-      "source": "server/src/product-analytics-collector-server.ts",
-      "line": 43,
-      "signature": "server/src/product-analytics-collector-server.ts|middleware|app|<handler:productAnalyticsCollectorReportRoutes(options.reportDb, { reportSecret: options.config.reportSecret, privacyThreshold: options.config.privacyThreshold, })>",
-      "receiver": "app",
-      "expression": "productAnalyticsCollectorReportRoutes(options.reportDb, { reportSecret: options.config.reportSecret, privacyThreshold: options.config.privacyThreshold, })"
-    },
-    {
-      "type": "middleware_mount",
-      "family": "http_middleware_and_auth",
-      "source": "server/src/product-analytics-collector-server.ts",
-      "line": 35,
-      "signature": "server/src/product-analytics-collector-server.ts|middleware|app|<handler:productAnalyticsCollectorRoutes(collector, authorize, { anonymousAuthorization: options… [sha256:552889c726c2c5927832585d1fe7531a03deb34a77eca86e484a7801bc85cdca]",
-      "receiver": "app",
-      "expression": "productAnalyticsCollectorRoutes(collector, authorize, { anonymousAuthorization: options.config.anonymousAuthorization, revokeSecret: options.config.revokeSecret, consentSyncSecret: options.config.consentSyncSecret, })"
-    },
-    {
-      "type": "worker_schedule_candidate",
-      "family": "server_lifecycle_and_workers",
-      "source": "server/src/product-analytics-collector-server.ts",
-      "line": 120,
-      "signature": "server/src/product-analytics-collector-server.ts|worker-schedule-candidate|setInterval|() => { void runProductAnalyticsCollectorMaintenance(maintenanceDb, { ret… [sha256:e986ab360447e96d4106f082e80756dc4219f2b5e684f5e38508966610527d5b]",
-      "receiver": null,
-      "method": "setInterval",
-      "expression": "() => { void runProductAnalyticsCollectorMaintenance(maintenanceDb, { retentionDays: config.retentionDays, privacyThreshold: config.privacyThreshold, }).catch((… [sha256:8a96e1c5ff933ddaba6c894ae43f263be44586850551b28243808b7457afcabd]"
-    },
-    {
       "type": "database_call_candidate",
       "family": "database_queries_and_writers",
       "source": "server/src/realtime/live-events-ws.ts",
@@ -20885,110 +20740,6 @@
       "receiver": "router",
       "method": "PUT",
       "path": "/:orgId/intelligence-profiles/:purpose"
-    },
-    {
-      "type": "database_call_candidate",
-      "family": "database_queries_and_writers",
-      "source": "server/src/routes/product-analytics-collector-report.ts",
-      "line": 121,
-      "signature": "server/src/routes/product-analytics-collector-report.ts|db-call|db|select|{ day: privateProductAnalyticsCollectorDailyRollups.day, installationId: privateProduc… [sha256:ba903f920c73e32328a1fae508b9036c3f31d47c848104312270b2ed38df4663]",
-      "receiver": "db",
-      "method": "select",
-      "target": "{ day: privateProductAnalyticsCollectorDailyRollups.day, installationId: privateProductAnalyticsCollectorDailyRollups.installationId, eventName: privateProductA… [sha256:8db8d7c31ccf7b36ff5a38fce3251efc7eca6f58fc3d6a9b97af5f346efd0d90]",
-      "certainty": "structural_candidate_requires_semantic_review"
-    },
-    {
-      "type": "database_call_candidate",
-      "family": "database_queries_and_writers",
-      "source": "server/src/routes/product-analytics-collector-report.ts",
-      "line": 134,
-      "signature": "server/src/routes/product-analytics-collector-report.ts|db-call|db|select|{ eventName: privateProductAnalyticsCollectorDailyRollups.eventName, firstObservedDay: sql<string>`min(${privateProductAnalyticsCollectorDailyRollups.day})::text`, }",
-      "receiver": "db",
-      "method": "select",
-      "target": "{ eventName: privateProductAnalyticsCollectorDailyRollups.eventName, firstObservedDay: sql<string>`min(${privateProductAnalyticsCollectorDailyRollups.day})::text`, }",
-      "certainty": "structural_candidate_requires_semantic_review"
-    },
-    {
-      "type": "database_call_candidate",
-      "family": "database_queries_and_writers",
-      "source": "server/src/routes/product-analytics-collector-report.ts",
-      "line": 161,
-      "signature": "server/src/routes/product-analytics-collector-report.ts|db-call|db|select|{ metricName: privateProductAnalyticsCollectorPrivacyAggregates.metricName, metricValu… [sha256:0482efb9c5f830970eb8ef2d6b08f6eedc2892582152d5019108a543d426c8c8]",
-      "receiver": "db",
-      "method": "select",
-      "target": "{ metricName: privateProductAnalyticsCollectorPrivacyAggregates.metricName, metricValue: privateProductAnalyticsCollectorPrivacyAggregates.metricValue, contribu… [sha256:ec2d4a96195b60bcc6691e7e695bf76aaea71ff5913f872dbbcfb18f2269fddf]",
-      "certainty": "structural_candidate_requires_semantic_review"
-    },
-    {
-      "type": "database_call_candidate",
-      "family": "database_queries_and_writers",
-      "source": "server/src/routes/product-analytics-collector-report.ts",
-      "line": 151,
-      "signature": "server/src/routes/product-analytics-collector-report.ts|db-call|db|select|{ receivedBatches: sql<number>`coalesce(sum(${privateProductAnalyticsCollectorQualityC… [sha256:c2cda76d4f99fbcc298d9ee018cd1644e9a6773c8700a1d6d5e828cda936d291]",
-      "receiver": "db",
-      "method": "select",
-      "target": "{ receivedBatches: sql<number>`coalesce(sum(${privateProductAnalyticsCollectorQualityCounters.receivedBatches}), 0)::int`, accepted: sql<number>`coalesce(sum(${… [sha256:f1b90b30f75e5c2b4237a4ac6f20136871916eed4bd1d4ab3a595e02741be79b]",
-      "certainty": "structural_candidate_requires_semantic_review"
-    },
-    {
-      "type": "http_route",
-      "family": "public_http_and_routes",
-      "source": "server/src/routes/product-analytics-collector-report.ts",
-      "line": 104,
-      "signature": "server/src/routes/product-analytics-collector-report.ts|http-route|router|GET|/api/analytics/v1/report",
-      "receiver": "router",
-      "method": "GET",
-      "path": "/api/analytics/v1/report"
-    },
-    {
-      "type": "http_route",
-      "family": "public_http_and_routes",
-      "source": "server/src/routes/product-analytics-collector.ts",
-      "line": 97,
-      "signature": "server/src/routes/product-analytics-collector.ts|http-route|router|POST|/api/analytics/v1/consent/revoke",
-      "receiver": "router",
-      "method": "POST",
-      "path": "/api/analytics/v1/consent/revoke"
-    },
-    {
-      "type": "http_route",
-      "family": "public_http_and_routes",
-      "source": "server/src/routes/product-analytics-collector.ts",
-      "line": 90,
-      "signature": "server/src/routes/product-analytics-collector.ts|http-route|router|POST|/api/analytics/v1/events:batch",
-      "receiver": "router",
-      "method": "POST",
-      "path": "/api/analytics/v1/events:batch"
-    },
-    {
-      "type": "http_route",
-      "family": "public_http_and_routes",
-      "source": "server/src/routes/product-analytics-collector.ts",
-      "line": 115,
-      "signature": "server/src/routes/product-analytics-collector.ts|http-route|router|POST|/api/analytics/v1/internal/anonymous/consent",
-      "receiver": "router",
-      "method": "POST",
-      "path": "/api/analytics/v1/internal/anonymous/consent"
-    },
-    {
-      "type": "http_route",
-      "family": "public_http_and_routes",
-      "source": "server/src/routes/product-analytics-collector.ts",
-      "line": 135,
-      "signature": "server/src/routes/product-analytics-collector.ts|http-route|router|POST|/api/analytics/v1/internal/consent/revoke",
-      "receiver": "router",
-      "method": "POST",
-      "path": "/api/analytics/v1/internal/consent/revoke"
-    },
-    {
-      "type": "http_route",
-      "family": "public_http_and_routes",
-      "source": "server/src/routes/product-analytics-collector.ts",
-      "line": 159,
-      "signature": "server/src/routes/product-analytics-collector.ts|http-route|router|POST|/api/analytics/v1/internal/consent/sync",
-      "receiver": "router",
-      "method": "POST",
-      "path": "/api/analytics/v1/internal/consent/sync"
     },
     {
       "type": "http_route",
@@ -48087,864 +47838,6 @@
     {
       "type": "database_call_candidate",
       "family": "database_queries_and_writers",
-      "source": "server/src/services/product-analytics-collector-maintenance.ts",
-      "line": 143,
-      "signature": "server/src/services/product-analytics-collector-maintenance.ts|db-call|db|delete|privateProductAnalyticsCollectorDailyRollups",
-      "receiver": "db",
-      "method": "delete",
-      "target": "privateProductAnalyticsCollectorDailyRollups",
-      "certainty": "structural_candidate_requires_semantic_review"
-    },
-    {
-      "type": "database_call_candidate",
-      "family": "database_queries_and_writers",
-      "source": "server/src/services/product-analytics-collector-maintenance.ts",
-      "line": 333,
-      "signature": "server/src/services/product-analytics-collector-maintenance.ts|db-call|db|delete|privateProductAnalyticsCollectorDailyRollups",
-      "receiver": "db",
-      "method": "delete",
-      "target": "privateProductAnalyticsCollectorDailyRollups",
-      "certainty": "structural_candidate_requires_semantic_review"
-    },
-    {
-      "type": "database_call_candidate",
-      "family": "database_queries_and_writers",
-      "source": "server/src/services/product-analytics-collector-maintenance.ts",
-      "line": 361,
-      "signature": "server/src/services/product-analytics-collector-maintenance.ts|db-call|db|delete|privateProductAnalyticsCollectorDailyRollups",
-      "receiver": "db",
-      "method": "delete",
-      "target": "privateProductAnalyticsCollectorDailyRollups",
-      "certainty": "structural_candidate_requires_semantic_review"
-    },
-    {
-      "type": "database_call_candidate",
-      "family": "database_queries_and_writers",
-      "source": "server/src/services/product-analytics-collector-maintenance.ts",
-      "line": 374,
-      "signature": "server/src/services/product-analytics-collector-maintenance.ts|db-call|db|delete|privateProductAnalyticsCollectorDailyRollups",
-      "receiver": "db",
-      "method": "delete",
-      "target": "privateProductAnalyticsCollectorDailyRollups",
-      "certainty": "structural_candidate_requires_semantic_review"
-    },
-    {
-      "type": "database_call_candidate",
-      "family": "database_queries_and_writers",
-      "source": "server/src/services/product-analytics-collector-maintenance.ts",
-      "line": 328,
-      "signature": "server/src/services/product-analytics-collector-maintenance.ts|db-call|db|delete|privateProductAnalyticsCollectorEvents",
-      "receiver": "db",
-      "method": "delete",
-      "target": "privateProductAnalyticsCollectorEvents",
-      "certainty": "structural_candidate_requires_semantic_review"
-    },
-    {
-      "type": "database_call_candidate",
-      "family": "database_queries_and_writers",
-      "source": "server/src/services/product-analytics-collector-maintenance.ts",
-      "line": 360,
-      "signature": "server/src/services/product-analytics-collector-maintenance.ts|db-call|db|delete|privateProductAnalyticsCollectorEvents",
-      "receiver": "db",
-      "method": "delete",
-      "target": "privateProductAnalyticsCollectorEvents",
-      "certainty": "structural_candidate_requires_semantic_review"
-    },
-    {
-      "type": "database_call_candidate",
-      "family": "database_queries_and_writers",
-      "source": "server/src/services/product-analytics-collector-maintenance.ts",
-      "line": 371,
-      "signature": "server/src/services/product-analytics-collector-maintenance.ts|db-call|db|delete|privateProductAnalyticsCollectorEvents",
-      "receiver": "db",
-      "method": "delete",
-      "target": "privateProductAnalyticsCollectorEvents",
-      "certainty": "structural_candidate_requires_semantic_review"
-    },
-    {
-      "type": "database_call_candidate",
-      "family": "database_queries_and_writers",
-      "source": "server/src/services/product-analytics-collector-maintenance.ts",
-      "line": 364,
-      "signature": "server/src/services/product-analytics-collector-maintenance.ts|db-call|db|delete|privateProductAnalyticsCollectorInstallations",
-      "receiver": "db",
-      "method": "delete",
-      "target": "privateProductAnalyticsCollectorInstallations",
-      "certainty": "structural_candidate_requires_semantic_review"
-    },
-    {
-      "type": "database_call_candidate",
-      "family": "database_queries_and_writers",
-      "source": "server/src/services/product-analytics-collector-maintenance.ts",
-      "line": 264,
-      "signature": "server/src/services/product-analytics-collector-maintenance.ts|db-call|db|delete|privateProductAnalyticsCollectorPrivacyAggregates",
-      "receiver": "db",
-      "method": "delete",
-      "target": "privateProductAnalyticsCollectorPrivacyAggregates",
-      "certainty": "structural_candidate_requires_semantic_review"
-    },
-    {
-      "type": "database_call_candidate",
-      "family": "database_queries_and_writers",
-      "source": "server/src/services/product-analytics-collector-maintenance.ts",
-      "line": 265,
-      "signature": "server/src/services/product-analytics-collector-maintenance.ts|db-call|db|delete|privateProductAnalyticsCollectorPrivacyAggregates",
-      "receiver": "db",
-      "method": "delete",
-      "target": "privateProductAnalyticsCollectorPrivacyAggregates",
-      "certainty": "structural_candidate_requires_semantic_review"
-    },
-    {
-      "type": "database_call_candidate",
-      "family": "database_queries_and_writers",
-      "source": "server/src/services/product-analytics-collector-maintenance.ts",
-      "line": 334,
-      "signature": "server/src/services/product-analytics-collector-maintenance.ts|db-call|db|delete|privateProductAnalyticsCollectorPrivacyAggregates",
-      "receiver": "db",
-      "method": "delete",
-      "target": "privateProductAnalyticsCollectorPrivacyAggregates",
-      "certainty": "structural_candidate_requires_semantic_review"
-    },
-    {
-      "type": "database_call_candidate",
-      "family": "database_queries_and_writers",
-      "source": "server/src/services/product-analytics-collector-maintenance.ts",
-      "line": 367,
-      "signature": "server/src/services/product-analytics-collector-maintenance.ts|db-call|db|delete|privateProductAnalyticsCollectorPrivacyAggregates",
-      "receiver": "db",
-      "method": "delete",
-      "target": "privateProductAnalyticsCollectorPrivacyAggregates",
-      "certainty": "structural_candidate_requires_semantic_review"
-    },
-    {
-      "type": "database_call_candidate",
-      "family": "database_queries_and_writers",
-      "source": "server/src/services/product-analytics-collector-maintenance.ts",
-      "line": 375,
-      "signature": "server/src/services/product-analytics-collector-maintenance.ts|db-call|db|delete|privateProductAnalyticsCollectorPrivacyAggregates",
-      "receiver": "db",
-      "method": "delete",
-      "target": "privateProductAnalyticsCollectorPrivacyAggregates",
-      "certainty": "structural_candidate_requires_semantic_review"
-    },
-    {
-      "type": "database_call_candidate",
-      "family": "database_queries_and_writers",
-      "source": "server/src/services/product-analytics-collector-maintenance.ts",
-      "line": 335,
-      "signature": "server/src/services/product-analytics-collector-maintenance.ts|db-call|db|delete|privateProductAnalyticsCollectorQualityCounters",
-      "receiver": "db",
-      "method": "delete",
-      "target": "privateProductAnalyticsCollectorQualityCounters",
-      "certainty": "structural_candidate_requires_semantic_review"
-    },
-    {
-      "type": "database_call_candidate",
-      "family": "database_queries_and_writers",
-      "source": "server/src/services/product-analytics-collector-maintenance.ts",
-      "line": 363,
-      "signature": "server/src/services/product-analytics-collector-maintenance.ts|db-call|db|delete|privateProductAnalyticsCollectorSubjects",
-      "receiver": "db",
-      "method": "delete",
-      "target": "privateProductAnalyticsCollectorSubjects",
-      "certainty": "structural_candidate_requires_semantic_review"
-    },
-    {
-      "type": "database_call_candidate",
-      "family": "database_queries_and_writers",
-      "source": "server/src/services/product-analytics-collector-maintenance.ts",
-      "line": 373,
-      "signature": "server/src/services/product-analytics-collector-maintenance.ts|db-call|db|delete|privateProductAnalyticsCollectorSubjects",
-      "receiver": "db",
-      "method": "delete",
-      "target": "privateProductAnalyticsCollectorSubjects",
-      "certainty": "structural_candidate_requires_semantic_review"
-    },
-    {
-      "type": "database_call_candidate",
-      "family": "database_queries_and_writers",
-      "source": "server/src/services/product-analytics-collector-maintenance.ts",
-      "line": 331,
-      "signature": "server/src/services/product-analytics-collector-maintenance.ts|db-call|db|delete|privateProductAnalyticsCollectorWorkLoopRevisions",
-      "receiver": "db",
-      "method": "delete",
-      "target": "privateProductAnalyticsCollectorWorkLoopRevisions",
-      "certainty": "structural_candidate_requires_semantic_review"
-    },
-    {
-      "type": "database_call_candidate",
-      "family": "database_queries_and_writers",
-      "source": "server/src/services/product-analytics-collector-maintenance.ts",
-      "line": 362,
-      "signature": "server/src/services/product-analytics-collector-maintenance.ts|db-call|db|delete|privateProductAnalyticsCollectorWorkLoopRevisions",
-      "receiver": "db",
-      "method": "delete",
-      "target": "privateProductAnalyticsCollectorWorkLoopRevisions",
-      "certainty": "structural_candidate_requires_semantic_review"
-    },
-    {
-      "type": "database_call_candidate",
-      "family": "database_queries_and_writers",
-      "source": "server/src/services/product-analytics-collector-maintenance.ts",
-      "line": 372,
-      "signature": "server/src/services/product-analytics-collector-maintenance.ts|db-call|db|delete|privateProductAnalyticsCollectorWorkLoopRevisions",
-      "receiver": "db",
-      "method": "delete",
-      "target": "privateProductAnalyticsCollectorWorkLoopRevisions",
-      "certainty": "structural_candidate_requires_semantic_review"
-    },
-    {
-      "type": "database_call_candidate",
-      "family": "database_queries_and_writers",
-      "source": "server/src/services/product-analytics-collector-maintenance.ts",
-      "line": 56,
-      "signature": "server/src/services/product-analytics-collector-maintenance.ts|db-call|db|execute|sql` SELECT current_user AS role, current_schema() AS schema, has_schema_privi… [sha256:4ae6ced321902e74714760b248338ec0a10bdaaa843dfb7a391dc2cf6f0fa9c4]",
-      "receiver": "db",
-      "method": "execute",
-      "target": "sql` SELECT current_user AS role, current_schema() AS schema, has_schema_privilege(current_user, 'rudder_analytics', 'USAGE') AS has_usage, has_schema_privilege(current_user, 'rudder_analytics', 'CREATE') AS has_create `",
-      "certainty": "structural_candidate_requires_semantic_review"
-    },
-    {
-      "type": "database_call_candidate",
-      "family": "database_queries_and_writers",
-      "source": "server/src/services/product-analytics-collector-maintenance.ts",
-      "line": 180,
-      "signature": "server/src/services/product-analytics-collector-maintenance.ts|db-call|db|insert|privateProductAnalyticsCollectorDailyRollups",
-      "receiver": "db",
-      "method": "insert",
-      "target": "privateProductAnalyticsCollectorDailyRollups",
-      "certainty": "structural_candidate_requires_semantic_review"
-    },
-    {
-      "type": "database_call_candidate",
-      "family": "database_queries_and_writers",
-      "source": "server/src/services/product-analytics-collector-maintenance.ts",
-      "line": 274,
-      "signature": "server/src/services/product-analytics-collector-maintenance.ts|db-call|db|insert|privateProductAnalyticsCollectorPrivacyAggregates",
-      "receiver": "db",
-      "method": "insert",
-      "target": "privateProductAnalyticsCollectorPrivacyAggregates",
-      "certainty": "structural_candidate_requires_semantic_review"
-    },
-    {
-      "type": "database_call_candidate",
-      "family": "database_queries_and_writers",
-      "source": "server/src/services/product-analytics-collector-maintenance.ts",
-      "line": 291,
-      "signature": "server/src/services/product-analytics-collector-maintenance.ts|db-call|db|insert|privateProductAnalyticsCollectorPrivacyAggregates",
-      "receiver": "db",
-      "method": "insert",
-      "target": "privateProductAnalyticsCollectorPrivacyAggregates",
-      "certainty": "structural_candidate_requires_semantic_review"
-    },
-    {
-      "type": "database_call_candidate",
-      "family": "database_queries_and_writers",
-      "source": "server/src/services/product-analytics-collector-maintenance.ts",
-      "line": 309,
-      "signature": "server/src/services/product-analytics-collector-maintenance.ts|db-call|db|insert|privateProductAnalyticsCollectorPrivacyAggregates",
-      "receiver": "db",
-      "method": "insert",
-      "target": "privateProductAnalyticsCollectorPrivacyAggregates",
-      "certainty": "structural_candidate_requires_semantic_review"
-    },
-    {
-      "type": "database_call_candidate",
-      "family": "database_queries_and_writers",
-      "source": "server/src/services/product-analytics-collector-maintenance.ts",
-      "line": 92,
-      "signature": "server/src/services/product-analytics-collector-maintenance.ts|db-call|db|insert|privateProductAnalyticsCollectorWorkLoopRevisions",
-      "receiver": "db",
-      "method": "insert",
-      "target": "privateProductAnalyticsCollectorWorkLoopRevisions",
-      "certainty": "structural_candidate_requires_semantic_review"
-    },
-    {
-      "type": "database_call_candidate",
-      "family": "database_queries_and_writers",
-      "source": "server/src/services/product-analytics-collector-maintenance.ts",
-      "line": 144,
-      "signature": "server/src/services/product-analytics-collector-maintenance.ts|db-call|db|select|{ day: sql<string>`(${privateProductAnalyticsCollectorEvents.occurredAt} AT TIM… [sha256:2015d396b2de15d17c10cf9ca8836b41a3fd87b531b967d861589672e5a76c0f]",
-      "receiver": "db",
-      "method": "select",
-      "target": "{ day: sql<string>`(${privateProductAnalyticsCollectorEvents.occurredAt} AT TIME ZONE 'UTC')::date`, installationId: privateProductAnalyticsCollectorEvents.inst… [sha256:e31e855e02105ea82bdf4f51f96454ae0b8283df271b8ad4ad895cc7f2d0aa65]",
-      "certainty": "structural_candidate_requires_semantic_review"
-    },
-    {
-      "type": "database_call_candidate",
-      "family": "database_queries_and_writers",
-      "source": "server/src/services/product-analytics-collector-maintenance.ts",
-      "line": 198,
-      "signature": "server/src/services/product-analytics-collector-maintenance.ts|db-call|db|select|{ day: sql<string>`(${privateProductAnalyticsCollectorEvents.occurredAt} AT TIM… [sha256:8f789c3b27edc7b8fc19fb067d2cac1e420cc6fad7072b3779968ea979034153]",
-      "receiver": "db",
-      "method": "select",
-      "target": "{ day: sql<string>`(${privateProductAnalyticsCollectorEvents.occurredAt} AT TIME ZONE 'UTC')::date`, metricName: privateProductAnalyticsCollectorEvents.eventNam… [sha256:da193bd7cca4fcc9e0d40d0792f37e8f644dbf0d441a1ae91e36121db8581389]",
-      "certainty": "structural_candidate_requires_semantic_review"
-    },
-    {
-      "type": "database_call_candidate",
-      "family": "database_queries_and_writers",
-      "source": "server/src/services/product-analytics-collector-maintenance.ts",
-      "line": 253,
-      "signature": "server/src/services/product-analytics-collector-maintenance.ts|db-call|db|select|{ day: sql<string>`(${privateProductAnalyticsCollectorWorkLoopRevisions.complet… [sha256:d27d14b8bacf198563aa5e98d5fee9e16e06bc9fa40243567913c2a6f45ea0cc]",
-      "receiver": "db",
-      "method": "select",
-      "target": "{ day: sql<string>`(${privateProductAnalyticsCollectorWorkLoopRevisions.completedAt} AT TIME ZONE 'UTC')::date`, metricValue: sql<number>`count(*)::int`, contri… [sha256:3fe72d8a8a5ef74d5956ef3bbc00e19f08fa46132d653878d7de76159c1adf69]",
-      "certainty": "structural_candidate_requires_semantic_review"
-    },
-    {
-      "type": "database_call_candidate",
-      "family": "database_queries_and_writers",
-      "source": "server/src/services/product-analytics-collector-maintenance.ts",
-      "line": 72,
-      "signature": "server/src/services/product-analytics-collector-maintenance.ts|db-call|db|select|{ eventId: privateProductAnalyticsCollectorEvents.eventId, installationId: priv… [sha256:b4a14227643c90c281aa602dc5154833aba5c1a3266bc5f67139b2ddcb15415a]",
-      "receiver": "db",
-      "method": "select",
-      "target": "{ eventId: privateProductAnalyticsCollectorEvents.eventId, installationId: privateProductAnalyticsCollectorEvents.installationId, analyticsSubject: privateProdu… [sha256:a437d9e8083dc72ae797423d98694ad34630e8b1180adc8dcbc6adc3422e0df3]",
-      "certainty": "structural_candidate_requires_semantic_review"
-    },
-    {
-      "type": "database_call_candidate",
-      "family": "database_queries_and_writers",
-      "source": "server/src/services/product-analytics-collector-maintenance.ts",
-      "line": 217,
-      "signature": "server/src/services/product-analytics-collector-maintenance.ts|db-call|db|select|{ installationId: privateProductAnalyticsCollectorInstallations.installationId, firstSeenAt: privateProductAnalyticsCollectorInstallations.firstSeenAt, }",
-      "receiver": "db",
-      "method": "select",
-      "target": "{ installationId: privateProductAnalyticsCollectorInstallations.installationId, firstSeenAt: privateProductAnalyticsCollectorInstallations.firstSeenAt, }",
-      "certainty": "structural_candidate_requires_semantic_review"
-    },
-    {
-      "type": "database_call_candidate",
-      "family": "database_queries_and_writers",
-      "source": "server/src/services/product-analytics-collector-maintenance.ts",
-      "line": 231,
-      "signature": "server/src/services/product-analytics-collector-maintenance.ts|db-call|db|select|{ installationId: privateProductAnalyticsCollectorWorkLoopRevisions.installatio… [sha256:b24c1f032a2a1907872d4fad773047be1cc226dec272adb56e419906be939d54]",
-      "receiver": "db",
-      "method": "select",
-      "target": "{ installationId: privateProductAnalyticsCollectorWorkLoopRevisions.installationId, completedAt: privateProductAnalyticsCollectorWorkLoopRevisions.completedAt, }",
-      "certainty": "structural_candidate_requires_semantic_review"
-    },
-    {
-      "type": "database_call_candidate",
-      "family": "database_queries_and_writers",
-      "source": "server/src/services/product-analytics-collector-maintenance.ts",
-      "line": 126,
-      "signature": "server/src/services/product-analytics-collector-maintenance.ts|db-call|db|update|privateProductAnalyticsCollectorWorkLoopRevisions",
-      "receiver": "db",
-      "method": "update",
-      "target": "privateProductAnalyticsCollectorWorkLoopRevisions",
-      "certainty": "structural_candidate_requires_semantic_review"
-    },
-    {
-      "type": "database_write_candidate",
-      "family": "database_queries_and_writers",
-      "source": "server/src/services/product-analytics-collector-maintenance.ts",
-      "line": 143,
-      "signature": "server/src/services/product-analytics-collector-maintenance.ts|db-write-candidate|db|delete|privateProductAnalyticsCollectorDailyRollups",
-      "receiver": "db",
-      "method": "delete",
-      "target": "privateProductAnalyticsCollectorDailyRollups",
-      "certainty": "structural_candidate_requires_semantic_review"
-    },
-    {
-      "type": "database_write_candidate",
-      "family": "database_queries_and_writers",
-      "source": "server/src/services/product-analytics-collector-maintenance.ts",
-      "line": 333,
-      "signature": "server/src/services/product-analytics-collector-maintenance.ts|db-write-candidate|db|delete|privateProductAnalyticsCollectorDailyRollups",
-      "receiver": "db",
-      "method": "delete",
-      "target": "privateProductAnalyticsCollectorDailyRollups",
-      "certainty": "structural_candidate_requires_semantic_review"
-    },
-    {
-      "type": "database_write_candidate",
-      "family": "database_queries_and_writers",
-      "source": "server/src/services/product-analytics-collector-maintenance.ts",
-      "line": 361,
-      "signature": "server/src/services/product-analytics-collector-maintenance.ts|db-write-candidate|db|delete|privateProductAnalyticsCollectorDailyRollups",
-      "receiver": "db",
-      "method": "delete",
-      "target": "privateProductAnalyticsCollectorDailyRollups",
-      "certainty": "structural_candidate_requires_semantic_review"
-    },
-    {
-      "type": "database_write_candidate",
-      "family": "database_queries_and_writers",
-      "source": "server/src/services/product-analytics-collector-maintenance.ts",
-      "line": 374,
-      "signature": "server/src/services/product-analytics-collector-maintenance.ts|db-write-candidate|db|delete|privateProductAnalyticsCollectorDailyRollups",
-      "receiver": "db",
-      "method": "delete",
-      "target": "privateProductAnalyticsCollectorDailyRollups",
-      "certainty": "structural_candidate_requires_semantic_review"
-    },
-    {
-      "type": "database_write_candidate",
-      "family": "database_queries_and_writers",
-      "source": "server/src/services/product-analytics-collector-maintenance.ts",
-      "line": 328,
-      "signature": "server/src/services/product-analytics-collector-maintenance.ts|db-write-candidate|db|delete|privateProductAnalyticsCollectorEvents",
-      "receiver": "db",
-      "method": "delete",
-      "target": "privateProductAnalyticsCollectorEvents",
-      "certainty": "structural_candidate_requires_semantic_review"
-    },
-    {
-      "type": "database_write_candidate",
-      "family": "database_queries_and_writers",
-      "source": "server/src/services/product-analytics-collector-maintenance.ts",
-      "line": 360,
-      "signature": "server/src/services/product-analytics-collector-maintenance.ts|db-write-candidate|db|delete|privateProductAnalyticsCollectorEvents",
-      "receiver": "db",
-      "method": "delete",
-      "target": "privateProductAnalyticsCollectorEvents",
-      "certainty": "structural_candidate_requires_semantic_review"
-    },
-    {
-      "type": "database_write_candidate",
-      "family": "database_queries_and_writers",
-      "source": "server/src/services/product-analytics-collector-maintenance.ts",
-      "line": 371,
-      "signature": "server/src/services/product-analytics-collector-maintenance.ts|db-write-candidate|db|delete|privateProductAnalyticsCollectorEvents",
-      "receiver": "db",
-      "method": "delete",
-      "target": "privateProductAnalyticsCollectorEvents",
-      "certainty": "structural_candidate_requires_semantic_review"
-    },
-    {
-      "type": "database_write_candidate",
-      "family": "database_queries_and_writers",
-      "source": "server/src/services/product-analytics-collector-maintenance.ts",
-      "line": 364,
-      "signature": "server/src/services/product-analytics-collector-maintenance.ts|db-write-candidate|db|delete|privateProductAnalyticsCollectorInstallations",
-      "receiver": "db",
-      "method": "delete",
-      "target": "privateProductAnalyticsCollectorInstallations",
-      "certainty": "structural_candidate_requires_semantic_review"
-    },
-    {
-      "type": "database_write_candidate",
-      "family": "database_queries_and_writers",
-      "source": "server/src/services/product-analytics-collector-maintenance.ts",
-      "line": 264,
-      "signature": "server/src/services/product-analytics-collector-maintenance.ts|db-write-candidate|db|delete|privateProductAnalyticsCollectorPrivacyAggregates",
-      "receiver": "db",
-      "method": "delete",
-      "target": "privateProductAnalyticsCollectorPrivacyAggregates",
-      "certainty": "structural_candidate_requires_semantic_review"
-    },
-    {
-      "type": "database_write_candidate",
-      "family": "database_queries_and_writers",
-      "source": "server/src/services/product-analytics-collector-maintenance.ts",
-      "line": 265,
-      "signature": "server/src/services/product-analytics-collector-maintenance.ts|db-write-candidate|db|delete|privateProductAnalyticsCollectorPrivacyAggregates",
-      "receiver": "db",
-      "method": "delete",
-      "target": "privateProductAnalyticsCollectorPrivacyAggregates",
-      "certainty": "structural_candidate_requires_semantic_review"
-    },
-    {
-      "type": "database_write_candidate",
-      "family": "database_queries_and_writers",
-      "source": "server/src/services/product-analytics-collector-maintenance.ts",
-      "line": 334,
-      "signature": "server/src/services/product-analytics-collector-maintenance.ts|db-write-candidate|db|delete|privateProductAnalyticsCollectorPrivacyAggregates",
-      "receiver": "db",
-      "method": "delete",
-      "target": "privateProductAnalyticsCollectorPrivacyAggregates",
-      "certainty": "structural_candidate_requires_semantic_review"
-    },
-    {
-      "type": "database_write_candidate",
-      "family": "database_queries_and_writers",
-      "source": "server/src/services/product-analytics-collector-maintenance.ts",
-      "line": 367,
-      "signature": "server/src/services/product-analytics-collector-maintenance.ts|db-write-candidate|db|delete|privateProductAnalyticsCollectorPrivacyAggregates",
-      "receiver": "db",
-      "method": "delete",
-      "target": "privateProductAnalyticsCollectorPrivacyAggregates",
-      "certainty": "structural_candidate_requires_semantic_review"
-    },
-    {
-      "type": "database_write_candidate",
-      "family": "database_queries_and_writers",
-      "source": "server/src/services/product-analytics-collector-maintenance.ts",
-      "line": 375,
-      "signature": "server/src/services/product-analytics-collector-maintenance.ts|db-write-candidate|db|delete|privateProductAnalyticsCollectorPrivacyAggregates",
-      "receiver": "db",
-      "method": "delete",
-      "target": "privateProductAnalyticsCollectorPrivacyAggregates",
-      "certainty": "structural_candidate_requires_semantic_review"
-    },
-    {
-      "type": "database_write_candidate",
-      "family": "database_queries_and_writers",
-      "source": "server/src/services/product-analytics-collector-maintenance.ts",
-      "line": 335,
-      "signature": "server/src/services/product-analytics-collector-maintenance.ts|db-write-candidate|db|delete|privateProductAnalyticsCollectorQualityCounters",
-      "receiver": "db",
-      "method": "delete",
-      "target": "privateProductAnalyticsCollectorQualityCounters",
-      "certainty": "structural_candidate_requires_semantic_review"
-    },
-    {
-      "type": "database_write_candidate",
-      "family": "database_queries_and_writers",
-      "source": "server/src/services/product-analytics-collector-maintenance.ts",
-      "line": 363,
-      "signature": "server/src/services/product-analytics-collector-maintenance.ts|db-write-candidate|db|delete|privateProductAnalyticsCollectorSubjects",
-      "receiver": "db",
-      "method": "delete",
-      "target": "privateProductAnalyticsCollectorSubjects",
-      "certainty": "structural_candidate_requires_semantic_review"
-    },
-    {
-      "type": "database_write_candidate",
-      "family": "database_queries_and_writers",
-      "source": "server/src/services/product-analytics-collector-maintenance.ts",
-      "line": 373,
-      "signature": "server/src/services/product-analytics-collector-maintenance.ts|db-write-candidate|db|delete|privateProductAnalyticsCollectorSubjects",
-      "receiver": "db",
-      "method": "delete",
-      "target": "privateProductAnalyticsCollectorSubjects",
-      "certainty": "structural_candidate_requires_semantic_review"
-    },
-    {
-      "type": "database_write_candidate",
-      "family": "database_queries_and_writers",
-      "source": "server/src/services/product-analytics-collector-maintenance.ts",
-      "line": 331,
-      "signature": "server/src/services/product-analytics-collector-maintenance.ts|db-write-candidate|db|delete|privateProductAnalyticsCollectorWorkLoopRevisions",
-      "receiver": "db",
-      "method": "delete",
-      "target": "privateProductAnalyticsCollectorWorkLoopRevisions",
-      "certainty": "structural_candidate_requires_semantic_review"
-    },
-    {
-      "type": "database_write_candidate",
-      "family": "database_queries_and_writers",
-      "source": "server/src/services/product-analytics-collector-maintenance.ts",
-      "line": 362,
-      "signature": "server/src/services/product-analytics-collector-maintenance.ts|db-write-candidate|db|delete|privateProductAnalyticsCollectorWorkLoopRevisions",
-      "receiver": "db",
-      "method": "delete",
-      "target": "privateProductAnalyticsCollectorWorkLoopRevisions",
-      "certainty": "structural_candidate_requires_semantic_review"
-    },
-    {
-      "type": "database_write_candidate",
-      "family": "database_queries_and_writers",
-      "source": "server/src/services/product-analytics-collector-maintenance.ts",
-      "line": 372,
-      "signature": "server/src/services/product-analytics-collector-maintenance.ts|db-write-candidate|db|delete|privateProductAnalyticsCollectorWorkLoopRevisions",
-      "receiver": "db",
-      "method": "delete",
-      "target": "privateProductAnalyticsCollectorWorkLoopRevisions",
-      "certainty": "structural_candidate_requires_semantic_review"
-    },
-    {
-      "type": "database_write_candidate",
-      "family": "database_queries_and_writers",
-      "source": "server/src/services/product-analytics-collector-maintenance.ts",
-      "line": 56,
-      "signature": "server/src/services/product-analytics-collector-maintenance.ts|db-write-candidate|db|execute|sql` SELECT current_user AS role, current_schema() AS schema, has_s… [sha256:6f6a0c5c9edf06566c483a000a73cce2503535d4adbd9bbdddfef6acef8bc360]",
-      "receiver": "db",
-      "method": "execute",
-      "target": "sql` SELECT current_user AS role, current_schema() AS schema, has_schema_privilege(current_user, 'rudder_analytics', 'USAGE') AS has_usage, has_schema_privilege(current_user, 'rudder_analytics', 'CREATE') AS has_create `",
-      "certainty": "structural_candidate_requires_semantic_review"
-    },
-    {
-      "type": "database_write_candidate",
-      "family": "database_queries_and_writers",
-      "source": "server/src/services/product-analytics-collector-maintenance.ts",
-      "line": 180,
-      "signature": "server/src/services/product-analytics-collector-maintenance.ts|db-write-candidate|db|insert|privateProductAnalyticsCollectorDailyRollups",
-      "receiver": "db",
-      "method": "insert",
-      "target": "privateProductAnalyticsCollectorDailyRollups",
-      "certainty": "structural_candidate_requires_semantic_review"
-    },
-    {
-      "type": "database_write_candidate",
-      "family": "database_queries_and_writers",
-      "source": "server/src/services/product-analytics-collector-maintenance.ts",
-      "line": 274,
-      "signature": "server/src/services/product-analytics-collector-maintenance.ts|db-write-candidate|db|insert|privateProductAnalyticsCollectorPrivacyAggregates",
-      "receiver": "db",
-      "method": "insert",
-      "target": "privateProductAnalyticsCollectorPrivacyAggregates",
-      "certainty": "structural_candidate_requires_semantic_review"
-    },
-    {
-      "type": "database_write_candidate",
-      "family": "database_queries_and_writers",
-      "source": "server/src/services/product-analytics-collector-maintenance.ts",
-      "line": 291,
-      "signature": "server/src/services/product-analytics-collector-maintenance.ts|db-write-candidate|db|insert|privateProductAnalyticsCollectorPrivacyAggregates",
-      "receiver": "db",
-      "method": "insert",
-      "target": "privateProductAnalyticsCollectorPrivacyAggregates",
-      "certainty": "structural_candidate_requires_semantic_review"
-    },
-    {
-      "type": "database_write_candidate",
-      "family": "database_queries_and_writers",
-      "source": "server/src/services/product-analytics-collector-maintenance.ts",
-      "line": 309,
-      "signature": "server/src/services/product-analytics-collector-maintenance.ts|db-write-candidate|db|insert|privateProductAnalyticsCollectorPrivacyAggregates",
-      "receiver": "db",
-      "method": "insert",
-      "target": "privateProductAnalyticsCollectorPrivacyAggregates",
-      "certainty": "structural_candidate_requires_semantic_review"
-    },
-    {
-      "type": "database_write_candidate",
-      "family": "database_queries_and_writers",
-      "source": "server/src/services/product-analytics-collector-maintenance.ts",
-      "line": 92,
-      "signature": "server/src/services/product-analytics-collector-maintenance.ts|db-write-candidate|db|insert|privateProductAnalyticsCollectorWorkLoopRevisions",
-      "receiver": "db",
-      "method": "insert",
-      "target": "privateProductAnalyticsCollectorWorkLoopRevisions",
-      "certainty": "structural_candidate_requires_semantic_review"
-    },
-    {
-      "type": "database_write_candidate",
-      "family": "database_queries_and_writers",
-      "source": "server/src/services/product-analytics-collector-maintenance.ts",
-      "line": 126,
-      "signature": "server/src/services/product-analytics-collector-maintenance.ts|db-write-candidate|db|update|privateProductAnalyticsCollectorWorkLoopRevisions",
-      "receiver": "db",
-      "method": "update",
-      "target": "privateProductAnalyticsCollectorWorkLoopRevisions",
-      "certainty": "structural_candidate_requires_semantic_review"
-    },
-    {
-      "type": "database_call_candidate",
-      "family": "database_queries_and_writers",
-      "source": "server/src/services/product-analytics-collector.ts",
-      "line": 488,
-      "signature": "server/src/services/product-analytics-collector.ts|db-call|db|insert|privateProductAnalyticsCollectorEvents",
-      "receiver": "db",
-      "method": "insert",
-      "target": "privateProductAnalyticsCollectorEvents",
-      "certainty": "structural_candidate_requires_semantic_review"
-    },
-    {
-      "type": "database_call_candidate",
-      "family": "database_queries_and_writers",
-      "source": "server/src/services/product-analytics-collector.ts",
-      "line": 556,
-      "signature": "server/src/services/product-analytics-collector.ts|db-call|db|insert|privateProductAnalyticsCollectorInstallations",
-      "receiver": "db",
-      "method": "insert",
-      "target": "privateProductAnalyticsCollectorInstallations",
-      "certainty": "structural_candidate_requires_semantic_review"
-    },
-    {
-      "type": "database_call_candidate",
-      "family": "database_queries_and_writers",
-      "source": "server/src/services/product-analytics-collector.ts",
-      "line": 623,
-      "signature": "server/src/services/product-analytics-collector.ts|db-call|db|insert|privateProductAnalyticsCollectorInstallations",
-      "receiver": "db",
-      "method": "insert",
-      "target": "privateProductAnalyticsCollectorInstallations",
-      "certainty": "structural_candidate_requires_semantic_review"
-    },
-    {
-      "type": "database_call_candidate",
-      "family": "database_queries_and_writers",
-      "source": "server/src/services/product-analytics-collector.ts",
-      "line": 383,
-      "signature": "server/src/services/product-analytics-collector.ts|db-call|db|insert|privateProductAnalyticsCollectorQualityCounters",
-      "receiver": "db",
-      "method": "insert",
-      "target": "privateProductAnalyticsCollectorQualityCounters",
-      "certainty": "structural_candidate_requires_semantic_review"
-    },
-    {
-      "type": "database_call_candidate",
-      "family": "database_queries_and_writers",
-      "source": "server/src/services/product-analytics-collector.ts",
-      "line": 588,
-      "signature": "server/src/services/product-analytics-collector.ts|db-call|db|insert|privateProductAnalyticsCollectorSubjects",
-      "receiver": "db",
-      "method": "insert",
-      "target": "privateProductAnalyticsCollectorSubjects",
-      "certainty": "structural_candidate_requires_semantic_review"
-    },
-    {
-      "type": "database_call_candidate",
-      "family": "database_queries_and_writers",
-      "source": "server/src/services/product-analytics-collector.ts",
-      "line": 417,
-      "signature": "server/src/services/product-analytics-collector.ts|db-call|db|select|{ consentVersion: privateProductAnalyticsCollectorSubjects.consentVersion, consentEpoch: pr… [sha256:d12be6d703a0518d0880cdd2d4516eb97cf202c50a9d9a8f813513ecb9c916d4]",
-      "receiver": "db",
-      "method": "select",
-      "target": "{ consentVersion: privateProductAnalyticsCollectorSubjects.consentVersion, consentEpoch: privateProductAnalyticsCollectorSubjects.consentEpoch, revoked: sql<boolean>`${privateProductAnalyticsCollectorSubjects.revokedAt} IS NOT NULL`, }",
-      "certainty": "structural_candidate_requires_semantic_review"
-    },
-    {
-      "type": "database_call_candidate",
-      "family": "database_queries_and_writers",
-      "source": "server/src/services/product-analytics-collector.ts",
-      "line": 405,
-      "signature": "server/src/services/product-analytics-collector.ts|db-call|db|select|{ mode: privateProductAnalyticsCollectorInstallations.mode, consentVersion: privateProductA… [sha256:768e860e00314336c3ce461a117d611e964d76c640bc38b487953deb6687dbed]",
-      "receiver": "db",
-      "method": "select",
-      "target": "{ mode: privateProductAnalyticsCollectorInstallations.mode, consentVersion: privateProductAnalyticsCollectorInstallations.consentVersion, consentEpoch: privateP… [sha256:1ff2f6da156fe231b35231a1127b01b0e965bfe5a5e5416eb52047b1a6fa8c71]",
-      "certainty": "structural_candidate_requires_semantic_review"
-    },
-    {
-      "type": "database_call_candidate",
-      "family": "database_queries_and_writers",
-      "source": "server/src/services/product-analytics-collector.ts",
-      "line": 480,
-      "signature": "server/src/services/product-analytics-collector.ts|db-call|db|select|{ payloadSha256: privateProductAnalyticsCollectorEvents.payloadSha256 }",
-      "receiver": "db",
-      "method": "select",
-      "target": "{ payloadSha256: privateProductAnalyticsCollectorEvents.payloadSha256 }",
-      "certainty": "structural_candidate_requires_semantic_review"
-    },
-    {
-      "type": "database_call_candidate",
-      "family": "database_queries_and_writers",
-      "source": "server/src/services/product-analytics-collector.ts",
-      "line": 524,
-      "signature": "server/src/services/product-analytics-collector.ts|db-call|db|select|{ payloadSha256: privateProductAnalyticsCollectorEvents.payloadSha256 }",
-      "receiver": "db",
-      "method": "select",
-      "target": "{ payloadSha256: privateProductAnalyticsCollectorEvents.payloadSha256 }",
-      "certainty": "structural_candidate_requires_semantic_review"
-    },
-    {
-      "type": "database_call_candidate",
-      "family": "database_queries_and_writers",
-      "source": "server/src/services/product-analytics-collector.ts",
-      "line": 534,
-      "signature": "server/src/services/product-analytics-collector.ts|db-call|db|update|privateProductAnalyticsCollectorInstallations",
-      "receiver": "db",
-      "method": "update",
-      "target": "privateProductAnalyticsCollectorInstallations",
-      "certainty": "structural_candidate_requires_semantic_review"
-    },
-    {
-      "type": "database_call_candidate",
-      "family": "database_queries_and_writers",
-      "source": "server/src/services/product-analytics-collector.ts",
-      "line": 609,
-      "signature": "server/src/services/product-analytics-collector.ts|db-call|db|update|privateProductAnalyticsCollectorInstallations",
-      "receiver": "db",
-      "method": "update",
-      "target": "privateProductAnalyticsCollectorInstallations",
-      "certainty": "structural_candidate_requires_semantic_review"
-    },
-    {
-      "type": "database_call_candidate",
-      "family": "database_queries_and_writers",
-      "source": "server/src/services/product-analytics-collector.ts",
-      "line": 574,
-      "signature": "server/src/services/product-analytics-collector.ts|db-call|db|update|privateProductAnalyticsCollectorSubjects",
-      "receiver": "db",
-      "method": "update",
-      "target": "privateProductAnalyticsCollectorSubjects",
-      "certainty": "structural_candidate_requires_semantic_review"
-    },
-    {
-      "type": "database_write_candidate",
-      "family": "database_queries_and_writers",
-      "source": "server/src/services/product-analytics-collector.ts",
-      "line": 488,
-      "signature": "server/src/services/product-analytics-collector.ts|db-write-candidate|db|insert|privateProductAnalyticsCollectorEvents",
-      "receiver": "db",
-      "method": "insert",
-      "target": "privateProductAnalyticsCollectorEvents",
-      "certainty": "structural_candidate_requires_semantic_review"
-    },
-    {
-      "type": "database_write_candidate",
-      "family": "database_queries_and_writers",
-      "source": "server/src/services/product-analytics-collector.ts",
-      "line": 556,
-      "signature": "server/src/services/product-analytics-collector.ts|db-write-candidate|db|insert|privateProductAnalyticsCollectorInstallations",
-      "receiver": "db",
-      "method": "insert",
-      "target": "privateProductAnalyticsCollectorInstallations",
-      "certainty": "structural_candidate_requires_semantic_review"
-    },
-    {
-      "type": "database_write_candidate",
-      "family": "database_queries_and_writers",
-      "source": "server/src/services/product-analytics-collector.ts",
-      "line": 623,
-      "signature": "server/src/services/product-analytics-collector.ts|db-write-candidate|db|insert|privateProductAnalyticsCollectorInstallations",
-      "receiver": "db",
-      "method": "insert",
-      "target": "privateProductAnalyticsCollectorInstallations",
-      "certainty": "structural_candidate_requires_semantic_review"
-    },
-    {
-      "type": "database_write_candidate",
-      "family": "database_queries_and_writers",
-      "source": "server/src/services/product-analytics-collector.ts",
-      "line": 383,
-      "signature": "server/src/services/product-analytics-collector.ts|db-write-candidate|db|insert|privateProductAnalyticsCollectorQualityCounters",
-      "receiver": "db",
-      "method": "insert",
-      "target": "privateProductAnalyticsCollectorQualityCounters",
-      "certainty": "structural_candidate_requires_semantic_review"
-    },
-    {
-      "type": "database_write_candidate",
-      "family": "database_queries_and_writers",
-      "source": "server/src/services/product-analytics-collector.ts",
-      "line": 588,
-      "signature": "server/src/services/product-analytics-collector.ts|db-write-candidate|db|insert|privateProductAnalyticsCollectorSubjects",
-      "receiver": "db",
-      "method": "insert",
-      "target": "privateProductAnalyticsCollectorSubjects",
-      "certainty": "structural_candidate_requires_semantic_review"
-    },
-    {
-      "type": "database_write_candidate",
-      "family": "database_queries_and_writers",
-      "source": "server/src/services/product-analytics-collector.ts",
-      "line": 534,
-      "signature": "server/src/services/product-analytics-collector.ts|db-write-candidate|db|update|privateProductAnalyticsCollectorInstallations",
-      "receiver": "db",
-      "method": "update",
-      "target": "privateProductAnalyticsCollectorInstallations",
-      "certainty": "structural_candidate_requires_semantic_review"
-    },
-    {
-      "type": "database_write_candidate",
-      "family": "database_queries_and_writers",
-      "source": "server/src/services/product-analytics-collector.ts",
-      "line": 609,
-      "signature": "server/src/services/product-analytics-collector.ts|db-write-candidate|db|update|privateProductAnalyticsCollectorInstallations",
-      "receiver": "db",
-      "method": "update",
-      "target": "privateProductAnalyticsCollectorInstallations",
-      "certainty": "structural_candidate_requires_semantic_review"
-    },
-    {
-      "type": "database_write_candidate",
-      "family": "database_queries_and_writers",
-      "source": "server/src/services/product-analytics-collector.ts",
-      "line": 574,
-      "signature": "server/src/services/product-analytics-collector.ts|db-write-candidate|db|update|privateProductAnalyticsCollectorSubjects",
-      "receiver": "db",
-      "method": "update",
-      "target": "privateProductAnalyticsCollectorSubjects",
-      "certainty": "structural_candidate_requires_semantic_review"
-    },
-    {
-      "type": "database_call_candidate",
-      "family": "database_queries_and_writers",
       "source": "server/src/services/product-analytics.ts",
       "line": 797,
       "signature": "server/src/services/product-analytics.ts|db-call|db|delete|productAnalyticsEvents",
@@ -58264,7 +57157,7 @@
   "completion_gate": {
     "blocked": true,
     "blocking_unknown_count": 9,
-    "remaining_backend_node_source_files": 801,
+    "remaining_backend_node_source_files": 794,
     "excluded_retained_electron_shell_source_files": 116,
     "reason": "Unknown/unclassified Node surfaces or any remaining backend Node source block a full Rust-backend completion claim. Electron shell source is inventoried as an explicit retained exception. Structural inventory is not semantic acceptance."
   },
