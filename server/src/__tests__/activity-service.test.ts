@@ -2,109 +2,69 @@ import {
   activityLog,
   agents,
   applyPendingMigrations,
+  authUsers,
+  boardApiKeys,
   chatContextLinks,
   chatConversations,
   createDb,
-  ensurePostgresDatabase,
   heartbeatRuns,
   issues,
-  organizations,
+  organizationMemberships,
+  organizations
 } from "@rudderhq/db";
 import { deriveOrganizationUrlKey } from "@rudderhq/shared";
-import { sql } from "drizzle-orm";
-import { randomUUID } from "node:crypto";
-import fs from "node:fs";
-import net from "node:net";
-import os from "node:os";
-import path from "node:path";
+import { eq, sql } from "drizzle-orm";
+import { createHash, randomUUID } from "node:crypto";
+import request from "supertest";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
-import { activityService } from "../services/activity.ts";
+import { activityRoutes } from "../routes/activity.js";
+import { activityService, type ActivityFilters } from "../services/activity.ts";
+import { database, publicServer, type Database } from "./visibility-read-fixture.js";
 
-type EmbeddedPostgresInstance = {
-  initialise(): Promise<void>;
-  start(): Promise<void>;
-  stop(): Promise<void>;
-};
-
-type EmbeddedPostgresCtor = new (opts: {
-  databaseDir: string;
-  user: string;
-  password: string;
-  port: number;
-  persistent: boolean;
-  initdbFlags?: string[];
-  onLog?: (message: unknown) => void;
-  onError?: (message: unknown) => void;
-}) => EmbeddedPostgresInstance;
-
-async function getEmbeddedPostgresCtor(): Promise<EmbeddedPostgresCtor> {
-  const mod = await import("embedded-postgres");
-  return mod.default as EmbeddedPostgresCtor;
-}
-
-async function getAvailablePort(): Promise<number> {
-  return await new Promise((resolve, reject) => {
-    const server = net.createServer();
-    server.unref();
-    server.on("error", reject);
-    server.listen(0, "127.0.0.1", () => {
-      const address = server.address();
-      if (!address || typeof address === "string") {
-        server.close(() => reject(new Error("Failed to allocate test port")));
-        return;
-      }
-      const { port } = address;
-      server.close((error) => {
-        if (error) reject(error);
-        else resolve(port);
-      });
-    });
-  });
-}
-
-async function startTempDatabase() {
-  const externalConnectionString = process.env.RUDDER_ACTIVITY_SERVICE_TEST_DATABASE_URL?.trim();
-  if (externalConnectionString) {
-    await applyPendingMigrations(externalConnectionString);
-    return { connectionString: externalConnectionString, dataDir: "", instance: null };
-  }
-
-  const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), "rudder-activity-service-"));
-  const port = await getAvailablePort();
-  const EmbeddedPostgres = await getEmbeddedPostgresCtor();
-  const instance = new EmbeddedPostgres({
-    databaseDir: dataDir,
-    user: "rudder",
-    password: "rudder",
-    port,
-    persistent: true,
-    initdbFlags: ["--encoding=UTF8", "--locale=C"],
-    onLog: () => {},
-    onError: () => {},
-  });
-  await instance.initialise();
-  await instance.start();
-
-  const adminConnectionString = `postgres://rudder:rudder@127.0.0.1:${port}/postgres`;
-  await ensurePostgresDatabase(adminConnectionString, "rudder");
-  const connectionString = `postgres://rudder:rudder@127.0.0.1:${port}/rudder`;
-  await applyPendingMigrations(connectionString);
-  return { connectionString, dataDir, instance };
-}
-
-describe("activityService.forIssue", () => {
+describe("Activity public reads and run link service", () => {
   let db!: ReturnType<typeof createDb>;
   let svc!: ReturnType<typeof activityService>;
-  let instance: EmbeddedPostgresInstance | null = null;
-  let dataDir = "";
+  let fixture: Database;
+
+  const board = randomUUID(), token = `rudder_board_${randomUUID()}`;
+  const servers: Awaited<ReturnType<typeof publicServer>>[] = [];
+  type Row = Omit<typeof activityLog.$inferSelect, "createdAt"> & { createdAt: string | null };
+  async function publicRead<T>(orgId: string, path: string, query = {}) {
+    await db.insert(organizationMemberships).values({
+      orgId, principalType: "user", principalId: board, membershipRole: "member", status: "active",
+    }).onConflictDoNothing();
+    const bodies: T[] = [];
+    for (const server of servers) {
+      const response = await request(server.target).get(`/api/${path}`).set("authorization", `Bearer ${token}`).query(query);
+      expect(response.status, response.text).toBe(200);
+      bodies.push(response.body);
+    }
+    expect(bodies[1]).toEqual(bodies[0]);
+    return bodies[0]!;
+  }
+  const readIssue = (orgId: string, id: string) => publicRead<Row[]>(orgId, `issues/${id}/activity`);
+  const readList = ({ orgId, ...query }: ActivityFilters) => publicRead<Row[]>(orgId, `orgs/${orgId}/activity`, query);
+  const readPage = ({ orgId, ...query }: ActivityFilters & { limit: number; cursor?: string | null }) =>
+    publicRead<{ items: Row[]; nextCursor: string | null }>(orgId, `orgs/${orgId}/activity`, query);
 
   beforeAll(async () => {
-    const started = await startTempDatabase();
-    db = createDb(started.connectionString);
+    const url = process.env.RUDDER_ACTIVITY_SERVICE_TEST_DATABASE_URL?.trim();
+    if (url) {
+      await applyPendingMigrations(url);
+      const external = createDb(url);
+      fixture = { url, db: external, close: () => external.$client.end({ timeout: 5 }) };
+    } else {
+      fixture = await database();
+    }
+    db = fixture.db;
     svc = activityService(db);
-    instance = started.instance;
-    dataDir = started.dataDir;
-  }, 20_000);
+    await db.insert(authUsers).values({ id: board, email: `${board}@example.test`, name: "Activity reader", createdAt: new Date(), updatedAt: new Date() });
+    await db.insert(boardApiKeys).values({ userId: board, name: "Activity reader", keyHash: createHash("sha256").update(token).digest("hex") });
+    for (const ingress of ["off", "required"] as const) {
+      servers.push(await publicServer(fixture, ingress,
+        (app, bridge) => app.use("/api", activityRoutes(db, bridge))));
+    }
+  }, 120_000);
 
   afterEach(async () => {
     await db.delete(chatContextLinks);
@@ -113,14 +73,15 @@ describe("activityService.forIssue", () => {
     await db.delete(heartbeatRuns);
     await db.delete(issues);
     await db.delete(agents);
+    await db.delete(organizationMemberships).where(eq(organizationMemberships.principalId, board));
     await db.delete(organizations);
   });
 
   afterAll(async () => {
-    await instance?.stop();
-    if (dataDir) {
-      fs.rmSync(dataDir, { recursive: true, force: true });
-    }
+    for (const server of servers) await server.close();
+    await db.delete(boardApiKeys).where(eq(boardApiKeys.userId, board));
+    await db.delete(authUsers).where(eq(authUsers.id, board));
+    await fixture.close();
   });
 
   it("includes issue-relevant chat events without pulling unrelated chat noise", async () => {
@@ -258,7 +219,7 @@ describe("activityService.forIssue", () => {
       },
     ]);
 
-    const result = await svc.forIssue(issueId);
+    const result = await readIssue(orgId, issueId);
 
     expect(result.map((event) => `${event.action}:${event.entityId}`)).toEqual([
       `chat.issue_converted:${convertedConversationId}`,
@@ -335,12 +296,12 @@ describe("activityService.forIssue", () => {
       },
     ]);
 
-    const result = await svc.forIssue(issueId);
+    const result = await readIssue(orgId, issueId);
 
     expect(result).toHaveLength(1);
     expect(result[0]?.details).toMatchObject({ status: "in_progress" });
 
-    const orgActivity = await svc.list({ orgId });
+    const orgActivity = await readList({ orgId });
     expect(orgActivity.map((event) => event.action)).toEqual(["issue.document_updated", "issue.updated"]);
     expect(orgActivity[1]?.details).toMatchObject({ status: "in_progress" });
   });
@@ -390,9 +351,9 @@ describe("activityService.forIssue", () => {
     ]);
 
     const [issueActivity, organizationActivity, organizationPage, persistedAudit] = await Promise.all([
-      svc.forIssue(issueId),
-      svc.list({ orgId }),
-      svc.listPage({ orgId, limit: 1 }),
+      readIssue(orgId, issueId),
+      readList({ orgId }),
+      readPage({ orgId, limit: 1 }),
       db.select().from(activityLog).where(sql`${activityLog.action} = 'issue.execution_released'`),
     ]);
 
@@ -752,7 +713,7 @@ describe("activityService.forIssue", () => {
       },
     ]);
 
-    await expect(svc.list({ orgId, userId: "user-1" })).resolves.toMatchObject([
+    await expect(readList({ orgId, userId: "user-1" })).resolves.toMatchObject([
       {
         actorType: "user",
         actorId: "user-1",
@@ -760,7 +721,7 @@ describe("activityService.forIssue", () => {
       },
     ]);
 
-    const agentEvents = await svc.list({ orgId, agentId });
+    const agentEvents = await readList({ orgId, agentId });
 
     expect(agentEvents.map((event) => event.entityId)).toEqual([
       agentId,
@@ -813,7 +774,7 @@ describe("activityService.forIssue", () => {
       },
     ]);
 
-    const firstPage = await svc.listPage({ orgId, limit: 2 });
+    const firstPage = await readPage({ orgId, limit: 2 });
 
     expect(firstPage.items.map((event) => event.action)).toEqual([
       "activity.newest",
@@ -821,7 +782,7 @@ describe("activityService.forIssue", () => {
     ]);
     expect(firstPage.nextCursor).toEqual(expect.any(String));
 
-    const secondPage = await svc.listPage({
+    const secondPage = await readPage({
       orgId,
       limit: 2,
       cursor: firstPage.nextCursor,
@@ -879,14 +840,14 @@ describe("activityService.forIssue", () => {
       },
     ]);
 
-    const firstPage = await svc.listPage({ orgId, limit: 2 });
+    const firstPage = await readPage({ orgId, limit: 2 });
     expect(firstPage.items.map((event) => event.action)).toEqual([
       "activity.same_timestamp_newest",
       "activity.same_timestamp_middle",
     ]);
     expect(firstPage.nextCursor).toEqual(expect.any(String));
 
-    const secondPage = await svc.listPage({
+    const secondPage = await readPage({
       orgId,
       limit: 2,
       cursor: firstPage.nextCursor,
@@ -948,14 +909,14 @@ describe("activityService.forIssue", () => {
         )
     `);
 
-    const firstPage = await svc.listPage({ orgId, limit: 2 });
+    const firstPage = await readPage({ orgId, limit: 2 });
     expect(firstPage.items.map((event) => event.action)).toEqual([
       "activity.same_millisecond_newest",
       "activity.same_millisecond_middle",
     ]);
     expect(firstPage.nextCursor).toEqual(expect.any(String));
 
-    const secondPage = await svc.listPage({
+    const secondPage = await readPage({
       orgId,
       limit: 2,
       cursor: firstPage.nextCursor,
@@ -1021,7 +982,7 @@ describe("activityService.forIssue", () => {
       },
     ]);
 
-    const page = await svc.listPage({ orgId, limit: 2 });
+    const page = await readPage({ orgId, limit: 2 });
 
     expect(page.items.map((event) => event.entityId)).toEqual([
       "project-visible-newer",
@@ -1062,7 +1023,7 @@ describe("activityService.forIssue", () => {
       createdAt: new Date("2026-04-01T10:00:00.000Z"),
     });
 
-    const page = await svc.listPage({ orgId, limit: 1 });
+    const page = await readPage({ orgId, limit: 1 });
 
     expect(page.items[0]?.details).toMatchObject({
       commentId: "comment-1",
@@ -1108,7 +1069,7 @@ describe("activityService.forIssue", () => {
       createdAt: new Date("2026-04-01T10:00:00.000Z"),
     });
 
-    const page = await svc.listPage({ orgId, limit: 1 });
+    const page = await readPage({ orgId, limit: 1 });
 
     expect(page.items[0]?.details).toMatchObject({
       identifier: "LEGACY-1",

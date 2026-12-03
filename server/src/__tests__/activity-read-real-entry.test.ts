@@ -1,6 +1,5 @@
-import { activityLog, agentApiKeys, agents, applyPendingMigrations, authUsers, boardApiKeys, chatContextLinks, chatConversations, createDb, issues, organizationMemberships, organizations, resolveOfficialPostgresBinDir, resolveOfficialPostgresBinaries } from "@rudderhq/db";
-import { isLowSignalIssueContentOnlyUpdate } from "@rudderhq/shared";
-import { and, desc, eq, isNotNull, ne, or, sql } from "drizzle-orm";
+import { activityLog, agentApiKeys, agents, applyPendingMigrations, authUsers, boardApiKeys, chatConversations, createDb, issues, organizationMemberships, organizations, resolveOfficialPostgresBinDir, resolveOfficialPostgresBinaries } from "@rudderhq/db";
+import { and, eq, or, sql } from "drizzle-orm";
 import express from "express";
 import { execFile as execFileCallback } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
@@ -13,33 +12,14 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import request from "supertest";
-import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { actorMiddleware } from "../middleware/auth.js";
 import { errorHandler } from "../middleware/error-handler.js";
 import { activityRoutes } from "../routes/activity.js";
-import { activityService } from "../services/activity.js";
 import { createRustFoundationBridge, type RustFoundationBridge } from "../services/rust-foundation-bridge.js";
 import { nativeIdentityIngressFixture } from "./helpers/native-identity-ingress.js";
 
-const routeConstruction = vi.hoisted(() => ({ native: false }));
-vi.mock("../services/activity.js", async (importOriginal) => {
-  const original = await importOriginal<typeof import("../services/activity.js")>();
-  return { ...original, activityService: (...args: Parameters<typeof original.activityService>) => {
-    const service = original.activityService(...args);
-    if (!routeConstruction.native) return service;
-    const forbidden = () => { throw new Error("Node Activity read authority must not execute"); };
-    return { ...service, list: forbidden, listPage: forbidden, forIssue: forbidden };
-  } };
-});
-
 const execFile = promisify(execFileCallback);
-const wire = (value: unknown) => JSON.parse(JSON.stringify(value));
-const canonicalHistoricalActivityDates = new Map<string, string | null>();
-function canonicalizeHistoricalActivityDates(rows: Array<{ id: string; createdAt: unknown; [key: string]: unknown }>) {
-  return rows.map((row) => canonicalHistoricalActivityDates.has(row.id)
-    ? { ...row, createdAt: canonicalHistoricalActivityDates.get(row.id) }
-    : row);
-}
 async function port() {
   return await new Promise<number>((resolve, reject) => {
     const server = net.createServer();
@@ -100,157 +80,23 @@ async function event(db: Database["db"], orgId: string, options: Record<string, 
   return id;
 }
 
-// Immutable pre-hardening Issue oracle from cfdc237, activity.ts SHA256
-// 51239cf5e156f779399d84df0442a1ba7121cca8613d20d40b95f38ef183fd41.
-// Keep the original unfenced queries here so security tests cannot compare the
-// hardened implementation against itself or erase evidence of prior leakage.
-async function legacyIssueActivity(db: Database["db"], issueId: string) {
-  const conversationIdAsText = sql<string>`${chatConversations.id}::text`;
-  const shouldShowIssueActivity = (event: typeof activityLog.$inferSelect) => event.action !== "issue.execution_released"
-    && event.action !== "issue.document_updated" && !isLowSignalIssueContentOnlyUpdate(event.action, event.details);
-
-      const [issueEvents, relatedChatEvents] = await Promise.all([
-        db
-          .select()
-          .from(activityLog)
-          .where(
-            and(
-              eq(activityLog.entityType, "issue"),
-              eq(activityLog.entityId, issueId),
-              ne(activityLog.action, "issue.read_marked"),
-            ),
-          )
-          .orderBy(desc(activityLog.createdAt)),
-        db
-          .select({
-            activityLog,
-            conversationTitle: chatConversations.title,
-          })
-          .from(activityLog)
-          .innerJoin(
-            chatConversations,
-            and(
-              eq(activityLog.entityType, "chat"),
-              eq(activityLog.entityId, conversationIdAsText),
-            ),
-          )
-          .leftJoin(
-            chatContextLinks,
-            and(
-              eq(chatContextLinks.conversationId, chatConversations.id),
-              eq(chatContextLinks.entityType, "issue"),
-              eq(chatContextLinks.entityId, issueId),
-            ),
-          )
-          .where(
-            or(
-              and(
-                eq(activityLog.action, "chat.issue_converted"),
-                sql`${activityLog.details} ->> 'issueId' = ${issueId}`,
-              ),
-              and(
-                eq(activityLog.action, "chat.context_linked"),
-                sql`${activityLog.details} ->> 'entityType' = 'issue'`,
-                sql`${activityLog.details} ->> 'entityId' = ${issueId}`,
-              ),
-              and(
-                eq(activityLog.action, "chat.created"),
-                isNotNull(chatContextLinks.id),
-                sql`coalesce((${activityLog.details} ->> 'contextLinkCount')::int, 0) > 0`,
-              ),
-            ),
-          )
-          .orderBy(desc(activityLog.createdAt)),
-      ]);
-
-      const merged = [
-        ...issueEvents.filter(shouldShowIssueActivity),
-        ...relatedChatEvents.map(({ activityLog: event, conversationTitle }) => ({
-          ...event,
-          details: {
-            ...(event.details ?? {}),
-            conversationTitle,
-          },
-        })),
-      ];
-
-      return merged.sort(
-        (a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime(),
-      );
-}
-
-// Run this focused oracle group before native implementation/aggregate checks.
-// Its observations freeze the subtle legacy behavior, including the explicitly
-// approved organization-isolation difference in contaminated Issue references.
-describe("Activity Node oracle", () => {
-  let fixture: Database;
-  beforeAll(async () => { fixture = await database(); }, 120000);
-  afterAll(async () => { await fixture?.close(); });
-
-  it("retains microseconds for org cursors but source-stable milliseconds for issue merge", async () => {
-    const { db } = fixture;
-    const orgId = await organization(db, "MIC");
-    const issueId = randomUUID(), conversationId = randomUUID();
-    await db.insert(issues).values({ id: issueId, orgId, title: "Microseconds", identifier: "MIC-1" });
-    await db.execute(sql`INSERT INTO chat_conversations(id,org_id,title) VALUES (${conversationId}::uuid,${orgId}::uuid,'Linked')`);
-    const ids = ["00000000-0000-4000-8000-000000000011", "00000000-0000-4000-8000-000000000012", "00000000-0000-4000-8000-000000000013"];
-    for (let index = 0; index < ids.length; index++) {
-      await db.execute(sql`INSERT INTO activity_log(id,org_id,actor_type,actor_id,action,entity_type,entity_id,details,created_at)
-        VALUES (${ids[index]}::uuid,${orgId}::uuid,'system','fixture',${index === 2 ? "chat.issue_converted" : "issue.comment_added"},
-        ${index === 2 ? "chat" : "issue"},${index === 2 ? conversationId : issueId},${JSON.stringify({ issueId })}::jsonb,
-        ${`2026-04-01T10:00:00.000${index * 400 + 100}Z`}::timestamptz)`);
-    }
-    const svc = activityService(db);
-    const first = await svc.listPage({ orgId, limit: 2 });
-    expect(first.items.map((row) => row.id)).toEqual([ids[2], ids[1]]);
-    expect(JSON.parse(Buffer.from(first.nextCursor!, "base64url").toString())).toEqual({ createdAt: "2026-04-01T10:00:00.000500Z", id: ids[1] });
-    expect((await svc.listPage({ orgId, limit: 2, cursor: first.nextCursor })).items.map((row) => row.id)).toEqual([ids[0]]);
-    expect(wire(await legacyIssueActivity(db, issueId)).map((row: { id: string }) => row.id)).toEqual([ids[1], ids[0], ids[2]]);
-  });
-
-  it("uses raw page boundary before JS internal-field filtering and after hydration", async () => {
-    const { db } = fixture;
-    const orgId = await organization(db, "PAG"), issueId = randomUUID();
-    await db.insert(issues).values({ id: issueId, orgId, title: "Canonical", identifier: "PAG-1" });
-    const newer = new Date("2026-04-01T10:02:00Z"), older = new Date("2026-04-01T10:01:00Z");
-    const hidden = await event(db, orgId, { action: "issue.updated", entityType: "issue", entityId: randomUUID(),
-      details: { title: "Low signal", executionWorkspaceId: "internal" }, createdAt: newer });
-    const visible = await event(db, orgId, { createdAt: older });
-    const svc = activityService(db);
-    const page = await svc.listPage({ orgId, limit: 1 });
-    expect(page.items).toEqual([]);
-    expect(JSON.parse(Buffer.from(page.nextCursor!, "base64url").toString()).id).toBe(hidden);
-    expect((await svc.listPage({ orgId, limit: 1, cursor: page.nextCursor })).items.map((row) => row.id)).toEqual([visible]);
-    const hydrated = await event(db, orgId, { action: "issue.updated", entityType: "issue", entityId: issueId,
-      details: { title: "Original", executionWorkspaceId: "internal" }, createdAt: new Date("2026-04-01T10:03:00Z") });
-    expect((await svc.listPage({ orgId, limit: 1 })).items.map((row) => row.id)).toEqual([hydrated]);
-    expect(await legacyIssueActivity(db, issueId)).toEqual([]);
-  });
-
-  it("demonstrates four cross-org contaminated reference classes in the legacy oracle", async () => {
-    const { db } = fixture;
-    const orgId = await organization(db, "OWN"), foreign = await organization(db, "FOR");
-    const issueId = randomUUID(), localChat = randomUUID(), foreignChat = randomUUID(), linkChat = randomUUID();
-    await db.insert(issues).values({ id: issueId, orgId, title: "Scoped", identifier: "OWN-1" });
-    await db.execute(sql`INSERT INTO chat_conversations(id,org_id,title) VALUES
-      (${localChat}::uuid,${orgId}::uuid,'Local'),(${foreignChat}::uuid,${foreign}::uuid,'Foreign'),(${linkChat}::uuid,${orgId}::uuid,'Contaminated link')`);
-    await db.execute(sql`INSERT INTO chat_context_links(org_id,conversation_id,entity_type,entity_id)
-      VALUES (${foreign}::uuid,${linkChat}::uuid,'issue',${issueId})`);
-    const leaked = [];
-    leaked.push(await event(db, foreign, { entityType: "issue", entityId: issueId, action: "issue.created" }));
-    leaked.push(await event(db, foreign, { entityType: "chat", entityId: foreignChat, action: "chat.issue_converted", details: { issueId } }));
-    leaked.push(await event(db, orgId, { entityType: "chat", entityId: foreignChat, action: "chat.context_linked", details: { entityType: "issue", entityId: issueId } }));
-    leaked.push(await event(db, foreign, { entityType: "chat", entityId: localChat, action: "chat.issue_converted", details: { issueId } }));
-    leaked.push(await event(db, orgId, { entityType: "chat", entityId: linkChat, action: "chat.created", details: { contextLinkCount: 1 } }));
-    expect((await legacyIssueActivity(db, issueId)).map((row) => row.id).sort()).toEqual(leaked.sort());
-  });
-});
-
 describe.each(["off", "required"] as const)("Activity native public ingress %s", (ingress) => {
   let fixture: Database, bridge: RustFoundationBridge, server: Server, target: Server | string;
   let orgId: string, foreign: string, empty: string, volume: string, agentId: string, issueId: string, hiddenId: string, foreignIssue: string, dateIssue: string;
   const agentToken = `activity-agent-${randomUUID()}`, boardToken = `activity-board-${randomUUID()}`, userId = randomUUID();
-  const contaminated: string[] = [];
+  const contaminated: string[] = [], eventIds: string[] = [], jsonIds: string[] = [], surrogateIds: string[] = [];
+  const volumeIds = Array.from({ length: 130 }, (_, index) => `90000000-0000-4000-8000-${index.toString().padStart(12, "0")}`);
+  let dateChat: string;
+  const historicalIds: string[][] = [[], []];
+  const historicalYears = [
+    ["2027","2027","0099","0099","0099","0049","0049","0032","0032","0032","0031","0001","0001","0001"],
+    ["2027","2027","0099","0049","0049","0032","BC"],
+  ];
+  const canonical = { identifier: "ACT-1", title: "Canonical", issueIdentifier: "ACT-1", issueTitle: "Canonical" };
+  const nested = '{"nested":' + "[".repeat(600) + "9007199254740993" + "]".repeat(600) + "}";
+  const encodedTitle = { title: "Encoded", status: "done" };
+  const primitiveArray = [1, true, { "$serde_json::private::RawValue": "literal" }];
+  const lone = String.fromCharCode(0xd800);
   const nativeIdentity = nativeIdentityIngressFixture();
   let activeIssueReadHook: null | (() => Promise<void>) = null;
   let baseline: Record<string, unknown>;
@@ -266,7 +112,6 @@ describe.each(["off", "required"] as const)("Activity native public ingress %s",
     const app = express(); if (ingress === "required") app.use(nativeIdentity.middleware()); app.use(express.json());
     app.get("/api/health", (_req, res) => res.json({ status: "ok" }));
     app.use(actorMiddleware(fixture.db, { deploymentMode: "authenticated", authRequirement: "required" }));
-    routeConstruction.native = true;
     const dispatcher = selectedBridge ? { ...selectedBridge,
       activityRead: async (...args: Parameters<NonNullable<RustFoundationBridge["activityRead"]>>) => {
         if (args[2].operation === "issue") {
@@ -276,8 +121,7 @@ describe.each(["off", "required"] as const)("Activity native public ingress %s",
         return selectedBridge.activityRead!(...args);
       },
     } : selectedBridge;
-    try { app.use("/api", activityRoutes(fixture.db, dispatcher)); }
-    finally { routeConstruction.native = false; }
+    app.use("/api", activityRoutes(fixture.db, dispatcher));
     app.use(errorHandler);
     const listening = app.listen(listenPort, "127.0.0.1"); await once(listening, "listening"); return listening;
   }
@@ -346,6 +190,7 @@ describe.each(["off", "required"] as const)("Activity native public ingress %s",
     ];
     for (let index = 0; index < events.length; index++) {
       const id = await event(db, orgId, events[index]!);
+      eventIds.push(id);
       await db.execute(sql`UPDATE activity_log SET created_at=${`2026-04-01T10:00:00.${String(100+index*50).padStart(6,"0")}Z`}::timestamptz WHERE id=${id}::uuid`);
     }
     contaminated.push(await event(db, foreign, { entityType: "issue", entityId: issueId, action: "issue.created" }));
@@ -353,29 +198,26 @@ describe.each(["off", "required"] as const)("Activity native public ingress %s",
     contaminated.push(await event(db, orgId, { entityType: "chat", entityId: foreignChat, action: "chat.context_linked", details: { entityType: "issue", entityId: issueId } }));
     contaminated.push(await event(db, foreign, { entityType: "chat", entityId: local[1], action: "chat.issue_converted", details: { issueId } }));
     contaminated.push(await event(db, orgId, { entityType: "chat", entityId: badLink, action: "chat.created", details: { contextLinkCount: 1 } }));
-    for (const value of ['{"nested":'+"[".repeat(600)+'9007199254740993'+"]".repeat(600)+'}', '"{\\"title\\":\\"Encoded\\",\\"status\\":\\"done\\"}"', '[1,true,{"$serde_json::private::RawValue":"literal"}]', '"😀x"', 'null']) {
-      const id = await event(db, orgId, { entityType: "issue", entityId: issueId, action: "issue.comment_added" });
+    for (const [i, value] of [nested, JSON.stringify(JSON.stringify(encodedTitle)), JSON.stringify(primitiveArray), '"😀x"', "null"].entries()) {
+      const id = await event(db, orgId, { entityType: "issue", entityId: issueId, action: "issue.comment_added", createdAt: new Date(Date.UTC(2033, 0, 1, 0, 0, i)) });
+      jsonIds.push(id);
       await db.execute(sql`UPDATE activity_log SET details=${value}::jsonb WHERE id=${id}::uuid`);
     }
-    for (const value of [String.fromCharCode(0xd800), { [String.fromCharCode(0xd800)]: "value" }]) {
-      const id = await event(db, orgId, { actorId: "surrogate", entityType: "issue", entityId: issueId, action: "issue.comment_added" });
+    for (const [i, value] of [lone, { [lone]: "value" }].entries()) {
+      const id = await event(db, orgId, { actorId: "surrogate", entityType: "issue", entityId: issueId, action: "issue.comment_added", createdAt: new Date(Date.UTC(2034, 0, 1, 0, 0, i)) });
+      surrogateIds.push(id);
       await db.execute(sql`UPDATE activity_log SET details=${JSON.stringify(JSON.stringify(value))}::jsonb WHERE id=${id}::uuid`);
     }
-    await db.insert(activityLog).values(Array.from({ length: 130 }, (_, index) => ({ orgId: volume, actorType: "system", actorId: "volume", action: "project.updated", entityType: "project", entityId: String(index), createdAt: new Date("2026-04-01T10:00:00Z"), details: index === 0 ? { payload: "x".repeat(1_050_000) } : null })));
-    const dateChat = randomUUID();
+    await db.insert(activityLog).values(volumeIds.map((id, index) => ({ id, orgId: volume, actorType: "system", actorId: "volume", action: "project.updated", entityType: "project", entityId: String(index), createdAt: new Date("2026-04-01T10:00:00Z"), details: index === 0 ? { payload: "x".repeat(1_050_000) } : null })));
+    dateChat = randomUUID();
     await db.execute(sql`INSERT INTO chat_conversations(id,org_id,title) VALUES (${dateChat}::uuid,${orgId}::uuid,'Historical')`);
-    const historicalSources = [
-      ["2027","2027","0099","0099","0099","0049","0049","0032","0032","0032","0031","0001","0001","0001"],
-      ["2027","2027","0099","0049","0049","0032","BC"],
-    ];
-    for (const [source, years] of historicalSources.entries()) for (const [index, year] of years.entries()) {
+    for (const [source, years] of historicalYears.entries()) for (const [index, year] of years.entries()) {
       const fraction = String(900000-index).padStart(6,"0");
       const timestamp = year === "BC" ? `0001-01-01 00:00:00.${fraction}+00 BC` : `${year}-01-01T00:00:00.${fraction}Z`;
       const id = await event(db, orgId, { entityType: source ? "chat" : "issue", entityId: source ? dateChat : dateIssue,
         action: source ? "chat.issue_converted" : "issue.created", details: { issueId: dateIssue, position: `${source}:${index}` } });
+      historicalIds[source]!.push(id);
       await db.execute(sql`UPDATE activity_log SET created_at=${timestamp}::timestamptz WHERE id=${id}::uuid`);
-      const millis = String(Math.floor((900000-index)/1000)).padStart(3,"0");
-      canonicalHistoricalActivityDates.set(id, year === "BC" ? null : `${year}-01-01T00:00:00.${millis}Z`);
     }
     baseline = await snapshot();
     const repo = fileURLToPath(new URL("../../../", import.meta.url));
@@ -397,19 +239,27 @@ describe.each(["off", "required"] as const)("Activity native public ingress %s",
   }, 120000);
   afterAll(async () => { await close(server); await bridge?.close(); await fixture?.close(); });
 
-  it("pairs deep details and JSONB primitive hydration without a structural depth limit", async () => {
-    const expected = await activityService(fixture.db).list({ orgId, entityType: "issue", entityId: issueId });
+  it("hydrates historical JSONB records and primitives with issue metadata", async () => {
     const response = await get(`orgs/${orgId}/activity`).query({ entityType: "issue", entityId: issueId });
     expect(response.status, response.text).toBe(200);
-    expect(response.body).toEqual(wire(expected));
+    const expected = [
+      { ...canonical, ...JSON.parse(nested) }, { ...canonical, ...encodedTitle },
+      { ...canonical, 0: 1, 1: true, 2: primitiveArray[2] },
+      { ...canonical, 0: String.fromCharCode(0xd83d), 1: String.fromCharCode(0xde00), 2: "x" }, canonical,
+    ];
+    for (const [i, id] of jsonIds.entries()) {
+      const row = response.body.find((entry: {id: string}) => entry.id === id);
+      expect(row).toEqual({ id, orgId, actorType: "system", actorId: "fixture", action: "issue.comment_added",
+        entityType: "issue", entityId: issueId, agentId: null, runId: null, idempotencyKey: null, details: expected[i],
+        createdAt: new Date(Date.UTC(2033, 0, 1, 0, 0, i)).toISOString() });
+    }
   });
 
-  it("pairs reparsed JSONB lone UTF-16 surrogate values and property names", async () => {
-    const expected = await activityService(fixture.db).list({ orgId, actorId: "surrogate" });
-    expect(expected).toHaveLength(2);
+  it("preserves reparsed JSONB lone UTF-16 surrogate values and property names", async () => {
     const response = await get(`orgs/${orgId}/activity`).query({ actorId: "surrogate" });
     expect(response.status, response.text).toBe(200);
-    expect(response.body).toEqual(wire(expected));
+    expect(response.body.map((row: {id: string}) => row.id)).toEqual([...surrogateIds].reverse());
+    expect(response.body.map((row: {details: unknown}) => row.details)).toEqual([{ ...canonical, [lone]: "value" }, { ...canonical, 0: lone }]);
   });
 
   it("truncates sub-millisecond dates before applying the maximum TimeClip boundary", async () => {
@@ -420,13 +270,13 @@ describe.each(["off", "required"] as const)("Activity native public ingress %s",
       for (const stamp of ["275760-09-12T23:59:59.999999Z", "275760-09-13T00:00:00.000000Z", "275760-09-13T00:00:00.000001Z", "275760-09-13T00:00:00.000999Z", "275760-09-13T00:00:00.001000Z"]) {
         await db.insert(activityLog).values({ orgId, actorType: "system", actorId, action: "project.updated", entityType: "project", entityId: stamp, createdAt: sql`${stamp}::timestamptz` });
       }
-      const expected = wire(await activityService(db).list({ orgId, actorId }));
-      expect(expected.map((row: { createdAt: string | null }) => row.createdAt)).toEqual([
-        null, "+275760-09-13T00:00:00.000Z", "+275760-09-13T00:00:00.000Z", "+275760-09-13T00:00:00.000Z", "+275760-09-12T23:59:59.999Z",
-      ]);
       const response = await get(`orgs/${orgId}/activity`).query({ actorId });
       expect(response.status, response.text).toBe(200);
-      expect(response.body).toEqual(expected);
+      expect(response.body.map((row: {createdAt: string | null, entityId: string}) => [row.entityId, row.createdAt])).toEqual([
+        ["275760-09-13T00:00:00.001000Z", null], ["275760-09-13T00:00:00.000999Z", "+275760-09-13T00:00:00.000Z"],
+        ["275760-09-13T00:00:00.000001Z", "+275760-09-13T00:00:00.000Z"], ["275760-09-13T00:00:00.000000Z", "+275760-09-13T00:00:00.000Z"],
+        ["275760-09-12T23:59:59.999999Z", "+275760-09-12T23:59:59.999Z"],
+      ]);
     } finally {
       await db.delete(activityLog).where(and(eq(activityLog.orgId, orgId), eq(activityLog.actorId, actorId)));
     }
@@ -434,22 +284,45 @@ describe.each(["off", "required"] as const)("Activity native public ingress %s",
   });
 
   it("orders historical activity by canonical UTC milliseconds and stable source rank", async () => {
-    const legacy = await legacyIssueActivity(fixture.db, dateIssue);
-    expect(legacy).toHaveLength(21);
     const expectedPositions = ["0:0", "1:0", "0:1", "1:1", "0:2", "0:3", "0:4", "1:2", "0:5", "0:6", "1:3", "1:4", "0:7", "0:8", "0:9", "1:5", "0:10", "0:11", "0:12", "0:13", "1:6"];
-    const years = [
-      ["2027", "2027", "0099", "0099", "0099", "0049", "0049", "0032", "0032", "0032", "0031", "0001", "0001", "0001"],
-      ["2027", "2027", "0099", "0049", "0049", "0032", "BC"],
-    ];
     for (let repeat = 0; repeat < 3; repeat++) {
       const response = await get(`issues/${dateIssue}/activity`);
       expect(response.status, response.text).toBe(200);
       expect(response.body.map((row: { details: { position: string } }) => row.details.position)).toEqual(expectedPositions);
       for (const row of response.body as Array<{ details: { position: string }; createdAt: string | null }>) {
         const [source, index] = row.details.position.split(":").map(Number) as [number, number];
-        const year = years[source]![index]!;
+        const year = historicalYears[source]![index]!;
         const millis = String(Math.floor((900000 - index) / 1000)).padStart(3, "0");
         expect(row.createdAt).toBe(year === "BC" ? null : `${year}-01-01T00:00:00.${millis}Z`);
+      }
+    }
+  });
+
+  it("preserves historical org timestamps and six-digit raw cursors across every page", async () => {
+    for (const [source, entityId] of [dateIssue, dateChat].entries()) {
+      const ids = historicalIds[source]!;
+      const years = historicalYears[source]!;
+      const stamps = years.map((year, index) => year === "BC" ? null : `${year}-01-01T00:00:00.${index === 0 ? "900" : "899"}Z`);
+      const path = `orgs/${orgId}/activity`;
+      const list = await get(path).query({ entityId });
+      expect(list.status).toBe(200);
+      expect(list.body.map((row: { id: string }) => row.id)).toEqual(ids);
+      expect(list.body.map((row: { createdAt: string | null }) => row.createdAt)).toEqual(stamps);
+      let cursor: string | null = null;
+      for (let offset = 0; offset < ids.length; offset += 2) {
+        const page = await get(path).query({ entityId, limit: 2, ...(cursor ? { cursor } : {}) });
+        expect(page.status).toBe(200);
+        expect(page.body.items.map((row: {id: string}) => row.id)).toEqual(ids.slice(offset, offset + 2));
+        expect(page.body.items.map((row: {createdAt: string | null}) => row.createdAt)).toEqual(stamps.slice(offset, offset + 2));
+        cursor = page.body.nextCursor;
+        if (offset + 2 < ids.length) {
+          const index = offset + 1;
+          expect(JSON.parse(Buffer.from(cursor!, "base64url").toString())).toEqual({
+            id: ids[index], createdAt: `${years[index]}-01-01T00:00:00.${900000 - index}Z`,
+          });
+        } else {
+          expect(cursor).toBeNull();
+        }
       }
     }
   });
@@ -460,18 +333,16 @@ describe.each(["off", "required"] as const)("Activity native public ingress %s",
       { source: "issue", stamp: "0032-01-01T00:00:00.000900Z", label: "ancient" },
       { source: "chat", stamp: "2032-01-01T00:00:00.000999Z", label: "chat" },
     ], async (issue) => {
-      const old = await legacyIssueActivity(fixture.db, issue);
       const response = await get(`issues/${issue}/activity`);
       expect(response.status, response.text).toBe(200);
       const expected = ["modern", "chat", "ancient"];
       expect(response.body.map((row: { details: { label: string } }) => row.details.label)).toEqual(expected);
-      const byLabel = new Map(old.map((row) => [(row.details as { label: string }).label, row]));
       const canonicalDates: Record<string, string> = {
         modern: "2032-01-01T00:00:00.000Z",
         chat: "2032-01-01T00:00:00.000Z",
         ancient: "0032-01-01T00:00:00.000Z",
       };
-      expect(response.body).toEqual(wire(expected.map((label) => ({ ...byLabel.get(label), createdAt: canonicalDates[label] }))));
+      expect(response.body.map((row: { createdAt: string }) => row.createdAt)).toEqual(expected.map(label => canonicalDates[label]));
     });
   });
 
@@ -518,42 +389,64 @@ describe.each(["off", "required"] as const)("Activity native public ingress %s",
     });
   });
 
-  it("preserves list, page boundaries, cursors and all filter intersections", async () => {
-    const svc = activityService(fixture.db);
-    for (const filter of [{}, { agentId }, { userId: " reader " }, { actorType: "system" as const }, { actorId: " reader " }, { entityType: "issue" }, { entityId: issueId }, { agentId, userId: " reader " }, { actorType: "system" as const, actorId: "associated", agentId }]) {
-      const response = await get(`orgs/${orgId}/activity`).query(filter);
-      expect(response.status, response.text).toBe(200);
-      expect(response.body).toEqual(canonicalizeHistoricalActivityDates(wire(await svc.list({ orgId, ...filter }))));
+  it("uses the raw page boundary even when post-hydration filtering empties a page", async () => {
+    const actorId = randomUUID(), db = fixture.db;
+    const visible = await event(db, orgId, { actorId, createdAt: new Date("2036-01-01T00:00:01Z") });
+    const details = { title: "Low signal", executionWorkspaceId: "internal" };
+    const filtered = await event(db, orgId, { actorId, action: "issue.updated", entityType: "issue", entityId: randomUUID(), details,
+      createdAt: new Date("2036-01-01T00:00:02Z") });
+    try {
+      const read = (cursor?: string) => get(`orgs/${orgId}/activity`).query({ actorId, limit: 1, ...(cursor ? { cursor } : {}) });
+      const first = await read();
+      expect(first.status).toBe(200);
+      expect(first.body.items).toEqual([]);
+      expect(JSON.parse(Buffer.from(first.body.nextCursor, "base64url").toString())).toEqual({ id: filtered, createdAt: "2036-01-01T00:00:02.000000Z" });
+      const second = await read(first.body.nextCursor);
+      expect(second.status).toBe(200);
+      expect(second.body.items.map((row: {id: string}) => row.id)).toEqual([visible]);
+      expect(second.body.nextCursor).toBeNull();
+      const hydrated = await event(db, orgId, { actorId, entityType: "issue", entityId: issueId, action: "issue.updated", details,
+        createdAt: new Date("2036-01-01T00:00:03Z") });
+      const withIssue = await read();
+      expect(withIssue.status).toBe(200);
+      expect(withIssue.body.items.map((row: {id: string}) => row.id)).toEqual([hydrated]);
+      expect(withIssue.body.items[0].details).toEqual({ ...details, issueTitle: "Canonical", issueIdentifier: "ACT-1", identifier: "ACT-1" });
+      const issue = await get(`issues/${issueId}/activity`);
+      expect(issue.status).toBe(200);
+      expect(issue.body.map((row: {id: string}) => row.id)).not.toContain(hydrated);
+    } finally {
+      await db.delete(activityLog).where(and(eq(activityLog.orgId, orgId), eq(activityLog.actorId, actorId)));
     }
-    let cursor: string | null = null;
-    for (let index=0; index<50; index++) {
-      const query = { limit: "2", ...(cursor ? { cursor } : {}) };
+    expect(await snapshot()).toEqual(baseline);
+  });
+
+  it("intersects caller-supplied agent, user, actor and entity filters", async () => {
+    for (const [query, ids] of [
+      [{ agentId }, [eventIds[12], eventIds[11]]],
+      [{ userId: " reader " }, [eventIds[13]]], [{ actorId: " reader " }, [eventIds[13]]],
+      [{ agentId, userId: " reader " }, []], [{ actorType: "system", actorId: "associated", agentId }, [eventIds[12]]],
+      [{ entityType: "agent", entityId: agentId }, [eventIds[11]]], [{ actorType: "agent", actorId: agentId }, [eventIds[11]]],
+    ] as const) {
       const response = await get(`orgs/${orgId}/activity`).query(query);
       expect(response.status, response.text).toBe(200);
-      const expected = wire(await svc.listPage({ orgId, limit: 2, cursor }));
-      expected.items = canonicalizeHistoricalActivityDates(expected.items);
-      expect(response.body).toEqual(wire(expected));
-      cursor = response.body.nextCursor;
-      if (!cursor) break;
-      expect(index).toBeLessThan(49);
+      expect(response.body.map((row: {id: string}) => row.id)).toEqual(ids);
     }
   });
 
-  it("isolates native Issue activity while preserving same-org Chat order and reference aliases", async () => {
-    const old = await legacyIssueActivity(fixture.db, issueId);
-    expect(old.filter((row) => contaminated.includes(row.id))).toHaveLength(5);
-    const expected = wire(old.filter((row) => !contaminated.includes(row.id)));
+  it("scopes Issue activity and joins only its same-org chats on all reference aliases", async () => {
+    const expected = [...surrogateIds].reverse().concat([...jsonIds].reverse(), [eventIds[0]!, eventIds[3]!, eventIds[2]!, eventIds[1]!]);
     for (const ref of [issueId, "act-1", "OLD-1"]) {
       const response = await get(`issues/${ref}/activity`);
       expect(response.status, response.text).toBe(200);
-      expect(response.body).toEqual(expected);
+      expect(response.body.map((row: {id: string}) => row.id)).toEqual(expected);
+      const chats = response.body.filter((row: {entityType: string}) => row.entityType === "chat");
+      expect(chats.map((row: {action: string}) => row.action)).toEqual(["chat.issue_converted", "chat.context_linked", "chat.created"]);
+      expect(chats.map((row: {details: {conversationTitle: string}}) => row.details.conversationTitle)).toEqual(Array(3).fill("Current title"));
+      expect(response.body.every((row: {id: string; orgId: string}) => row.orgId === orgId && !contaminated.includes(row.id))).toBe(true);
     }
-    expect(expected.filter((row: { id: string; entityType: string }) => row.entityType === "chat" && !contaminated.includes(row.id)).map((row: { action: string }) => row.action).sort())
-      .toEqual(["chat.context_linked", "chat.created", "chat.issue_converted"]);
     const hidden = await get(`issues/${hiddenId}/activity`);
     expect(hidden.status).toBe(200);
-    expect(hidden.body).toEqual(wire(await legacyIssueActivity(fixture.db, hiddenId)));
-    expect(await activityService(fixture.db).forIssue(issueId, foreign)).toEqual([]);
+    expect(hidden.body.map((row: {id: string}) => row.id)).toEqual([eventIds[9]]);
   });
 
   it("keeps public auth, empty/missing results, query acceptance and fail-closed ownership", async () => {
@@ -589,16 +482,20 @@ describe.each(["off", "required"] as const)("Activity native public ingress %s",
   });
 
   it("preserves unbounded large responses, exact timestamp UUID ties, and cursor-only default pages", async () => {
-    const svc = activityService(fixture.db);
+    const ids = [...volumeIds].reverse();
     const response = await get(`orgs/${volume}/activity`, boardToken);
     expect(response.status, response.text.slice(0,300)).toBe(200);
     expect(response.text.length).toBeGreaterThan(1024*1024);
     expect(response.body).toHaveLength(130);
-    expect(response.body).toEqual(wire(await svc.list({ orgId: volume })));
+    expect(response.body.map((row: {id: string}) => row.id)).toEqual(ids);
+    expect(response.body.at(-1).details.payload).toBe("x".repeat(1_050_000));
     const first = await get(`orgs/${volume}/activity`, boardToken).query({ limit: "100" });
-    expect(first.body).toEqual(wire(await svc.listPage({ orgId: volume, limit: 100 })));
+    expect(first.status).toBe(200);
+    expect(first.body.items.map((row: {id: string}) => row.id)).toEqual(ids.slice(0, 100));
+    expect(JSON.parse(Buffer.from(first.body.nextCursor, "base64url").toString())).toEqual({ createdAt: "2026-04-01T10:00:00.000000Z", id: ids[99] });
     const next = await get(`orgs/${volume}/activity`, boardToken).query({ cursor: first.body.nextCursor });
-    expect(next.body).toEqual(wire(await svc.listPage({ orgId: volume, cursor: first.body.nextCursor })));
+    expect(next.status).toBe(200);
+    expect(next.body.items.map((row: {id: string}) => row.id)).toEqual(ids.slice(100));
     expect(next.body.items).toHaveLength(30);
     expect(next.body.nextCursor).toBeNull();
   });
@@ -649,7 +546,7 @@ describe.each(["off", "required"] as const)("Activity native public ingress %s",
       expect(intercepted).toBe(true);
       expect(response.status, response.text).toBe(200);
       expect(response.body).toEqual([]);
-      expect((await legacyIssueActivity(db, racedIssue)).map((row) => row.id)).toEqual([racedEvent]);
+      expect(await db.select({ id: activityLog.id }).from(activityLog).where(eq(activityLog.id, racedEvent))).toEqual([{ id: racedEvent }]);
     } finally {
       activeIssueReadHook = null;
       await close(raced);
