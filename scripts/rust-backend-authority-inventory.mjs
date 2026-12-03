@@ -28,6 +28,9 @@ const DATABASE_RECEIVER = /^(?:db|tx|database|dbOrTx|txDb|identityDb|transaction
 const MANAGED_MCP_LEGACY_MOUNT = "managedMcpConnectionRoutes(db, { deploymentMode: opts.deploymentMode, serverPort: opts.serverPort, authPublicBaseUrl: opts.authPublicBaseUrl, allowlists: opts.mcpDeploymentAllowlists ?? { httpOrigins: [], stdioCommands: [], stdioWorkingDirectories: [], stdioEnvironmentNames: [], }, hostEnv: opts.mcpHostEnv ?? process.env, })";
 const MANAGED_MCP_NATIVE_RUNTIME_MOUNT = "managedMcpConnectionRoutes(db, { nativeRuntime: Boolean(opts.rustPublicIngress?.identityAuth), deploymentMode: opts.deploymentMode, serverPort: opts.serverPort, authPublicBaseUrl: opts.authPublicBaseUrl, allowlists: opts.mcpDeploymentAllowlists ?? { httpOrigins: [], stdioCommands: [], stdioWorkingDirectories: [], stdioEnvironmentNames: [], }, hostEnv: opts.mcpHostEnv ?? process.env, })";
 const MANAGED_MCP_NATIVE_RUNTIME_CALLER_SHA256 = "fd67c7bdbb39f6e77c8d290c36de5354ff765f003e337566e3978b40da779443";
+const LEGACY_ASSET_MOUNT = "assetRoutes(db, opts.storageService)";
+const ASSET_CONTENT_MOUNT = "assetRoutes(db, opts.storageService, rustFoundationBridge)";
+const ASSET_CONTENT_ROUTER_CALLER_SHA256 = "b117fa99accf2e737ba75543e87bac79e424eb056015727963e1807a9853d376";
 const TRUSTED_TRANSPORT_ADMISSIONS = Object.freeze({
   "rust-native-session-proof-v1": Object.freeze({
     id: "rust-native-session-proof-v1",
@@ -49,21 +52,21 @@ const TRUSTED_TRANSPORT_ADMISSIONS = Object.freeze({
     admission_label: "native identity proof",
     source_path: "server/src/bootstrap/create-http-app.ts",
     source_sha256: "ed30faf4b741ee06323d27d6c60d1189ab912961902c2d20f2819dfaaef214d9",
-    // This second exact source is a reviewed candidate variant, not a general
-    // exception. It admits only the private negative fence for the three Rust
-    // email-auth paths and only before the legacy Better Auth wildcard.
+    // Keep the private email-auth fence under the same checks when the caller
+    // also passes native asset storage configuration to the bridge.
     conditional_source_variants: Object.freeze([
-      Object.freeze({
-        source_sha256: "06ab8d223e65b879ea8d8d8b224f0880ef059b0377f285d3e68c369cf6981afb",
-        additional_mounts: Object.freeze([
-          Object.freeze({
-            expression: '(req, res, next) => { if (isNativeEmailAuthRequest(req.method, req.originalUrl)) { res.status(404).json({ error: "API route not found" }); return; } next(); }',
-            guard: "opts.rustPublicIngress",
-            order_before: 'app.all("/api/auth/*authPath", opts.betterAuthHandler)',
-          }),
-        ]),
-      }),
-    ]),
+      "06ab8d223e65b879ea8d8d8b224f0880ef059b0377f285d3e68c369cf6981afb",
+      "170e2fe8a922e1ae215366ca8919a8b0ebe2a7024e16dc2c2d00db5740997623",
+    ].map((source_sha256) => Object.freeze({
+      source_sha256,
+      additional_mounts: Object.freeze([
+        Object.freeze({
+          expression: '(req, res, next) => { if (isNativeEmailAuthRequest(req.method, req.originalUrl)) { res.status(404).json({ error: "API route not found" }); return; } next(); }',
+          guard: "opts.rustPublicIngress",
+          order_before: 'app.all("/api/auth/*authPath", opts.betterAuthHandler)',
+        }),
+      ]),
+    }))),
     // The pinned caller also narrows an EXISTING actor mount to required auth.
     // This is an exact replacement, never permission to add another actor owner.
     existing_mount_replacement: Object.freeze({
@@ -126,11 +129,44 @@ const TRUSTED_TRANSPORT_ADMISSIONS = Object.freeze({
     mount_guard: "Boolean(opts.rustPublicIngress)",
     order_after: "asset_routes",
     order_before: "app_builder_routes",
-    order_after_expression: "assetRoutes(db, opts.storageService)",
+    order_after_expression: LEGACY_ASSET_MOUNT,
+    conditional_source_variants: Object.freeze([
+      Object.freeze({
+        source_sha256: ASSET_CONTENT_ROUTER_CALLER_SHA256,
+        order_after_expression: ASSET_CONTENT_MOUNT,
+        additional_mounts: Object.freeze([]),
+      }),
+    ]),
     order_before_expression: "appBuilderRoutes(db, { onAppChanged: (orgId) => pluginProjectionService.syncLocalApps(orgId), })",
     order_after_call: true,
     order_before_call: true,
     rust_proof_owner: "native/crates/server-foundation/src/public_ingress/project_reads.rs",
+  }),
+  "rust-native-asset-content-router-v1": Object.freeze({
+    id: "rust-native-asset-content-router-v1",
+    admission_label: "native Asset content router adapter",
+    validation_kind: "compatibility_mount",
+    source_path: "server/src/bootstrap/register-api-routes.ts",
+    source_sha256: ASSET_CONTENT_ROUTER_CALLER_SHA256,
+    receiver: "api",
+    factory_path: "server/src/routes/assets.ts",
+    factory_import: "../routes/assets.js",
+    factory_export: "assetRoutes",
+    factory_sha256: "90fc8a49ac59dfe3d49131420bd1cd2617e6924969ab0a01921280fdef48d58d",
+    mount_expression: ASSET_CONTENT_MOUNT,
+    mount_guard: "rustFoundationBridge",
+    order_after: "managed_mcp_agent_binding_routes",
+    order_before: "project_routes",
+    order_after_expression: "managedMcpAgentBindingRoutes(db)",
+    order_before_expression: "projectRoutes(db, rustFoundationBridge, { nativeProjectReads: Boolean(opts.rustPublicIngress), })",
+    order_after_call: true,
+    order_before_call: true,
+    existing_mount_replacement: Object.freeze({
+      label: "existing Asset router mount",
+      before: LEGACY_ASSET_MOUNT,
+      after: ASSET_CONTENT_MOUNT,
+    }),
+    rust_proof_owner: "native/crates/server-foundation/src/asset_content.rs",
   }),
   "rust-native-managed-mcp-runtime-fence-v1": Object.freeze({
     id: "rust-native-managed-mcp-runtime-fence-v1",
