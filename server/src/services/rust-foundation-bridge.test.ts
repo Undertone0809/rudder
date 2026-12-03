@@ -62,6 +62,7 @@ vi.mock("node:url", async (importOriginal) => {
 });
 
 type FixtureMode = "invalid" | "not-ready" | "ready" | "ignore-term" | "public-ready" | "public-local-account" | "delayed"
+  | "old-private" | "old-public"
   | "stream-missing-terminal" | "stream-bad-checksum" | "stream-transport-error"
   | "stream-invalid-json" | "stream-invalid-frame" | "stream-invalid-utf8"
   | "stream-wrong-content-type" | "stream-count-mismatch";
@@ -119,7 +120,7 @@ if (mode === "invalid") {
       res.end(mode === "not-ready" ? "not ready" : "ready");
       return;
     }
-    if (req.url === "/internal/run-workspace-ordinary-update" || req.url === "/internal/agent-core" || req.url?.includes("/goal-reads") || req.url?.includes("/workspace/backup-reads") || req.url?.includes("/cost-reads") || req.url?.includes("/project-reads") || req.url?.includes("/members") || req.url?.includes("/workspace/backups") || req.url?.includes("/branding") || req.url?.includes("/goal-set") || req.url?.includes("/resources/") || req.method === "DELETE" || (req.method === "POST" && req.url?.endsWith("/projects"))) {
+    if (req.url === "/internal/run-workspace-ordinary-update" || req.url === "/internal/agent-core" || req.url?.includes("/goal-reads") || req.url?.includes("/workspace/backup-reads") || req.url?.includes("/cost-reads") || req.url?.includes("/project-reads") || req.url?.includes("/members") || req.url?.includes("/workspace/backups") || req.url?.includes("/branding") || req.url?.includes("/goal-set") || req.url?.includes("/resources/") || req.url?.endsWith("/activity-create") || req.method === "DELETE" || (req.method === "POST" && req.url?.endsWith("/projects"))) {
       const chunks = [];
       req.on("data", (chunk) => chunks.push(chunk));
       req.on("end", () => {
@@ -184,9 +185,10 @@ if (mode === "invalid") {
       boundAddr: "127.0.0.1:" + address.port,
       publicListener: false,
       productWriteAuthority: false,
+      ...(mode.startsWith("old-") ? {} : { privateMutationAuthorities: ["activity_create"] }),
     };
     const emit = () => process.stdout.write(JSON.stringify(receipt) + "\\n");
-    if (mode === "public-ready" || mode === "public-local-account") {
+    if (mode === "public-ready" || mode === "public-local-account" || mode === "old-public") {
       publicServer = http.createServer((req, res) => res.end("ready"));
       publicServer.listen(0, "127.0.0.1", () => {
         receipt.publicIngress = { boundAddr: "127.0.0.1:" + publicServer.address().port, publicListener: true };
@@ -554,6 +556,33 @@ describe("rust foundation bridge lifecycle", () => {
       budgetMonthlyCents: 0,
       permissions: { canCreateAgents: true, canManageSkills: true },
     }))).resolves.toMatchObject({ status: 201 });
+  });
+
+  it("waits for an admitted Activity insert beyond the general bridge deadline", async () => {
+    const fixture = await createFixture("delayed");
+    const bridge = createBridge(fixture, { requestTimeoutMs: 25 });
+    const actor = { type: "board", source: "session", userId: "fixture-user", sessionId: "fixture-session" } as const;
+    const input = { credential: { kind: "session" } as const, event: { actorId: "fixture", action: "project.updated" } };
+    const response = await bridge.activityCreate!(actor, "fixture-org", input);
+    expect(response.status).toBe(201);
+    const captured = await fixture.readRequest();
+    expect(captured.url).toBe("/internal/orgs/fixture-org/activity-create");
+    expect(JSON.parse(captured.body)).toEqual(input);
+    expectEnvelopeSignedWith(captured, {
+      actor, organizationId: "fixture-org", method: "POST", path: captured.url,
+      action: "activity.create", body: Buffer.from(captured.body),
+    }, "bridge-test-secret");
+  });
+
+  it.each(["old-private", "old-public"] as const)("rejects a stale %s Foundation before Activity can write", async (mode) => {
+    const fixture = await createFixture(mode);
+    const bridge = createBridge(fixture, mode === "old-public" ? { publicIngress: {
+      listenAddr: "127.0.0.1:0", nodeUpstream: "http://127.0.0.1:3100", authorizationKey: "public-activity-fixture-key-32-bytes",
+    } } : {});
+    await expect(bridge.start()).rejects.toMatchObject({ code: "startup_failed", message: "Rust Activity write authority was not confirmed" });
+    expect(bridge.publicIngressBaseUrl).toBeNull();
+    await expect(fixture.readRequest()).rejects.toMatchObject({ code: "ENOENT" });
+    await waitForProcessExit(await fixture.readPid());
   });
 
   it("owns an explicitly requested public listener and clears its identity on shutdown", async () => {

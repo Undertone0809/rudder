@@ -67,6 +67,11 @@ export type RustFoundationResponse = {
   body: Buffer;
 };
 
+export type RustActivityCreateCredential =
+  | { kind: "bearerKey"; tokenHash: string }
+  | { kind: "session" }
+  | { kind: "localImplicit" };
+
 export interface RustFoundationBridge {
   runtimeBinding?(actor: RustFoundationActor, orgId: string, input: RuntimeBindingInput): Promise<RustFoundationResponse>;
   nativeChatTranscript?(actor: RustFoundationActor, orgId: string, input: NativeChatTranscriptInput): Promise<RustFoundationResponse>;
@@ -80,6 +85,10 @@ export interface RustFoundationBridge {
   overviewRead?(actor: RustFoundationActor, orgId: string, input: OverviewReadInput): Promise<RustFoundationResponse>;
   runWorkspaceRead?(actor: RustFoundationActor, orgId: string, input: RunWorkspaceReadInput): Promise<RustFoundationResponse>;
   activityRead?(actor: RustFoundationActor, orgId: string, input: ActivityReadInput): Promise<RustFoundationResponse>;
+  activityCreate?(actor: RustFoundationActor, orgId: string, input: {
+    credential: RustActivityCreateCredential;
+    event: unknown;
+  }): Promise<RustFoundationResponse>;
   runWorkspaceOrdinaryUpdate?(actor: RustFoundationActor, input: Record<string, unknown>): Promise<RustFoundationResponse>;
   agentCore?(actor: RustFoundationActor, input: Record<string, unknown>): Promise<RustFoundationResponse>;
   agentInstructions?(actor: RustFoundationActor, input: Record<string, unknown>): Promise<RustFoundationResponse>;
@@ -191,6 +200,7 @@ type StartupReceipt = {
   boundAddr?: unknown;
   publicListener?: unknown;
   productWriteAuthority?: unknown;
+  privateMutationAuthorities?: unknown;
   publicIngress?: {
     boundAddr?: unknown;
     publicListener?: unknown;
@@ -538,6 +548,9 @@ export function createRustFoundationBridge(options: RustFoundationBridgeOptions)
       if (!boundAddr || !isLoopbackBoundAddress(boundAddr) || receipt.publicListener === true || receipt.productWriteAuthority === true) {
         throw new RustFoundationBridgeError("startup_failed", "Rust foundation startup receipt violated the private bridge contract");
       }
+      if (!Array.isArray(receipt.privateMutationAuthorities) || !receipt.privateMutationAuthorities.includes("activity_create")) {
+        throw new RustFoundationBridgeError("startup_failed", "Rust Activity write authority was not confirmed");
+      }
       baseUrl = `http://${boundAddr}`;
       if (options.publicIngress) {
         const publicAddr = receipt.publicIngress?.boundAddr;
@@ -798,6 +811,25 @@ export function createRustFoundationBridge(options: RustFoundationBridgeOptions)
       await ensureStarted();
       if (!baseUrl) throw new RustFoundationBridgeError("request_failed", "Rust foundation bridge is not running");
       return requestActivityRead(baseUrl, actorEnvelopeKey, requestTimeoutMs, actor, orgId, input);
+    },
+    async activityCreate(actor, orgId, input) {
+      await ensureStarted();
+      if (!baseUrl) throw new RustFoundationBridgeError("request_failed", "Rust foundation bridge is not running");
+      const requestPath = `/internal/orgs/${encodeURIComponent(orgId)}/activity-create`;
+      const method = "POST";
+      const body = Buffer.from(JSON.stringify(input), "utf8");
+      const requestId = randomUUID();
+      const envelope = createRustActorEnvelope({ actor, organizationId: orgId, method, path: requestPath,
+        action: "activity.create", body, secret: actorEnvelopeKey, requestId });
+      const response = await fetch(`${baseUrl}${requestPath}`, {
+        method,
+        body: body as unknown as BodyInit,
+        headers: { "content-type": "application/json", "x-rudder-actor-envelope": JSON.stringify(envelope), "x-rudder-request-id": requestId },
+        // An admitted insert may commit while waiting for a response. Keep
+        // waiting for its outcome instead of inviting a duplicate retry.
+      });
+      return { status: response.status, contentType: response.headers.get("content-type") ?? "application/json",
+        body: Buffer.from(await response.arrayBuffer()) };
     },
     async runWorkspaceOrdinaryUpdate(actor, input) {
       await ensureStarted();
