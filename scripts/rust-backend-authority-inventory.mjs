@@ -6,6 +6,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { isDeepStrictEqual } from "node:util";
 
 const SCRIPT_DIR = path.dirname(fileURLToPath(import.meta.url));
 const DEFAULT_ROOT = path.resolve(SCRIPT_DIR, "..");
@@ -2824,8 +2825,15 @@ function compareInventoriesWithPolicy(baseInventory, headInventory, baseContents
     failures.push(`new unclassified Node surface blocks the ratchet: ${entry.type} at ${entry.source}:${entry.line ?? "?"}`);
   }
 
+  const baseRecords = Array.isArray(baseInventory.reviewed_node_changes) ? baseInventory.reviewed_node_changes : [];
   for (const record of records.values()) {
-    if (!consumedRecords.has(record.path)) failures.push(`stale or unrelated reviewed_node_changes record: ${record.path}`);
+    if (consumedRecords.has(record.path)) continue;
+    const inherited = baseRecords.filter((entry) => entry?.path === record.path);
+    const before = baseContents.get(record.path);
+    const after = headContents.get(record.path);
+    if (inherited.length === 1 && isDeepStrictEqual(inherited[0], record) && before && after
+      && before.sha256 === record.head_sha256 && after.sha256 === record.head_sha256) continue;
+    failures.push(`stale or unrelated reviewed_node_changes record: ${record.path}`);
   }
   const migrations = compareMigrationManifests(baseInventory, headInventory, baseContents, headContents);
   failures.push(...migrations.failures);
@@ -2884,6 +2892,14 @@ function inventoryTreeAtRef(rootPath, compareRef, paths) {
   }
 }
 
+function nodeReviewsAtRef(rootPath, compareRef, inventoryPath) {
+  const relativePath = path.relative(rootPath, inventoryPath).split(path.sep).join("/");
+  if (!relativePath || relativePath === ".." || relativePath.startsWith("../") || path.isAbsolute(relativePath)) return [];
+  const tracked = git(rootPath, ["ls-tree", "--name-only", "-z", compareRef, "--", `:(literal)${relativePath}`]);
+  if (tracked !== `${relativePath}\0`) return [];
+  return JSON.parse(git(rootPath, ["show", `${compareRef}:${relativePath}`])).reviewed_node_changes ?? [];
+}
+
 function parseArgs(argv) {
   const args = [...argv];
   const command = args.shift() ?? "check";
@@ -2936,7 +2952,10 @@ function main(argv = process.argv.slice(2)) {
   if (!options.compareRef) throw new Error(`compare requires --compare-ref REF\n${usage()}`);
   const basePaths = baseTrackedPaths(options.root, options.compareRef);
   const baseTree = inventoryTreeAtRef(options.root, options.compareRef, basePaths);
-  const baseInventory = baseTree.inventory;
+  const baseInventory = {
+    ...baseTree.inventory,
+    reviewed_node_changes: nodeReviewsAtRef(options.root, options.compareRef, options.inventoryPath),
+  };
   const baseContents = baseTree.contents;
   const headContents = inventoryContentsFromRoot(options.root, current);
   const comparison = compareInventories(baseInventory, current, baseContents, headContents);

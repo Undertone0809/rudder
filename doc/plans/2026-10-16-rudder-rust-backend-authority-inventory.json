@@ -58290,34 +58290,7 @@
     "excluded_retained_electron_shell_source_files": 116,
     "reason": "Unknown/unclassified Node surfaces or any remaining backend Node source block a full Rust-backend completion claim. Electron shell source is inventoried as an explicit retained exception. Structural inventory is not semantic acceptance."
   },
-  "reviewed_node_changes": [
-    {
-      "path": "server/src/services/activity.ts",
-      "change_kind": "modified_node_compatibility",
-      "node_role": "compatibility_adapter",
-      "base_sha256": "950d423e475aa8a24988b4a511609124e04ff962be6ed0acd964fbbf76087cd7",
-      "head_sha256": "31b329c9d5aff11488bb314d638afeaed9c164946ca3868ef4c5cb324f538cc6",
-      "rust_authority": "native/crates/d1-persistence/src/activity_reads.rs owns organization unpaged/paged and Issue activity reads, via the signed private bridge in off and direct public Foundation in required.",
-      "compatibility_boundary": "Remove only unused Node list/listPage/forIssue and their exclusive type/helpers. Retain Node create, issuesForRun and runsForIssue including both perf:workflows calls, and ActivityFilters for the bridge.",
-      "retirement_criterion": "Retire remaining Node operations when their supported direct callers and workloads have verified replacements.",
-      "reviewer": "/root/ledger_review",
-      "review_reference": "Activity lists retirement source-stage review 2026-12-03, commit 4f0173f3ad6beaaece39b67901e5256b776d4791.",
-      "review_status": "reviewed"
-    },
-    {
-      "path": "server/src/services/operator-event-visibility.ts",
-      "change_kind": "modified_node_compatibility",
-      "node_role": "compatibility_adapter",
-      "base_sha256": "d6aca28c5a790788f41f829d84b3fe74584371bb0bc55cf6f6d0c71e08ae4b0b",
-      "head_sha256": "44b7197f3e1f77f52996fe796ea88f2bbffeab89fe5cb9d7e33d829e90d78a0b",
-      "rust_authority": "activity_reads.rs owns visibility filtering for the retired organization and Issue reads.",
-      "compatibility_boundary": "Only the uncalled activity-reader predicate is removed. The event constant remains for Node Run Intelligence and runtime-kernel heartbeat consumers.",
-      "retirement_criterion": "Retire the remaining constant when its current Node consumers use verified replacement ownership.",
-      "reviewer": "/root/ledger_review",
-      "review_reference": "Activity lists retirement source-stage review 2026-12-03, commit 4f0173f3ad6beaaece39b67901e5256b776d4791.",
-      "review_status": "reviewed"
-    }
-  ],
+  "reviewed_node_changes": [],
   "reviewed_legacy_fence_changes": [],
   "reviewed_transport_admissions": [
     {
