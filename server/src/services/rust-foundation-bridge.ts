@@ -44,6 +44,7 @@ import { requestRunWorkspaceRead, type RunWorkspaceReadInput } from "./run-works
 import { requestRuntimeBinding, type RuntimeBindingInput } from "./runtime-binding-bridge.js";
 import {
   createFoundationChildEnvironment,
+  selectsNativeExecution,
   type RustPublicIngressOptions,
 } from "./rust-public-ingress-config.js";
 
@@ -102,6 +103,7 @@ export interface RustFoundationBridge {
   readonly projectGoalSetMode: RustFoundationMode;
   readonly requiresStartup: boolean;
   readonly publicIngressEnabled?: boolean;
+  readonly publicExecutionEnabled?: boolean;
   readonly publicIngressBaseUrl?: string | null;
   readonly nativeChatHostEnabled?: boolean;
   waitForPublicIngressReady?(): Promise<void>;
@@ -752,6 +754,7 @@ export function createRustFoundationBridge(options: RustFoundationBridgeOptions)
     projectGoalSetMode,
     requiresStartup,
     publicIngressEnabled: Boolean(options.publicIngress),
+    publicExecutionEnabled: selectsNativeExecution(options.publicIngress),
     nativeChatHostEnabled: Boolean(options.publicIngress?.nativeChatHost),
     get publicIngressBaseUrl() { return publicIngressBaseUrl; },
     async waitForPublicIngressReady() {

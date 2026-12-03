@@ -13,10 +13,10 @@ use support::{CEO, Database, ORG, OTHER};
 
 const USER: &str = "native-send-authority-owner";
 const CHAT: &str = "21000000-0000-4000-8000-000000000901";
-const LEGACY_CHAT: &str = "21000000-0000-4000-8000-000000000902";
+const PROCESS_CHAT: &str = "21000000-0000-4000-8000-000000000902";
 const HERMES_CHAT: &str = "21000000-0000-4000-8000-000000000903";
 const FOREIGN_CHAT: &str = "21000000-0000-4000-8000-000000000904";
-const LEGACY_AGENT: &str = "50000000-0000-4000-8000-000000000901";
+const PROCESS_AGENT: &str = "50000000-0000-4000-8000-000000000901";
 const HERMES_AGENT: &str = "50000000-0000-4000-8000-000000000902";
 const UNKNOWN_AGENT: &str = "50000000-0000-4000-8000-000000000903";
 const FOREIGN_AGENT: &str = "50000000-0000-4000-8000-000000000904";
@@ -86,12 +86,12 @@ async fn prepare(database: &Database) {
     sqlx::query(
         "INSERT INTO agents(id,org_id,name,role,status,agent_runtime_type)
          VALUES
-           ($1::uuid,$2::uuid,'Legacy','general','idle','process'),
+           ($1::uuid,$2::uuid,'Process','general','idle','process'),
            ($3::uuid,$2::uuid,'Hermes','general','idle','hermes_local'),
            ($4::uuid,$2::uuid,'Future','general','idle','future_runtime'),
            ($5::uuid,$6::uuid,'Foreign','general','idle','process')",
     )
-    .bind(LEGACY_AGENT)
+    .bind(PROCESS_AGENT)
     .bind(ORG)
     .bind(HERMES_AGENT)
     .bind(UNKNOWN_AGENT)
@@ -102,7 +102,7 @@ async fn prepare(database: &Database) {
     .expect("seed classifier Agents");
     for (chat_id, agent_id, organization_id) in [
         (CHAT, CEO, ORG),
-        (LEGACY_CHAT, LEGACY_AGENT, ORG),
+        (PROCESS_CHAT, PROCESS_AGENT, ORG),
         (HERMES_CHAT, HERMES_AGENT, ORG),
         (FOREIGN_CHAT, CEO, OTHER),
     ] {
@@ -143,7 +143,7 @@ async fn add_native_binding(pool: &PgPool, chat_id: &str, agent_id: &str) {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn current_persisted_runtime_selects_native_or_known_legacy_and_rejects_unknown() {
+async fn persisted_runtime_selects_native_for_local_and_registry_transports() {
     let database = Database::start().await;
     prepare(&database).await;
     let authority = classify_existing_send(&database.pool, &actor("codex", ORG), ORG, CHAT)
@@ -154,21 +154,23 @@ async fn current_persisted_runtime_selects_native_or_known_legacy_and_rejects_un
         .await
         .expect("Hermes is selected for Native authority even before its executor is integrated");
     assert_eq!(authority, SendAuthority::Native);
-    let authority = classify_existing_send(&database.pool, &actor("legacy", ORG), ORG, LEGACY_CHAT)
-        .await
-        .expect("known legacy Agent classification");
-    assert_eq!(authority, SendAuthority::Legacy);
+    let authority =
+        classify_existing_send(&database.pool, &actor("process", ORG), ORG, PROCESS_CHAT)
+            .await
+            .expect("Process transport is native");
+    assert_eq!(authority, SendAuthority::Native);
 
     sqlx::query("UPDATE chat_conversations SET preferred_agent_id=$2::uuid WHERE id=$1::uuid")
         .bind(CHAT)
         .bind(UNKNOWN_AGENT)
         .execute(&database.pool)
         .await
-        .expect("set unknown runtime selection");
-    assert!(matches!(
-        classify_existing_send(&database.pool, &actor("unknown", ORG), ORG, CHAT).await,
-        Err(Error::Http(409, _))
-    ));
+        .expect("select a custom process registry runtime");
+    let authority =
+        classify_existing_send(&database.pool, &actor("custom-process", ORG), ORG, CHAT)
+            .await
+            .expect("custom registry runtime is handled by the Rust process adapter");
+    assert_eq!(authority, SendAuthority::Native);
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -193,17 +195,17 @@ async fn native_binding_wins_after_runtime_change_and_legacy_history_cannot_be_r
          VALUES($1::uuid,$2::uuid,'assistant','message','completed','legacy history')",
     )
     .bind(ORG)
-    .bind(LEGACY_CHAT)
+    .bind(PROCESS_CHAT)
     .execute(&database.pool)
     .await
     .expect("seed legacy history");
     sqlx::query("UPDATE agents SET agent_runtime_type='codex_local' WHERE id=$1::uuid")
-        .bind(LEGACY_AGENT)
+        .bind(PROCESS_AGENT)
         .execute(&database.pool)
         .await
         .expect("change legacy Chat preference to Codex");
     assert!(matches!(
-        classify_existing_send(&database.pool, &actor("history", ORG), ORG, LEGACY_CHAT).await,
+        classify_existing_send(&database.pool, &actor("history", ORG), ORG, PROCESS_CHAT).await,
         Err(Error::Http(409, _))
     ));
 }
@@ -225,7 +227,7 @@ async fn first_send_retry_preserves_exact_native_or_legacy_mutation_authority() 
         "UPDATE chat_conversations SET initial_client_mutation_id='legacy-retry'
          WHERE id=$1::uuid",
     )
-    .bind(LEGACY_CHAT)
+    .bind(PROCESS_CHAT)
     .execute(&database.pool)
     .await
     .expect("set legacy retry identity");
@@ -236,7 +238,7 @@ async fn first_send_retry_preserves_exact_native_or_legacy_mutation_authority() 
             &actor("native-retry", ORG),
             ORG,
             Some("native-retry"),
-            Some(LEGACY_AGENT),
+            Some(PROCESS_AGENT),
         )
         .await
         .expect("Native mutation key wins over changed request Agent"),
@@ -295,67 +297,27 @@ async fn classifier_hides_foreign_targets_and_rejects_foreign_agent_hints() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn missing_agent_cannot_route_mixed_native_and_legacy_defaults_through_node() {
+async fn first_send_requires_explicit_agent_for_mixed_and_uniform_native_runtimes() {
     let database = Database::start().await;
     prepare(&database).await;
-    assert!(matches!(
-        classify_first_send(
-            &database.pool,
-            &actor("mixed-default", ORG),
-            ORG,
-            None,
-            None
-        )
-        .await,
-        Err(Error::Http(409, _))
-    ));
-    sqlx::query("UPDATE agents SET agent_runtime_type='codex_local' WHERE org_id=$1::uuid")
-        .bind(ORG)
-        .execute(&database.pool)
-        .await
-        .expect("all default candidates are Native");
-    assert!(matches!(
-        classify_first_send(
-            &database.pool,
-            &actor("native-default", ORG),
-            ORG,
-            None,
-            None
-        )
-        .await,
-        Err(Error::Http(422, _))
-    ));
-    sqlx::query("UPDATE agents SET agent_runtime_type='process' WHERE org_id=$1::uuid")
-        .bind(ORG)
-        .execute(&database.pool)
-        .await
-        .expect("all default candidates are known legacy");
-    assert_eq!(
-        classify_first_send(
-            &database.pool,
-            &actor("legacy-default", ORG),
-            ORG,
-            None,
-            None
-        )
-        .await
-        .unwrap(),
-        SendAuthority::Legacy
-    );
-    sqlx::query("UPDATE agents SET agent_runtime_type='unknown_runtime' WHERE id=$1::uuid")
-        .bind(CEO)
-        .execute(&database.pool)
-        .await
-        .expect("unknown default candidate");
-    assert!(matches!(
-        classify_first_send(
-            &database.pool,
-            &actor("unknown-default", ORG),
-            ORG,
-            None,
-            None
-        )
-        .await,
-        Err(Error::Http(409, _))
-    ));
+    for (label, runtime) in [
+        ("mixed-runtimes", None),
+        ("local-runtimes", Some("codex_local")),
+        ("process-runtimes", Some("process")),
+        ("custom-process-runtimes", Some("future_runtime")),
+    ] {
+        if let Some(runtime) = runtime {
+            sqlx::query("UPDATE agents SET agent_runtime_type=$2 WHERE org_id=$1::uuid")
+                .bind(ORG)
+                .bind(runtime)
+                .execute(&database.pool)
+                .await
+                .expect("select the fixture runtime for default candidates");
+        }
+        let result = classify_first_send(&database.pool, &actor(label, ORG), ORG, None, None).await;
+        assert!(
+            matches!(result, Err(Error::Http(422, ref error)) if error == "Select an explicit Agent before sending a new Native Chat message"),
+            "{label}: {result:?}"
+        );
+    }
 }

@@ -171,17 +171,29 @@ describe("constructed issuer through the real Rust application launcher", () => 
     process.env.RUDDER_HOME = path.join(temporary, "home");
     issueAssetStorageBaseDir = path.join(temporary, "issue-assets");
     await mkdir(issueAssetStorageBaseDir, { recursive: true });
-    const args = ["build", "--locked", "--manifest-path", path.join(repositoryRoot, "native/Cargo.toml"), "--bin", "rudder-server-foundation", "--bin", "rudder-cli", "--message-format=json"];
+    const args = [
+      "build", "--locked", "--manifest-path", path.join(repositoryRoot, "native/Cargo.toml"),
+      "--bin", "rudder-server-foundation", "--bin", "rudder-cli", "--bin", "rudder-process-host",
+      "--message-format=json",
+    ];
     if (process.env.CI) args.push("--release");
     const built = await runBoundedBuild("cargo", args);
+    let processHostBinary = "";
     for (const line of built.stdout.trim().split("\n")) {
       const artifact = JSON.parse(line);
       if (artifact.reason === "compiler-artifact" && artifact.target?.name === "rudder-server-foundation" && artifact.executable) binary = artifact.executable;
       if (artifact.reason === "compiler-artifact" && artifact.target?.name === "rudder-cli" && artifact.executable) cliBinary = artifact.executable;
+      if (artifact.reason === "compiler-artifact" && artifact.target?.name === "rudder-process-host" && artifact.executable) processHostBinary = artifact.executable;
     }
-    if (!binary || !cliBinary) throw new Error("No source-built Rust foundation and CLI binaries");
+    if (!binary || !cliBinary || !processHostBinary) {
+      throw new Error("Expected source-built Rust foundation, CLI, and process-host binaries");
+    }
+    if (path.dirname(processHostBinary) !== path.dirname(binary)) {
+      throw new Error("The Rust process host must be built beside the foundation binary");
+    }
     console.info("Auth launcher source binary", { binary, sha256: createHash("sha256").update(await readFile(binary)).digest("hex") });
     console.info("Auth launcher source CLI", { binary: cliBinary, sha256: createHash("sha256").update(await readFile(cliBinary)).digest("hex") });
+    console.info("Auth launcher source process host", { binary: processHostBinary, sha256: createHash("sha256").update(await readFile(processHostBinary)).digest("hex") });
     const external = process.env.RUDDER_BROWSER_AUTH_LAUNCHER_TEST_DATABASE_URL?.trim();
     if (external) {
       const parsed = new URL(external);
@@ -224,7 +236,8 @@ describe("constructed issuer through the real Rust application launcher", () => 
     const instanceRoot = path.join(root, "instance");
     const workspaceHome = path.join(root, "workspace");
     const operatorHome = path.join(root, "operator");
-    await Promise.all([instanceRoot, workspaceHome, operatorHome].map((directory) =>
+    const executableSearchPath = path.join(root, "provider-bin");
+    await Promise.all([instanceRoot, workspaceHome, operatorHome, executableSearchPath].map((directory) =>
       mkdir(directory, { recursive: true }),
     ));
     return {
@@ -234,7 +247,7 @@ describe("constructed issuer through the real Rust application launcher", () => 
       operatorHome,
       // Native recovery is available without an installed provider. Keep the
       // test installation isolated and make provider discovery explicitly empty.
-      executableSearchPath: "",
+      executableSearchPath,
       friendlyWorkspaceHome: false,
       deploymentMode: "authenticated",
       deploymentExposure: "private",
@@ -762,6 +775,7 @@ describe("constructed issuer through the real Rust application launcher", () => 
             deploymentExposure: "private", host: "127.0.0.1", allowedHostnames: [],
             rustPublicIngressMode: "required", authBaseUrlMode: "explicit",
             authPublicBaseUrl: origin, authDisableSignUp: false,
+            heartbeatSchedulerEnabled: false, heartbeatSchedulerIntervalMs: 30_000,
             storageProvider: "local_disk", storageLocalDiskBaseDir: issueAssetStorageBaseDir,
           } as Config;
           const runtime = await createAuthRuntime({
@@ -1128,6 +1142,7 @@ describe("constructed issuer through the real Rust application launcher", () => 
       authBaseUrlMode: "explicit",
       authPublicBaseUrl: origin,
       authDisableSignUp: false,
+      heartbeatSchedulerEnabled: false, heartbeatSchedulerIntervalMs: 30_000,
       storageProvider: "local_disk", storageLocalDiskBaseDir: issueAssetStorageBaseDir,
     } as Config;
     const runtime = await createAuthRuntime({
