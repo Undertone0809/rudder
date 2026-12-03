@@ -260,10 +260,8 @@ function domScript(
     const input = JSON.parse(new TextDecoder().decode(Uint8Array.from(binary, (character) => character.charCodeAt(0))));
     const normalize = (value) => String(value ?? "").trim().replace(/\\s+/g, " ");
     const isElement = (node) => node?.nodeType === Node.ELEMENT_NODE;
-    const isCredentialControl = (element) => {
-      const InputElement = element?.ownerDocument?.defaultView?.HTMLInputElement ?? HTMLInputElement;
-      return element instanceof InputElement && ["password", "hidden"].includes(String(element.type || "").toLowerCase());
-    };
+    const isCredentialControl = (element) => element.namespaceURI === "http://www.w3.org/1999/xhtml"
+      && element.localName === "input" && (element.type === "password" || element.type === "hidden");
     const exactMatch = (actual, expected, exact) => exact ? normalize(actual) === normalize(expected) : normalize(actual).toLowerCase().includes(normalize(expected).toLowerCase());
     const visible = (element) => {
       if (!isElement(element) || !element.isConnected) return false;
@@ -479,20 +477,16 @@ function domScript(
             if (!isElement(child)) continue;
             const childNode = visit(child, depth + 1, framePath, framesVisible);
             if (childNode) node.children.push(childNode);
-            if (child.tagName.toLowerCase() === "iframe") {
-              try {
-                const frameRoot = child.contentDocument?.documentElement;
-                if (frameRoot) {
-                  const nestedPath = framePath.concat(child.getAttribute("name") || child.id || "iframe");
-                  const frameNode = visit(frameRoot, depth + 1, nestedPath, childNode?.visible === true);
-                  if (frameNode) node.children.push(frameNode);
-                } else {
-                  node.children.push({ tag: "iframe-boundary", role: "document", name: "Cross-origin frame", text: "", visible: true, attributes: {}, framePath, children: [] });
-                }
-              } catch {
-                node.children.push({ tag: "iframe-boundary", role: "document", name: "Cross-origin frame", text: "", visible: true, attributes: {}, framePath, children: [] });
-              }
+            if (child.tagName.toLowerCase() !== "iframe") continue;
+            let frameNode = { tag: "iframe-boundary", role: "document", name: "Cross-origin frame", text: "", visible: true, attributes: {}, framePath, children: [] };
+            try {
+              const frameRoot = child.contentDocument?.documentElement;
+              const nestedPath = framePath.concat(child.getAttribute("name") || child.id || "iframe");
+              if (frameRoot) frameNode = visit(frameRoot, depth + 1, nestedPath, childNode?.visible === true);
+            } catch {
+              // Keep the boundary if the frame becomes inaccessible during traversal.
             }
+            if (frameNode) node.children.push(frameNode);
           }
           if (childIndex < children.length) truncated = true;
         } else if (depth < maxDepth && element.childElementCount > 0) {
