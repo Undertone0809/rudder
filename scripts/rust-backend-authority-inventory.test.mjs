@@ -1353,6 +1353,81 @@ function comparePublicOwnerMountFixture(t, options = {}) {
   return { result, base, head, baseSource, headSource };
 }
 
+test("existing API router wiring recognizes only one bridge shorthand at the same reviewed mount", (t) => {
+  const sourcePath = "server/src/bootstrap/register-api-routes.ts";
+  const otherPath = "server/src/bootstrap/other-api.ts";
+  const baseRoot = temporaryTree(t);
+  const headRoot = temporaryTree(t);
+  const mount = "api.use(exampleRoutes(db, { mode: opts.mode, clock }));";
+  const wired = "api.use(exampleRoutes(db, { mode: opts.mode, clock, rustFoundationBridge }));";
+  const baseline = `
+function registerApiRoutes(db, opts, rustFoundationBridge) {
+  const api = Router();
+  api.use(boardMutationGuard());
+  ${mount}
+  api.use(otherRoutes(db));
+  return api;
+}
+`;
+  const compare = (candidate, {
+    path: updatedPath = sourcePath, record = true, hash = sha256(candidate), previous = baseline,
+  } = {}) => {
+    put(baseRoot, sourcePath, previous);
+    put(baseRoot, otherPath, previous);
+    const base = buildInventory(baseRoot);
+    put(headRoot, sourcePath, updatedPath === sourcePath ? candidate : previous);
+    put(headRoot, otherPath, updatedPath === otherPath ? candidate : previous);
+    const receipts = record ? [boundaryRecord(updatedPath, sha256(previous), hash)] : [];
+    const head = buildInventory(headRoot, receipts);
+    return compareProductionInventories(base, head, contentsFor(baseRoot, base), contentsFor(headRoot, head));
+  };
+  const injected = baseline.replace(mount, wired);
+  for (const candidate of [
+    injected,
+    baseline.replace(mount, wired.replace("clock, rustFoundationBridge", "rustFoundationBridge, clock")),
+    baseline.replace(mount, wired.replace("clock, rustFoundationBridge", "clock,\n    rustFoundationBridge,")),
+  ]) {
+    const result = compare(candidate);
+    assert.deepEqual(result.failures, []);
+    assert.deepEqual(result.changed_files, [sourcePath]);
+    assert.deepEqual(result.added_surfaces, []);
+    assert.deepEqual(result.removed_surfaces, []);
+  }
+  assert.match(compare(injected, { record: false }).failures.join("\n"), /missing reviewed_node_changes record/);
+  assert.match(compare(injected, { hash: sha256(baseline) }).failures.join("\n"), /head_sha256/);
+
+  for (const [name, candidate, options] of [
+    ["new route", injected.replace("return api;", 'api.get("/extra", handler);\n  return api;')],
+    ["new mount", injected.replace("return api;", "api.use(extraRoutes(db));\n  return api;")],
+    ["new listener", injected.replace("return api;", "api.listen(3000);\n  return api;")],
+    ["factory replacement", injected.replace("exampleRoutes(db", "differentRoutes(db")],
+    ["factory binding", injected.replace("const api", "const exampleRoutes = differentRoutes;\n  const api")],
+    ["bridge binding", injected.replace("opts, rustFoundationBridge", "opts, rustFoundationBridge = fallback")],
+    ["guard binding", injected.replace("boardMutationGuard()", "differentGuard()")],
+    ["guard removal", injected.replace("  api.use(boardMutationGuard());\n", "")],
+    ["receiver", injected.replace("  api.use(exampleRoutes", "  router.use(exampleRoutes")],
+    ["movement", injected.replace(`  ${wired}\n  api.use(otherRoutes(db));`, `  api.use(otherRoutes(db));\n  ${wired}`)],
+    ["existing argument", injected.replace("exampleRoutes(db", "exampleRoutes(otherDb")],
+    ["existing option", injected.replace("opts.mode", "opts.otherMode")],
+    ["other option added", injected.replace("clock, rustFoundationBridge", "clock, safe: true, rustFoundationBridge")],
+    ["explicit value rather than shorthand", injected.replace("clock, rustFoundationBridge", "clock, rustFoundationBridge: differentBridge")],
+    ["duplicate", injected.replace("clock, rustFoundationBridge", "clock, rustFoundationBridge, rustFoundationBridge")],
+    ["options followed by another argument", injected.replace("clock, rustFoundationBridge })", "clock, rustFoundationBridge }, mode)")],
+    ["different registry", injected, { path: otherPath }],
+  ]) {
+    const result = compare(candidate, options);
+    assert(result.failures.some((failure) => failure.includes("new Node authority surface is forbidden")), name);
+  }
+  for (const option of ["...settings", "[bridgeKey]: alternative", "__proto__: settings", '"rustFoundationBridge": alternative']) {
+    const previous = baseline.replace("mode: opts.mode", option);
+    const candidate = injected.replace("mode: opts.mode", option);
+    assert.match(compare(candidate, { previous }).failures.join("\n"), /new Node authority surface is forbidden/, option);
+  }
+  const previous = baseline.replace("opts.mode", "{ raw: opts.mode }");
+  const nestedBridge = previous.replace("raw: opts.mode", "raw: opts.mode, rustFoundationBridge");
+  assert.match(compare(nestedBridge, { previous }).failures.join("\n"), /new Node authority surface is forbidden/);
+});
+
 test("inventory recognizes Express and direct identity routes without mistaking ordinary map updates for DB writers", () => {
   const expressSource = `
     const router = Router();

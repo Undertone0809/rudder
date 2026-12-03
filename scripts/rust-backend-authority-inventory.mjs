@@ -2348,6 +2348,86 @@ function surfaceChangeCounts(before, after, types) {
   return { added, removed };
 }
 
+function existingRouterBridgeWiring(baseInventory, headInventory, baseContents, headContents) {
+  const sourcePath = "server/src/bootstrap/register-api-routes.ts";
+  const before = baseContents.get(sourcePath);
+  const after = headContents.get(sourcePath);
+  if (!before || !after || before.sha256 === after.sha256) return null;
+  const tokens = tokenize(after.content);
+  const line = lineLocator(after.content);
+  const isPunctuation = (index, value) => tokens[index]?.kind === "punct" && tokens[index].value === value;
+  const isIdentifier = (index, value) => tokens[index]?.kind === "identifier" && tokens[index].value === value;
+
+  for (let i = 0; i < tokens.length; i += 1) {
+    if (!isIdentifier(i, "api") || !isPunctuation(i + 1, ".") || !isIdentifier(i + 2, "use")
+      || !isPunctuation(i + 3, "(") || tokens[i + 4]?.kind !== "identifier" || !isPunctuation(i + 5, "(")) continue;
+    const start = tokens[i].start;
+    if (after.content.slice(after.content.lastIndexOf("\n", start - 1) + 1, start).trim()) continue;
+    if (i > 0 && !["{", "}", ";"].some((token) => isPunctuation(i - 1, token))) continue;
+    const mount = callArguments(tokens, i + 3);
+    const factory = callArguments(tokens, i + 5);
+    if (!mount || !factory || mount.argCount !== 1 || mount.closeIndex !== factory.closeIndex + 1
+      || !isPunctuation(mount.closeIndex + 1, ";")) continue;
+
+    const optionsEnd = factory.closeIndex - (isPunctuation(factory.closeIndex - 1, ",") ? 2 : 1);
+    if (!isPunctuation(optionsEnd, "}")) continue;
+    let optionsStart = optionsEnd - 1;
+    while (optionsStart > i + 5 && !isPunctuation(optionsStart, "{")) optionsStart -= 1;
+    if (!isPunctuation(optionsStart, "{")
+      || (optionsStart !== i + 6 && !isPunctuation(optionsStart - 1, ","))) continue;
+
+    // Restrict the proof to plain, unambiguous option lists. A spread or
+    // computed key could already supply the property we appear to be adding.
+    let bridge = -1;
+    let key = optionsStart + 1;
+    for (; key < optionsEnd;) {
+      if (tokens[key].kind !== "identifier" || isIdentifier(key, "__proto__")) break;
+      let end = key + 1;
+      if (isIdentifier(key, "rustFoundationBridge")) {
+        if (bridge !== -1) break;
+        bridge = key;
+      } else if (isPunctuation(end, ":")) {
+        end += 1;
+        if (!["identifier", "string", "number"].includes(tokens[end]?.kind)) break;
+        end += 1;
+        while ((isPunctuation(end, ".") || isPunctuation(end, "?.")) && tokens[end + 1]?.kind === "identifier") end += 2;
+      }
+      if (end !== optionsEnd && !isPunctuation(end, ",")) break;
+      key = end === optionsEnd ? end : end + 1;
+    }
+    if (key !== optionsEnd || bridge === -1) continue;
+
+    // Outside the added property's tokens and adjacent whitespace, require
+    // the registry bytes to match exactly, including mount order and bindings.
+    const removalRanges = [[bridge, bridge + 1]];
+    if (isPunctuation(bridge - 1, ",")) removalRanges.push([bridge - 1, bridge + 1]);
+    if (isPunctuation(bridge + 1, ",")) removalRanges.push([bridge, bridge + 2]);
+    if (isPunctuation(bridge - 1, ",") && isPunctuation(bridge + 1, ",") && bridge + 2 === optionsEnd) {
+      removalRanges.push([bridge - 1, bridge + 2]);
+    }
+    const restoresBase = removalRanges.some(([first, end]) => {
+      const left = tokens[first - 1].end;
+      const right = tokens[end].start;
+      const suffix = after.content.slice(right);
+      return before.content.length >= left + suffix.length
+        && before.content.startsWith(after.content.slice(0, left)) && before.content.endsWith(suffix)
+        && /^\s*$/.test(before.content.slice(left, before.content.length - suffix.length))
+        && /^\s*,?\s*rustFoundationBridge\s*,?\s*$/.test(after.content.slice(left, right));
+    });
+    if (!restoresBase) continue;
+
+    const mountAt = (inventory) => inventory.structural_surfaces.filter((surface) =>
+      surface.source === sourcePath && surface.type === "middleware_mount"
+      && surface.receiver === "api" && surface.line === line(tokens[i + 2].start));
+    const oldMounts = mountAt(baseInventory);
+    const newMounts = mountAt(headInventory);
+    if (oldMounts.length !== 1 || newMounts.length !== 1 || oldMounts[0].transport_admission
+      || newMounts[0].transport_admission) return null;
+    return { before: oldMounts[0].signature, after: newMounts[0].signature };
+  }
+  return null;
+}
+
 function compareLegacyFenceChanges(baseInventory, headInventory, baseContents, headContents, addedSurfaceCounts, removedSurfaceCounts, trustedCallers, goalOwnerBridgePolicy) {
   const failures = [];
   const records = Array.isArray(headInventory.reviewed_legacy_fence_changes)
@@ -2688,6 +2768,12 @@ function compareInventoriesWithPolicy(baseInventory, headInventory, baseContents
     "listener_start", "http_server_construction",
   ]);
   const surfaceChanges = surfaceChangeCounts(baseInventory.structural_surfaces, headInventory.structural_surfaces, routeAndWriterTypes);
+  const routerWiring = existingRouterBridgeWiring(baseInventory, headInventory, baseContents, headContents);
+  if (routerWiring && surfaceChanges.added.get(routerWiring.after) === 1
+    && surfaceChanges.removed.get(routerWiring.before) === 1) {
+    surfaceChanges.added.delete(routerWiring.after);
+    surfaceChanges.removed.delete(routerWiring.before);
+  }
   const addedSurfaces = [...surfaceChanges.added].map(([signature, count]) => ({ signature, count }));
   const removedSurfaces = [...surfaceChanges.removed].map(([signature, count]) => ({ signature, count }));
 
