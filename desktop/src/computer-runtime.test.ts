@@ -3,6 +3,7 @@ import { describe, expect, it, vi } from "vitest";
 import type { ComputerDriver } from "./computer-driver.js";
 import { createComputerRuntime } from "./computer-runtime.js";
 
+const verificationTarget = { pid: 42, windowId: 7, labelContains: "Status" };
 const identity = { orgId: "org-1", agentId: "agent-1", runId: "run-1" };
 const command = (action: ComputerUseBrokerCommand["action"], args: Record<string, unknown> = {}, runId = "run-1") => ({
   identity: { ...identity, runId },
@@ -57,6 +58,85 @@ describe("Computer runtime", () => {
       observationId: observed.observationId,
       elementIndex: 3,
     }, "run-2"))).rejects.toMatchObject({ code: "computer_stale_observation" });
+  });
+
+  it("delegates a bounded exact-window verification and returns only allowlisted facts", async () => {
+    const driver = createDriver();
+    vi.mocked(driver.callTool).mockResolvedValueOnce({
+      text: "unfiltered driver text",
+      structured: {
+        status: "unknown",
+        stable: false,
+        elapsed_ms: 6,
+        samples: 1,
+        predicates: [{ index: 0, status: "unknown", unknown_reason: "multi_match", observed_json: "private matched value" }],
+        observationId: "driver-must-not-issue-observations",
+      },
+      images: [{ mimeType: "image/png", base64: "private image" }],
+      action: { effect: "confirmed" },
+    });
+    const runtime = createComputerRuntime({ createDriver: async () => driver });
+    const signal = new AbortController().signal;
+
+    await expect(runtime.execute({
+      ...command("verify_state", { ...verificationTarget, role: "static_text", valueEquals: "", timeoutMs: 0 }),
+      signal,
+    })).resolves.toEqual({ status: "unknown", stable: false, elapsedMs: 6, samples: 1, unknownReason: "multi_match" });
+    expect(driver.startSession).toHaveBeenCalledWith("run-1", signal);
+    expect(driver.callTool).toHaveBeenCalledExactlyOnceWith("verify_state", {
+      session: "run-1",
+      pid: 42,
+      window_id: 7,
+      expect: [{ element: { selector: { label_contains: "Status", role: "static_text" }, exists: true, value_equals: "" } }],
+      timeout_ms: 0,
+      include_screenshot: false,
+    }, signal);
+  });
+
+  it("keeps consumed observations stale and leaves fresh observations available across verification", async () => {
+    const driver = createDriver();
+    const runtime = createComputerRuntime({ createDriver: async () => driver });
+    const observed = await runtime.execute(command("get_app_state", { pid: 42, windowId: 7 })) as { observationId: string };
+    const click = command("click", { observationId: observed.observationId, elementIndex: 3 });
+    await runtime.execute(click);
+
+    vi.mocked(driver.callTool).mockResolvedValueOnce({
+      text: "",
+      structured: {
+        status: "satisfied", stable: true, elapsed_ms: 80, samples: 2,
+        predicates: [{ index: 0, status: "satisfied", unknown_reason: null, observed_json: null }],
+      },
+      images: [],
+    });
+    await expect(runtime.execute(command("verify_state", verificationTarget)))
+      .resolves.toEqual({ status: "satisfied", stable: true, elapsedMs: 80, samples: 2 });
+    expect(driver.callTool).toHaveBeenLastCalledWith("verify_state", {
+      session: "run-1", pid: 42, window_id: 7, include_screenshot: false,
+      expect: [{ element: { selector: { label_contains: "Status" }, exists: true } }],
+    }, undefined);
+    await expect(runtime.execute(click)).rejects.toMatchObject({ code: "computer_stale_observation" });
+
+    const fresh = await runtime.execute(command("get_app_state", { pid: 42, windowId: 7 })) as { observationId: string };
+    vi.mocked(driver.callTool).mockResolvedValueOnce({
+      text: "",
+      structured: {
+        status: "unsatisfied", stable: false, elapsed_ms: 8, samples: 1,
+        predicates: [{ index: 0, status: "unsatisfied", unknown_reason: null, observed_json: null }],
+      },
+      images: [],
+    });
+    await expect(runtime.execute(command("verify_state", { ...verificationTarget, timeoutMs: 0 })))
+      .resolves.toEqual({ status: "unsatisfied", stable: false, elapsedMs: 8, samples: 1 });
+    await expect(runtime.execute(command("click", { observationId: fresh.observationId, elementIndex: 3 })))
+      .resolves.toMatchObject({ effect: "confirmed" });
+  });
+
+  it("rejects an invalid native verification result", async () => {
+    const driver = createDriver();
+    const runtime = createComputerRuntime({ createDriver: async () => driver });
+
+    await expect(runtime.execute(command("verify_state", verificationTarget)))
+      .rejects.toMatchObject({ code: "computer_driver_error" });
   });
 
   it("resolves list_windows from an exact app name", async () => {
