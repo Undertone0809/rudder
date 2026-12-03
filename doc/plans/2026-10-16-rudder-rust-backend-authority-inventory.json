@@ -6218,7 +6218,7 @@
     },
     {
       "path": "server/src/services/label-write-bridge.ts",
-      "sha256": "8db541bd76dbcbf2b9629005e9ccfd3997d6e1b44b8be78060076fed4fa61a85",
+      "sha256": "cfdd9cbb905220c6c9691b268a6ca7ee1d6a1983d2cbd1f5bbe90c8a24daa1b1",
       "families": [
         "server_lifecycle_and_workers"
       ]
@@ -58225,10 +58225,10 @@
       "compatibility_boundary": "Serialize contract fields and sign the existing authenticated context for the native Label entry point. Relay the Rust response.",
       "retirement_criterion": "Retire the signed compatibility adapter when all supported entry points use the Rust public listener.",
       "reviewer": "/root/label_review",
-      "review_reference": "Independent Label source-stage review accepted 8ea71c20dbbaec181a99eda897aa0b903c3d4a03 over 523a5ad6b9b7fe8ac2918e531d3ba6396589fadc for these exact transport and retired writer changes.",
+      "review_reference": "Independent Label source-stage review accepted 8ea71c20dbbaec181a99eda897aa0b903c3d4a03 over 523a5ad6b9b7fe8ac2918e531d3ba6396589fadc for these exact transport and retired writer changes. The follow-up organizes only the type import and leaves the emitted runtime JS byte-identical.",
       "review_status": "reviewed",
       "base_sha256": null,
-      "head_sha256": "8db541bd76dbcbf2b9629005e9ccfd3997d6e1b44b8be78060076fed4fa61a85"
+      "head_sha256": "cfdd9cbb905220c6c9691b268a6ca7ee1d6a1983d2cbd1f5bbe90c8a24daa1b1"
     },
     {
       "path": "server/src/services/rust-foundation-bridge.ts",

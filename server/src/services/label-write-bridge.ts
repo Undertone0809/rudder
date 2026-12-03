@@ -1,5 +1,5 @@
-import { randomUUID } from "node:crypto";
 import type { Request, Response } from "express";
+import { randomUUID } from "node:crypto";
 import { HttpError, unauthorized } from "../errors.js";
 import { hashBearerToken } from "./board-auth.js";
 import { createRustActorEnvelope, type RustFoundationActor } from "./rust-actor-envelope.js";
