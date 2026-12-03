@@ -23,6 +23,18 @@ pub fn normalize_legacy_read_json(raw: &str) -> Result<String, serde_json::Error
     replace_numbers(raw, None, |number| legacy_number(number).to_string())
 }
 
+/// The preview contains JSON as text, where equivalent numeric forms are
+/// visible to clients and affect clipping. Use JSON.stringify's number format.
+pub fn stringify_legacy_read_json(raw: &str) -> Result<String, serde_json::Error> {
+    replace_numbers(raw, None, |number| {
+        if number.is_finite() {
+            ryu_js::Buffer::new().format_finite(number).to_owned()
+        } else {
+            "null".into()
+        }
+    })
+}
+
 /// Read callers that must inspect object fields use numeric indices as an
 /// intermediate representation, then restore the exact rounded f64 values.
 /// This avoids serde's ordinary float decoder rounding a decimal twice. Only

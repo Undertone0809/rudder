@@ -171,6 +171,25 @@ async fn public_run_reads_revalidate_scope_owner_and_never_fall_back() {
     .await
     .unwrap();
     sqlx::query(
+        r#"INSERT INTO heartbeat_run_events
+           (org_id, agent_id, run_id, seq, event_type, message, payload, created_at)
+           VALUES
+           ($1::uuid, $2::uuid, $3::uuid, 1, 'adapter.output', 'CURSOR_TIE',
+             jsonb_build_object('a', repeat('x', 125), '1234567890', 'INDEX_KEY',
+               'api_key', 'NEVER_RETURN_EVENT_TOKEN'), '2044-04-05T10:02:01Z'),
+           ($1::uuid, $2::uuid, $3::uuid, 2, 'runtime.status', 'CURSOR_END', '{"delay":0.000001}'::jsonb, '2044-04-05T10:03:00Z'),
+           ($1::uuid, $2::uuid, $3::uuid, 3, 'issue.execution_released', 'HIDDEN_RELEASE_EVENT', NULL, '2044-04-05T10:03:01Z'),
+           ($4::uuid, $5::uuid, $3::uuid, 4, 'runtime.status', 'FOREIGN_EVENT_SENTINEL', NULL, '2044-04-05T10:03:02Z')"#,
+    )
+    .bind(&org_id)
+    .bind(&agent_id)
+    .bind(&normal_run_id)
+    .bind(&foreign_org_id)
+    .bind(&foreign_agent_id)
+    .execute(&pool)
+    .await
+    .unwrap();
+    sqlx::query(
         "INSERT INTO workspace_operations (org_id, heartbeat_run_id, phase, command, cwd, status, stdout_excerpt, metadata, started_at, created_at) VALUES ($1::uuid, $2::uuid, 'verify', 'echo OWNER_PRIVATE_OPERATION', '/private/owner', 'succeeded', 'OWNER_PRIVATE_OPERATION_SENTINEL', '{\"owner\":\"private\"}'::jsonb, '2044-04-05T09:03:00Z', '2044-04-05T09:03:00Z')",
     )
     .bind(&org_id)
@@ -310,6 +329,125 @@ async fn public_run_reads_revalidate_scope_owner_and_never_fall_back() {
         get_json(&client, &private_events, Some(&agent_token)).await;
     let (normal_events_status, normal_events_body) =
         get_json(&client, &normal_events, Some(&agent_token)).await;
+    let intelligence_events = format!("{base}/api/run-intelligence/runs/{normal_run_id}/events");
+    let first_page = format!("{intelligence_events}?limit=1");
+    let (status, first) = get_json(&client, &first_page, Some(&owner_token)).await;
+    assert_eq!(status, StatusCode::OK, "{first}");
+    assert_eq!(first["items"][0]["message"], "PUBLIC_EVENT");
+    assert_eq!(first["items"][0]["payload"], Value::Null);
+    assert_eq!(
+        first["items"][0]["payloadPreview"]["text"],
+        r#"{"value":"PUBLIC_EVENT_SENTINEL"}"#
+    );
+    let first_cursor = first["page"]["nextCursor"].as_str().unwrap();
+    let second_page = format!(
+        "{intelligence_events}?cursor={first_cursor}&afterSeq=99&limit=1&projection=full&maxChars=1"
+    );
+    let (status, second) = get_json(&client, &second_page, Some(&agent_token)).await;
+    assert_eq!(status, StatusCode::OK, "{second}");
+    assert_eq!(second["items"][0]["seq"], first["items"][0]["seq"]);
+    assert_eq!(second["items"][0]["message"], "CURSOR_TIE");
+    assert_eq!(second["items"][0]["payload"]["api_key"], "***REDACTED***");
+    assert!(!second.to_string().contains("NEVER_RETURN_EVENT_TOKEN"));
+    assert_eq!(second["items"][0]["payloadPreview"]["clipped"], true);
+    assert!(
+        second["items"][0]["payloadPreview"]["text"]
+            .as_str()
+            .unwrap()
+            .starts_with(r#"{"1234567890":"INDEX_KEY","a":""#)
+    );
+    assert_eq!(
+        second["items"][0]["payloadPreview"]["text"]
+            .as_str()
+            .unwrap()
+            .encode_utf16()
+            .count(),
+        100
+    );
+    assert_eq!(second["page"]["afterSeq"], Value::Null);
+    assert_eq!(second["page"]["nextAfterSeq"], 1);
+    let last_page = format!(
+        "{intelligence_events}?cursor={}",
+        second["page"]["nextCursor"].as_str().unwrap()
+    );
+    let (status, last) = get_json(&client, &last_page, Some(&owner_token)).await;
+    assert_eq!(status, StatusCode::OK, "{last}");
+    let last_items = last["items"].as_array().unwrap();
+    assert_eq!(last_items.len(), 1);
+    assert_eq!(last_items[0]["message"], "CURSOR_END");
+    assert_eq!(
+        last_items[0]["payloadPreview"]["text"],
+        r#"{"delay":0.000001}"#
+    );
+    assert_eq!(last["page"]["hasMore"], false);
+    assert!(last["page"]["nextCursor"].is_null() && last["page"]["nextAfterSeq"].is_null());
+    let (status, legacy) = get_json(
+        &client,
+        &format!("{intelligence_events}?afterSeq=1"),
+        Some(&owner_token),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{legacy}");
+    assert_eq!(legacy["items"], last["items"]);
+    assert_eq!(legacy["page"]["afterSeq"], 1);
+
+    let private_intelligence = format!("{base}/api/run-intelligence/runs/{private_run_id}/events");
+    let short = normal_run_id.replace('-', "");
+    let short_path = format!(
+        "{base}/api/run-intelligence/runs/run_{}/events?limit=1",
+        &short[..12]
+    );
+    let (status, alias_page) = get_json(&client, &short_path, Some(&owner_token)).await;
+    assert_eq!(status, StatusCode::OK, "{alias_page}");
+    assert_eq!(alias_page, first);
+    let (status, empty) = get_json(
+        &client,
+        &format!("{base}/api/run-intelligence/runs/{older_run_id}/events"),
+        Some(&owner_token),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{empty}");
+    assert_eq!(empty["items"], json!([]));
+    assert_eq!(empty["page"]["hasMore"], false);
+    for (url, who, expected) in [
+        (
+            private_intelligence,
+            Some(other_token.as_str()),
+            StatusCode::NOT_FOUND,
+        ),
+        (
+            format!("{base}/api/run-intelligence/runs/{foreign_run_id}/events"),
+            Some(agent_token.as_str()),
+            StatusCode::FORBIDDEN,
+        ),
+        (
+            format!("{intelligence_events}?cursor=bad-cursor"),
+            Some(owner_token.as_str()),
+            StatusCode::BAD_REQUEST,
+        ),
+    ] {
+        let (status, result) = get_json(&client, &url, who).await;
+        assert_eq!(status, expected, "{url}: {result}");
+        assert!(result["items"].is_null());
+    }
+    verify_events_request_precedence(
+        &client,
+        &intelligence_events,
+        &owner_token,
+        &agent_id,
+        &org_id,
+        &private_run_id,
+        &normal_run_id,
+    )
+    .await;
+    verify_slow_events_body_does_not_hold_database_admission(
+        &client,
+        &intelligence_events,
+        &pool,
+        &owner_key_id,
+        &owner_token,
+    )
+    .await;
     let (owner_ops_status, owner_ops) =
         get_json(&client, &private_operations, Some(&owner_token)).await;
     let (other_ops_status, other_ops) =
@@ -346,6 +484,7 @@ async fn public_run_reads_revalidate_scope_owner_and_never_fall_back() {
         normal_detail.clone(),
         private_events.clone(),
         normal_events.clone(),
+        intelligence_events,
         private_operations.clone(),
         normal_operations.clone(),
         active_run.clone(),
@@ -692,6 +831,214 @@ async fn public_run_reads_revalidate_scope_owner_and_never_fall_back() {
     assert_eq!(after_database_failure, after_passthrough);
 }
 
+async fn verify_events_request_precedence(
+    client: &awc::Client,
+    url: &str,
+    owner_token: &str,
+    agent_id: &str,
+    org_id: &str,
+    private_run_id: &str,
+    normal_run_id: &str,
+) {
+    let (status, unauthenticated) = get_json(client, url, None).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    assert_eq!(
+        unauthenticated,
+        json!({"error":"Rudder Account session required","code":"account_session_required"})
+    );
+    let jwt = crate::native_agent_jwt::sign_local_agent_jwt(
+        agent_id,
+        org_id,
+        "process",
+        private_run_id,
+        &run_reads_identity_config().agent_jwt,
+    )
+    .unwrap();
+    let json_request = |token: &str| {
+        client
+            .get(url)
+            .bearer_auth(token)
+            .insert_header((header::CONTENT_TYPE, "application/json"))
+    };
+    let mut mismatched = json_request(&jwt)
+        .insert_header(("x-rudder-run-id", normal_run_id))
+        .send_body("{")
+        .await
+        .unwrap();
+    assert_eq!(mismatched.status(), StatusCode::FORBIDDEN);
+    assert_eq!(
+        mismatched.json::<Value>().await.unwrap()["code"],
+        "agent_run_context_mismatch"
+    );
+    let mut wrong_bearer = json_request("invalid-run-read-test-token")
+        .send_body("{")
+        .await
+        .unwrap();
+    assert_eq!(wrong_bearer.status(), StatusCode::UNAUTHORIZED);
+    assert_eq!(
+        wrong_bearer.json::<Value>().await.unwrap()["reason"],
+        "unauthorized"
+    );
+    let mut authorized_bad_body = json_request(owner_token).send_body("{").await.unwrap();
+    assert_eq!(
+        authorized_bad_body.status(),
+        StatusCode::INTERNAL_SERVER_ERROR
+    );
+    assert_eq!(
+        authorized_bad_body.json::<Value>().await.unwrap(),
+        json!({"error":"Internal server error"})
+    );
+    let gzip_json = vec![
+        31, 139, 8, 0, 0, 0, 0, 0, 2, 255, 171, 174, 5, 0, 67, 191, 166, 163, 2, 0, 0, 0,
+    ];
+    let valid_gzip = json_request(owner_token)
+        .insert_header((header::CONTENT_ENCODING, "gzip"))
+        .send_body(gzip_json)
+        .await
+        .unwrap();
+    assert_eq!(valid_gzip.status(), StatusCode::OK);
+    let valid_utf16 = json_request(owner_token)
+        .insert_header((header::CONTENT_TYPE, "application/json; charset=utf-16le"))
+        .send_body(vec![0xff, 0xfe, b'{', 0, b'}', 0])
+        .await
+        .unwrap();
+    assert_eq!(valid_utf16.status(), StatusCode::OK);
+    verify_events_json_body_limit(client, url, owner_token).await;
+    let unknown_encoding = json_request(owner_token)
+        .insert_header((header::CONTENT_ENCODING, "unsupported"))
+        .send_body("{}")
+        .await
+        .unwrap();
+    assert_eq!(unknown_encoding.status(), StatusCode::INTERNAL_SERVER_ERROR);
+    for (body, expected) in [
+        ("{}", StatusCode::FORBIDDEN),
+        ("{", StatusCode::INTERNAL_SERVER_ERROR),
+    ] {
+        let denied = json_request(owner_token)
+            .insert_header((header::HOST, "denied-fixture.invalid"))
+            .send_body(body)
+            .await
+            .unwrap();
+        assert_eq!(denied.status(), expected);
+    }
+}
+
+async fn verify_events_json_body_limit(client: &awc::Client, url: &str, token: &str) {
+    use std::io::Write as _;
+
+    const EXPRESS_LIMIT: usize = 10 * 1024 * 1024;
+    const PREFIX: &[u8] = br#"{"fixture":""#;
+    const SUFFIX: &[u8] = br#""}"#;
+    let cases = [
+        (1_150_013, None, StatusCode::OK),
+        (EXPRESS_LIMIT, None, StatusCode::OK),
+        (EXPRESS_LIMIT, Some("gzip"), StatusCode::OK),
+        // The prior Express final error handler turns entity.too.large into
+        // this generic public 500, even though the parser raises an internal 413.
+        (EXPRESS_LIMIT + 1, None, StatusCode::INTERNAL_SERVER_ERROR),
+        (
+            EXPRESS_LIMIT + 1,
+            Some("gzip"),
+            StatusCode::INTERNAL_SERVER_ERROR,
+        ),
+    ];
+    for (expanded_bytes, encoding, expected) in cases {
+        let mut body = PREFIX.to_vec();
+        body.resize(expanded_bytes - SUFFIX.len(), b'x');
+        body.extend_from_slice(SUFFIX);
+        let mut request = client
+            .get(url)
+            .bearer_auth(token)
+            .insert_header((header::CONTENT_TYPE, "application/json"));
+        if let Some(encoding) = encoding {
+            let mut gzip = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+            gzip.write_all(&body).unwrap();
+            body = gzip.finish().unwrap();
+            assert!(body.len() < 1_048_576);
+            request = request.insert_header((header::CONTENT_ENCODING, encoding));
+        }
+        let mut response = request.send_body(body).await.unwrap();
+        assert_eq!(
+            response.status(),
+            expected,
+            "{expanded_bytes} expanded bytes, {encoding:?}"
+        );
+        if expected == StatusCode::INTERNAL_SERVER_ERROR {
+            assert_eq!(
+                response.json::<Value>().await.unwrap(),
+                json!({"error":"Internal server error"})
+            );
+        }
+    }
+}
+
+async fn verify_slow_events_body_does_not_hold_database_admission(
+    client: &awc::Client,
+    url: &str,
+    pool: &PgPool,
+    key_id: &str,
+    token: &str,
+) {
+    use std::time::Duration;
+    use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+
+    sqlx::query("UPDATE board_api_keys SET last_used_at=NULL WHERE id=$1::uuid")
+        .bind(key_id)
+        .execute(pool)
+        .await
+        .unwrap();
+    let (address, path) = url
+        .strip_prefix("http://")
+        .unwrap()
+        .split_once('/')
+        .unwrap();
+    let mut slow = tokio::net::TcpStream::connect(address).await.unwrap();
+    slow.write_all(format!(
+        "GET /{path} HTTP/1.1\r\nHost: {address}\r\nAuthorization: Bearer {token}\r\nContent-Type: application/json\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{{"
+    ).as_bytes()).await.unwrap();
+
+    let test_deadline = Duration::from_secs(3);
+    tokio::time::timeout(test_deadline, async {
+        loop {
+            let authenticated: bool = sqlx::query_scalar(
+                "SELECT last_used_at IS NOT NULL FROM board_api_keys WHERE id=$1::uuid",
+            )
+            .bind(key_id)
+            .fetch_one(pool)
+            .await
+            .unwrap();
+            if authenticated {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .expect("the server has authenticated the incomplete request");
+    let (status, _) = tokio::time::timeout(test_deadline, get_json(client, url, Some(token)))
+        .await
+        .expect("the sole database admission permit must serve a parallel request");
+    assert_eq!(status, StatusCode::OK);
+    slow.write_all(b"}").await.unwrap();
+    let mut response = Vec::new();
+    tokio::time::timeout(test_deadline, slow.read_to_end(&mut response))
+        .await
+        .expect("the first request can finish after its body arrives")
+        .unwrap();
+    assert!(response.starts_with(b"HTTP/1.1 200 "));
+}
+
+fn run_reads_identity_config() -> crate::public_ingress_config::NativeIdentityAuthConfig {
+    crate::public_ingress_config::NativeIdentityAuthConfig::new(
+        INTERNAL,
+        "native-run-read-agent-jwt-secret",
+        "rudder-test",
+        "rudder-api",
+        false,
+    )
+    .unwrap()
+}
+
 fn run_reads_runtime(
     database_url: Option<String>,
     upstream: &str,
@@ -707,16 +1054,12 @@ fn run_reads_runtime(
     );
     let mut ingress =
         PublicIngressConfig::new("127.0.0.1:0".parse().unwrap(), upstream, INTERNAL).unwrap();
-    ingress.identity_auth = Some(
-        crate::public_ingress_config::NativeIdentityAuthConfig::new(
-            INTERNAL,
-            "native-run-read-agent-jwt-secret",
-            "rudder-test",
-            "rudder-api",
-            false,
-        )
-        .unwrap(),
-    );
+    ingress.identity_auth = Some(run_reads_identity_config());
+    ingress.private_host_gate = Some(NativePrivateHostGate {
+        enabled: true,
+        allowed_hostnames: Vec::new(),
+        bind_host: "127.0.0.1".to_owned(),
+    });
     (
         foundation.clone(),
         PublicIngressRuntime::bind(ingress, foundation).unwrap(),
