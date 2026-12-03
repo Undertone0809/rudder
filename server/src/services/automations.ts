@@ -1892,13 +1892,6 @@ export function automationService(db: Db, deps: AutomationServiceDeps = {}) {
       return (updated as AutomationTrigger | undefined) ?? null;
     },
 
-    deleteTrigger: async (id: string): Promise<boolean> => {
-      const existing = await getTriggerById(id);
-      if (!existing) return false;
-      await db.delete(automationTriggers).where(eq(automationTriggers.id, id));
-      return true;
-    },
-
     rotateTriggerSecret: async (
       id: string,
       actor: Actor,

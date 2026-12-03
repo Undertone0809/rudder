@@ -75,16 +75,17 @@ export type RustActivityCreateCredential =
 export type RustAutomationDeleteCredential = RustActivityCreateCredential
   | { kind: "agentJwt"; orgId: string; adapterType: string; expiresAt: number };
 
+type RustAutomationDeleteInput = ({ automationId: string } | { triggerId: string }) & {
+  credential: RustAutomationDeleteCredential;
+  runId?: string;
+};
+
 export interface RustFoundationBridge {
   runtimeBinding?(actor: RustFoundationActor, orgId: string, input: RuntimeBindingInput): Promise<RustFoundationResponse>;
   nativeChatTranscript?(actor: RustFoundationActor, orgId: string, input: NativeChatTranscriptInput): Promise<RustFoundationResponse>;
   nativeChatMessages?(actor: RustFoundationActor, orgId: string, input: NativeChatMessageReaderInput): Promise<RustFoundationResponse>;
   automationRead?(actor: RustFoundationActor, orgId: string, input: AutomationReadInput): Promise<RustFoundationResponse>;
-  automationDelete?(actor: RustFoundationActor, input: {
-    automationId: string;
-    credential: RustAutomationDeleteCredential;
-    runId?: string;
-  }): Promise<RustFoundationResponse>;
+  automationDelete?(actor: RustFoundationActor, input: RustAutomationDeleteInput): Promise<RustFoundationResponse>;
   activityLinkRead?(actor: RustFoundationActor, orgId: string, input: ActivityLinkReadInput): Promise<RustFoundationResponse>;
   issueMetadataRead?(actor: RustFoundationActor, orgId: string, input: IssueMetadataReadInput): Promise<RustFoundationResponse>;
   organizationCatalogRead?(actor: RustFoundationActor, orgId: string, input: OrganizationCatalogReadInput): Promise<RustFoundationResponse>;
@@ -455,6 +456,7 @@ export function createRustFoundationBridge(options: RustFoundationBridgeOptions)
   let child: RustFoundationChild | null = null;
   let baseUrl: string | null = null;
   let publicIngressBaseUrl: string | null = null;
+  let supportsAutomationTriggerDelete = false;
   let lifecycleState: BridgeLifecycleState = "idle";
   let lifecycleTail: Promise<void> = Promise.resolve();
   let lastStderr = "";
@@ -557,6 +559,7 @@ export function createRustFoundationBridge(options: RustFoundationBridgeOptions)
       if (!options.publicIngress && !receipt.privateMutationAuthorities.includes("automation_delete")) {
         throw new RustFoundationBridgeError("startup_failed", "Rust Automation deletion authority was not confirmed");
       }
+      supportsAutomationTriggerDelete = receipt.privateMutationAuthorities.includes("automation_trigger_delete");
       baseUrl = `http://${boundAddr}`;
       if (options.publicIngress) {
         const publicAddr = receipt.publicIngress?.boundAddr;
@@ -775,11 +778,16 @@ export function createRustFoundationBridge(options: RustFoundationBridgeOptions)
     async automationDelete(actor, input) {
       await ensureStarted();
       if (!baseUrl) throw new RustFoundationBridgeError("request_failed", "Rust foundation bridge is not running");
-      const requestPath = "/internal/automation-delete";
+      const triggerDelete = "triggerId" in input;
+      if (triggerDelete && !supportsAutomationTriggerDelete) {
+        throw new RustFoundationBridgeError("request_failed", "Rust Automation trigger deletion authority was not confirmed");
+      }
+      const scope = triggerDelete ? "automation-trigger-delete" : "automation-delete";
+      const requestPath = `/internal/${scope}`;
       const body = Buffer.from(JSON.stringify(input), "utf8");
       const requestId = randomUUID();
-      const envelope = createRustActorEnvelope({ actor, organizationId: "automation-delete", method: "POST", path: requestPath,
-        action: "automation.delete", body, secret: actorEnvelopeKey, requestId });
+      const envelope = createRustActorEnvelope({ actor, organizationId: scope, method: "POST", path: requestPath,
+        action: triggerDelete ? "automation.trigger.delete" : "automation.delete", body, secret: actorEnvelopeKey, requestId });
       const response = await fetch(`${baseUrl}${requestPath}`, {
         method: "POST",
         body: body as unknown as BodyInit,

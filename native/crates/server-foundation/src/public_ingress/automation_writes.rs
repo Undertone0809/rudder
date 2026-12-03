@@ -15,13 +15,27 @@ use serde_json::{Value, json};
 use uuid::Uuid;
 
 pub(crate) const PRIVATE_DELETE_PATH: &str = "/internal/automation-delete";
+pub(crate) const PRIVATE_TRIGGER_DELETE_PATH: &str = "/internal/automation-trigger-delete";
 const DELETE_SCOPE: &str = "automation-delete";
 const DELETE_ACTION: &str = "automation.delete";
+
+enum DeleteTarget {
+    Automation,
+    Trigger,
+}
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct DeleteRequest {
     automation_id: String,
+    credential: DeleteCredential,
+    run_id: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct TriggerDeleteRequest {
+    trigger_id: String,
     credential: DeleteCredential,
     run_id: Option<String>,
 }
@@ -46,26 +60,61 @@ enum DeleteCredential {
     LocalImplicit,
 }
 
-/// The adapter sends current, signed authentication evidence only. Automation
-/// ownership and assignment are both determined under the existing row lock.
 pub(crate) async fn private_delete(
     state: web::Data<AppState>,
     request: HttpRequest,
     body: web::Bytes,
 ) -> HttpResponse {
-    let envelope =
-        match state.verify_actor_envelope(&request, DELETE_SCOPE, DELETE_ACTION, None, &body) {
-            Ok(envelope) => envelope,
-            Err(ActorEnvelopeVerificationError::Invalid) => return error(401, "Unauthorized"),
-            Err(ActorEnvelopeVerificationError::Unconfigured) => return unavailable(),
-        };
-    let Ok(input) = serde_json::from_slice::<DeleteRequest>(&body) else {
-        return error(400, "Invalid Automation deletion request");
+    delete_from_private_ingress(state, request, body, DeleteTarget::Automation).await
+}
+
+pub(crate) async fn private_trigger_delete(
+    state: web::Data<AppState>,
+    request: HttpRequest,
+    body: web::Bytes,
+) -> HttpResponse {
+    delete_from_private_ingress(state, request, body, DeleteTarget::Trigger).await
+}
+
+/// The adapter sends current, signed authentication evidence only. Automation
+/// ownership and assignment are both determined under the existing row lock.
+async fn delete_from_private_ingress(
+    state: web::Data<AppState>,
+    request: HttpRequest,
+    body: web::Bytes,
+    target: DeleteTarget,
+) -> HttpResponse {
+    let (scope, action, operation) = match target {
+        DeleteTarget::Automation => (DELETE_SCOPE, DELETE_ACTION, Operation::Delete),
+        DeleteTarget::Trigger => (
+            "automation-trigger-delete",
+            "automation.trigger.delete",
+            Operation::TriggerDelete,
+        ),
+    };
+    let envelope = match state.verify_actor_envelope(&request, scope, action, None, &body) {
+        Ok(envelope) => envelope,
+        Err(ActorEnvelopeVerificationError::Invalid) => return error(401, "Unauthorized"),
+        Err(ActorEnvelopeVerificationError::Unconfigured) => return unavailable(),
+    };
+    let (id, credential, run_id) = match target {
+        DeleteTarget::Automation => {
+            let Ok(input) = serde_json::from_slice::<DeleteRequest>(&body) else {
+                return error(400, "Invalid Automation deletion request");
+            };
+            (input.automation_id, input.credential, input.run_id)
+        }
+        DeleteTarget::Trigger => {
+            let Ok(input) = serde_json::from_slice::<TriggerDeleteRequest>(&body) else {
+                return error(400, "Invalid Automation trigger deletion request");
+            };
+            (input.trigger_id, input.credential, input.run_id)
+        }
     };
     let actor = envelope.actor();
     let session_id = envelope.session_id();
     let jwt_identity;
-    let authorization = match &input.credential {
+    let authorization = match &credential {
         DeleteCredential::BearerKey { token_hash }
             if token_hash.len() == 64
                 && token_hash.bytes().all(|byte| byte.is_ascii_hexdigit()) =>
@@ -87,7 +136,7 @@ pub(crate) async fn private_delete(
             adapter_type,
             expires_at,
         } if actor.kind == "agent" && session_id == format!("agent-jwt:{}", actor.id) => {
-            let Some(run_id) = input.run_id.as_ref() else {
+            let Some(run_id) = run_id.as_ref() else {
                 return error(401, "Unauthorized");
             };
             jwt_identity = NativeAgentJwtIdentity {
@@ -111,10 +160,10 @@ pub(crate) async fn private_delete(
         }
         _ => return error(401, "Unauthorized"),
     };
-    let Some(automation_id) = legacy_automation_id(&input.automation_id) else {
+    let Some(id) = legacy_automation_id(&id) else {
         return error(500, "Internal server error");
     };
-    let automation_id = automation_id.to_string();
+    let id = id.to_string();
     let _permit = match state.admission.acquire().await {
         Ok(permit) => permit,
         Err(_) => return state.json_error(StatusCode::SERVICE_UNAVAILABLE, "request_queue_full"),
@@ -128,13 +177,13 @@ pub(crate) async fn private_delete(
         Actor {
             kind: &actor.kind,
             id: &actor.id,
-            run_id: input.run_id.as_deref(),
+            run_id: run_id.as_deref(),
             local_implicit: matches!(authorization, MemberDirectoryNativeAuth::LocalImplicit),
         },
         Command {
-            operation: Operation::Delete,
+            operation,
             organization_id: None,
-            id: Some(&automation_id),
+            id: Some(&id),
             input: &Value::Null,
             api_url: "",
         },

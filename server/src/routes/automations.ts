@@ -15,7 +15,7 @@ import {
   updateAutomationSchema,
   updateAutomationTriggerSchema,
 } from "@rudderhq/shared";
-import { Router, type Request } from "express";
+import { Router, type Request, type Response } from "express";
 import { forbidden, unauthorized } from "../errors.js";
 import { validate } from "../middleware/validate.js";
 import { hashBearerToken } from "../services/board-auth.js";
@@ -163,16 +163,18 @@ export function automationRoutes(db: Db, rustBridge?: RustFoundationBridge) {
   }
 
   if (!nativeAutomationReads) {
-    router.delete("/automations/:id", async (req, res) => {
+    const deleteAutomationResource = (resource: "automation" | "trigger") => async (req: Request, res: Response) => {
       const credential = automationDeleteCredential(req);
       if (!rustBridge?.automationDelete) {
         res.status(503).json({ error: "Rust Automation management is unavailable" });
         return;
       }
+      const id = req.params.id as string;
+      const resourceId = resource === "trigger" ? { triggerId: id } : { automationId: id };
       let response;
       try {
         response = await rustBridge.automationDelete(req.actor, {
-          automationId: req.params.id as string,
+          ...resourceId,
           credential,
           runId: req.actor.runId,
         });
@@ -185,7 +187,9 @@ export function automationRoutes(db: Db, rustBridge?: RustFoundationBridge) {
         return;
       }
       res.status(response.status).set("content-type", response.contentType).send(response.body);
-    });
+    };
+    router.delete("/automations/:id", deleteAutomationResource("automation"));
+    router.delete("/automation-triggers/:id", deleteAutomationResource("trigger"));
   }
 
   if (!nativeAutomationReads) {
@@ -261,35 +265,6 @@ export function automationRoutes(db: Db, rustBridge?: RustFoundationBridge) {
         details: { automationId: automation.id, kind: updated?.kind ?? trigger.kind },
       });
       res.json(updated);
-    });
-  }
-
-  if (!nativeAutomationReads) {
-    router.delete("/automation-triggers/:id", async (req, res) => {
-      const trigger = await svc.getTrigger(req.params.id as string);
-      if (!trigger) {
-        res.status(404).json({ error: "Automation trigger not found" });
-        return;
-      }
-      const automation = await assertCanManageExistingAutomation(req, trigger.automationId);
-      if (!automation) {
-        res.status(404).json({ error: "Automation not found" });
-        return;
-      }
-      await svc.deleteTrigger(trigger.id);
-      const actor = getActorInfo(req);
-      await logActivity(db, {
-        orgId: automation.orgId,
-        actorType: actor.actorType,
-        actorId: actor.actorId,
-        agentId: actor.agentId,
-        runId: actor.runId,
-        action: "automation.trigger_deleted",
-        entityType: "automation_trigger",
-        entityId: trigger.id,
-        details: { automationId: automation.id, kind: trigger.kind },
-      });
-      res.status(204).end();
     });
   }
 

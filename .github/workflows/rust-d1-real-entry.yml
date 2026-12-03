@@ -294,6 +294,7 @@ jobs:
           pnpm exec vitest run --root server --config vitest.config.ts \
             src/__tests__/automation-read-real-entry.test.ts \
             src/__tests__/automation-delete-real-entry.test.ts \
+            src/__tests__/automation-trigger-delete-real-entry.test.ts \
             src/__tests__/activity-link-read-real-entry.test.ts \
             2>&1 | tee -a "$RUNNER_TEMP/rust-d1-real-entry.log"
 

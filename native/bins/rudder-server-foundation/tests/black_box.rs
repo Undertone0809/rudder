@@ -2039,6 +2039,7 @@ fn health_readiness_capabilities_and_sigterm_are_observable() {
             "calendar",
             "activity_create",
             "automation_delete",
+            "automation_trigger_delete",
             "secrets",
             "agent_core",
             "run_workspace_ordinary_update",

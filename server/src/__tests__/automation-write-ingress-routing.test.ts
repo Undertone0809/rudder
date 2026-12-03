@@ -11,7 +11,7 @@ const org = "22222222-2222-4222-8222-222222222222";
 const agent = "11111111-1111-4111-8111-111111111111";
 const id = "33333333-3333-4333-8333-333333333333";
 const trigger = "44444444-4444-4444-8444-444444444444";
-const mocks = vi.hoisted(() => Object.fromEntries(["get", "getTrigger", "create", "update", "automationDelete", "createTrigger", "updateTrigger", "deleteTrigger", "rotateTriggerSecret", "runAutomation", "firePublicTrigger", "audit", "canUser"].map((key) => [key, vi.fn()])));
+const mocks = vi.hoisted(() => Object.fromEntries(["get", "getTrigger", "create", "update", "automationDelete", "createTrigger", "updateTrigger", "rotateTriggerSecret", "runAutomation", "firePublicTrigger", "audit", "canUser"].map((key) => [key, vi.fn()])));
 vi.mock("../services/index.js", () => ({ automationService: () => mocks, accessService: () => ({ canUser: mocks.canUser }), logActivity: (...args: unknown[]) => mocks.audit(...args) }));
 const writes = [
   { method: "post", path: `/api/orgs/${org}/automations`, body: { title: "Synthetic automation", assigneeAgentId: agent } },
