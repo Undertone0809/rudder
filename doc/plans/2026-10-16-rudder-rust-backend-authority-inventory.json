@@ -57,7 +57,7 @@
         "packages/identity-db/src"
       ],
       "source_files": 284,
-      "structural_surfaces": 3649
+      "structural_surfaces": 3648
     },
     {
       "id": "schema_and_migration_apply",
@@ -4283,7 +4283,7 @@
     },
     {
       "path": "server/src/app.ts",
-      "sha256": "3efde9933147b69468e1770393010ce09fa5da86dc6bded56f9a8037d66e3f07",
+      "sha256": "2a420915c2b2a07aab7b1a1f1fe3b711ede1d48844014771e0b09e451fb21f9e",
       "families": [
         "public_http_and_routes",
         "server_lifecycle_and_workers"
@@ -4340,7 +4340,7 @@
     },
     {
       "path": "server/src/bootstrap/create-http-app.ts",
-      "sha256": "06ab8d223e65b879ea8d8d8b224f0880ef059b0377f285d3e68c369cf6981afb",
+      "sha256": "cb9d064e907a700ef30a90f786042876d0122be5c460015b6b62f0df4e2f2db1",
       "families": [
         "database_queries_and_writers",
         "http_middleware_and_auth",
@@ -4442,7 +4442,7 @@
     },
     {
       "path": "server/src/index.ts",
-      "sha256": "c9765482067498cb3ef43a878f7b6199097b578b641e05cb76679118c1ebbfc0",
+      "sha256": "ea71f65d2e8cc8a95b1435b4d5fa834c5a5d8c7b44af64bb126c0da8669d8558",
       "families": [
         "database_queries_and_writers",
         "server_lifecycle_and_workers"
@@ -4724,7 +4724,7 @@
     },
     {
       "path": "server/src/routes/automations.ts",
-      "sha256": "306f0dd17f52837ad847a13e8f27a1643a271f82492cbd9d70ef3a0136b2b036",
+      "sha256": "cfe8427170f915a3ee5e107b8f2515b533f7cc523a07d9d9f151a0aa23cc02ae",
       "families": [
         "identity_and_sessions",
         "public_http_and_routes",
@@ -4866,7 +4866,7 @@
     },
     {
       "path": "server/src/routes/chats.ts",
-      "sha256": "b37fc57d2780399215e204499cb65f8fad28e38f085fb18d0d1580675a049d7d",
+      "sha256": "88653fc5997e9abad0cfed1391f12ef446f40f9ac471d98bb7193ba42159e19c",
       "families": [
         "identity_and_sessions",
         "public_http_and_routes",
@@ -5011,7 +5011,7 @@
     },
     {
       "path": "server/src/routes/issues.ts",
-      "sha256": "d5172cddc8b030e90f5be14f02f0f17f5616f99b7d5f9560e6e49977688f9c5f",
+      "sha256": "6225ee9d40bc5eecc495309e0424ddc608ba92b4463feb64d94babf034d53290",
       "families": [
         "identity_and_sessions",
         "public_http_and_routes",
@@ -5432,7 +5432,7 @@
     },
     {
       "path": "server/src/services/approval-read-bridge.ts",
-      "sha256": "3d53a78685d57e41f668e2076e42a9d89e6f4a7cb974f6fbe166fd5004559950",
+      "sha256": "c36bd05084a24ce2e08e8e7194352a2eb56f8f312b36239a7ce56947fbf423d3",
       "families": [
         "database_queries_and_writers",
         "server_lifecycle_and_workers"
@@ -5478,7 +5478,7 @@
     },
     {
       "path": "server/src/services/automations.ts",
-      "sha256": "b3e5c8feb5f78188813e362f987bf81f97ea8aa691cac7ad1881d20cea166843",
+      "sha256": "f83bd53c7bae344eb8d1adf853612813d25777a8337a7ae76506118aa97a5537",
       "families": [
         "database_queries_and_writers",
         "server_lifecycle_and_workers"
@@ -5554,7 +5554,7 @@
     },
     {
       "path": "server/src/services/chat-assistant.helpers.ts",
-      "sha256": "1f1cf3cf671f4ed58db10864d2e61402f75a7dfe2732c85947e5c5afab8ad10a",
+      "sha256": "cd4f13914d773e6cd9fbf07b169d4dfb08d3ff096272e940392a6522c8334bdd",
       "families": [
         "server_lifecycle_and_workers"
       ]
@@ -6125,7 +6125,7 @@
     },
     {
       "path": "server/src/services/issues.ts",
-      "sha256": "bb9c2e076904f9231828e87612da1d628071c3ea56b6560ad88c68c22de12d2c",
+      "sha256": "aae3c0f92ffde9d6f62cf6c960e1f1b86e958efaed28d7f50c55e22510870e72",
       "families": [
         "database_queries_and_writers",
         "server_lifecycle_and_workers"
@@ -8894,7 +8894,7 @@
   },
   "structural_surface_counts": {
     "cli_command_candidate": 189,
-    "database_call_candidate": 2529,
+    "database_call_candidate": 2528,
     "database_write_candidate": 1120,
     "http_route": 526,
     "http_server_construction": 6,
@@ -14527,7 +14527,7 @@
       "type": "runtime_resource_ownership",
       "family": "server_lifecycle_and_workers",
       "source": "server/src/app.ts",
-      "line": 53,
+      "line": 54,
       "signature": "server/src/app.ts|supervisor-own|app",
       "receiver": "supervisor",
       "resource": "app"
@@ -14536,7 +14536,7 @@
       "type": "runtime_resource_ownership",
       "family": "server_lifecycle_and_workers",
       "source": "server/src/app.ts",
-      "line": 71,
+      "line": 72,
       "signature": "server/src/app.ts|supervisor-own|http-app",
       "receiver": "supervisor",
       "resource": "http-app"
@@ -14545,7 +14545,7 @@
       "type": "runtime_resource_ownership",
       "family": "server_lifecycle_and_workers",
       "source": "server/src/app.ts",
-      "line": 55,
+      "line": 56,
       "signature": "server/src/app.ts|supervisor-own|organization-mutation-outbox",
       "receiver": "supervisor",
       "resource": "organization-mutation-outbox"
@@ -14697,7 +14697,7 @@
       "type": "database_call_candidate",
       "family": "database_queries_and_writers",
       "source": "server/src/bootstrap/create-http-app.ts",
-      "line": 339,
+      "line": 340,
       "signature": "server/src/bootstrap/create-http-app.ts|db-call|db|transaction|async (tx) => { if (rustFoundationBridge.organizationBrandingMode === \"required\" && organizationB… [sha256:e9d605f1cc73ce914bab97f4f5b91a596949268b2e01488f30ef022684d409a4]",
       "receiver": "db",
       "method": "transaction",
@@ -14708,7 +14708,7 @@
       "type": "http_route",
       "family": "public_http_and_routes",
       "source": "server/src/bootstrap/create-http-app.ts",
-      "line": 244,
+      "line": 245,
       "signature": "server/src/bootstrap/create-http-app.ts|http-route|app|ALL|/api/auth/*authPath",
       "receiver": "app",
       "method": "ALL",
@@ -14718,7 +14718,7 @@
       "type": "http_route",
       "family": "public_http_and_routes",
       "source": "server/src/bootstrap/create-http-app.ts",
-      "line": 285,
+      "line": 286,
       "signature": "server/src/bootstrap/create-http-app.ts|http-route|app|GET|/.*/",
       "receiver": "app",
       "method": "GET",
@@ -14728,7 +14728,7 @@
       "type": "http_route",
       "family": "public_http_and_routes",
       "source": "server/src/bootstrap/create-http-app.ts",
-      "line": 317,
+      "line": 318,
       "signature": "server/src/bootstrap/create-http-app.ts|http-route|app|GET|/.*/",
       "receiver": "app",
       "method": "GET",
@@ -14738,7 +14738,7 @@
       "type": "http_route",
       "family": "public_http_and_routes",
       "source": "server/src/bootstrap/create-http-app.ts",
-      "line": 226,
+      "line": 227,
       "signature": "server/src/bootstrap/create-http-app.ts|http-route|app|GET|/api/auth/get-session",
       "receiver": "app",
       "method": "GET",
@@ -14748,7 +14748,7 @@
       "type": "middleware_mount",
       "family": "http_middleware_and_auth",
       "source": "server/src/bootstrap/create-http-app.ts",
-      "line": 225,
+      "line": 226,
       "signature": "server/src/bootstrap/create-http-app.ts|middleware|app|/api",
       "receiver": "app",
       "mount_path": "/api"
@@ -14757,7 +14757,7 @@
       "type": "middleware_mount",
       "family": "http_middleware_and_auth",
       "source": "server/src/bootstrap/create-http-app.ts",
-      "line": 258,
+      "line": 259,
       "signature": "server/src/bootstrap/create-http-app.ts|middleware|app|/api",
       "receiver": "app",
       "mount_path": "/api"
@@ -14766,7 +14766,7 @@
       "type": "middleware_mount",
       "family": "http_middleware_and_auth",
       "source": "server/src/bootstrap/create-http-app.ts",
-      "line": 271,
+      "line": 272,
       "signature": "server/src/bootstrap/create-http-app.ts|middleware|app|/api",
       "receiver": "app",
       "mount_path": "/api"
@@ -14775,7 +14775,7 @@
       "type": "middleware_mount",
       "family": "http_middleware_and_auth",
       "source": "server/src/bootstrap/create-http-app.ts",
-      "line": 166,
+      "line": 167,
       "signature": "server/src/bootstrap/create-http-app.ts|middleware|app|/workspace-preview",
       "receiver": "app",
       "mount_path": "/workspace-preview"
@@ -14784,7 +14784,7 @@
       "type": "middleware_mount",
       "family": "http_middleware_and_auth",
       "source": "server/src/bootstrap/create-http-app.ts",
-      "line": 202,
+      "line": 203,
       "signature": "server/src/bootstrap/create-http-app.ts|middleware|app|<handler:(req, res, next) => { if (isNativeEmailAuthRequest(req.method, req.originalUrl)) { res.status(404).json({ error: \"API route not found\" }); return; } next(); }>",
       "receiver": "app",
       "expression": "(req, res, next) => { if (isNativeEmailAuthRequest(req.method, req.originalUrl)) { res.status(404).json({ error: \"API route not found\" }); return; } next(); }",
@@ -14794,7 +14794,7 @@
       "type": "middleware_mount",
       "family": "http_middleware_and_auth",
       "source": "server/src/bootstrap/create-http-app.ts",
-      "line": 224,
+      "line": 225,
       "signature": "server/src/bootstrap/create-http-app.ts|middleware|app|<handler:accountSessionRequired(authRequirement)>",
       "receiver": "app",
       "expression": "accountSessionRequired(authRequirement)"
@@ -14803,7 +14803,7 @@
       "type": "middleware_mount",
       "family": "http_middleware_and_auth",
       "source": "server/src/bootstrap/create-http-app.ts",
-      "line": 217,
+      "line": 218,
       "signature": "server/src/bootstrap/create-http-app.ts|middleware|app|<handler:actorMiddleware(db, { deploymentMode: opts.deploymentMode, authRequirement, resolveSession: opts.resolveSession, })>",
       "receiver": "app",
       "expression": "actorMiddleware(db, { deploymentMode: opts.deploymentMode, authRequirement, resolveSession: opts.resolveSession, })"
@@ -14812,7 +14812,7 @@
       "type": "middleware_mount",
       "family": "http_middleware_and_auth",
       "source": "server/src/bootstrap/create-http-app.ts",
-      "line": 162,
+      "line": 163,
       "signature": "server/src/bootstrap/create-http-app.ts|middleware|app|<handler:async (req, res, next) => { if (await workspacePreview.handlePreviewHostRequest(req, res)) return; next(); }>",
       "receiver": "app",
       "expression": "async (req, res, next) => { if (await workspacePreview.handlePreviewHostRequest(req, res)) return; next(); }"
@@ -14821,7 +14821,7 @@
       "type": "middleware_mount",
       "family": "http_middleware_and_auth",
       "source": "server/src/bootstrap/create-http-app.ts",
-      "line": 333,
+      "line": 334,
       "signature": "server/src/bootstrap/create-http-app.ts|middleware|app|<handler:errorHandler>",
       "receiver": "app",
       "expression": "errorHandler"
@@ -14830,7 +14830,7 @@
       "type": "middleware_mount",
       "family": "http_middleware_and_auth",
       "source": "server/src/bootstrap/create-http-app.ts",
-      "line": 182,
+      "line": 183,
       "signature": "server/src/bootstrap/create-http-app.ts|middleware|app|<handler:express.json({ // Organization import/export payloads can inline full portable packages. limit: … [sha256:dbf52b14b8832a75108643dba62fa1c21b97f91122eb6e20cbbc9004f69c636d]",
       "receiver": "app",
       "expression": "express.json({ // Organization import/export payloads can inline full portable packages. limit: \"10mb\", verify: (req, _res, buf) => { (req as unknown as { rawBody: Buffer }).rawBody = buf; }, })"
@@ -14839,7 +14839,7 @@
       "type": "middleware_mount",
       "family": "http_middleware_and_auth",
       "source": "server/src/bootstrap/create-http-app.ts",
-      "line": 284,
+      "line": 285,
       "signature": "server/src/bootstrap/create-http-app.ts|middleware|app|<handler:express.static(uiDist)>",
       "receiver": "app",
       "expression": "express.static(uiDist)"
@@ -14848,7 +14848,7 @@
       "type": "middleware_mount",
       "family": "http_middleware_and_auth",
       "source": "server/src/bootstrap/create-http-app.ts",
-      "line": 190,
+      "line": 191,
       "signature": "server/src/bootstrap/create-http-app.ts|middleware|app|<handler:httpLogger>",
       "receiver": "app",
       "expression": "httpLogger"
@@ -14857,7 +14857,7 @@
       "type": "middleware_mount",
       "family": "http_middleware_and_auth",
       "source": "server/src/bootstrap/create-http-app.ts",
-      "line": 246,
+      "line": 247,
       "signature": "server/src/bootstrap/create-http-app.ts|middleware|app|<handler:llmRoutes(db)>",
       "receiver": "app",
       "expression": "llmRoutes(db)"
@@ -14866,7 +14866,7 @@
       "type": "middleware_mount",
       "family": "http_middleware_and_auth",
       "source": "server/src/bootstrap/create-http-app.ts",
-      "line": 189,
+      "line": 190,
       "signature": "server/src/bootstrap/create-http-app.ts|middleware|app|<handler:markBrowserHttpRequestBodySensitive>",
       "receiver": "app",
       "expression": "markBrowserHttpRequestBodySensitive"
@@ -14875,7 +14875,7 @@
       "type": "middleware_mount",
       "family": "http_middleware_and_auth",
       "source": "server/src/bootstrap/create-http-app.ts",
-      "line": 177,
+      "line": 178,
       "signature": "server/src/bootstrap/create-http-app.ts|middleware|app|<handler:nativeSessionAssertionMiddleware({ key: nativeIdentityAssertionKey, })>",
       "receiver": "app",
       "expression": "nativeSessionAssertionMiddleware({ key: nativeIdentityAssertionKey, })",
@@ -14885,7 +14885,7 @@
       "type": "middleware_mount",
       "family": "http_middleware_and_auth",
       "source": "server/src/bootstrap/create-http-app.ts",
-      "line": 191,
+      "line": 192,
       "signature": "server/src/bootstrap/create-http-app.ts|middleware|app|<handler:privateHostnameGuard({ enabled: privateHostnameGateEnabled, allowedHostnames: opts.allowedHostnames, bindHost: opts.bindHost, })>",
       "receiver": "app",
       "expression": "privateHostnameGuard({ enabled: privateHostnameGateEnabled, allowedHostnames: opts.allowedHostnames, bindHost: opts.bindHost, })"
@@ -14894,7 +14894,7 @@
       "type": "middleware_mount",
       "family": "http_middleware_and_auth",
       "source": "server/src/bootstrap/create-http-app.ts",
-      "line": 316,
+      "line": 317,
       "signature": "server/src/bootstrap/create-http-app.ts|middleware|app|<handler:vite.middlewares>",
       "receiver": "app",
       "expression": "vite.middlewares"
@@ -23831,7 +23831,7 @@
       "type": "database_call_candidate",
       "family": "database_queries_and_writers",
       "source": "server/src/services/approval-read-bridge.ts",
-      "line": 69,
+      "line": 92,
       "signature": "server/src/services/approval-read-bridge.ts|db-call|db|execute|sql<{ timezone: string }>`SELECT current_setting('TimeZone') AS timezone`",
       "receiver": "db",
       "method": "execute",
@@ -23842,7 +23842,7 @@
       "type": "database_call_candidate",
       "family": "database_queries_and_writers",
       "source": "server/src/services/approval-read-bridge.ts",
-      "line": 24,
+      "line": 32,
       "signature": "server/src/services/approval-read-bridge.ts|db-call|db|select|{ id: table.id, orgId: table.orgId }",
       "receiver": "db",
       "method": "select",
@@ -23853,7 +23853,7 @@
       "type": "database_write_candidate",
       "family": "database_queries_and_writers",
       "source": "server/src/services/approval-read-bridge.ts",
-      "line": 69,
+      "line": 92,
       "signature": "server/src/services/approval-read-bridge.ts|db-write-candidate|db|execute|sql<{ timezone: string }>`SELECT current_setting('TimeZone') AS timezone`",
       "receiver": "db",
       "method": "execute",
@@ -38504,7 +38504,7 @@
       "type": "database_call_candidate",
       "family": "database_queries_and_writers",
       "source": "server/src/services/issues.ts",
-      "line": 2044,
+      "line": 2054,
       "signature": "server/src/services/issues.ts|db-call|db|select|",
       "receiver": "db",
       "method": "select",
@@ -38515,18 +38515,7 @@
       "type": "database_call_candidate",
       "family": "database_queries_and_writers",
       "source": "server/src/services/issues.ts",
-      "line": 2057,
-      "signature": "server/src/services/issues.ts|db-call|db|select|",
-      "receiver": "db",
-      "method": "select",
-      "target": "",
-      "certainty": "structural_candidate_requires_semantic_review"
-    },
-    {
-      "type": "database_call_candidate",
-      "family": "database_queries_and_writers",
-      "source": "server/src/services/issues.ts",
-      "line": 2123,
+      "line": 2120,
       "signature": "server/src/services/issues.ts|db-call|db|select|",
       "receiver": "db",
       "method": "select",
@@ -38581,7 +38570,7 @@
       "type": "database_call_candidate",
       "family": "database_queries_and_writers",
       "source": "server/src/services/issues.ts",
-      "line": 2165,
+      "line": 2162,
       "signature": "server/src/services/issues.ts|db-call|db|select|{ id: goals.id, title: goals.title, description: goals.description, level: goals.level, status: goals.status, }",
       "receiver": "db",
       "method": "select",
@@ -38625,7 +38614,7 @@
       "type": "database_call_candidate",
       "family": "database_queries_and_writers",
       "source": "server/src/services/issues.ts",
-      "line": 2061,
+      "line": 2058,
       "signature": "server/src/services/issues.ts|db-call|db|select|{ id: issues.id, identifier: issues.identifier, title: issues.title, description: issues.description, status: is… [sha256:7849f66c244bcf51dc7239191abef99e04dd922904364966809413646c672aad]",
       "receiver": "db",
       "method": "select",
@@ -38680,7 +38669,7 @@
       "type": "database_call_candidate",
       "family": "database_queries_and_writers",
       "source": "server/src/services/issues.ts",
-      "line": 2134,
+      "line": 2131,
       "signature": "server/src/services/issues.ts|db-call|db|select|{ id: projects.id, name: projects.name, description: projects.description, status: projects.status, goalId: projects.goalId, }",
       "receiver": "db",
       "method": "select",
@@ -58154,28 +58143,28 @@
     {
       "type": "dynamic_http_route_path",
       "source": "server/src/bootstrap/create-http-app.ts",
-      "line": 285,
+      "line": 286,
       "method": "GET",
       "expression": "/.*/"
     },
     {
       "type": "dynamic_http_route_path",
       "source": "server/src/bootstrap/create-http-app.ts",
-      "line": 317,
+      "line": 318,
       "method": "GET",
       "expression": "/.*/"
     },
     {
       "type": "dynamic_middleware_mount",
       "source": "server/src/bootstrap/create-http-app.ts",
-      "line": 191,
+      "line": 192,
       "receiver": "app",
       "expression": "privateHostnameGuard({ enabled: privateHostnameGateEnabled, allowedHostnames: opts.allowedHostnames, bindHost: opts.bindHost, })"
     },
     {
       "type": "dynamic_middleware_mount",
       "source": "server/src/bootstrap/create-http-app.ts",
-      "line": 217,
+      "line": 218,
       "receiver": "app",
       "expression": "actorMiddleware(db, { deploymentMode: opts.deploymentMode, authRequirement, resolveSession: opts.resolveSession, })"
     }

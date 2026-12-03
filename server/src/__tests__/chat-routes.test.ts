@@ -114,9 +114,9 @@ const mockCompanyService = vi.hoisted(() => ({
   getById: vi.fn(),
 }));
 
+const mockApprovalRead = vi.hoisted(() => vi.fn());
 const mockIssueService = vi.hoisted(() => ({
   getById: vi.fn(),
-  listLabels: vi.fn(),
 }));
 
 const mockProjectService = vi.hoisted(() => ({
@@ -418,7 +418,7 @@ function createApp(
   });
   app.use(
     "/api",
-    chatRoutes({} as any, mockStorage as any, runtime, registerNetworkWaitingRunHandler, rustFoundationBridge),
+    chatRoutes({} as any, mockStorage as any, runtime, registerNetworkWaitingRunHandler, { approvalRead: mockApprovalRead, ...rustFoundationBridge }),
   );
   app.use(errorHandler);
   return app;
@@ -556,7 +556,7 @@ describe("chat routes", { retry: 2 }, () => {
       },
       secretMaterial: null,
     });
-    mockIssueService.listLabels.mockResolvedValue([]);
+    mockApprovalRead.mockResolvedValue({ status: 200, contentType: "application/json", body: Buffer.from("[]") });
     mockOperatorProfileService.get.mockResolvedValue({
       nickname: "Zee",
       moreAboutYou: "Prefers concise answers",
@@ -1727,7 +1727,9 @@ describe("chat routes", { retry: 2 }, () => {
     expect(mockChatService.createWithInitialMessage).not.toHaveBeenCalled();
   });
 
-  it("atomically accepts a first turn and includes the conversation in the stream ack", async () => {
+  it("accepts the first turn and loads the organization's Rust label catalog", async () => {
+    const catalog = [{ id: "10000000-0000-4000-8000-000000000002", name: "Operations" }];
+    mockApprovalRead.mockResolvedValueOnce({ status: 200, contentType: "application/json", body: Buffer.from(JSON.stringify(catalog)) });
     const conversation = createConversation({
       title: "Start atomically",
       modelOverride: "gpt-5.6-terra",
@@ -1778,6 +1780,12 @@ describe("chat routes", { retry: 2 }, () => {
       conversation: expect.objectContaining({ id: "chat-1" }),
       userMessage: expect.objectContaining({ id: "message-user", body: "Start atomically" }),
     }));
+    expect(mockApprovalRead).toHaveBeenCalledWith(
+      expect.objectContaining({ type: "none" }), "organization-1", { operation: "internal-label-catalog" },
+    );
+    expect(mockChatAssistantService.streamChatAssistantReply).toHaveBeenCalledWith(
+      expect.objectContaining({ issueLabels: catalog }),
+    );
     expect(mockChatService.createWithInitialMessage).toHaveBeenCalledTimes(1);
     expect(mockChatService.createWithInitialMessage).toHaveBeenCalledWith(
       "organization-1",

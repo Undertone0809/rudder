@@ -2040,9 +2040,6 @@ export function issueService(db: Db, storage?: StorageService) {
       });
     },
 
-    listLabels: (orgId: string) =>
-      db.select().from(labels).where(eq(labels.orgId, orgId)).orderBy(asc(labels.name), asc(labels.id)),
-
     ...createIssueCommentAttachmentMethods({ db, instanceSettings, redactIssueComment }),
 
     getAncestors: async (issueId: string) => {

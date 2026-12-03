@@ -26,7 +26,7 @@ import {
   handoffProjectGoalMutationAuthorityInTransaction,
 } from "../services/project-goal-mutation-fence.js";
 import { rudderPluginService } from "../services/rudder-plugins.js";
-import { createRustFoundationBridge } from "../services/rust-foundation-bridge.js";
+import { createRustFoundationBridge, type RustFoundationBridge } from "../services/rust-foundation-bridge.js";
 import { workspaceWebPreviewRuntime } from "../services/workspace-web-preview.js";
 import { applyUiBranding } from "../ui-branding.js";
 import { registerApiRoutes } from "./register-api-routes.js";
@@ -35,6 +35,7 @@ import type { RudderAppOptions } from "./types.js";
 export interface HttpAppHandle {
   app: express.Express;
   close(): Promise<void>;
+  readonly labelCatalogBridge: Pick<RustFoundationBridge, "approvalRead">;
   readonly publicIngressBaseUrl?: string | null;
   waitForPublicIngressReady?(): Promise<void>;
 }
@@ -349,7 +350,7 @@ export async function createHttpApp(
       });
     }
     return {
-      app, close,
+      app, close, labelCatalogBridge: rustFoundationBridge,
       get publicIngressBaseUrl() { return rustFoundationBridge.publicIngressBaseUrl ?? null; },
       waitForPublicIngressReady: () => rustFoundationBridge.waitForPublicIngressReady?.()
         ?? Promise.reject(new Error("Rust public ingress readiness is unavailable")),

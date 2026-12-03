@@ -1023,7 +1023,7 @@ async function startServerRuntime(
   }, config.heartbeatSchedulerIntervalMs));
 
   if (config.heartbeatSchedulerEnabled) {
-    const automations = automationService(db as any);
+    const automations = automationService(db as any, { labelCatalogBridge: appHandle.labelCatalogBridge });
     ownInterval("heartbeat-scheduler-interval", setInterval(() => {
       void heartbeat
         .tickTimers(new Date())

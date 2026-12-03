@@ -252,6 +252,7 @@ describe("automation service live-execution coalescing", () => {
         },
       },
       chatAssistant: opts?.chatAssistant,
+      labelCatalogBridge: { approvalRead: async () => ({ status: 200, contentType: "application/json", body: Buffer.from("[]") }) },
       storage: opts?.storage,
       autoStartChatOutputRuns: false,
     });
