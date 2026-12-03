@@ -5019,7 +5019,16 @@ describe("chat routes", { retry: 2 }, () => {
     expect(res.body.messages).toHaveLength(2);
   });
 
-  it("still auto-creates non-plan issue proposals when auto-create mode is enabled", async () => {
+  it.each([0, 5])("respects the label selection gate in auto-create mode with %i catalog labels", async (labelCount) => {
+    const labels = Array.from({ length: labelCount }, (_, index) => ({
+      id: `10000000-0000-4000-8000-${String(index + 1).padStart(12, "0")}`,
+      name: `Label ${index + 1}`,
+    }));
+    mockApprovalRead.mockResolvedValue({
+      status: 200,
+      contentType: "application/json",
+      body: Buffer.from(JSON.stringify(labels)),
+    });
     const conversation = createConversation({ issueCreationMode: "auto_create" });
     const userMessage = createMessage("message-user", "user", "message", "Create the issue directly");
     const proposalMessage = {
@@ -5054,6 +5063,20 @@ describe("chat routes", { retry: 2 }, () => {
     mockChatService.addMessage.mockResolvedValueOnce(proposalMessage);
     mockChatService.addMessage.mockResolvedValueOnce(systemMessage);
     mockChatService.convertToIssue.mockResolvedValue(issue);
+    mockChatService.createProposalApproval.mockResolvedValue({
+      id: "approval-1",
+      orgId: "organization-1",
+      type: "chat_issue_creation",
+      status: "pending",
+      payload: {},
+      requestedByAgentId: null,
+      requestedByUserId: "user-1",
+      decisionNote: null,
+      decidedByUserId: null,
+      decidedAt: null,
+      createdAt: new Date("2026-03-26T08:01:00.000Z"),
+      updatedAt: new Date("2026-03-26T08:01:00.000Z"),
+    });
     mockChatAssistantService.streamChatAssistantReply.mockResolvedValue({
       outcome: "completed",
       partialBody: "This should become an issue.",
@@ -5071,6 +5094,16 @@ describe("chat routes", { retry: 2 }, () => {
       .send({ body: "Create the issue directly" });
 
     expect(res.status).toBe(201);
+    if (labelCount === 5) {
+      expect(mockChatService.convertToIssue).not.toHaveBeenCalled();
+      expect(mockChatService.createProposalApproval).toHaveBeenCalledWith(
+        "organization-1",
+        expect.objectContaining({ type: "chat_issue_creation" }),
+      );
+      expect(res.body.messages).toHaveLength(2);
+      return;
+    }
+
     expect(mockChatService.createProposalApproval).not.toHaveBeenCalled();
     expect(mockChatService.convertToIssue).toHaveBeenCalledWith("chat-1", {
       actorUserId: "user-1",
