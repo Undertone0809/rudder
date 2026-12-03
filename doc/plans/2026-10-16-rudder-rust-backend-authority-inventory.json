@@ -4368,7 +4368,7 @@
     },
     {
       "path": "server/src/bootstrap/register-api-routes.ts",
-      "sha256": "b117fa99accf2e737ba75543e87bac79e424eb056015727963e1807a9853d376",
+      "sha256": "be3f9439ba5670ae4e2af9c54ec2e02da95efe5bbbcadfb79f24ae1599f11bca",
       "families": [
         "http_middleware_and_auth",
         "public_http_and_routes",
@@ -4734,7 +4734,7 @@
     },
     {
       "path": "server/src/routes/browser.ts",
-      "sha256": "7e716a87fe8f0d3925651418b02aa9c33d6dc9ca0ff8c068edce04d44b2ac3ba",
+      "sha256": "cf1a72aab874f5b147c9f3bc278ef4a427a499e3b744944d9fb118026d0762b9",
       "families": [
         "database_queries_and_writers",
         "http_middleware_and_auth",
@@ -6945,7 +6945,7 @@
     },
     {
       "path": "server/src/services/rust-foundation-bridge.ts",
-      "sha256": "1c8a751f3a54bd9ade37abeda566bc254843a279896be040ff69b60bf26a0d09",
+      "sha256": "274b88ea04c417e717b26a99c3e01188315f380787182e312602f6873362052d",
       "families": [
         "server_lifecycle_and_workers"
       ]
@@ -15017,9 +15017,9 @@
       "family": "http_middleware_and_auth",
       "source": "server/src/bootstrap/register-api-routes.ts",
       "line": 154,
-      "signature": "server/src/bootstrap/register-api-routes.ts|middleware|api|<handler:browserRoutes(db, { deploymentMode: opts.deploymentMode })>",
+      "signature": "server/src/bootstrap/register-api-routes.ts|middleware|api|<handler:browserRoutes(db, { deploymentMode: opts.deploymentMode, rustFoundationBridge })>",
       "receiver": "api",
-      "expression": "browserRoutes(db, { deploymentMode: opts.deploymentMode })"
+      "expression": "browserRoutes(db, { deploymentMode: opts.deploymentMode, rustFoundationBridge })"
     },
     {
       "type": "middleware_mount",
@@ -17880,7 +17880,7 @@
       "type": "database_call_candidate",
       "family": "database_queries_and_writers",
       "source": "server/src/routes/browser.ts",
-      "line": 320,
+      "line": 322,
       "signature": "server/src/routes/browser.ts|db-call|db|select|{ id: heartbeatRuns.id, orgId: heartbeatRuns.orgId, agentId: heartbeatRuns.agentId, status: heartbeatRuns.status, }",
       "receiver": "db",
       "method": "select",
@@ -17891,7 +17891,7 @@
       "type": "http_route",
       "family": "public_http_and_routes",
       "source": "server/src/routes/browser.ts",
-      "line": 359,
+      "line": 361,
       "signature": "server/src/routes/browser.ts|http-route|router|DELETE|/instance/browser/broker",
       "receiver": "router",
       "method": "DELETE",
@@ -17901,7 +17901,7 @@
       "type": "http_route",
       "family": "public_http_and_routes",
       "source": "server/src/routes/browser.ts",
-      "line": 404,
+      "line": 391,
       "signature": "server/src/routes/browser.ts|http-route|router|POST|/browser/:action",
       "receiver": "router",
       "method": "POST",
@@ -17911,7 +17911,7 @@
       "type": "http_route",
       "family": "public_http_and_routes",
       "source": "server/src/routes/browser.ts",
-      "line": 371,
+      "line": 373,
       "signature": "server/src/routes/browser.ts|http-route|router|POST|/browser/liveness",
       "receiver": "router",
       "method": "POST",
@@ -17921,7 +17921,7 @@
       "type": "http_route",
       "family": "public_http_and_routes",
       "source": "server/src/routes/browser.ts",
-      "line": 331,
+      "line": 333,
       "signature": "server/src/routes/browser.ts|http-route|router|PUT|/instance/browser/broker",
       "receiver": "router",
       "method": "PUT",
@@ -17931,7 +17931,7 @@
       "type": "middleware_mount",
       "family": "http_middleware_and_auth",
       "source": "server/src/routes/browser.ts",
-      "line": 312,
+      "line": 314,
       "signature": "server/src/routes/browser.ts|middleware|router|<handler:(req, _res, next) => { markHttpRequestBodySensitive(req); next(); }>",
       "receiver": "router",
       "expression": "(req, _res, next) => { markHttpRequestBodySensitive(req); next(); }"
@@ -56300,7 +56300,7 @@
       "type": "worker_schedule_candidate",
       "family": "server_lifecycle_and_workers",
       "source": "server/src/services/rust-foundation-bridge.ts",
-      "line": 332,
+      "line": 333,
       "signature": "server/src/services/rust-foundation-bridge.ts|worker-schedule-candidate|setTimeout|() => finish(false)",
       "receiver": null,
       "method": "setTimeout",
@@ -56310,7 +56310,7 @@
       "type": "worker_schedule_candidate",
       "family": "server_lifecycle_and_workers",
       "source": "server/src/services/rust-foundation-bridge.ts",
-      "line": 577,
+      "line": 581,
       "signature": "server/src/services/rust-foundation-bridge.ts|worker-schedule-candidate|setTimeout|() => headerDeadline.abort()",
       "receiver": null,
       "method": "setTimeout",
@@ -58271,32 +58271,6 @@
   },
   "reviewed_node_changes": [
     {
-      "path": "server/src/routes/activity.ts",
-      "change_kind": "modified_node_compatibility",
-      "node_role": "transport_adapter",
-      "base_sha256": "cd8cf443b665d409ff08640b1197a5678bef0913ead573dae100bba8d78f4dc8",
-      "head_sha256": "a30065c85b78e4e495f8b7387c974a8ce45f68f2977c42778675db5ef058fce7",
-      "rust_authority": "Foundation public and signed private Activity Create converge on native/crates/d1-persistence/src/activity_write.rs.",
-      "compatibility_boundary": "The off-mode adapter retains Zod validation, Board and organization authorization, fixed-size credential proof and signed forwarding. Rust owns Activity persistence and redaction.",
-      "retirement_criterion": "Retire the Node Activity write transport when off ingress compatibility is retired.",
-      "reviewer": "/root/ledger_review",
-      "review_reference": "Independent Activity create source-stage boundary review 2026-12-03.",
-      "review_status": "reviewed"
-    },
-    {
-      "path": "server/src/services/activity.ts",
-      "change_kind": "modified_node_compatibility",
-      "node_role": "compatibility_adapter",
-      "base_sha256": "31b329c9d5aff11488bb314d638afeaed9c164946ca3868ef4c5cb324f538cc6",
-      "head_sha256": "65b4e6a209be7145fe1f9ce0dd9ee3d4275c161ed45631825407e56ea1c78cb4",
-      "rust_authority": "Rust d1-persistence activity_write.rs owns public and signed-adapter Activity Create.",
-      "compatibility_boundary": "Remove the sole remaining legacy Activity Create insert. Retain ActivityFilters, runsForIssue and issuesForRun. The previously retired readers remain deleted.",
-      "retirement_criterion": "Handle the remaining Run and Issue link callers in their own migration.",
-      "reviewer": "/root/ledger_review",
-      "review_reference": "Independent Activity serial source composition review 2026-12-03, preview 1f9c0607b48ea199dea2d30047d83793ded62470.",
-      "review_status": "reviewed"
-    },
-    {
       "path": "server/src/bootstrap/create-http-app.ts",
       "change_kind": "modified_node_compatibility",
       "node_role": "transport_adapter",
@@ -58317,19 +58291,6 @@
       "head_sha256": "cb52e389936c4c257ddf15dabacab5c4816fdbe8a1091048814a774385f7e360",
       "rust_authority": "native/crates/server-foundation/src/asset_content.rs",
       "compatibility_boundary": "Select the existing configured local disk or S3 provider for the managed Foundation in either ingress mode.",
-      "retirement_criterion": "Remove this Node asset content adapter when the remaining supported callers can use Rust public ingress directly.",
-      "reviewer": "/root/execution",
-      "review_reference": "/private/tmp/rudder-asset-stage.u719sE1r/stage.md (SHA-256 c2bcb5da2331a1760651461034d201ef4dab521df4721f2d9e37805b193ac756; product 473cecce95b1c541007f5b4499041268fb2886f8)",
-      "review_status": "reviewed"
-    },
-    {
-      "path": "server/src/bootstrap/register-api-routes.ts",
-      "change_kind": "modified_node_compatibility",
-      "node_role": "transport_adapter",
-      "base_sha256": "3c6e8b20b607bc9af456bede2fcaf060ca8c99b6e333d45cc7650d525e4729d0",
-      "head_sha256": "b117fa99accf2e737ba75543e87bac79e424eb056015727963e1807a9853d376",
-      "rust_authority": "native/crates/server-foundation/src/asset_content.rs",
-      "compatibility_boundary": "Inject the existing bridge at the same Asset router position after managed MCP agent bindings and before Project reads.",
       "retirement_criterion": "Remove this Node asset content adapter when the remaining supported callers can use Rust public ingress directly.",
       "reviewer": "/root/execution",
       "review_reference": "/private/tmp/rudder-asset-stage.u719sE1r/stage.md (SHA-256 c2bcb5da2331a1760651461034d201ef4dab521df4721f2d9e37805b193ac756; product 473cecce95b1c541007f5b4499041268fb2886f8)",
@@ -58372,19 +58333,6 @@
       "retirement_criterion": "Remove this Node asset content adapter when the remaining supported callers can use Rust public ingress directly.",
       "reviewer": "/root/execution",
       "review_reference": "/private/tmp/rudder-asset-stage.u719sE1r/stage.md (SHA-256 c2bcb5da2331a1760651461034d201ef4dab521df4721f2d9e37805b193ac756; product 473cecce95b1c541007f5b4499041268fb2886f8)",
-      "review_status": "reviewed"
-    },
-    {
-      "path": "server/src/services/rust-foundation-bridge.ts",
-      "change_kind": "modified_node_compatibility",
-      "node_role": "transport_adapter",
-      "compatibility_boundary": "The bridge validates startup capabilities, signs and streams authorized Asset reads, preserves the existing Asset and Backup header deadline and caller cancellation, and preserves the no-deadline signed Activity write. The existing Backup list verifier moves to its dedicated transport.",
-      "base_sha256": "49372a1d2c9e0b9e295dd14336acebd32f45dd77dc2b627abef3915953d71559",
-      "head_sha256": "1c8a751f3a54bd9ade37abeda566bc254843a279896be040ff69b60bf26a0d09",
-      "rust_authority": "Asset reads use native/crates/server-foundation/src/asset_content.rs::private_asset_content and Activity writes use native/crates/server-foundation/src/activity_create.rs::private_create.",
-      "retirement_criterion": "Retire each bridge method as supported entries call its equivalent Rust owner without the Node relay.",
-      "reviewer": "/root/execution_slices",
-      "review_reference": "Independent Asset #427 protected-main composition stage review for 3f146f59576e17c67b52a9c52d349e01c1d0f666, SHA-256 c273c886fdd333cbc71220fbec87be74e5c93b0d545201176694f90d92facb03.",
       "review_status": "reviewed"
     },
     {
@@ -58431,7 +58379,7 @@
       "review_status": "reviewed",
       "mount_expression": "agentRoutes( db, opts.storageService, rustFoundationBridge, Boolean(opts.rustPublicIngress?.identityAuth), )",
       "id": "rust-native-agent-core-router-v1",
-      "mount_source_sha256": "b117fa99accf2e737ba75543e87bac79e424eb056015727963e1807a9853d376",
+      "mount_source_sha256": "be3f9439ba5670ae4e2af9c54ec2e02da95efe5bbbcadfb79f24ae1599f11bca",
       "mount_guard": "Boolean(opts.rustPublicIngress?.identityAuth)",
       "order_before": "agent_core_compatibility_handlers"
     },
@@ -58447,14 +58395,14 @@
       "review_status": "reviewed",
       "mount_expression": "accessRoutes(db, { deploymentMode: opts.deploymentMode, deploymentExposure: opts.deploymentExposure, bindHost: opts.bindHost, allowedHostnames: opts.allowedHostnames, nativeCliAuthOwner: Boolean(opts.rustPublicIngress), })",
       "id": "rust-native-cli-auth-router-v1",
-      "mount_source_sha256": "b117fa99accf2e737ba75543e87bac79e424eb056015727963e1807a9853d376",
+      "mount_source_sha256": "be3f9439ba5670ae4e2af9c54ec2e02da95efe5bbbcadfb79f24ae1599f11bca",
       "mount_guard": "Boolean(opts.rustPublicIngress)",
       "order_before": "api_return"
     },
     {
       "id": "rust-native-goal-writes-router-v1",
       "mount_source_path": "server/src/bootstrap/register-api-routes.ts",
-      "mount_source_sha256": "b117fa99accf2e737ba75543e87bac79e424eb056015727963e1807a9853d376",
+      "mount_source_sha256": "be3f9439ba5670ae4e2af9c54ec2e02da95efe5bbbcadfb79f24ae1599f11bca",
       "mount_receiver": "api",
       "mount_expression": "goalRoutes(db, rustFoundationBridge, { nativeGoalWrites: Boolean(opts.rustPublicIngress), })",
       "mount_guard": "Boolean(opts.rustPublicIngress)",
@@ -58495,7 +58443,7 @@
     {
       "id": "rust-native-project-reads-router-v1",
       "mount_source_path": "server/src/bootstrap/register-api-routes.ts",
-      "mount_source_sha256": "b117fa99accf2e737ba75543e87bac79e424eb056015727963e1807a9853d376",
+      "mount_source_sha256": "be3f9439ba5670ae4e2af9c54ec2e02da95efe5bbbcadfb79f24ae1599f11bca",
       "mount_receiver": "api",
       "mount_expression": "projectRoutes(db, rustFoundationBridge, { nativeProjectReads: Boolean(opts.rustPublicIngress), })",
       "mount_guard": "Boolean(opts.rustPublicIngress)",
@@ -58511,7 +58459,7 @@
     {
       "id": "rust-native-issue-approval-reads-router-v1",
       "mount_source_path": "server/src/bootstrap/register-api-routes.ts",
-      "mount_source_sha256": "b117fa99accf2e737ba75543e87bac79e424eb056015727963e1807a9853d376",
+      "mount_source_sha256": "be3f9439ba5670ae4e2af9c54ec2e02da95efe5bbbcadfb79f24ae1599f11bca",
       "mount_receiver": "api",
       "mount_expression": "issueRoutes(db, opts.storageService, rustFoundationBridge, { nativeApprovalReads: Boolean(opts.rustPublicIngress), })",
       "mount_guard": "Boolean(opts.rustPublicIngress)",
@@ -58527,7 +58475,7 @@
     {
       "id": "rust-native-approval-reads-router-v1",
       "mount_source_path": "server/src/bootstrap/register-api-routes.ts",
-      "mount_source_sha256": "b117fa99accf2e737ba75543e87bac79e424eb056015727963e1807a9853d376",
+      "mount_source_sha256": "be3f9439ba5670ae4e2af9c54ec2e02da95efe5bbbcadfb79f24ae1599f11bca",
       "mount_receiver": "api",
       "mount_expression": "approvalRoutes(db, rustFoundationBridge, { nativeApprovalReads: Boolean(opts.rustPublicIngress), })",
       "mount_guard": "Boolean(opts.rustPublicIngress)",
@@ -58538,25 +58486,6 @@
       "retirement_criterion": "Delete the corresponding Node read compatibility when native reads are supported in every deployment.",
       "reviewer": "/root/rust_delivery_review_r15; /root/execution (caller digest only)",
       "review_reference": "/private/tmp/rudder-rust-migration-authority-20261025/api-delivery-r1/approval-read-stage-r1/independent-stage-review-r1.json; /private/tmp/rudder-asset-stage.u719sE1r/stage.md (SHA-256 c2bcb5da2331a1760651461034d201ef4dab521df4721f2d9e37805b193ac756; product 473cecce95b1c541007f5b4499041268fb2886f8) (unchanged admission caller only)",
-      "review_status": "reviewed"
-    },
-    {
-      "id": "rust-native-asset-content-router-v1",
-      "mount_source_path": "server/src/bootstrap/register-api-routes.ts",
-      "mount_source_sha256": "b117fa99accf2e737ba75543e87bac79e424eb056015727963e1807a9853d376",
-      "mount_receiver": "api",
-      "mount_expression": "assetRoutes(db, opts.storageService, rustFoundationBridge)",
-      "mount_guard": "rustFoundationBridge",
-      "order_after": "managed_mcp_agent_binding_routes",
-      "order_before": "project_routes",
-      "factory_path": "server/src/routes/assets.ts",
-      "factory_export": "assetRoutes",
-      "factory_sha256": "90fc8a49ac59dfe3d49131420bd1cd2617e6924969ab0a01921280fdef48d58d",
-      "rust_proof_owner": "native/crates/server-foundation/src/asset_content.rs",
-      "compatibility_boundary": "Use the existing Asset mount to relay authenticated GET and HEAD through a signed Foundation bridge when Express serves the public listener. Rust owns asset lookup, current credential and organization authorization, provider reads, and content headers. Existing uploads remain separately visible.",
-      "retirement_criterion": "Remove this Node asset content adapter when the remaining supported callers can use Rust public ingress directly.",
-      "reviewer": "/root/execution",
-      "review_reference": "/private/tmp/rudder-asset-stage.u719sE1r/stage.md (SHA-256 c2bcb5da2331a1760651461034d201ef4dab521df4721f2d9e37805b193ac756; product 473cecce95b1c541007f5b4499041268fb2886f8)",
       "review_status": "reviewed"
     }
   ]

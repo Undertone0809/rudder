@@ -151,7 +151,7 @@ export function registerApiRoutes(
   api.use(sidebarBadgeRoutes(db));
   api.use(websiteMetadataRoutes());
   api.use(instanceSettingsRoutes(db, { deploymentMode: opts.deploymentMode, instanceId: opts.instanceId }));
-  api.use(browserRoutes(db, { deploymentMode: opts.deploymentMode }));
+  api.use(browserRoutes(db, { deploymentMode: opts.deploymentMode, rustFoundationBridge }));
   api.use(computerRoutes(db, { deploymentMode: opts.deploymentMode }));
   api.use(rudderPluginRoutes(db, pluginMcpOptions));
   api.use(
