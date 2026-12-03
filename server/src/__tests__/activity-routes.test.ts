@@ -1,4 +1,5 @@
-import express from "express";
+import type { Db } from "@rudderhq/db";
+import express, { type Request, type Response } from "express";
 import { once } from "node:events";
 import type { Server } from "node:http";
 import request from "supertest";
@@ -9,14 +10,14 @@ import type { RustFoundationBridge } from "../services/rust-foundation-bridge.js
 
 const activityRead = vi.fn();
 const activityLinkRead = vi.fn();
-const readBridge = { activityRead, activityLinkRead } as unknown as RustFoundationBridge;
+const activityCreate = vi.fn();
+const readBridge = { activityRead, activityLinkRead, activityCreate } as unknown as RustFoundationBridge;
 const runReference = vi.hoisted(() => vi.fn());
 vi.mock("../services/heartbeat-run-reference.js", () => ({ resolveHeartbeatRunIdReference: runReference }));
 
 const mockActivityService = vi.hoisted(() => ({
   runsForIssue: vi.fn(),
   issuesForRun: vi.fn(),
-  create: vi.fn(),
   organizationIntelligenceProfileService: () => ({
     list: vi.fn(),
     getByPurpose: vi.fn(),
@@ -86,6 +87,24 @@ describe("activity routes", () => {
       server.close((error) => error ? reject(error) : resolve());
     })));
     activeServers.clear();
+  });
+
+  it("does not call the writer when Board organization access is denied", async () => {
+    const router = activityRoutes({} as Db, readBridge);
+    const route = router.stack.find((layer) => layer.route?.path === "/orgs/:orgId/activity" && layer.route.methods.post)?.route;
+    const handler = route?.stack.at(-1)?.handle;
+    expect(handler).toBeTypeOf("function");
+    const req = {
+      actor: { type: "board", source: "session", orgIds: [], isInstanceAdmin: false },
+      params: { orgId: "organization-1" },
+      body: { actorType: "system", actorId: "fixture", action: "project.updated", entityType: "project", entityId: "project-1" },
+    } satisfies Pick<Request, "actor" | "params" | "body">;
+
+    await expect(handler!(req as Request, {} as Response, vi.fn())).rejects.toMatchObject({
+      status: 403,
+      message: "User does not have access to this organization",
+    });
+    expect(activityCreate).not.toHaveBeenCalled();
   });
 
   it("resolves issue references and passes the authorized target to native reads", async () => {

@@ -2384,6 +2384,38 @@ function surfaceChangeCounts(before, after, types) {
   return { added, removed };
 }
 
+function normalizeExistingRouterBridgeWiring(baseInventory, headInventory, baseContents, headContents, changes) {
+  const sourcePath = "server/src/bootstrap/register-api-routes.ts";
+  const changedMount = (inventory, counts) => {
+    const mounts = inventory.structural_surfaces.filter((surface) =>
+      surface.source === sourcePath && surface.type === "middleware_mount"
+      && surface.receiver === "api" && counts.has(surface.signature));
+    const [mount] = mounts;
+    return mounts.length === 1 && counts.get(mount.signature) === 1 && !mount.transport_admission ? mount : null;
+  };
+  const prior = changedMount(baseInventory, changes.removed);
+  const wired = changedMount(headInventory, changes.added);
+  const before = baseContents.get(sourcePath);
+  const after = headContents.get(sourcePath);
+  if (!prior || !wired || prior.line !== wired.line || !before || !after) return;
+
+  const lines = after.content.split("\n");
+  const index = wired.line - 1;
+  const match = /^  api\.use\(([A-Za-z_$][\w$]*\(db, \{ (.+)), rustFoundationBridge( \}\))\);$/.exec(lines[index]);
+  if (!match) return;
+  const [, callStart, options, callEnd] = match;
+  const plainOption = /^(?!rustFoundationBridge:|__proto__:)([A-Za-z_$][\w$]*): opts\.\1$/;
+  if (!options.split(", ").every((option) => plainOption.test(option))) return;
+  if (prior.expression !== storedExpression(callStart + callEnd)
+    || wired.expression !== storedExpression(callStart + ", rustFoundationBridge" + callEnd)) return;
+
+  // Removing the one property must restore the full registry, including mount order and bindings.
+  lines[index] = lines[index].replace(", rustFoundationBridge }", " }");
+  if (sha256(after.content) !== after.sha256 || sha256(lines.join("\n")) !== before.sha256) return;
+  changes.removed.delete(prior.signature);
+  changes.added.delete(wired.signature);
+}
+
 function compareLegacyFenceChanges(baseInventory, headInventory, baseContents, headContents, addedSurfaceCounts, removedSurfaceCounts, trustedCallers, goalOwnerBridgePolicy) {
   const failures = [];
   const records = Array.isArray(headInventory.reviewed_legacy_fence_changes)
@@ -2724,6 +2756,7 @@ function compareInventoriesWithPolicy(baseInventory, headInventory, baseContents
     "listener_start", "http_server_construction",
   ]);
   const surfaceChanges = surfaceChangeCounts(baseInventory.structural_surfaces, headInventory.structural_surfaces, routeAndWriterTypes);
+  normalizeExistingRouterBridgeWiring(baseInventory, headInventory, baseContents, headContents, surfaceChanges);
   const addedSurfaces = [...surfaceChanges.added].map(([signature, count]) => ({ signature, count }));
   const removedSurfaces = [...surfaceChanges.removed].map(([signature, count]) => ({ signature, count }));
 

@@ -414,24 +414,54 @@ pub(super) async fn revalidate_in_snapshot(
     org_id: &str,
     kind: NativeSessionAuthKind,
 ) -> Result<NativeSessionAccess, sqlx::Error> {
+    revalidate_session_scope_in_snapshot(
+        connection,
+        &identity.user_id,
+        &identity.session_id,
+        Some(&identity.token),
+        org_id,
+        kind == NativeSessionAuthKind::BetterAuth,
+    )
+    .await
+}
+
+/// Revalidate an authenticated session and its organization access when a
+/// private adapter has already proved the session ID in a signed envelope.
+pub(super) async fn revalidate_signed_session_in_snapshot(
+    connection: &mut PgConnection,
+    user_id: &str,
+    session_id: &str,
+    org_id: &str,
+) -> Result<NativeSessionAccess, sqlx::Error> {
+    revalidate_session_scope_in_snapshot(connection, user_id, session_id, None, org_id, false).await
+}
+
+async fn revalidate_session_scope_in_snapshot(
+    connection: &mut PgConnection,
+    user_id: &str,
+    session_id: &str,
+    token: Option<&str>,
+    org_id: &str,
+    inclusive_expiry: bool,
+) -> Result<NativeSessionAccess, sqlx::Error> {
     let rows = sqlx::query_as::<_, (String, String)>(
         r#"
         SELECT s.id, s.user_id
         FROM session AS s
         INNER JOIN "user" AS u ON u.id = s.user_id
         WHERE s.id = $1
-          AND s.token = $2
+          AND ($2::text IS NULL OR s.token = $2)
           AND CASE WHEN $3 THEN s.expires_at >= clock_timestamp()
                    ELSE s.expires_at > clock_timestamp() END
         LIMIT 2
         "#,
     )
-    .bind(&identity.session_id)
-    .bind(&identity.token)
-    .bind(kind == NativeSessionAuthKind::BetterAuth)
+    .bind(session_id)
+    .bind(token)
+    .bind(inclusive_expiry)
     .fetch_all(&mut *connection)
     .await?;
-    if rows.len() != 1 || rows[0].0 != identity.session_id || rows[0].1 != identity.user_id {
+    if rows.len() != 1 || rows[0].0 != session_id || rows[0].1 != user_id {
         return Ok(NativeSessionAccess::Unauthorized);
     }
 
@@ -451,7 +481,7 @@ pub(super) async fn revalidate_in_snapshot(
           )
         "#,
     )
-    .bind(&identity.user_id)
+    .bind(user_id)
     .bind(org_id)
     .fetch_one(&mut *connection)
     .await?;

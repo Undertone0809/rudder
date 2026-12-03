@@ -57,7 +57,7 @@
         "packages/identity-db/src"
       ],
       "source_files": 281,
-      "structural_surfaces": 3577
+      "structural_surfaces": 3575
     },
     {
       "id": "schema_and_migration_apply",
@@ -4592,7 +4592,7 @@
     },
     {
       "path": "server/src/routes/activity.ts",
-      "sha256": "db0c9521cb95a82c0e305f3bcd47875abfe9255ae17d2be18fe56e3125bd0276",
+      "sha256": "a30065c85b78e4e495f8b7387c974a8ce45f68f2977c42778675db5ef058fce7",
       "families": [
         "database_queries_and_writers",
         "identity_and_sessions",
@@ -5294,7 +5294,7 @@
     },
     {
       "path": "server/src/services/activity.ts",
-      "sha256": "31b329c9d5aff11488bb314d638afeaed9c164946ca3868ef4c5cb324f538cc6",
+      "sha256": "65b4e6a209be7145fe1f9ce0dd9ee3d4275c161ed45631825407e56ea1c78cb4",
       "families": [
         "database_queries_and_writers",
         "server_lifecycle_and_workers"
@@ -6883,7 +6883,7 @@
     },
     {
       "path": "server/src/services/rust-foundation-bridge.ts",
-      "sha256": "240463ace3fbacbae13e13a8fb6c0beb82fce3e4b10c637711d1f2bf21b00a95",
+      "sha256": "49372a1d2c9e0b9e295dd14336acebd32f45dd77dc2b627abef3915953d71559",
       "families": [
         "server_lifecycle_and_workers"
       ]
@@ -8825,8 +8825,8 @@
   },
   "structural_surface_counts": {
     "cli_command_candidate": 189,
-    "database_call_candidate": 2487,
-    "database_write_candidate": 1090,
+    "database_call_candidate": 2486,
+    "database_write_candidate": 1089,
     "http_route": 518,
     "http_server_construction": 5,
     "listener_start": 4,
@@ -16407,7 +16407,7 @@
       "type": "database_call_candidate",
       "family": "database_queries_and_writers",
       "source": "server/src/routes/activity.ts",
-      "line": 184,
+      "line": 202,
       "signature": "server/src/routes/activity.ts|db-call|db|select|{ orgId: heartbeatRuns.orgId }",
       "receiver": "db",
       "method": "select",
@@ -16418,7 +16418,7 @@
       "type": "http_route",
       "family": "public_http_and_routes",
       "source": "server/src/routes/activity.ts",
-      "line": 198,
+      "line": 216,
       "signature": "server/src/routes/activity.ts|http-route|router|GET|/agent-runs/:runId/issues",
       "receiver": "router",
       "method": "GET",
@@ -16428,7 +16428,7 @@
       "type": "http_route",
       "family": "public_http_and_routes",
       "source": "server/src/routes/activity.ts",
-      "line": 196,
+      "line": 214,
       "signature": "server/src/routes/activity.ts|http-route|router|GET|/heartbeat-runs/:runId/issues",
       "receiver": "router",
       "method": "GET",
@@ -16438,7 +16438,7 @@
       "type": "http_route",
       "family": "public_http_and_routes",
       "source": "server/src/routes/activity.ts",
-      "line": 155,
+      "line": 173,
       "signature": "server/src/routes/activity.ts|http-route|router|GET|/issues/:id/activity",
       "receiver": "router",
       "method": "GET",
@@ -16448,7 +16448,7 @@
       "type": "http_route",
       "family": "public_http_and_routes",
       "source": "server/src/routes/activity.ts",
-      "line": 166,
+      "line": 184,
       "signature": "server/src/routes/activity.ts|http-route|router|GET|/issues/:id/runs",
       "receiver": "router",
       "method": "GET",
@@ -16458,7 +16458,7 @@
       "type": "http_route",
       "family": "public_http_and_routes",
       "source": "server/src/routes/activity.ts",
-      "line": 103,
+      "line": 117,
       "signature": "server/src/routes/activity.ts|http-route|router|GET|/orgs/:orgId/activity",
       "receiver": "router",
       "method": "GET",
@@ -16468,7 +16468,7 @@
       "type": "http_route",
       "family": "public_http_and_routes",
       "source": "server/src/routes/activity.ts",
-      "line": 120,
+      "line": 134,
       "signature": "server/src/routes/activity.ts|http-route|router|GET|/orgs/:orgId/users/:userId/activity-ledger",
       "receiver": "router",
       "method": "GET",
@@ -16478,7 +16478,7 @@
       "type": "http_route",
       "family": "public_http_and_routes",
       "source": "server/src/routes/activity.ts",
-      "line": 144,
+      "line": 158,
       "signature": "server/src/routes/activity.ts|http-route|router|POST|/orgs/:orgId/activity",
       "receiver": "router",
       "method": "POST",
@@ -22079,17 +22079,6 @@
       "type": "database_call_candidate",
       "family": "database_queries_and_writers",
       "source": "server/src/services/activity.ts",
-      "line": 179,
-      "signature": "server/src/services/activity.ts|db-call|db|insert|activityLog",
-      "receiver": "db",
-      "method": "insert",
-      "target": "activityLog",
-      "certainty": "structural_candidate_requires_semantic_review"
-    },
-    {
-      "type": "database_call_candidate",
-      "family": "database_queries_and_writers",
-      "source": "server/src/services/activity.ts",
       "line": 156,
       "signature": "server/src/services/activity.ts|db-call|db|select|{ issueId: issues.id, identifier: issues.identifier, title: issues.title, status: issues.status, priority: issues.priority, }",
       "receiver": "db",
@@ -22117,17 +22106,6 @@
       "receiver": "db",
       "method": "select",
       "target": "{ runId: heartbeatRuns.id, status: heartbeatRuns.status, agentId: heartbeatRuns.agentId, startedAt: heartbeatRuns.startedAt, finishedAt: heartbeatRuns.finishedA… [sha256:fabbcf306d457eea7157096b424e299e182791c73413ac5857782741647f8133]",
-      "certainty": "structural_candidate_requires_semantic_review"
-    },
-    {
-      "type": "database_write_candidate",
-      "family": "database_queries_and_writers",
-      "source": "server/src/services/activity.ts",
-      "line": 179,
-      "signature": "server/src/services/activity.ts|db-write-candidate|db|insert|activityLog",
-      "receiver": "db",
-      "method": "insert",
-      "target": "activityLog",
       "certainty": "structural_candidate_requires_semantic_review"
     },
     {
@@ -55214,7 +55192,7 @@
       "type": "worker_schedule_candidate",
       "family": "server_lifecycle_and_workers",
       "source": "server/src/services/rust-foundation-bridge.ts",
-      "line": 395,
+      "line": 405,
       "signature": "server/src/services/rust-foundation-bridge.ts|worker-schedule-candidate|setTimeout|() => finish(false)",
       "receiver": null,
       "method": "setTimeout",
@@ -55224,7 +55202,7 @@
       "type": "worker_schedule_candidate",
       "family": "server_lifecycle_and_workers",
       "source": "server/src/services/rust-foundation-bridge.ts",
-      "line": 1210,
+      "line": 1242,
       "signature": "server/src/services/rust-foundation-bridge.ts|worker-schedule-candidate|setTimeout|() => headerDeadline.abort()",
       "receiver": null,
       "method": "setTimeout",
@@ -57183,7 +57161,47 @@
     "excluded_retained_electron_shell_source_files": 116,
     "reason": "Unknown/unclassified Node surfaces or any remaining backend Node source block a full Rust-backend completion claim. Electron shell source is inventoried as an explicit retained exception. Structural inventory is not semantic acceptance."
   },
-  "reviewed_node_changes": [],
+  "reviewed_node_changes": [
+    {
+      "path": "server/src/routes/activity.ts",
+      "change_kind": "modified_node_compatibility",
+      "node_role": "transport_adapter",
+      "base_sha256": "cd8cf443b665d409ff08640b1197a5678bef0913ead573dae100bba8d78f4dc8",
+      "head_sha256": "a30065c85b78e4e495f8b7387c974a8ce45f68f2977c42778675db5ef058fce7",
+      "rust_authority": "Foundation public and signed private Activity Create converge on native/crates/d1-persistence/src/activity_write.rs.",
+      "compatibility_boundary": "The off-mode adapter retains Zod validation, Board and organization authorization, fixed-size credential proof and signed forwarding. Rust owns Activity persistence and redaction.",
+      "retirement_criterion": "Retire the Node Activity write transport when off ingress compatibility is retired.",
+      "reviewer": "/root/ledger_review",
+      "review_reference": "Independent Activity create source-stage boundary review 2026-12-03.",
+      "review_status": "reviewed"
+    },
+    {
+      "path": "server/src/services/activity.ts",
+      "change_kind": "modified_node_compatibility",
+      "node_role": "compatibility_adapter",
+      "base_sha256": "31b329c9d5aff11488bb314d638afeaed9c164946ca3868ef4c5cb324f538cc6",
+      "head_sha256": "65b4e6a209be7145fe1f9ce0dd9ee3d4275c161ed45631825407e56ea1c78cb4",
+      "rust_authority": "Rust d1-persistence activity_write.rs owns public and signed-adapter Activity Create.",
+      "compatibility_boundary": "Remove the sole remaining legacy Activity Create insert. Retain ActivityFilters, runsForIssue and issuesForRun. The previously retired readers remain deleted.",
+      "retirement_criterion": "Handle the remaining Run and Issue link callers in their own migration.",
+      "reviewer": "/root/ledger_review",
+      "review_reference": "Independent Activity serial source composition review 2026-12-03, preview 1f9c0607b48ea199dea2d30047d83793ded62470.",
+      "review_status": "reviewed"
+    },
+    {
+      "path": "server/src/services/rust-foundation-bridge.ts",
+      "change_kind": "modified_node_compatibility",
+      "node_role": "transport_adapter",
+      "base_sha256": "240463ace3fbacbae13e13a8fb6c0beb82fce3e4b10c637711d1f2bf21b00a95",
+      "head_sha256": "49372a1d2c9e0b9e295dd14336acebd32f45dd77dc2b627abef3915953d71559",
+      "rust_authority": "Foundation public and signed private Activity Create converge on native/crates/d1-persistence/src/activity_write.rs.",
+      "compatibility_boundary": "A startup receipt confirms Activity Create authority. The off-mode bridge forwards one signed request bound to the organization, action, request, and body and waits for the transaction outcome.",
+      "retirement_criterion": "Retire the private Activity Create transport when off ingress compatibility is retired.",
+      "reviewer": "/root/ledger_review",
+      "review_reference": "Independent Activity create source-stage boundary review 2026-12-03.",
+      "review_status": "reviewed"
+    }
+  ],
   "reviewed_legacy_fence_changes": [],
   "reviewed_transport_admissions": [
     {
