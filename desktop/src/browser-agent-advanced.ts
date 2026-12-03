@@ -261,7 +261,8 @@ function domScript(
     const normalize = (value) => String(value ?? "").trim().replace(/\\s+/g, " ");
     const isElement = (node) => node?.nodeType === Node.ELEMENT_NODE;
     const isCredentialControl = (element) => element.namespaceURI === "http://www.w3.org/1999/xhtml"
-      && element.localName === "input" && (element.type === "password" || element.type === "hidden");
+      && element.localName === "input"
+      && ["password", "hidden"].includes(String(element.type || "").toLowerCase());
     const exactMatch = (actual, expected, exact) => exact ? normalize(actual) === normalize(expected) : normalize(actual).toLowerCase().includes(normalize(expected).toLowerCase());
     const visible = (element) => {
       if (!isElement(element) || !element.isConnected) return false;
