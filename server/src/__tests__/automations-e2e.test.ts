@@ -219,11 +219,13 @@ describe("automation routes end-to-end", { timeout: 20_000 }, () => {
   let db!: ReturnType<typeof createDb>;
   let instance: EmbeddedPostgresInstance | null = null;
   let dataDir = "";
+  let databaseUrl: string;
   let rustBridge: RustFoundationBridge | undefined;
 
   beforeAll(async () => {
     const started = await startTempDatabase();
-    db = createDb(started.connectionString);
+    databaseUrl = started.connectionString;
+    db = createDb(databaseUrl);
     instance = started.instance;
     dataDir = started.dataDir;
     rustBridge = createRustFoundationBridge({
@@ -689,14 +691,32 @@ describe("automation routes end-to-end", { timeout: 20_000 }, () => {
       .post(`/api/automations/${createRes.body.id}/triggers`)
       .send({ kind: "schedule", cronExpression: "0 * * * *", timezone: "UTC" });
     expect(triggerRes.status).toBe(201);
+    const { createRudderApp } = await import("../app.js");
     const { automationService } = await import("../services/index.js");
-    const scheduler = automationService(db, { labelCatalogBridge: rustBridge });
-    await expect(scheduler.tickScheduledTriggers(new Date(triggerRes.body.trigger.nextRunAt))).resolves.toEqual({ triggered: 1 });
-    const scheduled = await waitFor(async () => {
-      const [run] = await db.select().from(automationRuns).where(eq(automationRuns.triggerId, triggerRes.body.trigger.id));
-      return run?.status === "completed" ? run : null;
+    const scheduledApp = await createRudderApp(db, {
+      uiMode: "none",
+      serverPort: (app.address() as net.AddressInfo).port,
+      storageService: {} as never,
+      deploymentMode: "local_trusted",
+      deploymentExposure: "private",
+      bindHost: "127.0.0.1",
+      allowedHostnames: [],
+      authReady: true,
+      companyDeletionEnabled: false,
+      databaseUrl,
+      rustFoundationActorEnvelopeKey: "synthetic-scheduler-catalog-key",
     });
-    expect(scheduled.source).toBe("schedule");
-    expect(observeCatalog).toHaveBeenNthCalledWith(2, [{ id, name: "Operations" }]);
+    try {
+      const scheduler = automationService(db, { labelCatalogBridge: scheduledApp.labelCatalogBridge });
+      await expect(scheduler.tickScheduledTriggers(new Date(triggerRes.body.trigger.nextRunAt))).resolves.toEqual({ triggered: 1 });
+      const scheduled = await waitFor(async () => {
+        const [run] = await db.select().from(automationRuns).where(eq(automationRuns.triggerId, triggerRes.body.trigger.id));
+        return run?.status === "completed" ? run : null;
+      });
+      expect(scheduled.source).toBe("schedule");
+      expect(observeCatalog).toHaveBeenNthCalledWith(2, [{ id, name: "Operations" }]);
+    } finally {
+      await scheduledApp.close();
+    }
   }, 20_000);
 });
