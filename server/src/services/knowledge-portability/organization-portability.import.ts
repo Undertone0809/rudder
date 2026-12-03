@@ -1,5 +1,6 @@
 import type { Db } from "@rudderhq/db";
 import type {
+  CreateAutomationTrigger,
   OrganizationPortabilityImport,
   OrganizationPortabilityImportResult
 } from "@rudderhq/shared";
@@ -23,6 +24,7 @@ import { accessService } from "../access.js";
 import { agentInstructionsService } from "../agent-instructions.js";
 import { agentService } from "../agents.js";
 import { assetService } from "../assets.js";
+import { createAutomationTriggerFromHost, requireAutomationTriggerCreation } from "../automation-write-bridge.js";
 import { automationService } from "../automations.js";
 import { issueService } from "../issues.js";
 import { organizationSkillService } from "../organization-skills.js";
@@ -147,6 +149,9 @@ export function createOrganizationPortabilityImportHandlers(context: ImportConte
       } catch {
         throw new HttpError(503, "Rust Project-Goal authority is unavailable");
       }
+    }
+    if (plan.requiresAutomationTriggerCreation) {
+      await requireAutomationTriggerCreation(rustFoundationBridge);
     }
     const trustedImportKey = request?.header("x-rudder-idempotency-key")?.trim() || null;
     const projectCommandKey = trustedImportKey ?? randomUUID();
@@ -704,42 +709,33 @@ export function createOrganizationPortabilityImportHandlers(context: ImportConte
             userId: actorUserId ?? null,
           });
           for (const trigger of automationDefinition.triggers) {
+            const fields = { label: trigger.label, enabled: trigger.enabled };
+            let input: CreateAutomationTrigger;
             if (trigger.kind === "schedule") {
-              await automations.createTrigger(createdAutomation.id, {
+              input = {
+                ...fields,
                 kind: "schedule",
-                label: trigger.label,
-                enabled: trigger.enabled,
                 cronExpression: trigger.cronExpression!,
                 timezone: trigger.timezone!,
-              }, {
-                agentId: null,
-                userId: actorUserId ?? null,
-              });
-              continue;
-            }
-            if (trigger.kind === "webhook") {
-              await automations.createTrigger(createdAutomation.id, {
+              };
+            } else if (trigger.kind === "webhook") {
+              input = {
+                ...fields,
                 kind: "webhook",
-                label: trigger.label,
-                enabled: trigger.enabled,
                 signingMode:
                   trigger.signingMode && AUTOMATION_TRIGGER_SIGNING_MODES.includes(trigger.signingMode as any)
                     ? trigger.signingMode as typeof AUTOMATION_TRIGGER_SIGNING_MODES[number]
                     : "bearer",
                 replayWindowSec: trigger.replayWindowSec ?? 300,
-              }, {
-                agentId: null,
-                userId: actorUserId ?? null,
-              });
-              continue;
+              };
+            } else {
+              input = { ...fields, kind: "api" };
             }
-            await automations.createTrigger(createdAutomation.id, {
-              kind: "api",
-              label: trigger.label,
-              enabled: trigger.enabled,
-            }, {
-              agentId: null,
-              userId: actorUserId ?? null,
+            await createAutomationTriggerFromHost(rustFoundationBridge, {
+              organizationId: targetOrganization.id,
+              automationId: createdAutomation.id,
+              trigger: input,
+              origin: { kind: "import", userId: actorUserId ?? null },
             });
           }
           importedSlugToIssueId.set(manifestIssue.slug, createdAutomation.id);

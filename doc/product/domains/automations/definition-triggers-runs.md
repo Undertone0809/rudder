@@ -165,8 +165,13 @@ Invariants:
 
 Evidence:
 
-- `server/src/services/automations.scheduler.ts` owns schedule dispatch and
-  next-run behavior.
+- `native/crates/d1-persistence/src/automation_management/triggers.rs` creates
+  triggers for the Automation API, Chat, and organization imports. It stores
+  the initial schedule or encrypted webhook secret in the same transaction
+  as the trigger. `server/src/services/automations.scheduler.ts` calculates
+  later schedule ticks for dispatch.
+- `server/src/__tests__/automation-trigger-create-real-entry.test.ts` covers
+  creation, attribution, and rollback against PostgreSQL in both ingress modes.
 - `server/src/__tests__/automations-service.test.ts` covers trigger and
   dispatch behavior at service level.
 - `ui/src/pages/Automations.test.tsx` and

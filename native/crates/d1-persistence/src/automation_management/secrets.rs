@@ -5,13 +5,12 @@ pub(super) async fn create(
     tx: &mut Tx<'_>,
     org: &str,
     automation: &str,
-    actor: &Actor<'_>,
+    agent: Option<&str>,
+    user: Option<&str>,
 ) -> Result<(String, String)> {
     let value = random_hex(24)?;
     let name = format!("automation-{automation}-{}", random_hex(6)?);
     let (material, digest) = crate::secrets::encrypt_value(&value)?;
-    let agent = (actor.kind == "agent").then_some(actor.id);
-    let user = (actor.kind == "user").then_some(actor.id);
     let id=sqlx::query_scalar::<_,String>("INSERT INTO organization_secrets(org_id,name,provider,purpose,latest_version,description,created_by_agent_id,created_by_user_id) VALUES($1::uuid,$2,'local_encrypted','user_managed',1,$3,$4::uuid,$5) RETURNING id::text").bind(org).bind(name).bind(format!("Webhook auth for automation {automation}")).bind(agent).bind(user).fetch_one(&mut **tx).await?;
     sqlx::query("INSERT INTO organization_secret_versions(secret_id,version,material,value_sha256,created_by_agent_id,created_by_user_id) VALUES($1::uuid,1,$2::jsonb,$3,$4::uuid,$5)").bind(&id).bind(material.to_string()).bind(digest).bind(agent).bind(user).execute(&mut **tx).await?;
     Ok((id, value))

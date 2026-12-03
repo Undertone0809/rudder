@@ -8,7 +8,8 @@ use crate::{
 use actix_web::http::Method;
 use futures_util::StreamExt;
 use rudder_d1_persistence::automation_management::{
-    Actor, Command, Error, Operation, execute, normalize_input,
+    Actor, Command, Error, HostTriggerCreate, Operation, execute, execute_host_trigger_create,
+    normalize_input,
 };
 use serde::Deserialize;
 use serde_json::{Value, json, value::RawValue};
@@ -17,6 +18,14 @@ use uuid::Uuid;
 pub(crate) const PRIVATE_DELETE_PATH: &str = "/internal/automation-delete";
 const DELETE_SCOPE: &str = "automation-delete";
 const DELETE_ACTION: &str = "automation.delete";
+pub(crate) const PRIVATE_TRIGGER_CREATE_PATH: &str = "/internal/automation-trigger-create";
+const TRIGGER_CREATE_SCOPE: &str = "automation-trigger-create";
+const TRIGGER_CREATE_ACTION: &str = "automation.trigger.create";
+pub(crate) const PRIVATE_TRIGGER_CREATE_HOST_PATH: &str =
+    "/internal/automation-trigger-create-from-host";
+pub(crate) const TRIGGER_CREATE_HOST_SCOPE: &str = "automation-trigger-create-from-host";
+pub(crate) const TRIGGER_CREATE_HOST_ACTION: &str = "automation.trigger.create_from_host";
+pub(crate) const PRIVATE_TRIGGER_CREATE_BODY_LIMIT: usize = 11 * 1024 * 1024;
 pub(crate) const PRIVATE_TRIGGER_DELETE_PATH: &str = "/internal/automation-trigger-delete";
 const TRIGGER_DELETE_SCOPE: &str = "automation-trigger-delete";
 const TRIGGER_DELETE_ACTION: &str = "automation.trigger.delete";
@@ -35,6 +44,16 @@ struct DeleteRequest {
     automation_id: String,
     credential: AutomationWriteCredential,
     run_id: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct TriggerCreateRequest {
+    automation_id: String,
+    credential: AutomationWriteCredential,
+    run_id: Option<String>,
+    trigger: Box<RawValue>,
+    api_url: String,
 }
 
 #[derive(Deserialize)]
@@ -85,6 +104,7 @@ enum AutomationWriteCredential {
 
 enum PrivateWrite {
     Delete,
+    TriggerCreate,
     TriggerDelete,
     TriggerRotateSecret,
     TriggerUpdate,
@@ -96,6 +116,39 @@ pub(crate) async fn private_delete(
     body: web::Bytes,
 ) -> HttpResponse {
     private_write(state, request, body, PrivateWrite::Delete).await
+}
+
+pub(crate) async fn private_trigger_create(
+    state: web::Data<AppState>,
+    request: HttpRequest,
+    body: web::Bytes,
+) -> HttpResponse {
+    private_write(state, request, body, PrivateWrite::TriggerCreate).await
+}
+
+pub(crate) async fn private_trigger_create_from_host(
+    state: web::Data<AppState>,
+    request: HttpRequest,
+    body: web::Bytes,
+) -> HttpResponse {
+    match state.verify_actor_envelope(
+        &request,
+        TRIGGER_CREATE_HOST_SCOPE,
+        TRIGGER_CREATE_HOST_ACTION,
+        None,
+        &body,
+    ) {
+        Ok(envelope) if envelope.actor().kind == "anonymous" => (),
+        Ok(_) | Err(ActorEnvelopeVerificationError::Invalid) => return error(401, "Unauthorized"),
+        Err(ActorEnvelopeVerificationError::Unconfigured) => return unavailable(),
+    }
+    let Ok(command) = serde_json::from_slice::<HostTriggerCreate>(&body) else {
+        return error(400, "Invalid Automation host trigger creation request");
+    };
+    let DatabaseState::Configured(pool) = &state.database else {
+        return unavailable();
+    };
+    response(execute_host_trigger_create(pool, command).await)
 }
 
 pub(crate) async fn private_trigger_delete(
@@ -132,6 +185,11 @@ async fn private_write(
 ) -> HttpResponse {
     let (scope, action, operation) = match write {
         PrivateWrite::Delete => (DELETE_SCOPE, DELETE_ACTION, Operation::Delete),
+        PrivateWrite::TriggerCreate => (
+            TRIGGER_CREATE_SCOPE,
+            TRIGGER_CREATE_ACTION,
+            Operation::TriggerCreate,
+        ),
         PrivateWrite::TriggerDelete => (
             TRIGGER_DELETE_SCOPE,
             TRIGGER_DELETE_ACTION,
@@ -153,7 +211,7 @@ async fn private_write(
         Err(ActorEnvelopeVerificationError::Invalid) => return error(401, "Unauthorized"),
         Err(ActorEnvelopeVerificationError::Unconfigured) => return unavailable(),
     };
-    let (id, credential, run_id, patch, api_url) = match write {
+    let (id, credential, run_id, input, api_url) = match write {
         PrivateWrite::Delete => {
             let Ok(input) = serde_json::from_slice::<DeleteRequest>(&body) else {
                 return error(400, "Invalid Automation deletion request");
@@ -164,6 +222,18 @@ async fn private_write(
                 input.run_id,
                 None,
                 String::new(),
+            )
+        }
+        PrivateWrite::TriggerCreate => {
+            let Ok(input) = serde_json::from_slice::<TriggerCreateRequest>(&body) else {
+                return error(400, "Invalid Automation trigger creation request");
+            };
+            (
+                input.automation_id,
+                input.credential,
+                input.run_id,
+                Some(input.trigger),
+                input.api_url,
             )
         }
         PrivateWrite::TriggerDelete => {
@@ -256,9 +326,9 @@ async fn private_write(
         return error(500, "Internal server error");
     };
     let id = id.to_string();
-    let input = match patch {
-        Some(patch) => {
-            let Ok(input) = rudder_d1_persistence::agent_core::parse_public_json_value(patch.get())
+    let input = match input {
+        Some(raw) => {
+            let Ok(input) = rudder_d1_persistence::agent_core::parse_public_json_value(raw.get())
             else {
                 return error(400, "Invalid request body");
             };
@@ -266,10 +336,6 @@ async fn private_write(
         }
         None if matches!(operation, Operation::RotateSecret) => json!({}),
         None => Value::Null,
-    };
-    let _permit = match state.admission.acquire().await {
-        Ok(permit) => permit,
-        Err(_) => return state.json_error(StatusCode::SERVICE_UNAVAILABLE, "request_queue_full"),
     };
     let DatabaseState::Configured(pool) = &state.database else {
         return unavailable();

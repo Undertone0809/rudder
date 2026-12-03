@@ -135,8 +135,8 @@ const mockAccessService = vi.hoisted(() => ({
 
 const mockAutomationService = vi.hoisted(() => ({
   create: vi.fn(),
-  createTrigger: vi.fn(),
 }));
+const mockHostTriggerCreate = vi.hoisted(() => vi.fn());
 
 const mockHeartbeatService = vi.hoisted(() => ({
   wakeup: vi.fn(),
@@ -529,32 +529,36 @@ describe("chat routes", { retry: 2 }, () => {
       createdAt: new Date("2026-03-26T08:02:00.000Z"),
       updatedAt: new Date("2026-03-26T08:02:00.000Z"),
     });
-    mockAutomationService.createTrigger.mockResolvedValue({
-      trigger: {
-        id: "trigger-1",
-        orgId: "organization-1",
-        automationId: "automation-1",
-        kind: "schedule",
-        label: "daily noon",
-        enabled: true,
-        cronExpression: "0 12 * * *",
-        timezone: "Asia/Shanghai",
-        nextRunAt: new Date("2026-03-27T04:00:00.000Z"),
-        lastFiredAt: null,
-        publicId: null,
-        secretId: null,
-        signingMode: null,
-        replayWindowSec: null,
-        lastRotatedAt: null,
-        lastResult: null,
-        createdByAgentId: "agent-1",
-        createdByUserId: "user-1",
-        updatedByAgentId: "agent-1",
-        updatedByUserId: "user-1",
-        createdAt: new Date("2026-03-26T08:02:00.000Z"),
-        updatedAt: new Date("2026-03-26T08:02:00.000Z"),
-      },
-      secretMaterial: null,
+    mockHostTriggerCreate.mockResolvedValue({
+      status: 201,
+      contentType: "application/json",
+      body: Buffer.from(JSON.stringify({
+        trigger: {
+          id: "trigger-1",
+          orgId: "organization-1",
+          automationId: "automation-1",
+          kind: "schedule",
+          label: "daily noon",
+          enabled: true,
+          cronExpression: "0 12 * * *",
+          timezone: "Asia/Shanghai",
+          nextRunAt: new Date("2026-03-27T04:00:00.000Z"),
+          lastFiredAt: null,
+          publicId: null,
+          secretId: null,
+          signingMode: null,
+          replayWindowSec: null,
+          lastRotatedAt: null,
+          lastResult: null,
+          createdByAgentId: "agent-1",
+          createdByUserId: "user-1",
+          updatedByAgentId: "agent-1",
+          updatedByUserId: "user-1",
+          createdAt: new Date("2026-03-26T08:02:00.000Z"),
+          updatedAt: new Date("2026-03-26T08:02:00.000Z"),
+        },
+        secretMaterial: null,
+      })),
     });
     mockIssueService.listLabels.mockResolvedValue([]);
     mockOperatorProfileService.get.mockResolvedValue({
@@ -5150,7 +5154,10 @@ describe("chat routes", { retry: 2 }, () => {
       },
     });
 
-    const res = await request(createApp())
+    const res = await request(createApp(undefined, undefined, undefined, {
+      ensureAutomationTriggerCreate: async () => {},
+      automationTriggerCreateFromHost: mockHostTriggerCreate,
+    }))
       .post("/api/chats/chat-1/messages")
       .send({ body: "每天中午 12 点自动发 AI HOT 日报" });
 
@@ -5165,16 +5172,12 @@ describe("chat routes", { retry: 2 }, () => {
       }),
       { agentId: "agent-1", userId: "user-1" },
     );
-    expect(mockAutomationService.createTrigger).toHaveBeenCalledWith(
-      "automation-1",
-      expect.objectContaining({
-        kind: "schedule",
-        cronExpression: "0 12 * * *",
-        timezone: "Asia/Shanghai",
-      }),
-      { agentId: "agent-1", userId: "user-1" },
-    );
-    expect(mockAutomationService.createTrigger.mock.calls[0]?.[1]).not.toHaveProperty("label");
+    expect(mockHostTriggerCreate).toHaveBeenCalledExactlyOnceWith({
+      organizationId: "organization-1",
+      automationId: "automation-1",
+      trigger: { kind: "schedule", enabled: true, cronExpression: "0 12 * * *", timezone: "Asia/Shanghai" },
+      origin: { kind: "chat", agentId: "agent-1", userId: "user-1", runId: null, conversationId: "chat-1" },
+    });
     expect(mockChatService.addMessage).toHaveBeenNthCalledWith(
       2,
       "chat-1",
@@ -5236,7 +5239,7 @@ describe("chat routes", { retry: 2 }, () => {
 
     expect(res.status).toBe(422);
     expect(mockAutomationService.create).not.toHaveBeenCalled();
-    expect(mockAutomationService.createTrigger).not.toHaveBeenCalled();
+    expect(mockHostTriggerCreate).not.toHaveBeenCalled();
     expect(mockChatService.createProposalApproval).not.toHaveBeenCalled();
   });
 
