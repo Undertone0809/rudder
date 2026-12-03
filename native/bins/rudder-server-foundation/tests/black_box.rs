@@ -2038,6 +2038,7 @@ fn health_readiness_capabilities_and_sigterm_are_observable() {
             "messenger_state",
             "calendar",
             "activity_create",
+            "automation_chat_terminal",
             "secrets",
             "agent_core",
             "run_workspace_ordinary_update",
