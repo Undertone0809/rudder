@@ -63,6 +63,7 @@ mod run_workspace_updates;
 pub use calendar::CALENDAR_ACTION;
 mod secrets;
 pub use secrets::SECRETS_ACTION;
+mod activity_create;
 mod activity_link_reads;
 mod activity_reads;
 pub(crate) mod agent_run_context;
@@ -70,6 +71,7 @@ pub(crate) mod agent_run_worker;
 mod approval_reads;
 mod automation_reads;
 pub mod browser_auth;
+mod browser_liveness;
 mod cost_reads;
 mod desktop_broker;
 mod desktop_capability;
@@ -167,6 +169,7 @@ const PRIVATE_MUTATION_AUTHORITIES: &[&str] = &[
     "runtime_spans",
     "messenger_state",
     "calendar",
+    "activity_create",
     "secrets",
     "agent_core",
     "run_workspace_ordinary_update",
@@ -197,6 +200,7 @@ const MAX_QUEUE_DEPTH: usize = 1024;
 const MAX_DATABASE_CONNECTIONS: u32 = 64;
 const MAX_WORKERS: usize = 32;
 const READ_ONLY_AUTHORITIES: &[&str] = &[
+    "browser_liveness",
     "workspace_backup_list",
     "workspace_backup_files_list",
     "workspace_backup_file_read",
@@ -1439,9 +1443,12 @@ impl AppState {
                 && request.method() == actix_web::http::Method::POST)
             && !(actor.kind == "anonymous"
                 && actor.id == "anonymous"
-                && ((org_id == "agent-core"
-                    && action == "agent.core.execute"
-                    && request.path() == "/internal/agent-core")
+                && ((org_id == browser_liveness::SCOPE
+                    && action == browser_liveness::ACTION
+                    && request.path() == browser_liveness::PRIVATE_PATH)
+                    || (org_id == "agent-core"
+                        && action == "agent.core.execute"
+                        && request.path() == "/internal/agent-core")
                     || (org_id == "run-workspace-ordinary-update"
                         && action == "run_workspace.ordinary_update"
                         && request.path() == "/internal/run-workspace-ordinary-update"))
@@ -2836,6 +2843,14 @@ async fn request_guard(
         // metadata sidecar. This bound is specific to the ordinary command.
         "/internal/run-workspace-ordinary-update" => 80 * 1024 * 1024,
         "/internal/agent-core" => 20 * 1024 * 1024,
+        path if path
+            .strip_prefix("/internal/orgs/")
+            .and_then(|path| path.split_once('/'))
+            .is_some_and(|(_, tail)| tail == "activity-create") =>
+        {
+            // The adapter serializes the established 10 MiB public JSON body again.
+            activity_create::PRIVATE_BODY_LIMIT
+        }
         _ => state.config.max_request_bytes,
     };
     let body = match payload.to_bytes_limited(limit).await {
@@ -3089,6 +3104,15 @@ impl ServerRuntime {
                 .route(
                     "/internal/orgs/{org_id}/activity-reads",
                     web::post().to(activity_reads::activity_reads),
+                )
+                .route(
+                    browser_liveness::PRIVATE_PATH,
+                    web::post().to(browser_liveness::private_probe),
+                )
+                .service(
+                    web::resource("/internal/orgs/{org_id}/activity-create")
+                        .app_data(web::PayloadConfig::new(activity_create::PRIVATE_BODY_LIMIT))
+                        .route(web::post().to(activity_create::private_create)),
                 )
                 .route(
                     "/internal/orgs/{org_id}/approval-reads",

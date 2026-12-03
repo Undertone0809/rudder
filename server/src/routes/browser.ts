@@ -16,6 +16,7 @@ import {
 } from "../services/browser-broker.js";
 import { resolveBrowserCapability } from "../services/browser-capability.js";
 import { instanceSettingsService, logActivity } from "../services/index.js";
+import type { RustFoundationBridge } from "../services/rust-foundation-bridge.js";
 import { assertInstanceAdmin } from "./authz.js";
 
 const brokerRegistrationSchema = z.object({
@@ -245,6 +246,7 @@ type BrowserActivityEvent = {
 
 export type BrowserRoutesOptions = {
   deploymentMode: DeploymentMode;
+  rustFoundationBridge?: Pick<RustFoundationBridge, "browserLiveness">;
   registry?: Pick<BrowserBrokerRegistry, "register" | "unregister" | "isAvailable" | "forward">;
   getBrowserSettings?: () => Promise<InstanceBrowserSettings>;
   findRun?: (runId: string) => Promise<BrowserRunRecord | null>;
@@ -369,36 +371,21 @@ export function browserRoutes(db: Db, options: BrowserRoutesOptions) {
   });
 
   router.post("/browser/liveness", async (req, res) => {
-    if (options.deploymentMode !== "local_trusted") {
-      sendBrowserError(res, 403, "browser_runtime_unsupported", "Rudder Browser is available only in local_trusted mode.");
+    let response;
+    try {
+      response = await options.rustFoundationBridge?.browserLiveness?.(req.actor, options.deploymentMode);
+    } catch (error) {
+      logger.warn({ err: error }, "Rust Browser liveness request failed");
+    }
+    if (!response) {
+      sendBrowserError(res, 503, "browser_unavailable", "Rudder Browser liveness is unavailable.");
       return;
     }
-    const identity = requireAgentBrowserIdentity(req, res);
-    if (!identity) return;
-    const browserSettings = await getBrowserSettings();
-    const browserCapability = resolveBrowserCapability({
-      deploymentMode: options.deploymentMode,
-      browserEnabled: browserSettings.enabled,
-      agentRuntimeType: req.actor.adapterType,
-    });
-    if (!browserCapability.instanceEligible) {
-      sendBrowserError(res, 409, "browser_disabled", "Rudder Browser is disabled in Settings.");
+    if (response.status === 204) {
+      res.status(204).end();
       return;
     }
-    if (!browserCapability.runEligible) {
-      sendBrowserError(res, 403, "browser_runtime_unsupported", "The current Agent runtime does not support Rudder Browser tools.");
-      return;
-    }
-    const run = await findRun(identity.runId);
-    if (!run || run.orgId !== identity.orgId || run.agentId !== identity.agentId) {
-      sendBrowserError(res, 403, "browser_run_forbidden", "The current run does not own this Browser session.");
-      return;
-    }
-    if (run.status !== "running") {
-      sendBrowserError(res, 409, "browser_run_inactive", "The current run is no longer active.");
-      return;
-    }
-    res.status(204).end();
+    res.status(response.status).type(response.contentType).send(response.body);
   });
 
   router.post("/browser/:action", async (req, res) => {

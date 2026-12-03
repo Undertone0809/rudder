@@ -17,6 +17,7 @@ use actix_web::http::header::HeaderMap;
 use rudder_d1_persistence::goal_reads::{GoalReadRequest, GoalReadView};
 use uuid::Uuid;
 
+mod activity_create;
 mod agent_core;
 mod agent_execution;
 mod agent_runs;
@@ -25,6 +26,7 @@ mod asset_svg;
 mod assets;
 mod automation_reads;
 mod automation_writes;
+mod browser_liveness;
 mod browser_session;
 mod calendar_writes;
 mod cli_auth;
@@ -823,6 +825,17 @@ async fn proxy_request(
             Err(response) => return response,
         }
     }
+    // Express matches route literals case-insensitively and permits a trailing
+    // slash. Match liveness before the generic Desktop tool action namespace.
+    if request.method() == Method::POST
+        && request
+            .path()
+            .strip_suffix('/')
+            .unwrap_or(request.path())
+            .eq_ignore_ascii_case("/api/browser/liveness")
+    {
+        return browser_liveness::handle(state, request, payload).await;
+    }
     if state.config.identity_auth.is_some() {
         if let Some(endpoint) = desktop::endpoint(request.uri().path(), request.method()) {
             return desktop::execute(state, request, payload, endpoint).await;
@@ -833,9 +846,9 @@ async fn proxy_request(
                 .json_error(StatusCode::NOT_FOUND, "route_not_found");
         }
     }
-    // Express matches route literals case-insensitively and permits a trailing
-    // slash. Actix's explicit routes above retain the common spelling; route
-    // aliases are dispatched here so they remain native and never fall back.
+    if let Some(org) = activity_create::organization_path(request.uri().path(), request.method()) {
+        return activity_create::handle(state, request, payload, org).await;
+    }
     if calendar_writes::is_reserved_path(request.uri().path(), request.method()) {
         return calendar_writes::dispatch_alias(state, request, payload).await;
     }

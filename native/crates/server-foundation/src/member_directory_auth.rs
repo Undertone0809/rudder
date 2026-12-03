@@ -16,6 +16,10 @@ pub(super) enum MemberDirectoryNativeAuth<'a> {
         identity: &'a NativeSessionIdentity,
         kind: NativeSessionAuthKind,
     },
+    SignedSession {
+        user_id: &'a str,
+        session_id: &'a str,
+    },
     AgentJwt {
         identity: &'a NativeAgentJwtIdentity,
     },
@@ -64,6 +68,20 @@ impl MemberDirectoryNativeAuth<'_> {
             Self::Session { identity, kind } => {
                 match native_session_auth::revalidate_in_snapshot(
                     connection, identity, org_id, *kind,
+                )
+                .await?
+                {
+                    NativeSessionAccess::Authorized => MemberDirectoryNativeAccess::Authorized,
+                    NativeSessionAccess::Unauthorized => MemberDirectoryNativeAccess::Unauthorized,
+                    NativeSessionAccess::Forbidden => MemberDirectoryNativeAccess::Forbidden,
+                }
+            }
+            Self::SignedSession {
+                user_id,
+                session_id,
+            } => {
+                match native_session_auth::revalidate_signed_session_in_snapshot(
+                    connection, user_id, session_id, org_id,
                 )
                 .await?
                 {
