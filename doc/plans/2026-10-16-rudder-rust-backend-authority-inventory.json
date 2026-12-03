@@ -57,7 +57,7 @@
         "packages/identity-db/src"
       ],
       "source_files": 284,
-      "structural_surfaces": 3669
+      "structural_surfaces": 3659
     },
     {
       "id": "schema_and_migration_apply",
@@ -4610,7 +4610,7 @@
     },
     {
       "path": "server/src/routes/activity.ts",
-      "sha256": "db0c9521cb95a82c0e305f3bcd47875abfe9255ae17d2be18fe56e3125bd0276",
+      "sha256": "cd8cf443b665d409ff08640b1197a5678bef0913ead573dae100bba8d78f4dc8",
       "families": [
         "database_queries_and_writers",
         "identity_and_sessions",
@@ -5333,7 +5333,7 @@
     },
     {
       "path": "server/src/services/activity.ts",
-      "sha256": "24086f5087dd1b53385764fd9caf3a57ef51787b2728ce90d8cead59d31c6862",
+      "sha256": "31b329c9d5aff11488bb314d638afeaed9c164946ca3868ef4c5cb324f538cc6",
       "families": [
         "database_queries_and_writers",
         "server_lifecycle_and_workers"
@@ -6483,7 +6483,7 @@
     },
     {
       "path": "server/src/services/operator-event-visibility.ts",
-      "sha256": "d6aca28c5a790788f41f829d84b3fe74584371bb0bc55cf6f6d0c71e08ae4b0b",
+      "sha256": "44b7197f3e1f77f52996fe796ea88f2bbffeab89fe5cb9d7e33d829e90d78a0b",
       "families": [
         "server_lifecycle_and_workers"
       ]
@@ -8887,7 +8887,7 @@
   },
   "structural_surface_counts": {
     "cli_command_candidate": 189,
-    "database_call_candidate": 2545,
+    "database_call_candidate": 2535,
     "database_write_candidate": 1124,
     "http_route": 526,
     "http_server_construction": 6,
@@ -16552,7 +16552,7 @@
       "type": "database_call_candidate",
       "family": "database_queries_and_writers",
       "source": "server/src/routes/activity.ts",
-      "line": 184,
+      "line": 185,
       "signature": "server/src/routes/activity.ts|db-call|db|select|{ orgId: heartbeatRuns.orgId }",
       "receiver": "db",
       "method": "select",
@@ -16563,7 +16563,7 @@
       "type": "http_route",
       "family": "public_http_and_routes",
       "source": "server/src/routes/activity.ts",
-      "line": 198,
+      "line": 199,
       "signature": "server/src/routes/activity.ts|http-route|router|GET|/agent-runs/:runId/issues",
       "receiver": "router",
       "method": "GET",
@@ -16573,7 +16573,7 @@
       "type": "http_route",
       "family": "public_http_and_routes",
       "source": "server/src/routes/activity.ts",
-      "line": 196,
+      "line": 197,
       "signature": "server/src/routes/activity.ts|http-route|router|GET|/heartbeat-runs/:runId/issues",
       "receiver": "router",
       "method": "GET",
@@ -16583,7 +16583,7 @@
       "type": "http_route",
       "family": "public_http_and_routes",
       "source": "server/src/routes/activity.ts",
-      "line": 155,
+      "line": 156,
       "signature": "server/src/routes/activity.ts|http-route|router|GET|/issues/:id/activity",
       "receiver": "router",
       "method": "GET",
@@ -16593,7 +16593,7 @@
       "type": "http_route",
       "family": "public_http_and_routes",
       "source": "server/src/routes/activity.ts",
-      "line": 166,
+      "line": 167,
       "signature": "server/src/routes/activity.ts|http-route|router|GET|/issues/:id/runs",
       "receiver": "router",
       "method": "GET",
@@ -22328,7 +22328,7 @@
       "type": "database_call_candidate",
       "family": "database_queries_and_writers",
       "source": "server/src/services/activity.ts",
-      "line": 1118,
+      "line": 179,
       "signature": "server/src/services/activity.ts|db-call|db|insert|activityLog",
       "receiver": "db",
       "method": "insert",
@@ -22339,84 +22339,7 @@
       "type": "database_call_candidate",
       "family": "database_queries_and_writers",
       "source": "server/src/services/activity.ts",
-      "line": 902,
-      "signature": "server/src/services/activity.ts|db-call|db|select|{ activityLog, conversationTitle: chatConversations.title, }",
-      "receiver": "db",
-      "method": "select",
-      "target": "{ activityLog, conversationTitle: chatConversations.title, }",
-      "certainty": "structural_candidate_requires_semantic_review"
-    },
-    {
-      "type": "database_call_candidate",
-      "family": "database_queries_and_writers",
-      "source": "server/src/services/activity.ts",
-      "line": 795,
-      "signature": "server/src/services/activity.ts|db-call|db|select|{ activityLog, issueIdentifier: issues.identifier, issueTitle: issues.title, }",
-      "receiver": "db",
-      "method": "select",
-      "target": "{ activityLog, issueIdentifier: issues.identifier, issueTitle: issues.title, }",
-      "certainty": "structural_candidate_requires_semantic_review"
-    },
-    {
-      "type": "database_call_candidate",
-      "family": "database_queries_and_writers",
-      "source": "server/src/services/activity.ts",
-      "line": 839,
-      "signature": "server/src/services/activity.ts|db-call|db|select|{ activityLog, issueIdentifier: issues.identifier, issueTitle: issues.title, cursorCreatedAt: activityCursorCreatedAt, }",
-      "receiver": "db",
-      "method": "select",
-      "target": "{ activityLog, issueIdentifier: issues.identifier, issueTitle: issues.title, cursorCreatedAt: activityCursorCreatedAt, }",
-      "certainty": "structural_candidate_requires_semantic_review"
-    },
-    {
-      "type": "database_call_candidate",
-      "family": "database_queries_and_writers",
-      "source": "server/src/services/activity.ts",
-      "line": 585,
-      "signature": "server/src/services/activity.ts|db-call|db|select|{ comment: approvalComments, approvalType: approvals.type, approvalStatus: approvals.status, requestedByAgentId: approvals.requestedByAgentId, }",
-      "receiver": "db",
-      "method": "select",
-      "target": "{ comment: approvalComments, approvalType: approvals.type, approvalStatus: approvals.status, requestedByAgentId: approvals.requestedByAgentId, }",
-      "certainty": "structural_candidate_requires_semantic_review"
-    },
-    {
-      "type": "database_call_candidate",
-      "family": "database_queries_and_writers",
-      "source": "server/src/services/activity.ts",
-      "line": 498,
-      "signature": "server/src/services/activity.ts|db-call|db|select|{ comment: issueComments, issueIdentifier: issues.identifier, issueTitle: issues.title, issueStatus: issues.st… [sha256:c676c1bfee4fd094a2a103da92d8716b17d531e14747860f9b4d9fb0f4d0564f]",
-      "receiver": "db",
-      "method": "select",
-      "target": "{ comment: issueComments, issueIdentifier: issues.identifier, issueTitle: issues.title, issueStatus: issues.status, projectId: issues.projectId, goalId: issues.… [sha256:d2f28838b4246686593106f7c5773cebca5ba9bb327733e736f1e382ae82c957]",
-      "certainty": "structural_candidate_requires_semantic_review"
-    },
-    {
-      "type": "database_call_candidate",
-      "family": "database_queries_and_writers",
-      "source": "server/src/services/activity.ts",
-      "line": 888,
-      "signature": "server/src/services/activity.ts|db-call|db|select|{ event: activityLog }",
-      "receiver": "db",
-      "method": "select",
-      "target": "{ event: activityLog }",
-      "certainty": "structural_candidate_requires_semantic_review"
-    },
-    {
-      "type": "database_call_candidate",
-      "family": "database_queries_and_writers",
-      "source": "server/src/services/activity.ts",
-      "line": 678,
-      "signature": "server/src/services/activity.ts|db-call|db|select|{ event: activityLog, issueIdentifier: issues.identifier, issueTitle: issues.title, issueProjectId: issues.pro… [sha256:1d2aca9fd041630a88d8c35e51a89523d2ab584bc3d6432d4e03a9fe1000350a]",
-      "receiver": "db",
-      "method": "select",
-      "target": "{ event: activityLog, issueIdentifier: issues.identifier, issueTitle: issues.title, issueProjectId: issues.projectId, issueGoalId: issues.goalId, agentName: age… [sha256:fa6a7a1afa445c16c4fae672e0d4d3180176c4367669088600302b9270802f29]",
-      "certainty": "structural_candidate_requires_semantic_review"
-    },
-    {
-      "type": "database_call_candidate",
-      "family": "database_queries_and_writers",
-      "source": "server/src/services/activity.ts",
-      "line": 1095,
+      "line": 156,
       "signature": "server/src/services/activity.ts|db-call|db|select|{ issueId: issues.id, identifier: issues.identifier, title: issues.title, status: issues.status, priority: issues.priority, }",
       "receiver": "db",
       "method": "select",
@@ -22427,29 +22350,7 @@
       "type": "database_call_candidate",
       "family": "database_queries_and_writers",
       "source": "server/src/services/activity.ts",
-      "line": 397,
-      "signature": "server/src/services/activity.ts|db-call|db|select|{ message: chatMessages, conversationTitle: chatConversations.title, preferredAgentId: chatConversations.prefe… [sha256:9a687435418f96bf7348de41acd8f89664c6798473c45aaf54e312b12215530d]",
-      "receiver": "db",
-      "method": "select",
-      "target": "{ message: chatMessages, conversationTitle: chatConversations.title, preferredAgentId: chatConversations.preferredAgentId, routedAgentId: chatConversations.rout… [sha256:02e911a12adaa6dcbd693b21d53af6c0db57fccd629a710b5b0666d0d75a7d9a]",
-      "certainty": "structural_candidate_requires_semantic_review"
-    },
-    {
-      "type": "database_call_candidate",
-      "family": "database_queries_and_writers",
-      "source": "server/src/services/activity.ts",
-      "line": 364,
-      "signature": "server/src/services/activity.ts|db-call|db|select|{ nickname: operatorProfiles.nickname }",
-      "receiver": "db",
-      "method": "select",
-      "target": "{ nickname: operatorProfiles.nickname }",
-      "certainty": "structural_candidate_requires_semantic_review"
-    },
-    {
-      "type": "database_call_candidate",
-      "family": "database_queries_and_writers",
-      "source": "server/src/services/activity.ts",
-      "line": 1056,
+      "line": 117,
       "signature": "server/src/services/activity.ts|db-call|db|select|{ orgId: heartbeatRuns.orgId, contextSnapshot: heartbeatRuns.contextSnapshot, }",
       "receiver": "db",
       "method": "select",
@@ -22460,18 +22361,7 @@
       "type": "database_call_candidate",
       "family": "database_queries_and_writers",
       "source": "server/src/services/activity.ts",
-      "line": 877,
-      "signature": "server/src/services/activity.ts|db-call|db|select|{ orgId: issues.orgId }",
-      "receiver": "db",
-      "method": "select",
-      "target": "{ orgId: issues.orgId }",
-      "certainty": "structural_candidate_requires_semantic_review"
-    },
-    {
-      "type": "database_call_candidate",
-      "family": "database_queries_and_writers",
-      "source": "server/src/services/activity.ts",
-      "line": 967,
+      "line": 28,
       "signature": "server/src/services/activity.ts|db-call|db|select|{ runId: heartbeatRuns.id, status: heartbeatRuns.status, agentId: heartbeatRuns.agentId, startedAt: heartbeatR… [sha256:ab36ab557b1d94bdfb45e25006ed0b8974ff190e22145edda67bf4811073cc68]",
       "receiver": "db",
       "method": "select",
@@ -22482,7 +22372,7 @@
       "type": "database_write_candidate",
       "family": "database_queries_and_writers",
       "source": "server/src/services/activity.ts",
-      "line": 1118,
+      "line": 179,
       "signature": "server/src/services/activity.ts|db-write-candidate|db|insert|activityLog",
       "receiver": "db",
       "method": "insert",
@@ -58400,7 +58290,21 @@
     "excluded_retained_electron_shell_source_files": 116,
     "reason": "Unknown/unclassified Node surfaces or any remaining backend Node source block a full Rust-backend completion claim. Electron shell source is inventoried as an explicit retained exception. Structural inventory is not semantic acceptance."
   },
-  "reviewed_node_changes": [],
+  "reviewed_node_changes": [
+    {
+      "path": "server/src/routes/activity.ts",
+      "change_kind": "modified_node_compatibility",
+      "node_role": "compatibility_adapter",
+      "base_sha256": "db0c9521cb95a82c0e305f3bcd47875abfe9255ae17d2be18fe56e3125bd0276",
+      "head_sha256": "cd8cf443b665d409ff08640b1197a5678bef0913ead573dae100bba8d78f4dc8",
+      "rust_authority": "Rust owns the selected public observational reads and supplies the authenticated identity to the existing Activity writer in required ingress mode.",
+      "compatibility_boundary": "The existing Activity writer uses the same organization authorization helper as its neighboring routes before inserting. Both ingress modes retain the same writer and response contract.",
+      "retirement_criterion": "Retire the Node writer when the Rust Activity writer handles this route in all supported ingress modes.",
+      "reviewer": "Codex maintainer (root)",
+      "review_reference": "root independent source review of Activity organization authorization cd8cf443b665d409ff08640b1197a5678bef0913ead573dae100bba8d78f4dc8",
+      "review_status": "reviewed"
+    }
+  ],
   "reviewed_legacy_fence_changes": [],
   "reviewed_transport_admissions": [
     {
