@@ -288,11 +288,12 @@ jobs:
             src/__tests__/issue-checkout-rust-real-entry.test.ts \
             2>&1 | tee -a "$RUNNER_TEMP/rust-d1-real-entry.log"
 
-      - name: Verify Rust Automation and Activity link reads
+      - name: Verify Rust Automation and Activity public paths
         run: |
           set -o pipefail
           pnpm exec vitest run --root server --config vitest.config.ts \
             src/__tests__/automation-read-real-entry.test.ts \
+            src/__tests__/automation-delete-real-entry.test.ts \
             src/__tests__/activity-link-read-real-entry.test.ts \
             2>&1 | tee -a "$RUNNER_TEMP/rust-d1-real-entry.log"
 
