@@ -68,6 +68,12 @@ jobs:
 
       - uses: dtolnay/rust-toolchain@stable
 
+      - name: Cache Rust dependencies and build artifacts
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: native -> target
+          key: d1-real-entry-dev-debug0-incremental0
+
       - name: Enable pnpm
         run: |
           corepack enable
@@ -330,6 +336,17 @@ jobs:
         run: |
           set -o pipefail
           pnpm --filter @rudderhq/cli build \
+            2>&1 | tee -a "$RUNNER_TEMP/rust-d1-real-entry.log"
+
+      - name: Verify Browser liveness through public Node and Rust ingress
+        env:
+          RUDDER_BROWSER_LIVENESS_REAL_ENTRY: "1"
+          RUDDER_SERVER_FOUNDATION_PATH: ${{ github.workspace }}/native/target/debug/rudder-server-foundation
+        run: |
+          set -o pipefail
+          test -x "$RUDDER_SERVER_FOUNDATION_PATH"
+          pnpm exec vitest run --root server --config vitest.config.ts \
+            src/__tests__/browser-liveness-real-entry.test.ts \
             2>&1 | tee -a "$RUNNER_TEMP/rust-d1-real-entry.log"
 
       - name: Smoke Rust organization branding real entry

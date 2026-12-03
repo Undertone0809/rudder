@@ -22,10 +22,10 @@ const writes = [
   { method: "delete", path: `/api/automation-triggers/${trigger}`, body: undefined },
   { method: "post", path: `/api/automation-triggers/${trigger}/rotate-secret`, body: {} },
 ] as const;
-function app(selected: boolean) {
+function app(selected: boolean, nativeExecution = selected) {
   const app = express(); app.use(express.json());
   app.use((req, _res, next) => { req.actor = { type: "board", source: "local_implicit", userId: "synthetic-board" }; next(); });
-  app.use("/api", automationRoutes({} as never, { publicIngressEnabled: selected } as RustFoundationBridge));
+  app.use("/api", automationRoutes({} as never, { publicIngressEnabled: selected, publicExecutionEnabled: nativeExecution } as RustFoundationBridge));
   app.use(errorHandler); return app;
 }
 beforeEach(() => {
@@ -49,8 +49,8 @@ describe("Automation management authority at public native ingress", () => {
     expect((await request(server).post("/api/automation-triggers/public/synthetic/fire").send({ synthetic: true })).status).toBe(404);
     for (const mock of Object.values(mocks)) expect(mock).not.toHaveBeenCalled();
   });
-  it("retains both execution entrypoints only for explicit legacy ingress", async () => {
-    const server = app(false);
+  it.each([false, true])("retains execution entrypoints without native execution (public ingress %s)", async (publicIngress) => {
+    const server = app(publicIngress, false);
     expect((await request(server).post(`/api/automations/${id}/run`).send({})).status).toBe(202);
     expect((await request(server).post("/api/automation-triggers/public/synthetic/fire").send({ synthetic: true })).status).toBe(202);
     expect(mocks.runAutomation).toHaveBeenCalledOnce(); expect(mocks.firePublicTrigger).toHaveBeenCalledOnce();

@@ -12,7 +12,8 @@ ALTER TABLE "heartbeat_runs" ADD CONSTRAINT "heartbeat_runs_native_authority_sha
           and "heartbeat_runs"."chat_conversation_id" is null and "heartbeat_runs"."native_admission_hold" = false
           and "heartbeat_runs"."scene" = 'heartbeat' and "heartbeat_runs"."target_type" = 'wakeup_request'
           and "heartbeat_runs"."wakeup_request_id" is not null
-          and "heartbeat_runs"."target_id" = "heartbeat_runs"."wakeup_request_id"::text)
+          and "heartbeat_runs"."target_id" = "heartbeat_runs"."wakeup_request_id"::text
+          and ("heartbeat_runs"."goal_id" is not null or "heartbeat_runs"."scene" is not null))
       ));
 --> statement-breakpoint
 -- Native Chat provider locators stay private. Generic Agent heartbeats retain

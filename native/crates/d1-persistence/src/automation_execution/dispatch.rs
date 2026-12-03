@@ -44,8 +44,26 @@ pub(super) async fn dispatch(
         sqlx::query_as::<_,(String,Option<String>)>("SELECT id::text,linked_chat_conversation_id::text FROM automation_runs WHERE org_id=$1::uuid AND automation_id=$2::uuid AND id<>$3::uuid AND status IN ('received','running') ORDER BY updated_at DESC,created_at DESC LIMIT 1")
             .bind(&org).bind(&automation_id).bind(&run_id).fetch_optional(&mut **tx).await?
     } else {
-        sqlx::query_as::<_,(String,Option<String>)>("SELECT COALESCE(i.origin_run_id,''),i.id::text FROM issues i WHERE i.org_id=$1::uuid AND i.origin_kind='automation_execution' AND i.origin_id=$2 AND i.status IN ('backlog','todo','in_progress','in_review','blocked') AND i.hidden_at IS NULL AND EXISTS(SELECT 1 FROM heartbeat_runs h WHERE h.org_id=i.org_id AND h.status IN ('queued','running') AND (h.id=i.execution_run_id OR h.context_snapshot->>'issueId'=i.id::text)) ORDER BY i.updated_at DESC,i.created_at DESC LIMIT 1")
-            .bind(&org).bind(&automation_id).fetch_optional(&mut **tx).await?
+        // A live Run bound to an Issue takes precedence over legacy snapshots.
+        sqlx::query_as::<_, (String, Option<String>)>(
+            "SELECT COALESCE(i.origin_run_id, ''), i.id::text
+             FROM issues i
+             JOIN LATERAL (
+                 SELECT bool_or(h.id = i.execution_run_id) IS TRUE AS bound
+                 FROM heartbeat_runs h
+                 WHERE h.org_id = i.org_id AND h.status IN ('queued', 'running')
+                   AND (h.id = i.execution_run_id OR h.context_snapshot->>'issueId' = i.id::text)
+                 HAVING count(*) > 0
+             ) live ON true
+             WHERE i.org_id = $1::uuid AND i.origin_kind = 'automation_execution'
+               AND i.origin_id = $2 AND i.status IN ('backlog', 'todo', 'in_progress', 'in_review', 'blocked')
+               AND i.hidden_at IS NULL
+             ORDER BY live.bound DESC, i.updated_at DESC, i.created_at DESC LIMIT 1",
+        )
+        .bind(&org)
+        .bind(&automation_id)
+        .fetch_optional(&mut **tx)
+        .await?
     };
     let mut issue_id = None;
     let status = if let Some((active_run, linked)) =

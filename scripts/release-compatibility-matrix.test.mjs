@@ -61,7 +61,7 @@ describe("release migration compatibility matrix", () => {
   ])("accepts %s with the current Rust authority migration fingerprint", (candidateVersion, channel) => {
     const result = runCompatibilityPreflight({ candidateVersion, channel });
     expect(result.candidateFingerprint).toBe(
-      "8f9f17479c660b3e84973fc7ce7491ae559a8be24d64ce58a7527de1c07dd50e",
+      "edbedb06affbddaff050b73887c06f555cdea981ef4c81e84dd017c50c34d409",
     );
     expect(result.candidateMigrations).toBe(186);
     expect(result.candidateSqlFiles).toBe(188);

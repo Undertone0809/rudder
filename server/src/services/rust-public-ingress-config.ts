@@ -142,6 +142,10 @@ export type RustPublicIngressOptions = {
   issueAssetStorage?: RustIssueAssetStorage;
 };
 
+export function selectsNativeExecution(ingress?: RustPublicIngressOptions): boolean {
+  return Boolean(ingress?.identityAuth && ingress.scheduler);
+}
+
 const AWS_ISSUE_STORAGE_ENVIRONMENT_KEYS = [
   "AWS_ACCESS_KEY_ID",
   "AWS_SECRET_ACCESS_KEY",

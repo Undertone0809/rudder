@@ -42,7 +42,7 @@ export function requestRoutes(db: Db, rustFoundationBridge?: RustFoundationBridg
     });
   }
 
-  if (nativeRequestReads) return router;
+  if (rustFoundationBridge?.publicExecutionEnabled === true) return router;
 
   router.post(
     "/requests/:id/resolve",

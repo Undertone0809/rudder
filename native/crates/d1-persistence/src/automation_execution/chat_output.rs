@@ -13,6 +13,31 @@ struct Reply {
     body: String,
     payload: Value,
 }
+
+fn partial_reply(raw: &str) -> Reply {
+    let end = [
+        "__RUDDER_RESULT_",
+        "RUDDER_RESULT_BEGIN",
+        "RUDDER_RESULT_END",
+        "Rudder internal repair request:",
+    ]
+    .into_iter()
+    .filter_map(|marker| raw.find(marker))
+    .min()
+    .unwrap_or(raw.len());
+    let visible = raw[..end].trim();
+    Reply {
+        kind: "message".into(),
+        body: if visible.is_empty() {
+            "Automation chat run ended before it produced a final response."
+        } else {
+            visible
+        }
+        .into(),
+        payload: json!({}),
+    }
+}
+
 fn object(raw: &str) -> Option<Value> {
     let start = raw.find('{')?;
     let mut stream = serde_json::Deserializer::from_str(&raw[start..]).into_iter::<Value>();
@@ -153,10 +178,16 @@ fn parse_reply(raw: &str, run: &str) -> std::result::Result<Reply, String> {
                 });
             }
         }
+        return Err("Chat adapter emitted an incomplete Rudder result envelope".into());
     }
     let sentinel = format!("__RUDDER_RESULT_{run}__");
     let (json, visible) = match raw.find(&sentinel) {
         Some(i) => (object(&raw[i + sentinel.len()..]), raw[..i].trim()),
+        None if raw.contains("__RUDDER_RESULT_")
+            || raw.contains("Rudder internal repair request:") =>
+        {
+            return Err("Assistant response leaked internal result protocol text".into());
+        }
         None => (None, raw.trim()),
     };
     if raw.contains(&sentinel) && json.is_none() {
@@ -337,19 +368,11 @@ async fn settle_output(
             Ok(v) => v,
             Err(error) => {
                 failure = Some(error);
-                Reply {
-                    kind: "message".into(),
-                    body: raw.clone(),
-                    payload: json!({}),
-                }
+                partial_reply(&raw)
             }
         }
     } else {
-        Reply {
-            kind: "message".into(),
-            body: raw.clone(),
-            payload: json!({}),
-        }
+        partial_reply(&raw)
     };
     if !reply.payload.is_object() {
         reply.payload = json!({})

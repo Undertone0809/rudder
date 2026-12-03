@@ -228,6 +228,41 @@ async fn public_goal_and_generic_execution_stream_stop_retry_and_failures_are_na
     })
     .await
     .unwrap();
+    let historical = {
+        let mut tx = database.pool.begin().await.unwrap();
+        sqlx::query(
+            "SELECT set_config('rudder.native_chat_write','native_chat:schema_fixture',true)",
+        )
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+        let wakeup: String = sqlx::query_scalar("INSERT INTO agent_wakeup_requests (org_id,agent_id,source,execution_authority) VALUES ($1::uuid,$2::uuid,'on_demand','native_rust') RETURNING id::text")
+            .bind(support::ORG).bind(&agent).fetch_one(&mut *tx).await.unwrap();
+        let run: String = sqlx::query_scalar("INSERT INTO heartbeat_runs (org_id,agent_id,execution_authority,wakeup_request_id,goal_id,status) VALUES ($1::uuid,$2::uuid,'native_rust',$3::uuid,$4::uuid,'failed') RETURNING id::text")
+            .bind(support::ORG).bind(&agent).bind(wakeup).bind(goal_id).fetch_one(&mut *tx).await.unwrap();
+        tx.commit().await.unwrap();
+        run
+    };
+    for (surface, operation) in [
+        ("agent-runs", "cancel"),
+        ("heartbeat-runs", "cancel"),
+        ("heartbeat-runs", "retry"),
+    ] {
+        let (status, body) = call(
+            &client,
+            &base,
+            token,
+            Method::POST,
+            &format!("/api/{surface}/{historical}/{operation}"),
+            None,
+        )
+        .await;
+        assert_eq!(
+            status,
+            StatusCode::NOT_FOUND,
+            "{surface} {operation}: {body}"
+        );
+    }
     let mut streamed = false;
     tokio::time::timeout(Duration::from_secs(8), async {
         while let Some(frame) = socket.next().await {

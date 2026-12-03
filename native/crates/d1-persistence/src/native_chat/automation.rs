@@ -38,6 +38,26 @@ impl AutomationChatJob {
         (self.actor, self.run, self.attempt)
     }
 }
+
+fn prompt(producer: &LockedAutomationDispatch, title: &str) -> String {
+    let base = producer.automation()["description"]
+        .as_str()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .unwrap_or(title.trim());
+    let mut prompt = format!(
+        "{base}\n\nAutomation: {title}\nTrigger source: {}",
+        producer.source()
+    );
+    let payload = producer.payload();
+    if payload.as_object().is_some_and(|values| !values.is_empty())
+        || payload.as_array().is_some_and(|values| !values.is_empty())
+    {
+        prompt.push_str(&format!("\nTrigger payload: {payload}"));
+    }
+    prompt
+}
+
 pub(crate) async fn admit(
     tx: &mut Transaction<'_, Postgres>,
     producer: &LockedAutomationDispatch,
@@ -88,22 +108,7 @@ pub(crate) async fn admit(
         sqlx::query("INSERT INTO chat_context_links(org_id,conversation_id,entity_type,entity_id,metadata) SELECT $1::uuid,$2::uuid,'project',p.id::text,NULL FROM projects p WHERE p.org_id=$1::uuid AND p.id=$3::uuid")
             .bind(org).bind(&conversation).bind(project).execute(&mut **tx).await?;
     }
-    let base = automation["description"]
-        .as_str()
-        .map(str::trim)
-        .filter(|v| !v.is_empty())
-        .unwrap_or(title.trim());
-    let mut prompt = format!(
-        "{base}\n\nAutomation: {title}\nTrigger source: {}",
-        producer.source()
-    );
-    if producer
-        .payload()
-        .as_object()
-        .is_some_and(|v| !v.is_empty())
-    {
-        prompt.push_str(&format!("\nTrigger payload: {}", producer.payload()));
-    }
+    let prompt = prompt(producer, title);
     let actor = AutomationChatActor {
         actor: ActorIdentity {
             kind: "agent".into(),
@@ -181,7 +186,9 @@ pub(crate) async fn admit(
 }
 
 pub async fn list_automation_jobs(pool: &PgPool) -> Result<Vec<AutomationChatJob>> {
-    let rows=sqlx::query("SELECT ar.org_id::text,h.id::text AS run_id,a.id::text AS attempt_id,h.agent_id::text,ar.id::text AS automation_run_id FROM automation_runs ar JOIN automations d ON d.org_id=ar.org_id AND d.id=ar.automation_id JOIN chat_generations g ON g.org_id=ar.org_id AND g.conversation_id=ar.linked_chat_conversation_id AND g.source_message_id=ar.started_chat_message_id JOIN heartbeat_runs h ON h.org_id=g.org_id AND h.chat_generation_id=g.id JOIN heartbeat_run_attempts a ON a.org_id=h.org_id AND a.run_id=h.id WHERE ar.status='running' AND d.output_mode='chat_output' AND h.context_snapshot->>'automationRunId'=ar.id::text AND h.context_snapshot->>'automationId'=d.id::text AND g.execution_authority='native_rust' AND g.status='starting' AND g.control_owner_token IS NULL AND g.control_lease_expires_at IS NULL AND g.control_state='unregistered' AND h.status='running' AND a.status='started' AND a.generation_attempt_epoch=g.attempt_epoch ORDER BY ar.created_at LIMIT 64")
+    // An edit to the definition only affects future dispatches. The admitted
+    // job is identified by its persisted Automation Run and Chat generation.
+    let rows=sqlx::query("SELECT ar.org_id::text,h.id::text AS run_id,a.id::text AS attempt_id,h.agent_id::text,ar.id::text AS automation_run_id FROM automation_runs ar JOIN chat_generations g ON g.org_id=ar.org_id AND g.conversation_id=ar.linked_chat_conversation_id AND g.source_message_id=ar.started_chat_message_id JOIN heartbeat_runs h ON h.org_id=g.org_id AND h.chat_generation_id=g.id JOIN heartbeat_run_attempts a ON a.org_id=h.org_id AND a.run_id=h.id WHERE ar.status='running' AND h.context_snapshot->>'automationRunId'=ar.id::text AND h.context_snapshot->>'automationId'=ar.automation_id::text AND g.execution_authority='native_rust' AND g.status='starting' AND g.control_owner_token IS NULL AND g.control_lease_expires_at IS NULL AND g.control_state='unregistered' AND h.status='running' AND a.status='started' AND a.generation_attempt_epoch=g.attempt_epoch ORDER BY ar.created_at LIMIT 64")
         .fetch_all(pool).await?;
     rows.into_iter()
         .map(|row| {
@@ -252,22 +259,7 @@ pub(crate) async fn persist_dispatch_failure(
     let turn = Uuid::new_v4().to_string();
     let title = a["title"].as_str().unwrap_or("New chat");
     let agent = a["assigneeAgentId"].as_str();
-    let base = a["description"]
-        .as_str()
-        .map(str::trim)
-        .filter(|v| !v.is_empty())
-        .unwrap_or(title.trim());
-    let mut prompt = format!(
-        "{base}\n\nAutomation: {title}\nTrigger source: {}",
-        producer.source()
-    );
-    if producer
-        .payload()
-        .as_object()
-        .is_some_and(|v| !v.is_empty())
-    {
-        prompt.push_str(&format!("\nTrigger payload: {}", producer.payload()));
-    }
+    let prompt = prompt(producer, title);
     let metadata = json!({"automationId":a["id"],"automationTitle":title,"runId":producer.run_id(),"links":{"automation":format!("/automations/{}",a["id"].as_str().unwrap_or_default()),"chat":format!("/messenger/chat/{conversation}")}});
     let mut source = metadata.clone();
     source["status"] = json!("running");

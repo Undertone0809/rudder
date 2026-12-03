@@ -129,8 +129,8 @@ pub async fn resolve_native_goal_run_cancel_target(
     }
     let row = &rows[0];
     let is_goal_run = row.try_get::<String, _>("execution_authority")? == "native_rust"
-        && row.try_get::<String, _>("scene")? == "heartbeat"
-        && row.try_get::<String, _>("target_type")? == "wakeup_request"
+        && row.try_get::<Option<&str>, _>("scene")? == Some("heartbeat")
+        && row.try_get::<Option<&str>, _>("target_type")? == Some("wakeup_request")
         && row.try_get::<Option<String>, _>("goal_id")?.is_some()
         && row
             .try_get::<Option<String>, _>("idempotency_key")?

@@ -46,7 +46,7 @@
         "server/src",
         "identity/src"
       ],
-      "source_files": 390,
+      "source_files": 388,
       "structural_surfaces": 90
     },
     {
@@ -56,8 +56,8 @@
         "packages/db/src",
         "packages/identity-db/src"
       ],
-      "source_files": 285,
-      "structural_surfaces": 3726
+      "source_files": 284,
+      "structural_surfaces": 3657
     },
     {
       "id": "schema_and_migration_apply",
@@ -3346,7 +3346,7 @@
     },
     {
       "path": "packages/db/src/schema/heartbeat_runs.ts",
-      "sha256": "beba8e71c7629127a98c3757b414c305aa571eceb4348eafc004db12e24dac03",
+      "sha256": "da1f6913a2baf8477c134995cebc90d7f96297868f330282a4699df896cfe043",
       "families": [
         "database_queries_and_writers",
         "schema_and_migration_apply"
@@ -4368,7 +4368,7 @@
     },
     {
       "path": "server/src/bootstrap/register-api-routes.ts",
-      "sha256": "fd67c7bdbb39f6e77c8d290c36de5354ff765f003e337566e3978b40da779443",
+      "sha256": "e49cf8302bb1043604e0fb64907ea4f10d2bd9bef3abbeab15bfb3ecbec6aa2c",
       "families": [
         "http_middleware_and_auth",
         "public_http_and_routes",
@@ -4442,7 +4442,7 @@
     },
     {
       "path": "server/src/index.ts",
-      "sha256": "4040b449cf52bbbf1701e185fbaa159d9e6eafed2bf647f3117437ca0025ef29",
+      "sha256": "9d5833e1f244db2e0a1d640e3be16d83a5b541b220d311b8abc823e8dd3be42e",
       "families": [
         "database_queries_and_writers",
         "server_lifecycle_and_workers"
@@ -4610,7 +4610,7 @@
     },
     {
       "path": "server/src/routes/activity.ts",
-      "sha256": "db0c9521cb95a82c0e305f3bcd47875abfe9255ae17d2be18fe56e3125bd0276",
+      "sha256": "a30065c85b78e4e495f8b7387c974a8ce45f68f2977c42778675db5ef058fce7",
       "families": [
         "database_queries_and_writers",
         "identity_and_sessions",
@@ -4724,7 +4724,7 @@
     },
     {
       "path": "server/src/routes/automations.ts",
-      "sha256": "374f80e2c23c618c318a3ede917fcd07961cb145f46140d434293d4d5c6270f7",
+      "sha256": "68fdf273db3d3553923026c312f98c14cb1ec4335111021402c51f1a84981621",
       "families": [
         "identity_and_sessions",
         "public_http_and_routes",
@@ -4734,7 +4734,7 @@
     },
     {
       "path": "server/src/routes/browser.ts",
-      "sha256": "7e716a87fe8f0d3925651418b02aa9c33d6dc9ca0ff8c068edce04d44b2ac3ba",
+      "sha256": "cf1a72aab874f5b147c9f3bc278ef4a427a499e3b744944d9fb118026d0762b9",
       "families": [
         "database_queries_and_writers",
         "http_middleware_and_auth",
@@ -5191,7 +5191,7 @@
     },
     {
       "path": "server/src/routes/requests.ts",
-      "sha256": "2ee94253f73644ac618e6cf5c4c94a0b99d54eb4d60cd85e07c4c168bc65bd81",
+      "sha256": "5c123401ff6659e9cdc80880859fdae4d182ef62b3b3cccb3402eee22db30405",
       "families": [
         "identity_and_sessions",
         "public_http_and_routes",
@@ -5333,7 +5333,7 @@
     },
     {
       "path": "server/src/services/activity.ts",
-      "sha256": "24086f5087dd1b53385764fd9caf3a57ef51787b2728ce90d8cead59d31c6862",
+      "sha256": "65b4e6a209be7145fe1f9ce0dd9ee3d4275c161ed45631825407e56ea1c78cb4",
       "families": [
         "database_queries_and_writers",
         "server_lifecycle_and_workers"
@@ -5890,7 +5890,7 @@
     },
     {
       "path": "server/src/services/execution-workspaces.ts",
-      "sha256": "c5d7fcd4d4c2fee10a14316634ef45b59087eb710eafdefd00e0d28eade63a92",
+      "sha256": "85344445e4ad9bbf6122d5b05e5504c828f635af9b71214b6a98c3b84d060fb6",
       "families": [
         "database_queries_and_writers",
         "server_lifecycle_and_workers"
@@ -6418,7 +6418,7 @@
     },
     {
       "path": "server/src/services/messenger-saved-views.ts",
-      "sha256": "8f42d564f6e5fd63e1a2d0076c2511b2b79f73043f3276d7b53b6202cd060203",
+      "sha256": "5779d8d105d4181756dd18c732cd5898accf18e42de6a9ecd2c891b98f74597a",
       "families": [
         "database_queries_and_writers",
         "server_lifecycle_and_workers"
@@ -6440,7 +6440,7 @@
     },
     {
       "path": "server/src/services/messenger.ts",
-      "sha256": "3f972025737c50255b67490e61b855720080baa7ce95711ad5803282ddfa0c50",
+      "sha256": "81a041ee4d6a89593fdccc9bc02b0f72a14a3f1ddc712352266a1c13b841e164",
       "families": [
         "database_queries_and_writers",
         "server_lifecycle_and_workers"
@@ -6483,7 +6483,7 @@
     },
     {
       "path": "server/src/services/operator-event-visibility.ts",
-      "sha256": "d6aca28c5a790788f41f829d84b3fe74584371bb0bc55cf6f6d0c71e08ae4b0b",
+      "sha256": "44b7197f3e1f77f52996fe796ea88f2bbffeab89fe5cb9d7e33d829e90d78a0b",
       "families": [
         "server_lifecycle_and_workers"
       ]
@@ -6600,13 +6600,6 @@
       "sha256": "83a4c05ffa08ae50254f71103d301266efd0fe562039e39ab4b7b5768b05c390",
       "families": [
         "database_queries_and_writers",
-        "server_lifecycle_and_workers"
-      ]
-    },
-    {
-      "path": "server/src/services/organization-workspace.ts",
-      "sha256": "3741f5dcc9e3bd19c90189ae070912defbffb9b72129ed216615de3f6128d8ea",
-      "families": [
         "server_lifecycle_and_workers"
       ]
     },
@@ -6952,14 +6945,14 @@
     },
     {
       "path": "server/src/services/rust-foundation-bridge.ts",
-      "sha256": "779e46a55b8e3ac57728617a38cbf00ab968c0230400f96d04fe355f34f7f30e",
+      "sha256": "f01e3ce39dc8cf610308752cbb578b1e04af33a6da701473cc0327c1b1ed238b",
       "families": [
         "server_lifecycle_and_workers"
       ]
     },
     {
       "path": "server/src/services/rust-public-ingress-config.ts",
-      "sha256": "930f9aa06fb96d482a6525a89fc933672853d2d344815d5c54e838278a80d1aa",
+      "sha256": "5e2c6f128f6844d5972cfba040b867f7731f31382e2746e2b9f5f43ad9c1e129",
       "families": [
         "server_lifecycle_and_workers"
       ]
@@ -7063,14 +7056,6 @@
     {
       "path": "server/src/services/workspace-operations.ts",
       "sha256": "0bc63e4c8bb1bd44ba4565e55aacf443e0a6f1da1cb7c085b88b54494cb42854",
-      "families": [
-        "database_queries_and_writers",
-        "server_lifecycle_and_workers"
-      ]
-    },
-    {
-      "path": "server/src/services/workspace-restore-reconciliation.ts",
-      "sha256": "2104faed26ec0c4feb15e8c38663313bea0d1b56ce6a280235999791e3f06096",
       "families": [
         "database_queries_and_writers",
         "server_lifecycle_and_workers"
@@ -8128,7 +8113,7 @@
     },
     {
       "path": "packages/db/src/migrations/0185_native_agent_execution.sql",
-      "sha256": "6b4b4cf30faeb16e581fa18af8d70ef8b16b20ab68831b8f5b1d43089c23ce8c",
+      "sha256": "f0bfad94eb80bbcc242ff86357fa539bf493f74ed0cca38e954977fb7c3b5d68",
       "kind": "sql"
     },
     {
@@ -8838,7 +8823,7 @@
     },
     {
       "path": "packages/db/src/migrations/meta/0185_snapshot.json",
-      "sha256": "14936f3c9df881833254ffb717f2082022531306cf96ae9752c595edd8f3314e",
+      "sha256": "245d1d67213ed586a468d5442509708be8922f177f6ba70601f3c6280e5a6f39",
       "kind": "snapshot"
     },
     {
@@ -8912,8 +8897,8 @@
   },
   "structural_surface_counts": {
     "cli_command_candidate": 189,
-    "database_call_candidate": 2588,
-    "database_write_candidate": 1138,
+    "database_call_candidate": 2534,
+    "database_write_candidate": 1123,
     "http_route": 526,
     "http_server_construction": 6,
     "listener_start": 5,
@@ -15041,9 +15026,9 @@
       "family": "http_middleware_and_auth",
       "source": "server/src/bootstrap/register-api-routes.ts",
       "line": 156,
-      "signature": "server/src/bootstrap/register-api-routes.ts|middleware|api|<handler:browserRoutes(db, { deploymentMode: opts.deploymentMode })>",
+      "signature": "server/src/bootstrap/register-api-routes.ts|middleware|api|<handler:browserRoutes(db, { deploymentMode: opts.deploymentMode, rustFoundationBridge })>",
       "receiver": "api",
-      "expression": "browserRoutes(db, { deploymentMode: opts.deploymentMode })"
+      "expression": "browserRoutes(db, { deploymentMode: opts.deploymentMode, rustFoundationBridge })"
     },
     {
       "type": "middleware_mount",
@@ -16578,7 +16563,7 @@
       "type": "database_call_candidate",
       "family": "database_queries_and_writers",
       "source": "server/src/routes/activity.ts",
-      "line": 184,
+      "line": 202,
       "signature": "server/src/routes/activity.ts|db-call|db|select|{ orgId: heartbeatRuns.orgId }",
       "receiver": "db",
       "method": "select",
@@ -16589,7 +16574,7 @@
       "type": "http_route",
       "family": "public_http_and_routes",
       "source": "server/src/routes/activity.ts",
-      "line": 198,
+      "line": 216,
       "signature": "server/src/routes/activity.ts|http-route|router|GET|/agent-runs/:runId/issues",
       "receiver": "router",
       "method": "GET",
@@ -16599,7 +16584,7 @@
       "type": "http_route",
       "family": "public_http_and_routes",
       "source": "server/src/routes/activity.ts",
-      "line": 196,
+      "line": 214,
       "signature": "server/src/routes/activity.ts|http-route|router|GET|/heartbeat-runs/:runId/issues",
       "receiver": "router",
       "method": "GET",
@@ -16609,7 +16594,7 @@
       "type": "http_route",
       "family": "public_http_and_routes",
       "source": "server/src/routes/activity.ts",
-      "line": 155,
+      "line": 173,
       "signature": "server/src/routes/activity.ts|http-route|router|GET|/issues/:id/activity",
       "receiver": "router",
       "method": "GET",
@@ -16619,7 +16604,7 @@
       "type": "http_route",
       "family": "public_http_and_routes",
       "source": "server/src/routes/activity.ts",
-      "line": 166,
+      "line": 184,
       "signature": "server/src/routes/activity.ts|http-route|router|GET|/issues/:id/runs",
       "receiver": "router",
       "method": "GET",
@@ -16629,7 +16614,7 @@
       "type": "http_route",
       "family": "public_http_and_routes",
       "source": "server/src/routes/activity.ts",
-      "line": 103,
+      "line": 117,
       "signature": "server/src/routes/activity.ts|http-route|router|GET|/orgs/:orgId/activity",
       "receiver": "router",
       "method": "GET",
@@ -16639,7 +16624,7 @@
       "type": "http_route",
       "family": "public_http_and_routes",
       "source": "server/src/routes/activity.ts",
-      "line": 120,
+      "line": 134,
       "signature": "server/src/routes/activity.ts|http-route|router|GET|/orgs/:orgId/users/:userId/activity-ledger",
       "receiver": "router",
       "method": "GET",
@@ -16649,7 +16634,7 @@
       "type": "http_route",
       "family": "public_http_and_routes",
       "source": "server/src/routes/activity.ts",
-      "line": 144,
+      "line": 158,
       "signature": "server/src/routes/activity.ts|http-route|router|POST|/orgs/:orgId/activity",
       "receiver": "router",
       "method": "POST",
@@ -17905,7 +17890,7 @@
       "type": "database_call_candidate",
       "family": "database_queries_and_writers",
       "source": "server/src/routes/browser.ts",
-      "line": 320,
+      "line": 322,
       "signature": "server/src/routes/browser.ts|db-call|db|select|{ id: heartbeatRuns.id, orgId: heartbeatRuns.orgId, agentId: heartbeatRuns.agentId, status: heartbeatRuns.status, }",
       "receiver": "db",
       "method": "select",
@@ -17916,7 +17901,7 @@
       "type": "http_route",
       "family": "public_http_and_routes",
       "source": "server/src/routes/browser.ts",
-      "line": 359,
+      "line": 361,
       "signature": "server/src/routes/browser.ts|http-route|router|DELETE|/instance/browser/broker",
       "receiver": "router",
       "method": "DELETE",
@@ -17926,7 +17911,7 @@
       "type": "http_route",
       "family": "public_http_and_routes",
       "source": "server/src/routes/browser.ts",
-      "line": 404,
+      "line": 391,
       "signature": "server/src/routes/browser.ts|http-route|router|POST|/browser/:action",
       "receiver": "router",
       "method": "POST",
@@ -17936,7 +17921,7 @@
       "type": "http_route",
       "family": "public_http_and_routes",
       "source": "server/src/routes/browser.ts",
-      "line": 371,
+      "line": 373,
       "signature": "server/src/routes/browser.ts|http-route|router|POST|/browser/liveness",
       "receiver": "router",
       "method": "POST",
@@ -17946,7 +17931,7 @@
       "type": "http_route",
       "family": "public_http_and_routes",
       "source": "server/src/routes/browser.ts",
-      "line": 331,
+      "line": 333,
       "signature": "server/src/routes/browser.ts|http-route|router|PUT|/instance/browser/broker",
       "receiver": "router",
       "method": "PUT",
@@ -17956,7 +17941,7 @@
       "type": "middleware_mount",
       "family": "http_middleware_and_auth",
       "source": "server/src/routes/browser.ts",
-      "line": 312,
+      "line": 314,
       "signature": "server/src/routes/browser.ts|middleware|router|<handler:(req, _res, next) => { markHttpRequestBodySensitive(req); next(); }>",
       "receiver": "router",
       "expression": "(req, _res, next) => { markHttpRequestBodySensitive(req); next(); }"
@@ -22354,95 +22339,7 @@
       "type": "database_call_candidate",
       "family": "database_queries_and_writers",
       "source": "server/src/services/activity.ts",
-      "line": 1118,
-      "signature": "server/src/services/activity.ts|db-call|db|insert|activityLog",
-      "receiver": "db",
-      "method": "insert",
-      "target": "activityLog",
-      "certainty": "structural_candidate_requires_semantic_review"
-    },
-    {
-      "type": "database_call_candidate",
-      "family": "database_queries_and_writers",
-      "source": "server/src/services/activity.ts",
-      "line": 902,
-      "signature": "server/src/services/activity.ts|db-call|db|select|{ activityLog, conversationTitle: chatConversations.title, }",
-      "receiver": "db",
-      "method": "select",
-      "target": "{ activityLog, conversationTitle: chatConversations.title, }",
-      "certainty": "structural_candidate_requires_semantic_review"
-    },
-    {
-      "type": "database_call_candidate",
-      "family": "database_queries_and_writers",
-      "source": "server/src/services/activity.ts",
-      "line": 795,
-      "signature": "server/src/services/activity.ts|db-call|db|select|{ activityLog, issueIdentifier: issues.identifier, issueTitle: issues.title, }",
-      "receiver": "db",
-      "method": "select",
-      "target": "{ activityLog, issueIdentifier: issues.identifier, issueTitle: issues.title, }",
-      "certainty": "structural_candidate_requires_semantic_review"
-    },
-    {
-      "type": "database_call_candidate",
-      "family": "database_queries_and_writers",
-      "source": "server/src/services/activity.ts",
-      "line": 839,
-      "signature": "server/src/services/activity.ts|db-call|db|select|{ activityLog, issueIdentifier: issues.identifier, issueTitle: issues.title, cursorCreatedAt: activityCursorCreatedAt, }",
-      "receiver": "db",
-      "method": "select",
-      "target": "{ activityLog, issueIdentifier: issues.identifier, issueTitle: issues.title, cursorCreatedAt: activityCursorCreatedAt, }",
-      "certainty": "structural_candidate_requires_semantic_review"
-    },
-    {
-      "type": "database_call_candidate",
-      "family": "database_queries_and_writers",
-      "source": "server/src/services/activity.ts",
-      "line": 585,
-      "signature": "server/src/services/activity.ts|db-call|db|select|{ comment: approvalComments, approvalType: approvals.type, approvalStatus: approvals.status, requestedByAgentId: approvals.requestedByAgentId, }",
-      "receiver": "db",
-      "method": "select",
-      "target": "{ comment: approvalComments, approvalType: approvals.type, approvalStatus: approvals.status, requestedByAgentId: approvals.requestedByAgentId, }",
-      "certainty": "structural_candidate_requires_semantic_review"
-    },
-    {
-      "type": "database_call_candidate",
-      "family": "database_queries_and_writers",
-      "source": "server/src/services/activity.ts",
-      "line": 498,
-      "signature": "server/src/services/activity.ts|db-call|db|select|{ comment: issueComments, issueIdentifier: issues.identifier, issueTitle: issues.title, issueStatus: issues.st… [sha256:c676c1bfee4fd094a2a103da92d8716b17d531e14747860f9b4d9fb0f4d0564f]",
-      "receiver": "db",
-      "method": "select",
-      "target": "{ comment: issueComments, issueIdentifier: issues.identifier, issueTitle: issues.title, issueStatus: issues.status, projectId: issues.projectId, goalId: issues.… [sha256:d2f28838b4246686593106f7c5773cebca5ba9bb327733e736f1e382ae82c957]",
-      "certainty": "structural_candidate_requires_semantic_review"
-    },
-    {
-      "type": "database_call_candidate",
-      "family": "database_queries_and_writers",
-      "source": "server/src/services/activity.ts",
-      "line": 888,
-      "signature": "server/src/services/activity.ts|db-call|db|select|{ event: activityLog }",
-      "receiver": "db",
-      "method": "select",
-      "target": "{ event: activityLog }",
-      "certainty": "structural_candidate_requires_semantic_review"
-    },
-    {
-      "type": "database_call_candidate",
-      "family": "database_queries_and_writers",
-      "source": "server/src/services/activity.ts",
-      "line": 678,
-      "signature": "server/src/services/activity.ts|db-call|db|select|{ event: activityLog, issueIdentifier: issues.identifier, issueTitle: issues.title, issueProjectId: issues.pro… [sha256:1d2aca9fd041630a88d8c35e51a89523d2ab584bc3d6432d4e03a9fe1000350a]",
-      "receiver": "db",
-      "method": "select",
-      "target": "{ event: activityLog, issueIdentifier: issues.identifier, issueTitle: issues.title, issueProjectId: issues.projectId, issueGoalId: issues.goalId, agentName: age… [sha256:fa6a7a1afa445c16c4fae672e0d4d3180176c4367669088600302b9270802f29]",
-      "certainty": "structural_candidate_requires_semantic_review"
-    },
-    {
-      "type": "database_call_candidate",
-      "family": "database_queries_and_writers",
-      "source": "server/src/services/activity.ts",
-      "line": 1095,
+      "line": 156,
       "signature": "server/src/services/activity.ts|db-call|db|select|{ issueId: issues.id, identifier: issues.identifier, title: issues.title, status: issues.status, priority: issues.priority, }",
       "receiver": "db",
       "method": "select",
@@ -22453,29 +22350,7 @@
       "type": "database_call_candidate",
       "family": "database_queries_and_writers",
       "source": "server/src/services/activity.ts",
-      "line": 397,
-      "signature": "server/src/services/activity.ts|db-call|db|select|{ message: chatMessages, conversationTitle: chatConversations.title, preferredAgentId: chatConversations.prefe… [sha256:9a687435418f96bf7348de41acd8f89664c6798473c45aaf54e312b12215530d]",
-      "receiver": "db",
-      "method": "select",
-      "target": "{ message: chatMessages, conversationTitle: chatConversations.title, preferredAgentId: chatConversations.preferredAgentId, routedAgentId: chatConversations.rout… [sha256:02e911a12adaa6dcbd693b21d53af6c0db57fccd629a710b5b0666d0d75a7d9a]",
-      "certainty": "structural_candidate_requires_semantic_review"
-    },
-    {
-      "type": "database_call_candidate",
-      "family": "database_queries_and_writers",
-      "source": "server/src/services/activity.ts",
-      "line": 364,
-      "signature": "server/src/services/activity.ts|db-call|db|select|{ nickname: operatorProfiles.nickname }",
-      "receiver": "db",
-      "method": "select",
-      "target": "{ nickname: operatorProfiles.nickname }",
-      "certainty": "structural_candidate_requires_semantic_review"
-    },
-    {
-      "type": "database_call_candidate",
-      "family": "database_queries_and_writers",
-      "source": "server/src/services/activity.ts",
-      "line": 1056,
+      "line": 117,
       "signature": "server/src/services/activity.ts|db-call|db|select|{ orgId: heartbeatRuns.orgId, contextSnapshot: heartbeatRuns.contextSnapshot, }",
       "receiver": "db",
       "method": "select",
@@ -22486,33 +22361,11 @@
       "type": "database_call_candidate",
       "family": "database_queries_and_writers",
       "source": "server/src/services/activity.ts",
-      "line": 877,
-      "signature": "server/src/services/activity.ts|db-call|db|select|{ orgId: issues.orgId }",
-      "receiver": "db",
-      "method": "select",
-      "target": "{ orgId: issues.orgId }",
-      "certainty": "structural_candidate_requires_semantic_review"
-    },
-    {
-      "type": "database_call_candidate",
-      "family": "database_queries_and_writers",
-      "source": "server/src/services/activity.ts",
-      "line": 967,
+      "line": 28,
       "signature": "server/src/services/activity.ts|db-call|db|select|{ runId: heartbeatRuns.id, status: heartbeatRuns.status, agentId: heartbeatRuns.agentId, startedAt: heartbeatR… [sha256:ab36ab557b1d94bdfb45e25006ed0b8974ff190e22145edda67bf4811073cc68]",
       "receiver": "db",
       "method": "select",
       "target": "{ runId: heartbeatRuns.id, status: heartbeatRuns.status, agentId: heartbeatRuns.agentId, startedAt: heartbeatRuns.startedAt, finishedAt: heartbeatRuns.finishedA… [sha256:fabbcf306d457eea7157096b424e299e182791c73413ac5857782741647f8133]",
-      "certainty": "structural_candidate_requires_semantic_review"
-    },
-    {
-      "type": "database_write_candidate",
-      "family": "database_queries_and_writers",
-      "source": "server/src/services/activity.ts",
-      "line": 1118,
-      "signature": "server/src/services/activity.ts|db-write-candidate|db|insert|activityLog",
-      "receiver": "db",
-      "method": "insert",
-      "target": "activityLog",
       "certainty": "structural_candidate_requires_semantic_review"
     },
     {
@@ -34569,7 +34422,7 @@
       "type": "database_call_candidate",
       "family": "database_queries_and_writers",
       "source": "server/src/services/execution-workspaces.ts",
-      "line": 81,
+      "line": 51,
       "signature": "server/src/services/execution-workspaces.ts|db-call|db|insert|executionWorkspaces",
       "receiver": "db",
       "method": "insert",
@@ -34580,7 +34433,7 @@
       "type": "database_call_candidate",
       "family": "database_queries_and_writers",
       "source": "server/src/services/execution-workspaces.ts",
-      "line": 63,
+      "line": 42,
       "signature": "server/src/services/execution-workspaces.ts|db-call|db|select|",
       "receiver": "db",
       "method": "select",
@@ -34591,18 +34444,7 @@
       "type": "database_call_candidate",
       "family": "database_queries_and_writers",
       "source": "server/src/services/execution-workspaces.ts",
-      "line": 72,
-      "signature": "server/src/services/execution-workspaces.ts|db-call|db|select|",
-      "receiver": "db",
-      "method": "select",
-      "target": "",
-      "certainty": "structural_candidate_requires_semantic_review"
-    },
-    {
-      "type": "database_call_candidate",
-      "family": "database_queries_and_writers",
-      "source": "server/src/services/execution-workspaces.ts",
-      "line": 90,
+      "line": 60,
       "signature": "server/src/services/execution-workspaces.ts|db-call|db|update|executionWorkspaces",
       "receiver": "db",
       "method": "update",
@@ -34613,7 +34455,7 @@
       "type": "database_write_candidate",
       "family": "database_queries_and_writers",
       "source": "server/src/services/execution-workspaces.ts",
-      "line": 81,
+      "line": 51,
       "signature": "server/src/services/execution-workspaces.ts|db-write-candidate|db|insert|executionWorkspaces",
       "receiver": "db",
       "method": "insert",
@@ -34624,7 +34466,7 @@
       "type": "database_write_candidate",
       "family": "database_queries_and_writers",
       "source": "server/src/services/execution-workspaces.ts",
-      "line": 90,
+      "line": 60,
       "signature": "server/src/services/execution-workspaces.ts|db-write-candidate|db|update|executionWorkspaces",
       "receiver": "db",
       "method": "update",
@@ -45158,7 +45000,7 @@
       "type": "database_call_candidate",
       "family": "database_queries_and_writers",
       "source": "server/src/services/messenger-saved-views.ts",
-      "line": 160,
+      "line": 127,
       "signature": "server/src/services/messenger-saved-views.ts|db-call|database|delete|messengerCustomGroupEntries",
       "receiver": "database",
       "method": "delete",
@@ -45169,7 +45011,7 @@
       "type": "database_call_candidate",
       "family": "database_queries_and_writers",
       "source": "server/src/services/messenger-saved-views.ts",
-      "line": 99,
+      "line": 66,
       "signature": "server/src/services/messenger-saved-views.ts|db-call|database|delete|messengerCustomGroups",
       "receiver": "database",
       "method": "delete",
@@ -45180,7 +45022,7 @@
       "type": "database_call_candidate",
       "family": "database_queries_and_writers",
       "source": "server/src/services/messenger-saved-views.ts",
-      "line": 74,
+      "line": 41,
       "signature": "server/src/services/messenger-saved-views.ts|db-call|database|execute|sql`select pg_advisory_xact_lock(hashtext(${customGroupPlacementLockKey(orgId, userId, groupId)}))`",
       "receiver": "database",
       "method": "execute",
@@ -45191,7 +45033,7 @@
       "type": "database_call_candidate",
       "family": "database_queries_and_writers",
       "source": "server/src/services/messenger-saved-views.ts",
-      "line": 55,
+      "line": 22,
       "signature": "server/src/services/messenger-saved-views.ts|db-call|database|execute|sql`select pg_advisory_xact_lock(hashtext(${savedViewPlacementLockKey(orgId, userId)}))`",
       "receiver": "database",
       "method": "execute",
@@ -45202,18 +45044,7 @@
       "type": "database_call_candidate",
       "family": "database_queries_and_writers",
       "source": "server/src/services/messenger-saved-views.ts",
-      "line": 310,
-      "signature": "server/src/services/messenger-saved-views.ts|db-call|database|select|",
-      "receiver": "database",
-      "method": "select",
-      "target": "",
-      "certainty": "structural_candidate_requires_semantic_review"
-    },
-    {
-      "type": "database_call_candidate",
-      "family": "database_queries_and_writers",
-      "source": "server/src/services/messenger-saved-views.ts",
-      "line": 88,
+      "line": 55,
       "signature": "server/src/services/messenger-saved-views.ts|db-call|database|select|{ id: messengerCustomGroupEntries.id }",
       "receiver": "database",
       "method": "select",
@@ -45224,7 +45055,7 @@
       "type": "database_call_candidate",
       "family": "database_queries_and_writers",
       "source": "server/src/services/messenger-saved-views.ts",
-      "line": 129,
+      "line": 96,
       "signature": "server/src/services/messenger-saved-views.ts|db-call|database|select|{ userId: messengerCustomGroupEntries.userId }",
       "receiver": "database",
       "method": "select",
@@ -45235,7 +45066,7 @@
       "type": "database_call_candidate",
       "family": "database_queries_and_writers",
       "source": "server/src/services/messenger-saved-views.ts",
-      "line": 145,
+      "line": 112,
       "signature": "server/src/services/messenger-saved-views.ts|db-call|database|select|{ userId: messengerCustomGroupEntries.userId, groupId: messengerCustomGroupEntries.groupId }",
       "receiver": "database",
       "method": "select",
@@ -45246,7 +45077,7 @@
       "type": "database_call_candidate",
       "family": "database_queries_and_writers",
       "source": "server/src/services/messenger-saved-views.ts",
-      "line": 121,
+      "line": 88,
       "signature": "server/src/services/messenger-saved-views.ts|db-call|database|select|{ userId: organizationMemberships.principalId }",
       "receiver": "database",
       "method": "select",
@@ -45254,428 +45085,10 @@
       "certainty": "structural_candidate_requires_semantic_review"
     },
     {
-      "type": "database_call_candidate",
-      "family": "database_queries_and_writers",
-      "source": "server/src/services/messenger-saved-views.ts",
-      "line": 285,
-      "signature": "server/src/services/messenger-saved-views.ts|db-call|db|select|",
-      "receiver": "db",
-      "method": "select",
-      "target": "",
-      "certainty": "structural_candidate_requires_semantic_review"
-    },
-    {
-      "type": "database_call_candidate",
-      "family": "database_queries_and_writers",
-      "source": "server/src/services/messenger-saved-views.ts",
-      "line": 291,
-      "signature": "server/src/services/messenger-saved-views.ts|db-call|db|select|{ value: count() }",
-      "receiver": "db",
-      "method": "select",
-      "target": "{ value: count() }",
-      "certainty": "structural_candidate_requires_semantic_review"
-    },
-    {
-      "type": "database_call_candidate",
-      "family": "database_queries_and_writers",
-      "source": "server/src/services/messenger-saved-views.ts",
-      "line": 476,
-      "signature": "server/src/services/messenger-saved-views.ts|db-call|db|transaction|async (tx) => { const txDb = tx as unknown as Db; await lockMessengerSavedViewPlacement(txDb… [sha256:420f2604624f4951a04dac240d3bdc0398c3e9593dbd5f50d51823e879969283]",
-      "receiver": "db",
-      "method": "transaction",
-      "target": "async (tx) => { const txDb = tx as unknown as Db; await lockMessengerSavedViewPlacement(txDb, orgId, userId); const [receipt] = await txDb.select().from(messeng… [sha256:9267ba8a0836a4e1cdbf0ada4aefb8abbe93ecce8e91d1e1e5386237f3e01eb3]",
-      "certainty": "structural_candidate_requires_semantic_review"
-    },
-    {
-      "type": "database_call_candidate",
-      "family": "database_queries_and_writers",
-      "source": "server/src/services/messenger-saved-views.ts",
-      "line": 391,
-      "signature": "server/src/services/messenger-saved-views.ts|db-call|db|transaction|async (tx) => { const txDb = tx as unknown as Db; await lockMessengerSavedViewPlacement(txDb… [sha256:4cb07c8ff39e6a50f3cb0a99331325bbba87e94df698550f91abc0958a97ea54]",
-      "receiver": "db",
-      "method": "transaction",
-      "target": "async (tx) => { const txDb = tx as unknown as Db; await lockMessengerSavedViewPlacement(txDb, orgId, userId); const placements = await txDb .select({ id: messen… [sha256:7bb48f05dde392b81a9fffc2fcd7a1c1bb227d07ffa675d7f3660cbdceed8c29]",
-      "certainty": "structural_candidate_requires_semantic_review"
-    },
-    {
-      "type": "database_call_candidate",
-      "family": "database_queries_and_writers",
-      "source": "server/src/services/messenger-saved-views.ts",
-      "line": 430,
-      "signature": "server/src/services/messenger-saved-views.ts|db-call|db|transaction|async (tx) => { const txDb = tx as unknown as Db; await lockMessengerSavedViewPlacement(txDb… [sha256:cfca7747834d662a19df1586f0988239a838e9ae7dcb8df8a68643ffef1fa074]",
-      "receiver": "db",
-      "method": "transaction",
-      "target": "async (tx) => { const txDb = tx as unknown as Db; await lockMessengerSavedViewPlacement(txDb, orgId, userId); const existing = await getWithDb(txDb, orgId, user… [sha256:fb0464c42f687835fce6b0d7c280be9ed697b0a29d42196064050dbd6dd41f50]",
-      "certainty": "structural_candidate_requires_semantic_review"
-    },
-    {
-      "type": "database_call_candidate",
-      "family": "database_queries_and_writers",
-      "source": "server/src/services/messenger-saved-views.ts",
-      "line": 329,
-      "signature": "server/src/services/messenger-saved-views.ts|db-call|db|transaction|async (tx) => { const txDb = tx as unknown as Db; await lockMessengerSavedViewPlacement(txDb… [sha256:fc2c04e7222562b8f75a04725518e4383588a9381fa68ddeae5814ae8defede9]",
-      "receiver": "db",
-      "method": "transaction",
-      "target": "async (tx) => { const txDb = tx as unknown as Db; await lockMessengerSavedViewPlacement(txDb, orgId, userId); const existing = await getWithDb(txDb, orgId, user… [sha256:ad36216bd5930be9b969621dfdbe08e1077a17b19f7406ef591fda30badbc58d]",
-      "certainty": "structural_candidate_requires_semantic_review"
-    },
-    {
-      "type": "database_call_candidate",
-      "family": "database_queries_and_writers",
-      "source": "server/src/services/messenger-saved-views.ts",
-      "line": 446,
-      "signature": "server/src/services/messenger-saved-views.ts|db-call|txDb|delete|messengerCustomGroupEntries",
-      "receiver": "txDb",
-      "method": "delete",
-      "target": "messengerCustomGroupEntries",
-      "certainty": "structural_candidate_requires_semantic_review"
-    },
-    {
-      "type": "database_call_candidate",
-      "family": "database_queries_and_writers",
-      "source": "server/src/services/messenger-saved-views.ts",
-      "line": 747,
-      "signature": "server/src/services/messenger-saved-views.ts|db-call|txDb|delete|messengerCustomGroupEntries",
-      "receiver": "txDb",
-      "method": "delete",
-      "target": "messengerCustomGroupEntries",
-      "certainty": "structural_candidate_requires_semantic_review"
-    },
-    {
-      "type": "database_call_candidate",
-      "family": "database_queries_and_writers",
-      "source": "server/src/services/messenger-saved-views.ts",
-      "line": 456,
-      "signature": "server/src/services/messenger-saved-views.ts|db-call|txDb|delete|messengerSavedViews",
-      "receiver": "txDb",
-      "method": "delete",
-      "target": "messengerSavedViews",
-      "certainty": "structural_candidate_requires_semantic_review"
-    },
-    {
-      "type": "database_call_candidate",
-      "family": "database_queries_and_writers",
-      "source": "server/src/services/messenger-saved-views.ts",
-      "line": 630,
-      "signature": "server/src/services/messenger-saved-views.ts|db-call|txDb|insert|messengerCustomGroupEntries",
-      "receiver": "txDb",
-      "method": "insert",
-      "target": "messengerCustomGroupEntries",
-      "certainty": "structural_candidate_requires_semantic_review"
-    },
-    {
-      "type": "database_call_candidate",
-      "family": "database_queries_and_writers",
-      "source": "server/src/services/messenger-saved-views.ts",
-      "line": 767,
-      "signature": "server/src/services/messenger-saved-views.ts|db-call|txDb|insert|messengerCustomGroupEntries",
-      "receiver": "txDb",
-      "method": "insert",
-      "target": "messengerCustomGroupEntries",
-      "certainty": "structural_candidate_requires_semantic_review"
-    },
-    {
-      "type": "database_call_candidate",
-      "family": "database_queries_and_writers",
-      "source": "server/src/services/messenger-saved-views.ts",
-      "line": 622,
-      "signature": "server/src/services/messenger-saved-views.ts|db-call|txDb|insert|messengerCustomGroups",
-      "receiver": "txDb",
-      "method": "insert",
-      "target": "messengerCustomGroups",
-      "certainty": "structural_candidate_requires_semantic_review"
-    },
-    {
-      "type": "database_call_candidate",
-      "family": "database_queries_and_writers",
-      "source": "server/src/services/messenger-saved-views.ts",
-      "line": 670,
-      "signature": "server/src/services/messenger-saved-views.ts|db-call|txDb|insert|messengerSavedViewMutations",
-      "receiver": "txDb",
-      "method": "insert",
-      "target": "messengerSavedViewMutations",
-      "certainty": "structural_candidate_requires_semantic_review"
-    },
-    {
-      "type": "database_call_candidate",
-      "family": "database_queries_and_writers",
-      "source": "server/src/services/messenger-saved-views.ts",
-      "line": 781,
-      "signature": "server/src/services/messenger-saved-views.ts|db-call|txDb|insert|messengerSavedViewMutations",
-      "receiver": "txDb",
-      "method": "insert",
-      "target": "messengerSavedViewMutations",
-      "certainty": "structural_candidate_requires_semantic_review"
-    },
-    {
-      "type": "database_call_candidate",
-      "family": "database_queries_and_writers",
-      "source": "server/src/services/messenger-saved-views.ts",
-      "line": 720,
-      "signature": "server/src/services/messenger-saved-views.ts|db-call|txDb|insert|messengerSavedViews",
-      "receiver": "txDb",
-      "method": "insert",
-      "target": "messengerSavedViews",
-      "certainty": "structural_candidate_requires_semantic_review"
-    },
-    {
-      "type": "database_call_candidate",
-      "family": "database_queries_and_writers",
-      "source": "server/src/services/messenger-saved-views.ts",
-      "line": 480,
-      "signature": "server/src/services/messenger-saved-views.ts|db-call|txDb|select|",
-      "receiver": "txDb",
-      "method": "select",
-      "target": "",
-      "certainty": "structural_candidate_requires_semantic_review"
-    },
-    {
-      "type": "database_call_candidate",
-      "family": "database_queries_and_writers",
-      "source": "server/src/services/messenger-saved-views.ts",
-      "line": 489,
-      "signature": "server/src/services/messenger-saved-views.ts|db-call|txDb|select|",
-      "receiver": "txDb",
-      "method": "select",
-      "target": "",
-      "certainty": "structural_candidate_requires_semantic_review"
-    },
-    {
-      "type": "database_call_candidate",
-      "family": "database_queries_and_writers",
-      "source": "server/src/services/messenger-saved-views.ts",
-      "line": 510,
-      "signature": "server/src/services/messenger-saved-views.ts|db-call|txDb|select|",
-      "receiver": "txDb",
-      "method": "select",
-      "target": "",
-      "certainty": "structural_candidate_requires_semantic_review"
-    },
-    {
-      "type": "database_call_candidate",
-      "family": "database_queries_and_writers",
-      "source": "server/src/services/messenger-saved-views.ts",
-      "line": 529,
-      "signature": "server/src/services/messenger-saved-views.ts|db-call|txDb|select|",
-      "receiver": "txDb",
-      "method": "select",
-      "target": "",
-      "certainty": "structural_candidate_requires_semantic_review"
-    },
-    {
-      "type": "database_call_candidate",
-      "family": "database_queries_and_writers",
-      "source": "server/src/services/messenger-saved-views.ts",
-      "line": 533,
-      "signature": "server/src/services/messenger-saved-views.ts|db-call|txDb|select|",
-      "receiver": "txDb",
-      "method": "select",
-      "target": "",
-      "certainty": "structural_candidate_requires_semantic_review"
-    },
-    {
-      "type": "database_call_candidate",
-      "family": "database_queries_and_writers",
-      "source": "server/src/services/messenger-saved-views.ts",
-      "line": 566,
-      "signature": "server/src/services/messenger-saved-views.ts|db-call|txDb|select|",
-      "receiver": "txDb",
-      "method": "select",
-      "target": "",
-      "certainty": "structural_candidate_requires_semantic_review"
-    },
-    {
-      "type": "database_call_candidate",
-      "family": "database_queries_and_writers",
-      "source": "server/src/services/messenger-saved-views.ts",
-      "line": 608,
-      "signature": "server/src/services/messenger-saved-views.ts|db-call|txDb|select|",
-      "receiver": "txDb",
-      "method": "select",
-      "target": "",
-      "certainty": "structural_candidate_requires_semantic_review"
-    },
-    {
-      "type": "database_call_candidate",
-      "family": "database_queries_and_writers",
-      "source": "server/src/services/messenger-saved-views.ts",
-      "line": 435,
-      "signature": "server/src/services/messenger-saved-views.ts|db-call|txDb|select|{ groupId: messengerCustomGroupEntries.groupId }",
-      "receiver": "txDb",
-      "method": "select",
-      "target": "{ groupId: messengerCustomGroupEntries.groupId }",
-      "certainty": "structural_candidate_requires_semantic_review"
-    },
-    {
-      "type": "database_call_candidate",
-      "family": "database_queries_and_writers",
-      "source": "server/src/services/messenger-saved-views.ts",
-      "line": 600,
-      "signature": "server/src/services/messenger-saved-views.ts|db-call|txDb|select|{ groupId: messengerCustomGroupEntries.groupId }",
-      "receiver": "txDb",
-      "method": "select",
-      "target": "{ groupId: messengerCustomGroupEntries.groupId }",
-      "certainty": "structural_candidate_requires_semantic_review"
-    },
-    {
-      "type": "database_call_candidate",
-      "family": "database_queries_and_writers",
-      "source": "server/src/services/messenger-saved-views.ts",
-      "line": 643,
-      "signature": "server/src/services/messenger-saved-views.ts|db-call|txDb|select|{ groupId: messengerCustomGroupEntries.groupId }",
-      "receiver": "txDb",
-      "method": "select",
-      "target": "{ groupId: messengerCustomGroupEntries.groupId }",
-      "certainty": "structural_candidate_requires_semantic_review"
-    },
-    {
-      "type": "database_call_candidate",
-      "family": "database_queries_and_writers",
-      "source": "server/src/services/messenger-saved-views.ts",
-      "line": 497,
-      "signature": "server/src/services/messenger-saved-views.ts|db-call|txDb|select|{ id: messengerCustomGroupEntries.id }",
-      "receiver": "txDb",
-      "method": "select",
-      "target": "{ id: messengerCustomGroupEntries.id }",
-      "certainty": "structural_candidate_requires_semantic_review"
-    },
-    {
-      "type": "database_call_candidate",
-      "family": "database_queries_and_writers",
-      "source": "server/src/services/messenger-saved-views.ts",
-      "line": 515,
-      "signature": "server/src/services/messenger-saved-views.ts|db-call|txDb|select|{ id: messengerCustomGroupEntries.id }",
-      "receiver": "txDb",
-      "method": "select",
-      "target": "{ id: messengerCustomGroupEntries.id }",
-      "certainty": "structural_candidate_requires_semantic_review"
-    },
-    {
-      "type": "database_call_candidate",
-      "family": "database_queries_and_writers",
-      "source": "server/src/services/messenger-saved-views.ts",
-      "line": 395,
-      "signature": "server/src/services/messenger-saved-views.ts|db-call|txDb|select|{ id: messengerSavedViews.id, sortOrder: messengerSavedViews.sortOrder, hiddenAt: messengerSave… [sha256:1db48978f63a2b1305b138b4d376109741a4b3c12647ddff0ff99c437cea5240]",
-      "receiver": "txDb",
-      "method": "select",
-      "target": "{ id: messengerSavedViews.id, sortOrder: messengerSavedViews.sortOrder, hiddenAt: messengerSavedViews.hiddenAt, targetKind: messengerSavedViews.targetKind, resourceKey: messengerSavedViews.resourceKey, }",
-      "certainty": "structural_candidate_requires_semantic_review"
-    },
-    {
-      "type": "database_call_candidate",
-      "family": "database_queries_and_writers",
-      "source": "server/src/services/messenger-saved-views.ts",
-      "line": 760,
-      "signature": "server/src/services/messenger-saved-views.ts|db-call|txDb|select|{ sortOrder: messengerCustomGroupEntries.sortOrder }",
-      "receiver": "txDb",
-      "method": "select",
-      "target": "{ sortOrder: messengerCustomGroupEntries.sortOrder }",
-      "certainty": "structural_candidate_requires_semantic_review"
-    },
-    {
-      "type": "database_call_candidate",
-      "family": "database_queries_and_writers",
-      "source": "server/src/services/messenger-saved-views.ts",
-      "line": 616,
-      "signature": "server/src/services/messenger-saved-views.ts|db-call|txDb|select|{ sortOrder: messengerCustomGroups.sortOrder }",
-      "receiver": "txDb",
-      "method": "select",
-      "target": "{ sortOrder: messengerCustomGroups.sortOrder }",
-      "certainty": "structural_candidate_requires_semantic_review"
-    },
-    {
-      "type": "database_call_candidate",
-      "family": "database_queries_and_writers",
-      "source": "server/src/services/messenger-saved-views.ts",
-      "line": 715,
-      "signature": "server/src/services/messenger-saved-views.ts|db-call|txDb|select|{ sortOrder: messengerSavedViews.sortOrder }",
-      "receiver": "txDb",
-      "method": "select",
-      "target": "{ sortOrder: messengerSavedViews.sortOrder }",
-      "certainty": "structural_candidate_requires_semantic_review"
-    },
-    {
-      "type": "database_call_candidate",
-      "family": "database_queries_and_writers",
-      "source": "server/src/services/messenger-saved-views.ts",
-      "line": 578,
-      "signature": "server/src/services/messenger-saved-views.ts|db-call|txDb|select|{ title: chatConversations.title, }",
-      "receiver": "txDb",
-      "method": "select",
-      "target": "{ title: chatConversations.title, }",
-      "certainty": "structural_candidate_requires_semantic_review"
-    },
-    {
-      "type": "database_call_candidate",
-      "family": "database_queries_and_writers",
-      "source": "server/src/services/messenger-saved-views.ts",
-      "line": 590,
-      "signature": "server/src/services/messenger-saved-views.ts|db-call|txDb|select|{ title: issues.title }",
-      "receiver": "txDb",
-      "method": "select",
-      "target": "{ title: issues.title }",
-      "certainty": "structural_candidate_requires_semantic_review"
-    },
-    {
-      "type": "database_call_candidate",
-      "family": "database_queries_and_writers",
-      "source": "server/src/services/messenger-saved-views.ts",
-      "line": 338,
-      "signature": "server/src/services/messenger-saved-views.ts|db-call|txDb|select|{ value: count() }",
-      "receiver": "txDb",
-      "method": "select",
-      "target": "{ value: count() }",
-      "certainty": "structural_candidate_requires_semantic_review"
-    },
-    {
-      "type": "database_call_candidate",
-      "family": "database_queries_and_writers",
-      "source": "server/src/services/messenger-saved-views.ts",
-      "line": 553,
-      "signature": "server/src/services/messenger-saved-views.ts|db-call|txDb|select|{ value: count() }",
-      "receiver": "txDb",
-      "method": "select",
-      "target": "{ value: count() }",
-      "certainty": "structural_candidate_requires_semantic_review"
-    },
-    {
-      "type": "database_call_candidate",
-      "family": "database_queries_and_writers",
-      "source": "server/src/services/messenger-saved-views.ts",
-      "line": 357,
-      "signature": "server/src/services/messenger-saved-views.ts|db-call|txDb|update|messengerSavedViews",
-      "receiver": "txDb",
-      "method": "update",
-      "target": "messengerSavedViews",
-      "certainty": "structural_candidate_requires_semantic_review"
-    },
-    {
-      "type": "database_call_candidate",
-      "family": "database_queries_and_writers",
-      "source": "server/src/services/messenger-saved-views.ts",
-      "line": 416,
-      "signature": "server/src/services/messenger-saved-views.ts|db-call|txDb|update|messengerSavedViews",
-      "receiver": "txDb",
-      "method": "update",
-      "target": "messengerSavedViews",
-      "certainty": "structural_candidate_requires_semantic_review"
-    },
-    {
-      "type": "database_call_candidate",
-      "family": "database_queries_and_writers",
-      "source": "server/src/services/messenger-saved-views.ts",
-      "line": 700,
-      "signature": "server/src/services/messenger-saved-views.ts|db-call|txDb|update|messengerSavedViews",
-      "receiver": "txDb",
-      "method": "update",
-      "target": "messengerSavedViews",
-      "certainty": "structural_candidate_requires_semantic_review"
-    },
-    {
       "type": "database_write_candidate",
       "family": "database_queries_and_writers",
       "source": "server/src/services/messenger-saved-views.ts",
-      "line": 160,
+      "line": 127,
       "signature": "server/src/services/messenger-saved-views.ts|db-write-candidate|database|delete|messengerCustomGroupEntries",
       "receiver": "database",
       "method": "delete",
@@ -45686,7 +45099,7 @@
       "type": "database_write_candidate",
       "family": "database_queries_and_writers",
       "source": "server/src/services/messenger-saved-views.ts",
-      "line": 99,
+      "line": 66,
       "signature": "server/src/services/messenger-saved-views.ts|db-write-candidate|database|delete|messengerCustomGroups",
       "receiver": "database",
       "method": "delete",
@@ -45697,7 +45110,7 @@
       "type": "database_write_candidate",
       "family": "database_queries_and_writers",
       "source": "server/src/services/messenger-saved-views.ts",
-      "line": 74,
+      "line": 41,
       "signature": "server/src/services/messenger-saved-views.ts|db-write-candidate|database|execute|sql`select pg_advisory_xact_lock(hashtext(${customGroupPlacementLockKey(orgId, userId, groupId)}))`",
       "receiver": "database",
       "method": "execute",
@@ -45708,143 +45121,11 @@
       "type": "database_write_candidate",
       "family": "database_queries_and_writers",
       "source": "server/src/services/messenger-saved-views.ts",
-      "line": 55,
+      "line": 22,
       "signature": "server/src/services/messenger-saved-views.ts|db-write-candidate|database|execute|sql`select pg_advisory_xact_lock(hashtext(${savedViewPlacementLockKey(orgId, userId)}))`",
       "receiver": "database",
       "method": "execute",
       "target": "sql`select pg_advisory_xact_lock(hashtext(${savedViewPlacementLockKey(orgId, userId)}))`",
-      "certainty": "structural_candidate_requires_semantic_review"
-    },
-    {
-      "type": "database_write_candidate",
-      "family": "database_queries_and_writers",
-      "source": "server/src/services/messenger-saved-views.ts",
-      "line": 446,
-      "signature": "server/src/services/messenger-saved-views.ts|db-write-candidate|txDb|delete|messengerCustomGroupEntries",
-      "receiver": "txDb",
-      "method": "delete",
-      "target": "messengerCustomGroupEntries",
-      "certainty": "structural_candidate_requires_semantic_review"
-    },
-    {
-      "type": "database_write_candidate",
-      "family": "database_queries_and_writers",
-      "source": "server/src/services/messenger-saved-views.ts",
-      "line": 747,
-      "signature": "server/src/services/messenger-saved-views.ts|db-write-candidate|txDb|delete|messengerCustomGroupEntries",
-      "receiver": "txDb",
-      "method": "delete",
-      "target": "messengerCustomGroupEntries",
-      "certainty": "structural_candidate_requires_semantic_review"
-    },
-    {
-      "type": "database_write_candidate",
-      "family": "database_queries_and_writers",
-      "source": "server/src/services/messenger-saved-views.ts",
-      "line": 456,
-      "signature": "server/src/services/messenger-saved-views.ts|db-write-candidate|txDb|delete|messengerSavedViews",
-      "receiver": "txDb",
-      "method": "delete",
-      "target": "messengerSavedViews",
-      "certainty": "structural_candidate_requires_semantic_review"
-    },
-    {
-      "type": "database_write_candidate",
-      "family": "database_queries_and_writers",
-      "source": "server/src/services/messenger-saved-views.ts",
-      "line": 630,
-      "signature": "server/src/services/messenger-saved-views.ts|db-write-candidate|txDb|insert|messengerCustomGroupEntries",
-      "receiver": "txDb",
-      "method": "insert",
-      "target": "messengerCustomGroupEntries",
-      "certainty": "structural_candidate_requires_semantic_review"
-    },
-    {
-      "type": "database_write_candidate",
-      "family": "database_queries_and_writers",
-      "source": "server/src/services/messenger-saved-views.ts",
-      "line": 767,
-      "signature": "server/src/services/messenger-saved-views.ts|db-write-candidate|txDb|insert|messengerCustomGroupEntries",
-      "receiver": "txDb",
-      "method": "insert",
-      "target": "messengerCustomGroupEntries",
-      "certainty": "structural_candidate_requires_semantic_review"
-    },
-    {
-      "type": "database_write_candidate",
-      "family": "database_queries_and_writers",
-      "source": "server/src/services/messenger-saved-views.ts",
-      "line": 622,
-      "signature": "server/src/services/messenger-saved-views.ts|db-write-candidate|txDb|insert|messengerCustomGroups",
-      "receiver": "txDb",
-      "method": "insert",
-      "target": "messengerCustomGroups",
-      "certainty": "structural_candidate_requires_semantic_review"
-    },
-    {
-      "type": "database_write_candidate",
-      "family": "database_queries_and_writers",
-      "source": "server/src/services/messenger-saved-views.ts",
-      "line": 670,
-      "signature": "server/src/services/messenger-saved-views.ts|db-write-candidate|txDb|insert|messengerSavedViewMutations",
-      "receiver": "txDb",
-      "method": "insert",
-      "target": "messengerSavedViewMutations",
-      "certainty": "structural_candidate_requires_semantic_review"
-    },
-    {
-      "type": "database_write_candidate",
-      "family": "database_queries_and_writers",
-      "source": "server/src/services/messenger-saved-views.ts",
-      "line": 781,
-      "signature": "server/src/services/messenger-saved-views.ts|db-write-candidate|txDb|insert|messengerSavedViewMutations",
-      "receiver": "txDb",
-      "method": "insert",
-      "target": "messengerSavedViewMutations",
-      "certainty": "structural_candidate_requires_semantic_review"
-    },
-    {
-      "type": "database_write_candidate",
-      "family": "database_queries_and_writers",
-      "source": "server/src/services/messenger-saved-views.ts",
-      "line": 720,
-      "signature": "server/src/services/messenger-saved-views.ts|db-write-candidate|txDb|insert|messengerSavedViews",
-      "receiver": "txDb",
-      "method": "insert",
-      "target": "messengerSavedViews",
-      "certainty": "structural_candidate_requires_semantic_review"
-    },
-    {
-      "type": "database_write_candidate",
-      "family": "database_queries_and_writers",
-      "source": "server/src/services/messenger-saved-views.ts",
-      "line": 357,
-      "signature": "server/src/services/messenger-saved-views.ts|db-write-candidate|txDb|update|messengerSavedViews",
-      "receiver": "txDb",
-      "method": "update",
-      "target": "messengerSavedViews",
-      "certainty": "structural_candidate_requires_semantic_review"
-    },
-    {
-      "type": "database_write_candidate",
-      "family": "database_queries_and_writers",
-      "source": "server/src/services/messenger-saved-views.ts",
-      "line": 416,
-      "signature": "server/src/services/messenger-saved-views.ts|db-write-candidate|txDb|update|messengerSavedViews",
-      "receiver": "txDb",
-      "method": "update",
-      "target": "messengerSavedViews",
-      "certainty": "structural_candidate_requires_semantic_review"
-    },
-    {
-      "type": "database_write_candidate",
-      "family": "database_queries_and_writers",
-      "source": "server/src/services/messenger-saved-views.ts",
-      "line": 700,
-      "signature": "server/src/services/messenger-saved-views.ts|db-write-candidate|txDb|update|messengerSavedViews",
-      "receiver": "txDb",
-      "method": "update",
-      "target": "messengerSavedViews",
       "certainty": "structural_candidate_requires_semantic_review"
     },
     {
@@ -45994,18 +45275,7 @@
       "type": "database_call_candidate",
       "family": "database_queries_and_writers",
       "source": "server/src/services/messenger.ts",
-      "line": 3055,
-      "signature": "server/src/services/messenger.ts|db-call|db|insert|messengerThreadUserStates",
-      "receiver": "db",
-      "method": "insert",
-      "target": "messengerThreadUserStates",
-      "certainty": "structural_candidate_requires_semantic_review"
-    },
-    {
-      "type": "database_call_candidate",
-      "family": "database_queries_and_writers",
-      "source": "server/src/services/messenger.ts",
-      "line": 3154,
+      "line": 3047,
       "signature": "server/src/services/messenger.ts|db-call|db|insert|messengerThreadUserStates",
       "receiver": "db",
       "method": "insert",
@@ -46093,17 +45363,6 @@
       "type": "database_call_candidate",
       "family": "database_queries_and_writers",
       "source": "server/src/services/messenger.ts",
-      "line": 3027,
-      "signature": "server/src/services/messenger.ts|db-call|db|select|",
-      "receiver": "db",
-      "method": "select",
-      "target": "",
-      "certainty": "structural_candidate_requires_semantic_review"
-    },
-    {
-      "type": "database_call_candidate",
-      "family": "database_queries_and_writers",
-      "source": "server/src/services/messenger.ts",
       "line": 2411,
       "signature": "server/src/services/messenger.ts|db-call|db|select|{ approvalId: approvalComments.approvalId, body: approvalComments.body, createdAt: approvalComments.createdAt, }",
       "receiver": "db",
@@ -46181,7 +45440,7 @@
       "type": "database_call_candidate",
       "family": "database_queries_and_writers",
       "source": "server/src/services/messenger.ts",
-      "line": 3101,
+      "line": 3093,
       "signature": "server/src/services/messenger.ts|db-call|db|select|{ id: issues.id }",
       "receiver": "db",
       "method": "select",
@@ -46599,18 +45858,7 @@
       "type": "database_write_candidate",
       "family": "database_queries_and_writers",
       "source": "server/src/services/messenger.ts",
-      "line": 3055,
-      "signature": "server/src/services/messenger.ts|db-write-candidate|db|insert|messengerThreadUserStates",
-      "receiver": "db",
-      "method": "insert",
-      "target": "messengerThreadUserStates",
-      "certainty": "structural_candidate_requires_semantic_review"
-    },
-    {
-      "type": "database_write_candidate",
-      "family": "database_queries_and_writers",
-      "source": "server/src/services/messenger.ts",
-      "line": 3154,
+      "line": 3047,
       "signature": "server/src/services/messenger.ts|db-write-candidate|db|insert|messengerThreadUserStates",
       "receiver": "db",
       "method": "insert",
@@ -57062,7 +56310,7 @@
       "type": "worker_schedule_candidate",
       "family": "server_lifecycle_and_workers",
       "source": "server/src/services/rust-foundation-bridge.ts",
-      "line": 398,
+      "line": 412,
       "signature": "server/src/services/rust-foundation-bridge.ts|worker-schedule-candidate|setTimeout|() => finish(false)",
       "receiver": null,
       "method": "setTimeout",
@@ -57072,7 +56320,7 @@
       "type": "worker_schedule_candidate",
       "family": "server_lifecycle_and_workers",
       "source": "server/src/services/rust-foundation-bridge.ts",
-      "line": 1239,
+      "line": 1304,
       "signature": "server/src/services/rust-foundation-bridge.ts|worker-schedule-candidate|setTimeout|() => headerDeadline.abort()",
       "receiver": null,
       "method": "setTimeout",
@@ -58802,28 +58050,6 @@
     {
       "type": "database_call_candidate",
       "family": "database_queries_and_writers",
-      "source": "server/src/services/workspace-restore-reconciliation.ts",
-      "line": 118,
-      "signature": "server/src/services/workspace-restore-reconciliation.ts|db-call|db|update|workspaceBackups",
-      "receiver": "db",
-      "method": "update",
-      "target": "workspaceBackups",
-      "certainty": "structural_candidate_requires_semantic_review"
-    },
-    {
-      "type": "database_write_candidate",
-      "family": "database_queries_and_writers",
-      "source": "server/src/services/workspace-restore-reconciliation.ts",
-      "line": 118,
-      "signature": "server/src/services/workspace-restore-reconciliation.ts|db-write-candidate|db|update|workspaceBackups",
-      "receiver": "db",
-      "method": "update",
-      "target": "workspaceBackups",
-      "certainty": "structural_candidate_requires_semantic_review"
-    },
-    {
-      "type": "database_call_candidate",
-      "family": "database_queries_and_writers",
       "source": "server/src/services/workspace-runtime.services.ts",
       "line": 148,
       "signature": "server/src/services/workspace-runtime.services.ts|db-call|db|insert|workspaceRuntimeServices",
@@ -59049,11 +58275,53 @@
   "completion_gate": {
     "blocked": true,
     "blocking_unknown_count": 9,
-    "remaining_backend_node_source_files": 803,
+    "remaining_backend_node_source_files": 801,
     "excluded_retained_electron_shell_source_files": 116,
     "reason": "Unknown/unclassified Node surfaces or any remaining backend Node source block a full Rust-backend completion claim. Electron shell source is inventoried as an explicit retained exception. Structural inventory is not semantic acceptance."
   },
   "reviewed_node_changes": [
+    {
+      "path": "server/src/bootstrap/register-api-routes.ts",
+      "base_sha256": "1e1a98240b9cac8773f7ac6d3f838981570178d1d1c52945da001bf99f40352f",
+      "head_sha256": "e49cf8302bb1043604e0fb64907ea4f10d2bd9bef3abbeab15bfb3ecbec6aa2c",
+      "change_kind": "modified_node_compatibility",
+      "node_role": "compatibility_adapter",
+      "rust_authority": "native/crates/server-foundation/src/public_ingress/{agent_execution,desktop,live_events,managed_mcp}.rs; agent_run_worker; agent_run_context; native_chat_startup; native/crates/d1-persistence/src/agent_execution",
+      "scope": "Omit Browser/Computer Node routers under native identity and pass the native runtime flag that omits signed-Run MCP proxy execution. Existing connection administration remains Node debt.",
+      "compatibility_boundary": "Keep native signed-run Browser/Computer routes on the Rust listener and use the current Rust liveness bridge in the legacy HTTP mount. Preserve the existing native MCP mount guard.",
+      "retirement_criterion": "Remove legacy Node handlers and the raw-fact/frame transport when remaining legacy domain producers and Node launcher retire after final default no-Node-backend acceptance.",
+      "review_status": "reviewed",
+      "reviewer": "/root/automation_execution_review",
+      "review_reference": "PR #398 stage review 6f3375d23f0f034f837fdce16739bbba6bd4a5bd"
+    },
+    {
+      "path": "server/src/routes/browser.ts",
+      "change_kind": "modified_node_compatibility",
+      "node_role": "compatibility_adapter",
+      "rust_authority": "native/crates/server-foundation/src/browser_liveness.rs",
+      "scope": "Replace the Browser liveness decision with forwarding to Rust.",
+      "compatibility_boundary": "Other Browser actions still use the broker. Native public ingress serves the liveness endpoint directly and the compatibility ingress forwards it.",
+      "retirement_criterion": "Remove the forwarding handler when supported entrypoints no longer use the Node router.",
+      "reviewer": "/root/execution_slices",
+      "review_reference": "Independent Browser liveness source-stage acceptance on exact e4b5ec21d11f2ea4a2fac436876f2fd09c5b59db over edb2b315d599df2995d0b3a892ee08821eb1cac3.",
+      "review_status": "reviewed",
+      "base_sha256": "7e716a87fe8f0d3925651418b02aa9c33d6dc9ca0ff8c068edce04d44b2ac3ba",
+      "head_sha256": "cf1a72aab874f5b147c9f3bc278ef4a427a499e3b744944d9fb118026d0762b9"
+    },
+    {
+      "path": "server/src/services/rust-foundation-bridge.ts",
+      "base_sha256": "fcb9dfd17f4b3a4c535eff2fb47ca11ad6ef3bfd808845449f388247865b8945",
+      "head_sha256": "1d6e0c1a0b7eca63bee56054c2141f4cf28e2e3108c489442083d6b00f8a7c89",
+      "change_kind": "modified_node_compatibility",
+      "node_role": "compatibility_adapter",
+      "rust_authority": "native/crates/server-foundation/src/public_ingress/{agent_execution,desktop,live_events,managed_mcp}.rs; agent_run_worker; agent_run_context; native_chat_startup; native/crates/d1-persistence/src/agent_execution",
+      "scope": "Relay unchanged existing LiveEvent frames to native fixed private endpoint; subscribe only after native ready and dispose on close/restart. No projection, business retry queue, permission or database decisions added.",
+      "compatibility_boundary": "Preserve live-event fact forwarding for Rust-owned subscribers and bridge the standalone Browser liveness read into Rust.",
+      "retirement_criterion": "Remove legacy Node handlers and the raw-fact/frame transport when remaining legacy domain producers and Node launcher retire after final default no-Node-backend acceptance.",
+      "review_status": "reviewed",
+      "reviewer": "/root/automation_execution_review",
+      "review_reference": "PR #398 stage review 6f3375d23f0f034f837fdce16739bbba6bd4a5bd"
+    },
     {
       "path": "server/src/services/rust-public-ingress-config.ts",
       "base_sha256": "b31c529abcb7c60742f762c6f4bdecf023156960d2fef44b3f24495b4bbe2273",
@@ -59084,31 +58352,129 @@
     },
     {
       "path": "server/src/index.ts",
-      "base_sha256": "4b62cf49e24ef08185bbbc0f3bed3e93aef3bc5296415ed93c1394177bc327a1",
-      "head_sha256": "4040b449cf52bbbf1701e185fbaa159d9e6eafed2bf647f3117437ca0025ef29",
+      "base_sha256": "c9765482067498cb3ef43a878f7b6199097b578b641e05cb76679118c1ebbfc0",
+      "head_sha256": "4b62cf49e24ef08185bbbc0f3bed3e93aef3bc5296415ed93c1394177bc327a1",
       "change_kind": "modified_node_compatibility",
       "node_role": "compatibility_adapter",
-      "rust_authority": "native/crates/server-foundation/src/public_ingress/{agent_execution,desktop,live_events,managed_mcp}.rs; agent_run_worker; agent_run_context; native_chat_startup; native/crates/d1-persistence/src/agent_execution; native/crates/server-foundation/src/public_ingress/automation_execution.rs; native/crates/server-foundation/src/automation_worker.rs; native/crates/d1-persistence/src/automation_execution; native/crates/d1-persistence/src/native_chat",
-      "scope": "Pass native identity mode into Automation service as nativeExecution so existing Node scheduled producer does no work when Rust worker owns cadence; preserve inherited C LiveEvent ownership fence.",
-      "compatibility_boundary": "Pass native identity mode into Automation service as nativeExecution so existing Node scheduled producer does no work when Rust worker owns cadence; preserve inherited C LiveEvent ownership fence.",
-      "retirement_criterion": "Remove legacy Node producers/routes after exact default-path Rust acceptance and complete no-Node-backend retirement; retained ingress-off compatibility bodies remain explicit debt.",
-      "reviewer": "independent exact-candidate Node boundary reviewer",
-      "review_reference": "/Users/zeeland/.codex/rudder-rust-delivery/2026-10-28/automation-execution-source-r1/d-cheap-gates-r2/d-node-boundary-review-r1.md sha256=7b804011fded825d8365e2cc39649ed443a9eb48ad93adfb232c8bc1e645e58a; verdict=accept; exact Node source boundary only, not Rust runtime/PAV/final acceptance; inherited C review: /Users/zeeland/.codex/rudder-rust-delivery/2026-10-28/agent-execution-core-source-r1/stage-claude-parity-review.md sha256=5dbffd74fe9a4f78cd725e71974e71da756adf05b463bc5cdebba27623258cc1; original boundary classification /Users/zeeland/.codex/rudder-rust-delivery/2026-10-28/agent-execution-core-source-r1/stage-review.md sha256=3c596f87bec6635ef3a7ca8ccdbcd762586a24616cdc0014785bc30ed94fa220; stage only, PAV/final publication pending",
+      "rust_authority": "native/crates/server-foundation/src/public_ingress/{agent_execution,desktop,live_events,managed_mcp}.rs; agent_run_worker; agent_run_context; native_chat_startup; native/crates/d1-persistence/src/agent_execution",
+      "scope": "Under native identity omit the old Node LiveEvent WebSocket listener; keep explicit ingress-off compatibility unchanged.",
+      "compatibility_boundary": "Under native identity omit the old Node LiveEvent WebSocket listener; keep explicit ingress-off compatibility unchanged.",
+      "retirement_criterion": "Remove legacy Node handlers and the raw-fact/frame transport when remaining legacy domain producers and Node launcher retire after final default no-Node-backend acceptance.",
+      "reviewer": "/root/generic_execution_stage_review",
+      "review_reference": "/Users/zeeland/.codex/rudder-rust-delivery/2026-10-28/agent-execution-core-source-r1/stage-claude-parity-review.md sha256=5dbffd74fe9a4f78cd725e71974e71da756adf05b463bc5cdebba27623258cc1; original boundary classification /Users/zeeland/.codex/rudder-rust-delivery/2026-10-28/agent-execution-core-source-r1/stage-review.md sha256=3c596f87bec6635ef3a7ca8ccdbcd762586a24616cdc0014785bc30ed94fa220; stage only, PAV/final publication pending",
       "review_status": "reviewed"
     },
     {
-      "path": "server/src/routes/automations.ts",
-      "base_sha256": "306f0dd17f52837ad847a13e8f27a1643a271f82492cbd9d70ef3a0136b2b036",
-      "head_sha256": "374f80e2c23c618c318a3ede917fcd07961cb145f46140d434293d4d5c6270f7",
+      "path": "server/src/routes/agents.management-routes.ts",
+      "base_sha256": "3f3b6e1a6e2f862d13e54b4b9514465a8994a6dec21e3b009fe17bbe872c6df3",
+      "head_sha256": "9ce7f6c7dd5a19e3ef13d7beed5d7d35d4ae8b0b66136279c40cded322b3cd37",
       "change_kind": "modified_node_compatibility",
       "node_role": "compatibility_adapter",
-      "rust_authority": "native/crates/server-foundation/src/public_ingress/automation_execution.rs; native/crates/server-foundation/src/automation_worker.rs; native/crates/d1-persistence/src/automation_execution; native/crates/d1-persistence/src/native_chat",
-      "scope": "Omit manual POST /api/automations/:id/run and public POST /api/automation-triggers/public/:publicId/fire registrations when nativeAutomationReads/publicIngressEnabled is active; unchanged ingress-off handlers retained.",
-      "compatibility_boundary": "Omit manual POST /api/automations/:id/run and public POST /api/automation-triggers/public/:publicId/fire registrations when nativeAutomationReads/publicIngressEnabled is active; unchanged ingress-off handlers retained.",
-      "retirement_criterion": "Remove legacy Node producers/routes after exact default-path Rust acceptance and complete no-Node-backend retirement; retained ingress-off compatibility bodies remain explicit debt.",
-      "reviewer": "independent exact-candidate Node boundary reviewer",
-      "review_reference": "/Users/zeeland/.codex/rudder-rust-delivery/2026-10-28/automation-execution-source-r1/d-cheap-gates-r2/d-node-boundary-review-r1.md sha256=7b804011fded825d8365e2cc39649ed443a9eb48ad93adfb232c8bc1e645e58a; verdict=accept; exact Node source boundary only, not Rust runtime/PAV/final acceptance",
+      "rust_authority": "native/crates/server-foundation/src/public_ingress/{agent_execution,desktop,live_events,managed_mcp}.rs; agent_run_worker; agent_run_context; native_chat_startup; native/crates/d1-persistence/src/agent_execution",
+      "scope": "Omit Node wake/invoke admission only when native execution authority is configured; historical legacy-owner Stop/retry remains explicit debt.",
+      "compatibility_boundary": "Omit Node wake/invoke admission only when native execution authority is configured; historical legacy-owner Stop/retry remains explicit debt.",
+      "retirement_criterion": "Remove legacy Node handlers and the raw-fact/frame transport when remaining legacy domain producers and Node launcher retire after final default no-Node-backend acceptance.",
+      "reviewer": "/root/generic_execution_stage_review",
+      "review_reference": "/Users/zeeland/.codex/rudder-rust-delivery/2026-10-28/agent-execution-core-source-r1/stage-claude-parity-review.md sha256=5dbffd74fe9a4f78cd725e71974e71da756adf05b463bc5cdebba27623258cc1; original boundary classification /Users/zeeland/.codex/rudder-rust-delivery/2026-10-28/agent-execution-core-source-r1/stage-review.md sha256=3c596f87bec6635ef3a7ca8ccdbcd762586a24616cdc0014785bc30ed94fa220; stage only, PAV/final publication pending",
       "review_status": "reviewed"
+    },
+    {
+      "path": "server/src/routes/agents.ts",
+      "base_sha256": "20f3329206dddc81eb6734275ba8f2f81c772838ad851310fb2571a63b5da599",
+      "head_sha256": "aff093d6d9ba1fa5d7919ac17e577e90f6e6d76e946fa1ae2dd514a56f13976f",
+      "change_kind": "modified_node_compatibility",
+      "node_role": "compatibility_adapter",
+      "rust_authority": "native/crates/server-foundation/src/public_ingress/{agent_execution,desktop,live_events,managed_mcp}.rs; agent_run_worker; agent_run_context; native_chat_startup; native/crates/d1-persistence/src/agent_execution",
+      "scope": "Pass existing native identity mode through as the negative wake/invoke registration flag; no Agent lookup or permission business added.",
+      "compatibility_boundary": "Pass existing native identity mode through as the negative wake/invoke registration flag; no Agent lookup or permission business added.",
+      "retirement_criterion": "Remove legacy Node handlers and the raw-fact/frame transport when remaining legacy domain producers and Node launcher retire after final default no-Node-backend acceptance.",
+      "reviewer": "/root/generic_execution_stage_review",
+      "review_reference": "/Users/zeeland/.codex/rudder-rust-delivery/2026-10-28/agent-execution-core-source-r1/stage-claude-parity-review.md sha256=5dbffd74fe9a4f78cd725e71974e71da756adf05b463bc5cdebba27623258cc1; original boundary classification /Users/zeeland/.codex/rudder-rust-delivery/2026-10-28/agent-execution-core-source-r1/stage-review.md sha256=3c596f87bec6635ef3a7ca8ccdbcd762586a24616cdc0014785bc30ed94fa220; stage only, PAV/final publication pending",
+      "review_status": "reviewed"
+    },
+    {
+      "path": "server/src/routes/managed-mcp-connections.ts",
+      "base_sha256": "ff489ed23a6486be249a993a0e6ae34b7e0e544618335576437b6357869c0797",
+      "head_sha256": "a4caff90b827ef0f2edaa6f8b246326ed0fee1469d3c554a6712c98f2d19713a",
+      "change_kind": "modified_node_compatibility",
+      "node_role": "compatibility_adapter",
+      "rust_authority": "native/crates/server-foundation/src/public_ingress/{agent_execution,desktop,live_events,managed_mcp}.rs; agent_run_worker; agent_run_context; native_chat_startup; native/crates/d1-persistence/src/agent_execution",
+      "scope": "Under nativeRuntime do not construct/register the old Node signed-Run MCP runtime service; existing connection management/OAuth browser callbacks remain debt.",
+      "compatibility_boundary": "Under nativeRuntime do not construct/register the old Node signed-Run MCP runtime service; existing connection management/OAuth browser callbacks remain debt.",
+      "retirement_criterion": "Remove legacy Node handlers and the raw-fact/frame transport when remaining legacy domain producers and Node launcher retire after final default no-Node-backend acceptance.",
+      "reviewer": "/root/generic_execution_stage_review",
+      "review_reference": "/Users/zeeland/.codex/rudder-rust-delivery/2026-10-28/agent-execution-core-source-r1/stage-claude-parity-review.md sha256=5dbffd74fe9a4f78cd725e71974e71da756adf05b463bc5cdebba27623258cc1; original boundary classification /Users/zeeland/.codex/rudder-rust-delivery/2026-10-28/agent-execution-core-source-r1/stage-review.md sha256=3c596f87bec6635ef3a7ca8ccdbcd762586a24616cdc0014785bc30ed94fa220; stage only, PAV/final publication pending",
+      "review_status": "reviewed"
+    },
+    {
+      "path": "server/src/services/live-events.ts",
+      "base_sha256": "a2346a772ade80b9865ec2eac676ddef71f08c21bd5c2cd7f136fd7807807283",
+      "head_sha256": "9d113c13526174592beae81dfa47a0af6e715290dd324515940d6c9d1915de60",
+      "change_kind": "modified_node_compatibility",
+      "node_role": "compatibility_adapter",
+      "rust_authority": "native/crates/server-foundation/src/public_ingress/{agent_execution,desktop,live_events,managed_mcp}.rs; agent_run_worker; agent_run_context; native_chat_startup; native/crates/d1-persistence/src/agent_execution",
+      "scope": "Emit each already-created legacy event frame on one transport-only subscription without changing existing org/global subscribers or frame payloads. Legacy producer business is still debt.",
+      "compatibility_boundary": "Emit each already-created legacy event frame on one transport-only subscription without changing existing org/global subscribers or frame payloads. Legacy producer business is still debt.",
+      "retirement_criterion": "Remove legacy Node handlers and the raw-fact/frame transport when remaining legacy domain producers and Node launcher retire after final default no-Node-backend acceptance.",
+      "reviewer": "/root/generic_execution_stage_review",
+      "review_reference": "/Users/zeeland/.codex/rudder-rust-delivery/2026-10-28/agent-execution-core-source-r1/stage-claude-parity-review.md sha256=5dbffd74fe9a4f78cd725e71974e71da756adf05b463bc5cdebba27623258cc1; original boundary classification /Users/zeeland/.codex/rudder-rust-delivery/2026-10-28/agent-execution-core-source-r1/stage-review.md sha256=3c596f87bec6635ef3a7ca8ccdbcd762586a24616cdc0014785bc30ed94fa220; stage only, PAV/final publication pending",
+      "review_status": "reviewed"
+    },
+    {
+      "path": "server/src/services/runtime-kernel/heartbeat.misc.ts",
+      "base_sha256": "8f0de3fd0249040ce0c6813c1030fb4faf027352b7798b8d04a2dd40ecb88d82",
+      "head_sha256": "5be510ec0388bb8c27f9b01ce2424627635c3e44c7f192e81408f24df71b7293",
+      "change_kind": "modified_node_compatibility",
+      "node_role": "compatibility_adapter",
+      "rust_authority": "native/crates/server-foundation/src/public_ingress/{agent_execution,desktop,live_events,managed_mcp}.rs; agent_run_worker; agent_run_context; native_chat_startup; native/crates/d1-persistence/src/agent_execution",
+      "scope": "Broaden the existing negative native ownership/capacity fence from Goal-only Runs to all native heartbeat Runs, without allowing Node to execute or finalize native work.",
+      "compatibility_boundary": "Broaden the existing negative native ownership/capacity fence from Goal-only Runs to all native heartbeat Runs, without allowing Node to execute or finalize native work.",
+      "retirement_criterion": "Remove legacy Node handlers and the raw-fact/frame transport when remaining legacy domain producers and Node launcher retire after final default no-Node-backend acceptance.",
+      "reviewer": "/root/generic_execution_stage_review",
+      "review_reference": "/Users/zeeland/.codex/rudder-rust-delivery/2026-10-28/agent-execution-core-source-r1/stage-claude-parity-review.md sha256=5dbffd74fe9a4f78cd725e71974e71da756adf05b463bc5cdebba27623258cc1; original boundary classification /Users/zeeland/.codex/rudder-rust-delivery/2026-10-28/agent-execution-core-source-r1/stage-review.md sha256=3c596f87bec6635ef3a7ca8ccdbcd762586a24616cdc0014785bc30ed94fa220; stage only, PAV/final publication pending",
+      "review_status": "reviewed"
+    },
+    {
+      "path": "server/src/services/runtime-kernel/heartbeat.wakeup.ts",
+      "base_sha256": "d964186ef74b72e9a17d593e255e55d73a16f2bfca68058fc3eaa0406134f69f",
+      "head_sha256": "9b521368a17a1303149f4311cf6548f371376c90e78004d449fb3397de7303aa",
+      "change_kind": "modified_node_compatibility",
+      "node_role": "compatibility_adapter",
+      "rust_authority": "native/crates/server-foundation/src/public_ingress/{agent_execution,desktop,live_events,managed_mcp}.rs; agent_run_worker; agent_run_context; native_chat_startup; native/crates/d1-persistence/src/agent_execution",
+      "scope": "Broaden existing native Run exclusion in legacy wake scheduling to null-Goal generic native heartbeat Runs; existing legacy producer business is unchanged debt.",
+      "compatibility_boundary": "Broaden existing native Run exclusion in legacy wake scheduling to null-Goal generic native heartbeat Runs; existing legacy producer business is unchanged debt.",
+      "retirement_criterion": "Remove legacy Node handlers and the raw-fact/frame transport when remaining legacy domain producers and Node launcher retire after final default no-Node-backend acceptance.",
+      "reviewer": "/root/generic_execution_stage_review",
+      "review_reference": "/Users/zeeland/.codex/rudder-rust-delivery/2026-10-28/agent-execution-core-source-r1/stage-claude-parity-review.md sha256=5dbffd74fe9a4f78cd725e71974e71da756adf05b463bc5cdebba27623258cc1; original boundary classification /Users/zeeland/.codex/rudder-rust-delivery/2026-10-28/agent-execution-core-source-r1/stage-review.md sha256=3c596f87bec6635ef3a7ca8ccdbcd762586a24616cdc0014785bc30ed94fa220; stage only, PAV/final publication pending",
+      "review_status": "reviewed"
+    },
+    {
+      "path": "server/src/services/rust-actor-envelope.ts",
+      "base_sha256": "5d6f29e79d983d1d3396e91526a3b39d43a47c91d5aee47b323ab304eba66599",
+      "head_sha256": "705afadb0641483bdc0767fa36a3981a021152467c4bd935036fc6489bfa5fc9",
+      "change_kind": "modified_node_compatibility",
+      "node_role": "compatibility_adapter",
+      "rust_authority": "native/crates/server-foundation/src/public_ingress/{agent_execution,desktop,live_events,managed_mcp}.rs; agent_run_worker; agent_run_context; native_chat_startup; native/crates/d1-persistence/src/agent_execution",
+      "scope": "Sign unchanged LiveEvent frames for one fixed private system transport identity and fixed method/path/action; Rust validates identity, org, nonce and frame.",
+      "compatibility_boundary": "Sign unchanged LiveEvent frames for one fixed private system transport identity and fixed method/path/action; Rust validates identity, org, nonce and frame.",
+      "retirement_criterion": "Remove legacy Node handlers and the raw-fact/frame transport when remaining legacy domain producers and Node launcher retire after final default no-Node-backend acceptance.",
+      "reviewer": "/root/generic_execution_stage_review",
+      "review_reference": "/Users/zeeland/.codex/rudder-rust-delivery/2026-10-28/agent-execution-core-source-r1/stage-claude-parity-review.md sha256=5dbffd74fe9a4f78cd725e71974e71da756adf05b463bc5cdebba27623258cc1; original boundary classification /Users/zeeland/.codex/rudder-rust-delivery/2026-10-28/agent-execution-core-source-r1/stage-review.md sha256=3c596f87bec6635ef3a7ca8ccdbcd762586a24616cdc0014785bc30ed94fa220; stage only, PAV/final publication pending",
+      "review_status": "reviewed"
+    },
+    {
+      "path": "packages/db/src/schema/heartbeat_runs.ts",
+      "base_sha256": "f79e10c616c67ab6e2abdfccb76181e9c5a381ffa953942322c196018a7efcd2",
+      "head_sha256": "da1f6913a2baf8477c134995cebc90d7f96297868f330282a4699df896cfe043",
+      "change_kind": "modified_node_compatibility",
+      "node_role": "compatibility_adapter",
+      "rust_authority": "native/crates/server-foundation/src/public_ingress/{agent_execution,desktop,live_events,managed_mcp}.rs; agent_run_worker; agent_run_context; native_chat_startup; native/crates/d1-persistence/src/agent_execution",
+      "scope": "Schema-generation declaration permits generic native heartbeat Runs with no Goal, preserves scene/target/session and native Chat invariants. SQL migration executes exclusively in Rust.",
+      "compatibility_boundary": "Match independently verified migration 0185, requiring complete identity for generic Rust wakeups while preserving historical Goal, native Chat, and legacy rows.",
+      "retirement_criterion": "Remove legacy Node handlers and the raw-fact/frame transport when remaining legacy domain producers and Node launcher retire after final default no-Node-backend acceptance.",
+      "review_status": "reviewed",
+      "reviewer": "/root/automation_execution_review",
+      "review_reference": "PR #398 stage review 6f3375d23f0f034f837fdce16739bbba6bd4a5bd"
     },
     {
       "path": "server/src/services/automations.ts",
@@ -59122,20 +58488,6 @@
       "retirement_criterion": "Remove legacy Node producers/routes after exact default-path Rust acceptance and complete no-Node-backend retirement; retained ingress-off compatibility bodies remain explicit debt.",
       "reviewer": "independent exact-candidate Node boundary reviewer",
       "review_reference": "/Users/zeeland/.codex/rudder-rust-delivery/2026-10-28/automation-execution-source-r1/d-cheap-gates-r2/d-node-boundary-review-r1.md sha256=7b804011fded825d8365e2cc39649ed443a9eb48ad93adfb232c8bc1e645e58a; verdict=accept; exact Node source boundary only, not Rust runtime/PAV/final acceptance",
-      "review_status": "reviewed"
-    },
-    {
-      "path": "server/src/routes/requests.ts",
-      "base_sha256": "3e498453f94e9391d634e903781b1c3b7797ef8e241a62a29daa2f5959594c11",
-      "head_sha256": "2ee94253f73644ac618e6cf5c4c94a0b99d54eb4d60cd85e07c4c168bc65bd81",
-      "change_kind": "modified_node_compatibility",
-      "node_role": "compatibility_adapter",
-      "rust_authority": "native/crates/server-foundation/src/public_ingress/request_writes.rs; native/crates/d1-persistence/src/request_writes.rs; native/crates/d1-persistence/src/agent_execution/admission.rs",
-      "scope": "Omit POST /api/requests/:id/resolve and POST /api/requests/:id/cancel under the existing nativeRequestReads/publicIngressEnabled guard.",
-      "compatibility_boundary": "Adds only an early return before the unchanged legacy write registrations. Rust owns native input validation, identity/organization revalidation, Request settlement, Issue status transition, same-transaction native wake admission, audit/outbox and origin Run events. Existing Node write bodies remain ingress-off compatibility debt; native errors cannot fall back to them.",
-      "retirement_criterion": "Remove remaining Node Request routes/services after complete Rust default/no-Node-backend acceptance.",
-      "reviewer": "independent exact-candidate Node boundary reviewer",
-      "review_reference": "/Users/zeeland/.codex/rudder-rust-delivery/2026-10-28/assistance-request-writes-qualification-r1/e-cheap-gates-r2/e-node-boundary-review-r1.md sha256=636bfdb017a7982ae2b010ea88013a4bdf5dda4e334d497d2aade43263a79a0d; verdict=accept; exact Node source boundary only, not Rust runtime/PAV/final acceptance",
       "review_status": "reviewed"
     }
   ],
@@ -59160,8 +58512,6 @@
     {
       "mount_receiver": "api",
       "compatibility_boundary": "The API continues mounting the unchanged Agent router for compatibility. When native identity ingress is configured, it passes the startup-selected nativeAgentCorePaths flag: Rust owns roster/detail/me/permissions and six configuration/revision public paths, while Node registers no duplicate handlers for those paths. Other legacy Agent operations remain explicit migration debt.",
-      "reviewer": "/root/generic_execution_stage_review",
-      "review_reference": "/Users/zeeland/.codex/rudder-rust-delivery/2026-10-28/agent-execution-core-source-r1/stage-claude-parity-review.md sha256=5dbffd74fe9a4f78cd725e71974e71da756adf05b463bc5cdebba27623258cc1; original boundary classification /Users/zeeland/.codex/rudder-rust-delivery/2026-10-28/agent-execution-core-source-r1/stage-review.md sha256=3c596f87bec6635ef3a7ca8ccdbcd762586a24616cdc0014785bc30ed94fa220; stage only, PAV/final publication pending",
       "mount_source_path": "server/src/bootstrap/register-api-routes.ts",
       "order_after": "api_route_registration",
       "rust_proof_owner": "native/crates/server-foundation/src/public_ingress/agent_core.rs",
@@ -59169,15 +58519,15 @@
       "review_status": "reviewed",
       "mount_expression": "agentRoutes( db, opts.storageService, rustFoundationBridge, Boolean(opts.rustPublicIngress?.identityAuth), )",
       "id": "rust-native-agent-core-router-v1",
-      "mount_source_sha256": "fd67c7bdbb39f6e77c8d290c36de5354ff765f003e337566e3978b40da779443",
+      "mount_source_sha256": "e49cf8302bb1043604e0fb64907ea4f10d2bd9bef3abbeab15bfb3ecbec6aa2c",
       "mount_guard": "Boolean(opts.rustPublicIngress?.identityAuth)",
-      "order_before": "agent_core_compatibility_handlers"
+      "order_before": "agent_core_compatibility_handlers",
+      "reviewer": "/root/automation_execution_review",
+      "review_reference": "PR #398 stage review 6f3375d23f0f034f837fdce16739bbba6bd4a5bd"
     },
     {
       "mount_receiver": "api",
       "compatibility_boundary": "The existing access router receives only the exact immutable startup-mode option. When Rust public ingress is configured, Rust owns all six CLI-auth operations and Node registers no CLI-auth handlers or lifecycle service; when ingress is off, only unchanged legacy behavior remains explicit migration debt. This admission allows the router mount, not new Node auth/business authority.",
-      "reviewer": "/root/generic_execution_stage_review",
-      "review_reference": "/Users/zeeland/.codex/rudder-rust-delivery/2026-10-28/agent-execution-core-source-r1/stage-claude-parity-review.md sha256=5dbffd74fe9a4f78cd725e71974e71da756adf05b463bc5cdebba27623258cc1; original boundary classification /Users/zeeland/.codex/rudder-rust-delivery/2026-10-28/agent-execution-core-source-r1/stage-review.md sha256=3c596f87bec6635ef3a7ca8ccdbcd762586a24616cdc0014785bc30ed94fa220; stage only, PAV/final publication pending",
       "mount_source_path": "server/src/bootstrap/register-api-routes.ts",
       "order_after": "rudder_plugin_routes",
       "rust_proof_owner": "native/crates/server-foundation/src/public_ingress/cli_auth.rs",
@@ -59185,14 +58535,16 @@
       "review_status": "reviewed",
       "mount_expression": "accessRoutes(db, { deploymentMode: opts.deploymentMode, deploymentExposure: opts.deploymentExposure, bindHost: opts.bindHost, allowedHostnames: opts.allowedHostnames, nativeCliAuthOwner: Boolean(opts.rustPublicIngress), })",
       "id": "rust-native-cli-auth-router-v1",
-      "mount_source_sha256": "fd67c7bdbb39f6e77c8d290c36de5354ff765f003e337566e3978b40da779443",
+      "mount_source_sha256": "e49cf8302bb1043604e0fb64907ea4f10d2bd9bef3abbeab15bfb3ecbec6aa2c",
       "mount_guard": "Boolean(opts.rustPublicIngress)",
-      "order_before": "api_return"
+      "order_before": "api_return",
+      "reviewer": "/root/automation_execution_review",
+      "review_reference": "PR #398 stage review 6f3375d23f0f034f837fdce16739bbba6bd4a5bd"
     },
     {
       "id": "rust-native-goal-writes-router-v1",
       "mount_source_path": "server/src/bootstrap/register-api-routes.ts",
-      "mount_source_sha256": "fd67c7bdbb39f6e77c8d290c36de5354ff765f003e337566e3978b40da779443",
+      "mount_source_sha256": "e49cf8302bb1043604e0fb64907ea4f10d2bd9bef3abbeab15bfb3ecbec6aa2c",
       "mount_receiver": "api",
       "mount_expression": "goalRoutes(db, rustFoundationBridge, { nativeGoalWrites: Boolean(opts.rustPublicIngress), })",
       "mount_guard": "Boolean(opts.rustPublicIngress)",
@@ -59201,15 +58553,15 @@
       "rust_proof_owner": "native/crates/server-foundation/src/public_ingress/goal_writes.rs",
       "compatibility_boundary": "This exact startup-selected Goal route adapter passes opts.rustPublicIngress to the compatibility router. In native public-ingress mode the seven migrated Goal write handlers are not registered; ingress-off legacy behavior remains available, and unmigrated Goal operations continue through their existing Node handlers. There is no request-time fallback.",
       "retirement_criterion": "Remove the Goal router admission after legacy Goal compatibility handlers are retired in every supported deployment and the corresponding Rust routes remain the supported owner.",
-      "reviewer": "/root/generic_execution_stage_review",
-      "review_reference": "/Users/zeeland/.codex/rudder-rust-delivery/2026-10-28/agent-execution-core-source-r1/stage-claude-parity-review.md sha256=5dbffd74fe9a4f78cd725e71974e71da756adf05b463bc5cdebba27623258cc1; original boundary classification /Users/zeeland/.codex/rudder-rust-delivery/2026-10-28/agent-execution-core-source-r1/stage-review.md sha256=3c596f87bec6635ef3a7ca8ccdbcd762586a24616cdc0014785bc30ed94fa220; stage only, PAV/final publication pending",
       "review_status": "reviewed",
       "allowed_node_duties": [
         "Preserve only the existing ingress-off compatibility handlers and unmigrated Goal operations."
       ],
       "prohibited_node_duties": [
         "Do not register or invoke migrated Node Goal write handlers when Rust public ingress is enabled; do not add request-time fallback."
-      ]
+      ],
+      "reviewer": "/root/automation_execution_review",
+      "review_reference": "PR #398 stage review 6f3375d23f0f034f837fdce16739bbba6bd4a5bd"
     },
     {
       "id": "rust-native-identity-proof-v1",
@@ -59233,7 +58585,7 @@
     {
       "id": "rust-native-project-reads-router-v1",
       "mount_source_path": "server/src/bootstrap/register-api-routes.ts",
-      "mount_source_sha256": "fd67c7bdbb39f6e77c8d290c36de5354ff765f003e337566e3978b40da779443",
+      "mount_source_sha256": "e49cf8302bb1043604e0fb64907ea4f10d2bd9bef3abbeab15bfb3ecbec6aa2c",
       "mount_receiver": "api",
       "mount_expression": "projectRoutes(db, rustFoundationBridge, { nativeProjectReads: Boolean(opts.rustPublicIngress), })",
       "mount_guard": "Boolean(opts.rustPublicIngress)",
@@ -59242,14 +58594,14 @@
       "rust_proof_owner": "native/crates/server-foundation/src/public_ingress/project_reads.rs",
       "compatibility_boundary": "The existing compatibility-named nativeProjectReads startup flag selects Rust ownership for migrated Project reads and writes together. Node exposes no corresponding handlers in configured public Rust mode. The reviewed Node boundary explicitly records the Rust Project write owner; this mount keeps the exact existing trusted expression.",
       "retirement_criterion": "Remove the Node Project read adapter after Rust owns these endpoints in every supported deployment and default no-Node acceptance covers collection/detail reads.",
-      "reviewer": "/root/generic_execution_stage_review",
-      "review_reference": "/Users/zeeland/.codex/rudder-rust-delivery/2026-10-28/agent-execution-core-source-r1/stage-claude-parity-review.md sha256=5dbffd74fe9a4f78cd725e71974e71da756adf05b463bc5cdebba27623258cc1; original boundary classification /Users/zeeland/.codex/rudder-rust-delivery/2026-10-28/agent-execution-core-source-r1/stage-review.md sha256=3c596f87bec6635ef3a7ca8ccdbcd762586a24616cdc0014785bc30ed94fa220; stage only, PAV/final publication pending",
-      "review_status": "reviewed"
+      "review_status": "reviewed",
+      "reviewer": "/root/automation_execution_review",
+      "review_reference": "PR #398 stage review 6f3375d23f0f034f837fdce16739bbba6bd4a5bd"
     },
     {
       "id": "rust-native-issue-approval-reads-router-v1",
       "mount_source_path": "server/src/bootstrap/register-api-routes.ts",
-      "mount_source_sha256": "fd67c7bdbb39f6e77c8d290c36de5354ff765f003e337566e3978b40da779443",
+      "mount_source_sha256": "e49cf8302bb1043604e0fb64907ea4f10d2bd9bef3abbeab15bfb3ecbec6aa2c",
       "mount_receiver": "api",
       "mount_expression": "issueRoutes(db, opts.storageService, rustFoundationBridge, { nativeApprovalReads: Boolean(opts.rustPublicIngress), })",
       "mount_guard": "Boolean(opts.rustPublicIngress)",
@@ -59258,14 +58610,14 @@
       "rust_proof_owner": "native/crates/server-foundation/src/public_ingress/approval_reads.rs",
       "compatibility_boundary": "Pass the immutable startup nativeApprovalReads selection. In native mode omit this slice of existing Node GETs; all five public reads, permissions, reference resolution and response projection run in Rust. Preserve unrelated legacy Issue/Approval operations as debt.",
       "retirement_criterion": "Delete the corresponding Node read compatibility when native reads are supported in every deployment.",
-      "reviewer": "/root/generic_execution_stage_review",
-      "review_reference": "/Users/zeeland/.codex/rudder-rust-delivery/2026-10-28/agent-execution-core-source-r1/stage-claude-parity-review.md sha256=5dbffd74fe9a4f78cd725e71974e71da756adf05b463bc5cdebba27623258cc1; original boundary classification /Users/zeeland/.codex/rudder-rust-delivery/2026-10-28/agent-execution-core-source-r1/stage-review.md sha256=3c596f87bec6635ef3a7ca8ccdbcd762586a24616cdc0014785bc30ed94fa220; stage only, PAV/final publication pending",
-      "review_status": "reviewed"
+      "review_status": "reviewed",
+      "reviewer": "/root/automation_execution_review",
+      "review_reference": "PR #398 stage review 6f3375d23f0f034f837fdce16739bbba6bd4a5bd"
     },
     {
       "id": "rust-native-approval-reads-router-v1",
       "mount_source_path": "server/src/bootstrap/register-api-routes.ts",
-      "mount_source_sha256": "fd67c7bdbb39f6e77c8d290c36de5354ff765f003e337566e3978b40da779443",
+      "mount_source_sha256": "e49cf8302bb1043604e0fb64907ea4f10d2bd9bef3abbeab15bfb3ecbec6aa2c",
       "mount_receiver": "api",
       "mount_expression": "approvalRoutes(db, rustFoundationBridge, { nativeApprovalReads: Boolean(opts.rustPublicIngress), })",
       "mount_guard": "Boolean(opts.rustPublicIngress)",
@@ -59274,14 +58626,14 @@
       "rust_proof_owner": "native/crates/server-foundation/src/public_ingress/approval_reads.rs",
       "compatibility_boundary": "Pass the immutable startup nativeApprovalReads selection. In native mode omit this slice of existing Node GETs; all five public reads, permissions, reference resolution and response projection run in Rust. Preserve unrelated legacy Issue/Approval operations as debt.",
       "retirement_criterion": "Delete the corresponding Node read compatibility when native reads are supported in every deployment.",
-      "reviewer": "/root/generic_execution_stage_review",
-      "review_reference": "/Users/zeeland/.codex/rudder-rust-delivery/2026-10-28/agent-execution-core-source-r1/stage-claude-parity-review.md sha256=5dbffd74fe9a4f78cd725e71974e71da756adf05b463bc5cdebba27623258cc1; original boundary classification /Users/zeeland/.codex/rudder-rust-delivery/2026-10-28/agent-execution-core-source-r1/stage-review.md sha256=3c596f87bec6635ef3a7ca8ccdbcd762586a24616cdc0014785bc30ed94fa220; stage only, PAV/final publication pending",
-      "review_status": "reviewed"
+      "review_status": "reviewed",
+      "reviewer": "/root/automation_execution_review",
+      "review_reference": "PR #398 stage review 6f3375d23f0f034f837fdce16739bbba6bd4a5bd"
     },
     {
       "id": "rust-native-managed-mcp-runtime-fence-v1",
       "mount_source_path": "server/src/bootstrap/register-api-routes.ts",
-      "mount_source_sha256": "fd67c7bdbb39f6e77c8d290c36de5354ff765f003e337566e3978b40da779443",
+      "mount_source_sha256": "e49cf8302bb1043604e0fb64907ea4f10d2bd9bef3abbeab15bfb3ecbec6aa2c",
       "mount_receiver": "api",
       "mount_expression": "managedMcpConnectionRoutes(db, { nativeRuntime: Boolean(opts.rustPublicIngress?.identityAuth), deploymentMode: opts.deploymentMode, serverPort: opts.serverPort, authPublicBaseUrl: opts.authPublicBaseUrl, allowlists: opts.mcpDeploymentAllowlists ?? { httpOrigins: [], stdioCommands: [], stdioWorkingDirectories: [], stdioEnvironmentNames: [], }, hostEnv: opts.mcpHostEnv ?? process.env, })",
       "mount_guard": "Boolean(opts.rustPublicIngress?.identityAuth)",
@@ -59293,9 +58645,9 @@
       "rust_proof_owner": "native/crates/server-foundation/src/public_ingress/managed_mcp.rs; native/crates/server-foundation/src/managed_mcp_runtime",
       "compatibility_boundary": "The exact existing Node router retains connection/OAuth administration debt; nativeRuntime suppresses construction and mounting of its signed-Run MCP proxy. Rust owns binding authorization, credentials, tool execution, revocation and audit; migrated errors never invoke Node.",
       "retirement_criterion": "Remove the connection compatibility router and this admission when remaining connection/OAuth administration is native and default no-Node-backend acceptance passes.",
-      "reviewer": "/root/generic_execution_stage_review",
-      "review_reference": "/Users/zeeland/.codex/rudder-rust-delivery/2026-10-28/agent-execution-core-source-r1/stage-claude-parity-review.md sha256=5dbffd74fe9a4f78cd725e71974e71da756adf05b463bc5cdebba27623258cc1; original boundary classification /Users/zeeland/.codex/rudder-rust-delivery/2026-10-28/agent-execution-core-source-r1/stage-review.md sha256=3c596f87bec6635ef3a7ca8ccdbcd762586a24616cdc0014785bc30ed94fa220; stage only, PAV/final publication pending; trusted capability merged through PR396 eeaf0b04d2a0b02578e10b959f774aafdf1d01d7",
-      "review_status": "reviewed"
+      "review_status": "reviewed",
+      "reviewer": "/root/automation_execution_review",
+      "review_reference": "PR #398 stage review 6f3375d23f0f034f837fdce16739bbba6bd4a5bd"
     }
   ]
 }

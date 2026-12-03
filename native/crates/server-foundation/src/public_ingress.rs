@@ -17,6 +17,7 @@ use actix_web::http::header::HeaderMap;
 use rudder_d1_persistence::goal_reads::{GoalReadRequest, GoalReadView};
 use uuid::Uuid;
 
+mod activity_create;
 mod agent_core;
 mod agent_execution;
 mod agent_runs;
@@ -26,6 +27,7 @@ mod assets;
 mod automation_execution;
 mod automation_reads;
 mod automation_writes;
+mod browser_liveness;
 mod browser_session;
 mod calendar_writes;
 mod cli_auth;
@@ -281,6 +283,17 @@ impl PublicIngressRuntime {
             )
             .into());
         }
+        let native_execution_enabled = native_execution_selected(&config);
+        if native_execution_enabled
+            && (config.agent_run_host.is_none()
+                || !matches!(&foundation.database, DatabaseState::Configured(_)))
+        {
+            return Err(ConfigError::invalid(
+                "RUDDER_NATIVE_SCHEDULER",
+                "native execution requires a configured database and Agent process host",
+            )
+            .into());
+        }
         let local_account = if config.local_account_auth.is_some() {
             let DatabaseState::Configured(pool) = &foundation.database else {
                 return Err(ConfigError::invalid(
@@ -506,8 +519,12 @@ impl PublicIngressRuntime {
             }
             _ => None,
         };
-        let automation_worker = match (&foundation.database, agent_run_host.as_ref()) {
-            (DatabaseState::Configured(pool), Some(host)) => {
+        let automation_worker = match (
+            &foundation.database,
+            agent_run_host.as_ref(),
+            native_execution_enabled,
+        ) {
+            (DatabaseState::Configured(pool), Some(host), true) => {
                 Some(crate::automation_worker::AutomationWorker::start(
                     pool.clone(),
                     automation_runtime,
@@ -800,6 +817,10 @@ async fn ingress_readiness(state: web::Data<IngressState>, request: HttpRequest)
     }
 }
 
+fn native_execution_selected(config: &PublicIngressConfig) -> bool {
+    config.identity_auth.is_some() && config.scheduler.is_some()
+}
+
 async fn proxy_request(
     state: web::Data<IngressState>,
     proxy: web::Data<PublicIngressProxy>,
@@ -856,6 +877,17 @@ async fn proxy_request(
             Err(response) => return response,
         }
     }
+    // Express matches route literals case-insensitively and permits a trailing
+    // slash. Match liveness before the generic Desktop tool action namespace.
+    if request.method() == Method::POST
+        && request
+            .path()
+            .strip_suffix('/')
+            .unwrap_or(request.path())
+            .eq_ignore_ascii_case("/api/browser/liveness")
+    {
+        return browser_liveness::handle(state, request, payload).await;
+    }
     if state.config.identity_auth.is_some() {
         if let Some(endpoint) = desktop::endpoint(request.uri().path(), request.method()) {
             return desktop::execute(state, request, payload, endpoint).await;
@@ -866,9 +898,9 @@ async fn proxy_request(
                 .json_error(StatusCode::NOT_FOUND, "route_not_found");
         }
     }
-    // Express matches route literals case-insensitively and permits a trailing
-    // slash. Actix's explicit routes above retain the common spelling; route
-    // aliases are dispatched here so they remain native and never fall back.
+    if let Some(org) = activity_create::organization_path(request.uri().path(), request.method()) {
+        return activity_create::handle(state, request, payload, org).await;
+    }
     if calendar_writes::is_reserved_path(request.uri().path(), request.method()) {
         return calendar_writes::dispatch_alias(state, request, payload).await;
     }
@@ -893,7 +925,9 @@ async fn proxy_request(
     if cost_reads::is_reserved_path(request.uri().path(), request.method()) {
         return cost_reads::dispatch_alias(state, request, payload).await;
     }
-    if automation_execution::is_reserved_path(request.uri().path(), request.method()) {
+    if native_execution_selected(&state.config)
+        && automation_execution::is_reserved_path(request.uri().path(), request.method())
+    {
         return automation_execution::dispatch_alias(state, request, payload).await;
     }
     if automation_writes::is_reserved_path(request.uri().path(), request.method()) {
@@ -902,7 +936,9 @@ async fn proxy_request(
     if automation_reads::is_reserved_path(request.uri().path(), request.method()) {
         return automation_reads::dispatch_alias(state, request, payload).await;
     }
-    if request_writes::is_reserved_path(request.uri().path(), request.method()) {
+    if native_execution_selected(&state.config)
+        && request_writes::is_reserved_path(request.uri().path(), request.method())
+    {
         return request_writes::dispatch_alias(state, request, payload).await;
     }
     if request_reads::is_reserved_path(request.uri().path(), request.method()) {

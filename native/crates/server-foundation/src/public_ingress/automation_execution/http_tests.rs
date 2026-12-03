@@ -68,6 +68,52 @@ async fn settled_native_run(pool: &sqlx::PgPool, issue: &str) -> String {
     result
         .unwrap_or_else(|_| panic!("execution for issue {issue} did not settle with owned cleanup"))
 }
+
+fn signature(secret: &str, stamp: i64, body: &str) -> String {
+    let mut mac = Hmac::<Sha256>::new_from_slice(secret.as_bytes()).unwrap();
+    mac.update(format!("{stamp}.{body}").as_bytes());
+    mac.finalize()
+        .into_bytes()
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
+}
+
+async fn chat_terminal(
+    client: &awc::Client,
+    base: &str,
+    token: &str,
+    automation: &str,
+    id: &Value,
+) -> Value {
+    tokio::time::timeout(Duration::from_secs(30), async {
+        loop {
+            let (status, runs) = call(
+                client,
+                base,
+                token,
+                Method::GET,
+                &format!("/api/automations/{automation}/runs"),
+                Value::Null,
+            )
+            .await;
+            assert_eq!(status, StatusCode::OK, "{runs}");
+            let current = runs
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|run| &run["id"] == id)
+                .unwrap();
+            if matches!(current["status"].as_str(), Some("completed" | "failed")) {
+                return current.clone();
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await
+    .expect("public Automation worker settles native Chat output")
+}
+
 #[actix_web::test]
 #[ignore = "requires disposable PostgreSQL with current journal, isolated logs/secrets and prebuilt RUDDER_TEST_PROCESS_HOST"]
 async fn manual_webhook_and_schedule_execution_use_native_admission_receipts_and_owned_worker() {
@@ -252,6 +298,28 @@ async fn manual_webhook_and_schedule_execution_use_native_admission_receipts_and
             crate::browser_auth::BrowserMutationPolicy::new(&[]).unwrap(),
         )
         .with_native_chat_runtime(chat_runtime);
+    let mut without_host = config.clone();
+    without_host.agent_run_host = None;
+    assert!(PublicIngressRuntime::bind(without_host.clone(), app.clone()).is_err());
+    without_host.scheduler = None;
+    let proxy_only = PublicIngressRuntime::bind(without_host, app.clone()).unwrap();
+    let proxy_base = format!("http://{}", proxy_only.bound_addr());
+    let proxy_control = proxy_only.control();
+    let proxy_task = actix_web::rt::spawn(proxy_only.run());
+    let (proxy_status, proxy_result) = call(
+        &awc::Client::default(),
+        &proxy_base,
+        token,
+        Method::POST,
+        "/api/automation-triggers/public/legacy-fixture/fire",
+        json!({}),
+    )
+    .await;
+    assert_eq!(proxy_status, StatusCode::OK);
+    assert_eq!(proxy_result["unexpectedNode"], true);
+    assert_eq!(hits.swap(0, Ordering::SeqCst), 1);
+    proxy_control.stop(true).await;
+    proxy_task.await.unwrap().unwrap();
     let runtime = PublicIngressRuntime::bind(config, app.clone()).unwrap();
     let base = format!("http://{}", runtime.bound_addr());
     let control = runtime.control();
@@ -395,15 +463,7 @@ async fn manual_webhook_and_schedule_execution_use_native_admission_receipts_and
     let secret = created["secretMaterial"]["webhookSecret"].as_str().unwrap();
     let body = "{\"fixture\": true}";
     let now = time::OffsetDateTime::now_utc().unix_timestamp();
-    let signature_for = |stamp: i64| {
-        let mut mac = Hmac::<Sha256>::new_from_slice(secret.as_bytes()).unwrap();
-        mac.update(format!("{stamp}.{body}").as_bytes());
-        mac.finalize()
-            .into_bytes()
-            .iter()
-            .map(|byte| format!("{byte:02x}"))
-            .collect::<String>()
-    };
+    let signature_for = |stamp: i64| signature(secret, stamp, body);
     let fire = format!("{base}/api/automation-triggers/public/{public}/fire");
     let deliver = |stamp: i64, signature: String| {
         client
@@ -439,9 +499,9 @@ async fn manual_webhook_and_schedule_execution_use_native_admission_receipts_and
         }
     };
     assert_rejected_deliveries().await;
-    let signature = signature_for(now);
-    let mut first = deliver(now, signature.clone()).await.unwrap();
-    let mut replay = deliver(now, signature).await.unwrap();
+    let signed = signature_for(now);
+    let mut first = deliver(now, signed.clone()).await.unwrap();
+    let mut replay = deliver(now, signed).await.unwrap();
     assert_eq!(first.status(), StatusCode::ACCEPTED);
     assert_eq!(replay.status(), StatusCode::ACCEPTED);
     let fired: Value = first.json().await.unwrap();
@@ -518,45 +578,55 @@ async fn manual_webhook_and_schedule_execution_use_native_admission_receipts_and
         json!({"title":"Public native Chat automation","description":"Complete isolated Chat output","assigneeAgentId":agent,"outputMode":"chat_output"})).await;
     assert_eq!(status, StatusCode::CREATED, "{chat_definition}");
     let chat_automation = chat_definition["id"].as_str().unwrap();
-    let (status, chat_run) = call(
+    let (status, chat_trigger) = call(
         &client,
         &base,
         token,
         Method::POST,
-        &format!("/api/automations/{chat_automation}/run"),
-        json!({"idempotencyKey":"fixture-chat-output"}),
+        &format!("/api/automations/{chat_automation}/triggers"),
+        json!({"kind":"webhook","signingMode":"hmac_sha256"}),
     )
     .await;
-    assert_eq!(status, StatusCode::ACCEPTED, "{chat_run}");
+    assert_eq!(status, StatusCode::CREATED);
+    let stamp = time::OffsetDateTime::now_utc().unix_timestamp();
+    let array_body = r#"["array-trigger-payload",{"number":2}]"#;
+    let chat_public = chat_trigger["trigger"]["publicId"].as_str().unwrap();
+    let chat_secret = chat_trigger["secretMaterial"]["webhookSecret"]
+        .as_str()
+        .unwrap();
+    let mut response = client
+        .post(format!(
+            "{base}/api/automation-triggers/public/{chat_public}/fire"
+        ))
+        .insert_header(("content-type", "application/json"))
+        .insert_header(("x-rudder-timestamp", stamp.to_string()))
+        .insert_header((
+            "x-rudder-signature",
+            signature(chat_secret, stamp, array_body),
+        ))
+        .insert_header(("idempotency-key", "fixture-chat-output"))
+        .send_body(array_body)
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::ACCEPTED);
+    let chat_run: Value = response.json().await.unwrap();
     assert_eq!(chat_run["status"], "running");
     assert!(chat_run["linkedIssueId"].is_null());
-    let completed = tokio::time::timeout(Duration::from_secs(30), async {
-        loop {
-            let (status, runs) = call(
-                &client,
-                &base,
-                token,
-                Method::GET,
-                &format!("/api/automations/{chat_automation}/runs"),
-                Value::Null,
-            )
-            .await;
-            assert_eq!(status, StatusCode::OK, "{runs}");
-            let current = runs
-                .as_array()
-                .unwrap()
-                .iter()
-                .find(|run| run["id"] == chat_run["id"])
-                .unwrap();
-            assert_ne!(current["status"], "failed", "{current}");
-            if current["status"] == "completed" {
-                break current.clone();
-            }
-            tokio::time::sleep(Duration::from_millis(50)).await;
-        }
-    })
-    .await
-    .expect("public Automation worker completes native Chat output");
+    assert_eq!(
+        chat_run["triggerPayload"],
+        json!(["array-trigger-payload", {"number":2}])
+    );
+    let sent: String = sqlx::query_scalar("SELECT body FROM chat_messages WHERE id=$1::uuid")
+        .bind(chat_run["startedChatMessageId"].as_str())
+        .fetch_one(&db.pool)
+        .await
+        .unwrap();
+    assert!(
+        sent.contains(&format!("Trigger payload: {array_body}")),
+        "{sent}"
+    );
+    let completed = chat_terminal(&client, &base, token, chat_automation, &chat_run["id"]).await;
+    assert_eq!(completed["status"], "completed", "{completed}");
     assert!(
         completed["terminalChatMessageId"].is_string(),
         "{completed}"
@@ -570,6 +640,35 @@ async fn manual_webhook_and_schedule_execution_use_native_admission_receipts_and
     let cleanup: (String, bool, bool, bool) = sqlx::query_as("SELECT h.status,h.process_exited_at IS NOT NULL,h.native_admission_hold,g.native_admission_hold FROM automation_runs ar JOIN chat_generations g ON g.org_id=ar.org_id AND g.source_message_id=ar.started_chat_message_id JOIN heartbeat_runs h ON h.org_id=g.org_id AND h.chat_generation_id=g.id WHERE ar.id=$1::uuid")
         .bind(chat_run["id"].as_str()).fetch_one(&db.pool).await.unwrap();
     assert_eq!(cleanup, ("succeeded".into(), true, false, false));
+
+    let malformed_adapter = r#"prompt=$(cat)
+marker=$(printf '%s' "$prompt" | grep -Eo '__RUDDER_RESULT_[0-9a-f-]{36}__' | head -n 1)
+test -n "$marker" || exit 2
+printf 'Visible progress from the adapter\n%s{unfinished\n' "$marker""#;
+    sqlx::query("UPDATE agents SET agent_runtime_config=$2::jsonb WHERE id=$1::uuid")
+        .bind(&agent)
+        .bind(json!({"command":"/bin/sh","args":["-c",malformed_adapter],"cwd":cwd}))
+        .execute(&db.pool)
+        .await
+        .unwrap();
+    let (status, malformed) = call(
+        &client,
+        &base,
+        token,
+        Method::POST,
+        &format!("/api/automations/{chat_automation}/run"),
+        json!({"idempotencyKey":"fixture-malformed"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{malformed}");
+    let malformed = chat_terminal(&client, &base, token, chat_automation, &malformed["id"]).await;
+    assert_eq!(malformed["status"], "failed", "{malformed}");
+    let shown: String = sqlx::query_scalar("SELECT body FROM chat_messages WHERE id=$1::uuid")
+        .bind(malformed["terminalChatMessageId"].as_str())
+        .fetch_one(&db.pool)
+        .await
+        .unwrap();
+    assert_eq!(shown, "Visible progress from the adapter");
     let issues: i64 =
         sqlx::query_scalar("SELECT count(*) FROM issues WHERE org_id=$1::uuid AND origin_id=$2")
             .bind(support::ORG)

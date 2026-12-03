@@ -135,6 +135,50 @@ async fn track_issue_run_is_atomic_idempotent_scoped_and_reuses_generic_all_ten_
     assert_ne!(agent, support::CEO);
 }
 #[tokio::test]
+async fn coalescing_prefers_a_bound_live_issue_over_a_newer_legacy_snapshot() {
+    let db = Database::start().await;
+    let (automation, _) = definition(&db, "process", "track_issue").await;
+    let host = Host { chat: None };
+    sqlx::query("UPDATE automations SET concurrency_policy='always_enqueue' WHERE id=$1::uuid")
+        .bind(&automation)
+        .execute(&db.pool)
+        .await
+        .unwrap();
+    let run = async || {
+        automation_execution::run_manual(
+            &db.pool,
+            &Authorized,
+            actor(),
+            &automation,
+            &json!({}),
+            &host,
+        )
+        .await
+        .unwrap()
+    };
+    let bound = run().await;
+    let newer = run().await;
+    assert_eq!(bound["status"], "issue_created");
+    assert_eq!(newer["status"], "issue_created");
+    let newer_issue = newer["linkedIssueId"].as_str().unwrap();
+    let snapshot_is_live: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM heartbeat_runs WHERE org_id=$1::uuid AND status='queued' AND context_snapshot->>'issueId'=$2)")
+        .bind(ORG).bind(newer_issue).fetch_one(&db.pool).await.unwrap();
+    assert!(snapshot_is_live);
+    sqlx::query("UPDATE issues SET execution_run_id=NULL,updated_at=statement_timestamp()+interval '1 minute' WHERE id=$1::uuid")
+        .bind(newer_issue).execute(&db.pool).await.unwrap();
+    sqlx::query("UPDATE automations SET concurrency_policy='coalesce_if_active' WHERE id=$1::uuid")
+        .bind(&automation)
+        .execute(&db.pool)
+        .await
+        .unwrap();
+
+    let coalesced = run().await;
+    assert_eq!(coalesced["status"], "coalesced");
+    assert_eq!(coalesced["linkedIssueId"], bound["linkedIssueId"]);
+    assert_eq!(coalesced["coalescedIntoRunId"], bound["id"]);
+}
+
+#[tokio::test]
 async fn schedule_claim_and_admission_commit_once_and_catch_up_uses_existing_cap() {
     let db = Database::start().await;
     let host = Host { chat: None };
@@ -314,6 +358,11 @@ async fn chat_output_creates_a_real_native_generation_without_an_issue_and_recov
         .bind(run["startedChatMessageId"].as_str()).fetch_one(&db.pool).await.unwrap();
     assert_eq!(origin["automationRunId"], run["id"]);
     assert_eq!(origin["automationId"], automation);
+    sqlx::query("UPDATE automations SET output_mode='track_issue' WHERE id=$1::uuid")
+        .bind(&automation)
+        .execute(&db.pool)
+        .await
+        .unwrap();
     let jobs = native_chat::list_automation_jobs(&db.pool).await.unwrap();
     assert_eq!(jobs.len(), 1);
     let (principal, native_run, attempt) = jobs.into_iter().next().unwrap().into_parts();

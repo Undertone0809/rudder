@@ -82,7 +82,7 @@ import { feishuIntegrationRuntimeService } from "./services/integrations/feishu/
 import { startManagedMcpOAuthSessionGc } from "./services/mcp/oauth-session-gc.js";
 import { managedMcpOAuthService } from "./services/mcp/oauth.js";
 import { NativeMigrationApplyError, runNativeMigrationStartup } from "./services/migration-apply.js";
-import { resolveNativeChatProviderHostFields } from "./services/rust-public-ingress-config.js";
+import { resolveNativeChatProviderHostFields, selectsNativeExecution } from "./services/rust-public-ingress-config.js";
 import { printStartupBanner } from "./startup-banner.js";
 import { createStorageServiceFromConfig } from "./storage/index.js";
 import { serverVersion } from "./version.js";
@@ -1026,7 +1026,7 @@ async function startServerRuntime(
 
   if (config.heartbeatSchedulerEnabled) {
     const automations = automationService(db as any, {
-      nativeExecution: Boolean(ingress.appOptions.rustPublicIngress?.identityAuth),
+      nativeExecution: selectsNativeExecution(ingress.appOptions.rustPublicIngress),
     });
     ownInterval("heartbeat-scheduler-interval", setInterval(() => {
       void heartbeat

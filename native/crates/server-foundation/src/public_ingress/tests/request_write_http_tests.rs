@@ -1,16 +1,20 @@
 use super::*;
+use crate::{agent_run_context::AgentRunContextHost, public_ingress_config::NativeSchedulerConfig};
 use actix_web::{App, HttpRequest, HttpResponse, HttpServer, web};
+use rudder_d1_persistence::agent_core::OrganizationWorkspaceHost;
 use serde_json::{Value, json};
 use sqlx::PgPool;
 use std::{
+    collections::BTreeMap,
     net::TcpListener,
+    path::{Path, PathBuf},
     sync::atomic::{AtomicUsize, Ordering},
 };
 
-fn runtime(database_url: Option<String>, upstream: &str) -> (Arc<AppState>, PublicIngressRuntime) {
-    let state = Arc::new(
+fn request_app_state(database_url: String) -> Arc<AppState> {
+    Arc::new(
         AppState::new(ServerConfig {
-            database_url,
+            database_url: Some(database_url),
             actor_envelope_key: Some(
                 SigningKey::new(b"request-write-synthetic-native-envelope-key").unwrap(),
             ),
@@ -18,9 +22,7 @@ fn runtime(database_url: Option<String>, upstream: &str) -> (Arc<AppState>, Publ
             ..ServerConfig::default()
         })
         .unwrap(),
-    );
-    let runtime = PublicIngressRuntime::bind(ingress_config(upstream), state.clone()).unwrap();
-    (state, runtime)
+    )
 }
 
 fn ingress_config(upstream: &str) -> PublicIngressConfig {
@@ -42,6 +44,42 @@ fn ingress_config(upstream: &str) -> PublicIngressConfig {
     );
     config
 }
+
+fn enable_execution(config: &mut PublicIngressConfig, state: &AppState, root: &Path) {
+    let cwd = root.join("cwd");
+    let operator = root.join("operator");
+    let runtime_root = root.join("runtime");
+    for directory in [&cwd, &operator, &runtime_root] {
+        std::fs::create_dir_all(directory).unwrap();
+    }
+    config.scheduler = Some(NativeSchedulerConfig {
+        enabled: false,
+        interval_ms: 30_000,
+    });
+    config.agent_run_host = Some(Arc::new(AgentRunContextHost {
+        workspace: OrganizationWorkspaceHost {
+            instance_root: root.display().to_string(),
+            workspace_home: root.join("workspaces").display().to_string(),
+            previous_documents_root: root.join("old-documents").display().to_string(),
+            friendly_workspace_home: false,
+            hostname: "request-worker-fixture".into(),
+        },
+        operator_home: operator,
+        process_cwd: cwd,
+        executable_search_path: "/usr/bin:/bin".into(),
+        environment: BTreeMap::from([("PATH".into(), "/usr/bin:/bin".into())]),
+        runtime_root,
+        rudder_cli: PathBuf::from("/usr/bin/false"),
+        process_host: env::var_os("RUDDER_TEST_PROCESS_HOST")
+            .map(PathBuf::from)
+            .expect("frozen native process host"),
+        api_url: "http://127.0.0.1:1".into(),
+        deployment_mode: "local_trusted".into(),
+        bundled_skills_root: None,
+        desktop_brokers: state.desktop_brokers.clone(),
+    }));
+}
+
 async fn post(
     client: &awc::Client,
     base: &str,
@@ -80,10 +118,6 @@ async fn request_state(pool: &PgPool, id: &str) -> (String, String, i64) {
 #[actix_web::test]
 #[ignore = "requires migrated disposable RUDDER_NATIVE_AUTH_TEST_DATABASE_URL, isolated RUN_LOG_BASE_PATH and frozen RUDDER_TEST_PROCESS_HOST"]
 async fn public_assistance_resolution_executes_owned_process_and_settles_native_run() {
-    use crate::agent_run_context::AgentRunContextHost;
-    use rudder_d1_persistence::agent_core::OrganizationWorkspaceHost;
-    use std::{collections::BTreeMap, path::PathBuf};
-
     assert!(
         env::var_os("RUN_LOG_BASE_PATH").is_some(),
         "runner supplies isolated log root shared by native writer and public reader"
@@ -92,11 +126,6 @@ async fn public_assistance_resolution_executes_owned_process_and_settles_native_
     let root = tempfile::tempdir().unwrap();
     let path = root.path().canonicalize().unwrap();
     let cwd = path.join("cwd");
-    let operator = path.join("operator");
-    let runtime_root = path.join("runtime");
-    for directory in [&cwd, &operator, &runtime_root] {
-        std::fs::create_dir_all(directory).unwrap();
-    }
     let suffix = Uuid::new_v4().simple().to_string();
     let org: String = sqlx::query_scalar("INSERT INTO organizations(url_key,name,issue_prefix) VALUES($1,'Request worker workflow',$2) RETURNING id::text")
         .bind(format!("request-worker-{suffix}")).bind(format!("RE{}",&suffix[..6])).fetch_one(&pool).await.unwrap();
@@ -140,54 +169,42 @@ async fn public_assistance_resolution_executes_owned_process_and_settles_native_
     .run();
     let node_control = node.handle();
     let node_task = actix_web::rt::spawn(node);
-    let state = Arc::new(
-        AppState::new(ServerConfig {
-            database_url: Some(env::var("RUDDER_NATIVE_AUTH_TEST_DATABASE_URL").unwrap()),
-            actor_envelope_key: Some(
-                SigningKey::new(b"request-write-synthetic-native-envelope-key").unwrap(),
-            ),
-            workers: 1,
-            ..ServerConfig::default()
-        })
-        .unwrap(),
+    let database_url = env::var("RUDDER_NATIVE_AUTH_TEST_DATABASE_URL").unwrap();
+    let proxy_state = request_app_state(database_url.clone());
+    let proxy = PublicIngressRuntime::bind(ingress_config(&upstream), proxy_state.clone()).unwrap();
+    let proxy_base = format!("http://{}", proxy.bound_addr());
+    let proxy_control = proxy.control();
+    let proxy_task = actix_web::rt::spawn(proxy.run());
+    let client = awc::Client::default();
+    let body = json!({"resolution":"answered","response":"Human access granted"});
+    let (status, proxied) = post(
+        &client,
+        &proxy_base,
+        &request,
+        "resolve",
+        &token,
+        body.clone(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(proxied["unexpectedNode"], true);
+    assert_eq!(node_requests.swap(0, Ordering::SeqCst), 1);
+    assert_eq!(
+        request_state(&pool, &request).await,
+        ("open".into(), "blocked".into(), 0)
     );
+    proxy_control.stop(true).await;
+    proxy_task.await.unwrap().unwrap();
+    proxy_state.live_event_publisher.close();
+
+    let state = request_app_state(database_url);
     let mut config = ingress_config(&upstream);
-    config.agent_run_host = Some(Arc::new(AgentRunContextHost {
-        workspace: OrganizationWorkspaceHost {
-            instance_root: path.display().to_string(),
-            workspace_home: path.join("workspaces").display().to_string(),
-            previous_documents_root: path.join("old-documents").display().to_string(),
-            friendly_workspace_home: false,
-            hostname: "request-worker-fixture".into(),
-        },
-        operator_home: operator,
-        process_cwd: cwd.clone(),
-        executable_search_path: "/usr/bin:/bin".into(),
-        environment: BTreeMap::from([("PATH".into(), "/usr/bin:/bin".into())]),
-        runtime_root,
-        rudder_cli: PathBuf::from("/usr/bin/false"),
-        process_host: env::var_os("RUDDER_TEST_PROCESS_HOST")
-            .map(PathBuf::from)
-            .expect("frozen native process host"),
-        api_url: "http://127.0.0.1:1".into(),
-        deployment_mode: "local_trusted".into(),
-        bundled_skills_root: None,
-        desktop_brokers: state.desktop_brokers.clone(),
-    }));
+    enable_execution(&mut config, &state, &path);
     let native = PublicIngressRuntime::bind(config, state.clone()).unwrap();
     let base = format!("http://{}", native.bound_addr());
     let control = native.control();
     let native_task = actix_web::rt::spawn(native.run());
-    let client = awc::Client::default();
-    let (status, resolved) = post(
-        &client,
-        &base,
-        &request,
-        "resolve",
-        &token,
-        json!({"resolution":"answered","response":"Human access granted"}),
-    )
-    .await;
+    let (status, resolved) = post(&client, &base, &request, "resolve", &token, body).await;
     assert_eq!(status, StatusCode::OK, "{resolved}");
     assert_eq!(resolved["status"], "resolved");
     let run = resolved["wakeRunId"]
@@ -260,7 +277,7 @@ async fn public_assistance_resolution_executes_owned_process_and_settles_native_
 }
 
 #[actix_web::test]
-#[ignore = "requires RUDDER_NATIVE_AUTH_TEST_DATABASE_URL pointing at a migrated disposable DB; no provider, processhost or Node backend"]
+#[ignore = "requires a migrated disposable RUDDER_NATIVE_AUTH_TEST_DATABASE_URL and RUDDER_TEST_PROCESS_HOST"]
 async fn native_assistance_writes_unblock_audit_wake_replay_and_fail_closed() {
     let url = env::var("RUDDER_NATIVE_AUTH_TEST_DATABASE_URL").unwrap();
     let pool = super::disposable_native_auth_pool().await;
@@ -302,7 +319,17 @@ async fn native_assistance_writes_unblock_audit_wake_replay_and_fail_closed() {
     .run();
     let node_control = node.handle();
     let node_task = actix_web::rt::spawn(node);
-    let (foundation, native) = runtime(Some(url.clone()), &upstream);
+    let root = tempfile::tempdir().unwrap();
+    let foundation = request_app_state(url);
+    let mut config = ingress_config(&upstream);
+    enable_execution(
+        &mut config,
+        &foundation,
+        &root.path().canonicalize().unwrap(),
+    );
+    let mut native = PublicIngressRuntime::bind(config, foundation.clone()).unwrap();
+    // Inspect admission before the worker claims it. The process test above exercises the worker.
+    native.agent_run_worker.take().unwrap().shutdown().await;
     let base = format!("http://{}", native.bound_addr());
     let control = native.control();
     let task = actix_web::rt::spawn(native.run());
@@ -760,29 +787,7 @@ async fn native_assistance_writes_unblock_audit_wake_replay_and_fail_closed() {
                 .is_server_error()
         );
     }
-    let (disabled, offline) = runtime(None, &upstream);
-    let offline_base = format!("http://{}", offline.bound_addr());
-    let offline_control = offline.control();
-    let offline_task = actix_web::rt::spawn(offline.run());
-    for action in ["resolve", "cancel"] {
-        assert_eq!(
-            post(
-                &client,
-                &offline_base,
-                &denied,
-                action,
-                &token,
-                body.clone()
-            )
-            .await
-            .0,
-            StatusCode::SERVICE_UNAVAILABLE
-        );
-    }
     assert_eq!(node_requests.load(Ordering::SeqCst), 0);
-    offline_control.stop(true).await;
-    offline_task.await.unwrap().unwrap();
-    disabled.live_event_publisher.close();
     control.stop(true).await;
     task.await.unwrap().unwrap();
     foundation.live_event_publisher.close();

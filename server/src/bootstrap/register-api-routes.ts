@@ -153,7 +153,7 @@ export function registerApiRoutes(
   api.use(websiteMetadataRoutes());
   api.use(instanceSettingsRoutes(db, { deploymentMode: opts.deploymentMode, instanceId: opts.instanceId }));
   if (!opts.rustPublicIngress?.identityAuth) {
-    api.use(browserRoutes(db, { deploymentMode: opts.deploymentMode }));
+    api.use(browserRoutes(db, { deploymentMode: opts.deploymentMode, rustFoundationBridge }));
     api.use(computerRoutes(db, { deploymentMode: opts.deploymentMode }));
   }
   api.use(rudderPluginRoutes(db, pluginMcpOptions));
