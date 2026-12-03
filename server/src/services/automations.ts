@@ -33,7 +33,6 @@ import type {
   ChatMessage,
   CreateAutomation,
   RunAutomation,
-  UpdateAutomation,
 } from "@rudderhq/shared";
 import { chatIssueProposalFromStructuredPayload } from "@rudderhq/shared";
 import { and, asc, desc, eq, inArray, isNotNull, isNull, lte, ne, sql } from "drizzle-orm";
@@ -208,46 +207,12 @@ export function automationService(db: Db, deps: AutomationServiceDeps = {}) {
     }
   }
 
-  function assertChatOutputDestination(input: {
-    outputMode: string;
-    chatConversationId: string | null | undefined;
-    existingChatConversationId?: string | null;
-    isCreate?: boolean;
-  }) {
-    if (input.outputMode !== "chat_output" || !input.chatConversationId) return;
-    if (!input.isCreate && input.chatConversationId === input.existingChatConversationId) {
-      return;
-    }
-    throw unprocessable("Chat output creates an automation-owned conversation; existing chats cannot be selected");
-  }
-
   function normalizeCreateNotification(input: CreateAutomation, actor: Actor) {
     const enabled = input.outputMode === "track_issue" && input.notifyOnIssueCreated && Boolean(actor.userId);
     return {
       enabled,
       userId: enabled ? actor.userId! : null,
     };
-  }
-
-  function normalizeUpdateNotification(input: {
-    existing: AutomationRow;
-    patch: UpdateAutomation;
-    actor: Actor;
-    nextOutputMode: string;
-  }) {
-    if (input.nextOutputMode !== "track_issue") {
-      return { enabled: false, userId: null };
-    }
-    const enabled = input.patch.notifyOnIssueCreated ?? input.existing.notifyOnIssueCreated;
-    if (!enabled) {
-      return { enabled: false, userId: null };
-    }
-    if (input.patch.notifyOnIssueCreated === true) {
-      const userId = input.actor.userId ?? input.existing.notifyOnIssueCreatedUserId;
-      return { enabled: Boolean(userId), userId: userId ?? null };
-    }
-    const userId = input.existing.notifyOnIssueCreatedUserId;
-    return { enabled: Boolean(userId), userId: userId ?? null };
   }
 
   async function resolveAutomationRunChatConversationId(input: {
@@ -1673,11 +1638,9 @@ export function automationService(db: Db, deps: AutomationServiceDeps = {}) {
       await assertAssignableAgent(orgId, input.assigneeAgentId);
       if (input.goalId) await assertGoal(orgId, input.goalId);
       if (input.parentIssueId) await assertParentIssue(orgId, input.parentIssueId);
-      assertChatOutputDestination({
-        outputMode: input.outputMode,
-        chatConversationId: input.chatConversationId,
-        isCreate: true,
-      });
+      if (input.outputMode === "chat_output" && input.chatConversationId) {
+        throw unprocessable("Chat output creates an automation-owned conversation; existing chats cannot be selected");
+      }
       const notification = normalizeCreateNotification(input, actor);
       const [created] = await db
         .insert(automations)
@@ -1705,62 +1668,6 @@ export function automationService(db: Db, deps: AutomationServiceDeps = {}) {
         })
         .returning();
       return toAutomation(created);
-    },
-
-    update: async (id: string, patch: UpdateAutomation, actor: Actor): Promise<Automation | null> => {
-      const existing = await getAutomationById(id);
-      if (!existing) return null;
-      const nextProjectId = patch.projectId === undefined ? existing.projectId : patch.projectId;
-      const assigneeChanged = patch.assigneeAgentId !== undefined && patch.assigneeAgentId !== existing.assigneeAgentId;
-      const nextAssigneeAgentId = patch.assigneeAgentId ?? existing.assigneeAgentId;
-      const nextAssigneeAgentRuntimeOverrides = assigneeChanged
-        ? patch.assigneeAgentRuntimeOverrides ?? null
-        : patch.assigneeAgentRuntimeOverrides === undefined
-          ? existing.assigneeAgentRuntimeOverrides ?? null
-          : patch.assigneeAgentRuntimeOverrides;
-      const nextOutputMode = patch.outputMode ?? existing.outputMode;
-      const requestedChatConversationId = patch.chatConversationId === undefined ? existing.chatConversationId : patch.chatConversationId;
-      if (nextProjectId) await assertProject(existing.orgId, nextProjectId);
-      if (patch.assigneeAgentId) await assertAssignableAgent(existing.orgId, nextAssigneeAgentId);
-      if (patch.goalId) await assertGoal(existing.orgId, patch.goalId);
-      if (patch.parentIssueId) await assertParentIssue(existing.orgId, patch.parentIssueId);
-      assertChatOutputDestination({
-        outputMode: nextOutputMode,
-        chatConversationId: requestedChatConversationId,
-        existingChatConversationId: existing.chatConversationId,
-      });
-      const nextChatConversationId = null;
-      const notification = normalizeUpdateNotification({
-        existing,
-        patch,
-        actor,
-        nextOutputMode,
-      });
-      const [updated] = await db
-        .update(automations)
-        .set({
-          projectId: nextProjectId,
-          goalId: patch.goalId === undefined ? existing.goalId : patch.goalId,
-          parentIssueId: patch.parentIssueId === undefined ? existing.parentIssueId : patch.parentIssueId,
-          title: patch.title ?? existing.title,
-          description: patch.description === undefined ? existing.description : patch.description,
-          assigneeAgentId: nextAssigneeAgentId,
-          assigneeAgentRuntimeOverrides: nextAssigneeAgentRuntimeOverrides,
-          outputMode: nextOutputMode,
-          chatConversationId: nextChatConversationId,
-          notifyOnIssueCreated: notification.enabled,
-          notifyOnIssueCreatedUserId: notification.userId,
-          priority: patch.priority ?? existing.priority,
-          status: patch.status ?? existing.status,
-          concurrencyPolicy: patch.concurrencyPolicy ?? existing.concurrencyPolicy,
-          catchUpPolicy: patch.catchUpPolicy ?? existing.catchUpPolicy,
-          updatedByAgentId: actor.agentId ?? null,
-          updatedByUserId: actor.userId ?? null,
-          updatedAt: new Date(),
-        })
-        .where(eq(automations.id, id))
-        .returning();
-      return updated ? toAutomation(updated) : null;
     },
 
     runAutomation: async (id: string, input: RunAutomation) => {

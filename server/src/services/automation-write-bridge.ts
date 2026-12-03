@@ -1,4 +1,4 @@
-import type { AutomationTrigger, AutomationTriggerSecretMaterial, CreateAutomationTrigger } from "@rudderhq/shared";
+import type { AutomationTrigger, AutomationTriggerSecretMaterial, CreateAutomationTrigger, UpdateAutomation } from "@rudderhq/shared";
 import { randomUUID } from "node:crypto";
 import { HttpError } from "../errors.js";
 import { createRustActorEnvelope, type RustFoundationActor } from "./rust-actor-envelope.js";
@@ -8,13 +8,17 @@ import type { RustActivityCreateCredential, RustFoundationResponse } from "./rus
 export type RustAutomationWriteCredential = RustActivityCreateCredential
   | { kind: "agentJwt"; orgId: string; adapterType: string; expiresAt: number };
 
-type AutomationDeleteInput = {
+type AutomationDefinitionInput = {
   automationId: string;
   credential: RustAutomationWriteCredential;
   runId?: string;
 };
 
-type AutomationTriggerCreateInput = AutomationDeleteInput & {
+type AutomationDefinitionUpdateInput = AutomationDefinitionInput & {
+  patch: UpdateAutomation;
+};
+
+type AutomationTriggerCreateInput = AutomationDefinitionInput & {
   trigger: CreateAutomationTrigger;
 };
 
@@ -42,7 +46,8 @@ type AutomationTriggerUpdateInput = AutomationTriggerInput & {
 };
 
 type SignedAutomationWrite =
-  | { scope: "automation-delete"; action: "automation.delete"; input: AutomationDeleteInput }
+  | { scope: "automation-delete"; action: "automation.delete"; input: AutomationDefinitionInput }
+  | { scope: "automation-update"; action: "automation.update"; input: AutomationDefinitionUpdateInput }
   | { scope: "automation-trigger-create"; action: "automation.trigger.create"; input: AutomationTriggerCreateInput & { apiUrl: string } }
   | { scope: "automation-trigger-create-from-host"; action: "automation.trigger.create_from_host"; input: HostTriggerCreateInput & { apiUrl: string } }
   | { scope: "automation-trigger-delete"; action: "automation.trigger.delete"; input: AutomationTriggerInput }
@@ -50,7 +55,8 @@ type SignedAutomationWrite =
   | { scope: "automation-trigger-update"; action: "automation.trigger_update"; input: AutomationTriggerUpdateInput };
 
 export interface AutomationWriteBridge {
-  automationDelete?(actor: RustFoundationActor, input: AutomationDeleteInput): Promise<RustFoundationResponse>;
+  automationDelete?(actor: RustFoundationActor, input: AutomationDefinitionInput): Promise<RustFoundationResponse>;
+  automationUpdate?(actor: RustFoundationActor, input: AutomationDefinitionUpdateInput): Promise<RustFoundationResponse>;
   ensureAutomationTriggerCreate?(): Promise<void>;
   automationTriggerCreate?(actor: RustFoundationActor, input: AutomationTriggerCreateInput): Promise<RustFoundationResponse>;
   automationTriggerCreateFromHost?(input: HostTriggerCreateInput): Promise<RustFoundationResponse>;
@@ -114,6 +120,9 @@ export function createAutomationWriteBridge(options: {
     await options.ensureStarted();
     const baseUrl = options.getBaseUrl();
     if (!baseUrl) throw new RustFoundationBridgeError("request_failed", "Rust foundation bridge is not running");
+    if (scope === "automation-update" && !options.getAuthorities().includes("automation_update")) {
+      throw new RustFoundationBridgeError("request_failed", "Rust Automation definition update authority was not confirmed");
+    }
     if (scope === "automation-trigger-delete" && !options.getAuthorities().includes("automation_trigger_delete")) {
       throw new RustFoundationBridgeError("request_failed", "Rust Automation trigger deletion authority was not confirmed");
     }
@@ -155,6 +164,9 @@ export function createAutomationWriteBridge(options: {
     },
     automationDelete(actor, input) {
       return requestWrite(actor, { scope: "automation-delete", action: "automation.delete", input });
+    },
+    automationUpdate(actor, input) {
+      return requestWrite(actor, { scope: "automation-update", action: "automation.update", input });
     },
     automationTriggerCreate(actor, input) {
       return requestWrite(actor, {

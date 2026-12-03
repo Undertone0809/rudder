@@ -32,10 +32,6 @@ const automation = {
   createdAt: new Date("2026-03-20T00:00:00.000Z"),
   updatedAt: new Date("2026-03-20T00:00:00.000Z"),
 };
-const pausedAutomation = {
-  ...automation,
-  status: "paused",
-};
 const trigger = {
   id: "66666666-6666-4666-8666-666666666666",
   orgId,
@@ -65,7 +61,6 @@ const mockAutomationService = vi.hoisted(() => ({
   list: vi.fn(),
   get: vi.fn(),
   getDetail: vi.fn(),
-  update: vi.fn(),
   create: vi.fn(),
   listRuns: vi.fn(),
   getTrigger: vi.fn(),
@@ -115,7 +110,6 @@ describe("automation routes", () => {
     mockAutomationService.create.mockResolvedValue(automation);
     mockAutomationService.get.mockResolvedValue(automation);
     mockAutomationService.getTrigger.mockResolvedValue(trigger);
-    mockAutomationService.update.mockResolvedValue({ ...automation, assigneeAgentId: otherAgentId });
     mockAutomationService.runAutomation.mockResolvedValue({
       id: "run-1",
       source: "manual",
@@ -154,46 +148,26 @@ describe("automation routes", () => {
     expect(mockAutomationService.create).not.toHaveBeenCalled();
   });
 
-  it("requires tasks:assign permission to retarget an automation assignee", async () => {
-    const app = await createApp({
-      type: "board",
-      userId: "board-user",
-      source: "session",
-      isInstanceAdmin: false,
-      orgIds: [orgId],
-    });
-
-    const res = await request(app)
-      .patch(`/api/automations/${automationId}`)
-      .send({
-        assigneeAgentId: otherAgentId,
+  it.each([{ assigneeAgentId: otherAgentId }, { status: "active" }])(
+    "relays Rust's definition update permission decision for %o",
+    async (patch) => {
+      const actor = { type: "board", userId: "board-user", sessionId: "session-id", source: "session", orgIds: [orgId] };
+      const update = vi.fn().mockResolvedValue({
+        status: 403,
+        contentType: "application/json",
+        body: Buffer.from(JSON.stringify({ error: "Missing permission: tasks:assign" })),
       });
-
-    expect(res.status).toBe(403);
-    expect(res.body.error).toContain("tasks:assign");
-    expect(mockAutomationService.update).not.toHaveBeenCalled();
-  });
-
-  it("requires tasks:assign permission to reactivate an automation", async () => {
-    mockAutomationService.get.mockResolvedValue(pausedAutomation);
-    const app = await createApp({
-      type: "board",
-      userId: "board-user",
-      source: "session",
-      isInstanceAdmin: false,
-      orgIds: [orgId],
-    });
-
-    const res = await request(app)
-      .patch(`/api/automations/${automationId}`)
-      .send({
-        status: "active",
+      const app = await createApp(actor, { automationUpdate: update } as never);
+      const res = await request(app).patch(`/api/automations/${automationId}`).send(patch);
+      expect(res.status).toBe(403);
+      expect(res.body.error).toContain("tasks:assign");
+      expect(update).toHaveBeenCalledExactlyOnceWith(actor, {
+        automationId, credential: { kind: "session" }, runId: undefined, patch,
       });
-
-    expect(res.status).toBe(403);
-    expect(res.body.error).toContain("tasks:assign");
-    expect(mockAutomationService.update).not.toHaveBeenCalled();
-  });
+      expect(mockAutomationService.get).not.toHaveBeenCalled();
+      expect(mockLogActivity).not.toHaveBeenCalled();
+    },
+  );
 
   it("relays the Rust tasks:assign denial for trigger creation", async () => {
     const create = vi.fn().mockResolvedValue({
