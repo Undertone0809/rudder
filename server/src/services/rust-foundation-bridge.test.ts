@@ -63,6 +63,7 @@ vi.mock("node:url", async (importOriginal) => {
 
 type FixtureMode = "invalid" | "not-ready" | "ready" | "ignore-term" | "public-ready" | "public-local-account" | "delayed"
   | "old-private" | "old-public" | "old-browser-private" | "old-browser-public"
+  | "without-mcp-catalog" | "public-without-mcp-catalog"
   | "stream-missing-terminal" | "stream-bad-checksum" | "stream-transport-error"
   | "stream-invalid-json" | "stream-invalid-frame" | "stream-invalid-utf8"
   | "stream-wrong-content-type" | "stream-count-mismatch";
@@ -186,10 +187,14 @@ if (mode === "invalid") {
       publicListener: false,
       productWriteAuthority: false,
       ...(mode === "old-private" || mode === "old-public" ? {} : { privateMutationAuthorities: ["activity_create"] }),
-      ...(mode.startsWith("old-browser-") ? {} : { readOnlyAuthorities: ["browser_liveness"] }),
+      readOnlyAuthorities: [
+        ...(mode.startsWith("old-browser-") ? [] : ["browser_liveness"]),
+        ...(mode.endsWith("without-mcp-catalog") ? [] : ["managed_mcp_tools_list"]),
+      ],
     };
     const emit = () => process.stdout.write(JSON.stringify(receipt) + "\\n");
-    if (mode === "public-ready" || mode === "public-local-account" || mode === "old-public" || mode === "old-browser-public") {
+    if (mode === "public-ready" || mode === "public-local-account" || mode === "old-public"
+        || mode === "old-browser-public" || mode === "public-without-mcp-catalog") {
       publicServer = http.createServer((req, res) => res.end("ready"));
       publicServer.listen(0, "127.0.0.1", () => {
         receipt.publicIngress = { boundAddr: "127.0.0.1:" + publicServer.address().port, publicListener: true };
@@ -687,6 +692,24 @@ describe("rust foundation bridge lifecycle", () => {
       await bridge.close();
     }
   });
+
+  it.each(["without-mcp-catalog", "public-without-mcp-catalog"] as const)(
+    "rejects a Foundation %s before readiness",
+    async (mode) => {
+      const fixture = await createFixture(mode);
+      const bridge = createBridge(fixture, mode.startsWith("public-") ? { publicIngress: {
+        listenAddr: "127.0.0.1:0",
+        nodeUpstream: "http://127.0.0.1:3101",
+        authorizationKey: "0123456789abcdef0123456789abcdef",
+      } } : {});
+      await expect(bridge.start()).rejects.toMatchObject({
+        code: "startup_failed",
+        message: "Rust Managed MCP catalog authority was not confirmed",
+      });
+      expect(bridge.publicIngressBaseUrl).toBeNull();
+      await bridge.close();
+    },
+  );
 
   it("rejects a missing, unexpected or wrong public listener instead of accepting private readiness", async () => {
     for (const [mode, listenAddr] of [["ready", "127.0.0.1:0"], ["public-ready", "127.0.0.1:1"]] as const) {

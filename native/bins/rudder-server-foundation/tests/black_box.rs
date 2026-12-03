@@ -2068,6 +2068,7 @@ fn health_readiness_capabilities_and_sigterm_are_observable() {
             "organization_catalog_read",
             "automation_read",
             "activity_link_read",
+            "managed_mcp_tools_list",
             "live_run_read",
             "goal_read",
             "run_read"

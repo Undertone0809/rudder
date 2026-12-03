@@ -135,6 +135,7 @@ export function registerApiRoutes(
       stdioEnvironmentNames: [],
     },
     hostEnv: opts.mcpHostEnv ?? process.env,
+    rustFoundationBridge,
   }));
   api.use(goalRoutes(db, rustFoundationBridge, {
     nativeGoalWrites: Boolean(opts.rustPublicIngress),

@@ -74,6 +74,7 @@ export type RustActivityCreateCredential =
 
 export interface RustFoundationBridge {
   browserLiveness?(actor: RustFoundationActor, deploymentMode: DeploymentMode): Promise<RustFoundationResponse>;
+  listManagedMcpTools?(actor: RustFoundationActor, bindingId: string, localTrusted: boolean): Promise<RustFoundationResponse>;
   runtimeBinding?(actor: RustFoundationActor, orgId: string, input: RuntimeBindingInput): Promise<RustFoundationResponse>;
   nativeChatTranscript?(actor: RustFoundationActor, orgId: string, input: NativeChatTranscriptInput): Promise<RustFoundationResponse>;
   nativeChatMessages?(actor: RustFoundationActor, orgId: string, input: NativeChatMessageReaderInput): Promise<RustFoundationResponse>;
@@ -551,6 +552,9 @@ export function createRustFoundationBridge(options: RustFoundationBridgeOptions)
       if (!Array.isArray(receipt.readOnlyAuthorities) || !receipt.readOnlyAuthorities.includes("browser_liveness")) {
         throw new RustFoundationBridgeError("startup_failed", "Rust Browser liveness authority was not confirmed");
       }
+      if (!receipt.readOnlyAuthorities.includes("managed_mcp_tools_list")) {
+        throw new RustFoundationBridgeError("startup_failed", "Rust Managed MCP catalog authority was not confirmed");
+      }
       baseUrl = `http://${boundAddr}`;
       if (options.publicIngress) {
         const publicAddr = receipt.publicIngress?.boundAddr;
@@ -770,6 +774,34 @@ export function createRustFoundationBridge(options: RustFoundationBridgeOptions)
       });
       return { status: response.status, contentType: response.headers.get("content-type") ?? "application/json",
         body: Buffer.from(await response.arrayBuffer()) };
+    },
+    async listManagedMcpTools(actor, bindingId, localTrusted) {
+      await ensureStarted();
+      if (!baseUrl || !actor.orgId || !actor.runId) {
+        throw new RustFoundationBridgeError("request_failed", "Rust Managed MCP catalog is unavailable");
+      }
+      const requestPath = `/internal/orgs/${encodeURIComponent(actor.orgId)}/managed-mcp-tools`;
+      const body = Buffer.from(JSON.stringify({ bindingId, localTrusted, runId: actor.runId }));
+      const requestId = randomUUID();
+      const envelope = createRustActorEnvelope({
+        actor, organizationId: actor.orgId, method: "POST", path: requestPath,
+        action: "managed_mcp.tools.list", body, secret: actorEnvelopeKey, requestId,
+      });
+      const response = await fetch(`${baseUrl}${requestPath}`, {
+        method: "POST",
+        body: body as unknown as BodyInit,
+        headers: {
+          "content-type": "application/json",
+          "x-rudder-actor-envelope": JSON.stringify(envelope),
+          "x-rudder-request-id": requestId,
+        },
+        signal: AbortSignal.timeout(requestTimeoutMs),
+      });
+      return {
+        status: response.status,
+        contentType: response.headers.get("content-type") ?? "application/json",
+        body: Buffer.from(await response.arrayBuffer()),
+      };
     },
     async runtimeBinding(actor, orgId, input) {
       await ensureStarted();

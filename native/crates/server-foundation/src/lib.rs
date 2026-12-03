@@ -78,6 +78,7 @@ mod issue_metadata_reads;
 mod llm_reflection;
 pub mod local_account_auth;
 mod local_account_ingress;
+mod managed_mcp_tools;
 mod member_directory_auth;
 mod native_bearer_auth;
 mod native_session_auth;
@@ -205,6 +206,7 @@ const READ_ONLY_AUTHORITIES: &[&str] = &[
     "organization_catalog_read",
     "automation_read",
     "activity_link_read",
+    "managed_mcp_tools_list",
     "live_run_read",
     "goal_read",
     "run_read",
@@ -3049,6 +3051,10 @@ impl ServerRuntime {
                 .route(
                     "/internal/orgs/{org_id}/runtime-bindings",
                     web::post().to(runtime_bindings::command),
+                )
+                .route(
+                    "/internal/orgs/{org_id}/managed-mcp-tools",
+                    web::post().to(managed_mcp_tools::list),
                 )
                 .route(
                     "/internal/orgs/{org_id}/runtime-spans",
