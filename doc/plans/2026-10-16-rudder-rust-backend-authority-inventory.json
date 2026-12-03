@@ -58297,19 +58297,6 @@
       "review_status": "reviewed"
     },
     {
-      "path": "server/src/services/rust-foundation-bridge.ts",
-      "change_kind": "modified_node_compatibility",
-      "node_role": "transport_adapter",
-      "base_sha256": "240463ace3fbacbae13e13a8fb6c0beb82fce3e4b10c637711d1f2bf21b00a95",
-      "head_sha256": "49372a1d2c9e0b9e295dd14336acebd32f45dd77dc2b627abef3915953d71559",
-      "rust_authority": "Foundation public and signed private Activity Create converge on native/crates/d1-persistence/src/activity_write.rs.",
-      "compatibility_boundary": "A startup receipt confirms Activity Create authority. The off-mode bridge forwards one signed request bound to the organization, action, request, and body and waits for the transaction outcome.",
-      "retirement_criterion": "Retire the private Activity Create transport when off ingress compatibility is retired.",
-      "reviewer": "/root/ledger_review",
-      "review_reference": "Independent Activity create source-stage boundary review 2026-12-03.",
-      "review_status": "reviewed"
-    },
-    {
       "path": "server/src/bootstrap/create-http-app.ts",
       "change_kind": "modified_node_compatibility",
       "node_role": "transport_adapter",
@@ -58385,6 +58372,32 @@
       "retirement_criterion": "Remove this Node asset content adapter when the remaining supported callers can use Rust public ingress directly.",
       "reviewer": "/root/execution",
       "review_reference": "/private/tmp/rudder-asset-stage.u719sE1r/stage.md (SHA-256 c2bcb5da2331a1760651461034d201ef4dab521df4721f2d9e37805b193ac756; product 473cecce95b1c541007f5b4499041268fb2886f8)",
+      "review_status": "reviewed"
+    },
+    {
+      "path": "server/src/services/rust-foundation-bridge.ts",
+      "change_kind": "modified_node_compatibility",
+      "node_role": "transport_adapter",
+      "compatibility_boundary": "The bridge validates startup capabilities, signs and streams authorized Asset reads, preserves the existing Asset and Backup header deadline and caller cancellation, and preserves the no-deadline signed Activity write. The existing Backup list verifier moves to its dedicated transport.",
+      "base_sha256": "49372a1d2c9e0b9e295dd14336acebd32f45dd77dc2b627abef3915953d71559",
+      "head_sha256": "1c8a751f3a54bd9ade37abeda566bc254843a279896be040ff69b60bf26a0d09",
+      "rust_authority": "Asset reads use native/crates/server-foundation/src/asset_content.rs::private_asset_content and Activity writes use native/crates/server-foundation/src/activity_create.rs::private_create.",
+      "retirement_criterion": "Retire each bridge method as supported entries call its equivalent Rust owner without the Node relay.",
+      "reviewer": "/root/execution_slices",
+      "review_reference": "Independent Asset #427 protected-main composition stage review for 3f146f59576e17c67b52a9c52d349e01c1d0f666, SHA-256 c273c886fdd333cbc71220fbec87be74e5c93b0d545201176694f90d92facb03.",
+      "review_status": "reviewed"
+    },
+    {
+      "path": "server/src/services/workspace-backup-read-bridge.ts",
+      "change_kind": "modified_node_compatibility",
+      "node_role": "transport_adapter",
+      "compatibility_boundary": "The existing NDJSON response verifier now resides beside the public forwarding adapter. It verifies UTF-8 framing, terminal count and digest and cancels on parse failure.",
+      "base_sha256": "8c09a2432d4818d4cd68feb6c7ed7a591ec968b8ed2ebeb81144100f7db41162",
+      "head_sha256": "7d47bf340e303cef0aa1490d37339589d07abab16f55222292ed276e73b95f4d",
+      "rust_authority": "The existing Workspace Backup list and read authority registered by native/crates/server-foundation/src/lib.rs.",
+      "retirement_criterion": "Retire this verifier when supported callers can receive the equivalent Rust-owned Workspace Backup list without Node response conversion.",
+      "reviewer": "/root/execution_slices",
+      "review_reference": "Independent Asset #427 protected-main composition stage review for 3f146f59576e17c67b52a9c52d349e01c1d0f666, SHA-256 c273c886fdd333cbc71220fbec87be74e5c93b0d545201176694f90d92facb03.",
       "review_status": "reviewed"
     }
   ],
