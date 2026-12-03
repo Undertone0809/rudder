@@ -128,6 +128,27 @@ pub(super) fn rudder_home(environment: &BTreeMap<String, String>) -> Option<std:
     store::home(environment).ok()
 }
 
+pub(super) fn login_for_members(
+    client: &Client,
+    base: &str,
+    org: &str,
+    instance_admin: bool,
+    environment: &BTreeMap<String, String>,
+    stderr: &mut dyn Write,
+) -> Result<String, CliError> {
+    let base = base.trim().trim_end_matches('/');
+    let path = store::path(environment)?;
+    let _ = store::credential(&path, base)?;
+    LoginRequest {
+        org: Some(org),
+        instance_admin,
+        no_browser: false,
+        command: "rudder org members",
+    }
+    .login(client, base, &path, stderr)
+    .map(|result| result.token)
+}
+
 impl AuthCommand {
     pub(super) fn json(&self) -> bool {
         self.options.json
@@ -165,7 +186,17 @@ impl AuthCommand {
                 let org = nonempty(self.options.org_id.as_deref())
                     .or_else(|| env_value(&environment, "RUDDER_ORG_ID"))
                     .or(profile.org_id.as_deref());
-                self.login(&client, base, org, &path, stderr)
+                let result = LoginRequest {
+                    org,
+                    instance_admin: self.instance_admin,
+                    no_browser: self.no_browser,
+                    command: "rudder auth login",
+                }
+                .login(&client, base, &path, stderr)?;
+                Ok(json!({
+                    "ok": true, "apiBase": base, "userId": result.user_id,
+                    "approvalUrl": result.approval_url,
+                }))
             }
             Operation::Logout => {
                 let Some(credential) = store::credential(&path, base)? else {
@@ -212,24 +243,38 @@ impl AuthCommand {
             }
         }
     }
+}
 
+struct LoginRequest<'a> {
+    org: Option<&'a str>,
+    instance_admin: bool,
+    no_browser: bool,
+    command: &'a str,
+}
+
+struct LoginResult {
+    token: String,
+    user_id: Value,
+    approval_url: String,
+}
+
+impl LoginRequest<'_> {
     fn login(
         &self,
         client: &Client,
         base: &str,
-        org: Option<&str>,
         store_path: &std::path::Path,
         stderr: &mut dyn Write,
-    ) -> Result<Value, CliError> {
+    ) -> Result<LoginResult, CliError> {
         let challenge = request(
             client,
             base,
             "/api/cli-auth/challenges",
             "",
             Some(&json!({
-                "command": "rudder auth login", "clientName": "rudder cli",
+                "command": self.command, "clientName": "rudder cli",
                 "requestedAccess": if self.instance_admin { "instance_admin_required" } else { "board" },
-                "requestedCompanyId": org,
+                "requestedCompanyId": self.org,
             })),
             None,
         )?;
@@ -341,9 +386,11 @@ impl AuthCommand {
                             return Err(error);
                         }
                     };
-                    return Ok(
-                        json!({"ok": true, "apiBase": base, "userId": user_id, "approvalUrl": approval}),
-                    );
+                    return Ok(LoginResult {
+                        token: board_token.to_owned(),
+                        user_id,
+                        approval_url: approval,
+                    });
                 }
                 Some("cancelled") => {
                     return Err(CliError::cli("CLI auth challenge was cancelled."));

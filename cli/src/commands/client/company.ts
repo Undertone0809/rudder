@@ -19,6 +19,7 @@ import {
   handleCommandError,
   printOutput,
   resolveCommandContext,
+  runNativeCliCommand,
   type BaseClientOptions,
 } from "./common.js";
 import { registerOrganizationBrandColorCommand } from "./company-brand-color.js";
@@ -27,7 +28,6 @@ import { binaryContentTypeByExtension, readZipArchive } from "./zip.js";
 
 interface CompanyCommandOptions extends BaseClientOptions {}
 interface OrganizationMembersOptions extends BaseClientOptions {
-  orgId?: string;
   query?: string;
   type?: "human" | "agent" | "all";
   limit?: string;
@@ -1059,6 +1059,28 @@ function assertDeleteFlags(opts: CompanyDeleteOptions): void {
   }
 }
 
+function runOrganizationMembers(options: OrganizationMembersOptions): Promise<void> {
+  const args = ["org", "members"];
+  const values = [
+    ["--api-base", options.apiBase],
+    ["--org-id", options.orgId],
+    ["--context", options.context],
+    ["--profile", options.profile],
+    ["--config", options.config],
+    ["--query", options.query],
+    ["--type", options.type],
+    ["--limit", options.limit],
+    ["--cursor", options.cursor],
+  ];
+  for (const [flag, value] of values) {
+    if (value !== undefined) args.push(`${flag}=${value}`);
+  }
+  if (options.json) args.push("--json");
+  if (options.fullIds) args.push("--full-ids");
+
+  return runNativeCliCommand(args, options.apiKey);
+}
+
 export function registerCompanyCommands(program: Command): void {
   const company = program.command("org").description("Organization operations");
 
@@ -1106,40 +1128,7 @@ export function registerCompanyCommands(program: Command): void {
       .option("--type <human|agent|all>", "Filter by member type", "all")
       .option("--limit <n>", "Page size")
       .option("--cursor <cursor>", "Opaque page cursor")
-      .action(async (opts: OrganizationMembersOptions) => {
-        try {
-          const ctx = resolveCommandContext(opts, { requireCompany: true });
-          const params = new URLSearchParams();
-          if (opts.query?.trim()) params.set("query", opts.query.trim());
-          if (opts.type && opts.type !== "all") params.set("type", opts.type);
-          if (opts.limit?.trim()) params.set("limit", opts.limit.trim());
-          if (opts.cursor?.trim()) params.set("cursor", opts.cursor.trim());
-          if (opts.fullIds) params.set("fullIds", "true");
-          const query = params.toString();
-          const page = (await ctx.api.get<{
-            total: number;
-            items: Array<{ name: string; type: string; role: string; ref: string }>;
-            nextCursor: string | null;
-            hasMore: boolean;
-          }>(`/api/orgs/${encodeURIComponent(ctx.orgId!)}/members/directory${query ? `?${query}` : ""}`)) ?? {
-            total: 0,
-            items: [],
-            nextCursor: null,
-            hasMore: false,
-          };
-          if (ctx.json) {
-            printOutput(page, { json: true });
-            return;
-          }
-          console.log(`total=${page.total}`);
-          for (const member of page.items) {
-            console.log(formatInlineRecord(member));
-          }
-          if (page.nextCursor) console.log(`nextCursor=${page.nextCursor}`);
-        } catch (err) {
-          handleCommandError(err);
-        }
-      }),
+      .action(runOrganizationMembers),
     { includeCompany: false },
   );
 

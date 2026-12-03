@@ -1,5 +1,9 @@
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
-import { once } from "node:events";
+import { EventEmitter, once } from "node:events";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { CommanderError } from "commander";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   buildMcpServerEnv,
@@ -74,120 +78,115 @@ async function closeServer(server: Server) {
   await new Promise<void>((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));
 }
 
-function outputJsonPage(calls: readonly (readonly unknown[])[]) {
-  const output = calls.map((call) => String(call[0])).join("");
-  return JSON.parse(output) as Record<string, unknown>;
-}
+const { spawnNative } = vi.hoisted(() => ({ spawnNative: vi.fn() }));
+vi.mock("node:child_process", async (importOriginal) => ({
+  ...await importOriginal<typeof import("node:child_process")>(),
+  spawn: spawnNative,
+}));
 
 describe("organization members command", () => {
   afterEach(() => {
     vi.restoreAllMocks();
+    vi.unstubAllEnvs();
     vi.unstubAllGlobals();
+    spawnNative.mockReset();
   });
 
-  it("preserves member UUID refs when --full-ids is requested", async () => {
-    const agentId = "d573266f-af95-44e6-9303-e903a54662b8";
-    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
-      const url = new URL(String(input));
-      expect(url.pathname).toBe("/api/orgs/org-1/members/directory");
-      expect(url.searchParams.get("fullIds")).toBe("true");
-      expect(new Headers(init?.headers).get("authorization")).toBe("Bearer token-1");
-      return new Response(JSON.stringify({
-        total: 1,
-        items: [{ name: "Ada", type: "agent", role: "builder", ref: agentId }],
-        nextCursor: null,
-        hasMore: false,
-      }), { status: 200 });
-    });
-    vi.stubGlobal("fetch", fetchMock);
-    const stdout = vi.spyOn(process.stdout, "write").mockImplementation(() => true);
-
-    await expect(runCli([
-      process.execPath,
-      "rudder",
-      "org",
-      "members",
-      "--org-id",
-      "org-1",
-      "--api-base",
-      "http://localhost:3100",
-      "--api-key",
-      "token-1",
-      "--json",
-      "--full-ids",
-    ])).resolves.toBe(0);
-
-    expect(fetchMock).toHaveBeenCalledTimes(1);
-    const output = stdout.mock.calls.map((call) => String(call[0])).join("");
-    expect(JSON.parse(output)).toEqual({
-      total: 1,
-      items: [{ name: "Ada", type: "agent", role: "builder", ref: agentId }],
-      nextCursor: null,
-      hasMore: false,
-    });
-  });
-
-  it("uses the authenticated cursor to fetch the next short-reference page", async () => {
-    const firstPage = {
-      total: 3,
-      items: [
-        { name: "Ada", type: "agent", role: "builder", ref: "agt_12345678" },
-        { name: "Grace", type: "agent", role: "builder", ref: "agt_23456789" },
-      ],
-      nextCursor: "next/page?token=1",
-      hasMore: true,
-    };
-    const secondPage = {
-      total: 3,
-      items: [{ name: "Linus", type: "agent", role: "builder", ref: "agt_34567890" }],
-      nextCursor: null,
-      hasMore: false,
-    };
-    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
-      const url = new URL(String(input));
-      expect(url.pathname).toBe("/api/orgs/org-1/members/directory");
-      expect(url.searchParams.get("query")).toBe("builder");
-      expect(url.searchParams.get("type")).toBe("agent");
-      expect(url.searchParams.get("limit")).toBe("2");
-      expect(new Headers(init?.headers).get("authorization")).toBe("Bearer token-2");
-      return new Response(JSON.stringify(url.searchParams.has("cursor") ? secondPage : firstPage), {
-        status: 200,
-        headers: { "content-type": "application/json" },
+  it("preserves the Commander profile hook and hands only member arguments to Rust", async () => {
+    const dir = await mkdtemp(path.join(tmpdir(), "rudder-members-test-"));
+    try {
+      const config = path.join(dir, "fixture.json");
+      await writeFile(path.join(dir, ".env"), "MEMBERS_TEST_KEY=loaded-by-pre-action\n");
+      vi.stubEnv("RUDDER_HOME", undefined);
+      vi.stubEnv("RUDDER_CONTEXT", undefined);
+      vi.stubEnv("RUDDER_CONFIG", undefined);
+      vi.stubEnv("RUDDER_INSTANCE_ID", undefined);
+      vi.stubEnv("RUDDER_LOCAL_ENV", undefined);
+      vi.stubEnv("RUDDER_EMBEDDED_POSTGRES_PORT", undefined);
+      vi.stubEnv("PORT", undefined);
+      vi.stubEnv("MEMBERS_TEST_KEY", undefined);
+      vi.stubEnv("CARGO_TARGET_DIR", dir);
+      const child = new EventEmitter();
+      spawnNative.mockImplementationOnce(() => {
+        queueMicrotask(() => child.emit("close", 0));
+        return child;
       });
-    });
-    vi.stubGlobal("fetch", fetchMock);
-    const stdout = vi.spyOn(process.stdout, "write").mockImplementation(() => true);
+      const fetchMock = vi.fn();
+      vi.stubGlobal("fetch", fetchMock);
 
-    await expect(runCli([
-      process.execPath,
-      "rudder",
-      "org",
-      "members",
-      "--org-id",
-      "org-1",
-      "--api-base",
-      "http://localhost:3100",
-      "--api-key",
-      "token-2",
-      "--query",
-      "builder",
-      "--type",
-      "agent",
-      "--limit",
-      "2",
-      "--cursor",
-      firstPage.nextCursor!,
-      "--json",
-    ])).resolves.toBe(0);
-
-    expect(fetchMock).toHaveBeenCalledTimes(1);
-    const output = JSON.parse(stdout.mock.calls.map((call) => String(call[0])).join(""));
-    expect(output).toEqual(secondPage);
-    expect(output.items[0].ref).toMatch(/^agt_[a-z0-9]{8,}$/u);
-    expect(output.items[0].ref).not.toMatch(/^[0-9a-f-]{36}$/iu);
+      await expect(runCli([
+        process.execPath, "rudder", "--local-env", "e2e", "org", "members",
+        "-d", dir, "-c", config, "-O", seededOrganizationId, "--profile", "staff",
+        "--api-key", seededAgentToken, "--run-id", "ignored", "--query", "Ada", "--limit", "1",
+        "--cursor", secondPageCursor, "--json", "--full-ids",
+      ])).resolves.toBe(0);
+      const binary = process.platform === "win32" ? "rudder-cli.exe" : "rudder-cli";
+      expect(spawnNative).toHaveBeenCalledTimes(1);
+      expect(spawnNative).toHaveBeenCalledWith(
+        path.join(dir, "debug", binary),
+        [
+          "org", "members", `--org-id=${seededOrganizationId}`, "--profile=staff",
+          `--config=${config}`, "--query=Ada", "--type=all", "--limit=1",
+          `--cursor=${secondPageCursor}`, "--json", "--full-ids",
+        ],
+        {
+          env: expect.objectContaining({
+            MEMBERS_TEST_KEY: "loaded-by-pre-action",
+            RUDDER_API_KEY: seededAgentToken,
+            RUDDER_CONTEXT: path.join(dir, "context.json"),
+            RUDDER_HOME: dir,
+            RUDDER_INSTANCE_ID: "e2e",
+          }),
+          stdio: "inherit",
+        },
+      );
+      expect(fetchMock).not.toHaveBeenCalled();
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
   });
 
-  it("keeps authenticated CLI and MCP reads in parity against seeded organization data", async () => {
+  it("returns the native failure without a second transport or duplicate error", async () => {
+    const child = new EventEmitter();
+    spawnNative.mockImplementationOnce(() => {
+      queueMicrotask(() => child.emit("close", 1));
+      return child;
+    });
+    const fetchMock = vi.fn();
+    vi.stubGlobal("fetch", fetchMock);
+    const error = vi.spyOn(console, "error").mockImplementation(() => {});
+    await expect(runCli([
+      process.execPath, "rudder", "org", "members", "-O", seededOrganizationId, "--json",
+    ])).resolves.toBe(1);
+    expect(spawnNative).toHaveBeenCalledTimes(1);
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(error).not.toHaveBeenCalled();
+  });
+
+  it("reports startup errors in the existing JSON envelope", async () => {
+    const child = new EventEmitter();
+    spawnNative.mockImplementationOnce(() => {
+      queueMicrotask(() => child.emit("error", new Error("fixture executable unavailable")));
+      return child;
+    });
+    const argv = process.argv;
+    process.argv = [process.execPath, "rudder", "org", "members", "-O", seededOrganizationId, "--json"];
+    const stderr = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
+    vi.spyOn(process, "exit").mockImplementation((status) => {
+      throw new CommanderError(Number(status), "fixture.exit", "");
+    });
+    try {
+      await expect(runCli()).resolves.toBe(1);
+      expect(stderr).toHaveBeenCalledTimes(1);
+      expect(JSON.parse(String(stderr.mock.calls[0]?.[0]))).toEqual(expect.objectContaining({
+        error: expect.stringContaining("fixture executable unavailable"),
+      }));
+    } finally {
+      process.argv = argv;
+    }
+  });
+
+  it("keeps the existing Node MCP member read scoped and paginated", async () => {
     const observations: Array<Record<string, unknown>> = [];
     const server = createSeededDirectoryServer(observations);
     server.listen(0, "127.0.0.1");
@@ -195,34 +194,6 @@ describe("organization members command", () => {
     const address = server.address();
     if (!address || typeof address === "string") throw new Error("Seeded directory fixture did not bind a TCP port");
     const apiBase = `http://127.0.0.1:${address.port}`;
-    const priorAgentId = process.env.RUDDER_AGENT_ID;
-    process.env.RUDDER_AGENT_ID = seededAgentId;
-    const stdout = vi.spyOn(process.stdout, "write").mockImplementation(() => true);
-
-    const runCliPage = async (cursor?: string) => {
-      stdout.mockClear();
-      await expect(runCli([
-        process.execPath,
-        "rudder",
-        "org",
-        "members",
-        "--org-id",
-        seededOrganizationId,
-        "--api-base",
-        apiBase,
-        "--api-key",
-        seededAgentToken,
-        "--query",
-        "Ada",
-        "--type",
-        "human",
-        "--limit",
-        "1",
-        ...(cursor ? ["--cursor", cursor] : []),
-        "--json",
-      ])).resolves.toBe(0);
-      return outputJsonPage(stdout.mock.calls);
-    };
 
     const runMcpPage = async (cursor?: string) => {
       const response = await runAgentV1McpJsonRpcMessage({
@@ -246,20 +217,16 @@ describe("organization members command", () => {
     };
 
     try {
-      const cliFirst = await runCliPage();
       const mcpFirst = await runMcpPage();
-      expect(cliFirst).toEqual(mcpFirst);
-      expect(cliFirst).toMatchObject({
+      expect(mcpFirst).toMatchObject({
         total: 2,
         items: [{ name: "Ada Lovelace", type: "human", role: "operator", ref: "usr_14ff96a7" }],
         nextCursor: secondPageCursor,
         hasMore: true,
       });
 
-      const cliSecond = await runCliPage(secondPageCursor);
       const mcpSecond = await runMcpPage(secondPageCursor);
-      expect(cliSecond).toEqual(mcpSecond);
-      expect(cliSecond).toMatchObject({
+      expect(mcpSecond).toMatchObject({
         total: 2,
         items: [{ name: "Ada Byron", type: "human", role: "operator", ref: "usr_24ff96a7" }],
         nextCursor: null,
@@ -271,29 +238,24 @@ describe("organization members command", () => {
       });
       expect(foreignOrganization.status).toBe(403);
       expect(await foreignOrganization.json()).toEqual({ error: "organization_forbidden" });
-      expect(observations).toHaveLength(5);
-      expect(observations.slice(0, 4)).toEqual(expect.arrayContaining([
-        expect.objectContaining({ method: "GET", orgId: seededOrganizationId, authorization: `Bearer ${seededAgentToken}` }),
-      ]));
-      expect(observations.slice(0, 4).every((observation) => (
+      expect(observations).toHaveLength(3);
+      expect(observations.slice(0, 2).every((observation) => (
         observation.method === "GET"
         && observation.orgId === seededOrganizationId
         && observation.authorization === `Bearer ${seededAgentToken}`
       ))).toBe(true);
-      const clientQueries = observations.slice(0, 4).map((observation) => observation.query);
-      expect(clientQueries.filter((query) => (
+      const queries = observations.slice(0, 2).map((observation) => observation.query);
+      expect(queries.filter((query) => (
         query !== null && typeof query === "object" && "cursor" in query
-      ))).toHaveLength(2);
-      expect(clientQueries).toEqual(expect.arrayContaining([
+      ))).toHaveLength(1);
+      expect(queries).toEqual(expect.arrayContaining([
         expect.objectContaining({ query: "Ada", type: "human", limit: "1" }),
         expect.objectContaining({ query: "Ada", type: "human", limit: "1", cursor: secondPageCursor }),
       ]));
-      expect(observations[4]).toMatchObject({ method: "GET", orgId: "org-foreign" });
-      expect(JSON.stringify([cliFirst, cliSecond, mcpFirst, mcpSecond])).not.toContain("Ada Foreign");
-      expect(JSON.stringify([cliFirst, cliSecond, mcpFirst, mcpSecond])).not.toContain("Ada Inactive");
+      expect(observations[2]).toMatchObject({ method: "GET", orgId: "org-foreign" });
+      expect(JSON.stringify([mcpFirst, mcpSecond])).not.toContain("Ada Foreign");
+      expect(JSON.stringify([mcpFirst, mcpSecond])).not.toContain("Ada Inactive");
     } finally {
-      if (priorAgentId === undefined) delete process.env.RUDDER_AGENT_ID;
-      else process.env.RUDDER_AGENT_ID = priorAgentId;
       await closeServer(server);
     }
   });
