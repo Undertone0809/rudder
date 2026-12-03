@@ -547,7 +547,7 @@ async fn native_automation_management_preserves_full_journey_permissions_secret_
     .unwrap();
     let own_before = snapshot(&pool, &org).await;
     let mismatched_before = snapshot(&pool, &foreign).await;
-    let (status, body) = call(
+    let (status, denial) = call(
         &client,
         &base,
         Method::POST,
@@ -557,7 +557,7 @@ async fn native_automation_management_preserves_full_journey_permissions_secret_
     )
     .await;
     assert_eq!(status, StatusCode::NOT_FOUND);
-    assert_eq!(body, json!({"error":"Automation trigger not found"}));
+    assert_eq!(denial, json!({"error":"Automation trigger not found"}));
     assert_eq!(snapshot(&pool, &org).await, own_before);
     assert_eq!(snapshot(&pool, &foreign).await, mismatched_before);
     sqlx::query("DELETE FROM automation_triggers WHERE id=$1::uuid")
