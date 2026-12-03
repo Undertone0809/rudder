@@ -20,6 +20,10 @@ const DELETE_ACTION: &str = "automation.delete";
 pub(crate) const PRIVATE_TRIGGER_DELETE_PATH: &str = "/internal/automation-trigger-delete";
 const TRIGGER_DELETE_SCOPE: &str = "automation-trigger-delete";
 const TRIGGER_DELETE_ACTION: &str = "automation.trigger.delete";
+pub(crate) const PRIVATE_TRIGGER_ROTATE_SECRET_PATH: &str =
+    "/internal/automation-trigger-rotate-secret";
+const TRIGGER_ROTATE_SECRET_SCOPE: &str = "automation-trigger-rotate-secret";
+const TRIGGER_ROTATE_SECRET_ACTION: &str = "automation.trigger.rotate_secret";
 pub(crate) const PRIVATE_TRIGGER_UPDATE_PATH: &str = "/internal/automation-trigger-update";
 pub(crate) const PRIVATE_TRIGGER_UPDATE_BODY_LIMIT: usize = 11 * 1024 * 1024;
 const TRIGGER_UPDATE_SCOPE: &str = "automation-trigger-update";
@@ -39,6 +43,15 @@ struct TriggerDeleteRequest {
     trigger_id: String,
     credential: AutomationWriteCredential,
     run_id: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct TriggerRotateSecretRequest {
+    trigger_id: String,
+    credential: AutomationWriteCredential,
+    run_id: Option<String>,
+    api_url: String,
 }
 
 #[derive(Deserialize)]
@@ -73,6 +86,7 @@ enum AutomationWriteCredential {
 enum PrivateWrite {
     Delete,
     TriggerDelete,
+    TriggerRotateSecret,
     TriggerUpdate,
 }
 
@@ -90,6 +104,14 @@ pub(crate) async fn private_trigger_delete(
     body: web::Bytes,
 ) -> HttpResponse {
     private_write(state, request, body, PrivateWrite::TriggerDelete).await
+}
+
+pub(crate) async fn private_trigger_rotate_secret(
+    state: web::Data<AppState>,
+    request: HttpRequest,
+    body: web::Bytes,
+) -> HttpResponse {
+    private_write(state, request, body, PrivateWrite::TriggerRotateSecret).await
 }
 
 pub(crate) async fn private_trigger_update(
@@ -115,6 +137,11 @@ async fn private_write(
             TRIGGER_DELETE_ACTION,
             Operation::TriggerDelete,
         ),
+        PrivateWrite::TriggerRotateSecret => (
+            TRIGGER_ROTATE_SECRET_SCOPE,
+            TRIGGER_ROTATE_SECRET_ACTION,
+            Operation::RotateSecret,
+        ),
         PrivateWrite::TriggerUpdate => (
             TRIGGER_UPDATE_SCOPE,
             TRIGGER_UPDATE_ACTION,
@@ -126,18 +153,42 @@ async fn private_write(
         Err(ActorEnvelopeVerificationError::Invalid) => return error(401, "Unauthorized"),
         Err(ActorEnvelopeVerificationError::Unconfigured) => return unavailable(),
     };
-    let (id, credential, run_id, patch) = match write {
+    let (id, credential, run_id, patch, api_url) = match write {
         PrivateWrite::Delete => {
             let Ok(input) = serde_json::from_slice::<DeleteRequest>(&body) else {
                 return error(400, "Invalid Automation deletion request");
             };
-            (input.automation_id, input.credential, input.run_id, None)
+            (
+                input.automation_id,
+                input.credential,
+                input.run_id,
+                None,
+                String::new(),
+            )
         }
         PrivateWrite::TriggerDelete => {
             let Ok(input) = serde_json::from_slice::<TriggerDeleteRequest>(&body) else {
                 return error(400, "Invalid Automation trigger deletion request");
             };
-            (input.trigger_id, input.credential, input.run_id, None)
+            (
+                input.trigger_id,
+                input.credential,
+                input.run_id,
+                None,
+                String::new(),
+            )
+        }
+        PrivateWrite::TriggerRotateSecret => {
+            let Ok(input) = serde_json::from_slice::<TriggerRotateSecretRequest>(&body) else {
+                return error(400, "Invalid Automation trigger secret rotation request");
+            };
+            (
+                input.trigger_id,
+                input.credential,
+                input.run_id,
+                None,
+                input.api_url,
+            )
         }
         PrivateWrite::TriggerUpdate => {
             let Ok(input) = serde_json::from_slice::<TriggerUpdateRequest>(&body) else {
@@ -148,6 +199,7 @@ async fn private_write(
                 input.credential,
                 input.run_id,
                 Some(input.patch),
+                String::new(),
             )
         }
     };
@@ -212,6 +264,7 @@ async fn private_write(
             };
             input
         }
+        None if matches!(operation, Operation::RotateSecret) => json!({}),
         None => Value::Null,
     };
     let _permit = match state.admission.acquire().await {
@@ -235,7 +288,7 @@ async fn private_write(
             organization_id: None,
             id: Some(&id),
             input: &input,
-            api_url: "",
+            api_url: &api_url,
         },
     )
     .await;

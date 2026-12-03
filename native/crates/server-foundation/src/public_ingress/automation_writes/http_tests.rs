@@ -535,6 +535,37 @@ async fn native_automation_management_preserves_full_journey_permissions_secret_
     );
     assert_eq!(snapshot(&pool, &foreign).await, foreign_before);
 
+    let mismatched_trigger: String = sqlx::query_scalar(
+        "INSERT INTO automation_triggers(org_id,automation_id,kind,public_id,secret_id) VALUES($1::uuid,$2::uuid,'webhook',$3,$4::uuid) RETURNING id::text",
+    )
+    .bind(&foreign)
+    .bind(id)
+    .bind(format!("synthetic-mismatched-trigger-{suffix}"))
+    .bind(second_secret)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    let own_before = snapshot(&pool, &org).await;
+    let mismatched_before = snapshot(&pool, &foreign).await;
+    let (status, denial) = call(
+        &client,
+        &base,
+        Method::POST,
+        &format!("/api/automation-triggers/{mismatched_trigger}/rotate-secret"),
+        Some(&token),
+        Some(json!({})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    assert_eq!(denial, json!({"error":"Automation trigger not found"}));
+    assert_eq!(snapshot(&pool, &org).await, own_before);
+    assert_eq!(snapshot(&pool, &foreign).await, mismatched_before);
+    sqlx::query("DELETE FROM automation_triggers WHERE id=$1::uuid")
+        .bind(mismatched_trigger)
+        .execute(&pool)
+        .await
+        .unwrap();
+
     let api_trigger = call(
         &client,
         &base,

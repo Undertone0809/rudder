@@ -146,6 +146,9 @@ pub(super) async fn rotate(
     old: &Value,
     api: &str,
 ) -> Result<Value> {
+    if old["orgId"] != automation["orgId"] {
+        return Err(http(404, "Automation trigger not found"));
+    }
     let (Some(public), Some(secret_id)) = (text(old, "publicId"), text(old, "secretId")) else {
         return Err(http(422, "Only webhook triggers can rotate secrets"));
     };
