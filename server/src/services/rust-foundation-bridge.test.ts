@@ -62,7 +62,7 @@ vi.mock("node:url", async (importOriginal) => {
 });
 
 type FixtureMode = "invalid" | "not-ready" | "ready" | "ignore-term" | "public-ready" | "public-local-account" | "delayed"
-  | "old-private" | "old-public" | "old-browser-private" | "old-browser-public" | "old-automation-delete"
+  | "old-private" | "old-public" | "old-browser-private" | "old-browser-public" | "old-automation-delete" | "old-trigger-update"
   | "stream-missing-terminal" | "stream-bad-checksum" | "stream-transport-error"
   | "stream-invalid-json" | "stream-invalid-frame" | "stream-invalid-utf8"
   | "stream-wrong-content-type" | "stream-count-mismatch";
@@ -120,7 +120,7 @@ if (mode === "invalid") {
       res.end(mode === "not-ready" ? "not ready" : "ready");
       return;
     }
-    if (req.url === "/internal/browser/liveness" || req.url === "/internal/run-workspace-ordinary-update" || req.url === "/internal/agent-core" || req.url?.includes("/goal-reads") || req.url?.includes("/workspace/backup-reads") || req.url?.includes("/cost-reads") || req.url?.includes("/project-reads") || req.url?.includes("/members") || req.url?.includes("/workspace/backups") || req.url?.includes("/branding") || req.url?.includes("/goal-set") || req.url?.includes("/resources/") || req.url?.endsWith("/activity-create") || req.url === "/internal/automation-delete" || req.method === "DELETE" || (req.method === "POST" && req.url?.endsWith("/projects"))) {
+    if (req.url === "/internal/browser/liveness" || req.url === "/internal/run-workspace-ordinary-update" || req.url === "/internal/agent-core" || req.url?.includes("/goal-reads") || req.url?.includes("/workspace/backup-reads") || req.url?.includes("/cost-reads") || req.url?.includes("/project-reads") || req.url?.includes("/members") || req.url?.includes("/workspace/backups") || req.url?.includes("/branding") || req.url?.includes("/goal-set") || req.url?.includes("/resources/") || req.url?.endsWith("/activity-create") || req.url === "/internal/automation-delete" || req.url === "/internal/automation-trigger-update" || req.method === "DELETE" || (req.method === "POST" && req.url?.endsWith("/projects"))) {
       const chunks = [];
       req.on("data", (chunk) => chunks.push(chunk));
       req.on("end", () => {
@@ -192,7 +192,11 @@ if (mode === "invalid") {
       publicListener: false,
       productWriteAuthority: false,
       ...(mode === "old-private" || mode === "old-public" ? {} : {
-        privateMutationAuthorities: mode === "old-automation-delete" ? ["activity_create"] : ["activity_create", "automation_delete"],
+        privateMutationAuthorities: [
+          "activity_create",
+          ...(mode === "old-automation-delete" ? [] : ["automation_delete"]),
+          ...(mode === "old-trigger-update" ? [] : ["automation_trigger_update"]),
+        ],
       }),
       ...(mode.startsWith("old-browser-") ? {} : { readOnlyAuthorities: ["browser_liveness"] }),
     };
@@ -602,6 +606,32 @@ describe("rust foundation bridge lifecycle", () => {
     const fixture = await createFixture("old-automation-delete");
     const bridge = createBridge(fixture);
     await expect(bridge.start()).rejects.toMatchObject({ code: "startup_failed", message: "Rust Automation deletion authority was not confirmed" });
+    await expect(fixture.readRequest()).rejects.toMatchObject({ code: "ENOENT" });
+    await waitForProcessExit(await fixture.readPid());
+  });
+
+  it("signs the trigger update and waits for its outcome beyond the general bridge deadline", async () => {
+    const fixture = await createFixture("delayed");
+    const bridge = createBridge(fixture, { requestTimeoutMs: 25 });
+    const actor = { type: "board", source: "session", userId: "fixture-user", sessionId: "fixture-session" } as const;
+    const input = { triggerId: "fixture-trigger", credential: { kind: "session" } as const, patch: { enabled: false } };
+
+    await expect(bridge.automationTriggerUpdate!(actor, input)).resolves.toMatchObject({ status: 201 });
+    const captured = await fixture.readRequest();
+    expect(captured.url).toBe("/internal/automation-trigger-update");
+    expect(JSON.parse(captured.body)).toEqual(input);
+    expectEnvelopeSignedWith(captured, {
+      actor, organizationId: "automation-trigger-update", method: "POST", path: captured.url,
+      action: "automation.trigger_update", body: Buffer.from(captured.body),
+    }, "bridge-test-secret");
+  });
+
+  it("rejects a stale Foundation before off-ingress trigger updates can write", async () => {
+    const fixture = await createFixture("old-trigger-update");
+    const bridge = createBridge(fixture);
+    await expect(bridge.start()).rejects.toMatchObject({
+      code: "startup_failed", message: "Rust Automation trigger update authority was not confirmed",
+    });
     await expect(fixture.readRequest()).rejects.toMatchObject({ code: "ENOENT" });
     await waitForProcessExit(await fixture.readPid());
   });
