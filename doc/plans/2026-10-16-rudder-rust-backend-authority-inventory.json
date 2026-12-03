@@ -58215,14 +58215,14 @@
       "change_kind": "modified_node_compatibility",
       "node_role": "transport_adapter",
       "rust_authority": "native/crates/d1-persistence/src/automation_management/definitions.rs",
-      "scope": "Forward the verified actor credential and Automation id once. Rust owns access checks, deletion, and activity.",
-      "compatibility_boundary": "Forward the verified actor credential and Automation id once. Rust owns access checks, deletion, and activity.",
-      "retirement_criterion": "Retire when remaining callers and their Automation operations use Rust directly.",
+      "scope": "Forward the verified actor credential and Automation id once to the signed Rust transport.",
+      "compatibility_boundary": "Forward the verified actor credential and Automation id once to the signed Rust transport.",
+      "retirement_criterion": "Remove the signed compatibility transport once all callers use Rust public ingress.",
       "reviewer": "/root/automation_delete_review",
-      "review_reference": "Independent source-stage acceptance of the exact composed Automation DELETE candidate b57ea5e1e68e5c5dedec1907de233035d77828ee over 5e054ac748688be026585abbfbdbfa6ff49de926.",
+      "review_reference": "Independent source-stage acceptance of Automation transport refactor ac1fc4db72f3f76553c1a9e606832701643454b0 over 5e054ac748688be026585abbfbdbfa6ff49de926.",
       "review_status": "reviewed",
       "base_sha256": "306f0dd17f52837ad847a13e8f27a1643a271f82492cbd9d70ef3a0136b2b036",
-      "head_sha256": "474f51037f99d02004af11256f7fdeb68ede1ff91d2e1deeecac64d2a5cf226d"
+      "head_sha256": "6f5b482e320d692cbf9f1c6797aef293dbc10d50cd5b0433c22ed159851bdca6"
     },
     {
       "path": "server/src/services/automations.ts",
@@ -58243,14 +58243,28 @@
       "change_kind": "modified_node_compatibility",
       "node_role": "transport_adapter",
       "rust_authority": "native/crates/d1-persistence/src/automation_management/definitions.rs",
-      "scope": "Add the signed private Automation delete request and require the capability only in off ingress. Preserve the existing Browser and Activity startup gates.",
-      "compatibility_boundary": "Add the signed private Automation delete request and require the capability only in off ingress. Preserve the existing Browser and Activity startup gates.",
-      "retirement_criterion": "Retire when remaining callers and their Automation operations use Rust directly.",
+      "scope": "Supply the supervised Foundation lifecycle and actor signing key to the Automation write transport. Keep the existing Browser and Activity startup gates.",
+      "compatibility_boundary": "Supply the supervised Foundation lifecycle and actor signing key to the Automation write transport. Keep the existing Browser and Activity startup gates.",
+      "retirement_criterion": "Remove the signed compatibility transport once all callers use Rust public ingress.",
       "reviewer": "/root/automation_delete_review",
-      "review_reference": "Independent source-stage acceptance of the exact composed Automation DELETE candidate b57ea5e1e68e5c5dedec1907de233035d77828ee over 5e054ac748688be026585abbfbdbfa6ff49de926.",
+      "review_reference": "Independent source-stage acceptance of Automation transport refactor ac1fc4db72f3f76553c1a9e606832701643454b0 over 5e054ac748688be026585abbfbdbfa6ff49de926.",
       "review_status": "reviewed",
       "base_sha256": "fcb9dfd17f4b3a4c535eff2fb47ca11ad6ef3bfd808845449f388247865b8945",
-      "head_sha256": "8edfbc3e251aad685947bcc533682b1066675e97788cac680a130f20f291fef4"
+      "head_sha256": "aa421c9fc2f0e19d34dd2ca8fab46cff5b6fdd952e603d732a682ab5238780df"
+    },
+    {
+      "path": "server/src/services/automation-write-bridge.ts",
+      "change_kind": "new_transport_adapter",
+      "node_role": "transport_adapter",
+      "rust_authority": "native/crates/d1-persistence/src/automation_management/definitions.rs",
+      "scope": "Check the advertised deletion receipt for off mode and forward the signed DELETE command to the exact loopback Foundation endpoint. Relay the Rust response and wait for the mutation outcome.",
+      "compatibility_boundary": "Check the advertised deletion receipt for off mode and forward the signed DELETE command to the exact loopback Foundation endpoint. Relay the Rust response and wait for the mutation outcome.",
+      "retirement_criterion": "Remove the signed compatibility transport once all callers use Rust public ingress.",
+      "reviewer": "/root/automation_delete_review",
+      "review_reference": "Independent source-stage acceptance of Automation transport refactor ac1fc4db72f3f76553c1a9e606832701643454b0 over 5e054ac748688be026585abbfbdbfa6ff49de926.",
+      "review_status": "reviewed",
+      "base_sha256": null,
+      "head_sha256": "82e9b8125791ef37514761fc9931280ce89a9e6cb49029f9bcf26e94d1683e40"
     }
   ],
   "reviewed_legacy_fence_changes": [],
