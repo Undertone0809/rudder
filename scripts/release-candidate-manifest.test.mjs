@@ -74,7 +74,7 @@ test("creates and verifies an immutable candidate manifest with all artifact dig
       now,
     });
 
-    assert.equal(manifest.schemaVersion, 1);
+    assert.equal(manifest.schemaVersion, 2);
     assert.equal(manifest.artifacts.npm.length, EXPECTED_NPM_ARTIFACT_COUNT);
     assert.equal(manifest.artifacts.desktop.length, EXPECTED_DESKTOP_ARTIFACT_COUNT);
     assert.equal(manifest.artifacts.checksum.filename, "SHASUMS256.txt");
@@ -176,6 +176,26 @@ test("rejects a Desktop candidate with an unexpected platform identity", () => {
       }),
       /identities do not match the expected set/,
     );
+  } finally {
+    rmSync(fixture.root, { recursive: true, force: true });
+  }
+});
+
+test("verifies already-created version 1 candidates with fourteen immutable npm packages", () => {
+  const fixture = makeFixture();
+  try {
+    const options = {
+      sourceSha, sourceTreeSha, workflowSourceSha, version: "0.7.17",
+      qualificationRunId: "100", candidateRunId: "200", runtime, now,
+      npmDir: fixture.npmDir, desktopDir: fixture.desktopDir,
+    };
+    const candidate = createCandidateManifest(options);
+    candidate.schemaVersion = 1;
+    candidate.artifacts.npm = candidate.artifacts.npm.slice(0, 14);
+    const file = join(fixture.npmDir, "manifest.tsv");
+    const rows = readFileSync(file, "utf8").trimEnd().split("\n");
+    writeFileSync(file, rows.slice(0, 14).join("\n") + "\n");
+    assert.doesNotThrow(() => verifyCandidateManifest({ ...options, manifest: candidate, runtimeFile: fixture.runtimeFile }));
   } finally {
     rmSync(fixture.root, { recursive: true, force: true });
   }

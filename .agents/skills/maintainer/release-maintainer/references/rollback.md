@@ -5,8 +5,10 @@ does not unpublish packages, rewrite stable tags, or erase canary history.
 
 ## Procedure
 
-1. Resolve the exact target version and verify it exists for every public
-   package.
+1. Read the public package map from the target stable Git tag. Verify the
+   target version exists for every package in that map before the first
+   dist-tag change. A rollback to a release preceding native CLI packages
+   leaves the newer platform packages outside its package map.
 2. Verify the target GitHub Release and Desktop assets are complete enough for
    the user-facing install path.
 3. Dry-run:
@@ -14,6 +16,11 @@ does not unpublish packages, rewrite stable tags, or erase canary history.
 ```bash
 ./scripts/rollback-latest.sh X.Y.Z --dry-run
 ```
+
+   The manual `npm-dist-tag.yml` workflow accepts the same version and a
+   destination dist-tag. Its dry-run uses the same tagged package map and
+   registry preflight. Stable releases resolve `vX.Y.Z`, and canaries
+   resolve `canary/vX.Y.Z-canary.N`.
 
 4. Under explicit rollback authority, execute:
 
