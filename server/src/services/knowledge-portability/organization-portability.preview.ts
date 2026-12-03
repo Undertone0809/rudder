@@ -47,7 +47,7 @@ export function createOrganizationPortabilityPreviewHandlers(context: PreviewCon
   async function buildPreview(
     input: OrganizationPortabilityPreview,
     options?: ImportBehaviorOptions,
-  ): Promise<ImportPlanInternal> {
+  ): Promise<ImportPlanInternal & { requiresAutomationTriggerCreation: boolean }> {
     const mode = resolveImportMode(options);
     const requestedInclude = normalizeInclude(input.include);
     const source = applySelectedFilesToSource(await resolveSource(input.source), input.selectedFiles);
@@ -131,6 +131,7 @@ export function createOrganizationPortabilityPreviewHandlers(context: PreviewCon
       }
     }
 
+    let requiresAutomationTriggerCreation = false;
     if (include.issues) {
       const projectBySlug = new Map(manifest.projects.map((project) => [project.slug, project]));
       for (const issue of manifest.issues) {
@@ -159,6 +160,7 @@ export function createOrganizationPortabilityPreviewHandlers(context: PreviewCon
             errors.push(`Recurring task ${issue.slug} must declare an assignee to import as an automation.`);
           }
           const resolvedAutomation = resolvePortableAutomationDefinition(issue, parsed.frontmatter.schedule);
+          requiresAutomationTriggerCreation ||= Boolean(resolvedAutomation.automation?.triggers.length);
           warnings.push(...resolvedAutomation.warnings);
           errors.push(...resolvedAutomation.errors);
         }
@@ -386,6 +388,7 @@ export function createOrganizationPortabilityPreviewHandlers(context: PreviewCon
       include,
       collisionStrategy,
       selectedAgents,
+      requiresAutomationTriggerCreation,
     };
   }
 

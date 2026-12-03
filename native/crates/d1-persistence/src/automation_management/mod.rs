@@ -1,6 +1,7 @@
 //! Automation definition/trigger management. Execution and scheduling retain
 //! their existing owner; these seven commands never dispatch agent work.
 mod definitions;
+mod host;
 mod projection;
 mod schedule;
 mod secrets;
@@ -11,6 +12,7 @@ use crate::{
     activity::{ActivityActor, ActivityOptions, ActivityWrite, write_activity_options},
     agent_core::{NativeAgentAccess, NativeAgentAuthorizer},
 };
+pub use host::{HostTriggerCreate, execute_host_trigger_create};
 use serde_json::{Value, json};
 use sqlx::{PgPool, Postgres, Transaction};
 use uuid::Uuid;
@@ -206,7 +208,7 @@ pub async fn execute(
             triggers::create(
                 &mut tx,
                 &org,
-                &actor,
+                triggers::Creator::Request(&actor),
                 current.as_ref().unwrap(),
                 &input,
                 command.api_url,

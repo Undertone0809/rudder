@@ -209,29 +209,13 @@ export function automationRoutes(db: Db, rustBridge?: RustFoundationBridge) {
 
   if (!nativeAutomationReads) {
     router.post("/automations/:id/triggers", validate(createAutomationTriggerSchema), async (req, res) => {
-      const automation = await assertCanManageExistingAutomation(req, req.params.id as string);
-      if (!automation) {
-        res.status(404).json({ error: "Automation not found" });
-        return;
-      }
-      await assertBoardCanAssignTasks(req, automation.orgId);
-      const created = await svc.createTrigger(automation.id, req.body, {
-        agentId: req.actor.type === "agent" ? req.actor.agentId : null,
-        userId: req.actor.type === "board" ? req.actor.userId ?? "board" : null,
-      });
-      const actor = getActorInfo(req);
-      await logActivity(db, {
-        orgId: automation.orgId,
-        actorType: actor.actorType,
-        actorId: actor.actorId,
-        agentId: actor.agentId,
-        runId: actor.runId,
-        action: "automation.trigger_created",
-        entityType: "automation_trigger",
-        entityId: created.trigger.id,
-        details: { automationId: automation.id, kind: created.trigger.kind },
-      });
-      res.status(201).json(created);
+      const credential = automationWriteCredential(req);
+      await sendAutomationWrite(res, () => rustBridge?.automationTriggerCreate?.(req.actor, {
+        automationId: req.params.id as string,
+        credential,
+        runId: req.actor.runId,
+        trigger: req.body,
+      }));
     });
   }
 
