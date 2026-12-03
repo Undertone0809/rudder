@@ -1,4 +1,4 @@
-import { resolveRudderNativeTarget } from "@rudderhq/shared";
+import { resolveRudderNativeTarget, type DeploymentMode } from "@rudderhq/shared";
 import type { Request } from "express";
 import { spawn, type ChildProcessByStdio } from "node:child_process";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
@@ -73,6 +73,7 @@ export type RustBoardCredential =
   | { kind: "localImplicit" };
 
 export interface RustFoundationBridge {
+  browserLiveness?(actor: RustFoundationActor, deploymentMode: DeploymentMode): Promise<RustFoundationResponse>;
   runtimeBinding?(actor: RustFoundationActor, orgId: string, input: RuntimeBindingInput): Promise<RustFoundationResponse>;
   nativeChatTranscript?(actor: RustFoundationActor, orgId: string, input: NativeChatTranscriptInput): Promise<RustFoundationResponse>;
   nativeChatMessages?(actor: RustFoundationActor, orgId: string, input: NativeChatMessageReaderInput): Promise<RustFoundationResponse>;
@@ -207,6 +208,7 @@ type StartupReceipt = {
   publicListener?: unknown;
   productWriteAuthority?: unknown;
   privateMutationAuthorities?: unknown;
+  readOnlyAuthorities?: unknown;
   publicIngress?: { boundAddr?: unknown; publicListener?: unknown; localAccountLifecycle?: { authority?: unknown; protocolVersion?: unknown; routes?: unknown } };
 };
 
@@ -555,6 +557,9 @@ export function createRustFoundationBridge(options: RustFoundationBridgeOptions)
       if (!receipt.privateMutationAuthorities.includes("approval_request_revision")) {
         throw new RustFoundationBridgeError("startup_failed", "Rust Approval revision authority was not confirmed");
       }
+      if (!Array.isArray(receipt.readOnlyAuthorities) || !receipt.readOnlyAuthorities.includes("browser_liveness")) {
+        throw new RustFoundationBridgeError("startup_failed", "Rust Browser liveness authority was not confirmed");
+      }
       baseUrl = `http://${boundAddr}`;
       if (options.publicIngress) {
         const publicAddr = receipt.publicIngress?.boundAddr;
@@ -626,6 +631,25 @@ export function createRustFoundationBridge(options: RustFoundationBridgeOptions)
     if (lifecycleState === "ready" && child && baseUrl && !childHasExited(child)) return;
     await start();
   });
+
+  async function postSignedJson(actor: RustFoundationActor, organizationId: string, path: string,
+    action: string, input: unknown, options?: { allowAnonymous: boolean; timeoutMs: number },
+  ): Promise<RustFoundationResponse> {
+    await ensureStarted();
+    if (!baseUrl) throw new RustFoundationBridgeError("request_failed", "Rust foundation bridge is not running");
+    const body = Buffer.from(JSON.stringify(input));
+    const requestId = randomUUID();
+    const envelope = createRustActorEnvelope({ actor, organizationId, method: "POST", path,
+      action, body, secret: actorEnvelopeKey, requestId, allowAnonymous: options?.allowAnonymous });
+    const response = await fetch(`${baseUrl}${path}`, {
+      method: "POST", body: body as unknown as BodyInit,
+      headers: { "content-type": "application/json", "x-rudder-actor-envelope": JSON.stringify(envelope), "x-rudder-request-id": requestId },
+      // Write callers wait for the transaction outcome to avoid ambiguous retries.
+      signal: options && AbortSignal.timeout(options.timeoutMs),
+    });
+    return { status: response.status, contentType: response.headers.get("content-type") ?? "application/json",
+      body: Buffer.from(await response.arrayBuffer()) };
+  }
 
   async function requestAgentCore(
     actor: RustFoundationActor,
@@ -722,33 +746,9 @@ export function createRustFoundationBridge(options: RustFoundationBridgeOptions)
   }
 
   return {
-    async requestApprovalRevision(actor, input) {
-      await ensureStarted();
-      if (!baseUrl) throw new RustFoundationBridgeError("request_failed", "Rust foundation bridge is not running");
-      const path = "/internal/approval-request-revision";
-      const method = "POST";
-      const body = Buffer.from(JSON.stringify(input));
-      const requestId = randomUUID();
-      const envelope = createRustActorEnvelope({
-        actor, organizationId: "approval-request-revision", method, path,
-        action: "approval.request_revision", body, secret: actorEnvelopeKey, requestId,
-      });
-      const response = await fetch(`${baseUrl}${path}`, {
-        method,
-        body: body as unknown as BodyInit,
-        headers: {
-          "content-type": "application/json",
-          "x-rudder-actor-envelope": JSON.stringify(envelope),
-          "x-rudder-request-id": requestId,
-        },
-        // Wait for the admitted transaction's outcome. A fetch deadline can
-        // mask a committed revision as a transport failure.
-      });
-      return {
-        status: response.status,
-        contentType: response.headers.get("content-type") ?? "application/json",
-        body: Buffer.from(await response.arrayBuffer()),
-      };
+    requestApprovalRevision(actor, input) {
+      return postSignedJson(actor, "approval-request-revision", "/internal/approval-request-revision",
+        "approval.request_revision", input);
     },
     mode,
     organizationBrandingMode,
@@ -778,6 +778,19 @@ export function createRustFoundationBridge(options: RustFoundationBridgeOptions)
       throw new RustFoundationBridgeError("not_ready", "Rust public ingress did not become ready");
     },
     start: ensureStarted,
+    browserLiveness(actor, deploymentMode) {
+      let credential: { kind: "agentJwt"; orgId: string; runId: string | null; adapterType: string | null; expiresAt: number }
+        | { kind: "agentKey" | "other" } = { kind: "other" };
+      if (actor.type === "agent" && actor.orgId && actor.agentId) {
+        if (actor.source === "agent_key") credential = { kind: "agentKey" };
+        if (actor.source === "agent_jwt" && actor.credentialExpiresAt !== undefined) {
+          credential = { kind: "agentJwt", orgId: actor.orgId, runId: actor.runId ?? null,
+            adapterType: actor.adapterType ?? null, expiresAt: actor.credentialExpiresAt };
+        }
+      }
+      return postSignedJson(actor, "browser-liveness", "/internal/browser/liveness",
+        "browser.liveness", { deploymentMode, credential }, { allowAnonymous: true, timeoutMs: requestTimeoutMs });
+    },
     async runtimeBinding(actor, orgId, input) {
       await ensureStarted();
       if (!baseUrl) throw new RustFoundationBridgeError("request_failed", "Rust foundation bridge is not running");
@@ -838,24 +851,9 @@ export function createRustFoundationBridge(options: RustFoundationBridgeOptions)
       if (!baseUrl) throw new RustFoundationBridgeError("request_failed", "Rust foundation bridge is not running");
       return requestActivityRead(baseUrl, actorEnvelopeKey, requestTimeoutMs, actor, orgId, input);
     },
-    async activityCreate(actor, orgId, input) {
-      await ensureStarted();
-      if (!baseUrl) throw new RustFoundationBridgeError("request_failed", "Rust foundation bridge is not running");
-      const requestPath = `/internal/orgs/${encodeURIComponent(orgId)}/activity-create`;
-      const method = "POST";
-      const body = Buffer.from(JSON.stringify(input), "utf8");
-      const requestId = randomUUID();
-      const envelope = createRustActorEnvelope({ actor, organizationId: orgId, method, path: requestPath,
-        action: "activity.create", body, secret: actorEnvelopeKey, requestId });
-      const response = await fetch(`${baseUrl}${requestPath}`, {
-        method,
-        body: body as unknown as BodyInit,
-        headers: { "content-type": "application/json", "x-rudder-actor-envelope": JSON.stringify(envelope), "x-rudder-request-id": requestId },
-        // An admitted insert may commit while waiting for a response. Keep
-        // waiting for its outcome instead of inviting a duplicate retry.
-      });
-      return { status: response.status, contentType: response.headers.get("content-type") ?? "application/json",
-        body: Buffer.from(await response.arrayBuffer()) };
+    activityCreate(actor, orgId, input) {
+      return postSignedJson(actor, orgId, `/internal/orgs/${encodeURIComponent(orgId)}/activity-create`,
+        "activity.create", input);
     },
     async runWorkspaceOrdinaryUpdate(actor, input) {
       await ensureStarted();
