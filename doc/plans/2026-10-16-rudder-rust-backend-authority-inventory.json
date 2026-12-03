@@ -6945,14 +6945,14 @@
     },
     {
       "path": "server/src/services/rust-foundation-bridge.ts",
-      "sha256": "fcb9dfd17f4b3a4c535eff2fb47ca11ad6ef3bfd808845449f388247865b8945",
+      "sha256": "05cab8ed68491bc7ffd214e0752b32099dd50ed8a56babb3d78d98e5129a9f5e",
       "families": [
         "server_lifecycle_and_workers"
       ]
     },
     {
       "path": "server/src/services/rust-public-ingress-config.ts",
-      "sha256": "9331b3d2a5a51361ab4bc4ac0fcf99a9f7932ce02a880f37e7d9c742c1391d62",
+      "sha256": "9d83b8236d6398e580abb1e2ecfae3ea00c1561377373e2c0db2bc5c658f8b0b",
       "families": [
         "server_lifecycle_and_workers"
       ]
@@ -56299,7 +56299,7 @@
       "type": "worker_schedule_candidate",
       "family": "server_lifecycle_and_workers",
       "source": "server/src/services/rust-foundation-bridge.ts",
-      "line": 407,
+      "line": 366,
       "signature": "server/src/services/rust-foundation-bridge.ts|worker-schedule-candidate|setTimeout|() => finish(false)",
       "receiver": null,
       "method": "setTimeout",
@@ -56309,7 +56309,7 @@
       "type": "worker_schedule_candidate",
       "family": "server_lifecycle_and_workers",
       "source": "server/src/services/rust-foundation-bridge.ts",
-      "line": 1272,
+      "line": 1234,
       "signature": "server/src/services/rust-foundation-bridge.ts|worker-schedule-candidate|setTimeout|() => headerDeadline.abort()",
       "receiver": null,
       "method": "setTimeout",
@@ -58299,17 +58299,31 @@
     },
     {
       "path": "server/src/services/rust-foundation-bridge.ts",
+      "base_sha256": "fcb9dfd17f4b3a4c535eff2fb47ca11ad6ef3bfd808845449f388247865b8945",
+      "head_sha256": "05cab8ed68491bc7ffd214e0752b32099dd50ed8a56babb3d78d98e5129a9f5e",
       "change_kind": "modified_node_compatibility",
       "node_role": "transport_adapter",
-      "rust_authority": "native/crates/server-foundation/src/browser_liveness.rs",
-      "scope": "Require the Browser liveness capability at startup and forward compatibility requests to the native handler.",
-      "compatibility_boundary": "A startup receipt confirms Activity Create authority. The off-mode bridge forwards one signed request bound to the organization, action, request, and body and waits for the transaction outcome. Browser liveness uses the same Foundation process and forwards the verified actor on the private transport.",
-      "retirement_criterion": "Retire these private transport methods when all callers enter the corresponding native public routes.",
-      "reviewer": "/root/execution_slices",
-      "review_reference": "Independent Browser liveness source-stage acceptance on exact e4b5ec21d11f2ea4a2fac436876f2fd09c5b59db over edb2b315d599df2995d0b3a892ee08821eb1cac3.",
-      "review_status": "reviewed",
-      "base_sha256": "49372a1d2c9e0b9e295dd14336acebd32f45dd77dc2b627abef3915953d71559",
-      "head_sha256": "fcb9dfd17f4b3a4c535eff2fb47ca11ad6ef3bfd808845449f388247865b8945"
+      "rust_authority": "native/bins/rudder-server-foundation/src/main.rs starts Server Foundation; native/crates/server-foundation/src/public_ingress.rs owns its public ingress.",
+      "scope": "Delegate Foundation binary lookup to the adjacent ingress configuration helper with the original bridge URL and configured path.",
+      "compatibility_boundary": "The existing explicit path or installation target and executable checks apply in the original order. A packaged Server uses its installed native asset. Source modules can also use repository debug and release assets. Discovery receives the original bridge module URL.",
+      "retirement_criterion": "Retire this adapter lookup when the Node compatibility bridge no longer launches Server Foundation.",
+      "reviewer": "/root/automation_execution_review",
+      "review_reference": "Foundation binary resolution stage review b366fa45f1728b6dc60cda0bf22422b1dfb4fe5d over 5e054ac748688be026585abbfbdbfa6ff49de926",
+      "review_status": "reviewed"
+    },
+    {
+      "path": "server/src/services/rust-public-ingress-config.ts",
+      "base_sha256": "9331b3d2a5a51361ab4bc4ac0fcf99a9f7932ce02a880f37e7d9c742c1391d62",
+      "head_sha256": "9d83b8236d6398e580abb1e2ecfae3ea00c1561377373e2c0db2bc5c658f8b0b",
+      "change_kind": "modified_node_compatibility",
+      "node_role": "transport_adapter",
+      "rust_authority": "native/bins/rudder-server-foundation/src/main.rs starts Server Foundation; native/crates/server-foundation/src/public_ingress.rs owns its public ingress.",
+      "scope": "Host the existing Foundation binary path and executable checks for the launcher. The helper returns one accepted binary path or null.",
+      "compatibility_boundary": "The existing explicit path or installation target and executable checks apply in the original order. A packaged Server uses its installed native asset. Source modules can also use repository debug and release assets. Discovery receives the original bridge module URL.",
+      "retirement_criterion": "Retire this adapter lookup when the Node compatibility bridge no longer launches Server Foundation.",
+      "reviewer": "/root/automation_execution_review",
+      "review_reference": "Foundation binary resolution stage review b366fa45f1728b6dc60cda0bf22422b1dfb4fe5d over 5e054ac748688be026585abbfbdbfa6ff49de926",
+      "review_status": "reviewed"
     }
   ],
   "reviewed_legacy_fence_changes": [],
