@@ -14,7 +14,8 @@ it.each(["off", "required"] as const)("rotates a webhook secret through the %s p
   const fixture = await database();
   const db = fixture.db;
   let server: Awaited<ReturnType<typeof publicServer>> | undefined;
-  vi.stubEnv("RUDDER_SECRETS_MASTER_KEY", Buffer.alloc(32, 9).toString("base64"));
+  const encodedKey = Buffer.alloc(32, 9).toString("base64");
+  vi.stubEnv("RUDDER_SECRETS_MASTER_KEY", `${encodedKey.slice(0, 22)}\n\t${encodedKey.slice(22)}`);
   vi.stubEnv("RUDDER_API_URL", "https://startup.example.test");
   try {
     const { orgId, empty, userId, boardToken, agentToken } = await identities(db);
