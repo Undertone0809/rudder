@@ -1,7 +1,7 @@
 //! One Activity write contract shared by the public listener and signed adapter.
 use crate::{
     ActorEnvelopeVerificationError, AppState, DatabaseState,
-    member_directory_auth::MemberDirectoryNativeAuth,
+    member_directory_auth::SignedBoardCredential,
 };
 use actix_web::{HttpRequest, HttpResponse, http::StatusCode, web};
 use rudder_d1_persistence::{
@@ -21,21 +21,8 @@ pub(crate) const PRIVATE_BODY_LIMIT: usize = 80 * 1024 * 1024;
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct PrivateActivityCreate {
-    credential: BoardCredential,
+    credential: SignedBoardCredential,
     event: Option<Box<RawValue>>,
-}
-
-#[derive(Deserialize)]
-#[serde(
-    tag = "kind",
-    rename_all = "camelCase",
-    rename_all_fields = "camelCase",
-    deny_unknown_fields
-)]
-enum BoardCredential {
-    BearerKey { token_hash: String },
-    Session,
-    LocalImplicit,
 }
 
 pub(super) async fn private_create(
@@ -55,30 +42,8 @@ pub(super) async fn private_create(
     let Ok(command) = serde_json::from_slice::<PrivateActivityCreate>(&body) else {
         return error(StatusCode::BAD_REQUEST, "Invalid Activity request");
     };
-    let actor = envelope.actor();
-    let session_id = envelope.session_id();
-    let authorization = match &command.credential {
-        BoardCredential::BearerKey { token_hash }
-            if session_id.starts_with("board-key:")
-                && token_hash.len() == 64
-                && token_hash.bytes().all(|byte| byte.is_ascii_hexdigit()) =>
-        {
-            MemberDirectoryNativeAuth::Bearer {
-                actor,
-                session_id,
-                token_hash,
-            }
-        }
-        BoardCredential::Session => MemberDirectoryNativeAuth::SignedSession {
-            user_id: &actor.id,
-            session_id,
-        },
-        BoardCredential::LocalImplicit
-            if actor.id == "local-board" && session_id == "local-implicit" =>
-        {
-            MemberDirectoryNativeAuth::LocalImplicit
-        }
-        _ => return error(StatusCode::UNAUTHORIZED, "Unauthorized"),
+    let Some(authorization) = command.credential.authorize(&envelope) else {
+        return error(StatusCode::UNAUTHORIZED, "Unauthorized");
     };
     let input = match validate(command.event.as_deref()) {
         Ok(input) => input,

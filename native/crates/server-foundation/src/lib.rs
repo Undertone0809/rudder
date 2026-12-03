@@ -67,6 +67,7 @@ mod activity_create;
 mod activity_link_reads;
 mod activity_reads;
 mod approval_reads;
+mod approval_revision;
 mod automation_reads;
 pub mod browser_auth;
 mod cost_reads;
@@ -157,6 +158,7 @@ const PRIVATE_MUTATION_AUTHORITIES: &[&str] = &[
     "messenger_state",
     "calendar",
     "activity_create",
+    "approval_request_revision",
     "secrets",
     "agent_core",
     "run_workspace_ordinary_update",
@@ -2812,6 +2814,7 @@ async fn request_guard(
         // metadata sidecar. This bound is specific to the ordinary command.
         "/internal/run-workspace-ordinary-update" => 80 * 1024 * 1024,
         "/internal/agent-core" => 20 * 1024 * 1024,
+        approval_revision::PATH => approval_revision::PRIVATE_BODY_LIMIT,
         path if path
             .strip_prefix("/internal/orgs/")
             .and_then(|path| path.split_once('/'))
@@ -3073,6 +3076,13 @@ impl ServerRuntime {
                     web::resource("/internal/orgs/{org_id}/activity-create")
                         .app_data(web::PayloadConfig::new(activity_create::PRIVATE_BODY_LIMIT))
                         .route(web::post().to(activity_create::private_create)),
+                )
+                .service(
+                    web::resource(approval_revision::PATH)
+                        .app_data(web::PayloadConfig::new(
+                            approval_revision::PRIVATE_BODY_LIMIT,
+                        ))
+                        .route(web::post().to(approval_revision::request_revision)),
                 )
                 .route(
                     "/internal/orgs/{org_id}/approval-reads",

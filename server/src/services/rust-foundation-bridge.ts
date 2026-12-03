@@ -67,7 +67,7 @@ export type RustFoundationResponse = {
   body: Buffer;
 };
 
-export type RustActivityCreateCredential =
+export type RustBoardCredential =
   | { kind: "bearerKey"; tokenHash: string }
   | { kind: "session" }
   | { kind: "localImplicit" };
@@ -81,12 +81,18 @@ export interface RustFoundationBridge {
   issueMetadataRead?(actor: RustFoundationActor, orgId: string, input: IssueMetadataReadInput): Promise<RustFoundationResponse>;
   organizationCatalogRead?(actor: RustFoundationActor, orgId: string, input: OrganizationCatalogReadInput): Promise<RustFoundationResponse>;
   approvalRead?(actor: RustFoundationActor, orgId: string, input: ApprovalReadInput): Promise<RustFoundationResponse>;
+  requestApprovalRevision?(actor: RustFoundationActor, input: {
+    approvalId: string;
+    credential: RustBoardCredential;
+    decidedByUserId: string;
+    decisionNote?: string | null;
+  }): Promise<RustFoundationResponse>;
   requestRead?(actor: RustFoundationActor, orgId: string, input: RequestReadInput): Promise<RustFoundationResponse>;
   overviewRead?(actor: RustFoundationActor, orgId: string, input: OverviewReadInput): Promise<RustFoundationResponse>;
   runWorkspaceRead?(actor: RustFoundationActor, orgId: string, input: RunWorkspaceReadInput): Promise<RustFoundationResponse>;
   activityRead?(actor: RustFoundationActor, orgId: string, input: ActivityReadInput): Promise<RustFoundationResponse>;
   activityCreate?(actor: RustFoundationActor, orgId: string, input: {
-    credential: RustActivityCreateCredential;
+    credential: RustBoardCredential;
     event: unknown;
   }): Promise<RustFoundationResponse>;
   runWorkspaceOrdinaryUpdate?(actor: RustFoundationActor, input: Record<string, unknown>): Promise<RustFoundationResponse>;
@@ -546,6 +552,9 @@ export function createRustFoundationBridge(options: RustFoundationBridgeOptions)
       if (!Array.isArray(receipt.privateMutationAuthorities) || !receipt.privateMutationAuthorities.includes("activity_create")) {
         throw new RustFoundationBridgeError("startup_failed", "Rust Activity write authority was not confirmed");
       }
+      if (!receipt.privateMutationAuthorities.includes("approval_request_revision")) {
+        throw new RustFoundationBridgeError("startup_failed", "Rust Approval revision authority was not confirmed");
+      }
       baseUrl = `http://${boundAddr}`;
       if (options.publicIngress) {
         const publicAddr = receipt.publicIngress?.boundAddr;
@@ -713,6 +722,34 @@ export function createRustFoundationBridge(options: RustFoundationBridgeOptions)
   }
 
   return {
+    async requestApprovalRevision(actor, input) {
+      await ensureStarted();
+      if (!baseUrl) throw new RustFoundationBridgeError("request_failed", "Rust foundation bridge is not running");
+      const path = "/internal/approval-request-revision";
+      const method = "POST";
+      const body = Buffer.from(JSON.stringify(input));
+      const requestId = randomUUID();
+      const envelope = createRustActorEnvelope({
+        actor, organizationId: "approval-request-revision", method, path,
+        action: "approval.request_revision", body, secret: actorEnvelopeKey, requestId,
+      });
+      const response = await fetch(`${baseUrl}${path}`, {
+        method,
+        body: body as unknown as BodyInit,
+        headers: {
+          "content-type": "application/json",
+          "x-rudder-actor-envelope": JSON.stringify(envelope),
+          "x-rudder-request-id": requestId,
+        },
+        // Wait for the admitted transaction's outcome. A fetch deadline can
+        // mask a committed revision as a transport failure.
+      });
+      return {
+        status: response.status,
+        contentType: response.headers.get("content-type") ?? "application/json",
+        body: Buffer.from(await response.arrayBuffer()),
+      };
+    },
     mode,
     organizationBrandingMode,
     projectGoalSetMode,

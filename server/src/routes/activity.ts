@@ -2,15 +2,14 @@ import { heartbeatRuns, type Db } from "@rudderhq/db";
 import { eq } from "drizzle-orm";
 import { Router, type Request, type Response } from "express";
 import { z } from "zod";
-import { badRequest, HttpError, notFound, unauthorized } from "../errors.js";
+import { badRequest, HttpError, notFound } from "../errors.js";
 import { validate } from "../middleware/validate.js";
 import { sendActivityLinkRead } from "../services/activity-link-read-bridge.js";
 import { activityListReadInput, sendActivityRead } from "../services/activity-read-bridge.js";
-import { hashBearerToken } from "../services/board-auth.js";
 import { resolveHeartbeatRunIdReference } from "../services/heartbeat-run-reference.js";
 import { issueService } from "../services/index.js";
-import type { RustActivityCreateCredential, RustFoundationBridge } from "../services/rust-foundation-bridge.js";
-import { assertBoard, assertCompanyAccess, getAuthorizedOrgScope } from "./authz.js";
+import type { RustFoundationBridge } from "../services/rust-foundation-bridge.js";
+import { assertBoard, assertCompanyAccess, getAuthorizedOrgScope, signedBoardCredential } from "./authz.js";
 
 const USER_ACTIVITY_INCLUDES = new Set(["chat", "comments", "issues", "approvals", "activity"]);
 
@@ -23,22 +22,6 @@ const createActivitySchema = z.object({
   agentId: z.string().uuid().optional().nullable(),
   details: z.record(z.unknown()).optional().nullable(),
 });
-
-function activityCreateCredential(req: Request): RustActivityCreateCredential {
-  const actor = req.actor;
-  if (actor.source === "local_implicit" && actor.userId === "local-board" && actor.sessionId === "local-implicit") {
-    return { kind: "localImplicit" };
-  }
-  if (actor.source === "session" && actor.userId && actor.sessionId) return { kind: "session" };
-  if (actor.source === "board_key" && actor.userId && actor.keyId) {
-    const authorization = req.get("authorization");
-    if (authorization?.toLowerCase().startsWith("bearer ")) {
-      const token = authorization.slice("bearer ".length).trim();
-      if (token) return { kind: "bearerKey", tokenHash: hashBearerToken(token) };
-    }
-  }
-  throw unauthorized();
-}
 
 export function activityRoutes(db: Db, rustFoundationBridge?: RustFoundationBridge) {
   const router = Router();
@@ -160,7 +143,7 @@ export function activityRoutes(db: Db, rustFoundationBridge?: RustFoundationBrid
     const orgId = req.params.orgId as string;
     assertCompanyAccess(req, orgId);
     if (!rustFoundationBridge?.activityCreate) throw new HttpError(503, "Rust Activity writes are unavailable");
-    const credential = activityCreateCredential(req);
+    const credential = signedBoardCredential(req);
     let response;
     try {
       response = await rustFoundationBridge.activityCreate(req.actor, orgId, { credential, event: req.body });
