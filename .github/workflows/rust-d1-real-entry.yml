@@ -258,12 +258,13 @@ jobs:
             src/__tests__/approval-read-real-entry.test.ts \
             2>&1 | tee -a "$RUNNER_TEMP/rust-d1-real-entry.log"
 
-      - name: Verify Rust Overview and run workspace reads against legacy data
+      - name: Verify Rust overview, run workspace, and Library preview reads
         run: |
           set -o pipefail
           pnpm exec vitest run --root server --config vitest.config.ts \
             src/__tests__/overview-read-real-entry.test.ts \
             src/__tests__/run-workspace-read-real-entry.test.ts \
+            src/__tests__/workspace-file-preview-real-entry.test.ts \
             2>&1 | tee -a "$RUNNER_TEMP/rust-d1-real-entry.log"
 
       - name: Verify Rust issue metadata and organization catalog reads

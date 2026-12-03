@@ -48,6 +48,7 @@ mod request_reads;
 mod run_reads;
 mod runtime_bindings;
 mod secret_writes;
+pub(crate) mod workspace_file_preview;
 
 pub(crate) fn ensure_project_organization_workspace_root(org_id: &str) -> Result<String, ()> {
     agent_core::ensure_organization_workspace_root(org_id)
@@ -779,6 +780,11 @@ async fn proxy_request(
     }
     if assets::is_reserved_path(request.uri().path(), request.method()) {
         return assets::handle(state, request, payload).await;
+    }
+    if let Some(organization) =
+        workspace_file_preview::organization_path(request.uri().path(), request.method())
+    {
+        return workspace_file_preview::public(state, &request, organization).await;
     }
     if label_writes::is_reserved_path(request.uri().path(), request.method()) {
         return label_writes::handle(state, request, payload).await;

@@ -942,37 +942,6 @@ export function organizationWorkspaceBrowserService(
       };
     },
 
-    async resolveContentFile(orgId: string, filePath: string): Promise<{
-      normalizedPath: string;
-      originalFilename: string;
-      contentType: string;
-      resolvedPath: string;
-      byteSize: number;
-    }> {
-      const root = await resolveWorkspaceRoot(orgId);
-      const { resolvedRoot, resolvedTarget, normalizedPath } = resolveWithinRoot(root.rootPath, filePath);
-      if (!(await pathExistsAsDirectory(resolvedRoot))) {
-        throw notFound("The shared Library root is not available on this machine yet.");
-      }
-      const { canonicalRoot, canonicalTarget } = await resolveCanonicalPathWithinRoot(
-        resolvedRoot,
-        resolvedTarget,
-        "File not found inside the organization Library",
-      );
-      assertNoProtectedPathAlias(normalizedPath, canonicalRoot, canonicalTarget);
-      const entry = await statWorkspaceEntry(canonicalTarget);
-      if (!entry?.isFile()) {
-        throw notFound("File not found inside the organization Library");
-      }
-      return {
-        normalizedPath,
-        originalFilename: path.basename(resolvedTarget),
-        contentType: getWorkspaceFileContentType(normalizedPath || resolvedTarget) ?? "application/octet-stream",
-        resolvedPath: canonicalTarget,
-        byteSize: entry.size,
-      };
-    },
-
     async writeFile(
       orgId: string,
       filePath: string,

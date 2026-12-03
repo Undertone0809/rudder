@@ -2051,6 +2051,7 @@ fn health_readiness_capabilities_and_sigterm_are_observable() {
     assert_eq!(
         startup["readOnlyAuthorities"],
         serde_json::json!([
+            "workspace_file_preview",
             "workspace_backup_list",
             "workspace_backup_files_list",
             "workspace_backup_file_read",

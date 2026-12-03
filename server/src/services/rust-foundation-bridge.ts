@@ -40,6 +40,7 @@ import type { RunReadInput } from "./run-read-bridge.js";
 import { encodeRunWorkspaceOrdinaryUpdate } from "./run-workspace-ordinary-wire.js";
 import { requestRunWorkspaceRead, type RunWorkspaceReadInput } from "./run-workspace-read-bridge.js";
 import { requestRuntimeBinding, type RuntimeBindingInput } from "./runtime-binding-bridge.js";
+import { signedWorkspaceFilePreviewRequest, type WorkspaceFilePreviewRead } from "./workspace-file-preview-bridge.js";
 import {
   createFoundationChildEnvironment,
   type RustPublicIngressOptions,
@@ -151,6 +152,7 @@ export interface RustFoundationBridge {
   ): Promise<RustFoundationResponse>;
   memberDirectory(req: Request, orgId: string): Promise<RustFoundationResponse>;
   workspaceBackupList(req: Request, orgId: string): Promise<RustFoundationResponse>;
+  workspaceFilePreview?: WorkspaceFilePreviewRead;
   workspaceBackupRead?(
     req: Request,
     orgId: string,
@@ -201,6 +203,7 @@ type StartupReceipt = {
   publicListener?: unknown;
   productWriteAuthority?: unknown;
   privateMutationAuthorities?: unknown;
+  readOnlyAuthorities?: unknown;
   publicIngress?: { boundAddr?: unknown; publicListener?: unknown; localAccountLifecycle?: { authority?: unknown; protocolVersion?: unknown; routes?: unknown } };
 };
 
@@ -447,6 +450,7 @@ export function createRustFoundationBridge(options: RustFoundationBridgeOptions)
   let child: RustFoundationChild | null = null;
   let baseUrl: string | null = null;
   let publicIngressBaseUrl: string | null = null;
+  let workspaceFilePreviewAvailable = false;
   let lifecycleState: BridgeLifecycleState = "idle";
   let lifecycleTail: Promise<void> = Promise.resolve();
   let lastStderr = "";
@@ -547,6 +551,7 @@ export function createRustFoundationBridge(options: RustFoundationBridgeOptions)
         throw new RustFoundationBridgeError("startup_failed", "Rust Activity write authority was not confirmed");
       }
       baseUrl = `http://${boundAddr}`;
+      workspaceFilePreviewAvailable = Array.isArray(receipt.readOnlyAuthorities) && receipt.readOnlyAuthorities.includes("workspace_file_preview");
       if (options.publicIngress) {
         const publicAddr = receipt.publicIngress?.boundAddr;
         const expected = options.publicIngress.listenAddr;
@@ -617,6 +622,20 @@ export function createRustFoundationBridge(options: RustFoundationBridgeOptions)
     if (lifecycleState === "ready" && child && baseUrl && !childHasExited(child)) return;
     await start();
   });
+
+  async function fetchWorkspaceStream(url: string, init: RequestInit, signal?: AbortSignal) {
+    const headerDeadline = new AbortController();
+    const deadlineTimer = setTimeout(() => headerDeadline.abort(), workspaceBackupListTimeoutMs);
+    try {
+      return await fetch(url, {
+        ...init,
+        signal: signal ? AbortSignal.any([signal, headerDeadline.signal]) : headerDeadline.signal,
+      });
+    } finally {
+      // Bound the wait for response headers while leaving the stream tied to disconnects.
+      clearTimeout(deadlineTimer);
+    }
+  }
 
   async function requestAgentCore(
     actor: RustFoundationActor,
@@ -1222,6 +1241,14 @@ export function createRustFoundationBridge(options: RustFoundationBridgeOptions)
         body: Buffer.from(await response.arrayBuffer()),
       } satisfies RustFoundationResponse;
     },
+    async workspaceFilePreview(actor, orgId, method, input, signal) {
+      await ensureStarted();
+      if (!baseUrl || !workspaceFilePreviewAvailable) {
+        throw new RustFoundationBridgeError("request_failed", "Rust workspace file preview is unavailable");
+      }
+      const { path, ...init } = signedWorkspaceFilePreviewRequest(actor, orgId, method, input, actorEnvelopeKey);
+      return fetchWorkspaceStream(`${baseUrl}${path}`, init, signal);
+    },
     async workspaceBackupRead(req, orgId, input, signal) {
       await ensureStarted();
       if (!baseUrl) throw new RustFoundationBridgeError("request_failed", "Rust foundation bridge is not running");
@@ -1238,12 +1265,8 @@ export function createRustFoundationBridge(options: RustFoundationBridgeOptions)
         secret: actorEnvelopeKey,
         requestId,
       });
-      const headerDeadline = new AbortController();
-      const deadlineTimer = setTimeout(() => headerDeadline.abort(), workspaceBackupListTimeoutMs);
       try {
-        // Keep the response streaming. A large archive must not be buffered in
-        // Node, and disconnects must cancel its native producer.
-        return await fetch(`${baseUrl}${requestPath}`, {
+        return await fetchWorkspaceStream(`${baseUrl}${requestPath}`, {
           method: "POST",
           headers: {
             "content-type": "application/json",
@@ -1251,13 +1274,9 @@ export function createRustFoundationBridge(options: RustFoundationBridgeOptions)
             "x-rudder-request-id": requestId,
           },
           body: body as unknown as BodyInit,
-          signal: signal ? AbortSignal.any([signal, headerDeadline.signal]) : headerDeadline.signal,
-        });
+        }, signal);
       } catch (error) {
         throw new RustFoundationBridgeError("request_failed", "Rust workspace backup read request failed", { cause: error });
-      } finally {
-        // Bound header preparation, not the client's archive transfer speed.
-        clearTimeout(deadlineTimer);
       }
     },
     async workspaceBackupList(req, orgId) {

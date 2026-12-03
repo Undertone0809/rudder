@@ -31,6 +31,7 @@ rudder-opencode-native = { path = "../opencode-native" }
 rudder-organization-mutation-core = { path = "../organization-mutation-core" }
 rudder-project-goal-link-core = { path = "../project-goal-link-core" }
 rudder-run-evidence-core = { path = "../run-evidence-core" }
+rudder-workspace-manifest-core = { path = "../workspace-manifest-core" }
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 sha2 = "0.10"
@@ -40,7 +41,7 @@ sys-locale = "0.3.2"
 sqlx = { version = "0.8", default-features = false, features = ["postgres", "runtime-tokio-rustls"] }
 thiserror = "2.0"
 time = { version = "0.3", features = ["formatting", "local-offset", "parsing"] }
-tokio = { version = "1.47", features = ["fs", "macros", "rt-multi-thread", "signal", "sync", "time"] }
+tokio = { version = "1.47", features = ["fs", "io-util", "macros", "rt-multi-thread", "signal", "sync", "time"] }
 tokio-util = { version = "0.7", features = ["io"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter", "json"] }

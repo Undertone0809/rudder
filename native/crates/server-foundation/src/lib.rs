@@ -109,6 +109,7 @@ mod run_workspace_reads;
 pub use public_ingress::PublicIngressRuntime;
 mod workspace_backup_files;
 mod workspace_backup_reads;
+mod workspace_file_preview_content;
 pub use public_ingress_config::{
     NativeChatPublicRuntime, PublicIngressConfig, PublicIngressConfigError,
 };
@@ -187,6 +188,7 @@ const MAX_QUEUE_DEPTH: usize = 1024;
 const MAX_DATABASE_CONNECTIONS: u32 = 64;
 const MAX_WORKERS: usize = 32;
 const READ_ONLY_AUTHORITIES: &[&str] = &[
+    "workspace_file_preview",
     "workspace_backup_list",
     "workspace_backup_files_list",
     "workspace_backup_file_read",
@@ -3117,6 +3119,11 @@ impl ServerRuntime {
                 .route(
                     "/internal/orgs/{org_id}/workspace/backup-reads",
                     web::post().to(workspace_backup_reads::workspace_backup_reads),
+                )
+                .service(
+                    web::resource("/internal/orgs/{org_id}/workspace-file-content")
+                        .route(web::get().to(public_ingress::workspace_file_preview::private))
+                        .route(web::head().to(public_ingress::workspace_file_preview::private)),
                 )
                 .route(
                     "/internal/orgs/{org_id}/workspace/backups",
