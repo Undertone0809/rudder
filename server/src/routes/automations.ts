@@ -18,13 +18,14 @@ import {
 import { Router, type Request, type Response } from "express";
 import { forbidden, unauthorized } from "../errors.js";
 import { validate } from "../middleware/validate.js";
-import { hashBearerToken } from "../services/board-auth.js";
 import { sendAutomationRead } from "../services/automation-read-bridge.js";
+import type { RustAutomationWriteCredential } from "../services/automation-write-bridge.js";
+import { hashBearerToken } from "../services/board-auth.js";
 import { accessService, automationService, logActivity } from "../services/index.js";
-import type { RustAutomationDeleteCredential, RustFoundationBridge } from "../services/rust-foundation-bridge.js";
+import type { RustFoundationBridge, RustFoundationResponse } from "../services/rust-foundation-bridge.js";
 import { assertCompanyAccess, getActorInfo } from "./authz.js";
 
-function automationDeleteCredential(req: Request): RustAutomationDeleteCredential {
+function automationWriteCredential(req: Request): RustAutomationWriteCredential {
   const { actor } = req;
   switch (actor.source) {
     case "board_key":
@@ -47,6 +48,24 @@ function automationDeleteCredential(req: Request): RustAutomationDeleteCredentia
       break;
   }
   throw unauthorized();
+}
+
+async function sendAutomationWrite(res: Response, request: () => Promise<RustFoundationResponse> | undefined) {
+  let response: RustFoundationResponse | undefined;
+  try {
+    response = await request();
+  } catch {
+    // The private transport can fail before it has a response to relay.
+  }
+  if (!response) {
+    res.status(503).json({ error: "Rust Automation management is unavailable" });
+    return;
+  }
+  if (response.status === 204) {
+    res.status(204).end();
+    return;
+  }
+  res.status(response.status).set("content-type", response.contentType).send(response.body);
 }
 
 export function automationRoutes(db: Db, rustBridge?: RustFoundationBridge) {
@@ -163,33 +182,14 @@ export function automationRoutes(db: Db, rustBridge?: RustFoundationBridge) {
   }
 
   if (!nativeAutomationReads) {
-    const deleteAutomationResource = (resource: "automation" | "trigger") => async (req: Request, res: Response) => {
-      const credential = automationDeleteCredential(req);
-      if (!rustBridge?.automationDelete) {
-        res.status(503).json({ error: "Rust Automation management is unavailable" });
-        return;
-      }
-      const id = req.params.id as string;
-      const resourceId = resource === "trigger" ? { triggerId: id } : { automationId: id };
-      let response;
-      try {
-        response = await rustBridge.automationDelete(req.actor, {
-          ...resourceId,
-          credential,
-          runId: req.actor.runId,
-        });
-      } catch {
-        res.status(503).json({ error: "Rust Automation management is unavailable" });
-        return;
-      }
-      if (response.status === 204) {
-        res.status(204).end();
-        return;
-      }
-      res.status(response.status).set("content-type", response.contentType).send(response.body);
-    };
-    router.delete("/automations/:id", deleteAutomationResource("automation"));
-    router.delete("/automation-triggers/:id", deleteAutomationResource("trigger"));
+    router.delete("/automations/:id", async (req, res) => {
+      const credential = automationWriteCredential(req);
+      await sendAutomationWrite(res, () => rustBridge?.automationDelete?.(req.actor, {
+        automationId: req.params.id as string,
+        credential,
+        runId: req.actor.runId,
+      }));
+    });
   }
 
   if (!nativeAutomationReads) {
@@ -237,34 +237,24 @@ export function automationRoutes(db: Db, rustBridge?: RustFoundationBridge) {
 
   if (!nativeAutomationReads) {
     router.patch("/automation-triggers/:id", validate(updateAutomationTriggerSchema), async (req, res) => {
-      const trigger = await svc.getTrigger(req.params.id as string);
-      if (!trigger) {
-        res.status(404).json({ error: "Automation trigger not found" });
-        return;
-      }
-      const automation = await assertCanManageExistingAutomation(req, trigger.automationId);
-      if (!automation) {
-        res.status(404).json({ error: "Automation not found" });
-        return;
-      }
-      await assertBoardCanAssignTasks(req, automation.orgId);
-      const updated = await svc.updateTrigger(trigger.id, req.body, {
-        agentId: req.actor.type === "agent" ? req.actor.agentId : null,
-        userId: req.actor.type === "board" ? req.actor.userId ?? "board" : null,
-      });
-      const actor = getActorInfo(req);
-      await logActivity(db, {
-        orgId: automation.orgId,
-        actorType: actor.actorType,
-        actorId: actor.actorId,
-        agentId: actor.agentId,
-        runId: actor.runId,
-        action: "automation.trigger_updated",
-        entityType: "automation_trigger",
-        entityId: trigger.id,
-        details: { automationId: automation.id, kind: updated?.kind ?? trigger.kind },
-      });
-      res.json(updated);
+      const credential = automationWriteCredential(req);
+      await sendAutomationWrite(res, () => rustBridge?.automationTriggerUpdate?.(req.actor, {
+        triggerId: req.params.id as string,
+        credential,
+        runId: req.actor.runId,
+        patch: req.body,
+      }));
+    });
+  }
+
+  if (!nativeAutomationReads) {
+    router.delete("/automation-triggers/:id", async (req, res) => {
+      const credential = automationWriteCredential(req);
+      await sendAutomationWrite(res, () => rustBridge?.automationTriggerDelete?.(req.actor, {
+        triggerId: req.params.id as string,
+        credential,
+        runId: req.actor.runId,
+      }));
     });
   }
 

@@ -11,7 +11,7 @@ const org = "22222222-2222-4222-8222-222222222222";
 const agent = "11111111-1111-4111-8111-111111111111";
 const id = "33333333-3333-4333-8333-333333333333";
 const trigger = "44444444-4444-4444-8444-444444444444";
-const mocks = vi.hoisted(() => Object.fromEntries(["get", "getTrigger", "create", "update", "automationDelete", "createTrigger", "updateTrigger", "rotateTriggerSecret", "runAutomation", "firePublicTrigger", "audit", "canUser"].map((key) => [key, vi.fn()])));
+const mocks = vi.hoisted(() => Object.fromEntries(["get", "getTrigger", "create", "update", "automationDelete", "createTrigger", "automationTriggerUpdate", "automationTriggerDelete", "rotateTriggerSecret", "runAutomation", "firePublicTrigger", "audit", "canUser"].map((key) => [key, vi.fn()])));
 vi.mock("../services/index.js", () => ({ automationService: () => mocks, accessService: () => ({ canUser: mocks.canUser }), logActivity: (...args: unknown[]) => mocks.audit(...args) }));
 const writes = [
   { method: "post", path: `/api/orgs/${org}/automations`, body: { title: "Synthetic automation", assigneeAgentId: agent } },
@@ -25,7 +25,7 @@ const writes = [
 function app(selected: boolean) {
   const app = express(); app.use(express.json());
   app.use((req, _res, next) => { req.actor = { type: "board", source: "local_implicit", userId: "local-board", sessionId: "local-implicit" }; next(); });
-  app.use("/api", automationRoutes({} as never, { publicIngressEnabled: selected, automationDelete: mocks.automationDelete } as RustFoundationBridge));
+  app.use("/api", automationRoutes({} as never, { publicIngressEnabled: selected, automationDelete: mocks.automationDelete, automationTriggerUpdate: mocks.automationTriggerUpdate, automationTriggerDelete: mocks.automationTriggerDelete } as RustFoundationBridge));
   app.use(errorHandler); return app;
 }
 beforeEach(() => {
@@ -33,7 +33,13 @@ beforeEach(() => {
   mocks.getTrigger.mockResolvedValue({ id: trigger, orgId: org, automationId: id, kind: "webhook" });
   mocks.createTrigger.mockResolvedValue({ trigger: { id: trigger, kind: "api" }, secretMaterial: null });
   mocks.canUser.mockResolvedValue(true);
+  mocks.automationTriggerUpdate.mockResolvedValue({
+    status: 200,
+    contentType: "application/json",
+    body: Buffer.from(JSON.stringify({ id: trigger, enabled: false })),
+  });
   mocks.automationDelete.mockResolvedValue({ status: 204, contentType: "application/json", body: Buffer.alloc(0) });
+  mocks.automationTriggerDelete.mockResolvedValue({ status: 204, contentType: "application/json", body: Buffer.alloc(0) });
 });
 describe("Automation management authority at public native ingress", () => {
   it.each(writes)("omits $method $path before Node validation, lookup, effects and audit", async ({ method, path, body }) => {
@@ -43,6 +49,25 @@ describe("Automation management authority at public native ingress", () => {
   it.each(writes)("retains explicit unselected $method $path behavior", async ({ method, path, body }) => {
     const response = await request(app(false))[method](path).send(body);
     expect(response.status).toBe(method === "delete" ? 204 : path.endsWith("/triggers") || path.endsWith("/automations") ? 201 : 200);
+  });
+  it("only forwards the validated patch to Rust and fails closed on transport failure", async () => {
+    const server = app(false);
+    const url = `/api/automation-triggers/${trigger}`;
+    expect((await request(server).patch(url).send({ enabled: "invalid" })).status).toBe(400);
+    expect(mocks.automationTriggerUpdate).not.toHaveBeenCalled();
+
+    expect((await request(server).patch(url).send({ enabled: false, actorId: "forged" })).body)
+      .toEqual({ id: trigger, enabled: false });
+    expect(mocks.automationTriggerUpdate).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ type: "board", userId: "local-board" }),
+      { triggerId: trigger, credential: { kind: "localImplicit" }, runId: undefined, patch: { enabled: false } },
+    );
+
+    mocks.automationTriggerUpdate.mockRejectedValueOnce(new Error("foundation unavailable"));
+    expect((await request(server).patch(url).send({ enabled: true })).status).toBe(503);
+    for (const mock of Object.values(mocks).filter((mock) => mock !== mocks.automationTriggerUpdate)) {
+      expect(mock).not.toHaveBeenCalled();
+    }
   });
   it("leaves both Node execution entrypoints selected with their existing owner", async () => {
     const server = app(true);

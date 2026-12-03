@@ -70,7 +70,6 @@ const mockAutomationService = vi.hoisted(() => ({
   listRuns: vi.fn(),
   createTrigger: vi.fn(),
   getTrigger: vi.fn(),
-  updateTrigger: vi.fn(),
   rotateTriggerSecret: vi.fn(),
   runAutomation: vi.fn(),
   firePublicTrigger: vi.fn(),
@@ -220,24 +219,13 @@ describe("automation routes", () => {
     expect(mockAutomationService.createTrigger).not.toHaveBeenCalled();
   });
 
-  it("requires tasks:assign permission to update a trigger", async () => {
-    const app = await createApp({
-      type: "board",
-      userId: "board-user",
-      source: "session",
-      isInstanceAdmin: false,
-      orgIds: [orgId],
-    });
+  it("reports missing Rust trigger update authority without a Node lookup", async () => {
+    const app = await createApp({ type: "board", source: "local_implicit", userId: "local-board", sessionId: "local-implicit" });
+    const res = await request(app).patch(`/api/automation-triggers/${trigger.id}`).send({ enabled: true });
 
-    const res = await request(app)
-      .patch(`/api/automation-triggers/${trigger.id}`)
-      .send({
-        enabled: true,
-      });
-
-    expect(res.status).toBe(403);
-    expect(res.body.error).toContain("tasks:assign");
-    expect(mockAutomationService.updateTrigger).not.toHaveBeenCalled();
+    expect(res.status).toBe(503);
+    expect(mockAutomationService.getTrigger).not.toHaveBeenCalled();
+    expect(mockLogActivity).not.toHaveBeenCalled();
   });
 
   it("requires tasks:assign permission to manually run an automation", async () => {
@@ -259,17 +247,17 @@ describe("automation routes", () => {
   });
 
   it.each([
-    [`/api/automations/${automationId}`, { automationId }],
-    [`/api/automation-triggers/${trigger.id}`, { triggerId: trigger.id }],
-  ] as const)("forwards DELETE %s to Rust without Node lookup or audit", async (path, resourceId) => {
+    [`/api/automations/${automationId}`, "automationDelete", { automationId }],
+    [`/api/automation-triggers/${trigger.id}`, "automationTriggerDelete", { triggerId: trigger.id }],
+  ] as const)("forwards DELETE %s to Rust without Node lookup or audit", async (path, operation, target) => {
     const actor = { type: "board", userId: "board-user", source: "session", sessionId: "session-id", orgIds: [orgId] };
-    const automationDelete = vi.fn().mockResolvedValue({ status: 204, contentType: "application/json", body: Buffer.alloc(0) });
-    const app = await createApp(actor, { automationDelete } as never);
+    const remove = vi.fn().mockResolvedValue({ status: 204, contentType: "application/json", body: Buffer.alloc(0) });
+    const app = await createApp(actor, { [operation]: remove } as never);
     const res = await request(app).delete(path);
     expect(res.status).toBe(204);
     expect(res.text).toBe("");
-    expect(automationDelete).toHaveBeenCalledExactlyOnceWith(actor, {
-      ...resourceId, credential: { kind: "session" }, runId: undefined,
+    expect(remove).toHaveBeenCalledExactlyOnceWith(actor, {
+      ...target, credential: { kind: "session" }, runId: undefined,
     });
     expect(mockAutomationService.get).not.toHaveBeenCalled();
     expect(mockAutomationService.getTrigger).not.toHaveBeenCalled();

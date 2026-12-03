@@ -36,7 +36,6 @@ import type {
   CreateAutomationTrigger,
   RunAutomation,
   UpdateAutomation,
-  UpdateAutomationTrigger,
 } from "@rudderhq/shared";
 import { chatIssueProposalFromStructuredPayload } from "@rudderhq/shared";
 import { and, asc, desc, eq, inArray, isNotNull, isNull, lte, ne, sql } from "drizzle-orm";
@@ -1845,51 +1844,6 @@ export function automationService(db: Db, deps: AutomationServiceDeps = {}) {
         trigger: trigger as AutomationTrigger,
         secretMaterial,
       };
-    },
-
-    updateTrigger: async (id: string, patch: UpdateAutomationTrigger, actor: Actor): Promise<AutomationTrigger | null> => {
-      const existing = await getTriggerById(id);
-      if (!existing) return null;
-
-      let nextRunAt = existing.nextRunAt;
-      let cronExpression = existing.cronExpression;
-      let timezone = existing.timezone;
-
-      if (existing.kind === "schedule") {
-        if (patch.cronExpression !== undefined) {
-          if (patch.cronExpression == null) throw unprocessable("Scheduled triggers require cronExpression");
-          const error = validateCron(patch.cronExpression);
-          if (error) throw unprocessable(error);
-          cronExpression = patch.cronExpression;
-        }
-        if (patch.timezone !== undefined) {
-          if (patch.timezone == null) throw unprocessable("Scheduled triggers require timezone");
-          assertTimeZone(patch.timezone);
-          timezone = patch.timezone;
-        }
-        if (cronExpression && timezone) {
-          nextRunAt = nextCronTickInTimeZone(cronExpression, timezone, new Date());
-        }
-      }
-
-      const [updated] = await db
-        .update(automationTriggers)
-        .set({
-          label: patch.label === undefined ? existing.label : patch.label,
-          enabled: patch.enabled ?? existing.enabled,
-          cronExpression,
-          timezone,
-          nextRunAt,
-          signingMode: patch.signingMode === undefined ? existing.signingMode : patch.signingMode,
-          replayWindowSec: patch.replayWindowSec === undefined ? existing.replayWindowSec : patch.replayWindowSec,
-          updatedByAgentId: actor.agentId ?? null,
-          updatedByUserId: actor.userId ?? null,
-          updatedAt: new Date(),
-        })
-        .where(eq(automationTriggers.id, id))
-        .returning();
-
-      return (updated as AutomationTrigger | undefined) ?? null;
     },
 
     rotateTriggerSecret: async (

@@ -11,24 +11,25 @@ use rudder_d1_persistence::automation_management::{
     Actor, Command, Error, Operation, execute, normalize_input,
 };
 use serde::Deserialize;
-use serde_json::{Value, json};
+use serde_json::{Value, json, value::RawValue};
 use uuid::Uuid;
 
 pub(crate) const PRIVATE_DELETE_PATH: &str = "/internal/automation-delete";
-pub(crate) const PRIVATE_TRIGGER_DELETE_PATH: &str = "/internal/automation-trigger-delete";
 const DELETE_SCOPE: &str = "automation-delete";
 const DELETE_ACTION: &str = "automation.delete";
-
-enum DeleteTarget {
-    Automation,
-    Trigger,
-}
+pub(crate) const PRIVATE_TRIGGER_DELETE_PATH: &str = "/internal/automation-trigger-delete";
+const TRIGGER_DELETE_SCOPE: &str = "automation-trigger-delete";
+const TRIGGER_DELETE_ACTION: &str = "automation.trigger.delete";
+pub(crate) const PRIVATE_TRIGGER_UPDATE_PATH: &str = "/internal/automation-trigger-update";
+pub(crate) const PRIVATE_TRIGGER_UPDATE_BODY_LIMIT: usize = 11 * 1024 * 1024;
+const TRIGGER_UPDATE_SCOPE: &str = "automation-trigger-update";
+const TRIGGER_UPDATE_ACTION: &str = "automation.trigger_update";
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct DeleteRequest {
     automation_id: String,
-    credential: DeleteCredential,
+    credential: AutomationWriteCredential,
     run_id: Option<String>,
 }
 
@@ -36,8 +37,17 @@ struct DeleteRequest {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct TriggerDeleteRequest {
     trigger_id: String,
-    credential: DeleteCredential,
+    credential: AutomationWriteCredential,
     run_id: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct TriggerUpdateRequest {
+    trigger_id: String,
+    credential: AutomationWriteCredential,
+    run_id: Option<String>,
+    patch: Box<RawValue>,
 }
 
 #[derive(Deserialize)]
@@ -47,7 +57,7 @@ struct TriggerDeleteRequest {
     rename_all_fields = "camelCase",
     deny_unknown_fields
 )]
-enum DeleteCredential {
+enum AutomationWriteCredential {
     BearerKey {
         token_hash: String,
     },
@@ -60,12 +70,18 @@ enum DeleteCredential {
     LocalImplicit,
 }
 
+enum PrivateWrite {
+    Delete,
+    TriggerDelete,
+    TriggerUpdate,
+}
+
 pub(crate) async fn private_delete(
     state: web::Data<AppState>,
     request: HttpRequest,
     body: web::Bytes,
 ) -> HttpResponse {
-    delete_from_private_ingress(state, request, body, DeleteTarget::Automation).await
+    private_write(state, request, body, PrivateWrite::Delete).await
 }
 
 pub(crate) async fn private_trigger_delete(
@@ -73,23 +89,36 @@ pub(crate) async fn private_trigger_delete(
     request: HttpRequest,
     body: web::Bytes,
 ) -> HttpResponse {
-    delete_from_private_ingress(state, request, body, DeleteTarget::Trigger).await
+    private_write(state, request, body, PrivateWrite::TriggerDelete).await
+}
+
+pub(crate) async fn private_trigger_update(
+    state: web::Data<AppState>,
+    request: HttpRequest,
+    body: web::Bytes,
+) -> HttpResponse {
+    private_write(state, request, body, PrivateWrite::TriggerUpdate).await
 }
 
 /// The adapter sends current, signed authentication evidence only. Automation
 /// ownership and assignment are both determined under the existing row lock.
-async fn delete_from_private_ingress(
+async fn private_write(
     state: web::Data<AppState>,
     request: HttpRequest,
     body: web::Bytes,
-    target: DeleteTarget,
+    write: PrivateWrite,
 ) -> HttpResponse {
-    let (scope, action, operation) = match target {
-        DeleteTarget::Automation => (DELETE_SCOPE, DELETE_ACTION, Operation::Delete),
-        DeleteTarget::Trigger => (
-            "automation-trigger-delete",
-            "automation.trigger.delete",
+    let (scope, action, operation) = match write {
+        PrivateWrite::Delete => (DELETE_SCOPE, DELETE_ACTION, Operation::Delete),
+        PrivateWrite::TriggerDelete => (
+            TRIGGER_DELETE_SCOPE,
+            TRIGGER_DELETE_ACTION,
             Operation::TriggerDelete,
+        ),
+        PrivateWrite::TriggerUpdate => (
+            TRIGGER_UPDATE_SCOPE,
+            TRIGGER_UPDATE_ACTION,
+            Operation::TriggerUpdate,
         ),
     };
     let envelope = match state.verify_actor_envelope(&request, scope, action, None, &body) {
@@ -97,25 +126,36 @@ async fn delete_from_private_ingress(
         Err(ActorEnvelopeVerificationError::Invalid) => return error(401, "Unauthorized"),
         Err(ActorEnvelopeVerificationError::Unconfigured) => return unavailable(),
     };
-    let (id, credential, run_id) = match target {
-        DeleteTarget::Automation => {
+    let (id, credential, run_id, patch) = match write {
+        PrivateWrite::Delete => {
             let Ok(input) = serde_json::from_slice::<DeleteRequest>(&body) else {
                 return error(400, "Invalid Automation deletion request");
             };
-            (input.automation_id, input.credential, input.run_id)
+            (input.automation_id, input.credential, input.run_id, None)
         }
-        DeleteTarget::Trigger => {
+        PrivateWrite::TriggerDelete => {
             let Ok(input) = serde_json::from_slice::<TriggerDeleteRequest>(&body) else {
                 return error(400, "Invalid Automation trigger deletion request");
             };
-            (input.trigger_id, input.credential, input.run_id)
+            (input.trigger_id, input.credential, input.run_id, None)
+        }
+        PrivateWrite::TriggerUpdate => {
+            let Ok(input) = serde_json::from_slice::<TriggerUpdateRequest>(&body) else {
+                return error(400, "Invalid Automation trigger update request");
+            };
+            (
+                input.trigger_id,
+                input.credential,
+                input.run_id,
+                Some(input.patch),
+            )
         }
     };
     let actor = envelope.actor();
     let session_id = envelope.session_id();
     let jwt_identity;
     let authorization = match &credential {
-        DeleteCredential::BearerKey { token_hash }
+        AutomationWriteCredential::BearerKey { token_hash }
             if token_hash.len() == 64
                 && token_hash.bytes().all(|byte| byte.is_ascii_hexdigit()) =>
         {
@@ -125,13 +165,13 @@ async fn delete_from_private_ingress(
                 token_hash,
             }
         }
-        DeleteCredential::Session if actor.kind == "user" => {
+        AutomationWriteCredential::Session if actor.kind == "user" => {
             MemberDirectoryNativeAuth::SignedSession {
                 user_id: &actor.id,
                 session_id,
             }
         }
-        DeleteCredential::AgentJwt {
+        AutomationWriteCredential::AgentJwt {
             org_id,
             adapter_type,
             expires_at,
@@ -151,7 +191,7 @@ async fn delete_from_private_ingress(
                 identity: &jwt_identity,
             }
         }
-        DeleteCredential::LocalImplicit
+        AutomationWriteCredential::LocalImplicit
             if actor.kind == "user"
                 && actor.id == "local-board"
                 && session_id == "local-implicit" =>
@@ -164,6 +204,16 @@ async fn delete_from_private_ingress(
         return error(500, "Internal server error");
     };
     let id = id.to_string();
+    let input = match patch {
+        Some(patch) => {
+            let Ok(input) = rudder_d1_persistence::agent_core::parse_public_json_value(patch.get())
+            else {
+                return error(400, "Invalid request body");
+            };
+            input
+        }
+        None => Value::Null,
+    };
     let _permit = match state.admission.acquire().await {
         Ok(permit) => permit,
         Err(_) => return state.json_error(StatusCode::SERVICE_UNAVAILABLE, "request_queue_full"),
@@ -184,7 +234,7 @@ async fn delete_from_private_ingress(
             operation,
             organization_id: None,
             id: Some(&id),
-            input: &Value::Null,
+            input: &input,
             api_url: "",
         },
     )

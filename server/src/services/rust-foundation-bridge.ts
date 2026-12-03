@@ -1,4 +1,4 @@
-import { resolveRudderNativeTarget } from "@rudderhq/shared";
+import { resolveRudderNativeTarget, type DeploymentMode } from "@rudderhq/shared";
 import type { Request } from "express";
 import { spawn, type ChildProcessByStdio } from "node:child_process";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
@@ -27,6 +27,7 @@ import { requestActivityLinkRead, type ActivityLinkReadInput } from "./activity-
 import { requestActivityRead, type ActivityReadInput } from "./activity-read-bridge.js";
 import { requestApprovalRead, type ApprovalReadInput } from "./approval-read-bridge.js";
 import { requestAutomationRead, type AutomationReadInput } from "./automation-read-bridge.js";
+import { assertAutomationWriteAuthorities, createAutomationWriteBridge, type AutomationWriteBridge } from "./automation-write-bridge.js";
 import { requestCostRead, type CostReadInput } from "./cost-read-bridge.js";
 import { requestIssueMetadataRead, type IssueMetadataReadInput } from "./issue-metadata-read-bridge.js";
 import type { LiveRunReadInput } from "./live-run-read-bridge.js";
@@ -72,20 +73,12 @@ export type RustActivityCreateCredential =
   | { kind: "session" }
   | { kind: "localImplicit" };
 
-export type RustAutomationDeleteCredential = RustActivityCreateCredential
-  | { kind: "agentJwt"; orgId: string; adapterType: string; expiresAt: number };
-
-type RustAutomationDeleteInput = ({ automationId: string } | { triggerId: string }) & {
-  credential: RustAutomationDeleteCredential;
-  runId?: string;
-};
-
-export interface RustFoundationBridge {
+export interface RustFoundationBridge extends AutomationWriteBridge {
+  browserLiveness?(actor: RustFoundationActor, deploymentMode: DeploymentMode): Promise<RustFoundationResponse>;
   runtimeBinding?(actor: RustFoundationActor, orgId: string, input: RuntimeBindingInput): Promise<RustFoundationResponse>;
   nativeChatTranscript?(actor: RustFoundationActor, orgId: string, input: NativeChatTranscriptInput): Promise<RustFoundationResponse>;
   nativeChatMessages?(actor: RustFoundationActor, orgId: string, input: NativeChatMessageReaderInput): Promise<RustFoundationResponse>;
   automationRead?(actor: RustFoundationActor, orgId: string, input: AutomationReadInput): Promise<RustFoundationResponse>;
-  automationDelete?(actor: RustFoundationActor, input: RustAutomationDeleteInput): Promise<RustFoundationResponse>;
   activityLinkRead?(actor: RustFoundationActor, orgId: string, input: ActivityLinkReadInput): Promise<RustFoundationResponse>;
   issueMetadataRead?(actor: RustFoundationActor, orgId: string, input: IssueMetadataReadInput): Promise<RustFoundationResponse>;
   organizationCatalogRead?(actor: RustFoundationActor, orgId: string, input: OrganizationCatalogReadInput): Promise<RustFoundationResponse>;
@@ -210,6 +203,7 @@ type StartupReceipt = {
   publicListener?: unknown;
   productWriteAuthority?: unknown;
   privateMutationAuthorities?: unknown;
+  readOnlyAuthorities?: unknown;
   publicIngress?: { boundAddr?: unknown; publicListener?: unknown; localAccountLifecycle?: { authority?: unknown; protocolVersion?: unknown; routes?: unknown } };
 };
 
@@ -455,8 +449,8 @@ export function createRustFoundationBridge(options: RustFoundationBridgeOptions)
   const requiresStartup = true;
   let child: RustFoundationChild | null = null;
   let baseUrl: string | null = null;
+  let privateMutationAuthorities: readonly string[] = [];
   let publicIngressBaseUrl: string | null = null;
-  let supportsAutomationTriggerDelete = false;
   let lifecycleState: BridgeLifecycleState = "idle";
   let lifecycleTail: Promise<void> = Promise.resolve();
   let lastStderr = "";
@@ -556,10 +550,11 @@ export function createRustFoundationBridge(options: RustFoundationBridgeOptions)
       if (!Array.isArray(receipt.privateMutationAuthorities) || !receipt.privateMutationAuthorities.includes("activity_create")) {
         throw new RustFoundationBridgeError("startup_failed", "Rust Activity write authority was not confirmed");
       }
-      if (!options.publicIngress && !receipt.privateMutationAuthorities.includes("automation_delete")) {
-        throw new RustFoundationBridgeError("startup_failed", "Rust Automation deletion authority was not confirmed");
+      if (!Array.isArray(receipt.readOnlyAuthorities) || !receipt.readOnlyAuthorities.includes("browser_liveness")) {
+        throw new RustFoundationBridgeError("startup_failed", "Rust Browser liveness authority was not confirmed");
       }
-      supportsAutomationTriggerDelete = receipt.privateMutationAuthorities.includes("automation_trigger_delete");
+      if (!options.publicIngress) assertAutomationWriteAuthorities(receipt.privateMutationAuthorities);
+      privateMutationAuthorities = receipt.privateMutationAuthorities;
       baseUrl = `http://${boundAddr}`;
       if (options.publicIngress) {
         const publicAddr = receipt.publicIngress?.boundAddr;
@@ -755,6 +750,31 @@ export function createRustFoundationBridge(options: RustFoundationBridgeOptions)
       throw new RustFoundationBridgeError("not_ready", "Rust public ingress did not become ready");
     },
     start: ensureStarted,
+    async browserLiveness(actor, deploymentMode) {
+      await ensureStarted();
+      if (!baseUrl) throw new RustFoundationBridgeError("request_failed", "Rust foundation bridge is not running");
+      const path = "/internal/browser/liveness";
+      const method = "POST";
+      const requestId = randomUUID();
+      let credential: { kind: "agentJwt"; orgId: string; runId: string | null; adapterType: string | null; expiresAt: number }
+        | { kind: "agentKey" | "other" } = { kind: "other" };
+      if (actor.type === "agent" && actor.orgId && actor.agentId) {
+        if (actor.source === "agent_key") credential = { kind: "agentKey" };
+        if (actor.source === "agent_jwt" && actor.credentialExpiresAt !== undefined) {
+          credential = { kind: "agentJwt", orgId: actor.orgId, runId: actor.runId ?? null,
+            adapterType: actor.adapterType ?? null, expiresAt: actor.credentialExpiresAt };
+        }
+      }
+      const body = Buffer.from(JSON.stringify({ deploymentMode, credential }), "utf8");
+      const envelope = createRustActorEnvelope({ actor, organizationId: "browser-liveness", method, path,
+        action: "browser.liveness", body, secret: actorEnvelopeKey, requestId, allowAnonymous: true });
+      const response = await fetch(`${baseUrl}${path}`, {
+        method, body: body as unknown as BodyInit, signal: AbortSignal.timeout(requestTimeoutMs),
+        headers: { "content-type": "application/json", "x-rudder-actor-envelope": JSON.stringify(envelope), "x-rudder-request-id": requestId },
+      });
+      return { status: response.status, contentType: response.headers.get("content-type") ?? "application/json",
+        body: Buffer.from(await response.arrayBuffer()) };
+    },
     async runtimeBinding(actor, orgId, input) {
       await ensureStarted();
       if (!baseUrl) throw new RustFoundationBridgeError("request_failed", "Rust foundation bridge is not running");
@@ -775,28 +795,7 @@ export function createRustFoundationBridge(options: RustFoundationBridgeOptions)
       if (!baseUrl) throw new RustFoundationBridgeError("request_failed", "Rust foundation bridge is not running");
       return requestAutomationRead(baseUrl, actorEnvelopeKey, requestTimeoutMs, actor, orgId, input);
     },
-    async automationDelete(actor, input) {
-      await ensureStarted();
-      if (!baseUrl) throw new RustFoundationBridgeError("request_failed", "Rust foundation bridge is not running");
-      const triggerDelete = "triggerId" in input;
-      if (triggerDelete && !supportsAutomationTriggerDelete) {
-        throw new RustFoundationBridgeError("request_failed", "Rust Automation trigger deletion authority was not confirmed");
-      }
-      const scope = triggerDelete ? "automation-trigger-delete" : "automation-delete";
-      const requestPath = `/internal/${scope}`;
-      const body = Buffer.from(JSON.stringify(input), "utf8");
-      const requestId = randomUUID();
-      const envelope = createRustActorEnvelope({ actor, organizationId: scope, method: "POST", path: requestPath,
-        action: triggerDelete ? "automation.trigger.delete" : "automation.delete", body, secret: actorEnvelopeKey, requestId });
-      const response = await fetch(`${baseUrl}${requestPath}`, {
-        method: "POST",
-        body: body as unknown as BodyInit,
-        headers: { "content-type": "application/json", "x-rudder-actor-envelope": JSON.stringify(envelope), "x-rudder-request-id": requestId },
-        // An admitted deletion may commit while the reply is pending.
-      });
-      return { status: response.status, contentType: response.headers.get("content-type") ?? "application/json",
-        body: Buffer.from(await response.arrayBuffer()) };
-    },
+    ...createAutomationWriteBridge({ ensureStarted, getBaseUrl: () => baseUrl, getAuthorities: () => privateMutationAuthorities, actorEnvelopeKey }),
     async activityLinkRead(actor, orgId, input) {
       await ensureStarted();
       if (!baseUrl) throw new RustFoundationBridgeError("request_failed", "Rust foundation bridge is not running");
