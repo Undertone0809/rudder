@@ -6931,7 +6931,7 @@
     },
     {
       "path": "server/src/services/rust-actor-envelope.ts",
-      "sha256": "3040529e8d469d248321a43f203307e76444f13d97818124d90c7ec862a22da3",
+      "sha256": "5d6f29e79d983d1d3396e91526a3b39d43a47c91d5aee47b323ab304eba66599",
       "families": [
         "server_lifecycle_and_workers"
       ]
@@ -6945,7 +6945,7 @@
     },
     {
       "path": "server/src/services/rust-foundation-bridge.ts",
-      "sha256": "8bb5bb222144e750fb0a770b4e241c0613b0afd1794f91cd16ff534b6f807ca0",
+      "sha256": "1c8a751f3a54bd9ade37abeda566bc254843a279896be040ff69b60bf26a0d09",
       "families": [
         "server_lifecycle_and_workers"
       ]
@@ -7005,7 +7005,7 @@
     },
     {
       "path": "server/src/services/workspace-backup-read-bridge.ts",
-      "sha256": "8c09a2432d4818d4cd68feb6c7ed7a591ec968b8ed2ebeb81144100f7db41162",
+      "sha256": "7d47bf340e303cef0aa1490d37339589d07abab16f55222292ed276e73b95f4d",
       "families": [
         "server_lifecycle_and_workers"
       ]
@@ -56299,22 +56299,22 @@
     {
       "type": "worker_schedule_candidate",
       "family": "server_lifecycle_and_workers",
-      "source": "server/src/services/rust-actor-envelope.ts",
-      "line": 159,
-      "signature": "server/src/services/rust-actor-envelope.ts|worker-schedule-candidate|setTimeout|() => headerDeadline.abort()",
+      "source": "server/src/services/rust-foundation-bridge.ts",
+      "line": 332,
+      "signature": "server/src/services/rust-foundation-bridge.ts|worker-schedule-candidate|setTimeout|() => finish(false)",
       "receiver": null,
       "method": "setTimeout",
-      "expression": "() => headerDeadline.abort()"
+      "expression": "() => finish(false)"
     },
     {
       "type": "worker_schedule_candidate",
       "family": "server_lifecycle_and_workers",
       "source": "server/src/services/rust-foundation-bridge.ts",
-      "line": 423,
-      "signature": "server/src/services/rust-foundation-bridge.ts|worker-schedule-candidate|setTimeout|() => finish(false)",
+      "line": 577,
+      "signature": "server/src/services/rust-foundation-bridge.ts|worker-schedule-candidate|setTimeout|() => headerDeadline.abort()",
       "receiver": null,
       "method": "setTimeout",
-      "expression": "() => finish(false)"
+      "expression": "() => headerDeadline.abort()"
     },
     {
       "type": "database_call_candidate",

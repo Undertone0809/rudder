@@ -1,7 +1,7 @@
 import { resolveRudderNativeTarget } from "@rudderhq/shared";
 import type { Request } from "express";
 import { spawn, type ChildProcessByStdio } from "node:child_process";
-import { createHash, randomBytes, randomUUID } from "node:crypto";
+import { randomBytes, randomUUID } from "node:crypto";
 import { accessSync, existsSync, constants as fsConstants, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
@@ -11,7 +11,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { resolveRustAgentInstructionsHost, type RustAgentCreateCommand } from "./agent-create-bridge.js";
 import { requestIssueCheckout } from "./issue-checkout-rust-bridge.js";
-import { createRustActorEnvelope, requestSignedStream, type RustFoundationActor } from "./rust-actor-envelope.js";
+import { createRustActorEnvelope, type RustFoundationActor } from "./rust-actor-envelope.js";
 import { RustFoundationBridgeError } from "./rust-foundation-bridge-error.js";
 export { buildRustAgentCreateCommand, type RustAgentCreateCommand, type RustAgentCreateInput, type RustAgentCreateInstructionsBundle, type RustAgentCreateIntelligenceDefaults, type RustAgentCreateNodeOwned } from "./agent-create-bridge.js";
 export type { CostReadInput, CostReadOperation } from "./cost-read-bridge.js";
@@ -40,6 +40,7 @@ import type { RunReadInput } from "./run-read-bridge.js";
 import { encodeRunWorkspaceOrdinaryUpdate } from "./run-workspace-ordinary-wire.js";
 import { requestRunWorkspaceRead, type RunWorkspaceReadInput } from "./run-workspace-read-bridge.js";
 import { requestRuntimeBinding, type RuntimeBindingInput } from "./runtime-binding-bridge.js";
+import { readWorkspaceBackupListResponse } from "./workspace-backup-read-bridge.js";
 import {
   createFoundationChildEnvironment,
   type RustIssueAssetStorage,
@@ -227,7 +228,6 @@ type BridgeLifecycleState = "idle" | "starting" | "ready" | "closing";
 
 const ACTOR_ENVELOPE_ACTION = "organization.members.directory.read";
 const WORKSPACE_BACKUP_LIST_ACTION = "organization.workspace.backups.list";
-const WORKSPACE_BACKUP_LIST_STREAM_CONTENT_TYPE = "application/x-rudder-workspace-backup-list+ndjson";
 const ORGANIZATION_BRANDING_ACTION = "organization.branding.update";
 const ORGANIZATION_RESOURCE_ACTION = "organization.resource.mutate";
 const PROJECT_GOAL_SET_ACTION = "project.goal_set.replace";
@@ -241,97 +241,6 @@ const DEFAULT_STREAM_HEADER_TIMEOUT_MS = 30_000;
 function debugBridge(message: string) {
   if (process.env.RUDDER_RUST_BRIDGE_DEBUG === "true") {
     process.stderr.write(`[rudder-rust-bridge] ${message}\n`);
-  }
-}
-
-async function readWorkspaceBackupListResponse(response: Response): Promise<RustFoundationResponse> {
-  const contentType = response.headers.get("content-type") ?? "application/json";
-  if (response.status !== 200) {
-    return {
-      status: response.status,
-      contentType,
-      body: Buffer.from(await response.arrayBuffer()),
-    };
-  }
-
-  const mediaType = contentType.split(";", 1)[0]?.trim().toLowerCase();
-  if (mediaType !== WORKSPACE_BACKUP_LIST_STREAM_CONTENT_TYPE) {
-    throw new Error("Rust workspace backup list response used an unexpected content type");
-  }
-  const reader = response.body?.getReader();
-  if (!reader) throw new Error("Rust workspace backup list stream has no body");
-
-  const decoder = new TextDecoder("utf-8", { fatal: true });
-  const lineParts: string[] = [];
-  const backups: Record<string, unknown>[] = [];
-  const digest = createHash("sha256");
-  let ended = false;
-
-  const acceptLine = (line: string) => {
-    if (line.length === 0 || ended) throw new Error("Rust workspace backup list stream has an invalid frame sequence");
-    const frame = JSON.parse(line) as unknown;
-    if (!frame || typeof frame !== "object" || Array.isArray(frame)) {
-      throw new Error("Rust workspace backup list stream frame is not an object");
-    }
-    const record = frame as Record<string, unknown>;
-    if (record.type === "backup") {
-      if (Object.keys(record).length !== 2
-        || !("backup" in record)
-        || !record.backup
-        || typeof record.backup !== "object"
-        || Array.isArray(record.backup)) {
-        throw new Error("Rust workspace backup list stream contains an invalid backup frame");
-      }
-      digest.update(`${line}\n`, "utf8");
-      backups.push(record.backup as Record<string, unknown>);
-      return;
-    }
-    if (record.type === "end") {
-      if (Object.keys(record).length !== 3
-        || typeof record.count !== "number"
-        || !Number.isSafeInteger(record.count)
-        || record.count !== backups.length
-        || typeof record.sha256 !== "string"
-        || !/^[a-f0-9]{64}$/.test(record.sha256)
-        || digest.digest("hex") !== record.sha256) {
-        throw new Error("Rust workspace backup list stream terminal integrity check failed");
-      }
-      ended = true;
-      return;
-    }
-    throw new Error("Rust workspace backup list stream contains an unknown frame");
-  };
-
-  const acceptText = (text: string) => {
-    let start = 0;
-    for (let index = 0; index < text.length; index += 1) {
-      if (text.charCodeAt(index) !== 10) continue;
-      lineParts.push(text.slice(start, index));
-      acceptLine(lineParts.join(""));
-      lineParts.length = 0;
-      start = index + 1;
-    }
-    if (start < text.length) lineParts.push(text.slice(start));
-  };
-
-  try {
-    while (true) {
-      const { value, done } = await reader.read();
-      if (done) break;
-      acceptText(decoder.decode(value, { stream: true }));
-    }
-    acceptText(decoder.decode());
-    if (lineParts.length > 0 || !ended) {
-      throw new Error("Rust workspace backup list stream ended before its complete terminal frame");
-    }
-    return {
-      status: response.status,
-      contentType: "application/json",
-      body: Buffer.from(JSON.stringify({ backups }), "utf8"),
-    };
-  } catch (error) {
-    await reader.cancel(error).catch(() => undefined);
-    throw error;
   }
 }
 
@@ -640,6 +549,50 @@ export function createRustFoundationBridge(options: RustFoundationBridgeOptions)
     if (lifecycleState === "ready" && child && baseUrl && !childHasExited(child)) return;
     await start();
   });
+
+  async function requestSignedStream(input: {
+    actor: RustFoundationActor;
+    organizationId: string;
+    path: string;
+    action: string;
+    payload: object;
+    timeoutMs: number;
+    signal?: AbortSignal;
+    errorMessage: string;
+  }): Promise<Response> {
+    if (!baseUrl) throw new RustFoundationBridgeError("request_failed", "Rust foundation bridge is not running");
+    const body = Buffer.from(JSON.stringify(input.payload), "utf8");
+    const requestId = randomUUID();
+    const envelope = createRustActorEnvelope({
+      actor: input.actor,
+      organizationId: input.organizationId,
+      method: "POST",
+      path: input.path,
+      action: input.action,
+      body,
+      secret: actorEnvelopeKey,
+      requestId,
+    });
+    const headerDeadline = new AbortController();
+    const deadlineTimer = setTimeout(() => headerDeadline.abort(), input.timeoutMs);
+    try {
+      return await fetch(`${baseUrl}${input.path}`, {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          "x-rudder-actor-envelope": JSON.stringify(envelope),
+          "x-rudder-request-id": requestId,
+        },
+        body: body as unknown as BodyInit,
+        signal: input.signal ? AbortSignal.any([input.signal, headerDeadline.signal]) : headerDeadline.signal,
+      });
+    } catch (error) {
+      throw new RustFoundationBridgeError("request_failed", input.errorMessage, { cause: error });
+    } finally {
+      // Bound header preparation and leave stream lifetime tied to disconnects.
+      clearTimeout(deadlineTimer);
+    }
+  }
 
   async function requestAgentCore(
     actor: RustFoundationActor,
@@ -1251,8 +1204,6 @@ export function createRustFoundationBridge(options: RustFoundationBridgeOptions)
         throw new RustFoundationBridgeError("request_failed", "Rust asset content is unavailable");
       }
       return requestSignedStream({
-        baseUrl,
-        actorEnvelopeKey,
         actor,
         organizationId: "asset-content",
         path: "/internal/asset-content",
@@ -1266,8 +1217,6 @@ export function createRustFoundationBridge(options: RustFoundationBridgeOptions)
     async workspaceBackupRead(req, orgId, input, signal) {
       await ensureStarted();
       return requestSignedStream({
-        baseUrl,
-        actorEnvelopeKey,
         actor: req.actor,
         organizationId: orgId,
         path: `/internal/orgs/${encodeURIComponent(orgId)}/workspace/backup-reads`,
