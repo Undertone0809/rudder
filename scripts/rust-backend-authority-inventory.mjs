@@ -29,6 +29,7 @@ const MANAGED_MCP_LEGACY_MOUNT = "managedMcpConnectionRoutes(db, { deploymentMod
 const MANAGED_MCP_BRIDGE_MOUNT = MANAGED_MCP_LEGACY_MOUNT.replace(/ \}\)$/, " rustFoundationBridge, })");
 const MANAGED_MCP_NATIVE_RUNTIME_MOUNT = "managedMcpConnectionRoutes(db, { nativeRuntime: Boolean(opts.rustPublicIngress?.identityAuth), deploymentMode: opts.deploymentMode, serverPort: opts.serverPort, authPublicBaseUrl: opts.authPublicBaseUrl, allowlists: opts.mcpDeploymentAllowlists ?? { httpOrigins: [], stdioCommands: [], stdioWorkingDirectories: [], stdioEnvironmentNames: [], }, hostEnv: opts.mcpHostEnv ?? process.env, })";
 const MANAGED_MCP_NATIVE_RUNTIME_CALLER_SHA256 = "fd67c7bdbb39f6e77c8d290c36de5354ff765f003e337566e3978b40da779443";
+const MANAGED_MCP_BROWSER_LIVENESS_CALLER_SHA256 = "e49cf8302bb1043604e0fb64907ea4f10d2bd9bef3abbeab15bfb3ecbec6aa2c";
 const LEGACY_ASSET_MOUNT = "assetRoutes(db, opts.storageService)";
 const ASSET_CONTENT_MOUNT = "assetRoutes(db, opts.storageService, rustFoundationBridge)";
 const ASSET_CONTENT_ROUTER_CALLER_SHA256 = "be3f9439ba5670ae4e2af9c54ec2e02da95efe5bbbcadfb79f24ae1599f11bca";
@@ -177,6 +178,12 @@ const TRUSTED_TRANSPORT_ADMISSIONS = Object.freeze({
     validation_kind: "compatibility_mount",
     source_path: "server/src/bootstrap/register-api-routes.ts",
     source_sha256: MANAGED_MCP_NATIVE_RUNTIME_CALLER_SHA256,
+    conditional_source_variants: Object.freeze([
+      Object.freeze({
+        source_sha256: MANAGED_MCP_BROWSER_LIVENESS_CALLER_SHA256,
+        additional_mounts: Object.freeze([]),
+      }),
+    ]),
     receiver: "api",
     factory_path: "server/src/routes/managed-mcp-connections.ts",
     factory_import: "../routes/managed-mcp-connections.js",
@@ -208,15 +215,16 @@ const TRUSTED_TRANSPORT_ADMISSIONS = Object.freeze({
     order_after: "managed_mcp_connection_routes",
     order_before: "request_routes",
     order_after_expression: MANAGED_MCP_LEGACY_MOUNT,
-    // Preserve the main anchor; only the exact native-runtime cutover caller
-    // may use its replacement. Candidate review records cannot add variants.
+    // The composed caller also passes the existing Rust liveness bridge to
+    // the Browser compatibility router. Both use the same MCP runtime fence.
     conditional_source_variants: Object.freeze([
-      Object.freeze({
-        source_sha256: MANAGED_MCP_NATIVE_RUNTIME_CALLER_SHA256,
+      MANAGED_MCP_NATIVE_RUNTIME_CALLER_SHA256,
+      MANAGED_MCP_BROWSER_LIVENESS_CALLER_SHA256,
+    ].map((source_sha256) => Object.freeze({
+        source_sha256,
         order_after_expression: MANAGED_MCP_NATIVE_RUNTIME_MOUNT,
         additional_mounts: Object.freeze([]),
-      }),
-    ]),
+      }))),
     order_before_expression: "requestRoutes(db, rustFoundationBridge)",
     order_after_call: true,
     order_before_call: true,
