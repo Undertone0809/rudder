@@ -3089,6 +3089,7 @@ dependencies = [
  "rudder-organization-mutation-core",
  "rudder-project-goal-link-core",
  "rudder-run-evidence-core",
+ "rudder-workspace-manifest-core",
  "scrypt",
  "serde",
  "serde_json",

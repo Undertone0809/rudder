@@ -1,17 +1,16 @@
-import express from "express";
+import express, { type Request } from "express";
 import { once } from "node:events";
 import { request as httpRequest } from "node:http";
-import fs from "node:fs/promises";
+import { createHash } from "node:crypto";
 import type { Server } from "node:http";
-import os from "node:os";
-import path from "node:path";
 import request from "supertest";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { errorHandler } from "../middleware/index.js";
 import { organizationRoutes } from "../routes/orgs.js";
+import type { RustFoundationBridge } from "../services/rust-foundation-bridge.js";
+import { signedWorkspaceFilePreviewRequest, type WorkspaceFilePreviewRead } from "../services/workspace-file-preview-bridge.js";
 
 const mockWorkspaceBrowser = vi.hoisted(() => ({
-  resolveContentFile: vi.fn(),
   listMentionableFiles: vi.fn(),
 }));
 
@@ -81,16 +80,21 @@ vi.mock("../services/organization-workspace-browser.js", () => ({
   organizationWorkspaceBrowserService: () => mockWorkspaceBrowser,
 }));
 
-const temporaryDirectories = new Set<string>();
 const activeServers = new Set<Server>();
+const readPreview = vi.fn<WorkspaceFilePreviewRead>();
+const contentPath = "/api/orgs/organization-1/workspace/file/content";
+const board = {
+  type: "board", source: "session", userId: "user-1", sessionId: "session-1", orgIds: ["organization-1"],
+} as const;
 
-async function createApp(actor: Record<string, unknown>) {
+async function createApp(actor: Request["actor"] = { ...board, orgIds: [...board.orgIds] }) {
   const app = express();
   app.use((req, _res, next) => {
-    (req as any).actor = actor;
+    req.actor = actor;
     next();
   });
-  app.use("/api/orgs", organizationRoutes({} as any));
+  const bridge = { workspaceFilePreview: readPreview } as RustFoundationBridge;
+  app.use("/api/orgs", organizationRoutes({} as any, undefined, undefined, bridge));
   app.use(errorHandler);
   const server = app.listen(0, "127.0.0.1");
   activeServers.add(server);
@@ -105,24 +109,10 @@ async function binaryParser(response: NodeJS.ReadableStream, callback: (error: E
   response.on("error", callback);
 }
 
-describe("organization workspace media content route", () => {
-  let mediaPath: string;
-  const mediaBytes = Buffer.from("0123456789abcdef", "utf8");
-
-  beforeEach(async () => {
-    mockWorkspaceBrowser.resolveContentFile.mockReset();
+describe("organization workspace media content transport", () => {
+  beforeEach(() => {
+    readPreview.mockReset();
     mockWorkspaceBrowser.listMentionableFiles.mockReset();
-    const temporaryDirectory = await fs.mkdtemp(path.join(os.tmpdir(), "rudder-media-route-"));
-    temporaryDirectories.add(temporaryDirectory);
-    mediaPath = path.join(temporaryDirectory, "sample.mp4");
-    await fs.writeFile(mediaPath, mediaBytes);
-    mockWorkspaceBrowser.resolveContentFile.mockResolvedValue({
-      normalizedPath: "media/sample.mp4",
-      originalFilename: "sample.mp4",
-      contentType: "video/mp4",
-      resolvedPath: mediaPath,
-      byteSize: mediaBytes.byteLength,
-    });
   });
 
   afterEach(async () => {
@@ -130,38 +120,117 @@ describe("organization workspace media content route", () => {
       server.close((error) => error ? reject(error) : resolve());
     })));
     activeServers.clear();
-    await Promise.all(Array.from(temporaryDirectories, async (directory) => {
-      await fs.rm(directory, { recursive: true, force: true });
-      temporaryDirectories.delete(directory);
-    }));
   });
 
-  it("streams a complete inline media response with seek and safety headers", async () => {
-    const app = await createApp({ type: "board", userId: "user-1", source: "local_implicit" });
-    const response = await request(app)
-      .get("/api/orgs/organization-1/workspace/file/content?path=media%2Fsample.mp4")
-      .buffer(true)
-      .parse(binaryParser);
-
-    expect(response.status).toBe(200);
-    expect(response.body).toEqual(mediaBytes);
-    expect(response.headers["content-type"]).toContain("video/mp4");
-    expect(response.headers["content-length"]).toBe(String(mediaBytes.byteLength));
-    expect(response.headers["accept-ranges"]).toBe("bytes");
-    expect(response.headers["content-disposition"]).toBe("inline; filename=\"sample.mp4\"");
-    expect(response.headers["x-content-type-options"]).toBe("nosniff");
-    expect(response.headers["cache-control"]).toBe("private, max-age=60");
+  it("forwards the GET range and only preview response headers", async () => {
+    readPreview.mockResolvedValue(new Response("2345", { status: 206, headers: {
+      "accept-ranges": "bytes", "cache-control": "private, max-age=60",
+      "content-disposition": "inline; filename=sample.mp4", "content-range": "bytes 2-5/16",
+      "content-type": "video/mp4", "content-length": "4", "x-content-type-options": "nosniff",
+      "x-internal-only": "not public",
+    } }));
+    const actor = { ...board, orgIds: [...board.orgIds], source: "board_key" as const, keyId: "key-1" };
+    const app = await createApp(actor);
+    const response = await request(app).get(`${contentPath}?path=media%2Fsample.mp4`)
+      .set("Authorization", "Bearer board-fixture").set("Range", "bytes=2-5").buffer(true).parse(binaryParser);
+    expect(readPreview).toHaveBeenCalledWith(actor, "organization-1", "GET", {
+      path: "media/sample.mp4", range: "bytes=2-5",
+      credential: { kind: "bearerKey", tokenHash: createHash("sha256").update("board-fixture").digest("hex") },
+    }, expect.any(AbortSignal));
+    expect(response.status).toBe(206);
+    expect(response.body).toEqual(Buffer.from("2345"));
+    expect(response.headers).toMatchObject({
+      "accept-ranges": "bytes", "cache-control": "private, max-age=60",
+      "content-disposition": "inline; filename=sample.mp4", "content-range": "bytes 2-5/16",
+      "content-type": "video/mp4", "content-length": "4", "x-content-type-options": "nosniff",
+    });
+    expect(response.headers).not.toHaveProperty("x-internal-only");
   });
 
-  it("returns full metadata without a response body for HEAD", async () => {
-    const app = await createApp({ type: "board", userId: "user-1", source: "local_implicit" });
-    const response = await request(app)
-      .head("/api/orgs/organization-1/workspace/file/content?path=media%2Fsample.mp4");
+  it.each([
+    ["HEAD", 200, { "content-length": "16" }],
+    ["GET", 416, { "content-length": "0", "content-range": "bytes */16" }],
+    ["GET", 200, { "content-length": "0" }],
+  ] as const)("relays a bodyless %s %i", async (method, status, headers) => {
+    readPreview.mockResolvedValue(new Response(null, { status, headers }));
+    const app = await createApp();
+    const client = request(app);
+    const response = await (method === "HEAD" ? client.head(contentPath) : client.get(contentPath))
+      .set("Range", "bytes=99-");
+    expect(readPreview).toHaveBeenCalledWith(expect.any(Object), "organization-1", method, {
+      path: "", range: "bytes=99-", credential: { kind: "session" },
+    }, expect.any(AbortSignal));
+    expect(response.status).toBe(status);
+    expect(response.headers).toMatchObject(headers);
+    expect(response.text ?? "").toBe("");
+  });
 
-    expect(response.status).toBe(200);
-    expect(response.headers["content-length"]).toBe(String(mediaBytes.byteLength));
-    expect(response.headers["accept-ranges"]).toBe("bytes");
-    expect(response.body).toEqual({});
+  it("forwards the authenticated Agent context and treats an ambiguous path as empty", async () => {
+    readPreview.mockResolvedValue(Response.json({ error: "Forbidden" }, { status: 403 }));
+    const actor = {
+      type: "agent", source: "agent_jwt", agentId: "agent-1", orgId: "organization-2",
+      adapterType: "codex_local", credentialExpiresAt: 2_000_000_000, runId: "run-1",
+    } as const;
+    const app = await createApp(actor);
+    const response = await request(app).get(`${contentPath}?path=one&path=two`);
+    expect(readPreview).toHaveBeenCalledWith(actor, "organization-1", "GET", {
+      path: "", runId: "run-1",
+      credential: { kind: "agentJwt", orgId: "organization-2", adapterType: "codex_local", expiresAt: 2_000_000_000 },
+    }, expect.any(AbortSignal));
+    expect(response.status).toBe(403);
+    expect(response.body).toEqual({ error: "Forbidden" });
+  });
+
+  it("keeps an unavailable preview scoped and rejects unauthenticated requests", async () => {
+    readPreview.mockRejectedValue(new Error("missing Rust capability"));
+    const app = await createApp({ type: "board", source: "local_implicit", userId: "local-board", sessionId: "local-implicit" });
+    const stale = await request(app).get(contentPath);
+    expect(stale.status).toBe(503);
+    expect(stale.body).toEqual({ error: "Rust workspace file preview is unavailable" });
+    expect(readPreview).toHaveBeenCalledWith(expect.any(Object), "organization-1", "GET", {
+      path: "", credential: { kind: "localImplicit" },
+    }, expect.any(AbortSignal));
+    readPreview.mockClear();
+    const unauthenticated = await createApp({ type: "none", source: "none" });
+    expect((await request(unauthenticated).get(contentPath)).status).toBe(401);
+    expect(readPreview).not.toHaveBeenCalled();
+  });
+
+  it("aborts the preview stream when the public client disconnects", async () => {
+    let aborted!: () => void;
+    const abortObserved = new Promise<void>((resolve) => { aborted = resolve; });
+    readPreview.mockImplementation(async (_actor, _orgId, _method, _input, signal) => {
+      signal!.addEventListener("abort", aborted, { once: true });
+      return new Response(new ReadableStream({
+        start(controller) { controller.enqueue(Buffer.from("preview begins")); },
+      }), { headers: { "content-type": "video/mp4" } });
+    });
+    const app = await createApp();
+    const address = app.address();
+    if (!address || typeof address === "string") throw new Error("Missing test address");
+    const client = httpRequest({
+      hostname: "127.0.0.1", port: address.port, path: contentPath, method: "GET",
+    }, (response) => response.once("data", () => client.destroy()));
+    client.on("error", () => undefined);
+    client.end();
+    await abortObserved;
+  });
+
+  it("binds the real HEAD method and decoded preview bytes to the signed envelope", () => {
+    const actor = { ...board, orgIds: [...board.orgIds] };
+    const input = { path: "media/雪.mp4", range: "bytes=2-5", credential: { kind: "session" as const } };
+    const signed = signedWorkspaceFilePreviewRequest(actor, "org/test", "HEAD", input, "synthetic-fixture-signing-secret");
+    const encoded = signed.headers["x-rudder-workspace-preview"];
+    expect(encoded).toMatch(/^[A-Za-z0-9_-]+$/);
+    const bytes = Buffer.from(encoded, "base64url");
+    expect(JSON.parse(bytes.toString("utf8"))).toEqual(input);
+    expect(signed.method).toBe("HEAD");
+    expect(signed).not.toHaveProperty("body");
+    expect(JSON.parse(signed.headers["x-rudder-actor-envelope"])).toMatchObject({
+      organizationId: "org/test", method: "HEAD", path: "/internal/orgs/org%2Ftest/workspace-file-content",
+      action: "organization.workspace.file_preview", requestId: signed.headers["x-rudder-request-id"],
+      bodySha256: createHash("sha256").update(bytes).digest("hex"),
+    });
   });
 
   it("propagates an HTTP disconnect to mention-file listing", async () => {
@@ -176,7 +245,7 @@ describe("organization workspace media content route", () => {
       }, { once: true });
     }));
 
-    const app = await createApp({ type: "board", userId: "user-1", source: "local_implicit" });
+    const app = await createApp();
     const address = app.address();
     expect(address && typeof address !== "string").toBe(true);
     if (!address || typeof address === "string") return;
@@ -198,67 +267,4 @@ describe("organization workspace media content route", () => {
     );
   });
 
-  it.each([
-    ["bytes=2-5", "2345", "bytes 2-5/16"],
-    ["bytes=10-", "abcdef", "bytes 10-15/16"],
-    ["bytes=-4", "cdef", "bytes 12-15/16"],
-    ["bytes=12-99", "cdef", "bytes 12-15/16"],
-  ])("serves the single range %s", async (range, expectedBody, expectedContentRange) => {
-    const app = await createApp({ type: "board", userId: "user-1", source: "local_implicit" });
-    const response = await request(app)
-      .get("/api/orgs/organization-1/workspace/file/content?path=media%2Fsample.mp4")
-      .set("Range", range)
-      .buffer(true)
-      .parse(binaryParser);
-
-    expect(response.status).toBe(206);
-    expect(response.body.toString("utf8")).toBe(expectedBody);
-    expect(response.headers["content-range"]).toBe(expectedContentRange);
-    expect(response.headers["content-length"]).toBe(String(Buffer.byteLength(expectedBody)));
-  });
-
-  it.each(["bytes=16-", "bytes=8-4", "bytes=-0", "bytes=0-1,4-5", "items=0-1"])(
-    "returns 416 for the invalid or unsatisfiable range %s",
-    async (range) => {
-      const app = await createApp({ type: "board", userId: "user-1", source: "local_implicit" });
-      const response = await request(app)
-        .get("/api/orgs/organization-1/workspace/file/content?path=media%2Fsample.mp4")
-        .set("Range", range);
-
-      expect(response.status).toBe(416);
-      expect(response.headers["content-range"]).toBe("bytes */16");
-      expect(response.headers["content-length"]).toBe("0");
-    },
-  );
-
-  it("rejects non-preview content before opening a stream", async () => {
-    mockWorkspaceBrowser.resolveContentFile.mockResolvedValue({
-      normalizedPath: "archives/sample.zip",
-      originalFilename: "sample.zip",
-      contentType: "application/zip",
-      resolvedPath: mediaPath,
-      byteSize: mediaBytes.byteLength,
-    });
-    const app = await createApp({ type: "board", userId: "user-1", source: "local_implicit" });
-    const response = await request(app)
-      .get("/api/orgs/organization-1/workspace/file/content?path=archives%2Fsample.zip");
-
-    expect(response.status).toBe(415);
-    expect(response.body.error).toBe("Workspace file is not an inline preview");
-  });
-
-  it("preserves organization authorization before resolving media", async () => {
-    const app = await createApp({
-      type: "agent",
-      agentId: "agent-1",
-      orgId: "organization-1",
-      source: "agent_key",
-      runId: "run-1",
-    });
-    const response = await request(app)
-      .get("/api/orgs/organization-2/workspace/file/content?path=media%2Fsample.mp4");
-
-    expect(response.status).toBe(403);
-    expect(mockWorkspaceBrowser.resolveContentFile).not.toHaveBeenCalled();
-  });
 });

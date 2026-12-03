@@ -116,6 +116,12 @@ pub struct FileReadResult {
     pub content: String,
 }
 
+pub struct OpenedWorkspaceFile {
+    pub file: File,
+    pub byte_size: u64,
+    pub canonical_relative_path: PathBuf,
+}
+
 #[derive(Debug)]
 pub struct ManifestError {
     code: &'static str,
@@ -123,6 +129,17 @@ pub struct ManifestError {
     fallback_allowed: bool,
     source: Option<Box<dyn std::error::Error + Send + Sync>>,
 }
+
+#[derive(Debug)]
+struct CanonicalNonfilePath(PathBuf);
+
+impl std::fmt::Display for CanonicalNonfilePath {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("workspace target is not a regular file")
+    }
+}
+
+impl std::error::Error for CanonicalNonfilePath {}
 
 impl ManifestError {
     fn safe(code: &'static str) -> Self {
@@ -191,6 +208,14 @@ impl ManifestError {
 
     pub fn code(&self) -> &'static str {
         self.code
+    }
+
+    /// The canonical in-workspace name of a target that is not a regular file.
+    pub fn canonical_nonfile_path(&self) -> Option<&Path> {
+        self.source
+            .as_deref()?
+            .downcast_ref::<CanonicalNonfilePath>()
+            .map(|source| source.0.as_path())
     }
 
     pub fn accepted_operation(&self) -> bool {
@@ -398,6 +423,9 @@ fn open_target_file(
         let mut flags = libc::O_RDONLY | libc::O_CLOEXEC | libc::O_NOFOLLOW;
         if components.peek().is_some() {
             flags |= libc::O_DIRECTORY;
+        } else {
+            // The final entry may have become a FIFO since the metadata check.
+            flags |= libc::O_NONBLOCK;
         }
         let fd = unsafe { libc::openat(directory_fd, name.as_ptr(), flags) };
         if fd < 0 {
@@ -759,14 +787,7 @@ pub fn list_directory(
     })
 }
 
-pub fn read_file(
-    root: &Path,
-    requested_path: &Path,
-    limits: FileReadLimits,
-) -> Result<FileReadResult, ManifestError> {
-    if limits.max_bytes == 0 || limits.max_path_bytes == 0 {
-        return Err(ManifestError::fail_closed("invalid_limit"));
-    }
+fn validate_file_path(requested_path: &Path) -> Result<String, ManifestError> {
     if requested_path.is_absolute()
         || requested_path
             .components()
@@ -779,10 +800,25 @@ pub fn read_file(
     if file_path.is_empty() {
         return Err(ManifestError::fail_closed("unsafe_workspace_path"));
     }
-    if file_path.len() as u64 > limits.max_path_bytes {
-        return Err(ManifestError::fail_closed("manifest_path_limit"));
-    }
+    Ok(file_path)
+}
 
+struct CheckedWorkspaceFile {
+    file: File,
+    opened_snapshot: FileSnapshot,
+    root_handle: File,
+    expected_root_path_identity: RootPathIdentity,
+    expected_root_identity: RootIdentity,
+    canonical_root: PathBuf,
+    requested_target: PathBuf,
+    stable_target: PathBuf,
+}
+
+fn open_checked_file(
+    root: &Path,
+    requested_path: &Path,
+    max_bytes: Option<u64>,
+) -> Result<CheckedWorkspaceFile, ManifestError> {
     let root_metadata = fs::symlink_metadata(root)
         .map_err(|error| ManifestError::safe_source("workspace_root_unavailable", error))?;
     if root_metadata.file_type().is_symlink() || !root_metadata.is_dir() {
@@ -814,10 +850,9 @@ pub fn read_file(
             ManifestError::safe_source("workspace_file_read_failed", error)
         }
     })?;
-    if !canonical_target.starts_with(&canonical_root) {
-        return Err(ManifestError::fail_closed("workspace_path_escape"));
-    }
-
+    let canonical_relative_path = canonical_target
+        .strip_prefix(&canonical_root)
+        .map_err(|_| ManifestError::fail_closed("workspace_path_escape"))?;
     let metadata = fs::metadata(&canonical_target).map_err(|error| {
         if error.kind() == io::ErrorKind::NotFound {
             ManifestError::fail_closed_source("workspace_file_not_found", error)
@@ -826,9 +861,12 @@ pub fn read_file(
         }
     })?;
     if !metadata.is_file() {
-        return Err(ManifestError::fail_closed("workspace_not_file"));
+        return Err(ManifestError::fail_closed_source(
+            "workspace_not_file",
+            CanonicalNonfilePath(canonical_relative_path.to_path_buf()),
+        ));
     }
-    if metadata.len() > limits.max_bytes {
+    if max_bytes.is_some_and(|limit| metadata.len() > limit) {
         return Err(ManifestError::fail_closed("workspace_file_size_limit"));
     }
 
@@ -902,6 +940,63 @@ pub fn read_file(
     if !same_file_snapshot(&stable_snapshot, &opened_snapshot) {
         return Err(ManifestError::fail_closed("workspace_file_changed"));
     }
+
+    Ok(CheckedWorkspaceFile {
+        file,
+        opened_snapshot,
+        root_handle,
+        expected_root_path_identity,
+        expected_root_identity,
+        canonical_root,
+        requested_target,
+        stable_target,
+    })
+}
+
+/// Open a confined regular file without buffering it. Bound each read or range
+/// to the returned size, which is the observed size of the checked handle.
+pub fn open_file_for_streaming(
+    root: &Path,
+    requested_path: &Path,
+) -> Result<OpenedWorkspaceFile, ManifestError> {
+    validate_file_path(requested_path)?;
+    // Inspect the root directory entry even if the input ends in a separator or ".".
+    let root = root.components().as_path();
+    let checked = open_checked_file(root, requested_path, None)?;
+    let relative = checked
+        .stable_target
+        .strip_prefix(&checked.canonical_root)
+        .map_err(|_| ManifestError::fail_closed("workspace_path_escape"))?;
+    Ok(OpenedWorkspaceFile {
+        file: checked.file,
+        byte_size: checked.opened_snapshot.len,
+        canonical_relative_path: relative.to_path_buf(),
+    })
+}
+
+pub fn read_file(
+    root: &Path,
+    requested_path: &Path,
+    limits: FileReadLimits,
+) -> Result<FileReadResult, ManifestError> {
+    if limits.max_bytes == 0 || limits.max_path_bytes == 0 {
+        return Err(ManifestError::fail_closed("invalid_limit"));
+    }
+    let file_path = validate_file_path(requested_path)?;
+    if file_path.len() as u64 > limits.max_path_bytes {
+        return Err(ManifestError::fail_closed("manifest_path_limit"));
+    }
+    let root = root.components().as_path();
+    let CheckedWorkspaceFile {
+        file,
+        opened_snapshot,
+        root_handle,
+        expected_root_path_identity,
+        expected_root_identity,
+        canonical_root,
+        requested_target,
+        ..
+    } = open_checked_file(root, requested_path, Some(limits.max_bytes))?;
 
     #[cfg(test)]
     run_read_file_before_read_hook(&requested_target);
@@ -1742,6 +1837,70 @@ mod tests {
                 .code(),
             "non_utf8_workspace_file"
         );
+    }
+
+    #[test]
+    fn opens_binary_files_with_a_seekable_handle_and_relative_path() {
+        use std::io::{Seek, SeekFrom};
+
+        let root = tempdir().unwrap();
+        let path = Path::new("media/clip.bin");
+        fs::create_dir(root.path().join("media")).unwrap();
+        fs::write(root.path().join(path), [0, 159, 146, 150]).unwrap();
+
+        let mut opened = open_file_for_streaming(root.path(), path).unwrap();
+        assert_eq!(opened.byte_size, 4);
+        assert_eq!(opened.canonical_relative_path, path);
+        opened.file.seek(SeekFrom::Start(1)).unwrap();
+        let mut bytes = Vec::new();
+        opened.file.take(2).read_to_end(&mut bytes).unwrap();
+        assert_eq!(bytes, [159, 146]);
+
+        let error = open_file_for_streaming(root.path(), Path::new("media"))
+            .err()
+            .unwrap();
+        assert_eq!(error.code(), "workspace_not_file");
+        assert_eq!(error.canonical_nonfile_path(), Some(Path::new("media")));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn streaming_resolves_contained_aliases_and_rejects_symlink_roots_and_escapes() {
+        use std::os::unix::fs::symlink;
+
+        let parent = tempdir().unwrap();
+        let root = parent.path().join("workspace");
+        let root_alias = parent.path().join("root-alias");
+        fs::create_dir_all(root.join("media")).unwrap();
+        fs::write(root.join("media/clip.bin"), b"media").unwrap();
+        fs::write(parent.path().join("outside.bin"), b"outside").unwrap();
+        symlink("media/clip.bin", root.join("clip.alias")).unwrap();
+        symlink("media", root.join("directory.alias")).unwrap();
+        symlink("../outside.bin", root.join("outside.alias")).unwrap();
+        symlink(&root, &root_alias).unwrap();
+
+        let opened = open_file_for_streaming(&root, Path::new("clip.alias")).unwrap();
+        assert_eq!(opened.byte_size, 5);
+        assert_eq!(opened.canonical_relative_path, Path::new("media/clip.bin"));
+        let flags = unsafe { libc::fcntl(opened.file.as_raw_fd(), libc::F_GETFL) };
+        assert!(flags >= 0);
+        assert_ne!(flags & libc::O_NONBLOCK, 0);
+        let error = open_file_for_streaming(&root, Path::new("directory.alias"))
+            .err()
+            .unwrap();
+        assert_eq!(error.code(), "workspace_not_file");
+        assert_eq!(error.canonical_nonfile_path(), Some(Path::new("media")));
+        let error = open_file_for_streaming(&root, Path::new("outside.alias"))
+            .err()
+            .unwrap();
+        assert_eq!(error.code(), "workspace_path_escape");
+        assert!(error.canonical_nonfile_path().is_none());
+        for alias in [&root_alias, &root_alias.join(".")] {
+            let error = open_file_for_streaming(alias, Path::new("clip.alias"))
+                .err()
+                .unwrap();
+            assert_eq!(error.code(), "workspace_not_directory");
+        }
     }
 
     #[test]

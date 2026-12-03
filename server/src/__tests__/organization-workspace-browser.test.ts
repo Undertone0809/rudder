@@ -582,43 +582,6 @@ describe("organization workspace browser", () => {
     }));
     expect(detail.contentPath).toContain(`/api/orgs/${orgId}/workspace/file/content?`);
     expect(detail.contentPath).toContain(`path=media%2F${filename}`);
-
-    const contentFile = await workspaceBrowser.resolveContentFile(orgId, `media/${filename}`);
-    expect(contentFile).toEqual(expect.objectContaining({
-      normalizedPath: `media/${filename}`,
-      originalFilename: filename,
-      contentType,
-      resolvedPath: await fs.realpath(mediaPath),
-      byteSize: 4,
-    }));
-  });
-
-  it("rejects traversal and symlinks that resolve outside the organization Library", async () => {
-    const rudderHome = await fs.mkdtemp(path.join(os.tmpdir(), "rudder-org-workspace-home-"));
-    cleanupDirs.add(rudderHome);
-    process.env.RUDDER_HOME = rudderHome;
-    process.env.RUDDER_INSTANCE_ID = "test-instance";
-
-    const orgId = randomUUID();
-    await db.insert(organizations).values({
-      id: orgId,
-      name: "Workspace Browser Media Path Safety Org",
-      urlKey: deriveOrganizationUrlKey("Workspace Browser Media Path Safety Org"),
-      issuePrefix: "WMPS",
-      requireBoardApprovalForNewAgents: false,
-    });
-
-    const workspaceRoot = resolveOrganizationWorkspaceRoot(orgId);
-    const mediaDirectory = path.join(workspaceRoot, "media");
-    const outsideMediaPath = path.join(rudderHome, "outside-secret.mp4");
-    await fs.mkdir(mediaDirectory, { recursive: true });
-    await fs.writeFile(outsideMediaPath, Buffer.from("outside", "utf8"));
-    await fs.symlink(outsideMediaPath, path.join(mediaDirectory, "leak.mp4"));
-
-    await expect(workspaceBrowser.resolveContentFile(orgId, "../outside-secret.mp4"))
-      .rejects.toThrow("Requested path must stay inside the organization Library root");
-    await expect(workspaceBrowser.resolveContentFile(orgId, "media/leak.mp4"))
-      .rejects.toThrow("Requested path must stay inside the organization Library root");
   });
 
   it("keeps non-image binary files out of inline preview", async () => {
