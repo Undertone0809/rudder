@@ -58298,6 +58298,19 @@
       "reviewer": "/root/automation",
       "review_reference": "Independent Approval Request Changes source-stage review 2026-12-03, SHA-256 9b69804e5f5ff8c96d6b6077bced82f56147d093e0a3accdd900bdeb69879450.",
       "review_status": "reviewed"
+    },
+    {
+      "path": "server/src/services/rust-foundation-bridge.ts",
+      "change_kind": "modified_node_compatibility",
+      "node_role": "transport_adapter",
+      "base_sha256": "fcb9dfd17f4b3a4c535eff2fb47ca11ad6ef3bfd808845449f388247865b8945",
+      "head_sha256": "6b40539d4c21d231eb9bf1fb7f7e0485634f88054934a06b53ebc832caccbef9",
+      "rust_authority": "Foundation Approval revision calls native/crates/d1-persistence/src/approval_revision.rs to own authorization, decision, activity and durable outbox. Activity Create and Browser liveness keep their existing Rust owners.",
+      "compatibility_boundary": "The startup receipt must advertise Activity Create, Approval revision and Browser liveness. Shared HTTP framing preserves signed method, action, scope and body, Browser-specific anonymous identity and read timeout, and waits for Activity Create and Approval revision transaction outcomes.",
+      "retirement_criterion": "Retire the corresponding private request methods when all supported ingress enters the corresponding native authority directly.",
+      "reviewer": "/root/approval_main_review",
+      "review_status": "reviewed",
+      "review_reference": "Independent stage source review for exact composition a93b0f846773a32246bd8f899cc7c3f2f10e3f94, preserving the three signed Foundation operations and their separate startup capabilities."
     }
   ],
   "reviewed_legacy_fence_changes": [],
