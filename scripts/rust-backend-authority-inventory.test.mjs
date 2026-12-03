@@ -1436,6 +1436,78 @@ function registerApiRoutes(db, opts, rustFoundationBridge) {
   }
 });
 
+test("the exact multiline Managed MCP wiring preserves the existing Goal mount order", (t) => {
+  const sourcePath = "server/src/bootstrap/register-api-routes.ts";
+  const baseRoot = temporaryTree(t);
+  const headRoot = temporaryTree(t);
+  const goal = TRUSTED_TRANSPORT_ADMISSIONS[GOAL_WRITES_ADMISSION_ID];
+  const mount = `  api.use(managedMcpConnectionRoutes(db, {
+    deploymentMode: opts.deploymentMode,
+    serverPort: opts.serverPort,
+    authPublicBaseUrl: opts.authPublicBaseUrl,
+    allowlists: opts.mcpDeploymentAllowlists ?? {
+      httpOrigins: [],
+      stdioCommands: [],
+      stdioWorkingDirectories: [],
+      stdioEnvironmentNames: [],
+    },
+    hostEnv: opts.mcpHostEnv ?? process.env,
+  }));`;
+  assert.equal(mount.trim().replace(/\s+/g, " "), `api.use(${goal.order_after_expression});`);
+  const bridgeLine = "    rustFoundationBridge,\n";
+  const wired = mount.replace("  }));", `${bridgeLine}  }));`);
+  const goalMount = `  api.use(${goal.mount_expression});`;
+  const baseline = `function registerApiRoutes(db, opts, rustFoundationBridge) {
+  api.use(integrationRoutes(db));
+${mount}
+${goalMount}
+  api.use(${goal.order_before_expression});
+}`;
+  const injected = baseline.replace(mount, wired);
+  const compare = (candidate, {
+    previous = baseline,
+    withNodeReview = true,
+    reviewedMountSource = candidate,
+  } = {}) => {
+    put(baseRoot, sourcePath, previous);
+    put(headRoot, sourcePath, candidate);
+    const records = withNodeReview ? [boundaryRecord(sourcePath, sha256(previous), sha256(candidate))] : [];
+    const base = buildInventory(baseRoot);
+    const head = buildInventory(headRoot, records, [publicOwnerMountReviewRecord(goal, reviewedMountSource)]);
+    return compareProductionInventories(base, head, contentsFor(baseRoot, base), contentsFor(headRoot, head));
+  };
+
+  const accepted = compare(injected);
+  assert.deepEqual(accepted.failures, []);
+  assert.deepEqual(accepted.added_surfaces, []);
+  assert.deepEqual(accepted.removed_surfaces, []);
+  assert.deepEqual(accepted.allowed_transport_admissions.map(({ id }) => id), [goal.id]);
+  assert.match(compare(injected, { withNodeReview: false }).failures.join("\n"), /missing reviewed_node_changes record/);
+  assert.match(compare(injected, { reviewedMountSource: baseline }).failures.join("\n"), /mount_source_sha256 does not match candidate source/);
+
+  for (const [name, candidate, previous] of [
+    ["duplicate bridge property", injected.replace(bridgeLine, bridgeLine.repeat(2))],
+    ["assigned bridge", injected.replace(bridgeLine, "    rustFoundationBridge: fallbackBridge,\n")],
+    ["previous option changed", injected.replace("httpOrigins: []", 'httpOrigins: ["*"]')],
+    ["preexisting noncanonical options", injected.replace("httpOrigins: []", 'httpOrigins: ["*"]'), baseline.replace("httpOrigins: []", 'httpOrigins: ["*"]')],
+    ["substituted bridge binding", injected.replace("opts, rustFoundationBridge)", "opts, rustFoundationBridge = fallback)")],
+    ["extra native flag", injected.replace(bridgeLine, `    nativeRuntime: true,\n${bridgeLine}`)],
+    ["second middleware argument", injected.replace(`${bridgeLine}  }));`, `${bridgeLine}  }), extraMiddleware);`)],
+    ["moved after Goal", injected.replace(`${wired}\n${goalMount}`, `${goalMount}\n${wired}`)],
+    ["duplicate mount", injected.replace(wired, `${wired}\n${wired}`)],
+  ]) {
+    assert.notEqual(candidate, injected, name);
+    const failures = compare(candidate, { previous }).failures.join("\n");
+    assert.match(failures, /new Node authority surface is forbidden/, name);
+    assert.match(failures, /native Goal writes router adapter is missing its order-after anchor/, name);
+  }
+
+  const goalFirst = (source, mcpMount) => source.replace(`${mcpMount}\n${goalMount}`, `${goalMount}\n${mcpMount}`);
+  const badOrder = compare(goalFirst(injected, wired), { previous: goalFirst(baseline, mount) });
+  assert.deepEqual(badOrder.added_surfaces, []);
+  assert.match(badOrder.failures.join("\n"), /native Goal writes router adapter must appear after its order-after anchor/);
+});
+
 test("inventory recognizes Express and direct identity routes without mistaking ordinary map updates for DB writers", () => {
   const expressSource = `
     const router = Router();
