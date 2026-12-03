@@ -20,7 +20,8 @@ import {
   managedMcpOAuthService,
 } from "../services/index.js";
 import type { ManagedMcpConnectionServiceOptions } from "../services/mcp/managed-connections.js";
-import { managedMcpRuntimeService } from "../services/mcp/managed-runtime.js";
+import { managedMcpRuntimeService, type ManagedMcpRuntimeTool } from "../services/mcp/managed-runtime.js";
+import type { RustFoundationBridge } from "../services/rust-foundation-bridge.js";
 import { assertBoard, assertCompanyAccess } from "./authz.js";
 import { managedMcpRuntimeRoutes } from "./managed-mcp-runtime.js";
 
@@ -44,6 +45,7 @@ export interface ManagedMcpConnectionRoutesOptions
   extends ManagedMcpConnectionServiceOptions {
   serverPort: number;
   authPublicBaseUrl?: string | null;
+  rustFoundationBridge?: Pick<RustFoundationBridge, "listManagedMcpTools">;
 }
 
 export function managedMcpConnectionRoutes(
@@ -66,12 +68,23 @@ export function managedMcpConnectionRoutes(
     createOAuthCredential: (orgId, connectionId) =>
       oauth.createCredential(orgId, connectionId),
   });
-  const runtime = managedMcpRuntimeService(db, {
-    openClient: (orgId, connectionId, accessMode) =>
-      svc.openRuntimeClient(orgId, connectionId, accessMode),
-    requireUsableGrant: (orgId, connectionId, executor) =>
-      oauth.requireUsableGrant(orgId, connectionId, executor),
-  });
+  const runtime = {
+    ...managedMcpRuntimeService(db, {
+      openClient: (orgId, connectionId, accessMode) =>
+        svc.openRuntimeClient(orgId, connectionId, accessMode),
+      requireUsableGrant: (orgId, connectionId, executor) =>
+        oauth.requireUsableGrant(orgId, connectionId, executor),
+    }),
+    async listTools(actor: Request["actor"], bindingId: string) {
+      const result = await options.rustFoundationBridge?.listManagedMcpTools?.(
+        actor, bindingId, options.deploymentMode === "local_trusted",
+      );
+      if (result?.status === 403) throw forbidden("Managed MCP binding is unavailable");
+      if (result?.status !== 200) throw new Error("Rust Managed MCP catalog is unavailable");
+      const tools = JSON.parse(result.body.toString("utf8")) as ManagedMcpRuntimeTool[];
+      return tools.sort((left, right) => left.name.localeCompare(right.name));
+    },
+  };
   const access = accessService(db);
   const bindings = managedMcpBindingService(db);
   router.use(managedMcpRuntimeRoutes(runtime));

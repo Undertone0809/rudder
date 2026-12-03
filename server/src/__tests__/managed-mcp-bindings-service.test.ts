@@ -1117,8 +1117,6 @@ describe("managedMcpBindingService", () => {
       runId: run!.id,
     };
 
-    expect((await runtime.listTools(identity, bindingSummary.binding!.id))
-      .map((tool) => tool.name)).toEqual(["external.alpha.read"]);
     const result = await runtime.callTool(
       identity,
       bindingSummary.binding!.id,
@@ -1296,7 +1294,7 @@ describe("managedMcpBindingService", () => {
       agentId: fixture.agentId,
       runId: queuedRun!.id,
     };
-    await expect(runtime.listTools(identity, summary.binding!.id))
+    await expect(runtime.requireBindingAccess(identity, summary.binding!.id))
       .rejects.toThrow("Managed MCP runtime context is not active");
 
     const policySnapshot = await managedMcpBindingService(db)
@@ -1307,7 +1305,7 @@ describe("managedMcpBindingService", () => {
       contextSnapshot: { managedMcpPolicySnapshot: policySnapshot },
     })
       .where(eq(heartbeatRuns.id, queuedRun!.id));
-    await expect(runtime.listTools({
+    await expect(runtime.requireBindingAccess({
       ...identity,
       agentId: fixture.otherAgentId,
     }, summary.binding!.id)).rejects.toThrow(
@@ -1319,7 +1317,7 @@ describe("managedMcpBindingService", () => {
     requireUsableGrant.mockRejectedValueOnce(
       new Error("revoked provider grant with secret detail"),
     );
-    await expect(runtime.listTools(identity, summary.binding!.id))
+    await expect(runtime.callTool(identity, summary.binding!.id, "external.alpha.read", {}))
       .rejects.toThrow("Managed MCP binding is unavailable");
     expect(requireUsableGrant).toHaveBeenCalledWith(
       fixture.orgId,
@@ -1334,7 +1332,6 @@ describe("managedMcpBindingService", () => {
       enabled: false,
       removedAt: new Date(),
     }).where(eq(customIntegrationTools.id, fixture.alphaRead.id));
-    expect(await runtime.listTools(identity, summary.binding!.id)).toEqual([]);
     await expect(runtime.callTool(
       identity,
       summary.binding!.id,
@@ -1359,7 +1356,7 @@ describe("managedMcpBindingService", () => {
 
     await db.update(mcpConnections).set({ status: "disabled", enabled: false })
       .where(eq(mcpConnections.id, fixture.first.id));
-    await expect(runtime.listTools(identity, summary.binding!.id))
+    await expect(runtime.requireBindingAccess(identity, summary.binding!.id))
       .rejects.toThrow("Managed MCP binding is unavailable");
 
     await db.update(mcpConnections).set({ status: "active", enabled: true })
@@ -1367,7 +1364,7 @@ describe("managedMcpBindingService", () => {
     await db.update(agentCustomIntegrationBindings)
       .set({ status: "revoked", revokedAt: new Date() })
       .where(eq(agentCustomIntegrationBindings.id, summary.binding!.id));
-    await expect(runtime.listTools(identity, summary.binding!.id))
+    await expect(runtime.requireBindingAccess(identity, summary.binding!.id))
       .rejects.toThrow("Managed MCP binding is unavailable");
   });
 
@@ -1525,8 +1522,6 @@ describe("managedMcpBindingService", () => {
       agentId: fixture.agentId,
       runId: oldRun!.id,
     };
-    expect((await runtime.listTools(oldIdentity, readOnly.binding!.id))
-      .map((tool) => tool.name)).toEqual(["external.alpha.read"]);
     await runtime.callTool(
       oldIdentity,
       readOnly.binding!.id,
@@ -1563,11 +1558,8 @@ describe("managedMcpBindingService", () => {
       contextSnapshot: { managedMcpPolicySnapshot: readWriteSnapshot },
     }).returning();
     const newIdentity = { ...oldIdentity, runId: newRun!.id };
-    expect((await runtime.listTools(newIdentity, readOnly.binding!.id))
-      .map((tool) => tool.name).sort()).toEqual([
-      "external.alpha.read",
-      "external.alpha.write",
-    ]);
+    await runtime.callTool(newIdentity, readOnly.binding!.id, "external.alpha.write", {});
+    expect(openClient).toHaveBeenLastCalledWith(fixture.orgId, fixture.first.id, "read_write");
 
     await bindings.upsert(
       fixture.orgId,
@@ -1575,8 +1567,7 @@ describe("managedMcpBindingService", () => {
       fixture.first.id,
       { accessMode: "read_only", expectedRevision: readWrite.binding!.policyRevision },
     );
-    expect((await runtime.listTools(newIdentity, readOnly.binding!.id))
-      .map((tool) => tool.name)).toEqual(["external.alpha.read"]);
+    await runtime.callTool(newIdentity, readOnly.binding!.id, "external.alpha.read", {});
     await expect(runtime.callTool(
       newIdentity,
       readOnly.binding!.id,
@@ -1615,7 +1606,7 @@ describe("managedMcpBindingService", () => {
       runId: run!.id,
     };
 
-    await expect(runtime.listTools(identity, summary.binding!.id))
+    await expect(runtime.requireBindingAccess(identity, summary.binding!.id))
       .rejects.toThrow("not enabled for this run");
     await expect(runtime.callTool(
       identity,

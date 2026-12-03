@@ -42,6 +42,7 @@ pub mod issue_work_products;
 pub mod label_writes;
 pub mod legacy_read_json;
 mod links;
+pub mod managed_mcp_tools;
 pub mod messenger_reads;
 pub mod native_chat;
 pub mod organization_catalog_reads;

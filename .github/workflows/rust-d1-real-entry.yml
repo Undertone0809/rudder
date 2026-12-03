@@ -244,6 +244,15 @@ jobs:
             src/__tests__/request-read-real-entry.test.ts \
             2>&1 | tee -a "$RUNNER_TEMP/rust-d1-real-entry.log"
 
+      - name: Verify the Managed MCP catalog through both public ingress modes
+        env:
+          RUDDER_MANAGED_MCP_TOOLS_REAL_ENTRY: "1"
+        run: |
+          set -o pipefail
+          pnpm exec vitest run --root server --config vitest.config.ts \
+            src/__tests__/managed-mcp-tools-real-entry.test.ts \
+            2>&1 | tee -a "$RUNNER_TEMP/rust-d1-real-entry.log"
+
       - name: Verify Rust Activity reads against legacy data
         run: |
           set -o pipefail

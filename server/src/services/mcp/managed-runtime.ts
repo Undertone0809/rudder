@@ -12,7 +12,7 @@ import type {
   McpConnectionAccessMode,
   McpConnectionProvider,
 } from "@rudderhq/shared";
-import { and, eq, inArray, or, sql } from "drizzle-orm";
+import { and, eq, or, sql } from "drizzle-orm";
 import { createHash } from "node:crypto";
 import { forbidden } from "../../errors.js";
 import { REDACTED_EVENT_VALUE } from "../../redaction.js";
@@ -375,55 +375,6 @@ export function managedMcpRuntimeService(
     };
   }
 
-  async function currentTools(
-    identity: ManagedMcpRuntimeIdentity,
-    bindingId: string,
-  ): Promise<{
-    binding: BindingRow;
-    connection: ConnectionRow;
-    tools: ToolRow[];
-  }> {
-    return db.transaction(async (tx) => {
-      const context = await requireRuntimeBinding(identity, bindingId, tx, true, tx);
-      const compatibilityIds = context.binding.enabledToolIds;
-      const tools = compatibilityIds.length === 0
-        ? []
-        : await tx.select().from(customIntegrationTools)
-          .where(and(
-            eq(customIntegrationTools.orgId, identity.orgId),
-            eq(customIntegrationTools.connectionId, context.connection.id),
-            eq(customIntegrationTools.status, "active"),
-            eq(customIntegrationTools.enabled, true),
-            inArray(customIntegrationTools.id, compatibilityIds),
-          ));
-      return {
-        ...context,
-        tools: tools.filter((tool) =>
-          toolAllowed(
-            context.binding,
-            context.connection,
-            tool,
-            context.runAllowedToolNames,
-          )),
-      };
-    });
-  }
-
-  async function listTools(
-    identity: ManagedMcpRuntimeIdentity,
-    bindingId: string,
-  ): Promise<ManagedMcpRuntimeTool[]> {
-    const { tools } = await currentTools(identity, bindingId);
-    return tools
-      .map((tool) => ({
-        name: tool.rudderToolName,
-        ...(tool.description ? { description: tool.description } : {}),
-        inputSchema: tool.inputSchema,
-        ...(tool.outputSchema ? { outputSchema: tool.outputSchema } : {}),
-      }))
-      .sort((left, right) => left.name.localeCompare(right.name));
-  }
-
   async function callTool(
     identity: ManagedMcpRuntimeIdentity,
     bindingId: string,
@@ -557,7 +508,6 @@ export function managedMcpRuntimeService(
 
   return {
     requireBindingAccess: requireRuntimeBinding,
-    listTools,
     callTool,
   };
 }
