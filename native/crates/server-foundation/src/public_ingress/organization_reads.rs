@@ -27,16 +27,17 @@ fn endpoint_for_path(path: &str, method: &Method) -> Option<Endpoint> {
     let path = path.strip_prefix('/')?;
     let path = path.strip_suffix('/').unwrap_or(path);
     let parts = path.split('/').collect::<Vec<_>>();
-    if parts.iter().any(|part| part.is_empty()) {
-        return None;
-    }
     match parts.as_slice() {
-        [api, orgs] if api.eq_ignore_ascii_case("api") && orgs.eq_ignore_ascii_case("orgs") => {
+        // The Express collection mount also accepts a second trailing slash.
+        [api, orgs] | [api, orgs, ""]
+            if api.eq_ignore_ascii_case("api") && orgs.eq_ignore_ascii_case("orgs") =>
+        {
             Some(Endpoint::Collection)
         }
         [api, orgs, raw_org_id]
             if api.eq_ignore_ascii_case("api")
                 && orgs.eq_ignore_ascii_case("orgs")
+                && !raw_org_id.is_empty()
                 && !raw_org_id.eq_ignore_ascii_case("stats")
                 && !raw_org_id.eq_ignore_ascii_case("issues") =>
         {
@@ -407,7 +408,7 @@ mod tests {
 
     #[test]
     fn only_collection_and_detail_reads_are_rust_owned() {
-        for path in ["/api/orgs", "/API/ORGS/", "/Api/Orgs"] {
+        for path in ["/api/orgs", "/api/orgs//", "/API/ORGS/", "/Api/Orgs"] {
             assert_eq!(
                 endpoint_for_path(path, &Method::GET),
                 Some(Endpoint::Collection)
@@ -429,7 +430,7 @@ mod tests {
             "/API/ORGS/ISSUES/",
             "/api/orgs/org-id/resources",
             "/api/orgs/org-id/extra",
-            "/api/orgs//",
+            "/api/orgs///",
         ] {
             assert_eq!(endpoint_for_path(path, &Method::GET), None, "{path}");
         }

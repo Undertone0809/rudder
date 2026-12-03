@@ -18,6 +18,7 @@ import { fileURLToPath } from "node:url";
 import request from "supertest";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { unprocessable } from "../errors.js";
+import { accountSessionRequired } from "../middleware/account-session-required.js";
 import { actorMiddleware } from "../middleware/auth.js";
 import { errorHandler } from "../middleware/error-handler.js";
 import { assertBoard, assertCompanyAccess, getAuthorizedOrgScope } from "../routes/authz.js";
@@ -27,7 +28,7 @@ import { requestIssueMetadataRead } from "../services/issue-metadata-read-bridge
 import { resolveIssueReference } from "../services/issue-references.js";
 import { issueService } from "../services/issues.js";
 import { organizationService } from "../services/orgs.js";
-import { requestOrganizationCatalogRead } from "../services/organization-catalog-read-bridge.js";
+import { requestOrganizationCatalogRead, requestOrganizationList } from "../services/organization-catalog-read-bridge.js";
 import { organizationIntelligenceProfileService } from "../services/organization-intelligence-profiles.js";
 import { resourceCatalogService } from "../services/resource-catalog.js";
 import { createRustFoundationBridge, type RustFoundationBridge } from "../services/rust-foundation-bridge.js";
@@ -44,7 +45,7 @@ vi.mock("../services/index.js", async (original) => {
     workProductService: (...args: Parameters<typeof services.workProductService>) => ({ ...services.workProductService(...args), listForIssue: forbidden }),
     resourceCatalogService: (...args: Parameters<typeof services.resourceCatalogService>) => ({ ...services.resourceCatalogService(...args), listOrganizationResources: forbidden }),
     organizationIntelligenceProfileService: (...args: Parameters<typeof services.organizationIntelligenceProfileService>) => ({ ...services.organizationIntelligenceProfileService(...args), list: forbidden }),
-    organizationService: (...args: Parameters<typeof services.organizationService>) => ({ ...services.organizationService(...args), getById: forbidden }),
+    organizationService: (...args: Parameters<typeof services.organizationService>) => ({ ...services.organizationService(...args), getById: forbidden, list: forbidden }),
   };
 });
 async function afterIdentity(id: string) {
@@ -83,6 +84,18 @@ function legacyRoutes(db: ReturnType<typeof createDb>) {
   });
   router.get("/orgs/:orgId/resources", async (req, res) => { const orgId = req.params.orgId as string; assertCompanyAccess(req, orgId); if (req.actor.type !== "agent") assertBoard(req); res.json(await resources.listOrganizationResources(orgId)); });
   router.get("/orgs/:orgId/intelligence-profiles", async (req, res) => { const orgId = req.params.orgId as string; assertCompanyAccess(req, orgId); assertBoard(req); res.json(await profiles.list(orgId)); });
+  const organizationRoot = express.Router();
+  organizationRoot.get("/", async (req, res) => {
+    assertBoard(req);
+    const rows = await organizations.list();
+    if (req.actor.source === "local_implicit" || req.actor.isInstanceAdmin) {
+      res.json(rows);
+      return;
+    }
+    const allowed = new Set(req.actor.orgIds ?? []);
+    res.json(rows.filter((row) => allowed.has(row.id)));
+  });
+  router.use("/orgs", organizationRoot);
   router.get("/orgs/:orgId", async (req, res) => {
     const orgId = req.params.orgId as string;
     assertCompanyAccess(req, orgId);
@@ -167,6 +180,9 @@ describe.each(modes)("Issue metadata and organization catalog public contracts (
     function app(oracle: boolean, selected = bridge) {
       const app = express(); if (!oracle && mode === "required") app.use(nativeIdentity.middleware()); app.get("/api/health", (_req, res) => res.json({ status: "ok" }));
       app.use(actorMiddleware(db, { deploymentMode: "authenticated", authRequirement: "required" }));
+      app.use((req, res, next) => req.path.toLowerCase().replace(/\/$/, "") === "/api/orgs"
+        ? accountSessionRequired("required")(req, res, next)
+        : next());
       app.use((req, _res, next) => { if (req.header("x-oracle-missing-user") === "1" && req.actor.type === "board") delete req.actor.userId; next(); });
       if (oracle) app.use("/api", legacyRoutes(db));
       else { app.use("/api", issueRoutes(db, {} as StorageService, selected)); app.use("/api/orgs", organizationRoutes(db, undefined, undefined, selected, { nativeResourceRoutes: mode === "required" })); }
@@ -195,6 +211,78 @@ describe.each(modes)("Issue metadata and organization catalog public contracts (
     const actual = await request(target).get(`/api${url}`).set("authorization", `Bearer ${credential}`).set(headers);
     expect(actual.status).toBe(expected.status); expect(actual.body).toEqual(expected.body); return actual;
   }
+
+  it("lists only currently visible organizations through the public GET and HEAD", async () => {
+    const admin = randomUUID(), unjoined = randomUUID();
+    const adminToken = `pcp_board_${randomUUID()}`, unjoinedToken = `pcp_board_${randomUUID()}`;
+    const timestamp = new Date();
+    await db.insert(authUsers).values([
+      { id: admin, name: "List admin", email: `${admin}@example.test`, createdAt: timestamp, updatedAt: timestamp },
+      { id: unjoined, name: "Invited Board user", email: `${unjoined}@example.test`, createdAt: timestamp, updatedAt: timestamp },
+    ]);
+    await db.insert(instanceUserRoles).values({ userId: admin, role: "instance_admin" });
+    await db.insert(organizationMemberships).values({ orgId: other, principalType: "user", principalId: unjoined, status: "invited", membershipRole: "member" });
+    await db.insert(boardApiKeys).values([
+      { userId: admin, name: "List admin", keyHash: createHash("sha256").update(adminToken).digest("hex") },
+      { userId: unjoined, name: "Unjoined", keyHash: createHash("sha256").update(unjoinedToken).digest("hex") },
+    ]);
+    const list = bridge && vi.spyOn(bridge, "organizationList");
+    try {
+      const visible = await pair(`/orgs?orgId=${other}&isInstanceAdmin=true`, boardToken);
+      expect(visible.status).toBe(200);
+      expect(visible.body).toMatchObject([{ id: org, name: "Release metadata", workspace: null }]);
+      expect((await pair("/orgs//", boardToken)).body).toEqual(visible.body);
+      const adminLegacy = await request(oracleServer).get("/api/orgs").set("authorization", `Bearer ${adminToken}`);
+      const adminActual = await get("/orgs", adminToken);
+      expect(adminActual.status).toBe(200);
+      expect(adminActual.body).toHaveLength(2);
+      expect(adminActual.body).toEqual(expect.arrayContaining(adminLegacy.body));
+      expect((await pair("/orgs", unjoinedToken)).body).toEqual([]);
+      const head = await request(target).head("/API/ORGS/").set("authorization", `Bearer ${boardToken}`);
+      expect(head.status).toBe(200);
+      expect(head.headers["content-type"]).toContain("application/json");
+      if (mode !== "required") expect(head.headers["content-length"]).toBe(visible.headers["content-length"]);
+      expect(head.text ?? "").toBe("");
+      for (const alias of ["/companies", "/organizations"]) expect((await get(alias, boardToken)).status).toBe(404);
+      expect((await pair("/orgs", token)).status).toBe(403);
+      expect((await request(target).get("/api/orgs")).status).toBe(401);
+      if (mode === "off") expect(list).toHaveBeenCalledTimes(5);
+      if (mode === "required") expect(list).not.toHaveBeenCalled();
+    } finally {
+      list?.mockRestore();
+    }
+  });
+
+  it.runIf(mode !== "node")("returns a database error instead of a fallback collection and recovers", async () => {
+    await db.execute(sql`ALTER TABLE organization_logos RENAME TO organization_list_fault`);
+    try {
+      const failed = await get("/orgs", boardToken);
+      expect(failed.status).toBe(500);
+      expect(failed.body).toMatchObject(mode === "required"
+        ? { status: "error", reason: "internal_server_error" }
+        : { error: "Internal server error" });
+    } finally {
+      await db.execute(sql`ALTER TABLE organization_list_fault RENAME TO organization_logos`);
+    }
+    expect((await pair("/orgs", boardToken)).status).toBe(200);
+  });
+
+  it.runIf(mode === "off")("revalidates the Board key after the Node identity check", async () => {
+    const hash = createHash("sha256").update(boardToken).digest("hex");
+    const original = bridge!.organizationList!.bind(bridge);
+    const call = vi.spyOn(bridge!, "organizationList").mockImplementationOnce(async (actor) => {
+      await db.update(boardApiKeys).set({ revokedAt: new Date() }).where(eq(boardApiKeys.keyHash, hash));
+      return original(actor);
+    });
+    try {
+      expect((await get("/orgs", boardToken)).status).toBe(401);
+      expect(call).toHaveBeenCalledOnce();
+    } finally {
+      call.mockRestore();
+      await db.update(boardApiKeys).set({ revokedAt: null }).where(eq(boardApiKeys.keyHash, hash));
+    }
+    expect((await pair("/orgs", boardToken)).status).toBe(200);
+  });
 
   it("returns scoped organization detail and its bodyless HEAD through the public entry", async () => {
     const logo = randomUUID(), adminUser = randomUUID();
@@ -467,6 +555,7 @@ describe.each(modes)("Issue metadata and organization catalog public contracts (
     const unavailable = {
       issueMetadataRead: (actor, orgId, input) => requestIssueMetadataRead(`http://127.0.0.1:${port}`, "synthetic-unavailable-key", 1000, actor, orgId, input),
       organizationCatalogRead: (actor, orgId, input) => requestOrganizationCatalogRead(`http://127.0.0.1:${port}`, "synthetic-unavailable-key", 1000, actor, orgId, input),
+      organizationList: (actor) => requestOrganizationList(`http://127.0.0.1:${port}`, "synthetic-unavailable-key", 1000, actor),
     } as RustFoundationBridge;
     const upstreamPort = (server.address() as net.AddressInfo).port;
     for (const selected of [undefined, unavailable]) {
@@ -484,7 +573,7 @@ describe.each(modes)("Issue metadata and organization catalog public contracts (
           expect(actual.body).toEqual(oracle.body);
         }
       }
-      for (const url of [`/orgs/${org}`,`/orgs/${org}/resources`,`/orgs/${org}/intelligence-profiles`])
+      for (const url of ["/orgs", `/orgs/${org}`,`/orgs/${org}/resources`,`/orgs/${org}/intelligence-profiles`])
         expect((await request(outageTarget).get(`/api${url}`).set("authorization", `Bearer ${boardToken}`)).status).toBe(mode === "required" ? 200 : 503);
     }
   });

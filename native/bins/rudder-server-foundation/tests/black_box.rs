@@ -2064,6 +2064,7 @@ fn health_readiness_capabilities_and_sigterm_are_observable() {
             "run_workspace_read",
             "issue_metadata_read",
             "organization_catalog_read",
+            "organization_list_read",
             "automation_read",
             "activity_link_read",
             "live_run_read",

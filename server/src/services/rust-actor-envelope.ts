@@ -122,9 +122,10 @@ export function createRustActorEnvelope(input: {
     issuedAt: Math.max(1, now - 1),
     expiresAt: now + ACTOR_ENVELOPE_LIFETIME_SECONDS,
   };
-  const signature = createHmac(
-    "sha256",
-    Buffer.from(input.secret, "utf8"),
-  ).update(canonicalSigningBytes(unsigned)).digest("hex");
+  const signature = signRustBridgeMessage(input.secret, canonicalSigningBytes(unsigned));
   return { ...unsigned, signature };
+}
+
+export function signRustBridgeMessage(secret: string, message: Buffer): string {
+  return createHmac("sha256", Buffer.from(secret, "utf8")).update(message).digest("hex");
 }
