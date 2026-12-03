@@ -1282,14 +1282,12 @@ async function closeAgentBrowserGuests(): Promise<void> {
   if (failure) throw failure.reason;
 }
 
+const fetchRuntimeApi: typeof globalThis.fetch = (input, init) =>
+  session.defaultSession.fetch(input instanceof URL ? input.toString() : input, init);
+
 function replaceBrowserRuntimeLifecycle(): void {
   const controller = requireBrowserProfileController();
-  const browserApi = createDesktopBrowserApiClient(
-    (input, init) => session.defaultSession.fetch(
-      input instanceof URL ? input.toString() : input,
-      init,
-    ),
-  );
+  const browserApi = createDesktopBrowserApiClient(fetchRuntimeApi);
   const partition = controller.getPartition();
   const agentTabs = createBrowserAgentTabController({
     createTab: createElectronBrowserAgentTabFactory({
@@ -1348,12 +1346,7 @@ function replaceComputerRuntimeLifecycle(): void {
       feedback: createComputerUseFeedbackWindow(BrowserWindow, screen),
     } : {}),
   });
-  const computerApi = createDesktopComputerApiClient(
-    (input, init) => session.defaultSession.fetch(
-      input instanceof URL ? input.toString() : input,
-      init,
-    ),
-  );
+  const computerApi = createDesktopComputerApiClient(fetchRuntimeApi);
   computerRuntimeLifecycle = createDesktopComputerRuntimeLifecycle({
     runtime,
     readSettings: computerApi.readSettings,
