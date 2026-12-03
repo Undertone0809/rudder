@@ -6175,7 +6175,7 @@
     },
     {
       "path": "server/src/services/knowledge-portability/organization-portability.preview.ts",
-      "sha256": "921e689564c890233a301925aa1234768d3ad781876d11248f200666c1a07ef9",
+      "sha256": "ccb0e1236f8c33aae3de6634d8352c657f464a8f834b2015e3c0b930332288ab",
       "families": [
         "server_lifecycle_and_workers"
       ]
@@ -58214,9 +58214,9 @@
       "compatibility_boundary": "Preview passes a readiness requirement to the authorized import. Trigger persistence stays in Rust.",
       "retirement_criterion": "The native portability workflow validates and writes trigger imports in process.",
       "base_sha256": "f9fd6299b75b72ebd2f3aa6729328321e613d8dcece536255a7c7152b4eea0dc",
-      "head_sha256": "921e689564c890233a301925aa1234768d3ad781876d11248f200666c1a07ef9",
+      "head_sha256": "ccb0e1236f8c33aae3de6634d8352c657f464a8f834b2015e3c0b930332288ab",
       "reviewer": "/root/trigger_create_stage_review",
-      "review_reference": "Independent stage acceptance for 601e11fe702e077a8454373fcc5d29fa2d111745 on 32229773b7403e565ca48533ce9d93e72e37fab1",
+      "review_reference": "Independent focused stage acceptance for 4fcca084b9e431d5f3fc9a5b15d0a595461fd208 on 32229773b7403e565ca48533ce9d93e72e37fab1",
       "review_status": "reviewed"
     }
   ],
