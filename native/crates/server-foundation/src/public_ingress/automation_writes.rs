@@ -157,7 +157,7 @@ fn legacy_automation_id(raw: &str) -> Option<Uuid> {
     };
     let mut rest = raw.as_bytes();
     let mut hex = [0; 32];
-    let mut groups = hex.chunks_exact_mut(4).peekable();
+    let mut groups = hex.as_chunks_mut::<4>().0.iter_mut().peekable();
     while let Some(group) = groups.next() {
         let (digits, suffix) = rest.split_at_checked(group.len())?;
         group.copy_from_slice(digits);
