@@ -1222,7 +1222,7 @@
     },
     {
       "path": "desktop/src/computer-runtime.ts",
-      "sha256": "09e170419f86377f5f09d7d5855d01df26b774742603aaff6f2ce3a8038ee53c",
+      "sha256": "795e6a120e7aee65ecbf38966bd3f5de96b64cc1b369bcbd9ffed0af694b2925",
       "families": [
         "electron_process_graph"
       ]
@@ -1355,7 +1355,7 @@
     },
     {
       "path": "desktop/src/desktop-window-effects.ts",
-      "sha256": "0829ec18b3f5a5d45fc187462a5ad41e4347e285e54aa84c8850648b417b2356",
+      "sha256": "da58460a45eda0aac51db4f6438af7f4fbd0ce2c624b7a8f2e121516313b7efd",
       "families": [
         "electron_process_graph"
       ]
@@ -1593,7 +1593,7 @@
     },
     {
       "path": "desktop/src/main.ts",
-      "sha256": "de4b7d342ca925c2c6d06c83f58e5ab1095c15d5289417402b65a8da5e2b1930",
+      "sha256": "fa077bd92f9992586369d4ad672778251126f74cb0316b4f69e4aaaa455dbbfc",
       "families": [
         "electron_process_graph"
       ]
@@ -58273,15 +58273,43 @@
       "path": "desktop/src/computer-runtime.ts",
       "change_kind": "modified_node_compatibility",
       "node_role": "compatibility_adapter",
-      "rust_authority": "Cua Driver Rust 0.19.2 verify_state, https://github.com/trycua/cua/blob/cua-driver-rs-v0.19.2/libs/cua-driver/rust/crates/cua-driver-core/src/expectation.rs",
-      "scope": "Forward one typed read-only Computer Use postcondition from the existing authorized run to the pinned Rust driver.",
-      "compatibility_boundary": "The Desktop adapter forwards the exact window and predicate without a screenshot and translates the bounded verification result. The Rust driver owns observing and evaluating the predicate. Observation IDs and mutation capability are excluded from the response.",
-      "retirement_criterion": "Retire the TypeScript forwarding and result projection when Rudder's native Computer Use entry owns the driver handoff.",
+      "rust_authority": "@trycua/cua-driver@0.19.2 Rust SDK",
+      "scope": "Present eligible click feedback and omit the element-only driver snapshot ID for explicit coordinate clicks.",
+      "compatibility_boundary": "The Desktop broker preserves the run-bound observation, driver routing and action result. Geometry and native delivery receipts determine local presentation.",
+      "retirement_criterion": "Retire the TypeScript driver handoff when the native Computer Use entry owns that handoff. Native desktop presentation remains an Electron responsibility.",
       "reviewer": "/root/computer_upstream_scope",
-      "review_reference": "Independent source-stage review accepted 6253eedb8da53debe7c0a3b4a9c635b223973e78 over 523a5ad6b9b7fe8ac2918e531d3ba6396589fadc and verified the pinned driver contract.",
+      "review_reference": "Independent source stage acceptance and real macOS fixture verification for exact substantive candidate 43eeaa3c45fc32401cb39ec3d299c1f309a9c688.",
       "review_status": "reviewed",
-      "base_sha256": "91a9395a43f5309bf82d3311118e00c3f14783cf57e7e1139da9a1320582d414",
-      "head_sha256": "09e170419f86377f5f09d7d5855d01df26b774742603aaff6f2ce3a8038ee53c"
+      "base_sha256": "09e170419f86377f5f09d7d5855d01df26b774742603aaff6f2ce3a8038ee53c",
+      "head_sha256": "795e6a120e7aee65ecbf38966bd3f5de96b64cc1b369bcbd9ffed0af694b2925"
+    },
+    {
+      "path": "desktop/src/desktop-window-effects.ts",
+      "change_kind": "modified_node_compatibility",
+      "node_role": "compatibility_adapter",
+      "rust_authority": "@trycua/cua-driver@0.19.2 Rust SDK",
+      "scope": "Render the transient local click indication as an Electron window stacked at the exact target.",
+      "compatibility_boundary": "The renderer receives only local cursor coordinates and presentation state. Rust remains responsible for window resolution and input dispatch.",
+      "retirement_criterion": "Retain Electron presentation until a native desktop shell owns the feedback window.",
+      "reviewer": "/root/computer_upstream_scope",
+      "review_reference": "Independent source stage acceptance and real macOS fixture verification for exact substantive candidate 43eeaa3c45fc32401cb39ec3d299c1f309a9c688.",
+      "review_status": "reviewed",
+      "base_sha256": "0829ec18b3f5a5d45fc187462a5ad41e4347e285e54aa84c8850648b417b2356",
+      "head_sha256": "da58460a45eda0aac51db4f6438af7f4fbd0ce2c624b7a8f2e121516313b7efd"
+    },
+    {
+      "path": "desktop/src/main.ts",
+      "change_kind": "modified_node_compatibility",
+      "node_role": "compatibility_adapter",
+      "rust_authority": "@trycua/cua-driver@0.19.2 Rust SDK",
+      "scope": "Connect macOS Computer Use to the existing Electron window-effects module and share broker fetch wiring.",
+      "compatibility_boundary": "The Browser and Computer brokers continue to use the existing default Electron session. The Rust driver continues to own Computer Use dispatch.",
+      "retirement_criterion": "Retain this Electron process wiring until a native desktop shell owns the local broker lifecycle.",
+      "reviewer": "/root/computer_upstream_scope",
+      "review_reference": "Independent source stage acceptance and real macOS fixture verification for exact substantive candidate 43eeaa3c45fc32401cb39ec3d299c1f309a9c688.",
+      "review_status": "reviewed",
+      "base_sha256": "de4b7d342ca925c2c6d06c83f58e5ab1095c15d5289417402b65a8da5e2b1930",
+      "head_sha256": "fa077bd92f9992586369d4ad672778251126f74cb0316b4f69e4aaaa455dbbfc"
     }
   ],
   "reviewed_legacy_fence_changes": [],
