@@ -1,5 +1,5 @@
 import {
-  activityLog, automations, automationTriggers, chatConversations, organizationMutationOutbox,
+  activityLog, automations, automationTriggers, organizationMutationOutbox,
   organizationSecrets, organizationSecretVersions, principalPermissionGrants,
 } from "@rudderhq/db";
 import { eq } from "drizzle-orm";
@@ -7,7 +7,6 @@ import { createHash } from "node:crypto";
 import request from "supertest";
 import { expect, it, vi } from "vitest";
 import { automationRoutes } from "../routes/automations.js";
-import { createAutomationTriggerFromHost } from "../services/automation-write-bridge.js";
 import { database, identities, publicServer } from "./visibility-read-fixture.js";
 
 it.each(["off", "required"] as const)("persists trigger creation through Rust in %s mode", async (ingress) => {
@@ -17,15 +16,11 @@ it.each(["off", "required"] as const)("persists trigger creation through Rust in
   vi.stubEnv("RUDDER_SECRETS_MASTER_KEY", Buffer.alloc(32, 11).toString("base64"));
   vi.stubEnv("RUDDER_API_URL", "https://startup.example.test");
   try {
-    const { orgId, foreign, userId, agentId, boardToken, agentToken } = await identities(db);
+    const { orgId, userId, agentId, boardToken, agentToken } = await identities(db);
     const [automation] = await db.insert(automations).values({
       orgId, title: "Synthetic scheduled report", assigneeAgentId: agentId,
     }).returning();
     const automationId = automation!.id;
-    const [conversation, foreignConversation] = await db.insert(chatConversations).values([
-      { orgId, preferredAgentId: agentId }, { orgId: foreign },
-    ]).returning();
-
     server = await publicServer(fixture, ingress, (app, bridge) => app.use("/api", automationRoutes(db, bridge)));
     vi.stubEnv("RUDDER_API_URL", "https://current.example.test");
     const target = server.target;
@@ -76,35 +71,10 @@ it.each(["off", "required"] as const)("persists trigger creation through Rust in
     expect(agent.status).toBe(201);
     expect(agent.body.trigger).toMatchObject({ kind: "api", createdByAgentId: agentId });
 
-    const chat = {
-      organizationId: orgId, automationId,
-      origin: { kind: "chat" as const, agentId, userId, conversationId: conversation!.id },
-      trigger: { kind: "schedule" as const, enabled: true, cronExpression: "0 9 * * 1-5", timezone: "America/Chicago" },
-    };
-    await expect(createAutomationTriggerFromHost(server.bridge, {
-      ...chat, origin: { ...chat.origin, conversationId: foreignConversation!.id },
-    })).rejects.toMatchObject({ status: 404 });
-    const scheduled = await createAutomationTriggerFromHost(server.bridge, chat);
-    expect(scheduled.trigger).toMatchObject({ createdByAgentId: agentId, createdByUserId: userId, timezone: "America/Chicago" });
-    expect(scheduled.trigger.nextRunAt).toBeTruthy();
-    const audit = (await rows()).audit.find((row) => row.entityId === scheduled.trigger.id);
-    expect(audit).toMatchObject({ actorId: agentId, details: {
-      automationId, kind: "schedule", source: "chat_automation_create", chatConversationId: conversation!.id,
-    } });
-
-    const imported = await createAutomationTriggerFromHost(server.bridge, {
-      organizationId: orgId, automationId, origin: { kind: "import", userId: null },
-      trigger: { kind: "webhook", enabled: false, label: "Historical import label ".repeat(6).trim(), signingMode: "bearer", replayWindowSec: 10 },
-    });
-    expect(imported.trigger).toMatchObject({ enabled: false, createdByUserId: null, createdByAgentId: null, replayWindowSec: 10 });
-    expect(imported.trigger.label?.length).toBeGreaterThan(120);
     const final = await rows();
-    expect(final.triggers).toHaveLength(4);
-    expect(final.audit).toHaveLength(3);
-    expect(final.outbox).toHaveLength(3);
-    expect(final.secrets.find((secret) => secret.id === imported.trigger.secretId)).toMatchObject({
-      latestVersion: 1, createdByUserId: null,
-    });
+    expect(final.triggers).toHaveLength(2);
+    expect(final.audit).toHaveLength(2);
+    expect(final.outbox).toHaveLength(2);
   } finally {
     vi.unstubAllEnvs();
     try { await server?.close(); } finally { await fixture.close(); }

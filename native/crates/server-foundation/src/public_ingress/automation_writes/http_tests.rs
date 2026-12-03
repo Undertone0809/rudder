@@ -654,12 +654,136 @@ async fn native_automation_management_preserves_full_journey_permissions_secret_
     assert!(material.contains("local_encrypted_v1"));
     assert_eq!(audit_count, 0);
 
+    let private_create_route = (PRIVATE_CREATE_PATH, CREATE_SCOPE, CREATE_ACTION);
+    let host_definition_route = (
+        PRIVATE_CREATE_HOST_PATH,
+        CREATE_HOST_SCOPE,
+        CREATE_HOST_ACTION,
+    );
+    let host_definition_create = async |body| {
+        signed_post(
+            &client,
+            &private_base,
+            host_definition_route,
+            host_actor,
+            body,
+        )
+        .await
+    };
+    let mut large_inline_definition = body.clone();
+    let large_description = "i".repeat(1024 * 1024 + 1);
+    large_inline_definition["instructions"] = json!(large_description);
+    let definition_request = json!({
+        "organizationId": org,
+        "credential": {"kind": "bearerKey", "tokenHash": token_hash},
+        "definition": large_inline_definition,
+    });
+    let (status, off_definition) = signed_post(
+        &client,
+        &private_base,
+        private_create_route,
+        ("user", &user, &format!("board-key:{key_id}")),
+        definition_request,
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+    assert!(off_definition["description"].as_str() == Some(&large_description));
+    assert_eq!(off_definition["notifyOnIssueCreatedUserId"], user);
+
+    let host_chat_definition = json!({
+        "organizationId": org,
+        "origin": chat_cmd["origin"],
+        "definition": {"title": "Chat creates its own schedule", "assigneeAgentId": agent, "outputMode": "chat_output"},
+        "triggers": [chat_cmd["trigger"]],
+    });
+    let before = snapshot(&pool, &org).await;
+    let mut wrong_conversation = host_chat_definition.clone();
+    wrong_conversation["origin"]["conversationId"] = json!(foreign_conversation);
+    assert_eq!(
+        host_definition_create(wrong_conversation).await.0,
+        StatusCode::NOT_FOUND
+    );
+    let mut zero_triggers = host_chat_definition.clone();
+    zero_triggers["triggers"] = json!([]);
+    assert_eq!(
+        host_definition_create(zero_triggers).await.0,
+        StatusCode::UNPROCESSABLE_ENTITY
+    );
+    assert_eq!(snapshot(&pool, &org).await, before);
+    let (status, created_from_chat) = host_definition_create(host_chat_definition.clone()).await;
+    assert_eq!(status, StatusCode::CREATED, "{created_from_chat}");
+    let chat_automation = &created_from_chat["automation"];
+    assert_eq!(chat_automation["createdByUserId"], user);
+    assert_eq!(chat_automation["createdByAgentId"], agent);
+    assert_eq!(chat_automation["chatConversationId"], Value::Null);
+    let chat_schedule = &created_from_chat["triggers"][0];
+    assert_eq!(chat_schedule["createdByUserId"], user);
+    let chat_audits: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM activity_log a JOIN organization_mutation_outbox o ON o.activity_id=a.id WHERE a.org_id=$1::uuid AND a.run_id=$2::uuid AND a.details->>'chatConversationId'=$3 AND ((a.action='automation.created' AND a.entity_id=$4) OR (a.action='automation.trigger_created' AND a.entity_id=$5))",
+    ).bind(&org).bind(&run_id).bind(&conversation).bind(chat_automation["id"].as_str().unwrap())
+        .bind(chat_schedule["id"].as_str().unwrap()).fetch_one(&pool).await.unwrap();
+    assert_eq!(chat_audits, 2);
+
+    let long_title = format!("  {}  ", "x".repeat(201));
+    let mut host_import_definition = json!({
+        "organizationId": org,
+        "origin": {"kind": "import", "userId": null},
+        "definition": {"title": long_title, "assigneeAgentId": agent},
+        "triggers": [import_cmd["trigger"], {"kind":"api"}],
+    });
+    let before = snapshot(&pool, &org).await;
+    host_import_definition["triggers"][1] = json!({"kind":"schedule","cronExpression":"invalid"});
+    assert_eq!(
+        host_definition_create(host_import_definition.clone())
+            .await
+            .0,
+        StatusCode::UNPROCESSABLE_ENTITY
+    );
+    assert_eq!(snapshot(&pool, &org).await, before);
+    host_import_definition["triggers"][1] = json!({"kind":"api"});
+    let command_directory = tempfile::Builder::new()
+        .prefix("rudder-automation-create-")
+        .tempdir()
+        .unwrap();
+    let command_file = command_directory.path().join("command.json");
+    std::fs::write(
+        &command_file,
+        serde_json::to_vec(&host_import_definition).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(
+        host_definition_create(json!({"commandFile": command_file, "sha256": "00".repeat(32)}))
+            .await
+            .0,
+        StatusCode::BAD_REQUEST
+    );
+    assert_eq!(snapshot(&pool, &org).await, before);
+    let (status, created_from_import) = host_definition_create(host_import_definition).await;
+    assert_eq!(status, StatusCode::CREATED, "{created_from_import}");
+    assert_eq!(created_from_import["automation"]["title"], long_title);
+    assert_eq!(
+        created_from_import["automation"]["createdByUserId"],
+        Value::Null
+    );
+    assert_eq!(created_from_import["triggers"][0]["label"], portable_label);
+    assert_eq!(created_from_import["triggers"][0]["replayWindowSec"], 12);
+    assert!(
+        created_from_import["triggers"][0]
+            .get("secretMaterial")
+            .is_none()
+    );
+    assert_eq!(created_from_import["triggers"][1]["kind"], "api");
+
     let failure = format!("automation_write_fail_{}", &suffix[..12]);
     for target in ["activity_log", "organization_mutation_outbox"] {
         sqlx::raw_sql(&format!("CREATE FUNCTION {failure}() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN IF NEW.org_id='{org}'::uuid THEN RAISE EXCEPTION 'synthetic automation receipt failure'; END IF; RETURN NEW; END $$; CREATE TRIGGER {failure} BEFORE INSERT ON {target} FOR EACH ROW EXECUTE FUNCTION {failure}();")).execute(&pool).await.unwrap();
         let before = snapshot(&pool, &org).await;
         assert_eq!(
             host_create(chat_cmd.clone()).await.0,
+            StatusCode::INTERNAL_SERVER_ERROR
+        );
+        assert_eq!(
+            host_definition_create(host_chat_definition.clone()).await.0,
             StatusCode::INTERNAL_SERVER_ERROR
         );
         assert_eq!(snapshot(&pool, &org).await, before);

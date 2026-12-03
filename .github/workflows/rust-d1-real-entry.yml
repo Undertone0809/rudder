@@ -298,6 +298,7 @@ jobs:
             src/__tests__/automation-trigger-delete-real-entry.test.ts \
             src/__tests__/automation-trigger-create-real-entry.test.ts \
             src/__tests__/automation-definition-update-real-entry.test.ts \
+            src/__tests__/automation-definition-create-real-entry.test.ts \
             src/__tests__/automation-trigger-rotate-real-entry.test.ts \
             src/__tests__/activity-link-read-real-entry.test.ts \
             2>&1 | tee -a "$RUNNER_TEMP/rust-d1-real-entry.log"
