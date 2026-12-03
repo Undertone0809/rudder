@@ -58276,6 +58276,32 @@
       "reviewer": "Codex maintainer (root)",
       "review_reference": "root independent source review of Activity organization authorization cd8cf443b665d409ff08640b1197a5678bef0913ead573dae100bba8d78f4dc8",
       "review_status": "reviewed"
+    },
+    {
+      "path": "server/src/services/organization-workspace-browser.ts",
+      "change_kind": "modified_node_compatibility",
+      "node_role": "compatibility_adapter",
+      "base_sha256": "83a4c05ffa08ae50254f71103d301266efd0fe562039e39ab4b7b5768b05c390",
+      "head_sha256": "b2c5d6802c84f0618996b8fdc55c443097afd936d3012d3ce8c2c3bd704cb5de",
+      "rust_authority": "native/crates/workspace-manifest-core/src/lib.rs::list_directory via native/bins/rudder-native/src/main.rs workspace list",
+      "compatibility_boundary": "The existing directory adapter preserves the organization workspace root, alias validation and requested path prefix, hidden-item filtering, sorting and persistent Library Entry ID decoration. Rust enumerates the directory in every mode.",
+      "retirement_criterion": "Retire the directory adapter when Rust owns the equivalent path scope and API projection for all supported routes.",
+      "reviewer": "/root/automation",
+      "review_reference": "Library directory stage review of 2e751d93ff908cacbaa1748555dec486668a10db; SHA256 10f8ef7df39d88007addcb479c2b83cbea62704e501ee4b89e1046967b4c0009",
+      "review_status": "reviewed"
+    },
+    {
+      "path": "server/src/services/workspace-files-native.ts",
+      "change_kind": "modified_node_compatibility",
+      "node_role": "transport_adapter",
+      "base_sha256": "c2c0c00cbe680ac608773a3a4c7a9189beec342a2d91e126e151b1188961419f",
+      "head_sha256": "ee526885d9ae3858f4af02e5300c2894521c602a6f97d8b6efd7c25114e5eae3",
+      "rust_authority": "native/crates/workspace-manifest-core/src/lib.rs::list_directory via native/bins/rudder-native/src/main.rs workspace list",
+      "compatibility_boundary": "Resolve the packaged host helper and invoke its bounded, cancellable directory protocol. Validate the response envelope, entry shape, duplicate names and byte and entry limits.",
+      "retirement_criterion": "Retire this subprocess adapter when the supported Server lifecycle invokes the equivalent Rust operation directly.",
+      "reviewer": "/root/automation",
+      "review_reference": "Library directory stage review of 2e751d93ff908cacbaa1748555dec486668a10db; SHA256 10f8ef7df39d88007addcb479c2b83cbea62704e501ee4b89e1046967b4c0009",
+      "review_status": "reviewed"
     }
   ],
   "reviewed_legacy_fence_changes": [],
