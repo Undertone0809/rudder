@@ -59,15 +59,21 @@ async fn public_assets_persist_sanitize_scope_and_fail_without_node() {
     let foreign = &orgs[1];
     let agent:String=sqlx::query_scalar("INSERT INTO agents(org_id,name,role,status) VALUES($1::uuid,'Asset agent','general','idle') RETURNING id::text").bind(org).fetch_one(&pool).await.unwrap();
     let token = format!("pcp_asset_{suffix}");
-    sqlx::query("INSERT INTO agent_api_keys(agent_id,org_id,name,key_hash) VALUES($1::uuid,$2::uuid,'Asset HTTP',$3)").bind(&agent).bind(org).bind(crate::native_bearer_auth::hash_token(&token)).execute(&pool).await.unwrap();
+    let agent_token_hash = crate::native_bearer_auth::hash_token(&token);
+    let agent_key:String=sqlx::query_scalar("INSERT INTO agent_api_keys(agent_id,org_id,name,key_hash) VALUES($1::uuid,$2::uuid,'Asset HTTP',$3) RETURNING id::text").bind(&agent).bind(org).bind(&agent_token_hash).fetch_one(&pool).await.unwrap();
     let board_user = format!("asset-board-user-{suffix}");
     let session_token = format!("asset-board-session-{suffix}");
+    let board_session = format!("asset-board-session-id-{suffix}");
     sqlx::query(r#"INSERT INTO "user" (id,name,email,created_at,updated_at) VALUES ($1,'Asset board user',$2,now(),now())"#)
         .bind(&board_user).bind(format!("{board_user}@invalid.test")).execute(&pool).await.unwrap();
     sqlx::query("INSERT INTO organization_memberships (org_id,principal_type,principal_id,status) VALUES ($1::uuid,'user',$2,'active')")
         .bind(org).bind(&board_user).execute(&pool).await.unwrap();
     sqlx::query("INSERT INTO session (id,token,user_id,expires_at,created_at,updated_at) VALUES ($1,$2,$3,now()+interval '1 hour',now(),now())")
-        .bind(format!("asset-board-session-id-{suffix}")).bind(&session_token).bind(&board_user).execute(&pool).await.unwrap();
+        .bind(&board_session).bind(&session_token).bind(&board_user).execute(&pool).await.unwrap();
+    let board_key_hash =
+        crate::native_bearer_auth::hash_token(&format!("asset-board-key-{suffix}"));
+    let board_key: String = sqlx::query_scalar("INSERT INTO board_api_keys(user_id,name,key_hash) VALUES($1,'Asset HTTP',$2) RETURNING id::text")
+        .bind(&board_user).bind(&board_key_hash).fetch_one(&pool).await.unwrap();
     let cookie = super::signed_cookie("better-auth.session_token", &session_token, SESSION_SECRET);
     let dir = tempfile::tempdir().unwrap();
     let storage_root = dir.path().join("storage");
@@ -95,14 +101,21 @@ async fn public_assets_persist_sanitize_scope_and_fail_without_node() {
     .run();
     let node_control = node.handle();
     let node_task = actix_web::rt::spawn(node);
+    let foundation_config = crate::ServerConfig {
+        database_url: Some(env::var("RUDDER_NATIVE_AUTH_TEST_DATABASE_URL").unwrap()),
+        actor_envelope_key: Some(
+            rudder_auth_core::SigningKey::new(b"asset-http-actor-envelope-key").unwrap(),
+        ),
+        workers: 1,
+        ..crate::ServerConfig::default()
+    };
+    let unavailable_foundation = Arc::new(crate::AppState::new(foundation_config.clone()).unwrap());
     let foundation = Arc::new(
         crate::AppState::new(crate::ServerConfig {
-            database_url: Some(env::var("RUDDER_NATIVE_AUTH_TEST_DATABASE_URL").unwrap()),
-            actor_envelope_key: Some(
-                rudder_auth_core::SigningKey::new(b"asset-http-actor-envelope-key").unwrap(),
-            ),
-            workers: 1,
-            ..crate::ServerConfig::default()
+            issue_asset_storage: Some(crate::IssueAssetStorageConfig::LocalDisk {
+                local_disk_base_dir: storage_root.to_str().unwrap().into(),
+            }),
+            ..foundation_config
         })
         .unwrap(),
     );
@@ -131,18 +144,9 @@ async fn public_assets_persist_sanitize_scope_and_fail_without_node() {
         )
         .unwrap(),
     );
-    config.issue_asset_storage = Some(
-        crate::issue_asset_storage::NativeIssueAssetStorage::from_config(
-            crate::issue_asset_storage::IssueAssetStorageConfig::LocalDisk {
-                local_disk_base_dir: storage_root.to_str().unwrap().into(),
-            },
-        )
-        .unwrap(),
-    );
     // This fixture checks anonymous denial, so use authenticated ingress.
     config.deployment_mode = "authenticated".into();
-    let mut unavailable_config = config.clone();
-    unavailable_config.issue_asset_storage = None;
+    let unavailable_config = config.clone();
     let runtime = PublicIngressRuntime::bind(config, foundation.clone()).unwrap();
     let base = format!("http://{}", runtime.bound_addr());
     let control = runtime.control();
@@ -400,6 +404,19 @@ async fn public_assets_persist_sanitize_scope_and_fail_without_node() {
         .await
         .unwrap();
     assert_eq!(response.status(), 403);
+    let missing_object: String = sqlx::query_scalar("INSERT INTO assets(org_id,provider,object_key,content_type,byte_size,sha256) VALUES($1::uuid,'local_disk',$2,'image/png',1,'x') RETURNING id::text")
+        .bind(org).bind(format!("{org}/missing.png")).fetch_one(&pool).await.unwrap();
+    let response = client
+        .get(format!("{base}/api/assets/{missing_object}/content"))
+        .bearer_auth(&token)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), 404);
+    assert_eq!(
+        response.json::<Value>().await.unwrap(),
+        json!({"error":"Object not found"})
+    );
     // Storage failure has no SQL or audit side effect and does not invoke Node.
     let moved = dir.path().join("preserved-storage");
     std::fs::rename(&storage_root, &moved).unwrap();
@@ -495,7 +512,8 @@ async fn public_assets_persist_sanitize_scope_and_fail_without_node() {
     .await
     .unwrap();
     assert_eq!(failure_counts, (0, 0));
-    let unavailable = PublicIngressRuntime::bind(unavailable_config, foundation).unwrap();
+    let unavailable =
+        PublicIngressRuntime::bind(unavailable_config, unavailable_foundation.clone()).unwrap();
     let unavailable_base = format!("http://{}", unavailable.bound_addr());
     let unavailable_control = unavailable.control();
     let unavailable_task = actix_web::rt::spawn(unavailable.run());
@@ -516,6 +534,84 @@ async fn public_assets_persist_sanitize_scope_and_fail_without_node() {
     .await
     .unwrap();
     assert_eq!(no_row, 0);
+
+    // Prepare each signed credential while valid, then revoke in PostgreSQL
+    // before Rust takes its asset snapshot. No storage is configured on this
+    // Foundation, so reaching the provider phase would return 503.
+    let private = web::Data::from(unavailable_foundation.clone());
+    let board_session_id = format!("board-key:{board_key}");
+    let agent_session_id = format!("agent-key:{agent_key}");
+    let agent_jwt_id = format!("agent-jwt:{agent}");
+    for (kind, principal, session, credential, revoke, value, denied) in [
+        (
+            "user",
+            &board_user,
+            &board_session,
+            json!({"kind":"session"}),
+            "DELETE FROM session WHERE id=$1",
+            board_session.as_str(),
+            StatusCode::UNAUTHORIZED,
+        ),
+        (
+            "user",
+            &board_user,
+            &board_session_id,
+            json!({"kind":"bearerKey","tokenHash":board_key_hash}),
+            "DELETE FROM organization_memberships WHERE principal_id=$1",
+            board_user.as_str(),
+            StatusCode::FORBIDDEN,
+        ),
+        (
+            "agent",
+            &agent,
+            &agent_session_id,
+            json!({"kind":"bearerKey","tokenHash":agent_token_hash}),
+            "UPDATE agent_api_keys SET revoked_at=now() WHERE id=$1::uuid",
+            agent_key.as_str(),
+            StatusCode::UNAUTHORIZED,
+        ),
+        (
+            "agent",
+            &agent,
+            &agent_jwt_id,
+            json!({"kind":"agentJwt","orgId":org,"expiresAt":crate::unix_time_seconds()+300}),
+            "UPDATE agents SET status='terminated' WHERE id=$1::uuid",
+            agent.as_str(),
+            StatusCode::UNAUTHORIZED,
+        ),
+    ] {
+        let body = web::Bytes::from(
+            serde_json::to_vec(&json!({"assetId":id,"credential":credential,"download":false}))
+                .unwrap(),
+        );
+        let request = || signed_content_request(&foundation, kind, principal, session, &body);
+        assert_eq!(
+            crate::asset_content::private_asset_content(private.clone(), request(), body.clone())
+                .await
+                .status(),
+            StatusCode::SERVICE_UNAVAILABLE
+        );
+        let signed_before_revocation = request();
+        assert_eq!(
+            sqlx::query(revoke)
+                .bind(value)
+                .execute(&pool)
+                .await
+                .unwrap()
+                .rows_affected(),
+            1
+        );
+        assert_eq!(
+            crate::asset_content::private_asset_content(
+                private.clone(),
+                signed_before_revocation,
+                body
+            )
+            .await
+            .status(),
+            denied
+        );
+    }
     unavailable_control.stop(true).await;
     unavailable_task.await.unwrap().unwrap();
     assert_eq!(node_calls.load(Ordering::SeqCst), 0);
@@ -550,12 +646,55 @@ async fn public_assets_persist_sanitize_scope_and_fail_without_node() {
         .execute(&mut *cleanup)
         .await
         .unwrap();
+    sqlx::query("DELETE FROM board_api_keys WHERE user_id=$1")
+        .bind(&board_user)
+        .execute(&mut *cleanup)
+        .await
+        .unwrap();
     sqlx::query(r#"DELETE FROM "user" WHERE id=$1"#)
         .bind(&board_user)
         .execute(&mut *cleanup)
         .await
         .unwrap();
     cleanup.commit().await.unwrap();
+}
+
+fn signed_content_request(
+    foundation: &crate::AppState,
+    kind: &str,
+    principal: &str,
+    session: &str,
+    body: &[u8],
+) -> HttpRequest {
+    let id = Uuid::new_v4().to_string();
+    let now = crate::unix_time_seconds();
+    let path = "/internal/asset-content";
+    let envelope = crate::ActorEnvelope::new(
+        crate::ActorIdentity::new(kind, principal).unwrap(),
+        "asset-content",
+        session,
+        1,
+        crate::ACTOR_ENVELOPE_AUDIENCE,
+        "POST",
+        path,
+        "asset_content.read",
+        body,
+        &id,
+        &id,
+        now - 1,
+        now + 30,
+    )
+    .unwrap()
+    .sign_with_key(foundation.config.actor_envelope_key.as_ref().unwrap())
+    .unwrap();
+    actix_web::test::TestRequest::post()
+        .uri(path)
+        .insert_header((
+            crate::ACTOR_ENVELOPE_HEADER,
+            serde_json::to_string(&envelope).unwrap(),
+        ))
+        .insert_header((crate::ACTOR_ENVELOPE_REQUEST_ID_HEADER, id))
+        .to_http_request()
 }
 fn file_count(path: &std::path::Path) -> usize {
     std::fs::read_dir(path)

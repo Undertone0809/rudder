@@ -1,16 +1,25 @@
-import { getVerifiedNativeSessionAssertion } from "../auth/native-session-assertion.js";
 import type { Db } from "@rudderhq/db";
 import { createAssetImageMetadataSchema } from "@rudderhq/shared";
 import createDOMPurify from "dompurify";
 import { Router, type Request, type Response } from "express";
+import ipaddr from "ipaddr.js";
 import { JSDOM } from "jsdom";
 import multer from "multer";
+import { Readable } from "node:stream";
+import { pipeline } from "node:stream/promises";
 import { isAllowedContentType, MAX_ATTACHMENT_BYTES } from "../attachment-types.js";
+import { getVerifiedNativeSessionAssertion } from "../auth/native-session-assertion.js";
+import { HttpError, unauthorized } from "../errors.js";
+import { hashBearerToken } from "../services/board-auth.js";
 import { assetService, logActivity } from "../services/index.js";
+import type { RustAssetContentRead, RustFoundationBridge } from "../services/rust-foundation-bridge.js";
 import type { StorageService } from "../storage/types.js";
 import { assertCompanyAccess, getActorInfo } from "./authz.js";
 const SVG_CONTENT_TYPE = "image/svg+xml";
-const HTML_CONTENT_TYPE = "text/html";
+const ASSET_CONTENT_HEADERS = [
+  "content-type", "content-length", "cache-control", "content-disposition",
+  "x-content-type-options", "content-security-policy",
+] as const;
 const ALLOWED_COMPANY_LOGO_CONTENT_TYPES = new Set([
   "image/png",
   "image/jpeg",
@@ -19,6 +28,35 @@ const ALLOWED_COMPANY_LOGO_CONTENT_TYPES = new Set([
   "image/gif",
   SVG_CONTENT_TYPE,
 ]);
+
+function assetReadCredential(req: Request): Parameters<RustAssetContentRead>[1]["credential"] {
+  const { actor } = req;
+  switch (actor.source) {
+    case "board_key":
+    case "agent_key": {
+      const header = req.get("authorization");
+      const token = header?.toLowerCase().startsWith("bearer ") ? header.slice(7).trim() : "";
+      if (actor.keyId && token) return { kind: "bearerKey", tokenHash: hashBearerToken(token) };
+      break;
+    }
+    case "session":
+      if (actor.userId && actor.sessionId) return { kind: "session" };
+      break;
+    case "agent_jwt":
+      if (actor.agentId && actor.orgId && actor.credentialExpiresAt !== undefined) {
+        return { kind: "agentJwt", orgId: actor.orgId, expiresAt: actor.credentialExpiresAt };
+      }
+      break;
+    case "local_implicit": {
+      const peer = req.socket.remoteAddress;
+      if (peer && ipaddr.isValid(peer) && ipaddr.process(peer).range() === "loopback") {
+        return { kind: "localImplicit" };
+      }
+      break;
+    }
+  }
+  throw unauthorized();
+}
 
 function sanitizeSvgBuffer(input: Buffer): Buffer | null {
   const raw = input.toString("utf8").trim();
@@ -84,7 +122,7 @@ function sanitizeSvgBuffer(input: Buffer): Buffer | null {
   }
 }
 
-export function assetRoutes(db: Db, storage: StorageService) {
+export function assetRoutes(db: Db, storage: StorageService, bridge?: Pick<RustFoundationBridge, "assetContentRead">) {
   const router = Router();
   const svc = assetService(db);
   const assetUpload = multer({
@@ -321,41 +359,53 @@ export function assetRoutes(db: Db, storage: StorageService) {
     });
   });
 
-  router.get("/assets/:assetId/content", async (req, res, next) => {
+  router.get("/assets/:assetId/content", async (req, res) => {
     // A Rust-authenticated ingress request must never re-enter legacy Asset business logic.
     if (getVerifiedNativeSessionAssertion(req)) {
       res.status(404).json({ error: "Asset route is owned by Rust" });
       return;
     }
-    const assetId = req.params.assetId as string;
-    const asset = await svc.getById(assetId);
-    if (!asset) {
-      res.status(404).json({ error: "Asset not found" });
-      return;
-    }
-    assertCompanyAccess(req, asset.orgId);
+    const credential = assetReadCredential(req);
+    if (!bridge?.assetContentRead) throw new HttpError(503, "Rust asset content is unavailable");
 
-    const object = await storage.getObject(asset.orgId, asset.objectKey);
-    const responseContentType = asset.contentType || object.contentType || "application/octet-stream";
-    const normalizedContentType = responseContentType.split(";", 1)[0]?.trim().toLowerCase();
-    const isHtml = normalizedContentType === HTML_CONTENT_TYPE;
-    res.setHeader("Content-Type", isHtml ? "application/octet-stream" : responseContentType);
-    res.setHeader("Content-Length", String(asset.byteSize || object.contentLength || 0));
-    res.setHeader("Cache-Control", "private, max-age=60");
-    res.setHeader("X-Content-Type-Options", "nosniff");
-    if (responseContentType === SVG_CONTENT_TYPE) {
-      res.setHeader("Content-Security-Policy", "sandbox; default-src 'none'; img-src 'self' data:; style-src 'unsafe-inline'");
-    } else if (isHtml) {
-      res.setHeader("Content-Security-Policy", "sandbox; default-src 'none'; connect-src 'none'; form-action 'none'; frame-src 'none'; object-src 'none'; base-uri 'none'");
+    const controller = new AbortController();
+    const disconnected = () => controller.abort();
+    req.once("aborted", disconnected);
+    res.once("close", disconnected);
+    try {
+      let response: globalThis.Response;
+      try {
+        response = await bridge.assetContentRead(req.actor, {
+          assetId: req.params.assetId as string,
+          download: req.query.download === "1",
+          credential,
+        }, controller.signal);
+      } catch {
+        if (controller.signal.aborted) return;
+        throw new HttpError(503, "Rust asset content is unavailable");
+      }
+      if (!response.ok) {
+        const payload = await response.json().catch(() => null) as { error?: unknown } | null;
+        if (typeof payload?.error !== "string") throw new HttpError(503, "Rust asset content is unavailable");
+        res.status(response.status).json({ error: payload.error });
+        return;
+      }
+      if (!response.body) throw new HttpError(503, "Rust asset content is unavailable");
+      res.status(response.status);
+      for (const name of ASSET_CONTENT_HEADERS) {
+        const value = response.headers.get(name);
+        if (value !== null) res.setHeader(name, value);
+      }
+      if (req.method === "HEAD") {
+        res.end();
+        return;
+      }
+      await pipeline(Readable.fromWeb(response.body as Parameters<typeof Readable.fromWeb>[0]), res);
+    } finally {
+      req.off("aborted", disconnected);
+      res.off("close", disconnected);
+      controller.abort();
     }
-    const filename = asset.originalFilename ?? "asset";
-    const disposition = isHtml || req.query.download === "1" ? "attachment" : "inline";
-    res.setHeader("Content-Disposition", `${disposition}; filename=\"${filename.replaceAll("\"", "")}\"`);
-
-    object.stream.on("error", (err) => {
-      next(err);
-    });
-    object.stream.pipe(res);
   });
 
   return router;

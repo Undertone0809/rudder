@@ -1,3 +1,4 @@
+use aws_sdk_s3::error::ProvideErrorMetadata;
 use rudder_d1_persistence::issue_core_writes::{
     IssueAssetObject, IssueAssetStorage, IssueAssetStorageFuture,
 };
@@ -10,14 +11,14 @@ use std::{
 use tokio::{io::AsyncRead, sync::OnceCell};
 use uuid::Uuid;
 
-#[derive(Clone, Deserialize)]
+#[derive(Clone, Debug, Deserialize)]
 #[serde(
     tag = "provider",
     rename_all = "snake_case",
     rename_all_fields = "camelCase",
     deny_unknown_fields
 )]
-pub(crate) enum IssueAssetStorageConfig {
+pub enum IssueAssetStorageConfig {
     #[serde(rename = "local_disk")]
     LocalDisk { local_disk_base_dir: String },
     #[serde(rename = "s3")]
@@ -52,6 +53,20 @@ pub(crate) struct NativeAssetObject {
     pub(crate) reader: Pin<Box<dyn AsyncRead + Send>>,
     pub(crate) content_type: Option<String>,
     pub(crate) content_length: Option<u64>,
+}
+
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum AssetObjectReadError {
+    #[error("Object not found")]
+    NotFound,
+    #[error("{0}")]
+    Storage(String),
+}
+
+impl From<String> for AssetObjectReadError {
+    fn from(error: String) -> Self {
+        Self::Storage(error)
+    }
 }
 
 impl NativeIssueAssetStorage {
@@ -141,19 +156,27 @@ impl NativeIssueAssetStorage {
         &self,
         org_id: &str,
         object_key: &str,
-    ) -> Result<NativeAssetObject, String> {
+    ) -> Result<NativeAssetObject, AssetObjectReadError> {
         ensure_org_object_key(org_id, object_key)?;
         match &self.config {
             ProviderConfig::LocalDisk { base_dir } => {
                 let path = resolve_local_path(base_dir, object_key)?;
-                let file = tokio::fs::File::open(path)
-                    .await
-                    .map_err(|error| format!("failed to open local storage object: {error}"))?;
+                let file =
+                    tokio::fs::File::open(path)
+                        .await
+                        .map_err(|error| match error.kind() {
+                            std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory => {
+                                AssetObjectReadError::NotFound
+                            }
+                            _ => AssetObjectReadError::Storage(format!(
+                                "failed to open local storage object: {error}"
+                            )),
+                        })?;
                 let metadata = file.metadata().await.map_err(|error| {
                     format!("failed to read local storage object metadata: {error}")
                 })?;
                 if !metadata.is_file() {
-                    return Err("local storage object is not a file".to_owned());
+                    return Err(AssetObjectReadError::NotFound);
                 }
                 Ok(NativeAssetObject {
                     reader: Box::pin(file),
@@ -171,7 +194,17 @@ impl NativeIssueAssetStorage {
                     .key(key)
                     .send()
                     .await
-                    .map_err(|error| format!("failed to read S3 storage object: {error}"))?;
+                    .map_err(|error| {
+                        if error.as_service_error().is_some_and(|service| {
+                            matches!(service.code(), Some("NoSuchKey" | "NotFound"))
+                        }) {
+                            AssetObjectReadError::NotFound
+                        } else {
+                            AssetObjectReadError::Storage(format!(
+                                "failed to read S3 storage object: {error}"
+                            ))
+                        }
+                    })?;
                 Ok(NativeAssetObject {
                     content_type: response.content_type().map(ToOwned::to_owned),
                     content_length: response
@@ -200,7 +233,10 @@ impl IssueAssetStorage for NativeIssueAssetStorage {
         Box::pin(async move {
             use tokio::io::AsyncReadExt;
 
-            let mut object = self.open_object(org_id, object_key).await?;
+            let mut object = self
+                .open_object(org_id, object_key)
+                .await
+                .map_err(|error| error.to_string())?;
             let mut body = Vec::new();
             object
                 .reader
@@ -339,7 +375,8 @@ fn normalize_prefix(prefix: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::{
-        IssueAssetStorage, IssueAssetStorageConfig, NativeIssueAssetStorage, ProviderConfig,
+        AssetObjectReadError, IssueAssetStorage, IssueAssetStorageConfig, NativeIssueAssetStorage,
+        ProviderConfig,
     };
     use actix_web::{App, HttpRequest, HttpResponse, HttpServer, http::header, web};
     use std::{
@@ -539,15 +576,10 @@ mod tests {
             .expect("delete object through AWS SDK");
 
         let missing_key = format!("{org_id}/logos/missing.png");
-        let error = storage
-            .get_object(org_id, &missing_key)
-            .await
-            .err()
-            .expect("missing object should remain a visible S3 error");
-        assert!(
-            error.contains("failed to read S3 storage object"),
-            "{error}"
-        );
+        assert!(matches!(
+            storage.open_object(org_id, &missing_key).await,
+            Err(AssetObjectReadError::NotFound)
+        ));
 
         server_handle.stop(true).await;
         server_task

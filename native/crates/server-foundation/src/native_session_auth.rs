@@ -425,8 +425,8 @@ pub(super) async fn revalidate_in_snapshot(
     .await
 }
 
-/// Revalidate an authenticated session and its organization access when a
-/// private adapter has already proved the session ID in a signed envelope.
+/// For a private adapter whose verified actor envelope already proves the
+/// session identity. Check that the session and its access are still current.
 pub(super) async fn revalidate_signed_session_in_snapshot(
     connection: &mut PgConnection,
     user_id: &str,

@@ -139,6 +139,9 @@ pub async fn content(
 ) -> Result<Option<AssetContent>, Error> {
     use sqlx::Row;
     let mut tx = pool.begin().await?;
+    sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
+        .execute(&mut *tx)
+        .await?;
     let row = sqlx::query("SELECT org_id::text,object_key,content_type,byte_size,original_filename FROM assets WHERE id=$1::uuid")
         .bind(id).fetch_optional(&mut *tx).await?;
     let Some(row) = row else {

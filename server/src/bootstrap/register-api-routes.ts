@@ -100,7 +100,7 @@ export function registerApiRoutes(
     Boolean(opts.rustPublicIngress?.identityAuth),
   ));
   api.use(managedMcpAgentBindingRoutes(db));
-  api.use(assetRoutes(db, opts.storageService));
+  api.use(assetRoutes(db, opts.storageService, rustFoundationBridge));
   api.use(projectRoutes(db, rustFoundationBridge, {
     nativeProjectReads: Boolean(opts.rustPublicIngress),
   }));
