@@ -1,4 +1,5 @@
 import { activityLog, agents, approvalComments, approvals, authUsers, boardApiKeys, chatConversations, chatMessages, heartbeatRuns, issueComments, issues, operatorProfiles, organizationMemberships, projects } from "@rudderhq/db";
+import type { UserActivityLedgerResponse } from "@rudderhq/shared";
 import { and, eq, sql } from "drizzle-orm";
 import { createHash, randomUUID } from "node:crypto";
 import request from "supertest";
@@ -13,7 +14,7 @@ vi.mock("../services/activity.js", async (importOriginal) => {
   const original = await importOriginal<typeof import("../services/activity.js")>();
   return { ...original, activityService: (...args: Parameters<typeof original.activityService>) => {
     const service = original.activityService(...args); const forbidden = () => { throw new Error("Node Activity link read projection executed"); };
-    return construction.native ? { ...service, listUserActivityLedger: forbidden, runsForIssue: forbidden, issuesForRun: forbidden } : service;
+    return construction.native ? { ...service, runsForIssue: forbidden, issuesForRun: forbidden } : service;
   } };
 });
 
@@ -27,9 +28,35 @@ describe.each(["off", "required"] as const)("Activity links and ledger public re
   const cursor = (id: string, kind = "activity_event", occurredAt = stamp) => Buffer.from(JSON.stringify({ occurredAt, kind, id })).toString("base64url");
   async function addIssue(extra: Partial<typeof issues.$inferInsert> = {}) { const id = randomUUID(); await fixture.db.insert(issues).values({ id, orgId: ids.orgId, title: "Issue", ...extra }); return id; }
   async function addRun(extra: Partial<typeof heartbeatRuns.$inferInsert> = {}) { const id = randomUUID(); await fixture.db.insert(heartbeatRuns).values({ id, orgId: ids.orgId, agentId: ids.agentId, contextSnapshot: { issueId }, ...extra }); return id; }
-  async function pairLedger(filters: Parameters<ReturnType<typeof activityService>["listUserActivityLedger"]>[0], query: Record<string, unknown>) {
-    const response = await get(ledgerPath(filters.userId)).query(query); expect(response.status, response.text).toBe(200);
-    expect(response.body).toEqual(wire(await activityService(fixture.db).listUserActivityLedger(filters))); return response.body;
+  const event = randomUUID(), approvalComment = randomUUID(), message = randomUUID(), issueComment = randomUUID();
+  async function ledger(userId: string, query: Record<string, unknown> = {}): Promise<UserActivityLedgerResponse> {
+    const response = await get(ledgerPath(userId)).query(query);
+    expect(response.status, response.text).toBe(200);
+    return response.body;
+  }
+  function seededItems() {
+    const common = { occurredAt: stamp, userId: ids.userId, actor: { type: "user", id: ids.userId, displayName: "Synthetic reader" } };
+    const agent = { type: "agent", id: ids.agentId };
+    const issue = { type: "issue", id: issueId, label: "LINK-101" };
+    const project = { type: "project", id: projectId };
+    const provenance = (table: string, id: string) => ({ table, id, orgId: ids.orgId });
+    return [
+      { ...common, id: event, kind: "activity_event", summary: "User issue.updated on issue: Changed title", excerpt: "note",
+        source: { id: event, type: "activity", link: `issue://${issueId}`, provenance: provenance("activity_log", event) },
+        related: [{ ...agent, label: "Reader" }, { type: "run", id: runId }, issue, project],
+        metadata: { action: "issue.updated", entityId: issueId, entityType: "issue", details: { title: "  Changed title  ", status: "todo", note: "note" } } },
+      { ...common, id: approvalComment, kind: "approval_comment", summary: "User commented on hire_agent approval", excerpt: "approval comment",
+        source: { id: approvalId, type: "approval", link: `approval://${approvalId}?c=${approvalComment}`, provenance: provenance("approval_comments", approvalComment) },
+        related: [{ id: approvalId, type: "approval", label: "hire_agent" }, agent],
+        metadata: { approvalId, approvalStatus: "pending", approvalType: "hire_agent" } },
+      { ...common, id: message, kind: "chat_message", summary: "User message in chat: Ledger chat", excerpt: "chat message",
+        source: { id: chatId, type: "chat", link: `chat://${chatId}`, provenance: provenance("chat_messages", message) },
+        related: [{ id: chatId, type: "chat", label: "Ledger chat" }, agent, issue, project],
+        metadata: { messageId: message, messageKind: "message", messageStatus: "completed", runId } },
+      { ...common, id: issueComment, kind: "issue_comment", summary: "User commented on LINK-101: Issue", excerpt: "issue comment",
+        source: { id: issueComment, type: "comment", link: `issue://${issueId}?c=${issueComment}`, provenance: provenance("issue_comments", issueComment) },
+        related: [issue, project, agent], metadata: { issueId, issueIdentifier: "LINK-101", issueStatus: "backlog" } },
+    ];
   }
   beforeAll(async () => {
     fixture = await database(); ids = await identities(fixture.db); projectId = randomUUID();
@@ -40,30 +67,53 @@ describe.each(["off", "required"] as const)("Activity links and ledger public re
     await fixture.db.insert(approvals).values({ id: approvalId, orgId: ids.orgId, type: "hire_agent", requestedByAgentId: ids.agentId, payload: { issueId, projectId } });
     await fixture.db.insert(operatorProfiles).values({ userId: ids.userId, nickname: "Synthetic reader" });
     runId = await addRun({ contextSnapshot: { issueId, resumeFromRunId: "source", passiveFollowup: { attempt: 2, maxAttempts: 4, secret: "omit" }, resumeSessionParams: { secret: "omit" }, delegationTask: "omit" }, usageJson: { provider: "usage-provider", model: "usage-model" }, resultJson: { summary: "fallback-summary", provider: "fallback-provider", secret: "omit" }, resultSummaryJson: { message: "explicit-result" } });
-    await fixture.db.insert(chatMessages).values({ orgId: ids.orgId, conversationId: chatId, role: "user", body: "  chat\n message  ", runId, replyingAgentId: ids.agentId, createdAt: new Date(stamp) });
-    await fixture.db.insert(issueComments).values({ orgId: ids.orgId, issueId, authorUserId: ids.userId, body: "  issue comment  ", createdAt: new Date(stamp) });
-    await fixture.db.insert(approvalComments).values({ orgId: ids.orgId, approvalId, authorUserId: ids.userId, body: "  approval comment  ", createdAt: new Date(stamp) });
-    await fixture.db.insert(activityLog).values({ orgId: ids.orgId, actorType: "user", actorId: ids.userId, agentId: ids.agentId, runId, action: "issue.updated", entityType: "issue", entityId: issueId, details: { title: "  Changed title  ", status: "todo", note: "note" }, createdAt: new Date(stamp) });
+    await fixture.db.insert(chatMessages).values({ id: message, orgId: ids.orgId, conversationId: chatId, role: "user", body: "  chat\n message  ", runId, replyingAgentId: ids.agentId, createdAt: new Date(stamp) });
+    await fixture.db.insert(issueComments).values({ id: issueComment, orgId: ids.orgId, issueId, authorUserId: ids.userId, body: "  issue comment  ", createdAt: new Date(stamp) });
+    await fixture.db.insert(approvalComments).values({ id: approvalComment, orgId: ids.orgId, approvalId, authorUserId: ids.userId, body: "  approval comment  ", createdAt: new Date(stamp) });
+    await fixture.db.insert(activityLog).values({ id: event, orgId: ids.orgId, actorType: "user", actorId: ids.userId, agentId: ids.agentId, runId, action: "issue.updated", entityType: "issue", entityId: issueId, details: { title: "  Changed title  ", status: "todo", note: "note" }, createdAt: new Date(stamp) });
     server = await publicServer(fixture, ingress, (app, bridge) => { construction.native = true; try { app.use("/api", activityRoutes(fixture.db, bridge)); } finally { construction.native = false; } });
   }, 120000);
   afterAll(async () => { await server?.close(); await fixture?.close(); });
 
-  it("pairs all four ledger sources, exact-time kind order and full metadata without writes", async () => {
+  it("returns the four historical source projections in stable order without writes", async () => {
     const before = await snapshot(fixture.db, tables);
-    const body = await pairLedger({ orgId: ids.orgId, userId: ids.userId }, {});
-    expect(body.items.map((row: { kind: string }) => row.kind)).toEqual(["activity_event", "approval_comment", "chat_message", "issue_comment"]);
+    expect(await ledger(ids.userId)).toEqual({ items: seededItems(), nextCursor: null });
     expect(await snapshot(fixture.db, tables)).toEqual(before);
   });
-  it("pairs every include family, agent/project/issue filters and inclusive windows", async () => {
-    for (const include of [[], ["chat"], ["comments"], ["issues"], ["approvals"], ["activity"], ["chat", "activity"]] as Array<Array<"chat" | "comments" | "issues" | "approvals" | "activity">>) {
-      for (const filters of [{}, { agentId: ids.agentId }, { projectId }, { issueId }, { issueId: randomUUID() }]) {
-        await pairLedger({ orgId: ids.orgId, userId: ids.userId, include, ...filters, since: new Date(stamp), until: new Date(stamp) }, { include: include.join(","), ...filters, since: stamp, until: stamp });
+  it("filters each source by include, linked scope and inclusive time", async () => {
+    const includes = [
+      ["", [event, approvalComment, message, issueComment]],
+      ["chat", [message]], ["comments", [issueComment]], ["issues", [event, issueComment]],
+      ["approvals", [approvalComment]], ["activity", [event]], ["chat,activity", [event, message]],
+    ] as const;
+    for (const [include, expected] of includes) {
+      const query = { include, since: stamp, until: stamp };
+      for (const filters of [{}, { agentId: ids.agentId }, { projectId }, { issueId }]) {
+        const page = await ledger(ids.userId, { ...query, ...filters });
+        expect(page.items.map(row => row.id)).toEqual(expected);
+        expect(page.nextCursor).toBeNull();
       }
+      expect(await ledger(ids.userId, { ...query, issueId: randomUUID() })).toEqual({ items: [], nextCursor: null });
     }
   });
   it("keeps me resolution and rejects invalid query inputs before dispatch", async () => {
-    const board = await get(ledgerPath("me"), ids.boardToken); expect(board.body).toEqual(wire(await activityService(fixture.db).listUserActivityLedger({ orgId: ids.orgId, userId: ids.userId })));
-    const agent = await get(ledgerPath("me")); expect(agent.body).toEqual(wire(await activityService(fixture.db).listUserActivityLedger({ orgId: ids.orgId, userId: "local-board" })));
+    const board = await get(ledgerPath("me"), ids.boardToken);
+    expect(board.status).toBe(200);
+    expect(board.body).toEqual({ items: seededItems(), nextCursor: null });
+    const localEvent = randomUUID();
+    await fixture.db.insert(activityLog).values({
+      id: localEvent, orgId: ids.orgId, actorType: "user", actorId: "local-board",
+      action: "project.updated", entityType: "project", entityId: projectId, createdAt: new Date(stamp),
+    });
+    try {
+      const agent = await get(ledgerPath("me"));
+      expect(agent.status).toBe(200);
+      expect(agent.body.items.map((row: { id: string }) => row.id)).toEqual([localEvent]);
+      expect(agent.body.items[0].actor.id).toBe("local-board");
+      expect(agent.body.nextCursor).toBeNull();
+    } finally {
+      await fixture.db.delete(activityLog).where(eq(activityLog.id, localEvent));
+    }
     for (const query of ["limit=", "limit=0", "limit=1.5", "limit=101", "limit=1&limit=2", "include=unknown", "include=chat&include=comments", "since=invalid", "since=", "until=invalid", "until=1&until=2"]) expect((await get(`${ledgerPath()}?${query}`)).status, query).toBe(400);
     for (const query of ["limit=0x10", "limit=1e1", "include=,chat,,", "cursor=&cursor=x", "cursor=", "since=today", "since=1h", "since=1d", "since=1w"]) expect((await get(`${ledgerPath()}?${query}`)).status, query).toBe(200);
     expect((await get(`${ledgerPath()}?agentId=invalid`)).status).toBe(500);
@@ -72,10 +122,8 @@ describe.each(["off", "required"] as const)("Activity links and ledger public re
     const overflow = "999999999999999999999999999999999999999999999999999999h";
     for (const field of ["since", "until"] as const) {
       for (const [control, error] of [[{ limit: 101 }, "'limit' must be between 1 and 100"], [{ cursor: "invalid" }, "User activity cursor is invalid or expired"]] as const) {
-        await expect(activityService(fixture.db).listUserActivityLedger({ orgId: ids.orgId, userId: ids.userId, [field]: new Date(NaN), ...control })).rejects.toMatchObject({ status: 400, message: error });
         const response = await get(ledgerPath()).query({ [field]: overflow, ...control }); expect(response.status, response.text).toBe(400); expect(response.body.error).toBe(error);
       }
-      await expect(activityService(fixture.db).listUserActivityLedger({ orgId: ids.orgId, userId: ids.userId, [field]: new Date(NaN) })).rejects.toThrow();
       expect((await get(ledgerPath()).query({ [field]: overflow })).status).toBe(500);
     }
   });
@@ -88,57 +136,72 @@ describe.each(["off", "required"] as const)("Activity links and ledger public re
       await restart();
       for (const field of ["since", "until"] as const) for (const control of [{}, { limit: 101 }, { cursor: "invalid" }]) {
         const expectedStatus = Object.keys(control).length ? 400 : 500;
-        await expect(activityService(fixture.db).listUserActivityLedger({ orgId: ids.orgId, userId: user, include: ["activity"], [field]: new Date(NaN), ...control })).rejects.toThrow();
         const response = await get(ledgerPath(user)).query({ include: "activity", [field]: overflow, ...control }); expect(response.status, response.text).toBe(expectedStatus);
       }
     } finally { await fixture.db.execute(sql`ALTER DATABASE postgres SET plan_cache_mode = 'auto'`); await restart(); }
   });
-  it("pairs full host-locale UUID order and raw uppercase cursor source caps", async () => {
+  it("preserves host-locale UUID order and raw uppercase cursor source caps", async () => {
     const user = randomUUID();
     const rowIds = ["aa000000", "ab000000", "b0000000", "c0000000", "d0000000"].map((prefix) => `${prefix}-0000-4000-8000-00000000000a`);
     await fixture.db.insert(activityLog).values(rowIds.map((id) => ({ id, orgId: ids.orgId, actorType: "user", actorId: user, action: "project.updated", entityType: "project", entityId: "locale", createdAt: new Date(stamp) })));
-    const base = { orgId: ids.orgId, userId: user, include: ["activity"] as "activity"[], since: new Date(stamp), until: new Date(stamp) };
     const query = { include: "activity", since: stamp, until: stamp };
-    const full = await pairLedger(base, query); expect(full.items.map((row: { id: string }) => row.id)).toEqual([...rowIds].sort((a, b) => a.localeCompare(b)));
-    await pairLedger({ ...base, limit: 1 }, { ...query, limit: 1 });
-    for (const id of [rowIds[3]!, rowIds[3]!.toUpperCase(), `${rowIds[3]!.slice(0, -1)}A`, rowIds[2]!, rowIds[4]!]) {
-      const encoded = cursor(id); await pairLedger({ ...base, limit: 1, cursor: encoded }, { ...query, limit: 1, cursor: encoded });
+    const full = await ledger(user, query);
+    expect(full.items.map(row => row.id)).toEqual(rowIds);
+    expect(full.nextCursor).toBeNull();
+    const [first, , b, c, d] = rowIds as [string, string, string, string, string];
+    const cases = [
+      [undefined, first, cursor(first)], [c, d, null], [c.toUpperCase(), null, null],
+      [c.slice(0, -1) + "A", d, null], [b, c, cursor(c)], [d, null, null],
+    ] as const;
+    for (const [after, expected, nextCursor] of cases) {
+      const page = await ledger(user, { ...query, limit: 1, ...(after ? { cursor: cursor(after) } : {}) });
+      expect(page.items.map(row => row.id)).toEqual(expected ? [expected] : []);
+      expect(page.nextCursor).toBe(nextCursor);
     }
-    console.log("LEDGER locale public pair", Intl.Collator().resolvedOptions(), full.items.map((row: { id: string }) => row.id));
   });
-  it("retains the discriminating b/c/d uppercase limit1 empty-page behavior", async () => {
-    const user = randomUUID(), rowIds = ["b", "c", "d"].map((prefix) => `${prefix}1000000-0000-4000-8000-00000000000a`);
-    await fixture.db.insert(activityLog).values(rowIds.map((id) => ({ id, orgId: ids.orgId, actorType: "user", actorId: user, action: "project.updated", entityType: "project", entityId: "raw-cursor", createdAt: new Date(stamp) })));
-    for (const id of [rowIds[1]!, rowIds[1]!.toUpperCase(), `${rowIds[1]!.slice(0, -1)}A`, rowIds[0]!, rowIds[2]!]) {
-      const encoded = cursor(id); const body = await pairLedger({ orgId: ids.orgId, userId: user, include: ["activity"], limit: 1, cursor: encoded }, { include: "activity", limit: 1, cursor: encoded });
-      if (Intl.Collator().resolvedOptions().locale.startsWith("en") && id === rowIds[1]!.toUpperCase()) expect(body).toEqual({ items: [], nextCursor: null });
+  it("keeps uppercase cursor source caps with only b/c/d ties", async () => {
+    const user = randomUUID(), rowIds = ["b", "c", "d"].map(prefix => `${prefix}1000000-0000-4000-8000-00000000000a`);
+    await fixture.db.insert(activityLog).values(rowIds.map(id => ({ id, orgId: ids.orgId, actorType: "user", actorId: user, action: "project.updated", entityType: "project", entityId: "raw-cursor", createdAt: new Date(stamp) })));
+    const [b, c, d] = rowIds as [string, string, string];
+    for (const [after, expected, nextCursor] of [[c, d, null], [c.toUpperCase(), null, null], [c.slice(0, -1) + "A", d, null], [b, c, cursor(c)], [d, null, null]] as const) {
+      const page = await ledger(user, { include: "activity", limit: 1, cursor: cursor(after) });
+      expect(page.items.map(row => row.id)).toEqual(expected ? [expected] : []);
+      expect(page.nextCursor).toBe(nextCursor);
     }
   });
   it("accepts legacy base64 variants and discloses the four-kind cursor restriction", async () => {
-    const id = randomUUID(), normal = cursor(id);
-    for (const encoded of [normal, `${normal}===`, `!${normal.slice(0, 4)}\n${normal.slice(4)}`, Buffer.from(JSON.stringify({ occurredAt: stamp, kind: "activity_event", id, extra: true })).toString("base64")]) await pairLedger({ orgId: ids.orgId, userId: ids.userId, cursor: encoded }, { cursor: encoded });
+    const id = event, normal = cursor(id);
+    for (const encoded of [normal, `${normal}===`, `!${normal.slice(0, 4)}\n${normal.slice(4)}`, Buffer.from(JSON.stringify({ occurredAt: stamp, kind: "activity_event", id, extra: true })).toString("base64")]) expect(await ledger(ids.userId, { cursor: encoded })).toEqual({ items: seededItems().slice(1), nextCursor: null });
     for (const kind of ["ACTIVITY_EVENT", "äctivity_event", "ａｃｔｉｖｉｔｙ_event", "\u0000activity_event", "unknown", ""]) {
       const response = await get(ledgerPath()).query({ cursor: cursor(id, kind) }); expect(response.status, response.text).toBe(400); expect(response.body.error).toBe("User activity cursor is invalid or expired");
     }
     for (const encoded of ["bad", cursor("invalid"), cursor(id, "activity_event", "2032-13-01T00:00:00.000Z")]) expect((await get(ledgerPath()).query({ cursor: encoded })).status).toBe(400);
   });
-  it("pairs overflowing ISO days, midnight24, year-zero database errors and microsecond page boundaries", async () => {
+  it("preserves overflowing ISO days, midnight24, year-zero database errors and microsecond page boundaries", async () => {
     const id = randomUUID();
-    for (const occurredAt of ["2032-02-31T00:00:00.000Z", "2032-01-01T24:00:00.000Z", "0000-01-01T00:00:00.000Z"]) {
-      const encoded = cursor(id, "activity_event", occurredAt); let expectedStatus = 200; let expected: unknown;
-      try { expected = wire(await activityService(fixture.db).listUserActivityLedger({ orgId: ids.orgId, userId: ids.userId, cursor: encoded })); } catch { expectedStatus = 500; }
-      const response = await get(ledgerPath()).query({ cursor: encoded }); expect(response.status, response.text).toBe(expectedStatus); if (expectedStatus === 200) expect(response.body).toEqual(expected);
+    for (const [occurredAt, status] of [["2032-02-31T00:00:00.000Z", 500], ["2032-01-01T24:00:00.000Z", 200], ["0000-01-01T00:00:00.000Z", 500]] as const) {
+      const response = await get(ledgerPath()).query({ cursor: cursor(id, "activity_event", occurredAt) });
+      expect(response.status, response.text).toBe(status);
+      if (status === 200) expect(response.body).toEqual({ items: seededItems(), nextCursor: null });
     }
-    const user = randomUUID(); await fixture.db.insert(activityLog).values(Array.from({ length: 7 }, (_, index) => ({ orgId: ids.orgId, actorType: "user", actorId: user, action: "project.updated", entityType: "project", entityId: "micros", createdAt: sql`${`2033-01-01T00:00:00.000${index + 1}00Z`}::timestamptz` })));
-    const first = await pairLedger({ orgId: ids.orgId, userId: user, include: ["activity"], limit: 2 }, { include: "activity", limit: 2 });
-    await pairLedger({ orgId: ids.orgId, userId: user, include: ["activity"], limit: 2, cursor: first.nextCursor }, { include: "activity", limit: 2, cursor: first.nextCursor });
+    const user = randomUUID();
+    const micros = Array.from({ length: 7 }, (_, index) => `a0000000-0000-4000-8000-00000000000${index + 1}`);
+    await fixture.db.insert(activityLog).values(micros.map((id, index) => ({
+      id, orgId: ids.orgId, actorType: "user", actorId: user, action: "project.updated", entityType: "project", entityId: "micros",
+      createdAt: sql`${`2033-01-01T00:00:00.000${index + 1}00Z`}::timestamptz`,
+    })));
+    const first = await ledger(user, { include: "activity", limit: 2 });
+    expect(first.items.map(row => row.id)).toEqual([micros[4], micros[5]]);
+    const nextCursor = cursor(micros[5]!, "activity_event", "2033-01-01T00:00:00.000Z");
+    expect(first.nextCursor).toBe(nextCursor);
+    expect(await ledger(user, { include: "activity", limit: 2, cursor: nextCursor })).toEqual({ items: [], nextCursor: null });
   });
   it("keeps hydration exclusions after source limits and before invalid-Date serialization", async () => {
     const user = randomUUID(), hidden = await addIssue({ hiddenAt: new Date() });
     await fixture.db.insert(activityLog).values([{ orgId: ids.orgId, actorType: "user", actorId: user, action: "issue.updated", entityType: "issue", entityId: hidden, details: { status: "todo" }, createdAt: sql`'infinity'::timestamptz` }, { orgId: ids.orgId, actorType: "user", actorId: user, action: "issue.updated", entityType: "issue", entityId: randomUUID(), details: { status: "todo" }, createdAt: new Date("2040-01-01Z") }, { orgId: ids.orgId, actorType: "user", actorId: user, action: "project.updated", entityType: "project", entityId: "visible", createdAt: new Date("2030-01-01Z") }]);
-    const body = await pairLedger({ orgId: ids.orgId, userId: user, include: ["activity"], limit: 1 }, { include: "activity", limit: 1 }); expect(body).toEqual({ items: [], nextCursor: null });
+    const body = await ledger(user, { include: "activity", limit: 1 }); expect(body).toEqual({ items: [], nextCursor: null });
     const [visible] = await fixture.db.insert(activityLog).values({ orgId: ids.orgId, actorType: "user", actorId: user, action: "project.updated", entityType: "project", entityId: "invalid-date", createdAt: sql`'infinity'::timestamptz` }).returning();
-    try { await expect(activityService(fixture.db).listUserActivityLedger({ orgId: ids.orgId, userId: user })).rejects.toThrow(); expect((await get(ledgerPath(user))).status).toBe(500); }
+    try { expect((await get(ledgerPath(user))).status).toBe(500); }
     finally { await fixture.db.delete(activityLog).where(eq(activityLog.id, visible!.id)); }
   });
   it("preserves all existing ledger organization fences on dirty related rows", async () => {
@@ -150,17 +213,96 @@ describe.each(["off", "required"] as const)("Activity links and ledger public re
     await fixture.db.insert(issueComments).values({ orgId: ids.orgId, issueId: foreignIssue, authorUserId: user, body: "Foreign issue text" });
     await fixture.db.insert(approvalComments).values({ orgId: ids.orgId, approvalId: foreignApproval, authorUserId: user, body: "Foreign approval text" });
     await fixture.db.insert(activityLog).values([{ orgId: ids.orgId, actorType: "user", actorId: user, action: "issue.updated", entityType: "issue", entityId: foreignIssue, details: { status: "todo" } }, { orgId: ids.orgId, actorType: "user", actorId: user, action: "approval.updated", entityType: "approval", entityId: foreignApproval }]);
-    expect((await pairLedger({ orgId: ids.orgId, userId: user }, {})).items).toEqual([]);
+    expect((await ledger(user)).items).toEqual([]);
   });
-  it("pairs low-signal exclusions, UTF16 excerpts, JSON string reparsing and deep details", async () => {
+  it("preserves low-signal exclusions, UTF16 excerpts, JSON string reparsing and deep details", async () => {
     const user = randomUUID(); const [event] = await fixture.db.insert(activityLog).values({ orgId: ids.orgId, actorType: "user", actorId: user, action: "project.updated", entityType: "project", entityId: "json" }).returning();
-    for (const raw of ['{"nested":' + '['.repeat(600) + '9007199254740993' + ']'.repeat(600) + '}', JSON.stringify('{"title":"\\ud800","note":"' + 'x'.repeat(236) + '\\ud83d\\ude00tail"}'), JSON.stringify('{"\\ud800":true,"comment":"fallback"}'), JSON.stringify('"primitive"'), '{"title":"  title  ","note":"","comment":"ignored"}']) {
-      await fixture.db.execute(sql`UPDATE activity_log SET details=${raw}::jsonb WHERE id=${event!.id}::uuid`); await pairLedger({ orgId: ids.orgId, userId: user }, {});
+    const prefix = "User project.updated on project";
+    const note = "x".repeat(236);
+    const nested = '{"nested":' + "[".repeat(600) + "9007199254740993" + "]".repeat(600) + "}";
+    const textDetails = { title: "\ud800", note: note + "😀tail" };
+    const fallback = { "\ud800": true, comment: "fallback" };
+    const empty = { title: "  title  ", note: "", comment: "ignored" };
+    for (const [raw, details, summary, excerpt] of [
+      [nested, JSON.parse(nested), prefix, null],
+      [JSON.stringify(JSON.stringify(textDetails)), textDetails, prefix + ": \ud800", note + "\ud83d..."],
+      [JSON.stringify(JSON.stringify(fallback)), fallback, prefix, "fallback"],
+      [JSON.stringify('"primitive"'), "primitive", prefix, null],
+      [JSON.stringify(empty), empty, prefix + ": title", null],
+    ] as const) {
+      await fixture.db.execute(sql`UPDATE activity_log SET details=${raw}::jsonb WHERE id=${event!.id}::uuid`);
+      const page = await ledger(user);
+      expect(page.items).toHaveLength(1);
+      expect(page.items[0]).toMatchObject({ id: event!.id, summary, excerpt });
+      expect(page.items[0]!.metadata?.details).toEqual(details);
     }
     await fixture.db.insert(activityLog).values(["issue.read_marked", "issue.comment_added", "approval.comment_added"].map((action) => ({ orgId: ids.orgId, actorType: "user", actorId: user, action, entityType: "issue", entityId: issueId })));
     await fixture.db.insert(activityLog).values({ orgId: ids.orgId, actorType: "user", actorId: user, action: "issue.updated", entityType: "issue", entityId: issueId, details: { title: "low signal" } });
-    expect((await pairLedger({ orgId: ids.orgId, userId: user }, {})).items).toHaveLength(1);
+    expect((await ledger(user)).items).toHaveLength(1);
   });
+  it("paginates historical mixed-source rows and excludes superseded, deleted, duplicate and foreign entries", async () => {
+    const user = randomUUID(), orgId = ids.orgId, conversationId = randomUUID(), foreignIssue = randomUUID();
+    const activity = randomUUID(), approval = randomUUID(), comment = randomUUID(), chat = randomUUID();
+    const when = (hour: number) => new Date(`2026-06-18T0${hour}:00:00.000Z`);
+    await fixture.db.insert(operatorProfiles).values({ userId: user, nickname: "Ledger reviewer" });
+    await fixture.db.insert(chatConversations).values({ id: conversationId, orgId, title: "Ledger planning", createdByUserId: user, primaryIssueId: issueId, preferredAgentId: ids.agentId });
+    await fixture.db.insert(issues).values({ id: foreignIssue, orgId: ids.foreign, title: "Other org issue" });
+    await fixture.db.insert(chatMessages).values([
+      { id: chat, orgId, conversationId, role: "user", body: "  Historical   request  ", replyingAgentId: ids.agentId, createdAt: when(1) },
+      { orgId, conversationId, role: "user", body: "Superseded", supersededAt: when(5), createdAt: when(4) },
+    ]);
+    await fixture.db.insert(issueComments).values([
+      { id: comment, orgId, issueId, authorUserId: user, body: "Visible", createdAt: when(2) },
+      { orgId, issueId, authorUserId: user, body: "Deleted", deletedAt: when(5), createdAt: when(4) },
+      { orgId: ids.foreign, issueId: foreignIssue, authorUserId: user, body: "Foreign", createdAt: when(4) },
+    ]);
+    await fixture.db.insert(approvalComments).values({ id: approval, orgId, approvalId, authorUserId: user, body: "Approved", createdAt: when(3) });
+    await fixture.db.insert(activityLog).values([
+      { id: activity, orgId, actorType: "user", actorId: user, action: "issue.created", entityType: "issue", entityId: issueId, createdAt: when(4) },
+      { orgId, actorType: "user", actorId: user, action: "issue.comment_added", entityType: "issue", entityId: issueId, createdAt: when(4) },
+      { orgId: ids.foreign, actorType: "user", actorId: user, action: "issue.created", entityType: "issue", entityId: foreignIssue, createdAt: when(4) },
+    ]);
+    const query = { since: when(0).toISOString(), until: when(5).toISOString(), limit: 3 };
+    const first = await ledger(user, query);
+    expect(first.items.map(row => row.id)).toEqual([activity, approval, comment]);
+    expect(first.items[0]?.actor).toEqual({ type: "user", id: user, displayName: "Ledger reviewer" });
+    const next = cursor(comment, "issue_comment", when(2).toISOString());
+    expect(first.nextCursor).toBe(next);
+    const second = await ledger(user, { ...query, cursor: next });
+    expect(second.items.map(row => row.id)).toEqual([chat]);
+    expect(second.nextCursor).toBeNull();
+    expect(await ledger(user, { include: "chat", agentId: ids.agentId, issueId })).toEqual(second);
+    expect(second.items[0]?.excerpt).toBe("Historical request");
+    expect(second.items[0]?.source.provenance).toEqual({ table: "chat_messages", orgId, id: chat });
+  });
+
+  it("separates project-linked approval comments and events from agent-only approval history", async () => {
+    const user = randomUUID(), orgId = ids.orgId, otherProject = randomUUID(), otherAgent = randomUUID();
+    await fixture.db.insert(projects).values({ id: otherProject, orgId, name: "Unrelated project" });
+    await fixture.db.insert(agents).values({ id: otherAgent, orgId, role: "general", name: "Other requester" });
+    const otherIssue = await addIssue({ projectId: otherProject });
+    const linked = randomUUID(), direct = randomUUID(), other = randomUUID(), unscoped = randomUUID();
+    const cases = [
+      { id: linked, requestedByAgentId: ids.agentId, payload: { issueIds: [issueId] } },
+      { id: direct, requestedByAgentId: ids.agentId, payload: { projectId } },
+      { id: other, requestedByAgentId: otherAgent, payload: { primaryIssueId: otherIssue } },
+      { id: unscoped, requestedByAgentId: ids.agentId, payload: {} },
+    ];
+    await fixture.db.insert(approvals).values(cases.map(row => ({ ...row, orgId, type: "command", status: row.id === direct ? "rejected" : "approved" })));
+    const comments = cases.map((row, i) => ({ id: randomUUID(), orgId, approvalId: row.id, authorUserId: user, body: "Approval comment", createdAt: new Date(Date.UTC(2026, 5, 18, 3, i)) }));
+    const events = cases.map((row, i) => ({ id: randomUUID(), orgId, actorType: "user", actorId: user, entityType: "approval", entityId: row.id, action: row.id === direct ? "approval.rejected" : "approval.approved", createdAt: new Date(Date.UTC(2026, 5, 18, 4, i)) }));
+    await fixture.db.insert(approvalComments).values(comments);
+    await fixture.db.insert(activityLog).values(events);
+    const project = await ledger(user, { include: "approvals", projectId });
+    expect(project.items.map(row => row.id)).toEqual([events[1]!.id, events[0]!.id, comments[1]!.id, comments[0]!.id]);
+    expect(project.items.map(row => row.metadata?.entityId ?? row.metadata?.approvalId)).toEqual([direct, linked, direct, linked]);
+    expect(project.nextCursor).toBeNull();
+    const requested = await ledger(user, { include: "activity,approvals", agentId: ids.agentId });
+    expect(requested.items.map(row => row.id)).toEqual([events[3]!.id, events[1]!.id, events[0]!.id, comments[3]!.id, comments[1]!.id, comments[0]!.id]);
+    expect(requested.items[0]?.related).toEqual(expect.arrayContaining([{ type: "agent", id: ids.agentId }, { type: "approval", id: unscoped, label: "command" }]));
+    expect(requested.nextCursor).toBeNull();
+  });
+
   it("protects active, kept and expired SideChat message and title events before ledger caps", async () => {
     const user = randomUUID(), token = `rudder_board_${randomUUID()}`, ordinary = randomUUID();
     await fixture.db.insert(authUsers).values({ id: user, name: "Ledger owner", email: `${user}@example.test`, createdAt: new Date(), updatedAt: new Date() });
@@ -171,22 +313,25 @@ describe.each(["off", "required"] as const)("Activity links and ledger public re
     await fixture.db.insert(chatConversations).values([{ id: ordinary, orgId: ids.orgId, conversationKind: "chat", createdByUserId: user, title: "ORDINARY_LEDGER_TITLE" }, ...privateRows.map((row) => ({ id: row.chat, orgId: ids.orgId, conversationKind: "side_chat", createdByUserId: user, title: row.title, sideChatState: row.state, messengerVisible: row.state === "kept", sideChatExpiresAt: row.state === "active" ? new Date(Date.now() + 3600000) : null }))]);
     await fixture.db.insert(chatMessages).values([{ id: ordinaryMessage, orgId: ids.orgId, conversationId: ordinary, role: "user", body: "ORDINARY_LEDGER_BODY", createdAt }, ...privateRows.map((row) => ({ id: row.message, orgId: ids.orgId, conversationId: row.chat, role: "user", body: row.body, createdAt: row.createdAt }))]);
     await fixture.db.insert(activityLog).values([{ id: ordinaryEvent, orgId: ids.orgId, actorType: "user", actorId: user, action: "chat.updated", entityType: "chat", entityId: ordinary, details: { title: "ORDINARY_LEDGER_TITLE" }, createdAt }, ...privateRows.map((row) => ({ id: row.event, orgId: ids.orgId, actorType: "user", actorId: user, action: "chat.updated", entityType: "chat", entityId: row.chat, details: { title: row.title }, createdAt: row.createdAt }))]);
-    const before = await snapshot(fixture.db, tables), privateIds = new Set<string>(privateRows.flatMap((row) => [row.message, row.event]));
+    const before = await snapshot(fixture.db, tables);
     for (const include of ["chat", "activity", undefined] as const) {
       const query = { since: "2044-06-15T00:00:00.000Z", until: "2044-06-16T00:00:00.000Z", ...(include ? { include } : {}) };
-      const original = wire(await activityService(fixture.db).listUserActivityLedger({ orgId: ids.orgId, userId: user, since: new Date(query.since), until: new Date(query.until), ...(include ? { include: [include] } : {}) }));
-      expect(JSON.stringify(original)).toContain("PRIVATE_LEDGER_"); // Retained legacy leak; native intentionally enforces current ownership.
       for (const [viewer, isOwner] of [[token, true], [ids.boardToken, false], [ids.agentToken, false]] as const) {
-        const expected = { ...original, items: original.items.filter((row: { id: string }) => isOwner || !privateIds.has(row.id)) };
-        const response = await get(ledgerPath(user), viewer).query(query); expect(response.status, response.text).toBe(200); expect(response.body).toEqual(expected);
+        const visible = [...(isOwner ? privateRows : []), { event: ordinaryEvent, message: ordinaryMessage }];
+        const expected = visible.flatMap(row => include === "chat" ? [row.message] : include === "activity" ? [row.event] : [row.event, row.message]);
+        const response = await get(ledgerPath(user), viewer).query(query);
+        expect(response.status, response.text).toBe(200);
+        expect(response.body.items.map((row: {id: string}) => row.id)).toEqual(expected);
+        expect(response.body.nextCursor).toBeNull();
+        if (!isOwner) expect(response.text).not.toContain("PRIVATE_LEDGER_");
         const rows: Array<{ id: string }> = []; let next: string | undefined;
-        for (let page = 0; page <= expected.items.length; page++) {
+        for (let page = 0; page <= expected.length; page++) {
           const response = await get(ledgerPath(user), viewer).query({ ...query, limit: 1, ...(next ? { cursor: next } : {}) });
           expect(response.status, response.text).toBe(200); expect(response.body.items).toHaveLength(1);
           if (!isOwner) expect(response.text).not.toContain("PRIVATE_LEDGER_");
           rows.push(...response.body.items); next = response.body.nextCursor; if (!next) break;
         }
-        expect(next).toBeNull(); expect(rows.map((row) => row.id)).toEqual(expected.items.map((row: { id: string }) => row.id));
+        expect(next).toBeNull(); expect(rows.map((row) => row.id)).toEqual(expected);
       }
     }
     expect(await snapshot(fixture.db, tables)).toEqual(before);
@@ -196,9 +341,8 @@ describe.each(["off", "required"] as const)("Activity links and ledger public re
     await fixture.db.insert(chatConversations).values([{ id: ordinary, orgId: ids.orgId, conversationKind: "chat", createdByUserId: user }, { id: foreign, orgId: ids.foreign, conversationKind: "chat", createdByUserId: user }]);
     const rows = [foreign, missing, "malformed-chat-id", ordinary, "ordinary-project"].map((entityId, index) => ({ id: randomUUID(), orgId: ids.orgId, actorType: "user", actorId: user, action: index === 4 ? "project.updated" : "chat.updated", entityType: index === 4 ? "project" : "chat", entityId, details: { title: `target-${index}` }, createdAt: new Date(`2044-07-01T00:00:0${5 - index}.000Z`) }));
     await fixture.db.insert(activityLog).values(rows);
-    const original = wire(await activityService(fixture.db).listUserActivityLedger({ orgId: ids.orgId, userId: user, include: ["activity"] })); expect(original.items).toHaveLength(5);
     for (const token of [ids.boardToken, ids.agentToken]) {
-      const response = await get(ledgerPath(user), token).query({ include: "activity" }); expect(response.status, response.text).toBe(200); expect(response.body).toEqual({ ...original, items: original.items.filter((row: { id: string }) => rows.slice(3).some((visible) => visible.id === row.id)) });
+      const response = await get(ledgerPath(user), token).query({ include: "activity" }); expect(response.status, response.text).toBe(200); expect(response.body.items.map((row: {id: string}) => row.id)).toEqual([rows[3]!.id, rows[4]!.id]); expect(response.body.nextCursor).toBeNull();
       const first = await get(ledgerPath(user), token).query({ include: "activity", limit: 1 }); expect(first.body.items[0].id).toBe(rows[3]!.id);
       const second = await get(ledgerPath(user), token).query({ include: "activity", limit: 1, cursor: first.body.nextCursor }); expect(second.body.items[0].id).toBe(rows[4]!.id); expect(second.body.nextCursor).toBeNull();
     }
