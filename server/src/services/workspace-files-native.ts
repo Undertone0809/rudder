@@ -1,4 +1,5 @@
 import { resolveNativeCommand } from "@rudderhq/agent-runtime-utils";
+import { resolveRudderNativeTarget } from "@rudderhq/shared";
 import { execFile } from "node:child_process";
 import { existsSync } from "node:fs";
 import path from "node:path";
@@ -9,7 +10,8 @@ const execFileAsync = promisify(execFile);
 const PROTOCOL_VERSION = 1;
 export const WORKSPACE_LIST_MAX_ENTRIES = 10_000;
 export const WORKSPACE_LIST_MAX_PATH_BYTES = 4 * 1024 * 1024;
-const MAX_OUTPUT_BYTES = 8 * 1024 * 1024;
+// Both the path and the name can take up to six JSON bytes per original byte.
+const MAX_OUTPUT_BYTES = 12 * WORKSPACE_LIST_MAX_PATH_BYTES + 64 * WORKSPACE_LIST_MAX_ENTRIES + 1024;
 const DEFAULT_TIMEOUT_MS = 10_000;
 
 const REJECTED_PATH_CODES = new Set([
@@ -44,8 +46,7 @@ type NativeResponse = {
 export class WorkspaceFilesNativeError extends Error {
   constructor(
     readonly code: string,
-    readonly fallbackAllowed: boolean,
-    readonly pathRejected: boolean,
+    readonly pathRejected = false,
   ) {
     super(`Native workspace directory listing failed: ${code}`);
   }
@@ -58,11 +59,7 @@ export function resolveNativeWorkspaceFilesBinary() {
   if (configured) return path.resolve(configured);
   const binaryName = process.platform === "win32" ? "rudder-native.exe" : "rudder-native";
   const moduleDir = path.dirname(fileURLToPath(import.meta.url));
-  const target = process.platform === "darwin"
-    ? `${process.arch === "arm64" ? "aarch64" : "x86_64"}-apple-darwin`
-    : process.platform === "win32"
-      ? `${process.arch === "arm64" ? "aarch64" : "x86_64"}-pc-windows-msvc`
-      : `${process.arch === "arm64" ? "aarch64" : "x86_64"}-unknown-linux-gnu`;
+  const target = resolveRudderNativeTarget();
   const resourcesPath = process.env.RUDDER_DESKTOP_RESOURCES_PATH?.trim()
     || (typeof (process as NodeJS.Process & { resourcesPath?: unknown }).resourcesPath === "string"
       ? (process as NodeJS.Process & { resourcesPath: string }).resourcesPath
@@ -70,12 +67,13 @@ export function resolveNativeWorkspaceFilesBinary() {
   const candidates = [
     path.resolve(moduleDir, "../../../native/target/debug", binaryName),
     path.resolve(moduleDir, "../../../../native/target/debug", binaryName),
-    path.resolve(moduleDir, "../../../native", target, binaryName),
-    resourcesPath ? path.resolve(resourcesPath, "native", target, binaryName) : "",
+    target ? path.resolve(moduleDir, "../../resources/native", target, binaryName) : "",
+    target ? path.resolve(moduleDir, "../../../native", target, binaryName) : "",
+    resourcesPath && target ? path.resolve(resourcesPath, "native", target, binaryName) : "",
     path.resolve(moduleDir, "../../../native/target/release", binaryName),
     path.resolve(moduleDir, "../../../../native/target/release", binaryName),
-    path.resolve(moduleDir, "../../../native/target", target, "release", binaryName),
-    path.resolve(moduleDir, "../../../../native/target", target, "release", binaryName),
+    target ? path.resolve(moduleDir, "../../../native/target", target, "release", binaryName) : "",
+    target ? path.resolve(moduleDir, "../../../../native/target", target, "release", binaryName) : "",
   ].filter(Boolean);
   return candidates.find((candidate) => existsSync(candidate)) ?? candidates[0]!;
 }
@@ -90,25 +88,25 @@ function timeoutMs() {
 function decodeNativeUtf8(value: unknown): string {
   if (typeof value === "string") return value;
   if (!Buffer.isBuffer(value)) {
-    throw new WorkspaceFilesNativeError("workspace_list_output_invalid", true, false);
+    throw new WorkspaceFilesNativeError("workspace_list_output_invalid");
   }
   const decoded = value.toString("utf8");
   if (!Buffer.from(decoded, "utf8").equals(value)) {
-    throw new WorkspaceFilesNativeError("workspace_list_invalid_utf8", true, false);
+    throw new WorkspaceFilesNativeError("workspace_list_invalid_utf8");
   }
   return decoded;
 }
 
 function parseEntries(response: NativeResponse, expectedDirectoryPath: string): NativeWorkspaceDirectoryEntry[] {
   if (!response || typeof response !== "object" || Array.isArray(response)) {
-    throw new WorkspaceFilesNativeError("workspace_list_envelope_mismatch", true, false);
+    throw new WorkspaceFilesNativeError("workspace_list_envelope_mismatch");
   }
   if (expectedDirectoryPath.includes("\\")
     || expectedDirectoryPath.startsWith("/")
     || (expectedDirectoryPath !== ""
       && expectedDirectoryPath.split("/").some((segment) => !segment || segment === "." || segment === ".."))
     || Buffer.byteLength(expectedDirectoryPath, "utf8") > WORKSPACE_LIST_MAX_PATH_BYTES) {
-    throw new WorkspaceFilesNativeError("workspace_list_path_invalid", false, false);
+    throw new WorkspaceFilesNativeError("workspace_list_path_invalid");
   }
   if (response.ok !== true
     || response.capability !== "workspace.list"
@@ -118,13 +116,13 @@ function parseEntries(response: NativeResponse, expectedDirectoryPath: string): 
     || response.directoryPath !== expectedDirectoryPath
     || !Array.isArray(response.entries)
     || response.entries.length > WORKSPACE_LIST_MAX_ENTRIES) {
-    throw new WorkspaceFilesNativeError("workspace_list_envelope_mismatch", true, false);
+    throw new WorkspaceFilesNativeError("workspace_list_envelope_mismatch");
   }
   const seen = new Set<string>();
   let pathBytes = Buffer.byteLength(expectedDirectoryPath, "utf8");
   return response.entries.map((value) => {
     if (!value || typeof value !== "object" || Array.isArray(value)) {
-      throw new WorkspaceFilesNativeError("workspace_list_entry_invalid", true, false);
+      throw new WorkspaceFilesNativeError("workspace_list_entry_invalid");
     }
     const entry = value as Record<string, unknown>;
     const expectedPath = expectedDirectoryPath
@@ -140,11 +138,11 @@ function parseEntries(response: NativeResponse, expectedDirectoryPath: string): 
       || entry.path.includes("\0")
       || entry.path.split("/").some((segment) => !segment || segment === "." || segment === "..")
       || seen.has(entry.path)) {
-      throw new WorkspaceFilesNativeError("workspace_list_entry_invalid", true, false);
+      throw new WorkspaceFilesNativeError("workspace_list_entry_invalid");
     }
     pathBytes += Buffer.byteLength(entry.path, "utf8");
     if (pathBytes > WORKSPACE_LIST_MAX_PATH_BYTES) {
-      throw new WorkspaceFilesNativeError("workspace_list_path_limit", true, false);
+      throw new WorkspaceFilesNativeError("workspace_list_path_limit");
     }
     seen.add(entry.path);
     return {
@@ -204,33 +202,32 @@ export async function listWorkspaceDirectoryNative(
         const response = JSON.parse(lines[0]!) as NativeResponse;
         const errorCode = parseFailureCode(response);
         if (errorCode) {
-          const pathRejected = REJECTED_PATH_CODES.has(errorCode);
-          throw new WorkspaceFilesNativeError(errorCode, !pathRejected, pathRejected);
+          throw new WorkspaceFilesNativeError(errorCode, REJECTED_PATH_CODES.has(errorCode));
         }
       } catch (parsedError) {
         if (parsedError instanceof WorkspaceFilesNativeError) throw parsedError;
       }
     }
     if (details.name === "AbortError") {
-      throw new WorkspaceFilesNativeError("workspace_list_cancelled", false, false);
+      throw new WorkspaceFilesNativeError("workspace_list_cancelled");
     }
     if (details.killed || details.signal === "SIGTERM" || details.code === "ETIMEDOUT") {
-      throw new WorkspaceFilesNativeError("workspace_list_timeout", true, false);
+      throw new WorkspaceFilesNativeError("workspace_list_timeout");
     }
-    throw new WorkspaceFilesNativeError("workspace_list_process_failed", true, false);
+    throw new WorkspaceFilesNativeError("workspace_list_process_failed");
   }
   if (stderr.trim()) {
-    throw new WorkspaceFilesNativeError("workspace_list_unexpected_stderr", true, false);
+    throw new WorkspaceFilesNativeError("workspace_list_unexpected_stderr");
   }
   const lines = stdout.trim().split(/\r?\n/).filter(Boolean);
   if (lines.length !== 1) {
-    throw new WorkspaceFilesNativeError("workspace_list_response_line_count", true, false);
+    throw new WorkspaceFilesNativeError("workspace_list_response_line_count");
   }
   let response: NativeResponse;
   try {
     response = JSON.parse(lines[0]!) as NativeResponse;
   } catch {
-    throw new WorkspaceFilesNativeError("workspace_list_malformed_json", true, false);
+    throw new WorkspaceFilesNativeError("workspace_list_malformed_json");
   }
   return parseEntries(response, directoryPath);
 }

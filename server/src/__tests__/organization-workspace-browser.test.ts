@@ -1,16 +1,13 @@
 import {
   agents,
-  applyPendingMigrations,
-  createDb,
-  ensurePostgresDatabase,
   libraryEntries,
   organizations,
+  type Db,
 } from "@rudderhq/db";
 import { deriveOrganizationUrlKey } from "@rudderhq/shared";
 import { eq } from "drizzle-orm";
 import { randomUUID } from "node:crypto";
 import fs from "node:fs/promises";
-import net from "node:net";
 import os from "node:os";
 import path from "node:path";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
@@ -19,83 +16,17 @@ import { resolveOrganizationWorkspaceRoot } from "../home-paths.js";
 import { organizationWorkspaceBrowserService } from "../services/organization-workspace-browser.js";
 import { resolveNativeWorkspaceFilesBinary } from "../services/workspace-files-native.js";
 import { stopNativeWorkspaceManifestWatchersForTests } from "../services/workspace-manifest-native.js";
+import { database } from "./visibility-read-fixture.js";
 
 const ONE_BY_ONE_PNG = Buffer.from(
   "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMB/6X5p1sAAAAASUVORK5CYII=",
   "base64",
 );
 
-type EmbeddedPostgresInstance = {
-  initialise(): Promise<void>;
-  start(): Promise<void>;
-  stop(): Promise<void>;
-};
-
-type EmbeddedPostgresCtor = new (opts: {
-  databaseDir: string;
-  user: string;
-  password: string;
-  port: number;
-  persistent: boolean;
-  initdbFlags?: string[];
-  onLog?: (message: unknown) => void;
-  onError?: (message: unknown) => void;
-}) => EmbeddedPostgresInstance;
-
-async function getEmbeddedPostgresCtor(): Promise<EmbeddedPostgresCtor> {
-  const mod = await import("embedded-postgres");
-  return mod.default as EmbeddedPostgresCtor;
-}
-
-async function getAvailablePort(): Promise<number> {
-  return await new Promise((resolve, reject) => {
-    const server = net.createServer();
-    server.unref();
-    server.on("error", reject);
-    server.listen(0, "127.0.0.1", () => {
-      const address = server.address();
-      if (!address || typeof address === "string") {
-        server.close(() => reject(new Error("Failed to allocate test port")));
-        return;
-      }
-      const { port } = address;
-      server.close((error) => {
-        if (error) reject(error);
-        else resolve(port);
-      });
-    });
-  });
-}
-
-async function startTempDatabase() {
-  const dataDir = await fs.mkdtemp(path.join(os.tmpdir(), "rudder-org-workspace-browser-"));
-  const port = await getAvailablePort();
-  const EmbeddedPostgres = await getEmbeddedPostgresCtor();
-  const instance = new EmbeddedPostgres({
-    databaseDir: dataDir,
-    user: "rudder",
-    password: "rudder",
-    port,
-    persistent: true,
-    initdbFlags: ["--encoding=UTF8", "--locale=C"],
-    onLog: () => {},
-    onError: () => {},
-  });
-  await instance.initialise();
-  await instance.start();
-
-  const adminConnectionString = `postgres://rudder:rudder@127.0.0.1:${port}/postgres`;
-  await ensurePostgresDatabase(adminConnectionString, "rudder");
-  const connectionString = `postgres://rudder:rudder@127.0.0.1:${port}/rudder`;
-  await applyPendingMigrations(connectionString);
-  return { connectionString, dataDir, instance };
-}
-
 describe("organization workspace browser", () => {
-  let db!: ReturnType<typeof createDb>;
+  let db!: Db;
   let workspaceBrowser!: ReturnType<typeof organizationWorkspaceBrowserService>;
-  let instance: EmbeddedPostgresInstance | null = null;
-  let dataDir = "";
+  let fixture: Awaited<ReturnType<typeof database>> | undefined;
   const cleanupDirs = new Set<string>();
   const originalRudderHome = process.env.RUDDER_HOME;
   const originalRudderInstanceId = process.env.RUDDER_INSTANCE_ID;
@@ -103,11 +34,9 @@ describe("organization workspace browser", () => {
   const originalNativeWorkspaceFilesPath = process.env.RUDDER_NATIVE_WORKSPACE_FILES_PATH;
 
   beforeAll(async () => {
-    const started = await startTempDatabase();
-    db = createDb(started.connectionString);
+    fixture = await database();
+    db = fixture.db;
     workspaceBrowser = organizationWorkspaceBrowserService(db);
-    instance = started.instance;
-    dataDir = started.dataDir;
   }, 20_000);
 
   afterEach(async () => {
@@ -130,10 +59,7 @@ describe("organization workspace browser", () => {
 
   afterAll(async () => {
     await stopNativeWorkspaceManifestWatchersForTests();
-    await instance?.stop();
-    if (dataDir) {
-      await fs.rm(dataDir, { recursive: true, force: true });
-    }
+    await fixture?.close();
   });
 
   it("hides internal cache and system files from nested workspace listings", async () => {
@@ -164,12 +90,12 @@ describe("organization workspace browser", () => {
     expect(listing.entries.map((entry) => entry.name)).toEqual(["instructions"]);
   });
 
-  it("uses required native directory listing without widening mutation authority", async () => {
-    const rudderHome = await fs.mkdtemp(path.join(os.tmpdir(), "rudder-org-workspace-home-"));
+  it.each(["auto", "node", "required"])("lists the directory through Rust in %s mode", async (mode) => {
+    const rudderHome = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "rudder-org-workspace-home-")));
     cleanupDirs.add(rudderHome);
     process.env.RUDDER_HOME = rudderHome;
     process.env.RUDDER_INSTANCE_ID = "test-instance";
-    process.env.RUDDER_NATIVE_MODE = "required";
+    process.env.RUDDER_NATIVE_MODE = mode;
     process.env.RUDDER_NATIVE_WORKSPACE_FILES_PATH = resolveNativeWorkspaceFilesBinary();
 
     const orgId = randomUUID();
@@ -196,6 +122,10 @@ describe("organization workspace browser", () => {
       expect.objectContaining({ name: "zeta", path: "projects/zeta", isDirectory: true }),
       expect.objectContaining({ name: "alpha.md", path: "projects/alpha.md", isDirectory: false }),
     ]);
+
+    process.env.RUDDER_NATIVE_WORKSPACE_FILES_PATH = path.join(rudderHome, "missing-native-helper");
+    await expect(workspaceBrowser.listFiles(orgId, "projects"))
+      .rejects.toMatchObject({ code: "workspace_list_process_failed" });
   });
 
   it.runIf(process.platform !== "win32")("fails closed when a listed directory symlink escapes the Library root", async () => {
@@ -250,7 +180,7 @@ describe("organization workspace browser", () => {
     await expect(fs.readFile(path.join(outsideRoot, "secret.md"), "utf8")).resolves.toBe("do not follow\n");
   });
 
-  it.runIf(process.platform !== "win32")("blocks internal symlink aliases into protected agent roots in the Node fallback", async () => {
+  it.runIf(process.platform !== "win32")("blocks internal directory aliases into protected agent roots", async () => {
     const rudderHome = await fs.mkdtemp(path.join(os.tmpdir(), "rudder-org-workspace-home-"));
     cleanupDirs.add(rudderHome);
     process.env.RUDDER_HOME = rudderHome;
@@ -276,7 +206,7 @@ describe("organization workspace browser", () => {
   });
 
   it.runIf(process.platform !== "win32")("rejects internal directory aliases when native listing is required", async () => {
-    const rudderHome = await fs.mkdtemp(path.join(os.tmpdir(), "rudder-org-workspace-home-"));
+    const rudderHome = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "rudder-org-workspace-home-")));
     cleanupDirs.add(rudderHome);
     process.env.RUDDER_HOME = rudderHome;
     process.env.RUDDER_INSTANCE_ID = "test-instance";
@@ -303,7 +233,7 @@ describe("organization workspace browser", () => {
     });
   });
 
-  it.runIf(process.platform !== "win32")("lists internal directory aliases from their canonical target in the Node fallback", async () => {
+  it.runIf(process.platform !== "win32")("keeps the requested path for supported directory aliases", async () => {
     const rudderHome = await fs.mkdtemp(path.join(os.tmpdir(), "rudder-org-workspace-home-"));
     cleanupDirs.add(rudderHome);
     process.env.RUDDER_HOME = rudderHome;

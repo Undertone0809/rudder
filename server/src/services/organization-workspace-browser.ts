@@ -23,7 +23,6 @@ import { libraryEntryService } from "./library-entries.js";
 import { organizationService } from "./orgs.js";
 import {
   listWorkspaceDirectoryNative,
-  WORKSPACE_LIST_MAX_ENTRIES,
   WORKSPACE_LIST_MAX_PATH_BYTES,
   WorkspaceFilesNativeError,
 } from "./workspace-files-native.js";
@@ -97,70 +96,6 @@ function assertWorkspaceDirectoryPathBounds(directoryPath: string) {
   if (Buffer.byteLength(directoryPath, "utf8") > WORKSPACE_LIST_MAX_PATH_BYTES) {
     throw unprocessable("Requested path exceeds the organization Library path limit");
   }
-}
-
-function decodeWorkspaceEntryName(value: string | Buffer) {
-  if (typeof value === "string") return value;
-  const decoded = value.toString("utf8");
-  if (!Buffer.from(decoded, "utf8").equals(value)) {
-    throw unprocessable("Workspace entry names must be valid UTF-8");
-  }
-  return decoded;
-}
-
-function validateWorkspaceDirectoryEntries(
-  directoryPath: string,
-  entries: OrganizationWorkspaceFileEntry[],
-) {
-  assertWorkspaceDirectoryPathBounds(directoryPath);
-  if (entries.length > WORKSPACE_LIST_MAX_ENTRIES) {
-    throw unprocessable("The organization Library directory contains too many entries");
-  }
-
-  let pathBytes = Buffer.byteLength(directoryPath, "utf8");
-  return entries.filter((entry) => {
-    const expectedPath = directoryPath ? `${directoryPath}/${entry.name}` : entry.name;
-    if (!entry.name || entry.name === "." || entry.name === ".."
-      || entry.name.includes("/") || entry.name.includes("\\") || entry.name.includes("\0")
-      || entry.path !== expectedPath || entry.path.includes("\\") || entry.path.includes("\0")
-      || entry.path.startsWith("/")
-      || entry.path.split("/").some((segment) => !segment || segment === "." || segment === "..")) {
-      throw unprocessable("Native workspace directory response contains an invalid entry");
-    }
-    pathBytes += Buffer.byteLength(entry.path, "utf8");
-    if (pathBytes > WORKSPACE_LIST_MAX_PATH_BYTES) {
-      throw unprocessable("The organization Library directory paths exceed the path limit");
-    }
-    return !shouldHideWorkspaceEntry(entry.name);
-  });
-}
-
-async function listWorkspaceDirectoryNode(
-  canonicalTarget: string,
-  directoryPath: string,
-  signal?: AbortSignal,
-): Promise<OrganizationWorkspaceFileEntry[]> {
-  signal?.throwIfAborted();
-  const rawEntries = await fs.readdir(canonicalTarget, {
-    withFileTypes: true,
-    encoding: "buffer",
-  });
-  signal?.throwIfAborted();
-  if (rawEntries.length > WORKSPACE_LIST_MAX_ENTRIES) {
-    throw unprocessable("The organization Library directory contains too many entries");
-  }
-
-  const entries = rawEntries.map((entry) => {
-    const name = decodeWorkspaceEntryName(entry.name);
-    const entryPath = directoryPath ? `${directoryPath}/${name}` : name;
-    return {
-      name,
-      path: entryPath,
-      isDirectory: entry.isDirectory(),
-    };
-  });
-  signal?.throwIfAborted();
-  return validateWorkspaceDirectoryEntries(directoryPath, entries);
 }
 
 function normalizeRequestedPath(value: string | null | undefined) {
@@ -654,40 +589,38 @@ export function organizationWorkspaceBrowserService(
       if (policy.required && targetIsAlias) {
         throw unprocessable("Requested path cannot alias a directory in required native mode");
       }
-      let unsortedEntries: OrganizationWorkspaceFileEntry[] | null = null;
-      if (policy.enabled && !targetIsAlias) {
-        try {
-          unsortedEntries = await listWorkspaceDirectoryNative(canonicalRoot, canonicalDirectoryPath, signal);
-        } catch (error) {
-          if (error instanceof WorkspaceFilesNativeError && error.pathRejected) {
-            if (error.code === "workspace_directory_not_found") {
-              throw notFound("Directory not found inside the organization Library");
-            }
-            throw unprocessable("Requested path must stay inside the organization Library root");
-          }
-          if (!policy.fallbackAllowed || signal?.aborted) throw error;
+      let directoryEntries: Awaited<ReturnType<typeof listWorkspaceDirectoryNative>>;
+      try {
+        // For aliases, read the previously checked target and apply the path
+        // budget to the requested prefix, as returned to the caller below.
+        directoryEntries = await listWorkspaceDirectoryNative(
+          targetIsAlias ? canonicalTarget : canonicalRoot,
+          targetIsAlias ? "" : canonicalDirectoryPath,
+          signal,
+        );
+      } catch (error) {
+        if (!(error instanceof WorkspaceFilesNativeError)) throw error;
+        if (error.code === "workspace_directory_not_found") {
+          throw notFound("Directory not found inside the organization Library");
         }
+        if (error.code === "non_utf8_workspace_path") {
+          throw unprocessable("Workspace entry names must be valid UTF-8");
+        }
+        if (error.code === "manifest_entry_limit") {
+          throw unprocessable("The organization Library directory contains too many entries");
+        }
+        if (error.code === "manifest_path_limit" || error.code === "workspace_list_path_limit") {
+          throw unprocessable("The organization Library directory paths exceed the path limit");
+        }
+        if (error.code === "workspace_list_entry_invalid") {
+          throw unprocessable("Native workspace directory response contains an invalid entry");
+        }
+        if (error.pathRejected) {
+          throw unprocessable("Requested path must stay inside the organization Library root");
+        }
+        throw error;
       }
       signal?.throwIfAborted();
-      if (!unsortedEntries) {
-        const nativeManifest = targetIsAlias
-          ? null
-          : await readNativeWorkspaceManifest(canonicalRoot, signal);
-        signal?.throwIfAborted();
-        unsortedEntries = nativeManifest
-          ? nativeManifest
-            .filter((entry) => {
-              const entryName = workspaceFileLabel(entry.path);
-              const parentPath = entry.path.slice(0, Math.max(0, entry.path.length - entryName.length)).replace(/\/$/, "");
-              return parentPath === normalizedPath;
-            })
-            .map((entry) => ({
-              name: workspaceFileLabel(entry.path),
-              path: entry.path,
-              isDirectory: entry.kind === "directory",
-            }))
-          : await listWorkspaceDirectoryNode(canonicalTarget, normalizedPath, signal);
-      }
       const stableTarget = await resolveCanonicalPathWithinRoot(
         resolvedRoot,
         resolvedTarget,
@@ -705,7 +638,18 @@ export function organizationWorkspaceBrowserService(
         || !sameDirectoryIdentity(initialTargetIdentity, directoryIdentity(stableTargetStat))) {
         throw unprocessable("Requested path changed while reading the organization Library");
       }
-      unsortedEntries = validateWorkspaceDirectoryEntries(normalizedPath, unsortedEntries);
+      if (targetIsAlias && normalizedPath) {
+        const prefix = `${normalizedPath}/`;
+        let pathBytes = Buffer.byteLength(normalizedPath, "utf8");
+        for (const entry of directoryEntries) {
+          entry.path = `${prefix}${entry.name}`;
+          pathBytes += Buffer.byteLength(entry.path, "utf8");
+        }
+        if (pathBytes > WORKSPACE_LIST_MAX_PATH_BYTES) {
+          throw unprocessable("The organization Library directory paths exceed the path limit");
+        }
+      }
+      const unsortedEntries = directoryEntries.filter((entry) => !shouldHideWorkspaceEntry(entry.name));
       signal?.throwIfAborted();
       const decoratedEntries = await attachLibraryEntryIds(
         orgId,

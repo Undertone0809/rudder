@@ -718,6 +718,17 @@ pub fn list_directory(
     for child in children {
         let child =
             child.map_err(|error| ManifestError::safe_source("workspace_read_failed", error))?;
+        let file_type = match child.file_type() {
+            Ok(file_type) => file_type,
+            // Some filesystems still need a lookup to determine the entry's type.
+            Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
+            Err(error) => {
+                return Err(ManifestError::safe_source(
+                    "workspace_metadata_failed",
+                    error,
+                ));
+            }
+        };
         let name = child
             .file_name()
             .into_string()
@@ -739,12 +750,10 @@ pub fn list_directory(
         if entries.len() as u64 >= limits.max_entries {
             return Err(ManifestError::safe("manifest_entry_limit"));
         }
-        let metadata = fs::symlink_metadata(child.path())
-            .map_err(|error| ManifestError::safe_source("workspace_metadata_failed", error))?;
         entries.push(DirectoryListEntry {
             name,
             path: entry_path,
-            is_directory: metadata.is_dir() && !metadata.file_type().is_symlink(),
+            is_directory: file_type.is_dir(),
         });
     }
     let stable_target = fs::canonicalize(&canonical_target)
@@ -2123,6 +2132,50 @@ mod tests {
             .code(),
             "manifest_entry_limit"
         );
+    }
+
+    #[test]
+    fn lists_stable_entries_while_temporary_files_are_removed() {
+        let workspace = tempdir().unwrap();
+        let root = workspace.path();
+        for index in 0..512 {
+            fs::write(root.join(format!("stable-{index:04}.txt")), b"content").unwrap();
+        }
+        let temporary: Vec<_> = (0..64)
+            .map(|index| root.join(format!("temporary-{index:04}.tmp")))
+            .collect();
+
+        thread::scope(|scope| {
+            let (stop, stopped) = mpsc::channel();
+            let (ready, started) = mpsc::sync_channel(0);
+            scope.spawn(move || {
+                for file in &temporary {
+                    fs::write(file, b"temporary").unwrap();
+                }
+                ready.send(()).unwrap();
+                while matches!(stopped.try_recv(), Err(TryRecvError::Empty)) {
+                    for file in temporary.iter().rev() {
+                        fs::remove_file(file).unwrap();
+                    }
+                    for file in &temporary {
+                        fs::write(file, b"temporary").unwrap();
+                    }
+                }
+            });
+            started.recv().unwrap();
+            for _ in 0..20 {
+                let listing = list_directory(root, Path::new(""), limits()).unwrap();
+                assert_eq!(
+                    listing
+                        .entries
+                        .iter()
+                        .filter(|entry| entry.name.starts_with("stable-"))
+                        .count(),
+                    512
+                );
+            }
+            stop.send(()).unwrap();
+        });
     }
 
     #[cfg(unix)]
