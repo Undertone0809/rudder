@@ -46,8 +46,8 @@
         "server/src",
         "identity/src"
       ],
-      "source_files": 388,
-      "structural_surfaces": 90
+      "source_files": 387,
+      "structural_surfaces": 88
     },
     {
       "id": "database_queries_and_writers",
@@ -7026,13 +7026,6 @@
       ]
     },
     {
-      "path": "server/src/services/workspace-file-native.ts",
-      "sha256": "0347ba13fd0fc844e5d355d52bc182975db81948c752e9139597bfb40a6c6a1d",
-      "families": [
-        "server_lifecycle_and_workers"
-      ]
-    },
-    {
       "path": "server/src/services/workspace-files-native.ts",
       "sha256": "c2c0c00cbe680ac608773a3a4c7a9189beec342a2d91e126e151b1188961419f",
       "families": [
@@ -8896,7 +8889,7 @@
     "runtime_resource_ownership": 14,
     "sql_dml_candidate": 38,
     "websocket_event": 3,
-    "worker_schedule_candidate": 65
+    "worker_schedule_candidate": 63
   },
   "structural_surfaces": [
     {
@@ -57900,26 +57893,6 @@
     {
       "type": "worker_schedule_candidate",
       "family": "server_lifecycle_and_workers",
-      "source": "server/src/services/workspace-file-native.ts",
-      "line": 190,
-      "signature": "server/src/services/workspace-file-native.ts|worker-schedule-candidate|setTimeout|() => { if (!isLiveOwnedChild(child, pid)) return; try { child.kill(\"SIGKILL\")… [sha256:8de19b3993db7952ae1bca64fe1eb80711257d6fab96cf96ec9bcb2ef0559458]",
-      "receiver": null,
-      "method": "setTimeout",
-      "expression": "() => { if (!isLiveOwnedChild(child, pid)) return; try { child.kill(\"SIGKILL\"); } catch { // A failed signal is not proof of exit; retain the close deadline. } }"
-    },
-    {
-      "type": "worker_schedule_candidate",
-      "family": "server_lifecycle_and_workers",
-      "source": "server/src/services/workspace-file-native.ts",
-      "line": 204,
-      "signature": "server/src/services/workspace-file-native.ts|worker-schedule-candidate|setTimeout|() => { reject(new WorkspaceFileNativeError(\"workspace_file_cleanup_failed\", false, false)); }",
-      "receiver": null,
-      "method": "setTimeout",
-      "expression": "() => { reject(new WorkspaceFileNativeError(\"workspace_file_cleanup_failed\", false, false)); }"
-    },
-    {
-      "type": "worker_schedule_candidate",
-      "family": "server_lifecycle_and_workers",
       "source": "server/src/services/workspace-manifest-native.ts",
       "line": 268,
       "signature": "server/src/services/workspace-manifest-native.ts|worker-schedule-candidate|setTimeout|() => { session.child.kill(); resolve(); }",
@@ -58286,7 +58259,7 @@
   "completion_gate": {
     "blocked": true,
     "blocking_unknown_count": 9,
-    "remaining_backend_node_source_files": 801,
+    "remaining_backend_node_source_files": 800,
     "excluded_retained_electron_shell_source_files": 116,
     "reason": "Unknown/unclassified Node surfaces or any remaining backend Node source block a full Rust-backend completion claim. Electron shell source is inventoried as an explicit retained exception. Structural inventory is not semantic acceptance."
   },
