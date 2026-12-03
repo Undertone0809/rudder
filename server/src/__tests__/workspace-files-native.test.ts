@@ -39,13 +39,12 @@ describe("native workspace directory listing", () => {
 
     const traversal = await listWorkspaceDirectoryNative(root, "../outside").catch((error) => error);
     expect(traversal).toBeInstanceOf(WorkspaceFilesNativeError);
-    expect(traversal).toMatchObject({ code: "unsafe_workspace_path", pathRejected: true, fallbackAllowed: false });
+    expect(traversal).toMatchObject({ code: "unsafe_workspace_path", pathRejected: true });
 
     const controller = new AbortController();
     controller.abort();
     await expect(listWorkspaceDirectoryNative(root, "", controller.signal)).rejects.toMatchObject({
       code: "workspace_list_cancelled",
-      fallbackAllowed: false,
     });
   });
 
@@ -67,7 +66,6 @@ describe("native workspace directory listing", () => {
 
     await expect(listWorkspaceDirectoryNative(root, "projects")).rejects.toMatchObject({
       code: "workspace_list_process_failed",
-      fallbackAllowed: true,
       pathRejected: false,
     });
   });

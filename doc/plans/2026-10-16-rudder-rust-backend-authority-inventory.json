@@ -6597,7 +6597,7 @@
     },
     {
       "path": "server/src/services/organization-workspace-browser.ts",
-      "sha256": "83a4c05ffa08ae50254f71103d301266efd0fe562039e39ab4b7b5768b05c390",
+      "sha256": "b2c5d6802c84f0618996b8fdc55c443097afd936d3012d3ce8c2c3bd704cb5de",
       "families": [
         "database_queries_and_writers",
         "server_lifecycle_and_workers"
@@ -7027,7 +7027,7 @@
     },
     {
       "path": "server/src/services/workspace-files-native.ts",
-      "sha256": "c2c0c00cbe680ac608773a3a4c7a9189beec342a2d91e126e151b1188961419f",
+      "sha256": "ee526885d9ae3858f4af02e5300c2894521c602a6f97d8b6efd7c25114e5eae3",
       "families": [
         "server_lifecycle_and_workers"
       ]
@@ -46453,7 +46453,7 @@
       "type": "database_call_candidate",
       "family": "database_queries_and_writers",
       "source": "server/src/services/organization-workspace-browser.ts",
-      "line": 480,
+      "line": 415,
       "signature": "server/src/services/organization-workspace-browser.ts|db-call|db|select|{ id: agents.id, name: agents.name, role: agents.role, icon: agents.icon, workspaceKey: agents.workspaceKey, }",
       "receiver": "db",
       "method": "select",
@@ -46464,7 +46464,7 @@
       "type": "database_call_candidate",
       "family": "database_queries_and_writers",
       "source": "server/src/services/organization-workspace-browser.ts",
-      "line": 1299,
+      "line": 1243,
       "signature": "server/src/services/organization-workspace-browser.ts|db-call|db|select|{ id: agents.id, name: agents.name, workspaceKey: agents.workspaceKey, }",
       "receiver": "db",
       "method": "select",

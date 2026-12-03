@@ -88,6 +88,13 @@ describe("native workspace binary discovery", () => {
     expect(resolveNativeWorkspaceFilesBinary()).toBe(packaged);
   });
 
+  it("uses the native helper packaged with the Server", () => {
+    const packaged = path.join(repoRoot, "server", "resources", "native", target, binary);
+    available.add(packaged);
+    available.add(release);
+    expect(resolveNativeWorkspaceFilesBinary()).toBe(packaged);
+  });
+
   it("preserves the staged native distribution when release candidates also exist", () => {
     const staged = path.join(repoRoot, "native", target, binary);
     available.add(release);
