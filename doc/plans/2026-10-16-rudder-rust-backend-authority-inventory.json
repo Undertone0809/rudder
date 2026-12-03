@@ -60325,32 +60325,6 @@
   },
   "reviewed_node_changes": [
     {
-      "path": "server/src/routes/activity.ts",
-      "change_kind": "modified_node_compatibility",
-      "node_role": "transport_adapter",
-      "base_sha256": "cd8cf443b665d409ff08640b1197a5678bef0913ead573dae100bba8d78f4dc8",
-      "head_sha256": "a30065c85b78e4e495f8b7387c974a8ce45f68f2977c42778675db5ef058fce7",
-      "rust_authority": "Foundation public and signed private Activity Create converge on native/crates/d1-persistence/src/activity_write.rs.",
-      "compatibility_boundary": "The off-mode adapter retains Zod validation, Board and organization authorization, fixed-size credential proof and signed forwarding. Rust owns Activity persistence and redaction.",
-      "retirement_criterion": "Retire the Node Activity write transport when off ingress compatibility is retired.",
-      "reviewer": "/root/ledger_review",
-      "review_reference": "Independent Activity create source-stage boundary review 2026-12-03.",
-      "review_status": "reviewed"
-    },
-    {
-      "path": "server/src/services/activity.ts",
-      "change_kind": "modified_node_compatibility",
-      "node_role": "compatibility_adapter",
-      "base_sha256": "31b329c9d5aff11488bb314d638afeaed9c164946ca3868ef4c5cb324f538cc6",
-      "head_sha256": "65b4e6a209be7145fe1f9ce0dd9ee3d4275c161ed45631825407e56ea1c78cb4",
-      "rust_authority": "Rust d1-persistence activity_write.rs owns public and signed-adapter Activity Create.",
-      "compatibility_boundary": "Remove the sole remaining legacy Activity Create insert. Retain ActivityFilters, runsForIssue and issuesForRun. The previously retired readers remain deleted.",
-      "retirement_criterion": "Handle the remaining Run and Issue link callers in their own migration.",
-      "reviewer": "/root/ledger_review",
-      "review_reference": "Independent Activity serial source composition review 2026-12-03, preview 1f9c0607b48ea199dea2d30047d83793ded62470.",
-      "review_status": "reviewed"
-    },
-    {
       "path": "server/src/routes/orgs.ts",
       "change_kind": "modified_node_compatibility",
       "node_role": "transport_adapter",
