@@ -1,5 +1,7 @@
 import type { LiveEvent, LiveEventType } from "@rudderhq/shared";
 import { EventEmitter } from "node:events";
+import { createRustLiveEventTransportEnvelope } from "./rust-actor-envelope.js";
+import { RustFoundationBridgeError } from "./rust-foundation-bridge-error.js";
 
 type LiveEventPayload = Record<string, unknown>;
 type LiveEventListener = (event: LiveEvent) => void;
@@ -69,4 +71,36 @@ export function subscribeGlobalLiveEvents(listener: LiveEventListener) {
 export function subscribeLiveEventTransport(listener: LiveEventListener) {
   emitter.on(nativeTransportFrames, listener);
   return () => emitter.off(nativeTransportFrames, listener);
+}
+
+export function subscribeRustLiveEvents(
+  getReadyBaseUrl: () => string | null,
+  actorEnvelopeKey: string,
+  requestTimeoutMs: number,
+  onError: (error: unknown, eventType: LiveEventType) => void,
+): () => void {
+  async function forward(event: LiveEvent) {
+    // Ephemeral events never start the native listener or queue a retry.
+    const baseUrl = getReadyBaseUrl();
+    if (!baseUrl) return;
+
+    const body = Buffer.from(JSON.stringify(event), "utf8");
+    const envelope = createRustLiveEventTransportEnvelope({ organizationId: event.orgId, body, secret: actorEnvelopeKey });
+    const response = await fetch(`${baseUrl}/internal/live-events/forward`, {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        "x-rudder-actor-envelope": JSON.stringify(envelope),
+        "x-rudder-request-id": envelope.requestId,
+      },
+      body: body as unknown as BodyInit,
+      signal: AbortSignal.timeout(requestTimeoutMs),
+    });
+    await response.arrayBuffer();
+    if (!response.ok) throw new RustFoundationBridgeError("request_failed", "Native live-event transport rejected the legacy frame");
+  }
+
+  return subscribeLiveEventTransport((event) => {
+    void forward(event).catch((error) => onError(error, event.type));
+  });
 }

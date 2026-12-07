@@ -4359,7 +4359,7 @@
     },
     {
       "path": "server/src/bootstrap/public-ingress-startup.ts",
-      "sha256": "89026af9316debfb9d141256fbf6113e92629c2b5dd72813c01ebebaa0585079",
+      "sha256": "bc4eb3d1fc67bf492aac56041eb84a3ceb3c66d9996cd905d18afdcf26e2cd9c",
       "families": [
         "http_middleware_and_auth",
         "public_http_and_routes",
@@ -6241,7 +6241,7 @@
     },
     {
       "path": "server/src/services/live-events.ts",
-      "sha256": "9d113c13526174592beae81dfa47a0af6e715290dd324515940d6c9d1915de60",
+      "sha256": "f57c3b626073e93e9bf11adfd4ff4e11c3375c14b4f315647633faf5d4907079",
       "families": [
         "server_lifecycle_and_workers"
       ]
@@ -6945,7 +6945,7 @@
     },
     {
       "path": "server/src/services/rust-foundation-bridge.ts",
-      "sha256": "f01e3ce39dc8cf610308752cbb578b1e04af33a6da701473cc0327c1b1ed238b",
+      "sha256": "b8e4965e15de54361560cce29f6071d7700797c3d7fc228c603d21d4bec9cf81",
       "families": [
         "server_lifecycle_and_workers"
       ]
@@ -56303,7 +56303,7 @@
       "type": "worker_schedule_candidate",
       "family": "server_lifecycle_and_workers",
       "source": "server/src/services/rust-foundation-bridge.ts",
-      "line": 412,
+      "line": 411,
       "signature": "server/src/services/rust-foundation-bridge.ts|worker-schedule-candidate|setTimeout|() => finish(false)",
       "receiver": null,
       "method": "setTimeout",
@@ -56313,7 +56313,7 @@
       "type": "worker_schedule_candidate",
       "family": "server_lifecycle_and_workers",
       "source": "server/src/services/rust-foundation-bridge.ts",
-      "line": 1304,
+      "line": 1281,
       "signature": "server/src/services/rust-foundation-bridge.ts|worker-schedule-candidate|setTimeout|() => headerDeadline.abort()",
       "receiver": null,
       "method": "setTimeout",
@@ -58269,15 +58269,15 @@
     {
       "path": "server/src/bootstrap/public-ingress-startup.ts",
       "base_sha256": "b0f5fba621011b2d3687b47acc9baa11de467ecb423c5ff06781f388cb1f1314",
-      "head_sha256": "89026af9316debfb9d141256fbf6113e92629c2b5dd72813c01ebebaa0585079",
+      "head_sha256": "bc4eb3d1fc67bf492aac56041eb84a3ceb3c66d9996cd905d18afdcf26e2cd9c",
       "change_kind": "modified_node_compatibility",
       "node_role": "compatibility_adapter",
       "rust_authority": "native/crates/server-foundation/src/public_ingress/{agent_execution,desktop,live_events,managed_mcp}.rs; agent_run_worker; agent_run_context; native_chat_startup; native/crates/d1-persistence/src/agent_execution; native/crates/server-foundation/src/public_ingress/automation_execution.rs; native/crates/server-foundation/src/automation_worker.rs; native/crates/d1-persistence/src/automation_execution; native/crates/d1-persistence/src/native_chat",
-      "scope": "Pass existing configured scheduler enabled/intervalMs facts into Rust ingress options. Rust owns cadence and dispatch; no Node policy or permission decision added.",
-      "compatibility_boundary": "Pass existing configured scheduler enabled/intervalMs facts into Rust ingress options. Rust owns cadence and dispatch; no Node policy or permission decision added.",
+      "scope": "Supply scheduler cadence alongside the existing native execution installation facts. Identity-only ingress keeps its compatibility route wiring.",
+      "compatibility_boundary": "The launcher supplies startup facts. Rust validates the runtime prerequisites and owns native execution.",
       "retirement_criterion": "Remove legacy Node producers/routes after exact default-path Rust acceptance and complete no-Node-backend retirement; retained ingress-off compatibility bodies remain explicit debt.",
-      "reviewer": "independent exact-candidate Node boundary reviewer",
-      "review_reference": "/Users/zeeland/.codex/rudder-rust-delivery/2026-10-28/automation-execution-source-r1/d-cheap-gates-r2/d-node-boundary-review-r1.md sha256=7b804011fded825d8365e2cc39649ed443a9eb48ad93adfb232c8bc1e645e58a; verdict=accept; exact Node source boundary only, not Rust runtime/PAV/final acceptance; inherited C review: /Users/zeeland/.codex/rudder-rust-delivery/2026-10-28/agent-execution-core-source-r1/stage-claude-parity-review.md sha256=5dbffd74fe9a4f78cd725e71974e71da756adf05b463bc5cdebba27623258cc1; original boundary classification /Users/zeeland/.codex/rudder-rust-delivery/2026-10-28/agent-execution-core-source-r1/stage-review.md sha256=3c596f87bec6635ef3a7ca8ccdbcd762586a24616cdc0014785bc30ed94fa220; stage only, PAV/final publication pending",
+      "reviewer": "/root/rust_schema_merge_review",
+      "review_reference": "PR #402 startup and composition stage review /Users/zeeland/.local/share/rudder-rust-delivery/2026-12-07/automation-execution-launcher-followup/stage-source-review.json sha256=2ed64a80fd6f2006e0356e8d2d865a549b5464f20b4207cf4e4f072945f02c45",
       "review_status": "reviewed"
     },
     {
@@ -58409,15 +58409,15 @@
     {
       "path": "server/src/services/live-events.ts",
       "base_sha256": "a2346a772ade80b9865ec2eac676ddef71f08c21bd5c2cd7f136fd7807807283",
-      "head_sha256": "9d113c13526174592beae81dfa47a0af6e715290dd324515940d6c9d1915de60",
+      "head_sha256": "f57c3b626073e93e9bf11adfd4ff4e11c3375c14b4f315647633faf5d4907079",
       "change_kind": "modified_node_compatibility",
       "node_role": "compatibility_adapter",
       "rust_authority": "native/crates/server-foundation/src/public_ingress/{agent_execution,desktop,live_events,managed_mcp}.rs; agent_run_worker; agent_run_context; native_chat_startup; native/crates/d1-persistence/src/agent_execution",
-      "scope": "Emit each already-created legacy event frame on one transport-only subscription without changing existing org/global subscribers or frame payloads. Legacy producer business is still debt.",
-      "compatibility_boundary": "Emit each already-created legacy event frame on one transport-only subscription without changing existing org/global subscribers or frame payloads. Legacy producer business is still debt.",
+      "scope": "Emit each already-created legacy event frame on one transport subscription. Sign and relay the unchanged frame to the existing private Rust endpoint only while the listener is ready.",
+      "compatibility_boundary": "Existing organization and global subscribers keep their frame and ordering. Rust owns WebSocket authorization and delivery. A lagged client reconnects and refetches state.",
       "retirement_criterion": "Remove legacy Node handlers and the raw-fact/frame transport when remaining legacy domain producers and Node launcher retire after final default no-Node-backend acceptance.",
-      "reviewer": "/root/generic_execution_stage_review",
-      "review_reference": "/Users/zeeland/.codex/rudder-rust-delivery/2026-10-28/agent-execution-core-source-r1/stage-claude-parity-review.md sha256=5dbffd74fe9a4f78cd725e71974e71da756adf05b463bc5cdebba27623258cc1; original boundary classification /Users/zeeland/.codex/rudder-rust-delivery/2026-10-28/agent-execution-core-source-r1/stage-review.md sha256=3c596f87bec6635ef3a7ca8ccdbcd762586a24616cdc0014785bc30ed94fa220; stage only, PAV/final publication pending",
+      "reviewer": "/root/rust_retirement_reviewer",
+      "review_reference": "PR #398 architecture follow-up stage review /Users/zeeland/.local/share/rudder-rust-delivery/2026-12-07/execution-core-transport-followup/stage-source-review-final.json sha256=429ee78879f9696c6bb07ccd229410cbf0f613a01abe29a40878c42f7f098de3",
       "review_status": "reviewed"
     },
     {
@@ -58464,8 +58464,8 @@
     },
     {
       "path": "server/src/services/rust-foundation-bridge.ts",
-      "base_sha256": "1d6e0c1a0b7eca63bee56054c2141f4cf28e2e3108c489442083d6b00f8a7c89",
-      "head_sha256": "f01e3ce39dc8cf610308752cbb578b1e04af33a6da701473cc0327c1b1ed238b",
+      "base_sha256": "7e0bc6a704f12005391d3824b129432e65d764841f841902a9ce855b23db1bb2",
+      "head_sha256": "b8e4965e15de54361560cce29f6071d7700797c3d7fc228c603d21d4bec9cf81",
       "change_kind": "modified_node_compatibility",
       "node_role": "compatibility_adapter",
       "rust_authority": "native/crates/server-foundation/src/public_ingress.rs selects native execution ingress and enforces the Rust worker prerequisites",
@@ -58473,8 +58473,8 @@
       "compatibility_boundary": "The flag only controls legacy route registration and cannot produce work.",
       "retirement_criterion": "Delete the compatibility-selection metadata when the legacy Server routes are retired.",
       "review_status": "reviewed",
-      "reviewer": "/root/automation_execution_review",
-      "review_reference": "PR #402 stage review 000542eccc9c908eae331427692c42f4a1b26884"
+      "reviewer": "/root/rust_schema_merge_review",
+      "review_reference": "PR #402 startup and composition stage review /Users/zeeland/.local/share/rudder-rust-delivery/2026-12-07/automation-execution-launcher-followup/stage-source-review.json sha256=2ed64a80fd6f2006e0356e8d2d865a549b5464f20b4207cf4e4f072945f02c45"
     },
     {
       "path": "server/src/services/rust-public-ingress-config.ts",
