@@ -6945,7 +6945,7 @@
     },
     {
       "path": "server/src/services/rust-foundation-bridge.ts",
-      "sha256": "fcb9dfd17f4b3a4c535eff2fb47ca11ad6ef3bfd808845449f388247865b8945",
+      "sha256": "601b69ddad5658c648bd6a082e69bf37b75b56af5da1306ab3ad0e557225f01b",
       "families": [
         "server_lifecycle_and_workers"
       ]
@@ -58302,15 +58302,15 @@
       "path": "server/src/services/rust-foundation-bridge.ts",
       "change_kind": "modified_node_compatibility",
       "node_role": "transport_adapter",
-      "rust_authority": "native/crates/server-foundation/src/browser_liveness.rs",
-      "scope": "Require the Browser liveness capability at startup and forward compatibility requests to the native handler.",
-      "compatibility_boundary": "A startup receipt confirms Activity Create authority. The off-mode bridge forwards one signed request bound to the organization, action, request, and body and waits for the transaction outcome. Browser liveness uses the same Foundation process and forwards the verified actor on the private transport.",
-      "retirement_criterion": "Retire these private transport methods when all callers enter the corresponding native public routes.",
-      "reviewer": "/root/execution_slices",
-      "review_reference": "Independent Browser liveness source-stage acceptance on exact e4b5ec21d11f2ea4a2fac436876f2fd09c5b59db over edb2b315d599df2995d0b3a892ee08821eb1cac3.",
+      "rust_authority": "native/bins/rudder-server-foundation/src/main.rs; native/crates/server-foundation/src/browser_liveness.rs",
+      "scope": "Supply a stdio lifetime pipe for the existing Foundation launcher while preserving the existing native capability checks and forwarding.",
+      "compatibility_boundary": "Server supplies the transport and holds the pipe. Foundation owns its process lifetime, listener shutdown, and all existing Rust domain operations.",
+      "retirement_criterion": "Remove the Node launcher and its transport methods when the versioned public Server runs directly in Rust.",
+      "reviewer": "/root/rust_schema_merge_review",
+      "review_reference": "Independent Foundation launcher source stage /Users/zeeland/.local/share/rudder-rust-delivery/2026-12-07/foundation-launcher-lifetime/stage-source-review.json sha256=1419778fde637574630da5925cf8e2c1c2b611e7d9c9f013171cb3eb92c9876b",
       "review_status": "reviewed",
-      "base_sha256": "49372a1d2c9e0b9e295dd14336acebd32f45dd77dc2b627abef3915953d71559",
-      "head_sha256": "fcb9dfd17f4b3a4c535eff2fb47ca11ad6ef3bfd808845449f388247865b8945"
+      "base_sha256": "fcb9dfd17f4b3a4c535eff2fb47ca11ad6ef3bfd808845449f388247865b8945",
+      "head_sha256": "601b69ddad5658c648bd6a082e69bf37b75b56af5da1306ab3ad0e557225f01b"
     },
     {
       "path": "packages/db/src/schema/heartbeat_runs.ts",
