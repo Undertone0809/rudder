@@ -2207,9 +2207,21 @@ function register(api, opts) {
 }
 `;
 }
+const managedMcpExpiryFactoryFixture = managedMcpFactoryFixture.replace(
+  "  return router;",
+  "  const expire = options.rustFoundationBridge;\n  return router;",
+);
 function compareManagedMcpFenceFixture(t, options = {}) {
   const policy = TRUSTED_TRANSPORT_ADMISSIONS[MANAGED_MCP_FENCE_ADMISSION_ID];
   const canonical = managedMcpFenceMountSource(policy.mount_expression);
+  const expiryMount = policy.conditional_source_variants.find((variant) => variant.mount_expression).mount_expression;
+  const expiryCaller = managedMcpFenceMountSource(expiryMount);
+  const expiryVariant = {
+    source_sha256: sha256(expiryCaller),
+    factory_sha256: sha256(managedMcpExpiryFactoryFixture),
+    mount_expression: expiryMount,
+    additional_mounts: [],
+  };
   // A fixed small caller/factory tests the same policy engine. Its pins are
   // never recomputed from the mutated candidate; production retains its own
   // separately reviewed full caller and module hashes.
@@ -2218,6 +2230,7 @@ function compareManagedMcpFenceFixture(t, options = {}) {
     source_sha256: sha256(canonical),
     factory_sha256: sha256(managedMcpFactoryFixture),
     order_before_expression: "goalRoutes(db, rustFoundationBridge)",
+    conditional_source_variants: [expiryVariant],
   };
   const baseRoot = temporaryTree(t), headRoot = temporaryTree(t);
   const baseSource = options.baseSource ?? managedMcpFenceMountSource(policy.existing_mount_replacement.before);
@@ -2232,7 +2245,13 @@ function compareManagedMcpFenceFixture(t, options = {}) {
   if (factory !== managedMcpFactoryFixture) {
     records.push(boundaryRecord(policy.factory_path, sha256(managedMcpFactoryFixture), sha256(factory)));
   }
-  const admission = identityAdmissionReviewRecord(trusted, headSource, options.recordOverrides);
+  const admission = identityAdmissionReviewRecord(trusted, headSource, {
+    ...(headSource === expiryCaller ? {
+      mount_expression: expiryVariant.mount_expression,
+      factory_sha256: expiryVariant.factory_sha256,
+    } : {}),
+    ...options.recordOverrides,
+  });
   const head = buildInventory(headRoot, records, options.omitAdmissionRecord ? [] : [admission]);
   const result = compareInventoriesWithTransportPolicyForTests(
     base, head, contentsFor(baseRoot, base), contentsFor(headRoot, head), trusted,
@@ -2300,16 +2319,59 @@ test("managed MCP negative fence rejects altered flag, guard, original options, 
   assert(absentBase.result.failures.some((entry) => entry.includes("must be replaced exactly once")));
 });
 
+test("managed MCP OAuth expiry pins the bridged caller and factory as one pair", (t) => {
+  const policy = TRUSTED_TRANSPORT_ADMISSIONS[MANAGED_MCP_FENCE_ADMISSION_ID];
+  const oauth = policy.conditional_source_variants.find((variant) => variant.mount_expression);
+  assert.equal(oauth.source_sha256, "f8b766c2243b8bf60d44669c804581b49721e1b8a2550e1fedee36b70b8c912f");
+  assert.equal(oauth.factory_sha256, "0192cf8781cbde50609973234f180ef49750274da3b08a708de5f34bc5a724dd");
+  assert.equal(oauth.mount_expression, policy.mount_expression.replace(
+    "deploymentMode:", "rustFoundationBridge, deploymentMode:",
+  ));
+
+  const canonical = managedMcpFenceMountSource(policy.mount_expression);
+  const expiryCaller = managedMcpFenceMountSource(oauth.mount_expression);
+  const expiryOptions = {
+    baseSource: canonical,
+    headSource: expiryCaller,
+    factorySource: managedMcpExpiryFactoryFixture,
+  };
+  const valid = compareManagedMcpFenceFixture(t, expiryOptions).result;
+  assert.deepEqual(valid.failures, []);
+  assert.deepEqual(valid.allowed_transport_admissions.map((entry) => entry.id), [policy.id]);
+
+  for (const options of [
+    { ...expiryOptions, factorySource: managedMcpFactoryFixture },
+    { factorySource: managedMcpExpiryFactoryFixture },
+    { ...expiryOptions, factorySource: managedMcpExpiryFactoryFixture + "\n" },
+  ]) {
+    assert(compareManagedMcpFenceFixture(t, options).result.failures
+      .some((entry) => entry.includes("factory source hash does not match")));
+  }
+
+  const retainedMount = compareManagedMcpFenceFixture(t, {
+    ...expiryOptions,
+    headSource: expiryCaller.replace("  api.use(goalRoutes", `  api.use(${policy.mount_expression});\n  api.use(goalRoutes`),
+  });
+  assert(retainedMount.result.failures.some((entry) => entry.includes("only the source-pinned conditional middleware surfaces")));
+  const wrongRecord = compareManagedMcpFenceFixture(t, {
+    ...expiryOptions,
+    recordOverrides: { factory_sha256: sha256(managedMcpFactoryFixture) },
+  });
+  assert(wrongRecord.result.failures.some((entry) => entry.includes("factory_sha256 does not match")));
+});
+
 test("Goal keeps its main MCP anchor and admits the replacement only for pinned callers", (t) => {
   const goal = TRUSTED_TRANSPORT_ADMISSIONS[GOAL_WRITES_ADMISSION_ID];
   const mcp = TRUSTED_TRANSPORT_ADMISSIONS[MANAGED_MCP_FENCE_ADMISSION_ID];
   assert.equal(goal.order_after_expression, mcp.existing_mount_replacement.before);
+  const oauth = mcp.conditional_source_variants.find((variant) => variant.mount_expression);
   assert.deepEqual(goal.conditional_source_variants, [
-    mcp.source_sha256,
-    "e49cf8302bb1043604e0fb64907ea4f10d2bd9bef3abbeab15bfb3ecbec6aa2c",
-  ].map((source_sha256) => ({
+    [mcp.source_sha256, mcp.mount_expression],
+    ["e49cf8302bb1043604e0fb64907ea4f10d2bd9bef3abbeab15bfb3ecbec6aa2c", mcp.mount_expression],
+    [oauth.source_sha256, oauth.mount_expression],
+  ].map(([source_sha256, order_after_expression]) => ({
     source_sha256,
-    order_after_expression: mcp.mount_expression,
+    order_after_expression,
     additional_mounts: [],
   })));
   const headSource = publicOwnerMountSource({

@@ -30,6 +30,10 @@ const MANAGED_MCP_BRIDGE_MOUNT = MANAGED_MCP_LEGACY_MOUNT.replace(/ \}\)$/, " ru
 const MANAGED_MCP_NATIVE_RUNTIME_MOUNT = "managedMcpConnectionRoutes(db, { nativeRuntime: Boolean(opts.rustPublicIngress?.identityAuth), deploymentMode: opts.deploymentMode, serverPort: opts.serverPort, authPublicBaseUrl: opts.authPublicBaseUrl, allowlists: opts.mcpDeploymentAllowlists ?? { httpOrigins: [], stdioCommands: [], stdioWorkingDirectories: [], stdioEnvironmentNames: [], }, hostEnv: opts.mcpHostEnv ?? process.env, })";
 const MANAGED_MCP_NATIVE_RUNTIME_CALLER_SHA256 = "fd67c7bdbb39f6e77c8d290c36de5354ff765f003e337566e3978b40da779443";
 const MANAGED_MCP_BROWSER_LIVENESS_CALLER_SHA256 = "e49cf8302bb1043604e0fb64907ea4f10d2bd9bef3abbeab15bfb3ecbec6aa2c";
+const MANAGED_MCP_OAUTH_EXPIRY_MOUNT = MANAGED_MCP_NATIVE_RUNTIME_MOUNT.replace(
+  "deploymentMode:", "rustFoundationBridge, deploymentMode:",
+);
+const MANAGED_MCP_OAUTH_EXPIRY_CALLER_SHA256 = "f8b766c2243b8bf60d44669c804581b49721e1b8a2550e1fedee36b70b8c912f";
 const LEGACY_ASSET_MOUNT = "assetRoutes(db, opts.storageService)";
 const ASSET_CONTENT_MOUNT = "assetRoutes(db, opts.storageService, rustFoundationBridge)";
 const ASSET_CONTENT_ROUTER_CALLER_SHA256 = "be3f9439ba5670ae4e2af9c54ec2e02da95efe5bbbcadfb79f24ae1599f11bca";
@@ -186,6 +190,12 @@ const TRUSTED_TRANSPORT_ADMISSIONS = Object.freeze({
         source_sha256: MANAGED_MCP_BROWSER_LIVENESS_CALLER_SHA256,
         additional_mounts: Object.freeze([]),
       }),
+      Object.freeze({
+        source_sha256: MANAGED_MCP_OAUTH_EXPIRY_CALLER_SHA256,
+        factory_sha256: "0192cf8781cbde50609973234f180ef49750274da3b08a708de5f34bc5a724dd",
+        mount_expression: MANAGED_MCP_OAUTH_EXPIRY_MOUNT,
+        additional_mounts: Object.freeze([]),
+      }),
     ]),
     receiver: "api",
     factory_path: "server/src/routes/managed-mcp-connections.ts",
@@ -221,13 +231,18 @@ const TRUSTED_TRANSPORT_ADMISSIONS = Object.freeze({
     // The composed caller also passes the existing Rust liveness bridge to
     // the Browser compatibility router. Both use the same MCP runtime fence.
     conditional_source_variants: Object.freeze([
-      MANAGED_MCP_NATIVE_RUNTIME_CALLER_SHA256,
-      MANAGED_MCP_BROWSER_LIVENESS_CALLER_SHA256,
-    ].map((source_sha256) => Object.freeze({
-        source_sha256,
-        order_after_expression: MANAGED_MCP_NATIVE_RUNTIME_MOUNT,
+      ...[MANAGED_MCP_NATIVE_RUNTIME_CALLER_SHA256, MANAGED_MCP_BROWSER_LIVENESS_CALLER_SHA256]
+        .map((source_sha256) => Object.freeze({
+          source_sha256,
+          order_after_expression: MANAGED_MCP_NATIVE_RUNTIME_MOUNT,
+          additional_mounts: Object.freeze([]),
+        })),
+      Object.freeze({
+        source_sha256: MANAGED_MCP_OAUTH_EXPIRY_CALLER_SHA256,
+        order_after_expression: MANAGED_MCP_OAUTH_EXPIRY_MOUNT,
         additional_mounts: Object.freeze([]),
-      }))),
+      }),
+    ]),
     order_before_expression: "requestRoutes(db, rustFoundationBridge)",
     order_after_call: true,
     order_before_call: true,
@@ -1027,7 +1042,8 @@ function scanSource(relativePath, source) {
           // Tag a narrowly recognized candidate so comparison can reject it
           // explicitly when its source hash is not the approved conditional variant.
           return policy.conditional_source_variants?.some((variant) =>
-            variant.additional_mounts.some((mount) => first.text === mount.expression)
+            first.text === variant.mount_expression
+            || variant.additional_mounts.some((mount) => first.text === mount.expression)
           ) ?? false;
         })?.[0];
         addSurface("middleware_mount", signature, {
@@ -1401,7 +1417,8 @@ function validateTransportAdmissionSource(policy, source, sourcePath, sourceHash
     problems.push("mount source hash does not match any trusted caller variant");
   }
   const { tokens, calls } = findAppUseCalls(source, policy.receiver);
-  const proofCalls = calls.filter((call) => call.expression === policy.mount_expression);
+  const mountExpression = sourceVariant?.mount_expression ?? policy.mount_expression;
+  const proofCalls = calls.filter((call) => call.expression === mountExpression);
   if (policy.validation_kind === "compatibility_mount") {
     if (proofCalls.length !== 1) {
       problems.push(`expected exactly one exact ${policy.admission_label} app.use mount`);
@@ -1505,19 +1522,21 @@ function validateTransportAdmissionSource(policy, source, sourcePath, sourceHash
   return problems;
 }
 
-function validateTransportAdmissionRecord(record, policy, headInventory, headContents) {
+function validateTransportAdmissionRecord(record, policy, sourceVariant, headInventory, headContents) {
   const problems = [];
   if (!record) return ["missing reviewed_transport_admissions record"];
   if (record.id !== policy.id) problems.push("record id does not match the trusted transport-admission capability");
   if (record.mount_source_path !== policy.source_path) problems.push("mount_source_path does not match trusted policy");
   if (record.mount_receiver !== policy.receiver) problems.push("mount_receiver does not match trusted policy");
-  if (record.mount_expression !== policy.mount_expression) problems.push("mount_expression does not match trusted policy");
+  const mountExpression = sourceVariant?.mount_expression ?? policy.mount_expression;
+  const factoryHash = sourceVariant?.factory_sha256 ?? policy.factory_sha256;
+  if (record.mount_expression !== mountExpression) problems.push("mount_expression does not match trusted policy");
   if (record.mount_guard !== policy.mount_guard) problems.push("mount_guard does not match trusted policy");
   if (record.order_after !== policy.order_after) problems.push("order_after does not match trusted policy");
   if (record.order_before !== policy.order_before) problems.push("order_before does not match trusted policy");
   if (record.factory_path !== policy.factory_path) problems.push("factory_path does not match trusted policy");
   if (record.factory_export !== policy.factory_export) problems.push("factory_export does not match trusted policy");
-  if (record.factory_sha256 !== policy.factory_sha256) problems.push("factory_sha256 does not match trusted policy");
+  if (record.factory_sha256 !== factoryHash) problems.push("factory_sha256 does not match trusted policy");
   if (record.rust_proof_owner !== policy.rust_proof_owner) problems.push("rust_proof_owner does not match trusted policy");
   for (const field of ["mount_source_sha256", "compatibility_boundary", "retirement_criterion", "reviewer", "review_reference"]) {
     if (typeof record[field] !== "string" || !record[field].trim()) problems.push(`${field} is required`);
@@ -1534,13 +1553,13 @@ function validateTransportAdmissionRecord(record, policy, headInventory, headCon
       if (record.mount_source_sha256 !== mountSource.sha256) problems.push("mount_source_sha256 does not match candidate source");
       problems.push(...validateTransportAdmissionSource(policy, mountSource.content, policy.source_path, mountSource.sha256));
     }
-    if (policy.factory_sha256) {
+    if (factoryHash) {
       const factorySource = headContents.get(policy.factory_path);
       const manifestFactorySource = headInventory.source_manifest.find((entry) => entry.path === policy.factory_path);
       if (!factorySource || !manifestFactorySource) problems.push("trusted factory source is absent from the candidate inventory");
       else {
         if (manifestFactorySource.sha256 !== factorySource.sha256) problems.push("factory source content hash disagrees with the candidate inventory");
-        if (factorySource.sha256 !== policy.factory_sha256) problems.push("factory source hash does not match the trusted allowlist");
+        if (factorySource.sha256 !== factoryHash) problems.push("factory source hash does not match the trusted allowlist");
       }
       if (mountSource && !hasExactNamedImport(tokenize(mountSource.content), policy.factory_export, policy.factory_import)) {
         problems.push("factory must be imported once by its exact named export from the trusted module");
@@ -1564,7 +1583,7 @@ function validateTransportAdmissionRecord(record, policy, headInventory, headCon
   if (!factorySource || !manifestFactorySource) problems.push("trusted factory source is absent from the candidate inventory");
   else {
     if (manifestFactorySource.sha256 !== factorySource.sha256) problems.push("factory source content hash disagrees with the candidate inventory");
-    if (factorySource.sha256 !== policy.factory_sha256) problems.push("factory source hash does not match the trusted allowlist");
+    if (factorySource.sha256 !== factoryHash) problems.push("factory source hash does not match the trusted allowlist");
   }
   return problems;
 }
@@ -2838,7 +2857,8 @@ function compareInventoriesWithPolicy(baseInventory, headInventory, baseContents
       ? conditionalTransportSourceVariant(policy, mountSource.sha256)
       : null;
     const requiredAdditionalMounts = sourceVariant?.additional_mounts ?? [];
-    const primarySurfaces = surfacesForId.filter((surface) => surface.expression === storedExpression(policy.mount_expression));
+    const mountExpression = sourceVariant?.mount_expression ?? policy.mount_expression;
+    const primarySurfaces = surfacesForId.filter((surface) => surface.expression === storedExpression(mountExpression));
     if (surfacesForId.length === 0 && record) failures.push(`stale reviewed_transport_admissions record: ${id}`);
     if (primarySurfaces.length > 1 || (surfacesForId.length > 0 && primarySurfaces.length !== 1)) {
       failures.push(`${id}: trusted primary transport-admission mount must appear exactly once`);
@@ -2851,10 +2871,10 @@ function compareInventoriesWithPolicy(baseInventory, headInventory, baseContents
       failures.push(`${id}: missing reviewed_transport_admissions record`);
       continue;
     }
-    const problems = validateTransportAdmissionRecord(record, policy, headInventory, headContents);
+    const problems = validateTransportAdmissionRecord(record, policy, sourceVariant, headInventory, headContents);
     const surface = primarySurfaces[0];
     if (!surface || surface.type !== "middleware_mount" || surface.source !== policy.source_path
-      || surface.receiver !== policy.receiver || surface.expression !== storedExpression(policy.mount_expression)) {
+      || surface.receiver !== policy.receiver || surface.expression !== storedExpression(mountExpression)) {
       problems.push("generated middleware surface does not match the trusted mount identity");
     }
     for (const mount of requiredAdditionalMounts) {
@@ -2870,10 +2890,15 @@ function compareInventoriesWithPolicy(baseInventory, headInventory, baseContents
       const mounts = (inventory, expression) => inventory.structural_surfaces.filter((entry) =>
         entry.type === "middleware_mount" && entry.source === policy.source_path
         && entry.receiver === policy.receiver && entry.expression === storedExpression(expression));
-      const oldBase = mounts(baseInventory, replacement.before);
-      const newBase = mounts(baseInventory, replacement.after);
-      const oldHead = mounts(headInventory, replacement.before);
-      const newHead = mounts(headInventory, replacement.after);
+      const replacementMount = sourceVariant?.mount_expression ?? replacement.after;
+      const previousMounts = (inventory) => [
+        ...mounts(inventory, replacement.before),
+        ...(replacementMount === replacement.after ? [] : mounts(inventory, replacement.after)),
+      ];
+      const oldBase = previousMounts(baseInventory);
+      const newBase = mounts(baseInventory, replacementMount);
+      const oldHead = previousMounts(headInventory);
+      const newHead = mounts(headInventory, replacementMount);
       if (!policy.source_sha256 || oldHead.length !== 0 || newHead.length !== 1
         || !((oldBase.length === 1 && newBase.length === 0) || (oldBase.length === 0 && newBase.length === 1))) {
         problems.push(`${replacement.label ?? "existing actor mount"} must be replaced exactly once from the trusted base; adding or retaining another mount is forbidden`);
