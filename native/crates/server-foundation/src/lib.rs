@@ -82,6 +82,7 @@ mod member_directory_auth;
 mod native_bearer_auth;
 mod native_session_auth;
 mod native_session_revocation;
+mod run_inactivity_warnings;
 use member_directory_auth::{MemberDirectoryNativeAccess, MemberDirectoryNativeAuth};
 use native_agent_jwt::NativeAgentJwtIdentity;
 use native_session_auth::NativeSessionIdentity;
@@ -1420,6 +1421,9 @@ impl AppState {
                 && ((org_id == browser_liveness::SCOPE
                     && action == browser_liveness::ACTION
                     && request.path() == browser_liveness::PRIVATE_PATH)
+                    || (org_id == run_inactivity_warnings::SCOPE
+                        && action == run_inactivity_warnings::ACTION
+                        && request.path() == run_inactivity_warnings::PATH)
                     || (org_id == "agent-core"
                         && action == "agent.core.execute"
                         && request.path() == "/internal/agent-core")
@@ -3077,6 +3081,10 @@ impl ServerRuntime {
                 .route(
                     browser_liveness::PRIVATE_PATH,
                     web::post().to(browser_liveness::private_probe),
+                )
+                .route(
+                    run_inactivity_warnings::PATH,
+                    web::post().to(run_inactivity_warnings::sweep),
                 )
                 .service(
                     web::resource("/internal/orgs/{org_id}/activity-create")

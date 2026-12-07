@@ -1,6 +1,6 @@
 import type { Db } from "@rudderhq/db";
 import type express from "express";
-import { createHttpApp } from "./bootstrap/create-http-app.js";
+import { createHttpApp, type HttpAppHandle } from "./bootstrap/create-http-app.js";
 import type { RudderAppOptions } from "./bootstrap/types.js";
 import type { Config } from "./config.js";
 import { logger } from "./middleware/logger.js";
@@ -12,6 +12,7 @@ export { resolveViteHmrPort } from "./bootstrap/create-http-app.js";
 export interface RudderAppHandle {
   app: express.Express;
   close(): Promise<void>;
+  warnInactiveRuns: HttpAppHandle["warnInactiveRuns"];
   readonly publicIngressBaseUrl?: string | null;
   waitForPublicIngressReady?(): Promise<void>;
 }
@@ -72,6 +73,7 @@ export async function createRudderApp(
 
     return {
       app: httpApp.app,
+      warnInactiveRuns: httpApp.warnInactiveRuns,
       get publicIngressBaseUrl() { return httpApp.publicIngressBaseUrl; },
       waitForPublicIngressReady: httpApp.waitForPublicIngressReady,
       close: () => supervisor.dispose(),

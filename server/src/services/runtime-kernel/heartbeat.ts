@@ -164,6 +164,7 @@ export function heartbeatService(
     afterIssuePromotionCommitted?: (outcome: unknown) => Promise<void> | void;
     beforeRunClaim?: (run: typeof heartbeatRuns.$inferSelect) => Promise<void> | void;
     beforeAssignmentRecoveryEnqueue?: (run: typeof heartbeatRuns.$inferSelect) => Promise<void> | void;
+    warnInactiveRuns?: (options?: { recoveryCutoff?: Date }) => Promise<void>;
     /** Server-owned runners (currently Chat) may reattach a claimed wait run. */
     onNetworkWaitingRun?: (run: typeof heartbeatRuns.$inferSelect & {
       networkRecoveryExhausted?: boolean;
@@ -1095,6 +1096,16 @@ export function heartbeatService(
     } finally {
       release();
       if (heartbeatRecoveryTails.get(dbKey) === current) heartbeatRecoveryTails.delete(dbKey);
+    }
+  }
+
+  async function warnInactiveRuns(options?: { recoveryCutoff?: Date }) {
+    const sweep = testHooks?.warnInactiveRuns;
+    if (!sweep) throw new Error("Rust Run inactivity sweeper is unavailable");
+    try {
+      await withHeartbeatRecoveryLock(() => sweep(options));
+    } catch (err) {
+      logger.warn({ err }, "Run inactivity advisory failed");
     }
   }
 
@@ -2207,7 +2218,7 @@ export function heartbeatService(
   });
   const miscHandlers = createHeartbeatMiscHandlers({ ...baseContext, ...recoveryHandlers, ...releaseHandlers, ...wakeupHandlers, ...executeHandlers });
   cancelRunInternalForExecution = miscHandlers.cancelRunInternal;
-  const { enqueueRecoveryRun, enqueueProcessLossRetry, evaluatePassiveIssueClosureForLockedIssue, parseHeartbeatPolicy, warnInactiveRuns } = recoveryHandlers;
+  const { enqueueRecoveryRun, enqueueProcessLossRetry, evaluatePassiveIssueClosureForLockedIssue, parseHeartbeatPolicy } = recoveryHandlers;
   const { enqueueWakeup } = wakeupHandlers;
   const { releaseIssueExecutionAndPromote } = releaseHandlers;
   const { executeRun } = executeHandlers;
