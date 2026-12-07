@@ -102,7 +102,6 @@ export async function preparePublicIngressStartup(
       nodeUpstream: `http://127.0.0.1:${nodeListenPort}`,
       authorizationKey,
       deploymentMode: config.deploymentMode,
-      scheduler: { enabled: config.heartbeatSchedulerEnabled, intervalMs: config.heartbeatSchedulerIntervalMs },
       publicApiUrl,
       ...(config.authPublicBaseUrl ? { authPublicBaseUrl: config.authPublicBaseUrl } : {}),
       privateHostGate: {
@@ -123,7 +122,10 @@ export async function preparePublicIngressStartup(
       },
       ...(sessionAuth ? { sessionAuth } : {}),
       ...(localAccountLifecycle ? { localAccountLifecycle } : {}),
-      ...(nativeChatHost ? { nativeChatHost } : {}),
+      ...(nativeChatHost ? {
+        nativeChatHost,
+        scheduler: { enabled: config.heartbeatSchedulerEnabled, intervalMs: config.heartbeatSchedulerIntervalMs },
+      } : {}),
       ...(effectiveBrowserSessionAuth ? { browserSessionAuth: effectiveBrowserSessionAuth } : {}),
       issueAssetStorage: config.storageProvider === "local_disk"
         ? {

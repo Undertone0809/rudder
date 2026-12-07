@@ -107,7 +107,7 @@ describe("Request GET authority boundary", () => {
     expect(svc.list).not.toHaveBeenCalled();
   });
   it.each(["resolve", "cancel"])("omits native Request %s writes without any Node service call", async (action) => {
-    const target = app(BOARD, { publicIngressEnabled: true } as RustFoundationBridge);
+    const target = app(BOARD, { publicIngressEnabled: true, publicExecutionEnabled: true } as RustFoundationBridge);
     const response = await request(target).post(`/api/requests/${ID}/${action}`).send({ resolution: "answered", response: "Human input" });
     expect(response.status).toBe(404);
     expect(svc.getById).not.toHaveBeenCalled();
