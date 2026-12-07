@@ -126,6 +126,7 @@ export function registerApiRoutes(
   api.use(integrationRoutes(db));
   api.use(managedMcpConnectionRoutes(db, {
     nativeRuntime: Boolean(opts.rustPublicIngress?.identityAuth),
+    rustFoundationBridge,
     deploymentMode: opts.deploymentMode,
     serverPort: opts.serverPort,
     authPublicBaseUrl: opts.authPublicBaseUrl,

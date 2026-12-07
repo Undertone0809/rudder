@@ -85,6 +85,7 @@ mod llm_reflection;
 pub mod local_account_auth;
 mod local_account_ingress;
 pub mod managed_mcp_runtime;
+mod mcp_oauth_expiry;
 mod member_directory_auth;
 mod native_bearer_auth;
 mod native_session_auth;
@@ -165,6 +166,7 @@ pub const PROJECT_CREATE_ACTION: &str = "project.create";
 pub const ORGANIZATION_RESOURCE_ACTION: &str = "organization.resource.mutate";
 
 const PRIVATE_MUTATION_AUTHORITIES: &[&str] = &[
+    mcp_oauth_expiry::AUTHORITY,
     "runtime_bindings",
     "runtime_spans",
     "messenger_state",
@@ -3078,6 +3080,11 @@ impl ServerRuntime {
                         .app_data(web::PayloadConfig::new(20 * 1024 * 1024))
                         .route(web::post().to(agent_core::agent_core)),
                 )
+                .service(
+                    web::resource("/internal/orgs/{org_id}/mcp-oauth-expiry")
+                        .app_data(web::PayloadConfig::new(128))
+                        .route(web::post().to(mcp_oauth_expiry::expire_for_organization)),
+                )
                 .route(
                     "/internal/orgs/{org_id}/calendar",
                     web::post().to(calendar::calendar),
@@ -3264,11 +3271,18 @@ impl ServerRuntime {
     }
 
     pub async fn run(mut self) -> std::io::Result<()> {
-        let result = self
+        let server = self
             .server
             .take()
-            .ok_or_else(|| std::io::Error::other("server runtime already consumed"))?
-            .await;
+            .ok_or_else(|| std::io::Error::other("server runtime already consumed"))?;
+        let result = if let DatabaseState::Configured(pool) = &self.control.state.database {
+            tokio::select! {
+                result = server => result,
+                sweep = mcp_oauth_expiry::sweep_forever(pool) => match sweep {},
+            }
+        } else {
+            server.await
+        };
         if let Some(worker) = &self.control.state.native_chat_worker {
             worker
                 .shutdown(self.control.state.config.shutdown_grace)
