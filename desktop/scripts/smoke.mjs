@@ -1039,7 +1039,7 @@ async function createPackagedIdentitySmokeExecutable(scenarioRoot) {
   // Node's clone flag does not use macOS clonefile. Reuse the update fixture's
   // independently writable APFS clone copy instead of duplicating the app.
   if (process.platform === "darwin") {
-    await clonePackagedAppForUpdateSmoke(sourceRoot, copiedRoot);
+    await cloneMacSmokeDirectory(sourceRoot, copiedRoot);
   } else {
     await cp(sourceRoot, copiedRoot, {
       recursive: true,
@@ -1230,11 +1230,13 @@ async function preparePackagedExternalRuntimeFixture(userDataDir, options = {}) 
     "utf8",
   );
   await mkdir(sharedPostgresRoot, { recursive: true });
-  await symlink(
-    packagedPostgresRuntimeDir,
-    sharedPostgresPlatformDir,
-    process.platform === "win32" ? "junction" : "dir",
-  );
+  if (options.materializePostgresRuntime && process.platform === "darwin") {
+    await cloneMacSmokeDirectory(packagedPostgresRuntimeDir, sharedPostgresPlatformDir);
+  } else if (options.materializePostgresRuntime) {
+    await cp(packagedPostgresRuntimeDir, sharedPostgresPlatformDir, { recursive: true, dereference: true });
+  } else {
+    await symlink(packagedPostgresRuntimeDir, sharedPostgresPlatformDir, process.platform === "win32" ? "junction" : "dir");
+  }
   await symlink(
     process.platform === "win32"
       ? sharedPostgresRoot
@@ -3450,13 +3452,13 @@ async function capturePackagedUpdateUiEvidence(electronApp, initialPage, options
   return evidence;
 }
 
-async function clonePackagedAppForUpdateSmoke(sourceAppPath, targetAppPath) {
-  assert.equal(process.platform, "darwin", "packaged update clone copies are macOS-only");
-  await mkdir(path.dirname(targetAppPath), { recursive: true });
-  const result = await runCapturedProcess("cp", ["-cRL", sourceAppPath, targetAppPath], {
+async function cloneMacSmokeDirectory(sourceDir, targetDir) {
+  assert.equal(process.platform, "darwin", "APFS smoke fixture cloning requires macOS");
+  await mkdir(path.dirname(targetDir), { recursive: true });
+  const result = await runCapturedProcess("cp", ["-cRL", sourceDir, targetDir], {
     timeoutMs: 120_000,
   });
-  assert.equal(result.code, 0, `packaged update clone copy failed: ${result.stderr}`);
+  assert.equal(result.code, 0, `smoke fixture clone failed: ${result.stderr}`);
 }
 
 async function discardCompletedAutoUpdateScenarioStorage(scenarioRoot) {
@@ -3473,7 +3475,7 @@ async function runPackagedRuntimeFallbackAutoUpdateScenario(mode, fixture) {
   const paths = resolveInstancePaths(scenarioRoot);
   const installPath = path.join(scenarioRoot, "installed", "Rudder.app");
   const statePath = path.join(paths.electronUserDataDir, "desktop-auto-update.json");
-  await clonePackagedAppForUpdateSmoke(fixture.sourceAppPath, installPath);
+  await cloneMacSmokeDirectory(fixture.sourceAppPath, installPath);
 
   const requestStart = fixture.releaseRequests.length;
   const run = await launchDesktopWindow(scenarioRoot, mode, await allocateSmokePorts(), {
@@ -3534,7 +3536,7 @@ async function runPackagedPublicFullOnlyAutoUpdateScenario(mode, fixture) {
   const lifecyclePath = path.join(scenarioRoot, "lifecycle.jsonl");
   const instanceSentinelPath = path.join(paths.instanceRoot, "full-update-preserved.txt");
   const instanceSentinel = "preserve-instance-data-across-full-update\n";
-  await clonePackagedAppForUpdateSmoke(fixture.sourceAppPath, installPath);
+  await cloneMacSmokeDirectory(fixture.sourceAppPath, installPath);
   await mkdir(paths.instanceRoot, { recursive: true });
   await writeFile(instanceSentinelPath, instanceSentinel, "utf8");
 
@@ -3691,10 +3693,10 @@ async function runPackagedPublicAutoUpdateScenario(mode) {
     runtimeVersion: candidateVersion,
     verifyProcessHost: false,
   });
-  await clonePackagedAppForUpdateSmoke(sourceAppPath, installPath);
+  await cloneMacSmokeDirectory(sourceAppPath, installPath);
   const installedBaseline = JSON.parse(await readFile(path.join(installPath, "Contents", "Resources", "app", "package.json"), "utf8"));
   assert.equal(installedBaseline.version, expectedReleaseVersion, "public update must replace the current installed bundle");
-  await clonePackagedAppForUpdateSmoke(sourceAppPath, candidateAppPath);
+  await cloneMacSmokeDirectory(sourceAppPath, candidateAppPath);
   const candidatePackagePath = path.join(candidateAppPath, "Contents", "Resources", "app", "package.json");
   const candidatePackage = JSON.parse(await readFile(candidatePackagePath, "utf8"));
   candidatePackage.version = candidateVersion;
@@ -3725,7 +3727,7 @@ async function runPackagedPublicAutoUpdateScenario(mode) {
   // candidate copy down to the shell asset below.
   const fallbackScenarioRoot = path.join(tmpRoot, "auto-update-public-release-notes-fallback");
   const fallbackAppPath = path.join(fallbackScenarioRoot, "release", "Rudder.app");
-  await clonePackagedAppForUpdateSmoke(candidateAppPath, fallbackAppPath);
+  await cloneMacSmokeDirectory(candidateAppPath, fallbackAppPath);
   await rm(
     path.join(fallbackAppPath, "Contents", "Resources", "app", "releases", "zh", `v${candidateVersion}.md`),
     { force: true },
@@ -7894,7 +7896,7 @@ async function runAgentBrowserScenario(mode) {
 
 async function runPostgresRuntimeHandoffScenario(mode) {
   assert.equal(mode, "packaged", "PostgreSQL runtime handoff requires a packaged Desktop app");
-  const scenarioRoot = path.join(tmpRoot, "postgres-runtime-handoff");
+  const scenarioRoot = path.join(await realpath(tmpRoot), "postgres-runtime-handoff");
   const firstPorts = await allocateSmokePorts();
   let secondPorts = await allocateSmokePorts();
   while (
@@ -7905,7 +7907,10 @@ async function runPostgresRuntimeHandoffScenario(mode) {
   ) {
     secondPorts = await allocateSmokePorts();
   }
-  const packagedRuntime = await preparePackagedExternalRuntimeFixture(scenarioRoot, { authBypass: true });
+  const packagedRuntime = await preparePackagedExternalRuntimeFixture(scenarioRoot, {
+    authBypass: true,
+    materializePostgresRuntime: true,
+  });
   const launchEnv = {
     ...packagedRuntime.env,
     RUDDER_DESKTOP_SMOKE_AUTH_BYPASS: "1",
