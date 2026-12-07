@@ -321,15 +321,29 @@ const TRUSTED_NODE_TRANSPORT_SOURCES = Object.freeze({
   }),
 });
 
-// A structural timer allowance is valid only for the reviewed native child
-// process escalation callback. This does not admit timers on any other path or
-// any other expression in migration-preflight.
+// Only the listed signatures in each byte-identical adapter can enter the
+// inventory as reviewed transport surfaces.
 const TRUSTED_TRANSPORT_SURFACES = Object.freeze({
   "server/src/services/migration-preflight.ts": Object.freeze({
     owner: "server/src/services/migration-preflight.ts::runMigrationProcess",
     source_sha256: "3f140195cfd75250bbe9e19a7928c27ba7eea35f89c2114a88961f4f1264c7e9",
     signatures: Object.freeze([
       "server/src/services/migration-preflight.ts|worker-schedule-candidate|setTimeout|() => { if (pendingFailure) { pendingFailure = new MigrationPreflightAdapterErro… [sha256:622fdb8c7f383d5a4265b4e5db2c04120c48d226d2e2713f8dc981cdeac95e3c]",
+    ]),
+  }),
+  "server/src/bootstrap/public-ingress-startup.ts": Object.freeze({
+    owner: "server/src/bootstrap/public-ingress-startup.ts::bindPrivateNodeListener",
+    source_sha256: "ea9fbbce0806fd668c94562f826a897f060526a1c8e32485b6d14fa64f32ea10",
+    signatures: Object.freeze([
+      "server/src/bootstrap/public-ingress-startup.ts|listener|server|0",
+    ]),
+  }),
+  "server/src/index.ts": Object.freeze({
+    owner: "server/src/index.ts::startServerRuntime",
+    source_sha256: "c5d7eb8d35eb8b8cece6021edaf3c095fa025db10a65efb455e52d23f5897953",
+    signatures: Object.freeze([
+      "server/src/index.ts|http-server|starting",
+      "server/src/index.ts|supervisor-own|private-node-listener-startup",
     ]),
   }),
 });
@@ -2904,6 +2918,7 @@ function compareInventoriesWithPolicy(baseInventory, headInventory, baseContents
     if (remaining === 1) unmatchedAdded.delete(signature);
   }
   for (const record of records.values()) {
+    if (!consumedRecords.has(record.path)) continue;
     consumeReviewedTransportSurfaces(
       record,
       record.path,
