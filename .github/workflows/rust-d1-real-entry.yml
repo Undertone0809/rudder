@@ -10,6 +10,8 @@ on:
       - "cli/**"
       - "scripts/acceptance/**"
       - "scripts/smoke/rust-branding-real-entry.ts"
+      - "scripts/smoke/server-runtime-lifecycle*.ts"
+      - "scripts/smoke/server-runtime-lifecycle.mjs"
       - "scripts/smoke/rust-project-goal-real-entry.ts"
       - "scripts/smoke/rust-project-delete-real-entry.ts"
       - "scripts/smoke/rust-project-delete-real-entry.test.ts"
@@ -107,6 +109,17 @@ jobs:
             --package rudder-process-host --bin rudder-process-host \
             2>&1 | tee -a "$RUNNER_TEMP/rust-d1-real-entry.log"
           test -x native/target/debug/rudder-process-host
+
+      - name: Verify Rust workspace service recovery on normal server restart
+        env:
+          RUDDER_NATIVE_MODE: required
+          RUDDER_NATIVE_MIGRATION_PREFLIGHT_PATH: ${{ github.workspace }}/native/target/debug/migration-preflight
+          RUDDER_SERVER_FOUNDATION_PATH: ${{ github.workspace }}/native/target/debug/rudder-server-foundation
+          RUDDER_RUST_PUBLIC_INGRESS_MODE: "off"
+        run: |
+          set -o pipefail
+          node scripts/smoke/server-runtime-lifecycle.mjs \
+            2>&1 | tee -a "$RUNNER_TEMP/rust-d1-real-entry.log"
 
       - name: Verify public Rust domain workflows against PostgreSQL
         env:

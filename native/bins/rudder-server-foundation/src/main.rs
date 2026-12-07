@@ -16,11 +16,17 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
     let config = ServerConfig::from_env()?;
     let ingress_config = PublicIngressConfig::from_env()?;
     let shutdown_signals = install_shutdown_signals()?;
-    let runtime = ServerRuntime::bind(config.clone())?;
+    let reconcile_startup_workspace_services =
+        std::env::var("RUDDER_NATIVE_RECONCILE_STARTUP_WORKSPACE_SERVICES").as_deref() == Ok("true");
+    let runtime = ServerRuntime::bind(config)?;
+    let mut startup = serde_json::to_value(runtime.startup_receipt())?;
+    if reconcile_startup_workspace_services {
+        startup["startupWorkspaceServicesReconciled"] =
+            serde_json::to_value(runtime.reconcile_startup_workspace_services().await)?;
+    }
     let public = ingress_config
         .map(|config| runtime.bind_public_ingress(config))
         .transpose()?;
-    let mut startup = serde_json::to_value(runtime.startup_receipt())?;
     if let Some(public) = public.as_ref() {
         startup["publicIngress"] = public.startup_receipt();
     }

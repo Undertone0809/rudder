@@ -2,6 +2,7 @@ import { homedir, hostname, userInfo } from "node:os";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { LocalAccountAuthOptions } from "../bootstrap/auth-runtime.js";
+import { RustFoundationBridgeError } from "./rust-foundation-bridge-error.js";
 
 export type RustBrowserSessionAuth = Readonly<{
   issuer: "local_account";
@@ -140,6 +141,54 @@ export type RustPublicIngressOptions = {
   issueAssetStorage?: RustIssueAssetStorage;
 };
 
+export type RustPublicIngressReceipt = {
+  boundAddr?: unknown;
+  publicListener?: unknown;
+  localAccountLifecycle?: { authority?: unknown; protocolVersion?: unknown; routes?: unknown };
+};
+
+export function verifiedPublicIngressAddress(
+  options: RustPublicIngressOptions | undefined,
+  receipt: RustPublicIngressReceipt | undefined,
+  privateAddr: string,
+): string | null {
+  if (!options) {
+    if (receipt !== undefined) {
+      throw new RustFoundationBridgeError("startup_failed", "Unexpected Rust public ingress listener");
+    }
+    return null;
+  }
+
+  const { listenAddr } = options;
+  const expectedPortStart = listenAddr.lastIndexOf(":") + 1;
+  const expectedPort = listenAddr.slice(expectedPortStart);
+  const expectedHost = listenAddr.slice(0, expectedPortStart);
+  const publicAddr = receipt?.boundAddr;
+  const publicPort = typeof publicAddr === "string" ? publicAddr.slice(publicAddr.lastIndexOf(":") + 1) : "";
+  if (typeof publicAddr !== "string"
+    || receipt?.publicListener !== true
+    || !publicAddr.startsWith(expectedHost)
+    || (expectedPort !== "0" && publicAddr !== listenAddr)
+    || !/^\d+$/.test(publicPort)
+    || Number(publicPort) < 1
+    || Number(publicPort) > 65535
+    || publicAddr === privateAddr) {
+    throw new RustFoundationBridgeError("startup_failed", "Rust public ingress binding did not match the requested listener");
+  }
+
+  if (options.localAccountLifecycle) {
+    const lifecycle = receipt?.localAccountLifecycle;
+    const routes = lifecycle?.routes;
+    const requiredRoutes = ["/api/auth/local-exchange", "/api/auth/local-offline", "/api/auth/local-claim", "/api/auth/local-signout-all"];
+    if (lifecycle?.authority !== "rust" || lifecycle.protocolVersion !== 1
+      || !Array.isArray(routes)
+      || !requiredRoutes.every((route) => routes.includes(route))) {
+      throw new RustFoundationBridgeError("startup_failed", "Rust local-account lifecycle authority was not confirmed");
+    }
+  }
+  return publicAddr;
+}
+
 const AWS_ISSUE_STORAGE_ENVIRONMENT_KEYS = [
   "AWS_ACCESS_KEY_ID",
   "AWS_SECRET_ACCESS_KEY",
@@ -240,6 +289,7 @@ export function nativeLocalAccountLifecycleEnvironment(
 export function createFoundationChildEnvironment(input: {
   databaseUrl: string;
   actorEnvelopeKey: string;
+  reconcileStartupWorkspaceServices?: boolean;
   publicIngress?: RustPublicIngressOptions;
   secretsMasterKey?: string;
   secretsMasterKeyFile: string;
@@ -253,6 +303,9 @@ export function createFoundationChildEnvironment(input: {
     RUDDER_NATIVE_LISTEN: "127.0.0.1:0",
     RUDDER_NATIVE_DATABASE_URL: input.databaseUrl,
     RUDDER_NATIVE_DATABASE_REQUIRED: "true",
+    ...(input.reconcileStartupWorkspaceServices
+      ? { RUDDER_NATIVE_RECONCILE_STARTUP_WORKSPACE_SERVICES: "true" }
+      : {}),
     RUDDER_NATIVE_ACTOR_ENVELOPE_KEY: input.actorEnvelopeKey,
     // These existing feature gates must reach the native authority as well as
     // the public transport. Do not inherit the rest of the ambient environment.

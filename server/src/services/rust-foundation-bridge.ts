@@ -44,7 +44,9 @@ import { requestRunWorkspaceRead, type RunWorkspaceReadInput } from "./run-works
 import { requestRuntimeBinding, type RuntimeBindingInput } from "./runtime-binding-bridge.js";
 import {
   createFoundationChildEnvironment,
+  verifiedPublicIngressAddress,
   type RustPublicIngressOptions,
+  type RustPublicIngressReceipt,
 } from "./rust-public-ingress-config.js";
 
 export { createFoundationChildEnvironment } from "./rust-public-ingress-config.js";
@@ -104,7 +106,7 @@ export interface RustFoundationBridge {
   readonly publicIngressBaseUrl?: string | null;
   readonly nativeChatHostEnabled?: boolean;
   waitForPublicIngressReady?(): Promise<void>;
-  start(): Promise<void>;
+  start(reconcileStartupWorkspaceServices?: boolean): Promise<void>;
   calendar?(actor: RustFoundationActor, orgId: string, input: Record<string, unknown>): Promise<RustFoundationResponse>;
   secret?(actor: RustFoundationActor, orgId: string, input: Record<string, unknown>): Promise<RustFoundationResponse>;
   messengerState?(actor: RustFoundationActor, orgId: string, input: MessengerStateInput): Promise<RustFoundationResponse>;
@@ -205,7 +207,8 @@ type StartupReceipt = {
   productWriteAuthority?: unknown;
   privateMutationAuthorities?: unknown;
   readOnlyAuthorities?: unknown;
-  publicIngress?: { boundAddr?: unknown; publicListener?: unknown; localAccountLifecycle?: { authority?: unknown; protocolVersion?: unknown; routes?: unknown } };
+  publicIngress?: RustPublicIngressReceipt;
+  startupWorkspaceServicesReconciled?: unknown;
 };
 
 type RustFoundationChild = ChildProcessByStdio<null, Readable, Readable>;
@@ -458,7 +461,7 @@ export function createRustFoundationBridge(options: RustFoundationBridgeOptions)
   const requestTimeoutMs = options.requestTimeoutMs ?? DEFAULT_REQUEST_TIMEOUT_MS;
   const workspaceBackupListTimeoutMs = options.workspaceBackupListTimeoutMs ?? DEFAULT_WORKSPACE_BACKUP_LIST_TIMEOUT_MS;
 
-  const start = async (): Promise<void> => {
+  const start = async (reconcileStartupWorkspaceServices: boolean): Promise<void> => {
     lifecycleState = "starting";
     let spawned: RustFoundationChild | null = null;
     let spawnFailed = false;
@@ -478,6 +481,7 @@ export function createRustFoundationBridge(options: RustFoundationBridgeOptions)
           databaseUrl: options.databaseUrl,
           actorEnvelopeKey,
           publicIngress: options.publicIngress,
+          reconcileStartupWorkspaceServices,
           secretsMasterKey: process.env.RUDDER_SECRETS_MASTER_KEY,
           secretsMasterKeyFile: process.env.RUDDER_SECRETS_MASTER_KEY_FILE?.trim()
             ? resolve(process.env.RUDDER_SECRETS_MASTER_KEY_FILE.trim())
@@ -554,36 +558,20 @@ export function createRustFoundationBridge(options: RustFoundationBridgeOptions)
       if (!Array.isArray(receipt.readOnlyAuthorities) || !receipt.readOnlyAuthorities.includes("browser_liveness")) {
         throw new RustFoundationBridgeError("startup_failed", "Rust Browser liveness authority was not confirmed");
       }
-      baseUrl = `http://${boundAddr}`;
-      if (options.publicIngress) {
-        const publicAddr = receipt.publicIngress?.boundAddr;
-        const expected = options.publicIngress.listenAddr;
-        const expectedPort = expected.slice(expected.lastIndexOf(":") + 1);
-        const expectedHost = expected.slice(0, expected.lastIndexOf(":") + 1);
-        if (typeof publicAddr !== "string"
-          || receipt.publicIngress?.publicListener !== true
-          || !publicAddr.startsWith(expectedHost)
-          || (expectedPort !== "0" && publicAddr !== expected)
-          || !/^\d+$/.test(publicAddr.slice(publicAddr.lastIndexOf(":") + 1))
-          || Number(publicAddr.slice(publicAddr.lastIndexOf(":") + 1)) < 1
-          || Number(publicAddr.slice(publicAddr.lastIndexOf(":") + 1)) > 65535
-          || publicAddr === boundAddr) {
-          throw new RustFoundationBridgeError("startup_failed", "Rust public ingress binding did not match the requested listener");
+      if (reconcileStartupWorkspaceServices) {
+        const reconciled = receipt.startupWorkspaceServicesReconciled;
+        if (reconciled !== null && (typeof reconciled !== "number" || !Number.isSafeInteger(reconciled) || reconciled < 0)) {
+          throw new RustFoundationBridgeError("startup_failed", "Rust startup workspace service recovery was not confirmed");
         }
-        if (options.publicIngress.localAccountLifecycle) {
-          const lifecycle = receipt.publicIngress?.localAccountLifecycle;
-          const routes = lifecycle?.routes;
-          const requiredRoutes = ["/api/auth/local-exchange", "/api/auth/local-offline", "/api/auth/local-claim", "/api/auth/local-signout-all"];
-          if (lifecycle?.authority !== "rust" || lifecycle.protocolVersion !== 1
-            || !Array.isArray(routes)
-            || !requiredRoutes.every((route) => routes.includes(route))) {
-            throw new RustFoundationBridgeError("startup_failed", "Rust local-account lifecycle authority was not confirmed");
-          }
+        if (reconciled === null) {
+          logger.error("startup reconciliation of persisted runtime services failed");
+        } else if (reconciled > 0) {
+          logger.warn({ reconciled }, "reconciled persisted runtime services from a previous server process");
         }
-        publicIngressBaseUrl = `http://${publicAddr}`;
-      } else if (receipt.publicIngress !== undefined) {
-        throw new RustFoundationBridgeError("startup_failed", "Unexpected Rust public ingress listener");
       }
+      baseUrl = `http://${boundAddr}`;
+      const publicAddr = verifiedPublicIngressAddress(options.publicIngress, receipt.publicIngress, boundAddr);
+      publicIngressBaseUrl = publicAddr ? `http://${publicAddr}` : null;
       const deadline = Date.now() + DEFAULT_READY_TIMEOUT_MS;
       while (Date.now() < deadline) {
         try {
@@ -625,9 +613,9 @@ export function createRustFoundationBridge(options: RustFoundationBridgeOptions)
     return run;
   };
 
-  const ensureStarted = (): Promise<void> => enqueueLifecycle(async () => {
+  const ensureStarted = (reconcileStartupWorkspaceServices = false): Promise<void> => enqueueLifecycle(async () => {
     if (lifecycleState === "ready" && child && baseUrl && !childHasExited(child)) return;
-    await start();
+    await start(reconcileStartupWorkspaceServices);
   });
 
   async function requestAgentCore(

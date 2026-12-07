@@ -62,6 +62,7 @@ vi.mock("node:url", async (importOriginal) => {
 });
 
 type FixtureMode = "invalid" | "not-ready" | "ready" | "ignore-term" | "public-ready" | "public-local-account" | "delayed"
+  | "recovery-complete" | "recovery-failed"
   | "old-private" | "old-public" | "old-browser-private" | "old-browser-public"
   | "stream-missing-terminal" | "stream-bad-checksum" | "stream-transport-error"
   | "stream-invalid-json" | "stream-invalid-frame" | "stream-invalid-utf8"
@@ -187,6 +188,9 @@ if (mode === "invalid") {
       productWriteAuthority: false,
       ...(mode === "old-private" || mode === "old-public" ? {} : { privateMutationAuthorities: ["activity_create"] }),
       ...(mode.startsWith("old-browser-") ? {} : { readOnlyAuthorities: ["browser_liveness"] }),
+      ...(process.env.RUDDER_NATIVE_RECONCILE_STARTUP_WORKSPACE_SERVICES === "true" && mode.startsWith("recovery-")
+        ? { startupWorkspaceServicesReconciled: mode === "recovery-complete" ? 2 : null }
+        : {}),
     };
     const emit = () => process.stdout.write(JSON.stringify(receipt) + "\\n");
     if (mode === "public-ready" || mode === "public-local-account" || mode === "old-public" || mode === "old-browser-public") {
@@ -583,6 +587,38 @@ describe("rust foundation bridge lifecycle", () => {
     await expect(bridge.start()).rejects.toMatchObject({ code: "startup_failed", message: "Rust Activity write authority was not confirmed" });
     expect(bridge.publicIngressBaseUrl).toBeNull();
     await expect(fixture.readRequest()).rejects.toMatchObject({ code: "ENOENT" });
+    await waitForProcessExit(await fixture.readPid());
+  });
+
+  it("requests workspace service recovery at server boot and omits it after a Foundation crash", async () => {
+    const fixture = await createFixture("recovery-complete");
+    const bridge = createBridge(fixture);
+    await bridge.start(true);
+    expect((await fixture.readEnv()).RUDDER_NATIVE_RECONCILE_STARTUP_WORKSPACE_SERVICES).toBe("true");
+
+    const pid = await fixture.readPid();
+    process.kill(pid, "SIGKILL");
+    await waitForProcessExit(pid);
+
+    const actor = { type: "agent", source: "agent_jwt", agentId: "fixture-agent", orgId: "fixture-org",
+      runId: "fixture-run", adapterType: "codex_local", credentialExpiresAt: 2_000_000_000 } as const;
+    await bridge.browserLiveness!(actor, "local_trusted");
+    expect((await fixture.readRequest()).url).toBe("/internal/browser/liveness");
+    expect(await fixture.readPid()).not.toBe(pid);
+    expect((await fixture.readEnv()).RUDDER_NATIVE_RECONCILE_STARTUP_WORKSPACE_SERVICES).toBeUndefined();
+  });
+
+  it("continues when Foundation reports a workspace service recovery failure", async () => {
+    const fixture = await createFixture("recovery-failed");
+    await expect(createBridge(fixture).start(true)).resolves.toBeUndefined();
+  });
+
+  it("rejects a stale Foundation that did not acknowledge workspace service recovery", async () => {
+    const fixture = await createFixture("ready");
+    await expect(createBridge(fixture).start(true)).rejects.toMatchObject({
+      code: "startup_failed",
+      message: "Rust startup workspace service recovery was not confirmed",
+    });
     await waitForProcessExit(await fixture.readPid());
   });
 
