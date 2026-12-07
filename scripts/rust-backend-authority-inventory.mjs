@@ -55,12 +55,13 @@ const TRUSTED_TRANSPORT_ADMISSIONS = Object.freeze({
     source_path: "server/src/bootstrap/create-http-app.ts",
     source_sha256: "ed30faf4b741ee06323d27d6c60d1189ab912961902c2d20f2819dfaaef214d9",
     // Use the same private email-auth fence for bootstrap callers with native
-    // asset storage configuration or a label catalog bridge on the app handle.
+    // asset storage configuration or additional Rust methods on the app handle.
     conditional_source_variants: Object.freeze([
       "06ab8d223e65b879ea8d8d8b224f0880ef059b0377f285d3e68c369cf6981afb",
       "170e2fe8a922e1ae215366ca8919a8b0ebe2a7024e16dc2c2d00db5740997623",
       "cb9d064e907a700ef30a90f786042876d0122be5c460015b6b62f0df4e2f2db1",
       "5fe3bdda7c8e7b7c09b9d5bda617224d086bd94b15be30163a01ac146c75bcd0",
+      "b3580b2c76654def69d268dd8037ed04179cd4cba39b264e4e72fd72bac0de05",
     ].map((source_sha256) => Object.freeze({
       source_sha256,
       additional_mounts: Object.freeze([

@@ -6952,7 +6952,7 @@
     },
     {
       "path": "server/src/services/rust-foundation-bridge.ts",
-      "sha256": "7ae0895bbbb527ee9ebef9541b040e5a7f92bae38601a831600d86cd9661dc7d",
+      "sha256": "bbd1b8419b517cbd939357c5e6759ce8a438c600a0429e799076f9761a5c9251",
       "families": [
         "server_lifecycle_and_workers"
       ]
@@ -58357,10 +58357,10 @@
       "compatibility_boundary": "Rust decides eligibility and owns the durable warning event for both execution owners. The existing Node timers and organization WebSocket remain compatibility transports.",
       "retirement_criterion": "Retire this adapter once Rust owns the recovery trigger and the organization live-event transport.",
       "reviewer": "/root/standalone_refresh_review",
-      "review_reference": "Independent stage review 2026-12-07 accepted architecture extraction diff 7ea1dba2ea4e711adc2896a5d289b1cf5ef2a05bfb0ce511fd70633968eeb399 and exact new bridge SHA-256 1b3dce8c04176870e423d9e63499a38038fdc7dba1c1f0d853c9e25eecdc65f0.",
+      "review_reference": "Independent stage review 2026-12-07 accepted architecture extraction diff 7ea1dba2ea4e711adc2896a5d289b1cf5ef2a05bfb0ce511fd70633968eeb399 and exact new bridge SHA-256 1b3dce8c04176870e423d9e63499a38038fdc7dba1c1f0d853c9e25eecdc65f0. Composed with the previously reviewed protected-main Foundation launcher lifetime (PR #466); the stdio lease is preserved.",
       "review_status": "reviewed",
-      "base_sha256": "fcb9dfd17f4b3a4c535eff2fb47ca11ad6ef3bfd808845449f388247865b8945",
-      "head_sha256": "7ae0895bbbb527ee9ebef9541b040e5a7f92bae38601a831600d86cd9661dc7d"
+      "base_sha256": "601b69ddad5658c648bd6a082e69bf37b75b56af5da1306ab3ad0e557225f01b",
+      "head_sha256": "bbd1b8419b517cbd939357c5e6759ce8a438c600a0429e799076f9761a5c9251"
     },
     {
       "path": "server/src/services/run-inactivity-warning-bridge.ts",
