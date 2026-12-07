@@ -639,30 +639,6 @@ describe("managedMcpOAuthService", () => {
     });
   });
 
-  it("cleans expired OAuth sessions and credentials even when no callback arrives", async () => {
-    const { orgId, userId } = await seedOwner(db);
-    const connection = await seedConnection(db, orgId, "linear", "read_write");
-    const svc = managedMcpOAuthService(db, serviceOptions());
-    await svc.start(orgId, connection.id, { userId });
-    const [session] = await db.select().from(mcpOAuthSessions)
-      .where(eq(mcpOAuthSessions.connectionId, connection.id));
-    await db.update(mcpOAuthSessions)
-      .set({ expiresAt: new Date(Date.now() - 1) })
-      .where(eq(mcpOAuthSessions.id, session!.id));
-
-    await svc.cleanupExpiredSessions();
-
-    const [cleaned] = await db.select().from(mcpOAuthSessions)
-      .where(eq(mcpOAuthSessions.id, session!.id));
-    const [updated] = await db.select().from(mcpConnections)
-      .where(eq(mcpConnections.id, connection.id));
-    expect(cleaned).toMatchObject({ status: "expired", credentialSecretId: null });
-    expect(updated?.status).not.toBe("authorizing");
-    expect(await db.select().from(organizationSecrets)
-      .where(eq(organizationSecrets.id, session!.credentialSecretId!)))
-      .toHaveLength(0);
-  });
-
   it("consumes a known provider-error callback once without reflecting its description", async () => {
     const { orgId, userId } = await seedOwner(db);
     const connection = await seedConnection(db, orgId, "linear", "read_write");
