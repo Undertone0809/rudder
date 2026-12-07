@@ -37,13 +37,55 @@ const listeners = readFileSync("/proc/net/tcp", "utf8").split("\n").slice(1)
   .filter((fields) => fields[3] === "0A")
   .map((fields) => fields[1]);
 assert(listeners.includes("00000000:0C1C"), "expected public npm runtime on port 3100");
-assert(!listeners.includes("00000000:0C1D"), "private Node must not bind all interfaces");
-assert.equal(listeners.includes("0100007F:0C1D"), mode === "required");
-if (mode === "required") {
-  const direct = await fetch("http://127.0.0.1:3101/api/health?rudderPrivateReadiness=1");
-  assert.equal(direct.status, 401);
-}
+assert.deepEqual(listeners.filter((address) => address.startsWith("00000000:")), ["00000000:0C1C"]);
+const privateListeners = await Promise.all(listeners.filter((address) => address.startsWith("0100007F:")).map(async (address) => {
+  const port = parseInt(address.split(":")[1], 16);
+  try {
+    const response = await fetch(`http://127.0.0.1:${port}/api/health`, { signal: AbortSignal.timeout(1_000) });
+    return response.status === 401 && (await response.json()).code === "native_session_proof_required";
+  } catch {
+    return false;
+  }
+}));
+assert.equal(privateListeners.filter(Boolean).length, mode === "required" ? 1 : 0);
 JS
+}
+
+verify_adjacent_runtime() {
+  docker exec "$database" createdb -U rudder rudder_adjacent
+  docker exec -d \
+    -e PORT=3101 -e RUDDER_PUBLIC_URL=http://localhost:3101 \
+    -e RUDDER_HOME=/tmp/rudder-adjacent -e RUDDER_INSTANCE_ID=adjacent \
+    -e RUDDER_CONFIG=/tmp/rudder-adjacent/instances/adjacent/config.json \
+    -e "DATABASE_URL=postgresql://rudder:rudder@$database:5432/rudder_adjacent" \
+    -e RUDDER_RUST_PUBLIC_INGRESS_MODE=off "$standalone" sh -c \
+    'exec node --import ./server/node_modules/tsx/dist/loader.mjs server/dist/index.js >/tmp/rudder-adjacent.log 2>&1'
+  if ! docker exec -i "$standalone" node --input-type=module - <<'JS'
+import assert from "node:assert/strict";
+import { setTimeout } from "node:timers/promises";
+
+const deadline = Date.now() + 60_000;
+let instance;
+while (Date.now() < deadline) {
+  try {
+    const response = await fetch("http://127.0.0.1:3101/api/health", { signal: AbortSignal.timeout(1_000) });
+    if (response.ok) {
+      instance = (await response.json()).instanceId;
+      break;
+    }
+  } catch { /* Wait for the runtime on the exact configured port. */ }
+  await setTimeout(250);
+}
+assert.equal(instance, "adjacent");
+const first = await fetch("http://127.0.0.1:3100/readyz", { signal: AbortSignal.timeout(2_000) });
+assert.equal(first.status, 200);
+assert.equal((await first.json()).ready, true);
+JS
+  then
+    docker exec "$standalone" tail -40 /tmp/rudder-adjacent.log
+    return 1
+  fi
+  printf 'Verified adjacent public Rust and Node ports\n'
 }
 
 verify_mode() {
@@ -78,6 +120,9 @@ verify_mode() {
     test "$(curl -sS --max-time 4 -o /dev/null -w '%{http_code}' "$endpoint/healthz")" = 401
   fi
   assert_listeners "$expected_mode"
+  if [[ "$label" == external-default ]]; then
+    verify_adjacent_runtime
+  fi
   printf 'Verified standalone %s\n' "$label"
   docker rm -fv "$standalone" >/dev/null
 }

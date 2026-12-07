@@ -1,31 +1,50 @@
 import { createServer } from "node:net";
+import { createServer as createHttpServer } from "node:http";
 import os from "node:os";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { RudderAppHandle } from "../app.js";
-import { selectAvailablePort } from "../bootstrap/port-selection.js";
-import { preparePublicIngressStartup, resolvePublicIngressBindHost } from "../bootstrap/public-ingress-startup.js";
+import { bindPrivateNodeListener, preparePublicIngressStartup, resolvePublicIngressBindHost } from "../bootstrap/public-ingress-startup.js";
 import type { Config } from "../config.js";
+import { createHttpServerShutdown } from "../runtime/http-server-shutdown.js";
+import { RuntimeSupervisor, supervisedStart } from "../runtime/runtime-supervisor.js";
 
 const { lookup } = vi.hoisted(() => ({
   lookup: vi.fn<(hostname: string) => Promise<{ address: string; family: number }>>(),
 }));
 vi.mock("node:dns/promises", () => ({ lookup }));
-vi.mock("../bootstrap/port-selection.js", () => ({ selectAvailablePort: vi.fn() }));
 const config = (overrides: Partial<Config> = {}) => ({
   host: "127.0.0.1", deploymentMode: "local_trusted", deploymentExposure: "private", allowedHostnames: [], rustPublicIngressMode: "required",
   storageProvider: "local_disk", storageLocalDiskBaseDir: "/tmp/rudder-test-storage", ...overrides,
 }) as Config;
 beforeEach(() => {
   lookup.mockReset();
-  vi.mocked(selectAvailablePort).mockReset();
 });
 afterEach(() => vi.unstubAllEnvs());
 
 describe("explicit public ingress startup", () => {
+  it("keeps the assigned socket open through startup and releases it after startup fails", async () => {
+    const server = createHttpServer((_request, response) => response.writeHead(503, { Connection: "close" }).end());
+    const supervisor = new RuntimeSupervisor();
+    supervisor.own("private-node-listener-startup", createHttpServerShutdown(server));
+    let privatePort: number | undefined;
+
+    await expect(supervisedStart(supervisor, async () => {
+      privatePort = await bindPrivateNodeListener(server, 54437, 54437);
+      expect(Math.abs(privatePort - 54437)).toBeGreaterThan(1);
+      expect(server.address()).toMatchObject({ address: "127.0.0.1", port: privatePort });
+      const response = await fetch(`http://127.0.0.1:${privatePort}/api/health`);
+      expect(response.status).toBe(503);
+      expect(response.headers.get("connection")).toBe("close");
+      throw new Error("app startup failed");
+    })).rejects.toThrow("app startup failed");
+
+    expect(server.listening).toBe(false);
+    await expect(fetch(`http://127.0.0.1:${privatePort}/api/health`)).rejects.toThrow();
+  });
+
   it("keeps the ordinary listener and app options when off", async () => {
-    const ingress = await preparePublicIngressStartup(config({ host: "0.0.0.0", rustPublicIngressMode: "off" }), 3100);
+    const ingress = await preparePublicIngressStartup(config({ host: "0.0.0.0", rustPublicIngressMode: "off" }), 3100, 43101);
     expect(ingress).toMatchObject({ nodeListenHost: "0.0.0.0", nodeListenPort: 3100, publicApiUrl: "http://localhost:3100", appOptions: {} });
-    expect(selectAvailablePort).not.toHaveBeenCalled();
     const ready = vi.fn();
     const reject = vi.fn();
     await ingress.onListening({} as RudderAppHandle, reject, ready)();
@@ -34,8 +53,7 @@ describe("explicit public ingress startup", () => {
   });
 
   it("passes the configured Issue asset provider to Rust public ingress", async () => {
-    vi.mocked(selectAvailablePort).mockResolvedValue(3101);
-    const localIngress = await preparePublicIngressStartup(config(), 3100);
+    const localIngress = await preparePublicIngressStartup(config(), 3100, 43101);
     expect(localIngress.appOptions.rustPublicIngress?.issueAssetStorage).toEqual({
       provider: "local_disk",
       localDiskBaseDir: "/tmp/rudder-test-storage",
@@ -48,7 +66,7 @@ describe("explicit public ingress startup", () => {
       storageS3Endpoint: "https://objects.example.test",
       storageS3Prefix: "rudder-assets",
       storageS3ForcePathStyle: true,
-    }), 3100);
+    }), 3100, 43101);
     expect(s3Ingress.appOptions.rustPublicIngress?.issueAssetStorage).toEqual({
       provider: "s3",
       bucket: "rudder-test",
@@ -62,7 +80,7 @@ describe("explicit public ingress startup", () => {
   it("does not enable local implicit identity when Desktop explicitly disables native ingress", async () => {
     const ingress = await preparePublicIngressStartup(
       config({ rustPublicIngressMode: "off" }),
-      3100,
+      3100, 43101,
       undefined,
       "desktop",
     );
@@ -85,10 +103,9 @@ describe("explicit public ingress startup", () => {
   });
 
   it("pins an allowed hostname to its resolved address while preserving the public URL and Host gate", async () => {
-    vi.mocked(selectAvailablePort).mockResolvedValue(3101);
     lookup.mockResolvedValueOnce({ address: "::1", family: 6 });
-    const loopback = await preparePublicIngressStartup(config({ host: "localhost" }), 3100);
-    expect(loopback.appOptions.rustPublicIngress).toMatchObject({ listenAddr: "[::1]:3100", nodeUpstream: "http://127.0.0.1:3101" });
+    const loopback = await preparePublicIngressStartup(config({ host: "localhost" }), 3100, 43101);
+    expect(loopback.appOptions.rustPublicIngress).toMatchObject({ listenAddr: "[::1]:3100", nodeUpstream: "http://127.0.0.1:43101" });
     expect(loopback.publicApiUrl).toBe("http://localhost:3100");
     lookup.mockResolvedValueOnce({ address: "192.0.2.6", family: 4 });
     await expect(resolvePublicIngressBindHost(config({ host: "localhost" }), false)).rejects.toThrow("loopback listener");
@@ -96,7 +113,7 @@ describe("explicit public ingress startup", () => {
     vi.stubEnv("BETTER_AUTH_SECRET", "synthetic-test-server-secret");
     lookup.mockResolvedValueOnce({ address: "192.0.2.6", family: 4 });
     const host = "board.example.test";
-    const authenticated = await preparePublicIngressStartup(config({ host, deploymentMode: "authenticated" }), 3100);
+    const authenticated = await preparePublicIngressStartup(config({ host, deploymentMode: "authenticated" }), 3100, 43101);
     expect(authenticated.publicApiUrl).toBe("http://board.example.test:3100");
     expect(authenticated.appOptions.rustPublicIngress).toMatchObject({
       listenAddr: "192.0.2.6:3100",
@@ -106,12 +123,10 @@ describe("explicit public ingress startup", () => {
   });
 
   it("separates private ports and authorization keys while preserving an explicit actor signer", async () => {
-    vi.mocked(selectAvailablePort).mockResolvedValue(3101);
-    const ingress = await preparePublicIngressStartup(config({ rustFoundationActorEnvelopeKey: "existing-actor-signer", rustPublicIngressTrustedProxies: "192.0.2.1,::1" }), 3100, undefined, "cli");
+    const ingress = await preparePublicIngressStartup(config({ rustFoundationActorEnvelopeKey: "existing-actor-signer", rustPublicIngressTrustedProxies: "192.0.2.1,::1" }), 3100, 43101, undefined, "cli");
     expect(ingress.nodeListenHost).toBe("127.0.0.1");
-    expect(ingress.nodeListenPort).toBe(3101);
-    expect(selectAvailablePort).toHaveBeenCalledWith(3101, "127.0.0.1");
-    expect(ingress.appOptions.rustPublicIngress).toMatchObject({ listenAddr: "127.0.0.1:3100", nodeUpstream: "http://127.0.0.1:3101" });
+    expect(ingress.nodeListenPort).toBe(43101);
+    expect(ingress.appOptions.rustPublicIngress).toMatchObject({ listenAddr: "127.0.0.1:3100", nodeUpstream: "http://127.0.0.1:43101" });
     expect(ingress.appOptions.rustFoundationActorEnvelopeKey).toBe("existing-actor-signer");
     expect(ingress.appOptions.rustPublicIngressAuthKey).toMatch(/^[a-f0-9]{64}$/);
     expect(ingress.appOptions.rustPublicIngress?.authorizationKey).toBe(ingress.appOptions.rustPublicIngressAuthKey);
@@ -126,44 +141,40 @@ describe("explicit public ingress startup", () => {
   });
 
   it("transports the constructed issuer without selecting a different policy", async () => {
-    vi.mocked(selectAvailablePort).mockResolvedValue(3101);
     const descriptor = Object.freeze({ issuer: "local_account" as const, secret: " raw-issuer-secret ", secureCookie: true });
-    const ingress = await preparePublicIngressStartup(config(), 3100, undefined, undefined, undefined, undefined, descriptor);
+    const ingress = await preparePublicIngressStartup(config(), 3100, 43101, undefined, undefined, undefined, undefined, descriptor);
     expect(ingress.appOptions.rustPublicIngress?.browserSessionAuth).toBe(descriptor);
-    const disabled = await preparePublicIngressStartup(config({ rustPublicIngressMode: "off" }), 3100, undefined, undefined, undefined, undefined, descriptor);
+    const disabled = await preparePublicIngressStartup(config({ rustPublicIngressMode: "off" }), 3100, 43101, undefined, undefined, undefined, undefined, descriptor);
     expect(disabled.appOptions).toEqual({});
   });
 
   it("uses the constructed issuer for both Rust resolvers and rejects conflicting local handoffs", async () => {
-    vi.mocked(selectAvailablePort).mockResolvedValue(3101);
     vi.stubEnv("BETTER_AUTH_SECRET", "changed-after-issuer-construction");
     const descriptor = Object.freeze({ issuer: "better_auth" as const, secret: "original-issuer-secret", secureCookie: true,
       sessionCookieName: "__Secure-better-auth.session_token", dontRememberCookieName: "__Secure-better-auth.dont_remember",
       expiresIn: 604800, updateAge: 86400, disableSessionRefresh: false,
       trustedOrigins: Object.freeze(["https://rudder.example.test"]), disableSignUp: true, rateLimitEnabled: false });
-    const ingress = await preparePublicIngressStartup(config({ deploymentMode: "authenticated" }), 3100, undefined, undefined, undefined, undefined, descriptor);
+    const ingress = await preparePublicIngressStartup(config({ deploymentMode: "authenticated" }), 3100, 43101, undefined, undefined, undefined, undefined, descriptor);
     expect(ingress.appOptions.rustPublicIngress?.sessionAuth).toMatchObject({
       kind: descriptor.issuer, secret: descriptor.secret, secureCookie: true,
     });
-    await expect(preparePublicIngressStartup(config(), 3100, { sessionSecret: "different" }, undefined, undefined, undefined, descriptor))
+    await expect(preparePublicIngressStartup(config(), 3100, 43101, { sessionSecret: "different" }, undefined, undefined, undefined, descriptor))
       .rejects.toThrow("issuer settings disagree");
   });
 
-  it("fails closed if private port selection collides with the public port", async () => {
-    vi.mocked(selectAvailablePort).mockResolvedValue(65535);
-    await expect(preparePublicIngressStartup(config(), 65535)).rejects.toThrow("distinct ports");
+  it("rejects a private upstream that uses the public port", async () => {
+    await expect(preparePublicIngressStartup(config(), 65535, 65535)).rejects.toThrow("distinct ports");
   });
 
   it("requires the effective Better Auth session secret in authenticated native mode", async () => {
-    vi.mocked(selectAvailablePort).mockResolvedValue(3101);
     vi.stubEnv("BETTER_AUTH_SECRET", undefined);
     vi.stubEnv("RUDDER_AGENT_JWT_SECRET", undefined);
     vi.stubEnv("RUDDER_PUBLIC_URL", undefined);
-    await expect(preparePublicIngressStartup(config({ deploymentMode: "authenticated" }), 3100))
+    await expect(preparePublicIngressStartup(config({ deploymentMode: "authenticated" }), 3100, 43101))
       .rejects.toThrow("configured Better Auth session secret");
 
     vi.stubEnv("BETTER_AUTH_SECRET", "exact-better-auth-secret");
-    const ingress = await preparePublicIngressStartup(config({ deploymentMode: "authenticated" }), 3100);
+    const ingress = await preparePublicIngressStartup(config({ deploymentMode: "authenticated" }), 3100, 43101);
     expect(ingress.appOptions.rustPublicIngress?.privateHostGate).toMatchObject({
       enabled: true,
       allowedHostnames: [],
@@ -180,11 +191,10 @@ describe("explicit public ingress startup", () => {
   });
 
   it("keeps the native private-host gate disabled for authenticated public exposure", async () => {
-    vi.mocked(selectAvailablePort).mockResolvedValue(3101);
     vi.stubEnv("BETTER_AUTH_SECRET", "exact-better-auth-secret");
     const ingress = await preparePublicIngressStartup(
       config({ deploymentMode: "authenticated", deploymentExposure: "public", allowedHostnames: ["board.example.test"] }),
-      3100,
+      3100, 43101,
     );
     expect(ingress.appOptions.rustPublicIngress?.privateHostGate).toMatchObject({
       enabled: false,
@@ -194,15 +204,13 @@ describe("explicit public ingress startup", () => {
   });
 
   it("requires Desktop's separate session secret and passes the exact local-cookie mode", async () => {
-    vi.mocked(selectAvailablePort).mockResolvedValue(3101);
-    await expect(preparePublicIngressStartup(config(), 3100, undefined, "desktop"))
+    await expect(preparePublicIngressStartup(config(), 3100, 43101, undefined, "desktop"))
       .rejects.toThrow("Desktop account authentication");
-    expect(selectAvailablePort).not.toHaveBeenCalled();
 
-    await expect(preparePublicIngressStartup(config(), 3100, { sessionSecret: "   " }))
+    await expect(preparePublicIngressStartup(config(), 3100, 43101, { sessionSecret: "   " }))
       .rejects.toThrow("Desktop account session secret");
 
-    const ingress = await preparePublicIngressStartup(config(), 3100, {
+    const ingress = await preparePublicIngressStartup(config(), 3100, 43101, {
       sessionSecret: "desktop-session-secret",
       secureCookie: true,
     }, "desktop");
@@ -216,13 +224,12 @@ describe("explicit public ingress startup", () => {
     expect(ingress.nodeListenHost).toBe("127.0.0.1");
 
     vi.stubEnv("RUDDER_DESKTOP_SMOKE_LOCAL_IMPLICIT_AUTH", "1");
-    const smokeIngress = await preparePublicIngressStartup(config(), 3100, undefined, "desktop");
+    const smokeIngress = await preparePublicIngressStartup(config(), 3100, 43101, undefined, "desktop");
     expect(smokeIngress.appOptions.rustPublicIngress?.identityAuth?.localImplicitEnabled).toBe(true);
   });
 
   it("waits for public readiness before reporting the listener and rejects missing identity", async () => {
-    vi.mocked(selectAvailablePort).mockResolvedValue(3101);
-    const ingress = await preparePublicIngressStartup(config(), 3100);
+    const ingress = await preparePublicIngressStartup(config(), 3100, 43101);
     let release!: () => void;
     const readiness = new Promise<void>((resolve) => { release = resolve; });
     const ready = vi.fn();
@@ -239,8 +246,7 @@ describe("explicit public ingress startup", () => {
   });
 
   it("propagates readiness failure without reporting an alternate listener", async () => {
-    vi.mocked(selectAvailablePort).mockResolvedValue(3101);
-    const ingress = await preparePublicIngressStartup(config({ host: "::1" }), 3100);
+    const ingress = await preparePublicIngressStartup(config({ host: "::1" }), 3100, 43101);
     expect(ingress.publicApiUrl).toBe("http://[::1]:3100");
     const failure = new Error("upstream unavailable");
     const ready = vi.fn();

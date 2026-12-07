@@ -21,7 +21,7 @@ import {
 import { and, eq, gt, isNull } from "drizzle-orm";
 import { createHash, randomBytes } from "node:crypto";
 import { existsSync } from "node:fs";
-import { createServer } from "node:http";
+import { createServer, type RequestListener } from "node:http";
 import { homedir } from "node:os";
 import { delimiter, dirname, resolve } from "node:path";
 import { stdin, stdout } from "node:process";
@@ -35,7 +35,7 @@ import {
   type LocalAccountAuthOptions,
 } from "./bootstrap/auth-runtime.js";
 import { selectAvailablePort } from "./bootstrap/port-selection.js";
-import { preparePublicIngressStartup, resolvePublicIngressBindHost } from "./bootstrap/public-ingress-startup.js";
+import { bindPrivateNodeListener, preparePublicIngressStartup, resolvePublicIngressBindHost } from "./bootstrap/public-ingress-startup.js";
 import { loadConfig, resolveRustPublicIngressMode, type Config } from "./config.js";
 import { runScheduledDatabaseBackupOnce } from "./database-backup-scheduler.js";
 import {
@@ -854,6 +854,25 @@ async function startServerRuntime(
   });
   
   const listenPort = await selectAvailablePort(config.port, publicBindHost);
+  const starting: RequestListener = (_request, response) => {
+    response.writeHead(503, { Connection: "close" }).end();
+  };
+  const server = createServer(starting);
+  const beginHttpClose = createHttpServerShutdown(server, {
+    onCloseError: (err) => {
+      logger.warn({ err }, "HTTP server close reported an error during shutdown");
+    },
+    onForceClose: () => {
+      logger.warn("HTTP server graceful shutdown timed out; closing active connections");
+    },
+  });
+  let privateNodePort = listenPort;
+  if (config.rustPublicIngressMode === "required") {
+    // Arm rollback before the app and Rust ingress start. Normal shutdown
+    // drains this same socket before disposing the app and database.
+    supervisor.own("private-node-listener-startup", beginHttpClose);
+    privateNodePort = await bindPrivateNodeListener(server, listenPort, config.port);
+  }
   const nativeChatOrigin = config.authPublicBaseUrl && (browserSessionAuth || options.localAccountAuth)
     ? new URL(config.authPublicBaseUrl).origin
     : `http://${config.host === "0.0.0.0" || config.host === "::" ? "localhost" : config.host.includes(":") ? `[${config.host}]` : config.host}:${listenPort}`;
@@ -879,6 +898,7 @@ async function startServerRuntime(
   const ingress = await preparePublicIngressStartup(
     config,
     listenPort,
+    privateNodePort,
     options.localAccountAuth,
     runtimeOwnerKind,
     options.localAccountAuth
@@ -925,15 +945,6 @@ async function startServerRuntime(
     },
   });
   ownRudderAppAndOutbox(supervisor, db as any, appHandle);
-  const server = createServer(appHandle.app as unknown as Parameters<typeof createServer>[0]);
-  const beginHttpClose = createHttpServerShutdown(server, {
-    onCloseError: (err) => {
-      logger.warn({ err }, "HTTP server close reported an error during shutdown");
-    },
-    onForceClose: () => {
-      logger.warn("HTTP server graceful shutdown timed out; closing active connections");
-    },
-  });
   supervisor.own("http-server-drain", beginHttpClose);
   
   if (listenPort !== config.port) {
@@ -1251,6 +1262,7 @@ async function startServerRuntime(
   
   options.onEvent?.({ stage: "listening", message: "Starting local HTTP server" });
   startupSignal.throwIfAborted();
+  server.off("request", starting).on("request", appHandle.app);
   await new Promise<void>((resolveListen, rejectListen) => {
     const onError = (err: Error) => {
       server.off("error", onError);
@@ -1258,7 +1270,10 @@ async function startServerRuntime(
     };
 
     server.once("error", onError);
-    server.listen(ingress.nodeListenPort, ingress.nodeListenHost, ingress.onListening(appHandle, rejectListen, () => {
+    const onListening = ingress.onListening(appHandle, (error) => {
+      server.off("error", onError);
+      rejectListen(error);
+    }, () => {
       server.off("error", onError);
       logger.info(`Server listening on ${config.host}:${listenPort}`);
       const shouldOpenOnListen = options.openOnListen ?? process.env.RUDDER_OPEN_ON_LISTEN === "true";
@@ -1311,7 +1326,9 @@ async function startServerRuntime(
       }
 
       resolveListen();
-    }));
+    });
+    if (server.listening) void onListening();
+    else server.listen(ingress.nodeListenPort, ingress.nodeListenHost, onListening);
   });
   supervisor.own("http-ingress", () => {
     void beginHttpClose();
