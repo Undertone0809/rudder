@@ -18,8 +18,15 @@ struct Foundation {
 impl Foundation {
     fn start(upstream: SocketAddr, exit_with_launcher: bool) -> (Self, [SocketAddr; 2]) {
         let mut command = Command::new(env!("CARGO_BIN_EXE_rudder-server-foundation"));
+        command.env_clear();
+        // Winsock needs the Windows system directory when the test clears the environment.
+        #[cfg(windows)]
+        for name in ["SystemRoot", "WINDIR"] {
+            if let Some(value) = std::env::var_os(name) {
+                command.env(name, value);
+            }
+        }
         command
-            .env_clear()
             .env("RUDDER_NATIVE_LISTEN", "127.0.0.1:0")
             .env("RUDDER_NATIVE_PUBLIC_LISTEN", "127.0.0.1:0")
             .env("RUDDER_NATIVE_NODE_UPSTREAM", format!("http://{upstream}"))
