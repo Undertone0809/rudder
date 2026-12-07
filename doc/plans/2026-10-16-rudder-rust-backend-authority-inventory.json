@@ -6945,7 +6945,7 @@
     },
     {
       "path": "server/src/services/rust-foundation-bridge.ts",
-      "sha256": "862fd8ec1d7de87d00ec6f0e992d9e6b2503557727dc58465e3d77fc8556d05e",
+      "sha256": "cd102e1ce94e2f1a3f9b67ab7c1d0e45e7c03b390b0214857f6c49d8a5ef3e32",
       "families": [
         "server_lifecycle_and_workers"
       ]
@@ -58389,16 +58389,16 @@
     },
     {
       "path": "server/src/services/rust-foundation-bridge.ts",
-      "base_sha256": "7e0bc6a704f12005391d3824b129432e65d764841f841902a9ce855b23db1bb2",
-      "head_sha256": "862fd8ec1d7de87d00ec6f0e992d9e6b2503557727dc58465e3d77fc8556d05e",
+      "base_sha256": "6f5ed9846be414c9c89b86ddcf52f6cd3bf42fdda5d3ddab911b2f6c726a2bcc",
+      "head_sha256": "cd102e1ce94e2f1a3f9b67ab7c1d0e45e7c03b390b0214857f6c49d8a5ef3e32",
       "change_kind": "modified_node_compatibility",
       "node_role": "compatibility_adapter",
       "rust_authority": "native/crates/d1-persistence/src/agent_run_workspace.rs::reconcile_startup_services and native/bins/rudder-server-foundation/src/main.rs",
       "scope": "Send the boot option to the first Foundation process, project its recovery receipt, and leave lazy child starts unchanged.",
       "compatibility_boundary": "Send the boot option to the first Foundation process, project its recovery receipt, and leave lazy child starts unchanged.",
       "retirement_criterion": "Remove this launcher transport or remaining legacy lifecycle code when the relevant Node server entry and workspace runtime are retired.",
-      "reviewer": "/root/workspace_recovery_review",
-      "review_reference": "Workspace runtime recovery product stage verdict and exact startup-caller admission review.",
+      "reviewer": "/root/stack_policy_review",
+      "review_reference": "Independent source-stage ACCEPT of the exact composed workspace startup bridge over 7835f7c91; shared launcher stdio lease and verified public ingress preserved.",
       "review_status": "reviewed"
     },
     {
