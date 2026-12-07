@@ -69,10 +69,21 @@ fs.writeFileSync('dist/index.html', name);
 import fs from 'node:fs';
 import path from 'node:path';
 const root = process.env.BUILD_FIXTURE_ROOT;
+const stage = path.basename(process.argv[1]);
+const log = path.join(root, 'events');
+if (stage === 'stage-native.mjs' && process.env.RUDDER_SERVER_FOUNDATION_ARTIFACT_DIR) {
+  fs.appendFileSync(log, 'native:started\\n');
+  if (process.env.FAIL_NATIVE) throw new Error('Requested native staging failure');
+  const deadline = Date.now() + 10_000;
+  while (!fs.readFileSync(log, 'utf8').includes('stage:stage-app.mjs')) {
+    if (Date.now() >= deadline) throw new Error('App staging did not run alongside native staging');
+    await new Promise((resolve) => setTimeout(resolve, 25));
+  }
+}
 for (const name of ['shared', 'db', 'server', 'ui']) {
   if (!fs.existsSync(path.join(root, name + '.built'))) throw new Error('Staging before build: ' + name);
 }
-fs.appendFileSync(path.join(root, 'events'), 'stage:' + path.basename(process.argv[1]) + '\\n');
+fs.appendFileSync(log, 'stage:' + stage + '\\n');
 `;
   for (const name of [
     "stage-server", "stage-cli", "stage-native", "stage-app-builder-toolchain", "stage-app",
@@ -101,6 +112,7 @@ function run(root, args, extraEnv = {}) {
       ...process.env,
       PATH: `${path.join(root, "bin")}${path.delimiter}${process.env.PATH}`,
       BUILD_FIXTURE_ROOT: root,
+      RUDDER_SERVER_FOUNDATION_ARTIFACT_DIR: "",
       ...extraEnv,
     },
   });
@@ -154,6 +166,31 @@ describe("release workspace build ownership", () => {
       "stage:verify-server-package.mjs",
     ]);
     expect(readFileSync(path.join(root, "server/ui-dist/index.html"), "utf8")).toBe("@rudderhq/ui");
+  }, 30_000);
+
+  it("joins independent app and native staging before distributing qualified inputs", () => {
+    const root = fixture();
+    const result = run(root, ["--filter", "@rudderhq/desktop", "dist"], {
+      RUDDER_SERVER_FOUNDATION_ARTIFACT_DIR: path.join(root, "qualified"),
+    });
+    expect(result.status, result.stdout + result.stderr).toBe(0);
+    expect(events(root).slice(-5)).toEqual([
+      "stage:stage-app.mjs", "stage:stage-native.mjs", "stage:prune-packaging-node-modules.mjs",
+      "stage:dist.mjs", "stage:verify-server-package.mjs",
+    ]);
+    expect(events(root)).toContain("native:started");
+  }, 30_000);
+
+  it("does not distribute when overlapping native staging fails", () => {
+    const root = fixture();
+    const result = run(root, ["--filter", "@rudderhq/desktop", "dist"], {
+      RUDDER_SERVER_FOUNDATION_ARTIFACT_DIR: path.join(root, "qualified"),
+      FAIL_NATIVE: "1",
+    });
+    expect(result.status).not.toBe(0);
+    expect(result.stdout + result.stderr).toContain("Requested native staging failure");
+    expect(events(root)).toContain("stage:stage-app.mjs");
+    expect(events(root)).not.toContain("stage:dist.mjs");
   }, 30_000);
 
   it("does not stage Desktop after a workspace build fails", () => {
