@@ -2037,6 +2037,8 @@ test("trusted-base policy pins the exact Rust identity-proof source and mount wi
   assert.deepEqual(identityPolicy.conditional_source_variants.map((variant) => variant.source_sha256), [
     "06ab8d223e65b879ea8d8d8b224f0880ef059b0377f285d3e68c369cf6981afb",
     "170e2fe8a922e1ae215366ca8919a8b0ebe2a7024e16dc2c2d00db5740997623",
+    "cb9d064e907a700ef30a90f786042876d0122be5c460015b6b62f0df4e2f2db1",
+    "5fe3bdda7c8e7b7c09b9d5bda617224d086bd94b15be30163a01ac146c75bcd0",
   ]);
   assert.deepEqual(identityPolicy.conditional_source_variants[0].additional_mounts, [{
     expression: '(req, res, next) => { if (isNativeEmailAuthRequest(req.method, req.originalUrl)) { res.status(404).json({ error: "API route not found" }); return; } next(); }',
@@ -2291,15 +2293,18 @@ test("managed MCP negative fence rejects altered flag, guard, original options, 
   assert(absentBase.result.failures.some((entry) => entry.includes("must be replaced exactly once")));
 });
 
-test("Goal keeps its main MCP anchor and admits the replacement only for the pinned caller", (t) => {
+test("Goal keeps its main MCP anchor and admits the replacement only for pinned callers", (t) => {
   const goal = TRUSTED_TRANSPORT_ADMISSIONS[GOAL_WRITES_ADMISSION_ID];
   const mcp = TRUSTED_TRANSPORT_ADMISSIONS[MANAGED_MCP_FENCE_ADMISSION_ID];
   assert.equal(goal.order_after_expression, mcp.existing_mount_replacement.before);
-  assert.deepEqual(goal.conditional_source_variants, [{
-    source_sha256: mcp.source_sha256,
+  assert.deepEqual(goal.conditional_source_variants, [
+    mcp.source_sha256,
+    "e49cf8302bb1043604e0fb64907ea4f10d2bd9bef3abbeab15bfb3ecbec6aa2c",
+  ].map((source_sha256) => ({
+    source_sha256,
     order_after_expression: mcp.mount_expression,
     additional_mounts: [],
-  }]);
+  })));
   const headSource = publicOwnerMountSource({
     goalExpression: goal.mount_expression,
     includeGoalAnchors: true,
