@@ -1074,9 +1074,10 @@ describe("constructed issuer through the real Rust application launcher", () => 
             expect((await fetch(`${base}/api/auth/get-session`, { headers: { cookie } })).status).toBe(200);
           }
           const signout = issuer === "better_auth" ? "sign-out" : "local-signout-all";
+          const signoutOrigin = issuer === "better_auth" ? origin : `${new URL(origin).protocol}//${new URL(base).host}`;
           const beforeLogout = nodePaths.length;
           const logout = await fetch(`${base}/api/auth/${signout}`, {
-            method: "POST", headers: { cookie, origin, "content-type": "application/json" }, body: "{}",
+            method: "POST", headers: { cookie, origin: signoutOrigin, "content-type": "application/json" }, body: "{}",
           });
           expect(logout.status).toBe(200);
           if (issuer === "better_auth") {
