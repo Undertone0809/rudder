@@ -98,6 +98,8 @@ async function runBoundedBuild(command: string, args: string[]) {
   return completion;
 }
 
+const canonicalPublicPort = 4310;
+
 async function freePort() {
   const listener = net.createServer().listen(0, "127.0.0.1");
   await once(listener, "listening");
@@ -246,7 +248,6 @@ describe("constructed issuer through the real Rust application launcher", () => 
   async function start(
     config: Config,
     runtime: AuthRuntime,
-    publicPort: number,
     nativeHost?: RustNativeChatHost,
   ) {
     const issuer = runtime.browserSessionAuth;
@@ -263,7 +264,7 @@ describe("constructed issuer through the real Rust application launcher", () => 
       : undefined;
     const ingress = await preparePublicIngressStartup(
       config,
-      publicPort,
+      canonicalPublicPort,
       localIssuer,
       issuer,
       localAccountLifecycle,
@@ -273,6 +274,8 @@ describe("constructed issuer through the real Rust application launcher", () => 
     if (!rustIngress?.identityAuth) {
       throw new Error("CLI private-hop regression requires the configured Rust identity assertion");
     }
+    // Let the kernel select the actual public port at bind time.
+    rustIngress.listenAddr = "127.0.0.1:0";
     privateNodeAssertionConfig = {
       assertionKey: rustIngress.identityAuth.assertionKey,
       authorizationKey: rustIngress.authorizationKey,
@@ -290,7 +293,7 @@ describe("constructed issuer through the real Rust application launcher", () => 
     betterAuthRequests.length = 0;
     const betterAuthHandler = runtime.betterAuthHandler;
     app = await createHttpApp(db, {
-      uiMode: "none", serverPort: publicPort, storageService: {} as never,
+      uiMode: "none", serverPort: canonicalPublicPort, storageService: {} as never,
       deploymentMode: config.deploymentMode, authRequirement: "required",
       deploymentExposure: "private", allowedHostnames: [], bindHost: "127.0.0.1",
       companyDeletionEnabled: false, databaseUrl: rustDatabaseUrl, instanceId: "auth-launcher-test",
@@ -751,8 +754,8 @@ describe("constructed issuer through the real Rust application launcher", () => 
     for (const secure of [false, true]) {
       for (const remember of issuer === "better_auth" ? [true, false] : [true]) {
         it(`${issuer} secure=${secure} remember=${remember}: real issuance, native read, restart and signout`, async () => {
-          const publicPort = await freePort();
-          const origin = `${secure ? "https" : "http"}://127.0.0.1:${publicPort}`;
+          // The configured auth origin stays stable across ephemeral listener restarts.
+          const origin = `${secure ? "https" : "http"}://127.0.0.1:${canonicalPublicPort}`;
           process.env.RUDDER_PUBLIC_URL = origin;
           delete process.env.BETTER_AUTH_SECRETS;
           if (secure) { delete process.env.BETTER_AUTH_SECRET; process.env.RUDDER_AGENT_JWT_SECRET = secret; }
@@ -781,7 +784,7 @@ describe("constructed issuer through the real Rust application launcher", () => 
           process.env.BETTER_AUTH_SECRET = "wrong-after-construction-but-long-enough-secret";
           process.env.RUDDER_AGENT_JWT_SECRET = "wrong-fallback-after-construction-secret";
           process.env.RUDDER_PUBLIC_URL = secure ? "http://invalid.test" : "https://invalid.test";
-          let base = await start(config, runtime, publicPort, nativeHost);
+          let base = await start(config, runtime, nativeHost);
           expect((await fetch(`${base}/api/auth/get-session`)).status).toBe(401);
           for (const route of ["orgs", "agents"]) {
             expect((await fetch(`${base}/api/${route}`)).status).toBe(401);
@@ -1009,7 +1012,7 @@ describe("constructed issuer through the real Rust application launcher", () => 
           expect((await fetch(`${base}/api/auth/get-session`, { headers: { cookie, authorization: "Bearer invalid" } })).status).toBe(401);
           expect(nodePaths.length).toBe(beforeRead);
           await closeApp();
-          base = await start(config, runtime, publicPort, nativeHost);
+          base = await start(config, runtime, nativeHost);
           const afterRestart = nodePaths.length;
           expect(await (await fetch(`${base}/api/auth/get-session`, { headers: { cookie } })).json()).toEqual(dto);
           expect(nodePaths.length).toBe(afterRestart);
@@ -1113,8 +1116,7 @@ describe("constructed issuer through the real Rust application launcher", () => 
   }
 
   it("keeps anonymous challenge access and local-trusted approval without a browser session issuer", async () => {
-    const publicPort = await freePort();
-    const origin = `http://127.0.0.1:${publicPort}`;
+    const origin = `http://127.0.0.1:${canonicalPublicPort}`;
     process.env.RUDDER_PUBLIC_URL = origin;
     delete process.env.BETTER_AUTH_SECRET;
     delete process.env.BETTER_AUTH_SECRETS;
@@ -1157,7 +1159,7 @@ describe("constructed issuer through the real Rust application launcher", () => 
       (org_id, principal_type, principal_id, status, membership_role)
       VALUES (${organizationId}, 'user', ${directoryMemberId}, 'active', 'member')`;
 
-    const base = await start(config, runtime, publicPort);
+    const base = await start(config, runtime);
     const nodeStart = nodePaths.length;
     const created = await fetch(`${base}/api/cli-auth/challenges`, {
       method: "POST",

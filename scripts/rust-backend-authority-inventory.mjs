@@ -55,12 +55,13 @@ const TRUSTED_TRANSPORT_ADMISSIONS = Object.freeze({
     source_path: "server/src/bootstrap/create-http-app.ts",
     source_sha256: "ed30faf4b741ee06323d27d6c60d1189ab912961902c2d20f2819dfaaef214d9",
     // Use the same private email-auth fence for bootstrap callers with native
-    // asset storage configuration or a label catalog bridge on the app handle.
+    // asset storage configuration or additional Rust methods on the app handle.
     conditional_source_variants: Object.freeze([
       "06ab8d223e65b879ea8d8d8b224f0880ef059b0377f285d3e68c369cf6981afb",
       "170e2fe8a922e1ae215366ca8919a8b0ebe2a7024e16dc2c2d00db5740997623",
       "cb9d064e907a700ef30a90f786042876d0122be5c460015b6b62f0df4e2f2db1",
       "5fe3bdda7c8e7b7c09b9d5bda617224d086bd94b15be30163a01ac146c75bcd0",
+      "b3580b2c76654def69d268dd8037ed04179cd4cba39b264e4e72fd72bac0de05",
     ].map((source_sha256) => Object.freeze({
       source_sha256,
       additional_mounts: Object.freeze([
@@ -321,15 +322,29 @@ const TRUSTED_NODE_TRANSPORT_SOURCES = Object.freeze({
   }),
 });
 
-// A structural timer allowance is valid only for the reviewed native child
-// process escalation callback. This does not admit timers on any other path or
-// any other expression in migration-preflight.
+// Only the listed signatures in each byte-identical adapter can enter the
+// inventory as reviewed transport surfaces.
 const TRUSTED_TRANSPORT_SURFACES = Object.freeze({
   "server/src/services/migration-preflight.ts": Object.freeze({
     owner: "server/src/services/migration-preflight.ts::runMigrationProcess",
     source_sha256: "3f140195cfd75250bbe9e19a7928c27ba7eea35f89c2114a88961f4f1264c7e9",
     signatures: Object.freeze([
       "server/src/services/migration-preflight.ts|worker-schedule-candidate|setTimeout|() => { if (pendingFailure) { pendingFailure = new MigrationPreflightAdapterErro… [sha256:622fdb8c7f383d5a4265b4e5db2c04120c48d226d2e2713f8dc981cdeac95e3c]",
+    ]),
+  }),
+  "server/src/bootstrap/public-ingress-startup.ts": Object.freeze({
+    owner: "server/src/bootstrap/public-ingress-startup.ts::bindPrivateNodeListener",
+    source_sha256: "ea9fbbce0806fd668c94562f826a897f060526a1c8e32485b6d14fa64f32ea10",
+    signatures: Object.freeze([
+      "server/src/bootstrap/public-ingress-startup.ts|listener|server|0",
+    ]),
+  }),
+  "server/src/index.ts": Object.freeze({
+    owner: "server/src/index.ts::startServerRuntime",
+    source_sha256: "c5d7eb8d35eb8b8cece6021edaf3c095fa025db10a65efb455e52d23f5897953",
+    signatures: Object.freeze([
+      "server/src/index.ts|http-server|starting",
+      "server/src/index.ts|supervisor-own|private-node-listener-startup",
     ]),
   }),
 });
@@ -2904,6 +2919,7 @@ function compareInventoriesWithPolicy(baseInventory, headInventory, baseContents
     if (remaining === 1) unmatchedAdded.delete(signature);
   }
   for (const record of records.values()) {
+    if (!consumedRecords.has(record.path)) continue;
     consumeReviewedTransportSurfaces(
       record,
       record.path,

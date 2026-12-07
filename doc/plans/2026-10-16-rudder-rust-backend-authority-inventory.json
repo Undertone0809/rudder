@@ -6945,7 +6945,7 @@
     },
     {
       "path": "server/src/services/rust-foundation-bridge.ts",
-      "sha256": "c0f086d75b7b0d6354882268e2dabc9aca60ccd7e8944f4708a3ce57e0c5e137",
+      "sha256": "07e8ce67d8eba5d61c890d42225262e428b02292ec6df5bc0e16c53cfb5bc799",
       "families": [
         "server_lifecycle_and_workers"
       ]
@@ -58422,16 +58422,16 @@
     },
     {
       "path": "server/src/services/rust-foundation-bridge.ts",
-      "base_sha256": "7e0bc6a704f12005391d3824b129432e65d764841f841902a9ce855b23db1bb2",
-      "head_sha256": "c0f086d75b7b0d6354882268e2dabc9aca60ccd7e8944f4708a3ce57e0c5e137",
+      "base_sha256": "6f5ed9846be414c9c89b86ddcf52f6cd3bf42fdda5d3ddab911b2f6c726a2bcc",
+      "head_sha256": "07e8ce67d8eba5d61c890d42225262e428b02292ec6df5bc0e16c53cfb5bc799",
       "change_kind": "modified_node_compatibility",
       "node_role": "compatibility_adapter",
       "rust_authority": "native/crates/server-foundation/src/organization_mutation_outbox.rs",
       "scope": "Use the existing startup receipt validation before Rust takes over the organization mutation outbox.",
       "compatibility_boundary": "Ingress-off startup still uses the Node public WebSocket and its legacy organization outbox worker.",
       "retirement_criterion": "Remove Node launcher compatibility when every supported public startup uses the Rust WebSocket and outbox.",
-      "reviewer": "/root/outbox_ci_recheck",
-      "review_reference": "Scoped CI follow-up review /Users/zeeland/.local/share/rudder-rust-delivery/2026-12-07/organization-outbox/ci-followup-stage-review.json sha256=de254e9f6c59dd1d7e08adba58185776294ef6ad4217f7d886029d5616c5e9ef; independent runtime acceptance and publication pending",
+      "reviewer": "/root/outbox_stage_review",
+      "review_reference": "Composed source stage review /Users/zeeland/.local/share/rudder-rust-delivery/2026-12-07/organization-outbox-restack/composed-stage-review.json sha256=b4ec61f50c983a8548cadf51d630273b96b13d659cc99019d03ac1c145aa5daf; stage accept, independent runtime and publication pending",
       "review_status": "reviewed"
     },
     {
