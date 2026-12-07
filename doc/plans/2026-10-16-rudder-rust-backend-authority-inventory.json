@@ -4283,7 +4283,7 @@
     },
     {
       "path": "server/src/app.ts",
-      "sha256": "3efde9933147b69468e1770393010ce09fa5da86dc6bded56f9a8037d66e3f07",
+      "sha256": "cd8083102a2d183fb7fbd1473c94dfa6f243e106a935e872f3d49d2d0134731a",
       "families": [
         "public_http_and_routes",
         "server_lifecycle_and_workers"
@@ -4442,7 +4442,7 @@
     },
     {
       "path": "server/src/index.ts",
-      "sha256": "4b62cf49e24ef08185bbbc0f3bed3e93aef3bc5296415ed93c1394177bc327a1",
+      "sha256": "ea19bebd83f321732796bb2189bd7b67adac7cb0c03f71f5406821edd5597cdd",
       "families": [
         "database_queries_and_writers",
         "server_lifecycle_and_workers"
@@ -6945,7 +6945,7 @@
     },
     {
       "path": "server/src/services/rust-foundation-bridge.ts",
-      "sha256": "7e0bc6a704f12005391d3824b129432e65d764841f841902a9ce855b23db1bb2",
+      "sha256": "33f40f5cbb54e73095577e0cec8e0d7c24950fd2116eb49104a067e177ed3071",
       "families": [
         "server_lifecycle_and_workers"
       ]
@@ -14523,7 +14523,7 @@
       "type": "runtime_resource_ownership",
       "family": "server_lifecycle_and_workers",
       "source": "server/src/app.ts",
-      "line": 53,
+      "line": 54,
       "signature": "server/src/app.ts|supervisor-own|app",
       "receiver": "supervisor",
       "resource": "app"
@@ -14532,7 +14532,7 @@
       "type": "runtime_resource_ownership",
       "family": "server_lifecycle_and_workers",
       "source": "server/src/app.ts",
-      "line": 71,
+      "line": 74,
       "signature": "server/src/app.ts|supervisor-own|http-app",
       "receiver": "supervisor",
       "resource": "http-app"
@@ -14541,7 +14541,7 @@
       "type": "runtime_resource_ownership",
       "family": "server_lifecycle_and_workers",
       "source": "server/src/app.ts",
-      "line": 55,
+      "line": 57,
       "signature": "server/src/app.ts|supervisor-own|organization-mutation-outbox",
       "receiver": "supervisor",
       "resource": "organization-mutation-outbox"
@@ -15475,7 +15475,7 @@
       "type": "http_server_construction",
       "family": "server_lifecycle_and_workers",
       "source": "server/src/index.ts",
-      "line": 913,
+      "line": 914,
       "signature": "server/src/index.ts|http-server|appHandle.app as unknown as Parameters<typeof createServer>[0]",
       "expression": "appHandle.app as unknown as Parameters<typeof createServer>[0]"
     },
@@ -15483,7 +15483,7 @@
       "type": "listener_start",
       "family": "server_lifecycle_and_workers",
       "source": "server/src/index.ts",
-      "line": 1248,
+      "line": 1249,
       "signature": "server/src/index.ts|listener|server|ingress.nodeListenPort",
       "receiver": "server",
       "expression": "ingress.nodeListenPort"
@@ -15510,7 +15510,7 @@
       "type": "runtime_resource_ownership",
       "family": "server_lifecycle_and_workers",
       "source": "server/src/index.ts",
-      "line": 980,
+      "line": 981,
       "signature": "server/src/index.ts|supervisor-own|feishu-runtime",
       "receiver": "supervisor",
       "resource": "feishu-runtime"
@@ -15519,7 +15519,7 @@
       "type": "runtime_resource_ownership",
       "family": "server_lifecycle_and_workers",
       "source": "server/src/index.ts",
-      "line": 986,
+      "line": 987,
       "signature": "server/src/index.ts|supervisor-own|feishu-runtime-registry",
       "receiver": "supervisor",
       "resource": "feishu-runtime-registry"
@@ -15528,7 +15528,7 @@
       "type": "runtime_resource_ownership",
       "family": "server_lifecycle_and_workers",
       "source": "server/src/index.ts",
-      "line": 1303,
+      "line": 1304,
       "signature": "server/src/index.ts|supervisor-own|http-ingress",
       "receiver": "supervisor",
       "resource": "http-ingress"
@@ -15537,7 +15537,7 @@
       "type": "runtime_resource_ownership",
       "family": "server_lifecycle_and_workers",
       "source": "server/src/index.ts",
-      "line": 922,
+      "line": 923,
       "signature": "server/src/index.ts|supervisor-own|http-server-drain",
       "receiver": "supervisor",
       "resource": "http-server-drain"
@@ -15546,7 +15546,7 @@
       "type": "runtime_resource_ownership",
       "family": "server_lifecycle_and_workers",
       "source": "server/src/index.ts",
-      "line": 939,
+      "line": 940,
       "signature": "server/src/index.ts|supervisor-own|live-events-websocket",
       "receiver": "supervisor",
       "resource": "live-events-websocket"
@@ -15555,7 +15555,7 @@
       "type": "runtime_resource_ownership",
       "family": "server_lifecycle_and_workers",
       "source": "server/src/index.ts",
-      "line": 974,
+      "line": 975,
       "signature": "server/src/index.ts|supervisor-own|managed-mcp-oauth-session-gc",
       "receiver": "supervisor",
       "resource": "managed-mcp-oauth-session-gc"
@@ -15564,7 +15564,7 @@
       "type": "runtime_resource_ownership",
       "family": "server_lifecycle_and_workers",
       "source": "server/src/index.ts",
-      "line": 956,
+      "line": 957,
       "signature": "server/src/index.ts|supervisor-own|name",
       "receiver": "supervisor",
       "resource": "name"
@@ -15573,7 +15573,7 @@
       "type": "runtime_resource_ownership",
       "family": "server_lifecycle_and_workers",
       "source": "server/src/index.ts",
-      "line": 1361,
+      "line": 1362,
       "signature": "server/src/index.ts|supervisor-own|process-signal-listeners",
       "receiver": "supervisor",
       "resource": "process-signal-listeners"
@@ -15591,7 +15591,7 @@
       "type": "worker_schedule_candidate",
       "family": "server_lifecycle_and_workers",
       "source": "server/src/index.ts",
-      "line": 1014,
+      "line": 1015,
       "signature": "server/src/index.ts|worker-schedule-candidate|setInterval|() => { void heartbeat .recoverNetworkWaitingRuns() .then(() => heartbeat.reapTimedOutRuns({ maxRuntim… [sha256:4ff3e87ec312f4bb922fe31fc5993b706c9a650f75df88884c1fb686c67f57bf]",
       "receiver": null,
       "method": "setInterval",
@@ -15601,7 +15601,7 @@
       "type": "worker_schedule_candidate",
       "family": "server_lifecycle_and_workers",
       "source": "server/src/index.ts",
-      "line": 1029,
+      "line": 1030,
       "signature": "server/src/index.ts|worker-schedule-candidate|setInterval|() => { void heartbeat .tickTimers(new Date()) .then((result) => { if (result.enqueued > 0) { logger.i… [sha256:836394bb771c6983d27882ad1a77902f9b5b4b9d448a4d8b3ab46fc1871ff562]",
       "receiver": null,
       "method": "setInterval",
@@ -15611,7 +15611,7 @@
       "type": "worker_schedule_candidate",
       "family": "server_lifecycle_and_workers",
       "source": "server/src/index.ts",
-      "line": 1101,
+      "line": 1102,
       "signature": "server/src/index.ts|worker-schedule-candidate|setInterval|() => { void runScheduledBackup(); }",
       "receiver": null,
       "method": "setInterval",
@@ -15621,7 +15621,7 @@
       "type": "worker_schedule_candidate",
       "family": "server_lifecycle_and_workers",
       "source": "server/src/index.ts",
-      "line": 1234,
+      "line": 1235,
       "signature": "server/src/index.ts|worker-schedule-candidate|setInterval|() => { void runScheduledWorkspaceBackups(\"running\"); }",
       "receiver": null,
       "method": "setInterval",
@@ -56303,7 +56303,7 @@
       "type": "worker_schedule_candidate",
       "family": "server_lifecycle_and_workers",
       "source": "server/src/services/rust-foundation-bridge.ts",
-      "line": 409,
+      "line": 414,
       "signature": "server/src/services/rust-foundation-bridge.ts|worker-schedule-candidate|setTimeout|() => finish(false)",
       "receiver": null,
       "method": "setTimeout",
@@ -56313,7 +56313,7 @@
       "type": "worker_schedule_candidate",
       "family": "server_lifecycle_and_workers",
       "source": "server/src/services/rust-foundation-bridge.ts",
-      "line": 1281,
+      "line": 1289,
       "signature": "server/src/services/rust-foundation-bridge.ts|worker-schedule-candidate|setTimeout|() => headerDeadline.abort()",
       "receiver": null,
       "method": "setTimeout",
@@ -58296,16 +58296,16 @@
     },
     {
       "path": "server/src/index.ts",
-      "base_sha256": "c9765482067498cb3ef43a878f7b6199097b578b641e05cb76679118c1ebbfc0",
-      "head_sha256": "4b62cf49e24ef08185bbbc0f3bed3e93aef3bc5296415ed93c1394177bc327a1",
+      "base_sha256": "4b62cf49e24ef08185bbbc0f3bed3e93aef3bc5296415ed93c1394177bc327a1",
+      "head_sha256": "ea19bebd83f321732796bb2189bd7b67adac7cb0c03f71f5406821edd5597cdd",
       "change_kind": "modified_node_compatibility",
       "node_role": "compatibility_adapter",
-      "rust_authority": "native/crates/server-foundation/src/public_ingress/{agent_execution,desktop,live_events,managed_mcp}.rs; agent_run_worker; agent_run_context; native_chat_startup; native/crates/d1-persistence/src/agent_execution",
-      "scope": "Under native identity omit the old Node LiveEvent WebSocket listener; keep explicit ingress-off compatibility unchanged.",
-      "compatibility_boundary": "Under native identity omit the old Node LiveEvent WebSocket listener; keep explicit ingress-off compatibility unchanged.",
-      "retirement_criterion": "Remove legacy Node handlers and the raw-fact/frame transport when remaining legacy domain producers and Node launcher retire after final default no-Node-backend acceptance.",
-      "reviewer": "/root/generic_execution_stage_review",
-      "review_reference": "/Users/zeeland/.codex/rudder-rust-delivery/2026-10-28/agent-execution-core-source-r1/stage-claude-parity-review.md sha256=5dbffd74fe9a4f78cd725e71974e71da756adf05b463bc5cdebba27623258cc1; original boundary classification /Users/zeeland/.codex/rudder-rust-delivery/2026-10-28/agent-execution-core-source-r1/stage-review.md sha256=3c596f87bec6635ef3a7ca8ccdbcd762586a24616cdc0014785bc30ed94fa220; stage only, PAV/final publication pending",
+      "rust_authority": "native/crates/server-foundation/src/organization_mutation_outbox.rs",
+      "scope": "Use the native public identity selection for both WebSocket and organization outbox ownership.",
+      "compatibility_boundary": "Ingress-off startup still uses the Node public WebSocket and its legacy organization outbox worker.",
+      "retirement_criterion": "Remove the Node outbox and launcher wiring when every supported public startup uses the Rust WebSocket and outbox.",
+      "reviewer": "/root/outbox_stage_review",
+      "review_reference": "Scoped source review /Users/zeeland/.local/share/rudder-rust-delivery/2026-12-07/organization-outbox/stage-source-review-recheck.json sha256=09a4b2e5e1b7b230e7155d4b9efd5d96316bf482bd8534e53757c46cd6dcc20c; stage accept, independent runtime and publication pending",
       "review_status": "reviewed"
     },
     {
@@ -58422,17 +58422,17 @@
     },
     {
       "path": "server/src/services/rust-foundation-bridge.ts",
-      "base_sha256": "fcb9dfd17f4b3a4c535eff2fb47ca11ad6ef3bfd808845449f388247865b8945",
-      "head_sha256": "7e0bc6a704f12005391d3824b129432e65d764841f841902a9ce855b23db1bb2",
+      "base_sha256": "7e0bc6a704f12005391d3824b129432e65d764841f841902a9ce855b23db1bb2",
+      "head_sha256": "33f40f5cbb54e73095577e0cec8e0d7c24950fd2116eb49104a067e177ed3071",
       "change_kind": "modified_node_compatibility",
       "node_role": "compatibility_adapter",
-      "rust_authority": "native/crates/server-foundation/src/public_ingress/{agent_execution,desktop,live_events,managed_mcp}.rs; agent_run_worker; agent_run_context; native_chat_startup; native/crates/d1-persistence/src/agent_execution",
-      "scope": "Subscribe the existing event transport after identity-authenticated Rust readiness and dispose it on close.",
-      "compatibility_boundary": "Preserve live-event forwarding across the native listener lifecycle and bridge standalone Browser liveness into Rust.",
-      "retirement_criterion": "Remove legacy Node handlers and the raw-fact/frame transport when remaining legacy domain producers and Node launcher retire after final default no-Node-backend acceptance.",
-      "review_status": "reviewed",
-      "reviewer": "/root/rust_retirement_reviewer",
-      "review_reference": "PR #398 architecture follow-up stage review /Users/zeeland/.local/share/rudder-rust-delivery/2026-12-07/execution-core-transport-followup/stage-source-review-final.json sha256=429ee78879f9696c6bb07ccd229410cbf0f613a01abe29a40878c42f7f098de3"
+      "rust_authority": "native/crates/server-foundation/src/organization_mutation_outbox.rs",
+      "scope": "Require the Rust outbox readiness receipt before changing ownership in native public ingress mode.",
+      "compatibility_boundary": "Ingress-off startup still uses the Node public WebSocket and its legacy organization outbox worker.",
+      "retirement_criterion": "Remove the Node outbox and launcher wiring when every supported public startup uses the Rust WebSocket and outbox.",
+      "reviewer": "/root/outbox_stage_review",
+      "review_reference": "Scoped source review /Users/zeeland/.local/share/rudder-rust-delivery/2026-12-07/organization-outbox/stage-source-review-recheck.json sha256=09a4b2e5e1b7b230e7155d4b9efd5d96316bf482bd8534e53757c46cd6dcc20c; stage accept, independent runtime and publication pending",
+      "review_status": "reviewed"
     },
     {
       "path": "server/src/services/rust-public-ingress-config.ts",
@@ -58446,6 +58446,20 @@
       "retirement_criterion": "Remove legacy Node handlers and the raw-fact/frame transport when remaining legacy domain producers and Node launcher retire after final default no-Node-backend acceptance.",
       "reviewer": "/root/messenger_merge_review",
       "review_reference": "/Users/zeeland/.codex/rudder-rust-delivery/2026-10-28/agent-execution-core-source-r1/stage-startup-rebind-r2.md sha256=23b335bb4fda47c74f7b468dabda3c6182fc07228b2c249bf7617ea5ca5c61a7; corrected startup stage accepted, PAV/final publication pending",
+      "review_status": "reviewed"
+    },
+    {
+      "path": "server/src/app.ts",
+      "base_sha256": "3efde9933147b69468e1770393010ce09fa5da86dc6bded56f9a8037d66e3f07",
+      "head_sha256": "cd8083102a2d183fb7fbd1473c94dfa6f243e106a935e872f3d49d2d0134731a",
+      "change_kind": "modified_node_compatibility",
+      "node_role": "compatibility_adapter",
+      "rust_authority": "native/crates/server-foundation/src/organization_mutation_outbox.rs",
+      "scope": "Register the Node organization outbox lifecycle only when Node owns the public WebSocket.",
+      "compatibility_boundary": "Ingress-off startup still uses the Node public WebSocket and its legacy organization outbox worker.",
+      "retirement_criterion": "Remove the Node outbox and launcher wiring when every supported public startup uses the Rust WebSocket and outbox.",
+      "reviewer": "/root/outbox_stage_review",
+      "review_reference": "Scoped source review /Users/zeeland/.local/share/rudder-rust-delivery/2026-12-07/organization-outbox/stage-source-review-recheck.json sha256=09a4b2e5e1b7b230e7155d4b9efd5d96316bf482bd8534e53757c46cd6dcc20c; stage accept, independent runtime and publication pending",
       "review_status": "reviewed"
     }
   ],

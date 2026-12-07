@@ -909,7 +909,8 @@ async function startServerRuntime(
       networkWaitingRunHandlers.push(handler);
     },
   });
-  ownRudderAppAndOutbox(supervisor, db as any, appHandle);
+  const rustOwnsLiveEvents = Boolean(ingress.appOptions.rustPublicIngress?.identityAuth);
+  ownRudderAppAndOutbox(supervisor, db as any, appHandle, rustOwnsLiveEvents);
   const server = createServer(appHandle.app as unknown as Parameters<typeof createServer>[0]);
   const beginHttpClose = createHttpServerShutdown(server, {
     onCloseError: (err) => {
@@ -929,7 +930,7 @@ async function startServerRuntime(
   process.env.RUDDER_LISTEN_PORT = String(listenPort);
   process.env.RUDDER_API_URL = ingress.publicApiUrl;
   
-  if (!ingress.appOptions.rustPublicIngress?.identityAuth) {
+  if (!rustOwnsLiveEvents) {
     const liveEventsRuntime = setupLiveEventsWebSocketServer(server, db as any, {
       deploymentMode: config.deploymentMode,
       authRequirement: options.localAccountAuth ? "required" : undefined,

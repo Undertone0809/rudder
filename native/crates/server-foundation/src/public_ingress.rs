@@ -7,6 +7,7 @@ use crate::native_session_auth::{
     NativeIngressIdentity, NativeSessionIdentity, NativeSessionResolution, issue_assertion,
 };
 use crate::native_session_revocation::SessionRevocationUpgradeError;
+use crate::organization_mutation_outbox::OutboxWorker;
 use crate::private_host_gate::NativePrivateHostGate;
 use crate::public_ingress_config::{NativeSessionAuthKind, NativeWebSocketCookieFallback};
 use crate::public_ingress_proxy::{PRIVATE_LLM_REFLECTION_AUTH_ADAPTER_PATH, PublicIngressProxy};
@@ -181,6 +182,7 @@ pub struct PublicIngressRuntime {
     bound_addr: SocketAddr,
     goal_run_worker: Option<crate::goal_run_worker::GoalRunWorker>,
     agent_run_worker: Option<crate::agent_run_worker::AgentRunWorker>,
+    organization_mutation_outbox: Option<OutboxWorker>,
     session_auth_kind: Option<NativeSessionAuthKind>,
     native_identity_enabled: bool,
     local_implicit_enabled: bool,
@@ -513,12 +515,19 @@ impl PublicIngressRuntime {
             }
             _ => None,
         };
+        let organization_mutation_outbox = match &foundation.database {
+            DatabaseState::Configured(pool) if native_identity_enabled => Some(
+                OutboxWorker::start(pool.clone(), foundation.live_event_publisher.clone()),
+            ),
+            _ => None,
+        };
         Ok(Self {
             handle: server.handle(),
             server,
             bound_addr,
             goal_run_worker,
             agent_run_worker,
+            organization_mutation_outbox,
             session_auth_kind,
             native_identity_enabled,
             local_account_lifecycle_enabled,
@@ -550,6 +559,9 @@ impl PublicIngressRuntime {
                 ],
             });
         }
+        if self.organization_mutation_outbox.is_some() {
+            receipt["organizationMutationOutbox"] = serde_json::json!(true);
+        }
         receipt
     }
     pub fn control(&self) -> actix_web::dev::ServerHandle {
@@ -560,9 +572,13 @@ impl PublicIngressRuntime {
             server,
             mut goal_run_worker,
             mut agent_run_worker,
+            mut organization_mutation_outbox,
             ..
         } = self;
         let result = server.await;
+        if let Some(worker) = organization_mutation_outbox.as_mut() {
+            worker.shutdown().await;
+        }
         if let Some(worker) = agent_run_worker.as_mut() {
             worker.shutdown().await;
         }

@@ -62,7 +62,7 @@ vi.mock("node:url", async (importOriginal) => {
 });
 
 type FixtureMode = "invalid" | "not-ready" | "ready" | "ignore-term" | "public-ready" | "public-local-account" | "delayed"
-  | "old-private" | "old-public" | "old-browser-private" | "old-browser-public"
+  | "old-private" | "old-public" | "old-browser-private" | "old-browser-public" | "old-outbox-public"
   | "stream-missing-terminal" | "stream-bad-checksum" | "stream-transport-error"
   | "stream-invalid-json" | "stream-invalid-frame" | "stream-invalid-utf8"
   | "stream-wrong-content-type" | "stream-count-mismatch";
@@ -189,10 +189,11 @@ if (mode === "invalid") {
       ...(mode.startsWith("old-browser-") ? {} : { readOnlyAuthorities: ["browser_liveness"] }),
     };
     const emit = () => process.stdout.write(JSON.stringify(receipt) + "\\n");
-    if (mode === "public-ready" || mode === "public-local-account" || mode === "old-public" || mode === "old-browser-public") {
+    if (mode === "public-ready" || mode === "public-local-account" || mode === "old-public" || mode === "old-browser-public" || mode === "old-outbox-public") {
       publicServer = http.createServer((req, res) => res.end("ready"));
       publicServer.listen(0, "127.0.0.1", () => {
         receipt.publicIngress = { boundAddr: "127.0.0.1:" + publicServer.address().port, publicListener: true };
+        if (mode !== "old-outbox-public") receipt.publicIngress.organizationMutationOutbox = true;
         if (mode === "public-local-account") {
           receipt.publicIngress.localAccountLifecycle = {
             authority: "rust", protocolVersion: 1,
@@ -686,6 +687,27 @@ describe("rust foundation bridge lifecycle", () => {
       }
       await bridge.close();
     }
+  });
+
+  it("rejects an older public Foundation before turning off the Node outbox", async () => {
+    const fixture = await createFixture("old-outbox-public");
+    const bridge = createBridge(fixture, { publicIngress: {
+      listenAddr: "127.0.0.1:0", nodeUpstream: "http://127.0.0.1:3101",
+      authorizationKey: "0123456789abcdef0123456789abcdef",
+      identityAuth: {
+        assertionKey: "0123456789abcdef0123456789abcdef",
+        agentJwtSecret: "fixture-agent-jwt-secret",
+        agentJwtIssuer: "fixture-issuer",
+        agentJwtAudience: "fixture-audience",
+        localImplicitEnabled: true,
+      },
+    } });
+    await expect(bridge.start()).rejects.toMatchObject({
+      code: "startup_failed",
+      message: "Rust organization mutation outbox authority was not confirmed",
+    });
+    expect(bridge.publicIngressBaseUrl).toBeNull();
+    await waitForProcessExit(await fixture.readPid());
   });
 
   it("rejects a missing, unexpected or wrong public listener instead of accepting private readiness", async () => {
