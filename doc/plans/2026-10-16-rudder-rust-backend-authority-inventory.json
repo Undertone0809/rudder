@@ -6945,14 +6945,14 @@
     },
     {
       "path": "server/src/services/rust-foundation-bridge.ts",
-      "sha256": "36ffafd53c5119a3c685bc84e2da257f809d4afbc8bccfa2302328d81068c1ed",
+      "sha256": "5f16584d6a20206a0b32d5dd42cdbbb3f45b50ebf02bb94da262c486c98c98b5",
       "families": [
         "server_lifecycle_and_workers"
       ]
     },
     {
       "path": "server/src/services/rust-foundation-child.ts",
-      "sha256": "71a24738ca3b0abc6f7a219a3b7d2a0fbe8ffe37af8403a620a4b9ee0a711a40",
+      "sha256": "5df4d3dbca835056130be54076bf28ddfd56b99b924b5bcd8e92bd7730fbf67e",
       "families": [
         "server_lifecycle_and_workers"
       ]
@@ -58190,16 +58190,16 @@
     },
     {
       "path": "server/src/services/rust-foundation-bridge.ts",
-      "base_sha256": "862fd8ec1d7de87d00ec6f0e992d9e6b2503557727dc58465e3d77fc8556d05e",
-      "head_sha256": "36ffafd53c5119a3c685bc84e2da257f809d4afbc8bccfa2302328d81068c1ed",
+      "base_sha256": "cd102e1ce94e2f1a3f9b67ab7c1d0e45e7c03b390b0214857f6c49d8a5ef3e32",
+      "head_sha256": "5f16584d6a20206a0b32d5dd42cdbbb3f45b50ebf02bb94da262c486c98c98b5",
       "change_kind": "modified_node_compatibility",
       "node_role": "compatibility_adapter",
       "rust_authority": "native/crates/d1-persistence/src/mcp_oauth_expiry.rs and native/crates/server-foundation/src/mcp_oauth_expiry.rs",
       "scope": "Verify every receipt for Rust expiry authority, send a signed scoped request, and supervise the top-level Foundation child after a crash.",
       "compatibility_boundary": "Verify every receipt for Rust expiry authority, send a signed scoped request, and supervise the top-level Foundation child after a crash.",
       "retirement_criterion": "Retire the relay when the public Managed MCP OAuth start and callback transactions are owned by Rust.",
-      "reviewer": "/root/oauth_expiry_review",
-      "review_reference": "Managed MCP OAuth expiry stage source review, including signed scope and parent-before-session locks.",
+      "reviewer": "/root/stack_policy_review",
+      "review_reference": "Independent stage ACCEPT of the exact composed managed MCP OAuth lifecycle adapter and writable launcher lease over 5ee364005. Scoped staged diff SHA-256 e068f823ffdf4b4a69e074adc74c0209929f914eea295101e2bbc0d68fb2f6db.",
       "review_status": "reviewed"
     },
     {
@@ -58303,15 +58303,15 @@
     {
       "path": "server/src/services/rust-foundation-child.ts",
       "base_sha256": null,
-      "head_sha256": "71a24738ca3b0abc6f7a219a3b7d2a0fbe8ffe37af8403a620a4b9ee0a711a40",
+      "head_sha256": "5df4d3dbca835056130be54076bf28ddfd56b99b924b5bcd8e92bd7730fbf67e",
       "change_kind": "new_transport_adapter",
       "node_role": "transport_adapter",
       "rust_authority": "native/crates/server-foundation/src/mcp_oauth_expiry.rs and native/crates/server-foundation/src/lib.rs",
       "scope": "Manage the existing Foundation process shutdown/exit wait and redact its typed worker diagnostics for the Node launcher.",
       "compatibility_boundary": "Manage the existing Foundation process shutdown/exit wait and redact its typed worker diagnostics for the Node launcher.",
       "retirement_criterion": "Remove when the Node process launcher is retired.",
-      "reviewer": "/root/oauth_expiry_review",
-      "review_reference": "Independent OAuth expiry lifetime and warning relay stage review.",
+      "reviewer": "/root/stack_policy_review",
+      "review_reference": "Independent stage ACCEPT of the exact composed managed MCP OAuth lifecycle adapter and writable launcher lease over 5ee364005. Scoped staged diff SHA-256 e068f823ffdf4b4a69e074adc74c0209929f914eea295101e2bbc0d68fb2f6db.",
       "review_status": "reviewed"
     }
   ],

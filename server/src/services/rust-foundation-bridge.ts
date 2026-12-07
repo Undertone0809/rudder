@@ -433,7 +433,7 @@ export function createRustFoundationBridge(options: RustFoundationBridgeOptions)
       }
 
       lastStderr = "";
-      const processHandle = spawn(binary, [], {
+      const processHandle = spawn(binary, ["--exit-with-launcher"], {
         cwd: resolve(dirname(fileURLToPath(import.meta.url)), "../../.."),
         env: createFoundationChildEnvironment({
           databaseUrl: options.databaseUrl,
@@ -445,7 +445,7 @@ export function createRustFoundationBridge(options: RustFoundationBridgeOptions)
             ? resolve(process.env.RUDDER_SECRETS_MASTER_KEY_FILE.trim())
             : resolve(process.cwd(), "data/secrets/master.key"),
         }),
-        stdio: ["ignore", "pipe", "pipe"],
+        stdio: ["pipe", "pipe", "pipe"],
       });
       spawned = processHandle as RustFoundationChild;
       child = spawned;

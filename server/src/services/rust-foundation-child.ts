@@ -1,10 +1,10 @@
 import type { ChildProcessByStdio } from "node:child_process";
 import { createInterface } from "node:readline";
-import type { Readable } from "node:stream";
+import type { Readable, Writable } from "node:stream";
 import { setTimeout as delay } from "node:timers/promises";
 import { logger } from "../middleware/logger.js";
 
-export type RustFoundationChild = ChildProcessByStdio<null, Readable, Readable>;
+export type RustFoundationChild = ChildProcessByStdio<Writable, Readable, Readable>;
 
 export function relayFoundationWorkerWarnings(child: RustFoundationChild): void {
   const stderr = createInterface({ input: child.stderr });
