@@ -13,7 +13,7 @@ import path from "node:path";
 import readline from "node:readline";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { macPortableZipArgs } from "./archive.mjs";
-import { createDesktopSmokeShutdownRegistry } from "./desktop-smoke-shutdown.mjs";
+import { createDesktopSmokeShutdownRegistry, isLoopbackTcpListenerReachable } from "./desktop-smoke-shutdown.mjs";
 import {
   assertExactLocalAppSavedViewTarget,
   assertNoLocalAppRuntimeDetails,
@@ -7968,47 +7968,40 @@ async function runPostgresRuntimeHandoffScenario(mode) {
         path.join("..", "..", "runtime-payloads", "postgres-18.4"),
       );
     }
+    const company = await createCompany(firstRun.baseUrl);
     const firstDesktopProcess = firstRun.electronApp.process();
     assert.ok(firstDesktopProcess, "packaged Desktop should expose its owned process");
     const firstDesktopExit = new Promise((resolve) => firstDesktopProcess.once("exit", resolve));
     assert.equal(firstDesktopProcess.kill("SIGKILL"), true, "crash fixture should terminate only Desktop");
     await firstDesktopExit;
     desktopShutdownRegistry.releaseExited(firstRun.electronApp, firstDesktopProcess);
+    await waitForSmokeCondition("owned PostgreSQL to stop after the Desktop crash", async () => (
+      !isSmokeProcessAlive(postmasterPid) && !(await isLoopbackTcpListenerReachable(actualPostgresPort))
+    ));
+    postmasterPid = null;
 
     secondRun = await launchDesktop(scenarioRoot, mode, secondPorts, launchEnv);
     const relaunchedPidLines = (await readFile(
       resolveInstancePaths(scenarioRoot).postmasterPidPath,
       "utf8",
     )).split(/\r?\n/u);
-    assert.equal(
-      Number(relaunchedPidLines[0]?.trim()),
-      postmasterPid,
-      "rapid relaunch should reuse the live embedded PostgreSQL process",
-    );
-    assert.equal(
-      Number(relaunchedPidLines[3]?.trim()),
-      firstPorts.dbPort,
-      "rapid relaunch should keep the live postmaster's actual port",
-    );
-    assert.notEqual(
-      secondPorts.dbPort,
-      firstPorts.dbPort,
-      "rapid relaunch fixture should supply a different configured database port",
-    );
+    const restartedPostmasterPid = Number(relaunchedPidLines[0]?.trim());
+    assert.equal(Number.isSafeInteger(restartedPostmasterPid) && restartedPostmasterPid >= 2, true);
+    assert.equal(Number(relaunchedPidLines[3]?.trim()), secondPorts.dbPort);
     assert.equal(
       new URL(secondRun.baseUrl).port,
       String(secondPorts.appPort),
       "rapid relaunch should start the new Desktop API on its newly configured app port",
     );
-    await closeDesktop(secondRun.electronApp, { expectDatabaseRelease: false });
+    await verifyCompaniesPersist(secondRun.baseUrl, company.id);
+    await closeDesktop(secondRun.electronApp);
     secondRun = null;
-    await stopSmokeProcess(postmasterPid);
     console.log(
-      `[desktop-smoke] rapid relaunch reused PostgreSQL pid=${postmasterPid} port=${firstPorts.dbPort} while ignoring configured port=${secondPorts.dbPort}`,
+      `[desktop-smoke] Desktop crash stopped owned PostgreSQL and relaunch preserved organization data on port=${secondPorts.dbPort}`,
     );
   } catch (error) {
     if (secondRun) {
-      await closeDesktop(secondRun.electronApp, { expectDatabaseRelease: false }).catch(() => {});
+      await closeDesktop(secondRun.electronApp).catch(() => {});
     }
     if (postmasterPid) await stopSmokeProcess(postmasterPid).catch(() => {});
     throw error;
