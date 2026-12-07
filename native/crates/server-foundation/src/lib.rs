@@ -69,6 +69,7 @@ mod activity_reads;
 mod approval_reads;
 mod automation_reads;
 pub mod browser_auth;
+mod browser_liveness;
 mod cost_reads;
 mod goal_reads;
 pub(crate) mod goal_run_context;
@@ -187,6 +188,7 @@ const MAX_QUEUE_DEPTH: usize = 1024;
 const MAX_DATABASE_CONNECTIONS: u32 = 64;
 const MAX_WORKERS: usize = 32;
 const READ_ONLY_AUTHORITIES: &[&str] = &[
+    "browser_liveness",
     "workspace_backup_list",
     "workspace_backup_files_list",
     "workspace_backup_file_read",
@@ -1415,9 +1417,12 @@ impl AppState {
         if !matches!(actor.kind.as_str(), "user" | "agent")
             && !(actor.kind == "anonymous"
                 && actor.id == "anonymous"
-                && ((org_id == "agent-core"
-                    && action == "agent.core.execute"
-                    && request.path() == "/internal/agent-core")
+                && ((org_id == browser_liveness::SCOPE
+                    && action == browser_liveness::ACTION
+                    && request.path() == browser_liveness::PRIVATE_PATH)
+                    || (org_id == "agent-core"
+                        && action == "agent.core.execute"
+                        && request.path() == "/internal/agent-core")
                     || (org_id == "run-workspace-ordinary-update"
                         && action == "run_workspace.ordinary_update"
                         && request.path() == "/internal/run-workspace-ordinary-update"))
@@ -3068,6 +3073,10 @@ impl ServerRuntime {
                 .route(
                     "/internal/orgs/{org_id}/activity-reads",
                     web::post().to(activity_reads::activity_reads),
+                )
+                .route(
+                    browser_liveness::PRIVATE_PATH,
+                    web::post().to(browser_liveness::private_probe),
                 )
                 .service(
                     web::resource("/internal/orgs/{org_id}/activity-create")

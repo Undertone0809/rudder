@@ -26,6 +26,7 @@ mod asset_svg;
 mod assets;
 mod automation_reads;
 mod automation_writes;
+mod browser_liveness;
 mod browser_session;
 mod calendar_writes;
 mod cli_auth;
@@ -810,6 +811,15 @@ async fn proxy_request(
     // Express matches route literals case-insensitively and permits a trailing
     // slash. Actix's explicit routes above retain the common spelling; route
     // aliases are dispatched here so they remain native and never fall back.
+    if request.method() == Method::POST
+        && request
+            .path()
+            .strip_suffix('/')
+            .unwrap_or(request.path())
+            .eq_ignore_ascii_case("/api/browser/liveness")
+    {
+        return browser_liveness::handle(state, request, payload).await;
+    }
     if let Some(org) = activity_create::organization_path(request.uri().path(), request.method()) {
         return activity_create::handle(state, request, payload, org).await;
     }

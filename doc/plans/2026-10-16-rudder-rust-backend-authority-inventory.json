@@ -46,8 +46,8 @@
         "server/src",
         "identity/src"
       ],
-      "source_files": 388,
-      "structural_surfaces": 90
+      "source_files": 387,
+      "structural_surfaces": 88
     },
     {
       "id": "database_queries_and_writers",
@@ -3346,7 +3346,7 @@
     },
     {
       "path": "packages/db/src/schema/heartbeat_runs.ts",
-      "sha256": "f79e10c616c67ab6e2abdfccb76181e9c5a381ffa953942322c196018a7efcd2",
+      "sha256": "da1f6913a2baf8477c134995cebc90d7f96297868f330282a4699df896cfe043",
       "families": [
         "database_queries_and_writers",
         "schema_and_migration_apply"
@@ -4368,7 +4368,7 @@
     },
     {
       "path": "server/src/bootstrap/register-api-routes.ts",
-      "sha256": "3c6e8b20b607bc9af456bede2fcaf060ca8c99b6e333d45cc7650d525e4729d0",
+      "sha256": "1e1a98240b9cac8773f7ac6d3f838981570178d1d1c52945da001bf99f40352f",
       "families": [
         "http_middleware_and_auth",
         "public_http_and_routes",
@@ -4734,7 +4734,7 @@
     },
     {
       "path": "server/src/routes/browser.ts",
-      "sha256": "7e716a87fe8f0d3925651418b02aa9c33d6dc9ca0ff8c068edce04d44b2ac3ba",
+      "sha256": "cf1a72aab874f5b147c9f3bc278ef4a427a499e3b744944d9fb118026d0762b9",
       "families": [
         "database_queries_and_writers",
         "http_middleware_and_auth",
@@ -6945,7 +6945,7 @@
     },
     {
       "path": "server/src/services/rust-foundation-bridge.ts",
-      "sha256": "49372a1d2c9e0b9e295dd14336acebd32f45dd77dc2b627abef3915953d71559",
+      "sha256": "601b69ddad5658c648bd6a082e69bf37b75b56af5da1306ab3ad0e557225f01b",
       "families": [
         "server_lifecycle_and_workers"
       ]
@@ -7022,13 +7022,6 @@
       "sha256": "b5de71a89a661a5d528785f07381b456b794d82c49b08b15817dc1bbcc3095af",
       "families": [
         "database_queries_and_writers",
-        "server_lifecycle_and_workers"
-      ]
-    },
-    {
-      "path": "server/src/services/workspace-file-native.ts",
-      "sha256": "0347ba13fd0fc844e5d355d52bc182975db81948c752e9139597bfb40a6c6a1d",
-      "families": [
         "server_lifecycle_and_workers"
       ]
     },
@@ -8112,8 +8105,13 @@
       "kind": "sql"
     },
     {
+      "path": "packages/db/src/migrations/0185_native_agent_execution.sql",
+      "sha256": "f0bfad94eb80bbcc242ff86357fa539bf493f74ed0cca38e954977fb7c3b5d68",
+      "kind": "sql"
+    },
+    {
       "path": "packages/db/src/migrations/meta/_journal.json",
-      "sha256": "75209b02c40e4556c09afc4a91d3eb6917ba515cccacaf1e7f27fb17e8a0a37d",
+      "sha256": "bf9353077ed16defc1167c95838ee3ec359cddb7e961c6dab838ccd227cc9f73",
       "kind": "journal"
     },
     {
@@ -8817,6 +8815,11 @@
       "kind": "snapshot"
     },
     {
+      "path": "packages/db/src/migrations/meta/0185_snapshot.json",
+      "sha256": "245d1d67213ed586a468d5442509708be8922f177f6ba70601f3c6280e5a6f39",
+      "kind": "snapshot"
+    },
+    {
       "path": "packages/identity-db/src/migrations/0000_identity_base.sql",
       "sha256": "3509619befc69138bf154637f2390d7c94f02d088e736d96e7ce9d3654438750",
       "kind": "sql"
@@ -8858,14 +8861,14 @@
     }
   ],
   "migration_summary": {
-    "sql_files": 194,
+    "sql_files": 195,
     "journal_files": 2,
-    "snapshot_files": 140,
+    "snapshot_files": 141,
     "journals": [
       {
         "path": "packages/db/src/migrations/meta/_journal.json",
-        "entries": 185,
-        "latest_tag": "0184_goal_run_ownership",
+        "entries": 186,
+        "latest_tag": "0185_native_agent_execution",
         "unjournaled_sql_files": [
           "packages/db/src/migrations/0055_illegal_sheva_callister.sql",
           "packages/db/src/migrations/0128_modern_jetstream.sql"
@@ -8896,7 +8899,7 @@
     "runtime_resource_ownership": 14,
     "sql_dml_candidate": 38,
     "websocket_event": 3,
-    "worker_schedule_candidate": 65
+    "worker_schedule_candidate": 63
   },
   "structural_surfaces": [
     {
@@ -15016,9 +15019,9 @@
       "family": "http_middleware_and_auth",
       "source": "server/src/bootstrap/register-api-routes.ts",
       "line": 154,
-      "signature": "server/src/bootstrap/register-api-routes.ts|middleware|api|<handler:browserRoutes(db, { deploymentMode: opts.deploymentMode })>",
+      "signature": "server/src/bootstrap/register-api-routes.ts|middleware|api|<handler:browserRoutes(db, { deploymentMode: opts.deploymentMode, rustFoundationBridge })>",
       "receiver": "api",
-      "expression": "browserRoutes(db, { deploymentMode: opts.deploymentMode })"
+      "expression": "browserRoutes(db, { deploymentMode: opts.deploymentMode, rustFoundationBridge })"
     },
     {
       "type": "middleware_mount",
@@ -17879,7 +17882,7 @@
       "type": "database_call_candidate",
       "family": "database_queries_and_writers",
       "source": "server/src/routes/browser.ts",
-      "line": 320,
+      "line": 322,
       "signature": "server/src/routes/browser.ts|db-call|db|select|{ id: heartbeatRuns.id, orgId: heartbeatRuns.orgId, agentId: heartbeatRuns.agentId, status: heartbeatRuns.status, }",
       "receiver": "db",
       "method": "select",
@@ -17890,7 +17893,7 @@
       "type": "http_route",
       "family": "public_http_and_routes",
       "source": "server/src/routes/browser.ts",
-      "line": 359,
+      "line": 361,
       "signature": "server/src/routes/browser.ts|http-route|router|DELETE|/instance/browser/broker",
       "receiver": "router",
       "method": "DELETE",
@@ -17900,7 +17903,7 @@
       "type": "http_route",
       "family": "public_http_and_routes",
       "source": "server/src/routes/browser.ts",
-      "line": 404,
+      "line": 391,
       "signature": "server/src/routes/browser.ts|http-route|router|POST|/browser/:action",
       "receiver": "router",
       "method": "POST",
@@ -17910,7 +17913,7 @@
       "type": "http_route",
       "family": "public_http_and_routes",
       "source": "server/src/routes/browser.ts",
-      "line": 371,
+      "line": 373,
       "signature": "server/src/routes/browser.ts|http-route|router|POST|/browser/liveness",
       "receiver": "router",
       "method": "POST",
@@ -17920,7 +17923,7 @@
       "type": "http_route",
       "family": "public_http_and_routes",
       "source": "server/src/routes/browser.ts",
-      "line": 331,
+      "line": 333,
       "signature": "server/src/routes/browser.ts|http-route|router|PUT|/instance/browser/broker",
       "receiver": "router",
       "method": "PUT",
@@ -17930,7 +17933,7 @@
       "type": "middleware_mount",
       "family": "http_middleware_and_auth",
       "source": "server/src/routes/browser.ts",
-      "line": 312,
+      "line": 314,
       "signature": "server/src/routes/browser.ts|middleware|router|<handler:(req, _res, next) => { markHttpRequestBodySensitive(req); next(); }>",
       "receiver": "router",
       "expression": "(req, _res, next) => { markHttpRequestBodySensitive(req); next(); }"
@@ -56299,7 +56302,7 @@
       "type": "worker_schedule_candidate",
       "family": "server_lifecycle_and_workers",
       "source": "server/src/services/rust-foundation-bridge.ts",
-      "line": 405,
+      "line": 407,
       "signature": "server/src/services/rust-foundation-bridge.ts|worker-schedule-candidate|setTimeout|() => finish(false)",
       "receiver": null,
       "method": "setTimeout",
@@ -56309,7 +56312,7 @@
       "type": "worker_schedule_candidate",
       "family": "server_lifecycle_and_workers",
       "source": "server/src/services/rust-foundation-bridge.ts",
-      "line": 1242,
+      "line": 1272,
       "signature": "server/src/services/rust-foundation-bridge.ts|worker-schedule-candidate|setTimeout|() => headerDeadline.abort()",
       "receiver": null,
       "method": "setTimeout",
@@ -57878,26 +57881,6 @@
     {
       "type": "worker_schedule_candidate",
       "family": "server_lifecycle_and_workers",
-      "source": "server/src/services/workspace-file-native.ts",
-      "line": 190,
-      "signature": "server/src/services/workspace-file-native.ts|worker-schedule-candidate|setTimeout|() => { if (!isLiveOwnedChild(child, pid)) return; try { child.kill(\"SIGKILL\")… [sha256:8de19b3993db7952ae1bca64fe1eb80711257d6fab96cf96ec9bcb2ef0559458]",
-      "receiver": null,
-      "method": "setTimeout",
-      "expression": "() => { if (!isLiveOwnedChild(child, pid)) return; try { child.kill(\"SIGKILL\"); } catch { // A failed signal is not proof of exit; retain the close deadline. } }"
-    },
-    {
-      "type": "worker_schedule_candidate",
-      "family": "server_lifecycle_and_workers",
-      "source": "server/src/services/workspace-file-native.ts",
-      "line": 204,
-      "signature": "server/src/services/workspace-file-native.ts|worker-schedule-candidate|setTimeout|() => { reject(new WorkspaceFileNativeError(\"workspace_file_cleanup_failed\", false, false)); }",
-      "receiver": null,
-      "method": "setTimeout",
-      "expression": "() => { reject(new WorkspaceFileNativeError(\"workspace_file_cleanup_failed\", false, false)); }"
-    },
-    {
-      "type": "worker_schedule_candidate",
-      "family": "server_lifecycle_and_workers",
       "source": "server/src/services/workspace-manifest-native.ts",
       "line": 268,
       "signature": "server/src/services/workspace-manifest-native.ts|worker-schedule-candidate|setTimeout|() => { session.child.kill(); resolve(); }",
@@ -58264,48 +58247,64 @@
   "completion_gate": {
     "blocked": true,
     "blocking_unknown_count": 9,
-    "remaining_backend_node_source_files": 801,
+    "remaining_backend_node_source_files": 800,
     "excluded_retained_electron_shell_source_files": 116,
     "reason": "Unknown/unclassified Node surfaces or any remaining backend Node source block a full Rust-backend completion claim. Electron shell source is inventoried as an explicit retained exception. Structural inventory is not semantic acceptance."
   },
   "reviewed_node_changes": [
     {
-      "path": "server/src/routes/activity.ts",
+      "path": "server/src/bootstrap/register-api-routes.ts",
       "change_kind": "modified_node_compatibility",
       "node_role": "transport_adapter",
-      "base_sha256": "cd8cf443b665d409ff08640b1197a5678bef0913ead573dae100bba8d78f4dc8",
-      "head_sha256": "a30065c85b78e4e495f8b7387c974a8ce45f68f2977c42778675db5ef058fce7",
-      "rust_authority": "Foundation public and signed private Activity Create converge on native/crates/d1-persistence/src/activity_write.rs.",
-      "compatibility_boundary": "The off-mode adapter retains Zod validation, Board and organization authorization, fixed-size credential proof and signed forwarding. Rust owns Activity persistence and redaction.",
-      "retirement_criterion": "Retire the Node Activity write transport when off ingress compatibility is retired.",
-      "reviewer": "/root/ledger_review",
-      "review_reference": "Independent Activity create source-stage boundary review 2026-12-03.",
-      "review_status": "reviewed"
+      "rust_authority": "native/crates/server-foundation/src/browser_liveness.rs",
+      "scope": "Pass the existing Rust Foundation bridge to the existing Browser router.",
+      "compatibility_boundary": "The registry wires the same router at the same position. Rust owns the liveness decision in both ingress modes.",
+      "retirement_criterion": "Remove the Browser compatibility registration when all supported public routers have native ingress.",
+      "reviewer": "/root/execution_slices",
+      "review_reference": "Independent Browser liveness source-stage acceptance on exact e4b5ec21d11f2ea4a2fac436876f2fd09c5b59db over edb2b315d599df2995d0b3a892ee08821eb1cac3.",
+      "review_status": "reviewed",
+      "base_sha256": "3c6e8b20b607bc9af456bede2fcaf060ca8c99b6e333d45cc7650d525e4729d0",
+      "head_sha256": "1e1a98240b9cac8773f7ac6d3f838981570178d1d1c52945da001bf99f40352f"
     },
     {
-      "path": "server/src/services/activity.ts",
+      "path": "server/src/routes/browser.ts",
       "change_kind": "modified_node_compatibility",
       "node_role": "compatibility_adapter",
-      "base_sha256": "31b329c9d5aff11488bb314d638afeaed9c164946ca3868ef4c5cb324f538cc6",
-      "head_sha256": "65b4e6a209be7145fe1f9ce0dd9ee3d4275c161ed45631825407e56ea1c78cb4",
-      "rust_authority": "Rust d1-persistence activity_write.rs owns public and signed-adapter Activity Create.",
-      "compatibility_boundary": "Remove the sole remaining legacy Activity Create insert. Retain ActivityFilters, runsForIssue and issuesForRun. The previously retired readers remain deleted.",
-      "retirement_criterion": "Handle the remaining Run and Issue link callers in their own migration.",
-      "reviewer": "/root/ledger_review",
-      "review_reference": "Independent Activity serial source composition review 2026-12-03, preview 1f9c0607b48ea199dea2d30047d83793ded62470.",
-      "review_status": "reviewed"
+      "rust_authority": "native/crates/server-foundation/src/browser_liveness.rs",
+      "scope": "Replace the Browser liveness decision with forwarding to Rust.",
+      "compatibility_boundary": "Other Browser actions still use the broker. Native public ingress serves the liveness endpoint directly and the compatibility ingress forwards it.",
+      "retirement_criterion": "Remove the forwarding handler when supported entrypoints no longer use the Node router.",
+      "reviewer": "/root/execution_slices",
+      "review_reference": "Independent Browser liveness source-stage acceptance on exact e4b5ec21d11f2ea4a2fac436876f2fd09c5b59db over edb2b315d599df2995d0b3a892ee08821eb1cac3.",
+      "review_status": "reviewed",
+      "base_sha256": "7e716a87fe8f0d3925651418b02aa9c33d6dc9ca0ff8c068edce04d44b2ac3ba",
+      "head_sha256": "cf1a72aab874f5b147c9f3bc278ef4a427a499e3b744944d9fb118026d0762b9"
     },
     {
       "path": "server/src/services/rust-foundation-bridge.ts",
       "change_kind": "modified_node_compatibility",
       "node_role": "transport_adapter",
-      "base_sha256": "240463ace3fbacbae13e13a8fb6c0beb82fce3e4b10c637711d1f2bf21b00a95",
-      "head_sha256": "49372a1d2c9e0b9e295dd14336acebd32f45dd77dc2b627abef3915953d71559",
-      "rust_authority": "Foundation public and signed private Activity Create converge on native/crates/d1-persistence/src/activity_write.rs.",
-      "compatibility_boundary": "A startup receipt confirms Activity Create authority. The off-mode bridge forwards one signed request bound to the organization, action, request, and body and waits for the transaction outcome.",
-      "retirement_criterion": "Retire the private Activity Create transport when off ingress compatibility is retired.",
+      "rust_authority": "native/bins/rudder-server-foundation/src/main.rs; native/crates/server-foundation/src/browser_liveness.rs",
+      "scope": "Supply a stdio lifetime pipe for the existing Foundation launcher while preserving the existing native capability checks and forwarding.",
+      "compatibility_boundary": "Server supplies the transport and holds the pipe. Foundation owns its process lifetime, listener shutdown, and all existing Rust domain operations.",
+      "retirement_criterion": "Remove the Node launcher and its transport methods when the versioned public Server runs directly in Rust.",
+      "reviewer": "/root/rust_schema_merge_review",
+      "review_reference": "Independent Foundation launcher source stage /Users/zeeland/.local/share/rudder-rust-delivery/2026-12-07/foundation-launcher-lifetime/stage-source-review.json sha256=1419778fde637574630da5925cf8e2c1c2b611e7d9c9f013171cb3eb92c9876b",
+      "review_status": "reviewed",
+      "base_sha256": "fcb9dfd17f4b3a4c535eff2fb47ca11ad6ef3bfd808845449f388247865b8945",
+      "head_sha256": "601b69ddad5658c648bd6a082e69bf37b75b56af5da1306ab3ad0e557225f01b"
+    },
+    {
+      "path": "packages/db/src/schema/heartbeat_runs.ts",
+      "change_kind": "modified_node_compatibility",
+      "node_role": "compatibility_adapter",
+      "base_sha256": "f79e10c616c67ab6e2abdfccb76181e9c5a381ffa953942322c196018a7efcd2",
+      "head_sha256": "da1f6913a2baf8477c134995cebc90d7f96297868f330282a4699df896cfe043",
+      "rust_authority": "native/crates/migration-service/src/apply.rs applies the 0185 PostgreSQL heartbeat authority constraint through the Rust migration operator.",
+      "compatibility_boundary": "Keep the Drizzle declaration in sync with 0185. The native non-Chat wakeup may omit Goal only with complete common Run identity. Existing legacy, Chat and Goal row shapes and existing ownership guards remain supported. This change enables no execution worker, writer or HTTP route.",
+      "retirement_criterion": "Retire this Node schema declaration when the remaining supported Drizzle schema consumers move to the authoritative migration representation.",
       "reviewer": "/root/ledger_review",
-      "review_reference": "Independent Activity create source-stage boundary review 2026-12-03.",
+      "review_reference": "Independent 0185 source-stage review 2026-12-03, commit c5b43b9d565da26c0c21e07ec8892abb516c94dc.",
       "review_status": "reviewed"
     }
   ],
@@ -58339,7 +58338,7 @@
       "review_status": "reviewed",
       "mount_expression": "agentRoutes( db, opts.storageService, rustFoundationBridge, Boolean(opts.rustPublicIngress?.identityAuth), )",
       "id": "rust-native-agent-core-router-v1",
-      "mount_source_sha256": "3c6e8b20b607bc9af456bede2fcaf060ca8c99b6e333d45cc7650d525e4729d0",
+      "mount_source_sha256": "1e1a98240b9cac8773f7ac6d3f838981570178d1d1c52945da001bf99f40352f",
       "mount_guard": "Boolean(opts.rustPublicIngress?.identityAuth)",
       "order_before": "agent_core_compatibility_handlers"
     },
@@ -58355,14 +58354,14 @@
       "review_status": "reviewed",
       "mount_expression": "accessRoutes(db, { deploymentMode: opts.deploymentMode, deploymentExposure: opts.deploymentExposure, bindHost: opts.bindHost, allowedHostnames: opts.allowedHostnames, nativeCliAuthOwner: Boolean(opts.rustPublicIngress), })",
       "id": "rust-native-cli-auth-router-v1",
-      "mount_source_sha256": "3c6e8b20b607bc9af456bede2fcaf060ca8c99b6e333d45cc7650d525e4729d0",
+      "mount_source_sha256": "1e1a98240b9cac8773f7ac6d3f838981570178d1d1c52945da001bf99f40352f",
       "mount_guard": "Boolean(opts.rustPublicIngress)",
       "order_before": "api_return"
     },
     {
       "id": "rust-native-goal-writes-router-v1",
       "mount_source_path": "server/src/bootstrap/register-api-routes.ts",
-      "mount_source_sha256": "3c6e8b20b607bc9af456bede2fcaf060ca8c99b6e333d45cc7650d525e4729d0",
+      "mount_source_sha256": "1e1a98240b9cac8773f7ac6d3f838981570178d1d1c52945da001bf99f40352f",
       "mount_receiver": "api",
       "mount_expression": "goalRoutes(db, rustFoundationBridge, { nativeGoalWrites: Boolean(opts.rustPublicIngress), })",
       "mount_guard": "Boolean(opts.rustPublicIngress)",
@@ -58403,7 +58402,7 @@
     {
       "id": "rust-native-project-reads-router-v1",
       "mount_source_path": "server/src/bootstrap/register-api-routes.ts",
-      "mount_source_sha256": "3c6e8b20b607bc9af456bede2fcaf060ca8c99b6e333d45cc7650d525e4729d0",
+      "mount_source_sha256": "1e1a98240b9cac8773f7ac6d3f838981570178d1d1c52945da001bf99f40352f",
       "mount_receiver": "api",
       "mount_expression": "projectRoutes(db, rustFoundationBridge, { nativeProjectReads: Boolean(opts.rustPublicIngress), })",
       "mount_guard": "Boolean(opts.rustPublicIngress)",
@@ -58419,7 +58418,7 @@
     {
       "id": "rust-native-issue-approval-reads-router-v1",
       "mount_source_path": "server/src/bootstrap/register-api-routes.ts",
-      "mount_source_sha256": "3c6e8b20b607bc9af456bede2fcaf060ca8c99b6e333d45cc7650d525e4729d0",
+      "mount_source_sha256": "1e1a98240b9cac8773f7ac6d3f838981570178d1d1c52945da001bf99f40352f",
       "mount_receiver": "api",
       "mount_expression": "issueRoutes(db, opts.storageService, rustFoundationBridge, { nativeApprovalReads: Boolean(opts.rustPublicIngress), })",
       "mount_guard": "Boolean(opts.rustPublicIngress)",
@@ -58435,7 +58434,7 @@
     {
       "id": "rust-native-approval-reads-router-v1",
       "mount_source_path": "server/src/bootstrap/register-api-routes.ts",
-      "mount_source_sha256": "3c6e8b20b607bc9af456bede2fcaf060ca8c99b6e333d45cc7650d525e4729d0",
+      "mount_source_sha256": "1e1a98240b9cac8773f7ac6d3f838981570178d1d1c52945da001bf99f40352f",
       "mount_receiver": "api",
       "mount_expression": "approvalRoutes(db, rustFoundationBridge, { nativeApprovalReads: Boolean(opts.rustPublicIngress), })",
       "mount_guard": "Boolean(opts.rustPublicIngress)",
