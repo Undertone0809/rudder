@@ -1937,7 +1937,6 @@ test("only the two hash-pinned packages/db Rust process transports are admitted"
 test("only the exact migration-preflight child escalation timer is admitted", (t) => {
   const sourcePath = "server/src/services/migration-preflight.ts";
   const policy = TRUSTED_TRANSPORT_SURFACES[sourcePath];
-  assert.deepEqual(Object.keys(TRUSTED_TRANSPORT_SURFACES), [sourcePath]);
   assert.equal(policy.signatures.length, 1);
   assert.equal(policy.owner, `${sourcePath}::runMigrationProcess`);
 
@@ -1964,6 +1963,8 @@ test("only the exact migration-preflight child escalation timer is admitted", (t
   const reviewedHead = buildInventory(headRoot, [record]);
   const reviewed = compareProductionInventories(base, reviewedHead, contentsFor(baseRoot, base), contentsFor(headRoot, reviewedHead));
   assert.deepEqual(reviewed.failures, []);
+  const reviewedContents = contentsFor(headRoot, reviewedHead);
+  assert.deepEqual(compareProductionInventories(reviewedHead, reviewedHead, reviewedContents, reviewedContents).failures, []);
 
   const wrongOwnerHead = buildInventory(headRoot, [
     boundaryRecord(
@@ -2966,7 +2967,6 @@ test("package Rust transport admissions are fixed by path, digest and boundary m
 
 test("transport timer admission binds the exact source hash, owner and added signature", () => {
   const sourcePath = "server/src/services/migration-preflight.ts";
-  assert.deepEqual(Object.keys(TRUSTED_TRANSPORT_SURFACES), [sourcePath]);
   const policy = TRUSTED_TRANSPORT_SURFACES[sourcePath];
   const [signature] = policy.signatures;
   const record = { transport_surface_owner: policy.owner, allowed_transport_surfaces: [signature] };
@@ -2987,4 +2987,23 @@ test("transport timer admission binds the exact source hash, owner and added sig
   assert(evaluate({ surfaces: [] }).failures.length > 0);
   assert(evaluate({ added: new Map() }).failures.length > 0);
   assert(evaluate({ entry: { ...record, allowed_transport_surfaces: [""] } }).failures.length > 0);
+});
+
+test("standalone socket admissions consume only reviewed binding and cleanup signatures", () => {
+  for (const source of ["server/src/bootstrap/public-ingress-startup.ts", "server/src/index.ts"]) {
+    const policy = TRUSTED_TRANSPORT_SURFACES[source];
+    const unrelated = `${source}|listener|server|publicPort`;
+    const surfaces = [...policy.signatures, unrelated].map((signature) => ({ source, signature }));
+    const record = { transport_surface_owner: policy.owner, allowed_transport_surfaces: [...policy.signatures] };
+    const evaluate = (digest) => {
+      const failures = [];
+      const added = new Map(surfaces.map(({ signature }) => [signature, 1]));
+      consumeReviewedTransportSurfaces(record, source, surfaces, new Map([[source, { sha256: digest }]]), added, failures);
+      return { failures, added };
+    };
+    assert.deepEqual(evaluate(policy.source_sha256), { failures: [], added: new Map([[unrelated, 1]]) });
+    const drifted = evaluate("0".repeat(64));
+    assert.match(drifted.failures[0], /source hash does not match/);
+    assert.equal(drifted.added.size, surfaces.length);
+  }
 });
