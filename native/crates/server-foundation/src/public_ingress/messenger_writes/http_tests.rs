@@ -63,7 +63,28 @@ async fn chat(pool: &PgPool, org: &str, user: &str, title: &str, private: bool) 
     sqlx::query_scalar("INSERT INTO chat_conversations(org_id,title,created_by_user_id,conversation_kind,last_message_at) VALUES($1::uuid,$2,$3,$4,'2026-10-01T12:34:56.123Z') RETURNING id::text").bind(org).bind(title).bind(user).bind(if private{"side_chat"}else{"chat"}).fetch_one(pool).await.unwrap()
 }
 async fn snapshot(pool: &PgPool, org: &str) -> String {
-    sqlx::query_scalar("SELECT jsonb_build_array((SELECT jsonb_agg(to_jsonb(t) ORDER BY id) FROM messenger_custom_groups t WHERE org_id=$1::uuid),(SELECT jsonb_agg(to_jsonb(t) ORDER BY id) FROM messenger_custom_group_entries t WHERE org_id=$1::uuid),(SELECT jsonb_agg(to_jsonb(t) ORDER BY id) FROM messenger_saved_views t WHERE org_id=$1::uuid),(SELECT jsonb_agg(to_jsonb(t) ORDER BY id) FROM messenger_saved_view_mutations t WHERE org_id=$1::uuid),(SELECT jsonb_agg(to_jsonb(t) ORDER BY id) FROM chat_conversation_user_states t WHERE org_id=$1::uuid),(SELECT jsonb_agg(to_jsonb(t) ORDER BY id) FROM messenger_thread_user_states t WHERE org_id=$1::uuid),(SELECT jsonb_agg(to_jsonb(t) ORDER BY id) FROM issue_read_states t WHERE org_id=$1::uuid),(SELECT jsonb_agg(to_jsonb(t) ORDER BY id) FROM issue_follows t WHERE org_id=$1::uuid),(SELECT jsonb_agg(to_jsonb(t) ORDER BY id) FROM activity_log t WHERE org_id=$1::uuid),(SELECT jsonb_agg(to_jsonb(t) ORDER BY id) FROM organization_mutation_outbox t WHERE org_id=$1::uuid))::text").bind(org).fetch_one(pool).await.unwrap()
+    // A rollback must preserve existing receipts and create none. The running
+    // outbox worker can still advance delivery metadata on those receipts.
+    sqlx::query_scalar(
+        "SELECT jsonb_build_array(
+            (SELECT jsonb_agg(to_jsonb(t) ORDER BY id) FROM messenger_custom_groups t WHERE org_id=$1::uuid),
+            (SELECT jsonb_agg(to_jsonb(t) ORDER BY id) FROM messenger_custom_group_entries t WHERE org_id=$1::uuid),
+            (SELECT jsonb_agg(to_jsonb(t) ORDER BY id) FROM messenger_saved_views t WHERE org_id=$1::uuid),
+            (SELECT jsonb_agg(to_jsonb(t) ORDER BY id) FROM messenger_saved_view_mutations t WHERE org_id=$1::uuid),
+            (SELECT jsonb_agg(to_jsonb(t) ORDER BY id) FROM chat_conversation_user_states t WHERE org_id=$1::uuid),
+            (SELECT jsonb_agg(to_jsonb(t) ORDER BY id) FROM messenger_thread_user_states t WHERE org_id=$1::uuid),
+            (SELECT jsonb_agg(to_jsonb(t) ORDER BY id) FROM issue_read_states t WHERE org_id=$1::uuid),
+            (SELECT jsonb_agg(to_jsonb(t) ORDER BY id) FROM issue_follows t WHERE org_id=$1::uuid),
+            (SELECT jsonb_agg(to_jsonb(t) ORDER BY id) FROM activity_log t WHERE org_id=$1::uuid),
+            (SELECT jsonb_agg(to_jsonb(t) - ARRAY['state', 'attempts', 'next_attempt_at',
+               'published_at', 'last_error'] ORDER BY t.id)
+             FROM organization_mutation_outbox t WHERE org_id=$1::uuid)
+        )::text",
+    )
+    .bind(org)
+    .fetch_one(pool)
+    .await
+    .unwrap()
 }
 fn prompt(titles: &[&str]) -> String {
     format!(

@@ -44,7 +44,9 @@ import { requestRunWorkspaceRead, type RunWorkspaceReadInput } from "./run-works
 import { requestRuntimeBinding, type RuntimeBindingInput } from "./runtime-binding-bridge.js";
 import {
   createFoundationChildEnvironment,
+  verifiedPublicIngressAddress,
   type RustPublicIngressOptions,
+  type RustPublicIngressReceipt,
 } from "./rust-public-ingress-config.js";
 
 export { createFoundationChildEnvironment } from "./rust-public-ingress-config.js";
@@ -205,12 +207,7 @@ type StartupReceipt = {
   productWriteAuthority?: unknown;
   privateMutationAuthorities?: unknown;
   readOnlyAuthorities?: unknown;
-  publicIngress?: {
-    boundAddr?: unknown;
-    publicListener?: unknown;
-    localAccountLifecycle?: { authority?: unknown; protocolVersion?: unknown; routes?: unknown };
-    organizationMutationOutbox?: unknown;
-  };
+  publicIngress?: RustPublicIngressReceipt;
 };
 
 type RustFoundationChild = ChildProcessByStdio<null, Readable, Readable>;
@@ -560,38 +557,8 @@ export function createRustFoundationBridge(options: RustFoundationBridgeOptions)
         throw new RustFoundationBridgeError("startup_failed", "Rust Browser liveness authority was not confirmed");
       }
       baseUrl = `http://${boundAddr}`;
-      if (options.publicIngress) {
-        const publicAddr = receipt.publicIngress?.boundAddr;
-        const expected = options.publicIngress.listenAddr;
-        const expectedPort = expected.slice(expected.lastIndexOf(":") + 1);
-        const expectedHost = expected.slice(0, expected.lastIndexOf(":") + 1);
-        if (typeof publicAddr !== "string"
-          || receipt.publicIngress?.publicListener !== true
-          || !publicAddr.startsWith(expectedHost)
-          || (expectedPort !== "0" && publicAddr !== expected)
-          || !/^\d+$/.test(publicAddr.slice(publicAddr.lastIndexOf(":") + 1))
-          || Number(publicAddr.slice(publicAddr.lastIndexOf(":") + 1)) < 1
-          || Number(publicAddr.slice(publicAddr.lastIndexOf(":") + 1)) > 65535
-          || publicAddr === boundAddr) {
-          throw new RustFoundationBridgeError("startup_failed", "Rust public ingress binding did not match the requested listener");
-        }
-        if (options.publicIngress.identityAuth && receipt.publicIngress?.organizationMutationOutbox !== true) {
-          throw new RustFoundationBridgeError("startup_failed", "Rust organization mutation outbox authority was not confirmed");
-        }
-        if (options.publicIngress.localAccountLifecycle) {
-          const lifecycle = receipt.publicIngress?.localAccountLifecycle;
-          const routes = lifecycle?.routes;
-          const requiredRoutes = ["/api/auth/local-exchange", "/api/auth/local-offline", "/api/auth/local-claim", "/api/auth/local-signout-all"];
-          if (lifecycle?.authority !== "rust" || lifecycle.protocolVersion !== 1
-            || !Array.isArray(routes)
-            || !requiredRoutes.every((route) => routes.includes(route))) {
-            throw new RustFoundationBridgeError("startup_failed", "Rust local-account lifecycle authority was not confirmed");
-          }
-        }
-        publicIngressBaseUrl = `http://${publicAddr}`;
-      } else if (receipt.publicIngress !== undefined) {
-        throw new RustFoundationBridgeError("startup_failed", "Unexpected Rust public ingress listener");
-      }
+      const publicAddr = verifiedPublicIngressAddress(options.publicIngress, receipt.publicIngress, boundAddr);
+      publicIngressBaseUrl = publicAddr ? `http://${publicAddr}` : null;
       const deadline = Date.now() + DEFAULT_READY_TIMEOUT_MS;
       while (Date.now() < deadline) {
         try {

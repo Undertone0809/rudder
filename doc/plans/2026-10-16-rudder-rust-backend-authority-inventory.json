@@ -6945,14 +6945,14 @@
     },
     {
       "path": "server/src/services/rust-foundation-bridge.ts",
-      "sha256": "33f40f5cbb54e73095577e0cec8e0d7c24950fd2116eb49104a067e177ed3071",
+      "sha256": "c0f086d75b7b0d6354882268e2dabc9aca60ccd7e8944f4708a3ce57e0c5e137",
       "families": [
         "server_lifecycle_and_workers"
       ]
     },
     {
       "path": "server/src/services/rust-public-ingress-config.ts",
-      "sha256": "b31c529abcb7c60742f762c6f4bdecf023156960d2fef44b3f24495b4bbe2273",
+      "sha256": "a5ec1704b68d86cf2efe218f1dee66bfb10c21b19f1d9be04e3c92c4bee45868",
       "families": [
         "server_lifecycle_and_workers"
       ]
@@ -56303,7 +56303,7 @@
       "type": "worker_schedule_candidate",
       "family": "server_lifecycle_and_workers",
       "source": "server/src/services/rust-foundation-bridge.ts",
-      "line": 414,
+      "line": 411,
       "signature": "server/src/services/rust-foundation-bridge.ts|worker-schedule-candidate|setTimeout|() => finish(false)",
       "receiver": null,
       "method": "setTimeout",
@@ -56313,7 +56313,7 @@
       "type": "worker_schedule_candidate",
       "family": "server_lifecycle_and_workers",
       "source": "server/src/services/rust-foundation-bridge.ts",
-      "line": 1289,
+      "line": 1256,
       "signature": "server/src/services/rust-foundation-bridge.ts|worker-schedule-candidate|setTimeout|() => headerDeadline.abort()",
       "receiver": null,
       "method": "setTimeout",
@@ -58423,29 +58423,29 @@
     {
       "path": "server/src/services/rust-foundation-bridge.ts",
       "base_sha256": "7e0bc6a704f12005391d3824b129432e65d764841f841902a9ce855b23db1bb2",
-      "head_sha256": "33f40f5cbb54e73095577e0cec8e0d7c24950fd2116eb49104a067e177ed3071",
+      "head_sha256": "c0f086d75b7b0d6354882268e2dabc9aca60ccd7e8944f4708a3ce57e0c5e137",
       "change_kind": "modified_node_compatibility",
       "node_role": "compatibility_adapter",
       "rust_authority": "native/crates/server-foundation/src/organization_mutation_outbox.rs",
-      "scope": "Require the Rust outbox readiness receipt before changing ownership in native public ingress mode.",
+      "scope": "Use the existing startup receipt validation before Rust takes over the organization mutation outbox.",
       "compatibility_boundary": "Ingress-off startup still uses the Node public WebSocket and its legacy organization outbox worker.",
-      "retirement_criterion": "Remove the Node outbox and launcher wiring when every supported public startup uses the Rust WebSocket and outbox.",
-      "reviewer": "/root/outbox_stage_review",
-      "review_reference": "Scoped source review /Users/zeeland/.local/share/rudder-rust-delivery/2026-12-07/organization-outbox/stage-source-review-recheck.json sha256=09a4b2e5e1b7b230e7155d4b9efd5d96316bf482bd8534e53757c46cd6dcc20c; stage accept, independent runtime and publication pending",
+      "retirement_criterion": "Remove Node launcher compatibility when every supported public startup uses the Rust WebSocket and outbox.",
+      "reviewer": "/root/outbox_ci_recheck",
+      "review_reference": "Scoped CI follow-up review /Users/zeeland/.local/share/rudder-rust-delivery/2026-12-07/organization-outbox/ci-followup-stage-review.json sha256=de254e9f6c59dd1d7e08adba58185776294ef6ad4217f7d886029d5616c5e9ef; independent runtime acceptance and publication pending",
       "review_status": "reviewed"
     },
     {
       "path": "server/src/services/rust-public-ingress-config.ts",
-      "base_sha256": "9331b3d2a5a51361ab4bc4ac0fcf99a9f7932ce02a880f37e7d9c742c1391d62",
-      "head_sha256": "b31c529abcb7c60742f762c6f4bdecf023156960d2fef44b3f24495b4bbe2273",
+      "base_sha256": "b31c529abcb7c60742f762c6f4bdecf023156960d2fef44b3f24495b4bbe2273",
+      "head_sha256": "a5ec1704b68d86cf2efe218f1dee66bfb10c21b19f1d9be04e3c92c4bee45868",
       "change_kind": "modified_node_compatibility",
       "node_role": "compatibility_adapter",
-      "rust_authority": "native/crates/server-foundation/src/public_ingress/{agent_execution,desktop,live_events,managed_mcp}.rs; agent_run_worker; agent_run_context; native_chat_startup; native/crates/d1-persistence/src/agent_execution",
-      "scope": "Transport raw trusted operator environment/installation facts separately for generic runtime compatibility, selected API/auth URLs and bundled-skill locations. Rust owns filtering/provider selection/policy; Native Chat ambient inheritance unchanged. Execution environment activates only with explicit nativeChatHost installation facts; auth-only ingress keeps selected API/auth URLs without creating an execution host.",
-      "compatibility_boundary": "Transport raw trusted operator environment/installation facts separately for generic runtime compatibility, selected API/auth URLs and bundled-skill locations. Rust owns filtering/provider selection/policy; Native Chat ambient inheritance unchanged. Execution environment activates only with explicit nativeChatHost installation facts; auth-only ingress keeps selected API/auth URLs without creating an execution host.",
-      "retirement_criterion": "Remove legacy Node handlers and the raw-fact/frame transport when remaining legacy domain producers and Node launcher retire after final default no-Node-backend acceptance.",
-      "reviewer": "/root/messenger_merge_review",
-      "review_reference": "/Users/zeeland/.codex/rudder-rust-delivery/2026-10-28/agent-execution-core-source-r1/stage-startup-rebind-r2.md sha256=23b335bb4fda47c74f7b468dabda3c6182fc07228b2c249bf7617ea5ca5c61a7; corrected startup stage accepted, PAV/final publication pending",
+      "rust_authority": "native/crates/server-foundation/src/organization_mutation_outbox.rs",
+      "scope": "Validate the public listener startup receipt and Rust ownership of the organization mutation outbox within the existing ingress configuration contract.",
+      "compatibility_boundary": "Ingress-off startup still uses the Node public WebSocket and its legacy organization outbox worker.",
+      "retirement_criterion": "Remove Node launcher compatibility when every supported public startup uses the Rust WebSocket and outbox.",
+      "reviewer": "/root/outbox_ci_recheck",
+      "review_reference": "Scoped CI follow-up review /Users/zeeland/.local/share/rudder-rust-delivery/2026-12-07/organization-outbox/ci-followup-stage-review.json sha256=de254e9f6c59dd1d7e08adba58185776294ef6ad4217f7d886029d5616c5e9ef; independent runtime acceptance and publication pending",
       "review_status": "reviewed"
     },
     {
