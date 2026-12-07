@@ -76,6 +76,8 @@ async function main() {
   const { drizzle } = requireFromDb("drizzle-orm/postgres-js");
   const home = await mkdtemp(path.join(os.tmpdir(), "rudder-rust-project-delete-"));
   const originalEnv = { ...process.env };
+  const foundationSource = originalEnv.RUDDER_SERVER_FOUNDATION_PATH
+    ?? path.join(repoRoot, "native/target/debug/rudder-server-foundation");
   const binaryPath = path.join(home, "rudder-server-foundation");
   const apiPort = await availablePort();
   const databasePort = await availablePort();
@@ -84,8 +86,7 @@ async function main() {
   const selected = new Set<string>();
   const evidence: Json = {};
   try {
-    await copyFile(originalEnv.RUDDER_SERVER_FOUNDATION_PATH
-      ?? path.join(repoRoot, "native/target/debug/rudder-server-foundation"), binaryPath);
+    await copyFile(foundationSource, binaryPath);
     await chmod(binaryPath, 0o755);
     for (const key of Object.keys(process.env)) if (key.startsWith("RUDDER_")) delete process.env[key];
     Object.assign(process.env, {
@@ -475,10 +476,15 @@ async function main() {
         assert.ok(markerSeen(received) && markerSeen(receivedByForeignOrg), "both WebSockets must receive a post-settlement event");
         const isProjectDeletion = (event: Json) => event.payload?.action === "project.deleted"
           && event.payload.entityId === projectId;
-        assert.equal(received.filter(isProjectDeletion).length, 1);
-        assert.equal(receivedByForeignOrg.filter(isProjectDeletion).length, 0);
+        const sameOrgFrames = received.filter(isProjectDeletion).length;
+        const foreignOrgFrames = receivedByForeignOrg.filter(isProjectDeletion).length;
+        assert.equal(sameOrgFrames, 1);
+        assert.equal(foreignOrgFrames, 0);
         assert.equal(nodeOutboxFrames, rustOwnsLiveEvents ? 0 : 1, "durable event used the wrong WebSocket transport");
-        return { id: held.id, state: published.state, attempts: published.attempts, event: delivered };
+        return {
+          id: held.id, state: published.state, attempts: published.attempts, event: delivered,
+          publishedAt: published.published_at, observedFailure, sameOrgFrames, foreignOrgFrames, nodeOutboxFrames,
+        };
       } finally {
         unsubscribe();
         socket.terminate();
@@ -488,11 +494,18 @@ async function main() {
 
     evidence.legacyOutboxRecovery = await assertOutboxRecovery(legacyOutboxReceipt.activity_id, rollback.id, false);
     await stop();
+    // Native ingress discovers its execution helpers beside the isolated server binary.
+    for (const name of ["rudder-process-host", "rudder-cli"]) {
+      const target = path.join(home, name);
+      await copyFile(path.join(path.dirname(foundationSource), name), target);
+      await chmod(target, 0o755);
+    }
     process.env.RUDDER_RUST_PUBLIC_INGRESS_MODE = "required";
     await start();
     assert.deepEqual(await pendingEvent(), heldEvent, "held event did not survive restart unchanged");
+    const beforeNativeDelivery = await snapshot(mainProject);
     evidence.outboxRecovery = await assertOutboxRecovery(receipt.activity_id, mainProject.id, true);
-    assert.deepEqual(await snapshot(mainProject), recreatedBefore, "outbox recovery changed recreated Project or durable command counts");
+    assert.deepEqual(await snapshot(mainProject), beforeNativeDelivery, "outbox recovery changed recreated Project or durable command counts");
 
     await stop();
     delete process.env.RUDDER_RUST_PUBLIC_INGRESS_MODE;

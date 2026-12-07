@@ -104,7 +104,8 @@ jobs:
           test -x native/target/debug/migration-apply
           test -x native/target/debug/rudder-postgres-owner
           cargo build --locked --manifest-path native/Cargo.toml \
-            --package rudder-process-host --bin rudder-process-host \
+            --package rudder-process-host --package rudder-cli \
+            --bin rudder-process-host --bin rudder-cli \
             2>&1 | tee -a "$RUNNER_TEMP/rust-d1-real-entry.log"
           test -x native/target/debug/rudder-process-host
 
