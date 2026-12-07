@@ -157,8 +157,8 @@ test("uses the lifecycle profile for merge queue, exact-source, and main runs", 
 
 test("qualifies native child transport and its process tests on every native platform", () => {
   for (const file of [
-    "server/src/services/workspace-file-native.ts",
-    "server/src/__tests__/workspace-file-native.test.ts",
+    "server/src/services/workspace-files-native.ts",
+    "server/src/__tests__/workspace-files-native.test.ts",
   ]) {
     const plan = createImpactPlan({ event: "pull_request", files: [file] });
     assert.equal(plan.fullQualification, true, file);
