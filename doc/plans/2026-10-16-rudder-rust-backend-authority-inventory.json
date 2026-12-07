@@ -46,8 +46,8 @@
         "server/src",
         "identity/src"
       ],
-      "source_files": 389,
-      "structural_surfaces": 90
+      "source_files": 388,
+      "structural_surfaces": 88
     },
     {
       "id": "database_queries_and_writers",
@@ -3346,7 +3346,7 @@
     },
     {
       "path": "packages/db/src/schema/heartbeat_runs.ts",
-      "sha256": "f79e10c616c67ab6e2abdfccb76181e9c5a381ffa953942322c196018a7efcd2",
+      "sha256": "da1f6913a2baf8477c134995cebc90d7f96297868f330282a4699df896cfe043",
       "families": [
         "database_queries_and_writers",
         "schema_and_migration_apply"
@@ -6952,7 +6952,7 @@
     },
     {
       "path": "server/src/services/rust-foundation-bridge.ts",
-      "sha256": "aa421c9fc2f0e19d34dd2ca8fab46cff5b6fdd952e603d732a682ab5238780df",
+      "sha256": "2987fdac778e6c5a9a3f5d70cb1d5a53ec988d1c5a399e0b2fa018e7ee7c7dcb",
       "families": [
         "server_lifecycle_and_workers"
       ]
@@ -7029,13 +7029,6 @@
       "sha256": "b5de71a89a661a5d528785f07381b456b794d82c49b08b15817dc1bbcc3095af",
       "families": [
         "database_queries_and_writers",
-        "server_lifecycle_and_workers"
-      ]
-    },
-    {
-      "path": "server/src/services/workspace-file-native.ts",
-      "sha256": "0347ba13fd0fc844e5d355d52bc182975db81948c752e9139597bfb40a6c6a1d",
-      "families": [
         "server_lifecycle_and_workers"
       ]
     },
@@ -8119,8 +8112,13 @@
       "kind": "sql"
     },
     {
+      "path": "packages/db/src/migrations/0185_native_agent_execution.sql",
+      "sha256": "f0bfad94eb80bbcc242ff86357fa539bf493f74ed0cca38e954977fb7c3b5d68",
+      "kind": "sql"
+    },
+    {
       "path": "packages/db/src/migrations/meta/_journal.json",
-      "sha256": "75209b02c40e4556c09afc4a91d3eb6917ba515cccacaf1e7f27fb17e8a0a37d",
+      "sha256": "bf9353077ed16defc1167c95838ee3ec359cddb7e961c6dab838ccd227cc9f73",
       "kind": "journal"
     },
     {
@@ -8824,6 +8822,11 @@
       "kind": "snapshot"
     },
     {
+      "path": "packages/db/src/migrations/meta/0185_snapshot.json",
+      "sha256": "245d1d67213ed586a468d5442509708be8922f177f6ba70601f3c6280e5a6f39",
+      "kind": "snapshot"
+    },
+    {
       "path": "packages/identity-db/src/migrations/0000_identity_base.sql",
       "sha256": "3509619befc69138bf154637f2390d7c94f02d088e736d96e7ce9d3654438750",
       "kind": "sql"
@@ -8865,14 +8868,14 @@
     }
   ],
   "migration_summary": {
-    "sql_files": 194,
+    "sql_files": 195,
     "journal_files": 2,
-    "snapshot_files": 140,
+    "snapshot_files": 141,
     "journals": [
       {
         "path": "packages/db/src/migrations/meta/_journal.json",
-        "entries": 185,
-        "latest_tag": "0184_goal_run_ownership",
+        "entries": 186,
+        "latest_tag": "0185_native_agent_execution",
         "unjournaled_sql_files": [
           "packages/db/src/migrations/0055_illegal_sheva_callister.sql",
           "packages/db/src/migrations/0128_modern_jetstream.sql"
@@ -8903,7 +8906,7 @@
     "runtime_resource_ownership": 14,
     "sql_dml_candidate": 38,
     "websocket_event": 3,
-    "worker_schedule_candidate": 65
+    "worker_schedule_candidate": 63
   },
   "structural_surfaces": [
     {
@@ -57819,26 +57822,6 @@
     {
       "type": "worker_schedule_candidate",
       "family": "server_lifecycle_and_workers",
-      "source": "server/src/services/workspace-file-native.ts",
-      "line": 190,
-      "signature": "server/src/services/workspace-file-native.ts|worker-schedule-candidate|setTimeout|() => { if (!isLiveOwnedChild(child, pid)) return; try { child.kill(\"SIGKILL\")… [sha256:8de19b3993db7952ae1bca64fe1eb80711257d6fab96cf96ec9bcb2ef0559458]",
-      "receiver": null,
-      "method": "setTimeout",
-      "expression": "() => { if (!isLiveOwnedChild(child, pid)) return; try { child.kill(\"SIGKILL\"); } catch { // A failed signal is not proof of exit; retain the close deadline. } }"
-    },
-    {
-      "type": "worker_schedule_candidate",
-      "family": "server_lifecycle_and_workers",
-      "source": "server/src/services/workspace-file-native.ts",
-      "line": 204,
-      "signature": "server/src/services/workspace-file-native.ts|worker-schedule-candidate|setTimeout|() => { reject(new WorkspaceFileNativeError(\"workspace_file_cleanup_failed\", false, false)); }",
-      "receiver": null,
-      "method": "setTimeout",
-      "expression": "() => { reject(new WorkspaceFileNativeError(\"workspace_file_cleanup_failed\", false, false)); }"
-    },
-    {
-      "type": "worker_schedule_candidate",
-      "family": "server_lifecycle_and_workers",
       "source": "server/src/services/workspace-manifest-native.ts",
       "line": 268,
       "signature": "server/src/services/workspace-manifest-native.ts|worker-schedule-candidate|setTimeout|() => { session.child.kill(); resolve(); }",
@@ -58205,11 +58188,66 @@
   "completion_gate": {
     "blocked": true,
     "blocking_unknown_count": 9,
-    "remaining_backend_node_source_files": 802,
+    "remaining_backend_node_source_files": 801,
     "excluded_retained_electron_shell_source_files": 116,
     "reason": "Unknown/unclassified Node surfaces or any remaining backend Node source block a full Rust-backend completion claim. Electron shell source is inventoried as an explicit retained exception. Structural inventory is not semantic acceptance."
   },
   "reviewed_node_changes": [
+    {
+      "path": "server/src/bootstrap/register-api-routes.ts",
+      "change_kind": "modified_node_compatibility",
+      "node_role": "transport_adapter",
+      "rust_authority": "native/crates/server-foundation/src/browser_liveness.rs",
+      "scope": "Pass the existing Rust Foundation bridge to the existing Browser router.",
+      "compatibility_boundary": "The registry wires the same router at the same position. Rust owns the liveness decision in both ingress modes.",
+      "retirement_criterion": "Remove the Browser compatibility registration when all supported public routers have native ingress.",
+      "reviewer": "/root/execution_slices",
+      "review_reference": "Independent Browser liveness source-stage acceptance on exact e4b5ec21d11f2ea4a2fac436876f2fd09c5b59db over edb2b315d599df2995d0b3a892ee08821eb1cac3.",
+      "review_status": "reviewed",
+      "base_sha256": "3c6e8b20b607bc9af456bede2fcaf060ca8c99b6e333d45cc7650d525e4729d0",
+      "head_sha256": "1e1a98240b9cac8773f7ac6d3f838981570178d1d1c52945da001bf99f40352f"
+    },
+    {
+      "path": "server/src/routes/browser.ts",
+      "change_kind": "modified_node_compatibility",
+      "node_role": "compatibility_adapter",
+      "rust_authority": "native/crates/server-foundation/src/browser_liveness.rs",
+      "scope": "Replace the Browser liveness decision with forwarding to Rust.",
+      "compatibility_boundary": "Other Browser actions still use the broker. Native public ingress serves the liveness endpoint directly and the compatibility ingress forwards it.",
+      "retirement_criterion": "Remove the forwarding handler when supported entrypoints no longer use the Node router.",
+      "reviewer": "/root/execution_slices",
+      "review_reference": "Independent Browser liveness source-stage acceptance on exact e4b5ec21d11f2ea4a2fac436876f2fd09c5b59db over edb2b315d599df2995d0b3a892ee08821eb1cac3.",
+      "review_status": "reviewed",
+      "base_sha256": "7e716a87fe8f0d3925651418b02aa9c33d6dc9ca0ff8c068edce04d44b2ac3ba",
+      "head_sha256": "cf1a72aab874f5b147c9f3bc278ef4a427a499e3b744944d9fb118026d0762b9"
+    },
+    {
+      "path": "server/src/services/rust-foundation-bridge.ts",
+      "change_kind": "modified_node_compatibility",
+      "node_role": "transport_adapter",
+      "rust_authority": "native/crates/d1-persistence/src/automation_management/definitions.rs",
+      "scope": "Wire the Automation delete transport to the supervised Foundation and its advertised delete capability.",
+      "compatibility_boundary": "Reuse the existing actor signing key and loopback transport. Keep the protected stdin lease and Foundation lifecycle.",
+      "retirement_criterion": "Remove the signed compatibility transport with the Node ingress.",
+      "reviewer": "/root/standalone_refresh_review",
+      "review_reference": "Independent source-stage acceptance of f135e2335 with efdbd239. Staged diff excluding generated inventory SHA-256 3413384d3e8c560b9f0b5b4811cb0dfa4aa9dba98ab5c6a27288bb873e5b5b07.",
+      "review_status": "reviewed",
+      "base_sha256": "601b69ddad5658c648bd6a082e69bf37b75b56af5da1306ab3ad0e557225f01b",
+      "head_sha256": "2987fdac778e6c5a9a3f5d70cb1d5a53ec988d1c5a399e0b2fa018e7ee7c7dcb"
+    },
+    {
+      "path": "packages/db/src/schema/heartbeat_runs.ts",
+      "change_kind": "modified_node_compatibility",
+      "node_role": "compatibility_adapter",
+      "base_sha256": "f79e10c616c67ab6e2abdfccb76181e9c5a381ffa953942322c196018a7efcd2",
+      "head_sha256": "da1f6913a2baf8477c134995cebc90d7f96297868f330282a4699df896cfe043",
+      "rust_authority": "native/crates/migration-service/src/apply.rs applies the 0185 PostgreSQL heartbeat authority constraint through the Rust migration operator.",
+      "compatibility_boundary": "Keep the Drizzle declaration in sync with 0185. The native non-Chat wakeup may omit Goal only with complete common Run identity. Existing legacy, Chat and Goal row shapes and existing ownership guards remain supported. This change enables no execution worker, writer or HTTP route.",
+      "retirement_criterion": "Retire this Node schema declaration when the remaining supported Drizzle schema consumers move to the authoritative migration representation.",
+      "reviewer": "/root/ledger_review",
+      "review_reference": "Independent 0185 source-stage review 2026-12-03, commit c5b43b9d565da26c0c21e07ec8892abb516c94dc.",
+      "review_status": "reviewed"
+    },
     {
       "path": "server/src/routes/automations.ts",
       "change_kind": "modified_node_compatibility",
@@ -58237,20 +58275,6 @@
       "review_status": "reviewed",
       "base_sha256": "b3e5c8feb5f78188813e362f987bf81f97ea8aa691cac7ad1881d20cea166843",
       "head_sha256": "661abbb4c1ae8b988b159f33aee92d51fac4e2bc0abe1e81728faaf6abd8ea00"
-    },
-    {
-      "path": "server/src/services/rust-foundation-bridge.ts",
-      "change_kind": "modified_node_compatibility",
-      "node_role": "transport_adapter",
-      "rust_authority": "native/crates/d1-persistence/src/automation_management/definitions.rs",
-      "scope": "Supply the supervised Foundation lifecycle and actor signing key to the Automation write transport. Keep the existing Browser and Activity startup gates.",
-      "compatibility_boundary": "Supply the supervised Foundation lifecycle and actor signing key to the Automation write transport. Keep the existing Browser and Activity startup gates.",
-      "retirement_criterion": "Remove the signed compatibility transport once all callers use Rust public ingress.",
-      "reviewer": "/root/automation_delete_review",
-      "review_reference": "Independent source-stage acceptance of Automation transport refactor ac1fc4db72f3f76553c1a9e606832701643454b0 over 5e054ac748688be026585abbfbdbfa6ff49de926.",
-      "review_status": "reviewed",
-      "base_sha256": "fcb9dfd17f4b3a4c535eff2fb47ca11ad6ef3bfd808845449f388247865b8945",
-      "head_sha256": "aa421c9fc2f0e19d34dd2ca8fab46cff5b6fdd952e603d732a682ab5238780df"
     },
     {
       "path": "server/src/services/automation-write-bridge.ts",
