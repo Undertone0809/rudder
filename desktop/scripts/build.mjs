@@ -33,7 +33,7 @@ function run(command, args, cwd) {
 
 async function main() {
   const args = process.argv.slice(2);
-  if (args.some((arg) => arg !== "--workspace-built")) {
+  if (args.some((arg) => !["--workspace-built", "--defer-runtime-staging"].includes(arg))) {
     throw new Error(`Unknown desktop build argument: ${args.join(" ")}`);
   }
   const workspaceBuilt = args.includes("--workspace-built");
@@ -48,8 +48,11 @@ async function main() {
     "--filter", "@rudderhq/server", "prepare:ui-dist",
     ...(workspaceBuilt ? ["--skip-build"] : []),
   ], repoRoot);
-  await run(process.execPath, ["scripts/stage-server.mjs"], desktopRoot);
-  await run(process.execPath, ["scripts/stage-cli.mjs"], desktopRoot);
+  // Distribution stages both runtimes with bundled PostgreSQL in dist.mjs.
+  if (!args.includes("--defer-runtime-staging")) {
+    await run(process.execPath, ["scripts/stage-server.mjs"], desktopRoot);
+    await run(process.execPath, ["scripts/stage-cli.mjs"], desktopRoot);
+  }
   await run(process.execPath, ["scripts/stage-native.mjs"], desktopRoot);
   await fs.rm(path.join(desktopRoot, "dist"), { recursive: true, force: true });
   await run(tscBin, ["-p", "tsconfig.json"], desktopRoot);
