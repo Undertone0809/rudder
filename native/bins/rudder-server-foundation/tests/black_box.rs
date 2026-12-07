@@ -2033,6 +2033,7 @@ fn health_readiness_capabilities_and_sigterm_are_observable() {
     assert_eq!(
         startup["privateMutationAuthorities"],
         serde_json::json!([
+            "mcp_oauth_session_expiry",
             "runtime_bindings",
             "runtime_spans",
             "messenger_state",
