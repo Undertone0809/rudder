@@ -980,7 +980,7 @@ describe("constructed issuer through the real Rust application launcher", () => 
             const beforeEffects = await executionEffects();
             for (const suffix of ["wakeup", "heartbeat/invoke"]) {
               const unavailable = await fetch(`${base}/api/agents/${randomUUID()}/${suffix}`, {
-                method: "POST", headers: { cookie, origin, "content-type": "application/json" }, body: "{}",
+                method: "POST", headers: { cookie, origin: publicRequestOrigin, "content-type": "application/json" }, body: "{}",
               });
               expect(unavailable.status).toBe(503);
               expect(await unavailable.json()).toMatchObject({ reason: "agent_execution_unavailable" });
