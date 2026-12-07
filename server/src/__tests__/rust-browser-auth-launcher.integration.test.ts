@@ -966,7 +966,9 @@ describe("constructed issuer through the real Rust application launcher", () => 
             const issued = await localAccountAuthService(db, { ...policy, verifier: { verify: async () => claims } }).redeem("synthetic-exchange-code");
             cookie = issued.session.setCookie.split(";")[0]; userId = issued.userId; nativeSessionId = issued.session.id;
           }
-          const organizationId = await exerciseCliAuthWorkflow(base, origin, cookie, userId, nativeSessionId, noMembershipSession);
+          // CLI approval checks the actual public Host for same-origin browser mutations.
+          const publicRequestOrigin = `${new URL(origin).protocol}//${new URL(base).host}`;
+          const organizationId = await exerciseCliAuthWorkflow(base, publicRequestOrigin, cookie, userId, nativeSessionId, noMembershipSession);
           if (!nativeHost) {
             // Auth-only launchers remain usable without execution installation
             // facts. Native execution fails closed before any queue write and
