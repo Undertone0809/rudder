@@ -3030,6 +3030,19 @@ pub struct ServerControl {
 }
 
 impl ServerRuntime {
+    pub async fn reconcile_startup_workspace_services(&self) -> Option<u64> {
+        let DatabaseState::Configured(pool) = &self.control.state.database else {
+            return None;
+        };
+        match rudder_d1_persistence::agent_run_workspace::reconcile_startup_services(pool).await {
+            Ok(reconciled) => Some(reconciled),
+            Err(error) => {
+                warn!(%error, "startup reconciliation of persisted runtime services failed");
+                None
+            }
+        }
+    }
+
     pub fn bind_public_ingress(
         &self,
         config: PublicIngressConfig,

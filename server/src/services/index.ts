@@ -126,4 +126,3 @@ export {
   workspaceBackupService
 } from "./workspace-backups.js";
 export { workspaceOperationService } from "./workspace-operations.js";
-export { reconcilePersistedRuntimeServicesOnStartup } from "./workspace-runtime.js";
