@@ -47,6 +47,7 @@ import {
 } from "./home-paths.js";
 import {
   gracefullyStopRuntime,
+  hasRustPublicIngress,
   probeLocalRuntime,
   removeLocalRuntimeDescriptorIfOwned,
   resolveEffectiveLocalEnvName,
@@ -287,26 +288,20 @@ export async function startManagedLocalServer(
         expectedVersion: serverVersion,
       });
 
+      if (probe.kind === "unusable" && probe.reason === "rust_readiness_unverified") {
+        throw new Error(`Local instance '${instanceId}' is still running but its readiness could not be verified. Wait for it to recover or stop it before starting Rudder again.`);
+      }
+
       if (probe.kind === "healthy") {
         const runtimeOwnerKind = probe.health.runtimeOwnerKind ?? probe.descriptor.ownerKind;
         const shouldTakeOverForOwner = preferredOwner && runtimeOwnerKind !== options.ownerKind;
         const shouldTakeOverForVersion = !probe.versionMatches && takeoverOnVersionMismatch;
-        if (!shouldTakeOverForOwner && !shouldTakeOverForVersion && resolveRustPublicIngressMode() === "required") {
+        if (!shouldTakeOverForOwner && !shouldTakeOverForVersion && resolveRustPublicIngressMode() === "required"
+          && (options.ownerKind === "desktop" || !probe.descriptor.rustReadinessId)) {
           const requireNativeChat = options.ownerKind === "desktop";
-          const route = requireNativeChat ? "/api/native-chat/capabilities" : "/healthz";
-          let hasRequiredIngress = false;
-          try {
-            const response = await fetch(new URL(route, probe.descriptor.apiUrl), {
-              signal: AbortSignal.timeout(2_000), redirect: "error",
-            });
-            const receipt = response.ok ? await response.json() as Record<string, unknown> : null;
-            hasRequiredIngress = requireNativeChat
-              ? receipt?.executionAuthority === "native_rust" && receipt?.firstSend === true
-              : receipt?.schema === "rudder.native.server.health.v1" && receipt?.component === "server-foundation"
-                && receipt?.status === "ok";
-          } catch {
-            // No suitable receipt means this process cannot safely attach.
-          }
+          const hasRequiredIngress = requireNativeChat
+            ? await hasNativeChatIngress(probe.descriptor.apiUrl)
+            : await hasRustPublicIngress(probe.descriptor.apiUrl);
           if (!hasRequiredIngress) {
             throw new Error(requireNativeChat
               ? "The existing local runtime does not provide Rust Native Chat. Stop that runtime, then reopen Desktop to enable native conversations."
@@ -383,6 +378,18 @@ export async function startManagedLocalServer(
       };
     },
   );
+}
+
+async function hasNativeChatIngress(apiUrl: string): Promise<boolean> {
+  try {
+    const response = await fetch(new URL("/api/native-chat/capabilities", apiUrl), {
+      signal: AbortSignal.timeout(2_000), redirect: "error",
+    });
+    const receipt = response.ok ? await response.json() as Record<string, unknown> : null;
+    return receipt?.executionAuthority === "native_rust" && receipt?.firstSend === true;
+  } catch {
+    return false;
+  }
 }
 
 export async function startServer(options: StartServerOptions = {}): Promise<StartedServer> {
@@ -1326,6 +1333,9 @@ async function startServerRuntime(
       version: serverVersion,
       ownerKind: runtimeOwnerKind,
       startedAt: new Date().toISOString(),
+      ...(ingress.appOptions.rustPublicIngress?.runtimeReadinessId
+        ? { rustReadinessId: ingress.appOptions.rustPublicIngress.runtimeReadinessId }
+        : {}),
       ...(descriptorPostgresBinDir
         ? {
             postgresBinDir: descriptorPostgresBinDir,

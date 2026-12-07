@@ -1,4 +1,4 @@
-import { randomBytes } from "node:crypto";
+import { randomBytes, randomUUID } from "node:crypto";
 import { lookup } from "node:dns/promises";
 import { isIP } from "node:net";
 import { localAgentJwtAuthSettings } from "../agent-auth-jwt.js";
@@ -110,6 +110,7 @@ export async function preparePublicIngressStartup(
       listenAddr: `${bindHost.includes(":") ? `[${bindHost}]` : bindHost}:${publicPort}`,
       nodeUpstream: `http://127.0.0.1:${nodeListenPort}`,
       authorizationKey,
+      ...(effectiveRuntimeOwnerKind ? { runtimeReadinessId: randomUUID() } : {}),
       deploymentMode: config.deploymentMode,
       privateHostGate: {
         enabled: config.deploymentMode === "authenticated" && config.deploymentExposure === "private",
