@@ -1937,7 +1937,6 @@ test("only the two hash-pinned packages/db Rust process transports are admitted"
 test("only the exact migration-preflight child escalation timer is admitted", (t) => {
   const sourcePath = "server/src/services/migration-preflight.ts";
   const policy = TRUSTED_TRANSPORT_SURFACES[sourcePath];
-  assert.deepEqual(Object.keys(TRUSTED_TRANSPORT_SURFACES), [sourcePath]);
   assert.equal(policy.signatures.length, 1);
   assert.equal(policy.owner, `${sourcePath}::runMigrationProcess`);
 
@@ -1964,6 +1963,8 @@ test("only the exact migration-preflight child escalation timer is admitted", (t
   const reviewedHead = buildInventory(headRoot, [record]);
   const reviewed = compareProductionInventories(base, reviewedHead, contentsFor(baseRoot, base), contentsFor(headRoot, reviewedHead));
   assert.deepEqual(reviewed.failures, []);
+  const reviewedContents = contentsFor(headRoot, reviewedHead);
+  assert.deepEqual(compareProductionInventories(reviewedHead, reviewedHead, reviewedContents, reviewedContents).failures, []);
 
   const wrongOwnerHead = buildInventory(headRoot, [
     boundaryRecord(
@@ -2039,6 +2040,7 @@ test("trusted-base policy pins the exact Rust identity-proof source and mount wi
     "170e2fe8a922e1ae215366ca8919a8b0ebe2a7024e16dc2c2d00db5740997623",
     "cb9d064e907a700ef30a90f786042876d0122be5c460015b6b62f0df4e2f2db1",
     "5fe3bdda7c8e7b7c09b9d5bda617224d086bd94b15be30163a01ac146c75bcd0",
+    "b3580b2c76654def69d268dd8037ed04179cd4cba39b264e4e72fd72bac0de05",
     "fb7fc334c111f5ed5406560b69e1e4b7466079ee137b00a75259112e632bd6d6",
   ]);
   assert.deepEqual(identityPolicy.conditional_source_variants[0].additional_mounts, [{
@@ -2046,6 +2048,10 @@ test("trusted-base policy pins the exact Rust identity-proof source and mount wi
     guard: "opts.rustPublicIngress",
     order_before: 'app.all("/api/auth/*authPath", opts.betterAuthHandler)',
   }]);
+  assert.deepEqual(
+    identityPolicy.conditional_source_variants.at(-1).additional_mounts,
+    identityPolicy.conditional_source_variants[0].additional_mounts,
+  );
 
   const sessionPolicy = TRUSTED_TRANSPORT_ADMISSIONS[SESSION_ADMISSION_ID];
   assert.equal(sessionPolicy.factory_sha256, "f020323ee03bc0a8f38bb04d47b58b443afe07f93cefacdfc13cf8d46bebced5");
@@ -2967,7 +2973,6 @@ test("package Rust transport admissions are fixed by path, digest and boundary m
 
 test("transport timer admission binds the exact source hash, owner and added signature", () => {
   const sourcePath = "server/src/services/migration-preflight.ts";
-  assert.deepEqual(Object.keys(TRUSTED_TRANSPORT_SURFACES), [sourcePath]);
   const policy = TRUSTED_TRANSPORT_SURFACES[sourcePath];
   const [signature] = policy.signatures;
   const record = { transport_surface_owner: policy.owner, allowed_transport_surfaces: [signature] };
@@ -2988,4 +2993,23 @@ test("transport timer admission binds the exact source hash, owner and added sig
   assert(evaluate({ surfaces: [] }).failures.length > 0);
   assert(evaluate({ added: new Map() }).failures.length > 0);
   assert(evaluate({ entry: { ...record, allowed_transport_surfaces: [""] } }).failures.length > 0);
+});
+
+test("standalone socket admissions consume only reviewed binding and cleanup signatures", () => {
+  for (const source of ["server/src/bootstrap/public-ingress-startup.ts", "server/src/index.ts"]) {
+    const policy = TRUSTED_TRANSPORT_SURFACES[source];
+    const unrelated = `${source}|listener|server|publicPort`;
+    const surfaces = [...policy.signatures, unrelated].map((signature) => ({ source, signature }));
+    const record = { transport_surface_owner: policy.owner, allowed_transport_surfaces: [...policy.signatures] };
+    const evaluate = (digest) => {
+      const failures = [];
+      const added = new Map(surfaces.map(({ signature }) => [signature, 1]));
+      consumeReviewedTransportSurfaces(record, source, surfaces, new Map([[source, { sha256: digest }]]), added, failures);
+      return { failures, added };
+    };
+    assert.deepEqual(evaluate(policy.source_sha256), { failures: [], added: new Map([[unrelated, 1]]) });
+    const drifted = evaluate("0".repeat(64));
+    assert.match(drifted.failures[0], /source hash does not match/);
+    assert.equal(drifted.added.size, surfaces.length);
+  }
 });
