@@ -28,7 +28,22 @@ async fn call(
     (status, response.json().await.unwrap())
 }
 async fn snapshot(pool: &PgPool, org: &str) -> String {
-    sqlx::query_scalar("SELECT jsonb_build_array((SELECT jsonb_agg(to_jsonb(s) ORDER BY s.id) FROM organization_secrets s WHERE org_id=$1::uuid),(SELECT jsonb_agg(to_jsonb(v) ORDER BY v.id) FROM organization_secret_versions v JOIN organization_secrets s ON s.id=v.secret_id WHERE s.org_id=$1::uuid),(SELECT jsonb_agg(to_jsonb(a) ORDER BY a.id) FROM activity_log a WHERE org_id=$1::uuid),(SELECT jsonb_agg(to_jsonb(o) ORDER BY o.id) FROM organization_mutation_outbox o WHERE org_id=$1::uuid))::text").bind(org).fetch_one(pool).await.unwrap()
+    // A rollback must preserve existing receipts and create none. The running
+    // outbox worker can still advance delivery metadata on those receipts.
+    sqlx::query_scalar(
+        "SELECT jsonb_build_array(
+            (SELECT jsonb_agg(to_jsonb(s) ORDER BY s.id) FROM organization_secrets s WHERE org_id=$1::uuid),
+            (SELECT jsonb_agg(to_jsonb(v) ORDER BY v.id) FROM organization_secret_versions v JOIN organization_secrets s ON s.id=v.secret_id WHERE s.org_id=$1::uuid),
+            (SELECT jsonb_agg(to_jsonb(a) ORDER BY a.id) FROM activity_log a WHERE org_id=$1::uuid),
+            (SELECT jsonb_agg(to_jsonb(o) - ARRAY['state', 'attempts', 'next_attempt_at',
+               'published_at', 'last_error'] ORDER BY o.id)
+             FROM organization_mutation_outbox o WHERE org_id=$1::uuid)
+        )::text",
+    )
+    .bind(org)
+    .fetch_one(pool)
+    .await
+    .unwrap()
 }
 
 #[actix_web::test]

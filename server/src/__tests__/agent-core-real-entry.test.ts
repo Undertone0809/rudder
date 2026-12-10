@@ -22,7 +22,6 @@ import { omitSecretPayloadFields, redactEventPayload } from "../redaction.js";
 import { agentRoutes } from "../routes/agents.js";
 import { agentService } from "../services/agents.js";
 import { configureBrowserCapabilityDeployment } from "../services/browser-capability.js";
-import { startOrganizationMutationOutboxPublisher } from "../services/organization-mutation-outbox.js";
 import { createRustFoundationBridge, type RustFoundationActor, type RustFoundationBridge } from "../services/rust-foundation-bridge.js";
 import { nativeIdentityIngressFixture } from "./helpers/native-identity-ingress.js";
 type Pg = {
@@ -812,14 +811,8 @@ describe("Agent core twenty-route real HTTP authority", () => {
         expect(await scalar(sql `SELECT count(*) AS value FROM activity_log a JOIN organization_mutation_outbox o ON o.activity_id=a.id AND o.org_id=a.org_id WHERE a.action='agent.key_revoked' AND a.entity_id=${peer} AND a.details->>'keyId'=${created.body.id}`)).toBe(1);
         expect(nodeNativeIngressPathHits).toBe(0);
         expect(await scalar(sql `SELECT count(*) AS value FROM organization_mutation_outbox o LEFT JOIN activity_log a ON a.id=o.activity_id WHERE a.id IS NULL`)).toBe(0);
-        const publisher = startOrganizationMutationOutboxPublisher(db, { intervalMs: 60000 });
-        try {
-            await publisher.drain();
-            expect(await scalar(sql `SELECT count(*) AS value FROM organization_mutation_outbox WHERE state='pending'`)).toBe(0);
-        }
-        finally {
-            await publisher.close();
-        }
+        await waitFor(async () => await scalar(sql `SELECT count(*) AS value FROM organization_mutation_outbox WHERE state='pending'`) === 0,
+          "Rust organization mutation outbox drain");
     });
     it("protects reset-session responses with the same private Run policy as reads", async () => {
         for (const base of [publicUrl]) {
@@ -1028,14 +1021,8 @@ describe("Agent core twenty-route real HTTP authority", () => {
             expect(state.status, state.text).toBe(200);
             expect(state.body.sessionId).toBeNull();
         }
-        const publisher = startOrganizationMutationOutboxPublisher(db, { intervalMs: 60000 });
-        try {
-            await publisher.drain();
-            expect(await scalar(sql `SELECT count(*) AS value FROM organization_mutation_outbox WHERE state='pending'`)).toBe(0);
-        }
-        finally {
-            await publisher.close();
-        }
+        await waitFor(async () => await scalar(sql `SELECT count(*) AS value FROM organization_mutation_outbox WHERE state='pending'`) === 0,
+          "Rust organization mutation outbox drain");
     });
     it("backfills a null workspace key through native permissions and preserves blank-key failure semantics", async () => {
         const derived = randomUUID();

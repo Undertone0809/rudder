@@ -89,6 +89,7 @@ mod member_directory_auth;
 mod native_bearer_auth;
 mod native_session_auth;
 mod native_session_revocation;
+mod organization_mutation_outbox;
 use member_directory_auth::{MemberDirectoryNativeAccess, MemberDirectoryNativeAuth};
 use native_agent_jwt::NativeAgentJwtIdentity;
 use native_session_auth::NativeSessionIdentity;

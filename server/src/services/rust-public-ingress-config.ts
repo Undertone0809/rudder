@@ -4,6 +4,7 @@ import { homedir, hostname, userInfo } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { LocalAccountAuthOptions } from "../bootstrap/auth-runtime.js";
+import { RustFoundationBridgeError } from "./rust-foundation-bridge-error.js";
 
 function candidateBinaryPaths(configured: string | undefined, moduleUrl: string) {
   const explicit = configured?.trim();
@@ -182,6 +183,58 @@ export type RustPublicIngressOptions = {
   /** Object I/O configuration for Rust-owned Issue description attachment writes. */
   issueAssetStorage?: RustIssueAssetStorage;
 };
+
+export type RustPublicIngressReceipt = {
+  boundAddr?: unknown;
+  publicListener?: unknown;
+  localAccountLifecycle?: { authority?: unknown; protocolVersion?: unknown; routes?: unknown };
+  organizationMutationOutbox?: unknown;
+};
+
+export function verifiedPublicIngressAddress(
+  options: RustPublicIngressOptions | undefined,
+  receipt: RustPublicIngressReceipt | undefined,
+  privateAddr: string,
+): string | null {
+  if (!options) {
+    if (receipt !== undefined) {
+      throw new RustFoundationBridgeError("startup_failed", "Unexpected Rust public ingress listener");
+    }
+    return null;
+  }
+
+  const { listenAddr } = options;
+  const expectedPortStart = listenAddr.lastIndexOf(":") + 1;
+  const expectedPort = listenAddr.slice(expectedPortStart);
+  const expectedHost = listenAddr.slice(0, expectedPortStart);
+  const publicAddr = receipt?.boundAddr;
+  const publicPort = typeof publicAddr === "string" ? publicAddr.slice(publicAddr.lastIndexOf(":") + 1) : "";
+  if (typeof publicAddr !== "string"
+    || receipt?.publicListener !== true
+    || !publicAddr.startsWith(expectedHost)
+    || (expectedPort !== "0" && publicAddr !== listenAddr)
+    || !/^\d+$/.test(publicPort)
+    || Number(publicPort) < 1
+    || Number(publicPort) > 65535
+    || publicAddr === privateAddr) {
+    throw new RustFoundationBridgeError("startup_failed", "Rust public ingress binding did not match the requested listener");
+  }
+
+  if (options.identityAuth && receipt?.organizationMutationOutbox !== true) {
+    throw new RustFoundationBridgeError("startup_failed", "Rust organization mutation outbox authority was not confirmed");
+  }
+  if (options.localAccountLifecycle) {
+    const lifecycle = receipt?.localAccountLifecycle;
+    const routes = lifecycle?.routes;
+    const requiredRoutes = ["/api/auth/local-exchange", "/api/auth/local-offline", "/api/auth/local-claim", "/api/auth/local-signout-all"];
+    if (lifecycle?.authority !== "rust" || lifecycle.protocolVersion !== 1
+      || !Array.isArray(routes)
+      || !requiredRoutes.every((route) => routes.includes(route))) {
+      throw new RustFoundationBridgeError("startup_failed", "Rust local-account lifecycle authority was not confirmed");
+    }
+  }
+  return publicAddr;
+}
 
 const AWS_ISSUE_STORAGE_ENVIRONMENT_KEYS = [
   "AWS_ACCESS_KEY_ID",

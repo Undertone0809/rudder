@@ -128,7 +128,11 @@ describe("Native binding public reads through Rust", () => {
   async function snapshot() {
     const result: Record<string, unknown> = {};
     for (const table of ["runtime_bindings", "native_segments", "activity_log", "organization_mutation_outbox"]) {
-      result[table] = await db.execute(sql.raw(`SELECT to_jsonb(t) AS value FROM ${table} t ORDER BY id`));
+      // Delivery can advance concurrently. The durable receipt must stay unchanged.
+      const value = table === "organization_mutation_outbox"
+        ? "to_jsonb(t) - ARRAY['state', 'attempts', 'next_attempt_at', 'published_at', 'last_error']"
+        : "to_jsonb(t)";
+      result[table] = await db.execute(sql.raw(`SELECT ${value} AS value FROM ${table} t ORDER BY id`));
     }
     return JSON.parse(JSON.stringify(result));
   }

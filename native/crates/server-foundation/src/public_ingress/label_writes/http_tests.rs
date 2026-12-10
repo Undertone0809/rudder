@@ -29,7 +29,22 @@ async fn call(
     (status, response.json().await.unwrap())
 }
 async fn snapshot(pool: &PgPool, org: &str) -> String {
-    sqlx::query_scalar("SELECT jsonb_build_array((SELECT jsonb_agg(to_jsonb(t) ORDER BY t.id) FROM labels t WHERE org_id=$1::uuid),(SELECT jsonb_agg(to_jsonb(t) ORDER BY t.issue_id,t.label_id) FROM issue_labels t WHERE org_id=$1::uuid),(SELECT jsonb_agg(to_jsonb(t) ORDER BY t.id) FROM activity_log t WHERE org_id=$1::uuid),(SELECT jsonb_agg(to_jsonb(t) ORDER BY t.id) FROM organization_mutation_outbox t WHERE org_id=$1::uuid))::text").bind(org).fetch_one(pool).await.unwrap()
+    // A rollback must preserve existing receipts and create none. The running
+    // outbox worker can still advance delivery metadata on those receipts.
+    sqlx::query_scalar(
+        "SELECT jsonb_build_array(
+            (SELECT jsonb_agg(to_jsonb(t) ORDER BY t.id) FROM labels t WHERE org_id=$1::uuid),
+            (SELECT jsonb_agg(to_jsonb(t) ORDER BY t.issue_id,t.label_id) FROM issue_labels t WHERE org_id=$1::uuid),
+            (SELECT jsonb_agg(to_jsonb(t) ORDER BY t.id) FROM activity_log t WHERE org_id=$1::uuid),
+            (SELECT jsonb_agg(to_jsonb(t) - ARRAY['state', 'attempts', 'next_attempt_at',
+               'published_at', 'last_error'] ORDER BY t.id)
+             FROM organization_mutation_outbox t WHERE org_id=$1::uuid)
+        )::text",
+    )
+    .bind(org)
+    .fetch_one(pool)
+    .await
+    .unwrap()
 }
 async fn blocked_on(pool: &PgPool, blocker: i32) {
     let until = Instant::now() + Duration::from_secs(5);

@@ -104,7 +104,8 @@ jobs:
           test -x native/target/debug/migration-apply
           test -x native/target/debug/rudder-postgres-owner
           cargo build --locked --manifest-path native/Cargo.toml \
-            --package rudder-process-host --bin rudder-process-host \
+            --package rudder-process-host --package rudder-cli \
+            --bin rudder-process-host --bin rudder-cli \
             2>&1 | tee -a "$RUNNER_TEMP/rust-d1-real-entry.log"
           test -x native/target/debug/rudder-process-host
 
@@ -299,6 +300,11 @@ jobs:
       - name: Smoke Rust-owned project deletion and recovery
         run: |
           set -o pipefail
+          cargo test --locked --manifest-path native/Cargo.toml \
+            --package rudder-server-foundation-core --lib \
+            organization_mutation_outbox::tests::outbox_drain_publishes_once_and_fences_expired_attempts \
+            -- --exact --ignored --nocapture --test-threads=1 \
+            2>&1 | tee -a "$RUNNER_TEMP/rust-d1-real-entry.log"
           node cli/node_modules/tsx/dist/cli.mjs --test \
             scripts/smoke/rust-project-delete-real-entry.test.ts \
             2>&1 | tee -a "$RUNNER_TEMP/rust-d1-real-entry.log"
