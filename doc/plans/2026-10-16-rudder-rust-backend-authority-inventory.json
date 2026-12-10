@@ -6952,14 +6952,14 @@
     },
     {
       "path": "server/src/services/rust-foundation-bridge.ts",
-      "sha256": "d98b95c88c0feaf094bebf67b98376303196debd3d3bcd84dc7819f50e5680c4",
+      "sha256": "a38215eaaebc8dcbfb5d0727e73f2be13e720200d491d473413ad531eb4e5e43",
       "families": [
         "server_lifecycle_and_workers"
       ]
     },
     {
       "path": "server/src/services/rust-public-ingress-config.ts",
-      "sha256": "658d76395d407680a0650c249298392505136e6d0b0f4523744b759eb4f152a3",
+      "sha256": "d2f690d4d841826b233978c373ea22a6adb083906df81a478a426ba5096d8167",
       "families": [
         "server_lifecycle_and_workers"
       ]
@@ -56239,7 +56239,7 @@
       "type": "worker_schedule_candidate",
       "family": "server_lifecycle_and_workers",
       "source": "server/src/services/rust-foundation-bridge.ts",
-      "line": 409,
+      "line": 368,
       "signature": "server/src/services/rust-foundation-bridge.ts|worker-schedule-candidate|setTimeout|() => finish(false)",
       "receiver": null,
       "method": "setTimeout",
@@ -56249,7 +56249,7 @@
       "type": "worker_schedule_candidate",
       "family": "server_lifecycle_and_workers",
       "source": "server/src/services/rust-foundation-bridge.ts",
-      "line": 1281,
+      "line": 1243,
       "signature": "server/src/services/rust-foundation-bridge.ts|worker-schedule-candidate|setTimeout|() => headerDeadline.abort()",
       "receiver": null,
       "method": "setTimeout",
@@ -58218,20 +58218,6 @@
       "head_sha256": "cf1a72aab874f5b147c9f3bc278ef4a427a499e3b744944d9fb118026d0762b9"
     },
     {
-      "path": "server/src/services/rust-foundation-bridge.ts",
-      "change_kind": "modified_node_compatibility",
-      "node_role": "transport_adapter",
-      "rust_authority": "native/crates/d1-persistence/src/label_writes.rs",
-      "scope": "Use the existing private Foundation lifecycle and the advertised Label write capability to dispatch the signed request.",
-      "compatibility_boundary": "Use the existing private Foundation lifecycle and the advertised Label write capability to dispatch the signed request.",
-      "retirement_criterion": "Retire the Label compatibility dispatch when all supported entry points use the Rust public listener.",
-      "reviewer": "/root/stack_policy_review",
-      "review_reference": "Independent stage review for Rust Label write transport composed with protected main 368b87b9300e6a7d679c736ddec48c0b1336c0fb.",
-      "review_status": "reviewed",
-      "base_sha256": "601b69ddad5658c648bd6a082e69bf37b75b56af5da1306ab3ad0e557225f01b",
-      "head_sha256": "d98b95c88c0feaf094bebf67b98376303196debd3d3bcd84dc7819f50e5680c4"
-    },
-    {
       "path": "packages/db/src/schema/heartbeat_runs.ts",
       "change_kind": "modified_node_compatibility",
       "node_role": "compatibility_adapter",
@@ -58320,16 +58306,31 @@
       "review_status": "reviewed"
     },
     {
-      "path": "server/src/services/rust-public-ingress-config.ts",
+      "path": "server/src/services/rust-foundation-bridge.ts",
       "change_kind": "modified_node_compatibility",
       "node_role": "transport_adapter",
-      "base_sha256": "9331b3d2a5a51361ab4bc4ac0fcf99a9f7932ce02a880f37e7d9c742c1391d62",
-      "head_sha256": "658d76395d407680a0650c249298392505136e6d0b0f4523744b759eb4f152a3",
-      "rust_authority": "native/crates/server-foundation/src/public_ingress.rs and public_ingress_config.rs",
-      "compatibility_boundary": "Pass the managed readiness UUID to the native child as startup transport.",
-      "retirement_criterion": "Retire this adapter when the Rust launcher owns managed startup and the remaining legacy listener and bridge are removed.",
-      "reviewer": "/root/standalone_refresh_review",
-      "review_reference": "Independent standalone source-stage accept on 2026-12-07, scoped diff SHA-256 a149883bb3e42a7812bce9a34b90a0cc9fc4fe1a16aba067de2a88dfd6c16691.",
+      "rust_authority": "native/crates/d1-persistence/src/label_writes.rs",
+      "scope": "Use the existing private Foundation lifecycle and the advertised Label write capability to dispatch the signed request.",
+      "compatibility_boundary": "Use the existing private Foundation lifecycle and the advertised Label write capability to dispatch the signed request.",
+      "retirement_criterion": "Retire the Label compatibility dispatch when all supported entry points use the Rust public listener.",
+      "reviewer": "/root/stack_policy_review",
+      "review_reference": "Independent stage review for Rust Label write transport composed with protected main 368b87b9300e6a7d679c736ddec48c0b1336c0fb.",
+      "review_status": "reviewed",
+      "base_sha256": "476fca0cc14dfb1f4369d5e2ea854af395a5387a54ec477bed159e400984d2da",
+      "head_sha256": "a38215eaaebc8dcbfb5d0727e73f2be13e720200d491d473413ad531eb4e5e43"
+    },
+    {
+      "path": "server/src/services/rust-public-ingress-config.ts",
+      "base_sha256": "658d76395d407680a0650c249298392505136e6d0b0f4523744b759eb4f152a3",
+      "head_sha256": "d2f690d4d841826b233978c373ea22a6adb083906df81a478a426ba5096d8167",
+      "change_kind": "modified_node_compatibility",
+      "node_role": "transport_adapter",
+      "rust_authority": "native/bins/rudder-server-foundation/src/main.rs starts Server Foundation; native/crates/server-foundation/src/public_ingress.rs owns its public ingress.",
+      "scope": "Host the existing Foundation binary path and executable checks for the launcher. The helper returns one accepted binary path or null.",
+      "compatibility_boundary": "The existing explicit path or installation target and executable checks apply in the original order. A packaged Server uses its installed native asset. Source modules can also use repository debug and release assets. Discovery receives the original bridge module URL.",
+      "retirement_criterion": "Retire this adapter lookup when the Node compatibility bridge no longer launches Server Foundation.",
+      "reviewer": "/root/stack_policy_review",
+      "review_reference": "Independent Foundation binary lookup composition stage accept against protected main 368b87b9; source patch SHA-256 929f328a97b0b6d3601b641d1458ac6b4a93ee103b8b7bc733cfdfd819507817.",
       "review_status": "reviewed"
     },
     {
