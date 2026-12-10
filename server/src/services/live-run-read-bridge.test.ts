@@ -32,7 +32,7 @@ const server = http.createServer((req, res) => {
     res.end('[{"id":"legacy-run","resultJson":null,"startedAt":null}]');
   });
 });
-server.listen(0, '127.0.0.1', () => process.stdout.write(JSON.stringify({ boundAddr: '127.0.0.1:' + server.address().port, publicListener: false, productWriteAuthority: false, privateMutationAuthorities: ['activity_create'] }) + '\\n'));
+server.listen(0, '127.0.0.1', () => process.stdout.write(JSON.stringify({ boundAddr: '127.0.0.1:' + server.address().port, publicListener: false, productWriteAuthority: false, privateMutationAuthorities: ['activity_create'], readOnlyAuthorities: ['browser_liveness'] }) + '\\n'));
 process.on('SIGTERM', () => { server.closeAllConnections(); server.close(() => process.exit(0)); });
 `, "utf8");
   await chmod(binaryPath, 0o755);

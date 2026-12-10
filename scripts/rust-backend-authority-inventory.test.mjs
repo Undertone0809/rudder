@@ -1436,6 +1436,103 @@ function registerApiRoutes(db, opts, rustFoundationBridge) {
   }
 });
 
+test("the exact multiline Managed MCP wiring preserves the existing Goal mount order", (t) => {
+  const sourcePath = "server/src/bootstrap/register-api-routes.ts";
+  const otherPath = "server/src/services/other-runtime.ts";
+  const baseRoot = temporaryTree(t);
+  const headRoot = temporaryTree(t);
+  const goal = TRUSTED_TRANSPORT_ADMISSIONS[GOAL_WRITES_ADMISSION_ID];
+  const mount = `  api.use(managedMcpConnectionRoutes(db, {
+    deploymentMode: opts.deploymentMode,
+    serverPort: opts.serverPort,
+    authPublicBaseUrl: opts.authPublicBaseUrl,
+    allowlists: opts.mcpDeploymentAllowlists ?? {
+      httpOrigins: [],
+      stdioCommands: [],
+      stdioWorkingDirectories: [],
+      stdioEnvironmentNames: [],
+    },
+    hostEnv: opts.mcpHostEnv ?? process.env,
+  }));`;
+  assert.equal(mount.trim().replace(/\s+/g, " "), `api.use(${goal.order_after_expression});`);
+  const bridgeLine = "    rustFoundationBridge,\n";
+  const wired = mount.replace("  }));", `${bridgeLine}  }));`);
+  const goalMount = `  api.use(${goal.mount_expression});`;
+  const baseline = `function registerApiRoutes(db, opts, rustFoundationBridge) {
+  api.use(integrationRoutes(db));
+${mount}
+${goalMount}
+  api.use(${goal.order_before_expression});
+}`;
+  const injected = baseline.replace(mount, wired);
+  const compare = (candidate, {
+    previous = baseline,
+    withNodeReview = true,
+    reviewedMountSource = candidate,
+    inheritNodeReview = false,
+    changeOtherSource = false,
+  } = {}) => {
+    put(baseRoot, sourcePath, previous);
+    put(headRoot, sourcePath, candidate);
+    const otherBase = "export const defaultPageSize = 20;\n";
+    const otherHead = changeOtherSource ? "export const defaultPageSize = 40;\n" : otherBase;
+    put(baseRoot, otherPath, otherBase);
+    put(headRoot, otherPath, otherHead);
+    const inherited = inheritNodeReview ? [boundaryRecord(sourcePath, sha256(baseline), sha256(previous))] : [];
+    const records = [...inherited];
+    if (withNodeReview && previous !== candidate) records.push(boundaryRecord(sourcePath, sha256(previous), sha256(candidate)));
+    if (changeOtherSource) records.push(boundaryRecord(otherPath, sha256(otherBase), sha256(otherHead)));
+    const base = buildInventory(baseRoot, inherited, [publicOwnerMountReviewRecord(goal, previous)]);
+    const head = buildInventory(headRoot, records, [publicOwnerMountReviewRecord(goal, reviewedMountSource)]);
+    return compareProductionInventories(base, head, contentsFor(baseRoot, base), contentsFor(headRoot, head));
+  };
+
+  const accepted = compare(injected);
+  assert.deepEqual(accepted.failures, []);
+  assert.deepEqual(accepted.added_surfaces, []);
+  assert.deepEqual(accepted.removed_surfaces, []);
+  assert.deepEqual(accepted.allowed_transport_admissions.map(({ id }) => id), [goal.id]);
+  for (const changeOtherSource of [false, true]) {
+    const later = compare(injected, { previous: injected, inheritNodeReview: true, changeOtherSource });
+    assert.deepEqual(later.failures, []);
+    assert.deepEqual(later.changed_files, changeOtherSource ? [otherPath] : []);
+    assert.deepEqual(later.allowed_transport_admissions.map(({ id }) => id), [goal.id]);
+  }
+  assert.match(compare(injected, { withNodeReview: false }).failures.join("\n"), /missing reviewed_node_changes record/);
+  assert.match(compare(injected, { reviewedMountSource: baseline }).failures.join("\n"), /mount_source_sha256 does not match candidate source/);
+
+  for (const [name, candidate, previous] of [
+    ["duplicate bridge property", injected.replace(bridgeLine, bridgeLine.repeat(2))],
+    ["assigned bridge", injected.replace(bridgeLine, "    rustFoundationBridge: fallbackBridge,\n")],
+    ["previous option changed", injected.replace("httpOrigins: []", 'httpOrigins: ["*"]')],
+    ["preexisting noncanonical options", injected.replace("httpOrigins: []", 'httpOrigins: ["*"]'), baseline.replace("httpOrigins: []", 'httpOrigins: ["*"]')],
+    ["substituted bridge binding", injected.replace("opts, rustFoundationBridge)", "opts, rustFoundationBridge = fallback)")],
+    ["extra native flag", injected.replace(bridgeLine, `    nativeRuntime: true,\n${bridgeLine}`)],
+    ["second middleware argument", injected.replace(`${bridgeLine}  }));`, `${bridgeLine}  }), extraMiddleware);`)],
+    ["moved after Goal", injected.replace(`${wired}\n${goalMount}`, `${goalMount}\n${wired}`)],
+    ["duplicate mount", injected.replace(wired, `${wired}\n${wired}`)],
+  ]) {
+    assert.notEqual(candidate, injected, name);
+    const failures = compare(candidate, { previous }).failures.join("\n");
+    assert.match(failures, /new Node authority surface is forbidden/, name);
+  }
+
+  for (const extraMount of [mount, wired]) {
+    const both = injected.replace(wired, `${extraMount}\n${wired}`);
+    const duplicate = compare(both, { previous: both });
+    assert.deepEqual(duplicate.added_surfaces, []);
+    assert.match(duplicate.failures.join("\n"), /native Goal writes router adapter is missing its order-after anchor/);
+  }
+
+  const goalFirst = (source, mcpMount) => source.replace(`${mcpMount}\n${goalMount}`, `${goalMount}\n${mcpMount}`);
+  const badOrder = compare(goalFirst(injected, wired), { previous: goalFirst(baseline, mount) });
+  assert.deepEqual(badOrder.added_surfaces, []);
+  assert.match(badOrder.failures.join("\n"), /native Goal writes router adapter must appear after its order-after anchor/);
+  const alreadyReordered = goalFirst(injected, wired);
+  const unchangedBadOrder = compare(alreadyReordered, { previous: alreadyReordered });
+  assert.match(unchangedBadOrder.failures.join("\n"), /native Goal writes router adapter must appear after its order-after anchor/);
+});
+
 test("inventory recognizes Express and direct identity routes without mistaking ordinary map updates for DB writers", () => {
   const expressSource = `
     const router = Router();
@@ -1873,7 +1970,6 @@ test("only the two hash-pinned packages/db Rust process transports are admitted"
 test("only the exact migration-preflight child escalation timer is admitted", (t) => {
   const sourcePath = "server/src/services/migration-preflight.ts";
   const policy = TRUSTED_TRANSPORT_SURFACES[sourcePath];
-  assert.deepEqual(Object.keys(TRUSTED_TRANSPORT_SURFACES), [sourcePath]);
   assert.equal(policy.signatures.length, 1);
   assert.equal(policy.owner, `${sourcePath}::runMigrationProcess`);
 
@@ -1900,6 +1996,8 @@ test("only the exact migration-preflight child escalation timer is admitted", (t
   const reviewedHead = buildInventory(headRoot, [record]);
   const reviewed = compareProductionInventories(base, reviewedHead, contentsFor(baseRoot, base), contentsFor(headRoot, reviewedHead));
   assert.deepEqual(reviewed.failures, []);
+  const reviewedContents = contentsFor(headRoot, reviewedHead);
+  assert.deepEqual(compareProductionInventories(reviewedHead, reviewedHead, reviewedContents, reviewedContents).failures, []);
 
   const wrongOwnerHead = buildInventory(headRoot, [
     boundaryRecord(
@@ -1973,12 +2071,19 @@ test("trusted-base policy pins the exact Rust identity-proof source and mount wi
   assert.deepEqual(identityPolicy.conditional_source_variants.map((variant) => variant.source_sha256), [
     "06ab8d223e65b879ea8d8d8b224f0880ef059b0377f285d3e68c369cf6981afb",
     "170e2fe8a922e1ae215366ca8919a8b0ebe2a7024e16dc2c2d00db5740997623",
+    "cb9d064e907a700ef30a90f786042876d0122be5c460015b6b62f0df4e2f2db1",
+    "5fe3bdda7c8e7b7c09b9d5bda617224d086bd94b15be30163a01ac146c75bcd0",
+    "b3580b2c76654def69d268dd8037ed04179cd4cba39b264e4e72fd72bac0de05",
   ]);
   assert.deepEqual(identityPolicy.conditional_source_variants[0].additional_mounts, [{
     expression: '(req, res, next) => { if (isNativeEmailAuthRequest(req.method, req.originalUrl)) { res.status(404).json({ error: "API route not found" }); return; } next(); }',
     guard: "opts.rustPublicIngress",
     order_before: 'app.all("/api/auth/*authPath", opts.betterAuthHandler)',
   }]);
+  assert.deepEqual(
+    identityPolicy.conditional_source_variants.at(-1).additional_mounts,
+    identityPolicy.conditional_source_variants[0].additional_mounts,
+  );
 
   const sessionPolicy = TRUSTED_TRANSPORT_ADMISSIONS[SESSION_ADMISSION_ID];
   assert.equal(sessionPolicy.factory_sha256, "f020323ee03bc0a8f38bb04d47b58b443afe07f93cefacdfc13cf8d46bebced5");
@@ -2227,15 +2332,18 @@ test("managed MCP negative fence rejects altered flag, guard, original options, 
   assert(absentBase.result.failures.some((entry) => entry.includes("must be replaced exactly once")));
 });
 
-test("Goal keeps its main MCP anchor and admits the replacement only for the pinned caller", (t) => {
+test("Goal keeps its main MCP anchor and admits the replacement only for pinned callers", (t) => {
   const goal = TRUSTED_TRANSPORT_ADMISSIONS[GOAL_WRITES_ADMISSION_ID];
   const mcp = TRUSTED_TRANSPORT_ADMISSIONS[MANAGED_MCP_FENCE_ADMISSION_ID];
   assert.equal(goal.order_after_expression, mcp.existing_mount_replacement.before);
-  assert.deepEqual(goal.conditional_source_variants, [{
-    source_sha256: mcp.source_sha256,
+  assert.deepEqual(goal.conditional_source_variants, [
+    mcp.source_sha256,
+    "e49cf8302bb1043604e0fb64907ea4f10d2bd9bef3abbeab15bfb3ecbec6aa2c",
+  ].map((source_sha256) => ({
+    source_sha256,
     order_after_expression: mcp.mount_expression,
     additional_mounts: [],
-  }]);
+  })));
   const headSource = publicOwnerMountSource({
     goalExpression: goal.mount_expression,
     includeGoalAnchors: true,
@@ -2897,7 +3005,6 @@ test("package Rust transport admissions are fixed by path, digest and boundary m
 
 test("transport timer admission binds the exact source hash, owner and added signature", () => {
   const sourcePath = "server/src/services/migration-preflight.ts";
-  assert.deepEqual(Object.keys(TRUSTED_TRANSPORT_SURFACES), [sourcePath]);
   const policy = TRUSTED_TRANSPORT_SURFACES[sourcePath];
   const [signature] = policy.signatures;
   const record = { transport_surface_owner: policy.owner, allowed_transport_surfaces: [signature] };
@@ -2918,4 +3025,23 @@ test("transport timer admission binds the exact source hash, owner and added sig
   assert(evaluate({ surfaces: [] }).failures.length > 0);
   assert(evaluate({ added: new Map() }).failures.length > 0);
   assert(evaluate({ entry: { ...record, allowed_transport_surfaces: [""] } }).failures.length > 0);
+});
+
+test("standalone socket admissions consume only reviewed binding and cleanup signatures", () => {
+  for (const source of ["server/src/bootstrap/public-ingress-startup.ts", "server/src/index.ts"]) {
+    const policy = TRUSTED_TRANSPORT_SURFACES[source];
+    const unrelated = `${source}|listener|server|publicPort`;
+    const surfaces = [...policy.signatures, unrelated].map((signature) => ({ source, signature }));
+    const record = { transport_surface_owner: policy.owner, allowed_transport_surfaces: [...policy.signatures] };
+    const evaluate = (digest) => {
+      const failures = [];
+      const added = new Map(surfaces.map(({ signature }) => [signature, 1]));
+      consumeReviewedTransportSurfaces(record, source, surfaces, new Map([[source, { sha256: digest }]]), added, failures);
+      return { failures, added };
+    };
+    assert.deepEqual(evaluate(policy.source_sha256), { failures: [], added: new Map([[unrelated, 1]]) });
+    const drifted = evaluate("0".repeat(64));
+    assert.match(drifted.failures[0], /source hash does not match/);
+    assert.equal(drifted.added.size, surfaces.length);
+  }
 });

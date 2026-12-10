@@ -1,4 +1,4 @@
-import { resolveRudderNativeTarget } from "@rudderhq/shared";
+import { resolveRudderNativeTarget, type DeploymentMode } from "@rudderhq/shared";
 import type { Request } from "express";
 import { spawn, type ChildProcessByStdio } from "node:child_process";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
@@ -6,7 +6,7 @@ import { accessSync, existsSync, constants as fsConstants, statSync } from "node
 import { homedir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { createInterface } from "node:readline";
-import type { Readable } from "node:stream";
+import type { Readable, Writable } from "node:stream";
 import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { resolveRustAgentInstructionsHost, type RustAgentCreateCommand } from "./agent-create-bridge.js";
@@ -73,6 +73,7 @@ export type RustActivityCreateCredential =
   | { kind: "localImplicit" };
 
 export interface RustFoundationBridge {
+  browserLiveness?(actor: RustFoundationActor, deploymentMode: DeploymentMode): Promise<RustFoundationResponse>;
   runtimeBinding?(actor: RustFoundationActor, orgId: string, input: RuntimeBindingInput): Promise<RustFoundationResponse>;
   nativeChatTranscript?(actor: RustFoundationActor, orgId: string, input: NativeChatTranscriptInput): Promise<RustFoundationResponse>;
   nativeChatMessages?(actor: RustFoundationActor, orgId: string, input: NativeChatMessageReaderInput): Promise<RustFoundationResponse>;
@@ -201,10 +202,11 @@ type StartupReceipt = {
   publicListener?: unknown;
   productWriteAuthority?: unknown;
   privateMutationAuthorities?: unknown;
+  readOnlyAuthorities?: unknown;
   publicIngress?: { boundAddr?: unknown; publicListener?: unknown; localAccountLifecycle?: { authority?: unknown; protocolVersion?: unknown; routes?: unknown } };
 };
 
-type RustFoundationChild = ChildProcessByStdio<null, Readable, Readable>;
+type RustFoundationChild = ChildProcessByStdio<Writable, Readable, Readable>;
 type BridgeLifecycleState = "idle" | "starting" | "ready" | "closing";
 
 const ACTOR_ENVELOPE_ACTION = "organization.members.directory.read";
@@ -467,7 +469,7 @@ export function createRustFoundationBridge(options: RustFoundationBridgeOptions)
       }
 
       lastStderr = "";
-      const processHandle = spawn(binary, [], {
+      const processHandle = spawn(binary, ["--exit-with-launcher"], {
         cwd: resolve(dirname(fileURLToPath(import.meta.url)), "../../.."),
         env: createFoundationChildEnvironment({
           databaseUrl: options.databaseUrl,
@@ -478,7 +480,7 @@ export function createRustFoundationBridge(options: RustFoundationBridgeOptions)
             ? resolve(process.env.RUDDER_SECRETS_MASTER_KEY_FILE.trim())
             : resolve(process.cwd(), "data/secrets/master.key"),
         }),
-        stdio: ["ignore", "pipe", "pipe"],
+        stdio: ["pipe", "pipe", "pipe"],
       });
       spawned = processHandle as RustFoundationChild;
       child = spawned;
@@ -545,6 +547,9 @@ export function createRustFoundationBridge(options: RustFoundationBridgeOptions)
       }
       if (!Array.isArray(receipt.privateMutationAuthorities) || !receipt.privateMutationAuthorities.includes("activity_create")) {
         throw new RustFoundationBridgeError("startup_failed", "Rust Activity write authority was not confirmed");
+      }
+      if (!Array.isArray(receipt.readOnlyAuthorities) || !receipt.readOnlyAuthorities.includes("browser_liveness")) {
+        throw new RustFoundationBridgeError("startup_failed", "Rust Browser liveness authority was not confirmed");
       }
       baseUrl = `http://${boundAddr}`;
       if (options.publicIngress) {
@@ -741,6 +746,31 @@ export function createRustFoundationBridge(options: RustFoundationBridgeOptions)
       throw new RustFoundationBridgeError("not_ready", "Rust public ingress did not become ready");
     },
     start: ensureStarted,
+    async browserLiveness(actor, deploymentMode) {
+      await ensureStarted();
+      if (!baseUrl) throw new RustFoundationBridgeError("request_failed", "Rust foundation bridge is not running");
+      const path = "/internal/browser/liveness";
+      const method = "POST";
+      const requestId = randomUUID();
+      let credential: { kind: "agentJwt"; orgId: string; runId: string | null; adapterType: string | null; expiresAt: number }
+        | { kind: "agentKey" | "other" } = { kind: "other" };
+      if (actor.type === "agent" && actor.orgId && actor.agentId) {
+        if (actor.source === "agent_key") credential = { kind: "agentKey" };
+        if (actor.source === "agent_jwt" && actor.credentialExpiresAt !== undefined) {
+          credential = { kind: "agentJwt", orgId: actor.orgId, runId: actor.runId ?? null,
+            adapterType: actor.adapterType ?? null, expiresAt: actor.credentialExpiresAt };
+        }
+      }
+      const body = Buffer.from(JSON.stringify({ deploymentMode, credential }), "utf8");
+      const envelope = createRustActorEnvelope({ actor, organizationId: "browser-liveness", method, path,
+        action: "browser.liveness", body, secret: actorEnvelopeKey, requestId, allowAnonymous: true });
+      const response = await fetch(`${baseUrl}${path}`, {
+        method, body: body as unknown as BodyInit, signal: AbortSignal.timeout(requestTimeoutMs),
+        headers: { "content-type": "application/json", "x-rudder-actor-envelope": JSON.stringify(envelope), "x-rudder-request-id": requestId },
+      });
+      return { status: response.status, contentType: response.headers.get("content-type") ?? "application/json",
+        body: Buffer.from(await response.arrayBuffer()) };
+    },
     async runtimeBinding(actor, orgId, input) {
       await ensureStarted();
       if (!baseUrl) throw new RustFoundationBridgeError("request_failed", "Rust foundation bridge is not running");
