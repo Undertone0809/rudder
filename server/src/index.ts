@@ -21,7 +21,7 @@ import {
 import { and, eq, gt, isNull } from "drizzle-orm";
 import { createHash, randomBytes } from "node:crypto";
 import { existsSync } from "node:fs";
-import { createServer } from "node:http";
+import { createServer, type RequestListener } from "node:http";
 import { homedir } from "node:os";
 import { delimiter, dirname, resolve } from "node:path";
 import { stdin, stdout } from "node:process";
@@ -35,8 +35,8 @@ import {
   type LocalAccountAuthOptions,
 } from "./bootstrap/auth-runtime.js";
 import { selectAvailablePort } from "./bootstrap/port-selection.js";
-import { assertPublicIngressExposure, preparePublicIngressStartup } from "./bootstrap/public-ingress-startup.js";
-import { loadConfig, type Config } from "./config.js";
+import { bindPrivateNodeListener, preparePublicIngressStartup, resolvePublicIngressBindHost } from "./bootstrap/public-ingress-startup.js";
+import { loadConfig, resolveRustPublicIngressMode, type Config } from "./config.js";
 import { runScheduledDatabaseBackupOnce } from "./database-backup-scheduler.js";
 import {
   reconcileOrganizationStorageRoots,
@@ -47,6 +47,7 @@ import {
 } from "./home-paths.js";
 import {
   gracefullyStopRuntime,
+  hasRustPublicIngress,
   probeLocalRuntime,
   removeLocalRuntimeDescriptorIfOwned,
   resolveEffectiveLocalEnvName,
@@ -287,23 +288,24 @@ export async function startManagedLocalServer(
         expectedVersion: serverVersion,
       });
 
+      if (probe.kind === "unusable" && probe.reason === "rust_readiness_unverified") {
+        throw new Error(`Local instance '${instanceId}' is still running but its readiness could not be verified. Wait for it to recover or stop it before starting Rudder again.`);
+      }
+
       if (probe.kind === "healthy") {
         const runtimeOwnerKind = probe.health.runtimeOwnerKind ?? probe.descriptor.ownerKind;
         const shouldTakeOverForOwner = preferredOwner && runtimeOwnerKind !== options.ownerKind;
         const shouldTakeOverForVersion = !probe.versionMatches && takeoverOnVersionMismatch;
-        let shouldTakeOverForNativeIngress = false;
-        if (process.env.RUDDER_RUST_PUBLIC_INGRESS_MODE?.trim() === "required") {
-          try {
-            const response = await fetch(new URL("/api/native-chat/capabilities", probe.descriptor.apiUrl), {
-              signal: AbortSignal.timeout(2_000), redirect: "error",
-            });
-            const capabilities = response.ok ? await response.json() as Record<string, unknown> : null;
-            shouldTakeOverForNativeIngress = capabilities?.executionAuthority !== "native_rust" || capabilities?.firstSend !== true;
-          } catch {
-            shouldTakeOverForNativeIngress = true;
-          }
-          if (shouldTakeOverForNativeIngress && !shouldTakeOverForOwner && !shouldTakeOverForVersion) {
-            throw new Error("The existing local runtime does not provide Rust Native Chat. Stop that runtime, then reopen Desktop to enable native conversations.");
+        if (!shouldTakeOverForOwner && !shouldTakeOverForVersion && resolveRustPublicIngressMode() === "required"
+          && (options.ownerKind === "desktop" || !probe.descriptor.rustReadinessId)) {
+          const requireNativeChat = options.ownerKind === "desktop";
+          const hasRequiredIngress = requireNativeChat
+            ? await hasNativeChatIngress(probe.descriptor.apiUrl)
+            : await hasRustPublicIngress(probe.descriptor.apiUrl);
+          if (!hasRequiredIngress) {
+            throw new Error(requireNativeChat
+              ? "The existing local runtime does not provide Rust Native Chat. Stop that runtime, then reopen Desktop to enable native conversations."
+              : "The existing local runtime does not provide Rust public ingress. Stop that runtime before starting Rudder with the new default.");
           }
         }
         if (shouldTakeOverForOwner || shouldTakeOverForVersion) {
@@ -378,6 +380,18 @@ export async function startManagedLocalServer(
   );
 }
 
+async function hasNativeChatIngress(apiUrl: string): Promise<boolean> {
+  try {
+    const response = await fetch(new URL("/api/native-chat/capabilities", apiUrl), {
+      signal: AbortSignal.timeout(2_000), redirect: "error",
+    });
+    const receipt = response.ok ? await response.json() as Record<string, unknown> : null;
+    return receipt?.executionAuthority === "native_rust" && receipt?.firstSend === true;
+  } catch {
+    return false;
+  }
+}
+
 export async function startServer(options: StartServerOptions = {}): Promise<StartedServer> {
   const supervisor = new RuntimeSupervisor({
     onDisposeError: ({ name, error }) => {
@@ -419,7 +433,7 @@ async function startServerRuntime(
     process.env.RUDDER_RUNTIME_OWNER_KIND = runtimeOwnerKind;
   }
   const config = mergeRuntimeConfig(loadConfig(), options.runtimeOverrides);
-  assertPublicIngressExposure(config, Boolean(options.localAccountAuth), runtimeOwnerKind);
+  const publicBindHost = await resolvePublicIngressBindHost(config, Boolean(options.localAccountAuth), runtimeOwnerKind);
   if (process.env.RUDDER_SECRETS_PROVIDER === undefined) {
     process.env.RUDDER_SECRETS_PROVIDER = config.secretsProvider;
   }
@@ -839,7 +853,26 @@ async function startServerRuntime(
     ensureLocalTrustedBoardPrincipal: () => ensureLocalTrustedBoardPrincipal(db as any),
   });
   
-  const listenPort = await selectAvailablePort(config.port, config.host);
+  const listenPort = await selectAvailablePort(config.port, publicBindHost);
+  const starting: RequestListener = (_request, response) => {
+    response.writeHead(503, { Connection: "close" }).end();
+  };
+  const server = createServer(starting);
+  const beginHttpClose = createHttpServerShutdown(server, {
+    onCloseError: (err) => {
+      logger.warn({ err }, "HTTP server close reported an error during shutdown");
+    },
+    onForceClose: () => {
+      logger.warn("HTTP server graceful shutdown timed out; closing active connections");
+    },
+  });
+  let privateNodePort = listenPort;
+  if (config.rustPublicIngressMode === "required") {
+    // Arm rollback before the app and Rust ingress start. Normal shutdown
+    // drains this same socket before disposing the app and database.
+    supervisor.own("private-node-listener-startup", beginHttpClose);
+    privateNodePort = await bindPrivateNodeListener(server, listenPort, config.port);
+  }
   const nativeChatOrigin = config.authPublicBaseUrl && (browserSessionAuth || options.localAccountAuth)
     ? new URL(config.authPublicBaseUrl).origin
     : `http://${config.host === "0.0.0.0" || config.host === "::" ? "localhost" : config.host.includes(":") ? `[${config.host}]` : config.host}:${listenPort}`;
@@ -865,6 +898,7 @@ async function startServerRuntime(
   const ingress = await preparePublicIngressStartup(
     config,
     listenPort,
+    privateNodePort,
     options.localAccountAuth,
     runtimeOwnerKind,
     options.localAccountAuth
@@ -878,6 +912,7 @@ async function startServerRuntime(
       : undefined,
     nativeChatHost,
     browserSessionAuth,
+    publicBindHost,
   );
   const uiMode = config.uiDevMiddleware ? "vite-dev" : config.serveUi ? "static" : "none";
   const storageService = createStorageServiceFromConfig(config);
@@ -912,15 +947,6 @@ async function startServerRuntime(
     },
   });
   ownRudderAppAndOutbox(supervisor, db as any, appHandle);
-  const server = createServer(appHandle.app as unknown as Parameters<typeof createServer>[0]);
-  const beginHttpClose = createHttpServerShutdown(server, {
-    onCloseError: (err) => {
-      logger.warn({ err }, "HTTP server close reported an error during shutdown");
-    },
-    onForceClose: () => {
-      logger.warn("HTTP server graceful shutdown timed out; closing active connections");
-    },
-  });
   supervisor.own("http-server-drain", beginHttpClose);
   
   if (listenPort !== config.port) {
@@ -1238,6 +1264,7 @@ async function startServerRuntime(
   
   options.onEvent?.({ stage: "listening", message: "Starting local HTTP server" });
   startupSignal.throwIfAborted();
+  server.off("request", starting).on("request", appHandle.app);
   await new Promise<void>((resolveListen, rejectListen) => {
     const onError = (err: Error) => {
       server.off("error", onError);
@@ -1245,7 +1272,10 @@ async function startServerRuntime(
     };
 
     server.once("error", onError);
-    server.listen(ingress.nodeListenPort, ingress.nodeListenHost, ingress.onListening(appHandle, rejectListen, () => {
+    const onListening = ingress.onListening(appHandle, (error) => {
+      server.off("error", onError);
+      rejectListen(error);
+    }, () => {
       server.off("error", onError);
       logger.info(`Server listening on ${config.host}:${listenPort}`);
       const shouldOpenOnListen = options.openOnListen ?? process.env.RUDDER_OPEN_ON_LISTEN === "true";
@@ -1298,7 +1328,9 @@ async function startServerRuntime(
       }
 
       resolveListen();
-    }));
+    });
+    if (server.listening) void onListening();
+    else server.listen(ingress.nodeListenPort, ingress.nodeListenHost, onListening);
   });
   supervisor.own("http-ingress", () => {
     void beginHttpClose();
@@ -1320,6 +1352,9 @@ async function startServerRuntime(
       version: serverVersion,
       ownerKind: runtimeOwnerKind,
       startedAt: new Date().toISOString(),
+      ...(ingress.appOptions.rustPublicIngress?.runtimeReadinessId
+        ? { rustReadinessId: ingress.appOptions.rustPublicIngress.runtimeReadinessId }
+        : {}),
       ...(descriptorPostgresBinDir
         ? {
             postgresBinDir: descriptorPostgresBinDir,
