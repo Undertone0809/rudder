@@ -54,15 +54,14 @@ describe("explicit public ingress startup", () => {
   });
 
   it("passes scheduler settings only when starting a native execution host", async () => {
-    vi.mocked(selectAvailablePort).mockResolvedValue(3101);
     const settings = config({
       heartbeatSchedulerEnabled: false, heartbeatSchedulerIntervalMs: 15_000,
     });
-    const identityOnly = await preparePublicIngressStartup(settings, 3100);
+    const identityOnly = await preparePublicIngressStartup(settings, 3100, 43101);
     expect(identityOnly.appOptions.rustPublicIngress?.identityAuth).toBeDefined();
     expect(identityOnly.appOptions.rustPublicIngress?.scheduler).toBeUndefined();
 
-    const withExecutionHost = await preparePublicIngressStartup(settings, 3100, undefined, undefined, undefined, {
+    const withExecutionHost = await preparePublicIngressStartup(settings, 3100, 43101, undefined, undefined, undefined, {
       instanceId: "launcher-test", instanceRoot: "/tmp/rudder-test/instance", workspaceHome: "/tmp/rudder-test/workspaces",
       operatorHome: "/tmp/rudder-test", executableSearchPath: "", friendlyWorkspaceHome: false,
       deploymentMode: "local_trusted", deploymentExposure: "private", authRequirement: "optional",
