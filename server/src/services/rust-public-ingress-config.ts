@@ -121,6 +121,7 @@ export type RustPublicIngressOptions = {
   listenAddr: string;
   nodeUpstream: string;
   authorizationKey: string;
+  runtimeReadinessId?: string;
   /** Runtime mode used by Rust-owned Agent capability projection. */
   deploymentMode?: "local_trusted" | "authenticated";
   /** Effective Express private-host gate, copied to direct Rust public handlers. */
@@ -319,6 +320,9 @@ export function createFoundationChildEnvironment(input: {
       RUDDER_NATIVE_PUBLIC_LISTEN: input.publicIngress.listenAddr,
       RUDDER_NATIVE_NODE_UPSTREAM: input.publicIngress.nodeUpstream,
       RUDDER_NATIVE_INGRESS_AUTH_KEY: input.publicIngress.authorizationKey,
+      ...(input.publicIngress.runtimeReadinessId
+        ? { RUDDER_NATIVE_INGRESS_RUNTIME_READINESS_ID: input.publicIngress.runtimeReadinessId }
+        : {}),
       RUDDER_NATIVE_DEPLOYMENT_MODE: input.publicIngress.deploymentMode ?? "authenticated",
       ...(input.publicIngress.privateHostGate
         ? { RUDDER_NATIVE_PRIVATE_HOST_GATE: JSON.stringify(input.publicIngress.privateHostGate) }
