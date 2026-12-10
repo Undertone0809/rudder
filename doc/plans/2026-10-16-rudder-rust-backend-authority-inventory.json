@@ -58400,14 +58400,14 @@
       "path": "server/src/services/rust-foundation-bridge.ts",
       "change_kind": "modified_node_compatibility",
       "node_role": "transport_adapter",
-      "base_sha256": "601b69ddad5658c648bd6a082e69bf37b75b56af5da1306ab3ad0e557225f01b",
-      "head_sha256": "34cc0c548033c27a17d173238115ca8839e8b0c0dbfd8d1a02d04813e5f6fe96",
+      "base_sha256": "476fca0cc14dfb1f4369d5e2ea854af395a5387a54ec477bed159e400984d2da",
+      "head_sha256": "a6b4cd3e51d761274d15076e5a96468d4e8d35301c786cd6d99309ae93f5f907",
       "rust_authority": "native/crates/server-foundation/src/public_ingress.rs owns health responses and startup health authority; the existing Rust Activity writer stays authoritative.",
       "compatibility_boundary": "Require the public Rust health protocol receipt and preserve the mandatory Activity and Browser liveness receipts.",
       "retirement_criterion": "Remove this receipt wiring when the Rust runtime owns bootstrap.",
       "reviewer": "/root/stack_policy_review",
       "review_status": "reviewed",
-      "review_reference": "Independent Health source stage accept, then type-only receipt extraction from ca998ba5 reviewed at patch SHA-256 f2fe3d8e531f321569cb70f309a1a067bea42f6fa2a19b4f5e55452fab22f1f6."
+      "review_reference": "PR #416 independent composition stage accept, receipt SHA-256 1ac5026d4b0e22115301b488bd69fbebe8c2589603c31a920e17dc36f0b2b838."
     },
     {
       "path": "server/src/services/rust-public-ingress-config.ts",
@@ -58418,10 +58418,10 @@
       "compatibility_boundary": "Child startup metadata only. Live settings, bootstrap state and public health remain in Rust.",
       "retirement_criterion": "Remove this environment handoff when the Node-to-Rust launcher retires.",
       "reviewer": "/root/stack_policy_review",
-      "review_reference": "Independent Health source stage accept, then type-only receipt extraction from ca998ba5 reviewed at patch SHA-256 f2fe3d8e531f321569cb70f309a1a067bea42f6fa2a19b4f5e55452fab22f1f6.",
+      "review_reference": "PR #416 independent composition stage accept, receipt SHA-256 1ac5026d4b0e22115301b488bd69fbebe8c2589603c31a920e17dc36f0b2b838.",
       "review_status": "reviewed",
-      "base_sha256": "658d76395d407680a0650c249298392505136e6d0b0f4523744b759eb4f152a3",
-      "head_sha256": "3490f26bcebe0f2b73c1891fb1d202bfade4625ae0389254657e444e33a68650"
+      "base_sha256": "d2f690d4d841826b233978c373ea22a6adb083906df81a478a426ba5096d8167",
+      "head_sha256": "c492bb671755224a78acf8d570cc0a6e50275f31a91f53d5638194d18aaafe22"
     }
   ],
   "reviewed_legacy_fence_changes": [],
