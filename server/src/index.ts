@@ -1,4 +1,5 @@
 /// <reference path="./types/express.d.ts" />
+import { configureBundledNativeProcessHost } from "@rudderhq/agent-runtime-utils/native-process-runner";
 import {
   authUsers,
   createDb,
@@ -26,7 +27,7 @@ import { homedir } from "node:os";
 import { delimiter, dirname, resolve } from "node:path";
 import { stdin, stdout } from "node:process";
 import { createInterface } from "node:readline/promises";
-import { pathToFileURL } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { createRudderApp, createRudderAppStartupOptions, ownRudderAppAndOutbox } from "./app.js";
 import { shouldStartAutomaticBackupSchedulers } from "./backup-scheduler-policy.js";
 import { getBoardClaimWarningUrl } from "./board-claim.js";
@@ -433,6 +434,10 @@ async function startServerRuntime(
     process.env.RUDDER_RUNTIME_OWNER_KIND = runtimeOwnerKind;
   }
   const config = mergeRuntimeConfig(loadConfig(), options.runtimeOverrides);
+  if (runtimeOwnerKind !== "desktop") {
+    // Adapters may load their own copy of the runtime utilities.
+    configureBundledNativeProcessHost(fileURLToPath(new URL("../resources/", import.meta.url)));
+  }
   const publicBindHost = await resolvePublicIngressBindHost(config, Boolean(options.localAccountAuth), runtimeOwnerKind);
   if (process.env.RUDDER_SECRETS_PROVIDER === undefined) {
     process.env.RUDDER_SECRETS_PROVIDER = config.secretsProvider;
