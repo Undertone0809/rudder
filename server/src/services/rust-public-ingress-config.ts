@@ -1,7 +1,49 @@
+import { resolveRudderNativeTarget } from "@rudderhq/shared";
+import { accessSync, existsSync, constants as fsConstants, statSync } from "node:fs";
 import { homedir, hostname, userInfo } from "node:os";
-import { dirname, resolve } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { LocalAccountAuthOptions } from "../bootstrap/auth-runtime.js";
+
+function candidateBinaryPaths(configured: string | undefined, moduleUrl: string) {
+  const explicit = configured?.trim();
+  if (explicit) return [explicit];
+
+  const moduleDirectory = dirname(fileURLToPath(moduleUrl));
+  const repositoryRoot = resolve(moduleDirectory, "../../..");
+  const serverPackageRoot = resolve(moduleDirectory, "../..");
+  const isSourceRuntime = basename(moduleDirectory) === "services"
+    && basename(dirname(moduleDirectory)) === "src";
+  const binaryName = process.platform === "win32"
+    ? "rudder-server-foundation.exe"
+    : "rudder-server-foundation";
+  const candidates: string[] = [];
+  const target = resolveRudderNativeTarget();
+  if (target) {
+    candidates.push(join(serverPackageRoot, "resources", "native", target, binaryName));
+  }
+  // Only source modules can fall back to repository build outputs.
+  if (isSourceRuntime) {
+    candidates.push(
+      join(repositoryRoot, "native", "target", "debug", binaryName),
+      join(repositoryRoot, "native", "target", "release", binaryName),
+    );
+  }
+  return candidates;
+}
+
+export function resolveRustFoundationBinaryPath(configured: string | undefined, moduleUrl: string): string | null {
+  const candidate = candidateBinaryPaths(configured, moduleUrl).find((value) => {
+    try {
+      if (!existsSync(value) || !statSync(value).isFile()) return false;
+      accessSync(value, process.platform === "win32" ? fsConstants.F_OK : fsConstants.X_OK);
+      return true;
+    } catch {
+      return false;
+    }
+  });
+  return candidate ?? null;
+}
 
 export type RustBrowserSessionAuth = Readonly<{
   issuer: "local_account";

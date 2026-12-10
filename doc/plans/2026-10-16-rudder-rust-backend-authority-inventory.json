@@ -6945,14 +6945,14 @@
     },
     {
       "path": "server/src/services/rust-foundation-bridge.ts",
-      "sha256": "6f5ed9846be414c9c89b86ddcf52f6cd3bf42fdda5d3ddab911b2f6c726a2bcc",
+      "sha256": "f70c1efea8c92a873462957b3e263a984433b830840cb3ca9e66d23675513599",
       "families": [
         "server_lifecycle_and_workers"
       ]
     },
     {
       "path": "server/src/services/rust-public-ingress-config.ts",
-      "sha256": "e5178244f8cd41434ede44e1fc4c8d54bf96d8525bb5c5226f6c1f7b19e84536",
+      "sha256": "76d6447a6adbc981288fc33b8bd0e445da6f9a94334f1b173eebde80f7ee6f29",
       "families": [
         "server_lifecycle_and_workers"
       ]
@@ -56321,7 +56321,7 @@
       "type": "worker_schedule_candidate",
       "family": "server_lifecycle_and_workers",
       "source": "server/src/services/rust-foundation-bridge.ts",
-      "line": 409,
+      "line": 368,
       "signature": "server/src/services/rust-foundation-bridge.ts|worker-schedule-candidate|setTimeout|() => finish(false)",
       "receiver": null,
       "method": "setTimeout",
@@ -56331,7 +56331,7 @@
       "type": "worker_schedule_candidate",
       "family": "server_lifecycle_and_workers",
       "source": "server/src/services/rust-foundation-bridge.ts",
-      "line": 1281,
+      "line": 1243,
       "signature": "server/src/services/rust-foundation-bridge.ts|worker-schedule-candidate|setTimeout|() => headerDeadline.abort()",
       "receiver": null,
       "method": "setTimeout",
