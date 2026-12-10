@@ -5845,7 +5845,7 @@
     },
     {
       "path": "server/src/services/cron.ts",
-      "sha256": "0ec50088227554bbd0a1ef2ffafc80de4aa686df7294b0f468cd2d1c2ae1b0f8",
+      "sha256": "cfea4d9cf116b99b7e9425d08381653b150dd8462cfc297849b827f28ec7f3a0",
       "families": [
         "server_lifecycle_and_workers"
       ]
@@ -6952,7 +6952,7 @@
     },
     {
       "path": "server/src/services/rust-public-ingress-config.ts",
-      "sha256": "d2f690d4d841826b233978c373ea22a6adb083906df81a478a426ba5096d8167",
+      "sha256": "547d19de7dce0fe19319ef2a16d361f83d63d1abb11348e5f35fdd444c1a8b90",
       "families": [
         "server_lifecycle_and_workers"
       ]
@@ -58401,17 +58401,31 @@
       "review_status": "reviewed"
     },
     {
+      "path": "server/src/services/cron.ts",
+      "base_sha256": "0ec50088227554bbd0a1ef2ffafc80de4aa686df7294b0f468cd2d1c2ae1b0f8",
+      "head_sha256": "cfea4d9cf116b99b7e9425d08381653b150dd8462cfc297849b827f28ec7f3a0",
+      "change_kind": "modified_node_compatibility",
+      "node_role": "compatibility_adapter",
+      "rust_authority": "native/crates/d1-persistence/src/automation_management/schedule.rs governs Rust-owned schedules. Existing Node callers remain migration debt.",
+      "scope": "Delete eight stale or redundant comments in nextCronTick. JavaScript emitted without comments is identical to base.",
+      "compatibility_boundary": "Preserve the existing Node parser and scheduler semantics, including the UTC search and matching rules. No expansion of Node authority.",
+      "retirement_criterion": "Remove this helper when Rust owns the remaining legacy scheduler and cron validation call sites.",
+      "reviewer": "/root/comment_policy_review",
+      "review_reference": "Independent final handoff accept for source commit d927ade0a9d9304b09b560fb3d57b0f3df667668 against 5166ff5df, verifying identical comment-free TypeScript emit.",
+      "review_status": "reviewed"
+    },
+    {
       "path": "server/src/services/rust-public-ingress-config.ts",
-      "base_sha256": "658d76395d407680a0650c249298392505136e6d0b0f4523744b759eb4f152a3",
-      "head_sha256": "d2f690d4d841826b233978c373ea22a6adb083906df81a478a426ba5096d8167",
+      "base_sha256": "d2f690d4d841826b233978c373ea22a6adb083906df81a478a426ba5096d8167",
+      "head_sha256": "547d19de7dce0fe19319ef2a16d361f83d63d1abb11348e5f35fdd444c1a8b90",
       "change_kind": "modified_node_compatibility",
       "node_role": "transport_adapter",
       "rust_authority": "native/bins/rudder-server-foundation/src/main.rs starts Server Foundation; native/crates/server-foundation/src/public_ingress.rs owns its public ingress.",
-      "scope": "Host the existing Foundation binary path and executable checks for the launcher. The helper returns one accepted binary path or null.",
-      "compatibility_boundary": "The existing explicit path or installation target and executable checks apply in the original order. A packaged Server uses its installed native asset. Source modules can also use repository debug and release assets. Discovery receives the original bridge module URL.",
+      "scope": "Delete one redundant comment on the source-only path fallback. JavaScript emitted without comments is identical to base.",
+      "compatibility_boundary": "Preserve explicit-path handling and source-only repository fallback. A compiled runtime without a packaged binary or explicit path remains fail-closed.",
       "retirement_criterion": "Retire this adapter lookup when the Node compatibility bridge no longer launches Server Foundation.",
-      "reviewer": "/root/stack_policy_review",
-      "review_reference": "Independent Foundation binary lookup composition stage accept against protected main 368b87b9; source patch SHA-256 929f328a97b0b6d3601b641d1458ac6b4a93ee103b8b7bc733cfdfd819507817.",
+      "reviewer": "/root/comment_policy_review",
+      "review_reference": "Independent final handoff accept for source commit d927ade0a9d9304b09b560fb3d57b0f3df667668 against 5166ff5df, verifying identical comment-free TypeScript emit.",
       "review_status": "reviewed"
     }
   ],
