@@ -178,7 +178,7 @@ async fn execute(
             )
             .await
             {
-                Ok(rows) => json_response(&request, StatusCode::OK, json!(rows)),
+                Ok(rows) => HttpResponse::Ok().json(rows),
                 Err(error) => {
                     tracing::warn!(error = %error, "native organization list projection failed");
                     internal_error(&state, &request)
@@ -229,7 +229,8 @@ async fn execute(
             match read_organization(&mut tx, &organization_id, time::OffsetDateTime::now_utc())
                 .await
             {
-                Ok(Some(organization)) => json_response(&request, StatusCode::OK, organization),
+                // Actix suppresses the body on the wire for HEAD and keeps the representation length.
+                Ok(Some(organization)) => HttpResponse::Ok().json(organization),
                 Ok(None) => json_response(
                     &request,
                     StatusCode::NOT_FOUND,

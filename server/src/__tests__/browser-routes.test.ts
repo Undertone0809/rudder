@@ -21,6 +21,7 @@ let registry = createRegistryMock();
 let getBrowserSettings = vi.fn();
 let findRun = vi.fn();
 let recordActivity = vi.fn();
+let browserLiveness = vi.fn();
 
 async function closeTestServer(server: Server) {
   if (!server.listening) return;
@@ -92,6 +93,7 @@ function createApp(actor: Record<string, unknown>, deploymentMode: "local_truste
     getBrowserSettings,
     findRun,
     recordActivity,
+    rustFoundationBridge: { browserLiveness },
   }));
   app.use(errorHandler);
   return app;
@@ -120,6 +122,7 @@ function createAuthenticatedBrowserApp() {
     getBrowserSettings,
     findRun,
     recordActivity,
+    rustFoundationBridge: { browserLiveness },
   }));
   app.use(errorHandler);
   return app;
@@ -131,6 +134,7 @@ describe.sequential("Browser routes", () => {
     getBrowserSettings = vi.fn();
     findRun = vi.fn();
     recordActivity = vi.fn();
+    browserLiveness = vi.fn();
     getBrowserSettings.mockResolvedValue({ enabled: true, openLinksIn: "built_in" });
     findRun.mockResolvedValue({ id: "run-1", orgId: "org-1", agentId: "agent-1", status: "running" });
     recordActivity.mockResolvedValue(undefined);
@@ -258,22 +262,27 @@ describe.sequential("Browser routes", () => {
     expect(registry.forward).not.toHaveBeenCalled();
   });
 
-  it("exposes a Broker-free liveness probe that revokes disabled or inactive Browser MCP processes", async () => {
-    const actor = runtimeActor();
-    const live = await sendRequest(createApp(actor), "post", "/api/browser/liveness", {});
+  it("relays Browser liveness and revocation without reading state or calling the Broker in Node", async () => {
+    const actor = runtimeActor({ credentialExpiresAt: 2_000_000_000 });
+    browserLiveness.mockResolvedValueOnce({ status: 204, contentType: "application/json", body: Buffer.alloc(0) });
+    const live = await sendRequest(createApp(actor), "post", "/api/browser/liveness", { ignored: true });
     expect(live.status).toBe(204);
-    expect(registry.forward).not.toHaveBeenCalled();
-    expect(recordActivity).not.toHaveBeenCalled();
+    expect(live.text).toBe("");
+    expect(browserLiveness).toHaveBeenCalledExactlyOnceWith(actor, "local_trusted");
 
-    getBrowserSettings.mockResolvedValueOnce({ enabled: false, openLinksIn: "built_in" });
-    const disabled = await sendRequest(createApp(actor), "post", "/api/browser/liveness", {});
-    expect(disabled.status).toBe(409);
-    expect(disabled.body).toMatchObject({ code: "browser_disabled" });
-
-    findRun.mockResolvedValueOnce({ id: "run-1", orgId: "org-1", agentId: "agent-1", status: "succeeded" });
+    const error = { code: "browser_run_inactive", error: "The current run is no longer active." };
+    browserLiveness.mockResolvedValueOnce({ status: 409, contentType: "application/json", body: Buffer.from(JSON.stringify(error)) });
     const inactive = await sendRequest(createApp(actor), "post", "/api/browser/liveness", {});
     expect(inactive.status).toBe(409);
-    expect(inactive.body).toMatchObject({ code: "browser_run_inactive" });
+    expect(inactive.body).toEqual(error);
+
+    const unavailable = await sendRequest(createApp(actor), "post", "/api/browser/liveness", {});
+    expect(unavailable.status).toBe(503);
+    expect(unavailable.body).toMatchObject({ code: "browser_unavailable" });
+    expect(findRun).not.toHaveBeenCalled();
+    expect(getBrowserSettings).not.toHaveBeenCalled();
+    expect(registry.forward).not.toHaveBeenCalled();
+    expect(recordActivity).not.toHaveBeenCalled();
   });
 
   it("rejects Browser calls from a runtime without managed Browser tools", async () => {

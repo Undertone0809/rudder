@@ -1,7 +1,9 @@
 import {
   agentApiKeys, agents, applyPendingMigrations, assets, authUsers, boardApiKeys, costEvents,
-  createDb, createLocalPostgresInstance, ensurePostgresDatabase, issueAttachments,
-  instanceUserRoles, issueFollows, issueWorkProducts, issues, organizationIntelligenceProfiles,
+  createDb, createLocalPostgresInstance, ensurePostgresDatabase,
+  instanceUserRoles,
+  issueAttachments,
+  issueFollows, issueWorkProducts, issues, organizationIntelligenceProfiles,
   organizationIssuePrefixAliases, organizationLogos,
   organizationMemberships, organizationResources, organizations, type LocalPostgresInstance,
 } from "@rudderhq/db";
@@ -27,9 +29,9 @@ import { organizationRoutes } from "../routes/orgs.js";
 import { requestIssueMetadataRead } from "../services/issue-metadata-read-bridge.js";
 import { resolveIssueReference } from "../services/issue-references.js";
 import { issueService } from "../services/issues.js";
-import { organizationService } from "../services/orgs.js";
 import { requestOrganizationCatalogRead, requestOrganizationList } from "../services/organization-catalog-read-bridge.js";
 import { organizationIntelligenceProfileService } from "../services/organization-intelligence-profiles.js";
+import { organizationService } from "../services/orgs.js";
 import { resourceCatalogService } from "../services/resource-catalog.js";
 import { createRustFoundationBridge, type RustFoundationBridge } from "../services/rust-foundation-bridge.js";
 import { workProductService } from "../services/work-products.js";
@@ -241,7 +243,7 @@ describe.each(modes)("Issue metadata and organization catalog public contracts (
       const head = await request(target).head("/API/ORGS/").set("authorization", `Bearer ${boardToken}`);
       expect(head.status).toBe(200);
       expect(head.headers["content-type"]).toContain("application/json");
-      if (mode !== "required") expect(head.headers["content-length"]).toBe(visible.headers["content-length"]);
+      expect(head.headers["content-length"]).toBe(visible.headers["content-length"]);
       expect(head.text ?? "").toBe("");
       for (const alias of ["/companies", "/organizations"]) expect((await get(alias, boardToken)).status).toBe(404);
       expect((await pair("/orgs", token)).status).toBe(403);
@@ -314,9 +316,7 @@ describe.each(modes)("Issue metadata and organization catalog public contracts (
       const head = await request(target).head(`/API/ORGS/${org}/`).set("authorization", `Bearer ${boardToken}`);
       expect(head.status).toBe(200);
       expect(head.headers["content-type"]).toContain("application/json");
-      if (mode !== "required") {
-        expect(head.headers["content-length"]).toBe(board.headers["content-length"]);
-      }
+      expect(head.headers["content-length"]).toBe(board.headers["content-length"]);
       expect(head.text ?? "").toBe("");
       expect((await pair(pathname, foreignToken)).status).toBe(403);
       expect((await request(target).get(`/api${pathname}`)).status).toBe(401);
