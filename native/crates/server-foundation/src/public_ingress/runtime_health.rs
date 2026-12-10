@@ -121,7 +121,7 @@ pub(super) async fn get(
         Ok(permit) => permit,
         Err(_) => return unavailable(),
     };
-    if let Err(reason) = probe_private_node_readiness(&state, &request).await {
+    if let Err(reason) = probe_private_node_readiness(&state).await {
         return state
             .foundation
             .json_error(StatusCode::SERVICE_UNAVAILABLE, reason);

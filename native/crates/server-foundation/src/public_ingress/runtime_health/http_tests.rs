@@ -17,7 +17,8 @@ async fn public_runtime_health_owns_payload_and_preserves_private_readiness() {
     let unexpected_proxy_requests = Arc::new(AtomicUsize::new(0));
     let legacy_health_requests = Arc::new(AtomicUsize::new(0));
     let node = TcpListener::bind("127.0.0.1:0").unwrap();
-    let upstream = format!("http://{}", node.local_addr().unwrap());
+    let upstream_host = node.local_addr().unwrap().to_string();
+    let upstream = format!("http://{upstream_host}");
     let node_server = HttpServer::new({
         let node_status = node_status.clone();
         let readiness_probes = readiness_probes.clone();
@@ -28,15 +29,22 @@ async fn public_runtime_health_owns_payload_and_preserves_private_readiness() {
             let readiness_probes = readiness_probes.clone();
             let unexpected_proxy_requests = unexpected_proxy_requests.clone();
             let legacy_health_requests = legacy_health_requests.clone();
+            let upstream_host = upstream_host.clone();
             App::new().default_service(web::to(move |req: HttpRequest| {
                 let node_status = node_status.clone();
                 let readiness_probes = readiness_probes.clone();
                 let unexpected_proxy_requests = unexpected_proxy_requests.clone();
                 let legacy_health_requests = legacy_health_requests.clone();
+                let uses_upstream_host = req
+                    .headers()
+                    .get(header::HOST)
+                    .and_then(|host| host.to_str().ok())
+                    == Some(upstream_host.as_str());
                 async move {
                     if req.path() == "/api/health"
                         && req.query_string() == "rudderPrivateReadiness=1"
                         && req.method() == Method::GET
+                        && uses_upstream_host
                         && req.headers().contains_key("x-rudder-native-session-proof")
                     {
                         readiness_probes.fetch_add(1, Ordering::SeqCst);
@@ -117,6 +125,8 @@ async fn public_runtime_health_owns_payload_and_preserves_private_readiness() {
         bind_host: "127.0.0.1".into(),
     });
     let legacy_config = config.clone();
+    let runtime_id = Uuid::new_v4();
+    config.runtime_readiness_id = Some(runtime_id);
     config.runtime_health = Some(RuntimeHealthConfig {
         version: "1.2.3".into(),
         instance_id: "runtime-health-fixture".into(),
@@ -321,18 +331,51 @@ async fn public_runtime_health_owns_payload_and_preserves_private_readiness() {
     }
 
     let readiness_url = format!("{base}/readyz");
+    let readiness_header = "x-rudder-managed-runtime";
+    let runtime_id = runtime_id.to_string();
     for status in [StatusCode::OK, StatusCode::SERVICE_UNAVAILABLE] {
         node_status.store(status.as_u16(), Ordering::SeqCst);
         for endpoint in [&health_url, &readiness_url] {
-            let response = client.get(endpoint).send().await.unwrap();
+            let response = client
+                .get(endpoint)
+                .insert_header((readiness_header, runtime_id.as_str()))
+                .send()
+                .await
+                .unwrap();
             assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+            assert!(!response.headers().contains_key(readiness_header));
         }
     }
     node_status.store(StatusCode::NO_CONTENT.as_u16(), Ordering::SeqCst);
     for endpoint in [&health_url, &readiness_url] {
         let response = client.get(endpoint).send().await.unwrap();
         assert_eq!(response.status(), StatusCode::OK);
+        assert!(!response.headers().contains_key(readiness_header));
     }
+    let managed = client
+        .get(&readiness_url)
+        .insert_header((readiness_header, runtime_id.as_str()))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(managed.status(), StatusCode::OK);
+    assert_eq!(
+        managed
+            .headers()
+            .get(readiness_header)
+            .unwrap()
+            .to_str()
+            .unwrap(),
+        runtime_id
+    );
+    let different_runtime = client
+        .get(&readiness_url)
+        .insert_header((readiness_header, Uuid::new_v4().to_string()))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(different_runtime.status(), StatusCode::OK);
+    assert!(!different_runtime.headers().contains_key(readiness_header));
     let live = client.get(format!("{base}/healthz")).send().await.unwrap();
     assert_eq!(live.status(), StatusCode::OK);
     assert_eq!(unexpected_proxy_requests.load(Ordering::SeqCst), 0);

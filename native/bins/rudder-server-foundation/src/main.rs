@@ -2,6 +2,7 @@ use rudder_server_foundation_core::{
     PublicIngressConfig, ServerConfig, ServerRuntime, init_tracing,
 };
 use std::io::{self, Write};
+use tokio::sync::oneshot;
 
 #[tokio::main]
 async fn main() {
@@ -16,6 +17,7 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
     let config = ServerConfig::from_env()?;
     let ingress_config = PublicIngressConfig::from_env()?;
     let shutdown_signals = install_shutdown_signals()?;
+    let launcher = watch_launcher_disconnect()?;
     let runtime = ServerRuntime::bind(config.clone())?;
     let public = ingress_config
         .map(|config| runtime.bind_public_ingress(config))
@@ -24,8 +26,7 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
     if let Some(public) = public.as_ref() {
         startup["publicIngress"] = public.startup_receipt();
     }
-    println!("{}", serde_json::to_string(&startup)?);
-    std::io::stdout().flush()?;
+    let startup_reported = write_receipt(&serde_json::to_string(&startup)?)?;
 
     let control = runtime.control();
     let public_control = public.as_ref().map(|runtime| runtime.control());
@@ -48,17 +49,66 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
             server_task.await??;
             result??;
         }
-        reason = shutdown_signal(shutdown_signals) => {
+        reason = shutdown_reason(shutdown_signals, launcher, startup_reported) => {
             control.begin_shutdown();
             if let Some(public_control) = &public_control { public_control.stop(true).await; }
             control.shutdown().await;
             server_task.await??;
             if let Some(public_task) = &mut public_task { public_task.await??; }
-            println!("{}", serde_json::to_string(&ServerRuntime::shutdown_receipt(reason))?);
-            std::io::stdout().flush()?;
+            if reason != "launcher_disconnected" {
+                write_receipt(&serde_json::to_string(&ServerRuntime::shutdown_receipt(reason))?)?;
+            }
         }
     }
     Ok(())
+}
+
+fn write_receipt(receipt: &str) -> io::Result<bool> {
+    let mut stdout = io::stdout().lock();
+    match writeln!(stdout, "{receipt}").and_then(|()| stdout.flush()) {
+        Ok(()) => Ok(true),
+        Err(error) if error.kind() == io::ErrorKind::BrokenPipe => Ok(false),
+        Err(error) => Err(error),
+    }
+}
+
+fn watch_launcher_disconnect() -> io::Result<Option<oneshot::Receiver<()>>> {
+    if !std::env::args_os()
+        .skip(1)
+        .any(|arg| arg == "--exit-with-launcher")
+    {
+        return Ok(None);
+    }
+
+    let (notify, disconnected) = oneshot::channel();
+    // A detached reader lets an ordinary signal shut down even with stdin open.
+    std::thread::Builder::new()
+        .name("foundation-launcher-pipe".into())
+        .spawn(move || {
+            let _ = io::copy(&mut io::stdin().lock(), &mut io::sink());
+            let _ = notify.send(());
+        })?;
+    Ok(Some(disconnected))
+}
+
+async fn shutdown_reason(
+    signals: ShutdownSignals,
+    launcher: Option<oneshot::Receiver<()>>,
+    startup_reported: bool,
+) -> &'static str {
+    if !startup_reported {
+        return "launcher_disconnected";
+    }
+    tokio::select! {
+        reason = shutdown_signal(signals) => reason,
+        () = async {
+            if let Some(disconnected) = launcher {
+                let _ = disconnected.await;
+            } else {
+                std::future::pending().await
+            }
+        } => "launcher_disconnected",
+    }
 }
 
 #[cfg(unix)]

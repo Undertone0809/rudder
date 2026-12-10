@@ -6,6 +6,175 @@ use fixtures::*;
 use rudder_d1_persistence::runtime_spans::{Error, Request, execute};
 use serde_json::{Value, json};
 use support::{CEO, Database, ORG, OTHER};
+use uuid::Uuid;
+
+#[tokio::test(flavor = "multi_thread")]
+async fn automation_chat_output_reader_requires_the_linked_source_turn() {
+    let database = Database::start().await;
+    seed_access(&database.pool).await;
+    seed_chat(&database.pool, CHAT, "chat", USER).await;
+    let owner = actor(USER, ORG, "automation-chat-reader");
+    let source_id = Uuid::new_v4().to_string();
+    let output_id = Uuid::new_v4().to_string();
+    let turn_id = Uuid::new_v4().to_string();
+    let run_id = Uuid::new_v4().to_string();
+    let automation_id = sqlx::query_scalar::<_, String>(
+        "INSERT INTO automations (org_id, assignee_agent_id, title)
+         VALUES ($1::uuid, $2::uuid, 'Test report') RETURNING id::text",
+    )
+    .bind(ORG)
+    .bind(CEO)
+    .fetch_one(&database.pool)
+    .await
+    .expect("create Automation");
+    sqlx::query(
+        "INSERT INTO chat_messages (id, org_id, conversation_id, role, body, chat_turn_id)
+         VALUES ($1::uuid, $3::uuid, $4::uuid, 'user', 'Generate the report', $5::uuid),
+                ($2::uuid, $3::uuid, $4::uuid, 'assistant', 'Report ready', $5::uuid)",
+    )
+    .bind(&source_id)
+    .bind(&output_id)
+    .bind(ORG)
+    .bind(CHAT)
+    .bind(&turn_id)
+    .execute(&database.pool)
+    .await
+    .expect("persist a detached Automation turn");
+    sqlx::query(
+        "INSERT INTO automation_runs (
+           id, org_id, automation_id, source, status, linked_chat_conversation_id,
+           started_chat_message_id, terminal_chat_message_id, last_chat_message_id
+         ) VALUES ($1::uuid, $2::uuid, $3::uuid, 'schedule', 'completed',
+                   $4::uuid, $5::uuid, $6::uuid, $6::uuid)",
+    )
+    .bind(&run_id)
+    .bind(ORG)
+    .bind(&automation_id)
+    .bind(CHAT)
+    .bind(&source_id)
+    .bind(&output_id)
+    .execute(&database.pool)
+    .await
+    .expect("link the completed report to the scheduled run");
+    sqlx::query(
+        "INSERT INTO chat_message_transcript_entries (org_id, message_id, entry_seq, payload)
+         VALUES ($1::uuid, $2::uuid, 0, $3::jsonb), ($1::uuid, $2::uuid, 1, $4::jsonb)",
+    )
+    .bind(ORG)
+    .bind(&output_id)
+    .bind(json!({"kind":"assistant","text":"Preparing the report","ts":"2026-12-03T10:00:00Z"}))
+    .bind(json!({"kind":"assistant","text":"Report ready","ts":"2026-12-03T10:00:02Z"}))
+    .execute(&database.pool)
+    .await
+    .expect("persist the output transcript");
+    let list: Request = serde_json::from_value(json!({
+        "operation": "read_conversation_messages", "conversationId": CHAT
+    }))
+    .expect("message list request");
+    let transcript: Request = serde_json::from_value(json!({
+        "operation": "read_message_transcript", "conversationId": CHAT,
+        "messageId": output_id, "limit": 1
+    }))
+    .expect("transcript request");
+
+    let result = execute(&database.pool, &owner, ORG, &list)
+        .await
+        .expect("read scheduled output");
+    let reply = result["messages"]
+        .as_array()
+        .expect("messages")
+        .iter()
+        .find(|message| message["id"] == output_id)
+        .expect("linked response");
+    assert_eq!(reply["body"], "Report ready");
+    assert_eq!(reply["generationId"], Value::Null);
+    assert_eq!(reply["transcript"], json!([]));
+    assert_eq!(
+        reply["transcriptSummary"],
+        json!({"entryCount":2,"startedAt":"2026-12-03T10:00:00Z","endedAt":"2026-12-03T10:00:02Z"})
+    );
+    let trace = execute(&database.pool, &owner, ORG, &transcript)
+        .await
+        .expect("read the linked detached transcript");
+    assert_eq!(trace["transcript"][0]["text"], "Preparing the report");
+    let next: Request = serde_json::from_value(json!({
+        "operation": "read_message_transcript", "conversationId": CHAT,
+        "messageId": output_id, "limit": 1,
+        "afterSeq": trace["reader"]["nextCursor"].as_str().expect("transcript cursor").parse::<i32>().unwrap(),
+    }))
+    .expect("second transcript page");
+    let trace = execute(&database.pool, &owner, ORG, &next)
+        .await
+        .expect("read the next linked transcript entry");
+    assert_eq!(trace["transcript"][0]["text"], "Report ready");
+    assert_eq!(trace["reader"]["nextCursor"], Value::Null);
+
+    sqlx::query(
+        "UPDATE automation_runs SET status='running', terminal_chat_message_id=NULL
+         WHERE id=$1::uuid",
+    )
+    .bind(&run_id)
+    .execute(&database.pool)
+    .await
+    .expect("select the in-progress message link");
+    execute(&database.pool, &owner, ORG, &list)
+        .await
+        .expect("read output before completion");
+
+    let outsider = actor("other-conversation-owner", ORG, "automation-chat-denied");
+    assert!(matches!(
+        execute(&database.pool, &outsider, ORG, &list).await,
+        Err(Error::Http(403, _))
+    ));
+    assert!(matches!(
+        execute(&database.pool, &outsider, ORG, &transcript).await,
+        Err(Error::Http(403, _))
+    ));
+
+    sqlx::query("UPDATE chat_messages SET turn_variant=1 WHERE id=$1::uuid")
+        .bind(&output_id)
+        .execute(&database.pool)
+        .await
+        .expect("break the source-turn relationship");
+    assert!(matches!(
+        execute(&database.pool, &owner, ORG, &list).await,
+        Err(Error::Http(409, _))
+    ));
+    assert!(matches!(
+        execute(&database.pool, &owner, ORG, &transcript).await,
+        Err(Error::Http(404, _))
+    ));
+
+    sqlx::query(
+        "UPDATE chat_messages SET chat_turn_id=NULL, structured_payload=$2::jsonb
+         WHERE id=$1::uuid",
+    )
+    .bind(&output_id)
+    .bind(json!({
+        "eventType":"automation_run_result",
+        "runId":run_id,
+        "automationId":automation_id,
+        "issueId":Uuid::new_v4().to_string(),
+    }))
+    .execute(&database.pool)
+    .await
+    .expect("store an older issue-backed result event");
+    sqlx::query(
+        "UPDATE automation_runs SET started_chat_message_id=NULL, status='completed',
+                                    terminal_chat_message_id=$2::uuid WHERE id=$1::uuid",
+    )
+    .bind(&run_id)
+    .bind(&output_id)
+    .execute(&database.pool)
+    .await
+    .expect("bind a result for a run without a source user message");
+    execute(&database.pool, &owner, ORG, &list)
+        .await
+        .expect("read the earlier issue-backed result from history");
+    execute(&database.pool, &owner, ORG, &transcript)
+        .await
+        .expect("read the earlier issue-backed result transcript");
+}
 
 #[tokio::test(flavor = "multi_thread")]
 async fn open_and_locator_bind_are_fenced_concurrent_and_restart_readable() {

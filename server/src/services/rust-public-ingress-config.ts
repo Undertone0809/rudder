@@ -117,6 +117,7 @@ export type RustPublicIngressOptions = {
   listenAddr: string;
   nodeUpstream: string;
   authorizationKey: string;
+  runtimeReadinessId?: string;
   /** Installation facts for native public health. Live state stays in Rust. */
   runtimeHealth?: {
     version: string;
@@ -306,6 +307,9 @@ export function createFoundationChildEnvironment(input: {
       RUDDER_NATIVE_PUBLIC_LISTEN: input.publicIngress.listenAddr,
       RUDDER_NATIVE_NODE_UPSTREAM: input.publicIngress.nodeUpstream,
       RUDDER_NATIVE_INGRESS_AUTH_KEY: input.publicIngress.authorizationKey,
+      ...(input.publicIngress.runtimeReadinessId
+        ? { RUDDER_NATIVE_INGRESS_RUNTIME_READINESS_ID: input.publicIngress.runtimeReadinessId }
+        : {}),
       RUDDER_NATIVE_DEPLOYMENT_MODE: input.publicIngress.deploymentMode ?? "authenticated",
       ...(input.publicIngress.runtimeHealth
         ? { RUDDER_NATIVE_PUBLIC_RUNTIME_HEALTH: JSON.stringify(input.publicIngress.runtimeHealth) }
