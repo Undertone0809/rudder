@@ -1,4 +1,7 @@
-import { randomBytes } from "node:crypto";
+import { randomBytes, randomUUID } from "node:crypto";
+import { lookup } from "node:dns/promises";
+import { once } from "node:events";
+import type { Server } from "node:http";
 import { isIP } from "node:net";
 import { localAgentJwtAuthSettings } from "../agent-auth-jwt.js";
 import type { RudderAppHandle } from "../app.js";
@@ -10,34 +13,63 @@ import type {
   RustLocalAccountLifecycleOptions,
   RustNativeChatHost,
 } from "../services/rust-public-ingress-config.js";
-import { selectAvailablePort } from "./port-selection.js";
 import type { RudderAppOptions } from "./types.js";
 
-export function assertPublicIngressExposure(
+const PRIVATE_NODE_HOST = "127.0.0.1";
+
+export async function bindPrivateNodeListener(server: Server, publicPort: number, requestedPort: number): Promise<number> {
+  for (let attempt = 0; attempt < 8; attempt += 1) {
+    const listening = once(server, "listening");
+    server.listen(0, PRIVATE_NODE_HOST);
+    await listening;
+
+    const address = server.address();
+    if (!address || typeof address === "string") throw new Error("Private Node listener did not bind a TCP port");
+    // Leave neighboring public ports available when managed instances start together.
+    if (Math.abs(address.port - publicPort) > 1 && Math.abs(address.port - requestedPort) > 1) {
+      return address.port;
+    }
+    await new Promise<void>((resolve, reject) => {
+      server.close(error => error ? reject(error) : resolve());
+      server.closeAllConnections();
+    });
+  }
+  throw new Error("Could not allocate a private loopback port away from the public listener");
+}
+
+export async function resolvePublicIngressBindHost(
   config: Config,
   localAccountAuth: boolean,
   runtimeOwnerKind?: LocalRuntimeOwnerKind | null,
-): void {
+): Promise<string> {
+  if (config.rustPublicIngressMode !== "required") return config.host;
   const localImplicitAuth = process.env.RUDDER_DESKTOP_SMOKE_LOCAL_IMPLICIT_AUTH?.trim() === "1";
-  if (config.rustPublicIngressMode !== "required") return;
   if (config.deploymentMode === "local_trusted" && runtimeOwnerKind === "desktop" && !localAccountAuth && !localImplicitAuth) {
     throw new Error("Desktop local-trusted runtime requires Desktop account authentication");
   }
-  if (!isIP(config.host)) throw new Error("Rust public ingress requires a numeric listener address");
-  if (config.deploymentMode === "local_trusted" && !localAccountAuth
-    && config.host !== "127.0.0.1" && config.host !== "::1") {
-    throw new Error("Rust public ingress cannot expose an implicit local Board on a non-loopback listener");
+  const isLoopbackHost = (host: string) => host === "127.0.0.1" || host === "::1";
+  if (config.deploymentMode === "local_trusted" && config.host.toLowerCase() !== "localhost" && !isLoopbackHost(config.host)) {
+    throw new Error("Rust public ingress requires a loopback listener for local-trusted mode");
   }
+  // Bind the resolved address once so the port check and Rust select the same
+  // socket. Keep the configured host for URLs and private Host authorization.
+  const bindHost = isIP(config.host) ? config.host : (await lookup(config.host)).address;
+  if (config.deploymentMode === "local_trusted" && !isLoopbackHost(bindHost)) {
+    throw new Error("Rust public ingress requires a loopback listener for local-trusted mode");
+  }
+  return bindHost;
 }
 
 export async function preparePublicIngressStartup(
   config: Config,
   publicPort: number,
+  privateNodePort: number,
   localAccountAuth?: { sessionSecret: string; secureCookie?: boolean },
   runtimeOwnerKind?: LocalRuntimeOwnerKind | RustBrowserSessionAuth | null,
   localAccountLifecycle?: RustLocalAccountLifecycleOptions,
   nativeChatHost?: RustNativeChatHost,
   browserSessionAuth?: RustBrowserSessionAuth,
+  publicBindHost?: string,
 ) {
   // Older native-auth callers passed the constructed browser issuer in the
   // fourth slot before runtime ownership was added. Accept that shape while
@@ -52,12 +84,11 @@ export async function preparePublicIngressStartup(
       throw new Error("issuer settings disagree");
     }
   }
-  assertPublicIngressExposure(config, Boolean(localAccountAuth), effectiveRuntimeOwnerKind);
+  const bindHost = publicBindHost
+    ?? await resolvePublicIngressBindHost(config, Boolean(localAccountAuth), effectiveRuntimeOwnerKind);
   const enabled = config.rustPublicIngressMode === "required";
-  const nodeListenHost = enabled ? "127.0.0.1" : config.host;
-  const nodeListenPort = enabled
-    ? await selectAvailablePort(publicPort === 65_535 ? 3_101 : publicPort + 1, nodeListenHost)
-    : publicPort;
+  const nodeListenHost = enabled ? PRIVATE_NODE_HOST : config.host;
+  const nodeListenPort = enabled ? privateNodePort : publicPort;
   if (enabled && nodeListenPort === publicPort) throw new Error("Public ingress and private Node listener must use distinct ports");
   const apiHost = config.host === "0.0.0.0" || config.host === "::" ? "localhost" : config.host;
   const publicApiUrl = `http://${apiHost.includes(":") ? `[${apiHost}]` : apiHost}:${publicPort}`;
@@ -109,9 +140,10 @@ export async function preparePublicIngressStartup(
     appOptions.rustFoundationActorEnvelopeKey = config.rustFoundationActorEnvelopeKey ?? randomBytes(32).toString("hex");
     appOptions.rustPublicIngressAuthKey = authorizationKey;
     appOptions.rustPublicIngress = {
-      listenAddr: `${config.host.includes(":") ? `[${config.host}]` : config.host}:${publicPort}`,
-      nodeUpstream: `http://127.0.0.1:${nodeListenPort}`,
+      listenAddr: `${bindHost.includes(":") ? `[${bindHost}]` : bindHost}:${publicPort}`,
+      nodeUpstream: `http://${PRIVATE_NODE_HOST}:${nodeListenPort}`,
       authorizationKey,
+      ...(effectiveRuntimeOwnerKind ? { runtimeReadinessId: randomUUID() } : {}),
       deploymentMode: config.deploymentMode,
       privateHostGate: {
         enabled: config.deploymentMode === "authenticated" && config.deploymentExposure === "private",

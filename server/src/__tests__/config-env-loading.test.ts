@@ -156,6 +156,17 @@ describe("server config env loading", () => {
     expect(config.rustFoundationActorEnvelopeKey).toBeUndefined();
   });
 
+  it("defaults the compiled server to Rust public ingress and preserves explicit off", async () => {
+    const { resolveRustPublicIngressMode } = await import("../config.js");
+    const compiled = "file:///app/server/dist/config.js";
+    const source = "file:///app/server/src/config.ts";
+    expect(resolveRustPublicIngressMode("", compiled)).toBe("required");
+    expect(resolveRustPublicIngressMode(" off ", compiled)).toBe("off");
+    expect(resolveRustPublicIngressMode("", source)).toBe("off");
+    expect(resolveRustPublicIngressMode("required", source)).toBe("required");
+    expect(() => resolveRustPublicIngressMode("prefer", compiled)).toThrow("must be off or required");
+  });
+
   it("preserves explicit off for the Rust member directory read bridge", async () => {
     const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "rudder-config-env-"));
     process.chdir(tempDir);
