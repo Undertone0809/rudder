@@ -58301,17 +58301,17 @@
     },
     {
       "path": "server/src/services/rust-foundation-bridge.ts",
-      "base_sha256": "601b69ddad5658c648bd6a082e69bf37b75b56af5da1306ab3ad0e557225f01b",
-      "head_sha256": "6f5ed9846be414c9c89b86ddcf52f6cd3bf42fdda5d3ddab911b2f6c726a2bcc",
+      "base_sha256": "476fca0cc14dfb1f4369d5e2ea854af395a5387a54ec477bed159e400984d2da",
+      "head_sha256": "f70c1efea8c92a873462957b3e263a984433b830840cb3ca9e66d23675513599",
       "change_kind": "modified_node_compatibility",
       "node_role": "compatibility_adapter",
       "rust_authority": "native/crates/server-foundation/src/public_ingress/{agent_execution,desktop,live_events,managed_mcp}.rs; agent_run_worker; agent_run_context; native_chat_startup; native/crates/d1-persistence/src/agent_execution",
       "scope": "Subscribe the existing event transport after identity-authenticated Rust readiness and dispose it on close.",
-      "compatibility_boundary": "Preserve live-event forwarding across the native listener lifecycle and bridge standalone Browser liveness into Rust.",
+      "compatibility_boundary": "Use the same explicit, packaged and source Foundation discovery as main. Subscribe after identity-authenticated Rust readiness and dispose on close. Forward existing live event frames without projection and preserve the signed off-mode Browser liveness relay.",
       "retirement_criterion": "Remove legacy Node handlers and the raw-fact/frame transport when remaining legacy domain producers and Node launcher retire after final default no-Node-backend acceptance.",
       "review_status": "reviewed",
-      "reviewer": "/root/rust_retirement_reviewer",
-      "review_reference": "PR #398 architecture follow-up stage review /Users/zeeland/.local/share/rudder-rust-delivery/2026-12-07/execution-core-transport-followup/stage-source-review-final.json sha256=429ee78879f9696c6bb07ccd229410cbf0f613a01abe29a40878c42f7f098de3 This composition preserves the protected-main launcher lease introduced by #466."
+      "reviewer": "/root/stack_policy_review",
+      "review_reference": "PR #398 independent composition stage accept on 385acccd2ca1b2199385a39cd1ce92518bb4c87e, source review receipt SHA-256 ca27bd4f93e83ee34729bee19b6714ed4c2d0e7633d41a4c76e2992b73377339."
     },
     {
       "path": "packages/db/src/schema/heartbeat_runs.ts",
@@ -58394,15 +58394,15 @@
     },
     {
       "path": "server/src/services/rust-public-ingress-config.ts",
-      "base_sha256": "658d76395d407680a0650c249298392505136e6d0b0f4523744b759eb4f152a3",
-      "head_sha256": "e5178244f8cd41434ede44e1fc4c8d54bf96d8525bb5c5226f6c1f7b19e84536",
+      "base_sha256": "d2f690d4d841826b233978c373ea22a6adb083906df81a478a426ba5096d8167",
+      "head_sha256": "76d6447a6adbc981288fc33b8bd0e445da6f9a94334f1b173eebde80f7ee6f29",
       "change_kind": "modified_node_compatibility",
       "node_role": "compatibility_adapter",
       "rust_authority": "native/crates/server-foundation/src/public_ingress/{agent_execution,desktop,live_events,managed_mcp}.rs; agent_run_worker; agent_run_context; native_chat_startup; native/crates/d1-persistence/src/agent_execution",
-      "compatibility_boundary": "Forward installation facts, origin, and raw generic-runtime environment to Rust for policy and filtering. Enable execution facts only when the native host was provisioned. Preserve the managed readiness UUID and narrower Native Chat inheritance.",
+      "compatibility_boundary": "Preserve the shared Foundation resolution helper, managed readiness UUID and narrow Native Chat inheritance. Forward origin, installed roots and raw runtime environment under the existing native execution authority guards. Rust filters the forwarded facts and owns policy.",
       "retirement_criterion": "Remove this adapter after the Rust launcher owns startup and the remaining Node execution, runtime-fact forwarding, and off-mode compatibility are retired.",
       "reviewer": "/root/stack_policy_review",
-      "review_reference": "PR #398, 2026-12-10 independent composition stage ACCEPT on main 368b87b9. Exact scoped receipt SHA-256 d3e97fa9030c2bba315eca64a031e306536f55c8623c3b8f6cc2cb623763ad39.",
+      "review_reference": "PR #398 independent composition stage accept on 385acccd2ca1b2199385a39cd1ce92518bb4c87e, source review receipt SHA-256 ca27bd4f93e83ee34729bee19b6714ed4c2d0e7633d41a4c76e2992b73377339.",
       "review_status": "reviewed"
     },
     {
