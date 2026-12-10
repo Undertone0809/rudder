@@ -58377,11 +58377,11 @@
       "scope": "Wire the Automation delete transport to the supervised Foundation and its advertised delete capability.",
       "compatibility_boundary": "Reuse the existing actor signing key and loopback transport. Keep the protected stdin lease and Foundation lifecycle.",
       "retirement_criterion": "Remove the signed compatibility transport with the Node ingress.",
-      "reviewer": "/root/standalone_refresh_review",
-      "review_reference": "Independent source-stage acceptance of f135e2335 with efdbd239. Staged diff excluding generated inventory SHA-256 3413384d3e8c560b9f0b5b4811cb0dfa4aa9dba98ab5c6a27288bb873e5b5b07.",
+      "reviewer": "/root/stack_policy_review",
+      "review_reference": "PR #443 independent composition stage accept, source review receipt SHA-256 2c660813f566aeb051df72a58797a39676887197dbef8f5c62bdd9f798bad62e.",
       "review_status": "reviewed",
-      "base_sha256": "601b69ddad5658c648bd6a082e69bf37b75b56af5da1306ab3ad0e557225f01b",
-      "head_sha256": "2987fdac778e6c5a9a3f5d70cb1d5a53ec988d1c5a399e0b2fa018e7ee7c7dcb"
+      "base_sha256": "476fca0cc14dfb1f4369d5e2ea854af395a5387a54ec477bed159e400984d2da",
+      "head_sha256": "e31cfb4d2fbf1022e6649a09a2b3a26fa262f2e38a27d4d9b484f01cd718cd85"
     },
     {
       "path": "server/src/services/rust-public-ingress-config.ts",
