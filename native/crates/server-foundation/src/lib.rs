@@ -97,6 +97,7 @@ mod native_chat_startup;
 #[path = "../../native-chat-executor/tests/workflow/fixture.rs"]
 mod native_chat_test_fixture;
 mod organization_catalog_reads;
+mod organization_list_reads;
 mod overview_reads;
 mod private_host_gate;
 mod project_reads;
@@ -203,6 +204,7 @@ const READ_ONLY_AUTHORITIES: &[&str] = &[
     "run_workspace_read",
     "issue_metadata_read",
     "organization_catalog_read",
+    "organization_list_read",
     "automation_read",
     "activity_link_read",
     "live_run_read",
@@ -3107,6 +3109,7 @@ impl ServerRuntime {
                     "/internal/orgs/{org_id}/organization-catalog-reads",
                     web::post().to(organization_catalog_reads::organization_catalog_reads),
                 )
+                .service(organization_list_reads::resource())
                 .route(
                     "/internal/orgs/{org_id}/automation-reads",
                     web::post().to(automation_reads::automation_reads),
