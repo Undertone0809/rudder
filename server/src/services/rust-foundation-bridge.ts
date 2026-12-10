@@ -44,6 +44,7 @@ import { requestRuntimeBinding, type RuntimeBindingInput } from "./runtime-bindi
 import {
   createFoundationChildEnvironment,
   resolveRustFoundationBinaryPath,
+  selectsNativeExecution,
   type RustPublicIngressOptions,
 } from "./rust-public-ingress-config.js";
 
@@ -101,6 +102,7 @@ export interface RustFoundationBridge {
   readonly projectGoalSetMode: RustFoundationMode;
   readonly requiresStartup: boolean;
   readonly publicIngressEnabled?: boolean;
+  readonly publicExecutionEnabled?: boolean;
   readonly publicIngressBaseUrl?: string | null;
   readonly nativeChatHostEnabled?: boolean;
   waitForPublicIngressReady?(): Promise<void>;
@@ -404,9 +406,6 @@ export function createRustFoundationBridge(options: RustFoundationBridgeOptions)
   const actorEnvelopeKey = options.actorEnvelopeKey?.trim()
     || process.env.RUDDER_NATIVE_ACTOR_ENVELOPE_KEY?.trim()
     || randomBytes(32).toString("hex");
-  // Project and live-run reads are API-wide Rust capabilities, independent
-  // of entity mutation ownership and the remaining mutation pilot switches.
-  const requiresStartup = true;
   let child: RustFoundationChild | null = null;
   let baseUrl: string | null = null;
   let publicIngressBaseUrl: string | null = null;
@@ -692,8 +691,9 @@ export function createRustFoundationBridge(options: RustFoundationBridgeOptions)
     mode,
     organizationBrandingMode,
     projectGoalSetMode,
-    requiresStartup,
+    requiresStartup: true, // Public Project and live-run reads always need the Rust listener.
     publicIngressEnabled: Boolean(options.publicIngress),
+    publicExecutionEnabled: selectsNativeExecution(options.publicIngress),
     nativeChatHostEnabled: Boolean(options.publicIngress?.nativeChatHost),
     get publicIngressBaseUrl() { return publicIngressBaseUrl; },
     async waitForPublicIngressReady() {

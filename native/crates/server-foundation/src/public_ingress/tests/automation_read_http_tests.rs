@@ -9,7 +9,7 @@ use std::{
 
 #[actix_web::test]
 #[ignore = "requires RUDDER_NATIVE_AUTH_TEST_DATABASE_URL pointing at a migrated disposable DB"]
-async fn native_automation_reads_revalidate_scope_and_keep_writes_on_node() {
+async fn native_automation_reads_revalidate_scope_and_never_fall_back() {
     let database_url = env::var("RUDDER_NATIVE_AUTH_TEST_DATABASE_URL")
         .expect("set RUDDER_NATIVE_AUTH_TEST_DATABASE_URL to a migrated disposable DB");
     let pool = super::disposable_native_auth_pool().await;
@@ -249,7 +249,6 @@ async fn native_automation_reads_revalidate_scope_and_keep_writes_on_node() {
         .await
         .unwrap()
         .status();
-    let node_requests_before_write = node_requests.load(Ordering::SeqCst);
     let mut invalid_trigger = client
         .post(format!("{base}/api/automations/{automation_id}/triggers"))
         .insert_header((header::AUTHORIZATION, format!("Bearer {board_token}")))
@@ -259,9 +258,10 @@ async fn native_automation_reads_revalidate_scope_and_keep_writes_on_node() {
     let invalid_trigger_status = invalid_trigger.status();
     let invalid_trigger_body: serde_json::Value = invalid_trigger.json().await.unwrap();
     let node_requests_after_invalid_trigger = node_requests.load(Ordering::SeqCst);
-    // Management writes are native now; execution still belongs to Node.
+    // This fixture enables native identity without selecting native execution.
+    let run_path = format!("/api/automations/{automation_id}/run");
     let mut write = client
-        .post(format!("{base}/api/automations/{automation_id}/run"))
+        .post(format!("{base}{run_path}"))
         .insert_header((header::AUTHORIZATION, format!("Bearer {board_token}")))
         .send_json(&serde_json::json!({}))
         .await
@@ -439,18 +439,14 @@ async fn native_automation_reads_revalidate_scope_and_keep_writes_on_node() {
     );
     assert_eq!(
         node_requests_after_invalid_trigger, 0,
-        "native management validation must not fall back to Node"
+        "native reads and management validation must not fall back to Node"
     );
     assert_eq!(write_status, StatusCode::OK);
-    assert_eq!(
-        write_body["nodePath"],
-        format!("/api/automations/{automation_id}/run")
-    );
-    assert_eq!(node_requests_before_write, 0);
+    assert_eq!(write_body, json!({ "nodePath": run_path }));
     assert_eq!(node_requests_after_write, 1);
     assert!(database_failure_status.is_server_error());
     assert_eq!(
-        node_requests_after_failure, 1,
+        node_requests_after_failure, node_requests_after_write,
         "native database failures must not fall back to Node"
     );
 }

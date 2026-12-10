@@ -354,6 +354,8 @@ async fn native_request_reads_revalidate_scope_and_never_fall_back() {
         wrong_kind["error"],
         "Only Assistance Requests have Block Audit attempts"
     );
+    // This fixture enables identity without execution. The write remains a
+    // compatibility forward while every Request read above stays native.
     assert_eq!(write_status, StatusCode::OK);
     assert_eq!(
         write_body["nodePath"],

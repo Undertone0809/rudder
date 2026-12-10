@@ -14,6 +14,7 @@ const { lookup } = vi.hoisted(() => ({
 vi.mock("node:dns/promises", () => ({ lookup }));
 const config = (overrides: Partial<Config> = {}) => ({
   host: "127.0.0.1", deploymentMode: "local_trusted", deploymentExposure: "private", allowedHostnames: [], rustPublicIngressMode: "required",
+  heartbeatSchedulerEnabled: true, heartbeatSchedulerIntervalMs: 30_000,
   storageProvider: "local_disk", storageLocalDiskBaseDir: "/tmp/rudder-test-storage", ...overrides,
 }) as Config;
 beforeEach(() => {
@@ -50,6 +51,23 @@ describe("explicit public ingress startup", () => {
     await ingress.onListening({} as RudderAppHandle, reject, ready)();
     expect(ready).toHaveBeenCalledOnce();
     expect(reject).not.toHaveBeenCalled();
+  });
+
+  it("passes scheduler settings only when starting a native execution host", async () => {
+    const settings = config({
+      heartbeatSchedulerEnabled: false, heartbeatSchedulerIntervalMs: 15_000,
+    });
+    const identityOnly = await preparePublicIngressStartup(settings, 3100, 43101);
+    expect(identityOnly.appOptions.rustPublicIngress?.identityAuth).toBeDefined();
+    expect(identityOnly.appOptions.rustPublicIngress?.scheduler).toBeUndefined();
+
+    const withExecutionHost = await preparePublicIngressStartup(settings, 3100, 43101, undefined, undefined, undefined, {
+      instanceId: "launcher-test", instanceRoot: "/tmp/rudder-test/instance", workspaceHome: "/tmp/rudder-test/workspaces",
+      operatorHome: "/tmp/rudder-test", executableSearchPath: "", friendlyWorkspaceHome: false,
+      deploymentMode: "local_trusted", deploymentExposure: "private", authRequirement: "optional",
+      trustedOrigins: ["http://127.0.0.1:3100"],
+    });
+    expect(withExecutionHost.appOptions.rustPublicIngress?.scheduler).toEqual({ enabled: false, intervalMs: 15_000 });
   });
 
   it("passes the configured Issue asset provider to Rust public ingress", async () => {

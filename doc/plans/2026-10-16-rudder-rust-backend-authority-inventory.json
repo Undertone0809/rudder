@@ -4359,7 +4359,7 @@
     },
     {
       "path": "server/src/bootstrap/public-ingress-startup.ts",
-      "sha256": "2fd9f57af172c12aa988020a70bea3622d41102b5407038bc4d6b1388c217b5b",
+      "sha256": "10b0f7ed8e91330cbdf4864a819d55fd9a9618f163f916b7c869543b79d4cd2b",
       "families": [
         "http_middleware_and_auth",
         "public_http_and_routes",
@@ -4442,7 +4442,7 @@
     },
     {
       "path": "server/src/index.ts",
-      "sha256": "203b6d9c6bcceebdef5330aee952223d3ebd3624e2e9f5dec4bf0aaf846c73c1",
+      "sha256": "b1dab4521342133c612f8b44f684a458445bbd57464caf084a3b0aa7529cbc56",
       "families": [
         "database_queries_and_writers",
         "server_lifecycle_and_workers"
@@ -4724,7 +4724,7 @@
     },
     {
       "path": "server/src/routes/automations.ts",
-      "sha256": "306f0dd17f52837ad847a13e8f27a1643a271f82492cbd9d70ef3a0136b2b036",
+      "sha256": "68fdf273db3d3553923026c312f98c14cb1ec4335111021402c51f1a84981621",
       "families": [
         "identity_and_sessions",
         "public_http_and_routes",
@@ -5191,7 +5191,7 @@
     },
     {
       "path": "server/src/routes/requests.ts",
-      "sha256": "3e498453f94e9391d634e903781b1c3b7797ef8e241a62a29daa2f5959594c11",
+      "sha256": "5c123401ff6659e9cdc80880859fdae4d182ef62b3b3cccb3402eee22db30405",
       "families": [
         "identity_and_sessions",
         "public_http_and_routes",
@@ -5478,7 +5478,7 @@
     },
     {
       "path": "server/src/services/automations.ts",
-      "sha256": "b3e5c8feb5f78188813e362f987bf81f97ea8aa691cac7ad1881d20cea166843",
+      "sha256": "e57b9f9f9b522f40a020a5159e0e2b646fa5511cdc3b80e5251ec7e2c01c434e",
       "families": [
         "database_queries_and_writers",
         "server_lifecycle_and_workers"
@@ -6945,14 +6945,14 @@
     },
     {
       "path": "server/src/services/rust-foundation-bridge.ts",
-      "sha256": "f70c1efea8c92a873462957b3e263a984433b830840cb3ca9e66d23675513599",
+      "sha256": "6b475bef87a6c716dc774f2e988623a9e3bcef622862bcb8769f0683d40d000a",
       "families": [
         "server_lifecycle_and_workers"
       ]
     },
     {
       "path": "server/src/services/rust-public-ingress-config.ts",
-      "sha256": "76d6447a6adbc981288fc33b8bd0e445da6f9a94334f1b173eebde80f7ee6f29",
+      "sha256": "2a3d5813591f846a347965e07acfba19a4ce72a458570fb4d4ac56d1685193db",
       "families": [
         "server_lifecycle_and_workers"
       ]
@@ -15492,7 +15492,7 @@
       "type": "listener_start",
       "family": "server_lifecycle_and_workers",
       "source": "server/src/index.ts",
-      "line": 1333,
+      "line": 1335,
       "signature": "server/src/index.ts|listener|server|ingress.nodeListenPort",
       "receiver": "server",
       "expression": "ingress.nodeListenPort"
@@ -15537,7 +15537,7 @@
       "type": "runtime_resource_ownership",
       "family": "server_lifecycle_and_workers",
       "source": "server/src/index.ts",
-      "line": 1335,
+      "line": 1337,
       "signature": "server/src/index.ts|supervisor-own|http-ingress",
       "receiver": "supervisor",
       "resource": "http-ingress"
@@ -15591,7 +15591,7 @@
       "type": "runtime_resource_ownership",
       "family": "server_lifecycle_and_workers",
       "source": "server/src/index.ts",
-      "line": 1396,
+      "line": 1398,
       "signature": "server/src/index.ts|supervisor-own|process-signal-listeners",
       "receiver": "supervisor",
       "resource": "process-signal-listeners"
@@ -15619,7 +15619,7 @@
       "type": "worker_schedule_candidate",
       "family": "server_lifecycle_and_workers",
       "source": "server/src/index.ts",
-      "line": 1055,
+      "line": 1057,
       "signature": "server/src/index.ts|worker-schedule-candidate|setInterval|() => { void heartbeat .tickTimers(new Date()) .then((result) => { if (result.enqueued > 0) { logger.i… [sha256:836394bb771c6983d27882ad1a77902f9b5b4b9d448a4d8b3ab46fc1871ff562]",
       "receiver": null,
       "method": "setInterval",
@@ -15629,7 +15629,7 @@
       "type": "worker_schedule_candidate",
       "family": "server_lifecycle_and_workers",
       "source": "server/src/index.ts",
-      "line": 1127,
+      "line": 1129,
       "signature": "server/src/index.ts|worker-schedule-candidate|setInterval|() => { void runScheduledBackup(); }",
       "receiver": null,
       "method": "setInterval",
@@ -15639,7 +15639,7 @@
       "type": "worker_schedule_candidate",
       "family": "server_lifecycle_and_workers",
       "source": "server/src/index.ts",
-      "line": 1260,
+      "line": 1262,
       "signature": "server/src/index.ts|worker-schedule-candidate|setInterval|() => { void runScheduledWorkspaceBackups(\"running\"); }",
       "receiver": null,
       "method": "setInterval",
@@ -21290,7 +21290,7 @@
       "type": "http_route",
       "family": "public_http_and_routes",
       "source": "server/src/routes/requests.ts",
-      "line": 108,
+      "line": 110,
       "signature": "server/src/routes/requests.ts|http-route|router|POST|/requests/:id/cancel",
       "receiver": "router",
       "method": "POST",
@@ -21300,7 +21300,7 @@
       "type": "http_route",
       "family": "public_http_and_routes",
       "source": "server/src/routes/requests.ts",
-      "line": 45,
+      "line": 47,
       "signature": "server/src/routes/requests.ts|http-route|router|POST|/requests/:id/resolve",
       "receiver": "router",
       "method": "POST",
@@ -56321,7 +56321,7 @@
       "type": "worker_schedule_candidate",
       "family": "server_lifecycle_and_workers",
       "source": "server/src/services/rust-foundation-bridge.ts",
-      "line": 368,
+      "line": 370,
       "signature": "server/src/services/rust-foundation-bridge.ts|worker-schedule-candidate|setTimeout|() => finish(false)",
       "receiver": null,
       "method": "setTimeout",
@@ -58272,6 +58272,33 @@
   },
   "reviewed_node_changes": [
     {
+      "path": "packages/db/src/schema/heartbeat_runs.ts",
+      "change_kind": "modified_node_compatibility",
+      "node_role": "compatibility_adapter",
+      "base_sha256": "f79e10c616c67ab6e2abdfccb76181e9c5a381ffa953942322c196018a7efcd2",
+      "head_sha256": "da1f6913a2baf8477c134995cebc90d7f96297868f330282a4699df896cfe043",
+      "rust_authority": "native/crates/migration-service/src/apply.rs applies the 0185 PostgreSQL heartbeat authority constraint through the Rust migration operator.",
+      "compatibility_boundary": "Keep the Drizzle declaration in sync with 0185. The native non-Chat wakeup may omit Goal only with complete common Run identity. Existing legacy, Chat and Goal row shapes and existing ownership guards remain supported. This change enables no execution worker, writer or HTTP route.",
+      "retirement_criterion": "Retire this Node schema declaration when the remaining supported Drizzle schema consumers move to the authoritative migration representation.",
+      "reviewer": "/root/ledger_review",
+      "review_reference": "Independent 0185 source-stage review 2026-12-03, commit c5b43b9d565da26c0c21e07ec8892abb516c94dc.",
+      "review_status": "reviewed"
+    },
+    {
+      "path": "server/src/bootstrap/public-ingress-startup.ts",
+      "base_sha256": "2fd9f57af172c12aa988020a70bea3622d41102b5407038bc4d6b1388c217b5b",
+      "head_sha256": "10b0f7ed8e91330cbdf4864a819d55fd9a9618f163f916b7c869543b79d4cd2b",
+      "change_kind": "modified_node_compatibility",
+      "node_role": "compatibility_adapter",
+      "rust_authority": "native/crates/server-foundation/src/public_ingress/{agent_execution,desktop,live_events,managed_mcp}.rs; agent_run_worker; agent_run_context; native_chat_startup; native/crates/d1-persistence/src/agent_execution; native/crates/server-foundation/src/public_ingress/automation_execution.rs; native/crates/server-foundation/src/automation_worker.rs; native/crates/d1-persistence/src/automation_execution; native/crates/d1-persistence/src/native_chat",
+      "scope": "Supply scheduler cadence alongside the existing native execution installation facts. Identity-only ingress keeps its compatibility route wiring.",
+      "compatibility_boundary": "The launcher supplies startup facts. Rust validates the runtime prerequisites and owns native execution.",
+      "retirement_criterion": "Remove legacy Node producers/routes after exact default-path Rust acceptance and complete no-Node-backend retirement; retained ingress-off compatibility bodies remain explicit debt.",
+      "reviewer": "/root/stack_policy_review",
+      "review_reference": "PR #402 independent composition stage accept, receipt SHA-256 7a269c5da3ba24da7cb5a9c46fb1b7d229101d4b3d071dc93ffb0c4b081918db.",
+      "review_status": "reviewed"
+    },
+    {
       "path": "server/src/bootstrap/register-api-routes.ts",
       "base_sha256": "1e1a98240b9cac8773f7ac6d3f838981570178d1d1c52945da001bf99f40352f",
       "head_sha256": "e49cf8302bb1043604e0fb64907ea4f10d2bd9bef3abbeab15bfb3ecbec6aa2c",
@@ -58284,47 +58311,6 @@
       "review_status": "reviewed",
       "reviewer": "/root/automation_execution_review",
       "review_reference": "PR #398 stage review 6f3375d23f0f034f837fdce16739bbba6bd4a5bd"
-    },
-    {
-      "path": "server/src/routes/browser.ts",
-      "change_kind": "modified_node_compatibility",
-      "node_role": "compatibility_adapter",
-      "rust_authority": "native/crates/server-foundation/src/browser_liveness.rs",
-      "scope": "Replace the Browser liveness decision with forwarding to Rust.",
-      "compatibility_boundary": "Other Browser actions still use the broker. Native public ingress serves the liveness endpoint directly and the compatibility ingress forwards it.",
-      "retirement_criterion": "Remove the forwarding handler when supported entrypoints no longer use the Node router.",
-      "reviewer": "/root/execution_slices",
-      "review_reference": "Independent Browser liveness source-stage acceptance on exact e4b5ec21d11f2ea4a2fac436876f2fd09c5b59db over edb2b315d599df2995d0b3a892ee08821eb1cac3.",
-      "review_status": "reviewed",
-      "base_sha256": "7e716a87fe8f0d3925651418b02aa9c33d6dc9ca0ff8c068edce04d44b2ac3ba",
-      "head_sha256": "cf1a72aab874f5b147c9f3bc278ef4a427a499e3b744944d9fb118026d0762b9"
-    },
-    {
-      "path": "server/src/services/rust-foundation-bridge.ts",
-      "base_sha256": "476fca0cc14dfb1f4369d5e2ea854af395a5387a54ec477bed159e400984d2da",
-      "head_sha256": "f70c1efea8c92a873462957b3e263a984433b830840cb3ca9e66d23675513599",
-      "change_kind": "modified_node_compatibility",
-      "node_role": "compatibility_adapter",
-      "rust_authority": "native/crates/server-foundation/src/public_ingress/{agent_execution,desktop,live_events,managed_mcp}.rs; agent_run_worker; agent_run_context; native_chat_startup; native/crates/d1-persistence/src/agent_execution",
-      "scope": "Subscribe the existing event transport after identity-authenticated Rust readiness and dispose it on close.",
-      "compatibility_boundary": "Use the same explicit, packaged and source Foundation discovery as main. Subscribe after identity-authenticated Rust readiness and dispose on close. Forward existing live event frames without projection and preserve the signed off-mode Browser liveness relay.",
-      "retirement_criterion": "Remove legacy Node handlers and the raw-fact/frame transport when remaining legacy domain producers and Node launcher retire after final default no-Node-backend acceptance.",
-      "review_status": "reviewed",
-      "reviewer": "/root/stack_policy_review",
-      "review_reference": "PR #398 independent composition stage accept on 385acccd2ca1b2199385a39cd1ce92518bb4c87e, source review receipt SHA-256 ca27bd4f93e83ee34729bee19b6714ed4c2d0e7633d41a4c76e2992b73377339."
-    },
-    {
-      "path": "packages/db/src/schema/heartbeat_runs.ts",
-      "change_kind": "modified_node_compatibility",
-      "node_role": "compatibility_adapter",
-      "base_sha256": "f79e10c616c67ab6e2abdfccb76181e9c5a381ffa953942322c196018a7efcd2",
-      "head_sha256": "da1f6913a2baf8477c134995cebc90d7f96297868f330282a4699df896cfe043",
-      "rust_authority": "native/crates/migration-service/src/apply.rs applies the 0185 PostgreSQL heartbeat authority constraint through the Rust migration operator.",
-      "compatibility_boundary": "Keep the Drizzle declaration in sync with 0185. The native non-Chat wakeup may omit Goal only with complete common Run identity. Existing legacy, Chat and Goal row shapes and existing ownership guards remain supported. This change enables no execution worker, writer or HTTP route.",
-      "retirement_criterion": "Retire this Node schema declaration when the remaining supported Drizzle schema consumers move to the authoritative migration representation.",
-      "reviewer": "/root/ledger_review",
-      "review_reference": "Independent 0185 source-stage review 2026-12-03, commit c5b43b9d565da26c0c21e07ec8892abb516c94dc.",
-      "review_status": "reviewed"
     },
     {
       "path": "server/src/config.ts",
@@ -58341,30 +58327,18 @@
       "head_sha256": "debf7e55cee3831eb951c40fdd470d6dc084d6807e97fc7d290a0469ea669ccf"
     },
     {
-      "path": "server/src/bootstrap/public-ingress-startup.ts",
-      "base_sha256": "ea9fbbce0806fd668c94562f826a897f060526a1c8e32485b6d14fa64f32ea10",
-      "head_sha256": "2fd9f57af172c12aa988020a70bea3622d41102b5407038bc4d6b1388c217b5b",
-      "change_kind": "modified_node_compatibility",
-      "node_role": "compatibility_adapter",
-      "rust_authority": "native/crates/server-foundation/src/public_ingress/{agent_execution,desktop,live_events,managed_mcp}.rs; agent_run_worker; agent_run_context; native_chat_startup; native/crates/d1-persistence/src/agent_execution",
-      "compatibility_boundary": "Send the resolved API and configured auth origins to Rust. Preserve the held private Node socket and managed readiness identity from main.",
-      "retirement_criterion": "Remove this adapter after the Rust launcher owns startup and the remaining Node execution, runtime-fact forwarding, and off-mode compatibility are retired.",
-      "reviewer": "/root/stack_policy_review",
-      "review_reference": "PR #398, 2026-12-10 independent composition stage ACCEPT on main 368b87b9. Exact scoped receipt SHA-256 d3e97fa9030c2bba315eca64a031e306536f55c8623c3b8f6cc2cb623763ad39.",
-      "review_status": "reviewed"
-    },
-    {
       "path": "server/src/index.ts",
-      "base_sha256": "c5d7eb8d35eb8b8cece6021edaf3c095fa025db10a65efb455e52d23f5897953",
-      "head_sha256": "203b6d9c6bcceebdef5330aee952223d3ebd3624e2e9f5dec4bf0aaf846c73c1",
+      "base_sha256": "203b6d9c6bcceebdef5330aee952223d3ebd3624e2e9f5dec4bf0aaf846c73c1",
+      "head_sha256": "b1dab4521342133c612f8b44f684a458445bbd57464caf084a3b0aa7529cbc56",
       "change_kind": "modified_node_compatibility",
       "node_role": "compatibility_adapter",
-      "rust_authority": "native/crates/server-foundation/src/public_ingress/{agent_execution,desktop,live_events,managed_mcp}.rs; agent_run_worker; agent_run_context; native_chat_startup; native/crates/d1-persistence/src/agent_execution",
-      "compatibility_boundary": "Install the legacy Node LiveEvent WebSocket only when Rust identity is absent. Preserve main’s private listener, cleanup, and explicit ingress-off path.",
-      "retirement_criterion": "Remove this adapter after the Rust launcher owns startup and the remaining Node execution, runtime-fact forwarding, and off-mode compatibility are retired.",
+      "rust_authority": "native/crates/server-foundation/src/public_ingress/{agent_execution,desktop,live_events,managed_mcp}.rs; agent_run_worker; agent_run_context; native_chat_startup; native/crates/d1-persistence/src/agent_execution; native/crates/server-foundation/src/public_ingress/automation_execution.rs; native/crates/server-foundation/src/automation_worker.rs; native/crates/d1-persistence/src/automation_execution; native/crates/d1-persistence/src/native_chat",
+      "scope": "Disable the Node Automation tick when the same launcher identity and scheduler configuration select native execution. Rust validates the required Agent host and database before binding.",
+      "compatibility_boundary": "Disable the Node Automation tick when the same launcher identity and scheduler configuration select native execution. Rust validates the required Agent host and database before binding.",
+      "retirement_criterion": "Remove legacy Node producers/routes after exact default-path Rust acceptance and complete no-Node-backend retirement; retained ingress-off compatibility bodies remain explicit debt.",
+      "review_status": "reviewed",
       "reviewer": "/root/stack_policy_review",
-      "review_reference": "PR #398, 2026-12-10 independent composition stage ACCEPT on main 368b87b9. Exact scoped receipt SHA-256 d3e97fa9030c2bba315eca64a031e306536f55c8623c3b8f6cc2cb623763ad39.",
-      "review_status": "reviewed"
+      "review_reference": "PR #402 independent composition stage accept, receipt SHA-256 7a269c5da3ba24da7cb5a9c46fb1b7d229101d4b3d071dc93ffb0c4b081918db."
     },
     {
       "path": "server/src/local-runtime.ts",
@@ -58390,19 +58364,6 @@
       "retirement_criterion": "Retire this adapter when the Rust launcher owns managed startup and the remaining legacy listener and bridge are removed.",
       "reviewer": "/root/standalone_refresh_review",
       "review_reference": "Independent standalone source-stage accept on 2026-12-07, scoped diff SHA-256 a149883bb3e42a7812bce9a34b90a0cc9fc4fe1a16aba067de2a88dfd6c16691.",
-      "review_status": "reviewed"
-    },
-    {
-      "path": "server/src/services/rust-public-ingress-config.ts",
-      "base_sha256": "d2f690d4d841826b233978c373ea22a6adb083906df81a478a426ba5096d8167",
-      "head_sha256": "76d6447a6adbc981288fc33b8bd0e445da6f9a94334f1b173eebde80f7ee6f29",
-      "change_kind": "modified_node_compatibility",
-      "node_role": "compatibility_adapter",
-      "rust_authority": "native/crates/server-foundation/src/public_ingress/{agent_execution,desktop,live_events,managed_mcp}.rs; agent_run_worker; agent_run_context; native_chat_startup; native/crates/d1-persistence/src/agent_execution",
-      "compatibility_boundary": "Preserve the shared Foundation resolution helper, managed readiness UUID and narrow Native Chat inheritance. Forward origin, installed roots and raw runtime environment under the existing native execution authority guards. Rust filters the forwarded facts and owns policy.",
-      "retirement_criterion": "Remove this adapter after the Rust launcher owns startup and the remaining Node execution, runtime-fact forwarding, and off-mode compatibility are retired.",
-      "reviewer": "/root/stack_policy_review",
-      "review_reference": "PR #398 independent composition stage accept on 385acccd2ca1b2199385a39cd1ce92518bb4c87e, source review receipt SHA-256 ca27bd4f93e83ee34729bee19b6714ed4c2d0e7633d41a4c76e2992b73377339.",
       "review_status": "reviewed"
     },
     {
@@ -58434,6 +58395,34 @@
       "review_status": "reviewed"
     },
     {
+      "path": "server/src/routes/automations.ts",
+      "base_sha256": "306f0dd17f52837ad847a13e8f27a1643a271f82492cbd9d70ef3a0136b2b036",
+      "head_sha256": "68fdf273db3d3553923026c312f98c14cb1ec4335111021402c51f1a84981621",
+      "change_kind": "modified_node_compatibility",
+      "node_role": "compatibility_adapter",
+      "rust_authority": "native/crates/server-foundation/src/public_ingress/automation_execution.rs; native/crates/server-foundation/src/automation_worker.rs; native/crates/d1-persistence/src/automation_execution; native/crates/d1-persistence/src/native_chat",
+      "scope": "Retain the existing management/read selection. Omit Node Run and webhook producers only for the startup configuration that actually selects Rust Automation execution.",
+      "compatibility_boundary": "Retain the existing management/read selection. Omit Node Run and webhook producers only for the startup configuration that actually selects Rust Automation execution.",
+      "retirement_criterion": "Remove legacy Node producers/routes after exact default-path Rust acceptance and complete no-Node-backend retirement; retained ingress-off compatibility bodies remain explicit debt.",
+      "review_status": "reviewed",
+      "reviewer": "/root/automation_execution_review",
+      "review_reference": "PR #402 stage review 000542eccc9c908eae331427692c42f4a1b26884"
+    },
+    {
+      "path": "server/src/routes/browser.ts",
+      "change_kind": "modified_node_compatibility",
+      "node_role": "compatibility_adapter",
+      "rust_authority": "native/crates/server-foundation/src/browser_liveness.rs",
+      "scope": "Replace the Browser liveness decision with forwarding to Rust.",
+      "compatibility_boundary": "Other Browser actions still use the broker. Native public ingress serves the liveness endpoint directly and the compatibility ingress forwards it.",
+      "retirement_criterion": "Remove the forwarding handler when supported entrypoints no longer use the Node router.",
+      "reviewer": "/root/execution_slices",
+      "review_reference": "Independent Browser liveness source-stage acceptance on exact e4b5ec21d11f2ea4a2fac436876f2fd09c5b59db over edb2b315d599df2995d0b3a892ee08821eb1cac3.",
+      "review_status": "reviewed",
+      "base_sha256": "7e716a87fe8f0d3925651418b02aa9c33d6dc9ca0ff8c068edce04d44b2ac3ba",
+      "head_sha256": "cf1a72aab874f5b147c9f3bc278ef4a427a499e3b744944d9fb118026d0762b9"
+    },
+    {
       "path": "server/src/routes/managed-mcp-connections.ts",
       "base_sha256": "ff489ed23a6486be249a993a0e6ae34b7e0e544618335576437b6357869c0797",
       "head_sha256": "a4caff90b827ef0f2edaa6f8b246326ed0fee1469d3c554a6712c98f2d19713a",
@@ -58445,6 +58434,34 @@
       "retirement_criterion": "Remove legacy Node handlers and the raw-fact/frame transport when remaining legacy domain producers and Node launcher retire after final default no-Node-backend acceptance.",
       "reviewer": "/root/generic_execution_stage_review",
       "review_reference": "/Users/zeeland/.codex/rudder-rust-delivery/2026-10-28/agent-execution-core-source-r1/stage-claude-parity-review.md sha256=5dbffd74fe9a4f78cd725e71974e71da756adf05b463bc5cdebba27623258cc1; original boundary classification /Users/zeeland/.codex/rudder-rust-delivery/2026-10-28/agent-execution-core-source-r1/stage-review.md sha256=3c596f87bec6635ef3a7ca8ccdbcd762586a24616cdc0014785bc30ed94fa220; stage only, PAV/final publication pending",
+      "review_status": "reviewed"
+    },
+    {
+      "path": "server/src/routes/requests.ts",
+      "base_sha256": "3e498453f94e9391d634e903781b1c3b7797ef8e241a62a29daa2f5959594c11",
+      "head_sha256": "5c123401ff6659e9cdc80880859fdae4d182ef62b3b3cccb3402eee22db30405",
+      "change_kind": "modified_node_compatibility",
+      "node_role": "compatibility_adapter",
+      "rust_authority": "native/crates/server-foundation/src/public_ingress/request_writes.rs; native/crates/d1-persistence/src/request_writes.rs; native/crates/d1-persistence/src/agent_execution/admission.rs",
+      "scope": "Omit Node Assistance Request writes when the launcher selects Rust execution with native identity and scheduler configuration, using the same condition for the Rust Agent worker prerequisite and ingress routing.",
+      "compatibility_boundary": "An identity-only proxy or a standalone Node server still owns its Assistance Request writes and their legacy wakes.",
+      "retirement_criterion": "Remove remaining Node Request routes/services after complete Rust default/no-Node-backend acceptance.",
+      "review_status": "reviewed",
+      "reviewer": "/root/automation_execution_review",
+      "review_reference": "PR #402 stage review 000542eccc9c908eae331427692c42f4a1b26884"
+    },
+    {
+      "path": "server/src/services/automations.ts",
+      "base_sha256": "b3e5c8feb5f78188813e362f987bf81f97ea8aa691cac7ad1881d20cea166843",
+      "head_sha256": "e57b9f9f9b522f40a020a5159e0e2b646fa5511cdc3b80e5251ec7e2c01c434e",
+      "change_kind": "modified_node_compatibility",
+      "node_role": "compatibility_adapter",
+      "rust_authority": "native/crates/server-foundation/src/public_ingress/automation_execution.rs; native/crates/server-foundation/src/automation_worker.rs; native/crates/d1-persistence/src/automation_execution; native/crates/d1-persistence/src/native_chat",
+      "scope": "Installation negative fence only: reject Node runAutomation/firePublicTrigger and stop Node tickScheduledTriggers dispatch when nativeExecution; five blank lines removed with exact non-whitespace equivalence proof. Rust owns admissions, public webhook authorization and schedule cursor.",
+      "compatibility_boundary": "Installation negative fence only: reject Node runAutomation/firePublicTrigger and stop Node tickScheduledTriggers dispatch when nativeExecution; five blank lines removed with exact non-whitespace equivalence proof. Rust owns admissions, public webhook authorization and schedule cursor.",
+      "retirement_criterion": "Remove legacy Node producers/routes after exact default-path Rust acceptance and complete no-Node-backend retirement; retained ingress-off compatibility bodies remain explicit debt.",
+      "reviewer": "independent exact-candidate Node boundary reviewer",
+      "review_reference": "/Users/zeeland/.codex/rudder-rust-delivery/2026-10-28/automation-execution-source-r1/d-cheap-gates-r2/d-node-boundary-review-r1.md sha256=7b804011fded825d8365e2cc39649ed443a9eb48ad93adfb232c8bc1e645e58a; verdict=accept; exact Node source boundary only, not Rust runtime/PAV/final acceptance",
       "review_status": "reviewed"
     },
     {
@@ -58502,6 +58519,34 @@
       "reviewer": "/root/generic_execution_stage_review",
       "review_reference": "/Users/zeeland/.codex/rudder-rust-delivery/2026-10-28/agent-execution-core-source-r1/stage-claude-parity-review.md sha256=5dbffd74fe9a4f78cd725e71974e71da756adf05b463bc5cdebba27623258cc1; original boundary classification /Users/zeeland/.codex/rudder-rust-delivery/2026-10-28/agent-execution-core-source-r1/stage-review.md sha256=3c596f87bec6635ef3a7ca8ccdbcd762586a24616cdc0014785bc30ed94fa220; stage only, PAV/final publication pending",
       "review_status": "reviewed"
+    },
+    {
+      "path": "server/src/services/rust-foundation-bridge.ts",
+      "base_sha256": "f70c1efea8c92a873462957b3e263a984433b830840cb3ca9e66d23675513599",
+      "head_sha256": "6b475bef87a6c716dc774f2e988623a9e3bcef622862bcb8769f0683d40d000a",
+      "change_kind": "modified_node_compatibility",
+      "node_role": "compatibility_adapter",
+      "rust_authority": "native/crates/server-foundation/src/public_ingress.rs selects native execution ingress and enforces the Rust worker prerequisites",
+      "scope": "Expose the same launcher execution selection to the Automation and Assistance Request route installers.",
+      "compatibility_boundary": "The flag only controls legacy route registration and cannot produce work.",
+      "retirement_criterion": "Delete the compatibility-selection metadata when the legacy Server routes are retired.",
+      "review_status": "reviewed",
+      "reviewer": "/root/stack_policy_review",
+      "review_reference": "PR #402 independent composition stage accept, receipt SHA-256 7a269c5da3ba24da7cb5a9c46fb1b7d229101d4b3d071dc93ffb0c4b081918db."
+    },
+    {
+      "path": "server/src/services/rust-public-ingress-config.ts",
+      "base_sha256": "76d6447a6adbc981288fc33b8bd0e445da6f9a94334f1b173eebde80f7ee6f29",
+      "head_sha256": "2a3d5813591f846a347965e07acfba19a4ce72a458570fb4d4ac56d1685193db",
+      "change_kind": "modified_node_compatibility",
+      "node_role": "compatibility_adapter",
+      "rust_authority": "native/crates/server-foundation/src/public_ingress.rs::native_execution_selected and the native Automation and Assistance Request dispatchers; AgentRunWorker",
+      "scope": "Transport optional scheduler facts to Foundation and derive one read-only identity-plus-scheduler selection for compatibility tick and route registration. Preserve the existing execution-host environment boundary.",
+      "compatibility_boundary": "Node and Rust use the exact same startup facts. Off or identity-only ingress preserves established compatibility routes. Native-selected startup validates the configured database and Agent execution host before serving.",
+      "retirement_criterion": "Remove legacy Node producers/routes after exact default-path Rust acceptance and complete no-Node-backend retirement; retained ingress-off compatibility bodies remain explicit debt.",
+      "reviewer": "/root/stack_policy_review",
+      "review_reference": "PR #402 independent composition stage accept, receipt SHA-256 7a269c5da3ba24da7cb5a9c46fb1b7d229101d4b3d071dc93ffb0c4b081918db.",
+      "review_status": "reviewed"
     }
   ],
   "reviewed_legacy_fence_changes": [],
@@ -58535,6 +58580,22 @@
       "mount_source_sha256": "e49cf8302bb1043604e0fb64907ea4f10d2bd9bef3abbeab15bfb3ecbec6aa2c",
       "mount_guard": "Boolean(opts.rustPublicIngress?.identityAuth)",
       "order_before": "agent_core_compatibility_handlers",
+      "reviewer": "/root/automation_execution_review",
+      "review_reference": "PR #398 stage review 6f3375d23f0f034f837fdce16739bbba6bd4a5bd"
+    },
+    {
+      "id": "rust-native-approval-reads-router-v1",
+      "mount_source_path": "server/src/bootstrap/register-api-routes.ts",
+      "mount_source_sha256": "e49cf8302bb1043604e0fb64907ea4f10d2bd9bef3abbeab15bfb3ecbec6aa2c",
+      "mount_receiver": "api",
+      "mount_expression": "approvalRoutes(db, rustFoundationBridge, { nativeApprovalReads: Boolean(opts.rustPublicIngress), })",
+      "mount_guard": "Boolean(opts.rustPublicIngress)",
+      "order_after": "goal_routes",
+      "order_before": "request_routes",
+      "rust_proof_owner": "native/crates/server-foundation/src/public_ingress/approval_reads.rs",
+      "compatibility_boundary": "Pass the immutable startup nativeApprovalReads selection. In native mode omit this slice of existing Node GETs; all five public reads, permissions, reference resolution and response projection run in Rust. Preserve unrelated legacy Issue/Approval operations as debt.",
+      "retirement_criterion": "Delete the corresponding Node read compatibility when native reads are supported in every deployment.",
+      "review_status": "reviewed",
       "reviewer": "/root/automation_execution_review",
       "review_reference": "PR #398 stage review 6f3375d23f0f034f837fdce16739bbba6bd4a5bd"
     },
@@ -58596,22 +58657,6 @@
       "review_status": "reviewed"
     },
     {
-      "id": "rust-native-project-reads-router-v1",
-      "mount_source_path": "server/src/bootstrap/register-api-routes.ts",
-      "mount_source_sha256": "e49cf8302bb1043604e0fb64907ea4f10d2bd9bef3abbeab15bfb3ecbec6aa2c",
-      "mount_receiver": "api",
-      "mount_expression": "projectRoutes(db, rustFoundationBridge, { nativeProjectReads: Boolean(opts.rustPublicIngress), })",
-      "mount_guard": "Boolean(opts.rustPublicIngress)",
-      "order_after": "asset_routes",
-      "order_before": "app_builder_routes",
-      "rust_proof_owner": "native/crates/server-foundation/src/public_ingress/project_reads.rs",
-      "compatibility_boundary": "The existing compatibility-named nativeProjectReads startup flag selects Rust ownership for migrated Project reads and writes together. Node exposes no corresponding handlers in configured public Rust mode. The reviewed Node boundary explicitly records the Rust Project write owner; this mount keeps the exact existing trusted expression.",
-      "retirement_criterion": "Remove the Node Project read adapter after Rust owns these endpoints in every supported deployment and default no-Node acceptance covers collection/detail reads.",
-      "review_status": "reviewed",
-      "reviewer": "/root/automation_execution_review",
-      "review_reference": "PR #398 stage review 6f3375d23f0f034f837fdce16739bbba6bd4a5bd"
-    },
-    {
       "id": "rust-native-issue-approval-reads-router-v1",
       "mount_source_path": "server/src/bootstrap/register-api-routes.ts",
       "mount_source_sha256": "e49cf8302bb1043604e0fb64907ea4f10d2bd9bef3abbeab15bfb3ecbec6aa2c",
@@ -58620,22 +58665,6 @@
       "mount_guard": "Boolean(opts.rustPublicIngress)",
       "order_after": "product_analytics_routes",
       "order_before": "messenger_routes",
-      "rust_proof_owner": "native/crates/server-foundation/src/public_ingress/approval_reads.rs",
-      "compatibility_boundary": "Pass the immutable startup nativeApprovalReads selection. In native mode omit this slice of existing Node GETs; all five public reads, permissions, reference resolution and response projection run in Rust. Preserve unrelated legacy Issue/Approval operations as debt.",
-      "retirement_criterion": "Delete the corresponding Node read compatibility when native reads are supported in every deployment.",
-      "review_status": "reviewed",
-      "reviewer": "/root/automation_execution_review",
-      "review_reference": "PR #398 stage review 6f3375d23f0f034f837fdce16739bbba6bd4a5bd"
-    },
-    {
-      "id": "rust-native-approval-reads-router-v1",
-      "mount_source_path": "server/src/bootstrap/register-api-routes.ts",
-      "mount_source_sha256": "e49cf8302bb1043604e0fb64907ea4f10d2bd9bef3abbeab15bfb3ecbec6aa2c",
-      "mount_receiver": "api",
-      "mount_expression": "approvalRoutes(db, rustFoundationBridge, { nativeApprovalReads: Boolean(opts.rustPublicIngress), })",
-      "mount_guard": "Boolean(opts.rustPublicIngress)",
-      "order_after": "goal_routes",
-      "order_before": "request_routes",
       "rust_proof_owner": "native/crates/server-foundation/src/public_ingress/approval_reads.rs",
       "compatibility_boundary": "Pass the immutable startup nativeApprovalReads selection. In native mode omit this slice of existing Node GETs; all five public reads, permissions, reference resolution and response projection run in Rust. Preserve unrelated legacy Issue/Approval operations as debt.",
       "retirement_criterion": "Delete the corresponding Node read compatibility when native reads are supported in every deployment.",
@@ -58658,6 +58687,22 @@
       "rust_proof_owner": "native/crates/server-foundation/src/public_ingress/managed_mcp.rs; native/crates/server-foundation/src/managed_mcp_runtime",
       "compatibility_boundary": "The exact existing Node router retains connection/OAuth administration debt; nativeRuntime suppresses construction and mounting of its signed-Run MCP proxy. Rust owns binding authorization, credentials, tool execution, revocation and audit; migrated errors never invoke Node.",
       "retirement_criterion": "Remove the connection compatibility router and this admission when remaining connection/OAuth administration is native and default no-Node-backend acceptance passes.",
+      "review_status": "reviewed",
+      "reviewer": "/root/automation_execution_review",
+      "review_reference": "PR #398 stage review 6f3375d23f0f034f837fdce16739bbba6bd4a5bd"
+    },
+    {
+      "id": "rust-native-project-reads-router-v1",
+      "mount_source_path": "server/src/bootstrap/register-api-routes.ts",
+      "mount_source_sha256": "e49cf8302bb1043604e0fb64907ea4f10d2bd9bef3abbeab15bfb3ecbec6aa2c",
+      "mount_receiver": "api",
+      "mount_expression": "projectRoutes(db, rustFoundationBridge, { nativeProjectReads: Boolean(opts.rustPublicIngress), })",
+      "mount_guard": "Boolean(opts.rustPublicIngress)",
+      "order_after": "asset_routes",
+      "order_before": "app_builder_routes",
+      "rust_proof_owner": "native/crates/server-foundation/src/public_ingress/project_reads.rs",
+      "compatibility_boundary": "The existing compatibility-named nativeProjectReads startup flag selects Rust ownership for migrated Project reads and writes together. Node exposes no corresponding handlers in configured public Rust mode. The reviewed Node boundary explicitly records the Rust Project write owner; this mount keeps the exact existing trusted expression.",
+      "retirement_criterion": "Remove the Node Project read adapter after Rust owns these endpoints in every supported deployment and default no-Node acceptance covers collection/detail reads.",
       "review_status": "reviewed",
       "reviewer": "/root/automation_execution_review",
       "review_reference": "PR #398 stage review 6f3375d23f0f034f837fdce16739bbba6bd4a5bd"

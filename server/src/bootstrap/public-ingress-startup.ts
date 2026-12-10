@@ -154,7 +154,10 @@ export async function preparePublicIngressStartup(
       },
       ...(sessionAuth ? { sessionAuth } : {}),
       ...(localAccountLifecycle ? { localAccountLifecycle } : {}),
-      ...(nativeChatHost ? { nativeChatHost } : {}),
+      ...(nativeChatHost ? {
+        nativeChatHost,
+        scheduler: { enabled: config.heartbeatSchedulerEnabled, intervalMs: config.heartbeatSchedulerIntervalMs },
+      } : {}),
       ...(effectiveBrowserSessionAuth ? { browserSessionAuth: effectiveBrowserSessionAuth } : {}),
       issueAssetStorage: config.storageProvider === "local_disk"
         ? {

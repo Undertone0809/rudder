@@ -155,6 +155,8 @@ export function resolveNativeChatProviderHostFields(): Readonly<Record<string, s
 }
 
 export type RustPublicIngressOptions = {
+  /** Existing configured cadence; Rust owns scheduled producers. */
+  scheduler?: { enabled: boolean; intervalMs: number };
   browserSessionAuth?: RustBrowserSessionAuth;
   /** Trusted launcher facts consumed by Rust execution and OAuth policy. */
   publicApiUrl?: string;
@@ -182,6 +184,10 @@ export type RustPublicIngressOptions = {
   /** Object I/O configuration for Rust-owned Issue description attachment writes. */
   issueAssetStorage?: RustIssueAssetStorage;
 };
+
+export function selectsNativeExecution(ingress?: RustPublicIngressOptions): boolean {
+  return Boolean(ingress?.identityAuth && ingress.scheduler);
+}
 
 const AWS_ISSUE_STORAGE_ENVIRONMENT_KEYS = [
   "AWS_ACCESS_KEY_ID",
@@ -365,6 +371,7 @@ export function createFoundationChildEnvironment(input: {
       ...(input.publicIngress.runtimeReadinessId
         ? { RUDDER_NATIVE_INGRESS_RUNTIME_READINESS_ID: input.publicIngress.runtimeReadinessId }
         : {}),
+      ...(input.publicIngress.scheduler ? { RUDDER_NATIVE_SCHEDULER: JSON.stringify(input.publicIngress.scheduler) } : {}),
       RUDDER_NATIVE_DEPLOYMENT_MODE: input.publicIngress.deploymentMode ?? "authenticated",
       ...(input.publicIngress.privateHostGate
         ? { RUDDER_NATIVE_PRIVATE_HOST_GATE: JSON.stringify(input.publicIngress.privateHostGate) }

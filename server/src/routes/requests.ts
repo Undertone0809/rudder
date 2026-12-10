@@ -42,6 +42,8 @@ export function requestRoutes(db: Db, rustFoundationBridge?: RustFoundationBridg
     });
   }
 
+  if (rustFoundationBridge?.publicExecutionEnabled === true) return router;
+
   router.post(
     "/requests/:id/resolve",
     validate(resolveAssistanceRequestSchema),
