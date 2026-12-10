@@ -58286,16 +58286,16 @@
     },
     {
       "path": "server/src/bootstrap/public-ingress-startup.ts",
-      "base_sha256": "b0f5fba621011b2d3687b47acc9baa11de467ecb423c5ff06781f388cb1f1314",
-      "head_sha256": "bc4eb3d1fc67bf492aac56041eb84a3ceb3c66d9996cd905d18afdcf26e2cd9c",
+      "base_sha256": "2fd9f57af172c12aa988020a70bea3622d41102b5407038bc4d6b1388c217b5b",
+      "head_sha256": "10b0f7ed8e91330cbdf4864a819d55fd9a9618f163f916b7c869543b79d4cd2b",
       "change_kind": "modified_node_compatibility",
       "node_role": "compatibility_adapter",
       "rust_authority": "native/crates/server-foundation/src/public_ingress/{agent_execution,desktop,live_events,managed_mcp}.rs; agent_run_worker; agent_run_context; native_chat_startup; native/crates/d1-persistence/src/agent_execution; native/crates/server-foundation/src/public_ingress/automation_execution.rs; native/crates/server-foundation/src/automation_worker.rs; native/crates/d1-persistence/src/automation_execution; native/crates/d1-persistence/src/native_chat",
       "scope": "Supply scheduler cadence alongside the existing native execution installation facts. Identity-only ingress keeps its compatibility route wiring.",
       "compatibility_boundary": "The launcher supplies startup facts. Rust validates the runtime prerequisites and owns native execution.",
       "retirement_criterion": "Remove legacy Node producers/routes after exact default-path Rust acceptance and complete no-Node-backend retirement; retained ingress-off compatibility bodies remain explicit debt.",
-      "reviewer": "/root/rust_schema_merge_review",
-      "review_reference": "PR #402 startup and composition stage review /Users/zeeland/.local/share/rudder-rust-delivery/2026-12-07/automation-execution-launcher-followup/stage-source-review.json sha256=2ed64a80fd6f2006e0356e8d2d865a549b5464f20b4207cf4e4f072945f02c45",
+      "reviewer": "/root/stack_policy_review",
+      "review_reference": "PR #402 independent composition stage accept, receipt SHA-256 7a269c5da3ba24da7cb5a9c46fb1b7d229101d4b3d071dc93ffb0c4b081918db.",
       "review_status": "reviewed"
     },
     {
@@ -58328,8 +58328,8 @@
     },
     {
       "path": "server/src/index.ts",
-      "base_sha256": "4b62cf49e24ef08185bbbc0f3bed3e93aef3bc5296415ed93c1394177bc327a1",
-      "head_sha256": "9d5833e1f244db2e0a1d640e3be16d83a5b541b220d311b8abc823e8dd3be42e",
+      "base_sha256": "203b6d9c6bcceebdef5330aee952223d3ebd3624e2e9f5dec4bf0aaf846c73c1",
+      "head_sha256": "b1dab4521342133c612f8b44f684a458445bbd57464caf084a3b0aa7529cbc56",
       "change_kind": "modified_node_compatibility",
       "node_role": "compatibility_adapter",
       "rust_authority": "native/crates/server-foundation/src/public_ingress/{agent_execution,desktop,live_events,managed_mcp}.rs; agent_run_worker; agent_run_context; native_chat_startup; native/crates/d1-persistence/src/agent_execution; native/crates/server-foundation/src/public_ingress/automation_execution.rs; native/crates/server-foundation/src/automation_worker.rs; native/crates/d1-persistence/src/automation_execution; native/crates/d1-persistence/src/native_chat",
@@ -58337,8 +58337,8 @@
       "compatibility_boundary": "Disable the Node Automation tick when the same launcher identity and scheduler configuration select native execution. Rust validates the required Agent host and database before binding.",
       "retirement_criterion": "Remove legacy Node producers/routes after exact default-path Rust acceptance and complete no-Node-backend retirement; retained ingress-off compatibility bodies remain explicit debt.",
       "review_status": "reviewed",
-      "reviewer": "/root/automation_execution_review",
-      "review_reference": "PR #402 stage review 000542eccc9c908eae331427692c42f4a1b26884"
+      "reviewer": "/root/stack_policy_review",
+      "review_reference": "PR #402 independent composition stage accept, receipt SHA-256 7a269c5da3ba24da7cb5a9c46fb1b7d229101d4b3d071dc93ffb0c4b081918db."
     },
     {
       "path": "server/src/local-runtime.ts",
@@ -58522,8 +58522,8 @@
     },
     {
       "path": "server/src/services/rust-foundation-bridge.ts",
-      "base_sha256": "7e0bc6a704f12005391d3824b129432e65d764841f841902a9ce855b23db1bb2",
-      "head_sha256": "b8e4965e15de54361560cce29f6071d7700797c3d7fc228c603d21d4bec9cf81",
+      "base_sha256": "f70c1efea8c92a873462957b3e263a984433b830840cb3ca9e66d23675513599",
+      "head_sha256": "6b475bef87a6c716dc774f2e988623a9e3bcef622862bcb8769f0683d40d000a",
       "change_kind": "modified_node_compatibility",
       "node_role": "compatibility_adapter",
       "rust_authority": "native/crates/server-foundation/src/public_ingress.rs selects native execution ingress and enforces the Rust worker prerequisites",
@@ -58531,21 +58531,21 @@
       "compatibility_boundary": "The flag only controls legacy route registration and cannot produce work.",
       "retirement_criterion": "Delete the compatibility-selection metadata when the legacy Server routes are retired.",
       "review_status": "reviewed",
-      "reviewer": "/root/rust_schema_merge_review",
-      "review_reference": "PR #402 startup and composition stage review /Users/zeeland/.local/share/rudder-rust-delivery/2026-12-07/automation-execution-launcher-followup/stage-source-review.json sha256=2ed64a80fd6f2006e0356e8d2d865a549b5464f20b4207cf4e4f072945f02c45"
+      "reviewer": "/root/stack_policy_review",
+      "review_reference": "PR #402 independent composition stage accept, receipt SHA-256 7a269c5da3ba24da7cb5a9c46fb1b7d229101d4b3d071dc93ffb0c4b081918db."
     },
     {
       "path": "server/src/services/rust-public-ingress-config.ts",
-      "base_sha256": "b31c529abcb7c60742f762c6f4bdecf023156960d2fef44b3f24495b4bbe2273",
-      "head_sha256": "5e2c6f128f6844d5972cfba040b867f7731f31382e2746e2b9f5f43ad9c1e129",
+      "base_sha256": "76d6447a6adbc981288fc33b8bd0e445da6f9a94334f1b173eebde80f7ee6f29",
+      "head_sha256": "2a3d5813591f846a347965e07acfba19a4ce72a458570fb4d4ac56d1685193db",
       "change_kind": "modified_node_compatibility",
       "node_role": "compatibility_adapter",
       "rust_authority": "native/crates/server-foundation/src/public_ingress.rs::native_execution_selected and the native Automation and Assistance Request dispatchers; AgentRunWorker",
       "scope": "Transport optional scheduler facts to Foundation and derive one read-only identity-plus-scheduler selection for compatibility tick and route registration. Preserve the existing execution-host environment boundary.",
       "compatibility_boundary": "Node and Rust use the exact same startup facts. Off or identity-only ingress preserves established compatibility routes. Native-selected startup validates the configured database and Agent execution host before serving.",
       "retirement_criterion": "Remove legacy Node producers/routes after exact default-path Rust acceptance and complete no-Node-backend retirement; retained ingress-off compatibility bodies remain explicit debt.",
-      "reviewer": "/root/automation_execution_review",
-      "review_reference": "PR #402 stage review 000542eccc9c908eae331427692c42f4a1b26884",
+      "reviewer": "/root/stack_policy_review",
+      "review_reference": "PR #402 independent composition stage accept, receipt SHA-256 7a269c5da3ba24da7cb5a9c46fb1b7d229101d4b3d071dc93ffb0c4b081918db.",
       "review_status": "reviewed"
     }
   ],
