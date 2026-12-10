@@ -111,6 +111,13 @@ export function resolveNativeChatProviderHostFields(): Readonly<Record<string, s
   };
 }
 
+export type RustPublicIngressReceipt = {
+  boundAddr?: unknown;
+  publicListener?: unknown;
+  runtimeHealth?: { authority?: unknown; protocolVersion?: unknown };
+  localAccountLifecycle?: { authority?: unknown; protocolVersion?: unknown; routes?: unknown };
+};
+
 export type RustPublicIngressOptions = {
   browserSessionAuth?: RustBrowserSessionAuth;
   nativeChatHost?: RustNativeChatHost;

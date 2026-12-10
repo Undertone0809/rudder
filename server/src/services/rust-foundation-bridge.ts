@@ -43,6 +43,7 @@ import { requestRuntimeBinding, type RuntimeBindingInput } from "./runtime-bindi
 import {
   createFoundationChildEnvironment,
   type RustPublicIngressOptions,
+  type RustPublicIngressReceipt,
 } from "./rust-public-ingress-config.js";
 
 export { createFoundationChildEnvironment } from "./rust-public-ingress-config.js";
@@ -203,12 +204,7 @@ type StartupReceipt = {
   productWriteAuthority?: unknown;
   privateMutationAuthorities?: unknown;
   readOnlyAuthorities?: unknown;
-  publicIngress?: {
-    boundAddr?: unknown;
-    publicListener?: unknown;
-    runtimeHealth?: { authority?: unknown; protocolVersion?: unknown };
-    localAccountLifecycle?: { authority?: unknown; protocolVersion?: unknown; routes?: unknown };
-  };
+  publicIngress?: RustPublicIngressReceipt;
 };
 
 type RustFoundationChild = ChildProcessByStdio<Writable, Readable, Readable>;
