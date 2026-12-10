@@ -6952,14 +6952,14 @@
     },
     {
       "path": "server/src/services/rust-foundation-bridge.ts",
-      "sha256": "2987fdac778e6c5a9a3f5d70cb1d5a53ec988d1c5a399e0b2fa018e7ee7c7dcb",
+      "sha256": "e31cfb4d2fbf1022e6649a09a2b3a26fa262f2e38a27d4d9b484f01cd718cd85",
       "families": [
         "server_lifecycle_and_workers"
       ]
     },
     {
       "path": "server/src/services/rust-public-ingress-config.ts",
-      "sha256": "658d76395d407680a0650c249298392505136e6d0b0f4523744b759eb4f152a3",
+      "sha256": "d2f690d4d841826b233978c373ea22a6adb083906df81a478a426ba5096d8167",
       "families": [
         "server_lifecycle_and_workers"
       ]
@@ -56261,7 +56261,7 @@
       "type": "worker_schedule_candidate",
       "family": "server_lifecycle_and_workers",
       "source": "server/src/services/rust-foundation-bridge.ts",
-      "line": 408,
+      "line": 367,
       "signature": "server/src/services/rust-foundation-bridge.ts|worker-schedule-candidate|setTimeout|() => finish(false)",
       "receiver": null,
       "method": "setTimeout",
@@ -56271,7 +56271,7 @@
       "type": "worker_schedule_candidate",
       "family": "server_lifecycle_and_workers",
       "source": "server/src/services/rust-foundation-bridge.ts",
-      "line": 1275,
+      "line": 1237,
       "signature": "server/src/services/rust-foundation-bridge.ts|worker-schedule-candidate|setTimeout|() => headerDeadline.abort()",
       "receiver": null,
       "method": "setTimeout",
@@ -58212,48 +58212,6 @@
   },
   "reviewed_node_changes": [
     {
-      "path": "server/src/bootstrap/register-api-routes.ts",
-      "change_kind": "modified_node_compatibility",
-      "node_role": "transport_adapter",
-      "rust_authority": "native/crates/server-foundation/src/browser_liveness.rs",
-      "scope": "Pass the existing Rust Foundation bridge to the existing Browser router.",
-      "compatibility_boundary": "The registry wires the same router at the same position. Rust owns the liveness decision in both ingress modes.",
-      "retirement_criterion": "Remove the Browser compatibility registration when all supported public routers have native ingress.",
-      "reviewer": "/root/execution_slices",
-      "review_reference": "Independent Browser liveness source-stage acceptance on exact e4b5ec21d11f2ea4a2fac436876f2fd09c5b59db over edb2b315d599df2995d0b3a892ee08821eb1cac3.",
-      "review_status": "reviewed",
-      "base_sha256": "3c6e8b20b607bc9af456bede2fcaf060ca8c99b6e333d45cc7650d525e4729d0",
-      "head_sha256": "1e1a98240b9cac8773f7ac6d3f838981570178d1d1c52945da001bf99f40352f"
-    },
-    {
-      "path": "server/src/routes/browser.ts",
-      "change_kind": "modified_node_compatibility",
-      "node_role": "compatibility_adapter",
-      "rust_authority": "native/crates/server-foundation/src/browser_liveness.rs",
-      "scope": "Replace the Browser liveness decision with forwarding to Rust.",
-      "compatibility_boundary": "Other Browser actions still use the broker. Native public ingress serves the liveness endpoint directly and the compatibility ingress forwards it.",
-      "retirement_criterion": "Remove the forwarding handler when supported entrypoints no longer use the Node router.",
-      "reviewer": "/root/execution_slices",
-      "review_reference": "Independent Browser liveness source-stage acceptance on exact e4b5ec21d11f2ea4a2fac436876f2fd09c5b59db over edb2b315d599df2995d0b3a892ee08821eb1cac3.",
-      "review_status": "reviewed",
-      "base_sha256": "7e716a87fe8f0d3925651418b02aa9c33d6dc9ca0ff8c068edce04d44b2ac3ba",
-      "head_sha256": "cf1a72aab874f5b147c9f3bc278ef4a427a499e3b744944d9fb118026d0762b9"
-    },
-    {
-      "path": "server/src/services/rust-foundation-bridge.ts",
-      "change_kind": "modified_node_compatibility",
-      "node_role": "transport_adapter",
-      "rust_authority": "native/crates/d1-persistence/src/automation_management/definitions.rs",
-      "scope": "Wire the Automation delete transport to the supervised Foundation and its advertised delete capability.",
-      "compatibility_boundary": "Reuse the existing actor signing key and loopback transport. Keep the protected stdin lease and Foundation lifecycle.",
-      "retirement_criterion": "Remove the signed compatibility transport with the Node ingress.",
-      "reviewer": "/root/standalone_refresh_review",
-      "review_reference": "Independent source-stage acceptance of f135e2335 with efdbd239. Staged diff excluding generated inventory SHA-256 3413384d3e8c560b9f0b5b4811cb0dfa4aa9dba98ab5c6a27288bb873e5b5b07.",
-      "review_status": "reviewed",
-      "base_sha256": "601b69ddad5658c648bd6a082e69bf37b75b56af5da1306ab3ad0e557225f01b",
-      "head_sha256": "2987fdac778e6c5a9a3f5d70cb1d5a53ec988d1c5a399e0b2fa018e7ee7c7dcb"
-    },
-    {
       "path": "packages/db/src/schema/heartbeat_runs.ts",
       "change_kind": "modified_node_compatibility",
       "node_role": "compatibility_adapter",
@@ -58265,20 +58223,6 @@
       "reviewer": "/root/ledger_review",
       "review_reference": "Independent 0185 source-stage review 2026-12-03, commit c5b43b9d565da26c0c21e07ec8892abb516c94dc.",
       "review_status": "reviewed"
-    },
-    {
-      "path": "server/src/config.ts",
-      "change_kind": "modified_node_compatibility",
-      "node_role": "compatibility_adapter",
-      "rust_authority": "native/crates/server-foundation/src/public_ingress.rs",
-      "scope": "Select compiled versus source defaults and validate explicit off.",
-      "compatibility_boundary": "Compiled standalone defaults to Rust. Source development and explicit off callers retain their supported public listener selections.",
-      "retirement_criterion": "Retire this boundary when supported development and packaged startup no longer need to select a Node public listener.",
-      "reviewer": "/root/ledger_review",
-      "review_reference": "/private/tmp/rudder-standalone-default-review.AFLlb7/stage-review.md (sha256=c5059ee0d8ae8234204785c2bb4a57335c497ac376d713b37ec92fb72b507355; source-stage accept)",
-      "review_status": "reviewed",
-      "base_sha256": "aa8d15b8515ed86071d95052caf3febb8b8af832c5186a015e13756d1b49ff02",
-      "head_sha256": "debf7e55cee3831eb951c40fdd470d6dc084d6807e97fc7d290a0469ea669ccf"
     },
     {
       "path": "server/src/bootstrap/public-ingress-startup.ts",
@@ -58296,6 +58240,34 @@
       "allowed_transport_surfaces": [
         "server/src/bootstrap/public-ingress-startup.ts|listener|server|0"
       ]
+    },
+    {
+      "path": "server/src/bootstrap/register-api-routes.ts",
+      "change_kind": "modified_node_compatibility",
+      "node_role": "transport_adapter",
+      "rust_authority": "native/crates/server-foundation/src/browser_liveness.rs",
+      "scope": "Pass the existing Rust Foundation bridge to the existing Browser router.",
+      "compatibility_boundary": "The registry wires the same router at the same position. Rust owns the liveness decision in both ingress modes.",
+      "retirement_criterion": "Remove the Browser compatibility registration when all supported public routers have native ingress.",
+      "reviewer": "/root/execution_slices",
+      "review_reference": "Independent Browser liveness source-stage acceptance on exact e4b5ec21d11f2ea4a2fac436876f2fd09c5b59db over edb2b315d599df2995d0b3a892ee08821eb1cac3.",
+      "review_status": "reviewed",
+      "base_sha256": "3c6e8b20b607bc9af456bede2fcaf060ca8c99b6e333d45cc7650d525e4729d0",
+      "head_sha256": "1e1a98240b9cac8773f7ac6d3f838981570178d1d1c52945da001bf99f40352f"
+    },
+    {
+      "path": "server/src/config.ts",
+      "change_kind": "modified_node_compatibility",
+      "node_role": "compatibility_adapter",
+      "rust_authority": "native/crates/server-foundation/src/public_ingress.rs",
+      "scope": "Select compiled versus source defaults and validate explicit off.",
+      "compatibility_boundary": "Compiled standalone defaults to Rust. Source development and explicit off callers retain their supported public listener selections.",
+      "retirement_criterion": "Retire this boundary when supported development and packaged startup no longer need to select a Node public listener.",
+      "reviewer": "/root/ledger_review",
+      "review_reference": "/private/tmp/rudder-standalone-default-review.AFLlb7/stage-review.md (sha256=c5059ee0d8ae8234204785c2bb4a57335c497ac376d713b37ec92fb72b507355; source-stage accept)",
+      "review_status": "reviewed",
+      "base_sha256": "aa8d15b8515ed86071d95052caf3febb8b8af832c5186a015e13756d1b49ff02",
+      "head_sha256": "debf7e55cee3831eb951c40fdd470d6dc084d6807e97fc7d290a0469ea669ccf"
     },
     {
       "path": "server/src/index.ts",
@@ -58342,19 +58314,6 @@
       "review_status": "reviewed"
     },
     {
-      "path": "server/src/services/rust-public-ingress-config.ts",
-      "change_kind": "modified_node_compatibility",
-      "node_role": "transport_adapter",
-      "base_sha256": "9331b3d2a5a51361ab4bc4ac0fcf99a9f7932ce02a880f37e7d9c742c1391d62",
-      "head_sha256": "658d76395d407680a0650c249298392505136e6d0b0f4523744b759eb4f152a3",
-      "rust_authority": "native/crates/server-foundation/src/public_ingress.rs and public_ingress_config.rs",
-      "compatibility_boundary": "Pass the managed readiness UUID to the native child as startup transport.",
-      "retirement_criterion": "Retire this adapter when the Rust launcher owns managed startup and the remaining legacy listener and bridge are removed.",
-      "reviewer": "/root/standalone_refresh_review",
-      "review_reference": "Independent standalone source-stage accept on 2026-12-07, scoped diff SHA-256 a149883bb3e42a7812bce9a34b90a0cc9fc4fe1a16aba067de2a88dfd6c16691.",
-      "review_status": "reviewed"
-    },
-    {
       "path": "server/src/routes/automations.ts",
       "change_kind": "modified_node_compatibility",
       "node_role": "transport_adapter",
@@ -58367,6 +58326,34 @@
       "review_status": "reviewed",
       "base_sha256": "306f0dd17f52837ad847a13e8f27a1643a271f82492cbd9d70ef3a0136b2b036",
       "head_sha256": "6f5b482e320d692cbf9f1c6797aef293dbc10d50cd5b0433c22ed159851bdca6"
+    },
+    {
+      "path": "server/src/routes/browser.ts",
+      "change_kind": "modified_node_compatibility",
+      "node_role": "compatibility_adapter",
+      "rust_authority": "native/crates/server-foundation/src/browser_liveness.rs",
+      "scope": "Replace the Browser liveness decision with forwarding to Rust.",
+      "compatibility_boundary": "Other Browser actions still use the broker. Native public ingress serves the liveness endpoint directly and the compatibility ingress forwards it.",
+      "retirement_criterion": "Remove the forwarding handler when supported entrypoints no longer use the Node router.",
+      "reviewer": "/root/execution_slices",
+      "review_reference": "Independent Browser liveness source-stage acceptance on exact e4b5ec21d11f2ea4a2fac436876f2fd09c5b59db over edb2b315d599df2995d0b3a892ee08821eb1cac3.",
+      "review_status": "reviewed",
+      "base_sha256": "7e716a87fe8f0d3925651418b02aa9c33d6dc9ca0ff8c068edce04d44b2ac3ba",
+      "head_sha256": "cf1a72aab874f5b147c9f3bc278ef4a427a499e3b744944d9fb118026d0762b9"
+    },
+    {
+      "path": "server/src/services/automation-write-bridge.ts",
+      "change_kind": "new_transport_adapter",
+      "node_role": "transport_adapter",
+      "rust_authority": "native/crates/d1-persistence/src/automation_management/definitions.rs",
+      "scope": "Check the advertised deletion receipt for off mode and forward the signed DELETE command to the exact loopback Foundation endpoint. Relay the Rust response and wait for the mutation outcome.",
+      "compatibility_boundary": "Check the advertised deletion receipt for off mode and forward the signed DELETE command to the exact loopback Foundation endpoint. Relay the Rust response and wait for the mutation outcome.",
+      "retirement_criterion": "Remove the signed compatibility transport once all callers use Rust public ingress.",
+      "reviewer": "/root/automation_delete_review",
+      "review_reference": "Independent source-stage acceptance of Automation transport refactor ac1fc4db72f3f76553c1a9e606832701643454b0 over 5e054ac748688be026585abbfbdbfa6ff49de926.",
+      "review_status": "reviewed",
+      "base_sha256": null,
+      "head_sha256": "82e9b8125791ef37514761fc9931280ce89a9e6cb49029f9bcf26e94d1683e40"
     },
     {
       "path": "server/src/services/automations.ts",
@@ -58383,18 +58370,32 @@
       "head_sha256": "661abbb4c1ae8b988b159f33aee92d51fac4e2bc0abe1e81728faaf6abd8ea00"
     },
     {
-      "path": "server/src/services/automation-write-bridge.ts",
-      "change_kind": "new_transport_adapter",
+      "path": "server/src/services/rust-foundation-bridge.ts",
+      "change_kind": "modified_node_compatibility",
       "node_role": "transport_adapter",
       "rust_authority": "native/crates/d1-persistence/src/automation_management/definitions.rs",
-      "scope": "Check the advertised deletion receipt for off mode and forward the signed DELETE command to the exact loopback Foundation endpoint. Relay the Rust response and wait for the mutation outcome.",
-      "compatibility_boundary": "Check the advertised deletion receipt for off mode and forward the signed DELETE command to the exact loopback Foundation endpoint. Relay the Rust response and wait for the mutation outcome.",
-      "retirement_criterion": "Remove the signed compatibility transport once all callers use Rust public ingress.",
-      "reviewer": "/root/automation_delete_review",
-      "review_reference": "Independent source-stage acceptance of Automation transport refactor ac1fc4db72f3f76553c1a9e606832701643454b0 over 5e054ac748688be026585abbfbdbfa6ff49de926.",
+      "scope": "Wire the Automation delete transport to the supervised Foundation and its advertised delete capability.",
+      "compatibility_boundary": "Reuse the existing actor signing key and loopback transport. Keep the protected stdin lease and Foundation lifecycle.",
+      "retirement_criterion": "Remove the signed compatibility transport with the Node ingress.",
+      "reviewer": "/root/standalone_refresh_review",
+      "review_reference": "Independent source-stage acceptance of f135e2335 with efdbd239. Staged diff excluding generated inventory SHA-256 3413384d3e8c560b9f0b5b4811cb0dfa4aa9dba98ab5c6a27288bb873e5b5b07.",
       "review_status": "reviewed",
-      "base_sha256": null,
-      "head_sha256": "82e9b8125791ef37514761fc9931280ce89a9e6cb49029f9bcf26e94d1683e40"
+      "base_sha256": "601b69ddad5658c648bd6a082e69bf37b75b56af5da1306ab3ad0e557225f01b",
+      "head_sha256": "2987fdac778e6c5a9a3f5d70cb1d5a53ec988d1c5a399e0b2fa018e7ee7c7dcb"
+    },
+    {
+      "path": "server/src/services/rust-public-ingress-config.ts",
+      "base_sha256": "658d76395d407680a0650c249298392505136e6d0b0f4523744b759eb4f152a3",
+      "head_sha256": "d2f690d4d841826b233978c373ea22a6adb083906df81a478a426ba5096d8167",
+      "change_kind": "modified_node_compatibility",
+      "node_role": "transport_adapter",
+      "rust_authority": "native/bins/rudder-server-foundation/src/main.rs starts Server Foundation; native/crates/server-foundation/src/public_ingress.rs owns its public ingress.",
+      "scope": "Host the existing Foundation binary path and executable checks for the launcher. The helper returns one accepted binary path or null.",
+      "compatibility_boundary": "The existing explicit path or installation target and executable checks apply in the original order. A packaged Server uses its installed native asset. Source modules can also use repository debug and release assets. Discovery receives the original bridge module URL.",
+      "retirement_criterion": "Retire this adapter lookup when the Node compatibility bridge no longer launches Server Foundation.",
+      "reviewer": "/root/stack_policy_review",
+      "review_reference": "Independent Foundation binary lookup composition stage accept against protected main 368b87b9; source patch SHA-256 929f328a97b0b6d3601b641d1458ac6b4a93ee103b8b7bc733cfdfd819507817.",
+      "review_status": "reviewed"
     }
   ],
   "reviewed_legacy_fence_changes": [],
