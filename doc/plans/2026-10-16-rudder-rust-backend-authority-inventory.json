@@ -6952,14 +6952,14 @@
     },
     {
       "path": "server/src/services/rust-foundation-bridge.ts",
-      "sha256": "bbd1b8419b517cbd939357c5e6759ce8a438c600a0429e799076f9761a5c9251",
+      "sha256": "ff6410193b17ff457d6644741403c404a2347a371e43bc0809eb0966cc1c9b24",
       "families": [
         "server_lifecycle_and_workers"
       ]
     },
     {
       "path": "server/src/services/rust-public-ingress-config.ts",
-      "sha256": "658d76395d407680a0650c249298392505136e6d0b0f4523744b759eb4f152a3",
+      "sha256": "d2f690d4d841826b233978c373ea22a6adb083906df81a478a426ba5096d8167",
       "families": [
         "server_lifecycle_and_workers"
       ]
@@ -56305,7 +56305,7 @@
       "type": "worker_schedule_candidate",
       "family": "server_lifecycle_and_workers",
       "source": "server/src/services/rust-foundation-bridge.ts",
-      "line": 408,
+      "line": 367,
       "signature": "server/src/services/rust-foundation-bridge.ts|worker-schedule-candidate|setTimeout|() => finish(false)",
       "receiver": null,
       "method": "setTimeout",
@@ -56315,7 +56315,7 @@
       "type": "worker_schedule_candidate",
       "family": "server_lifecycle_and_workers",
       "source": "server/src/services/rust-foundation-bridge.ts",
-      "line": 1278,
+      "line": 1240,
       "signature": "server/src/services/rust-foundation-bridge.ts|worker-schedule-candidate|setTimeout|() => headerDeadline.abort()",
       "receiver": null,
       "method": "setTimeout",
@@ -58284,20 +58284,6 @@
       "head_sha256": "cf1a72aab874f5b147c9f3bc278ef4a427a499e3b744944d9fb118026d0762b9"
     },
     {
-      "path": "server/src/services/rust-foundation-bridge.ts",
-      "change_kind": "modified_node_compatibility",
-      "node_role": "transport_adapter",
-      "rust_authority": "native/crates/server-foundation/src/run_inactivity_warnings.rs",
-      "scope": "Pass the active Foundation connection and Rust actor signer to the warning transport.",
-      "compatibility_boundary": "Rust decides eligibility and owns the durable warning event for both execution owners. The existing Node timers and organization WebSocket remain compatibility transports.",
-      "retirement_criterion": "Retire this adapter once Rust owns the recovery trigger and the organization live-event transport.",
-      "reviewer": "/root/standalone_refresh_review",
-      "review_reference": "Independent stage review 2026-12-07 accepted architecture extraction diff 7ea1dba2ea4e711adc2896a5d289b1cf5ef2a05bfb0ce511fd70633968eeb399 and exact new bridge SHA-256 1b3dce8c04176870e423d9e63499a38038fdc7dba1c1f0d853c9e25eecdc65f0. Composed with the previously reviewed protected-main Foundation launcher lifetime (PR #466); the stdio lease is preserved.",
-      "review_status": "reviewed",
-      "base_sha256": "601b69ddad5658c648bd6a082e69bf37b75b56af5da1306ab3ad0e557225f01b",
-      "head_sha256": "bbd1b8419b517cbd939357c5e6759ce8a438c600a0429e799076f9761a5c9251"
-    },
-    {
       "path": "packages/db/src/schema/heartbeat_runs.ts",
       "change_kind": "modified_node_compatibility",
       "node_role": "compatibility_adapter",
@@ -58381,16 +58367,31 @@
       "review_status": "reviewed"
     },
     {
-      "path": "server/src/services/rust-public-ingress-config.ts",
+      "path": "server/src/services/rust-foundation-bridge.ts",
       "change_kind": "modified_node_compatibility",
       "node_role": "transport_adapter",
-      "base_sha256": "9331b3d2a5a51361ab4bc4ac0fcf99a9f7932ce02a880f37e7d9c742c1391d62",
-      "head_sha256": "658d76395d407680a0650c249298392505136e6d0b0f4523744b759eb4f152a3",
-      "rust_authority": "native/crates/server-foundation/src/public_ingress.rs and public_ingress_config.rs",
-      "compatibility_boundary": "Pass the managed readiness UUID to the native child as startup transport.",
-      "retirement_criterion": "Retire this adapter when the Rust launcher owns managed startup and the remaining legacy listener and bridge are removed.",
+      "rust_authority": "native/crates/server-foundation/src/run_inactivity_warnings.rs",
+      "scope": "Pass the active Foundation connection and Rust actor signer to the warning transport.",
+      "compatibility_boundary": "Rust decides eligibility and owns the durable warning event for both execution owners. The existing Node timers and organization WebSocket remain compatibility transports.",
+      "retirement_criterion": "Retire this adapter once Rust owns the recovery trigger and the organization live-event transport.",
       "reviewer": "/root/standalone_refresh_review",
-      "review_reference": "Independent standalone source-stage accept on 2026-12-07, scoped diff SHA-256 a149883bb3e42a7812bce9a34b90a0cc9fc4fe1a16aba067de2a88dfd6c16691.",
+      "review_reference": "Previously reviewed inactivity-warning transport composed with the protected Foundation locator in 5166ff5d.",
+      "review_status": "reviewed",
+      "base_sha256": "476fca0cc14dfb1f4369d5e2ea854af395a5387a54ec477bed159e400984d2da",
+      "head_sha256": "ff6410193b17ff457d6644741403c404a2347a371e43bc0809eb0966cc1c9b24"
+    },
+    {
+      "path": "server/src/services/rust-public-ingress-config.ts",
+      "base_sha256": "658d76395d407680a0650c249298392505136e6d0b0f4523744b759eb4f152a3",
+      "head_sha256": "d2f690d4d841826b233978c373ea22a6adb083906df81a478a426ba5096d8167",
+      "change_kind": "modified_node_compatibility",
+      "node_role": "transport_adapter",
+      "rust_authority": "native/bins/rudder-server-foundation/src/main.rs starts Server Foundation; native/crates/server-foundation/src/public_ingress.rs owns its public ingress.",
+      "scope": "Host the existing Foundation binary path and executable checks for the launcher. The helper returns one accepted binary path or null.",
+      "compatibility_boundary": "The existing explicit path or installation target and executable checks apply in the original order. A packaged Server uses its installed native asset. Source modules can also use repository debug and release assets. Discovery receives the original bridge module URL.",
+      "retirement_criterion": "Retire this adapter lookup when the Node compatibility bridge no longer launches Server Foundation.",
+      "reviewer": "/root/stack_policy_review",
+      "review_reference": "Independent Foundation binary lookup composition stage accept against protected main 368b87b9; source patch SHA-256 929f328a97b0b6d3601b641d1458ac6b4a93ee103b8b7bc733cfdfd819507817.",
       "review_status": "reviewed"
     },
     {
@@ -58422,6 +58423,20 @@
       "head_sha256": "b3580b2c76654def69d268dd8037ed04179cd4cba39b264e4e72fd72bac0de05"
     },
     {
+      "path": "server/src/services/run-inactivity-warning-bridge.ts",
+      "change_kind": "new_transport_adapter",
+      "node_role": "transport_adapter",
+      "rust_authority": "native/crates/server-foundation/src/run_inactivity_warnings.rs",
+      "scope": "Forward the signed inactivity command over the existing private connection and project committed events through organization WebSockets.",
+      "compatibility_boundary": "Rust owns warning eligibility and persistence for both execution owners. The adapter does not write to PostgreSQL or start the Foundation process.",
+      "retirement_criterion": "Remove the adapter when Rust owns recovery scheduling and the organization live-event transport.",
+      "reviewer": "/root/standalone_refresh_review",
+      "review_reference": "Independent stage review 2026-12-07 accepted architecture extraction diff 7ea1dba2ea4e711adc2896a5d289b1cf5ef2a05bfb0ce511fd70633968eeb399 and exact new bridge SHA-256 1b3dce8c04176870e423d9e63499a38038fdc7dba1c1f0d853c9e25eecdc65f0.",
+      "review_status": "reviewed",
+      "head_sha256": "1b3dce8c04176870e423d9e63499a38038fdc7dba1c1f0d853c9e25eecdc65f0",
+      "base_sha256": null
+    },
+    {
       "path": "server/src/services/runtime-kernel/heartbeat.recovery.ts",
       "change_kind": "modified_node_compatibility",
       "node_role": "compatibility_adapter",
@@ -58448,20 +58463,6 @@
       "review_status": "reviewed",
       "base_sha256": "ebf75358f4c89952d1cb384d17124bd21eb146fe3e3640b7ae9597bc8548eeec",
       "head_sha256": "5061e64fc68bcd8ac45b153a6a46d9f6cbdf60f14937d7c7c9a5ebcd47ee1bfd"
-    },
-    {
-      "path": "server/src/services/run-inactivity-warning-bridge.ts",
-      "change_kind": "new_transport_adapter",
-      "node_role": "transport_adapter",
-      "rust_authority": "native/crates/server-foundation/src/run_inactivity_warnings.rs",
-      "scope": "Forward the signed inactivity command over the existing private connection and project committed events through organization WebSockets.",
-      "compatibility_boundary": "Rust owns warning eligibility and persistence for both execution owners. The adapter does not write to PostgreSQL or start the Foundation process.",
-      "retirement_criterion": "Remove the adapter when Rust owns recovery scheduling and the organization live-event transport.",
-      "reviewer": "/root/standalone_refresh_review",
-      "review_reference": "Independent stage review 2026-12-07 accepted architecture extraction diff 7ea1dba2ea4e711adc2896a5d289b1cf5ef2a05bfb0ce511fd70633968eeb399 and exact new bridge SHA-256 1b3dce8c04176870e423d9e63499a38038fdc7dba1c1f0d853c9e25eecdc65f0.",
-      "review_status": "reviewed",
-      "head_sha256": "1b3dce8c04176870e423d9e63499a38038fdc7dba1c1f0d853c9e25eecdc65f0",
-      "base_sha256": null
     }
   ],
   "reviewed_legacy_fence_changes": [],
