@@ -17,6 +17,7 @@ use actix_web::http::header::HeaderMap;
 use rudder_d1_persistence::goal_reads::{GoalReadRequest, GoalReadView};
 use uuid::Uuid;
 
+mod activity_create;
 mod agent_core;
 mod agent_runs;
 mod approval_reads;
@@ -24,6 +25,7 @@ mod asset_svg;
 mod assets;
 mod automation_reads;
 mod automation_writes;
+mod browser_liveness;
 mod browser_session;
 mod calendar_writes;
 mod cli_auth;
@@ -677,7 +679,7 @@ async fn ingress_health(state: web::Data<IngressState>) -> HttpResponse {
 }
 
 async fn ingress_readiness(state: web::Data<IngressState>, request: HttpRequest) -> HttpResponse {
-    let database = state.foundation.readiness().await;
+    let mut database = state.foundation.readiness().await;
     if !database.status().is_success() {
         return database;
     }
@@ -685,10 +687,8 @@ async fn ingress_readiness(state: web::Data<IngressState>, request: HttpRequest)
         .disable_redirects()
         .timeout(Duration::from_secs(3))
         .finish();
+    // Use the configured loopback upstream's authority for this private probe.
     let mut probe = client.get(format!("{}/api/health", state.config.node_upstream));
-    if let Some(host) = request.headers().get(header::HOST) {
-        probe = probe.insert_header((header::HOST, host.clone()));
-    }
     let assertion_key = state
         .config
         .identity_auth
@@ -718,7 +718,25 @@ async fn ingress_readiness(state: web::Data<IngressState>, request: HttpRequest)
         probe = probe.insert_header(("x-rudder-native-session-proof", proof));
     }
     match probe.send().await {
-        Ok(response) if response.status().is_success() => database,
+        Ok(response) if response.status().is_success() => {
+            const RUNTIME_ID_HEADER: &str = "x-rudder-managed-runtime";
+            let requested_id = request
+                .headers()
+                .get(RUNTIME_ID_HEADER)
+                .and_then(|id| id.to_str().ok())
+                .and_then(|id| Uuid::parse_str(id).ok());
+            if let Some(id) = state
+                .config
+                .runtime_readiness_id
+                .filter(|id| Some(*id) == requested_id)
+            {
+                database.headers_mut().insert(
+                    header::HeaderName::from_static(RUNTIME_ID_HEADER),
+                    header::HeaderValue::from_str(&id.to_string()).expect("UUID is a header value"),
+                );
+            }
+            database
+        }
         _ => state
             .foundation
             .json_error(StatusCode::SERVICE_UNAVAILABLE, "private_node_not_ready"),
@@ -764,6 +782,18 @@ async fn proxy_request(
     // Express matches route literals case-insensitively and permits a trailing
     // slash. Actix's explicit routes above retain the common spelling; route
     // aliases are dispatched here so they remain native and never fall back.
+    if request.method() == Method::POST
+        && request
+            .path()
+            .strip_suffix('/')
+            .unwrap_or(request.path())
+            .eq_ignore_ascii_case("/api/browser/liveness")
+    {
+        return browser_liveness::handle(state, request, payload).await;
+    }
+    if let Some(org) = activity_create::organization_path(request.uri().path(), request.method()) {
+        return activity_create::handle(state, request, payload, org).await;
+    }
     if calendar_writes::is_reserved_path(request.uri().path(), request.method()) {
         return calendar_writes::dispatch_alias(state, request, payload).await;
     }
