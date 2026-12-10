@@ -302,13 +302,21 @@ pub(crate) fn utc_date_text(stamp: &str) -> String {
     )
 }
 
-fn projection() -> String {
-    r#"jsonb_build_object('id',a.id,'orgId',a.org_id,'actorType',a.actor_type,'actorId',a.actor_id,
+pub(crate) fn activity_row_json(stamp: &str) -> String {
+    format!(
+        r#"jsonb_build_object('id',a.id,'orgId',a.org_id,'actorType',a.actor_type,'actorId',a.actor_id,
  'action',a.action,'entityType',a.entity_type,'entityId',a.entity_id,'agentId',a.agent_id,'runId',a.run_id,
- 'idempotencyKey',a.idempotency_key,'createdAt',CASE WHEN stamp IS NULL THEN NULL ELSE
- (CASE WHEN extract(year FROM stamp)>=10000 THEN '+'||to_char(extract(year FROM stamp),'FM000000') ELSE to_char(stamp,'YYYY') END)||to_char(stamp,'-MM-DD"T"HH24:MI:SS.MS"Z"') END)::text AS payload,
- a.details::text AS details,a.action,a.entity_type,a.id::text AS id,
- to_char(a.created_at AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS cursor_created_at"#.to_owned()
+ 'idempotencyKey',a.idempotency_key,'createdAt',{})"#,
+        utc_date_text(stamp)
+    )
+}
+
+fn projection() -> String {
+    format!(
+        r#"{}::text AS payload,a.details::text AS details,a.action,a.entity_type,a.id::text AS id,
+ to_char(a.created_at AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS cursor_created_at"#,
+        activity_row_json("stamp")
+    )
 }
 
 fn low_signal_sql() -> String {

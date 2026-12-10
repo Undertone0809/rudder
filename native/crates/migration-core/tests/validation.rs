@@ -101,7 +101,7 @@ fn loads_actual_journal_with_ordered_identity_and_allowlisted_legacy_files() {
     assert_eq!(first.fingerprint.len(), 64);
     assert_eq!(
         first.fingerprint,
-        "8f9f17479c660b3e84973fc7ce7491ae559a8be24d64ce58a7527de1c07dd50e"
+        "edbedb06affbddaff050b73887c06f555cdea981ef4c81e84dd017c50c34d409"
     );
 }
 

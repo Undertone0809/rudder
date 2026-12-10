@@ -1,4 +1,5 @@
-import express from "express";
+import type { Db } from "@rudderhq/db";
+import express, { type Request, type Response } from "express";
 import { once } from "node:events";
 import type { Server } from "node:http";
 import request from "supertest";
@@ -9,18 +10,14 @@ import type { RustFoundationBridge } from "../services/rust-foundation-bridge.js
 
 const activityRead = vi.fn();
 const activityLinkRead = vi.fn();
-const readBridge = { activityRead, activityLinkRead } as unknown as RustFoundationBridge;
+const activityCreate = vi.fn();
+const readBridge = { activityRead, activityLinkRead, activityCreate } as unknown as RustFoundationBridge;
 const runReference = vi.hoisted(() => vi.fn());
 vi.mock("../services/heartbeat-run-reference.js", () => ({ resolveHeartbeatRunIdReference: runReference }));
 
 const mockActivityService = vi.hoisted(() => ({
-  list: vi.fn(),
-  listPage: vi.fn(),
-  listUserActivityLedger: vi.fn(),
-  forIssue: vi.fn(),
   runsForIssue: vi.fn(),
   issuesForRun: vi.fn(),
-  create: vi.fn(),
   organizationIntelligenceProfileService: () => ({
     list: vi.fn(),
     getByPurpose: vi.fn(),
@@ -92,6 +89,24 @@ describe("activity routes", () => {
     activeServers.clear();
   });
 
+  it("does not call the writer when Board organization access is denied", async () => {
+    const router = activityRoutes({} as Db, readBridge);
+    const route = router.stack.find((layer) => layer.route?.path === "/orgs/:orgId/activity" && layer.route.methods.post)?.route;
+    const handler = route?.stack.at(-1)?.handle;
+    expect(handler).toBeTypeOf("function");
+    const req = {
+      actor: { type: "board", source: "session", orgIds: [], isInstanceAdmin: false },
+      params: { orgId: "organization-1" },
+      body: { actorType: "system", actorId: "fixture", action: "project.updated", entityType: "project", entityId: "project-1" },
+    } satisfies Pick<Request, "actor" | "params" | "body">;
+
+    await expect(handler!(req as Request, {} as Response, vi.fn())).rejects.toMatchObject({
+      status: 403,
+      message: "User does not have access to this organization",
+    });
+    expect(activityCreate).not.toHaveBeenCalled();
+  });
+
   it("resolves issue references and passes the authorized target to native reads", async () => {
     mockIssueService.getByIdentifier.mockResolvedValue({ id: "issue-uuid-1", orgId: "organization-1" });
     const response = await request(await createApp()).get("/api/issues/ACT-1/activity");
@@ -99,11 +114,9 @@ describe("activity routes", () => {
     expect(activityRead).toHaveBeenCalledWith(expect.anything(), "organization-1", {
       operation: "issue", issueId: "issue-uuid-1", legacyDateTimezone: "UTC",
     });
-    expect(mockActivityService.forIssue).not.toHaveBeenCalled();
   });
 
-  it("passes activity list principal filters to the service", async () => {
-    mockActivityService.list.mockResolvedValue([]);
+  it("passes activity list principal filters to the native reader", async () => {
 
     const res = await request(await createApp())
       .get("/api/orgs/organization-1/activity")
@@ -152,7 +165,6 @@ describe("activity routes", () => {
       limit: 25,
       cursor,
     });
-    expect(mockActivityService.list).not.toHaveBeenCalled();
     expect(res.body).toEqual({
       items: [{ id: "activity-1" }],
       nextCursor: "next-page",
@@ -195,8 +207,6 @@ describe("activity routes", () => {
     expect(unavailable.status).toBe(503);
     activityRead.mockResolvedValueOnce({ status: 500, contentType: "application/json", body: Buffer.from('{"error":"Internal server error"}') });
     expect((await request(await createApp()).get("/api/orgs/organization-1/activity")).status).toBe(500);
-    expect(mockActivityService.list).not.toHaveBeenCalled();
-    expect(mockActivityService.listPage).not.toHaveBeenCalled();
   });
 
   it("passes parsed user activity filters to native authority", async () => {

@@ -1,19 +1,18 @@
-import { resolveRudderNativeTarget, type LiveEvent } from "@rudderhq/shared";
+import type { DeploymentMode } from "@rudderhq/shared";
 import type { Request } from "express";
 import { spawn, type ChildProcessByStdio } from "node:child_process";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
-import { accessSync, existsSync, constants as fsConstants, statSync } from "node:fs";
 import { homedir } from "node:os";
-import { basename, dirname, join, resolve } from "node:path";
+import { dirname, resolve } from "node:path";
 import { createInterface } from "node:readline";
-import type { Readable } from "node:stream";
+import type { Readable, Writable } from "node:stream";
 import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { logger } from "../middleware/logger.js";
 import { resolveRustAgentInstructionsHost, type RustAgentCreateCommand } from "./agent-create-bridge.js";
 import { requestIssueCheckout } from "./issue-checkout-rust-bridge.js";
-import { subscribeLiveEventTransport } from "./live-events.js";
-import { createRustActorEnvelope, createRustLiveEventTransportEnvelope, type RustFoundationActor } from "./rust-actor-envelope.js";
+import { subscribeRustLiveEvents } from "./live-events.js";
+import { createRustActorEnvelope, type RustFoundationActor } from "./rust-actor-envelope.js";
 import { RustFoundationBridgeError } from "./rust-foundation-bridge-error.js";
 export { buildRustAgentCreateCommand, type RustAgentCreateCommand, type RustAgentCreateInput, type RustAgentCreateInstructionsBundle, type RustAgentCreateIntelligenceDefaults, type RustAgentCreateNodeOwned } from "./agent-create-bridge.js";
 export type { CostReadInput, CostReadOperation } from "./cost-read-bridge.js";
@@ -44,6 +43,7 @@ import { requestRunWorkspaceRead, type RunWorkspaceReadInput } from "./run-works
 import { requestRuntimeBinding, type RuntimeBindingInput } from "./runtime-binding-bridge.js";
 import {
   createFoundationChildEnvironment,
+  resolveRustFoundationBinaryPath,
   type RustPublicIngressOptions,
 } from "./rust-public-ingress-config.js";
 
@@ -69,8 +69,13 @@ export type RustFoundationResponse = {
   body: Buffer;
 };
 
+export type RustActivityCreateCredential =
+  | { kind: "bearerKey"; tokenHash: string }
+  | { kind: "session" }
+  | { kind: "localImplicit" };
+
 export interface RustFoundationBridge {
-  forwardExistingLiveEvent?(event: LiveEvent): Promise<void>;
+  browserLiveness?(actor: RustFoundationActor, deploymentMode: DeploymentMode): Promise<RustFoundationResponse>;
   runtimeBinding?(actor: RustFoundationActor, orgId: string, input: RuntimeBindingInput): Promise<RustFoundationResponse>;
   nativeChatTranscript?(actor: RustFoundationActor, orgId: string, input: NativeChatTranscriptInput): Promise<RustFoundationResponse>;
   nativeChatMessages?(actor: RustFoundationActor, orgId: string, input: NativeChatMessageReaderInput): Promise<RustFoundationResponse>;
@@ -83,6 +88,10 @@ export interface RustFoundationBridge {
   overviewRead?(actor: RustFoundationActor, orgId: string, input: OverviewReadInput): Promise<RustFoundationResponse>;
   runWorkspaceRead?(actor: RustFoundationActor, orgId: string, input: RunWorkspaceReadInput): Promise<RustFoundationResponse>;
   activityRead?(actor: RustFoundationActor, orgId: string, input: ActivityReadInput): Promise<RustFoundationResponse>;
+  activityCreate?(actor: RustFoundationActor, orgId: string, input: {
+    credential: RustActivityCreateCredential;
+    event: unknown;
+  }): Promise<RustFoundationResponse>;
   runWorkspaceOrdinaryUpdate?(actor: RustFoundationActor, input: Record<string, unknown>): Promise<RustFoundationResponse>;
   agentCore?(actor: RustFoundationActor, input: Record<string, unknown>): Promise<RustFoundationResponse>;
   agentInstructions?(actor: RustFoundationActor, input: Record<string, unknown>): Promise<RustFoundationResponse>;
@@ -194,10 +203,12 @@ type StartupReceipt = {
   boundAddr?: unknown;
   publicListener?: unknown;
   productWriteAuthority?: unknown;
+  privateMutationAuthorities?: unknown;
+  readOnlyAuthorities?: unknown;
   publicIngress?: { boundAddr?: unknown; publicListener?: unknown; localAccountLifecycle?: { authority?: unknown; protocolVersion?: unknown; routes?: unknown } };
 };
 
-type RustFoundationChild = ChildProcessByStdio<null, Readable, Readable>;
+type RustFoundationChild = ChildProcessByStdio<Writable, Readable, Readable>;
 type BridgeLifecycleState = "idle" | "starting" | "ready" | "closing";
 
 const ACTOR_ENVELOPE_ACTION = "organization.members.directory.read";
@@ -330,47 +341,6 @@ function isLoopbackBoundAddress(value: string) {
   return host === "127.0.0.1" || host === "localhost" || host === "::1";
 }
 
-function candidateBinaryPaths(configured: string | undefined) {
-  const explicit = configured?.trim();
-  if (explicit) return [explicit];
-
-  const moduleDirectory = dirname(fileURLToPath(import.meta.url));
-  const repositoryRoot = resolve(moduleDirectory, "../../..");
-  const serverPackageRoot = resolve(moduleDirectory, "../..");
-  const isSourceRuntime = basename(moduleDirectory) === "services"
-    && basename(dirname(moduleDirectory)) === "src";
-  const binaryName = process.platform === "win32"
-    ? "rudder-server-foundation.exe"
-    : "rudder-server-foundation";
-  const candidates: string[] = [];
-  const target = resolveRudderNativeTarget();
-  if (target) {
-    candidates.push(join(serverPackageRoot, "resources", "native", target, binaryName));
-  }
-  // Only source modules get repository build outputs; installed modules fail closed without their packaged asset.
-  if (isSourceRuntime) {
-    candidates.push(
-      join(repositoryRoot, "native", "target", "debug", binaryName),
-      join(repositoryRoot, "native", "target", "release", binaryName),
-    );
-  }
-  return candidates;
-}
-
-
-function resolveBinaryPath(configured: string | undefined) {
-  const candidate = candidateBinaryPaths(configured).find((value) => {
-    try {
-      if (!existsSync(value) || !statSync(value).isFile()) return false;
-      accessSync(value, process.platform === "win32" ? fsConstants.F_OK : fsConstants.X_OK);
-      return true;
-    } catch {
-      return false;
-    }
-  });
-  return candidate ?? null;
-}
-
 function childHasExited(child: RustFoundationChild) {
   return child.exitCode !== null || child.signalCode !== null;
 }
@@ -455,13 +425,16 @@ export function createRustFoundationBridge(options: RustFoundationBridgeOptions)
       if (!options.databaseUrl.trim()) {
         throw new RustFoundationBridgeError("database_unconfigured", "Rust foundation bridge requires the active database URL");
       }
-      const binary = resolveBinaryPath(options.binaryPath ?? process.env.RUDDER_SERVER_FOUNDATION_PATH);
+      const binary = resolveRustFoundationBinaryPath(
+        options.binaryPath ?? process.env.RUDDER_SERVER_FOUNDATION_PATH,
+        import.meta.url,
+      );
       if (!binary) {
         throw new RustFoundationBridgeError("binary_unavailable", "rudder-server-foundation binary is unavailable");
       }
 
       lastStderr = "";
-      const processHandle = spawn(binary, [], {
+      const processHandle = spawn(binary, ["--exit-with-launcher"], {
         cwd: resolve(dirname(fileURLToPath(import.meta.url)), "../../.."),
         env: createFoundationChildEnvironment({
           databaseUrl: options.databaseUrl,
@@ -472,7 +445,7 @@ export function createRustFoundationBridge(options: RustFoundationBridgeOptions)
             ? resolve(process.env.RUDDER_SECRETS_MASTER_KEY_FILE.trim())
             : resolve(process.cwd(), "data/secrets/master.key"),
         }),
-        stdio: ["ignore", "pipe", "pipe"],
+        stdio: ["pipe", "pipe", "pipe"],
       });
       spawned = processHandle as RustFoundationChild;
       child = spawned;
@@ -537,6 +510,12 @@ export function createRustFoundationBridge(options: RustFoundationBridgeOptions)
       if (!boundAddr || !isLoopbackBoundAddress(boundAddr) || receipt.publicListener === true || receipt.productWriteAuthority === true) {
         throw new RustFoundationBridgeError("startup_failed", "Rust foundation startup receipt violated the private bridge contract");
       }
+      if (!Array.isArray(receipt.privateMutationAuthorities) || !receipt.privateMutationAuthorities.includes("activity_create")) {
+        throw new RustFoundationBridgeError("startup_failed", "Rust Activity write authority was not confirmed");
+      }
+      if (!Array.isArray(receipt.readOnlyAuthorities) || !receipt.readOnlyAuthorities.includes("browser_liveness")) {
+        throw new RustFoundationBridgeError("startup_failed", "Rust Browser liveness authority was not confirmed");
+      }
       baseUrl = `http://${boundAddr}`;
       if (options.publicIngress) {
         const publicAddr = receipt.publicIngress?.boundAddr;
@@ -575,12 +554,9 @@ export function createRustFoundationBridge(options: RustFoundationBridgeOptions)
           });
           if (response.status === 200) {
             lifecycleState = "ready";
-            if (options.publicIngress?.identityAuth && !disposeLiveEventTransport) {
-              disposeLiveEventTransport = subscribeLiveEventTransport((event) => {
-                void forwardExistingLiveEvent(event).catch((error) => {
-                  logger.warn({ err: error, eventType: event.type }, "native live-event transport failed");
-                });
-              });
+            if (options.publicIngress?.identityAuth) {
+              disposeLiveEventTransport ??= subscribeRustLiveEvents(() => lifecycleState === "ready" ? baseUrl : null, actorEnvelopeKey, requestTimeoutMs,
+                (err, eventType) => logger.warn({ err, eventType }, "native live-event transport failed"));
             }
             return;
           }
@@ -642,22 +618,6 @@ export function createRustFoundationBridge(options: RustFoundationBridgeOptions)
           ? undefined : AbortSignal.timeout(requestTimeoutMs) });
       return { status: response.status, contentType: response.headers.get("content-type") ?? "application/json", body: Buffer.from(await response.arrayBuffer()) };
     } catch (error) { throw new RustFoundationBridgeError("request_failed", "Rust Agent core request failed", { cause: error }); }
-  }
-
-  async function forwardExistingLiveEvent(event: LiveEvent): Promise<void> {
-      // Events are ephemeral. Do not start a backend or create a retry writer
-      // when there is no native listener; clients reconnect and refetch state.
-      if (!baseUrl || lifecycleState !== "ready") return;
-      const body = Buffer.from(JSON.stringify(event), "utf8");
-      const envelope = createRustLiveEventTransportEnvelope({ organizationId: event.orgId, body, secret: actorEnvelopeKey });
-      const response = await fetch(`${baseUrl}/internal/live-events/forward`, {
-        method: "POST",
-        headers: { "content-type": "application/json", "x-rudder-actor-envelope": JSON.stringify(envelope), "x-rudder-request-id": envelope.requestId },
-        body: body as unknown as BodyInit,
-        signal: AbortSignal.timeout(requestTimeoutMs),
-      });
-      await response.arrayBuffer();
-      if (!response.ok) throw new RustFoundationBridgeError("request_failed", "Native live-event transport rejected the legacy frame");
   }
 
   const close = (): Promise<void> => enqueueLifecycle(async () => {
@@ -757,6 +717,31 @@ export function createRustFoundationBridge(options: RustFoundationBridgeOptions)
       throw new RustFoundationBridgeError("not_ready", "Rust public ingress did not become ready");
     },
     start: ensureStarted,
+    async browserLiveness(actor, deploymentMode) {
+      await ensureStarted();
+      if (!baseUrl) throw new RustFoundationBridgeError("request_failed", "Rust foundation bridge is not running");
+      const path = "/internal/browser/liveness";
+      const method = "POST";
+      const requestId = randomUUID();
+      let credential: { kind: "agentJwt"; orgId: string; runId: string | null; adapterType: string | null; expiresAt: number }
+        | { kind: "agentKey" | "other" } = { kind: "other" };
+      if (actor.type === "agent" && actor.orgId && actor.agentId) {
+        if (actor.source === "agent_key") credential = { kind: "agentKey" };
+        if (actor.source === "agent_jwt" && actor.credentialExpiresAt !== undefined) {
+          credential = { kind: "agentJwt", orgId: actor.orgId, runId: actor.runId ?? null,
+            adapterType: actor.adapterType ?? null, expiresAt: actor.credentialExpiresAt };
+        }
+      }
+      const body = Buffer.from(JSON.stringify({ deploymentMode, credential }), "utf8");
+      const envelope = createRustActorEnvelope({ actor, organizationId: "browser-liveness", method, path,
+        action: "browser.liveness", body, secret: actorEnvelopeKey, requestId, allowAnonymous: true });
+      const response = await fetch(`${baseUrl}${path}`, {
+        method, body: body as unknown as BodyInit, signal: AbortSignal.timeout(requestTimeoutMs),
+        headers: { "content-type": "application/json", "x-rudder-actor-envelope": JSON.stringify(envelope), "x-rudder-request-id": requestId },
+      });
+      return { status: response.status, contentType: response.headers.get("content-type") ?? "application/json",
+        body: Buffer.from(await response.arrayBuffer()) };
+    },
     async runtimeBinding(actor, orgId, input) {
       await ensureStarted();
       if (!baseUrl) throw new RustFoundationBridgeError("request_failed", "Rust foundation bridge is not running");
@@ -816,6 +801,25 @@ export function createRustFoundationBridge(options: RustFoundationBridgeOptions)
       await ensureStarted();
       if (!baseUrl) throw new RustFoundationBridgeError("request_failed", "Rust foundation bridge is not running");
       return requestActivityRead(baseUrl, actorEnvelopeKey, requestTimeoutMs, actor, orgId, input);
+    },
+    async activityCreate(actor, orgId, input) {
+      await ensureStarted();
+      if (!baseUrl) throw new RustFoundationBridgeError("request_failed", "Rust foundation bridge is not running");
+      const requestPath = `/internal/orgs/${encodeURIComponent(orgId)}/activity-create`;
+      const method = "POST";
+      const body = Buffer.from(JSON.stringify(input), "utf8");
+      const requestId = randomUUID();
+      const envelope = createRustActorEnvelope({ actor, organizationId: orgId, method, path: requestPath,
+        action: "activity.create", body, secret: actorEnvelopeKey, requestId });
+      const response = await fetch(`${baseUrl}${requestPath}`, {
+        method,
+        body: body as unknown as BodyInit,
+        headers: { "content-type": "application/json", "x-rudder-actor-envelope": JSON.stringify(envelope), "x-rudder-request-id": requestId },
+        // An admitted insert may commit while waiting for a response. Keep
+        // waiting for its outcome instead of inviting a duplicate retry.
+      });
+      return { status: response.status, contentType: response.headers.get("content-type") ?? "application/json",
+        body: Buffer.from(await response.arrayBuffer()) };
     },
     async runWorkspaceOrdinaryUpdate(actor, input) {
       await ensureStarted();
@@ -1453,7 +1457,6 @@ export function createRustFoundationBridge(options: RustFoundationBridgeOptions)
         body: responseBody,
       } satisfies RustFoundationResponse;
     },
-    forwardExistingLiveEvent,
     close,
   };
 }

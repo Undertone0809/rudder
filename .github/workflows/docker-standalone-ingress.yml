@@ -1,0 +1,38 @@
+name: Docker standalone ingress
+
+on:
+  pull_request:
+    paths:
+      - ".github/workflows/docker-standalone-ingress.yml"
+      - "docker/**"
+      - "native/**"
+      - "server/**"
+      - "packages/**"
+      - "scripts/smoke/docker-standalone-ingress.sh"
+      - "package.json"
+      - "pnpm-lock.yaml"
+      - "pnpm-workspace.yaml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: docker-standalone-ingress-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  docker-standalone-ingress:
+    name: Docker standalone ingress (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, ubuntu-24.04-arm]
+    steps:
+      - uses: actions/checkout@v6
+      - name: Build the shipped standalone container
+        run: docker build -f docker/Dockerfile -t rudder-ingress-smoke .
+      - name: Verify the public and private listeners
+        run: bash scripts/smoke/docker-standalone-ingress.sh rudder-ingress-smoke

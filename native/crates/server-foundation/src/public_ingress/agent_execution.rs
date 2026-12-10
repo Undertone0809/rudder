@@ -100,7 +100,9 @@ pub(super) async fn selects_native_run(
     };
     let (run, org) =
         run_reads::resolve_run_reference(pool, state, &identity, &auth, reference, message).await?;
-    sqlx::query_scalar::<_, bool>("SELECT execution_authority='native_rust' AND scene='heartbeat' AND target_type='wakeup_request' FROM heartbeat_runs WHERE org_id=$1::uuid AND id=$2::uuid")
+    // Historical native Goal rows may have no common Run target yet. Keep
+    // those rows on the Rust controls so they cannot fall through to Node.
+    sqlx::query_scalar::<_, bool>("SELECT execution_authority='native_rust' AND (goal_id IS NOT NULL OR (scene IS NOT DISTINCT FROM 'heartbeat' AND target_type IS NOT DISTINCT FROM 'wakeup_request')) FROM heartbeat_runs WHERE org_id=$1::uuid AND id=$2::uuid")
         .bind(org).bind(run).fetch_one(pool).await
         .map_err(|_| state.foundation.json_error(StatusCode::SERVICE_UNAVAILABLE, "agent_execution_unavailable"))
 }

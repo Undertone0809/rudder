@@ -4,6 +4,7 @@ mod approval;
 mod common;
 mod constants;
 mod detail;
+pub use detail::{browser_enabled, supports_browser};
 pub(crate) mod instructions;
 mod intelligence;
 mod intelligence_runtime;
