@@ -737,7 +737,7 @@ async fn ingress_health(state: web::Data<IngressState>) -> HttpResponse {
 }
 
 async fn ingress_readiness(state: web::Data<IngressState>, request: HttpRequest) -> HttpResponse {
-    let database = state.foundation.readiness().await;
+    let mut database = state.foundation.readiness().await;
     if !database.status().is_success() {
         return database;
     }
@@ -745,10 +745,8 @@ async fn ingress_readiness(state: web::Data<IngressState>, request: HttpRequest)
         .disable_redirects()
         .timeout(Duration::from_secs(3))
         .finish();
+    // Use the configured loopback upstream's authority for this private probe.
     let mut probe = client.get(format!("{}/api/health", state.config.node_upstream));
-    if let Some(host) = request.headers().get(header::HOST) {
-        probe = probe.insert_header((header::HOST, host.clone()));
-    }
     let assertion_key = state
         .config
         .identity_auth
@@ -778,7 +776,25 @@ async fn ingress_readiness(state: web::Data<IngressState>, request: HttpRequest)
         probe = probe.insert_header(("x-rudder-native-session-proof", proof));
     }
     match probe.send().await {
-        Ok(response) if response.status().is_success() => database,
+        Ok(response) if response.status().is_success() => {
+            const RUNTIME_ID_HEADER: &str = "x-rudder-managed-runtime";
+            let requested_id = request
+                .headers()
+                .get(RUNTIME_ID_HEADER)
+                .and_then(|id| id.to_str().ok())
+                .and_then(|id| Uuid::parse_str(id).ok());
+            if let Some(id) = state
+                .config
+                .runtime_readiness_id
+                .filter(|id| Some(*id) == requested_id)
+            {
+                database.headers_mut().insert(
+                    header::HeaderName::from_static(RUNTIME_ID_HEADER),
+                    header::HeaderValue::from_str(&id.to_string()).expect("UUID is a header value"),
+                );
+            }
+            database
+        }
         _ => state
             .foundation
             .json_error(StatusCode::SERVICE_UNAVAILABLE, "private_node_not_ready"),

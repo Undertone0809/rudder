@@ -1,8 +1,50 @@
+import { resolveRudderNativeTarget } from "@rudderhq/shared";
+import { accessSync, existsSync, constants as fsConstants, statSync } from "node:fs";
 import { homedir, hostname, userInfo } from "node:os";
-import { dirname, resolve } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { LocalAccountAuthOptions } from "../bootstrap/auth-runtime.js";
 import { RustFoundationBridgeError } from "./rust-foundation-bridge-error.js";
+
+function candidateBinaryPaths(configured: string | undefined, moduleUrl: string) {
+  const explicit = configured?.trim();
+  if (explicit) return [explicit];
+
+  const moduleDirectory = dirname(fileURLToPath(moduleUrl));
+  const repositoryRoot = resolve(moduleDirectory, "../../..");
+  const serverPackageRoot = resolve(moduleDirectory, "../..");
+  const isSourceRuntime = basename(moduleDirectory) === "services"
+    && basename(dirname(moduleDirectory)) === "src";
+  const binaryName = process.platform === "win32"
+    ? "rudder-server-foundation.exe"
+    : "rudder-server-foundation";
+  const candidates: string[] = [];
+  const target = resolveRudderNativeTarget();
+  if (target) {
+    candidates.push(join(serverPackageRoot, "resources", "native", target, binaryName));
+  }
+  // Only source modules can fall back to repository build outputs.
+  if (isSourceRuntime) {
+    candidates.push(
+      join(repositoryRoot, "native", "target", "debug", binaryName),
+      join(repositoryRoot, "native", "target", "release", binaryName),
+    );
+  }
+  return candidates;
+}
+
+export function resolveRustFoundationBinaryPath(configured: string | undefined, moduleUrl: string): string | null {
+  const candidate = candidateBinaryPaths(configured, moduleUrl).find((value) => {
+    try {
+      if (!existsSync(value) || !statSync(value).isFile()) return false;
+      accessSync(value, process.platform === "win32" ? fsConstants.F_OK : fsConstants.X_OK);
+      return true;
+    } catch {
+      return false;
+    }
+  });
+  return candidate ?? null;
+}
 
 export type RustBrowserSessionAuth = Readonly<{
   issuer: "local_account";
@@ -122,6 +164,7 @@ export type RustPublicIngressOptions = {
   listenAddr: string;
   nodeUpstream: string;
   authorizationKey: string;
+  runtimeReadinessId?: string;
   /** Runtime mode used by Rust-owned Agent capability projection. */
   deploymentMode?: "local_trusted" | "authenticated";
   /** Effective Express private-host gate, copied to direct Rust public handlers. */
@@ -372,6 +415,9 @@ export function createFoundationChildEnvironment(input: {
       RUDDER_NATIVE_PUBLIC_LISTEN: input.publicIngress.listenAddr,
       RUDDER_NATIVE_NODE_UPSTREAM: input.publicIngress.nodeUpstream,
       RUDDER_NATIVE_INGRESS_AUTH_KEY: input.publicIngress.authorizationKey,
+      ...(input.publicIngress.runtimeReadinessId
+        ? { RUDDER_NATIVE_INGRESS_RUNTIME_READINESS_ID: input.publicIngress.runtimeReadinessId }
+        : {}),
       RUDDER_NATIVE_DEPLOYMENT_MODE: input.publicIngress.deploymentMode ?? "authenticated",
       ...(input.publicIngress.privateHostGate
         ? { RUDDER_NATIVE_PRIVATE_HOST_GATE: JSON.stringify(input.publicIngress.privateHostGate) }

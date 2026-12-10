@@ -18,6 +18,7 @@ pub struct PublicIngressConfig {
     pub(crate) deployment_mode: String,
     pub(crate) node_upstream: String,
     pub(crate) authorization_key: String,
+    pub(crate) runtime_readiness_id: Option<uuid::Uuid>,
     pub(crate) forwarding_policy: crate::public_ingress_forwarding::ForwardingPolicy,
     pub(crate) session_auth: Option<NativeSessionAuthConfig>,
     pub(crate) browser_auth: Option<crate::browser_auth::BrowserAuthConfig>,
@@ -449,6 +450,17 @@ impl PublicIngressConfig {
                     crate::ConfigError::invalid("RUDDER_NATIVE_PUBLIC_INGRESS", &error.to_string())
                 })?;
                 config.deployment_mode = deployment_mode;
+                config.runtime_readiness_id =
+                    crate::optional_env("RUDDER_NATIVE_INGRESS_RUNTIME_READINESS_ID")?
+                        .map(|id| {
+                            uuid::Uuid::parse_str(&id).map_err(|_| {
+                                crate::ConfigError::invalid(
+                                    "RUDDER_NATIVE_INGRESS_RUNTIME_READINESS_ID",
+                                    "expected a runtime UUID",
+                                )
+                            })
+                        })
+                        .transpose()?;
                 config.forwarding_policy = policy;
                 config.session_auth = session_auth;
                 config.local_account_auth = local_account_auth;
@@ -502,6 +514,7 @@ impl PublicIngressConfig {
             deployment_mode: "authenticated".to_owned(),
             node_upstream: format!("http://{socket}"),
             authorization_key: authorization_key.to_owned(),
+            runtime_readiness_id: None,
             forwarding_policy: Default::default(),
             session_auth: None,
             browser_auth: None,
