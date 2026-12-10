@@ -16,7 +16,7 @@ use std::{
     path::{Path, PathBuf},
     process::{Child, Command, Output, Stdio},
     thread,
-    time::{Duration as StdDuration, SystemTime, UNIX_EPOCH},
+    time::{Duration as StdDuration, Instant, SystemTime, UNIX_EPOCH},
 };
 use tempfile::TempDir;
 use time::{Date, Duration, OffsetDateTime, Time, format_description::well_known::Rfc3339};
@@ -125,7 +125,7 @@ async fn hashed_binary_migrates_and_serves_real_loopback_report() {
     assert_eq!(peer_conflict.0, 409);
     assert_eq!(peer_conflict.1["rejected"][0]["errorCode"], "conflict");
 
-    drop(process);
+    process.stop();
     let restart_port = unused_loopback_port();
     let mut process = CollectorProcess::spawn(&binary, &postgres, restart_port, &binary_sha256);
     let address = SocketAddr::from(([127, 0, 0, 1], restart_port));
@@ -739,7 +739,7 @@ async fn hashed_binary_migrates_and_serves_real_loopback_report() {
         1
     );
     replay_node_event(address, &admin, now).await;
-    drop(process);
+    process.stop();
     let listener_port = unused_loopback_port();
     let mut process = CollectorProcess::spawn(&binary, &postgres, listener_port, &binary_sha256);
     let restarted = SocketAddr::from(([127, 0, 0, 1], listener_port));
@@ -2204,6 +2204,27 @@ fn unused_loopback_port() -> u16 {
 struct CollectorProcess(Child);
 
 impl CollectorProcess {
+    fn stop(mut self) {
+        let status = Command::new("kill")
+            .args(["-TERM", &self.0.id().to_string()])
+            .status()
+            .expect("send SIGTERM to the collector");
+        assert!(status.success(), "signal the running collector");
+
+        let deadline = Instant::now() + StdDuration::from_secs(10);
+        loop {
+            if let Some(status) = self.0.try_wait().expect("wait for collector shutdown") {
+                assert!(status.success(), "collector shutdown returned {status}");
+                return;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "collector did not exit after SIGTERM"
+            );
+            thread::sleep(StdDuration::from_millis(50));
+        }
+    }
+
     fn spawn(binary: &Path, postgres: &PostgresHarness, port: u16, binary_hash: &str) -> Self {
         let process = Self::spawn_with_command(Command::new(binary), postgres, port);
         println!("collector_process_binary_sha256={binary_hash}");

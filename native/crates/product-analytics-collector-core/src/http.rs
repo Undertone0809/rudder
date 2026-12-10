@@ -31,8 +31,9 @@ pub struct StartedCollector {
 
 impl StartedCollector {
     pub async fn stop(self) {
-        self.handle.stop(true).await;
+        let _ = tokio::join!(self.handle.stop(true), self.server);
         self.maintenance_task.abort();
+        let _ = self.maintenance_task.await;
         self.pools.close().await;
     }
 }
@@ -106,6 +107,7 @@ pub async fn start(config: CollectorConfig) -> Result<StartedCollector, Collecto
             .route("/api/analytics/v1/report", web::get().to(report))
             .route("/api/analytics/v1/report", web::head().to(report))
     })
+    .shutdown_signal(shutdown_signal())
     .bind((config.host.as_str(), config.port))
     {
         Ok(server) => server.run(),
@@ -170,20 +172,15 @@ pub async fn run_until_shutdown(config: CollectorConfig) -> Result<(), Collector
     let started = start(config).await?;
     let StartedCollector {
         server,
-        handle,
         pools,
         maintenance_task,
+        ..
     } = started;
-    tokio::pin!(server);
-    let result = tokio::select! {
-        result = &mut server => result.map_err(|error| CollectorError::Internal(error.to_string())),
-        _ = shutdown_signal() => {
-            handle.stop(true).await;
-            let _ = (&mut server).await;
-            Ok(())
-        }
-    };
+    let result = server
+        .await
+        .map_err(|error| CollectorError::Internal(error.to_string()));
     maintenance_task.abort();
+    let _ = maintenance_task.await;
     pools.close().await;
     result
 }
