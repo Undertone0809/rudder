@@ -79,7 +79,7 @@ async fn hashed_binary_migrates_and_serves_real_loopback_report() {
     let now = OffsetDateTime::now_utc();
     let today = now.date();
     let report_from = today - Duration::days(70);
-    seed_metric_window(&admin, now, today).await;
+    seed_metric_window(&admin, today).await;
     seed_retention_cohorts(&admin, now, today).await;
     let (consent_cohort_day, first_event_cohort_day) =
         seed_consent_before_event_cohort(&admin, today).await;
@@ -1512,12 +1512,12 @@ fn empty_work_loop_insert() -> String {
     )
 }
 
-async fn seed_metric_window(admin: &PgPool, now: OffsetDateTime, today: Date) {
+async fn seed_metric_window(admin: &PgPool, today: Date) {
     let timestamps = [
         (
             "metric-today",
             "human_work_started",
-            now - Duration::minutes(90),
+            at_date(today, Time::MIDNIGHT),
         ),
         (
             "metric-yesterday",
