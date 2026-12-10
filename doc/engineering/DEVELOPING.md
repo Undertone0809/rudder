@@ -135,37 +135,40 @@ legacy unbounded reads unless an explicit limit is supplied. Private run fields
 are removed in the SQL projection before JSON decoding; deep legacy public JSON
 is processed iteratively. Log-file endpoints retain their existing implementation.
 
-## Code Reasoning Comments
+## Code Comments and Executable Guardrails
 
-For business-critical paths, add concise reasoning comments so decisions are auditable without reopening history.
+Make names and control flow explain what the code does. Remove comments that
+merely repeat or narrate it, and remove stale comments in the code you touch.
+Review existing comments in context instead of stripping them in bulk.
 
-- Add reasoning comments when flow is policy-driven, ordering-sensitive, or intentionally backward-compatible.
-- Place comments at function level near the key branch/assembly logic.
-- Explain tradeoffs ("why"), not mechanical operations ("what").
-- Add traceability links when behavior comes from a plan or product policy.
+- Put enforceable invariants in code. Use a type or local guard to rule out
+  invalid states, a regression test to catch wrong behavior, or a lint or
+  architecture check for a repeatable boundary violation. When correcting a
+  repeatable defect, add or strengthen the smallest check that fails for the
+  wrong behavior. Reuse an existing check when it already catches the case.
+- Fix a broken lifecycle or ownership boundary at its source. A comment does
+  not make a timer, retry, or fallback a substitute for that fix. If a temporary
+  compatibility exception is needed, bound it in code, test its intended scope,
+  and record the removal condition in the tracking issue.
+- Keep short comments for non-obvious context a reader needs to change the code
+  safely, such as a lock-order hazard or an external compatibility constraint.
+  Preserve public API documentation, legal notices, and tool-consumed comments
+  such as migration delimiters. Keep Rust `SAFETY` explanations adjacent to the
+  relevant unsafe operation.
 
-Recommended shape:
+For example, the [Foundation bridge regression tests](../../server/src/services/rust-foundation-bridge.test.ts)
+verify that only source layouts can fall back to a repository build. With no
+explicit binary path, a compiled layout fails if its packaged binary is absent,
+even when a repository build is present. The resolver and tests protect this
+boundary without a comment repeating the branch condition.
 
-```ts
-/**
- * What this block does and in what order.
- *
- * Reasoning:
- * - Why this order/branching exists.
- * - Which tradeoff is intentional.
- *
- * Traceability:
- * - doc/plans/YYYY-MM-DD-topic.md
- * - doc/engineering/DEVELOPING.md
- */
-```
+## Runtime Prompt Authoring
 
-For runtime prompt assembly specifically:
+Use named sections and focused fixtures to specify prompt order and content.
+Test that assignment and mention flows include the right wake-source context
+and that recovery preserves context continuity. Put longer examples and design
+history in the owning docs when needed.
 
-- document section ordering (bootstrap, handoff, runtime notes, heartbeat prompt)
-- include one concrete prompt example in the comment
-- explain why wake-source context is injected for assignment/mention flows
-- explain why recovery runs keep context continuity instead of rebuilding a lossy wakeup
 - keep the always-loaded prompt limited to invariant rules for that scene/runtime
 - inject mode-specific or state-specific prompt sections only when the condition is active
 - do not encode dormant branches as "when X, do Y" inside one monolithic always-loaded prompt unless the runtime cannot compose sections cleanly
