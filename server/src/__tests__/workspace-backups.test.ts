@@ -11,7 +11,6 @@ import {
 } from "@rudderhq/db";
 import { deriveOrganizationUrlKey } from "@rudderhq/shared";
 import { and, desc, eq, ne, sql } from "drizzle-orm";
-import { unzipSync } from "fflate";
 import { execFile } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import fs from "node:fs/promises";
@@ -103,6 +102,22 @@ async function readDownloadContent(download: {
   const chunks: Buffer[] = [];
   for await (const chunk of download.contentStream) chunks.push(Buffer.from(chunk));
   return Buffer.concat(chunks);
+}
+
+async function unzipArchive(archivePath: string, outputDir: string): Promise<void> {
+  await fs.mkdir(outputDir, { recursive: true });
+  // Windows includes a ZIP-capable BSD tar. Git for Windows may put GNU tar on PATH.
+  const windows = process.platform === "win32";
+  const executable = windows
+    ? path.join(process.env.SystemRoot ?? "C:\\Windows", "System32", "tar.exe")
+    : "unzip";
+  const args = windows ? ["-xf", archivePath, "-C", outputDir] : ["-q", archivePath, "-d", outputDir];
+  await new Promise<void>((resolve, reject) => {
+    execFile(executable, args, (error) => {
+      if (error) reject(error);
+      else resolve();
+    });
+  });
 }
 
 const RESTORE_CRASH_SCRIPT = String.raw`
@@ -313,16 +328,22 @@ describe("workspace backup service", () => {
     expectZipContains(downloadContent, "workspace-");
     expectZipContains(downloadContent, "projects/roadmap/roadmap.md");
     expectZipContains(downloadContent, "# Roadmap\n");
-    const archiveFiles = unzipSync(downloadContent);
-    const archiveRoots = new Set(Object.keys(archiveFiles)
-      .map((entry) => entry.split("/")[0])
-      .filter((name) => name !== ".rudder-backup"));
-    expect(archiveRoots.size).toBe(1);
-    const [archiveRoot] = archiveRoots;
-    expect(archiveFiles[`${archiveRoot}/projects/roadmap/roadmap.md`])
-      .toEqual(new Uint8Array(Buffer.from("# Roadmap\n")));
-    expect(archiveFiles[`${archiveRoot}/projects/roadmap/logo.bin`])
-      .toEqual(new Uint8Array([0, 1, 2, 255]));
+    const unzipRoot = await fs.mkdtemp(path.join(os.tmpdir(), "rudder-workspace-backup-unzip-"));
+    try {
+      const archivePath = path.join(unzipRoot, "workspace.zip");
+      const outputDir = path.join(unzipRoot, "out");
+      await fs.writeFile(archivePath, downloadContent);
+      await unzipArchive(archivePath, outputDir);
+      const [rootFolderName] = (await fs.readdir(outputDir)).filter((name) => name !== ".rudder-backup");
+      expect(rootFolderName).toBeTruthy();
+      const extractedRoot = path.join(outputDir, rootFolderName!);
+      await expect(fs.readFile(path.join(extractedRoot, "projects", "roadmap", "roadmap.md"), "utf8"))
+        .resolves.toBe("# Roadmap\n");
+      await expect(fs.readFile(path.join(extractedRoot, "projects", "roadmap", "logo.bin")))
+        .resolves.toEqual(Buffer.from([0, 1, 2, 255]));
+    } finally {
+      await fs.rm(unzipRoot, { recursive: true, force: true });
+    }
   });
 
   it("projects the shared filename corpus through the public list-files service", async () => {
