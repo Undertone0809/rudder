@@ -45,12 +45,39 @@ This keeps one authenticated auth stack while still separating low-friction priv
 - explicit public URL required
 - stricter deployment checks and failures in doctor
 
-## Experimental Actix ingress
+## Standalone public ingress
 
-`RUDDER_RUST_PUBLIC_INGRESS_MODE=required` explicitly selects the experimental
-Actix public listener and a separate loopback Node transition service. The
-default remains `off`; this does not retire Node auth or unmigrated business
-services. Missing Rust assets or listener readiness fails startup.
+`RUDDER_RUST_PUBLIC_INGRESS_MODE=required` selects the Rust public listener and
+a separate loopback Node service for the routes it still owns. Missing Rust
+assets or listener readiness fails startup.
+
+| Entry point | Public listener when the mode is unset | Runtime assets |
+| --- | --- | --- |
+| Compiled standalone `server/dist/index.js` | Rust | Host assets from the server build |
+| `rudder run` using the installed server runtime | Rust | Executables bundled for the installed platform |
+| Source-built Docker and Docker Compose | Rust | Linux executables built for the image architecture |
+| Desktop | Rust, selected by the Desktop launcher | Executables bundled by the Desktop package |
+| Source development entry under `server/src/` | Node | Set `required` when testing the staged Rust entry |
+
+`rudder start --server-only` prepares the installed runtime. `rudder run`
+starts it. First-time CLI startup with an older healthy instance of the same
+version requires the operator to stop that instance before switching its public
+listener. Version takeover continues to follow the existing runtime policy.
+
+Set `RUDDER_RUST_PUBLIC_INGRESS_MODE=off` to start a standalone instance with
+its legacy public Node listener. Docker Compose passes this setting through
+to the container. The setting applies when starting a new listener and
+preserves the existing Node routes while standalone callers transition. Retire a legacy handler only after the
+supported `off` callers for its workflow have migrated. For Assets, verify
+board and agent uploads, organization scoping, and historical content reads
+through Rust before retiring the legacy handler.
+
+The Rust listener binds the configured address. Named addresses are resolved
+before selecting a port while the configured host is preserved in public URLs
+and Host authorization. `local_trusted` remains loopback-only, including when
+`HOST=localhost`. Authenticated public deployments still require an explicit
+public URL and the configured authentication issuer. The private Node listener
+binds to `127.0.0.1` on a separate, unpublished port.
 
 Label creation, edits, and deletion use Rust in either ingress mode. If you
 set `RUDDER_SERVER_FOUNDATION_PATH`, use the Foundation executable from the
