@@ -5,7 +5,7 @@ import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { homedir } from "node:os";
 import { dirname, resolve } from "node:path";
 import { createInterface } from "node:readline";
-import type { Readable } from "node:stream";
+import type { Readable, Writable } from "node:stream";
 import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { resolveRustAgentInstructionsHost, type RustAgentCreateCommand } from "./agent-create-bridge.js";
@@ -206,7 +206,7 @@ type StartupReceipt = {
   publicIngress?: { boundAddr?: unknown; publicListener?: unknown; localAccountLifecycle?: { authority?: unknown; protocolVersion?: unknown; routes?: unknown } };
 };
 
-type RustFoundationChild = ChildProcessByStdio<null, Readable, Readable>;
+type RustFoundationChild = ChildProcessByStdio<Writable, Readable, Readable>;
 type BridgeLifecycleState = "idle" | "starting" | "ready" | "closing";
 
 const ACTOR_ENVELOPE_ACTION = "organization.members.directory.read";
@@ -431,7 +431,7 @@ export function createRustFoundationBridge(options: RustFoundationBridgeOptions)
       }
 
       lastStderr = "";
-      const processHandle = spawn(binary, [], {
+      const processHandle = spawn(binary, ["--exit-with-launcher"], {
         cwd: resolve(dirname(fileURLToPath(import.meta.url)), "../../.."),
         env: createFoundationChildEnvironment({
           databaseUrl: options.databaseUrl,
@@ -442,7 +442,7 @@ export function createRustFoundationBridge(options: RustFoundationBridgeOptions)
             ? resolve(process.env.RUDDER_SECRETS_MASTER_KEY_FILE.trim())
             : resolve(process.cwd(), "data/secrets/master.key"),
         }),
-        stdio: ["ignore", "pipe", "pipe"],
+        stdio: ["pipe", "pipe", "pipe"],
       });
       spawned = processHandle as RustFoundationChild;
       child = spawned;
