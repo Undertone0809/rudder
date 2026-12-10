@@ -1,14 +1,10 @@
 //! Standalone Assets use the same native storage, auth, audit, and rows as Issues.
 use super::*;
+use crate::asset_content::{content_response, domain_error, error};
 use actix_multipart::Multipart;
-use actix_web::body::SizedStream;
 use futures_util::{StreamExt, stream};
-use rudder_d1_persistence::{
-    StoreError, assets as domain,
-    issue_attachments::{IssueAttachmentActor, IssueAttachmentError},
-};
+use rudder_d1_persistence::{assets as domain, issue_attachments::IssueAttachmentActor};
 use serde_json::json;
-use tokio_util::io::ReaderStream;
 
 const SVG: &str = "image/svg+xml";
 const DEFAULT_MAX: usize = 10 * 1024 * 1024;
@@ -88,74 +84,19 @@ pub(super) async fn handle(
         Err(_) => return error(503, "Request queue full"),
     };
     if let Endpoint::Content(id) = &endpoint {
-        let Some(id) = canonical(id) else {
+        let Ok(id) = percent_encoding::percent_decode_str(id).decode_utf8() else {
             return error(404, "Asset not found");
         };
-        let asset = match domain::content(pool, &id, &authorizer).await {
-            Ok(Some(asset)) => asset,
-            Ok(None) => return error(404, "Asset not found"),
-            Err(err) => return domain_error(err),
-        };
-        let Some(storage) = state.config.issue_asset_storage.as_deref() else {
-            return error(503, "Rust asset storage is unavailable");
-        };
-        let object = match storage.open_object(&asset.org_id, &asset.object_key).await {
-            Ok(object) => object,
-            Err(err) => {
-                tracing::warn!(%err,"Asset read failed");
-                return error(500, "Internal server error");
-            }
-        };
-        let ct = if asset.content_type.is_empty() {
-            object
-                .content_type
-                .as_deref()
-                .unwrap_or("application/octet-stream")
-        } else {
-            &asset.content_type
-        };
-        let mime_essence = ct.split(';').next().unwrap_or_default().trim();
-        let html = mime_essence.eq_ignore_ascii_case("text/html");
-        let download = html
-            || url::form_urlencoded::parse(request.query_string().as_bytes())
-                .any(|(k, v)| k == "download" && v == "1");
-        let filename = asset
-            .filename
-            .as_deref()
-            .unwrap_or("asset")
-            .replace('"', "");
-        let mut response = HttpResponse::Ok();
-        response.insert_header((
-            header::CONTENT_TYPE,
-            if html { "application/octet-stream" } else { ct },
-        ));
-        response.insert_header((header::CACHE_CONTROL, "private, max-age=60"));
-        response.insert_header(("x-content-type-options", "nosniff"));
-        if mime_essence.eq_ignore_ascii_case(SVG) {
-            response.insert_header((
-                "content-security-policy",
-                "sandbox; default-src 'none'; img-src 'self' data:; style-src 'unsafe-inline'",
-            ));
-        } else if html {
-            response.insert_header(("content-security-policy","sandbox; default-src 'none'; connect-src 'none'; form-action 'none'; frame-src 'none'; object-src 'none'; base-uri 'none'"));
-        }
-        response.insert_header((
-            header::CONTENT_DISPOSITION,
-            format!(
-                "{}; filename=\"{}\"",
-                if download { "attachment" } else { "inline" },
-                filename
-            ),
-        ));
-        let length = u64::try_from(asset.byte_size)
-            .ok()
-            .filter(|size| *size > 0)
-            .or(object.content_length);
-        let body = ReaderStream::new(object.reader);
-        return match length {
-            Some(length) => response.body(SizedStream::new(length, body)),
-            None => response.streaming(body),
-        };
+        let download = url::form_urlencoded::parse(request.query_string().as_bytes())
+            .any(|(key, value)| key == "download" && value == "1");
+        return content_response(
+            pool,
+            state.foundation.issue_asset_storage.as_deref(),
+            &id,
+            &authorizer,
+            download,
+        )
+        .await;
     }
     let logo = matches!(endpoint, Endpoint::Logo(_));
     let org = match endpoint {
@@ -168,7 +109,7 @@ pub(super) async fn handle(
     if let Err(err) = domain::validate_access(pool, &org, &authorizer).await {
         return domain_error(err);
     }
-    let Some(storage) = state.config.issue_asset_storage.as_deref() else {
+    let Some(storage) = state.foundation.issue_asset_storage.as_deref() else {
         return error(503, "Rust asset storage is unavailable");
     };
     let max = max_bytes();
@@ -339,21 +280,6 @@ fn too_large(logo: bool) -> HttpResponse {
 fn invalid_metadata(details: Vec<serde_json::Value>) -> HttpResponse {
     HttpResponse::BadRequest().json(json!({"error":"Invalid image metadata","details":details}))
 }
-fn error(status: u16, message: &str) -> HttpResponse {
-    HttpResponse::build(StatusCode::from_u16(status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR))
-        .json(json!({"error":message}))
-}
-fn domain_error(err: IssueAttachmentError) -> HttpResponse {
-    match err {
-        IssueAttachmentError::Http(status, msg) => error(status, &msg),
-        IssueAttachmentError::Store(StoreError::NotFound) => error(404, "Organization not found"),
-        err => {
-            tracing::warn!(%err,"Native Asset operation failed");
-            error(500, "Internal server error")
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

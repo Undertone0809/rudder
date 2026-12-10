@@ -176,8 +176,6 @@ export type RustPublicIngressOptions = {
   localAccountLifecycle?: RustLocalAccountLifecycleOptions;
   /** Native public identity authority for sessions, API keys, Agent JWTs and local implicit. */
   identityAuth?: RustNativeIdentityAuthOptions;
-  /** Object I/O configuration for Rust-owned Issue description attachment writes. */
-  issueAssetStorage?: RustIssueAssetStorage;
 };
 
 const AWS_ISSUE_STORAGE_ENVIRONMENT_KEYS = [
@@ -212,10 +210,12 @@ const AWS_ISSUE_STORAGE_ENVIRONMENT_KEYS = [
 
 export function nativeIssueAssetStorageEnvironment(
   storage?: RustIssueAssetStorage,
+  publicIngress = true,
 ): Record<string, string> {
   if (!storage) return {};
   const environment: Record<string, string> = {
-    RUDDER_NATIVE_ISSUE_ASSET_STORAGE_CONFIG: JSON.stringify(storage),
+    // Old Foundation builds require public ingress for the original key.
+    [publicIngress ? "RUDDER_NATIVE_ISSUE_ASSET_STORAGE_CONFIG" : "RUDDER_NATIVE_PRIVATE_ASSET_STORAGE_CONFIG"]: JSON.stringify(storage),
   };
   if (storage.provider !== "s3") return environment;
 
@@ -281,6 +281,7 @@ export function createFoundationChildEnvironment(input: {
   databaseUrl: string;
   actorEnvelopeKey: string;
   publicIngress?: RustPublicIngressOptions;
+  issueAssetStorage?: RustIssueAssetStorage;
   secretsMasterKey?: string;
   secretsMasterKeyFile: string;
 }): Record<string, string> {
@@ -334,6 +335,7 @@ export function createFoundationChildEnvironment(input: {
     ...(process.env.RUDDER_SECRETS_PROVIDER !== undefined
       ? { RUDDER_SECRETS_PROVIDER: process.env.RUDDER_SECRETS_PROVIDER }
       : {}),
+    ...nativeIssueAssetStorageEnvironment(input.issueAssetStorage, Boolean(input.publicIngress)),
     ...(input.publicIngress ? {
       RUDDER_NATIVE_PUBLIC_LISTEN: input.publicIngress.listenAddr,
       RUDDER_NATIVE_NODE_UPSTREAM: input.publicIngress.nodeUpstream,
@@ -346,7 +348,6 @@ export function createFoundationChildEnvironment(input: {
         ? { RUDDER_NATIVE_PRIVATE_HOST_GATE: JSON.stringify(input.publicIngress.privateHostGate) }
         : {}),
       ...nativeIdentityAuthEnvironment(input.publicIngress.identityAuth),
-      ...nativeIssueAssetStorageEnvironment(input.publicIngress.issueAssetStorage),
       ...nativeSessionAuthEnvironment(input.publicIngress.sessionAuth),
       ...nativeLocalAccountLifecycleEnvironment(input.publicIngress),
       ...(input.publicIngress.nativeChatHost

@@ -92,7 +92,18 @@ export async function preparePublicIngressStartup(
   if (enabled && nodeListenPort === publicPort) throw new Error("Public ingress and private Node listener must use distinct ports");
   const apiHost = config.host === "0.0.0.0" || config.host === "::" ? "localhost" : config.host;
   const publicApiUrl = `http://${apiHost.includes(":") ? `[${apiHost}]` : apiHost}:${publicPort}`;
-  const appOptions: Pick<RudderAppOptions, "rustFoundationActorEnvelopeKey" | "rustPublicIngressAuthKey" | "rustPublicIngress"> = {};
+  const appOptions: Pick<RudderAppOptions, "rustFoundationActorEnvelopeKey" | "rustPublicIngressAuthKey" | "rustPublicIngress" | "rustIssueAssetStorage"> = {
+    rustIssueAssetStorage: config.storageProvider === "local_disk"
+      ? { provider: "local_disk", localDiskBaseDir: config.storageLocalDiskBaseDir }
+      : {
+          provider: "s3",
+          bucket: config.storageS3Bucket,
+          region: config.storageS3Region,
+          ...(config.storageS3Endpoint ? { endpoint: config.storageS3Endpoint } : {}),
+          prefix: config.storageS3Prefix,
+          forcePathStyle: config.storageS3ForcePathStyle,
+        },
+  };
   if (enabled) {
     const authorizationKey = randomBytes(32).toString("hex");
     const identityAssertionKey = randomBytes(32).toString("hex");
@@ -154,19 +165,6 @@ export async function preparePublicIngressStartup(
       ...(localAccountLifecycle ? { localAccountLifecycle } : {}),
       ...(nativeChatHost ? { nativeChatHost } : {}),
       ...(effectiveBrowserSessionAuth ? { browserSessionAuth: effectiveBrowserSessionAuth } : {}),
-      issueAssetStorage: config.storageProvider === "local_disk"
-        ? {
-            provider: "local_disk" as const,
-            localDiskBaseDir: config.storageLocalDiskBaseDir,
-          }
-        : {
-            provider: "s3" as const,
-            bucket: config.storageS3Bucket,
-            region: config.storageS3Region,
-            ...(config.storageS3Endpoint ? { endpoint: config.storageS3Endpoint } : {}),
-            prefix: config.storageS3Prefix,
-            forcePathStyle: config.storageS3ForcePathStyle,
-          },
     };
   }
   return {

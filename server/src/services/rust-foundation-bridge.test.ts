@@ -11,6 +11,7 @@ import {
   createRustActorEnvelope,
   createRustFoundationBridge,
   type RustFoundationBridge,
+  type RustFoundationBridgeOptions,
   type RustPublicIngressOptions,
 } from "./rust-foundation-bridge.js";
 
@@ -62,7 +63,7 @@ vi.mock("node:url", async (importOriginal) => {
 });
 
 type FixtureMode = "invalid" | "not-ready" | "ready" | "ignore-term" | "public-ready" | "public-local-account" | "delayed"
-  | "old-private" | "old-public" | "old-browser-private" | "old-browser-public"
+  | "old-private" | "old-public" | "old-browser-private" | "old-browser-public" | "old-asset-private"
   | "stream-missing-terminal" | "stream-bad-checksum" | "stream-transport-error"
   | "stream-invalid-json" | "stream-invalid-frame" | "stream-invalid-utf8"
   | "stream-wrong-content-type" | "stream-count-mismatch";
@@ -120,7 +121,7 @@ if (mode === "invalid") {
       res.end(mode === "not-ready" ? "not ready" : "ready");
       return;
     }
-    if (req.url === "/internal/browser/liveness" || req.url === "/internal/run-workspace-ordinary-update" || req.url === "/internal/agent-core" || req.url?.includes("/goal-reads") || req.url?.includes("/workspace/backup-reads") || req.url?.includes("/cost-reads") || req.url?.includes("/project-reads") || req.url?.includes("/members") || req.url?.includes("/workspace/backups") || req.url?.includes("/branding") || req.url?.includes("/goal-set") || req.url?.includes("/resources/") || req.url?.endsWith("/activity-create") || req.method === "DELETE" || (req.method === "POST" && req.url?.endsWith("/projects"))) {
+    if (req.url === "/internal/asset-content" || req.url === "/internal/browser/liveness" || req.url === "/internal/run-workspace-ordinary-update" || req.url === "/internal/agent-core" || req.url?.includes("/goal-reads") || req.url?.includes("/workspace/backup-reads") || req.url?.includes("/cost-reads") || req.url?.includes("/project-reads") || req.url?.includes("/members") || req.url?.includes("/workspace/backups") || req.url?.includes("/branding") || req.url?.includes("/goal-set") || req.url?.includes("/resources/") || req.url?.endsWith("/activity-create") || req.method === "DELETE" || (req.method === "POST" && req.url?.endsWith("/projects"))) {
       const chunks = [];
       req.on("data", (chunk) => chunks.push(chunk));
       req.on("end", () => {
@@ -130,6 +131,11 @@ if (mode === "invalid") {
           headers: req.headers,
           body: Buffer.concat(chunks).toString("utf8"),
         }));
+        if (req.url === "/internal/asset-content") {
+          res.setHeader("content-type", "application/octet-stream");
+          res.end(Buffer.from([0, 255, 42]));
+          return;
+        }
         if (req.url?.includes("/workspace/backups")) {
           const rowFrame = JSON.stringify({ type: "backup", backup: { id: "fixture-backup" } }) + "\\n";
           const checksum = crypto.createHash("sha256").update(rowFrame, "utf8").digest("hex");
@@ -186,7 +192,10 @@ if (mode === "invalid") {
       publicListener: false,
       productWriteAuthority: false,
       ...(mode === "old-private" || mode === "old-public" ? {} : { privateMutationAuthorities: ["activity_create"] }),
-      ...(mode.startsWith("old-browser-") ? {} : { readOnlyAuthorities: ["browser_liveness"] }),
+      readOnlyAuthorities: [
+        ...(mode.startsWith("old-browser-") ? [] : ["browser_liveness"]),
+        ...(mode === "old-asset-private" ? [] : ["asset_content"]),
+      ],
     };
     const emit = () => process.stdout.write(JSON.stringify(receipt) + "\\n");
     if (mode === "public-ready" || mode === "public-local-account" || mode === "old-public" || mode === "old-browser-public") {
@@ -246,6 +255,7 @@ function createBridge(
     organizationBrandingMode?: "off" | "shadow" | "required";
     projectGoalSetMode?: "off" | "shadow" | "required";
     publicIngress?: RustPublicIngressOptions;
+    issueAssetStorage?: RustFoundationBridgeOptions["issueAssetStorage"];
     requestTimeoutMs?: number;
     workspaceBackupListTimeoutMs?: number;
   } = {},
@@ -260,6 +270,7 @@ function createBridge(
     requestTimeoutMs: options.requestTimeoutMs ?? 25,
     workspaceBackupListTimeoutMs: options.workspaceBackupListTimeoutMs,
     publicIngress: options.publicIngress,
+    issueAssetStorage: options.issueAssetStorage,
   });
   activeBridges.add(bridge);
   return bridge;
@@ -586,6 +597,38 @@ describe("rust foundation bridge lifecycle", () => {
     await waitForProcessExit(await fixture.readPid());
   });
 
+  it("signs the private Asset request and returns its binary response", async () => {
+    const fixture = await createFixture("ready");
+    const bridge = createBridge(fixture);
+    const actor = { type: "board", source: "session", userId: "fixture-user", sessionId: "fixture-session" } as const;
+    const input = { assetId: "fixture-asset", download: true, credential: { kind: "session" } } as const;
+
+    const response = await bridge.assetContentRead!(actor, input, new AbortController().signal);
+    expect(response.status).toBe(200);
+    expect(response.headers.get("content-type")).toBe("application/octet-stream");
+    expect(Buffer.from(await response.arrayBuffer())).toEqual(Buffer.from([0, 255, 42]));
+    const captured = await fixture.readRequest();
+    expect(captured.url).toBe("/internal/asset-content");
+    expect(JSON.parse(captured.body)).toEqual(input);
+    expectEnvelopeSignedWith(captured, {
+      actor, organizationId: "asset-content", method: "POST", path: captured.url,
+      action: "asset_content.read", body: Buffer.from(captured.body),
+    }, "bridge-test-secret");
+  });
+
+  it("fails closed for Asset reads when Foundation confirms Activity and Browser but omits Asset", async () => {
+    const fixture = await createFixture("old-asset-private");
+    const bridge = createBridge(fixture);
+    const actor = { type: "board", source: "session", userId: "fixture-user", sessionId: "fixture-session" } as const;
+    const input = { assetId: "fixture-asset", download: false, credential: { kind: "session" } } as const;
+
+    await expect(bridge.start()).resolves.toBeUndefined();
+    await expect(bridge.assetContentRead!(actor, input, new AbortController().signal)).rejects.toMatchObject({
+      code: "request_failed", message: "Rust asset content is unavailable",
+    });
+    await expect(fixture.readRequest()).rejects.toMatchObject({ code: "ENOENT" });
+  });
+
   it("binds Browser liveness to the verified runtime identity with a fixed private request", async () => {
     const fixture = await createFixture("ready");
     const bridge = createBridge(fixture);
@@ -635,12 +678,9 @@ describe("rust foundation bridge lifecycle", () => {
         secureCookie: true,
         assertionKey: "0123456789abcdef0123456789abcdef",
       },
-      issueAssetStorage: {
-        provider: "local_disk" as const,
-        localDiskBaseDir: "/tmp/rudder-issue-assets",
-      },
     };
-    const bridge = createBridge(fixture, { mode: "off", publicIngress });
+    const issueAssetStorage = { provider: "local_disk" as const, localDiskBaseDir: "/tmp/rudder-issue-assets" };
+    const bridge = createBridge(fixture, { mode: "off", publicIngress, issueAssetStorage });
     expect(bridge.requiresStartup).toBe(true);
     await bridge.start();
     expect(bridge.publicIngressBaseUrl).toMatch(/^http:\/\/127\.0\.0\.1:\d+$/);
@@ -655,7 +695,7 @@ describe("rust foundation bridge lifecycle", () => {
       RUDDER_NATIVE_SESSION_AUTH_SECRET: publicIngress.sessionAuth.secret,
       RUDDER_NATIVE_SESSION_COOKIE_SECURE: "true",
       RUDDER_NATIVE_SESSION_ASSERTION_KEY: publicIngress.sessionAuth.assertionKey,
-      RUDDER_NATIVE_ISSUE_ASSET_STORAGE_CONFIG: JSON.stringify(publicIngress.issueAssetStorage),
+      RUDDER_NATIVE_ISSUE_ASSET_STORAGE_CONFIG: JSON.stringify(issueAssetStorage),
     });
     await bridge.close();
     expect(bridge.publicIngressBaseUrl).toBeNull();

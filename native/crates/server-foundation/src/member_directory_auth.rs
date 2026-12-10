@@ -1,5 +1,5 @@
 use crate::native_agent_jwt::NativeAgentJwtIdentity;
-use crate::native_bearer_auth;
+use crate::native_bearer_auth::{self, NativeBearerAccess};
 use crate::native_session_auth::{self, NativeSessionAccess, NativeSessionIdentity};
 use crate::public_ingress_config::NativeSessionAuthKind;
 use crate::{ActorIdentity, PgConnection};
@@ -23,6 +23,11 @@ pub(super) enum MemberDirectoryNativeAuth<'a> {
     AgentJwt {
         identity: &'a NativeAgentJwtIdentity,
     },
+    SignedAgentClaims {
+        agent_id: &'a str,
+        org_id: &'a str,
+        expires_at: f64,
+    },
     LocalImplicit,
 }
 
@@ -31,6 +36,26 @@ pub(super) enum MemberDirectoryNativeAccess {
     Authorized,
     Unauthorized,
     Forbidden,
+}
+
+impl From<NativeBearerAccess> for MemberDirectoryNativeAccess {
+    fn from(access: NativeBearerAccess) -> Self {
+        match access {
+            NativeBearerAccess::Authorized => Self::Authorized,
+            NativeBearerAccess::Unauthorized => Self::Unauthorized,
+            NativeBearerAccess::Forbidden => Self::Forbidden,
+        }
+    }
+}
+
+impl From<NativeSessionAccess> for MemberDirectoryNativeAccess {
+    fn from(access: NativeSessionAccess) -> Self {
+        match access {
+            NativeSessionAccess::Authorized => Self::Authorized,
+            NativeSessionAccess::Unauthorized => Self::Unauthorized,
+            NativeSessionAccess::Forbidden => Self::Forbidden,
+        }
+    }
 }
 
 impl MemberDirectoryNativeAuth<'_> {
@@ -44,75 +69,52 @@ impl MemberDirectoryNativeAuth<'_> {
                 actor,
                 session_id,
                 token_hash,
-            } => {
-                match native_bearer_auth::revalidate_native_bearer_in_snapshot(
-                    connection,
-                    token_hash,
-                    Some(org_id),
-                    actor,
-                    session_id,
-                )
-                .await?
-                {
-                    native_bearer_auth::NativeBearerAccess::Authorized => {
-                        MemberDirectoryNativeAccess::Authorized
-                    }
-                    native_bearer_auth::NativeBearerAccess::Unauthorized => {
-                        MemberDirectoryNativeAccess::Unauthorized
-                    }
-                    native_bearer_auth::NativeBearerAccess::Forbidden => {
-                        MemberDirectoryNativeAccess::Forbidden
-                    }
-                }
-            }
+            } => native_bearer_auth::revalidate_native_bearer_in_snapshot(
+                connection,
+                token_hash,
+                Some(org_id),
+                actor,
+                session_id,
+            )
+            .await?
+            .into(),
             Self::Session { identity, kind } => {
-                match native_session_auth::revalidate_in_snapshot(
-                    connection, identity, org_id, *kind,
-                )
-                .await?
-                {
-                    NativeSessionAccess::Authorized => MemberDirectoryNativeAccess::Authorized,
-                    NativeSessionAccess::Unauthorized => MemberDirectoryNativeAccess::Unauthorized,
-                    NativeSessionAccess::Forbidden => MemberDirectoryNativeAccess::Forbidden,
-                }
+                native_session_auth::revalidate_in_snapshot(connection, identity, org_id, *kind)
+                    .await?
+                    .into()
             }
             Self::SignedSession {
                 user_id,
                 session_id,
-            } => {
-                match native_session_auth::revalidate_signed_session_in_snapshot(
-                    connection, user_id, session_id, org_id,
-                )
-                .await?
-                {
-                    NativeSessionAccess::Authorized => MemberDirectoryNativeAccess::Authorized,
-                    NativeSessionAccess::Unauthorized => MemberDirectoryNativeAccess::Unauthorized,
-                    NativeSessionAccess::Forbidden => MemberDirectoryNativeAccess::Forbidden,
-                }
-            }
+            } => native_session_auth::revalidate_signed_session_in_snapshot(
+                connection, user_id, session_id, org_id,
+            )
+            .await?
+            .into(),
             Self::AgentJwt { identity } => {
-                match native_bearer_auth::revalidate_native_agent_jwt_in_snapshot(
+                native_bearer_auth::revalidate_native_agent_jwt_in_snapshot(
                     connection,
                     identity,
                     Some(org_id),
                 )
                 .await?
-                {
-                    native_bearer_auth::NativeBearerAccess::Authorized => {
-                        MemberDirectoryNativeAccess::Authorized
-                    }
-                    native_bearer_auth::NativeBearerAccess::Unauthorized => {
-                        MemberDirectoryNativeAccess::Unauthorized
-                    }
-                    native_bearer_auth::NativeBearerAccess::Forbidden => {
-                        MemberDirectoryNativeAccess::Forbidden
-                    }
-                }
+                .into()
             }
-            // This identity is issued only by the public ingress after both
-            // the configured listener bind and the actual socket peer are
-            // verified as numeric loopback. It is the existing local-trusted
-            // full-control Board actor and has no user row to revalidate.
+            Self::SignedAgentClaims {
+                agent_id,
+                org_id: credential_org_id,
+                expires_at,
+            } => native_bearer_auth::revalidate_agent_claims_in_snapshot(
+                connection,
+                agent_id,
+                credential_org_id,
+                *expires_at,
+                Some(org_id),
+            )
+            .await?
+            .into(),
+            // Callers authenticate the local-trusted full-control Board on a
+            // loopback listener. That identity has no database user record.
             Self::LocalImplicit => MemberDirectoryNativeAccess::Authorized,
         };
         Ok(access)
