@@ -7,6 +7,15 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
+fn seed_probe_lockfile(package_root: &Path, probe_root: &Path) {
+    // Resolve offline from the workspace's cached versions, including yanked releases.
+    fs::copy(
+        package_root.join("../../Cargo.lock"),
+        probe_root.join("Cargo.lock"),
+    )
+    .expect("copy workspace lockfile to external probe");
+}
+
 fn run_external_consumer_probe() {
     let package_root = Path::new(env!("CARGO_MANIFEST_DIR"));
     let nonce = SystemTime::now()
@@ -19,6 +28,7 @@ fn run_external_consumer_probe() {
     ));
     let source_root = probe_root.join("src");
     fs::create_dir_all(&source_root).expect("create external probe source directory");
+    seed_probe_lockfile(package_root, &probe_root);
 
     let package_path = package_root.to_string_lossy().replace('\\', "\\\\");
     fs::write(
@@ -124,6 +134,7 @@ fn run_external_positive_consumer_probe() {
     ));
     let source_root = probe_root.join("src");
     fs::create_dir_all(&source_root).expect("create positive probe source directory");
+    seed_probe_lockfile(package_root, &probe_root);
 
     let package_path = package_root.to_string_lossy().replace('\\', "\\\\");
     fs::write(

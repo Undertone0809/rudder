@@ -61,6 +61,7 @@ import {
 import { logger } from "./middleware/logger.js";
 import { resolveRudderConfigPath, resolveRudderEnvPath } from "./paths.js";
 import { setupLiveEventsWebSocketServer } from "./realtime/live-events-ws.js";
+import { resolveRuntimeHealthIdentity } from "./routes/health.js";
 import { createHttpServerShutdown } from "./runtime/http-server-shutdown.js";
 import { disposeAfterPostgresOwnerExit } from "./runtime/postgres-owner-exit.js";
 import { RuntimeSupervisor, supervisedStart } from "./runtime/runtime-supervisor.js";
@@ -914,6 +915,18 @@ async function startServerRuntime(
     browserSessionAuth,
     publicBindHost,
   );
+  if (ingress.appOptions.rustPublicIngress) {
+    const previewOrigin = config.workspacePreviewOrigin ?? `http://preview.localhost:${listenPort}`;
+    const devServerStatusFile = process.env.RUDDER_DEV_SERVER_STATUS_FILE?.trim();
+    ingress.appOptions.rustPublicIngress.runtimeHealth = {
+      ...resolveRuntimeHealthIdentity({ instanceId, localEnv, runtimeOwnerKind }),
+      deploymentExposure: config.deploymentExposure,
+      authReady,
+      companyDeletionEnabled: config.companyDeletionEnabled,
+      previewHost: new URL(previewOrigin).host.toLowerCase(),
+      ...(devServerStatusFile ? { devServerStatusFile: resolve(devServerStatusFile) } : {}),
+    };
+  }
   const uiMode = config.uiDevMiddleware ? "vite-dev" : config.serveUi ? "static" : "none";
   const storageService = createStorageServiceFromConfig(config);
   options.onEvent?.({ stage: "app", message: "Creating Rudder app" });

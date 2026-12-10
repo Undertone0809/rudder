@@ -154,6 +154,13 @@ export function resolveNativeChatProviderHostFields(): Readonly<Record<string, s
   };
 }
 
+export type RustPublicIngressReceipt = {
+  boundAddr?: unknown;
+  publicListener?: unknown;
+  runtimeHealth?: { authority?: unknown; protocolVersion?: unknown };
+  localAccountLifecycle?: { authority?: unknown; protocolVersion?: unknown; routes?: unknown };
+};
+
 export type RustPublicIngressOptions = {
   browserSessionAuth?: RustBrowserSessionAuth;
   nativeChatHost?: RustNativeChatHost;
@@ -161,6 +168,18 @@ export type RustPublicIngressOptions = {
   nodeUpstream: string;
   authorizationKey: string;
   runtimeReadinessId?: string;
+  /** Installation facts for native public health. Live state stays in Rust. */
+  runtimeHealth?: {
+    version: string;
+    instanceId: string;
+    localEnv: string | null;
+    runtimeOwnerKind: string | null;
+    deploymentExposure: "private" | "public";
+    authReady: boolean;
+    companyDeletionEnabled: boolean;
+    previewHost: string;
+    devServerStatusFile?: string;
+  };
   /** Runtime mode used by Rust-owned Agent capability projection. */
   deploymentMode?: "local_trusted" | "authenticated";
   /** Effective Express private-host gate, copied to direct Rust public handlers. */
@@ -342,6 +361,9 @@ export function createFoundationChildEnvironment(input: {
         ? { RUDDER_NATIVE_INGRESS_RUNTIME_READINESS_ID: input.publicIngress.runtimeReadinessId }
         : {}),
       RUDDER_NATIVE_DEPLOYMENT_MODE: input.publicIngress.deploymentMode ?? "authenticated",
+      ...(input.publicIngress.runtimeHealth
+        ? { RUDDER_NATIVE_PUBLIC_RUNTIME_HEALTH: JSON.stringify(input.publicIngress.runtimeHealth) }
+        : {}),
       ...(input.publicIngress.privateHostGate
         ? { RUDDER_NATIVE_PRIVATE_HOST_GATE: JSON.stringify(input.publicIngress.privateHostGate) }
         : {}),

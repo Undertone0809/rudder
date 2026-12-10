@@ -61,32 +61,6 @@ fn redact(value: &mut Value, context: &AuditContext) {
         _ => (),
     }
 }
-// Match normalizeGeneralSettings: a malformed or unknown setting falls back
-// to defaults for the entire object; legacy gitIdentity alone is ignored.
-fn censorship_enabled(value: &Value) -> bool {
-    let Some(object) = value.as_object() else {
-        return false;
-    };
-    object.get("censorUsernameInLogs") == Some(&Value::Bool(true))
-        && object.iter().all(|(key, value)| match key.as_str() {
-            "gitIdentity" => true,
-            "censorUsernameInLogs"
-            | "showDeveloperDiagnostics"
-            | "experimentalPluginsEnabled"
-            | "experimentalSitesEnabled"
-            | "experimentalGoalsEnabled"
-            | "experimentalComputerUseEnabled" => value.is_boolean(),
-            "locale" => matches!(value.as_str(), Some("en" | "zh-CN")),
-            "productAnalyticsMode" => {
-                matches!(value.as_str(), Some("off" | "anonymous" | "account_linked"))
-            }
-            "productAnalyticsConsentEpoch" => value
-                .as_f64()
-                .is_some_and(|n| n.is_finite() && n.fract() == 0.0 && n >= 1.0),
-            _ => false,
-        })
-}
-
 /// Audit details here have a closed vocabulary of identifiers/flags, never
 /// user text or arbitrary target JSON. The only free identifier is resourceKey;
 /// preserve the legacy host-username censorship using signed host context.
@@ -118,8 +92,10 @@ pub(super) async fn activity(tx: &mut Tx<'_>, s: &Scope<'_>, activity: Activity<
             None => sqlx::query_scalar::<_, String>("INSERT INTO instance_settings(singleton_key,browser,general,notifications,created_at,updated_at) VALUES('default','{}','{}','{}',clock_timestamp(),clock_timestamp()) ON CONFLICT(singleton_key) DO UPDATE SET updated_at=EXCLUDED.updated_at RETURNING general::text")
                 .fetch_one(&mut **tx).await?,
         };
-        let enabled = censorship_enabled(&decode(&general)?);
-        if enabled {
+        let general = decode(&general)?;
+        if general["censorUsernameInLogs"] == true
+            && crate::instance_general_settings::is_valid(&general)
+        {
             redact(&mut details, s.audit);
         }
     }

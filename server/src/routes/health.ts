@@ -3,10 +3,25 @@ import { instanceUserRoles, invites } from "@rudderhq/db";
 import type { DeploymentExposure, DeploymentMode } from "@rudderhq/shared";
 import { and, count, eq, gt, isNull, sql } from "drizzle-orm";
 import { Router } from "express";
+import { getVerifiedNativeSessionAssertion } from "../auth/native-session-assertion.js";
 import { readPersistedDevServerStatus, toDevServerHealthStatus } from "../dev-server-status.js";
 import { resolveEffectiveLocalEnvName, resolveRuntimeOwnerKind } from "../local-runtime.js";
 import { instanceSettingsService } from "../services/instance-settings.js";
 import { serverVersion } from "../version.js";
+
+export function resolveRuntimeHealthIdentity(opts: {
+  instanceId?: string;
+  localEnv?: string | null;
+  runtimeOwnerKind?: string | null;
+}) {
+  const instanceId = opts.instanceId ?? process.env.RUDDER_INSTANCE_ID?.trim() ?? "default";
+  return {
+    version: serverVersion,
+    instanceId,
+    localEnv: opts.localEnv ?? resolveEffectiveLocalEnvName(instanceId),
+    runtimeOwnerKind: resolveRuntimeOwnerKind(opts.runtimeOwnerKind),
+  };
+}
 
 export function healthRoutes(
   db?: Db,
@@ -26,18 +41,18 @@ export function healthRoutes(
   },
 ) {
   const router = Router();
-  const runtimeOwnerKind = resolveRuntimeOwnerKind(opts.runtimeOwnerKind);
-  const instanceId = opts.instanceId ?? process.env.RUDDER_INSTANCE_ID?.trim() ?? "default";
-  const localEnv = opts.localEnv ?? resolveEffectiveLocalEnvName(instanceId);
+  const identity = resolveRuntimeHealthIdentity(opts);
 
-  router.get("/", async (_req, res) => {
+  router.get("/", async (req, res) => {
+    if (req.originalUrl === "/api/health?rudderPrivateReadiness=1"
+      && getVerifiedNativeSessionAssertion(req)?.kind === "none") {
+      res.status(204).end();
+      return;
+    }
     if (!db) {
       res.json({
         status: "ok",
-        version: serverVersion,
-        instanceId,
-        localEnv,
-        runtimeOwnerKind,
+        ...identity,
         uiLocale: "en",
       });
       return;
@@ -82,10 +97,7 @@ export function healthRoutes(
 
     res.json({
       status: "ok",
-      version: serverVersion,
-      instanceId,
-      localEnv,
-      runtimeOwnerKind,
+      ...identity,
       deploymentMode: opts.deploymentMode,
       deploymentExposure: opts.deploymentExposure,
       authReady: opts.authReady,
