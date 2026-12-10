@@ -2142,7 +2142,7 @@
     },
     {
       "path": "packages/agent-runtime-utils/src/server-utils.ts",
-      "sha256": "3ab4d40239bfc950900cb124b9af17237691d835a8a611f51c74173b1b1d0cba",
+      "sha256": "9235ccaf4919b8c681d1bbd02beb789170a7f11de941938d496e36e36d541b2a",
       "families": [
         "rudder_owned_runtime_adapters"
       ]
@@ -4442,7 +4442,7 @@
     },
     {
       "path": "server/src/index.ts",
-      "sha256": "c8e1d2d1362739b6d391f5c44c8429eed6605f0955e7617e298b3bf83779305a",
+      "sha256": "8cad7b7ceeb86693f2db58d03a92c7bb734c1d667dc1ff5a45fa9b6aa0136dda",
       "families": [
         "database_queries_and_writers",
         "server_lifecycle_and_workers"
@@ -58361,12 +58361,12 @@
       "change_kind": "modified_node_compatibility",
       "node_role": "transport_adapter",
       "base_sha256": "c5d7eb8d35eb8b8cece6021edaf3c095fa025db10a65efb455e52d23f5897953",
-      "head_sha256": "c8e1d2d1362739b6d391f5c44c8429eed6605f0955e7617e298b3bf83779305a",
+      "head_sha256": "8cad7b7ceeb86693f2db58d03a92c7bb734c1d667dc1ff5a45fa9b6aa0136dda",
       "rust_authority": "native/bins/rudder-process-host/src/main.rs",
       "compatibility_boundary": "Pass the package-local binary to the existing Rust process host transport at Server startup; the public listener and agent execution policies are unchanged.",
       "retirement_criterion": "Remove this adapter when the standalone backend runs provider processes directly through the Rust runtime.",
       "reviewer": "/root/stack_policy_review",
-      "review_reference": "Exact standalone process host source-stage review against protected main 368b87b9300e6a7d679c736ddec48c0b1336c0fb.",
+      "review_reference": "Independent stage accept of the public server-utils facade correction against 23e0f7bf, patch SHA-256 5c49d4c956bb506ac3e18c733cb2a22297d00c6832b9afaa4347bd82b733ccc4.",
       "review_status": "reviewed"
     },
     {
@@ -58419,6 +58419,19 @@
       "retirement_criterion": "Remove this adapter when the standalone backend runs provider processes directly through the Rust runtime.",
       "reviewer": "/root/stack_policy_review",
       "review_reference": "Exact standalone process host source-stage review against protected main 368b87b9300e6a7d679c736ddec48c0b1336c0fb.",
+      "review_status": "reviewed"
+    },
+    {
+      "path": "packages/agent-runtime-utils/src/server-utils.ts",
+      "change_kind": "modified_node_compatibility",
+      "node_role": "transport_adapter",
+      "base_sha256": "3ab4d40239bfc950900cb124b9af17237691d835a8a611f51c74173b1b1d0cba",
+      "head_sha256": "9235ccaf4919b8c681d1bbd02beb789170a7f11de941938d496e36e36d541b2a",
+      "rust_authority": "native/bins/rudder-process-host/src/main.rs",
+      "compatibility_boundary": "Expose the package-local native process host configuration helper through the existing Server-facing package facade.",
+      "retirement_criterion": "Remove this export when standalone startup and process hosting run directly through the Rust runtime.",
+      "reviewer": "/root/stack_policy_review",
+      "review_reference": "Independent stage accept of the public server-utils facade correction against 23e0f7bf, patch SHA-256 5c49d4c956bb506ac3e18c733cb2a22297d00c6832b9afaa4347bd82b733ccc4.",
       "review_status": "reviewed"
     }
   ],

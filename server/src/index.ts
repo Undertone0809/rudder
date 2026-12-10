@@ -1,5 +1,5 @@
 /// <reference path="./types/express.d.ts" />
-import { configureBundledNativeProcessHost } from "@rudderhq/agent-runtime-utils/native-process-runner";
+import { configureBundledNativeProcessHost } from "@rudderhq/agent-runtime-utils/server-utils";
 import {
   authUsers,
   createDb,
