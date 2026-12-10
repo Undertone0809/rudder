@@ -6945,14 +6945,14 @@
     },
     {
       "path": "server/src/services/rust-foundation-bridge.ts",
-      "sha256": "1e5973647cf8d917bb3722049bc1660a8c6364cfea75007fa38c7b6425b8a44b",
+      "sha256": "bf2e61afff7443da3c0b3906d85d146d59a34f96ee24ae8628ae0d2fd4c4fb42",
       "families": [
         "server_lifecycle_and_workers"
       ]
     },
     {
       "path": "server/src/services/rust-public-ingress-config.ts",
-      "sha256": "4eba6114edec1e7016d16805e6b69877c9fe447a00db52f433dcbd1466e8d713",
+      "sha256": "eef4d4fe16e4e0a0f81185e7afe75eb75a73a4d36658d5e9509df14d584205e0",
       "families": [
         "server_lifecycle_and_workers"
       ]
@@ -56321,7 +56321,7 @@
       "type": "worker_schedule_candidate",
       "family": "server_lifecycle_and_workers",
       "source": "server/src/services/rust-foundation-bridge.ts",
-      "line": 333,
+      "line": 292,
       "signature": "server/src/services/rust-foundation-bridge.ts|worker-schedule-candidate|setTimeout|() => finish(false)",
       "receiver": null,
       "method": "setTimeout",
@@ -56331,7 +56331,7 @@
       "type": "worker_schedule_candidate",
       "family": "server_lifecycle_and_workers",
       "source": "server/src/services/rust-foundation-bridge.ts",
-      "line": 581,
+      "line": 543,
       "signature": "server/src/services/rust-foundation-bridge.ts|worker-schedule-candidate|setTimeout|() => headerDeadline.abort()",
       "receiver": null,
       "method": "setTimeout",
@@ -58299,19 +58299,6 @@
       "head_sha256": "cf1a72aab874f5b147c9f3bc278ef4a427a499e3b744944d9fb118026d0762b9"
     },
     {
-      "path": "server/src/services/rust-foundation-bridge.ts",
-      "change_kind": "modified_node_compatibility",
-      "node_role": "transport_adapter",
-      "compatibility_boundary": "Read the advertised Asset capability without changing the existing mandatory Browser and Activity startup checks. Sign and stream Asset reads and preserve the existing Backup header deadline, caller cancellation and NDJSON verifier. The signed Activity request still waits for its write outcome.",
-      "base_sha256": "601b69ddad5658c648bd6a082e69bf37b75b56af5da1306ab3ad0e557225f01b",
-      "head_sha256": "1e5973647cf8d917bb3722049bc1660a8c6364cfea75007fa38c7b6425b8a44b",
-      "rust_authority": "Asset reads use native/crates/server-foundation/src/asset_content.rs::private_asset_content. Browser liveness and Activity Create retain their existing native handlers.",
-      "retirement_criterion": "Retire each bridge method as supported entries call its equivalent Rust owner without the Node relay.",
-      "reviewer": "/root/stack_policy_review",
-      "review_status": "reviewed",
-      "review_reference": "Independent stage review of the exact Asset content transport composed with protected main 368b87b9300e6a7d679c736ddec48c0b1336c0fb."
-    },
-    {
       "path": "packages/db/src/schema/heartbeat_runs.ts",
       "change_kind": "modified_node_compatibility",
       "node_role": "compatibility_adapter",
@@ -58396,11 +58383,24 @@
       "review_status": "reviewed"
     },
     {
+      "path": "server/src/services/rust-foundation-bridge.ts",
+      "change_kind": "modified_node_compatibility",
+      "node_role": "transport_adapter",
+      "compatibility_boundary": "Read the advertised Asset capability without changing the existing mandatory Browser and Activity startup checks. Sign and stream Asset reads and preserve the existing Backup header deadline, caller cancellation and NDJSON verifier. The signed Activity request still waits for its write outcome.",
+      "base_sha256": "476fca0cc14dfb1f4369d5e2ea854af395a5387a54ec477bed159e400984d2da",
+      "head_sha256": "bf2e61afff7443da3c0b3906d85d146d59a34f96ee24ae8628ae0d2fd4c4fb42",
+      "rust_authority": "Asset reads use native/crates/server-foundation/src/asset_content.rs::private_asset_content. Browser liveness and Activity Create retain their existing native handlers.",
+      "retirement_criterion": "Retire each bridge method as supported entries call its equivalent Rust owner without the Node relay.",
+      "reviewer": "/root/stack_policy_review",
+      "review_status": "reviewed",
+      "review_reference": "Independent stage review of the exact Asset content transport composed with protected main 368b87b9300e6a7d679c736ddec48c0b1336c0fb."
+    },
+    {
       "path": "server/src/services/rust-public-ingress-config.ts",
       "change_kind": "modified_node_compatibility",
       "node_role": "transport_adapter",
-      "base_sha256": "658d76395d407680a0650c249298392505136e6d0b0f4523744b759eb4f152a3",
-      "head_sha256": "4eba6114edec1e7016d16805e6b69877c9fe447a00db52f433dcbd1466e8d713",
+      "base_sha256": "d2f690d4d841826b233978c373ea22a6adb083906df81a478a426ba5096d8167",
+      "head_sha256": "eef4d4fe16e4e0a0f81185e7afe75eb75a73a4d36658d5e9509df14d584205e0",
       "rust_authority": "native/crates/server-foundation/src/asset_content.rs",
       "compatibility_boundary": "Pass the existing storage options and configured AWS environment into the owned Foundation child for both ingress modes.",
       "retirement_criterion": "Remove this Node asset content adapter when the remaining supported callers can use Rust public ingress directly.",
