@@ -138,10 +138,10 @@ async fn execute_inner(
     };
     // Keep the same stable organization mutation order used by AgentCore and
     // the existing Node writers: project -> issue -> agent -> org fence. Agent
-    // status is checked only after this ordered lock acquisition so a prior
-    // key-share read cannot deadlock with an issue-first writer.
+    // status is checked after these locks. Lock only the project in the join
+    // so concurrent checkouts cannot deadlock upgrading shared issue locks.
     sqlx::query(
-        "SELECT p.id FROM projects p JOIN issues i ON i.project_id=p.id WHERE i.org_id=$1::uuid AND i.id=$2::uuid FOR KEY SHARE",
+        "SELECT p.id FROM projects p JOIN issues i ON i.project_id=p.id WHERE i.org_id=$1::uuid AND i.id=$2::uuid FOR KEY SHARE OF p",
     )
     .bind(&request.org_id)
     .bind(&request.issue_id)
