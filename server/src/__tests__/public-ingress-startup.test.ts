@@ -1,5 +1,5 @@
-import { createServer } from "node:net";
 import { createServer as createHttpServer } from "node:http";
+import { createServer } from "node:net";
 import os from "node:os";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { RudderAppHandle } from "../app.js";

@@ -40,12 +40,12 @@ import type { RunReadInput } from "./run-read-bridge.js";
 import { encodeRunWorkspaceOrdinaryUpdate } from "./run-workspace-ordinary-wire.js";
 import { requestRunWorkspaceRead, type RunWorkspaceReadInput } from "./run-workspace-read-bridge.js";
 import { requestRuntimeBinding, type RuntimeBindingInput } from "./runtime-binding-bridge.js";
-import { readWorkspaceBackupListResponse } from "./workspace-backup-read-bridge.js";
 import {
   createFoundationChildEnvironment,
   type RustIssueAssetStorage,
   type RustPublicIngressOptions,
 } from "./rust-public-ingress-config.js";
+import { readWorkspaceBackupListResponse } from "./workspace-backup-read-bridge.js";
 
 export { createFoundationChildEnvironment } from "./rust-public-ingress-config.js";
 

@@ -6945,7 +6945,7 @@
     },
     {
       "path": "server/src/services/rust-foundation-bridge.ts",
-      "sha256": "af64f75645093d6f44344791017c42def5fc5d3c1f27bac377de0398795c0c4f",
+      "sha256": "1e5973647cf8d917bb3722049bc1660a8c6364cfea75007fa38c7b6425b8a44b",
       "families": [
         "server_lifecycle_and_workers"
       ]
@@ -58304,7 +58304,7 @@
       "node_role": "transport_adapter",
       "compatibility_boundary": "Read the advertised Asset capability without changing the existing mandatory Browser and Activity startup checks. Sign and stream Asset reads and preserve the existing Backup header deadline, caller cancellation and NDJSON verifier. The signed Activity request still waits for its write outcome.",
       "base_sha256": "601b69ddad5658c648bd6a082e69bf37b75b56af5da1306ab3ad0e557225f01b",
-      "head_sha256": "af64f75645093d6f44344791017c42def5fc5d3c1f27bac377de0398795c0c4f",
+      "head_sha256": "1e5973647cf8d917bb3722049bc1660a8c6364cfea75007fa38c7b6425b8a44b",
       "rust_authority": "Asset reads use native/crates/server-foundation/src/asset_content.rs::private_asset_content. Browser liveness and Activity Create retain their existing native handlers.",
       "retirement_criterion": "Retire each bridge method as supported entries call its equivalent Rust owner without the Node relay.",
       "reviewer": "/root/stack_policy_review",
