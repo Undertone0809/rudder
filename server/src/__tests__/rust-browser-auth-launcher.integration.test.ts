@@ -12,7 +12,7 @@ import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest
 import { signNativeSessionAssertion } from "../auth/native-session-assertion.js";
 import type { AuthRuntime } from "../bootstrap/auth-runtime.js";
 import { createHttpApp, type HttpAppHandle } from "../bootstrap/create-http-app.js";
-import { preparePublicIngressStartup } from "../bootstrap/public-ingress-startup.js";
+import { bindPrivateNodeListener, preparePublicIngressStartup } from "../bootstrap/public-ingress-startup.js";
 import type { Config } from "../config.js";
 import { localAccountAuthService } from "../services/local-account-auth.js";
 import type { RustNativeChatHost } from "../services/rust-public-ingress-config.js";
@@ -274,9 +274,16 @@ describe("constructed issuer through the real Rust application launcher", () => 
           offline: runtime.localAccountExchangePolicy.offline,
         }
       : undefined;
+    server = createServer((req, res) => {
+      nodePaths.push(req.url ?? "");
+      if (app) app.app(req, res);
+      else { res.statusCode = 503; res.end(); }
+    });
+    const nodePort = await bindPrivateNodeListener(server, publicPort, publicPort);
     const ingress = await preparePublicIngressStartup(
       config,
       publicPort,
+      nodePort,
       localIssuer,
       issuer,
       localAccountLifecycle,
@@ -290,15 +297,6 @@ describe("constructed issuer through the real Rust application launcher", () => 
       assertionKey: rustIngress.identityAuth.assertionKey,
       authorizationKey: rustIngress.authorizationKey,
     };
-    // Reserve the selected compatibility port before Rust binds an ephemeral
-    // private bridge port; macOS can otherwise assign that same next port.
-    server = createServer((req, res) => {
-      nodePaths.push(req.url ?? "");
-      if (app) app.app(req, res);
-      else { res.statusCode = 503; res.end(); }
-    });
-    server.listen(ingress.nodeListenPort, ingress.nodeListenHost);
-    await once(server, "listening");
     privateNodeBaseUrl = `http://${ingress.nodeListenHost}:${ingress.nodeListenPort}`;
     betterAuthRequests.length = 0;
     const betterAuthHandler = runtime.betterAuthHandler;
