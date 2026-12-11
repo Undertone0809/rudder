@@ -15,13 +15,13 @@ Main Test runs `40607366853` and `40624024900` succeeded, but their Release
 preflight jobs were skipped because merged product PR messages included
 `[skip release]`. The latest published canary remained `0.7.24-canary.49`.
 
-Reserve the explicit `[skip canary]` opt-out for active stable-release repairs
-and generated post-stable version handoffs. Legacy `[skip release]` text no
-longer suppresses automatic canaries. Keep the generator, runbook and release
-skill synchronized with the workflow token.
+The October repair replaced the broad marker with a narrower `[skip canary]`
+opt-out. In December, ordinary product merges inherited that marker too.
+Automatic publication now uses the exact successful push Test on `main` and
+ignores both legacy release markers.
 
 The release workflow contract executes the actual preflight expression against
-legacy product merge messages, explicit maintenance opt-outs, unsuccessful CI,
+legacy product and maintenance merge messages, unsuccessful CI,
 non-main/non-push and foreign-repository events, plus manual stable dispatch.
 An automatic attempt and a completed publication are separate observations:
 the previous eligible run `40155135246` failed its Windows candidate gate.

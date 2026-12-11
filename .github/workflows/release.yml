@@ -4,6 +4,7 @@ on:
   workflow_run:
     workflows: ["Test"]
     types: [completed]
+    branches: [main]
   workflow_dispatch:
     inputs:
       source_ref:
@@ -47,7 +48,15 @@ permissions:
   contents: read
 
 concurrency:
-  group: release-publish
+  # Only a publish or recovery request can replace a pending publish.
+  group: >-
+    ${{ (github.event_name == 'workflow_dispatch' ||
+         (github.event_name == 'workflow_run' &&
+          github.event.workflow_run.conclusion == 'success' &&
+          github.event.workflow_run.event == 'push' &&
+          github.event.workflow_run.head_branch == 'main' &&
+          github.event.workflow_run.head_repository.full_name == github.repository))
+        && 'release-publish' || format('release-ignored-{0}', github.run_id) }}
   cancel-in-progress: false
 
 defaults:
@@ -59,11 +68,11 @@ jobs:
     name: Lock source and preflight
     if: >-
       (github.event_name == 'workflow_dispatch' && github.event.inputs.mirror_recovery != 'true') ||
-      (github.event.workflow_run.conclusion == 'success' &&
+      (github.event_name == 'workflow_run' &&
+       github.event.workflow_run.conclusion == 'success' &&
        github.event.workflow_run.event == 'push' &&
        github.event.workflow_run.head_branch == 'main' &&
-       github.event.workflow_run.repository.full_name == github.repository &&
-       !contains(github.event.workflow_run.head_commit.message, '[skip canary]'))
+       github.event.workflow_run.head_repository.full_name == github.repository)
     permissions:
       actions: read
       contents: read
@@ -945,7 +954,6 @@ jobs:
             --desktop-dir dist/desktop-assets
       - name: Publish exact candidate
         env:
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
           GH_TOKEN: ${{ github.token }}
           RELEASE_TAG: ${{ needs.preflight.outputs.tag }}
           SOURCE_SHA: ${{ needs.preflight.outputs.source_sha }}

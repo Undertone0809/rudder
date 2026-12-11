@@ -37,48 +37,52 @@ function runMirrorPolicy(eventName, input, skipMirror) {
 }
 
 describe("unified delivery workflows", () => {
-  function admitsRelease({ message = "feat: ship a product change", ...run } = {}, eventName = "workflow_run", inputs = {}) {
-    const preflight = workflowJob(releaseWorkflow, "preflight");
-    const condition = preflight.match(/\n    if: >-\n([\s\S]*?)\n    permissions:/)?.[1];
-    if (!condition) throw new Error("Release preflight condition not found");
-    // This condition uses only boolean operators, property reads and contains.
-    // Match Actions' case-insensitive contains semantics while executing the
-    // actual workflow expression rather than a second copy of its policy.
-    return runInNewContext(condition, {
+  function releaseEvent({ message = "feat: ship a product change", ...run } = {}, eventName = "workflow_run", inputs = {}) {
+    return {
       github: {
         event_name: eventName,
         repository: "Undertone0809/rudder",
+        run_id: 42,
         event: {
           inputs,
           workflow_run: {
             conclusion: "success",
             event: "push",
             head_branch: "main",
-            repository: { full_name: "Undertone0809/rudder" },
+            head_repository: { full_name: "Undertone0809/rudder" },
             head_commit: { message },
             ...run,
           },
         },
       },
-      contains: (value, search) => String(value ?? "").toLowerCase().includes(search.toLowerCase()),
-    });
+      format: (template, value) => template.replace("{0}", String(value)),
+    };
+  }
+
+  function admitsRelease(event) {
+    const preflight = workflowJob(releaseWorkflow, "preflight");
+    const condition = preflight.match(/\n    if: >-\n([\s\S]*?)\n    permissions:/)?.[1];
+    if (!condition) throw new Error("Release preflight condition not found");
+    return runInNewContext(condition, event);
+  }
+
+  function releaseGroup(event) {
+    const expression = releaseWorkflow.match(/\n  group: >-\n\s+\$\{\{([\s\S]*?)\}\}\n  cancel-in-progress:/)?.[1];
+    if (!expression) throw new Error("Release concurrency expression not found");
+    return runInNewContext(expression, event);
   }
 
   it.each([
     "feat: move Label public writes to Rust [skip release]",
     "Merge pull request #396 from Undertone0809/codex/rust-managed-mcp-negative-fence-policy-20261028\n\nchore: pin native MCP runtime retirement boundary [skip release]",
     "fix: restore automatic canaries",
-  ])("admits qualified main product changes despite legacy markers: %s", (message) => {
-    expect(admitsRelease({ message })).toBe(true);
-  });
-
-  it.each([
     "chore(release): start v0.7.25 [skip canary]",
     "Merge pull request #400\n\nchore(release): start v0.7.25 [skip canary]",
-    "chore(release): repair stable candidate [SKIP CANARY]",
-    "chore(release): repair stable candidate [skip release] [skip canary]",
-  ])("respects the explicit canary maintenance opt-out: %s", (message) => {
-    expect(admitsRelease({ message })).toBe(false);
+    "feat: default compiled standalone and Docker to Rust ingress [skip release] [skip canary]",
+  ])("admits qualified main pushes regardless of the commit message: %s", (message) => {
+    const event = releaseEvent({ message });
+    expect(admitsRelease(event)).toBe(true);
+    expect(releaseGroup(event)).toBe("release-publish");
   });
 
   it.each([
@@ -88,14 +92,30 @@ describe("unified delivery workflows", () => {
     { event: "pull_request" },
     { event: "workflow_dispatch" },
     { head_branch: "codex/product-change" },
-    { repository: { full_name: "someone/rudder" } },
+    { head_repository: { full_name: "someone/rudder" } },
   ])("keeps unqualified automatic triggers closed: %j", (run) => {
-    expect(admitsRelease(run)).toBe(false);
+    const event = releaseEvent(run);
+    expect(admitsRelease(event)).toBe(false);
+    expect(releaseGroup(event)).toBe("release-ignored-42");
   });
 
   it("preserves manual stable promotion and separate mirror recovery", () => {
-    expect(admitsRelease({ message: "[skip canary]" }, "workflow_dispatch")).toBe(true);
-    expect(admitsRelease({ conclusion: "" }, "workflow_dispatch", { mirror_recovery: "true" })).toBe(false);
+    const stable = releaseEvent({}, "workflow_dispatch");
+    const recovery = releaseEvent({}, "workflow_dispatch", { mirror_recovery: "true" });
+    expect(admitsRelease(stable)).toBe(true);
+    expect(admitsRelease(recovery)).toBe(false);
+    expect(releaseGroup(stable)).toBe("release-publish");
+    expect(releaseGroup(recovery)).toBe("release-publish");
+  });
+
+  it("retries a failed foundation upload once without accepting a missing artifact", () => {
+    const job = workflowJob(testWorkflow, "server-foundation-artifacts");
+    const uploads = job.slice(job.indexOf("      - name: Upload server foundation artifact"));
+    expect(uploads).toMatch(/id: upload_foundation\n\s+uses: actions\/upload-artifact@v7\n\s+continue-on-error: true/);
+    expect(uploads).toMatch(/Retry server foundation artifact upload\n\s+if: steps\.upload_foundation\.outcome == 'failure'\n\s+uses: actions\/upload-artifact@v7\n\s+with:/);
+    expect(uploads.match(/name: server-foundation-/g)).toHaveLength(2);
+    expect(uploads.match(/if-no-files-found: error/g)).toHaveLength(2);
+    expect(uploads.match(/continue-on-error: true/g)).toHaveLength(1);
   });
 
   function runBackupDirectoryPreflight(platform, rejectPosixInstall = false) {
@@ -722,11 +742,14 @@ describe("unified delivery workflows", () => {
     expect(releaseWorkflow).toContain('if [ "$EVENT_NAME" = "workflow_run" ]; then');
     expect(releaseWorkflow).toContain("environment: npm-canary");
     expect(releaseWorkflow).toContain("environment: npm-stable");
-    expect(releaseWorkflow).toMatch(/concurrency:\n  group: release-publish\n  cancel-in-progress: false/);
-    expect(releaseWorkflow.match(/group: release-publish/g)).toHaveLength(1);
+    expect(releaseWorkflow).toMatch(/workflow_run:\n\s+workflows: \["Test"\]\n\s+types: \[completed\]\n\s+branches: \[main\]/);
+    expect(releaseWorkflow).toContain("  cancel-in-progress: false");
+    const publishCanary = workflowJob(releaseWorkflow, "publish-canary");
+    expect(publishCanary).toContain("id-token: write");
+    expect(publishCanary).not.toContain("NODE_AUTH_TOKEN");
     expect(releaseWorkflow).toContain("node scripts/prepare-next-release.mjs");
     expect(releaseWorkflow).toContain("gh workflow run ci.yml");
-    expect(nextReleaseScript).toContain("[skip canary]");
+    expect(nextReleaseScript).not.toContain("[skip canary]");
     expect(nextReleaseScript).not.toContain("[skip release]");
     expect(handoff).toContain("pull-requests: write");
     expect(handoff).toContain("GH_TOKEN: ${{ github.token }}");
