@@ -1,0 +1,161 @@
+name: Canary recovery 48718983640
+
+on:
+  push:
+    branches: [codex/canary-recovery-48718983640]
+
+permissions:
+  contents: read
+
+env:
+  SOURCE_SHA: 7c795787e23025976e7bfef319a1736f5dc1babe
+  SOURCE_TREE: 1d1bbefb3a124ce3e6c62333ac3060136ae3c21f
+  QUALIFICATION_RUN: '48711337530'
+  CANDIDATE_RUN: '48718983640'
+  MANIFEST_SHA256: 0dbe72cd196bcbadac88bb0a7caffbe4990c6758f84826aa08ff0cb7411888cb
+  VERSION: 0.7.25-canary.0
+
+jobs:
+  sign:
+    name: Sign verified npm payloads
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      actions: read
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - name: Verify exact source qualification and candidate completion
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          owner="repos/$GITHUB_REPOSITORY/actions/runs"
+          gh api "$owner/$QUALIFICATION_RUN" | jq -e --arg sha "$SOURCE_SHA" \
+            '.path == ".github/workflows/ci.yml" and .event == "push" and .head_sha == $sha and .conclusion == "success"'
+          gh api "$owner/$QUALIFICATION_RUN/jobs?per_page=100" | jq -e \
+            '[.jobs[] | select(.name == "Qualification summary" and .conclusion == "success")] | length == 1'
+          gh api "$owner/$CANDIDATE_RUN" | jq -e --arg sha "$SOURCE_SHA" \
+            '.path == ".github/workflows/release.yml" and .event == "workflow_run" and .head_sha == $sha and .status == "completed"'
+          gh api "$owner/$CANDIDATE_RUN/jobs?per_page=100" | jq -e \
+            '[.jobs[] | select((.name == "Candidate complete" or .name == "Verify immutable candidate") and .conclusion == "success")] | length == 2'
+      - uses: actions/download-artifact@v8
+        with:
+          artifact-ids: '16490359954'
+          path: candidate-manifest
+          run-id: ${{ env.CANDIDATE_RUN }}
+          github-token: ${{ github.token }}
+      - uses: actions/download-artifact@v8
+        with:
+          artifact-ids: '16488872728'
+          path: packages
+          run-id: ${{ env.CANDIDATE_RUN }}
+          github-token: ${{ github.token }}
+      - name: Verify and sign exact tarballs with npm's provenance generator
+        run: |
+          node --input-type=module <<'NODE'
+          import assert from "node:assert/strict";
+          import { execFileSync } from "node:child_process";
+          import { createHash } from "node:crypto";
+          import { mkdir, readFile, realpath, writeFile } from "node:fs/promises";
+          import { createRequire } from "node:module";
+          import { basename, dirname, join } from "node:path";
+
+          const { SOURCE_SHA, SOURCE_TREE, QUALIFICATION_RUN, CANDIDATE_RUN, MANIFEST_SHA256, VERSION } = process.env;
+          const digest = (algorithm, bytes) => createHash(algorithm).update(bytes).digest("hex");
+          const manifestBytes = await readFile("candidate-manifest/candidate-manifest.json");
+          assert.equal(digest("sha256", manifestBytes), MANIFEST_SHA256);
+          const manifest = JSON.parse(manifestBytes);
+          assert.equal(manifest.source.commitSha, SOURCE_SHA);
+          assert.equal(manifest.source.treeSha, SOURCE_TREE);
+          assert.equal(manifest.release.version, VERSION);
+          assert.equal(manifest.qualification.runId, QUALIFICATION_RUN);
+          assert.equal(manifest.qualification.conclusion, "success");
+          assert.equal(manifest.candidate.runId, CANDIDATE_RUN);
+          assert.equal(manifest.candidate.workflow.sourceSha, SOURCE_SHA);
+          assert.ok(Date.parse(manifest.candidate.expiresAt) > Date.now());
+          assert.equal(manifest.artifacts.npm.length, 14);
+          assert.equal(new Set(manifest.artifacts.npm.map(({ name }) => name)).size, 14);
+          const subjects = [];
+          for (const artifact of manifest.artifacts.npm) {
+            assert.match(artifact.name, /^@rudderhq\/[a-z0-9-]+$/);
+            assert.equal(artifact.version, VERSION);
+            assert.equal(basename(artifact.filename), artifact.filename);
+            const bytes = await readFile(join("packages", artifact.filename));
+            assert.equal(bytes.length, artifact.size);
+            assert.equal(digest("sha256", bytes), artifact.sha256);
+            subjects.push({ artifact, sha512: digest("sha512", bytes) });
+          }
+
+          const cli = await realpath(execFileSync("which", ["npm"], { encoding: "utf8" }).trim());
+          const require = createRequire(cli);
+          const { generateProvenance } = require(
+            join(dirname(dirname(cli)), "node_modules/libnpmpublish/lib/provenance.js"),
+          );
+          const { resolve, toPurl } = require("npm-package-arg");
+          await mkdir("provenance");
+          for (const { artifact, sha512 } of subjects) {
+            const subject = { name: toPurl(resolve(artifact.name, VERSION)), digest: { sha512 } };
+            const bundle = await generateProvenance([subject], {});
+            await writeFile(join("provenance", artifact.filename + ".sigstore.json"), JSON.stringify(bundle));
+            console.log("Signed", artifact.name);
+          }
+          NODE
+      - uses: actions/upload-artifact@v7
+        with:
+          name: npm-provenance-0.7.25-canary.0
+          path: provenance
+          if-no-files-found: error
+          retention-days: 7
+
+  public-install:
+    name: Canary public install ${{ matrix.label }}
+    needs: sign
+    timeout-minutes: 100
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - label: Linux x64
+            runner: ubuntu-latest
+          - label: Windows x64
+            runner: windows-latest
+          - label: macOS arm64
+            runner: macos-15
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ env.SOURCE_SHA }}
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - name: Wait for matching public checksum and npm channel
+        shell: bash
+        run: |
+          node --input-type=module <<'NODE'
+          import { setTimeout } from "node:timers/promises";
+          const { VERSION, GITHUB_REPOSITORY } = process.env;
+          const tag = encodeURIComponent("canary/v" + VERSION);
+          const checksum = "https://github.com/" + GITHUB_REPOSITORY + "/releases/download/" + tag + "/SHASUMS256.txt";
+          const registry = "https://registry.npmjs.org/-/package/@rudderhq%2fcli/dist-tags";
+          const deadline = Date.now() + 55 * 60 * 1000;
+          while (Date.now() < deadline) {
+            const [asset, tags] = await Promise.allSettled([
+              fetch(checksum, { method: "HEAD", signal: AbortSignal.timeout(10000) }),
+              fetch(registry, { signal: AbortSignal.timeout(10000) }).then(response => response.json()),
+            ]);
+            if (asset.status === "fulfilled" && asset.value.ok &&
+                tags.status === "fulfilled" && tags.value.canary === VERSION) process.exit(0);
+            await setTimeout(15000);
+          }
+          throw new Error("Timed out waiting for the exact published canary");
+          NODE
+      - name: Smoke exact public installation
+        run: node scripts/smoke-public-install.mjs --package-spec "@rudderhq/cli@${{ env.VERSION }}" --repo "${{ github.repository }}"
