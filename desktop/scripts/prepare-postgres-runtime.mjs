@@ -210,19 +210,13 @@ async function materializeSymlinks(currentDir) {
 }
 
 function extractArchive(archivePath, extractDir) {
-  const result = platform === "win32"
-    ? spawnSync("powershell.exe", [
-        "-NoProfile",
-        "-NonInteractive",
-        "-ExecutionPolicy",
-        "Bypass",
-        "-Command",
-        "$ErrorActionPreference='Stop'; Expand-Archive -LiteralPath $env:PG_ARCHIVE_PATH -DestinationPath $env:PG_EXTRACT_DIR -Force",
-      ], {
-        encoding: "utf8",
-        env: { ...process.env, PG_ARCHIVE_PATH: archivePath, PG_EXTRACT_DIR: extractDir },
-      })
-    : spawnSync("tar", ["-xf", archivePath, "-C", extractDir], { encoding: "utf8" });
+  const command = platform === "win32"
+    ? path.win32.join(process.env.SystemRoot ?? "C:\\Windows", "System32", "tar.exe")
+    : "tar";
+  const result = spawnSync(command, ["-xf", archivePath, "-C", extractDir], {
+    encoding: "utf8",
+    windowsHide: platform === "win32",
+  });
 
   if (result.status !== 0) {
     throw new Error(`failed to extract PostgreSQL archive: ${result.stderr || result.stdout}`);
