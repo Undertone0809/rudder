@@ -257,6 +257,15 @@ impl OwnedTransport {
         self.start_frame(encode_notification(method, params)?, None)
     }
 
+    pub fn has_pending_write(&self) -> bool {
+        self.in_flight.is_some()
+    }
+
+    pub fn decline_approval(&mut self, id: &RequestId) -> Result<(), TransportError> {
+        self.ensure_writable()?;
+        self.start_frame(crate::message::encode_declined_approval(id)?, None)
+    }
+
     fn ensure_writable(&self) -> Result<(), TransportError> {
         if !self.spawned || self.stopped || self.session.is_closed() {
             return Err(TransportError::Closed);

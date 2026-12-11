@@ -185,6 +185,11 @@ pub fn encode_request(
     encode(json!({"id": id, "method": method, "params": params}))
 }
 
+pub(crate) fn encode_declined_approval(id: &RequestId) -> Result<Vec<u8>, ProtocolError> {
+    id.validate()?;
+    encode(json!({"id": id, "result": {"decision": "decline"}}))
+}
+
 pub fn encode_notification(method: &str, params: Value) -> Result<Vec<u8>, ProtocolError> {
     validate_method(method)?;
     encode(json!({"method": method, "params": params}))

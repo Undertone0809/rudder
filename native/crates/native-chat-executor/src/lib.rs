@@ -28,8 +28,8 @@ pub use profile::provision_profile;
 use crate::wire::ProviderTerminal;
 use rudder_auth_core::VerifiedActor;
 use rudder_codex_app_server::{
-    CleanupReceipt, EffectResponseReceipt, Message, OwnedTransport, ProcessLaunch, RequestId,
-    SessionObservation, TransportError, TransportEvent, TurnReceipt,
+    CleanupReceipt, EffectResponseReceipt, MAX_PENDING_REQUESTS, Message, OwnedTransport,
+    ProcessLaunch, RequestId, SessionObservation, TransportError, TransportEvent, TurnReceipt,
 };
 use rudder_d1_persistence::{
     native_chat::{
@@ -1258,6 +1258,7 @@ fn run_codex_claimed(
         paths,
         renewed: Instant::now(),
         notifications: VecDeque::new(),
+        approval_declines: VecDeque::new(),
         stop: None,
         stop_checked: Instant::now() - Duration::from_secs(1),
         visible_output_flush_checked: Instant::now() - VISIBLE_OUTPUT_PARTIAL_FLUSH_INTERVAL,
@@ -1400,6 +1401,7 @@ struct Driver<'a> {
     deadline: Instant,
     renewed: Instant,
     notifications: VecDeque<(String, Value)>,
+    approval_declines: VecDeque<RequestId>,
     stop: Option<execution::StopIntent>,
     stop_checked: Instant,
     visible_output_flush_checked: Instant,
@@ -1470,6 +1472,7 @@ impl Driver<'_> {
 
     fn interrupt_if_ready(&mut self) -> Result<()> {
         if self.interrupt_attempted
+            || self.transport.has_pending_write()
             || self.snapshot.phase != NativeChatProtocolPhase::TurnKnown
             || self.notifications.iter().any(|(_, params)| {
                 self.snapshot
@@ -1565,6 +1568,14 @@ impl Driver<'_> {
                 }
                 self.renewed = Instant::now();
             }
+            // A provider can request multiple approvals in one read. Flush
+            // one decline at a time after the previous frame is acknowledged.
+            if !self.transport.has_pending_write()
+                && self.stop.is_none()
+                && let Some(id) = self.approval_declines.pop_front()
+            {
+                self.transport.decline_approval(&id)?;
+            }
             if let Some(event) = self.transport.poll(Duration::from_millis(100))? {
                 match &event {
                     TransportEvent::FrameWritten {
@@ -1578,8 +1589,27 @@ impl Driver<'_> {
                         continue;
                     }
                     TransportEvent::Rpc(SessionObservation::Incoming(Message::Request {
-                        ..
-                    })) => return Err(Error::ApprovalRequired),
+                        id,
+                        method,
+                        params,
+                    })) => {
+                        let params = params.as_ref().ok_or(Error::ApprovalRequired)?;
+                        if self.snapshot.phase != NativeChatProtocolPhase::TurnKnown
+                            || !wire::can_decline_approval(
+                                method,
+                                params,
+                                self.snapshot.thread_id.as_deref(),
+                                self.snapshot.turn_id.as_deref(),
+                            )
+                        {
+                            return Err(Error::ApprovalRequired);
+                        }
+                        if self.approval_declines.len() >= MAX_PENDING_REQUESTS {
+                            return Err(Error::ApprovalRequired);
+                        }
+                        self.approval_declines.push_back(id.clone());
+                        continue;
+                    }
                     TransportEvent::Lifecycle(value)
                         if matches!(value["type"].as_str(), Some("app-exit" | "terminal")) =>
                     {
