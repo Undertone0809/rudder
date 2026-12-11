@@ -43,12 +43,14 @@ describe("unified delivery workflows", () => {
         event_name: eventName,
         repository: "Undertone0809/rudder",
         run_id: 42,
+        sha: "current-main",
         event: {
           inputs,
           workflow_run: {
             conclusion: "success",
             event: "push",
             head_branch: "main",
+            head_sha: "current-main",
             head_repository: { full_name: "Undertone0809/rudder" },
             head_commit: { message },
             ...run,
@@ -92,6 +94,7 @@ describe("unified delivery workflows", () => {
     { event: "pull_request" },
     { event: "workflow_dispatch" },
     { head_branch: "codex/product-change" },
+    { head_sha: "superseded-main" },
     { head_repository: { full_name: "someone/rudder" } },
   ])("keeps unqualified automatic triggers closed: %j", (run) => {
     const event = releaseEvent(run);
@@ -110,8 +113,8 @@ describe("unified delivery workflows", () => {
 
   it("retries a failed foundation upload once without accepting a missing artifact", () => {
     const job = workflowJob(testWorkflow, "server-foundation-artifacts");
-    const uploads = job.slice(job.indexOf("      - name: Upload server foundation artifact"));
-    expect(uploads).toMatch(/id: upload_foundation\n\s+uses: actions\/upload-artifact@v7\n\s+continue-on-error: true/);
+    const uploads = job.slice(job.indexOf("      - uses: actions/upload-artifact@v7"));
+    expect(uploads).toMatch(/name: Upload server foundation artifact\n\s+id: upload_foundation\n\s+continue-on-error: true/);
     expect(uploads).toMatch(/Retry server foundation artifact upload\n\s+if: steps\.upload_foundation\.outcome == 'failure'\n\s+uses: actions\/upload-artifact@v7\n\s+with:/);
     expect(uploads.match(/name: server-foundation-/g)).toHaveLength(2);
     expect(uploads.match(/if-no-files-found: error/g)).toHaveLength(2);

@@ -17,8 +17,8 @@ preflight jobs were skipped because merged product PR messages included
 
 The October repair replaced the broad marker with a narrower `[skip canary]`
 opt-out. In December, ordinary product merges inherited that marker too.
-Automatic publication now uses the exact successful push Test on `main` and
-ignores both legacy release markers.
+Automatic publication now uses the exact successful push Test for the current
+`main` tip and ignores both legacy release markers.
 
 The release workflow contract executes the actual preflight expression against
 legacy product and maintenance merge messages, unsuccessful CI,

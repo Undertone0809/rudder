@@ -4,7 +4,7 @@ Maintainer runbook for shipping Rudder across npm, GitHub, and the website-facin
 
 The release model is now commit-driven:
 
-1. Every successful `Test` run for a `main` push starts automatic canary publication for that exact source.
+1. A successful `Test` run for the current `main` push starts automatic canary publication for that exact source.
 2. Stable releases are manually promoted from a chosen tested commit SHA.
 3. Stable release notes live in `releases/vX.Y.Z.md`.
 4. Stable releases get user-facing GitHub Releases; canaries may get prerelease GitHub Releases for Desktop portable assets.
@@ -230,9 +230,10 @@ npm version or rebuilds Desktop assets.
 
 ### Canary
 
-Every successful `Test` workflow for a same-repository `main` push starts the
-canary path inside [`.github/workflows/release.yml`](../../.github/workflows/release.yml).
-It publishes the exact tested source when the release gates pass.
+A successful `Test` workflow for a same-repository `main` push starts the
+canary path inside [`.github/workflows/release.yml`](../../.github/workflows/release.yml)
+when its commit is still the tip of `main` at trigger time. It publishes the
+exact tested source when the release gates pass.
 
 It:
 

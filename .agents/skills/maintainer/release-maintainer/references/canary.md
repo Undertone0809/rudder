@@ -4,9 +4,10 @@
 
 Canary normally follows a successful exact `main` Test run:
 
-Every successful same-repository push Test on `main` qualifies its exact
-source. Legacy `[skip canary]` and `[skip release]` markers do not affect
-publication. npm uses Trusted Publishing from the `npm-canary` environment.
+A successful same-repository push Test qualifies its exact source when it is
+still the tip of `main` at trigger time. Legacy `[skip canary]` and
+`[skip release]` markers do not affect publication. npm uses Trusted Publishing
+from the `npm-canary` environment.
 
 1. verify the Release workflow consumes that CI head SHA rather than resolving
    a moving branch;
