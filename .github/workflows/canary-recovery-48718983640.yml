@@ -100,7 +100,11 @@ jobs:
           await mkdir("provenance");
           for (const { artifact, sha512 } of subjects) {
             const subject = { name: toPurl(resolve(artifact.name, VERSION)), digest: { sha512 } };
-            const bundle = await generateProvenance([subject], {});
+            const bundle = await generateProvenance([subject], {
+              legacyCompatibility: true,
+              retry: { retries: 2, minTimeout: 2000, maxTimeout: 10000 },
+              timeout: 20000,
+            });
             await writeFile(join("provenance", artifact.filename + ".sigstore.json"), JSON.stringify(bundle));
             console.log("Signed", artifact.name);
           }
