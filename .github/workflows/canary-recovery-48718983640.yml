@@ -19,7 +19,7 @@ jobs:
   sign:
     name: Sign verified npm payloads
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 30
     permissions:
       actions: read
       contents: read
@@ -64,6 +64,7 @@ jobs:
           import { mkdir, readFile, realpath, writeFile } from "node:fs/promises";
           import { createRequire } from "node:module";
           import { basename, dirname, join } from "node:path";
+          import { setTimeout } from "node:timers/promises";
 
           const { SOURCE_SHA, SOURCE_TREE, QUALIFICATION_RUN, CANDIDATE_RUN, MANIFEST_SHA256, VERSION } = process.env;
           const digest = (algorithm, bytes) => createHash(algorithm).update(bytes).digest("hex");
@@ -97,14 +98,29 @@ jobs:
             join(dirname(dirname(cli)), "node_modules/libnpmpublish/lib/provenance.js"),
           );
           const { resolve, toPurl } = require("npm-package-arg");
+          async function signSubject(subject) {
+            const maxAttempts = 8;
+            for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
+              try {
+                return await generateProvenance([subject], {
+                  legacyCompatibility: attempt % 2 === 1,
+                  retry: { retries: 1, minTimeout: 2000 },
+                  timeout: 15000,
+                });
+              } catch (error) {
+                const status = error.cause?.statusCode;
+                const retryable = error.code === "TLOG_CREATE_ENTRY_ERROR" && (status === 429 || status >= 500);
+                if (!retryable || attempt === maxAttempts) throw error;
+                console.warn(subject.name, "Rekor returned HTTP", status, "on attempt", attempt);
+                await setTimeout(Math.min(attempt * 2500, 15000));
+              }
+            }
+          }
+
           await mkdir("provenance");
           for (const { artifact, sha512 } of subjects) {
             const subject = { name: toPurl(resolve(artifact.name, VERSION)), digest: { sha512 } };
-            const bundle = await generateProvenance([subject], {
-              legacyCompatibility: true,
-              retry: { retries: 2, minTimeout: 2000, maxTimeout: 10000 },
-              timeout: 20000,
-            });
+            const bundle = await signSubject(subject);
             await writeFile(join("provenance", artifact.filename + ".sigstore.json"), JSON.stringify(bundle));
             console.log("Signed", artifact.name);
           }
