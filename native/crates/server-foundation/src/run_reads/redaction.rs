@@ -1,9 +1,8 @@
 //! Legacy run-read redaction without recursively decoding or dropping deep JSON.
-use rudder_d1_persistence::legacy_read_json::normalize_legacy_read_json;
+use rudder_d1_persistence::legacy_read_json::arena::{decode_jsonb_string, redact_projection};
 use serde::Deserialize;
-use serde::de::Error as _;
-use std::collections::HashMap;
-use std::ops::Range;
+
+pub use rudder_d1_persistence::legacy_read_json::arena::{JsString, array_values, object_fields};
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -15,51 +14,6 @@ pub struct Redaction {
     pub replacement: String,
 }
 
-const REDACTED: &str = "***REDACTED***";
-
-type NodeId = usize;
-
-#[derive(Clone, Debug, Eq, Hash, PartialEq)]
-pub struct JsString(Vec<u16>);
-
-impl JsString {
-    pub(super) fn eq_str(&self, value: &str) -> bool {
-        self.0.iter().copied().eq(value.encode_utf16())
-    }
-
-    fn is_empty(&self) -> bool {
-        self.0.is_empty()
-    }
-}
-
-impl From<&str> for JsString {
-    fn from(value: &str) -> Self {
-        Self(value.encode_utf16().collect())
-    }
-}
-
-struct Field {
-    name: JsString,
-    value: NodeId,
-}
-
-enum Kind {
-    Object(Vec<Field>),
-    Array(Vec<NodeId>),
-    String(JsString),
-    Scalar,
-}
-
-struct Node {
-    span: Range<usize>,
-    kind: Kind,
-}
-
-struct Frame {
-    node: NodeId,
-    key: Option<JsString>,
-}
-
 /// `raw` is a complete public projection, not a database row. Event sanitizing
 /// applies only to its top-level `payload` object, before masking every string
 /// value. Arena indices and an explicit work stack preserve arbitrarily deep
@@ -69,38 +23,8 @@ pub fn redact_json(
     opts: &Redaction,
     event_payload: bool,
 ) -> Result<String, serde_json::Error> {
-    let normalized = normalize_legacy_read_json(raw)?;
-    let nodes = parse_validated(&normalized)?;
-    let mut actions = vec![Action::Keep; nodes.len()];
-    let mut rebuilt = vec![false; nodes.len()];
-    let mut opaque = vec![false; nodes.len()];
-    if event_payload && let Kind::Object(fields) = &nodes[0].kind {
-        for field in fields.iter().filter(|field| field.name.eq_str("payload")) {
-            let value = &nodes[field.value];
-            // redactEventPayload applies JavaScript truthiness at the payload
-            // root before its object-only sanitizer. Numeric normalization has
-            // already turned underflow and negative zero into the token 0.
-            let falsy = match &value.kind {
-                Kind::String(text) => text.is_empty(),
-                Kind::Scalar => matches!(&normalized[value.span.clone()], "null" | "false" | "0"),
-                _ => false,
-            };
-            if falsy {
-                actions[field.value] = Action::Null;
-            } else if matches!(value.kind, Kind::Object(_)) {
-                sanitize(&nodes, &mut actions, &mut rebuilt, &mut opaque, field.value);
-            }
-        }
-    }
     let masker = Masker::new(opts);
-    Ok(render(
-        &normalized,
-        &nodes,
-        &actions,
-        &rebuilt,
-        &opaque,
-        &masker,
-    ))
+    redact_projection(raw, event_payload, |units| masker.mask_units(units))
 }
 
 /// postgres-js already decodes JSONB, then Drizzle's PgJsonb adapter attempts
@@ -112,9 +36,7 @@ pub(super) fn decode_event_payload_column(raw: &str) -> Result<String, serde_jso
     let Some((_, value)) = fields.iter().find(|(key, _)| key.eq_str("payload")) else {
         return Ok(raw.to_owned());
     };
-    if let Ok(decoded) = serde_json::from_str::<String>(value)
-        && serde_json::from_str::<serde::de::IgnoredAny>(&decoded).is_ok()
-    {
+    if let Some(decoded) = decode_jsonb_string(value) {
         let start = value.as_ptr() as usize - raw.as_ptr() as usize;
         let mut result = String::with_capacity(raw.len() + decoded.len());
         result.push_str(&raw[..start]);
@@ -123,329 +45,6 @@ pub(super) fn decode_event_payload_column(raw: &str) -> Result<String, serde_jso
         Ok(result)
     } else {
         Ok(raw.to_owned())
-    }
-}
-
-/// Inspect shallow fields while retaining raw, arbitrarily deep child values.
-/// Numeric tokens are deliberately untouched here; read-response callers use
-/// `redact_json` (or normalize_legacy_read_json) at their final boundary.
-pub fn object_fields(raw: &str) -> Result<Vec<(JsString, &str)>, serde_json::Error> {
-    serde_json::from_str::<serde::de::IgnoredAny>(raw)?;
-    let nodes = parse_validated(raw)?;
-    let Kind::Object(fields) = &nodes[0].kind else {
-        return Err(serde_json::Error::custom("expected a JSON object"));
-    };
-    Ok(fields
-        .iter()
-        .map(|field| (field.name.clone(), &raw[nodes[field.value].span.clone()]))
-        .collect())
-}
-
-/// Inspect array members without decoding nested object values.
-pub fn array_values(raw: &str) -> Result<Vec<&str>, serde_json::Error> {
-    serde_json::from_str::<serde::de::IgnoredAny>(raw)?;
-    let nodes = parse_validated(raw)?;
-    let Kind::Array(values) = &nodes[0].kind else {
-        return Err(serde_json::Error::custom("expected a JSON array"));
-    };
-    Ok(values
-        .iter()
-        .map(|id| &raw[nodes[*id].span.clone()])
-        .collect())
-}
-
-/// Decode only a JSON string token into JavaScript UTF-16 code units. The
-/// enclosing document is already validated by IgnoredAny. Keeping each \u
-/// escape as its original unit preserves both pairs and lone surrogates.
-fn decode_string_token(token: &str) -> Result<JsString, serde_json::Error> {
-    let fail = || serde_json::Error::custom("invalid JSON string token");
-    if token.len() < 2 || !token.starts_with('"') || !token.ends_with('"') {
-        return Err(fail());
-    }
-    let mut units = Vec::new();
-    let mut chars = token[1..token.len() - 1].chars();
-    while let Some(character) = chars.next() {
-        if character == '\\' {
-            let escaped = chars.next().ok_or_else(fail)?;
-            let unit = match escaped {
-                '"' => 0x22,
-                '\\' => 0x5c,
-                '/' => 0x2f,
-                'b' => 8,
-                'f' => 12,
-                'n' => 10,
-                'r' => 13,
-                't' => 9,
-                'u' => {
-                    let mut unit = 0;
-                    for _ in 0..4 {
-                        unit = unit * 16
-                            + chars
-                                .next()
-                                .and_then(|value| value.to_digit(16))
-                                .ok_or_else(fail)? as u16;
-                    }
-                    unit
-                }
-                _ => return Err(fail()),
-            };
-            units.push(unit);
-        } else {
-            if character == '"' || character <= '\u{001f}' {
-                return Err(fail());
-            }
-            units.extend_from_slice(character.encode_utf16(&mut [0; 2]));
-        }
-    }
-    Ok(JsString(units))
-}
-
-// Input is validated iteratively by IgnoredAny, including the normalizer's
-// validation. String tokens preserve JS code units; containers remain iterative.
-fn parse_validated(raw: &str) -> Result<Vec<Node>, serde_json::Error> {
-    let bytes = raw.as_bytes();
-    let mut nodes = Vec::<Node>::new();
-    let mut stack = Vec::<Frame>::new();
-    let mut index = 0;
-    while index < bytes.len() {
-        let start = index;
-        let kind = match bytes[index] {
-            b' ' | b'\r' | b'\n' | b'\t' | b',' | b':' => {
-                index += 1;
-                continue;
-            }
-            b'}' | b']' => {
-                let frame = stack.pop().expect("validated closing container");
-                index += 1;
-                nodes[frame.node].span.end = index;
-                continue;
-            }
-            b'{' => {
-                index += 1;
-                Kind::Object(Vec::new())
-            }
-            b'[' => {
-                index += 1;
-                Kind::Array(Vec::new())
-            }
-            b'"' => {
-                index += 1;
-                while bytes[index] != b'"' {
-                    index += if bytes[index] == b'\\' { 2 } else { 1 };
-                }
-                index += 1;
-                let text = decode_string_token(&raw[start..index])?;
-                let mut next = index;
-                while next < bytes.len() && bytes[next].is_ascii_whitespace() {
-                    next += 1;
-                }
-                if bytes.get(next) == Some(&b':') {
-                    stack.last_mut().expect("validated object key").key = Some(text);
-                    continue;
-                }
-                Kind::String(text)
-            }
-            _ => {
-                while index < bytes.len()
-                    && !matches!(
-                        bytes[index],
-                        b',' | b'}' | b']' | b' ' | b'\r' | b'\n' | b'\t'
-                    )
-                {
-                    index += 1;
-                }
-                Kind::Scalar
-            }
-        };
-        let id = nodes.len();
-        let container = matches!(kind, Kind::Object(_) | Kind::Array(_));
-        nodes.push(Node {
-            span: start..index,
-            kind,
-        });
-        if let Some(frame) = stack.last_mut() {
-            match &mut nodes[frame.node].kind {
-                Kind::Object(fields) => {
-                    let name = frame.key.take().expect("validated object field");
-                    fields.push(Field { name, value: id });
-                }
-                Kind::Array(values) => values.push(id),
-                _ => unreachable!("only containers have frames"),
-            }
-        }
-        if container {
-            stack.push(Frame {
-                node: id,
-                key: None,
-            });
-        }
-    }
-    // JSON.parse creates one own property per decoded key: the last value
-    // wins while the property's first insertion position remains unchanged.
-    // Resolve this before binding, sanitizer and prototype/opaque decisions;
-    // discarded duplicate values must never influence those decisions.
-    for node in &mut nodes {
-        if let Kind::Object(fields) = &mut node.kind {
-            let mut positions = HashMap::<JsString, usize>::new();
-            let mut effective: Vec<Field> = Vec::with_capacity(fields.len());
-            for field in std::mem::take(fields) {
-                if let Some(&index) = positions.get(&field.name) {
-                    effective[index].value = field.value;
-                } else {
-                    positions.insert(field.name.clone(), effective.len());
-                    effective.push(field);
-                }
-            }
-            *fields = effective;
-        }
-    }
-    Ok(nodes)
-}
-
-#[derive(Clone, Copy)]
-enum Action {
-    Keep,
-    Null,
-    Redacted,
-    RedactedPlain,
-    Plain(NodeId),
-}
-
-fn field_value(nodes: &[Node], id: NodeId, key: &str) -> Option<NodeId> {
-    let Kind::Object(fields) = &nodes[id].kind else {
-        return None;
-    };
-    fields
-        .iter()
-        .rev()
-        .find(|field| field.name.eq_str(key))
-        .map(|field| field.value)
-}
-
-fn string_is(nodes: &[Node], id: NodeId, key: &str, expected: &str) -> bool {
-    field_value(nodes, id, key).is_some_and(
-        |value| matches!(&nodes[value].kind, Kind::String(text) if text.eq_str(expected)),
-    )
-}
-
-fn secret_ref(nodes: &[Node], id: NodeId) -> bool {
-    string_is(nodes, id, "type", "secret_ref")
-        && field_value(nodes, id, "secretId")
-            .is_some_and(|value| matches!(nodes[value].kind, Kind::String(_)))
-}
-
-fn plain_value(nodes: &[Node], id: NodeId) -> Option<NodeId> {
-    string_is(nodes, id, "type", "plain")
-        .then(|| field_value(nodes, id, "value"))
-        .flatten()
-}
-
-fn secret_key(key: &JsString) -> bool {
-    let key: Vec<u16> = key
-        .0
-        .iter()
-        .map(|&unit| {
-            if (65..=90).contains(&unit) {
-                unit + 32
-            } else {
-                unit
-            }
-        })
-        .collect();
-    [
-        "apikey",
-        "api-key",
-        "api_key",
-        "accesstoken",
-        "access-token",
-        "access_token",
-        "auth",
-        "bearer",
-        "secret",
-        "passwd",
-        "password",
-        "credential",
-        "jwt",
-        "privatekey",
-        "private-key",
-        "private_key",
-        "cookie",
-        "connectionstring",
-    ]
-    .iter()
-    .any(|pattern| {
-        key.windows(pattern.len())
-            .any(|part| part.iter().copied().eq(pattern.bytes().map(u16::from)))
-    })
-}
-
-fn jwt(value: &JsString) -> bool {
-    let mut count = 0;
-    for segment in value.0.split(|&unit| unit == u16::from(b'.')) {
-        if segment.is_empty()
-            || !segment
-                .iter()
-                .all(|unit| matches!(unit, 48..=57 | 65..=90 | 97..=122 | 95 | 45))
-        {
-            return false;
-        }
-        count += 1;
-    }
-    matches!(count, 3 | 4)
-}
-
-fn sanitize(
-    nodes: &[Node],
-    actions: &mut [Action],
-    rebuilt: &mut [bool],
-    opaque: &mut [bool],
-    root: NodeId,
-) {
-    // The payload root goes directly through sanitizeRecord, even if its own
-    // fields resemble a binding. Nested bindings instead use sanitizeValue.
-    let mut pending = vec![(root, true)];
-    while let Some((id, record_root)) = pending.pop() {
-        match &nodes[id].kind {
-            Kind::Object(fields) => {
-                if !record_root {
-                    if secret_ref(nodes, id) {
-                        continue;
-                    }
-                    if let Some(value) = plain_value(nodes, id) {
-                        actions[id] = Action::Plain(value);
-                        pending.push((value, false));
-                        continue;
-                    }
-                }
-                rebuilt[id] = true;
-                // sanitizeRecord assigns to an ordinary object. A legacy
-                // __proto__ object/array changes its prototype, so the later
-                // current-user pass treats that rebuilt record as opaque.
-                opaque[id] = fields.iter().any(|field| {
-                    field.name.eq_str("__proto__")
-                        && matches!(nodes[field.value].kind, Kind::Object(_) | Kind::Array(_))
-                });
-                for field in fields {
-                    let value = field.value;
-                    if secret_key(&field.name) {
-                        if secret_ref(nodes, value) {
-                            continue;
-                        }
-                        actions[value] = if plain_value(nodes, value).is_some() {
-                            Action::RedactedPlain
-                        } else {
-                            Action::Redacted
-                        };
-                    } else if matches!(&nodes[value].kind, Kind::String(text) if jwt(text)) {
-                        actions[value] = Action::Redacted;
-                    } else {
-                        pending.push((value, false));
-                    }
-                }
-            }
-            Kind::Array(values) => pending.extend(values.iter().map(|&value| (value, false))),
-            _ => (),
-        }
     }
 }
 
@@ -532,11 +131,7 @@ impl Masker {
         Self { replacements }
     }
 
-    fn write_string(&self, output: &mut String, value: &str) {
-        self.write_units(output, &value.encode_utf16().collect::<Vec<_>>());
-    }
-
-    fn write_units(&self, output: &mut String, value: &[u16]) {
+    fn mask_units(&self, value: &[u16]) -> Vec<u16> {
         let mut units = value.to_vec();
         for replacement in &self.replacements {
             let mut replaced = Vec::with_capacity(units.len());
@@ -557,125 +152,16 @@ impl Masker {
             }
             units = replaced;
         }
-        output.push('"');
-        for character in char::decode_utf16(units) {
-            match character {
-                Ok('"') => output.push_str("\\\""),
-                Ok('\\') => output.push_str("\\\\"),
-                Ok('\n') => output.push_str("\\n"),
-                Ok('\r') => output.push_str("\\r"),
-                Ok('\t') => output.push_str("\\t"),
-                Ok('\u{0008}') => output.push_str("\\b"),
-                Ok('\u{000c}') => output.push_str("\\f"),
-                Ok(character) if character <= '\u{001f}' => {
-                    use std::fmt::Write as _;
-                    write!(output, "\\u{:04x}", character as u32).expect("write to String");
-                }
-                Ok(character) => output.push(character),
-                Err(error) => {
-                    // JS trimmed[0] preserves just the first UTF-16 code unit,
-                    // including a lone high surrogate for an astral username.
-                    use std::fmt::Write as _;
-                    write!(output, "\\u{:04x}", error.unpaired_surrogate())
-                        .expect("write to String");
-                }
-            }
-        }
-        output.push('"');
+        units
     }
-}
-
-enum Emit<'a> {
-    Node(NodeId, bool),
-    Literal(&'static str),
-    Key(&'a JsString),
-}
-
-fn render(
-    raw: &str,
-    nodes: &[Node],
-    actions: &[Action],
-    rebuilt: &[bool],
-    opaque: &[bool],
-    masker: &Masker,
-) -> String {
-    let mut output = String::with_capacity(raw.len());
-    let unmasked = Masker {
-        replacements: vec![],
-    };
-    let mut pending = vec![Emit::Node(0, false)];
-    while let Some(task) = pending.pop() {
-        let (id, inherited_opaque) = match task {
-            Emit::Literal(text) => {
-                output.push_str(text);
-                continue;
-            }
-            Emit::Key(key) => {
-                unmasked.write_units(&mut output, &key.0);
-                continue;
-            }
-            Emit::Node(id, inherited) => (id, inherited),
-        };
-        let skip_mask = inherited_opaque || opaque[id];
-        let masker = if skip_mask { &unmasked } else { masker };
-        match actions[id] {
-            Action::Null => output.push_str("null"),
-            Action::Redacted => masker.write_string(&mut output, REDACTED),
-            Action::RedactedPlain | Action::Plain(_) => {
-                output.push_str("{\"type\":");
-                masker.write_string(&mut output, "plain");
-                output.push_str(",\"value\":");
-                if let Action::Plain(value) = actions[id] {
-                    pending.push(Emit::Literal("}"));
-                    pending.push(Emit::Node(value, skip_mask));
-                } else {
-                    masker.write_string(&mut output, REDACTED);
-                    output.push('}');
-                }
-            }
-            Action::Keep => match &nodes[id].kind {
-                Kind::String(text) => masker.write_units(&mut output, &text.0),
-                Kind::Scalar => output.push_str(&raw[nodes[id].span.clone()]),
-                Kind::Object(fields) => {
-                    output.push('{');
-                    pending.push(Emit::Literal("}"));
-                    // Legacy object rebuilding uses assignment to an ordinary
-                    // JS object. The __proto__ setter never creates an own key.
-                    let fields: Vec<_> = fields
-                        .iter()
-                        .filter(|field| {
-                            !field.name.eq_str("__proto__") || (skip_mask && !rebuilt[id])
-                        })
-                        .collect();
-                    for (index, field) in fields.iter().enumerate().rev() {
-                        pending.push(Emit::Node(field.value, skip_mask));
-                        pending.push(Emit::Literal(":"));
-                        pending.push(Emit::Key(&field.name));
-                        if index > 0 {
-                            pending.push(Emit::Literal(","));
-                        }
-                    }
-                }
-                Kind::Array(values) => {
-                    output.push('[');
-                    pending.push(Emit::Literal("]"));
-                    for (index, &value) in values.iter().enumerate().rev() {
-                        pending.push(Emit::Node(value, skip_mask));
-                        if index > 0 {
-                            pending.push(Emit::Literal(","));
-                        }
-                    }
-                }
-            },
-        }
-    }
-    output
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use serde_json::{Value, json};
+
+    const REDACTED: &str = "***REDACTED***";
 
     fn options(enabled: bool) -> Redaction {
         Redaction {
@@ -859,39 +345,6 @@ mod tests {
                 r#""safe":"alice""#
             }));
         }
-    }
-
-    #[test]
-    fn string_tokens_preserve_utf16_units_and_reject_invalid_escapes() {
-        for raw in [
-            r#""plain UTF8 中文 ☃ 😀""#,
-            r#""escaped \" \\ \/ \b \f \n \r \t""#,
-            r#""\ud83d\ude00""#,
-        ] {
-            let expected = serde_json::from_str::<String>(raw).unwrap();
-            assert_eq!(
-                decode_string_token(raw).unwrap().0,
-                expected.encode_utf16().collect::<Vec<_>>()
-            );
-        }
-        assert_eq!(
-            decode_string_token(r#""\ud800a\uDC00""#).unwrap().0,
-            vec![0xd800, 97, 0xdc00]
-        );
-        assert_eq!(
-            decode_string_token(r#""😀""#).unwrap(),
-            decode_string_token(r#""\uD83D\uDE00""#).unwrap()
-        );
-        for raw in [r#""\x""#, r#""\uZZZZ""#, r#""\u123""#, "not a token"] {
-            assert!(decode_string_token(raw).is_err(), "{raw}");
-        }
-        assert!(secret_key(
-            &decode_string_token(r#""pass\u0077ord\ud800""#).unwrap()
-        ));
-        assert!(jwt(
-            &decode_string_token(r#""\u0061.\u0062.\u0063""#).unwrap()
-        ));
-        assert!(!jwt(&decode_string_token(r#""a.b.c\ud800""#).unwrap()));
     }
 
     #[test]

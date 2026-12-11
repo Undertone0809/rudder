@@ -46,7 +46,7 @@
         "server/src",
         "identity/src"
       ],
-      "source_files": 387,
+      "source_files": 385,
       "structural_surfaces": 90
     },
     {
@@ -56,8 +56,8 @@
         "packages/db/src",
         "packages/identity-db/src"
       ],
-      "source_files": 284,
-      "structural_surfaces": 3657
+      "source_files": 283,
+      "structural_surfaces": 3655
     },
     {
       "id": "schema_and_migration_apply",
@@ -67,7 +67,7 @@
         "packages/identity-db/src",
         "identity/src"
       ],
-      "source_files": 158,
+      "source_files": 156,
       "structural_surfaces": 0
     },
     {
@@ -81,7 +81,7 @@
         "server/src/auth",
         "server/src/routes"
       ],
-      "source_files": 107,
+      "source_files": 105,
       "structural_surfaces": 0
     },
     {
@@ -113,8 +113,8 @@
       "roots": [
         "cli/src"
       ],
-      "source_files": 110,
-      "structural_surfaces": 194
+      "source_files": 109,
+      "structural_surfaces": 188
     },
     {
       "id": "rudder_owned_runtime_adapters",
@@ -376,13 +376,6 @@
     {
       "path": "cli/src/commands/auth-bootstrap-ceo.ts",
       "sha256": "4d5c7d1b51a2e013a6d812bd7585ace4ffa0f161c79aa694b5cedf5b7b14f0a4",
-      "families": [
-        "first_party_cli_and_mcp"
-      ]
-    },
-    {
-      "path": "cli/src/commands/benchmark-create-agent.ts",
-      "sha256": "82471b4b89b982cd64c903b0d344c1b4556f66472d9983a51eca133ea65d3d47",
       "families": [
         "first_party_cli_and_mcp"
       ]
@@ -1746,15 +1739,6 @@
       ]
     },
     {
-      "path": "identity/src/auth.ts",
-      "sha256": "dd459badf8d8a70e20eab5fae4e34bea3a3de0efe74e4fa916d6cb089f67eac7",
-      "families": [
-        "identity_and_sessions",
-        "schema_and_migration_apply",
-        "server_lifecycle_and_workers"
-      ]
-    },
-    {
       "path": "identity/src/client-script.ts",
       "sha256": "76e7d20feba8267da375a56b73de57d315b87c8cc354543edb6ac0ae0438f381",
       "families": [
@@ -1859,16 +1843,6 @@
       "path": "identity/src/telemetry-sync.ts",
       "sha256": "a3c0b7ebdbb294a958fec3f08039ffbb6876ff3e5af9ddb1838f3bf6e2dc59af",
       "families": [
-        "identity_and_sessions",
-        "schema_and_migration_apply",
-        "server_lifecycle_and_workers"
-      ]
-    },
-    {
-      "path": "identity/src/verified-identity-adapter.ts",
-      "sha256": "8730dc87d3066831ba3f47bd72122d009b23a2aa68996fe6e5fdf795bc6c78bc",
-      "families": [
-        "database_queries_and_writers",
         "identity_and_sessions",
         "schema_and_migration_apply",
         "server_lifecycle_and_workers"
@@ -4133,7 +4107,7 @@
     },
     {
       "path": "packages/run-intelligence-core/src/loaders/rudder.ts",
-      "sha256": "533ea3e6d4fe008434d0296061a4ffac2cd4ff87f5fea36a36b36fbaf520cff6",
+      "sha256": "058f0bc177623a4f97449cb9c2abd448705df3c329cec48abcf7e3d5baa09f63",
       "families": [
         "identity_and_shared_domain",
         "rudder_owned_runtime_adapters"
@@ -5635,7 +5609,7 @@
     },
     {
       "path": "server/src/services/chat-inline-annotation-rendering.ts",
-      "sha256": "7dce585c7a78b8ea9a3e7db2296adb9fa057f4e0c71209a509d0d314981139c8",
+      "sha256": "6c59730504848a60e9d114c61135cb31bd394c2c7f6f1e0e3c2cefdbaacf6f3d",
       "families": [
         "server_lifecycle_and_workers"
       ]
@@ -8889,9 +8863,9 @@
     ]
   },
   "structural_surface_counts": {
-    "cli_command_candidate": 189,
-    "database_call_candidate": 2534,
-    "database_write_candidate": 1123,
+    "cli_command_candidate": 183,
+    "database_call_candidate": 2533,
+    "database_write_candidate": 1122,
     "http_route": 526,
     "http_server_construction": 6,
     "listener_start": 6,
@@ -8941,66 +8915,6 @@
       "operation": "UPDATE",
       "table": "mutable",
       "certainty": "structural_candidate_requires_semantic_review"
-    },
-    {
-      "type": "cli_command_candidate",
-      "family": "first_party_cli_and_mcp",
-      "source": "cli/src/commands/benchmark-create-agent.ts",
-      "line": 603,
-      "signature": "cli/src/commands/benchmark-create-agent.ts|cli_command_candidate|benchmark|command|create-agent",
-      "receiver": "benchmark",
-      "method": "command",
-      "name": "create-agent"
-    },
-    {
-      "type": "cli_command_candidate",
-      "family": "first_party_cli_and_mcp",
-      "source": "cli/src/commands/benchmark-create-agent.ts",
-      "line": 693,
-      "signature": "cli/src/commands/benchmark-create-agent.ts|cli_command_candidate|createAgent|command|report",
-      "receiver": "createAgent",
-      "method": "command",
-      "name": "report"
-    },
-    {
-      "type": "cli_command_candidate",
-      "family": "first_party_cli_and_mcp",
-      "source": "cli/src/commands/benchmark-create-agent.ts",
-      "line": 676,
-      "signature": "cli/src/commands/benchmark-create-agent.ts|cli_command_candidate|createAgent|command|rescore",
-      "receiver": "createAgent",
-      "method": "command",
-      "name": "rescore"
-    },
-    {
-      "type": "cli_command_candidate",
-      "family": "first_party_cli_and_mcp",
-      "source": "cli/src/commands/benchmark-create-agent.ts",
-      "line": 607,
-      "signature": "cli/src/commands/benchmark-create-agent.ts|cli_command_candidate|createAgent|command|run",
-      "receiver": "createAgent",
-      "method": "command",
-      "name": "run"
-    },
-    {
-      "type": "cli_command_candidate",
-      "family": "first_party_cli_and_mcp",
-      "source": "cli/src/commands/benchmark-create-agent.ts",
-      "line": 631,
-      "signature": "cli/src/commands/benchmark-create-agent.ts|cli_command_candidate|createAgent|command|run-set",
-      "receiver": "createAgent",
-      "method": "command",
-      "name": "run-set"
-    },
-    {
-      "type": "cli_command_candidate",
-      "family": "first_party_cli_and_mcp",
-      "source": "cli/src/commands/benchmark-create-agent.ts",
-      "line": 602,
-      "signature": "cli/src/commands/benchmark-create-agent.ts|cli_command_candidate|program|command|benchmark",
-      "receiver": "program",
-      "method": "command",
-      "name": "benchmark"
     },
     {
       "type": "cli_command_candidate",
@@ -11466,28 +11380,6 @@
       "receiver": null,
       "method": "setTimeout",
       "expression": "() => controller.abort()"
-    },
-    {
-      "type": "database_call_candidate",
-      "family": "database_queries_and_writers",
-      "source": "identity/src/verified-identity-adapter.ts",
-      "line": 74,
-      "signature": "identity/src/verified-identity-adapter.ts|db-call|db|insert|identityUsers",
-      "receiver": "db",
-      "method": "insert",
-      "target": "identityUsers",
-      "certainty": "structural_candidate_requires_semantic_review"
-    },
-    {
-      "type": "database_write_candidate",
-      "family": "database_queries_and_writers",
-      "source": "identity/src/verified-identity-adapter.ts",
-      "line": 74,
-      "signature": "identity/src/verified-identity-adapter.ts|db-write-candidate|db|insert|identityUsers",
-      "receiver": "db",
-      "method": "insert",
-      "target": "identityUsers",
-      "certainty": "structural_candidate_requires_semantic_review"
     },
     {
       "type": "sql_dml_candidate",
@@ -58265,7 +58157,7 @@
   "completion_gate": {
     "blocked": true,
     "blocking_unknown_count": 9,
-    "remaining_backend_node_source_files": 800,
+    "remaining_backend_node_source_files": 797,
     "excluded_retained_electron_shell_source_files": 116,
     "reason": "Unknown/unclassified Node surfaces or any remaining backend Node source block a full Rust-backend completion claim. Electron shell source is inventoried as an explicit retained exception. Structural inventory is not semantic acceptance."
   },
@@ -58440,6 +58332,34 @@
       "retirement_criterion": "Retire the Node v2 archive path after Rust owns file archive creation, bounded verification and restore in all supported modes and preserves the existing archive, recovery and failure contracts.",
       "reviewer": "agent /root/scope_review",
       "review_reference": "doc/plans/2026-12-11-runtime-source-reduction.md#first-batch-stage-review",
+      "review_status": "reviewed"
+    },
+    {
+      "path": "server/src/services/chat-inline-annotation-rendering.ts",
+      "base_sha256": "7dce585c7a78b8ea9a3e7db2296adb9fa057f4e0c71209a509d0d314981139c8",
+      "head_sha256": "6c59730504848a60e9d114c61135cb31bd394c2c7f6f1e0e3c2cefdbaacf6f3d",
+      "rust_authority": "Server Foundation retains existing Rust Chat authority. The compatibility annotation renderer projects selected text for the existing Node validation path.",
+      "scope": "Use the browser and Node shared Markdown normalizer for the existing text selection projection.",
+      "compatibility_boundary": "Message source boundaries, marker placement, GFM rendering, visible text and caller error behavior remain equivalent.",
+      "retirement_criterion": "Retire this Node rendering caller when the annotation validation path consumes an equivalent shared projection under its replacement owner.",
+      "change_kind": "modified_node_compatibility",
+      "node_role": "compatibility_adapter",
+      "reviewer": "agent /root/skill_packaging",
+      "review_reference": "doc/plans/2026-12-11-runtime-source-reduction.md#second-batch-stage-review",
+      "review_status": "reviewed"
+    },
+    {
+      "path": "packages/run-intelligence-core/src/loaders/rudder.ts",
+      "base_sha256": "533ea3e6d4fe008434d0296061a4ffac2cd4ff87f5fea36a36b36fbaf520cff6",
+      "head_sha256": "058f0bc177623a4f97449cb9c2abd448705df3c329cec48abcf7e3d5baa09f63",
+      "rust_authority": "Server Foundation Run reads keep their existing Rust authority. This adapter is an HTTP and filesystem read client.",
+      "scope": "Use the shared transcript entry decoder for run-intelligence clients.",
+      "compatibility_boundary": "Preserve event filtering, history precedence, invalid payload rejection, and the caller-specific lazy timestamp fallback.",
+      "retirement_criterion": "Retire the duplicate client-side projection when the shared semantic transcript is available from all supported Run detail and filesystem readers.",
+      "change_kind": "modified_node_compatibility",
+      "node_role": "compatibility_adapter",
+      "reviewer": "agent /root/skill_packaging",
+      "review_reference": "doc/plans/2026-12-11-runtime-source-reduction.md#second-batch-stage-review",
       "review_status": "reviewed"
     }
   ],
