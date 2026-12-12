@@ -9,12 +9,11 @@ import {
 import { Command } from "commander";
 import { getAgentCliCapabilityById } from "../../agent-v1-registry.js";
 import {
-  addCommonClientOptions,
+  addClientAction,
   formatCliRunId,
-  handleCommandError,
   printOutput,
-  resolveCommandContext,
   type BaseClientOptions,
+  type ResolvedClientContext,
 } from "./common.js";
 import { formatExamplesAndCautions } from "./help.js";
 
@@ -88,27 +87,22 @@ interface ChatMessagesPage {
 export function registerChatCommands(program: Command): void {
   const chat = program.command("chat").description("Chat operations");
 
-  addCommonClientOptions(
+  addClientAction(
     chat
       .command("list")
       .description(getAgentCliCapabilityById("chat.list").description)
       .option("-O, --org-id <id>", "Organization ID")
       .option("--status <status>", "active, resolved, archived, or all", "active")
       .option("--query <text>", "Server-side chat search query")
-      .option("--limit <n>", "Maximum rows to print")
-      .action(async (opts: ChatListOptions) => {
-        try {
-          const ctx = resolveCommandContext(opts, { requireCompany: true });
-          const rows = await listChats(ctx, opts);
-          printOutput(ctx.json ? rows : rows.map(formatChatConversation), { json: ctx.json });
-        } catch (err) {
-          handleCommandError(err);
-        }
-      }),
-    { includeCompany: false },
+      .option("--limit <n>", "Maximum rows to print"),
+    async (ctx, opts: ChatListOptions) => {
+      const rows = await listChats(ctx, opts);
+      printOutput(ctx.json ? rows : rows.map(formatChatConversation), { json: ctx.json });
+    },
+    { requireCompany: true },
   );
 
-  addCommonClientOptions(
+  addClientAction(
     chat
       .command("search")
       .description(getAgentCliCapabilityById("chat.search").description)
@@ -117,42 +111,32 @@ export function registerChatCommands(program: Command): void {
       .option("--status <status>", "active, resolved, archived, or all", "all")
       .option("--scope <scope>", "Search scope: all, title, summary, messages", "all")
       .option("--limit <n>", "Maximum rows to print", "20")
-      .option("--snippet-chars <n>", "Maximum snippet characters", "220")
-      .action(async (query: string, opts: ChatSearchOptions) => {
-        try {
-          const ctx = resolveCommandContext(opts, { requireCompany: true });
-          const rows = await listChats(ctx, { ...opts, query });
-          const filtered = filterChatSearchRows(rows, query, opts.scope ?? "all")
-            .slice(0, parseLimit(opts.limit, rows.length));
-          const snippetChars = parseLimit(opts.snippetChars, 220);
-          printOutput(
-            ctx.json ? filtered : filtered.map((row) => formatChatSearchResult(row, snippetChars)),
-            { json: ctx.json },
-          );
-        } catch (err) {
-          handleCommandError(err);
-        }
-      }),
-    { includeCompany: false },
+      .option("--snippet-chars <n>", "Maximum snippet characters", "220"),
+    async (ctx, query: string, opts: ChatSearchOptions) => {
+      const rows = await listChats(ctx, { ...opts, query });
+      const filtered = filterChatSearchRows(rows, query, opts.scope ?? "all")
+        .slice(0, parseLimit(opts.limit, rows.length));
+      const snippetChars = parseLimit(opts.snippetChars, 220);
+      printOutput(
+        ctx.json ? filtered : filtered.map((row) => formatChatSearchResult(row, snippetChars)),
+        { json: ctx.json },
+      );
+    },
+    { requireCompany: true },
   );
 
-  addCommonClientOptions(
+  addClientAction(
     chat
       .command("get")
       .description(getAgentCliCapabilityById("chat.get").description)
-      .argument("<chatId>", "Chat conversation UUID or cht_<uuid-prefix> short ref")
-      .action(async (chatId: string, opts: BaseClientOptions) => {
-        try {
-          const ctx = resolveCommandContext(opts);
-          const row = await ctx.api.get<ChatConversation>(`/api/chats/${encodeURIComponent(chatId)}`);
-          printOutput(row, { json: ctx.json });
-        } catch (err) {
-          handleCommandError(err);
-        }
-      }),
+      .argument("<chatId>", "Chat conversation UUID or cht_<uuid-prefix> short ref"),
+    async (ctx, chatId: string) => {
+      const row = await ctx.api.get<ChatConversation>(`/api/chats/${encodeURIComponent(chatId)}`);
+      printOutput(row, { json: ctx.json });
+    },
   );
 
-  addCommonClientOptions(
+  addClientAction(
     chat
       .command("messages")
       .description(getAgentCliCapabilityById("chat.messages").description)
@@ -162,26 +146,21 @@ export function registerChatCommands(program: Command): void {
       .option("--include-outputs", "Alias for --include-transcript")
       .option("--limit <n>", "Maximum messages to print")
       .option("--cursor <cursor>", "Stable message cursor returned in page.nextCursor")
-      .option("--max-output-chars <n>", "Maximum transcript output chars for human output", "1200")
-      .action(async (chatId: string, opts: ChatMessagesOptions) => {
-        try {
-          const ctx = resolveCommandContext(opts);
-          const page = await getChatMessagesPage(ctx, chatId, {
-            includeTranscript: includesChatTranscript(opts),
-            limit: opts.limit,
-            cursor: opts.cursor,
-          });
-          printOutput(
-            ctx.json ? page : page.messages.map((message) => formatChatMessage(message, parseLimit(opts.maxOutputChars, 1200))),
-            { json: ctx.json },
-          );
-        } catch (err) {
-          handleCommandError(err);
-        }
-      }),
+      .option("--max-output-chars <n>", "Maximum transcript output chars for human output", "1200"),
+    async (ctx, chatId: string, opts: ChatMessagesOptions) => {
+      const page = await getChatMessagesPage(ctx, chatId, {
+        includeTranscript: includesChatTranscript(opts),
+        limit: opts.limit,
+        cursor: opts.cursor,
+      });
+      printOutput(
+        ctx.json ? page : page.messages.map((message) => formatChatMessage(message, parseLimit(opts.maxOutputChars, 1200))),
+        { json: ctx.json },
+      );
+    },
   );
 
-  addCommonClientOptions(
+  addClientAction(
     chat
       .command("transcript")
       .description(getAgentCliCapabilityById("chat.transcript").description)
@@ -189,27 +168,22 @@ export function registerChatCommands(program: Command): void {
       .option("--limit <n>", "Maximum messages to print")
       .option("--cursor <cursor>", "Stable message cursor returned in page.nextCursor")
       .option("--max-chars <n>", "Maximum transcript chars per message", "1200")
-      .option("--max-output-chars <n>", "Alias for --max-chars")
-      .action(async (chatId: string, opts: ChatTranscriptOptions) => {
-        try {
-          const ctx = resolveCommandContext(opts);
-          const page = await getChatMessagesPage(ctx, chatId, {
-            includeTranscript: true,
-            limit: opts.limit,
-            cursor: opts.cursor,
-          });
-          const maxChars = parseLimit(opts.maxOutputChars ?? opts.maxChars, 1200);
-          printOutput(
-            ctx.json ? page : page.messages.flatMap((message) => formatChatTranscriptMessage(message, maxChars)),
-            { json: ctx.json },
-          );
-        } catch (err) {
-          handleCommandError(err);
-        }
-      }),
+      .option("--max-output-chars <n>", "Alias for --max-chars"),
+    async (ctx, chatId: string, opts: ChatTranscriptOptions) => {
+      const page = await getChatMessagesPage(ctx, chatId, {
+        includeTranscript: true,
+        limit: opts.limit,
+        cursor: opts.cursor,
+      });
+      const maxChars = parseLimit(opts.maxOutputChars ?? opts.maxChars, 1200);
+      printOutput(
+        ctx.json ? page : page.messages.flatMap((message) => formatChatTranscriptMessage(message, maxChars)),
+        { json: ctx.json },
+      );
+    },
   );
 
-  addCommonClientOptions(
+  addClientAction(
     chat
       .command("read")
       .description(getAgentCliCapabilityById("chat.read").description)
@@ -236,34 +210,29 @@ export function registerChatCommands(program: Command): void {
           "Read bounded pages first; long chats can include large transcript payloads.",
           "Use --include-output only when transcript output is needed for diagnosis.",
         ],
-      }))
-      .action(async (chatId: string, opts: ChatReadOptions) => {
-        try {
-          const ctx = resolveCommandContext(opts);
-          const [conversation, page] = await Promise.all([
-            ctx.api.get<ChatConversation>(`/api/chats/${encodeURIComponent(chatId)}`),
-            getChatMessagesPage(ctx, chatId, {
-              includeTranscript: includesChatTranscript(opts),
-              limit: opts.turnLimit ?? opts.limit,
-              cursor: opts.cursor,
-            }),
-          ]);
-          const payload = {
-            conversation,
-            messages: page.messages,
-            page: page.page,
-          };
-          printOutput(
-            ctx.json ? payload : page.messages.map((message) => formatChatMessage(message, parseLimit(opts.maxOutputChars, 1200))),
-            { json: ctx.json },
-          );
-        } catch (err) {
-          handleCommandError(err);
-        }
-      }),
+      })),
+    async (ctx, chatId: string, opts: ChatReadOptions) => {
+      const [conversation, page] = await Promise.all([
+        ctx.api.get<ChatConversation>(`/api/chats/${encodeURIComponent(chatId)}`),
+        getChatMessagesPage(ctx, chatId, {
+          includeTranscript: includesChatTranscript(opts),
+          limit: opts.turnLimit ?? opts.limit,
+          cursor: opts.cursor,
+        }),
+      ]);
+      const payload = {
+        conversation,
+        messages: page.messages,
+        page: page.page,
+      };
+      printOutput(
+        ctx.json ? payload : page.messages.map((message) => formatChatMessage(message, parseLimit(opts.maxOutputChars, 1200))),
+        { json: ctx.json },
+      );
+    },
   );
 
-  addCommonClientOptions(
+  addClientAction(
     chat
       .command("create")
       .description(getAgentCliCapabilityById("chat.create").description)
@@ -274,32 +243,27 @@ export function registerChatCommands(program: Command): void {
       .option("--summary <text>", "Chat summary")
       .option("--preferred-agent-id <id>", "Preferred agent ID")
       .option("--issue-creation-mode <mode>", "Issue creation mode")
-      .option("--plan-mode", "Create a plan-mode chat")
-      .action(async (opts: ChatCreateOptions) => {
-        try {
-          const ctx = resolveCommandContext(opts, { requireCompany: true });
-          const body = opts.body ?? await readStdin();
-          const payload = createChatConversationSchema.parse({
-            ...parseJsonObjectOption(opts.payload, "--payload"),
-            initialMessage: { body },
-            ...definedRecord({
-              title: opts.title,
-              summary: opts.summary,
-              preferredAgentId: opts.preferredAgentId,
-              issueCreationMode: opts.issueCreationMode,
-              planMode: opts.planMode,
-            }),
-          });
-          const created = await ctx.api.post<ChatConversation>(`/api/orgs/${ctx.orgId}/chats`, payload);
-          printOutput(created, { json: ctx.json });
-        } catch (err) {
-          handleCommandError(err);
-        }
-      }),
-    { includeCompany: false },
+      .option("--plan-mode", "Create a plan-mode chat"),
+    async (ctx, opts: ChatCreateOptions) => {
+      const body = opts.body ?? await readStdin();
+      const payload = createChatConversationSchema.parse({
+        ...parseJsonObjectOption(opts.payload, "--payload"),
+        initialMessage: { body },
+        ...definedRecord({
+          title: opts.title,
+          summary: opts.summary,
+          preferredAgentId: opts.preferredAgentId,
+          issueCreationMode: opts.issueCreationMode,
+          planMode: opts.planMode,
+        }),
+      });
+      const created = await ctx.api.post<ChatConversation>(`/api/orgs/${ctx.orgId}/chats`, payload);
+      printOutput(created, { json: ctx.json });
+    },
+    { requireCompany: true },
   );
 
-  addCommonClientOptions(
+  addClientAction(
     chat
       .command("send")
       .description(getAgentCliCapabilityById("chat.send").description)
@@ -321,42 +285,32 @@ export function registerChatCommands(program: Command): void {
           "chat send accepts --body or stdin; it does not support --body-file.",
           "Agent-authenticated sends append an agent-authored message and do not start a new assistant reply.",
         ],
-      }))
-      .action(async (chatId: string, opts: ChatSendOptions) => {
-        try {
-          const ctx = resolveCommandContext(opts);
-          const body = opts.body ?? await readStdin();
-          const payload = addChatMessageSchema.parse({
-            body,
-            editUserMessageId: opts.editUserMessageId,
-          });
-          const result = await ctx.api.post(`/api/chats/${encodeURIComponent(chatId)}/messages`, payload);
-          printOutput(result, { json: ctx.json });
-        } catch (err) {
-          handleCommandError(err);
-        }
-      }),
+      })),
+    async (ctx, chatId: string, opts: ChatSendOptions) => {
+      const body = opts.body ?? await readStdin();
+      const payload = addChatMessageSchema.parse({
+        body,
+        editUserMessageId: opts.editUserMessageId,
+      });
+      const result = await ctx.api.post(`/api/chats/${encodeURIComponent(chatId)}/messages`, payload);
+      printOutput(result, { json: ctx.json });
+    },
   );
 
-  addCommonClientOptions(
+  addClientAction(
     chat
       .command("archive")
       .description(getAgentCliCapabilityById("chat.archive").description)
-      .argument("<chatId>", "Chat conversation UUID or cht_<uuid-prefix> short ref")
-      .action(async (chatId: string, opts: BaseClientOptions) => {
-        try {
-          const ctx = resolveCommandContext(opts);
-          const payload = updateChatConversationSchema.parse({ status: "archived" });
-          const updated = await ctx.api.patch<ChatConversation>(`/api/chats/${encodeURIComponent(chatId)}`, payload);
-          printOutput(updated, { json: ctx.json });
-        } catch (err) {
-          handleCommandError(err);
-        }
-      }),
+      .argument("<chatId>", "Chat conversation UUID or cht_<uuid-prefix> short ref"),
+    async (ctx, chatId: string) => {
+      const payload = updateChatConversationSchema.parse({ status: "archived" });
+      const updated = await ctx.api.patch<ChatConversation>(`/api/chats/${encodeURIComponent(chatId)}`, payload);
+      printOutput(updated, { json: ctx.json });
+    },
   );
 }
 
-async function listChats(ctx: ReturnType<typeof resolveCommandContext>, opts: ChatListOptions | { status?: string; query?: string; limit?: string }) {
+async function listChats(ctx: ResolvedClientContext, opts: ChatListOptions | { status?: string; query?: string; limit?: string }) {
   const params = new URLSearchParams();
   if (opts.status) params.set("status", opts.status);
   if (opts.query) params.set("q", opts.query);
@@ -365,7 +319,7 @@ async function listChats(ctx: ReturnType<typeof resolveCommandContext>, opts: Ch
 }
 
 async function getChatMessagesPage(
-  ctx: ReturnType<typeof resolveCommandContext>,
+  ctx: ResolvedClientContext,
   chatId: string,
   opts: { includeTranscript: boolean; limit?: string; cursor?: string },
 ) {

@@ -2,16 +2,9 @@ import type { RudderInstalledPlugin, RudderPluginDirectory } from "@rudderhq/sha
 import { Command } from "commander";
 import { getAgentCliCapabilityById } from "../../agent-v1-registry.js";
 import {
-  addCommonClientOptions,
-  handleCommandError,
+  addClientAction,
   printOutput,
-  resolveCommandContext,
-  type BaseClientOptions,
 } from "./common.js";
-
-interface PluginOptions extends BaseClientOptions {
-  orgId?: string;
-}
 
 export interface PluginSearchResult {
   installed: RudderPluginDirectory["installed"];
@@ -60,40 +53,30 @@ export function searchPluginDirectory(directory: RudderPluginDirectory, query: s
 export function registerPluginCommands(program: Command): void {
   const plugin = program.command("plugin").description("Rudder plugin discovery operations");
 
-  addCommonClientOptions(
+  addClientAction(
     plugin
       .command("search")
       .description(getAgentCliCapabilityById("plugin.search").description)
       .argument("<query>", "Plugin name, description, publisher, source, or component")
-      .option("-O, --org-id <id>", "Organization ID")
-      .action(async (query: string, opts: PluginOptions) => {
-        try {
-          const ctx = resolveCommandContext(opts, { requireCompany: true });
-          const directory = await ctx.api.get<RudderPluginDirectory>(`/api/orgs/${ctx.orgId}/plugins`);
-          if (!directory) throw new Error("Plugin directory response was empty");
-          printOutput(searchPluginDirectory(directory, query), { json: ctx.json });
-        } catch (err) {
-          handleCommandError(err);
-        }
-      }),
-    { includeCompany: false },
+      .option("-O, --org-id <id>", "Organization ID"),
+    async (ctx, query: string) => {
+      const directory = await ctx.api.get<RudderPluginDirectory>(`/api/orgs/${ctx.orgId}/plugins`);
+      if (!directory) throw new Error("Plugin directory response was empty");
+      printOutput(searchPluginDirectory(directory, query), { json: ctx.json });
+    },
+    { requireCompany: true },
   );
 
-  addCommonClientOptions(
+  addClientAction(
     plugin
       .command("get")
       .description(getAgentCliCapabilityById("plugin.get").description)
       .argument("<pluginId>", "Installed plugin UUID from a plugin:// reference or search result")
-      .option("-O, --org-id <id>", "Organization ID")
-      .action(async (pluginId: string, opts: PluginOptions) => {
-        try {
-          const ctx = resolveCommandContext(opts, { requireCompany: true });
-          const row = await ctx.api.get<RudderInstalledPlugin>(`/api/orgs/${ctx.orgId}/plugins/${pluginId}`);
-          printOutput(row, { json: ctx.json });
-        } catch (err) {
-          handleCommandError(err);
-        }
-      }),
-    { includeCompany: false },
+      .option("-O, --org-id <id>", "Organization ID"),
+    async (ctx, pluginId: string) => {
+      const row = await ctx.api.get<RudderInstalledPlugin>(`/api/orgs/${ctx.orgId}/plugins/${pluginId}`);
+      printOutput(row, { json: ctx.json });
+    },
+    { requireCompany: true },
   );
 }

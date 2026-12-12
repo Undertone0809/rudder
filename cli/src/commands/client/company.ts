@@ -14,6 +14,7 @@ import pc from "picocolors";
 import { openUrl } from "../../client/board-auth.js";
 import { ApiRequestError } from "../../client/http.js";
 import {
+  addClientAction,
   addCommonClientOptions,
   formatInlineRecord,
   handleCommandError,
@@ -25,7 +26,6 @@ import { registerOrganizationBrandColorCommand } from "./company-brand-color.js"
 import { registerOrganizationGetCommand } from "./company-get.js";
 import { binaryContentTypeByExtension, readZipArchive } from "./zip.js";
 
-interface CompanyCommandOptions extends BaseClientOptions {}
 interface OrganizationMembersOptions extends BaseClientOptions {
   orgId?: string;
   query?: string;
@@ -1062,42 +1062,37 @@ function assertDeleteFlags(opts: CompanyDeleteOptions): void {
 export function registerCompanyCommands(program: Command): void {
   const company = program.command("org").description("Organization operations");
 
-  addCommonClientOptions(
+  addClientAction(
     company
       .command("list")
-      .description("List organizations")
-      .action(async (opts: CompanyCommandOptions) => {
-        try {
-          const ctx = resolveCommandContext(opts);
-          const rows = (await ctx.api.get<Organization[]>("/api/orgs")) ?? [];
-          if (ctx.json) {
-            printOutput(rows, { json: true });
-            return;
-          }
+      .description("List organizations"),
+    async (ctx) => {
+      const rows = (await ctx.api.get<Organization[]>("/api/orgs")) ?? [];
+      if (ctx.json) {
+        printOutput(rows, { json: true });
+        return;
+      }
 
-          if (rows.length === 0) {
-            printOutput([], { json: false });
-            return;
-          }
+      if (rows.length === 0) {
+        printOutput([], { json: false });
+        return;
+      }
 
-          const formatted = rows.map((row) => ({
-            id: row.id,
-            name: row.name,
-            status: row.status,
-            budgetMonthlyCents: row.budgetMonthlyCents,
-            spentMonthlyCents: row.spentMonthlyCents,
-            requireBoardApprovalForNewAgents: row.requireBoardApprovalForNewAgents,
-          }));
-          for (const row of formatted) {
-            console.log(formatInlineRecord(row));
-          }
-        } catch (err) {
-          handleCommandError(err);
-        }
-      }),
+      const formatted = rows.map((row) => ({
+        id: row.id,
+        name: row.name,
+        status: row.status,
+        budgetMonthlyCents: row.budgetMonthlyCents,
+        spentMonthlyCents: row.spentMonthlyCents,
+        requireBoardApprovalForNewAgents: row.requireBoardApprovalForNewAgents,
+      }));
+      for (const row of formatted) {
+        console.log(formatInlineRecord(row));
+      }
+    },
   );
 
-  addCommonClientOptions(
+  addClientAction(
     company
       .command("members")
       .description("List active visible human and agent members in an organization")
@@ -1105,49 +1100,44 @@ export function registerCompanyCommands(program: Command): void {
       .option("--query <text>", "Filter by member name")
       .option("--type <human|agent|all>", "Filter by member type", "all")
       .option("--limit <n>", "Page size")
-      .option("--cursor <cursor>", "Opaque page cursor")
-      .action(async (opts: OrganizationMembersOptions) => {
-        try {
-          const ctx = resolveCommandContext(opts, { requireCompany: true });
-          const params = new URLSearchParams();
-          if (opts.query?.trim()) params.set("query", opts.query.trim());
-          if (opts.type && opts.type !== "all") params.set("type", opts.type);
-          if (opts.limit?.trim()) params.set("limit", opts.limit.trim());
-          if (opts.cursor?.trim()) params.set("cursor", opts.cursor.trim());
-          if (opts.fullIds) params.set("fullIds", "true");
-          const query = params.toString();
-          const page = (await ctx.api.get<{
-            total: number;
-            items: Array<{ name: string; type: string; role: string; ref: string }>;
-            nextCursor: string | null;
-            hasMore: boolean;
-          }>(`/api/orgs/${encodeURIComponent(ctx.orgId!)}/members/directory${query ? `?${query}` : ""}`)) ?? {
-            total: 0,
-            items: [],
-            nextCursor: null,
-            hasMore: false,
-          };
-          if (ctx.json) {
-            printOutput(page, { json: true });
-            return;
-          }
-          console.log(`total=${page.total}`);
-          for (const member of page.items) {
-            console.log(formatInlineRecord(member));
-          }
-          if (page.nextCursor) console.log(`nextCursor=${page.nextCursor}`);
-        } catch (err) {
-          handleCommandError(err);
-        }
-      }),
-    { includeCompany: false },
+      .option("--cursor <cursor>", "Opaque page cursor"),
+    async (ctx, opts: OrganizationMembersOptions) => {
+      const params = new URLSearchParams();
+      if (opts.query?.trim()) params.set("query", opts.query.trim());
+      if (opts.type && opts.type !== "all") params.set("type", opts.type);
+      if (opts.limit?.trim()) params.set("limit", opts.limit.trim());
+      if (opts.cursor?.trim()) params.set("cursor", opts.cursor.trim());
+      if (opts.fullIds) params.set("fullIds", "true");
+      const query = params.toString();
+      const page = (await ctx.api.get<{
+        total: number;
+        items: Array<{ name: string; type: string; role: string; ref: string }>;
+        nextCursor: string | null;
+        hasMore: boolean;
+      }>(`/api/orgs/${encodeURIComponent(ctx.orgId!)}/members/directory${query ? `?${query}` : ""}`)) ?? {
+        total: 0,
+        items: [],
+        nextCursor: null,
+        hasMore: false,
+      };
+      if (ctx.json) {
+        printOutput(page, { json: true });
+        return;
+      }
+      console.log(`total=${page.total}`);
+      for (const member of page.items) {
+        console.log(formatInlineRecord(member));
+      }
+      if (page.nextCursor) console.log(`nextCursor=${page.nextCursor}`);
+    },
+    { requireCompany: true },
   );
 
   registerOrganizationBrandColorCommand(company);
 
   registerOrganizationGetCommand(company);
 
-  addCommonClientOptions(
+  addClientAction(
     company
       .command("export")
       .description("Export an organization into a portable markdown package")
@@ -1162,47 +1152,42 @@ export function registerCompanyCommands(program: Command): void {
       .option("--projects <values>", "Comma-separated project shortnames/ids to export")
       .option("--issues <values>", "Comma-separated issue identifiers/ids to export")
       .option("--project-issues <values>", "Comma-separated project shortnames/ids whose issues should be exported")
-      .option("--expand-referenced-skills", "Vendor skill contents instead of exporting upstream references", false)
-      .action(async (orgId: string, opts: CompanyExportOptions) => {
-        try {
-          const ctx = resolveCommandContext(opts);
-          const include = parseInclude(opts.include);
-          const exported = await ctx.api.post<OrganizationPortabilityExportResult>(
-            `/api/orgs/${orgId}/export`,
-            {
-              include,
-              skills: parseCsvValues(opts.skills),
-              projects: parseCsvValues(opts.projects),
-              issues: parseCsvValues(opts.issues),
-              projectIssues: parseCsvValues(opts.projectIssues),
-              expandReferencedSkills: Boolean(opts.expandReferencedSkills),
-            },
-          );
-          if (!exported) {
-            throw new Error("Export request returned no data");
-          }
-          await confirmOverwriteExportDirectory(opts.out!);
-          await writeExportToFolder(opts.out!, exported);
-          printOutput(
-            {
-              ok: true,
-              out: path.resolve(opts.out!),
-              rootPath: exported.rootPath,
-              filesWritten: Object.keys(exported.files).length,
-              rudderExtensionPath: exported.rudderExtensionPath,
-              warningCount: exported.warnings.length,
-            },
-            { json: ctx.json },
-          );
-          if (!ctx.json && exported.warnings.length > 0) {
-            for (const warning of exported.warnings) {
-              console.log(`warning=${warning}`);
-            }
-          }
-        } catch (err) {
-          handleCommandError(err);
+      .option("--expand-referenced-skills", "Vendor skill contents instead of exporting upstream references", false),
+    async (ctx, orgId: string, opts: CompanyExportOptions) => {
+      const include = parseInclude(opts.include);
+      const exported = await ctx.api.post<OrganizationPortabilityExportResult>(
+        `/api/orgs/${orgId}/export`,
+        {
+          include,
+          skills: parseCsvValues(opts.skills),
+          projects: parseCsvValues(opts.projects),
+          issues: parseCsvValues(opts.issues),
+          projectIssues: parseCsvValues(opts.projectIssues),
+          expandReferencedSkills: Boolean(opts.expandReferencedSkills),
+        },
+      );
+      if (!exported) {
+        throw new Error("Export request returned no data");
+      }
+      await confirmOverwriteExportDirectory(opts.out!);
+      await writeExportToFolder(opts.out!, exported);
+      printOutput(
+        {
+          ok: true,
+          out: path.resolve(opts.out!),
+          rootPath: exported.rootPath,
+          filesWritten: Object.keys(exported.files).length,
+          rudderExtensionPath: exported.rudderExtensionPath,
+          warningCount: exported.warnings.length,
+        },
+        { json: ctx.json },
+      );
+      if (!ctx.json && exported.warnings.length > 0) {
+        for (const warning of exported.warnings) {
+          console.log(`warning=${warning}`);
         }
-      }),
+      }
+    },
   );
 
   addCommonClientOptions(
