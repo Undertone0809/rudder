@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import test from "node:test";
-import { TARGETS, disablePublishing, summarizeJobs, validateArtifacts, validatePlan, validateProducers, validateRun, validateSource, verifyCopiedBytes } from "./desktop-foundation-reuse-acceptance.mjs";
+import { TARGETS, disablePublishing, selectReadyTestRun, summarizeJobs, validateArtifacts, validatePlan, validateProducers, validateRun, validateSource, verifyCopiedBytes } from "./desktop-foundation-reuse-acceptance.mjs";
 
 const sha = (c) => c.repeat(40);
 const context = { repository: "Undertone0809/rudder", headRepository: "Undertone0809/rudder", pr: 123, headSha: sha("a"), sourceSha: sha("b"), treeSha: sha("c"), baseSha: sha("d"), attempt: 1 };
@@ -52,6 +52,35 @@ test("rejects fork, malformed SHA, invalid attempt and invalid PR context", () =
   const { run } = fixture();
   assert.throws(() => validateRun({ ...run, run_attempt: 0 }, workflow, context));
   validateRun({ ...run, run_attempt: 2 }, workflow, { ...context, attempt: 2 });
+});
+for (const [status, conclusion] of [["queued", "cancelled"], ["in_progress", "success"]]) {
+  test(`waits for the newest ${status} Test instead of using an older ${conclusion} result`, () => {
+    const { run } = fixture();
+    const older = { ...run, conclusion };
+    const newest = { ...run, id: run.id + 1 };
+    assert.equal(selectReadyTestRun([older, { ...newest, status, conclusion: null }], workflow, context), null);
+    assert.equal(selectReadyTestRun([older, newest], workflow, context), newest);
+  });
+}
+test("rejects the latest unsuccessful Test even when an older run succeeded", () => {
+  const { run } = fixture();
+  for (const conclusion of ["failure", "cancelled", "timed_out", "skipped", null]) {
+    const latest = { ...run, id: run.id + 1, conclusion };
+    assert.throws(() => selectReadyTestRun([latest, run], workflow, context), /Exact Test run 1235 ended/);
+  }
+});
+test("ignores a different PR base only during discovery, never during pinned recheck", () => {
+  const { run } = fixture();
+  const otherBase = { ...run, id: run.id + 1, pull_requests: [{ ...run.pull_requests[0], base: { sha: sha("e") } }] };
+  assert.equal(selectReadyTestRun([otherBase, run], workflow, context), run);
+  assert.equal(selectReadyTestRun([otherBase], workflow, context), null);
+  assert.throws(() => selectReadyTestRun([otherBase], workflow, context, { once: true }), /PR\/base identity differs/);
+});
+test("rejects a malformed latest attempt and producers from a previous attempt", () => {
+  const { run, jobs } = fixture();
+  const latest = { ...run, id: run.id + 1, run_attempt: 0 };
+  assert.throws(() => selectReadyTestRun([latest, run], workflow, context), /Invalid producer attempt/);
+  assert.throws(() => validateProducers(jobs, { ...run, run_attempt: 2 }));
 });
 test("requires every one of the six target artifacts", () => {
   const { run, artifacts } = fixture();
