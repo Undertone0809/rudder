@@ -8,8 +8,10 @@ import { createInterface } from "node:readline";
 import type { Readable, Writable } from "node:stream";
 import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
+import { logger } from "../middleware/logger.js";
 import { resolveRustAgentInstructionsHost, type RustAgentCreateCommand } from "./agent-create-bridge.js";
 import { requestIssueCheckout } from "./issue-checkout-rust-bridge.js";
+import { subscribeRustLiveEvents } from "./live-events.js";
 import { createRustActorEnvelope, type RustFoundationActor } from "./rust-actor-envelope.js";
 import { RustFoundationBridgeError } from "./rust-foundation-bridge-error.js";
 export { buildRustAgentCreateCommand, type RustAgentCreateCommand, type RustAgentCreateInput, type RustAgentCreateInstructionsBundle, type RustAgentCreateIntelligenceDefaults, type RustAgentCreateNodeOwned } from "./agent-create-bridge.js";
@@ -409,6 +411,7 @@ export function createRustFoundationBridge(options: RustFoundationBridgeOptions)
   let baseUrl: string | null = null;
   let publicIngressBaseUrl: string | null = null;
   let lifecycleState: BridgeLifecycleState = "idle";
+  let disposeLiveEventTransport: (() => void) | null = null;
   let lifecycleTail: Promise<void> = Promise.resolve();
   let lastStderr = "";
   const requestTimeoutMs = options.requestTimeoutMs ?? DEFAULT_REQUEST_TIMEOUT_MS;
@@ -551,6 +554,10 @@ export function createRustFoundationBridge(options: RustFoundationBridgeOptions)
           });
           if (response.status === 200) {
             lifecycleState = "ready";
+            if (options.publicIngress?.identityAuth) {
+              disposeLiveEventTransport ??= subscribeRustLiveEvents(() => lifecycleState === "ready" ? baseUrl : null, actorEnvelopeKey, requestTimeoutMs,
+                (err, eventType) => logger.warn({ err, eventType }, "native live-event transport failed"));
+            }
             return;
           }
         } catch {
@@ -615,6 +622,8 @@ export function createRustFoundationBridge(options: RustFoundationBridgeOptions)
 
   const close = (): Promise<void> => enqueueLifecycle(async () => {
     lifecycleState = "closing";
+    disposeLiveEventTransport?.();
+    disposeLiveEventTransport = null;
     const current = child;
     baseUrl = null;
     publicIngressBaseUrl = null;
