@@ -5,8 +5,11 @@ mod effects;
 use crate::{
     StoreError,
     activity::{self, ActivityActor, ActivityOptions, ActivityWrite},
-    agent_core::{AgentCoreRequest, NativeAgentAccess, NativeAgentAuthorizer},
-    goal_writes::lock_organization,
+    agent_core::{
+        AgentCoreRequest, ApprovalAgentLock, NativeAgentAccess, NativeAgentAuthorizer,
+        lock_approval_agent,
+    },
+    goal_writes::lock_organization_mutation_state,
 };
 use rudder_auth_core::VerifiedActor;
 use serde_json::{Value, json};
@@ -204,11 +207,15 @@ pub async fn apply_approval_write(
     .bind(&org)
     .execute(&mut *tx)
     .await?;
-    // Match the existing Issue/Agent admission lock order before mutating rows
-    // which can enqueue execution. This is an existing domain transaction, not
-    // a second execution queue.
-    lock_organization(&mut tx, &org).await?;
+    // Legacy Goal claims lock the organization row after the Agent and Goal.
+    // The shared mutation fence serializes the graph without reversing that order.
+    lock_organization_mutation_state(&mut tx, &org).await?;
     revalidate(&mut tx, &context, &org).await?;
+    if operation != ApprovalWriteOperation::ReadComments
+        && let Some(actor) = context.agent_id()
+    {
+        scoped_agent(&mut tx, &org, actor).await?;
+    }
     let mut staged_assets = Vec::new();
     let mut post_commit = ApprovalPostCommit::default();
     let result: Result<Value> = async {
@@ -304,17 +311,6 @@ async fn create(
     org: &str,
     input: &Value,
 ) -> Result<Value> {
-    let mut payload = input["payload"].clone();
-    if input["type"] == "hire_agent" {
-        crate::agent_core::normalize_hire_approval_payload(tx, org, &mut payload).await?;
-    }
-    let requester = optional_uuid(input, "requestedByAgentId")?
-        .or_else(|| context.agent_id().map(str::to_owned));
-    if let Some(agent) = requester.as_deref() {
-        scoped_agent(tx, org, agent).await?;
-    }
-    let id = sqlx::query_scalar::<_, String>("INSERT INTO approvals (org_id,type,requested_by_agent_id,requested_by_user_id,status,payload) VALUES ($1::uuid,$2,$3::uuid,$4,'pending',$5::jsonb) RETURNING id::text")
-        .bind(org).bind(input["type"].as_str()).bind(requester).bind(context.user_id()).bind(payload.to_string()).fetch_one(&mut **tx).await?;
     let mut ids = Vec::new();
     if let Some(values) = input["issueIds"].as_array() {
         for value in values {
@@ -328,6 +324,32 @@ async fn create(
             }
         }
     }
+    if !ids.is_empty() {
+        // Take Issue FK locks before the requester's Agent FK, like wake admission.
+        let linked = sqlx::query(
+            "SELECT id FROM issues WHERE org_id=$1::uuid AND id=ANY($2::text[]::uuid[])
+             ORDER BY id FOR KEY SHARE NOWAIT",
+        )
+        .bind(org)
+        .bind(&ids)
+        .fetch_all(&mut **tx)
+        .await
+        .map_err(lock_error)?;
+        if linked.len() != ids.len() {
+            return Err(http(404, "Issue not found"));
+        }
+    }
+    let mut payload = input["payload"].clone();
+    if input["type"] == "hire_agent" {
+        crate::agent_core::normalize_hire_approval_payload(tx, org, &mut payload).await?;
+    }
+    let requester = optional_uuid(input, "requestedByAgentId")?
+        .or_else(|| context.agent_id().map(str::to_owned));
+    if let Some(agent) = requester.as_deref() {
+        scoped_agent(tx, org, agent).await?;
+    }
+    let id = sqlx::query_scalar::<_, String>("INSERT INTO approvals (org_id,type,requested_by_agent_id,requested_by_user_id,status,payload) VALUES ($1::uuid,$2,$3::uuid,$4,'pending',$5::jsonb) RETURNING id::text")
+        .bind(org).bind(input["type"].as_str()).bind(requester).bind(context.user_id()).bind(payload.to_string()).fetch_one(&mut **tx).await?;
     for issue in &ids {
         link_issue(tx, context, org, &id, issue).await?;
     }
@@ -633,16 +655,15 @@ fn optional_uuid(input: &Value, key: &str) -> Result<Option<String>> {
     }
 }
 pub(super) async fn scoped_agent(tx: &mut Tx<'_>, org: &str, id: &str) -> Result<()> {
-    if sqlx::query_scalar::<_, bool>(
-        "SELECT EXISTS(SELECT 1 FROM agents WHERE org_id=$1::uuid AND id=$2::uuid)",
-    )
-    .bind(org)
-    .bind(id)
-    .fetch_one(&mut **tx)
-    .await?
-    {
-        Ok(())
-    } else {
-        Err(http(404, "Agent not found"))
+    lock_approval_agent(tx, org, id, ApprovalAgentLock::Reference).await?;
+    Ok(())
+}
+
+fn lock_error(error: sqlx::Error) -> ApprovalWriteError {
+    match error {
+        sqlx::Error::Database(e) if e.code().as_deref() == Some("55P03") => {
+            http(409, "Linked record is busy, retry the approval")
+        }
+        other => other.into(),
     }
 }

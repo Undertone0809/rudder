@@ -17,7 +17,8 @@ mod updates;
 mod validation;
 mod writes;
 pub(crate) use approval::{
-    apply_approved_agent_change, finish_approved_agent_create, normalize_hire_approval_payload,
+    ApprovalAgentLock, apply_approved_agent_change, finish_approved_agent_create,
+    lock_approval_agent, normalize_hire_approval_payload,
 };
 use common::*;
 use rudder_auth_core::VerifiedActor;
@@ -694,11 +695,11 @@ async fn execute_agent_inner(
         }
         let op=r.operation.as_str();let is_write=matches!(op,"create"|"update"|"key-create"|"key-revoke"|"rollback"|"reset-session"|"permissions"|"instructions-path-patch"|"instructions-bundle-patch"|"instructions-file-put"|"instructions-file-delete");
         if is_write{
-            // Match runtime admission lock order: Issues, Agents, organization.
-            sqlx::query("SELECT id FROM issues WHERE org_id=$1::uuid ORDER BY id FOR UPDATE").bind(&org).execute(&mut *tx).await?;
-            sqlx::query("SELECT id FROM agents WHERE org_id=$1::uuid ORDER BY id FOR UPDATE").bind(&org).execute(&mut *tx).await?;
+            // Match the organization-before-graph order of Issue and Approval writes.
             let fence=sqlx::query_scalar::<_,i64>("SELECT mutation_version FROM organization_mutation_state WHERE org_id=$1::uuid FOR UPDATE").bind(&org).fetch_optional(&mut *tx).await?;
             if fence.is_none(){return Err(http(409,"Organization mutation authority is not provisioned"))}
+            sqlx::query("SELECT id FROM issues WHERE org_id=$1::uuid ORDER BY id FOR UPDATE").bind(&org).execute(&mut *tx).await?;
+            sqlx::query("SELECT id FROM agents WHERE org_id=$1::uuid ORDER BY id FOR UPDATE").bind(&org).execute(&mut *tx).await?;
             // Recheck the credential after all awaited mutation locks, before
             // any helper can write rows or touch the host filesystem. This is
             // especially important for permissions, whose detail projection

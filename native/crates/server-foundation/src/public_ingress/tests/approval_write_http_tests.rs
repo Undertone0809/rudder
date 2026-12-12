@@ -44,6 +44,31 @@ async fn post(
     assert_eq!(status, expected, "POST {path}: {value}");
     value
 }
+
+async fn wait_for_db_waiter(pool: &PgPool, blocker: i32, other_blocker: i32) -> i32 {
+    tokio::time::timeout(Duration::from_secs(8), async {
+        loop {
+            let pid = sqlx::query_scalar::<_, i32>(
+                "SELECT pid FROM pg_stat_activity
+                 WHERE datname=current_database() AND wait_event_type='Lock'
+                   AND pid<>$2 AND pg_blocking_pids(pid) && ARRAY[$1,$2]
+                 ORDER BY pid LIMIT 1",
+            )
+            .bind(blocker)
+            .bind(other_blocker)
+            .fetch_optional(pool)
+            .await
+            .unwrap();
+            if let Some(pid) = pid {
+                return pid;
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+    })
+    .await
+    .expect("the expected HTTP request never reached its PostgreSQL lock")
+}
+
 async fn create(
     client: &reqwest::Client,
     base: &str,
@@ -480,15 +505,87 @@ async fn public_approval_lifecycle_comments_and_domain_effects_run_without_node(
     )
     .await;
     let linked_id = linked["id"].as_str().unwrap();
-    post(
-        &client,
-        &base,
-        &token,
-        &format!("/api/approvals/{linked_id}/approve"),
-        json!({}),
-        200,
-    )
-    .await;
+    // A legacy Goal submission may already own the Agent when it asks for
+    // the organization fence. A worker may own just its execution lock.
+    // Neither conflict may be swallowed by the best-effort wake savepoint.
+    for lock in [
+        "SELECT id FROM agents WHERE id=$1::uuid FOR UPDATE",
+        "SELECT pg_advisory_xact_lock(hashtext('agent-run-state:' || $1::text))",
+    ] {
+        let mut busy = pool.begin().await.unwrap();
+        sqlx::query(lock)
+            .bind(&agent)
+            .execute(&mut *busy)
+            .await
+            .unwrap();
+        tokio::time::timeout(
+            Duration::from_secs(5),
+            post(
+                &client,
+                &base,
+                &token,
+                &format!("/api/approvals/{linked_id}/approve"),
+                json!({}),
+                409,
+            ),
+        )
+        .await
+        .expect("Approval must yield to a busy Agent");
+        let untouched: bool = sqlx::query_scalar(
+            "SELECT a.status='pending' AND i.status='blocked' AND NOT EXISTS
+             (SELECT 1 FROM agent_wakeup_requests WHERE org_id=a.org_id AND payload->>'approvalId'=a.id::text)
+             FROM approvals a JOIN issues i ON i.org_id=a.org_id WHERE a.id=$1::uuid AND i.id=$2::uuid",
+        ).bind(linked_id).bind(&issue).fetch_one(&mut *busy).await.unwrap();
+        assert!(untouched);
+        busy.rollback().await.unwrap();
+    }
+    // Queue checkout ahead of Approval while this session owns the Issue.
+    // The previous lock order let Approval take the organization lock and
+    // then wait for checkout, which needed that same lock to finish.
+    let mut held_issue = pool.begin().await.unwrap();
+    sqlx::query("SELECT id FROM issues WHERE id=$1::uuid FOR UPDATE")
+        .bind(&issue)
+        .execute(&mut *held_issue)
+        .await
+        .unwrap();
+    let holder = sqlx::query_scalar::<_, i32>("SELECT pg_backend_pid()")
+        .fetch_one(&mut *held_issue)
+        .await
+        .unwrap();
+    let (checkout_client, checkout_base, checkout_token) =
+        (client.clone(), base.clone(), token.clone());
+    let checkout_path = format!("/api/issues/{issue}/checkout");
+    let checkout_input = json!({"agentId":agent,"expectedStatuses":["todo"]});
+    let checkout = actix_web::rt::spawn(async move {
+        post(
+            &checkout_client,
+            &checkout_base,
+            &checkout_token,
+            &checkout_path,
+            checkout_input,
+            409,
+        )
+        .await
+    });
+    let checkout_pid = wait_for_db_waiter(&pool, holder, holder).await;
+    let (approval_client, approval_base, approval_token) =
+        (client.clone(), base.clone(), token.clone());
+    let approval_path = format!("/api/approvals/{linked_id}/approve");
+    let approval = actix_web::rt::spawn(async move {
+        post(
+            &approval_client,
+            &approval_base,
+            &approval_token,
+            &approval_path,
+            json!({}),
+            200,
+        )
+        .await
+    });
+    wait_for_db_waiter(&pool, holder, checkout_pid).await;
+    held_issue.commit().await.unwrap();
+    checkout.await.unwrap();
+    assert_eq!(approval.await.unwrap()["status"], "approved");
     let run = wait_issue(&pool, &issue).await;
     let (status, result) = call(
         &client,
@@ -765,6 +862,17 @@ async fn public_approval_lifecycle_comments_and_domain_effects_run_without_node(
     sqlx::query("INSERT INTO goals(id,org_id,title,status,lifecycle,owner_agent_id,outcome_statement,criteria,plan_revision,continuation_kind,continuation_summary) VALUES ($1::uuid,$2::uuid,'Approval Goal','active','active',$3::uuid,'Before',$4::jsonb,1,'commitment','Complete the fixture')").bind(&goal).bind(&org).bind(&agent).bind(criteria.to_string()).execute(&pool).await.unwrap();
     sqlx::query("INSERT INTO goal_owner_assignments(org_id,goal_id,agent_id,assignment_revision) VALUES ($1::uuid,$2::uuid,$3::uuid,1)").bind(&org).bind(&goal).bind(&agent).execute(&pool).await.unwrap();
     sqlx::query("INSERT INTO goal_plans(org_id,goal_id,revision,summary) VALUES ($1::uuid,$2::uuid,1,'Complete the fixture')").bind(&org).bind(&goal).execute(&pool).await.unwrap();
+    let focused = Uuid::new_v4().to_string();
+    sqlx::query(
+        "INSERT INTO goals(id,org_id,title,status,lifecycle,owner_agent_id,focus)
+         VALUES ($1::uuid,$2::uuid,'Other focused Goal','active','active',$3::uuid,true)",
+    )
+    .bind(&focused)
+    .bind(&org)
+    .bind(&agent)
+    .execute(&pool)
+    .await
+    .unwrap();
     for (index, decision, expected_status) in
         [(0, "approve", 200), (1, "approve", 409), (2, "reject", 200)]
     {
@@ -800,6 +908,48 @@ async fn public_approval_lifecycle_comments_and_domain_effects_run_without_node(
                 200,
             )
             .await;
+        }
+        if index == 0 {
+            // The real worker must defer the single replayed wake while another Goal
+            // has focus. A ready Result then cancels it before any Run is created.
+            for status in ["deferred_goal_focus", "cancelled"] {
+                tokio::time::timeout(Duration::from_secs(10), async {
+                    loop {
+                        let wakes = sqlx::query_as::<_, (String, Option<String>)>(
+                            "SELECT status,run_id::text FROM agent_wakeup_requests
+                             WHERE org_id=$1::uuid AND payload->>'goalChangeProposalId'=$2",
+                        )
+                        .bind(&org)
+                        .bind(&proposal)
+                        .fetch_all(&pool)
+                        .await
+                        .unwrap();
+                        assert_eq!(wakes.len(), 1);
+                        assert!(wakes[0].1.is_none(), "a blocked Goal must not create a Run");
+                        if wakes[0].0 == status {
+                            break;
+                        }
+                        tokio::time::sleep(Duration::from_millis(50)).await;
+                    }
+                })
+                .await
+                .expect("native Goal wake reaches the required state");
+                if status == "deferred_goal_focus" {
+                    sqlx::query(
+                        "INSERT INTO goal_result_proposals(org_id,goal_id,contract_revision,candidate,
+                         candidate_hash,preflight,risk_summary,idempotency_key,proposed_by_agent_id)
+                         VALUES ($1::uuid,$2::uuid,2,'{}','hash','{}','Ready','result',$3::uuid)",
+                    ).bind(&org).bind(&goal).bind(&agent).execute(&pool).await.unwrap();
+                    sqlx::query(
+                        "UPDATE goals SET focus=false WHERE org_id=$1::uuid AND id=$2::uuid",
+                    )
+                    .bind(&org)
+                    .bind(&focused)
+                    .execute(&pool)
+                    .await
+                    .unwrap();
+                }
+            }
         }
         assert_eq!(
             sqlx::query_scalar::<_, String>(

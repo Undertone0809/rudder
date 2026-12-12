@@ -653,6 +653,23 @@ async fn create_issue(tx: &mut Tx<'_>, context: IssueCreateContext<'_>) -> Resul
     validate_user(tx, org, assignee_user_id.as_deref(), "Assignee").await?;
     validate_agent(tx, org, reviewer_agent_id.as_deref(), "Reviewer").await?;
     validate_user(tx, org, reviewer_user_id.as_deref(), "Reviewer").await?;
+    if approved_chat.is_some() {
+        use crate::agent_core::{AgentCoreError, ApprovalAgentLock, lock_approval_agent};
+        for (agent, access) in [
+            (assignee_agent_id.as_deref(), ApprovalAgentLock::Execute),
+            (reviewer_agent_id.as_deref(), ApprovalAgentLock::Reference),
+            (approved_chat_creator, ApprovalAgentLock::Reference),
+        ] {
+            if let Some(agent) = agent {
+                lock_approval_agent(tx, org, agent, access)
+                    .await
+                    .map_err(|error| match error {
+                        AgentCoreError::Http(code, message, _) => http(code, &message),
+                        AgentCoreError::Database(error) => error.into(),
+                    })?;
+            }
+        }
+    }
     validate_reference(
         tx,
         "projects",

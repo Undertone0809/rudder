@@ -17,6 +17,8 @@ pub(super) async fn recover_branding(
     context: &ApprovalWriteContext<'_>,
     approval: &LockedApproval,
 ) -> Result<()> {
+    let conversation = chat::conversation_hint(tx, approval).await?;
+    chat::lock_conversation(tx, approval.organization_id(), &conversation).await?;
     chat::operation(tx, context, approval).await?;
     audit(tx,context,approval.organization_id(),"approval.approved","approval",approval.id(),json!({"type":approval.value()["type"],"requestedByAgentId":approval.value()["requestedByAgentId"]}),Some(&format!("approval-approved:{}",approval.id()))).await
 }
@@ -29,6 +31,45 @@ pub(super) async fn apply(
     staged_assets: &mut Vec<String>,
     post_commit: &mut ApprovalPostCommit,
 ) -> Result<()> {
+    let chat = if approved
+        && matches!(
+            approval.value()["type"].as_str(),
+            Some("chat_issue_creation" | "chat_operation")
+        ) {
+        Some(chat::conversation_hint(tx, approval).await?)
+    } else {
+        None
+    };
+    let org = approval.organization_id();
+    if approved {
+        // Run admission takes the Issue before the Agent. Lock existing Issues
+        // before applying Agent changes, including the Chat Issue about to be linked.
+        let primary = chat.as_ref().and_then(|(_, issue)| issue.as_deref());
+        let agents = sqlx::query_scalar::<_, Option<String>>(
+            "SELECT CASE WHEN i.status='blocked' OR i.id=$3::uuid THEN i.assignee_agent_id::text END
+             FROM issues i WHERE i.org_id=$1::uuid AND (i.id=$3::uuid OR EXISTS (
+                 SELECT 1 FROM issue_approvals l WHERE l.org_id=i.org_id
+                   AND l.issue_id=i.id AND l.approval_id=$2::uuid
+             )) ORDER BY i.id FOR UPDATE OF i NOWAIT",
+        )
+        .bind(org)
+        .bind(approval.id())
+        .bind(primary)
+        .fetch_all(&mut **tx)
+        .await.map_err(lock_error)?;
+        // Native Chat also takes the primary Issue before the Conversation.
+        if let Some(conversation) = &chat {
+            chat::lock_conversation(tx, org, conversation).await?;
+        }
+        let wake_agents: std::collections::BTreeSet<&str> = agents
+            .iter()
+            .filter_map(Option::as_deref)
+            .chain(approval.value()["requestedByAgentId"].as_str())
+            .collect();
+        for agent in wake_agents {
+            lock_approval_agent(tx, org, agent, ApprovalAgentLock::Execute).await?;
+        }
+    }
     if let Some("hire_agent" | "chat_operation") = approval.value()["type"].as_str() {
         let agent = crate::agent_core::apply_approved_agent_change(
             tx,
@@ -52,17 +93,14 @@ pub(super) async fn apply(
     if !approved {
         return Ok(());
     }
-    match approval.value()["type"].as_str() {
-        Some("chat_issue_creation") => {
-            chat::create_issue(tx, context, approval, staged_assets).await?;
-        }
-        Some("chat_operation") => {
+    if let Some(conversation) = chat {
+        if approval.value()["type"] == "chat_issue_creation" {
+            chat::create_issue(tx, context, approval, conversation, staged_assets).await?;
+        } else {
             chat::operation(tx, context, approval).await?;
         }
-        _ => {}
     }
-    let org = approval.organization_id();
-    let ids=sqlx::query_scalar::<_,String>("SELECT i.id::text FROM issue_approvals l JOIN issues i ON i.id=l.issue_id AND i.org_id=l.org_id WHERE l.org_id=$1::uuid AND l.approval_id=$2::uuid ORDER BY l.created_at DESC FOR UPDATE OF i")
+    let ids=sqlx::query_scalar::<_,String>("SELECT i.id::text FROM issue_approvals l JOIN issues i ON i.id=l.issue_id AND i.org_id=l.org_id WHERE l.org_id=$1::uuid AND l.approval_id=$2::uuid ORDER BY l.created_at DESC")
         .bind(org).bind(approval.id()).fetch_all(&mut **tx).await?;
     let mut reactivated = Vec::new();
     for id in &ids {
@@ -202,10 +240,6 @@ pub(super) async fn wake(
     let org = approval.organization_id();
     let agent = uuid(agent)?;
     payload[crate::agent_execution::GOAL_PRODUCER_KEY] = json!("agent_wakeup_v1");
-    sqlx::query("SELECT pg_advisory_xact_lock(hashtext($1))")
-        .bind(format!("agent-run-state:{agent}"))
-        .execute(&mut **tx)
-        .await?;
     let row=sqlx::query("SELECT name,status,pause_reason,runtime_config,agent_runtime_type FROM agents WHERE org_id=$1::uuid AND id=$2::uuid FOR UPDATE").bind(org).bind(&agent).fetch_optional(&mut **tx).await?.ok_or_else(||http(404,"Agent not found"))?;
     let request = AgentWakeRequest {
         organization_id: org.into(),

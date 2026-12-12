@@ -8,7 +8,7 @@ fn text<'a>(value: &'a Value, key: &str) -> Option<&'a str> {
         .filter(|value| !value.is_empty())
 }
 
-async fn conversation(
+pub(super) async fn conversation_hint(
     tx: &mut Tx<'_>,
     approval: &LockedApproval,
 ) -> Result<(String, Option<String>)> {
@@ -16,19 +16,40 @@ async fn conversation(
         text(&approval.value()["payload"], "chatConversationId")
             .ok_or_else(|| http(422, "Chat approval missing chatConversationId"))?,
     )?;
-    let primary=sqlx::query_scalar::<_,Option<String>>("SELECT primary_issue_id::text FROM chat_conversations WHERE org_id=$1::uuid AND id=$2::uuid FOR UPDATE").bind(approval.organization_id()).bind(&id).fetch_optional(&mut **tx).await?.ok_or_else(||http(404,"Conversation not found"))?;
+    let primary=sqlx::query_scalar::<_,Option<String>>("SELECT primary_issue_id::text FROM chat_conversations WHERE org_id=$1::uuid AND id=$2::uuid").bind(approval.organization_id()).bind(&id).fetch_optional(&mut **tx).await?.ok_or_else(||http(404,"Conversation not found"))?;
     Ok((id, primary))
+}
+
+pub(super) async fn lock_conversation(
+    tx: &mut Tx<'_>,
+    org: &str,
+    (id, expected): &(String, Option<String>),
+) -> Result<()> {
+    let primary = sqlx::query_scalar::<_, Option<String>>(
+        "SELECT primary_issue_id::text FROM chat_conversations
+         WHERE org_id=$1::uuid AND id=$2::uuid FOR UPDATE NOWAIT",
+    )
+    .bind(org)
+    .bind(id)
+    .fetch_optional(&mut **tx)
+    .await
+    .map_err(lock_error)?
+    .ok_or_else(|| http(404, "Conversation not found"))?;
+    if primary != *expected {
+        return Err(http(409, "Chat primary Issue changed"));
+    }
+    Ok(())
 }
 
 pub(super) async fn create_issue(
     tx: &mut Tx<'_>,
     context: &ApprovalWriteContext<'_>,
     approval: &LockedApproval,
+    (conversation, primary): (String, Option<String>),
     staged_assets: &mut Vec<String>,
 ) -> Result<()> {
     let org = approval.organization_id();
     let payload = &approval.value()["payload"];
-    let (conversation, primary) = conversation(tx, approval).await?;
     let mut proposed = payload
         .get("proposedIssue")
         .filter(|v| v.is_object())
@@ -307,7 +328,10 @@ pub(super) async fn operation(
         .as_str()
         .filter(|kind| matches!(*kind, "agent" | "organization"))
         .ok_or_else(|| http(422, "Chat operation proposal payload was incomplete"))?;
-    let (conversation, _) = conversation(tx, approval).await?;
+    let conversation = uuid(
+        text(payload, "chatConversationId")
+            .ok_or_else(|| http(422, "Chat approval missing chatConversationId"))?,
+    )?;
     if kind == "organization" {
         if uuid(target)? != approval.organization_id() {
             return Err(http(

@@ -151,7 +151,7 @@ pub async fn apply_goal_write(
     }
 }
 
-pub(crate) async fn lock_organization(
+pub(crate) async fn lock_organization_mutation_state(
     tx: &mut Transaction<'_, sqlx::Postgres>,
     org: &str,
 ) -> Result<(), StoreError> {
@@ -177,6 +177,14 @@ pub(crate) async fn lock_organization(
             StoreError::NotFound
         });
     }
+    Ok(())
+}
+
+pub(crate) async fn lock_organization(
+    tx: &mut Transaction<'_, sqlx::Postgres>,
+    org: &str,
+) -> Result<(), StoreError> {
+    lock_organization_mutation_state(tx, org).await?;
     let organization = sqlx::query("SELECT id FROM organizations WHERE id=$1::uuid FOR UPDATE")
         .bind(org)
         .fetch_optional(&mut **tx)
@@ -807,11 +815,11 @@ pub(crate) async fn apply_approved_goal_contract(
     tx: &mut Transaction<'_, sqlx::Postgres>,
     approval: &crate::approval_writes::LockedApproval,
     goal_id: &str,
+    current: &sqlx::postgres::PgRow,
     expected_revision: i32,
     input: &Value,
 ) -> Result<i32, StoreError> {
     let org = approval.organization_id();
-    let current = lock_goal(tx, org, goal_id).await?;
     if current.try_get::<String, _>("lifecycle")? != "active"
         || current.try_get::<i32, _>("contract_revision")? != expected_revision
     {

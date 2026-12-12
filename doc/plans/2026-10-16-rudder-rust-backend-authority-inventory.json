@@ -6945,7 +6945,7 @@
     },
     {
       "path": "server/src/services/rust-foundation-bridge.ts",
-      "sha256": "f70c1efea8c92a873462957b3e263a984433b830840cb3ca9e66d23675513599",
+      "sha256": "e99780b970f791c282df934e5ec06d5c191f924a8d26e8d89881f6639a83dc8c",
       "families": [
         "server_lifecycle_and_workers"
       ]
@@ -56321,7 +56321,7 @@
       "type": "worker_schedule_candidate",
       "family": "server_lifecycle_and_workers",
       "source": "server/src/services/rust-foundation-bridge.ts",
-      "line": 368,
+      "line": 373,
       "signature": "server/src/services/rust-foundation-bridge.ts|worker-schedule-candidate|setTimeout|() => finish(false)",
       "receiver": null,
       "method": "setTimeout",
@@ -56331,7 +56331,7 @@
       "type": "worker_schedule_candidate",
       "family": "server_lifecycle_and_workers",
       "source": "server/src/services/rust-foundation-bridge.ts",
-      "line": 1243,
+      "line": 1251,
       "signature": "server/src/services/rust-foundation-bridge.ts|worker-schedule-candidate|setTimeout|() => headerDeadline.abort()",
       "receiver": null,
       "method": "setTimeout",
@@ -58301,17 +58301,17 @@
     },
     {
       "path": "server/src/services/rust-foundation-bridge.ts",
-      "base_sha256": "476fca0cc14dfb1f4369d5e2ea854af395a5387a54ec477bed159e400984d2da",
-      "head_sha256": "f70c1efea8c92a873462957b3e263a984433b830840cb3ca9e66d23675513599",
+      "base_sha256": "f70c1efea8c92a873462957b3e263a984433b830840cb3ca9e66d23675513599",
+      "head_sha256": "e99780b970f791c282df934e5ec06d5c191f924a8d26e8d89881f6639a83dc8c",
       "change_kind": "modified_node_compatibility",
       "node_role": "compatibility_adapter",
-      "rust_authority": "native/crates/server-foundation/src/public_ingress/{agent_execution,desktop,live_events,managed_mcp}.rs; agent_run_worker; agent_run_context; native_chat_startup; native/crates/d1-persistence/src/agent_execution",
-      "scope": "Subscribe the existing event transport after identity-authenticated Rust readiness and dispose it on close.",
-      "compatibility_boundary": "Use the same explicit, packaged and source Foundation discovery as main. Subscribe after identity-authenticated Rust readiness and dispose on close. Forward existing live event frames without projection and preserve the signed off-mode Browser liveness relay.",
-      "retirement_criterion": "Remove legacy Node handlers and the raw-fact/frame transport when remaining legacy domain producers and Node launcher retire after final default no-Node-backend acceptance.",
+      "rust_authority": "native/crates/server-foundation/src/public_ingress.rs and public_ingress/approval_writes.rs",
+      "scope": "Verify the Approval lifecycle capability before publishing a managed native listener.",
+      "compatibility_boundary": "The launcher rejects a mismatched Foundation binary before readiness. Rust owns the Approval decision and all business effects. The existing bearer-only startup contract stays unchanged.",
+      "retirement_criterion": "Remove this startup check when the Rust launcher owns managed startup and guarantees a matching Foundation.",
       "review_status": "reviewed",
-      "reviewer": "/root/stack_policy_review",
-      "review_reference": "PR #398 independent composition stage accept on 385acccd2ca1b2199385a39cd1ce92518bb4c87e, source review receipt SHA-256 ca27bd4f93e83ee34729bee19b6714ed4c2d0e7633d41a4c76e2992b73377339."
+      "reviewer": "/root/approval_locks_review",
+      "review_reference": "PR #400 independent compatibility source review against 052c0b4b4bd0474accd10205613137ed29a5d7ed, matching startup regression SHA-256 c1232ec272c381530388e4df837cb8bb953fe624ad54306a66ed8a088fb8fe22."
     },
     {
       "path": "packages/db/src/schema/heartbeat_runs.ts",

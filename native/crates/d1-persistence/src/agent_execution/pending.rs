@@ -8,7 +8,9 @@ use serde_json::{Value, json};
 use sqlx::{PgPool, Row};
 
 pub async fn resume_pending(pool: &PgPool) -> Result<usize, AgentExecutionError> {
-    let due=sqlx::query("SELECT org_id::text AS org,id::text AS id FROM agent_wakeup_requests WHERE execution_authority='native_rust' AND run_id IS NULL AND status IN('queued','deferred_agent_paused','deferred_goal_focus','deferred_goal_blocked','deferred_issue_execution') AND requested_at<=statement_timestamp() AND NOT COALESCE((reason='goal_started' AND payload->>'event'='goal_started' AND payload->>'taskKey' LIKE 'goal:%:goal_started:%' AND payload->>'_rudderExecutionProducer' IS NULL),false) ORDER BY requested_at,id LIMIT 32").fetch_all(pool).await?;
+    // A deferred wake's original request time never changes. Rotate retries
+    // by last attempt so a full batch cannot starve a later eligible wake.
+    let due=sqlx::query("SELECT org_id::text AS org,id::text AS id FROM agent_wakeup_requests WHERE execution_authority='native_rust' AND run_id IS NULL AND status IN('queued','deferred_agent_paused','deferred_goal_focus','deferred_goal_blocked','deferred_issue_execution') AND requested_at<=statement_timestamp() AND NOT COALESCE((reason='goal_started' AND payload->>'event'='goal_started' AND payload->>'taskKey' LIKE 'goal:%:goal_started:%' AND payload->>'_rudderExecutionProducer' IS NULL),false) ORDER BY updated_at,requested_at,id LIMIT 32").fetch_all(pool).await?;
     let mut resumed = 0;
     for row in due {
         let org: String = row.try_get("org")?;
@@ -104,10 +106,28 @@ pub(crate) async fn resume_one(
         );
     let mut deferred = None;
     let mut terminal = None;
-    if !super::goal_producer_is_current(&mut tx, org, &agent_id, &payload).await? {
-        deferred = Some(("deferred_goal_blocked", "goal.owner_or_lifecycle_changed"));
+    let state = super::goal_wake_state(&mut tx, org, &agent_id, &payload).await?;
+    match state {
+        super::GoalWake::Busy => {
+            super::rotate_goal_wake(&mut tx, org, wake_id).await?;
+            tx.commit().await?;
+            return Ok(false);
+        }
+        super::GoalWake::OwnerChanged => {
+            deferred = Some(("deferred_goal_blocked", "goal.owner_or_lifecycle_changed"))
+        }
+        super::GoalWake::AwaitingAcceptance => {
+            terminal = Some(("cancelled", "goal.result_proposal_ready"))
+        }
+        super::GoalWake::FocusedElsewhere => {
+            deferred = Some(("deferred_goal_focus", "goal.focused_elsewhere"))
+        }
+        super::GoalWake::Eligible => {}
     }
-    if let Some(goal) = goal.as_deref().filter(|_| goal_wake) {
+    if let Some(goal) = goal
+        .as_deref()
+        .filter(|_| goal_wake && payload[super::GOAL_PRODUCER_KEY] != super::GOAL_PRODUCER_VERSION)
+    {
         let other:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM goals WHERE org_id=$1::uuid AND lifecycle='active' AND focus=true AND id<>$2::uuid)").bind(org).bind(goal).fetch_one(&mut *tx).await?;
         if other {
             deferred = Some(("deferred_goal_focus", "goal.focused_elsewhere"));

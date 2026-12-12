@@ -684,6 +684,7 @@ fn public_ingress_startup_receipt(
     serde_json::json!({
         "boundAddr": bound_addr,
         "publicListener": true,
+        "approvalLifecycleWrites": native_identity_enabled,
         "directAuthorities": if native_identity_enabled {
             vec!["native_managed_http_identity_resolver", "native_session_cookie_resolver", "native_agent_jwt_resolver", "native_local_implicit_policy"]
         } else if session_auth_kind.is_some() {
@@ -2767,6 +2768,7 @@ mod tests {
         let address = "127.0.0.1:3100".parse().unwrap();
         let bearer_only = public_ingress_startup_receipt(address, None, false, false, false, false);
         assert_eq!(bearer_only["publicListener"], true);
+        assert_eq!(bearer_only["approvalLifecycleWrites"], false);
         assert_eq!(
             bearer_only["nativeAuthentication"]["directRoutes"],
             serde_json::json!([
@@ -2795,6 +2797,7 @@ mod tests {
         );
 
         let managed_http = public_ingress_startup_receipt(address, None, true, true, false, false);
+        assert_eq!(managed_http["approvalLifecycleWrites"], true);
         assert_eq!(
             managed_http["nativeAuthentication"]["supportedCredentialStores"],
             serde_json::json!(["board_api_keys", "agent_api_keys", "agent_jwt"])

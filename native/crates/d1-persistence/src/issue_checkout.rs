@@ -140,10 +140,16 @@ async fn execute_inner(
     } else {
         None
     };
-    // Keep the same stable organization mutation order used by AgentCore and
-    // the existing Node writers: project -> issue -> agent -> org fence. Agent
-    // status is checked after these locks. Lock only the project in the join
-    // so concurrent checkouts cannot deadlock upgrading shared issue locks.
+    // Approval and Issue edits take the organization mutation lock before
+    // they touch Issues or Agents. Keep checkout in that order.
+    let mutation_version = sqlx::query_scalar::<_, Option<i64>>(
+        "SELECT mutation_version FROM organization_mutation_state WHERE org_id=$1::uuid FOR UPDATE",
+    )
+    .bind(&request.org_id)
+    .fetch_optional(&mut *tx)
+    .await?
+    .flatten();
+    // Lock only the project in the join to avoid a shared Issue lock upgrade.
     sqlx::query(
         "SELECT p.id FROM projects p JOIN issues i ON i.project_id=p.id WHERE i.org_id=$1::uuid AND i.id=$2::uuid FOR KEY SHARE OF p",
     )
@@ -202,14 +208,7 @@ async fn execute_inner(
     if actor_kind == "user" && status == "terminated" {
         return Err(http(409, "Cannot assign work to terminated agents"));
     }
-    if sqlx::query_scalar::<_, Option<i64>>(
-        "SELECT mutation_version FROM organization_mutation_state WHERE org_id=$1::uuid FOR UPDATE",
-    )
-    .bind(&request.org_id)
-    .fetch_one(&mut *tx)
-    .await?
-    .is_none()
-    {
+    if mutation_version.is_none() {
         return Err(http(
             409,
             "Organization mutation authority is not provisioned",
