@@ -311,3 +311,27 @@ reduction comprises 472 server and 197 native lines, including the cost
 of the new Rust regression cases in the measured tree. The cumulative
 reduction is 12,205 lines (1.747%). Another 267,252 net lines would meet
 the original target.
+
+# Seventh batch stage review
+
+The existing Node and native ingress paths already forward all ten public
+Goal GETs to Rust. Nine local read methods had no production callers. The
+other 24 methods remain unchanged, including those used for activation,
+reference resolution, linked resources, lifecycle transitions and mutation
+fences. Named exports are unchanged.
+
+The migrated tests read mutation fixtures through authenticated HTTP and
+assert exact wire values against persisted records. The acceptance packet
+covers both ingress modes, visibility of private failed runs, tied history
+pages, evidence hydration, malformed cursors, terminal summaries, concurrent
+changes, revoked access and rollback on audit failure. The five focused
+suites passed 112 tests. Two native writes are skipped under explicit Node
+ingress and run under native ingress.
+
+Reviewer `/root/seventh_review` accepted the six-file server diff against
+`5ed6315b3` with SHA-256
+`62c418acab53131b0eed20a93258a3339a30fd77f94fc37145d9ea5ab675ea92`.
+The runtime count falls from 686,436 to 685,765 lines. The batch removes
+671 net nonblank runtime lines, or 481 including the test changes. The
+cumulative reduction is 12,876 runtime lines (1.843%). Another 266,581
+net lines would meet the original target.
