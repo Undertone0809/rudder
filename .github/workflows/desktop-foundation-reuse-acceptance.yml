@@ -6,8 +6,10 @@ on:
     paths:
       - .github/workflows/desktop-foundation-reuse-acceptance.yml
       - .github/workflows/release.yml
+      - desktop/package.json
       - desktop/scripts/archive.mjs
       - desktop/scripts/archive.test.mjs
+      - desktop/scripts/build.mjs
       - desktop/scripts/dist.mjs
       - desktop/scripts/stage-native.mjs
       - desktop/scripts/stage-native.test.mjs
