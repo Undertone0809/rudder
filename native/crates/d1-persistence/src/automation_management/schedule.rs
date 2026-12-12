@@ -1,8 +1,8 @@
 //! Literal five-field cron contract used by Automation management only. The
 //! existing scheduler remains the sole dispatch owner. IANA rules come from
-//! chrono-tz, never process-local TZ or a reimplementation of timezone rules.
+//! chrono-tz. ICU-only legacy names preserve the old Node scheduler contract.
 use super::*;
-use chrono::{DateTime, Datelike, FixedOffset, Timelike, Utc};
+use chrono::{DateTime, Datelike, Days, FixedOffset, NaiveDate, TimeZone, Timelike, Utc};
 use std::collections::BTreeSet;
 const SPECS: [(i64, i64, &str); 5] = [
     (0, 59, "minute"),
@@ -149,15 +149,18 @@ fn parse(expression: &str) -> Result<Vec<BTreeSet<i64>>> {
 enum Zone {
     Iana(chrono_tz::Tz),
     Fixed(FixedOffset),
+    SystemV(i32),
 }
 fn zone(raw: &str) -> Result<Zone> {
     let invalid = || fail(format!("Invalid timezone: {raw}"));
-    if !raw.is_ascii() {
-        return Err(invalid());
-    }
-    if raw.starts_with('+') || raw.starts_with('-') {
-        let sign = if raw.starts_with('-') { -1 } else { 1 };
-        let value = &raw[1..];
+    if let Some((sign, value)) = raw
+        .strip_prefix('+')
+        .map(|value| (1, value))
+        .or_else(|| raw.strip_prefix(['-', '−']).map(|value| (-1, value)))
+    {
+        if !value.is_ascii() {
+            return Err(invalid());
+        }
         let parts = value.split(':').collect::<Vec<_>>();
         let (hour, minute) = match parts.as_slice() {
             [v] if v.len() == 2 => (*v, "00"),
@@ -187,13 +190,105 @@ fn zone(raw: &str) -> Result<Zone> {
                 .find(|z| z.name().eq_ignore_ascii_case(raw))
         })
         .map(Zone::Iana)
+        .or_else(|| icu_legacy_zone(raw))
         .ok_or_else(invalid)
 }
+
+// ICU aliases outside IANA tzdb. Keep the caller's stored spelling and use
+// these targets only for scheduling. Source: Unicode ICU icuzones (78.2).
+// https://github.com/unicode-org/icu/blob/release-78.2/icu4c/source/tools/tzcode/icuzones
+fn icu_legacy_zone(raw: &str) -> Option<Zone> {
+    use chrono_tz::{Africa, America, Asia, Australia, Etc, Europe, Pacific};
+
+    let name = raw.to_ascii_uppercase();
+    let zone = match name.as_str() {
+        "ACT" => Australia::Darwin,
+        "AET" => Australia::Sydney,
+        "AGT" => America::Argentina::Buenos_Aires,
+        "ART" => Africa::Cairo,
+        "AST" => America::Anchorage,
+        "BET" => America::Sao_Paulo,
+        "BST" => Asia::Dhaka,
+        "CAT" => Africa::Maputo,
+        "CNT" => America::St_Johns,
+        "CST" => America::Chicago,
+        "CTT" => Asia::Shanghai,
+        "EAT" => Africa::Addis_Ababa,
+        "ECT" => Europe::Paris,
+        "IET" => America::Indiana::Indianapolis,
+        "IST" => Asia::Kolkata,
+        "JST" => Asia::Tokyo,
+        "MIT" => Pacific::Apia,
+        "NET" => Asia::Yerevan,
+        "NST" => Pacific::Auckland,
+        "PLT" => Asia::Karachi,
+        "PNT" => America::Phoenix,
+        "PRT" => America::Puerto_Rico,
+        "PST" | "US/PACIFIC-NEW" => America::Los_Angeles,
+        "SST" => Pacific::Guadalcanal,
+        "VST" => Asia::Ho_Chi_Minh,
+        "CANADA/EAST-SASKATCHEWAN" => America::Regina,
+        "SYSTEMV/AST4" => Etc::GMTPlus4,
+        "SYSTEMV/EST5" => Etc::GMTPlus5,
+        "SYSTEMV/CST6" => Etc::GMTPlus6,
+        "SYSTEMV/MST7" => Etc::GMTPlus7,
+        "SYSTEMV/PST8" => Etc::GMTPlus8,
+        "SYSTEMV/YST9" => Etc::GMTPlus9,
+        "SYSTEMV/HST10" => Etc::GMTPlus10,
+        "SYSTEMV/AST4ADT" => return Some(Zone::SystemV(4)),
+        "SYSTEMV/EST5EDT" => return Some(Zone::SystemV(5)),
+        "SYSTEMV/CST6CDT" => return Some(Zone::SystemV(6)),
+        "SYSTEMV/MST7MDT" => return Some(Zone::SystemV(7)),
+        "SYSTEMV/PST8PDT" => return Some(Zone::SystemV(8)),
+        "SYSTEMV/YST9YDT" => return Some(Zone::SystemV(9)),
+        _ => return None,
+    };
+    Some(Zone::Iana(zone))
+}
+
+// ICU retains the historical System V DST rules, even for future dates.
+// Both transitions are at 02:00 local time using the pre-transition offset.
+fn system_v_offset(date: DateTime<Utc>, hours_west: i32) -> FixedOffset {
+    let calendar_day = |month, day| NaiveDate::from_ymd_opt(date.year(), month, day).unwrap();
+    let last_sunday = |month, day| {
+        let end = calendar_day(month, day);
+        end - Days::new(end.weekday().num_days_from_sunday().into())
+    };
+    let (start, end) = match date.year() {
+        1974 => (calendar_day(1, 6), last_sunday(11, 30)),
+        1975 => (calendar_day(2, 23), last_sunday(10, 31)),
+        _ => (last_sunday(4, 30), last_sunday(10, 31)),
+    };
+    let transition = |day: NaiveDate, hour| day.and_hms_opt(hour, 0, 0).unwrap().and_utc();
+    let daylight = date.timestamp() >= i64::from(i32::MIN)
+        && date >= transition(start, (2 + hours_west) as u32)
+        && date < transition(end, (1 + hours_west) as u32);
+    FixedOffset::west_opt((hours_west - i32::from(daylight)) * 3600).unwrap()
+}
+
+fn local_parts(date: DateTime<impl TimeZone>) -> [i64; 5] {
+    [
+        date.minute() as i64,
+        date.hour() as i64,
+        date.day() as i64,
+        date.month() as i64,
+        date.weekday().num_days_from_sunday() as i64,
+    ]
+}
+
 pub(super) fn stamp(ms: i64) -> Result<String> {
     DateTime::<Utc>::from_timestamp_millis(ms)
         .map(|d| d.to_rfc3339_opts(chrono::SecondsFormat::Millis, true))
         .ok_or_else(|| http(500, "Internal server error"))
 }
+pub(super) fn validate_cron(expression: &str) -> Result<()> {
+    parse(expression).map(|_| ())
+}
+
+pub(super) fn validate_timezone(time_zone: &str) -> Result<()> {
+    zone(time_zone).map(|_| ())
+}
+
 pub(super) fn next_tick(expression: &str, time_zone: &str, after: i64) -> Result<Option<i64>> {
     // Legacy validates timezone before cron, even when both are invalid.
     let zone = zone(time_zone)?;
@@ -207,25 +302,21 @@ pub(super) fn next_tick(expression: &str, time_zone: &str, after: i64) -> Result
         let date = DateTime::<Utc>::from_timestamp_millis(cursor)
             .ok_or_else(|| http(500, "Internal server error"))?;
         let parts = match zone {
-            Zone::Iana(z) => {
-                let d = date.with_timezone(&z);
-                [
-                    d.minute() as i64,
-                    d.hour() as i64,
-                    d.day() as i64,
-                    d.month() as i64,
-                    d.weekday().num_days_from_sunday() as i64,
-                ]
+            Zone::Iana(zone) => {
+                use chrono_tz::Europe::{Athens, Chisinau, Tiraspol};
+                // IANA 2026a records Moldova following EU transitions from
+                // 2022, while the bundled chrono-tz data is still 2025b.
+                // https://www.iana.org/time-zones/releases#2026a
+                let zone = if (zone == Chisinau || zone == Tiraspol) && date.year() >= 2022 {
+                    Athens
+                } else {
+                    zone
+                };
+                local_parts(date.with_timezone(&zone))
             }
-            Zone::Fixed(z) => {
-                let d = date.with_timezone(&z);
-                [
-                    d.minute() as i64,
-                    d.hour() as i64,
-                    d.day() as i64,
-                    d.month() as i64,
-                    d.weekday().num_days_from_sunday() as i64,
-                ]
+            Zone::Fixed(offset) => local_parts(date.with_timezone(&offset)),
+            Zone::SystemV(hours_west) => {
+                local_parts(date.with_timezone(&system_v_offset(date, hours_west)))
             }
         };
         if cron
@@ -278,6 +369,114 @@ mod tests {
             assert_eq!(next_tick(cron, zone, ms(start)).unwrap(), Some(ms(end)));
         }
     }
+    #[test]
+    fn matches_node_22_scheduler_for_icu_legacy_names_and_offsets() {
+        // Expected ticks from the Node 22.23.1 nextCronTickInTimeZone path,
+        // using both seasons and the System V gap and overlap.
+        for (cron, zone, start, end) in [
+            (
+                "0 10 * * *",
+                "pSt",
+                "2026-03-28T15:59:00Z",
+                "2026-03-28T17:00:00Z",
+            ),
+            (
+                "0 10 * * *",
+                "PST",
+                "2026-12-01T17:59:00Z",
+                "2026-12-01T18:00:00Z",
+            ),
+            (
+                "0 10 * * *",
+                "US/Pacific-New",
+                "2026-03-28T15:59:00Z",
+                "2026-03-28T17:00:00Z",
+            ),
+            (
+                "0 10 * * *",
+                "Canada/East-Saskatchewan",
+                "2026-03-28T15:59:00Z",
+                "2026-03-28T16:00:00Z",
+            ),
+            (
+                "0 10 * * *",
+                "SystemV/PST8PDT",
+                "2026-03-28T15:59:00Z",
+                "2026-03-28T18:00:00Z",
+            ),
+            (
+                "0 10 * * *",
+                "SystemV/PST8",
+                "2026-07-28T15:59:00Z",
+                "2026-07-28T18:00:00Z",
+            ),
+            (
+                "0 2 * * *",
+                "systemv/pst8pdt",
+                "2026-04-26T09:59:00Z",
+                "2026-04-27T09:00:00Z",
+            ),
+            (
+                "30 1 * * *",
+                "SystemV/PST8PDT",
+                "2026-10-25T08:30:00Z",
+                "2026-10-25T09:30:00Z",
+            ),
+            (
+                "0 0 * * *",
+                "SystemV/PST8PDT",
+                "1974-01-06T10:00:00Z",
+                "1974-01-07T07:00:00Z",
+            ),
+        ] {
+            assert_eq!(
+                next_tick(cron, zone, ms(start)).unwrap(),
+                Some(ms(end)),
+                "{zone}"
+            );
+        }
+        for zone in ["IST", "+0530", "+05:30"] {
+            assert_eq!(
+                next_tick("7 10 * * *", zone, ms("2026-12-01T04:36:00Z")).unwrap(),
+                Some(ms("2026-12-01T04:37:00Z")),
+                "{zone}"
+            );
+        }
+        assert_eq!(
+            next_tick("7 10 * * *", "−05:30", ms("2026-12-01T15:36:00Z")).unwrap(),
+            Some(ms("2026-12-01T15:37:00Z"))
+        );
+        for zone in [
+            "GMT+08:00",
+            "+8",
+            "+24:00",
+            "+08:00:00",
+            "−０５:３０",
+            "SystemV/PST8DST",
+            "Etc/Unknown",
+        ] {
+            assert!(validate_timezone(zone).is_err(), "{zone}");
+        }
+    }
+
+    #[test]
+    fn matches_moldovan_spring_transitions_before_and_after_2022() {
+        for zone in ["Europe/Chisinau", "Europe/Tiraspol"] {
+            for (cron, after, tick) in [
+                ("30 3 * * *", "2021-03-28T00:00:00Z", "2021-03-28T00:30:00Z"),
+                ("30 2 * * *", "2021-03-28T00:00:00Z", "2021-03-28T23:30:00Z"),
+                ("30 3 * * *", "2027-03-28T00:00:00Z", "2027-03-29T00:30:00Z"),
+                ("30 2 * * *", "2027-03-28T00:00:00Z", "2027-03-28T00:30:00Z"),
+            ] {
+                assert_eq!(
+                    next_tick(cron, zone, ms(after)).unwrap(),
+                    Some(ms(tick)),
+                    "{zone}"
+                );
+            }
+        }
+    }
+
     #[test]
     fn preserves_node_decimal_prefix_and_dom_and_dow() {
         assert_eq!(parse("0x10 1 * * *").unwrap()[0], BTreeSet::from([0]));
