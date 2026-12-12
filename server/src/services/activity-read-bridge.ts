@@ -1,10 +1,10 @@
 import type { Db } from "@rudderhq/db";
 import { sql } from "drizzle-orm";
 import type { Response } from "express";
-import { randomUUID } from "node:crypto";
 import { badRequest, HttpError } from "../errors.js";
 import type { ActivityFilters } from "./activity.js";
-import { createRustActorEnvelope, type RustFoundationActor, type RustFoundationBridge, type RustFoundationResponse } from "./rust-foundation-bridge.js";
+import type { RustFoundationActor, RustFoundationBridge } from "./rust-foundation-bridge.js";
+import { signedOrganizationRequest } from "./rust-organization-request.js";
 
 type ActivityCursor = { createdAt: string; id: string };
 export type ActivityReadInput = Omit<ActivityFilters, "orgId"> & {
@@ -31,18 +31,10 @@ export function activityListReadInput(filters: Omit<ActivityFilters, "orgId">, l
   return { operation: "list-page", ...filters, limit: limit ?? 30, cursor };
 }
 
-export async function requestActivityRead(baseUrl: string, secret: string, timeoutMs: number,
-  actor: RustFoundationActor, orgId: string, input: ActivityReadInput): Promise<RustFoundationResponse> {
-  const requestPath = `/internal/orgs/${encodeURIComponent(orgId)}/activity-reads`;
-  const body = Buffer.from(JSON.stringify(input), "utf8"), requestId = randomUUID();
-  const envelope = createRustActorEnvelope({ actor, organizationId: orgId, method: "POST", path: requestPath,
-    action: "activity.read", body, secret, requestId });
-  const response = await fetch(`${baseUrl}${requestPath}`, { method: "POST", body: body as unknown as BodyInit,
-    headers: { "content-type": "application/json", "x-rudder-actor-envelope": JSON.stringify(envelope), "x-rudder-request-id": requestId },
-    signal: AbortSignal.timeout(timeoutMs) });
-  return { status: response.status, contentType: response.headers.get("content-type") ?? "application/json",
-    body: Buffer.from(await response.arrayBuffer()) };
-}
+export const requestActivityRead = signedOrganizationRequest<ActivityReadInput>({
+  resource: "activity-reads",
+  action: "activity.read",
+});
 
 export async function sendActivityRead(db: Db, res: Response, bridge: RustFoundationBridge | undefined,
   actor: RustFoundationActor, orgId: string, input: ActivityReadInput): Promise<void> {

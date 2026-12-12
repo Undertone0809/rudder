@@ -5,7 +5,6 @@
 use super::*;
 use crate::native_session_auth::NativeIngressIdentity;
 use actix_web::http::Method;
-use futures_util::StreamExt;
 use rudder_d1_persistence::{
     ProjectCreateCommand, ProjectDeleteCommand, ProjectPatchCommand, ProjectPatchMutationOrigin,
     ResultState, StoreError,
@@ -19,7 +18,6 @@ use serde_json::{Map, Value, json};
 use sqlx::PgPool;
 use uuid::Uuid;
 
-const MAX_BODY_BYTES: usize = 10 * 1024 * 1024;
 const PROJECT_FIELDS: &[&str] = &[
     "goalId",
     "goalIds",
@@ -92,21 +90,10 @@ pub(super) async fn dispatch_alias(
     let Some(endpoint) = endpoint_for_path(request.uri().path(), request.method()) else {
         return not_found();
     };
-    let max_body_bytes = state
-        .foundation
-        .config
-        .max_request_bytes
-        .min(MAX_BODY_BYTES);
-    let mut body = Vec::new();
-    while let Some(chunk) = payload.next().await {
-        let Ok(chunk) = chunk else {
-            return HttpResponse::BadRequest().json(json!({"error":"Invalid request body"}));
-        };
-        if body.len().saturating_add(chunk.len()) > max_body_bytes {
-            return HttpResponse::PayloadTooLarge().json(json!({"error":"Request body too large"}));
-        }
-        body.extend_from_slice(&chunk);
-    }
+    let body = match read_request::load_write_body(&state, &mut payload).await {
+        Ok(body) => body,
+        Err(response) => return response,
+    };
     execute(state, request, web::Bytes::from(body), endpoint).await
 }
 
@@ -189,10 +176,7 @@ async fn execute(
     body: web::Bytes,
     endpoint: Endpoint,
 ) -> HttpResponse {
-    if let Some(response) = malformed_public_json_response(&request, &body) {
-        return response;
-    }
-    if let Some(response) = private_host_rejection(&state, &request) {
+    if let Some(response) = read_request::body_or_host_rejection(&state, &request, &body) {
         return response;
     }
     if state.config.forwarding_policy.identity(&request).is_err() {

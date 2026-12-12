@@ -1,7 +1,10 @@
 //! Authenticated transport for Approval, association and label reads. Kept apart
 //! from mutation endpoints so legacy ownership flags cannot gate public reads.
-use crate::{ActorEnvelopeVerificationError, AppState, DatabaseState};
-use actix_web::{HttpRequest, HttpResponse, http::StatusCode, web};
+use crate::{
+    AppState,
+    signed_read::{SignedRead, internal_error, json_body},
+};
+use actix_web::{HttpRequest, HttpResponse, web};
 use rudder_d1_persistence::{
     StoreError,
     approval_reads::{ApprovalReadError, ApprovalReadInput, ApprovalReadOperation, read_approvals},
@@ -9,17 +12,12 @@ use rudder_d1_persistence::{
 
 pub const APPROVAL_READ_ACTION: &str = "approval.read";
 
-fn approval_read_error(status: StatusCode, code: &str) -> HttpResponse {
-    // These bytes cross the public API unchanged. Preserve the Node error
-    // contract consumed by HTTP/CLI clients instead of a private receipt shape.
-    let error = match status {
-        StatusCode::UNAUTHORIZED => "Unauthorized",
-        StatusCode::UNPROCESSABLE_ENTITY => "Invalid Approval read request",
-        StatusCode::SERVICE_UNAVAILABLE => "Rust Approval reads are unavailable",
-        _ => "Internal server error",
-    };
-    HttpResponse::build(status).json(serde_json::json!({ "error": error, "code": code }))
-}
+const READ: SignedRead<ApprovalReadInput> = SignedRead {
+    action: APPROVAL_READ_ACTION,
+    label: "Approval",
+    invalid_code: "approval_read_invalid",
+    validate: ApprovalReadInput::validate,
+};
 
 pub(super) async fn approval_reads(
     state: web::Data<AppState>,
@@ -39,45 +37,19 @@ impl AppState {
         org_id: &str,
         body: &[u8],
     ) -> HttpResponse {
-        // Authenticate before accepting any filters. The existing verifier
-        // binds actor/org/method/path/action/body and consumes the signed nonce.
-        match self.verify_actor_envelope(request, org_id, APPROVAL_READ_ACTION, None, body) {
-            Ok(_) => (),
-            Err(ActorEnvelopeVerificationError::Unconfigured) => {
-                return approval_read_error(
-                    StatusCode::SERVICE_UNAVAILABLE,
-                    "actor_envelope_unconfigured",
-                );
-            }
-            Err(ActorEnvelopeVerificationError::Invalid) => {
-                return approval_read_error(StatusCode::UNAUTHORIZED, "actor_envelope_invalid");
-            }
-        }
-        let input = match serde_json::from_slice::<ApprovalReadInput>(body) {
-            Ok(input) if input.validate().is_ok() => input,
-            _ => {
-                return approval_read_error(
-                    StatusCode::UNPROCESSABLE_ENTITY,
-                    "approval_read_invalid",
-                );
-            }
-        };
-        let DatabaseState::Configured(pool) = &self.database else {
-            return approval_read_error(StatusCode::SERVICE_UNAVAILABLE, "database_disabled");
+        let (pool, _, input) = match READ.prepare(self, request, org_id, body) {
+            Ok(value) => value,
+            Err(response) => return response,
         };
         match read_approvals(pool, org_id, &input).await {
-            // Legacy detail payloads and complete attempt arrays may exceed generic
-            // receipt caps. Do not truncate them during this compatibility cutover.
-            Ok(response) => HttpResponse::Ok()
-                .content_type("application/json")
-                .body(response),
+            Ok(response) => json_body(response),
             Err(ApprovalReadError::Store(StoreError::NotFound)) => {
                 HttpResponse::NotFound().json(serde_json::json!({"error": if input.operation == ApprovalReadOperation::IssueApprovals { "Issue not found" } else { "Approval not found" }}))
             }
             Err(ApprovalReadError::Store(StoreError::InvalidInput)) => {
-                approval_read_error(StatusCode::UNPROCESSABLE_ENTITY, "approval_read_invalid")
+                READ.invalid()
             }
-            Err(_) => HttpResponse::InternalServerError().json(serde_json::json!({"error":"Internal server error"})),
+            Err(_) => internal_error(),
         }
     }
 }
@@ -89,7 +61,7 @@ mod tests {
         ACTOR_ENVELOPE_AUDIENCE, ACTOR_ENVELOPE_HEADER, ACTOR_ENVELOPE_REQUEST_ID_HEADER,
         ActorEnvelope, ActorIdentity, ServerConfig, SigningKey, unix_time_seconds,
     };
-    use actix_web::test::TestRequest;
+    use actix_web::{http::StatusCode, test::TestRequest};
 
     const ORG: &str = "10000000-0000-4000-8000-000000000001";
     const PATH: &str = "/internal/orgs/10000000-0000-4000-8000-000000000001/approval-reads";
@@ -169,7 +141,7 @@ mod tests {
             ),
             (StatusCode::UNAUTHORIZED, "Unauthorized"),
         ] {
-            let response = approval_read_error(status, "approval_read_failed");
+            let response = READ.error(status, "approval_read_failed");
             assert_eq!(response.status(), status);
             let bytes = actix_web::body::to_bytes(response.into_body())
                 .await

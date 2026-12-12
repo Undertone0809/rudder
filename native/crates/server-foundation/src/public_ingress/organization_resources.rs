@@ -8,7 +8,6 @@ use super::*;
 use crate::member_directory_auth::MemberDirectoryNativeAuth;
 use crate::native_session_auth::NativeIngressIdentity;
 use actix_web::http::Method;
-use futures_util::StreamExt;
 use rudder_d1_persistence::{
     OrganizationResourceCommand, OrganizationResourceCreateCommand, OrganizationResourceOperation,
     PublicOrganizationResourceError, ResultState, StoreError,
@@ -20,8 +19,6 @@ use rudder_d1_persistence::{
 };
 use serde_json::{Value, json};
 use uuid::Uuid;
-
-const MAX_BODY_BYTES: usize = 10 * 1024 * 1024;
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(super) enum Endpoint {
@@ -162,18 +159,9 @@ pub(super) async fn handle(
         return HttpResponse::Forbidden()
             .json(json!({"error":crate::local_account_ingress::BOARD_ORIGIN_ERROR}));
     }
-    let body = match read_body(
-        &mut payload,
-        state
-            .foundation
-            .config
-            .max_request_bytes
-            .min(MAX_BODY_BYTES),
-    )
-    .await
-    {
+    let body = match read_request::load_write_body(&state, &mut payload).await {
         Ok(body) => body,
-        Err(response) => return *response,
+        Err(response) => return response,
     };
     let Some((actor, session_id)) = actor_and_session(&identity) else {
         return state
@@ -503,25 +491,6 @@ fn request_idempotency_key(request: &HttpRequest) -> String {
         .filter(|value| !value.is_empty() && value.len() <= 256)
         .map(ToOwned::to_owned)
         .unwrap_or_else(|| Uuid::new_v4().to_string())
-}
-
-async fn read_body(
-    payload: &mut web::Payload,
-    max_bytes: usize,
-) -> Result<Vec<u8>, Box<HttpResponse>> {
-    let mut body = Vec::new();
-    while let Some(chunk) = payload.next().await {
-        let chunk = chunk.map_err(|_| {
-            Box::new(HttpResponse::BadRequest().json(json!({"error":"Invalid request body"})))
-        })?;
-        if body.len().saturating_add(chunk.len()) > max_bytes {
-            return Err(Box::new(
-                HttpResponse::PayloadTooLarge().json(json!({"error":"Request body too large"})),
-            ));
-        }
-        body.extend_from_slice(&chunk);
-    }
-    Ok(body)
 }
 
 // Keep the ready-to-send transport error at this narrow ingress boundary.

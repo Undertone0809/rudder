@@ -6,6 +6,7 @@ import { homedir, hostname, tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { messengerAuditContext } from "./messenger-state-bridge.js";
 import {
   buildRustAgentCreateCommand,
   createRustActorEnvelope,
@@ -120,7 +121,10 @@ if (mode === "invalid") {
       res.end(mode === "not-ready" ? "not ready" : "ready");
       return;
     }
-    if (req.url === "/internal/browser/liveness" || req.url === "/internal/run-workspace-ordinary-update" || req.url === "/internal/agent-core" || req.url?.includes("/goal-reads") || req.url?.includes("/workspace/backup-reads") || req.url?.includes("/cost-reads") || req.url?.includes("/project-reads") || req.url?.includes("/members") || req.url?.includes("/workspace/backups") || req.url?.includes("/branding") || req.url?.includes("/goal-set") || req.url?.includes("/resources/") || req.url?.endsWith("/activity-create") || req.method === "DELETE" || (req.method === "POST" && req.url?.endsWith("/projects"))) {
+    const bufferedPost = req.method === "POST" && [
+      "/calendar", "/secrets", "/run-reads", "/live-run-reads", "/messenger-state",
+    ].some(suffix => req.url?.endsWith(suffix));
+    if (bufferedPost || req.url === "/internal/browser/liveness" || req.url === "/internal/run-workspace-ordinary-update" || req.url === "/internal/agent-core" || req.url?.includes("/goal-reads") || req.url?.includes("/workspace/backup-reads") || req.url?.includes("/cost-reads") || req.url?.includes("/project-reads") || req.url?.includes("/members") || req.url?.includes("/workspace/backups") || req.url?.includes("/branding") || req.url?.includes("/goal-set") || req.url?.includes("/resources/") || req.url?.endsWith("/activity-create") || req.method === "DELETE" || (req.method === "POST" && req.url?.endsWith("/projects"))) {
       const chunks = [];
       req.on("data", (chunk) => chunks.push(chunk));
       req.on("end", () => {
@@ -1214,6 +1218,67 @@ describe("rust foundation bridge lifecycle", () => {
       action: "project.read",
       body: Buffer.from(JSON.stringify(input)),
     }, "bridge-test-secret");
+  });
+
+  it("signs the exact path and payload for each buffered organization operation", async () => {
+    const fixture = await createFixture("ready");
+    const bridge = createBridge(fixture, { mode: "off", requestTimeoutMs: 2_000 });
+    const orgId = "org / east?x=1";
+    const actor = { type: "agent", agentId: "agent-1", orgId, source: "agent_key" } as const;
+    const requests = [
+      ["goalRead", "goal-reads", "goal.read", { view: "history", goalId: "goal-1", cursor: null }],
+      ["calendar", "calendar", "calendar.mutate", { operation: "event.list", q: "周会" }],
+      ["secret", "secrets", "secrets.mutate", { operation: "list" }],
+      ["projectRead", "project-reads", "project.read", { projectId: null, resourcesOnly: false, organizationWorkspaceRoot: "/test" }],
+      ["runRead", "run-reads", "run.read", { operation: "overview" }],
+      ["liveRunRead", "live-run-reads", "live_run.read", { issueId: null, goalId: "goal-1", minCount: 1 }],
+      ["messengerState", "messenger-state", "messenger.state", { operation: "savedViewList", query: {} }],
+    ] as const;
+    const ids = new Set<string>();
+    for (const [key, resource, action, input] of requests) {
+      const call = bridge[key] as NonNullable<typeof bridge.calendar>;
+      await call(actor, orgId, input);
+      const captured = await fixture.readRequest();
+      const path = `/internal/orgs/${encodeURIComponent(orgId)}/${resource}`;
+      const payload = key === "messengerState" ? { input, auditContext: messengerAuditContext() } : input;
+      expect(captured.url).toBe(path);
+      expect(captured.method).toBe("POST");
+      expect(captured.body).toBe(JSON.stringify(payload));
+      expect(captured.headers["content-type"]).toBe("application/json");
+      const envelope = JSON.parse(String(captured.headers["x-rudder-actor-envelope"]));
+      expect(captured.headers["x-rudder-request-id"]).toBe(envelope.requestId);
+      ids.add(envelope.requestId);
+      expectEnvelopeSignedWith(captured, {
+        actor, organizationId: orgId, path, action, method: "POST", body: Buffer.from(captured.body),
+      }, "bridge-test-secret");
+    }
+    expect(ids.size).toBe(requests.length);
+  });
+
+  it("preserves operation-specific response failures and leaves signing errors outside transport wrapping", async () => {
+    const fixture = await createFixture("ready");
+    const bridge = createBridge(fixture, { requestTimeoutMs: 2_000 });
+    await bridge.start();
+    const actor = { type: "agent", agentId: "reader", orgId: "org", source: "agent_key" } as const;
+    const cause = new Error("body stream closed");
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockImplementation(async () => {
+      const response = new Response(null, { status: 422 });
+      response.arrayBuffer = async () => { throw cause; };
+      return response;
+    });
+    try {
+      await expect(bridge.goalRead(actor, "org", { view: "list", goalId: null })).rejects.toMatchObject({
+        code: "request_failed", message: "Rust Goal read request failed", cause,
+      });
+      await expect(bridge.costRead(actor, "org", { operation: "summary" })).rejects.toMatchObject({
+        code: "request_failed", message: "Rust Cost read request failed", cause,
+      });
+      await expect(bridge.activityRead!(actor, "org", { operation: "list" })).rejects.toBe(cause);
+      await expect(bridge.calendar!({ type: "none", source: "none" }, "org", {})).rejects.toThrow("requires an authenticated actor");
+      expect(fetchSpy).toHaveBeenCalledTimes(3);
+    } finally {
+      fetchSpy.mockRestore();
+    }
   });
 
   it("signs Cost reads with every mutation mode disabled", async () => {
