@@ -46,7 +46,7 @@
         "server/src",
         "identity/src"
       ],
-      "source_files": 385,
+      "source_files": 386,
       "structural_surfaces": 90
     },
     {
@@ -57,7 +57,7 @@
         "packages/identity-db/src"
       ],
       "source_files": 283,
-      "structural_surfaces": 3578
+      "structural_surfaces": 3572
     },
     {
       "id": "schema_and_migration_apply",
@@ -1033,7 +1033,7 @@
     },
     {
       "path": "desktop/src/browser-agent-advanced.ts",
-      "sha256": "1badb911d5b12e17133d14c8c2183e3c96750a308dca42ac8df8df1ce6cd1aa0",
+      "sha256": "d5f63915244e2fd66ea604d6cd6c956dff55dc93d7c8821680fa83ca7994d45b",
       "families": [
         "electron_process_graph"
       ]
@@ -1215,7 +1215,7 @@
     },
     {
       "path": "desktop/src/computer-runtime.ts",
-      "sha256": "91a9395a43f5309bf82d3311118e00c3f14783cf57e7e1139da9a1320582d414",
+      "sha256": "795e6a120e7aee65ecbf38966bd3f5de96b64cc1b369bcbd9ffed0af694b2925",
       "families": [
         "electron_process_graph"
       ]
@@ -1348,7 +1348,7 @@
     },
     {
       "path": "desktop/src/desktop-window-effects.ts",
-      "sha256": "0829ec18b3f5a5d45fc187462a5ad41e4347e285e54aa84c8850648b417b2356",
+      "sha256": "da58460a45eda0aac51db4f6438af7f4fbd0ce2c624b7a8f2e121516313b7efd",
       "families": [
         "electron_process_graph"
       ]
@@ -1586,7 +1586,7 @@
     },
     {
       "path": "desktop/src/main.ts",
-      "sha256": "de4b7d342ca925c2c6d06c83f58e5ab1095c15d5289417402b65a8da5e2b1930",
+      "sha256": "fa077bd92f9992586369d4ad672778251126f74cb0316b4f69e4aaaa455dbbfc",
       "families": [
         "electron_process_graph"
       ]
@@ -4698,7 +4698,7 @@
     },
     {
       "path": "server/src/routes/automations.ts",
-      "sha256": "306f0dd17f52837ad847a13e8f27a1643a271f82492cbd9d70ef3a0136b2b036",
+      "sha256": "6f5b482e320d692cbf9f1c6797aef293dbc10d50cd5b0433c22ed159851bdca6",
       "families": [
         "identity_and_sessions",
         "public_http_and_routes",
@@ -5444,6 +5444,13 @@
       ]
     },
     {
+      "path": "server/src/services/automation-write-bridge.ts",
+      "sha256": "82e9b8125791ef37514761fc9931280ce89a9e6cb49029f9bcf26e94d1683e40",
+      "families": [
+        "server_lifecycle_and_workers"
+      ]
+    },
+    {
       "path": "server/src/services/automations.scheduler.ts",
       "sha256": "16818f243beb2a2c7634ceec1e60b1fa991b9edecdd0700c6dd32789431636af",
       "families": [
@@ -5452,7 +5459,7 @@
     },
     {
       "path": "server/src/services/automations.ts",
-      "sha256": "b3e5c8feb5f78188813e362f987bf81f97ea8aa691cac7ad1881d20cea166843",
+      "sha256": "661abbb4c1ae8b988b159f33aee92d51fac4e2bc0abe1e81728faaf6abd8ea00",
       "families": [
         "database_queries_and_writers",
         "server_lifecycle_and_workers"
@@ -6919,7 +6926,7 @@
     },
     {
       "path": "server/src/services/rust-foundation-bridge.ts",
-      "sha256": "476fca0cc14dfb1f4369d5e2ea854af395a5387a54ec477bed159e400984d2da",
+      "sha256": "e31cfb4d2fbf1022e6649a09a2b3a26fa262f2e38a27d4d9b484f01cd718cd85",
       "families": [
         "server_lifecycle_and_workers"
       ]
@@ -8864,8 +8871,8 @@
   },
   "structural_surface_counts": {
     "cli_command_candidate": 183,
-    "database_call_candidate": 2473,
-    "database_write_candidate": 1105,
+    "database_call_candidate": 2469,
+    "database_write_candidate": 1103,
     "http_route": 526,
     "http_server_construction": 6,
     "listener_start": 6,
@@ -17672,7 +17679,7 @@
       "type": "http_route",
       "family": "public_http_and_routes",
       "source": "server/src/routes/automations.ts",
-      "line": 244,
+      "line": 269,
       "signature": "server/src/routes/automations.ts|http-route|router|DELETE|/automation-triggers/:id",
       "receiver": "router",
       "method": "DELETE",
@@ -17682,7 +17689,7 @@
       "type": "http_route",
       "family": "public_http_and_routes",
       "source": "server/src/routes/automations.ts",
-      "line": 140,
+      "line": 167,
       "signature": "server/src/routes/automations.ts|http-route|router|DELETE|/automations/:id",
       "receiver": "router",
       "method": "DELETE",
@@ -17692,7 +17699,7 @@
       "type": "http_route",
       "family": "public_http_and_routes",
       "source": "server/src/routes/automations.ts",
-      "line": 97,
+      "line": 124,
       "signature": "server/src/routes/automations.ts|http-route|router|GET|/automations/:id",
       "receiver": "router",
       "method": "GET",
@@ -17702,7 +17709,7 @@
       "type": "http_route",
       "family": "public_http_and_routes",
       "source": "server/src/routes/automations.ts",
-      "line": 168,
+      "line": 193,
       "signature": "server/src/routes/automations.ts|http-route|router|GET|/automations/:id/runs",
       "receiver": "router",
       "method": "GET",
@@ -17712,7 +17719,7 @@
       "type": "http_route",
       "family": "public_http_and_routes",
       "source": "server/src/routes/automations.ts",
-      "line": 64,
+      "line": 91,
       "signature": "server/src/routes/automations.ts|http-route|router|GET|/orgs/:orgId/automations",
       "receiver": "router",
       "method": "GET",
@@ -17722,7 +17729,7 @@
       "type": "http_route",
       "family": "public_http_and_routes",
       "source": "server/src/routes/automations.ts",
-      "line": 211,
+      "line": 236,
       "signature": "server/src/routes/automations.ts|http-route|router|PATCH|/automation-triggers/:id",
       "receiver": "router",
       "method": "PATCH",
@@ -17732,7 +17739,7 @@
       "type": "http_route",
       "family": "public_http_and_routes",
       "source": "server/src/routes/automations.ts",
-      "line": 109,
+      "line": 136,
       "signature": "server/src/routes/automations.ts|http-route|router|PATCH|/automations/:id",
       "receiver": "router",
       "method": "PATCH",
@@ -17742,7 +17749,7 @@
       "type": "http_route",
       "family": "public_http_and_routes",
       "source": "server/src/routes/automations.ts",
-      "line": 273,
+      "line": 298,
       "signature": "server/src/routes/automations.ts|http-route|router|POST|/automation-triggers/:id/rotate-secret",
       "receiver": "router",
       "method": "POST",
@@ -17752,7 +17759,7 @@
       "type": "http_route",
       "family": "public_http_and_routes",
       "source": "server/src/routes/automations.ts",
-      "line": 331,
+      "line": 356,
       "signature": "server/src/routes/automations.ts|http-route|router|POST|/automation-triggers/public/:publicId/fire",
       "receiver": "router",
       "method": "POST",
@@ -17762,7 +17769,7 @@
       "type": "http_route",
       "family": "public_http_and_routes",
       "source": "server/src/routes/automations.ts",
-      "line": 308,
+      "line": 333,
       "signature": "server/src/routes/automations.ts|http-route|router|POST|/automations/:id/run",
       "receiver": "router",
       "method": "POST",
@@ -17772,7 +17779,7 @@
       "type": "http_route",
       "family": "public_http_and_routes",
       "source": "server/src/routes/automations.ts",
-      "line": 183,
+      "line": 208,
       "signature": "server/src/routes/automations.ts|http-route|router|POST|/automations/:id/triggers",
       "receiver": "router",
       "method": "POST",
@@ -17782,7 +17789,7 @@
       "type": "http_route",
       "family": "public_http_and_routes",
       "source": "server/src/routes/automations.ts",
-      "line": 72,
+      "line": 99,
       "signature": "server/src/routes/automations.ts|http-route|router|POST|/orgs/:orgId/automations",
       "receiver": "router",
       "method": "POST",
@@ -24144,7 +24151,7 @@
       "type": "database_call_candidate",
       "family": "database_queries_and_writers",
       "source": "server/src/services/automations.ts",
-      "line": 1918,
+      "line": 1898,
       "signature": "server/src/services/automations.ts|db-call|db|delete|automationTriggers",
       "receiver": "db",
       "method": "delete",
@@ -24166,7 +24173,7 @@
       "type": "database_call_candidate",
       "family": "database_queries_and_writers",
       "source": "server/src/services/automations.ts",
-      "line": 1842,
+      "line": 1822,
       "signature": "server/src/services/automations.ts|db-call|db|insert|automationTriggers",
       "receiver": "db",
       "method": "insert",
@@ -24265,7 +24272,7 @@
       "type": "database_call_candidate",
       "family": "database_queries_and_writers",
       "source": "server/src/services/automations.ts",
-      "line": 1979,
+      "line": 1959,
       "signature": "server/src/services/automations.ts|db-call|db|select|",
       "receiver": "db",
       "method": "select",
@@ -24298,7 +24305,7 @@
       "type": "database_call_candidate",
       "family": "database_queries_and_writers",
       "source": "server/src/services/automations.ts",
-      "line": 2036,
+      "line": 2016,
       "signature": "server/src/services/automations.ts|db-call|db|select|{ id: automationRuns.id, orgId: automationRuns.orgId, automationId: automationRuns.automationId, triggerId:… [sha256:d938fdb83ec17571c1c81e23ea68548b726eda12489fd5a0a0eff11cd10f660f]",
       "receiver": "db",
       "method": "select",
@@ -24331,7 +24338,7 @@
       "type": "database_call_candidate",
       "family": "database_queries_and_writers",
       "source": "server/src/services/automations.ts",
-      "line": 2185,
+      "line": 2165,
       "signature": "server/src/services/automations.ts|db-call|db|select|{ id: issues.id, status: issues.status, originKind: issues.originKind, originId: issues.originId, originRunId: issues.originRunId, }",
       "receiver": "db",
       "method": "select",
@@ -24353,18 +24360,7 @@
       "type": "database_call_candidate",
       "family": "database_queries_and_writers",
       "source": "server/src/services/automations.ts",
-      "line": 1795,
-      "signature": "server/src/services/automations.ts|db-call|db|select|{ secretId: automationTriggers.secretId }",
-      "receiver": "db",
-      "method": "select",
-      "target": "{ secretId: automationTriggers.secretId }",
-      "certainty": "structural_candidate_requires_semantic_review"
-    },
-    {
-      "type": "database_call_candidate",
-      "family": "database_queries_and_writers",
-      "source": "server/src/services/automations.ts",
-      "line": 2119,
+      "line": 2099,
       "signature": "server/src/services/automations.ts|db-call|db|select|{ trigger: automationTriggers, automation: automations, }",
       "receiver": "db",
       "method": "select",
@@ -24380,17 +24376,6 @@
       "receiver": "db",
       "method": "transaction",
       "target": "async (tx) => { const txDb = tx as unknown as Db; await tx.execute( sql`select id from ${automations} where ${automations.id} = ${input.automation.id} and ${aut… [sha256:7cc5a8fe0593daa30f6a74dee0119ede671e233bba5cbfbaf85f66b0630b0347]",
-      "certainty": "structural_candidate_requires_semantic_review"
-    },
-    {
-      "type": "database_call_candidate",
-      "family": "database_queries_and_writers",
-      "source": "server/src/services/automations.ts",
-      "line": 1800,
-      "signature": "server/src/services/automations.ts|db-call|db|transaction|async (tx) => { if (secretIds.length > 0) { await tx.delete(organizationSecrets).where(inArray(organiz… [sha256:4cedaf4d5453b4977e9ff057868d1c00464e225b4ef1a2eae39bdb2f1fd3939e]",
-      "receiver": "db",
-      "method": "transaction",
-      "target": "async (tx) => { if (secretIds.length > 0) { await tx.delete(organizationSecrets).where(inArray(organizationSecrets.id, secretIds)); } await tx.delete(automations).where(eq(automations.id, id)); }",
       "certainty": "structural_candidate_requires_semantic_review"
     },
     {
@@ -24419,7 +24404,7 @@
       "type": "database_call_candidate",
       "family": "database_queries_and_writers",
       "source": "server/src/services/automations.ts",
-      "line": 1896,
+      "line": 1876,
       "signature": "server/src/services/automations.ts|db-call|db|update|automationTriggers",
       "receiver": "db",
       "method": "update",
@@ -24430,7 +24415,7 @@
       "type": "database_call_candidate",
       "family": "database_queries_and_writers",
       "source": "server/src/services/automations.ts",
-      "line": 1935,
+      "line": 1915,
       "signature": "server/src/services/automations.ts|db-call|db|update|automationTriggers",
       "receiver": "db",
       "method": "update",
@@ -24441,7 +24426,7 @@
       "type": "database_call_candidate",
       "family": "database_queries_and_writers",
       "source": "server/src/services/automations.ts",
-      "line": 2154,
+      "line": 2134,
       "signature": "server/src/services/automations.ts|db-call|db|update|automationTriggers",
       "receiver": "db",
       "method": "update",
@@ -24628,28 +24613,6 @@
       "type": "database_call_candidate",
       "family": "database_queries_and_writers",
       "source": "server/src/services/automations.ts",
-      "line": 1804,
-      "signature": "server/src/services/automations.ts|db-call|tx|delete|automations",
-      "receiver": "tx",
-      "method": "delete",
-      "target": "automations",
-      "certainty": "structural_candidate_requires_semantic_review"
-    },
-    {
-      "type": "database_call_candidate",
-      "family": "database_queries_and_writers",
-      "source": "server/src/services/automations.ts",
-      "line": 1802,
-      "signature": "server/src/services/automations.ts|db-call|tx|delete|organizationSecrets",
-      "receiver": "tx",
-      "method": "delete",
-      "target": "organizationSecrets",
-      "certainty": "structural_candidate_requires_semantic_review"
-    },
-    {
-      "type": "database_call_candidate",
-      "family": "database_queries_and_writers",
-      "source": "server/src/services/automations.ts",
       "line": 1288,
       "signature": "server/src/services/automations.ts|db-call|tx|execute|sql`select id from ${automations} where ${automations.id} = ${input.automation.id} and ${automations.orgId} = ${input.automation.orgId} for update`",
       "receiver": "tx",
@@ -24694,7 +24657,7 @@
       "type": "database_write_candidate",
       "family": "database_queries_and_writers",
       "source": "server/src/services/automations.ts",
-      "line": 1918,
+      "line": 1898,
       "signature": "server/src/services/automations.ts|db-write-candidate|db|delete|automationTriggers",
       "receiver": "db",
       "method": "delete",
@@ -24716,7 +24679,7 @@
       "type": "database_write_candidate",
       "family": "database_queries_and_writers",
       "source": "server/src/services/automations.ts",
-      "line": 1842,
+      "line": 1822,
       "signature": "server/src/services/automations.ts|db-write-candidate|db|insert|automationTriggers",
       "receiver": "db",
       "method": "insert",
@@ -24749,7 +24712,7 @@
       "type": "database_write_candidate",
       "family": "database_queries_and_writers",
       "source": "server/src/services/automations.ts",
-      "line": 1896,
+      "line": 1876,
       "signature": "server/src/services/automations.ts|db-write-candidate|db|update|automationTriggers",
       "receiver": "db",
       "method": "update",
@@ -24760,7 +24723,7 @@
       "type": "database_write_candidate",
       "family": "database_queries_and_writers",
       "source": "server/src/services/automations.ts",
-      "line": 1935,
+      "line": 1915,
       "signature": "server/src/services/automations.ts|db-write-candidate|db|update|automationTriggers",
       "receiver": "db",
       "method": "update",
@@ -24771,7 +24734,7 @@
       "type": "database_write_candidate",
       "family": "database_queries_and_writers",
       "source": "server/src/services/automations.ts",
-      "line": 2154,
+      "line": 2134,
       "signature": "server/src/services/automations.ts|db-write-candidate|db|update|automationTriggers",
       "receiver": "db",
       "method": "update",
@@ -24864,28 +24827,6 @@
       "receiver": "executor",
       "method": "update",
       "target": "chatConversations",
-      "certainty": "structural_candidate_requires_semantic_review"
-    },
-    {
-      "type": "database_write_candidate",
-      "family": "database_queries_and_writers",
-      "source": "server/src/services/automations.ts",
-      "line": 1804,
-      "signature": "server/src/services/automations.ts|db-write-candidate|tx|delete|automations",
-      "receiver": "tx",
-      "method": "delete",
-      "target": "automations",
-      "certainty": "structural_candidate_requires_semantic_review"
-    },
-    {
-      "type": "database_write_candidate",
-      "family": "database_queries_and_writers",
-      "source": "server/src/services/automations.ts",
-      "line": 1802,
-      "signature": "server/src/services/automations.ts|db-write-candidate|tx|delete|organizationSecrets",
-      "receiver": "tx",
-      "method": "delete",
-      "target": "organizationSecrets",
       "certainty": "structural_candidate_requires_semantic_review"
     },
     {
@@ -55365,7 +55306,7 @@
       "type": "worker_schedule_candidate",
       "family": "server_lifecycle_and_workers",
       "source": "server/src/services/rust-foundation-bridge.ts",
-      "line": 366,
+      "line": 367,
       "signature": "server/src/services/rust-foundation-bridge.ts|worker-schedule-candidate|setTimeout|() => finish(false)",
       "receiver": null,
       "method": "setTimeout",
@@ -55375,7 +55316,7 @@
       "type": "worker_schedule_candidate",
       "family": "server_lifecycle_and_workers",
       "source": "server/src/services/rust-foundation-bridge.ts",
-      "line": 1234,
+      "line": 1237,
       "signature": "server/src/services/rust-foundation-bridge.ts|worker-schedule-candidate|setTimeout|() => headerDeadline.abort()",
       "receiver": null,
       "method": "setTimeout",
@@ -57310,7 +57251,7 @@
   "completion_gate": {
     "blocked": true,
     "blocking_unknown_count": 9,
-    "remaining_backend_node_source_files": 797,
+    "remaining_backend_node_source_files": 798,
     "excluded_retained_electron_shell_source_files": 116,
     "reason": "Unknown/unclassified Node surfaces or any remaining backend Node source block a full Rust-backend completion claim. Electron shell source is inventoried as an explicit retained exception. Structural inventory is not semantic acceptance."
   },
@@ -57342,6 +57283,20 @@
       "review_status": "reviewed",
       "base_sha256": "7e716a87fe8f0d3925651418b02aa9c33d6dc9ca0ff8c068edce04d44b2ac3ba",
       "head_sha256": "cf1a72aab874f5b147c9f3bc278ef4a427a499e3b744944d9fb118026d0762b9"
+    },
+    {
+      "path": "desktop/src/browser-agent-advanced.ts",
+      "change_kind": "modified_node_compatibility",
+      "node_role": "compatibility_adapter",
+      "rust_authority": "Browser capability liveness remains at native/crates/server-foundation/src/browser_liveness.rs. Chromium owns DOM origin enforcement and the renderer-scoped snapshot; there is no Rust snapshot authority in this change.",
+      "scope": "Correct same-origin iframe snapshots through the existing Electron renderer bridge.",
+      "compatibility_boundary": "Keep the existing Browser tool and DOM read boundary. Use owner-document element and style checks, carry embedding visibility and include iframe border offsets.",
+      "retirement_criterion": "Retire the compatibility bridge when Browser observation projection moves to the native Browser owner and Chromium page access uses a dedicated renderer transport.",
+      "reviewer": "/root/computer_upstream_scope",
+      "review_reference": "Independent source stage acceptance for the Browser snapshot driver at 706c2a3f6d21277c5632d02258210ee2ced7f0e4.",
+      "review_status": "reviewed",
+      "base_sha256": "1badb911d5b12e17133d14c8c2183e3c96750a308dca42ac8df8df1ce6cd1aa0",
+      "head_sha256": "d5f63915244e2fd66ea604d6cd6c956dff55dc93d7c8821680fa83ca7994d45b"
     },
     {
       "path": "packages/db/src/schema/heartbeat_runs.ts",
@@ -57414,6 +57369,48 @@
       "review_status": "reviewed"
     },
     {
+      "path": "desktop/src/computer-runtime.ts",
+      "change_kind": "modified_node_compatibility",
+      "node_role": "compatibility_adapter",
+      "rust_authority": "@trycua/cua-driver@0.19.2 Rust SDK",
+      "scope": "Present eligible click feedback and omit the element-only driver snapshot ID for explicit coordinate clicks.",
+      "compatibility_boundary": "The Desktop broker preserves the run-bound observation, driver routing and action result. Geometry and native delivery receipts determine local presentation.",
+      "retirement_criterion": "Retire the TypeScript driver handoff when the native Computer Use entry owns that handoff. Native desktop presentation remains an Electron responsibility.",
+      "reviewer": "/root/computer_upstream_scope",
+      "review_reference": "Independent source stage acceptance and real macOS fixture verification for exact substantive candidate 43eeaa3c45fc32401cb39ec3d299c1f309a9c688.",
+      "review_status": "reviewed",
+      "base_sha256": "09e170419f86377f5f09d7d5855d01df26b774742603aaff6f2ce3a8038ee53c",
+      "head_sha256": "795e6a120e7aee65ecbf38966bd3f5de96b64cc1b369bcbd9ffed0af694b2925"
+    },
+    {
+      "path": "desktop/src/desktop-window-effects.ts",
+      "change_kind": "modified_node_compatibility",
+      "node_role": "compatibility_adapter",
+      "rust_authority": "@trycua/cua-driver@0.19.2 Rust SDK",
+      "scope": "Render the transient local click indication as an Electron window stacked at the exact target.",
+      "compatibility_boundary": "The renderer receives only local cursor coordinates and presentation state. Rust remains responsible for window resolution and input dispatch.",
+      "retirement_criterion": "Retain Electron presentation until a native desktop shell owns the feedback window.",
+      "reviewer": "/root/computer_upstream_scope",
+      "review_reference": "Independent source stage acceptance and real macOS fixture verification for exact substantive candidate 43eeaa3c45fc32401cb39ec3d299c1f309a9c688.",
+      "review_status": "reviewed",
+      "base_sha256": "0829ec18b3f5a5d45fc187462a5ad41e4347e285e54aa84c8850648b417b2356",
+      "head_sha256": "da58460a45eda0aac51db4f6438af7f4fbd0ce2c624b7a8f2e121516313b7efd"
+    },
+    {
+      "path": "desktop/src/main.ts",
+      "change_kind": "modified_node_compatibility",
+      "node_role": "compatibility_adapter",
+      "rust_authority": "@trycua/cua-driver@0.19.2 Rust SDK",
+      "scope": "Connect macOS Computer Use to the existing Electron window-effects module and share broker fetch wiring.",
+      "compatibility_boundary": "The Browser and Computer brokers continue to use the existing default Electron session. The Rust driver continues to own Computer Use dispatch.",
+      "retirement_criterion": "Retain this Electron process wiring until a native desktop shell owns the local broker lifecycle.",
+      "reviewer": "/root/computer_upstream_scope",
+      "review_reference": "Independent source stage acceptance and real macOS fixture verification for exact substantive candidate 43eeaa3c45fc32401cb39ec3d299c1f309a9c688.",
+      "review_status": "reviewed",
+      "base_sha256": "de4b7d342ca925c2c6d06c83f58e5ab1095c15d5289417402b65a8da5e2b1930",
+      "head_sha256": "fa077bd92f9992586369d4ad672778251126f74cb0316b4f69e4aaaa455dbbfc"
+    },
+    {
       "path": "server/src/middleware/private-hostname-guard.ts",
       "change_kind": "modified_node_compatibility",
       "node_role": "compatibility_adapter",
@@ -57427,18 +57424,60 @@
       "review_status": "reviewed"
     },
     {
-      "path": "server/src/services/rust-foundation-bridge.ts",
-      "base_sha256": "601b69ddad5658c648bd6a082e69bf37b75b56af5da1306ab3ad0e557225f01b",
-      "head_sha256": "476fca0cc14dfb1f4369d5e2ea854af395a5387a54ec477bed159e400984d2da",
+      "path": "server/src/routes/automations.ts",
       "change_kind": "modified_node_compatibility",
       "node_role": "transport_adapter",
-      "rust_authority": "native/bins/rudder-server-foundation/src/main.rs starts Server Foundation; native/crates/server-foundation/src/public_ingress.rs owns its public ingress.",
-      "scope": "Delegate Foundation binary lookup to the adjacent ingress configuration helper with the original bridge URL and configured path.",
-      "compatibility_boundary": "The existing explicit path or installation target and executable checks apply in the original order. A packaged Server uses its installed native asset. Source modules can also use repository debug and release assets. Discovery receives the original bridge module URL.",
-      "retirement_criterion": "Retire this adapter lookup when the Node compatibility bridge no longer launches Server Foundation.",
+      "rust_authority": "native/crates/d1-persistence/src/automation_management/definitions.rs",
+      "scope": "Forward the verified actor credential and Automation id once to the signed Rust transport.",
+      "compatibility_boundary": "Forward the verified actor credential and Automation id once to the signed Rust transport.",
+      "retirement_criterion": "Remove the signed compatibility transport once all callers use Rust public ingress.",
+      "reviewer": "/root/automation_delete_review",
+      "review_reference": "Independent source-stage acceptance of Automation transport refactor ac1fc4db72f3f76553c1a9e606832701643454b0 over 5e054ac748688be026585abbfbdbfa6ff49de926.",
+      "review_status": "reviewed",
+      "base_sha256": "306f0dd17f52837ad847a13e8f27a1643a271f82492cbd9d70ef3a0136b2b036",
+      "head_sha256": "6f5b482e320d692cbf9f1c6797aef293dbc10d50cd5b0433c22ed159851bdca6"
+    },
+    {
+      "path": "server/src/services/automation-write-bridge.ts",
+      "change_kind": "new_transport_adapter",
+      "node_role": "transport_adapter",
+      "rust_authority": "native/crates/d1-persistence/src/automation_management/definitions.rs",
+      "scope": "Check the advertised deletion receipt for off mode and forward the signed DELETE command to the exact loopback Foundation endpoint. Relay the Rust response and wait for the mutation outcome.",
+      "compatibility_boundary": "Check the advertised deletion receipt for off mode and forward the signed DELETE command to the exact loopback Foundation endpoint. Relay the Rust response and wait for the mutation outcome.",
+      "retirement_criterion": "Remove the signed compatibility transport once all callers use Rust public ingress.",
+      "reviewer": "/root/automation_delete_review",
+      "review_reference": "Independent source-stage acceptance of Automation transport refactor ac1fc4db72f3f76553c1a9e606832701643454b0 over 5e054ac748688be026585abbfbdbfa6ff49de926.",
+      "review_status": "reviewed",
+      "base_sha256": null,
+      "head_sha256": "82e9b8125791ef37514761fc9931280ce89a9e6cb49029f9bcf26e94d1683e40"
+    },
+    {
+      "path": "server/src/services/automations.ts",
+      "change_kind": "modified_node_compatibility",
+      "node_role": "compatibility_adapter",
+      "rust_authority": "native/crates/d1-persistence/src/automation_management/definitions.rs",
+      "scope": "Remove the existing Node Automation definition deletion transaction.",
+      "compatibility_boundary": "Remove the existing Node Automation definition deletion transaction.",
+      "retirement_criterion": "Retire when remaining callers and their Automation operations use Rust directly.",
+      "reviewer": "/root/automation_delete_review",
+      "review_reference": "Independent source-stage acceptance of the exact composed Automation DELETE candidate b57ea5e1e68e5c5dedec1907de233035d77828ee over 5e054ac748688be026585abbfbdbfa6ff49de926.",
+      "review_status": "reviewed",
+      "base_sha256": "b3e5c8feb5f78188813e362f987bf81f97ea8aa691cac7ad1881d20cea166843",
+      "head_sha256": "661abbb4c1ae8b988b159f33aee92d51fac4e2bc0abe1e81728faaf6abd8ea00"
+    },
+    {
+      "path": "server/src/services/rust-foundation-bridge.ts",
+      "change_kind": "modified_node_compatibility",
+      "node_role": "transport_adapter",
+      "rust_authority": "native/crates/d1-persistence/src/automation_management/definitions.rs",
+      "scope": "Wire the Automation delete transport to the supervised Foundation and its advertised delete capability.",
+      "compatibility_boundary": "Reuse the existing actor signing key and loopback transport. Keep the protected stdin lease and Foundation lifecycle.",
+      "retirement_criterion": "Remove the signed compatibility transport with the Node ingress.",
       "reviewer": "/root/stack_policy_review",
-      "review_reference": "Independent Foundation binary lookup composition stage accept against protected main 368b87b9; source patch SHA-256 929f328a97b0b6d3601b641d1458ac6b4a93ee103b8b7bc733cfdfd819507817.",
-      "review_status": "reviewed"
+      "review_reference": "PR #443 independent composition stage accept, source review receipt SHA-256 2c660813f566aeb051df72a58797a39676887197dbef8f5c62bdd9f798bad62e.",
+      "review_status": "reviewed",
+      "base_sha256": "476fca0cc14dfb1f4369d5e2ea854af395a5387a54ec477bed159e400984d2da",
+      "head_sha256": "e31cfb4d2fbf1022e6649a09a2b3a26fa262f2e38a27d4d9b484f01cd718cd85"
     },
     {
       "path": "server/src/services/cron.ts",
@@ -57565,11 +57604,11 @@
       "review_status": "reviewed"
     },
     {
-      "path": "packages/agent-runtimes/cursor-local/src/server/execute.ts",
-      "base_sha256": "e0550ee09b48afaeb127c191417ce6822d2343692f028a4ef8be1687d6d1c966",
-      "head_sha256": "9b19c9f01a2b90fbdf86b05fa8520160eb4232c5ef3b040a6b3f98940eeded5f",
+      "path": "packages/agent-runtimes/opencode-local/src/server/execute.ts",
+      "base_sha256": "166524a5170ac92b1905e87f1a98e5a890e9d81206762645362324900847a709",
+      "head_sha256": "f61522b8565ea1c4431d4a5a2ddc8ed5bc67703a82ea6f8ffa5ccc17930a4932",
       "rust_authority": "Local provider process setup stays in the existing TypeScript adapters. Rust native Chat keeps its configuration, admission and dispatch authority.",
-      "scope": "Consolidate wake metadata, workspace fields and command directory selection for the cursor-local adapter.",
+      "scope": "Consolidate wake metadata, workspace fields and command directory selection for the opencode-local adapter.",
       "compatibility_boundary": "Preserve wake aliases, whitespace, linked issue ordering, Pi's advertised working directory, Codex managed home, Claude and Codex service fields, and caller-specific environment overlays.",
       "retirement_criterion": "Remove the Node setup when the native execution path covers these local provider configurations and their child process environment contracts.",
       "change_kind": "modified_node_compatibility",
@@ -57579,11 +57618,11 @@
       "review_status": "reviewed"
     },
     {
-      "path": "packages/agent-runtimes/opencode-local/src/server/execute.ts",
-      "base_sha256": "166524a5170ac92b1905e87f1a98e5a890e9d81206762645362324900847a709",
-      "head_sha256": "f61522b8565ea1c4431d4a5a2ddc8ed5bc67703a82ea6f8ffa5ccc17930a4932",
+      "path": "packages/agent-runtimes/cursor-local/src/server/execute.ts",
+      "base_sha256": "e0550ee09b48afaeb127c191417ce6822d2343692f028a4ef8be1687d6d1c966",
+      "head_sha256": "9b19c9f01a2b90fbdf86b05fa8520160eb4232c5ef3b040a6b3f98940eeded5f",
       "rust_authority": "Local provider process setup stays in the existing TypeScript adapters. Rust native Chat keeps its configuration, admission and dispatch authority.",
-      "scope": "Consolidate wake metadata, workspace fields and command directory selection for the opencode-local adapter.",
+      "scope": "Consolidate wake metadata, workspace fields and command directory selection for the cursor-local adapter.",
       "compatibility_boundary": "Preserve wake aliases, whitespace, linked issue ordering, Pi's advertised working directory, Codex managed home, Claude and Codex service fields, and caller-specific environment overlays.",
       "retirement_criterion": "Remove the Node setup when the native execution path covers these local provider configurations and their child process environment contracts.",
       "change_kind": "modified_node_compatibility",
@@ -57607,13 +57646,13 @@
       "review_status": "reviewed"
     },
     {
-      "path": "packages/agent-runtimes/pi-local/src/server/execute.ts",
-      "base_sha256": "e02253afbac85b4b938583a9b28c42cf437871e88bcc45c554194c215cd63def",
-      "head_sha256": "ae8f0bc7796354760edf29b13e052b142aabda1f005098c07b9996f346d5dbf1",
-      "rust_authority": "Local provider process setup stays in the existing TypeScript adapters. Rust native Chat keeps its configuration, admission and dispatch authority.",
-      "scope": "Consolidate wake metadata, workspace fields and command directory selection for the pi-local adapter.",
-      "compatibility_boundary": "Preserve wake aliases, whitespace, linked issue ordering, Pi's advertised working directory, Codex managed home, Claude and Codex service fields, and caller-specific environment overlays.",
-      "retirement_criterion": "Remove the Node setup when the native execution path covers these local provider configurations and their child process environment contracts.",
+      "path": "server/src/services/chats.ts",
+      "base_sha256": "61be982db17c50a346e0e59c7a73141a6b026597d7805a12e44575f14e208bf0",
+      "head_sha256": "612b6caa4dc8b01467a34b1a81f5fba8327f7b25f8eef72225b541ba841c8897",
+      "rust_authority": "The existing legacy Chat routes continue to use chatSteerMessageService. Rust owns native Chat. Removing obsolete Node methods does not transfer authority.",
+      "scope": "Remove the unused Steer start, continuation, and fallback methods from chatService.",
+      "compatibility_boundary": "Keep the registered HTTP route, its live PostgreSQL transactions, organization checks, provider claims, retries and message materialization unchanged.",
+      "retirement_criterion": "Remove the remaining Node compatibility service when Rust covers the supported legacy queue operations and their recovery behavior.",
       "change_kind": "modified_node_compatibility",
       "node_role": "compatibility_adapter",
       "reviewer": "agent /root/fourth_review",
@@ -57626,6 +57665,20 @@
       "head_sha256": "a503257080c187615b63980e5ccef544d51b8350ba2e93e876fdcfd80e807602",
       "rust_authority": "Local provider process setup stays in the existing TypeScript adapters. Rust native Chat keeps its configuration, admission and dispatch authority.",
       "scope": "Consolidate wake metadata, workspace fields and command directory selection for the codex-local adapter.",
+      "compatibility_boundary": "Preserve wake aliases, whitespace, linked issue ordering, Pi's advertised working directory, Codex managed home, Claude and Codex service fields, and caller-specific environment overlays.",
+      "retirement_criterion": "Remove the Node setup when the native execution path covers these local provider configurations and their child process environment contracts.",
+      "change_kind": "modified_node_compatibility",
+      "node_role": "compatibility_adapter",
+      "reviewer": "agent /root/fourth_review",
+      "review_reference": "doc/plans/2026-12-11-runtime-source-reduction.md#fourth-batch-stage-review",
+      "review_status": "reviewed"
+    },
+    {
+      "path": "packages/agent-runtimes/pi-local/src/server/execute.ts",
+      "base_sha256": "e02253afbac85b4b938583a9b28c42cf437871e88bcc45c554194c215cd63def",
+      "head_sha256": "ae8f0bc7796354760edf29b13e052b142aabda1f005098c07b9996f346d5dbf1",
+      "rust_authority": "Local provider process setup stays in the existing TypeScript adapters. Rust native Chat keeps its configuration, admission and dispatch authority.",
+      "scope": "Consolidate wake metadata, workspace fields and command directory selection for the pi-local adapter.",
       "compatibility_boundary": "Preserve wake aliases, whitespace, linked issue ordering, Pi's advertised working directory, Codex managed home, Claude and Codex service fields, and caller-specific environment overlays.",
       "retirement_criterion": "Remove the Node setup when the native execution path covers these local provider configurations and their child process environment contracts.",
       "change_kind": "modified_node_compatibility",
@@ -57649,27 +57702,13 @@
       "review_status": "reviewed"
     },
     {
-      "path": "server/src/services/chats.ts",
-      "base_sha256": "61be982db17c50a346e0e59c7a73141a6b026597d7805a12e44575f14e208bf0",
-      "head_sha256": "612b6caa4dc8b01467a34b1a81f5fba8327f7b25f8eef72225b541ba841c8897",
-      "rust_authority": "The existing legacy Chat routes continue to use chatSteerMessageService. Rust owns native Chat. Removing obsolete Node methods does not transfer authority.",
-      "scope": "Remove the unused Steer start, continuation, and fallback methods from chatService.",
-      "compatibility_boundary": "Keep the registered HTTP route, its live PostgreSQL transactions, organization checks, provider claims, retries and message materialization unchanged.",
-      "retirement_criterion": "Remove the remaining Node compatibility service when Rust covers the supported legacy queue operations and their recovery behavior.",
-      "change_kind": "modified_node_compatibility",
-      "node_role": "compatibility_adapter",
-      "reviewer": "agent /root/fourth_review",
-      "review_reference": "doc/plans/2026-12-11-runtime-source-reduction.md#fourth-batch-stage-review",
-      "review_status": "reviewed"
-    },
-    {
-      "path": "server/src/services/calendar.ts",
-      "base_sha256": "bdb1bbe33528bcad79b3d1c0779c3b8d5c61f40b9d73800d8d54fc185a337b3d",
-      "head_sha256": "63b03e6d387b418cf74c588c1411d64a05a05c7e346a935e5aa81cdbbfc5db06",
-      "rust_authority": "Rust already owns Calendar source and event operations in both ingress modes. Node continues to handle the Google integration.",
-      "scope": "Remove the unused Calendar CRUD methods and read projections from the Node service.",
-      "compatibility_boundary": "Retain Google OAuth, synchronization, credential redaction and organization checks. The existing Calendar route still fails closed without its Rust backend.",
-      "retirement_criterion": "Retire the Google compatibility service only when synchronization and credential handling have a verified replacement.",
+      "path": "server/src/services/costs.ts",
+      "base_sha256": "dcbdf5706b8b72a8305fccfca691e975cbb57fa3a8fd498f61149b83b87c59bb",
+      "head_sha256": "ffbef4a914b00c3d24eaf0b6b894d475e672fee77bdd96d13421c318e515f904",
+      "rust_authority": "Rust already serves Cost reads in both ingress modes. Node still records costs and enforces budgets.",
+      "scope": "Remove unused Node summaries, breakdowns, trends and window projections.",
+      "compatibility_boundary": "Preserve write idempotency, project attribution, monthly rollups, budget evaluation and exact public read responses.",
+      "retirement_criterion": "Retire the remaining Node service when the Rust owner covers cost writes, reconciliation and budget enforcement.",
       "change_kind": "modified_node_compatibility",
       "node_role": "compatibility_adapter",
       "reviewer": "agent /root/fifth_review",
@@ -57691,13 +57730,13 @@
       "review_status": "reviewed"
     },
     {
-      "path": "server/src/services/costs.ts",
-      "base_sha256": "dcbdf5706b8b72a8305fccfca691e975cbb57fa3a8fd498f61149b83b87c59bb",
-      "head_sha256": "ffbef4a914b00c3d24eaf0b6b894d475e672fee77bdd96d13421c318e515f904",
-      "rust_authority": "Rust already serves Cost reads in both ingress modes. Node still records costs and enforces budgets.",
-      "scope": "Remove unused Node summaries, breakdowns, trends and window projections.",
-      "compatibility_boundary": "Preserve write idempotency, project attribution, monthly rollups, budget evaluation and exact public read responses.",
-      "retirement_criterion": "Retire the remaining Node service when the Rust owner covers cost writes, reconciliation and budget enforcement.",
+      "path": "server/src/services/calendar.ts",
+      "base_sha256": "bdb1bbe33528bcad79b3d1c0779c3b8d5c61f40b9d73800d8d54fc185a337b3d",
+      "head_sha256": "63b03e6d387b418cf74c588c1411d64a05a05c7e346a935e5aa81cdbbfc5db06",
+      "rust_authority": "Rust already owns Calendar source and event operations in both ingress modes. Node continues to handle the Google integration.",
+      "scope": "Remove the unused Calendar CRUD methods and read projections from the Node service.",
+      "compatibility_boundary": "Retain Google OAuth, synchronization, credential redaction and organization checks. The existing Calendar route still fails closed without its Rust backend.",
+      "retirement_criterion": "Retire the Google compatibility service only when synchronization and credential handling have a verified replacement.",
       "change_kind": "modified_node_compatibility",
       "node_role": "compatibility_adapter",
       "reviewer": "agent /root/fifth_review",

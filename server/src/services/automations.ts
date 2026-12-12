@@ -1787,26 +1787,6 @@ export function automationService(db: Db, deps: AutomationServiceDeps = {}) {
       return updated ? toAutomation(updated) : null;
     },
 
-    delete: async (id: string): Promise<Automation | null> => {
-      const existing = await getAutomationById(id);
-      if (!existing) return null;
-
-      const secretRows = await db
-        .select({ secretId: automationTriggers.secretId })
-        .from(automationTriggers)
-        .where(and(eq(automationTriggers.automationId, id), isNotNull(automationTriggers.secretId)));
-      const secretIds = [...new Set(secretRows.map((row) => row.secretId).filter((secretId): secretId is string => Boolean(secretId)))];
-
-      await db.transaction(async (tx) => {
-        if (secretIds.length > 0) {
-          await tx.delete(organizationSecrets).where(inArray(organizationSecrets.id, secretIds));
-        }
-        await tx.delete(automations).where(eq(automations.id, id));
-      });
-
-      return toAutomation(existing);
-    },
-
     createTrigger: async (
       automationId: string,
       input: CreateAutomationTrigger,
