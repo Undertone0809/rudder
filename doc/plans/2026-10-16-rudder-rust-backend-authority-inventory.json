@@ -5845,7 +5845,7 @@
     },
     {
       "path": "server/src/services/cron.ts",
-      "sha256": "0ec50088227554bbd0a1ef2ffafc80de4aa686df7294b0f468cd2d1c2ae1b0f8",
+      "sha256": "cfea4d9cf116b99b7e9425d08381653b150dd8462cfc297849b827f28ec7f3a0",
       "families": [
         "server_lifecycle_and_workers"
       ]
@@ -6952,7 +6952,7 @@
     },
     {
       "path": "server/src/services/rust-public-ingress-config.ts",
-      "sha256": "76d6447a6adbc981288fc33b8bd0e445da6f9a94334f1b173eebde80f7ee6f29",
+      "sha256": "901bb3f0219827c85ad097de842a4d2e83ea28a5786864fd665a859b95369d9e",
       "families": [
         "server_lifecycle_and_workers"
       ]
@@ -58394,15 +58394,15 @@
     },
     {
       "path": "server/src/services/rust-public-ingress-config.ts",
-      "base_sha256": "d2f690d4d841826b233978c373ea22a6adb083906df81a478a426ba5096d8167",
-      "head_sha256": "76d6447a6adbc981288fc33b8bd0e445da6f9a94334f1b173eebde80f7ee6f29",
+      "base_sha256": "547d19de7dce0fe19319ef2a16d361f83d63d1abb11348e5f35fdd444c1a8b90",
+      "head_sha256": "901bb3f0219827c85ad097de842a4d2e83ea28a5786864fd665a859b95369d9e",
       "change_kind": "modified_node_compatibility",
       "node_role": "compatibility_adapter",
       "rust_authority": "native/crates/server-foundation/src/public_ingress/{agent_execution,desktop,live_events,managed_mcp}.rs; agent_run_worker; agent_run_context; native_chat_startup; native/crates/d1-persistence/src/agent_execution",
       "compatibility_boundary": "Preserve the shared Foundation resolution helper, managed readiness UUID and narrow Native Chat inheritance. Forward origin, installed roots and raw runtime environment under the existing native execution authority guards. Rust filters the forwarded facts and owns policy.",
       "retirement_criterion": "Remove this adapter after the Rust launcher owns startup and the remaining Node execution, runtime-fact forwarding, and off-mode compatibility are retired.",
-      "reviewer": "/root/stack_policy_review",
-      "review_reference": "PR #398 independent composition stage accept on 385acccd2ca1b2199385a39cd1ce92518bb4c87e, source review receipt SHA-256 ca27bd4f93e83ee34729bee19b6714ed4c2d0e7633d41a4c76e2992b73377339.",
+      "reviewer": "/root/execution_merge_review",
+      "review_reference": "PR #398 stage review against 7c795787e23025976e7bfef319a1736f5dc1babe. Only a comment changed from 052c0b4b4. Equivalent executable JavaScript SHA-256 5ff64b5bb85e814ad57bf7d125bcc5dea92d021403fb38cbba0845efbf662caf.",
       "review_status": "reviewed"
     },
     {

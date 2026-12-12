@@ -22,7 +22,6 @@ function candidateBinaryPaths(configured: string | undefined, moduleUrl: string)
   if (target) {
     candidates.push(join(serverPackageRoot, "resources", "native", target, binaryName));
   }
-  // Only source modules can fall back to repository build outputs.
   if (isSourceRuntime) {
     candidates.push(
       join(repositoryRoot, "native", "target", "debug", binaryName),
