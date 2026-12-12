@@ -1,0 +1,20 @@
+[package]
+name = "rudder-product-analytics-collector"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls"] }
+rudder-product-analytics-collector-core = { path = "../../crates/product-analytics-collector-core" }
+serde_json = "1.0"
+time = { version = "0.3", features = ["formatting", "parsing"] }
+tokio = { version = "1.47", features = ["macros", "rt-multi-thread", "signal"] }
+tracing-subscriber = { version = "0.3", features = ["env-filter", "json"] }
+
+[dev-dependencies]
+base64 = "0.22"
+ring = "0.17"
+sha2 = "0.10"
+sqlx = { version = "0.8", default-features = false, features = ["postgres", "runtime-tokio-rustls"] }
+tempfile = "3"

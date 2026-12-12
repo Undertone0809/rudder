@@ -1,3 +1,9 @@
+x-collector-image: &collector-image
+  image: ${COMPOSE_PROJECT_NAME:-rudder-product-analytics}-collector:local
+  build:
+    context: ../..
+    dockerfile: deploy/product-analytics/Dockerfile
+
 services:
   telemetry-db:
     image: postgres:16-alpine
@@ -18,36 +24,32 @@ services:
       - telemetry-db:/var/lib/postgresql/data
       - ./init-roles.sh:/docker-entrypoint-initdb.d/10-product-analytics-roles.sh:ro
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U $$POSTGRES_USER -d $$POSTGRES_DB"]
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U $$POSTGRES_USER -d $$POSTGRES_DB"]
       interval: 5s
       timeout: 5s
       retries: 12
 
   telemetry-migrate:
-    build:
-      context: ../..
-      dockerfile: docker/Dockerfile
+    <<: *collector-image
     restart: "no"
     depends_on:
       telemetry-db:
         condition: service_healthy
     environment:
-      DATABASE_URL: postgres://${TELEMETRY_MIGRATION_USER:?TELEMETRY_MIGRATION_USER is required}:${TELEMETRY_MIGRATION_PASSWORD:?TELEMETRY_MIGRATION_PASSWORD is required}@telemetry-db:5432/${TELEMETRY_POSTGRES_DB:-rudder_analytics}
+      RUDDER_TELEMETRY_COLLECTOR_MIGRATION_ROLE: ${TELEMETRY_MIGRATION_USER:?TELEMETRY_MIGRATION_USER is required}
+      RUDDER_TELEMETRY_COLLECTOR_MIGRATION_DATABASE_URL: postgres://${TELEMETRY_MIGRATION_USER:?TELEMETRY_MIGRATION_USER is required}:${TELEMETRY_MIGRATION_PASSWORD:?TELEMETRY_MIGRATION_PASSWORD is required}@telemetry-db:5432/${TELEMETRY_POSTGRES_DB:-rudder_analytics}
       TELEMETRY_COLLECTOR_USER: ${TELEMETRY_COLLECTOR_USER:?TELEMETRY_COLLECTOR_USER is required}
       TELEMETRY_ROLLUP_USER: ${TELEMETRY_ROLLUP_USER:?TELEMETRY_ROLLUP_USER is required}
       TELEMETRY_READER_USER: ${TELEMETRY_READER_USER:?TELEMETRY_READER_USER is required}
-    command: ["node", "scripts/product-analytics-migrate.mjs"]
+    command: ["--migrate"]
 
   telemetry-collector:
-    build:
-      context: ../..
-      dockerfile: docker/Dockerfile
+    <<: *collector-image
     restart: unless-stopped
     depends_on:
       telemetry-migrate:
         condition: service_completed_successfully
     environment:
-      NODE_ENV: production
       RUDDER_TELEMETRY_COLLECTOR_HOST: 0.0.0.0
       RUDDER_TELEMETRY_COLLECTOR_PORT: 4318
       RUDDER_TELEMETRY_COLLECTOR_SCHEMA: rudder_analytics
@@ -70,7 +72,6 @@ services:
       RUDDER_TELEMETRY_COLLECTOR_ROLLUP_INTERVAL_MS: ${TELEMETRY_ROLLUP_INTERVAL_MS:-900000}
     ports:
       - "127.0.0.1:${TELEMETRY_COLLECTOR_PORT:-4318}:4318"
-    command: ["node", "server/dist/product-analytics-collector-server.js"]
 
 volumes:
   telemetry-db:
