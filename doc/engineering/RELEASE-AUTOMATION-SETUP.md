@@ -71,9 +71,7 @@ For each package:
 2. go to the package settings / publishing access area
 3. add a trusted publisher for the GitHub repository `Undertone0809/rudder`
 
-### 2.2. Add one trusted publisher entry per package
-
-npm currently allows one trusted publisher configuration per package.
+### 2.2. Configure trusted publishers for each package
 
 Configure:
 
@@ -86,11 +84,13 @@ Repository:
 
 Environment name:
 
-- leave the npm trusted-publisher environment field blank
+- use `npm-canary` for the automatic canary publisher and enable direct
+  `npm publish`
+- configure `npm-stable` separately when setting up stable Trusted Publishing
 
 Why:
 
-- the single `release.yml` workflow handles both canary and stable publishing
+- the single `release.yml` workflow handles both channels in separate jobs
 - GitHub environments `npm-canary` and `npm-stable` still isolate publishing
   credentials and restrict deployments to their configured branches
 - npm asks for only the workflow filename, not `.github/workflows/release.yml`
@@ -100,7 +100,7 @@ Why:
 After the workflows are live:
 
 1. run a canary publish
-2. confirm npm publish succeeds without any `NPM_TOKEN`
+2. confirm canary npm publish succeeds through OIDC
 3. run a stable dry-run
 4. run one real stable publish
 5. confirm the default Release workflow attaches portable assets to GitHub and
@@ -108,7 +108,9 @@ After the workflows are live:
    an explicitly enabled `mirror_cos: true` release mirrors them to Tencent COS
    and publishes the checksum marker only after the mirror succeeds
 
-Only after that should you remove old token-based access.
+Remove old token-based access for a channel after its trusted publisher has
+passed a real publish. Canary publication uses OIDC. The pre-stable bootstrap
+dist-tag promotion can still require token access.
 
 ### 2.4. Desktop portable assets and optional COS mirror
 
@@ -139,10 +141,12 @@ fall back to downloading the asset for the same byte-level check, so a slow
 GitHub asset network cannot make the normal path spend the entire mirror timeout
 re-downloading binaries.
 
-Temporary fallback:
+Temporary token fallback for stable publication or pre-stable bootstrap:
 
-- If trusted publishing is not configured yet, add an environment secret named
-  `NPM_TOKEN` to both `npm-canary` and `npm-stable`.
+- Automatic canary publication requires Trusted Publishing. The separate
+  pre-stable dist-tag promotion can use `NPM_TOKEN` in `npm-canary`.
+- A stable publish can use `NPM_TOKEN` in `npm-stable` until its OIDC connection
+  is configured.
 - Use a granular npm automation token with publish access to the `@rudderhq`
   packages.
 - Remove the token once trusted publishing has been verified.
@@ -293,7 +297,7 @@ Never disable protection or add a release bypass to resolve a failing check.
 
 The release agent merges reviewed preparation PRs under the existing release
 authority, then requires exact-source `main` Test before publishing. The
-generated `[skip canary]` version commit is proposed on
+generated version commit is proposed on
 `codex/release-vX.Y.Z`; retries reuse its PR without force-pushing. The workflow
 reports the PR as pending integration, includes the next version's generated
 migration compatibility declaration, and dispatches Test for its immutable SHA.
