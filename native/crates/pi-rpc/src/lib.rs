@@ -6,7 +6,6 @@
 mod receipts;
 mod rpc;
 mod session;
-mod strict_json;
 
 pub use receipts::{PiCleanupReceipt, PiTurnReceipt, PiTurnStatus};
 pub use rpc::{

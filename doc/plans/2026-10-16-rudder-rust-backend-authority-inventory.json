@@ -7012,7 +7012,7 @@
     },
     {
       "path": "server/src/services/workspace-backup-v2.ts",
-      "sha256": "342d12134309b3e7bd54651a9e1c619cb8dbf90abbc8f4f6473cd287cb6b5d46",
+      "sha256": "7a558a2163f57cf34188e6254f35c4040cb44ea83ad05c829072cacd63a035a2",
       "families": [
         "server_lifecycle_and_workers"
       ]
@@ -58426,6 +58426,20 @@
       "retirement_criterion": "Retire this adapter lookup when the Node compatibility bridge no longer launches Server Foundation.",
       "reviewer": "/root/comment_policy_review",
       "review_reference": "Independent final handoff accept for source commit d927ade0a9d9304b09b560fb3d57b0f3df667668 against 5166ff5df, verifying identical comment-free TypeScript emit.",
+      "review_status": "reviewed"
+    },
+    {
+      "path": "server/src/services/workspace-backup-v2.ts",
+      "change_kind": "modified_node_compatibility",
+      "node_role": "compatibility_adapter",
+      "base_sha256": "342d12134309b3e7bd54651a9e1c619cb8dbf90abbc8f4f6473cd287cb6b5d46",
+      "head_sha256": "7a558a2163f57cf34188e6254f35c4040cb44ea83ad05c829072cacd63a035a2",
+      "rust_authority": "rudder-process-host archive and native/crates/archive-core for native v2 archive creation",
+      "scope": "Removes the buffered ZIP writer and inspector used only by tests. No runtime owner, caller, or fallback changes.",
+      "compatibility_boundary": "The existing file-backed Node comparator, allowed fallback and independent archive verification remain. Native mode continues to use the existing Rust archive operator.",
+      "retirement_criterion": "Retire the Node v2 archive path after Rust owns file archive creation, bounded verification and restore in all supported modes and preserves the existing archive, recovery and failure contracts.",
+      "reviewer": "agent /root/scope_review",
+      "review_reference": "doc/plans/2026-12-11-runtime-source-reduction.md#first-batch-stage-review",
       "review_status": "reviewed"
     }
   ],
