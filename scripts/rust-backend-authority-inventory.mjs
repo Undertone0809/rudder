@@ -62,6 +62,8 @@ const TRUSTED_TRANSPORT_ADMISSIONS = Object.freeze({
       "cb9d064e907a700ef30a90f786042876d0122be5c460015b6b62f0df4e2f2db1",
       "5fe3bdda7c8e7b7c09b9d5bda617224d086bd94b15be30163a01ac146c75bcd0",
       "b3580b2c76654def69d268dd8037ed04179cd4cba39b264e4e72fd72bac0de05",
+      // Cold-start option for Rust workspace-service recovery.
+      "fb7fc334c111f5ed5406560b69e1e4b7466079ee137b00a75259112e632bd6d6",
     ].map((source_sha256) => Object.freeze({
       source_sha256,
       additional_mounts: Object.freeze([
