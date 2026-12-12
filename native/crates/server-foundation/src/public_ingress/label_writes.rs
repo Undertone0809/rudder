@@ -1,9 +1,131 @@
-//! Public label mutations, including Agent keys and transactional native auth.
+//! Label mutations through public ingress and the signed legacy transport.
 use super::*;
 use crate::native_session_auth::NativeIngressIdentity;
 use futures_util::StreamExt;
 use rudder_d1_persistence::label_writes::{self as domain, Operation};
 use serde_json::{Value, json};
+
+pub(crate) const PRIVATE_PATH: &str = "/internal/label-writes";
+const PRIVATE_SCOPE: &str = "label-writes";
+const PRIVATE_ACTION: &str = "label.write";
+// Express allows 10 MiB of public JSON, which may expand on serialization.
+pub(crate) const PRIVATE_BODY_LIMIT: usize = 80 * 1024 * 1024;
+const UNAVAILABLE: &str = "Rust labels are unavailable";
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct PrivateWrite {
+    operation: Operation,
+    reference: String,
+    #[serde(default, deserialize_with = "present_body")]
+    body: Option<Value>,
+    credential: Credential,
+    run_id: Option<String>,
+}
+
+fn present_body<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<Value>, D::Error> {
+    Value::deserialize(deserializer).map(Some)
+}
+
+#[derive(Deserialize)]
+#[serde(
+    tag = "kind",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase",
+    deny_unknown_fields
+)]
+enum Credential {
+    BearerKey {
+        token_hash: String,
+    },
+    Session,
+    LocalImplicit,
+    AgentJwt {
+        org_id: String,
+        adapter_type: String,
+        expires_at: f64,
+    },
+}
+
+pub(crate) async fn private_write(
+    state: web::Data<AppState>,
+    request: HttpRequest,
+    body: web::Bytes,
+) -> HttpResponse {
+    let envelope =
+        match state.verify_actor_envelope(&request, PRIVATE_SCOPE, PRIVATE_ACTION, None, &body) {
+            Ok(envelope) => envelope,
+            Err(ActorEnvelopeVerificationError::Invalid) => return response(401, "Unauthorized"),
+            Err(ActorEnvelopeVerificationError::Unconfigured) => return response(503, UNAVAILABLE),
+        };
+    let Ok(input) = serde_json::from_slice::<PrivateWrite>(&body) else {
+        return response(400, "Invalid Label write request");
+    };
+    if let Err(error) = domain::validate_public(input.body.as_ref(), input.operation) {
+        return domain_error(error);
+    }
+
+    let actor = envelope.actor();
+    let session_id = envelope.session_id();
+    let jwt_identity;
+    let authorizer = match &input.credential {
+        Credential::BearerKey { token_hash }
+            if token_hash.len() == 64
+                && token_hash.bytes().all(|byte| byte.is_ascii_hexdigit()) =>
+        {
+            MemberDirectoryNativeAuth::Bearer {
+                actor,
+                session_id,
+                token_hash,
+            }
+        }
+        Credential::Session if actor.kind == "user" => MemberDirectoryNativeAuth::SignedSession {
+            user_id: &actor.id,
+            session_id,
+        },
+        Credential::LocalImplicit
+            if actor.kind == "user"
+                && actor.id == "local-board"
+                && session_id == "local-implicit" =>
+        {
+            MemberDirectoryNativeAuth::LocalImplicit
+        }
+        Credential::AgentJwt {
+            org_id,
+            adapter_type,
+            expires_at,
+        } if actor.kind == "agent" && session_id == format!("agent-jwt:{}", actor.id) => {
+            let Some(run_id) = input.run_id.as_ref() else {
+                return response(401, "Unauthorized");
+            };
+            jwt_identity = NativeAgentJwtIdentity {
+                agent_id: actor.id.clone(),
+                org_id: org_id.clone(),
+                adapter_type: adapter_type.clone(),
+                run_id: run_id.clone(),
+                expires_at: *expires_at,
+                token_id: None,
+            };
+            MemberDirectoryNativeAuth::AgentJwt {
+                identity: &jwt_identity,
+            }
+        }
+        _ => return response(401, "Unauthorized"),
+    };
+
+    execute(
+        &state,
+        input.operation,
+        &input.reference,
+        input.body.as_ref(),
+        actor,
+        input.run_id,
+        &authorizer,
+    )
+    .await
+}
 
 struct Endpoint {
     operation: Operation,
@@ -102,7 +224,7 @@ pub(super) async fn handle(
             .json_error(StatusCode::BAD_REQUEST, "invalid_forwarding_identity");
     }
     if state.config.identity_auth.is_none() {
-        return response(503, "Rust labels are unavailable");
+        return response(503, UNAVAILABLE);
     }
     let identity = match resolve_public_http_identity(&state, &request).await {
         Ok(identity) => identity,
@@ -135,13 +257,39 @@ pub(super) async fn handle(
                 .json_error(StatusCode::SERVICE_UNAVAILABLE, "request_queue_full");
         }
     };
-    let DatabaseState::Configured(pool) = &state.foundation.database else {
-        return response(503, "Rust labels are unavailable");
+    let run_id = match &identity {
+        NativeIngressIdentity::AgentJwt(identity) => Some(identity.run_id.clone()),
+        NativeIngressIdentity::AgentKey { .. } => agent_run_id_header(&request),
+        _ => None,
     };
-    let org = if endpoint.operation == Operation::Create {
-        reference.clone()
+    execute(
+        &state.foundation,
+        endpoint.operation,
+        &reference,
+        input.as_ref(),
+        &actor,
+        run_id,
+        &authorizer,
+    )
+    .await
+}
+
+async fn execute(
+    state: &AppState,
+    operation: Operation,
+    reference: &str,
+    body: Option<&Value>,
+    actor: &ActorIdentity,
+    run_id: Option<String>,
+    authorizer: &MemberDirectoryNativeAuth<'_>,
+) -> HttpResponse {
+    let DatabaseState::Configured(pool) = &state.database else {
+        return response(503, UNAVAILABLE);
+    };
+    let org = if operation == Operation::Create {
+        reference.to_owned()
     } else {
-        match domain::organization_for_label(pool, &reference).await {
+        match domain::organization_for_label(pool, reference).await {
             Ok(Some(org)) => org,
             Ok(None) => return response(404, "Label not found"),
             Err(error) => return domain_error(error),
@@ -154,19 +302,15 @@ pub(super) async fn handle(
             "user"
         },
         actor_id: actor.id.clone(),
-        run_id: match &identity {
-            NativeIngressIdentity::AgentJwt(identity) => Some(identity.run_id.clone()),
-            NativeIngressIdentity::AgentKey { .. } => agent_run_id_header(&request),
-            _ => None,
-        },
+        run_id,
     };
     let write = domain::Write {
         org_id: &org,
-        label_id: (endpoint.operation != Operation::Create).then_some(reference.as_str()),
-        operation: endpoint.operation,
-        body: input.as_ref(),
+        label_id: (operation != Operation::Create).then_some(reference),
+        operation,
+        body,
         audit: &audit,
-        authorizer: &authorizer,
+        authorizer,
     };
     match domain::execute(pool, write).await {
         Ok((status, value)) => HttpResponse::build(
@@ -198,6 +342,75 @@ mod http_tests;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[actix_web::test]
+    async fn private_writes_authenticate_the_command_before_validation_or_execution() {
+        let key = SigningKey::new(b"synthetic-label-write-test-signing-key").unwrap();
+        let state = web::Data::new(
+            AppState::new(ServerConfig {
+                actor_envelope_key: Some(key.clone()),
+                ..ServerConfig::default()
+            })
+            .unwrap(),
+        );
+        let signed = |body: &[u8], nonce: &str| {
+            let now = unix_time_seconds();
+            let envelope = ActorEnvelope::new(
+                ActorIdentity::new("user", "local-board").unwrap(),
+                PRIVATE_SCOPE,
+                "local-implicit",
+                1,
+                ACTOR_ENVELOPE_AUDIENCE,
+                "POST",
+                PRIVATE_PATH,
+                PRIVATE_ACTION,
+                body,
+                "label-test-request",
+                nonce,
+                now,
+                now + 60,
+            )
+            .unwrap()
+            .sign_with_key(&key)
+            .unwrap();
+            actix_web::test::TestRequest::post()
+                .uri(PRIVATE_PATH)
+                .insert_header((
+                    ACTOR_ENVELOPE_HEADER,
+                    serde_json::to_string(&envelope).unwrap(),
+                ))
+                .insert_header((ACTOR_ENVELOPE_REQUEST_ID_HEADER, "label-test-request"))
+                .to_http_request()
+        };
+        let invalid = web::Bytes::from_static(
+            br#"{"operation":"create","reference":"o","body":null,"credential":{"kind":"localImplicit"}}"#,
+        );
+        let valid = web::Bytes::from_static(
+            br##"{"operation":"create","reference":"o","body":{"name":"Roadmap","color":"#ABCDEF"},"credential":{"kind":"localImplicit"}}"##,
+        );
+        assert_eq!(
+            private_write(state.clone(), signed(&valid, "tampered"), invalid.clone())
+                .await
+                .status(),
+            StatusCode::UNAUTHORIZED
+        );
+        let result =
+            private_write(state.clone(), signed(&invalid, "invalid"), invalid.clone()).await;
+        assert_eq!(result.status(), StatusCode::BAD_REQUEST);
+        let body = actix_web::body::to_bytes(result.into_body()).await.unwrap();
+        let body: Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(body["error"], "Validation error");
+        assert_eq!(body["details"][0]["received"], "null");
+        for status in [StatusCode::SERVICE_UNAVAILABLE, StatusCode::UNAUTHORIZED] {
+            assert_eq!(
+                private_write(state.clone(), signed(&valid, "replayed"), valid.clone())
+                    .await
+                    .status(),
+                status
+            );
+        }
+    }
+
     #[test]
     fn reserves_three_writes_and_keeps_other_issue_and_read_routes_separate() {
         for (path, method) in [

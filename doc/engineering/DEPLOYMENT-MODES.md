@@ -79,6 +79,12 @@ and Host authorization. `local_trusted` remains loopback-only, including when
 public URL and the configured authentication issuer. The private Node listener
 binds to `127.0.0.1` on a separate, unpublished port.
 
+Label creation, edits, and deletion use Rust in either ingress mode. If you
+set `RUDDER_SERVER_FOUNDATION_PATH`, use the Foundation executable from the
+same Server release. In `off` mode, an older executable that lacks the
+`label_writes` capability returns HTTP 503 for these three writes. Use the
+matching executable to restore Label writes.
+
 The HTTP listener derives client IP and protocol from the actual socket and
 ignores client-supplied forwarding assertions by default, including loopback
 clients. When a reverse proxy terminates TLS, explicitly configure
