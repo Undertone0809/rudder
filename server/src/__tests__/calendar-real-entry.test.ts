@@ -16,15 +16,14 @@ import type { Server } from "node:http";
 import net from "node:net";
 import os from "node:os";
 import path from "node:path";
-import { fileURLToPath } from "node:url";
 import request from "supertest";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { actorMiddleware } from "../middleware/auth.js";
 import { errorHandler } from "../middleware/error-handler.js";
 import { calendarRoutes } from "../routes/calendar.js";
-import { calendarService } from "../services/calendar.js";
 import { createRustFoundationBridge, type RustFoundationBridge } from "../services/rust-foundation-bridge.js";
 import { calendarBoundaryCases } from "./helpers/calendar-request-boundary.js";
+import { foundationTestBinary } from "./helpers/foundation-test-binary.js";
 
 type EmbeddedPostgresInstance = { initialise(): Promise<void>; start(): Promise<void>; stop(): Promise<void> };
 type EmbeddedPostgresCtor = new (opts: {
@@ -95,19 +94,7 @@ describe("Calendar public source and event operations through real Rust and Post
   }
 
   beforeAll(async () => {
-    const repo = fileURLToPath(new URL("../../../", import.meta.url));
-    const targetDir = path.resolve(repo, process.env.CARGO_TARGET_DIR ?? "native/target");
-    const binaryName = process.platform === "win32" ? "rudder-server-foundation.exe" : "rudder-server-foundation";
-    const explicit = process.env.RUDDER_SERVER_FOUNDATION_PATH?.trim();
-    const candidates = explicit ? [path.resolve(repo, explicit)] : [
-      path.join(targetDir, "debug", binaryName), path.join(targetDir, "release", binaryName),
-    ];
-    const binary = candidates.find((candidate) => {
-      try { fs.accessSync(candidate, process.platform === "win32" ? fs.constants.F_OK : fs.constants.X_OK); return fs.statSync(candidate).isFile(); }
-      catch { return false; }
-    }) ?? candidates[0]!;
-    fs.accessSync(binary, process.platform === "win32" ? fs.constants.F_OK : fs.constants.X_OK);
-
+    const binary = foundationTestBinary();
     dataDir = fs.mkdtempSync(path.join(os.tmpdir(), "rudder-calendar-public-http-"));
     const dbPort = await port();
     const EmbeddedPostgres = (await import("embedded-postgres")).default as EmbeddedPostgresCtor;
@@ -179,7 +166,7 @@ describe("Calendar public source and event operations through real Rust and Post
     await db.insert(goals).values({ id: foreignGoalId, orgId: foreignOrgId, title: "Foreign goal" });
 
     beforeMutations = await snapshot();
-    fixtureBinary = path.join(dataDir, binaryName);
+    fixtureBinary = path.join(dataDir, process.platform === "win32" ? "foundation.exe" : "foundation");
     fs.copyFileSync(binary, fixtureBinary, fs.constants.COPYFILE_FICLONE);
     bridge = createRustFoundationBridge({
       databaseUrl, binaryPath: fixtureBinary, mode: "off", organizationBrandingMode: "off", projectGoalSetMode: "off", requestTimeoutMs: 10_000,
@@ -330,12 +317,10 @@ describe("Calendar public source and event operations through real Rust and Post
       const input = { ...eventBase, [item.field]: item.value };
       const legacy = createCalendarEventSchema.safeParse(input);
       if (!legacy.success) throw new Error(`Zod unexpectedly rejected ${item.field}: ${legacy.error.message}`);
-      let legacyStatus = 201;
-      try { await calendarService(db).createEvent(boundaryOrgId, legacy.data, { userId: ownerId }); }
-      catch (error) { legacyStatus = Number((error as { status?: unknown }).status ?? 500); }
+      const before = await snapshot();
       const response = await request(server!).post(eventsUrl).set("authorization", `Bearer ${ownerToken}`).send(input);
-      expect(legacyStatus, `legacy ${item.field}`).toBe(item.status);
-      expect(response.status, `Rust ${item.field}: ${response.text}`).toBe(legacyStatus);
+      expect(response.status, `${item.field}: ${response.text}`).toBe(item.status);
+      expect(await snapshot()).toEqual(before);
     }
 
     beforeMutations = await snapshot();
@@ -377,6 +362,17 @@ describe("Calendar public source and event operations through real Rust and Post
     expect(await snapshot()).toEqual(beforeMutations);
   }, 30_000);
 
+  async function persistedManualEvent(eventId: string) {
+    const rows = await db.select().from(calendarEvents)
+      .where(sql`${calendarEvents.orgId} = ${orgId}::uuid AND ${calendarEvents.id} = ${eventId}::uuid`);
+    expect(rows).toHaveLength(1);
+    return wire({ ...rows[0], source: null, agent: null, issue: null, automation: null });
+  }
+
+  async function persistedSources() {
+    return db.select().from(calendarSources).where(sql`${calendarSources.orgId} = ${orgId}::uuid`);
+  }
+
   it("exercises source and event list/create/detail/update/delete over public Express HTTP", async () => {
     const sourcesUrl = `/api/orgs/${orgId}/calendar/sources`;
     const initialSources = await get(sourcesUrl);
@@ -394,7 +390,15 @@ describe("Calendar public source and event operations through real Rust and Post
     expect(sourceCreated.body.syncCursorJson).toMatchObject({ accessToken: "[redacted]", refreshToken: "[redacted]", syncToken: "cursor-safe" });
     expect(sourceCreated.text).not.toContain("access-secret");
     expect(sourceCreated.text).not.toContain("refresh-secret");
-    expect(sourceCreated.body).toEqual(wire((await calendarService(db).listSources(orgId))[0]));
+    const sources = await persistedSources();
+    expect(sources).toHaveLength(1);
+    expect(sources[0]?.syncCursorJson).toEqual({
+      accessToken: "access-secret", refreshToken: "refresh-secret", syncToken: "cursor-safe",
+    });
+    const redactedSource = wire({
+      ...sources[0], syncCursorJson: { accessToken: "[redacted]", refreshToken: "[redacted]", syncToken: "cursor-safe" },
+    });
+    expect(sourceCreated.body).toEqual(redactedSource);
     const staleRunAudit = await db.execute(sql`SELECT id::text,run_id::text FROM activity_log WHERE org_id=${orgId}::uuid AND action='calendar.source_created' AND entity_id=${sourceId}`);
     expect(staleRunAudit).toHaveLength(1);
     expect(staleRunAudit[0]?.run_id).toBeNull();
@@ -405,19 +409,21 @@ describe("Calendar public source and event operations through real Rust and Post
     expect(sourceList.status).toBe(200);
     expect(sourceList.body).toHaveLength(1);
     expect(sourceList.body[0]).toEqual(sourceCreated.body);
-    expect(sourceList.body).toEqual(wire(await calendarService(db).listSources(orgId)));
+    expect(sourceList.body).toEqual([redactedSource]);
     const sourceUpdated = await request(server!).patch(`${sourcesUrl}/${sourceId}`).set("authorization", `Bearer ${ownerToken}`).send({
       name: "Planning calendar", syncCursorJson: null,
     });
     expect(sourceUpdated.status, sourceUpdated.text).toBe(200);
     expect(sourceUpdated.body.name).toBe("Planning calendar");
     expect(sourceUpdated.body.syncCursorJson).toBeNull();
-    expect(sourceUpdated.body).toEqual(wire((await calendarService(db).listSources(orgId))[0]));
+    const updatedSources = await persistedSources();
+    expect(updatedSources).toHaveLength(1);
+    expect(sourceUpdated.body).toEqual(wire(updatedSources[0]));
     const sourceDeleted = await request(server!).delete(`${sourcesUrl}/${sourceId}`).set("authorization", `Bearer ${ownerToken}`);
     expect(sourceDeleted.status, sourceDeleted.text).toBe(200);
     expect(sourceDeleted.body).toEqual({ ok: true });
     expect((await get(sourcesUrl)).body).toEqual([]);
-    expect((await get(sourcesUrl)).body).toEqual(wire(await calendarService(db).listSources(orgId)));
+    expect(await persistedSources()).toEqual([]);
 
     const eventsUrl = `/api/orgs/${orgId}/calendar/events`;
     const eventCreated = await request(server!).post(eventsUrl).set("authorization", `Bearer ${ownerToken}`).send({
@@ -431,25 +437,28 @@ describe("Calendar public source and event operations through real Rust and Post
       orgId, sourceId: null, eventKind: "human_event", eventStatus: "planned", ownerType: "user",
       ownerUserId: null, title: "Planning session", sourceMode: "manual", createdByUserId: ownerId, updatedByUserId: ownerId,
     });
-    expect(eventCreated.body).toEqual(wire(await calendarService(db).getEvent(orgId, eventId)));
+    const createdEvent = await persistedManualEvent(eventId);
+    expect(eventCreated.body).toEqual(createdEvent);
+    expect(createdEvent).toMatchObject({ startAt, endAt, description: "Private but ordinary calendar content" });
     const detail = await get(`${eventsUrl}/${eventId}`);
     expect(detail.status, detail.text).toBe(200);
     expect(detail.body).toEqual(eventCreated.body);
-    expect(detail.body).toEqual(wire(await calendarService(db).getEvent(orgId, eventId)));
+    expect(detail.body).toEqual(createdEvent);
 
-    const eventFilters = { start: new Date("2030-07-01T00:00:00.000Z"), end: new Date("2030-07-02T00:00:00.000Z"), eventKinds: ["human_event"], statuses: ["planned"] };
     const list = await get(`${eventsUrl}?start=2030-07-01T00%3A00%3A00.000Z&end=2030-07-02T00%3A00%3A00.000Z&eventKinds=human_event&statuses=planned`);
     expect(list.status, list.text).toBe(200);
-    expect(list.body.events).toEqual(wire(await calendarService(db).listEvents(orgId, eventFilters)));
+    expect(list.body.events).toEqual([createdEvent]);
     const eventUpdated = await request(server!).patch(`${eventsUrl}/${eventId}`).set("authorization", `Bearer ${ownerToken}`).send({ title: "Updated planning session", description: null });
     expect(eventUpdated.status, eventUpdated.text).toBe(200);
     expect(eventUpdated.body).toMatchObject({ id: eventId, title: "Updated planning session", description: null, createdByUserId: ownerId, updatedByUserId: ownerId });
-    expect(eventUpdated.body).toEqual(wire(await calendarService(db).getEvent(orgId, eventId)));
+    const updatedEvent = await persistedManualEvent(eventId);
+    expect(eventUpdated.body).toEqual(updatedEvent);
     const updatedDetail = await get(`${eventsUrl}/${eventId}`);
     expect(updatedDetail.status).toBe(200);
     expect(updatedDetail.body).toEqual(eventUpdated.body);
     const updatedList = await get(`${eventsUrl}?start=2030-07-01T00%3A00%3A00.000Z&end=2030-07-02T00%3A00%3A00.000Z&eventKinds=human_event&statuses=planned`);
-    expect(updatedList.body.events).toEqual(wire(await calendarService(db).listEvents(orgId, eventFilters)));
+    expect(updatedList.status, updatedList.text).toBe(200);
+    expect(updatedList.body.events).toEqual([updatedEvent]);
 
     const eventDeleted = await request(server!).delete(`${eventsUrl}/${eventId}`).set("authorization", `Bearer ${ownerToken}`);
     expect(eventDeleted.status, eventDeleted.text).toBe(200);
@@ -493,8 +502,7 @@ describe("Calendar public source and event operations through real Rust and Post
     const shortJwtOutbox = await db.execute(sql`SELECT payload->'details'->>'title' AS title FROM organization_mutation_outbox WHERE activity_id=${shortJwtAudit[0]!.id}::uuid`);
     expect(shortJwtOutbox[0]?.title).toBe("***REDACTED***");
 
-    const sourceRows = await db.select().from(calendarSources).where(sql`${calendarSources.orgId} = ${orgId}::uuid`);
-    expect(sourceRows).toHaveLength(0);
+    expect(await persistedSources()).toHaveLength(0);
     const activities = await db.execute(sql`SELECT action,actor_id FROM activity_log WHERE org_id=${orgId}::uuid AND action LIKE 'calendar.%' ORDER BY action`);
     expect(activities.map((row) => [row.action, row.actor_id])).toEqual([
       ["calendar.event_created", ownerId], ["calendar.event_created", ownerId], ["calendar.event_created", ownerId], ["calendar.event_deleted", ownerId], ["calendar.event_updated", ownerId],
@@ -509,6 +517,30 @@ describe("Calendar public source and event operations through real Rust and Post
     ]);
     afterMutations = await snapshot();
   }, 30_000);
+
+  it("keeps Google configuration and sync validation on the authenticated integration routes", async () => {
+    const prefix = `/api/orgs/${boundaryOrgId}/calendar/google`;
+    vi.stubEnv("GOOGLE_CALENDAR_CLIENT_ID", "calendar-fixture");
+    vi.stubEnv("GOOGLE_CALENDAR_CLIENT_SECRET", "calendar-fixture-private");
+    try {
+      const before = await snapshot();
+      const config = await get(`${prefix}/config`);
+      expect(config.status, config.text).toBe(200);
+      expect(config.body).toMatchObject({
+        clientId: "calendar-fixture", clientSecretConfigured: true, managedByEnv: true,
+        redirectUri: expect.stringContaining(`${prefix}/callback`),
+      });
+      expect(config.text).not.toContain("calendar-fixture-private");
+      expect((await get(`${prefix}/config`, foreignToken)).status).toBe(403);
+      for (const [sourceId, status] of [[foreignSourceId, 404], [boundarySourceId, 422]] as const) {
+        const result = await request(server!).post(`${prefix}/sync`).set("authorization", `Bearer ${ownerToken}`).send({ sourceId });
+        expect(result.status, result.text).toBe(status);
+      }
+      expect(await snapshot()).toEqual(before);
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
 
   it("fails closed when the actual native binary is unavailable", async () => {
     await bridge!.close();
