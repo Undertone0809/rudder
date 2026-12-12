@@ -1,3 +1,4 @@
+import type { Db } from "@rudderhq/db";
 import express from "express";
 import request from "supertest";
 import { describe, expect, it, vi } from "vitest";
@@ -11,7 +12,6 @@ vi.mock("../services/index.js", () => {
 });
 
 import { approvalRoutes } from "../routes/approvals.js";
-import type { Db } from "@rudderhq/db";
 
 describe("native Approval authority boundary", () => {
   it("registers no Node reads, decisions, creations or comments behind the existing native identity guard", async () => {
