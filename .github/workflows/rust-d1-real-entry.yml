@@ -223,54 +223,23 @@ jobs:
             -- --exact --ignored --nocapture --test-threads=1 \
             2>&1 | tee -a "$RUNNER_TEMP/rust-d1-real-entry.log"
 
-      - name: Verify API-wide Rust Project reads against legacy data
+      - name: Verify Rust API reads, Automation deletion, and Chat branding against PostgreSQL
         run: |
           set -o pipefail
           pnpm exec vitest run --root server --config vitest.config.ts \
-            src/__tests__/project-read-real-entry.test.ts \
-            2>&1 | tee -a "$RUNNER_TEMP/rust-d1-real-entry.log"
-
-      - name: Verify API-wide Rust Cost and Finance reads against legacy data
-        run: |
-          set -o pipefail
-          pnpm exec vitest run --root server --config vitest.config.ts \
-            src/__tests__/cost-read-real-entry.test.ts \
-            2>&1 | tee -a "$RUNNER_TEMP/rust-d1-real-entry.log"
-
-      - name: Verify Rust Request reads against legacy data
-        run: |
-          set -o pipefail
-          pnpm exec vitest run --root server --config vitest.config.ts \
-            src/__tests__/request-read-real-entry.test.ts \
-            2>&1 | tee -a "$RUNNER_TEMP/rust-d1-real-entry.log"
-
-      - name: Verify Rust Activity reads against legacy data
-        run: |
-          set -o pipefail
-          pnpm exec vitest run --root server --config vitest.config.ts \
+            src/__tests__/activity-link-read-real-entry.test.ts \
             src/__tests__/activity-read-real-entry.test.ts \
-            2>&1 | tee -a "$RUNNER_TEMP/rust-d1-real-entry.log"
-
-      - name: Verify Rust Approval, association and label reads against legacy data
-        run: |
-          set -o pipefail
-          pnpm exec vitest run --root server --config vitest.config.ts \
             src/__tests__/approval-read-real-entry.test.ts \
-            2>&1 | tee -a "$RUNNER_TEMP/rust-d1-real-entry.log"
-
-      - name: Verify Rust Overview and run workspace reads against legacy data
-        run: |
-          set -o pipefail
-          pnpm exec vitest run --root server --config vitest.config.ts \
-            src/__tests__/overview-read-real-entry.test.ts \
-            src/__tests__/run-workspace-read-real-entry.test.ts \
-            2>&1 | tee -a "$RUNNER_TEMP/rust-d1-real-entry.log"
-
-      - name: Verify Rust issue metadata and organization catalog reads
-        run: |
-          set -o pipefail
-          pnpm exec vitest run --root server --config vitest.config.ts \
+            src/__tests__/automation-delete-real-entry.test.ts \
+            src/__tests__/automation-read-real-entry.test.ts \
+            src/__tests__/automation-trigger-update-real-entry.test.ts \
+            src/__tests__/chat-branding-real-entry.test.ts \
+            src/__tests__/cost-read-real-entry.test.ts \
             src/__tests__/issue-metadata-read-real-entry.test.ts \
+            src/__tests__/overview-read-real-entry.test.ts \
+            src/__tests__/project-read-real-entry.test.ts \
+            src/__tests__/request-read-real-entry.test.ts \
+            src/__tests__/run-workspace-read-real-entry.test.ts \
             2>&1 | tee -a "$RUNNER_TEMP/rust-d1-real-entry.log"
 
       - name: Verify Rust issue checkout real-entry through Node transport and Rust authority
@@ -286,23 +255,6 @@ jobs:
           test -x "$RUDDER_SERVER_FOUNDATION_PATH"
           pnpm exec vitest run --root server --config vitest.config.ts \
             src/__tests__/issue-checkout-rust-real-entry.test.ts \
-            2>&1 | tee -a "$RUNNER_TEMP/rust-d1-real-entry.log"
-
-      - name: Verify Rust Automation and Activity public paths
-        run: |
-          set -o pipefail
-          pnpm exec vitest run --root server --config vitest.config.ts \
-            src/__tests__/automation-read-real-entry.test.ts \
-            src/__tests__/automation-trigger-update-real-entry.test.ts \
-            src/__tests__/automation-delete-real-entry.test.ts \
-            src/__tests__/activity-link-read-real-entry.test.ts \
-            2>&1 | tee -a "$RUNNER_TEMP/rust-d1-real-entry.log"
-
-      - name: Verify Chat branding recovery through authenticated API and Rust
-        run: |
-          set -o pipefail
-          pnpm exec vitest run --root server --config vitest.config.ts \
-            src/__tests__/chat-branding-real-entry.test.ts \
             2>&1 | tee -a "$RUNNER_TEMP/rust-d1-real-entry.log"
 
       - name: Build first-party CLI for branding CLI and MCP real-entry smoke

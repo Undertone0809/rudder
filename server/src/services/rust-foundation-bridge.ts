@@ -1,12 +1,11 @@
-import { resolveRudderNativeTarget, type DeploymentMode } from "@rudderhq/shared";
+import type { DeploymentMode } from "@rudderhq/shared";
 import type { Request } from "express";
 import { spawn, type ChildProcessByStdio } from "node:child_process";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
-import { accessSync, existsSync, constants as fsConstants, statSync } from "node:fs";
 import { homedir } from "node:os";
-import { basename, dirname, join, resolve } from "node:path";
+import { dirname, resolve } from "node:path";
 import { createInterface } from "node:readline";
-import type { Readable } from "node:stream";
+import type { Readable, Writable } from "node:stream";
 import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { resolveRustAgentInstructionsHost, type RustAgentCreateCommand } from "./agent-create-bridge.js";
@@ -43,6 +42,7 @@ import { requestRunWorkspaceRead, type RunWorkspaceReadInput } from "./run-works
 import { requestRuntimeBinding, type RuntimeBindingInput } from "./runtime-binding-bridge.js";
 import {
   createFoundationChildEnvironment,
+  resolveRustFoundationBinaryPath,
   type RustPublicIngressOptions,
 } from "./rust-public-ingress-config.js";
 
@@ -207,7 +207,7 @@ type StartupReceipt = {
   publicIngress?: { boundAddr?: unknown; publicListener?: unknown; localAccountLifecycle?: { authority?: unknown; protocolVersion?: unknown; routes?: unknown } };
 };
 
-type RustFoundationChild = ChildProcessByStdio<null, Readable, Readable>;
+type RustFoundationChild = ChildProcessByStdio<Writable, Readable, Readable>;
 type BridgeLifecycleState = "idle" | "starting" | "ready" | "closing";
 
 const ACTOR_ENVELOPE_ACTION = "organization.members.directory.read";
@@ -340,47 +340,6 @@ function isLoopbackBoundAddress(value: string) {
   return host === "127.0.0.1" || host === "localhost" || host === "::1";
 }
 
-function candidateBinaryPaths(configured: string | undefined) {
-  const explicit = configured?.trim();
-  if (explicit) return [explicit];
-
-  const moduleDirectory = dirname(fileURLToPath(import.meta.url));
-  const repositoryRoot = resolve(moduleDirectory, "../../..");
-  const serverPackageRoot = resolve(moduleDirectory, "../..");
-  const isSourceRuntime = basename(moduleDirectory) === "services"
-    && basename(dirname(moduleDirectory)) === "src";
-  const binaryName = process.platform === "win32"
-    ? "rudder-server-foundation.exe"
-    : "rudder-server-foundation";
-  const candidates: string[] = [];
-  const target = resolveRudderNativeTarget();
-  if (target) {
-    candidates.push(join(serverPackageRoot, "resources", "native", target, binaryName));
-  }
-  // Only source modules get repository build outputs; installed modules fail closed without their packaged asset.
-  if (isSourceRuntime) {
-    candidates.push(
-      join(repositoryRoot, "native", "target", "debug", binaryName),
-      join(repositoryRoot, "native", "target", "release", binaryName),
-    );
-  }
-  return candidates;
-}
-
-
-function resolveBinaryPath(configured: string | undefined) {
-  const candidate = candidateBinaryPaths(configured).find((value) => {
-    try {
-      if (!existsSync(value) || !statSync(value).isFile()) return false;
-      accessSync(value, process.platform === "win32" ? fsConstants.F_OK : fsConstants.X_OK);
-      return true;
-    } catch {
-      return false;
-    }
-  });
-  return candidate ?? null;
-}
-
 function childHasExited(child: RustFoundationChild) {
   return child.exitCode !== null || child.signalCode !== null;
 }
@@ -464,13 +423,16 @@ export function createRustFoundationBridge(options: RustFoundationBridgeOptions)
       if (!options.databaseUrl.trim()) {
         throw new RustFoundationBridgeError("database_unconfigured", "Rust foundation bridge requires the active database URL");
       }
-      const binary = resolveBinaryPath(options.binaryPath ?? process.env.RUDDER_SERVER_FOUNDATION_PATH);
+      const binary = resolveRustFoundationBinaryPath(
+        options.binaryPath ?? process.env.RUDDER_SERVER_FOUNDATION_PATH,
+        import.meta.url,
+      );
       if (!binary) {
         throw new RustFoundationBridgeError("binary_unavailable", "rudder-server-foundation binary is unavailable");
       }
 
       lastStderr = "";
-      const processHandle = spawn(binary, [], {
+      const processHandle = spawn(binary, ["--exit-with-launcher"], {
         cwd: resolve(dirname(fileURLToPath(import.meta.url)), "../../.."),
         env: createFoundationChildEnvironment({
           databaseUrl: options.databaseUrl,
@@ -481,7 +443,7 @@ export function createRustFoundationBridge(options: RustFoundationBridgeOptions)
             ? resolve(process.env.RUDDER_SECRETS_MASTER_KEY_FILE.trim())
             : resolve(process.cwd(), "data/secrets/master.key"),
         }),
-        stdio: ["ignore", "pipe", "pipe"],
+        stdio: ["pipe", "pipe", "pipe"],
       });
       spawned = processHandle as RustFoundationChild;
       child = spawned;

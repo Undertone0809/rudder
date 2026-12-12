@@ -1,4 +1,6 @@
 //! JavaScript-compatible JSON at read-response boundaries only.
+pub mod arena;
+
 use serde::Deserialize;
 use serde::de::Error as _;
 use serde_json::{Number, Value};
