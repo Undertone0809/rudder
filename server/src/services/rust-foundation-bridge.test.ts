@@ -63,7 +63,7 @@ vi.mock("node:url", async (importOriginal) => {
 });
 
 type FixtureMode = "invalid" | "not-ready" | "ready" | "ignore-term" | "public-ready" | "public-local-account" | "delayed"
-  | "old-private" | "old-public" | "old-browser-private" | "old-browser-public"
+  | "old-private" | "old-public" | "old-browser-private" | "old-browser-public" | "old-automation-delete"
   | "stream-missing-terminal" | "stream-bad-checksum" | "stream-transport-error"
   | "stream-invalid-json" | "stream-invalid-frame" | "stream-invalid-utf8"
   | "stream-wrong-content-type" | "stream-count-mismatch";
@@ -124,7 +124,7 @@ if (mode === "invalid") {
     const bufferedPost = req.method === "POST" && [
       "/calendar", "/secrets", "/run-reads", "/live-run-reads", "/messenger-state",
     ].some(suffix => req.url?.endsWith(suffix));
-    if (bufferedPost || req.url === "/internal/browser/liveness" || req.url === "/internal/run-workspace-ordinary-update" || req.url === "/internal/agent-core" || req.url?.includes("/goal-reads") || req.url?.includes("/workspace/backup-reads") || req.url?.includes("/cost-reads") || req.url?.includes("/project-reads") || req.url?.includes("/members") || req.url?.includes("/workspace/backups") || req.url?.includes("/branding") || req.url?.includes("/goal-set") || req.url?.includes("/resources/") || req.url?.endsWith("/activity-create") || req.method === "DELETE" || (req.method === "POST" && req.url?.endsWith("/projects"))) {
+    if (bufferedPost || req.url === "/internal/browser/liveness" || req.url === "/internal/run-workspace-ordinary-update" || req.url === "/internal/agent-core" || req.url?.includes("/goal-reads") || req.url?.includes("/workspace/backup-reads") || req.url?.includes("/cost-reads") || req.url?.includes("/project-reads") || req.url?.includes("/members") || req.url?.includes("/workspace/backups") || req.url?.includes("/branding") || req.url?.includes("/goal-set") || req.url?.includes("/resources/") || req.url?.endsWith("/activity-create") || req.url === "/internal/automation-delete" || req.method === "DELETE" || (req.method === "POST" && req.url?.endsWith("/projects"))) {
       const chunks = [];
       req.on("data", (chunk) => chunks.push(chunk));
       req.on("end", () => {
@@ -171,6 +171,12 @@ if (mode === "invalid") {
           else finish();
           return;
         }
+        if (req.url === "/internal/automation-delete") {
+          const finish = () => { res.statusCode = 204; res.end(); };
+          if (mode === "delayed") setTimeout(finish, 75);
+          else finish();
+          return;
+        }
         res.setHeader("content-type", "application/json");
         if (req.method === "POST" && !req.url?.includes("/project-reads") && !req.url?.includes("/cost-reads") && !req.url?.includes("/workspace/backup-reads") && !req.url?.includes("/goal-reads")) res.statusCode = 201;
         const finish = () => res.end(JSON.stringify({ status: "accepted" }));
@@ -189,7 +195,9 @@ if (mode === "invalid") {
       boundAddr: "127.0.0.1:" + address.port,
       publicListener: false,
       productWriteAuthority: false,
-      ...(mode === "old-private" || mode === "old-public" ? {} : { privateMutationAuthorities: ["activity_create"] }),
+      ...(mode === "old-private" || mode === "old-public" ? {} : {
+        privateMutationAuthorities: mode === "old-automation-delete" ? ["activity_create"] : ["activity_create", "automation_delete"],
+      }),
       ...(mode.startsWith("old-browser-") ? {} : { readOnlyAuthorities: ["browser_liveness"] }),
     };
     const emit = () => process.stdout.write(JSON.stringify(receipt) + "\\n");
@@ -577,6 +585,29 @@ describe("rust foundation bridge lifecycle", () => {
       actor, organizationId: "fixture-org", method: "POST", path: captured.url,
       action: "activity.create", body: Buffer.from(captured.body),
     }, "bridge-test-secret");
+  });
+
+  it("binds the Automation deletion command and waits for its outcome", async () => {
+    const fixture = await createFixture("delayed");
+    const bridge = createBridge(fixture, { requestTimeoutMs: 25 });
+    const actor = { type: "agent", source: "agent_key", agentId: "fixture-agent", sessionId: "agent-key:fixture" } as const;
+    const input = { automationId: "fixture-automation", credential: { kind: "bearerKey", tokenHash: "a".repeat(64) } as const };
+    await expect(bridge.automationDelete!(actor, input)).resolves.toMatchObject({ status: 204, body: Buffer.alloc(0) });
+    const captured = await fixture.readRequest();
+    expect(captured.url).toBe("/internal/automation-delete");
+    expect(JSON.parse(captured.body)).toEqual(input);
+    expectEnvelopeSignedWith(captured, {
+      actor, organizationId: "automation-delete", method: "POST", path: captured.url,
+      action: "automation.delete", body: Buffer.from(captured.body),
+    }, "bridge-test-secret");
+  });
+
+  it("rejects a prior private Foundation without Automation deletion authority", async () => {
+    const fixture = await createFixture("old-automation-delete");
+    const bridge = createBridge(fixture);
+    await expect(bridge.start()).rejects.toMatchObject({ code: "startup_failed", message: "Rust Automation deletion authority was not confirmed" });
+    await expect(fixture.readRequest()).rejects.toMatchObject({ code: "ENOENT" });
+    await waitForProcessExit(await fixture.readPid());
   });
 
   it.each(["old-private", "old-public"] as const)("rejects a stale %s Foundation before Activity can write", async (mode) => {
