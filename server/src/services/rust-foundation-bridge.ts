@@ -408,6 +408,7 @@ export function createRustFoundationBridge(options: RustFoundationBridgeOptions)
   const requiresStartup = true;
   let child: RustFoundationChild | null = null;
   let baseUrl: string | null = null;
+  let privateMutationAuthorities: readonly string[] = [];
   let publicIngressBaseUrl: string | null = null;
   let lifecycleState: BridgeLifecycleState = "idle";
   let lifecycleTail: Promise<void> = Promise.resolve();
@@ -515,6 +516,7 @@ export function createRustFoundationBridge(options: RustFoundationBridgeOptions)
         throw new RustFoundationBridgeError("startup_failed", "Rust Browser liveness authority was not confirmed");
       }
       if (!options.publicIngress) assertAutomationWriteAuthorities(receipt.privateMutationAuthorities);
+      privateMutationAuthorities = receipt.privateMutationAuthorities;
       baseUrl = `http://${boundAddr}`;
       if (options.publicIngress) {
         const publicAddr = receipt.publicIngress?.boundAddr;
@@ -755,7 +757,7 @@ export function createRustFoundationBridge(options: RustFoundationBridgeOptions)
       if (!baseUrl) throw new RustFoundationBridgeError("request_failed", "Rust foundation bridge is not running");
       return requestAutomationRead(baseUrl, actorEnvelopeKey, requestTimeoutMs, actor, orgId, input);
     },
-    ...createAutomationWriteBridge({ ensureStarted, getBaseUrl: () => baseUrl, actorEnvelopeKey }),
+    ...createAutomationWriteBridge({ ensureStarted, getBaseUrl: () => baseUrl, getAuthorities: () => privateMutationAuthorities, actorEnvelopeKey }),
     async activityLinkRead(actor, orgId, input) {
       await ensureStarted();
       if (!baseUrl) throw new RustFoundationBridgeError("request_failed", "Rust foundation bridge is not running");

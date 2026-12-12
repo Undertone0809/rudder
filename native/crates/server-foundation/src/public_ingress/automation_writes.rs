@@ -17,6 +17,9 @@ use uuid::Uuid;
 pub(crate) const PRIVATE_DELETE_PATH: &str = "/internal/automation-delete";
 const DELETE_SCOPE: &str = "automation-delete";
 const DELETE_ACTION: &str = "automation.delete";
+pub(crate) const PRIVATE_TRIGGER_DELETE_PATH: &str = "/internal/automation-trigger-delete";
+const TRIGGER_DELETE_SCOPE: &str = "automation-trigger-delete";
+const TRIGGER_DELETE_ACTION: &str = "automation.trigger.delete";
 pub(crate) const PRIVATE_TRIGGER_UPDATE_PATH: &str = "/internal/automation-trigger-update";
 pub(crate) const PRIVATE_TRIGGER_UPDATE_BODY_LIMIT: usize = 11 * 1024 * 1024;
 const TRIGGER_UPDATE_SCOPE: &str = "automation-trigger-update";
@@ -26,6 +29,14 @@ const TRIGGER_UPDATE_ACTION: &str = "automation.trigger_update";
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct DeleteRequest {
     automation_id: String,
+    credential: AutomationWriteCredential,
+    run_id: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct TriggerDeleteRequest {
+    trigger_id: String,
     credential: AutomationWriteCredential,
     run_id: Option<String>,
 }
@@ -61,6 +72,7 @@ enum AutomationWriteCredential {
 
 enum PrivateWrite {
     Delete,
+    TriggerDelete,
     TriggerUpdate,
 }
 
@@ -70,6 +82,14 @@ pub(crate) async fn private_delete(
     body: web::Bytes,
 ) -> HttpResponse {
     private_write(state, request, body, PrivateWrite::Delete).await
+}
+
+pub(crate) async fn private_trigger_delete(
+    state: web::Data<AppState>,
+    request: HttpRequest,
+    body: web::Bytes,
+) -> HttpResponse {
+    private_write(state, request, body, PrivateWrite::TriggerDelete).await
 }
 
 pub(crate) async fn private_trigger_update(
@@ -90,6 +110,11 @@ async fn private_write(
 ) -> HttpResponse {
     let (scope, action, operation) = match write {
         PrivateWrite::Delete => (DELETE_SCOPE, DELETE_ACTION, Operation::Delete),
+        PrivateWrite::TriggerDelete => (
+            TRIGGER_DELETE_SCOPE,
+            TRIGGER_DELETE_ACTION,
+            Operation::TriggerDelete,
+        ),
         PrivateWrite::TriggerUpdate => (
             TRIGGER_UPDATE_SCOPE,
             TRIGGER_UPDATE_ACTION,
@@ -107,6 +132,12 @@ async fn private_write(
                 return error(400, "Invalid Automation deletion request");
             };
             (input.automation_id, input.credential, input.run_id, None)
+        }
+        PrivateWrite::TriggerDelete => {
+            let Ok(input) = serde_json::from_slice::<TriggerDeleteRequest>(&body) else {
+                return error(400, "Invalid Automation trigger deletion request");
+            };
+            (input.trigger_id, input.credential, input.run_id, None)
         }
         PrivateWrite::TriggerUpdate => {
             let Ok(input) = serde_json::from_slice::<TriggerUpdateRequest>(&body) else {
