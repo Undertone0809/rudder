@@ -6,7 +6,12 @@ use serde::{Deserialize, Deserializer, de};
 use serde_json::{Map, Number, Value};
 use std::fmt;
 
-pub(crate) struct StrictValue(pub Value);
+struct StrictValue(Value);
+
+/// Decode a JSON frame without silently accepting duplicate object fields.
+pub fn decode_unique_fields(frame: &[u8]) -> serde_json::Result<Value> {
+    serde_json::from_slice::<StrictValue>(frame).map(|value| value.0)
+}
 
 impl<'de> Deserialize<'de> for StrictValue {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
