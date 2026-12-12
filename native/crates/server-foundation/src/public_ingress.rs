@@ -750,6 +750,11 @@ async fn proxy_request(
     request: HttpRequest,
     payload: web::Payload,
 ) -> HttpResponse {
+    if crate::automation_chat_terminal::is_private_path(request.uri().path()) {
+        return state
+            .foundation
+            .json_error(StatusCode::NOT_FOUND, "route_not_found");
+    }
     if let Some(reference) = agent_runs::cancellation_reference(&request) {
         let target = match &state.foundation.database {
             DatabaseState::Configured(pool) => match agent_runs::resolve_native_goal_cancel_target(

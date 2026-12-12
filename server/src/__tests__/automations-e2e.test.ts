@@ -36,7 +36,9 @@ import { accessService } from "../services/access.js";
 import { issueService } from "../services/issues.js";
 import { createRustFoundationBridge, type RustFoundationBridge } from "../services/rust-foundation-bridge.js";
 
-function mockServicesIndex() {
+type Completion = "completed" | "stopped" | "failed";
+
+function mockServicesIndex(completion: Completion, onProvider?: () => Promise<void>) {
   vi.doMock("../services/index.js", async () => {
     const actual = await vi.importActual<typeof import("../services/index.js")>("../services/index.js");
     const { randomUUID } = await import("node:crypto");
@@ -45,8 +47,9 @@ function mockServicesIndex() {
 
     return {
       ...actual,
-      automationService: (db: any) =>
+      automationService: (db: any, deps?: Parameters<typeof actual.automationService>[1]) =>
         actual.automationService(db, {
+          ...deps,
           heartbeat: {
             wakeup: async (agentId: string, wakeupOpts: any) => {
               const issueId =
@@ -96,8 +99,13 @@ function mockServicesIndex() {
               },
             }),
             streamChatAssistantReply: async (input: any) => {
+              await onProvider?.();
               await input.onTranscriptEntry?.({ type: "message", message: "Generated result" });
               await input.onAssistantDelta?.("Final result ");
+              if (completion === "failed") throw new Error("Fixture provider failed");
+              if (completion === "stopped") {
+                return { outcome: "stopped", partialBody: "Final result ", replyingAgentId: input.conversation.preferredAgentId };
+              }
               await input.onAssistantDelta?.("ready for follow-up.");
               return {
                 outcome: "completed",
@@ -269,9 +277,9 @@ describe("automation routes end-to-end", { timeout: 20_000 }, () => {
     }
   });
 
-  async function createApp(actor: Record<string, unknown>) {
+  async function createApp(actor: Record<string, unknown>, completion: Completion = "completed", onProvider?: () => Promise<void>) {
     vi.resetModules();
-    mockServicesIndex();
+    mockServicesIndex(completion, onProvider);
     const { automationRoutes } = await import("../routes/automations.js");
     const { chatRoutes } = await import("../routes/chats.js");
     const app = express();
@@ -582,15 +590,22 @@ describe("automation routes end-to-end", { timeout: 20_000 }, () => {
     expect(automationIssues.every((issue) => Boolean(issue.executionRunId))).toBe(true);
   }, 20_000);
 
-  it("creates a chat-output automation result chat and publishes the final output", async () => {
+  it.each([
+    { completion: "completed", runStatus: "completed", body: "Final result ready for follow-up.", failureReason: null },
+    { completion: "stopped", runStatus: "failed", body: "Final result ", failureReason: null },
+    { completion: "failed", runStatus: "failed", body: "Automation chat run failed before it produced a final response.", failureReason: "Fixture provider failed" },
+  ] as const)("settles the $completion chat output against its persisted result", async ({ completion, runStatus, body, failureReason }) => {
     const { orgId, agentId, projectId, userId } = await seedFixture();
+    let releaseProvider!: () => void;
+    const providerGate = new Promise<void>((release) => { releaseProvider = release; });
+    const onProvider = vi.fn(() => providerGate);
     const app = await createApp({
       type: "board",
       userId,
       source: "session",
       isInstanceAdmin: false,
       orgIds: [orgId],
-    });
+    }, completion, onProvider);
 
     const createRes = await request(app)
       .post(`/api/orgs/${orgId}/automations`)
@@ -610,14 +625,40 @@ describe("automation routes end-to-end", { timeout: 20_000 }, () => {
     expect(createRes.status).toBe(201);
     expect(createRes.body.chatConversationId).toBeNull();
 
-    const runRes = await request(app)
+    const dispatch = () => request(app)
       .post(`/api/automations/${createRes.body.id}/run`)
-      .send({ source: "manual" });
+      .send({ source: "manual", idempotencyKey: "same-user-action" });
+    const runRes = await dispatch();
 
-    expect(runRes.status).toBe(202);
-    expect(runRes.body.status).toBe("running");
-    expect(runRes.body.linkedIssueId).toBeNull();
-    expect(runRes.body.linkedChatConversationId).toBeTruthy();
+    const failFirstSettlement = completion === "completed";
+    try {
+      expect(runRes.status).toBe(202);
+      expect(runRes.body.status).toBe("running");
+      expect(runRes.body.linkedIssueId).toBeNull();
+      expect(runRes.body.linkedChatConversationId).toBeTruthy();
+      await waitFor(async () => onProvider.mock.calls.length === 1);
+      const replay = await dispatch();
+      expect(replay.status).toBe(202);
+      expect(replay.body).toMatchObject({ id: runRes.body.id, status: "running" });
+      if (failFirstSettlement) {
+        await db.$client.unsafe(`
+          CREATE SEQUENCE test_automation_settlement_attempt;
+          CREATE FUNCTION test_fail_first_settlement() RETURNS trigger LANGUAGE plpgsql AS $$
+          BEGIN
+            IF NEXTVAL('test_automation_settlement_attempt') = 1 THEN
+              RAISE EXCEPTION 'Synthetic transient settlement failure';
+            END IF;
+            RETURN NEW;
+          END;
+          $$;
+          CREATE TRIGGER test_fail_first_settlement BEFORE UPDATE OF terminal_chat_message_id
+          ON automation_runs FOR EACH ROW WHEN (NEW.terminal_chat_message_id IS NOT NULL)
+          EXECUTE FUNCTION test_fail_first_settlement();
+        `);
+      }
+    } finally {
+      releaseProvider();
+    }
 
     const [organizationAfterRun] = await db
       .select({ issueCounter: organizations.issueCounter })
@@ -631,10 +672,21 @@ describe("automation routes end-to-end", { timeout: 20_000 }, () => {
       .where(eq(automations.id, createRes.body.id));
     expect(automationRow?.chatConversationId).toBeNull();
 
-    await waitFor(async () => {
+    const settledRun = await waitFor(async () => {
       const [run] = await db.select().from(automationRuns).where(eq(automationRuns.id, runRes.body.id));
-      return run?.status === "completed" ? run : null;
+      return run?.status === runStatus ? run : null;
+    }).finally(async () => {
+      if (failFirstSettlement) {
+        const [attempts] = await db.$client.unsafe("SELECT last_value::int AS count FROM test_automation_settlement_attempt");
+        await db.$client.unsafe(`
+          DROP TRIGGER test_fail_first_settlement ON automation_runs;
+          DROP FUNCTION test_fail_first_settlement();
+          DROP SEQUENCE test_automation_settlement_attempt;
+        `);
+        expect(attempts?.count).toBe(2);
+      }
     });
+    expect(onProvider).toHaveBeenCalledOnce();
 
     const automationIssues = await db
       .select()
@@ -658,15 +710,15 @@ describe("automation routes end-to-end", { timeout: 20_000 }, () => {
     expect(messages[1]).toMatchObject({
       role: "assistant",
       kind: "message",
-      status: "completed",
-      body: "Final result ready for follow-up.",
+      status: completion,
+      body,
       replyingAgentId: agentId,
     });
-    expect(messages[1]?.structuredPayload).toMatchObject({
-      automationChatRun: {
-        runId: runRes.body.id,
-        status: "completed",
-      },
-    });
+    expect(messages[1]?.structuredPayload).toMatchObject(completion === "failed"
+      ? { eventType: "automation_chat_run_result", runId: runRes.body.id, status: completion, failureReason }
+      : { automationChatRun: { runId: runRes.body.id, status: completion } });
+    expect(settledRun).toMatchObject({ startedChatMessageId: messages[0]!.id,
+      terminalChatMessageId: messages[1]!.id, lastChatMessageId: messages[1]!.id, failureReason,
+      completedAt: expect.any(Date) });
   }, 20_000);
 });

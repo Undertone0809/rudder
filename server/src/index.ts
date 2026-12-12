@@ -918,6 +918,7 @@ async function startServerRuntime(
   const storageService = createStorageServiceFromConfig(config);
   options.onEvent?.({ stage: "app", message: "Creating Rudder app" });
   const networkWaitingRunHandlers: Array<(run: any) => Promise<boolean>> = [];
+  let settleChatTerminal: import("./services/automation-chat-terminal-bridge.js").SettleAutomationChatTerminal | undefined;
   const appHandle = await createRudderApp(db as any, {
     uiMode,
     serverPort: listenPort,
@@ -940,6 +941,7 @@ async function startServerRuntime(
     resolveSession,
     localAccountExchangePolicy,
     localAccountSessionRevocation,
+    registerAutomationChatTerminal: (settle) => { settleChatTerminal = settle; },
     registerNetworkWaitingRunHandler: (handler) => {
       networkWaitingRunHandlers.push(handler);
     },
@@ -1049,7 +1051,7 @@ async function startServerRuntime(
   }, config.heartbeatSchedulerIntervalMs));
 
   if (config.heartbeatSchedulerEnabled) {
-    const automations = automationService(db as any);
+    const automations = automationService(db as any, { settleChatTerminal });
     ownInterval("heartbeat-scheduler-interval", setInterval(() => {
       void heartbeat
         .tickTimers(new Date())
