@@ -19,9 +19,36 @@ import { Router, type Request } from "express";
 import { forbidden, unauthorized } from "../errors.js";
 import { validate } from "../middleware/validate.js";
 import { sendAutomationRead } from "../services/automation-read-bridge.js";
+import type { RustAutomationDeleteCredential } from "../services/automation-write-bridge.js";
+import { hashBearerToken } from "../services/board-auth.js";
 import { accessService, automationService, logActivity } from "../services/index.js";
 import type { RustFoundationBridge } from "../services/rust-foundation-bridge.js";
 import { assertCompanyAccess, getActorInfo } from "./authz.js";
+
+function automationDeleteCredential(req: Request): RustAutomationDeleteCredential {
+  const { actor } = req;
+  switch (actor.source) {
+    case "board_key":
+    case "agent_key": {
+      const header = req.get("authorization");
+      const token = header?.toLowerCase().startsWith("bearer ") ? header.slice(7).trim() : "";
+      if (actor.keyId && token) return { kind: "bearerKey", tokenHash: hashBearerToken(token) };
+      break;
+    }
+    case "session":
+      if (actor.userId && actor.sessionId) return { kind: "session" };
+      break;
+    case "agent_jwt":
+      if (actor.agentId && actor.orgId && actor.runId && actor.adapterType && actor.credentialExpiresAt !== undefined) {
+        return { kind: "agentJwt", orgId: actor.orgId, adapterType: actor.adapterType, expiresAt: actor.credentialExpiresAt };
+      }
+      break;
+    case "local_implicit":
+      if (actor.userId === "local-board" && actor.sessionId === "local-implicit") return { kind: "localImplicit" };
+      break;
+  }
+  throw unauthorized();
+}
 
 export function automationRoutes(db: Db, rustBridge?: RustFoundationBridge) {
   const router = Router();
@@ -138,29 +165,27 @@ export function automationRoutes(db: Db, rustBridge?: RustFoundationBridge) {
 
   if (!nativeAutomationReads) {
     router.delete("/automations/:id", async (req, res) => {
-      const automation = await assertCanManageExistingAutomation(req, req.params.id as string);
-      if (!automation) {
-        res.status(404).json({ error: "Automation not found" });
+      const credential = automationDeleteCredential(req);
+      if (!rustBridge?.automationDelete) {
+        res.status(503).json({ error: "Rust Automation management is unavailable" });
         return;
       }
-      const deleted = await svc.delete(automation.id);
-      if (!deleted) {
-        res.status(404).json({ error: "Automation not found" });
+      let response;
+      try {
+        response = await rustBridge.automationDelete(req.actor, {
+          automationId: req.params.id as string,
+          credential,
+          runId: req.actor.runId,
+        });
+      } catch {
+        res.status(503).json({ error: "Rust Automation management is unavailable" });
         return;
       }
-      const actor = getActorInfo(req);
-      await logActivity(db, {
-        orgId: automation.orgId,
-        actorType: actor.actorType,
-        actorId: actor.actorId,
-        agentId: actor.agentId,
-        runId: actor.runId,
-        action: "automation.deleted",
-        entityType: "automation",
-        entityId: automation.id,
-        details: { title: automation.title },
-      });
-      res.status(204).end();
+      if (response.status === 204) {
+        res.status(204).end();
+        return;
+      }
+      res.status(response.status).set("content-type", response.contentType).send(response.body);
     });
   }
 
