@@ -311,7 +311,7 @@ async function main() {
   if (cargoBuildTarget && cargoBuildTarget !== target) {
     throw new Error(`Cannot stage ${cargoBuildTarget} as the current host target ${target}`);
   }
-  const cargoArgs = ["build", "--manifest-path", path.join(nativeRoot, "Cargo.toml"), "-p", "rudder-server-foundation", "--bin", "rudder-server-foundation", "-p", "rudder-migration-service", "--bin", "migration-preflight", "--bin", "migration-apply", "-p", "rudder-process-host", "--bin", "rudder-process-host", "-p", "rudder-postgres-lifecycle", "--bin", "rudder-postgres-owner", "-p", "rudder-native", "--bin", "rudder-native", "--message-format=json-render-diagnostics"];
+  const cargoArgs = ["build", "--locked", "--manifest-path", path.join(nativeRoot, "Cargo.toml"), "-p", "rudder-server-foundation", "--bin", "rudder-server-foundation", "-p", "rudder-migration-service", "--bin", "migration-preflight", "--bin", "migration-apply", "-p", "rudder-process-host", "--bin", "rudder-process-host", "-p", "rudder-postgres-lifecycle", "--bin", "rudder-postgres-owner", "-p", "rudder-native", "--bin", "rudder-native", "--message-format=json-render-diagnostics"];
   if (release) cargoArgs.push("--release");
   const [sourcePath, migrationSourcePath, migrationApplySourcePath, processHostSourcePath, postgresOwnerSourcePath, nativeMcpSourcePath] = await buildCargoFoundation(process.platform === "win32" ? "cargo.exe" : "cargo", cargoArgs);
   await inspectSource(sourcePath, target);

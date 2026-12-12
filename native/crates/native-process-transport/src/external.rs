@@ -201,9 +201,7 @@ enum Envelope {
 }
 
 fn decode(frame: &[u8], request_id: &str, owner_token: &str) -> io::Result<Envelope> {
-    let envelope = serde_json::from_slice::<crate::strict_json::StrictValue>(frame)
-        .map_err(|_| invalid())?
-        .0;
+    let envelope = crate::decode_unique_fields(frame).map_err(|_| invalid())?;
     let object = envelope.as_object().ok_or_else(invalid)?;
     if object.get("muxVersion").and_then(Value::as_u64) != Some(u64::from(MUX_VERSION)) {
         return Err(invalid());

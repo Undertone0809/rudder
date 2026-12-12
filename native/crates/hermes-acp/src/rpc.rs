@@ -1,7 +1,6 @@
-use crate::strict_json::StrictValue;
 use rudder_native_process_transport::{
     ConnectionIdentity, ConnectionLaunchPermit, ConnectionReceipt, HostCleanupProof,
-    HostConnection, HostError, HostEvent, OwnedHost,
+    HostConnection, HostError, HostEvent, OwnedHost, decode_unique_fields,
 };
 use rudder_native_protocol::{Command, ProtocolVersion, lines::LineDecoder};
 use serde_json::{Value, json};
@@ -1642,8 +1641,8 @@ impl HermesAcpTransport {
             if frame.len() > MAX_RPC_FRAME {
                 return Err(HermesTransportError::OutputOverflow);
             }
-            let StrictValue(value) =
-                serde_json::from_slice(frame).map_err(|_| HermesTransportError::InvalidMessage)?;
+            let value =
+                decode_unique_fields(frame).map_err(|_| HermesTransportError::InvalidMessage)?;
             parse_message(value)
         })?;
         if self.messages.len().saturating_add(messages.len()) > MAX_MESSAGES {
@@ -2247,7 +2246,7 @@ mod tests {
 
     #[test]
     fn rejects_duplicate_fields_bad_jsonrpc_and_ambiguous_response() {
-        assert!(serde_json::from_str::<StrictValue>(r#"{"jsonrpc":"2.0","id":1,"id":2}"#).is_err());
+        assert!(decode_unique_fields(br#"{"jsonrpc":"2.0","id":1,"id":2}"#).is_err());
         assert!(parse_message(json!({"jsonrpc":"1.0","id":1,"result":null})).is_err());
         assert!(parse_message(json!({"jsonrpc":"2.0","id":1,"result":null,"error":null})).is_err());
     }

@@ -1,9 +1,8 @@
 use crate::session::PiSessionEntry;
-use crate::strict_json::StrictValue;
 use crate::{PiCleanupReceipt, PiSessionTree, PiTurnReceipt, PiTurnStatus};
 use rudder_native_process_transport::{
     ConnectionIdentity, ConnectionLaunchPermit, ConnectionReceipt, HostCleanupProof,
-    HostConnection, HostError, HostEvent, OwnedHost,
+    HostConnection, HostError, HostEvent, OwnedHost, decode_unique_fields,
 };
 use rudder_native_protocol::{Command, ProtocolVersion, lines::LineDecoder};
 use serde_json::{Value, json};
@@ -923,7 +922,7 @@ impl PiRpcTransport {
 }
 
 fn parse_stdout_frame(frame: &[u8]) -> Result<PiRpcMessage, PiTransportError> {
-    let StrictValue(value) = serde_json::from_slice(frame)
+    let value = decode_unique_fields(frame)
         .map_err(|_| PiTransportError::InvalidMessageAt(PiInvalidMessageStage::StdoutJson))?;
     parse_message(value)
 }

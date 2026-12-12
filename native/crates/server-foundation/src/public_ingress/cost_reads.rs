@@ -3,11 +3,8 @@
 //! revalidation so selected ingress never forwards these reads to Node.
 
 use super::*;
-use crate::{
-    member_directory_auth::MemberDirectoryNativeAccess, native_session_auth::NativeIngressIdentity,
-};
+use crate::member_directory_auth::MemberDirectoryNativeAccess;
 use actix_web::http::Method;
-use futures_util::StreamExt;
 use rudder_d1_persistence::cost_reads::{
     CostReadInput, CostReadOperation, Granularity, read_costs,
 };
@@ -15,8 +12,6 @@ use serde_json::json;
 use time::{
     Date, OffsetDateTime, PrimitiveDateTime, UtcOffset, format_description::well_known::Rfc3339,
 };
-
-const MAX_BODY_BYTES: usize = 10 * 1024 * 1024;
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 struct Endpoint {
@@ -80,23 +75,10 @@ pub(super) async fn dispatch_alias(
     let Some(endpoint) = endpoint_for_path(request.uri().path(), request.method()) else {
         return HttpResponse::NotFound().json(json!({"error":"Cost route not found"}));
     };
-    let mut body = Vec::new();
-    while let Some(chunk) = payload.next().await {
-        let Ok(chunk) = chunk else {
-            return HttpResponse::BadRequest().json(json!({"error":"Invalid request body"}));
-        };
-        if body.len().saturating_add(chunk.len())
-            > state
-                .foundation
-                .config
-                .max_request_bytes
-                .min(MAX_BODY_BYTES)
-        {
-            return HttpResponse::PayloadTooLarge()
-                .json(json!({"error":"Request body is too large"}));
-        }
-        body.extend_from_slice(&chunk);
-    }
+    let body = match read_request::load_body(&state, &mut payload).await {
+        Ok(body) => body,
+        Err(response) => return response,
+    };
     execute(state, request, web::Bytes::from(body), endpoint).await
 }
 
@@ -106,56 +88,21 @@ async fn execute(
     body: web::Bytes,
     endpoint: Endpoint,
 ) -> HttpResponse {
-    if let Some(response) = malformed_public_json_response(&request, &body) {
-        return response;
-    }
-    if let Some(response) = private_host_rejection(&state, &request) {
+    if let Some(response) = read_request::body_or_host_rejection(&state, &request, &body) {
         return response;
     }
     if !matches!(*request.method(), Method::GET | Method::HEAD) {
         return HttpResponse::NotFound().json(json!({"error":"Not found"}));
     }
-    if state.config.forwarding_policy.identity(&request).is_err() {
-        return state
-            .foundation
-            .json_error(StatusCode::BAD_REQUEST, "invalid_forwarding_identity");
-    }
-    let _permit = match state.foundation.admission.acquire().await {
-        Ok(permit) => permit,
-        Err(AdmissionError::QueueFull) => {
-            return state
-                .foundation
-                .json_error(StatusCode::SERVICE_UNAVAILABLE, "request_queue_full");
-        }
-    };
-    if state.config.identity_auth.is_none() {
-        return state.foundation.json_error(
-            StatusCode::SERVICE_UNAVAILABLE,
-            "native_identity_unavailable",
-        );
-    }
-    let DatabaseState::Configured(pool) = &state.foundation.database else {
-        return state
-            .foundation
-            .json_error(StatusCode::SERVICE_UNAVAILABLE, "database_disabled");
-    };
-    let identity = match resolve_public_http_identity(&state, &request).await {
+    let read_identity = match read_request::resolve_identity(&state, &request).await {
         Ok(identity) => identity,
-        Err((status, reason)) => return state.foundation.json_error(status, reason),
+        Err(response) => return response,
     };
-    if let Some(response) = agent_run_context_mismatch_response(&request, &identity) {
-        return response;
-    }
-    if matches!(&identity, NativeIngressIdentity::None) {
-        return HttpResponse::Unauthorized().json(json!({"error":"Unauthorized"}));
-    }
-    let Some((actor, session_id)) = agent_core::actor_and_session(&identity) else {
-        return HttpResponse::Unauthorized().json(json!({"error":"Unauthorized"}));
+    let native_auth = match read_identity.authorizer() {
+        Ok(auth) => auth,
+        Err(response) => return response,
     };
-    let Some(native_auth) = agent_core::native_authorizer(&identity, &actor, &session_id, &state)
-    else {
-        return HttpResponse::Unauthorized().json(json!({"error":"Unauthorized"}));
-    };
+    let (pool, identity) = (read_identity.pool, &read_identity.identity);
 
     // Node ran assertCompanyAccess before parsing query values. Keep that
     // precedence and revalidate against current Rust-owned membership/key
@@ -180,7 +127,7 @@ async fn execute(
             return HttpResponse::Unauthorized().json(json!({"error":"Unauthorized"}));
         }
         Ok(MemberDirectoryNativeAccess::Forbidden) => {
-            return project_reads::forbidden_response(&identity);
+            return project_reads::forbidden_response(identity);
         }
         Err(_) => return internal_error(),
     }
