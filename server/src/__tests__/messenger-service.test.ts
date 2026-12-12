@@ -2052,7 +2052,8 @@ describe("messengerService and issue follows", () => {
       payload: { body: "Use this feedback in the current turn" },
       requestActor: boardQueueRequestActor(orgId),
     });
-    const started = await chatSvc.beginSteerControlAction({
+    const started = await chatSteerMessageService(db).beginControlAction({
+      actor: { actorType: "user", actorId: "messenger-test-user" },
       orgId,
       conversationId,
       itemId: queued.id,
@@ -3361,7 +3362,8 @@ describe("messengerService and issue follows", () => {
       lastDeliveryReason: "provider_rejected_before_delivery",
     });
 
-    const retried = await chatSvc.beginSteerControlAction({
+    const retried = await chatSteerMessageService(db).beginControlAction({
+      actor: { actorType: "user", actorId: "messenger-test-user" },
       orgId,
       conversationId,
       itemId,
@@ -3371,7 +3373,8 @@ describe("messengerService and issue follows", () => {
       expectedControlVersion: 0,
       requestActor: boardQueueRequestActor(orgId),
     });
-    const idempotentRetry = await chatSvc.beginSteerControlAction({
+    const idempotentRetry = await chatSteerMessageService(db).beginControlAction({
+      actor: { actorType: "user", actorId: "messenger-test-user" },
       orgId,
       conversationId,
       itemId,
@@ -4176,7 +4179,8 @@ describe("messengerService and issue follows", () => {
     });
     await chatSvc.markGenerationTerminal(orgId, generationId, "stopped");
 
-    const scheduled = await chatSvc.beginSteerControlAction({
+    const scheduled = await chatSteerMessageService(db).beginControlAction({
+      actor: { actorType: "user", actorId: "messenger-test-user" },
       orgId,
       conversationId,
       itemId: queued.id,
@@ -4185,7 +4189,8 @@ describe("messengerService and issue follows", () => {
       expectedAttemptEpoch: 1,
       expectedControlVersion: 0,
     });
-    const retried = await chatSvc.beginSteerControlAction({
+    const retried = await chatSteerMessageService(db).beginControlAction({
+      actor: { actorType: "user", actorId: "messenger-test-user" },
       orgId,
       conversationId,
       itemId: queued.id,
@@ -4206,6 +4211,8 @@ describe("messengerService and issue follows", () => {
       item: { id: queued.id, status: "continuation_pending" },
     });
     expect(retried.item.version).toBe(scheduled.item.version);
+    expect(scheduled.item.sourceMessageId).toBeTruthy();
+    expect(retried.item.sourceMessageId).toBe(scheduled.item.sourceMessageId);
 
     const claim = await chatSvc.claimNextServerQueuedMessage({
       workerId: "continuation-worker-test",
@@ -4292,7 +4299,8 @@ describe("messengerService and issue follows", () => {
       requestActor: boardQueueRequestActor(orgId),
     });
 
-    const first = await chatSvc.beginSteerControlAction({
+    const first = await chatSteerMessageService(db).beginControlAction({
+      actor: { actorType: "user", actorId: "messenger-test-user" },
       orgId,
       conversationId,
       itemId: queued.id,
@@ -4301,7 +4309,8 @@ describe("messengerService and issue follows", () => {
       expectedAttemptEpoch: 1,
       expectedControlVersion: 0,
     });
-    const competing = await chatSvc.beginSteerControlAction({
+    const competing = await chatSteerMessageService(db).beginControlAction({
+      actor: { actorType: "user", actorId: "messenger-test-user" },
       orgId,
       conversationId,
       itemId: queued.id,
@@ -4323,6 +4332,9 @@ describe("messengerService and issue follows", () => {
     });
     const actions = await db.select().from(chatControlActions);
     expect(actions.map((action) => action.id)).toEqual([firstControlActionId]);
+    const messages = await db.select().from(chatMessages).where(eq(chatMessages.conversationId, conversationId));
+    expect(messages.map((message) => message.id)).toEqual([first.item.sourceMessageId]);
+    expect(competing.item.sourceMessageId).toBe(first.item.sourceMessageId);
     const [generation] = await db
       .select()
       .from(chatGenerations)
@@ -4726,7 +4738,8 @@ describe("messengerService and issue follows", () => {
       payload: { body: "Apply this feedback to the active turn" },
       requestActor: boardQueueRequestActor(orgId),
     });
-    await chatSvc.beginSteerControlAction({
+    await chatSteerMessageService(db).beginControlAction({
+      actor: { actorType: "user", actorId: "messenger-test-user" },
       orgId,
       conversationId,
       itemId: queued.id,
@@ -4843,7 +4856,8 @@ describe("messengerService and issue follows", () => {
       payload: { body: "Do not send this to the stale attempt" },
       requestActor: boardQueueRequestActor(orgId),
     });
-    await chatSvc.beginSteerControlAction({
+    await chatSteerMessageService(db).beginControlAction({
+      actor: { actorType: "user", actorId: "messenger-test-user" },
       orgId,
       conversationId,
       itemId: queued.id,

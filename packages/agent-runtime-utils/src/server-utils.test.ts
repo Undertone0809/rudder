@@ -13,6 +13,7 @@ import {
   filterRudderDesiredSkillsForBrowserCapability,
   loadAgentInstructionsPrefix,
   prepareAgentInstructionRuntimeContext,
+  prepareLocalRuntimeWorkspace,
   readRudderRuntimeSkillEntries,
   renderTemplate,
   resolveDesktopCliSpawnTarget,
@@ -57,6 +58,77 @@ function readPathValue(env: NodeJS.ProcessEnv): string {
 function shimName(): string {
   return process.platform === "win32" ? "rudder.cmd" : "rudder";
 }
+
+describe("prepareLocalRuntimeWorkspace", () => {
+  it.each(["codex", "claude", "cursor", "opencode", "pi"] as const)(
+    "keeps %s workspace, approval and wake fields scoped to the adapter",
+    (runtime) => {
+      const context = {
+        taskId: " chosen ",
+        issueId: "fallback",
+        wakeReason: " approval ",
+        wakeCommentId: "   ",
+        commentId: " comment ",
+        approvalId: " approval-id ",
+        approvalStatus: " pending ",
+        issueIds: [null, "", 42, "one", " two ", "one"],
+        rudderWorkspace: {
+          source: "agent_home", cwd: "/workspace", agentHome: "/agent",
+          workspaceId: "id", strategy: "worktree", branchName: "branch", worktreePath: "/tree",
+          repoUrl: "repo", repoRef: "ref", instructionsDir: "/instructions", memoryDir: "/memory",
+          agentSkillsDir: "/skills", orgWorkspaceRoot: "/org", orgSkillsDir: "/org/skills",
+          projectLibraryRoot: "/library", projectLibraryRelativePath: "sub",
+        },
+        rudderWorkspaces: [false, {}, null, [], 5],
+        rudderRuntimeServiceIntents: [{ name: "dev" }, false],
+        rudderRuntimeServices: [null, { state: "ready" }],
+        rudderRuntimePrimaryUrl: "http://localhost:3100",
+      };
+      const workspace = prepareLocalRuntimeWorkspace(context, { cwd: "/configured" }, runtime);
+      expect(workspace).toMatchObject({
+        cwd: "/configured", workspaceId: "id", workspaceRepoUrl: "repo", workspaceRepoRef: "ref",
+      });
+      const env = { RUDDER_RUN_ID: "run" };
+      workspace.applyContextEnv(env, runtime === "codex" ? "/managed" : undefined);
+      expect(env).toEqual({
+        RUDDER_RUN_ID: "run", RUDDER_TASK_ID: "chosen", RUDDER_WAKE_REASON: "approval",
+        RUDDER_WAKE_COMMENT_ID: "comment", RUDDER_APPROVAL_ID: "approval-id",
+        RUDDER_APPROVAL_STATUS: "pending", RUDDER_LINKED_ISSUE_IDS: "one, two ,one",
+        RUDDER_WORKSPACE_SOURCE: "agent_home", RUDDER_WORKSPACE_ID: "id",
+        RUDDER_WORKSPACE_REPO_URL: "repo", RUDDER_WORKSPACE_REPO_REF: "ref",
+        AGENT_HOME: runtime === "codex" ? "/managed" : "/agent",
+        RUDDER_AGENT_ROOT: runtime === "codex" ? "/managed" : "/agent",
+        RUDDER_AGENT_INSTRUCTIONS_DIR: "/instructions", RUDDER_AGENT_MEMORY_DIR: "/memory",
+        RUDDER_AGENT_SKILLS_DIR: "/skills", RUDDER_ORG_WORKSPACE_ROOT: "/org",
+        RUDDER_ORG_SKILLS_DIR: "/org/skills", RUDDER_PROJECT_LIBRARY_ROOT: "/library",
+        RUDDER_PROJECT_LIBRARY_PATH: "sub", RUDDER_WORKSPACES_JSON: "[{},[]]",
+        ...(runtime === "pi" ? { RUDDER_WORKSPACE_CWD: "/workspace" } : {}),
+        ...(runtime === "codex" || runtime === "claude" ? {
+          RUDDER_WORKSPACE_STRATEGY: "worktree", RUDDER_WORKSPACE_BRANCH: "branch",
+          RUDDER_WORKSPACE_WORKTREE_PATH: "/tree",
+          RUDDER_RUNTIME_SERVICE_INTENTS_JSON: '[{"name":"dev"}]',
+          RUDDER_RUNTIME_SERVICES_JSON: '[{"state":"ready"}]',
+          RUDDER_RUNTIME_PRIMARY_URL: "http://localhost:3100",
+        } : {}),
+      });
+    },
+  );
+
+  it("retains existing values for absent fields and prefers the actual project directory", () => {
+    const workspace = prepareLocalRuntimeWorkspace({
+      taskId: false, issueId: " fallback ", wakeCommentId: " chosen ", commentId: "ignored",
+      rudderWorkspace: { source: "project", cwd: "/project" },
+      rudderWorkspaces: [false, "hint"], issueIds: [" ", null],
+    }, { cwd: "/configured" }, "opencode");
+    const env = { RUDDER_APPROVAL_ID: "original" };
+    workspace.applyContextEnv(env);
+    expect(workspace.cwd).toBe("/project");
+    expect(env).toEqual({
+      RUDDER_APPROVAL_ID: "original", RUDDER_TASK_ID: "fallback", RUDDER_WAKE_COMMENT_ID: "chosen",
+      RUDDER_WORKSPACE_CWD: "/project", RUDDER_WORKSPACE_SOURCE: "project",
+    });
+  });
+});
 
 describe("createRudderSkillDirectoryLink", () => {
   it("uses junctions for Windows directory materialization", () => {

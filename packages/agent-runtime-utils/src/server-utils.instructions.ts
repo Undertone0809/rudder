@@ -1,6 +1,6 @@
 import { promises as fs, constants as fsConstants } from "node:fs";
 import path from "node:path";
-import { SENSITIVE_ENV_KEY, SpawnTarget } from "./server-utils.process.js";
+import { asString, parseObject, SENSITIVE_ENV_KEY, SpawnTarget } from "./server-utils.process.js";
 import { isCommentTriggeredIssueWakeReason, joinPromptSections, RUDDER_AGENT_HEARTBEAT_INSTRUCTION, RUDDER_AGENT_OPERATING_CONTRACT, RUDDER_PROMPT_SECTION_TAGS, wrapPromptSection } from "./server-utils.prompts.js";
 
 export interface LoadedAgentInstructionsPrefix {
@@ -398,6 +398,93 @@ export function buildRudderEnv(agent: { id: string; orgId: string }): Record<str
   const apiUrl = process.env.RUDDER_API_URL ?? `http://${runtimeHost}:${runtimePort}`;
   vars.RUDDER_API_URL = apiUrl;
   return vars;
+}
+
+function contextObjects(value: unknown): Record<string, unknown>[] {
+  return Array.isArray(value)
+    ? value.filter((entry): entry is Record<string, unknown> => typeof entry === "object" && entry !== null)
+    : [];
+}
+
+function applyRudderWakeEnv(env: Record<string, string>, context: Record<string, unknown>) {
+  const taskId = asString(context.taskId, "").trim() || asString(context.issueId, "").trim();
+  const reason = asString(context.wakeReason, "").trim();
+  const commentId = asString(context.wakeCommentId, "").trim() || asString(context.commentId, "").trim();
+  const approvalId = asString(context.approvalId, "").trim();
+  const approvalStatus = asString(context.approvalStatus, "").trim();
+  const linkedIssueIds = Array.isArray(context.issueIds)
+    ? context.issueIds.filter((value): value is string => typeof value === "string" && value.trim().length > 0)
+    : [];
+
+  if (taskId) env.RUDDER_TASK_ID = taskId;
+  if (reason) env.RUDDER_WAKE_REASON = reason;
+  if (commentId) env.RUDDER_WAKE_COMMENT_ID = commentId;
+  if (approvalId) env.RUDDER_APPROVAL_ID = approvalId;
+  if (approvalStatus) env.RUDDER_APPROVAL_STATUS = approvalStatus;
+  if (linkedIssueIds.length > 0) env.RUDDER_LINKED_ISSUE_IDS = linkedIssueIds.join(",");
+}
+
+export function prepareLocalRuntimeWorkspace(
+  context: Record<string, unknown>,
+  config: Record<string, unknown>,
+  runtime: "claude" | "codex" | "cursor" | "opencode" | "pi",
+) {
+  const workspace = parseObject(context.rudderWorkspace);
+  const extended = runtime === "claude" || runtime === "codex";
+  const workspaceCwd = asString(workspace.cwd, "");
+  const source = asString(workspace.source, "");
+  const strategy = extended ? asString(workspace.strategy, "") : "";
+  const workspaceId = asString(workspace.workspaceId, "");
+  const workspaceRepoUrl = asString(workspace.repoUrl, "");
+  const workspaceRepoRef = asString(workspace.repoRef, "");
+  const branch = extended ? asString(workspace.branchName, "") : "";
+  const worktreePath = extended ? asString(workspace.worktreePath, "") : "";
+  const agentHome = asString(workspace.agentHome, "");
+  const instructionsDir = asString(workspace.instructionsDir, "");
+  const memoryDir = asString(workspace.memoryDir, "");
+  const skillsDir = asString(workspace.agentSkillsDir, "");
+  const orgRoot = asString(workspace.orgWorkspaceRoot, "");
+  const orgSkillsDir = asString(workspace.orgSkillsDir, "");
+  const libraryRoot = asString(workspace.projectLibraryRoot, "");
+  const libraryPath = asString(workspace.projectLibraryRelativePath, "");
+  const hints = contextObjects(context.rudderWorkspaces);
+  const intents = extended ? contextObjects(context.rudderRuntimeServiceIntents) : [];
+  const services = extended ? contextObjects(context.rudderRuntimeServices) : [];
+  const primaryUrl = extended ? asString(context.rudderRuntimePrimaryUrl, "") : "";
+  const configuredCwd = asString(config.cwd, "");
+  const effectiveCwd = source === "agent_home" && configuredCwd ? "" : workspaceCwd;
+  const cwd = effectiveCwd || configuredCwd || process.cwd();
+
+  function applyContextEnv(env: Record<string, string>, home = agentHome) {
+    applyRudderWakeEnv(env, context);
+    // Pi advertises the original workspace even when the command runs in the configured directory.
+    const advertisedCwd = runtime === "pi" ? workspaceCwd : effectiveCwd;
+    if (advertisedCwd) env.RUDDER_WORKSPACE_CWD = advertisedCwd;
+    if (source) env.RUDDER_WORKSPACE_SOURCE = source;
+    if (strategy) env.RUDDER_WORKSPACE_STRATEGY = strategy;
+    if (workspaceId) env.RUDDER_WORKSPACE_ID = workspaceId;
+    if (workspaceRepoUrl) env.RUDDER_WORKSPACE_REPO_URL = workspaceRepoUrl;
+    if (workspaceRepoRef) env.RUDDER_WORKSPACE_REPO_REF = workspaceRepoRef;
+    if (branch) env.RUDDER_WORKSPACE_BRANCH = branch;
+    if (worktreePath) env.RUDDER_WORKSPACE_WORKTREE_PATH = worktreePath;
+    if (home) {
+      env.AGENT_HOME = home;
+      env.RUDDER_AGENT_ROOT = home;
+    }
+    if (instructionsDir) env.RUDDER_AGENT_INSTRUCTIONS_DIR = instructionsDir;
+    if (memoryDir) env.RUDDER_AGENT_MEMORY_DIR = memoryDir;
+    if (skillsDir) env.RUDDER_AGENT_SKILLS_DIR = skillsDir;
+    if (orgRoot) env.RUDDER_ORG_WORKSPACE_ROOT = orgRoot;
+    if (orgSkillsDir) env.RUDDER_ORG_SKILLS_DIR = orgSkillsDir;
+    if (libraryRoot) env.RUDDER_PROJECT_LIBRARY_ROOT = libraryRoot;
+    if (libraryPath) env.RUDDER_PROJECT_LIBRARY_PATH = libraryPath;
+    if (hints.length > 0) env.RUDDER_WORKSPACES_JSON = JSON.stringify(hints);
+    if (intents.length > 0) env.RUDDER_RUNTIME_SERVICE_INTENTS_JSON = JSON.stringify(intents);
+    if (services.length > 0) env.RUDDER_RUNTIME_SERVICES_JSON = JSON.stringify(services);
+    if (primaryUrl) env.RUDDER_RUNTIME_PRIMARY_URL = primaryUrl;
+  }
+
+  return { cwd, workspaceId, workspaceRepoUrl, workspaceRepoRef, agentHome, applyContextEnv };
 }
 
 export function defaultPathForPlatform() {
