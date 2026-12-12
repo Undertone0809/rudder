@@ -1,4 +1,4 @@
-//! Organization resource catalogs and effective intelligence defaults. The
+//! Organization detail, resource catalogs and effective intelligence defaults. The
 //! default profile migration is a read projection only; it never persists state.
 use crate::agent_core::{NativeAgentAccess, NativeAgentAuthorizer};
 use crate::{
@@ -7,6 +7,7 @@ use crate::{
         append_field, decoded_json_column, json_column, projection, timestamp_value,
     },
     legacy_read_json::normalize_legacy_read_json,
+    organization_reads::{OrganizationReadError, read_organization},
 };
 use serde::Deserialize;
 use serde::de::Error as _;
@@ -15,6 +16,7 @@ use sqlx::{PgConnection, PgPool, Row};
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "kebab-case")]
 pub enum OrganizationCatalogReadOperation {
+    Detail,
     Resources,
     IntelligenceProfiles,
 }
@@ -46,6 +48,8 @@ pub enum OrganizationCatalogReadError {
     Sql(#[from] sqlx::Error),
     #[error(transparent)]
     Json(#[from] serde_json::Error),
+    #[error(transparent)]
+    Detail(#[from] OrganizationReadError),
 }
 
 fn decode_string_token(token: &str) -> Result<Vec<u16>, serde_json::Error> {
@@ -352,6 +356,12 @@ async fn read_organization_catalog_on_connection(
             .await?;
     }
     let output = match input.operation {
+        OrganizationCatalogReadOperation::Detail => {
+            let organization = read_organization(connection, org, time::OffsetDateTime::now_utc())
+                .await?
+                .ok_or(StoreError::NotFound)?;
+            serde_json::to_string(&organization)?
+        }
         OrganizationCatalogReadOperation::Resources => {
             let value = projection(
                 &[

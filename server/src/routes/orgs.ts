@@ -358,20 +358,13 @@ export function organizationRoutes(
     });
   });
 
-  router.get("/:orgId", async (req, res) => {
-    const orgId = req.params.orgId as string;
-    assertCompanyAccess(req, orgId);
-    // Allow agents (CEO) to read their own organization; board always allowed
-    if (req.actor.type !== "agent") {
-      assertBoard(req);
-    }
-    const organization = await svc.getById(orgId);
-    if (!organization) {
-      res.status(404).json({ error: "Organization not found" });
-      return;
-    }
-    res.json(organization);
-  });
+  if (!rustFoundationBridge?.publicIngressEnabled) {
+    router.get("/:orgId", async (req, res) => {
+      const orgId = req.params.orgId as string;
+      assertCompanyAccess(req, orgId);
+      await sendOrganizationCatalogRead(res, rustFoundationBridge, req.actor, orgId, { operation: "detail" }, db);
+    });
+  }
 
   router.get("/:orgId/library/documents", async (req, res) => {
     const orgId = req.params.orgId as string;
