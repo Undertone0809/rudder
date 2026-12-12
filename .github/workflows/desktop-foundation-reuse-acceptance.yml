@@ -37,9 +37,8 @@ jobs:
     timeout-minutes: 70
     outputs:
       run_id: ${{ steps.ready.outputs.run_id }}
-      artifact_ids: ${{ steps.ready.outputs.artifact_ids }}
+      pin: ${{ steps.ready.outputs.pin }}
       source_sha: ${{ steps.ready.outputs.source_sha }}
-      tree_sha: ${{ steps.ready.outputs.tree_sha }}
       version: ${{ steps.ready.outputs.version }}
     steps:
       - uses: actions/checkout@v6
@@ -52,7 +51,7 @@ jobs:
           node-version: 24
       - name: Test acceptance contracts without dependencies
         run: node --test scripts/desktop-foundation-reuse-acceptance.test.mjs
-      - name: Wait for exact canonical Test qualification
+      - name: Wait for exact plan and six successful artifact producers
         id: ready
         env:
           GH_TOKEN: ${{ github.token }}
@@ -90,7 +89,7 @@ jobs:
         id: recheck
         env:
           GH_TOKEN: ${{ github.token }}
-          FOUNDATION_RUN_ID: ${{ needs.readiness.outputs.run_id }}
+          FOUNDATION_PIN: ${{ needs.readiness.outputs.pin }}
         run: node scripts/desktop-foundation-reuse-acceptance.mjs recheck
       - name: Download only the six validated foundation artifacts
         uses: actions/download-artifact@v8
@@ -226,7 +225,7 @@ jobs:
     needs: [readiness, package]
     if: always() && github.repository == 'Undertone0809/rudder' && github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 70
     steps:
       - uses: actions/checkout@v6
         with:
@@ -236,9 +235,12 @@ jobs:
       - uses: actions/setup-node@v6
         with:
           node-version: 24
-      - name: Record terminal job outcomes and API phase timings
+      - name: Require the pinned Test success and record terminal outcomes
         env:
           GH_TOKEN: ${{ github.token }}
+          FOUNDATION_PIN: ${{ needs.readiness.outputs.pin }}
+          READINESS_RESULT: ${{ needs.readiness.result }}
+          PACKAGE_RESULT: ${{ needs.package.result }}
         run: node scripts/desktop-foundation-reuse-acceptance.mjs terminal
       - name: Upload bounded terminal evidence
         if: always()
