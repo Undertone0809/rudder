@@ -14,7 +14,7 @@ related_code:
   - server/src/services/workspace-backup-v2.ts
   - ui/src/components/MarkdownEditor.parts.tsx
 commit_refs: []
-updated_at: 2026-12-11
+updated_at: 2026-12-12
 ---
 
 # Outcome
@@ -212,3 +212,42 @@ The third batch reduces 690,128 to 689,705 nonblank runtime-source lines.
 The 423-line net reduction includes 224 native, 123 server, and 76 UI lines.
 The combined reduction is 8,936 lines (1.279%). Another 270,521 net lines
 would meet the original 40% target.
+
+# Fourth batch stage review
+
+The registered Steer endpoint already uses the dedicated service for both
+continuation and active generation handling. Three old methods on the general
+Chat service had no production callers. The PostgreSQL tests now call the
+same service as the endpoint and verify durable message identity on retries
+and competing actions. The route suite passed 194 tests and the Messenger
+suite passed 188 against a disposable PostgreSQL 17 instance.
+
+Five local providers share the existing command directory and environment
+setup. Pi still advertises the original workspace when an agent home yields
+to a configured directory. Codex preserves its managed home. Claude and Codex
+retain the worktree and runtime service fields. A differential check matched
+30,000 sets of working directories, ordered environment entries and repository
+fields to the previous adapters. Acceptance observes each adapter launching
+a local CLI fixture in isolation.
+
+The native Chat configuration readers share workspace selection, instruction
+lookup, and the common locked Chat and Agent load. Provider-specific eligibility,
+profile validation, messages and execution settings remain part of the contract.
+The acceptance packet covers the real PostgreSQL and HTTP paths for a rejected
+permission check, a first message and replay, and a Claude Goal launch because
+the Goal path uses the same configuration code.
+
+Reviewer `/root/fourth_review` accepted the two implementation slices relative
+to `bfe03a9dc`. The SHA-256 values below cover the binary Git diff for each
+listed scope, with Git's default seven or more unique object digits in this
+checkout. The authority inventory also records individual Node file hashes.
+
+| Scope | SHA-256 |
+| --- | --- |
+| `packages server` | `091e770aab7880d8bbecf43ddfb7ecad3abf02f4399d140d4542e385e2843576` |
+| `native` | `94056697291519b5183b5e71ffd9f363164863e6d02fac568e555e37763fb05a` |
+
+This batch reduces 689,705 to 688,403 nonblank runtime lines. It removes 434
+from Server, 406 from workspace packages and 462 from Native. The cumulative
+reduction is 10,238 lines (1.465%). Another 269,219 net lines would meet the
+original 40% target. The stage verdicts cover these changes only.
