@@ -223,13 +223,14 @@ jobs:
             -- --exact --ignored --nocapture --test-threads=1 \
             2>&1 | tee -a "$RUNNER_TEMP/rust-d1-real-entry.log"
 
-      - name: Verify Rust API reads and Chat branding against PostgreSQL
+      - name: Verify Rust API reads, Approval revisions, and Chat branding against PostgreSQL
         run: |
           set -o pipefail
           pnpm exec vitest run --root server --config vitest.config.ts \
             src/__tests__/activity-link-read-real-entry.test.ts \
             src/__tests__/activity-read-real-entry.test.ts \
             src/__tests__/approval-read-real-entry.test.ts \
+            src/__tests__/approval-revision-real-entry.test.ts \
             src/__tests__/automation-read-real-entry.test.ts \
             src/__tests__/chat-branding-real-entry.test.ts \
             src/__tests__/cost-read-real-entry.test.ts \

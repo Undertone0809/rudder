@@ -2,8 +2,9 @@ use crate::native_agent_jwt::NativeAgentJwtIdentity;
 use crate::native_bearer_auth;
 use crate::native_session_auth::{self, NativeSessionAccess, NativeSessionIdentity};
 use crate::public_ingress_config::NativeSessionAuthKind;
-use crate::{ActorIdentity, PgConnection};
+use crate::{ActorIdentity, PgConnection, VerifiedActor};
 use rudder_d1_persistence::agent_core::{NativeAgentAccess, NativeAgentAuthorizer};
+use serde::Deserialize;
 use std::{future::Future, pin::Pin};
 
 pub(super) enum MemberDirectoryNativeAuth<'a> {
@@ -24,6 +25,55 @@ pub(super) enum MemberDirectoryNativeAuth<'a> {
         identity: &'a NativeAgentJwtIdentity,
     },
     LocalImplicit,
+}
+
+#[derive(Deserialize)]
+#[serde(
+    tag = "kind",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase",
+    deny_unknown_fields
+)]
+pub(super) enum SignedBoardCredential {
+    BearerKey { token_hash: String },
+    Session,
+    LocalImplicit,
+}
+
+impl SignedBoardCredential {
+    /// Resolve the derived private authority only after the actor envelope has
+    /// been verified. Hosted credentials are rechecked in the write transaction.
+    pub(super) fn authorize<'a>(
+        &'a self,
+        envelope: &'a VerifiedActor,
+    ) -> Option<MemberDirectoryNativeAuth<'a>> {
+        let actor = envelope.actor();
+        let session_id = envelope.session_id();
+        if actor.kind != "user" {
+            return None;
+        }
+        match self {
+            Self::BearerKey { token_hash }
+                if session_id.starts_with("board-key:")
+                    && token_hash.len() == 64
+                    && token_hash.bytes().all(|byte| byte.is_ascii_hexdigit()) =>
+            {
+                Some(MemberDirectoryNativeAuth::Bearer {
+                    actor,
+                    session_id,
+                    token_hash,
+                })
+            }
+            Self::Session => Some(MemberDirectoryNativeAuth::SignedSession {
+                user_id: &actor.id,
+                session_id,
+            }),
+            Self::LocalImplicit if actor.id == "local-board" && session_id == "local-implicit" => {
+                Some(MemberDirectoryNativeAuth::LocalImplicit)
+            }
+            _ => None,
+        }
+    }
 }
 
 #[derive(Clone, Copy)]

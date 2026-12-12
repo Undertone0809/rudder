@@ -13,6 +13,7 @@ pub mod activity_write;
 pub mod agent_core;
 pub mod agent_issue_creation;
 pub mod approval_reads;
+pub mod approval_revision;
 pub mod assets;
 pub mod automation_issue_finalization;
 pub mod automation_management;
