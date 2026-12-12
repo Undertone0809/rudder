@@ -335,3 +335,25 @@ The runtime count falls from 686,436 to 685,765 lines. The batch removes
 671 net nonblank runtime lines, or 481 including the test changes. The
 cumulative reduction is 12,876 runtime lines (1.843%). Another 266,581
 net lines would meet the original target.
+
+# Eighth batch stage review
+
+A common Commander action resolves client context and awaits the handler
+inside the existing error boundary. The 101 matching commands retain their
+option declarations, positional arguments, request construction and output
+formatting. Of those commands, 34 require an organization and five use the
+common organization flag. Commands with validation before context lookup
+keep their original order. The explicit native CLI and MCP remain unchanged.
+
+Reviewer `/root/eight_review` matched all 101 declarations and handler bodies
+against `7b80e424a`, including the string, template and regular expression
+literals. The CLI diff SHA-256 is
+`003424eb2cc6ec3c7382e17bd9ba4750605d83fc9f6caf47f5fc1fe5274ae993`.
+Acceptance compares the built CLI against its predecessor in isolated homes.
+It covers help, profiles, organization selection, optional and variadic
+arguments, request headers and bodies, stdout, stderr, exit codes and
+recovery after failed commands.
+
+The runtime count falls from 685,765 to 685,231 nonblank lines. The 534-line
+reduction brings the total to 13,410 (1.919%). Another 266,047 net lines
+would meet the original target.

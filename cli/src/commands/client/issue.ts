@@ -15,12 +15,11 @@ import { readFile, stat } from "node:fs/promises";
 import path from "node:path";
 import { getAgentCliCapabilityById } from "../../agent-v1-registry.js";
 import {
-  addCommonClientOptions,
+  addClientAction,
   formatInlineRecord,
-  handleCommandError,
   printOutput,
-  resolveCommandContext,
   type BaseClientOptions,
+  type ResolvedClientContext,
 } from "./common.js";
 import { formatExamplesAndCautions } from "./help.js";
 
@@ -52,8 +51,6 @@ interface IssueCreateOptions extends BaseClientOptions {
   labelId?: string[];
   label?: string[];
 }
-
-interface IssueLabelsListOptions extends BaseClientOptions {}
 
 interface IssueUpdateOptions extends BaseClientOptions {
   title?: string;
@@ -100,8 +97,6 @@ interface IssueReviewOptions extends BaseClientOptions {
   decision: "approve" | "request_changes" | "needs_followup" | "blocked";
   commentFile?: string;
 }
-
-type CommandContext = ReturnType<typeof resolveCommandContext>;
 
 interface IssueContextOptions extends BaseClientOptions {
   wakeCommentId?: string;
@@ -158,7 +153,7 @@ interface IssueHeartbeatContext {
 export function registerIssueCommands(program: Command): void {
   const issue = program.command("issue").description("Issue operations");
 
-  addCommonClientOptions(
+  addClientAction(
     issue
       .command("list")
       .description("List issues for an organization")
@@ -167,21 +162,16 @@ export function registerIssueCommands(program: Command): void {
       .option("--assignee-agent-id <id>", "Filter by assignee agent ID")
       .option("--project-id <id>", "Filter by project ID")
       .option("--query <text>", "Server-side search on identifier/title/description/comments")
-      .option("--match <text>", "Local text match on identifier/title/description")
-      .action(async (opts: IssueBaseOptions) => {
-        try {
-          const ctx = resolveCommandContext(opts, { requireCompany: true });
-          const rows = (await ctx.api.get<Issue[]>(buildIssueListPath(ctx.orgId!, opts, opts.query))) ?? [];
-          const filtered = filterIssueRows(rows, opts.match);
-          printIssueRows(filtered, ctx.json);
-        } catch (err) {
-          handleCommandError(err);
-        }
-      }),
-    { includeCompany: false },
+      .option("--match <text>", "Local text match on identifier/title/description"),
+    async (ctx, opts: IssueBaseOptions) => {
+      const rows = (await ctx.api.get<Issue[]>(buildIssueListPath(ctx.orgId!, opts, opts.query))) ?? [];
+      const filtered = filterIssueRows(rows, opts.match);
+      printIssueRows(filtered, ctx.json);
+    },
+    { requireCompany: true },
   );
 
-  addCommonClientOptions(
+  addClientAction(
     issue
       .command("search")
       .description(getAgentCliCapabilityById("issue.search").description)
@@ -189,77 +179,57 @@ export function registerIssueCommands(program: Command): void {
       .option("-O, --org-id <id>", "Organization ID")
       .option("--status <csv>", "Comma-separated statuses")
       .option("--assignee-agent-id <id>", "Filter by assignee agent ID")
-      .option("--project-id <id>", "Filter by project ID")
-      .action(async (query: string, opts: IssueSearchOptions) => {
-        try {
-          const ctx = resolveCommandContext(opts, { requireCompany: true });
-          const rows = (await ctx.api.get<Issue[]>(buildIssueListPath(ctx.orgId!, opts, query))) ?? [];
-          printIssueRows(rows, ctx.json);
-        } catch (err) {
-          handleCommandError(err);
-        }
-      }),
-    { includeCompany: false },
+      .option("--project-id <id>", "Filter by project ID"),
+    async (ctx, query: string, opts: IssueSearchOptions) => {
+      const rows = (await ctx.api.get<Issue[]>(buildIssueListPath(ctx.orgId!, opts, query))) ?? [];
+      printIssueRows(rows, ctx.json);
+    },
+    { requireCompany: true },
   );
 
-  addCommonClientOptions(
+  addClientAction(
     issue
       .command("get")
       .description(getAgentCliCapabilityById("issue.get").description)
-      .argument("<idOrIdentifier>", "Issue ID or identifier")
-      .action(async (idOrIdentifier: string, opts: BaseClientOptions) => {
-        try {
-          const ctx = resolveCommandContext(opts);
-          const row = await ctx.api.get<Issue>(`/api/issues/${idOrIdentifier}`);
-          printOutput(row, { json: ctx.json });
-        } catch (err) {
-          handleCommandError(err);
-        }
-      }),
+      .argument("<idOrIdentifier>", "Issue ID or identifier"),
+    async (ctx, idOrIdentifier: string) => {
+      const row = await ctx.api.get<Issue>(`/api/issues/${idOrIdentifier}`);
+      printOutput(row, { json: ctx.json });
+    },
   );
 
-  addCommonClientOptions(
+  addClientAction(
     issue
       .command("context")
       .description(getAgentCliCapabilityById("issue.context").description)
       .argument("<issueId>", "Issue ID or identifier")
-      .option("--wake-comment-id <id>", "Fetch one wake comment in the heartbeat context response")
-      .action(async (issueId: string, opts: IssueContextOptions) => {
-        try {
-          const ctx = resolveCommandContext(opts);
-          const params = new URLSearchParams();
-          if (opts.wakeCommentId) params.set("wakeCommentId", opts.wakeCommentId);
-          const query = params.toString();
-          const row = await ctx.api.get<IssueHeartbeatContext>(
-            `/api/issues/${issueId}/heartbeat-context${query ? `?${query}` : ""}`,
-          );
-          printOutput(row, { json: ctx.json });
-        } catch (err) {
-          handleCommandError(err);
-        }
-      }),
+      .option("--wake-comment-id <id>", "Fetch one wake comment in the heartbeat context response"),
+    async (ctx, issueId: string, opts: IssueContextOptions) => {
+      const params = new URLSearchParams();
+      if (opts.wakeCommentId) params.set("wakeCommentId", opts.wakeCommentId);
+      const query = params.toString();
+      const row = await ctx.api.get<IssueHeartbeatContext>(
+        `/api/issues/${issueId}/heartbeat-context${query ? `?${query}` : ""}`,
+      );
+      printOutput(row, { json: ctx.json });
+    },
   );
 
-  addCommonClientOptions(
+  addClientAction(
     issue
       .command("labels")
       .description("Issue label operations")
       .command("list")
       .description("List issue labels for an organization")
-      .option("-O, --org-id <id>", "Organization ID")
-      .action(async (opts: IssueLabelsListOptions) => {
-        try {
-          const ctx = resolveCommandContext(opts, { requireCompany: true });
-          const rows = (await ctx.api.get<IssueLabel[]>(`/api/orgs/${ctx.orgId}/labels`)) ?? [];
-          printOutput(rows, { json: ctx.json });
-        } catch (err) {
-          handleCommandError(err);
-        }
-      }),
-    { includeCompany: false },
+      .option("-O, --org-id <id>", "Organization ID"),
+    async (ctx) => {
+      const rows = (await ctx.api.get<IssueLabel[]>(`/api/orgs/${ctx.orgId}/labels`)) ?? [];
+      printOutput(rows, { json: ctx.json });
+    },
+    { requireCompany: true },
   );
 
-  addCommonClientOptions(
+  addClientAction(
     issue
       .command("create")
       .description(getAgentCliCapabilityById("issue.create").description)
@@ -275,35 +245,30 @@ export function registerIssueCommands(program: Command): void {
       .option("--request-depth <n>", "Request depth integer")
       .option("--billing-code <code>", "Billing code")
       .option("--label-id <id>", "Issue label ID; may be repeated", collectNonEmptyOption("--label-id"), [] as string[])
-      .option("--label <name>", "Issue label name to resolve exactly; may be repeated", collectNonEmptyOption("--label"), [] as string[])
-      .action(async (opts: IssueCreateOptions) => {
-        try {
-          const ctx = resolveCommandContext(opts, { requireCompany: true });
-          const labelIds = await resolveIssueLabelIds(ctx, opts);
-          const payload = createIssueSchema.parse({
-            title: opts.title,
-            description: opts.description,
-            status: opts.status,
-            priority: opts.priority,
-            assigneeAgentId: opts.assigneeAgentId,
-            projectId: opts.projectId,
-            goalId: opts.goalId,
-            parentId: opts.parentId,
-            requestDepth: parseOptionalInt(opts.requestDepth),
-            billingCode: opts.billingCode,
-            labelIds: labelIds.length > 0 ? labelIds : undefined,
-          });
+      .option("--label <name>", "Issue label name to resolve exactly; may be repeated", collectNonEmptyOption("--label"), [] as string[]),
+    async (ctx, opts: IssueCreateOptions) => {
+      const labelIds = await resolveIssueLabelIds(ctx, opts);
+      const payload = createIssueSchema.parse({
+        title: opts.title,
+        description: opts.description,
+        status: opts.status,
+        priority: opts.priority,
+        assigneeAgentId: opts.assigneeAgentId,
+        projectId: opts.projectId,
+        goalId: opts.goalId,
+        parentId: opts.parentId,
+        requestDepth: parseOptionalInt(opts.requestDepth),
+        billingCode: opts.billingCode,
+        labelIds: labelIds.length > 0 ? labelIds : undefined,
+      });
 
-          const created = await ctx.api.post<Issue>(`/api/orgs/${ctx.orgId}/issues`, payload);
-          printOutput(created, { json: ctx.json });
-        } catch (err) {
-          handleCommandError(err);
-        }
-      }),
-    { includeCompany: false },
+      const created = await ctx.api.post<Issue>(`/api/orgs/${ctx.orgId}/issues`, payload);
+      printOutput(created, { json: ctx.json });
+    },
+    { requireCompany: true },
   );
 
-  addCommonClientOptions(
+  addClientAction(
     issue
       .command("update")
       .description(getAgentCliCapabilityById("issue.update").description)
@@ -320,41 +285,36 @@ export function registerIssueCommands(program: Command): void {
       .option("--billing-code <code>", "Billing code")
       .option("--comment-file <path>", "Read optional update comment from a file, or '-' for stdin")
       .option("--image <path>", "Image file to upload and append to the update comment; may be repeated", collectImagePath, [] as string[])
-      .option("--hidden-at <iso8601|null>", "Set hiddenAt timestamp or literal 'null'")
-      .action(async (issueId: string, opts: IssueUpdateOptions) => {
-        try {
-          const ctx = resolveCommandContext(opts);
-          const commentText = await resolveFileTextInput({
-            file: opts.commentFile,
-            fileOption: "--comment-file",
-            removedTextOption: "--comment",
-            required: false,
-          });
-          const comment = await appendUploadedIssueImages(ctx, issueId, commentText, opts.image);
-          const payload = updateIssueSchema.parse({
-            title: opts.title,
-            description: opts.description,
-            status: opts.status,
-            priority: opts.priority,
-            assigneeAgentId: opts.assigneeAgentId,
-            projectId: opts.projectId,
-            goalId: opts.goalId,
-            parentId: opts.parentId,
-            requestDepth: parseOptionalInt(opts.requestDepth),
-            billingCode: opts.billingCode,
-            comment,
-            hiddenAt: parseHiddenAt(opts.hiddenAt),
-          });
+      .option("--hidden-at <iso8601|null>", "Set hiddenAt timestamp or literal 'null'"),
+    async (ctx, issueId: string, opts: IssueUpdateOptions) => {
+      const commentText = await resolveFileTextInput({
+        file: opts.commentFile,
+        fileOption: "--comment-file",
+        removedTextOption: "--comment",
+        required: false,
+      });
+      const comment = await appendUploadedIssueImages(ctx, issueId, commentText, opts.image);
+      const payload = updateIssueSchema.parse({
+        title: opts.title,
+        description: opts.description,
+        status: opts.status,
+        priority: opts.priority,
+        assigneeAgentId: opts.assigneeAgentId,
+        projectId: opts.projectId,
+        goalId: opts.goalId,
+        parentId: opts.parentId,
+        requestDepth: parseOptionalInt(opts.requestDepth),
+        billingCode: opts.billingCode,
+        comment,
+        hiddenAt: parseHiddenAt(opts.hiddenAt),
+      });
 
-          const updated = await ctx.api.patch<Issue & { comment?: IssueComment | null }>(`/api/issues/${issueId}`, payload);
-          printOutput(updated, { json: ctx.json });
-        } catch (err) {
-          handleCommandError(err);
-        }
-      }),
+      const updated = await ctx.api.patch<Issue & { comment?: IssueComment | null }>(`/api/issues/${issueId}`, payload);
+      printOutput(updated, { json: ctx.json });
+    },
   );
 
-  addCommonClientOptions(
+  addClientAction(
     issue
       .command("comment")
       .description(getAgentCliCapabilityById("issue.comment").description)
@@ -377,33 +337,28 @@ export function registerIssueCommands(program: Command): void {
           "Use --body-file for multiline Markdown; the old --body option is intentionally rejected.",
           "Attach local visual evidence with --image instead of leaving only a filesystem path in the comment.",
         ],
-      }))
-      .action(async (issueId: string, opts: IssueCommentOptions) => {
-        try {
-          const ctx = resolveCommandContext(opts);
-          const bodyText = await resolveFileTextInput({
-            file: opts.bodyFile,
-            fileOption: "--body-file",
-            removedTextOption: "--body",
-            required: true,
-          });
-          const body = await appendUploadedIssueImages(ctx, issueId, bodyText, opts.image);
-          const payload = addIssueCommentSchema.parse({
-            body,
-            reopen: opts.reopen,
-          });
-          const comment = await ctx.api.post<IssueComment>(`/api/issues/${issueId}/comments`, payload);
-          if (!isIssueCommentResponse(comment)) {
-            throw new Error("Issue comment request completed without a persisted comment response");
-          }
-          printOutput(comment, { json: ctx.json });
-        } catch (err) {
-          handleCommandError(err);
-        }
-      }),
+      })),
+    async (ctx, issueId: string, opts: IssueCommentOptions) => {
+      const bodyText = await resolveFileTextInput({
+        file: opts.bodyFile,
+        fileOption: "--body-file",
+        removedTextOption: "--body",
+        required: true,
+      });
+      const body = await appendUploadedIssueImages(ctx, issueId, bodyText, opts.image);
+      const payload = addIssueCommentSchema.parse({
+        body,
+        reopen: opts.reopen,
+      });
+      const comment = await ctx.api.post<IssueComment>(`/api/issues/${issueId}/comments`, payload);
+      if (!isIssueCommentResponse(comment)) {
+        throw new Error("Issue comment request completed without a persisted comment response");
+      }
+      printOutput(comment, { json: ctx.json });
+    },
   );
 
-  addCommonClientOptions(
+  addClientAction(
     issue
       .command("review")
       .description(getAgentCliCapabilityById("issue.review").description)
@@ -428,29 +383,24 @@ export function registerIssueCommands(program: Command): void {
           "Free-form comments are not durable review decisions; use this command for approve/request_changes/etc.",
           "Approving an implementation issue can move it to done, so use request_changes when returning it for fixes.",
         ],
-      }))
-      .action(async (issueId: string, opts: IssueReviewOptions) => {
-        try {
-          const ctx = resolveCommandContext(opts);
-          const decision = parseReviewDecision(opts.decision);
-          const comment = await resolveFileTextInput({
-            file: opts.commentFile,
-            fileOption: "--comment-file",
-            removedTextOption: "--comment",
-            required: true,
-          });
-          const updated = await ctx.api.patch<Issue & { comment?: IssueComment | null }>(`/api/issues/${issueId}`, {
-            reviewDecision: decision,
-            comment,
-          });
-          printOutput(updated, { json: ctx.json });
-        } catch (err) {
-          handleCommandError(err);
-        }
-      }),
+      })),
+    async (ctx, issueId: string, opts: IssueReviewOptions) => {
+      const decision = parseReviewDecision(opts.decision);
+      const comment = await resolveFileTextInput({
+        file: opts.commentFile,
+        fileOption: "--comment-file",
+        removedTextOption: "--comment",
+        required: true,
+      });
+      const updated = await ctx.api.patch<Issue & { comment?: IssueComment | null }>(`/api/issues/${issueId}`, {
+        reviewDecision: decision,
+        comment,
+      });
+      printOutput(updated, { json: ctx.json });
+    },
   );
 
-  addCommonClientOptions(
+  addClientAction(
     issue
       .command("commit")
       .description(getAgentCliCapabilityById("issue.commit").description)
@@ -460,27 +410,22 @@ export function registerIssueCommands(program: Command): void {
       .option("--branch <name>", "Branch name")
       .option("--repo-path <path>", "Repository path")
       .option("--workspace-path <path>", "Workspace path")
-      .option("--count <n>", "Number of commits represented by this report")
-      .action(async (issueId: string, opts: IssueCommitOptions) => {
-        try {
-          const ctx = resolveCommandContext(opts);
-          const payload = reportIssueCommitSchema.parse({
-            sha: opts.sha,
-            message: opts.message,
-            branch: opts.branch,
-            repoPath: opts.repoPath,
-            workspacePath: opts.workspacePath,
-            commitCount: parseOptionalInt(opts.count),
-          });
-          const reported = await ctx.api.post<IssueCommitReport>(`/api/issues/${issueId}/commit`, payload);
-          printOutput(reported, { json: ctx.json });
-        } catch (err) {
-          handleCommandError(err);
-        }
-      }),
+      .option("--count <n>", "Number of commits represented by this report"),
+    async (ctx, issueId: string, opts: IssueCommitOptions) => {
+      const payload = reportIssueCommitSchema.parse({
+        sha: opts.sha,
+        message: opts.message,
+        branch: opts.branch,
+        repoPath: opts.repoPath,
+        workspacePath: opts.workspacePath,
+        commitCount: parseOptionalInt(opts.count),
+      });
+      const reported = await ctx.api.post<IssueCommitReport>(`/api/issues/${issueId}/commit`, payload);
+      printOutput(reported, { json: ctx.json });
+    },
   );
 
-  addCommonClientOptions(
+  addClientAction(
     issue
       .command("done")
       .description(getAgentCliCapabilityById("issue.done").description)
@@ -502,100 +447,80 @@ export function registerIssueCommands(program: Command): void {
           "Include validation evidence and commit/push status in the completion comment.",
           "If the server reports a run ownership conflict, stop and inspect the issue/run instead of retrying blindly.",
         ],
-      }))
-      .action(async (issueId: string, opts: IssueStatusCommentOptions) => {
-        try {
-          const ctx = resolveCommandContext(opts);
-          const commentText = await resolveFileTextInput({
-            file: opts.commentFile,
-            fileOption: "--comment-file",
-            removedTextOption: "--comment",
-            required: true,
-          });
-          const comment = await appendUploadedIssueImages(ctx, issueId, commentText, opts.image);
-          const updated = await ctx.api.patch<Issue>(`/api/issues/${issueId}`, {
-            status: "done",
-            comment,
-          });
-          printOutput(updated, { json: ctx.json });
-        } catch (err) {
-          handleCommandError(err);
-        }
-      }),
+      })),
+    async (ctx, issueId: string, opts: IssueStatusCommentOptions) => {
+      const commentText = await resolveFileTextInput({
+        file: opts.commentFile,
+        fileOption: "--comment-file",
+        removedTextOption: "--comment",
+        required: true,
+      });
+      const comment = await appendUploadedIssueImages(ctx, issueId, commentText, opts.image);
+      const updated = await ctx.api.patch<Issue>(`/api/issues/${issueId}`, {
+        status: "done",
+        comment,
+      });
+      printOutput(updated, { json: ctx.json });
+    },
   );
 
-  addCommonClientOptions(
+  addClientAction(
     issue
       .command("block")
       .description(getAgentCliCapabilityById("issue.block").description)
       .argument("<issueId>", "Issue ID")
       .option("--comment-file <path>", "Read required blocker comment from a file, or '-' for stdin")
-      .option("--image <path>", "Image file to upload and append to the blocker comment; may be repeated", collectImagePath, [] as string[])
-      .action(async (issueId: string, opts: IssueStatusCommentOptions) => {
-        try {
-          const ctx = resolveCommandContext(opts);
-          const commentText = await resolveFileTextInput({
-            file: opts.commentFile,
-            fileOption: "--comment-file",
-            removedTextOption: "--comment",
-            required: true,
-          });
-          const comment = await appendUploadedIssueImages(ctx, issueId, commentText, opts.image);
-          const updated = await ctx.api.patch<Issue>(`/api/issues/${issueId}`, {
-            status: "blocked",
-            comment,
-          });
-          printOutput(updated, { json: ctx.json });
-        } catch (err) {
-          handleCommandError(err);
-        }
-      }),
+      .option("--image <path>", "Image file to upload and append to the blocker comment; may be repeated", collectImagePath, [] as string[]),
+    async (ctx, issueId: string, opts: IssueStatusCommentOptions) => {
+      const commentText = await resolveFileTextInput({
+        file: opts.commentFile,
+        fileOption: "--comment-file",
+        removedTextOption: "--comment",
+        required: true,
+      });
+      const comment = await appendUploadedIssueImages(ctx, issueId, commentText, opts.image);
+      const updated = await ctx.api.patch<Issue>(`/api/issues/${issueId}`, {
+        status: "blocked",
+        comment,
+      });
+      printOutput(updated, { json: ctx.json });
+    },
   );
 
   const comments = issue.command("comments").description("Issue comment operations");
 
-  addCommonClientOptions(
+  addClientAction(
     comments
       .command("list")
       .description(getAgentCliCapabilityById("issue.comments.list").description)
       .argument("<issueId>", "Issue ID")
       .option("--after <commentId>", "Only return comments after this full comment ID or cmt_<uuid-prefix>")
-      .option("--order <order>", "Comment ordering (asc or desc)", "desc")
-      .action(async (issueId: string, opts: IssueCommentsListOptions) => {
-        try {
-          const ctx = resolveCommandContext(opts);
-          const params = new URLSearchParams();
-          if (opts.after) params.set("after", opts.after);
-          if (opts.order) params.set("order", opts.order);
-          const query = params.toString();
-          const rows = (await ctx.api.get<IssueComment[]>(
-            `/api/issues/${issueId}/comments${query ? `?${query}` : ""}`,
-          )) ?? [];
-          printOutput(rows, { json: ctx.json });
-        } catch (err) {
-          handleCommandError(err);
-        }
-      }),
+      .option("--order <order>", "Comment ordering (asc or desc)", "desc"),
+    async (ctx, issueId: string, opts: IssueCommentsListOptions) => {
+      const params = new URLSearchParams();
+      if (opts.after) params.set("after", opts.after);
+      if (opts.order) params.set("order", opts.order);
+      const query = params.toString();
+      const rows = (await ctx.api.get<IssueComment[]>(
+        `/api/issues/${issueId}/comments${query ? `?${query}` : ""}`,
+      )) ?? [];
+      printOutput(rows, { json: ctx.json });
+    },
   );
 
-  addCommonClientOptions(
+  addClientAction(
     comments
       .command("get")
       .description(getAgentCliCapabilityById("issue.comments.get").description)
       .argument("<issueId>", "Issue ID")
-      .argument("<commentId>", "Full comment ID or cmt_<uuid-prefix>")
-      .action(async (issueId: string, commentId: string, opts: BaseClientOptions) => {
-        try {
-          const ctx = resolveCommandContext(opts);
-          const row = await ctx.api.get<IssueComment>(`/api/issues/${issueId}/comments/${commentId}`);
-          printOutput(row, { json: ctx.json });
-        } catch (err) {
-          handleCommandError(err);
-        }
-      }),
+      .argument("<commentId>", "Full comment ID or cmt_<uuid-prefix>"),
+    async (ctx, issueId: string, commentId: string) => {
+      const row = await ctx.api.get<IssueComment>(`/api/issues/${issueId}/comments/${commentId}`);
+      printOutput(row, { json: ctx.json });
+    },
   );
 
-  addCommonClientOptions(
+  addClientAction(
     issue
       .command("checkout")
       .description(getAgentCliCapabilityById("issue.checkout").description)
@@ -605,24 +530,19 @@ export function registerIssueCommands(program: Command): void {
         "--expected-statuses <csv>",
         "Expected current statuses",
         "todo,backlog,blocked",
-      )
-      .action(async (issueId: string, opts: IssueCheckoutOptions) => {
-        try {
-          const ctx = resolveCommandContext(opts);
-          const agentId = opts.agentId?.trim() || ctx.agentId;
-          if (!agentId) {
-            throw new Error("Agent ID is required. Pass --agent-id or set RUDDER_AGENT_ID.");
-          }
-          const payload = checkoutIssueSchema.parse({
-            agentId,
-            expectedStatuses: parseCsv(opts.expectedStatuses),
-          });
-          const updated = await ctx.api.post<Issue>(`/api/issues/${issueId}/checkout`, payload);
-          printOutput(updated, { json: ctx.json });
-        } catch (err) {
-          handleCommandError(err);
-        }
-      }),
+      ),
+    async (ctx, issueId: string, opts: IssueCheckoutOptions) => {
+      const agentId = opts.agentId?.trim() || ctx.agentId;
+      if (!agentId) {
+        throw new Error("Agent ID is required. Pass --agent-id or set RUDDER_AGENT_ID.");
+      }
+      const payload = checkoutIssueSchema.parse({
+        agentId,
+        expectedStatuses: parseCsv(opts.expectedStatuses),
+      });
+      const updated = await ctx.api.post<Issue>(`/api/issues/${issueId}/checkout`, payload);
+      printOutput(updated, { json: ctx.json });
+    },
   );
 
 }
@@ -681,7 +601,7 @@ async function readStdinText(): Promise<string> {
 }
 
 async function resolveIssueLabelIds(
-  ctx: CommandContext,
+  ctx: ResolvedClientContext,
   opts: Pick<IssueCreateOptions, "label" | "labelId" | "parentId">,
 ): Promise<string[]> {
   const explicitIds = opts.labelId ?? [];
@@ -717,7 +637,7 @@ function formatAvailableLabelNames(labels: IssueLabel[]): string {
 }
 
 async function appendUploadedIssueImages(
-  ctx: CommandContext,
+  ctx: ResolvedClientContext,
   issueId: string,
   body: string | undefined,
   imagePaths: string[] | undefined,
@@ -742,7 +662,7 @@ async function appendUploadedIssueImages(
 }
 
 async function uploadIssueCommentImage(
-  ctx: CommandContext,
+  ctx: ResolvedClientContext,
   issue: Issue,
   imagePath: string,
 ): Promise<IssueAttachment> {

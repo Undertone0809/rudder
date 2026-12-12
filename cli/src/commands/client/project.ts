@@ -7,15 +7,11 @@ import { Command } from "commander";
 import { randomUUID } from "node:crypto";
 import { getAgentCliCapabilityById } from "../../agent-v1-registry.js";
 import {
-  addCommonClientOptions,
-  handleCommandError,
+  addClientAction,
   printOutput,
-  resolveCommandContext,
   type BaseClientOptions,
 } from "./common.js";
 import { formatExamplesAndCautions } from "./help.js";
-
-interface ProjectListOptions extends BaseClientOptions {}
 
 interface ProjectCreateOptions extends BaseClientOptions {
   name: string;
@@ -44,42 +40,31 @@ interface ProjectUpdateOptions extends BaseClientOptions {
 export function registerProjectCommands(program: Command): void {
   const project = program.command("project").description("Project operations");
 
-  addCommonClientOptions(
+  addClientAction(
     project
       .command("list")
       .description(getAgentCliCapabilityById("project.list").description)
-      .option("-O, --org-id <id>", "Organization ID")
-      .action(async (opts: ProjectListOptions) => {
-        try {
-          const ctx = resolveCommandContext(opts, { requireCompany: true });
-          const rows = (await ctx.api.get<Project[]>(`/api/orgs/${ctx.orgId}/projects`)) ?? [];
-          printOutput(rows, { json: ctx.json });
-        } catch (err) {
-          handleCommandError(err);
-        }
-      }),
-    { includeCompany: false },
+      .option("-O, --org-id <id>", "Organization ID"),
+    async (ctx) => {
+      const rows = (await ctx.api.get<Project[]>(`/api/orgs/${ctx.orgId}/projects`)) ?? [];
+      printOutput(rows, { json: ctx.json });
+    },
+    { requireCompany: true },
   );
 
-  addCommonClientOptions(
+  addClientAction(
     project
       .command("get")
       .description(getAgentCliCapabilityById("project.get").description)
       .argument("<projectIdOrShortname>", "Project ID or shortname")
-      .option("-O, --org-id <id>", "Organization ID for shortname resolution")
-      .action(async (projectRef: string, opts: BaseClientOptions) => {
-        try {
-          const ctx = resolveCommandContext(opts);
-          const row = await ctx.api.get<Project>(projectPath(projectRef, ctx.orgId));
-          printOutput(row, { json: ctx.json });
-        } catch (err) {
-          handleCommandError(err);
-        }
-      }),
-    { includeCompany: false },
+      .option("-O, --org-id <id>", "Organization ID for shortname resolution"),
+    async (ctx, projectRef: string) => {
+      const row = await ctx.api.get<Project>(projectPath(projectRef, ctx.orgId));
+      printOutput(row, { json: ctx.json });
+    },
   );
 
-  addCommonClientOptions(
+  addClientAction(
     project
       .command("create")
       .description(getAgentCliCapabilityById("project.create").description)
@@ -107,30 +92,25 @@ export function registerProjectCommands(program: Command): void {
           "Project mutations are organization-scoped; pass --org-id when context might be ambiguous.",
           "Use existing project IDs/shortnames for updates instead of creating duplicate project containers.",
         ],
-      }))
-      .action(async (opts: ProjectCreateOptions) => {
-        try {
-          const ctx = resolveCommandContext(opts, { requireCompany: true });
-          const payload = createProjectSchema.parse({
-            name: opts.name,
-            description: opts.description,
-            status: opts.status,
-            goalId: opts.goalId,
-            goalIds: parseCsv(opts.goalIds),
-            leadAgentId: opts.leadAgentId,
-            targetDate: opts.targetDate,
-            color: opts.color,
-          });
-          const created = await ctx.api.post<Project>(`/api/orgs/${ctx.orgId}/projects`, payload);
-          printOutput(created, { json: ctx.json });
-        } catch (err) {
-          handleCommandError(err);
-        }
-      }),
-    { includeCompany: false },
+      })),
+    async (ctx, opts: ProjectCreateOptions) => {
+      const payload = createProjectSchema.parse({
+        name: opts.name,
+        description: opts.description,
+        status: opts.status,
+        goalId: opts.goalId,
+        goalIds: parseCsv(opts.goalIds),
+        leadAgentId: opts.leadAgentId,
+        targetDate: opts.targetDate,
+        color: opts.color,
+      });
+      const created = await ctx.api.post<Project>(`/api/orgs/${ctx.orgId}/projects`, payload);
+      printOutput(created, { json: ctx.json });
+    },
+    { requireCompany: true },
   );
 
-  addCommonClientOptions(
+  addClientAction(
     project
       .command("update")
       .description(getAgentCliCapabilityById("project.update").description)
@@ -161,37 +141,31 @@ export function registerProjectCommands(program: Command): void {
           "Shortname resolution needs the intended organization; include --org-id for cross-org local contexts.",
           "Archiving and unarchiving changes project visibility, so verify the target with project get first.",
         ],
-      }))
-      .action(async (projectRef: string, opts: ProjectUpdateOptions) => {
-        try {
-          const ctx = resolveCommandContext(opts);
-          const payload = updateProjectSchema.parse({
-            name: opts.name,
-            description: opts.description,
-            status: opts.status,
-            goalId: opts.goalId,
-            goalIds: parseCsv(opts.goalIds),
-            leadAgentId: opts.leadAgentId,
-            targetDate: opts.targetDate,
-            color: opts.color,
-            archivedAt: parseNullableOption(opts.archivedAt),
-          });
-          const hasGoalMutation = opts.goalIds !== undefined || opts.goalId !== undefined;
-          const providedIdempotencyKey = projectUpdateIdempotencyKey(opts.idempotencyKey);
-          if (hasGoalMutation && !providedIdempotencyKey) {
-            throw new Error("--idempotency-key is required when updating Project-Goal links");
-          }
-          const headers = {
-            "x-rudder-idempotency-key": providedIdempotencyKey ?? randomUUID(),
-            ...(hasGoalMutation ? { "x-rudder-required-authority": "rust" } : {}),
-          };
-          const updated = await ctx.api.patch<Project>(projectPath(projectRef, ctx.orgId), payload, { headers });
-          printOutput(updated, { json: ctx.json });
-        } catch (err) {
-          handleCommandError(err);
-        }
-      }),
-    { includeCompany: false },
+      })),
+    async (ctx, projectRef: string, opts: ProjectUpdateOptions) => {
+      const payload = updateProjectSchema.parse({
+        name: opts.name,
+        description: opts.description,
+        status: opts.status,
+        goalId: opts.goalId,
+        goalIds: parseCsv(opts.goalIds),
+        leadAgentId: opts.leadAgentId,
+        targetDate: opts.targetDate,
+        color: opts.color,
+        archivedAt: parseNullableOption(opts.archivedAt),
+      });
+      const hasGoalMutation = opts.goalIds !== undefined || opts.goalId !== undefined;
+      const providedIdempotencyKey = projectUpdateIdempotencyKey(opts.idempotencyKey);
+      if (hasGoalMutation && !providedIdempotencyKey) {
+        throw new Error("--idempotency-key is required when updating Project-Goal links");
+      }
+      const headers = {
+        "x-rudder-idempotency-key": providedIdempotencyKey ?? randomUUID(),
+        ...(hasGoalMutation ? { "x-rudder-required-authority": "rust" } : {}),
+      };
+      const updated = await ctx.api.patch<Project>(projectPath(projectRef, ctx.orgId), payload, { headers });
+      printOutput(updated, { json: ctx.json });
+    },
   );
 }
 

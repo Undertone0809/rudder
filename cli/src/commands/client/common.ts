@@ -55,6 +55,23 @@ export function addCommonClientOptions(command: Command, opts?: { includeCompany
   return command;
 }
 
+export function addClientAction<Args extends unknown[]>(
+  command: Command,
+  action: (ctx: ResolvedClientContext, ...args: Args) => Promise<void>,
+  options?: { includeCompany?: boolean; requireCompany?: boolean },
+): Command {
+  command.action(async (...args: Args) => {
+    try {
+      // Commander puts options after positional arguments, including optional and variadic ones.
+      const ctx = resolveCommandContext(command.opts(), options);
+      await action(ctx, ...args);
+    } catch (error) {
+      handleCommandError(error);
+    }
+  });
+  return addCommonClientOptions(command, options);
+}
+
 export function resolveCommandContext(
   options: BaseClientOptions,
   opts?: { requireCompany?: boolean },
