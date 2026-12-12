@@ -11,6 +11,12 @@ WORKDIR /app
 COPY package.json pnpm-workspace.yaml pnpm-lock.yaml .npmrc ./
 COPY patches patches/
 COPY cli/package.json cli/
+COPY packages/cli-native-darwin-arm64/package.json packages/cli-native-darwin-arm64/
+COPY packages/cli-native-darwin-x64/package.json packages/cli-native-darwin-x64/
+COPY packages/cli-native-linux-arm64/package.json packages/cli-native-linux-arm64/
+COPY packages/cli-native-linux-x64/package.json packages/cli-native-linux-x64/
+COPY packages/cli-native-win32-arm64/package.json packages/cli-native-win32-arm64/
+COPY packages/cli-native-win32-x64/package.json packages/cli-native-win32-x64/
 COPY server/package.json server/
 COPY server/resources server/resources/
 COPY ui/package.json ui/

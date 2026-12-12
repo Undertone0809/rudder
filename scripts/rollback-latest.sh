@@ -54,58 +54,8 @@ if [ "$dry_run" = false ] && ! npm whoami >/dev/null 2>&1; then
   exit 1
 fi
 
-list_public_package_names() {
-  node - "$REPO_ROOT" <<'NODE'
-const fs = require('fs');
-const path = require('path');
-
-const root = process.argv[2];
-const roots = ['packages', 'server', 'ui', 'cli'];
-const seen = new Set();
-
-function walk(relDir) {
-  const absDir = path.join(root, relDir);
-  const pkgPath = path.join(absDir, 'package.json');
-
-  if (fs.existsSync(pkgPath)) {
-    const pkg = JSON.parse(fs.readFileSync(pkgPath, 'utf8'));
-    if (!pkg.private && !seen.has(pkg.name)) {
-      seen.add(pkg.name);
-      process.stdout.write(`${pkg.name}\n`);
-    }
-    return;
-  }
-
-  if (!fs.existsSync(absDir)) {
-    return;
-  }
-
-  for (const entry of fs.readdirSync(absDir, { withFileTypes: true })) {
-    if (!entry.isDirectory()) continue;
-    if (entry.name === 'node_modules' || entry.name === 'dist' || entry.name === '.git') continue;
-    walk(path.join(relDir, entry.name));
-  }
-}
-
-for (const rel of roots) {
-  walk(rel);
-}
-NODE
-}
-
-package_names="$(list_public_package_names)"
-
-if [ -z "$package_names" ]; then
-  echo "Error: no public packages were found in the workspace." >&2
-  exit 1
+args=(--version "$version" --tag latest)
+if [ "$dry_run" = true ]; then
+  args+=(--dry-run)
 fi
-
-while IFS= read -r package_name; do
-  [ -z "$package_name" ] && continue
-  if [ "$dry_run" = true ]; then
-    echo "[dry-run] npm dist-tag add ${package_name}@${version} latest"
-  else
-    npm dist-tag add "${package_name}@${version}" latest
-    echo "Updated latest -> ${package_name}@${version}"
-  fi
-done <<< "$package_names"
+exec node "$REPO_ROOT/scripts/promote-npm-dist-tag.mjs" "${args[@]}"

@@ -88,7 +88,7 @@ the full family set. `merge_group`, exact-source manual runs, and pushes to
 `main` are full qualification profiles. Release promotion requires the
 successful aggregate receipt for the exact source SHA.
 
-The Release workflow creates one immutable candidate manifest for the 14 npm
+The Release workflow creates one immutable candidate manifest for the 20 npm
 and seven Desktop artifacts. It binds source commit and tree, qualification
 run, candidate run, release workflow source, runtime identity, sizes, SHA-256
 digests, checksums, and a seven-day expiry. `candidate-verify` and each publish

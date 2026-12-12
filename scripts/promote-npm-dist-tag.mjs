@@ -1,5 +1,9 @@
 #!/usr/bin/env node
 import { execFileSync } from "node:child_process";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
 
 const args = process.argv.slice(2);
 let version = "";
@@ -34,41 +38,26 @@ if (!/^[a-z][a-z0-9._-]*$/i.test(distTag)) {
   process.exit(1);
 }
 
-const packageRows = execFileSync("node", ["scripts/release-package-map.mjs", "list"], {
-  encoding: "utf8",
-})
-  .trim()
-  .split("\n")
-  .filter(Boolean);
-
-const packages = packageRows.map((row) => row.split(/\s+/)[1]).filter(Boolean);
-
-if (packages.length === 0) {
-  console.error("No public packages found.");
-  process.exit(1);
-}
+const stableVersion = /^(\d+\.\d+\.\d+)(?:-canary\.\d+)?$/.exec(version)?.[1];
+if (!stableVersion) throw new Error(`Expected a published stable or canary version, got ${version}`);
 
 if (onlyIfNoStable && hasPublishedStableVersion("@rudderhq/cli")) {
   console.log("A stable @rudderhq/cli version already exists; leaving npm latest unchanged.");
   process.exit(0);
 }
 
-let failed = false;
-
+const packages = packagesAtReleaseTag(version, stableVersion);
+const observed = new Map();
 for (const packageName of packages) {
-  const publishedVersion = execFileSync(
-    "npm",
-    ["--prefer-online", "view", `${packageName}@${version}`, "version"],
-    { encoding: "utf8" },
-  ).trim();
+  const published = execFileSync("npm", ["--prefer-online", "view", `${packageName}@${version}`, "version"], {
+    encoding: "utf8",
+  }).trim();
+  if (published !== version) throw new Error(`Expected ${packageName}@${version}, got ${published}`);
+  observed.set(packageName, npmDistTags(packageName));
+}
 
-  if (publishedVersion !== version) {
-    console.error(`Version mismatch for ${packageName}: expected ${version}, got ${publishedVersion}`);
-    failed = true;
-    continue;
-  }
-
-  const beforeTags = npmDistTags(packageName);
+let failed = false;
+for (const [packageName, beforeTags] of observed) {
   if (beforeTags[distTag] === version) {
     console.log(`ok\t${packageName}\t${distTag}=${version}`);
     continue;
@@ -91,6 +80,29 @@ for (const packageName of packages) {
 }
 
 process.exit(failed ? 1 : 0);
+
+function packagesAtReleaseTag(version, stableVersion) {
+  const root = fileURLToPath(new URL("../", import.meta.url));
+  const git = (args, options = {}) => execFileSync("git", ["-C", root, ...args], options);
+  const tag = version === stableVersion ? `v${version}` : `canary/v${version}`;
+  const commit = git(["rev-parse", "--verify", `refs/tags/${tag}^{commit}`], { encoding: "utf8" }).trim();
+  const archive = git(["archive", commit, "--", "scripts/release-package-map.mjs", ":(glob)**/package.json"]);
+  const snapshot = mkdtempSync(path.join(tmpdir(), "rudder-dist-tag-"));
+  try {
+    execFileSync("tar", ["-xf", "-", "-C", snapshot], { input: archive });
+    const rows = execFileSync(process.execPath, [path.join(snapshot, "scripts/release-package-map.mjs"), "list"], {
+      encoding: "utf8",
+    }).trim();
+    if (!rows) throw new Error(`No public packages at ${tag}`);
+    return rows.split(/\r?\n/).map((row) => {
+      const [, name, sourceVersion] = row.split("\t");
+      if (!name || sourceVersion !== stableVersion) throw new Error(`Unexpected package or source version at ${tag}: ${row}`);
+      return name;
+    });
+  } finally {
+    rmSync(snapshot, { recursive: true, force: true });
+  }
+}
 
 function usage(code) {
   console.error(`Usage: node scripts/promote-npm-dist-tag.mjs --version <version> [--tag latest] [--dry-run] [--only-if-no-stable]`);
