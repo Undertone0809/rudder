@@ -556,6 +556,90 @@ describe("Browser Agent advanced driver", () => {
     await driver.dispose();
   });
 
+  it("snapshots nested same-origin frames and preserves credential masking and cross-origin boundaries", async () => {
+    const frameContainer = document.createElement("div");
+    document.body.append(frameContainer);
+    const frame = document.createElement("iframe");
+    frame.name = "outer";
+    frameContainer.append(frame);
+    const frameDocument = frame.contentDocument!;
+    const nested = frameDocument.createElement("iframe");
+    nested.id = "inner";
+    frameDocument.body.append(nested);
+    const nestedDocument = nested.contentDocument!;
+    nestedDocument.body.innerHTML = `
+      <button id="frame-button">Continue in frame</button>
+      <label for="frame-password">Frame password</label>
+      <input id="frame-password" type="PASSWORD" value="frame-password-secret" />
+      <label for="frame-token">Frame token</label>
+      <input id="frame-token" type="hidden" value="frame-token-secret" />
+      <iframe id="external" src="https://other.example/"></iframe>
+    `;
+    const button = nestedDocument.querySelector("#frame-button")!;
+    expect(button).not.toBeInstanceOf(Element);
+    Object.defineProperties(frame, { clientLeft: { value: 2 }, clientTop: { value: 5 } });
+    Object.defineProperties(nested, { clientLeft: { value: 3 }, clientTop: { value: 7 } });
+    vi.spyOn(nested, "getBoundingClientRect").mockReturnValue(new DOMRect(30, 40, 200, 100));
+    vi.spyOn(button, "getBoundingClientRect").mockReturnValue(new DOMRect(3, 4, 90, 20));
+    // JSDOM does not enforce the browser's cross-origin contentDocument restriction.
+    Object.defineProperty(nestedDocument.querySelector("#external"), "contentDocument", { value: null });
+    const inaccessibleFrame = nestedDocument.createElement("iframe");
+    nestedDocument.body.append(inaccessibleFrame);
+    Object.defineProperty(inaccessibleFrame, "contentDocument", {
+      get() {
+        throw new DOMException("Frame document became inaccessible", "SecurityError");
+      },
+    });
+    const harness = createHarness();
+    const driver = await createBrowserAdvancedDriver({ window: harness.windowStub });
+
+    type SnapshotNode = { tag: string; attributes: { id?: string }; children: SnapshotNode[] };
+    const snapshot = await driver.execute("snapshot", { boxes: true }) as { root: SnapshotNode; truncated: boolean };
+    const flatten = (node: SnapshotNode): SnapshotNode[] => [node, ...node.children.flatMap(flatten)];
+    const nodes = flatten(snapshot.root);
+    const framePath = ["outer", "inner"];
+    expect(nodes.find((node) => node.attributes.id === "frame-button")).toMatchObject({
+      role: "button",
+      name: "Continue in frame",
+      text: "Continue in frame",
+      visible: true,
+      box: { x: 48, y: 76, width: 90, height: 20 },
+      framePath,
+    });
+    expect(nodes.find((node) => node.attributes.id === "frame-password")).toMatchObject({
+      attributes: { type: "PASSWORD" }, name: "", framePath,
+    });
+    expect(nodes.find((node) => node.attributes.id === "frame-token")).toMatchObject({
+      attributes: { type: "hidden" }, name: "", framePath,
+    });
+    expect(nodes.filter((node) => node.tag === "iframe-boundary")).toEqual([
+      expect.objectContaining({ name: "Cross-origin frame", framePath, children: [] }),
+      expect.objectContaining({ name: "Cross-origin frame", framePath, children: [] }),
+    ]);
+    expect(snapshot.truncated).toBe(false);
+    expect(JSON.stringify(snapshot)).not.toMatch(/frame-(password|token)-secret/u);
+
+    const hiddenFrameStates = [
+      [nested, "hidden", ""],
+      [frameContainer, "inert", ""],
+      [frame, "aria-hidden", "true"],
+      [nested, "style", "visibility: hidden"],
+      [frameContainer, "style", "display: none"],
+      [frameContainer, "style", "opacity: 0"],
+    ] as const;
+    for (const [element, attribute, value] of hiddenFrameStates) {
+      element.setAttribute(attribute, value);
+      const obscured = await driver.execute("snapshot", {}) as { root: SnapshotNode };
+      const obscuredButton = flatten(obscured.root).find((node) => node.attributes.id === "frame-button");
+      expect(obscuredButton, `${attribute}=${value}`).toMatchObject({
+        visible: false,
+        framePath,
+      });
+      element.removeAttribute(attribute);
+    }
+    await driver.dispose();
+  });
+
   it("does not inspect a huge live child collection after maxNodes is exhausted", async () => {
     const harness = createHarness();
     const root = document.documentElement;

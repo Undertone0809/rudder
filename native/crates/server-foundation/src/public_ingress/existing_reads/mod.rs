@@ -6,7 +6,6 @@ mod live;
 mod paths;
 use super::*;
 use crate::member_directory_auth::MemberDirectoryNativeAccess;
-use futures_util::StreamExt;
 use paths::Endpoint;
 use serde_json::{Value, json};
 
@@ -22,65 +21,22 @@ pub(super) async fn dispatch(
     let Some(endpoint) = paths::endpoint(request.uri().path(), request.method()) else {
         return error(StatusCode::NOT_FOUND, "Not found");
     };
-    let mut body = Vec::new();
-    while let Some(chunk) = payload.next().await {
-        let Ok(chunk) = chunk else {
-            return error(StatusCode::BAD_REQUEST, "Invalid request body");
-        };
-        if body.len().saturating_add(chunk.len())
-            > state
-                .foundation
-                .config
-                .max_request_bytes
-                .min(10 * 1024 * 1024)
-        {
-            return error(StatusCode::PAYLOAD_TOO_LARGE, "Request body is too large");
-        }
-        body.extend_from_slice(&chunk);
-    }
-    if let Some(response) = malformed_public_json_response(&request, &body) {
+    let body = match read_request::load_body(&state, &mut payload).await {
+        Ok(body) => body,
+        Err(response) => return response,
+    };
+    if let Some(response) = read_request::body_or_host_rejection(&state, &request, &body) {
         return response;
     }
-    if let Some(response) = private_host_rejection(&state, &request) {
-        return response;
-    }
-    if state.config.forwarding_policy.identity(&request).is_err() {
-        return state
-            .foundation
-            .json_error(StatusCode::BAD_REQUEST, "invalid_forwarding_identity");
-    }
-    let _permit = match state.foundation.admission.acquire().await {
-        Ok(permit) => permit,
-        Err(AdmissionError::QueueFull) => {
-            return state
-                .foundation
-                .json_error(StatusCode::SERVICE_UNAVAILABLE, "request_queue_full");
-        }
-    };
-    if state.config.identity_auth.is_none() {
-        return state.foundation.json_error(
-            StatusCode::SERVICE_UNAVAILABLE,
-            "native_identity_unavailable",
-        );
-    }
-    let DatabaseState::Configured(pool) = &state.foundation.database else {
-        return state
-            .foundation
-            .json_error(StatusCode::SERVICE_UNAVAILABLE, "database_disabled");
-    };
-    let identity = match resolve_public_http_identity(&state, &request).await {
+    let read_identity = match read_request::resolve_identity(&state, &request).await {
         Ok(identity) => identity,
-        Err((status, reason)) => return state.foundation.json_error(status, reason),
+        Err(response) => return response,
     };
-    if let Some(response) = agent_run_context_mismatch_response(&request, &identity) {
-        return response;
-    }
-    let Some((actor, session_id)) = agent_core::actor_and_session(&identity) else {
-        return error(StatusCode::UNAUTHORIZED, "Unauthorized");
+    let auth = match read_identity.authorizer() {
+        Ok(auth) => auth,
+        Err(response) => return response,
     };
-    let Some(auth) = agent_core::native_authorizer(&identity, &actor, &session_id, &state) else {
-        return error(StatusCode::UNAUTHORIZED, "Unauthorized");
-    };
+    let (pool, identity) = (read_identity.pool, &read_identity.identity);
     let (org, issue) = match &endpoint {
         Endpoint::LiveIssue(reference) => match decode(reference) {
             Ok(reference) => match run_reads::resolve_issue_reference(pool, &reference).await {
@@ -112,14 +68,14 @@ pub(super) async fn dispatch(
             return error(StatusCode::UNAUTHORIZED, "Unauthorized");
         }
         Ok(MemberDirectoryNativeAccess::Forbidden) => {
-            return project_reads::forbidden_response(&identity);
+            return project_reads::forbidden_response(identity);
         }
         Err(_) => return internal_error(),
     }
     if tx.commit().await.is_err() {
         return internal_error();
     }
-    let owner = match crate::run_reads::native_run_owner(&identity) {
+    let owner = match crate::run_reads::native_run_owner(identity) {
         Ok(owner) => owner,
         Err(response) => return response,
     };
