@@ -24,6 +24,7 @@ import path from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { goalService } from "../services/goals.js";
 import { heartbeatService } from "../services/heartbeat.js";
+import { goalReadsHttp } from "./helpers/goal-reads-http.js";
 
 async function getAvailablePort(): Promise<number> {
   return await new Promise((resolve, reject) => {
@@ -108,15 +109,18 @@ describe("Goal closed-state concurrency", () => {
   let db!: ReturnType<typeof createDb>;
   let instance: LocalPostgresInstance | null = null;
   let dataDir = "";
+  let http: ReturnType<typeof goalReadsHttp>;
 
   beforeAll(async () => {
     const started = await startTempDatabase();
     db = createDb(started.connectionString);
     instance = started.instance;
     dataDir = started.dataDir;
+    http = goalReadsHttp(db, started.connectionString);
   }, 60_000);
 
   afterAll(async () => {
+    await http?.close();
     await db?.$client.end({ timeout: 5 });
     await instance?.stop();
     if (dataDir) fs.rmSync(dataDir, { recursive: true, force: true });
@@ -555,7 +559,8 @@ describe("Goal closed-state concurrency", () => {
         runId: null,
         error: "goal.focused_elsewhere",
       });
-    expect(await service.workspace(second.goal.id)).toMatchObject({
+    const reads = await http.asAgent(orgId, ownerAgentId);
+    expect(await reads.workspace(second.goal.id)).toMatchObject({
       facet: "waiting_focus",
       attention: null,
     });
@@ -568,7 +573,7 @@ describe("Goal closed-state concurrency", () => {
     expect(recoveredRuns).toHaveLength(1);
     const replay = await heartbeat.resumePendingWakeupRequests({ startImmediately: false });
     expect(replay.resumed).toBe(0);
-    expect(await service.workspace(second.goal.id)).toMatchObject({ facet: "agent_advancing" });
+    expect(await reads.workspace(second.goal.id)).toMatchObject({ facet: "agent_advancing" });
     const focused = await db.select({ id: goals.id }).from(goals).where(and(
       eq(goals.orgId, orgId),
       eq(goals.focus, true),
@@ -659,7 +664,8 @@ describe("Goal closed-state concurrency", () => {
       },
     ]).returning();
 
-    expect(await service.workspace(active.id)).toMatchObject({
+    const reads = await http.asAgent(orgId, ownerAgentId);
+    expect(await reads.workspace(active.id)).toMatchObject({
       agentAction: {
         summary: expect.stringContaining("Validating the direct Goal artifact."),
         sourceIds: [directRun!.id],
@@ -671,7 +677,7 @@ describe("Goal closed-state concurrency", () => {
       resultSummaryJson: null,
       updatedAt: new Date(),
     }).where(eq(heartbeatRuns.id, directRun!.id));
-    expect(await service.workspace(active.id)).toMatchObject({
+    expect(await reads.workspace(active.id)).toMatchObject({
       facet: "needs_attention",
       agentAction: {
         summary: "The Agent could not complete its latest action.",
@@ -726,7 +732,7 @@ describe("Goal closed-state concurrency", () => {
       resultJson: { error: "Process adapter missing command" },
       updatedAt: new Date(Date.now() + 1_000),
     }).returning();
-    expect(await service.workspace(active.id)).toMatchObject({
+    expect(await reads.workspace(active.id)).toMatchObject({
       facet: "needs_attention",
       agentAction: {
         summary: "The Agent could not complete its latest action.",
@@ -737,7 +743,7 @@ describe("Goal closed-state concurrency", () => {
         sourceId: newerFailedRun!.id,
       },
     });
-    expect((await service.workspaceCards(orgId)).find((card) => card.id === active.id)).toMatchObject({
+    expect((await reads.cards()).find((card) => card.id === active.id)).toMatchObject({
       facet: "needs_attention",
     });
 
@@ -763,7 +769,7 @@ describe("Goal closed-state concurrency", () => {
       runRef: directRun!.id,
       evidenceRefs: ["artifact://goal-direct-run/result"],
     });
-    expect(await service.workspace(active.id)).toMatchObject({
+    expect(await reads.workspace(active.id)).toMatchObject({
       currentProgress: {
         sourceActivityId: evidence!.id,
         evidence: [{ label: "Supporting work 1", href: null, external: false }],
@@ -1122,10 +1128,21 @@ describe("Goal closed-state concurrency", () => {
     });
     expect(closedApproval.decisionNote).toMatch(/Goal result was accepted/i);
 
-    const workspace = await service.workspace(active.id);
+    const reads = await http.asAgent(orgId, ownerAgentId);
+    const workspace = await reads.workspace(active.id);
+    expect(workspace).toMatchObject({ facet: "closed", attention: null });
     expect(workspace.currentProgress).toMatchObject({
       summary: "Goal achieved",
       evidence: [{ label: "Supporting work 1", href: null, external: false }],
     });
+
+    // Simulate a stale pending change on a closed Goal after checking normal acceptance.
+    const [stale] = await db.update(goalChangeProposals).set({ status: "pending" })
+      .where(eq(goalChangeProposals.id, change.id)).returning();
+    expect(stale?.status).toBe("pending");
+    await expect(service.update(active.id, { title: "Rewrite an accepted result" })).rejects.toMatchObject({ status: 409 });
+    const card = (await reads.cards()).find((entry) => entry.id === active.id);
+    expect(card).toMatchObject({ facet: "closed", attentionReason: null, title: draft.title });
+    expect(await reads.workspace(active.id)).toMatchObject({ facet: "closed", attention: null });
   }, 30_000);
 });

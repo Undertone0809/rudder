@@ -16,8 +16,6 @@ import {
   agentWakeupRequests,
   agents,
   approvals,
-  assets,
-  authUsers,
   automations,
   calendarEvents,
   costEvents,
@@ -33,7 +31,6 @@ import {
   goals,
   heartbeatRuns,
   issues,
-  organizations,
   projectGoals,
   projects,
 } from "@rudderhq/db";
@@ -47,7 +44,6 @@ import type {
   CreateGoalResultProposal,
   DecideGoalChangeProposal,
   EvaluateGoal,
-  GoalActivityTimelinePage,
   GoalCheckpointInput,
   GoalContractPatch,
   GoalContractSnapshot,
@@ -55,13 +51,10 @@ import type {
   GoalDependencyPreview,
   GoalEvaluationCandidate,
   GoalEvaluatorKind,
-  GoalHistoryItem,
-  GoalHistoryPage,
   GoalResultProposal,
   GoalResultReducerPreflight,
   GoalStartPacket,
   GoalStartPreview,
-  HeartbeatRun,
   IssueAssigneeAgentRuntimeOverrides,
   PreviewGoalStart,
   PublicGoal,
@@ -74,11 +67,10 @@ import type {
   StartGoal,
   UpdateGoalPlan,
 } from "@rudderhq/shared";
-import { activateGoalSchema, parseLibraryEntryMentionHref, parseLibraryFileMentionHref, parseShortRef, shortRefFor, toAgentRuns } from "@rudderhq/shared";
-import { and, asc, desc, eq, gt, inArray, isNotNull, isNull, lt, or, sql } from "drizzle-orm";
-import type { AnyPgColumn } from "drizzle-orm/pg-core";
+import { activateGoalSchema, parseLibraryEntryMentionHref, parseLibraryFileMentionHref, parseShortRef, shortRefFor } from "@rudderhq/shared";
+import { and, asc, desc, eq, inArray, isNull, sql } from "drizzle-orm";
 import { createHash, randomUUID } from "node:crypto";
-import { badRequest, conflict, forbidden, notFound, unprocessable } from "../errors.js";
+import { conflict, forbidden, notFound, unprocessable } from "../errors.js";
 import { publicGoalContractSummary, publicGoalRecord, publicGoalText } from "./goal-public-contract.js";
 import { lockNodeMutationAuthority } from "./organization-mutation-fence.js";
 import { buildDeferredWakePayload, readDeferredWakePayload } from "./runtime-kernel/heartbeat.sessions.js";
@@ -116,10 +108,7 @@ type GoalAgent = Pick<
 >;
 
 const DEPENDENCY_PREVIEW_LIMIT = 5;
-const GOAL_HISTORY_DEFAULT_LIMIT = 50;
-const GOAL_HISTORY_MAX_LIMIT = 100;
 const TERMINAL_RUN_STATUSES = ["succeeded", "completed", "failed", "cancelled", "timed_out"] as const;
-const CURRENT_PROGRESS_ACTIVITY_KINDS = ["progress", "evidence", "checkpoint", "closeout"] as const;
 const NON_INVOKABLE_AGENT_STATUSES = new Set(["terminated", "pending_approval"]);
 const GOAL_OUTCOME_PATTERNS = [
   /\b(ship|publish|launch|deliver|creat(?:e|ed|ion)|build|complet(?:e|ed|ion)|finish|deploy|release|migrate|implement|fix|resolve|remove|establish|achieve|reach|increase|reduce|decrease|grow|choose|select|decide|approve|pass|verify|maintain|keep|sustain|recommend|submit)\b/i,
@@ -302,86 +291,6 @@ function publicEvidenceItems(value: unknown, options: PublicEvidenceOptions = {}
     const label = scheme === "artifact" ? "Supporting work" : scheme ? `${scheme} support` : "Supporting work";
     return { label: `${label} ${index + 1}`, href: null, external: false };
   });
-}
-
-async function organizationUrlKey(db: GoalReader, orgId: string) {
-  return db.select({ urlKey: organizations.urlKey })
-    .from(organizations)
-    .where(eq(organizations.id, orgId))
-    .then((rows) => rows[0]?.urlKey ?? null);
-}
-
-type ExternalGoalWorkFact = {
-  id: string;
-  kind: "work_status";
-  summary: string;
-  occurredAt: Date;
-  sourceId: string;
-  sourceRunId: string | null;
-  runStatus: string | null;
-  evidenceRefs: string[];
-};
-
-function goalRunAttentionReason(status: string | null | undefined) {
-  if (status === "failed") return "The Owner Agent could not complete its latest action. Decide whether to retry or adjust the Goal.";
-  if (status === "cancelled" || status === "canceled") return "The Owner Agent stopped its latest action. Decide whether to retry or adjust the Goal.";
-  if (status === "timed_out" || status === "timeout") return "The Owner Agent's latest action timed out. Decide whether to retry or adjust the Goal.";
-  return null;
-}
-
-const GOAL_HISTORY_KINDS = ["activity", "feedback", "change_proposal", "result_proposal", "agent_run"] as const;
-type GoalHistoryKind = (typeof GOAL_HISTORY_KINDS)[number];
-type GoalHistoryCursor = { version: 1; createdAt: string; kind: GoalHistoryKind; id: string };
-
-function encodeGoalHistoryCursor(item: GoalHistoryItem) {
-  const createdAt = item.createdAt instanceof Date ? item.createdAt.toISOString() : new Date(item.createdAt).toISOString();
-  return Buffer.from(JSON.stringify({ version: 1, createdAt, kind: item.kind, id: item.id } satisfies GoalHistoryCursor))
-    .toString("base64url");
-}
-
-function encodeGoalActivityTimelineCursor(item: {
-  createdAt: Date | string;
-  kind: GoalHistoryKind;
-  id: string;
-}) {
-  const createdAt = item.createdAt instanceof Date ? item.createdAt.toISOString() : new Date(item.createdAt).toISOString();
-  return Buffer.from(JSON.stringify({ version: 1, createdAt, kind: item.kind, id: item.id } satisfies GoalHistoryCursor))
-    .toString("base64url");
-}
-
-function decodeGoalHistoryCursor(value: string | null | undefined): GoalHistoryCursor | null {
-  if (!value) return null;
-  try {
-    const parsed = JSON.parse(Buffer.from(value, "base64url").toString("utf8")) as Partial<GoalHistoryCursor>;
-    if (parsed.version !== 1
-      || typeof parsed.createdAt !== "string"
-      || Number.isNaN(new Date(parsed.createdAt).getTime())
-      || !GOAL_HISTORY_KINDS.includes(parsed.kind as GoalHistoryKind)
-      || typeof parsed.id !== "string"
-      || !parsed.id) {
-      throw new Error("invalid cursor payload");
-    }
-    return parsed as GoalHistoryCursor;
-  } catch {
-    throw badRequest("Invalid Goal history cursor");
-  }
-}
-
-function historyCursorCondition(
-  timestampColumn: AnyPgColumn,
-  idColumn: AnyPgColumn,
-  kind: GoalHistoryKind,
-  cursor: GoalHistoryCursor | null,
-) {
-  if (!cursor) return undefined;
-  const cursorDate = new Date(cursor.createdAt);
-  const kindOrder = kind.localeCompare(cursor.kind);
-  if (kindOrder > 0) return or(lt(timestampColumn, cursorDate), eq(timestampColumn, cursorDate));
-  if (kindOrder < 0) return lt(timestampColumn, cursorDate);
-  return or(
-    lt(timestampColumn, cursorDate),
-    and(eq(timestampColumn, cursorDate), gt(idColumn, cursor.id)),
-  );
 }
 
 function publicGoalOutcome(outcome: string) {
@@ -1096,61 +1005,6 @@ export function goalService(db: Db) {
     if (scope) await lockNodeMutationAuthority(database, scope.orgId);
   }
 
-  function facetFor(
-    goal: GoalRow,
-    pendingChange: typeof goalChangeProposals.$inferSelect | null,
-    readyResult: typeof goalResultProposals.$inferSelect | null,
-    pendingWakeup: Pick<typeof agentWakeupRequests.$inferSelect, "status"> | null = null,
-    externalWorkFact: Pick<ExternalGoalWorkFact, "runStatus"> | null = null,
-  ) {
-    if (goal.lifecycle === "closed") return "closed" as const;
-    if (goal.lifecycle === "draft") return "needs_attention" as const;
-    if (readyResult) return "ready_for_acceptance" as const;
-    if (pendingChange) return "needs_attention" as const;
-    if (pendingWakeup?.status === "deferred_goal_focus") return "waiting_focus" as const;
-    if (pendingWakeup?.status === "deferred_goal_blocked"
-      || pendingWakeup?.status === "deferred_agent_paused") return "needs_attention" as const;
-    if (goalRunAttentionReason(externalWorkFact?.runStatus)) return "needs_attention" as const;
-    if (goal.continuationKind === "wait") return "waiting_external" as const;
-    return "agent_advancing" as const;
-  }
-
-  function goalWakeupAttentionReason(
-    wakeup: Pick<typeof agentWakeupRequests.$inferSelect, "status" | "error"> | null,
-  ) {
-    if (wakeup?.status === "deferred_agent_paused") {
-      return "The Owner Agent is paused. Resume it to continue this Goal.";
-    }
-    if (wakeup?.status !== "deferred_goal_blocked") return null;
-    if (wakeup.error === "heartbeat.wakeOnDemand.disabled") {
-      return "The Owner Agent is not accepting on-demand work. Update the Agent or choose another Owner.";
-    }
-    if (wakeup.error === "agent.unavailable") {
-      return "The Owner Agent is unavailable. Make it available or choose another Owner.";
-    }
-    if (wakeup.error === "budget.blocked") {
-      return "The Owner Agent is blocked by a budget limit. Resolve the budget decision to continue.";
-    }
-    return "The Owner Agent cannot start this work yet. Resolve its blocking condition to continue.";
-  }
-
-  function pendingGoalWakeup(goal: Pick<GoalRow, "id" | "orgId">) {
-    return db.select({
-      status: agentWakeupRequests.status,
-      error: agentWakeupRequests.error,
-    }).from(agentWakeupRequests).where(and(
-      eq(agentWakeupRequests.orgId, goal.orgId),
-      sql`${agentWakeupRequests.payload} ->> 'goalId' = ${goal.id}`,
-      inArray(agentWakeupRequests.status, [
-        "deferred_goal_focus",
-        "deferred_goal_blocked",
-        "deferred_agent_paused",
-      ]),
-      isNull(agentWakeupRequests.runId),
-    )).orderBy(desc(agentWakeupRequests.requestedAt)).limit(1)
-      .then((rows) => rows[0] ?? null);
-  }
-
   async function cancelPendingGoalContinuationWakes(database: Database, goalId: string, reason: string) {
     const pending = await database.select({
       id: agentWakeupRequests.id,
@@ -1346,131 +1200,6 @@ export function goalService(db: Db) {
     };
   }
 
-  async function latestExternalWorkFact(
-    goal: GoalRow,
-    preferredRunId: string | null = null,
-  ): Promise<ExternalGoalWorkFact | null> {
-    const [issueFacts, linkedProjectFacts, directRunFacts] = await Promise.all([
-      db.select({
-        id: issues.id,
-        identifier: issues.identifier,
-        title: issues.title,
-        status: issues.status,
-        updatedAt: issues.updatedAt,
-        checkoutRunId: issues.checkoutRunId,
-        executionRunId: issues.executionRunId,
-      }).from(issues).where(and(
-        eq(issues.orgId, goal.orgId),
-        eq(issues.goalId, goal.id),
-      )),
-      db.select({
-        id: projects.id,
-        name: projects.name,
-        status: projects.status,
-        updatedAt: projects.updatedAt,
-      }).from(projects).leftJoin(
-        projectGoals,
-        and(eq(projectGoals.projectId, projects.id), eq(projectGoals.orgId, goal.orgId)),
-      ).where(and(
-        eq(projects.orgId, goal.orgId),
-        or(eq(projects.goalId, goal.id), eq(projectGoals.goalId, goal.id)),
-      )),
-      goal.ownerAgentId
-        ? db.select({
-          id: heartbeatRuns.id,
-          status: heartbeatRuns.status,
-          updatedAt: heartbeatRuns.updatedAt,
-          resultJson: heartbeatRuns.resultJson,
-          resultSummaryJson: heartbeatRuns.resultSummaryJson,
-          error: heartbeatRuns.error,
-          }).from(heartbeatRuns).where(and(
-            eq(heartbeatRuns.orgId, goal.orgId),
-            eq(heartbeatRuns.agentId, goal.ownerAgentId),
-            eq(heartbeatRuns.goalId, goal.id),
-          ))
-        : Promise.resolve([]),
-    ]);
-    const relatedFacts: ExternalGoalWorkFact[] = [
-      ...issueFacts.map((issue) => ({
-        id: `work-status:issue:${issue.id}`,
-        kind: "work_status" as const,
-        summary: `Issue ${issue.identifier ?? issue.title} is ${issue.status}.`,
-        occurredAt: issue.updatedAt,
-        sourceId: issue.id,
-        sourceRunId: issue.executionRunId ?? issue.checkoutRunId,
-        runStatus: null,
-        evidenceRefs: [],
-      })),
-      ...linkedProjectFacts.map((project) => ({
-        id: `work-status:project:${project.id}`,
-        kind: "work_status" as const,
-        summary: `Project ${project.name} is ${project.status}.`,
-        occurredAt: project.updatedAt,
-        sourceId: project.id,
-        sourceRunId: null,
-        runStatus: null,
-        evidenceRefs: [],
-      })),
-    ];
-    const directFacts: ExternalGoalWorkFact[] = directRunFacts
-      .map((run) => ({
-        id: `work-status:run:${run.id}`,
-        kind: "work_status" as const,
-        summary: publicRunSummary(run),
-        occurredAt: run.updatedAt,
-        sourceId: run.id,
-        sourceRunId: run.id,
-        runStatus: run.status,
-        evidenceRefs: [],
-      }));
-    // Run facts use a public, namespaced source id while retaining the raw run id
-    // separately for evidence links and attention actions.
-    const allRunFacts = [...relatedFacts, ...directFacts].filter((fact) => fact.id.startsWith("work-status:run:"));
-    const activeRunFacts = allRunFacts.filter((fact) => fact.runStatus && !TERMINAL_RUN_STATUSES.includes(fact.runStatus as typeof TERMINAL_RUN_STATUSES[number]));
-    if (activeRunFacts.length > 0) {
-      return activeRunFacts.sort((left, right) => {
-        const timeDelta = right.occurredAt.getTime() - left.occurredAt.getTime();
-        return timeDelta !== 0 ? timeDelta : right.id.localeCompare(left.id);
-      })[0] ?? null;
-    }
-    const terminalRunFacts = allRunFacts.filter((fact) => (
-      fact.runStatus && TERMINAL_RUN_STATUSES.includes(fact.runStatus as typeof TERMINAL_RUN_STATUSES[number])
-    ));
-    if (terminalRunFacts.length > 0) {
-      const preferredTerminal = preferredRunId
-        ? terminalRunFacts.find((fact) => fact.sourceRunId === preferredRunId) ?? null
-        : null;
-      const latestTerminal = terminalRunFacts.sort((left, right) => {
-        const timeDelta = right.occurredAt.getTime() - left.occurredAt.getTime();
-        return timeDelta !== 0 ? timeDelta : right.id.localeCompare(left.id);
-      })[0] ?? null;
-      // Preserve the Run attached to the current evidence. A newer failed,
-      // cancelled, or timed-out Run still takes priority because it needs
-      // human attention; a generic successful Run must not hide the checkpoint
-      // the user is currently inspecting.
-      if (preferredTerminal) {
-        const latestNeedsAttention = latestTerminal?.runStatus === "failed"
-          || latestTerminal?.runStatus === "cancelled"
-          || latestTerminal?.runStatus === "canceled"
-          || latestTerminal?.runStatus === "timed_out"
-          || latestTerminal?.runStatus === "timeout";
-        if (!latestNeedsAttention || preferredTerminal.occurredAt >= latestTerminal!.occurredAt) {
-          return preferredTerminal;
-        }
-      }
-      return latestTerminal;
-    }
-    const preferredRun = preferredRunId
-      ? allRunFacts.find((fact) => fact.sourceRunId === preferredRunId) ?? null
-      : null;
-    if (preferredRun) return preferredRun;
-    const facts = relatedFacts.length > 0 ? relatedFacts : directFacts;
-    return facts.sort((left, right) => {
-      const timeDelta = right.occurredAt.getTime() - left.occurredAt.getTime();
-      return timeDelta !== 0 ? timeDelta : right.id.localeCompare(left.id);
-    })[0] ?? null;
-  }
-
   async function requireGoalRun(
     database: Database,
     goal: GoalRow,
@@ -1634,324 +1363,7 @@ export function goalService(db: Db) {
     return goal;
   }
 
-  async function historyFor(
-    id: string,
-    options: { cursor?: string | null; limit?: number } = {},
-  ): Promise<GoalHistoryPage> {
-    const goal = await requireGoal(db, id);
-    const orgUrlKey = await organizationUrlKey(db, goal.orgId);
-    const cursor = decodeGoalHistoryCursor(options.cursor);
-    const limit = options.limit ?? GOAL_HISTORY_DEFAULT_LIMIT;
-    if (!Number.isInteger(limit) || limit < 1 || limit > GOAL_HISTORY_MAX_LIMIT) {
-      throw badRequest(`Goal history limit must be between 1 and ${GOAL_HISTORY_MAX_LIMIT}`);
-    }
-    const perSourceLimit = limit + 1;
-    const [activityRows, feedbackRows, changeRows, resultRows] = await Promise.all([
-      db.select().from(goalActivities).where(and(
-        eq(goalActivities.goalId, id),
-        historyCursorCondition(goalActivities.occurredAt, goalActivities.id, "activity", cursor),
-      )).orderBy(desc(goalActivities.occurredAt), asc(goalActivities.id)).limit(perSourceLimit),
-      db.select().from(goalFeedbackEntries).where(and(
-        eq(goalFeedbackEntries.goalId, id),
-        historyCursorCondition(goalFeedbackEntries.createdAt, goalFeedbackEntries.id, "feedback", cursor),
-      )).orderBy(desc(goalFeedbackEntries.createdAt), asc(goalFeedbackEntries.id)).limit(perSourceLimit),
-      db.select().from(goalChangeProposals).where(and(
-        eq(goalChangeProposals.goalId, id),
-        historyCursorCondition(goalChangeProposals.createdAt, goalChangeProposals.id, "change_proposal", cursor),
-      )).orderBy(desc(goalChangeProposals.createdAt), asc(goalChangeProposals.id)).limit(perSourceLimit),
-      db.select().from(goalResultProposals).where(and(
-        eq(goalResultProposals.goalId, id),
-        historyCursorCondition(goalResultProposals.createdAt, goalResultProposals.id, "result_proposal", cursor),
-      )).orderBy(desc(goalResultProposals.createdAt), asc(goalResultProposals.id)).limit(perSourceLimit),
-    ]);
-
-    const agentIds = Array.from(new Set([
-      ...activityRows.map((row) => row.submittedByAgentId),
-      ...changeRows.map((row) => row.proposedByAgentId),
-      ...resultRows.map((row) => row.proposedByAgentId),
-    ].filter((value): value is string => Boolean(value))));
-    const userIds = Array.from(new Set(feedbackRows.map((row) => row.actorId).filter(Boolean)));
-    const attachmentAssetIds = Array.from(new Set(feedbackRows.flatMap((row) => row.attachments).flatMap((attachment) => {
-      const match = attachment.uri.match(/^asset:\/\/([0-9a-f-]{36})$/i);
-      return match?.[1] ? [match[1]] : [];
-    })));
-    const [agentRows, userRows, assetRows] = await Promise.all([
-      agentIds.length > 0
-        ? db.select({ id: agents.id, name: agents.name }).from(agents).where(and(
-          eq(agents.orgId, goal.orgId),
-          inArray(agents.id, agentIds),
-        ))
-        : Promise.resolve([]),
-      userIds.length > 0
-        ? db.select({ id: authUsers.id, name: authUsers.name }).from(authUsers).where(inArray(authUsers.id, userIds))
-        : Promise.resolve([]),
-      attachmentAssetIds.length > 0
-        ? db.select({ id: assets.id }).from(assets).where(and(
-          eq(assets.orgId, goal.orgId),
-          inArray(assets.id, attachmentAssetIds),
-        ))
-        : Promise.resolve([]),
-    ]);
-    const agentNames = new Map(agentRows.map((row) => [row.id, row.name]));
-    const userNames = new Map(userRows.map((row) => [row.id, row.name]));
-    const validAssetIds = new Set(assetRows.map((row) => row.id));
-    const actorName = (actorType: "user" | "agent" | "system", actorId: string | null) => {
-      if (actorType === "system") return "System";
-      if (actorType === "agent") return actorId ? agentNames.get(actorId) ?? "Former agent" : "System";
-      return actorId ? userNames.get(actorId) ?? "Board user" : "Board user";
-    };
-    const items: GoalHistoryItem[] = [
-      ...activityRows.map((activity) => {
-        const actorType = activity.submittedByAgentId ? "agent" as const : "system" as const;
-        return {
-          id: activity.id,
-          kind: "activity" as const,
-          summary: publicGoalActivitySummary(activity),
-          createdAt: activity.occurredAt,
-          evidence: publicEvidenceItems(activity.evidenceRefs, {
-            orgUrlKey,
-            runAgentId: activity.submittedByAgentId,
-          }),
-          actorType,
-          actorId: activity.submittedByAgentId,
-          actorName: actorName(actorType, activity.submittedByAgentId),
-          attachments: [],
-          runId: activity.runRef,
-        };
-      }),
-      ...feedbackRows.map((entry) => ({
-        id: entry.id,
-        kind: "feedback" as const,
-        summary: entry.body,
-        createdAt: entry.createdAt,
-        evidence: [],
-        actorType: "user" as const,
-        actorId: entry.actorId,
-        actorName: actorName("user", entry.actorId),
-        attachments: entry.attachments.map((attachment) => {
-          const match = attachment.uri.match(/^asset:\/\/([0-9a-f-]{36})$/i);
-          const assetId = match?.[1] ?? null;
-          return {
-            name: attachment.name,
-            mimeType: attachment.mimeType ?? null,
-            size: attachment.size ?? null,
-            contentPath: assetId && validAssetIds.has(assetId) ? `/api/assets/${assetId}/content` : null,
-          };
-        }),
-        feedbackKind: entry.feedbackKind,
-      })),
-      ...changeRows.map((proposal) => ({
-        id: proposal.id,
-        kind: "change_proposal" as const,
-        summary: publicGoalText(proposal.rationale),
-        createdAt: proposal.createdAt,
-        evidence: publicEvidenceItems(proposal.evidenceRefs, {
-          orgUrlKey,
-          runAgentId: proposal.proposedByAgentId,
-        }),
-        actorType: "agent" as const,
-        actorId: proposal.proposedByAgentId,
-        actorName: actorName("agent", proposal.proposedByAgentId),
-        attachments: [],
-        approvalId: proposal.approvalId,
-        status: proposal.status,
-      })),
-      ...resultRows.map((proposal) => ({
-        id: proposal.id,
-        kind: "result_proposal" as const,
-        summary: publicGoalText(`${publicGoalOutcome(proposal.preflight.outcome)}. ${proposal.riskSummary}`),
-        createdAt: proposal.createdAt,
-        evidence: publicEvidenceItems(proposal.candidate.evidenceRefs, {
-          orgUrlKey,
-          runAgentId: proposal.proposedByAgentId,
-        }),
-        actorType: "agent" as const,
-        actorId: proposal.proposedByAgentId,
-        actorName: actorName("agent", proposal.proposedByAgentId),
-        attachments: [],
-        status: proposal.status,
-      })),
-    ].sort((left, right) => {
-      const timeDifference = new Date(right.createdAt).getTime() - new Date(left.createdAt).getTime();
-      if (timeDifference !== 0) return timeDifference;
-      const kindDifference = left.kind.localeCompare(right.kind);
-      return kindDifference !== 0 ? kindDifference : left.id.localeCompare(right.id);
-    });
-    const pageItems = items.slice(0, limit);
-    return {
-      items: pageItems,
-      nextCursor: items.length > limit && pageItems.length > 0
-        ? encodeGoalHistoryCursor(pageItems[pageItems.length - 1]!)
-        : null,
-    };
-  }
-
-  async function activityTimelineFor(
-    id: string,
-    options: { cursor?: string | null; limit?: number } = {},
-  ): Promise<GoalActivityTimelinePage> {
-    const goal = await requireGoal(db, id);
-    const limit = options.limit ?? GOAL_HISTORY_DEFAULT_LIMIT;
-    if (!Number.isInteger(limit) || limit < 1 || limit > GOAL_HISTORY_MAX_LIMIT) {
-      throw badRequest(`Goal activity timeline limit must be between 1 and ${GOAL_HISTORY_MAX_LIMIT}`);
-    }
-    const cursor = decodeGoalHistoryCursor(options.cursor);
-    const [historyPage, runRows, liveRunRows] = await Promise.all([
-      historyFor(id, { cursor: options.cursor, limit }),
-      db.select().from(heartbeatRuns).where(and(
-        eq(heartbeatRuns.orgId, goal.orgId),
-        eq(heartbeatRuns.goalId, id),
-        historyCursorCondition(heartbeatRuns.createdAt, heartbeatRuns.id, "agent_run", cursor),
-      )).orderBy(desc(heartbeatRuns.createdAt), asc(heartbeatRuns.id)).limit(limit + 1),
-      db.select({ id: heartbeatRuns.id }).from(heartbeatRuns).where(and(
-        eq(heartbeatRuns.orgId, goal.orgId),
-        eq(heartbeatRuns.goalId, id),
-        inArray(heartbeatRuns.status, ["queued", "running"]),
-      )).limit(1),
-    ]);
-    const runs = toAgentRuns(runRows as unknown as HeartbeatRun[]);
-    const items: GoalActivityTimelinePage["items"] = [
-      ...historyPage.items.map((item) => ({ source: "goal-history" as const, item })),
-      ...runs.map((item) => ({ source: "agent-run" as const, item })),
-    ].sort((left, right) => {
-      const timeDifference = new Date(right.item.createdAt).getTime() - new Date(left.item.createdAt).getTime();
-      if (timeDifference !== 0) return timeDifference;
-      const leftKind = left.source === "agent-run" ? "agent_run" : left.item.kind;
-      const rightKind = right.source === "agent-run" ? "agent_run" : right.item.kind;
-      const kindDifference = leftKind.localeCompare(rightKind);
-      return kindDifference !== 0 ? kindDifference : left.item.id.localeCompare(right.item.id);
-    });
-    const pageItems = items.slice(0, limit);
-    const hasMore = historyPage.nextCursor !== null || items.length > limit;
-    const last = pageItems[pageItems.length - 1];
-    const nextCursor = hasMore && last
-      ? encodeGoalActivityTimelineCursor({
-          createdAt: last.item.createdAt,
-          kind: last.source === "agent-run" ? "agent_run" : last.item.kind,
-          id: last.item.id,
-        })
-      : null;
-    return {
-      items: pageItems,
-      nextCursor,
-      hasLiveRuns: liveRunRows.length > 0,
-    };
-  }
-
-  async function workspaceFor(id: string) {
-    const goal = await requireGoal(db, id);
-    const orgUrlKey = await organizationUrlKey(db, goal.orgId);
-    const [historyPage, changes, results, evidenceActivity, pendingWakeup] = await Promise.all([
-      historyFor(id),
-      db.select().from(goalChangeProposals).where(and(
-        eq(goalChangeProposals.goalId, id),
-        eq(goalChangeProposals.status, "pending"),
-      )).orderBy(asc(goalChangeProposals.createdAt)),
-      db.select().from(goalResultProposals).where(and(
-        eq(goalResultProposals.goalId, id),
-        inArray(goalResultProposals.status, ["ready", "accepted"]),
-      )).orderBy(desc(goalResultProposals.createdAt)),
-      db.select().from(goalActivities).where(and(
-        eq(goalActivities.goalId, id),
-        inArray(goalActivities.activityKind, [...CURRENT_PROGRESS_ACTIVITY_KINDS]),
-        or(
-          isNotNull(goalActivities.runRef),
-          sql`${goalActivities.idempotencyKey} like 'goal-result-evidence:%'`,
-        ),
-        sql`jsonb_array_length(${goalActivities.evidenceRefs}) > 0`,
-      )).orderBy(desc(goalActivities.occurredAt), desc(goalActivities.createdAt)).limit(1)
-        .then((rows) => rows[0] ?? null),
-      pendingGoalWakeup(goal),
-    ]);
-    const externalWorkFact = await latestExternalWorkFact(
-      goal,
-      typeof evidenceActivity?.runRef === "string" ? evidenceActivity.runRef : null,
-    );
-    const acceptedResult = results.find((proposal) => proposal.status === "accepted") ?? null;
-    const progressSource = evidenceActivity
-      ? {
-        summary: acceptedResult
-          ? publicGoalOutcome(acceptedResult.preflight.outcome)
-          : publicGoalActivitySummary(evidenceActivity),
-        sourceActivityId: evidenceActivity.id,
-        evidence: publicEvidenceItems(evidenceActivity.evidenceRefs, {
-          orgUrlKey,
-          runAgentId: evidenceActivity.submittedByAgentId,
-        }),
-      }
-      : null;
-    const pendingChange = changes[0] ?? null;
-    const readyResult = results.find((proposal) => proposal.status === "ready") ?? null;
-    const runAttentionReason = goalRunAttentionReason(externalWorkFact?.runStatus);
-    const facet = facetFor(goal, pendingChange, readyResult, pendingWakeup, externalWorkFact);
-    const wakeupAttentionReason = goalWakeupAttentionReason(pendingWakeup);
-    const attention = goal.lifecycle === "closed"
-      ? null
-      : readyResult
-        ? {
-          kind: "result_proposal" as const,
-          reason: "Review the proposed Goal result and decide whether it is sufficient.",
-          sourceId: readyResult.id,
-        }
-        : pendingChange
-          ? {
-            kind: "change_proposal" as const,
-            reason: publicGoalText(pendingChange.rationale),
-            sourceId: pendingChange.id,
-          }
-            : goal.lifecycle === "draft" && goal.alignmentQuestion
-            ? { kind: "alignment_question" as const, reason: publicGoalText(goal.alignmentQuestion), sourceId: goal.id }
-            : wakeupAttentionReason
-              ? { kind: "owner_blocked" as const, reason: wakeupAttentionReason, sourceId: pendingWakeup?.status ?? null }
-              : runAttentionReason
-                ? { kind: "owner_blocked" as const, reason: runAttentionReason, sourceId: externalWorkFact?.sourceRunId ?? externalWorkFact?.sourceId ?? null }
-                : null;
-    const publicGoal = publicGoalView(goal);
-    return {
-      goal: publicGoal,
-      facet,
-      currentGoal: { summary: publicGoal.outcomeStatement ?? goal.title, updatedFromEvidence: Boolean(progressSource) },
-      currentProgress: progressSource
-        ? {
-          summary: progressSource.summary,
-          sourceActivityId: progressSource.sourceActivityId,
-          evidence: progressSource.evidence,
-        }
-        : {
-          summary: "No evidence-backed progress has been recorded yet.",
-          sourceActivityId: null,
-          evidence: [],
-        },
-      agentAction: readyResult
-        ? null
-        : externalWorkFact
-        ? {
-          summary: externalWorkFact.summary,
-          sourceIds: [externalWorkFact.sourceId],
-          ...(externalWorkFact.runStatus ? { status: externalWorkFact.runStatus } : {}),
-        }
-        : null,
-      nextStep: readyResult
-        ? { summary: "Review the proposed result above.", wakeCondition: null }
-        : pendingChange
-          ? { summary: "Review the proposed Goal update above.", wakeCondition: null }
-          : goal.continuationKind && goal.continuationSummary
-            ? {
-              summary: publicGoalText(goal.continuationSummary),
-              wakeCondition: goal.wakeCondition ? publicGoalText(goal.wakeCondition) : null,
-            }
-            : null,
-      attention,
-      timeline: historyPage.items,
-      timelineNextCursor: historyPage.nextCursor,
-      changeProposals: changes.map((proposal) => publicGoalChangeProposal(proposal, { orgUrlKey })),
-      resultProposals: results.map((proposal) => publicGoalResultProposal(proposal, { orgUrlKey })),
-    };
-  }
-
   return {
-    list: (orgId: string) => db.select().from(goals).where(eq(goals.orgId, orgId)).orderBy(asc(goals.createdAt)),
-
     getById: (id: string) => db.select().from(goals).where(eq(goals.id, id)).then((rows) => rows[0] ?? null),
 
     resolveByReference: async (orgId: string, reference: string) => {
@@ -1972,8 +1384,6 @@ export function goalService(db: Db) {
       .where(eq(goalResultProposals.id, id)).then((rows) => rows[0] ?? null),
 
     dependencies: (goal: GoalRow) => getGoalDependencies(db, goal),
-
-    history: historyFor,
 
     previewStart: async (orgId: string, input: PreviewGoalStart) => {
       if (!hasConcreteGoalOutcome(input)) return compileGoalStartPreview(input, null);
@@ -2184,75 +1594,6 @@ export function goalService(db: Db) {
       });
     },
 
-    workspace: workspaceFor,
-    timeline: activityTimelineFor,
-
-    workspaceCards: async (orgId: string) => {
-      const organizationGoals = await db.select().from(goals).where(eq(goals.orgId, orgId))
-        .orderBy(asc(goals.createdAt));
-      return Promise.all(organizationGoals.map(async (goal) => {
-        const [progress, pendingChange, readyResult, owner, pendingWakeup, externalWorkFact] = await Promise.all([
-          db.select().from(goalActivities).where(and(
-            eq(goalActivities.goalId, goal.id),
-            inArray(goalActivities.activityKind, [...CURRENT_PROGRESS_ACTIVITY_KINDS]),
-            or(
-              isNotNull(goalActivities.runRef),
-              sql`${goalActivities.idempotencyKey} like 'goal-result-evidence:%'`,
-            ),
-            sql`jsonb_array_length(${goalActivities.evidenceRefs}) > 0`,
-          )).orderBy(desc(goalActivities.occurredAt), desc(goalActivities.createdAt)).limit(1)
-            .then((rows) => rows[0] ?? null),
-          db.select().from(goalChangeProposals).where(and(
-            eq(goalChangeProposals.goalId, goal.id),
-            eq(goalChangeProposals.status, "pending"),
-          )).orderBy(asc(goalChangeProposals.createdAt)).limit(1).then((rows) => rows[0] ?? null),
-          db.select().from(goalResultProposals).where(and(
-            eq(goalResultProposals.goalId, goal.id),
-            eq(goalResultProposals.status, "ready"),
-          )).orderBy(asc(goalResultProposals.createdAt)).limit(1).then((rows) => rows[0] ?? null),
-          goal.ownerAgentId
-            ? db.select({ name: agents.name }).from(agents).where(and(
-              eq(agents.id, goal.ownerAgentId),
-              eq(agents.orgId, orgId),
-            )).then((rows) => rows[0] ?? null)
-            : Promise.resolve(null),
-          pendingGoalWakeup(goal),
-          latestExternalWorkFact(goal),
-        ]);
-        const currentProgress = progress
-          ? publicGoalActivitySummary(progress)
-          : "No evidence-backed progress has been recorded yet.";
-        const attentionReason = goal.lifecycle === "closed"
-          ? null
-          : readyResult
-            ? `Review the proposed Goal result: ${publicGoalOutcome(readyResult.preflight.outcome)}`
-            : pendingChange?.rationale
-              ?? (goal.lifecycle === "draft" ? goal.alignmentQuestion : null)
-              ?? goalWakeupAttentionReason(pendingWakeup)
-              ?? goalRunAttentionReason(externalWorkFact?.runStatus);
-        return {
-          id: goal.id,
-          orgId: goal.orgId,
-          title: goal.title,
-          lifecycle: goal.lifecycle,
-          status: goal.status,
-          facet: facetFor(goal, pendingChange, readyResult, pendingWakeup, externalWorkFact),
-          ownerAgentId: goal.ownerAgentId,
-          ownerName: owner?.name ?? null,
-          currentProgress,
-          progressSummary: currentProgress,
-          nextAction: goal.continuationSummary ? publicGoalText(goal.continuationSummary) : null,
-          nextStepSummary: goal.continuationSummary
-            ? publicGoalText(goal.continuationSummary)
-            : "No next step has been recorded.",
-          targetTime: goal.evaluationDeadline ?? goal.actionDeadline,
-          attentionReason: attentionReason ? publicGoalText(attentionReason) : null,
-          focus: goal.focus,
-          updatedAt: goal.updatedAt,
-        };
-      }));
-    },
-
     detail: async (id: string) => {
       const goal = await requireGoal(db, id);
       const [ownerAssignment, plan, activities] = await Promise.all([
@@ -2265,39 +1606,6 @@ export function goalService(db: Db) {
       ]);
       return { ...goal, ownerAssignment, plan, activities };
     },
-
-    latestCheckpoint: async (id: string) => db.select().from(goalCheckpoints)
-      .where(eq(goalCheckpoints.goalId, id))
-      .orderBy(desc(goalCheckpoints.createdAt)).limit(1)
-      .then((rows) => rows[0] ?? null),
-
-    recentCheckpoints: async (id: string) => db.select().from(goalCheckpoints)
-      .where(eq(goalCheckpoints.goalId, id))
-      .orderBy(desc(goalCheckpoints.createdAt)).limit(3),
-
-    pendingContinuationWake: async (id: string) => db.select({
-      id: agentWakeupRequests.id,
-      status: agentWakeupRequests.status,
-      payload: agentWakeupRequests.payload,
-    }).from(agentWakeupRequests).where(and(
-      sql`${agentWakeupRequests.payload} ->> 'goalId' = ${id}`,
-      eq(agentWakeupRequests.reason, "goal_continuation"),
-      inArray(agentWakeupRequests.status, ["queued", "deferred_goal_focus", "deferred_agent_paused", "deferred_goal_blocked"]),
-      isNull(agentWakeupRequests.runId),
-    )).orderBy(desc(agentWakeupRequests.requestedAt)).limit(1)
-      .then((rows) => {
-        const row = rows[0];
-        if (!row) return null;
-        const payload = publicGoalRecord(row.payload);
-        const continuation = publicGoalRecord(payload.continuation);
-        return {
-          id: row.id,
-          status: row.status,
-          planRevision: typeof payload.planRevision === "number" ? payload.planRevision : null,
-          checkpointId: typeof payload.checkpointId === "string" ? payload.checkpointId : null,
-          continuation,
-        };
-      }),
 
     create: async (orgId: string, data: {
       title: string;
@@ -2579,9 +1887,6 @@ export function goalService(db: Db) {
         return { checkpoint, dispatch };
       });
     },
-
-    listActivities: (id: string) => db.select().from(goalActivities).where(eq(goalActivities.goalId, id))
-      .orderBy(desc(goalActivities.occurredAt), desc(goalActivities.createdAt)).limit(100),
 
     createActivity: async (id: string, input: CreateGoalActivity, actorAgentId: string | null = null) => {
       return db.transaction(async (tx) => {

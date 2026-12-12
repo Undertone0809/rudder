@@ -25,6 +25,7 @@ import os from "node:os";
 import path from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { goalService } from "../services/goals.js";
+import { goalReadsHttp } from "./helpers/goal-reads-http.js";
 
 const ORG_ID = "10000000-0000-4000-8000-000000000001";
 const OTHER_ORG_ID = "10000000-0000-4000-8000-000000000002";
@@ -426,27 +427,32 @@ async function seedHistory(db: ReturnType<typeof createDb>) {
   ]);
 }
 
-describe("Goal history service", () => {
+describe("Goal history through HTTP", () => {
   let db!: ReturnType<typeof createDb>;
   let instance: LocalPostgresInstance | null = null;
   let dataDir = "";
+  let http: ReturnType<typeof goalReadsHttp>;
+
+  let reads: Awaited<ReturnType<typeof http.asAgent>>;
 
   beforeAll(async () => {
     const started = await startTempDatabase();
     db = createDb(started.connectionString);
     instance = started.instance;
     dataDir = started.dataDir;
+    http = goalReadsHttp(db, started.connectionString);
     await seedHistory(db);
+    reads = await http.asAgent(ORG_ID, AGENT_ID);
   }, 60_000);
 
   afterAll(async () => {
+    await http?.close();
     await db?.$client.end({ timeout: 5 });
     await instance?.stop();
     if (dataDir) fs.rmSync(dataDir, { recursive: true, force: true });
-  });
+  }, 30_000);
 
   it("rejects malformed cursors as a bad request", async () => {
-    const service = goalService(db);
     const invalidPayload = Buffer.from(JSON.stringify({
       version: 1,
       createdAt: TIE_TIME.toISOString(),
@@ -454,23 +460,22 @@ describe("Goal history service", () => {
       id: HISTORY_IDS.activityFirst,
     })).toString("base64url");
 
-    await expect(service.history(GOAL_ID, { cursor: "not-a-cursor" })).rejects.toMatchObject({
+    await expect(reads.history(GOAL_ID, { cursor: "not-a-cursor" })).rejects.toMatchObject({
       status: 400,
       message: "Invalid Goal history cursor",
     });
-    await expect(service.history(GOAL_ID, { cursor: invalidPayload })).rejects.toMatchObject({
+    await expect(reads.history(GOAL_ID, { cursor: invalidPayload })).rejects.toMatchObject({
       status: 400,
       message: "Invalid Goal history cursor",
     });
   });
 
   it("paginates every history kind without gaps or duplicates and keeps tied rows stable", async () => {
-    const service = goalService(db);
     const pages = [];
     let cursor: string | null = null;
 
     do {
-      const page = await service.history(GOAL_ID, { cursor, limit: 2 });
+      const page = await reads.history(GOAL_ID, { cursor, limit: 2 });
       pages.push(page);
       cursor = page.nextCursor;
       if (pages.length > 10) throw new Error("Goal history cursor did not terminate");
@@ -616,7 +621,7 @@ describe("Goal history service", () => {
         idempotencyKey: `goal-history-accept-${terminalCase.outcome}`,
       }, USER_ID);
 
-      const page = await service.history(active.id, { limit: 100 });
+      const page = await reads.history(active.id, { limit: 100 });
       const closeout = page.items.find((item) =>
         item.kind === "activity" && item.summary === terminalCase.expectedSummary
       );
@@ -646,7 +651,7 @@ describe("Goal history service", () => {
       idempotencyKey: "legacy-closeout-summary",
     });
 
-    const page = await goalService(db).history(GOAL_ID, { limit: 100 });
+    const page = await reads.history(GOAL_ID, { limit: 100 });
     expect(page.items.find((item) => item.id === legacyActivityId)).toMatchObject({
       summary: "Goal completed with a measured result",
     });
@@ -655,7 +660,7 @@ describe("Goal history service", () => {
   });
 
   it("only exposes content paths for assets in the Goal organization", async () => {
-    const page = await goalService(db).history(GOAL_ID, { limit: 100 });
+    const page = await reads.history(GOAL_ID, { limit: 100 });
     const feedback = page.items.find((item) => item.id === HISTORY_IDS.feedbackOlder);
 
     expect(feedback?.attachments).toEqual([
@@ -685,7 +690,7 @@ describe("Goal history service", () => {
   });
 
   it("mixes explicitly bound Agent Runs without inferring ownership from linked Issues", async () => {
-    const page = await goalService(db).timeline(GOAL_ID, { limit: 100 });
+    const page = await reads.timeline(GOAL_ID, 100);
     const runItems = page.items.filter((item) => item.source === "agent-run");
     expect(runItems.map((item) => item.item.id)).toEqual([
       TIMELINE_IDS.queuedRun,
