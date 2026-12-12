@@ -1033,7 +1033,7 @@
     },
     {
       "path": "desktop/src/browser-agent-advanced.ts",
-      "sha256": "1badb911d5b12e17133d14c8c2183e3c96750a308dca42ac8df8df1ce6cd1aa0",
+      "sha256": "d5f63915244e2fd66ea604d6cd6c956dff55dc93d7c8821680fa83ca7994d45b",
       "families": [
         "electron_process_graph"
       ]
@@ -58189,6 +58189,20 @@
       "review_status": "reviewed",
       "base_sha256": "7e716a87fe8f0d3925651418b02aa9c33d6dc9ca0ff8c068edce04d44b2ac3ba",
       "head_sha256": "cf1a72aab874f5b147c9f3bc278ef4a427a499e3b744944d9fb118026d0762b9"
+    },
+    {
+      "path": "desktop/src/browser-agent-advanced.ts",
+      "change_kind": "modified_node_compatibility",
+      "node_role": "compatibility_adapter",
+      "rust_authority": "Browser capability liveness remains at native/crates/server-foundation/src/browser_liveness.rs. Chromium owns DOM origin enforcement and the renderer-scoped snapshot; there is no Rust snapshot authority in this change.",
+      "scope": "Correct same-origin iframe snapshots through the existing Electron renderer bridge.",
+      "compatibility_boundary": "Keep the existing Browser tool and DOM read boundary. Use owner-document element and style checks, carry embedding visibility and include iframe border offsets.",
+      "retirement_criterion": "Retire the compatibility bridge when Browser observation projection moves to the native Browser owner and Chromium page access uses a dedicated renderer transport.",
+      "reviewer": "/root/computer_upstream_scope",
+      "review_reference": "Independent source stage acceptance for the Browser snapshot driver at 706c2a3f6d21277c5632d02258210ee2ced7f0e4.",
+      "review_status": "reviewed",
+      "base_sha256": "1badb911d5b12e17133d14c8c2183e3c96750a308dca42ac8df8df1ce6cd1aa0",
+      "head_sha256": "d5f63915244e2fd66ea604d6cd6c956dff55dc93d7c8821680fa83ca7994d45b"
     },
     {
       "path": "packages/db/src/schema/heartbeat_runs.ts",
