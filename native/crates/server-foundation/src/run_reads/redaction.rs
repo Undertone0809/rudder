@@ -1,5 +1,7 @@
 //! Legacy run-read redaction without recursively decoding or dropping deep JSON.
-use rudder_d1_persistence::legacy_read_json::normalize_legacy_read_json;
+use rudder_d1_persistence::legacy_read_json::{
+    normalize_legacy_read_json, stringify_legacy_read_json,
+};
 use serde::Deserialize;
 use serde::de::Error as _;
 use std::collections::HashMap;
@@ -29,6 +31,20 @@ impl JsString {
 
     fn is_empty(&self) -> bool {
         self.0.is_empty()
+    }
+
+    fn array_index(&self) -> Option<u32> {
+        let (first, rest) = self.0.split_first()?;
+        if *first == u16::from(b'0') && !rest.is_empty() {
+            return None;
+        }
+        let index = self.0.iter().try_fold(0_u32, |index, unit| {
+            let digit = unit
+                .checked_sub(u16::from(b'0'))
+                .filter(|digit| *digit <= 9)?;
+            index.checked_mul(10)?.checked_add(u32::from(digit))
+        })?;
+        (index != u32::MAX).then_some(index)
     }
 }
 
@@ -100,6 +116,29 @@ pub fn redact_json(
         &rebuilt,
         &opaque,
         &masker,
+        false,
+    ))
+}
+
+/// Serialize only the already-redacted preview payload using JavaScript's
+/// object enumeration order. Array indices precede other keys at every depth.
+pub(super) fn stringify_event_preview(raw: &str) -> Result<String, serde_json::Error> {
+    let normalized = stringify_legacy_read_json(raw)?;
+    let nodes = parse_validated(&normalized)?;
+    let untouched = vec![Action::Keep; nodes.len()];
+    let rebuilt = vec![false; nodes.len()];
+    let opaque = vec![true; nodes.len()];
+    let unmasked = Masker {
+        replacements: Vec::new(),
+    };
+    Ok(render(
+        &normalized,
+        &nodes,
+        &untouched,
+        &rebuilt,
+        &opaque,
+        &unmasked,
+        true,
     ))
 }
 
@@ -557,32 +596,35 @@ impl Masker {
             }
             units = replaced;
         }
-        output.push('"');
-        for character in char::decode_utf16(units) {
-            match character {
-                Ok('"') => output.push_str("\\\""),
-                Ok('\\') => output.push_str("\\\\"),
-                Ok('\n') => output.push_str("\\n"),
-                Ok('\r') => output.push_str("\\r"),
-                Ok('\t') => output.push_str("\\t"),
-                Ok('\u{0008}') => output.push_str("\\b"),
-                Ok('\u{000c}') => output.push_str("\\f"),
-                Ok(character) if character <= '\u{001f}' => {
-                    use std::fmt::Write as _;
-                    write!(output, "\\u{:04x}", character as u32).expect("write to String");
-                }
-                Ok(character) => output.push(character),
-                Err(error) => {
-                    // JS trimmed[0] preserves just the first UTF-16 code unit,
-                    // including a lone high surrogate for an astral username.
-                    use std::fmt::Write as _;
-                    write!(output, "\\u{:04x}", error.unpaired_surrogate())
-                        .expect("write to String");
-                }
+        write_quoted_utf16(output, units);
+    }
+}
+
+pub(super) fn write_quoted_utf16(output: &mut String, units: impl IntoIterator<Item = u16>) {
+    output.push('"');
+    for character in char::decode_utf16(units) {
+        match character {
+            Ok('"') => output.push_str("\\\""),
+            Ok('\\') => output.push_str("\\\\"),
+            Ok('\n') => output.push_str("\\n"),
+            Ok('\r') => output.push_str("\\r"),
+            Ok('\t') => output.push_str("\\t"),
+            Ok('\u{0008}') => output.push_str("\\b"),
+            Ok('\u{000c}') => output.push_str("\\f"),
+            Ok(character) if character <= '\u{001f}' => {
+                use std::fmt::Write as _;
+                write!(output, "\\u{:04x}", character as u32).expect("write to String");
+            }
+            Ok(character) => output.push(character),
+            Err(error) => {
+                // JS trimmed[0] preserves just the first UTF-16 code unit,
+                // including a lone high surrogate for an astral username.
+                use std::fmt::Write as _;
+                write!(output, "\\u{:04x}", error.unpaired_surrogate()).expect("write to String");
             }
         }
-        output.push('"');
     }
+    output.push('"');
 }
 
 enum Emit<'a> {
@@ -598,6 +640,7 @@ fn render(
     rebuilt: &[bool],
     opaque: &[bool],
     masker: &Masker,
+    javascript_key_order: bool,
 ) -> String {
     let mut output = String::with_capacity(raw.len());
     let unmasked = Masker {
@@ -641,12 +684,15 @@ fn render(
                     pending.push(Emit::Literal("}"));
                     // Legacy object rebuilding uses assignment to an ordinary
                     // JS object. The __proto__ setter never creates an own key.
-                    let fields: Vec<_> = fields
+                    let mut fields: Vec<_> = fields
                         .iter()
                         .filter(|field| {
                             !field.name.eq_str("__proto__") || (skip_mask && !rebuilt[id])
                         })
                         .collect();
+                    if javascript_key_order {
+                        fields.sort_by_key(|field| field.name.array_index().unwrap_or(u32::MAX));
+                    }
                     for (index, field) in fields.iter().enumerate().rev() {
                         pending.push(Emit::Node(field.value, skip_mask));
                         pending.push(Emit::Literal(":"));

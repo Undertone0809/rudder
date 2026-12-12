@@ -8,6 +8,7 @@ use super::*;
 use crate::{
     member_directory_auth::{MemberDirectoryNativeAccess, MemberDirectoryNativeAuth},
     native_session_auth::NativeIngressIdentity,
+    public_ingress_proxy::{RESPONSE_HEADERS_TIMEOUT, proxy_error},
     run_reads::Surface,
 };
 use actix_web::http::Method;
@@ -26,11 +27,13 @@ enum RunOperation {
     Detail,
     Log,
     Events,
+    IntelligenceEvents,
     WorkspaceOperations,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 enum Endpoint {
+    InvalidIntelligenceReference,
     List {
         organization_id: String,
         surface: Surface,
@@ -123,6 +126,21 @@ fn endpoint_for_path(path: &str, method: &Method) -> Option<Endpoint> {
                 },
             })
         }
+        [api, intelligence, runs, raw_reference, events]
+            if api.eq_ignore_ascii_case("api")
+                && intelligence.eq_ignore_ascii_case("run-intelligence")
+                && runs.eq_ignore_ascii_case("runs")
+                && events.eq_ignore_ascii_case("events") =>
+        {
+            Some(match decode_capture(raw_reference) {
+                Some(reference) => Endpoint::Run {
+                    reference,
+                    surface: Surface::Agent,
+                    operation: RunOperation::IntelligenceEvents,
+                },
+                None => Endpoint::InvalidIntelligenceReference,
+            })
+        }
         [api, operations, raw_id, log]
             if api.eq_ignore_ascii_case("api")
                 && operations.eq_ignore_ascii_case("workspace-operations")
@@ -165,6 +183,16 @@ pub(super) async fn dispatch_alias(
     let Some(endpoint) = endpoint_for_path(request.uri().path(), request.method()) else {
         return HttpResponse::NotFound().json(json!({"error":"Run route not found"}));
     };
+    let paged_events = matches!(
+        &endpoint,
+        Endpoint::Run {
+            operation: RunOperation::IntelligenceEvents,
+            ..
+        } | Endpoint::InvalidIntelligenceReference
+    );
+    if paged_events {
+        return execute(state, request, endpoint, Some(payload)).await;
+    }
     let max_bytes = state
         .foundation
         .config
@@ -184,25 +212,25 @@ pub(super) async fn dispatch_alias(
     if let Some(response) = malformed_public_json_response(&request, &body) {
         return response;
     }
-    execute(state, request, endpoint).await
+    execute(state, request, endpoint, None).await
 }
 
 async fn execute(
     state: web::Data<IngressState>,
     request: HttpRequest,
     endpoint: Endpoint,
+    events_body: Option<web::Payload>,
 ) -> HttpResponse {
+    let paged_events = events_body.is_some();
     if let Some(response) = private_host_rejection(&state, &request) {
         return response;
     }
-    if state.config.forwarding_policy.identity(&request).is_err() {
+    if !paged_events && state.config.forwarding_policy.identity(&request).is_err() {
         return json_error(StatusCode::BAD_REQUEST, "invalid_forwarding_identity");
     }
-    let _permit = match state.foundation.admission.acquire().await {
+    let permit = match state.foundation.admission.acquire().await {
         Ok(permit) => permit,
-        Err(AdmissionError::QueueFull) => {
-            return json_error(StatusCode::SERVICE_UNAVAILABLE, "request_queue_full");
-        }
+        Err(AdmissionError::QueueFull) => return run_read_queue_full(),
     };
     if state.config.identity_auth.is_none() {
         return json_error(
@@ -215,14 +243,44 @@ async fn execute(
     };
     let identity = match resolve_public_http_identity(&state, &request).await {
         Ok(identity) => identity,
+        Err((status, code)) if events_body.is_some() => {
+            return state.foundation.json_error(status, code);
+        }
         Err((status, code)) => return json_error(status, code),
     };
     if let Some(response) = agent_run_context_mismatch_response(&request, &identity) {
         return response;
     }
+    if paged_events && state.config.forwarding_policy.identity(&request).is_err() {
+        return proxy_error(StatusCode::BAD_REQUEST, "invalid_forwarding_identity");
+    }
+    let permit = if let Some(payload) =
+        events_body.filter(|_| has_public_json_content_type(&request))
+    {
+        // Keep header authorization ahead of the legacy JSON parser while
+        // allowing other database reads during the client's body upload.
+        drop(permit);
+        if let Some(response) = events_body_error(&request, payload, RESPONSE_HEADERS_TIMEOUT).await
+        {
+            return response;
+        }
+        None
+    } else {
+        Some(permit)
+    };
     if matches!(&identity, NativeIngressIdentity::None) {
+        if paged_events {
+            return crate::local_account_ingress::session_required();
+        }
         return json_error(StatusCode::UNAUTHORIZED, "Unauthorized");
     }
+    let _permit = match permit {
+        Some(permit) => permit,
+        None => match state.foundation.admission.acquire().await {
+            Ok(permit) => permit,
+            Err(AdmissionError::QueueFull) => return run_read_queue_full(),
+        },
+    };
     let Some((actor, session_id)) = agent_core::actor_and_session(&identity) else {
         return json_error(StatusCode::UNAUTHORIZED, "Unauthorized");
     };
@@ -232,6 +290,7 @@ async fn execute(
     };
 
     match endpoint {
+        Endpoint::InvalidIntelligenceReference => internal_error(),
         Endpoint::List {
             organization_id,
             surface,
@@ -308,6 +367,18 @@ async fn execute(
                     "limit":number_query(&query, "limit", 200.0),
                     "redaction":redaction,
                 }),
+                RunOperation::IntelligenceEvents => json!({
+                    "operation":"intelligenceEvents",
+                    "runId":run_id,
+                    "page":{
+                        "cursor":single_query(&query, "cursor").filter(|value| !value.trim().is_empty()),
+                        "afterSeq":number_query(&query, "afterSeq", 0.0).max(0.0).floor(),
+                        "limit":number_query(&query, "limit", 200.0).clamp(1.0, 200.0).floor() as u16,
+                        "includePayload":single_query(&query, "projection") == Some("full"),
+                        "maxPayloadChars":number_query(&query, "maxChars", 1_200.0).clamp(100.0, 4_000.0).floor() as u16,
+                    },
+                    "redaction":redaction,
+                }),
                 RunOperation::WorkspaceOperations => json!({
                     "operation":"workspaceOperations",
                     "runId":run_id,
@@ -370,6 +441,25 @@ async fn execute(
             .await
         }
     }
+}
+
+async fn events_body_error(
+    request: &HttpRequest,
+    payload: web::Payload,
+    timeout: std::time::Duration,
+) -> Option<HttpResponse> {
+    // The old public route was streamed to Express, whose JSON parser allows
+    // 10 MiB after decompression. The Foundation command-body limit is separate.
+    tokio::time::timeout(
+        timeout,
+        public_json_body_error(request, payload, MAX_BODY_BYTES),
+    )
+    .await
+    .unwrap_or_else(|_| Some(proxy_error(StatusCode::GATEWAY_TIMEOUT, "upstream_timeout")))
+}
+
+fn run_read_queue_full() -> HttpResponse {
+    json_error(StatusCode::SERVICE_UNAVAILABLE, "request_queue_full")
 }
 
 fn list_input(surface: Surface, query: &QueryValues) -> Option<Value> {
@@ -462,6 +552,13 @@ fn query_value(query: &QueryValues, key: &str) -> Value {
         None | Some([]) => Value::Null,
         Some([one]) => Value::String(one.clone()),
         Some(values) => Value::Array(values.iter().cloned().map(Value::String).collect()),
+    }
+}
+
+fn single_query<'a>(query: &'a QueryValues, key: &str) -> Option<&'a str> {
+    match query.get(key)?.as_slice() {
+        [value] => Some(value),
+        _ => None,
     }
 }
 
@@ -1111,6 +1208,30 @@ mod tests {
         assert_eq!(
             number_query(&query_values("afterSeq=-0b10"), "afterSeq", 7.0),
             7.0
+        );
+    }
+
+    #[actix_web::test]
+    async fn unfinished_events_json_body_uses_the_legacy_proxy_timeout_response() {
+        use actix_web::FromRequest as _;
+        let request = actix_web::test::TestRequest::get()
+            .insert_header((header::CONTENT_TYPE, "application/json"))
+            .to_http_request();
+        let mut incoming: actix_web::dev::Payload = actix_web::dev::Payload::Stream {
+            payload: Box::pin(futures_util::stream::pending()),
+        };
+        let payload = web::Payload::from_request(&request, &mut incoming)
+            .await
+            .unwrap();
+        let response = events_body_error(&request, payload, std::time::Duration::from_millis(5))
+            .await
+            .expect("an unfinished upload reaches the deadline");
+        assert_eq!(response.status(), StatusCode::GATEWAY_TIMEOUT);
+        assert_eq!(
+            actix_web::body::to_bytes(response.into_body())
+                .await
+                .unwrap(),
+            "upstream_timeout"
         );
     }
 }
