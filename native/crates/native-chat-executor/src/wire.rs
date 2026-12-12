@@ -51,6 +51,30 @@ pub(crate) fn turn_params(
     params
 }
 
+pub(crate) fn can_decline_approval(
+    method: &str,
+    params: &Value,
+    thread_id: Option<&str>,
+    turn_id: Option<&str>,
+) -> bool {
+    matches!(
+        method,
+        "item/commandExecution/requestApproval" | "item/fileChange/requestApproval"
+    ) && thread_id.is_some()
+        && turn_id.is_some()
+        && params["threadId"].as_str() == thread_id
+        && params["turnId"].as_str() == turn_id
+        && params["itemId"]
+            .as_str()
+            .is_some_and(|id| !id.is_empty() && id.len() <= 4096)
+        && params.get("availableDecisions").is_none_or(|decisions| {
+            decisions.is_null()
+                || decisions
+                    .as_array()
+                    .is_some_and(|decisions| decisions.iter().any(|decision| decision == "decline"))
+        })
+}
+
 pub(crate) type ProviderStatus = TurnStatus;
 
 /// Provider data remains private and is not durable Run-completion evidence.
@@ -117,6 +141,39 @@ mod tests {
             cursor: None,
             opencode: None,
         }
+    }
+
+    #[test]
+    fn decline_requires_the_exact_turn_and_a_supported_approval() {
+        let method = "item/commandExecution/requestApproval";
+        let params = json!({"threadId": "thread", "turnId": "turn", "itemId": "tool"});
+        assert!(can_decline_approval(
+            method,
+            &params,
+            Some("thread"),
+            Some("turn")
+        ));
+        assert!(!can_decline_approval(
+            method,
+            &params,
+            Some("thread"),
+            Some("other")
+        ));
+        assert!(!can_decline_approval(
+            "item/tool/requestUserInput",
+            &params,
+            Some("thread"),
+            Some("turn")
+        ));
+
+        let mut restricted = params;
+        restricted["availableDecisions"] = json!(["accept", "cancel"]);
+        assert!(!can_decline_approval(
+            method,
+            &restricted,
+            Some("thread"),
+            Some("turn")
+        ));
     }
 
     #[test]

@@ -281,7 +281,11 @@ impl TurnReceiptTracker {
         }
     }
 
-    pub(crate) fn observe(&mut self, method: &str, params: Value) -> Result<(), TransportError> {
+    pub(crate) fn observe(
+        &mut self,
+        method: &str,
+        mut params: Value,
+    ) -> Result<(), TransportError> {
         if !matches!(
             method,
             "item/started"
@@ -299,6 +303,29 @@ impl TurnReceiptTracker {
             .is_some_and(|active| active.terminal.is_some());
         if before_turn_dispatch || after_terminal {
             return Ok(());
+        }
+        // Tool payloads may be large and repeated in turn/completed. The
+        // transport already bounds each wire frame. Retain only the fields
+        // needed to correlate items and validate the final answer receipt.
+        match method {
+            "item/started" | "item/completed" => {
+                if let Some(item) = params.get_mut("item") {
+                    retain_receipt_item(item);
+                }
+            }
+            "turn/completed" => {
+                if let Some(turn) = params.get_mut("turn").and_then(Value::as_object_mut) {
+                    turn.retain(|key, _| {
+                        matches!(key.as_str(), "id" | "status" | "itemsView" | "items")
+                    });
+                    if let Some(items) = turn.get_mut("items").and_then(Value::as_array_mut) {
+                        for item in items {
+                            retain_receipt_item(item);
+                        }
+                    }
+                }
+            }
+            _ => {}
         }
         let bytes = serde_json::to_vec(&params)
             .map_err(|_| TransportError::InvalidTurnReceipt)?
@@ -466,6 +493,16 @@ impl TurnReceiptTracker {
             bytes: &mut self.visible_output_bytes,
         };
         active.flush_final_output_delta(&mut output)
+    }
+}
+
+fn retain_receipt_item(item: &mut Value) {
+    let is_agent_message = item.get("type").and_then(Value::as_str) == Some("agentMessage");
+    if let Some(item) = item.as_object_mut() {
+        item.retain(|key, _| {
+            matches!(key.as_str(), "id" | "type")
+                || (is_agent_message && matches!(key.as_str(), "phase" | "text"))
+        });
     }
 }
 
@@ -1289,7 +1326,10 @@ mod tests {
         assert!(foreign.finish().is_err());
 
         let mut bounded = tracker();
-        let large = json!({"threadId":"thread-1","turnId":"turn-1","item":{"type":"unknown","data":"x".repeat(MAX_EVENT_BYTES)}});
+        let large = json!({
+            "threadId":"thread-1", "turnId":"turn-1",
+            "item":{"id":"answer-1","type":"agentMessage","phase":"final_answer","text":"x".repeat(MAX_FINAL_TEXT_BYTES + 1)}
+        });
         assert!(bounded.observe("item/completed", large).is_err());
     }
 
