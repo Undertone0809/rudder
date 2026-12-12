@@ -128,3 +128,40 @@ The first batch measures 694,409 nonblank runtime-source lines, down 4,232
 from the baseline (0.606%). UI accounts for 3,920, native for 179, and
 workspace backup for 133. The 40% target still needs another 275,225 net
 lines at this checkpoint.
+
+# Second batch stage review
+
+The Markdown renderer and Run transcript changes share data normalization
+across the browser and Node callers. Review `/root/skill_packaging` accepted
+the following source identities relative to `65d5281196`.
+
+| Reviewed source | Base SHA-256 | Candidate SHA-256 |
+| --- | --- | --- |
+| `server/src/services/chat-inline-annotation-rendering.ts` | `7dce585c7a78b8ea9a3e7db2296adb9fa057f4e0c71209a509d0d314981139c8` | `6c59730504848a60e9d114c61135cb31bd394c2c7f6f1e0e3c2cefdbaacf6f3d` |
+| `packages/run-intelligence-core/src/loaders/rudder.ts` | `533ea3e6d4fe008434d0296061a4ffac2cd4ff87f5fea36a36b36fbaf520cff6` | `058f0bc177623a4f97449cb9c2abd448705df3c329cec48abcf7e3d5baa09f63` |
+
+The reviewer matched full renderer outputs on 40 paired cases and verified
+that the CLI retains its lazy timestamp fallback. The removal of the unused
+CLI benchmark implementation and retired Identity auth modules was also
+accepted at this stage. Public CLI help and the existing source-checkout
+diagnostic passed through the actual CLI process.
+
+Review `/root/native_consolidation` accepted the shared Rust JSON arena.
+The reviewed SHA-256 is
+`c5b8c17bc7943c22edbf70970aa0bec5f01af62bb37cd803425d8763305297d2`
+over the relative path, a NUL, file bytes, and a NUL for each of these files
+in order.
+
+1. `native/crates/d1-persistence/src/legacy_read_json.rs`
+2. `native/crates/d1-persistence/src/legacy_read_json/arena.rs`
+3. `native/crates/d1-persistence/src/request_reads/redaction.rs`
+4. `native/crates/server-foundation/src/run_reads/redaction.rs`
+
+Independent source comparison matched 74,613 outputs or errors including
+deep JSON, mixed escape bytes, paired and unpaired UTF-16, duplicate keys,
+prototype opacity, and username masking. Request, Approval, Activity, and
+Run boundaries retain their original caller-specific projection rules.
+
+The second batch reduces tracked nonblank runtime source by 4,281 lines,
+from 694,409 to 690,128. Cumulative reduction from the original baseline is
+8,513 lines (1.218%). Another 270,944 net lines would meet the same 40% target.
