@@ -10,6 +10,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { resolveRustAgentInstructionsHost, type RustAgentCreateCommand } from "./agent-create-bridge.js";
 import { requestIssueCheckout } from "./issue-checkout-rust-bridge.js";
+import { requestManagedMcpTools } from "./managed-mcp-tools-read-bridge.js";
 import { createRustActorEnvelope, type RustFoundationActor } from "./rust-actor-envelope.js";
 import { RustFoundationBridgeError } from "./rust-foundation-bridge-error.js";
 export { buildRustAgentCreateCommand, type RustAgentCreateCommand, type RustAgentCreateInput, type RustAgentCreateInstructionsBundle, type RustAgentCreateIntelligenceDefaults, type RustAgentCreateNodeOwned } from "./agent-create-bridge.js";
@@ -74,6 +75,7 @@ export type RustActivityCreateCredential =
 
 export interface RustFoundationBridge {
   browserLiveness?(actor: RustFoundationActor, deploymentMode: DeploymentMode): Promise<RustFoundationResponse>;
+  listManagedMcpTools?(actor: RustFoundationActor, bindingId: string, localTrusted: boolean): Promise<RustFoundationResponse>;
   runtimeBinding?(actor: RustFoundationActor, orgId: string, input: RuntimeBindingInput): Promise<RustFoundationResponse>;
   nativeChatTranscript?(actor: RustFoundationActor, orgId: string, input: NativeChatTranscriptInput): Promise<RustFoundationResponse>;
   nativeChatMessages?(actor: RustFoundationActor, orgId: string, input: NativeChatMessageReaderInput): Promise<RustFoundationResponse>;
@@ -513,6 +515,9 @@ export function createRustFoundationBridge(options: RustFoundationBridgeOptions)
       if (!Array.isArray(receipt.readOnlyAuthorities) || !receipt.readOnlyAuthorities.includes("browser_liveness")) {
         throw new RustFoundationBridgeError("startup_failed", "Rust Browser liveness authority was not confirmed");
       }
+      if (!receipt.readOnlyAuthorities.includes("managed_mcp_tools_list")) {
+        throw new RustFoundationBridgeError("startup_failed", "Rust Managed MCP catalog authority was not confirmed");
+      }
       baseUrl = `http://${boundAddr}`;
       if (options.publicIngress) {
         const publicAddr = receipt.publicIngress?.boundAddr;
@@ -732,6 +737,10 @@ export function createRustFoundationBridge(options: RustFoundationBridgeOptions)
       });
       return { status: response.status, contentType: response.headers.get("content-type") ?? "application/json",
         body: Buffer.from(await response.arrayBuffer()) };
+    },
+    async listManagedMcpTools(actor, bindingId, localTrusted) {
+      await ensureStarted();
+      return requestManagedMcpTools(baseUrl, actorEnvelopeKey, requestTimeoutMs, actor, bindingId, localTrusted);
     },
     async runtimeBinding(actor, orgId, input) {
       await ensureStarted();

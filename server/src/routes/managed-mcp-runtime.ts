@@ -20,12 +20,15 @@ import { ManagedMcpClientError } from "../services/mcp/managed-client.js";
 import {
   managedMcpRuntimeService,
   type ManagedMcpRuntimeIdentity,
+  type ManagedMcpRuntimeTool,
 } from "../services/mcp/managed-runtime.js";
 
 type RuntimeService = Pick<
   ReturnType<typeof managedMcpRuntimeService>,
-  "requireBindingAccess" | "listTools" | "callTool"
->;
+  "requireBindingAccess" | "callTool"
+> & {
+  listTools(actor: Request["actor"], bindingId: string): Promise<ManagedMcpRuntimeTool[]>;
+};
 
 type JsonRpcId = string | number | null;
 
@@ -232,7 +235,7 @@ export function managedMcpRuntimeRoutes(runtime: RuntimeService) {
         return;
       }
       if (body.method === "tools/list") {
-        const tools = await runtime.listTools(identity, bindingId);
+        const tools = await runtime.listTools(req.actor, bindingId);
         const page = modern ? paginateManagedMcpTools(tools, params.cursor) : { tools };
         if (!page) {
           res.json(jsonRpcError(id, -32602, "Invalid tools/list cursor"));
