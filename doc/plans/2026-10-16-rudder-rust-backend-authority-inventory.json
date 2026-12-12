@@ -1215,7 +1215,7 @@
     },
     {
       "path": "desktop/src/computer-runtime.ts",
-      "sha256": "91a9395a43f5309bf82d3311118e00c3f14783cf57e7e1139da9a1320582d414",
+      "sha256": "09e170419f86377f5f09d7d5855d01df26b774742603aaff6f2ce3a8038ee53c",
       "families": [
         "electron_process_graph"
       ]
@@ -58273,6 +58273,20 @@
       "reviewer": "/root/standalone_refresh_review",
       "review_reference": "Independent standalone source-stage accept on 2026-12-07, scoped diff SHA-256 a149883bb3e42a7812bce9a34b90a0cc9fc4fe1a16aba067de2a88dfd6c16691.",
       "review_status": "reviewed"
+    },
+    {
+      "path": "desktop/src/computer-runtime.ts",
+      "change_kind": "modified_node_compatibility",
+      "node_role": "compatibility_adapter",
+      "rust_authority": "Cua Driver Rust 0.19.2 verify_state, https://github.com/trycua/cua/blob/cua-driver-rs-v0.19.2/libs/cua-driver/rust/crates/cua-driver-core/src/expectation.rs",
+      "scope": "Forward one typed read-only Computer Use postcondition from the existing authorized run to the pinned Rust driver.",
+      "compatibility_boundary": "The Desktop adapter forwards the exact window and predicate without a screenshot and translates the bounded verification result. The Rust driver owns observing and evaluating the predicate. Observation IDs and mutation capability are excluded from the response.",
+      "retirement_criterion": "Retire the TypeScript forwarding and result projection when Rudder's native Computer Use entry owns the driver handoff.",
+      "reviewer": "/root/computer_upstream_scope",
+      "review_reference": "Independent source-stage review accepted 6253eedb8da53debe7c0a3b4a9c635b223973e78 over 523a5ad6b9b7fe8ac2918e531d3ba6396589fadc and verified the pinned driver contract.",
+      "review_status": "reviewed",
+      "base_sha256": "91a9395a43f5309bf82d3311118e00c3f14783cf57e7e1139da9a1320582d414",
+      "head_sha256": "09e170419f86377f5f09d7d5855d01df26b774742603aaff6f2ce3a8038ee53c"
     },
     {
       "path": "server/src/middleware/private-hostname-guard.ts",
