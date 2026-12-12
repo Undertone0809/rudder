@@ -66,6 +66,15 @@ for ref in ([sys.argv[1]], sys.argv[2:3]):
 PY
 ```
 
+# Integration accounting
+
+The batch measurements below isolate the changes made by this work. While
+the fourth batch was under review, independent PR #480 added 12 runtime
+lines to main, bringing the integration base to 689,717 at `51f0b1072`.
+That change affects the absolute size of the merged tree. It contributes
+no deletions to these batches. Remeasure the actual main tip against the
+original baseline for the remaining target after each merge.
+
 # Reduction order
 
 1. Delete unreferenced duplicate modules after checking static, dynamic,
