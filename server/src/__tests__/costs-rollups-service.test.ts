@@ -1,5 +1,6 @@
 import {
   activityLog,
+  agentApiKeys,
   agents,
   applyPendingMigrations,
   costEvents,
@@ -11,14 +12,24 @@ import {
   organizations,
   projects,
 } from "@rudderhq/db";
+import type { CostByProject, CostSummary, CostTrendPoint } from "@rudderhq/shared";
 import { and, eq } from "drizzle-orm";
-import { randomUUID } from "node:crypto";
+import express from "express";
+import { createHash, randomUUID } from "node:crypto";
+import { once } from "node:events";
 import fs from "node:fs";
+import type { Server } from "node:http";
 import net from "node:net";
 import os from "node:os";
 import path from "node:path";
+import request from "supertest";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
+import { actorMiddleware } from "../middleware/auth.js";
+import { errorHandler } from "../middleware/error-handler.js";
+import { costRoutes } from "../routes/costs.js";
 import { costService } from "../services/costs.js";
+import { createRustFoundationBridge, type RustFoundationBridge } from "../services/rust-foundation-bridge.js";
+import { foundationTestBinary } from "./helpers/foundation-test-binary.js";
 
 const mockBudgetService = vi.hoisted(() => ({
   evaluateCostEvent: vi.fn(),
@@ -118,16 +129,37 @@ describe("costService monthly spend rollups", () => {
   let db!: ReturnType<typeof createDb>;
   let instance: EmbeddedPostgresInstance | null = null;
   let dataDir = "";
+  let bridge: RustFoundationBridge | undefined;
+  let server: Server | undefined;
+  const tokens = new Map<string, string>();
 
   beforeAll(async () => {
+    const binaryPath = foundationTestBinary();
     const started = await startTempDatabase();
     db = createDb(started.connectionString);
     instance = started.instance;
     dataDir = started.dataDir;
+    bridge = createRustFoundationBridge({
+      databaseUrl: started.connectionString,
+      binaryPath,
+      mode: "off",
+      organizationBrandingMode: "off",
+      projectGoalSetMode: "off",
+    });
+    await bridge.start();
+
+    const app = express();
+    app.use(actorMiddleware(db, { deploymentMode: "authenticated", authRequirement: "required" }));
+    app.use("/api", costRoutes(db, bridge));
+    app.use(errorHandler);
+    server = app.listen(0, "127.0.0.1");
+    await once(server, "listening");
   }, 60_000);
 
   afterEach(async () => {
     vi.clearAllMocks();
+    tokens.clear();
+    await db.delete(agentApiKeys);
     await db.delete(costEvents);
     await db.delete(costMonthlySpendRollups);
     await db.delete(activityLog);
@@ -139,6 +171,13 @@ describe("costService monthly spend rollups", () => {
   });
 
   afterAll(async () => {
+    if (server) {
+      await new Promise<void>((resolve, reject) => {
+        server!.close((error) => error ? reject(error) : resolve());
+        server!.closeAllConnections();
+      });
+    }
+    await bridge?.close();
     await db?.$client?.end?.({ timeout: 1 });
     await instance?.stop();
     if (dataDir) {
@@ -167,7 +206,25 @@ describe("costService monthly spend rollups", () => {
       runtimeConfig: {},
       permissions: {},
     });
+    const token = `cost-rollups-${randomUUID()}`;
+    await db.insert(agentApiKeys).values({
+      orgId, agentId, name: "Cost rollup reader", keyHash: createHash("sha256").update(token).digest("hex"),
+    });
+    tokens.set(orgId, token);
     return { orgId, agentId };
+  }
+
+  async function costRead<T>(
+    orgId: string,
+    operation: "summary" | "by-project" | "trend",
+    query: Record<string, string> = {},
+  ): Promise<T> {
+    const response = await request(server!)
+      .get(`/api/orgs/${orgId}/costs/${operation}`)
+      .set("authorization", `Bearer ${tokens.get(orgId)}`)
+      .query(query);
+    expect(response.status, response.text).toBe(200);
+    return response.body as T;
   }
 
   it("persists current-month rollups and refreshed monthly spend fields", async () => {
@@ -448,14 +505,13 @@ describe("costService monthly spend rollups", () => {
         occurredAt: new Date("2026-06-19T11:05:00.000Z"),
       },
     ]);
-    const costs = costService(db);
     const range = {
-      from: new Date("2026-06-19T10:00:00.000Z"),
-      to: new Date("2026-06-19T11:59:59.999Z"),
+      from: "2026-06-19T10:00:00.000Z",
+      to: "2026-06-19T11:59:59.999Z",
     };
 
-    const hourly = await costs.trend(orgId, range, "hour");
-    const daily = await costs.trend(orgId, range, "day");
+    const hourly = await costRead<CostTrendPoint[]>(orgId, "trend", { ...range, granularity: "hour" });
+    const daily = await costRead<CostTrendPoint[]>(orgId, "trend", { ...range, granularity: "day" });
 
     expect(hourly.map((row) => ({ date: row.date, costCents: row.costCents }))).toEqual([
       { date: "2026-06-19T10:00:00.000Z", costCents: 25 },
@@ -506,9 +562,9 @@ describe("costService monthly spend rollups", () => {
       },
     ]);
 
-    const summary = await costService(db).summary(orgId, {
-      from: new Date("2026-06-19T10:00:00.000Z"),
-      to: new Date("2026-06-19T12:00:00.000Z"),
+    const summary = await costRead<CostSummary>(orgId, "summary", {
+      from: "2026-06-19T10:00:00.000Z",
+      to: "2026-06-19T12:00:00.000Z",
     });
 
     expect(summary.activeDurationMs).toBe(210 * 60_000);
@@ -581,7 +637,7 @@ describe("costService monthly spend rollups", () => {
       },
     ]);
 
-    const rows = await costService(db).byProject(orgId);
+    const rows = await costRead<CostByProject[]>(orgId, "by-project");
 
     expect(rows.map((row) => ({
       projectId: row.projectId,
@@ -664,16 +720,15 @@ describe("costService monthly spend rollups", () => {
       occurredAt: new Date("2026-06-19T10:15:00.000Z"),
     });
 
-    const costs = costService(db);
     const range = {
-      from: new Date("2026-06-19T10:00:00.000Z"),
-      to: new Date("2026-06-19T10:59:59.999Z"),
+      from: "2026-06-19T10:00:00.000Z",
+      to: "2026-06-19T10:59:59.999Z",
     };
     const [summary, rows, olderTrend, latestTrend] = await Promise.all([
-      costs.summary(orgId, range),
-      costs.byProject(orgId, range),
-      costs.trend(orgId, range, "hour", { projectId: olderProjectId }),
-      costs.trend(orgId, range, "hour", { projectId: latestProjectId }),
+      costRead<CostSummary>(orgId, "summary", range),
+      costRead<CostByProject[]>(orgId, "by-project", range),
+      costRead<CostTrendPoint[]>(orgId, "trend", { ...range, granularity: "hour", projectId: olderProjectId }),
+      costRead<CostTrendPoint[]>(orgId, "trend", { ...range, granularity: "hour", projectId: latestProjectId }),
     ]);
 
     expect(rows).toHaveLength(1);
