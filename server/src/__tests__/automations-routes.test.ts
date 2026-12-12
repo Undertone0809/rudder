@@ -66,7 +66,6 @@ const mockAutomationService = vi.hoisted(() => ({
   get: vi.fn(),
   getDetail: vi.fn(),
   update: vi.fn(),
-  delete: vi.fn(),
   create: vi.fn(),
   listRuns: vi.fn(),
   createTrigger: vi.fn(),
@@ -85,7 +84,7 @@ const mockAccessService = vi.hoisted(() => ({
 const mockLogActivity = vi.hoisted(() => vi.fn());
 const activeServers = new Set<Server>();
 
-async function createApp(actor: Record<string, unknown>) {
+async function createApp(actor: Record<string, unknown>, bridge?: import("../services/rust-foundation-bridge.js").RustFoundationBridge) {
   vi.resetModules();
   vi.doMock("../services/index.js", () => ({
     accessService: () => mockAccessService,
@@ -106,7 +105,7 @@ async function createApp(actor: Record<string, unknown>) {
     (req as any).actor = actor;
     next();
   });
-  app.use("/api", automationRoutes({} as any));
+  app.use("/api", automationRoutes({} as any, bridge));
   app.use(errorHandler);
   const server = app.listen(0, "127.0.0.1");
   activeServers.add(server);
@@ -121,7 +120,6 @@ describe("automation routes", () => {
     mockAutomationService.get.mockResolvedValue(automation);
     mockAutomationService.getTrigger.mockResolvedValue(trigger);
     mockAutomationService.update.mockResolvedValue({ ...automation, assigneeAgentId: otherAgentId });
-    mockAutomationService.delete.mockResolvedValue(automation);
     mockAutomationService.runAutomation.mockResolvedValue({
       id: "run-1",
       source: "manual",
@@ -261,28 +259,27 @@ describe("automation routes", () => {
     expect(mockAutomationService.runAutomation).not.toHaveBeenCalled();
   });
 
-  it("deletes an automation through the destructive delete route", async () => {
-    const app = await createApp({
-      type: "board",
-      userId: "board-user",
-      source: "local_implicit",
-      isInstanceAdmin: true,
-      orgIds: [orgId],
-    });
-
-    const res = await request(app)
-      .delete(`/api/automations/${automationId}`)
-      .send();
-
+  it("forwards Automation deletion to Rust without Node lookup or audit", async () => {
+    const actor = { type: "board", userId: "board-user", source: "session", sessionId: "session-id", orgIds: [orgId] };
+    const automationDelete = vi.fn().mockResolvedValue({ status: 204, contentType: "application/json", body: Buffer.alloc(0) });
+    const app = await createApp(actor, { automationDelete } as never);
+    const res = await request(app).delete(`/api/automations/${automationId}`);
     expect(res.status).toBe(204);
-    expect(mockAutomationService.delete).toHaveBeenCalledWith(automationId);
-    expect(mockLogActivity).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({
-      orgId,
-      action: "automation.deleted",
-      entityType: "automation",
-      entityId: automationId,
-      details: { title: automation.title },
-    }));
+    expect(res.text).toBe("");
+    expect(automationDelete).toHaveBeenCalledExactlyOnceWith(actor, {
+      automationId, credential: { kind: "session" }, runId: undefined,
+    });
+    expect(mockAutomationService.get).not.toHaveBeenCalled();
+    expect(mockLogActivity).not.toHaveBeenCalled();
+  });
+
+  it("fails closed when the Automation deletion authority is unavailable", async () => {
+    const actor = { type: "board", userId: "local-board", source: "local_implicit", sessionId: "local-implicit" };
+    const app = await createApp(actor);
+    const res = await request(app).delete(`/api/automations/${automationId}`);
+    expect(res.status).toBe(503);
+    expect(mockAutomationService.get).not.toHaveBeenCalled();
+    expect(mockLogActivity).not.toHaveBeenCalled();
   });
 
   it("allows automation creation when the board user has tasks:assign", async () => {
