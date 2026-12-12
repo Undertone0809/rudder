@@ -22,6 +22,12 @@ const OPERATORS_BY_FIRST_CHAR = new Map([
   ["=", ["===", "==", "=>"]], ["!", ["!==", "!="]], ["?", ["?.", "??"]], [".", ["..."]],
   ["<", ["<="]], [">", [">="]], ["&", ["&&"]], ["|", ["||"]], ["+", ["++"]], ["-", ["--"]], ["*", ["**"]],
 ]);
+// TypeScript's postfix ! and closing type argument > can precede division.
+const REGEX_EXPRESSION_PREFIX = new Set([
+  "(", "[", "{", ",", ";", ":", "?", "=", "=>", "~", "+", "-", "*", "**", "/", "%",
+  "==", "===", "!=", "!==", "<", "<=", ">=", "&&", "||", "??", "&", "|", "^", "...",
+]);
+const REGEX_KEYWORD_PREFIX = new Set(["return", "throw", "case", "delete", "void", "typeof", "instanceof", "in"]);
 const DATABASE_RECEIVER = /^(?:db|tx|database|dbOrTx|txDb|identityDb|transaction|trx|pool|connection|conn|executor|statement|sqlite|postgres|pg|drizzle|sqlx)(?:[A-Z][A-Za-z0-9_]*)?$/;
 // Exact existing mount replacement for the native managed-MCP runtime fence.
 // Connection-management handlers remain visible Node migration debt.
@@ -723,6 +729,31 @@ function decodeQuotedString(raw) {
     .replaceAll("\\t", "\t");
 }
 
+function regexLiteralEnd(source, start, tokens) {
+  const previous = tokens.at(-1);
+  const beforePrevious = tokens.at(-2);
+  const property = beforePrevious?.kind === "punct" && [".", "?."].includes(beforePrevious.value);
+  if (previous && !(previous.kind === "punct" && REGEX_EXPRESSION_PREFIX.has(previous.value))
+    && !(previous.kind === "identifier" && !property && REGEX_KEYWORD_PREFIX.has(previous.value))) return start;
+
+  let inClass = false;
+  for (let cursor = start + 1; cursor < source.length; cursor += 1) {
+    const char = source[cursor];
+    if (/[\r\n\u2028\u2029]/.test(char)) break;
+    if (char === "\\") {
+      cursor += 1;
+      if (/[\r\n\u2028\u2029]/.test(source[cursor] || "")) break;
+    } else if (char === "[") inClass = true;
+    else if (char === "]") inClass = false;
+    else if (char === "/" && !inClass) {
+      cursor += 1;
+      while (cursor < source.length && /[a-z]/i.test(source[cursor])) cursor += 1;
+      return cursor;
+    }
+  }
+  return start;
+}
+
 function tokenize(source) {
   const tokens = [];
   let index = 0;
@@ -739,6 +770,15 @@ function tokenize(source) {
       const close = source.indexOf("*/", index + 2);
       index = close < 0 ? source.length : close + 2;
       continue;
+    }
+    if (char === "/") {
+      const end = regexLiteralEnd(source, start, tokens);
+      if (end > start) {
+        index = end;
+        const raw = source.slice(start, index);
+        tokens.push({ kind: "regex", value: raw, raw, start, end: index });
+        continue;
+      }
     }
     if (char === "'" || char === '"') {
       index += 1;
