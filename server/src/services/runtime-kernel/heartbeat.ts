@@ -69,7 +69,7 @@ import {
   queuedLegacyRunCancellationReason,
 } from "./heartbeat.misc.js";
 import { claimAvailableQueuedRuns } from "./heartbeat.queue.js";
-import { createHeartbeatRecoveryHandlers } from "./heartbeat.recovery.js";
+import { createHeartbeatRecoveryHandlers, createHeartbeatRecoveryLock } from "./heartbeat.recovery.js";
 import { createHeartbeatReleaseHandlers } from "./heartbeat.release.js";
 import {
   checkpointHeartbeatRunTerminalEffect,
@@ -111,7 +111,6 @@ const localExecutionLeaseStates = new Map<string, {
   sleepRecoveryGraceUntilMs: number | null;
 }>();
 const LOCAL_EXECUTION_SLEEP_GAP_MS = RUN_EXECUTION_LEASE_RENEW_INTERVAL_MS * 2;
-const heartbeatRecoveryTails = new WeakMap<object, Promise<void>>();
 
 function getLocalExecutionLeaseState(runId: string, nowMs: number) {
   const existing = localExecutionLeaseStates.get(runId);
@@ -164,6 +163,7 @@ export function heartbeatService(
     afterIssuePromotionCommitted?: (outcome: unknown) => Promise<void> | void;
     beforeRunClaim?: (run: typeof heartbeatRuns.$inferSelect) => Promise<void> | void;
     beforeAssignmentRecoveryEnqueue?: (run: typeof heartbeatRuns.$inferSelect) => Promise<void> | void;
+    warnInactiveRuns?: (options?: { recoveryCutoff?: Date }) => Promise<void>;
     /** Server-owned runners (currently Chat) may reattach a claimed wait run. */
     onNetworkWaitingRun?: (run: typeof heartbeatRuns.$inferSelect & {
       networkRecoveryExhausted?: boolean;
@@ -1081,22 +1081,7 @@ export function heartbeatService(
     return true;
   }
 
-  async function withHeartbeatRecoveryLock<T>(task: () => Promise<T>): Promise<T> {
-    const dbKey = db as object;
-    const previous = heartbeatRecoveryTails.get(dbKey) ?? Promise.resolve();
-    let release!: () => void;
-    const current = new Promise<void>((resolve) => {
-      release = resolve;
-    });
-    heartbeatRecoveryTails.set(dbKey, current);
-    await previous;
-    try {
-      return await task();
-    } finally {
-      release();
-      if (heartbeatRecoveryTails.get(dbKey) === current) heartbeatRecoveryTails.delete(dbKey);
-    }
-  }
+  const withHeartbeatRecoveryLock = createHeartbeatRecoveryLock(db);
 
   async function countRunningRunsForAgent(agentId: string, excludeRunId?: string) {
     const pendingExecutionIds = [...activeRunExecutions].filter((runId) => runId !== excludeRunId);
@@ -2182,7 +2167,7 @@ export function heartbeatService(
     db, approvalsSvc, instanceSettings, getCurrentUserRedactionOptions, runLogStore, runContextSvc, issuesSvc, executionWorkspacesSvc, workspaceOperationsSvc, activeRunExecutions, runAbortControllers, budgetHooks, budgets,
     getAgent, getRun, getRuntimeState, getTaskSession, getLatestRunForSession, getOldestRunForSession, resolveNormalizedUsageForSession, evaluateSessionCompaction, resolveSessionBeforeForWakeup, resolveExplicitResumeSessionOverride, upsertTaskSession, clearTaskSessions, ensureRuntimeState, setRunStatus, transitionRunToTerminal, reconcileRunEvidence, reconcileTerminalEffectsIntent, setWakeupStatus, updateWakeupRequestRecord, insertWakeupRequestRecord, appendRunEvent, persistRunProcessMetadata, clearDetachedRunWarning, terminateRunProcessAndWait, acknowledgeRunProcessExit, abortRunExecution, renewRunExecutionLease, countRunningRunsForAgent, claimQueuedRun, finalizeAgentStatus, completeTerminalControlEffects, reapOrphanedRuns, reapInactiveRuns, reapTimedOutRuns, resumeQueuedRuns, updateRuntimeState, startNextQueuedRunForAgent, withHeartbeatRecoveryLock, formatDurationMs,
   } as any;
-  const recoveryHandlers = createHeartbeatRecoveryHandlers({ ...baseContext, startNextQueuedRunForAgent });
+  const recoveryHandlers = createHeartbeatRecoveryHandlers({ ...baseContext, startNextQueuedRunForAgent }, testHooks?.warnInactiveRuns);
   const wakeupHandlers = createHeartbeatWakeupHandlers({
     ...baseContext,
     ...recoveryHandlers,

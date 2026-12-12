@@ -10,6 +10,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { resolveRustAgentInstructionsHost, type RustAgentCreateCommand } from "./agent-create-bridge.js";
 import { requestIssueCheckout } from "./issue-checkout-rust-bridge.js";
+import { requestRunInactivityWarnings, type RunInactivitySweepOptions } from "./run-inactivity-warning-bridge.js";
 import { createRustActorEnvelope, type RustFoundationActor } from "./rust-actor-envelope.js";
 import { RustFoundationBridgeError } from "./rust-foundation-bridge-error.js";
 export { buildRustAgentCreateCommand, type RustAgentCreateCommand, type RustAgentCreateInput, type RustAgentCreateInstructionsBundle, type RustAgentCreateIntelligenceDefaults, type RustAgentCreateNodeOwned } from "./agent-create-bridge.js";
@@ -384,7 +385,11 @@ async function stopChild(child: RustFoundationChild, spawnFailed = false) {
   await waitForChildExit(child);
 }
 
-export function createRustFoundationBridge(options: RustFoundationBridgeOptions): RustFoundationBridge {
+export type { RunInactivitySweepOptions } from "./run-inactivity-warning-bridge.js";
+
+export function createRustFoundationBridge(options: RustFoundationBridgeOptions): RustFoundationBridge & {
+  warnInactiveRuns(options?: RunInactivitySweepOptions): Promise<void>;
+} {
   const mode = configuredMode(
     options.mode ?? process.env.RUDDER_RUST_MEMBER_DIRECTORY_MODE,
     "RUDDER_RUST_MEMBER_DIRECTORY_MODE",
@@ -708,6 +713,7 @@ export function createRustFoundationBridge(options: RustFoundationBridgeOptions)
       throw new RustFoundationBridgeError("not_ready", "Rust public ingress did not become ready");
     },
     start: ensureStarted,
+    warnInactiveRuns: (sweep) => requestRunInactivityWarnings(() => baseUrl, actorEnvelopeKey, requestTimeoutMs, sweep),
     async browserLiveness(actor, deploymentMode) {
       await ensureStarted();
       if (!baseUrl) throw new RustFoundationBridgeError("request_failed", "Rust foundation bridge is not running");

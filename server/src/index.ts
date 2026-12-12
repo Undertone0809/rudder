@@ -1012,6 +1012,7 @@ async function startServerRuntime(
   });
 
   const heartbeat = heartbeatService(db as any, {
+    warnInactiveRuns: appHandle.warnInactiveRuns,
     onNetworkWaitingRun: async (run) => {
       for (const handler of networkWaitingRunHandlers) {
         if (await handler(run)) return true;
