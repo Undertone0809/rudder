@@ -6135,7 +6135,7 @@
     },
     {
       "path": "server/src/services/knowledge-portability/organization-portability.package.ts",
-      "sha256": "775e10da88736024da3e40b919b7293f0bbad279f44db056f75f5c1a2052d919",
+      "sha256": "c70df2683a087b30187bacce0d5ebb38f19e2ecd0ebb7f3f7df91808f1312b9e",
       "families": [
         "server_lifecycle_and_workers"
       ]
@@ -6177,7 +6177,7 @@
     },
     {
       "path": "server/src/services/knowledge-portability/organization-skills.sources.ts",
-      "sha256": "019c246302eb575b70150b39a07818a74da1c0d99a07e30d38ee21d235fe85cf",
+      "sha256": "2afd1e8c2942f6fbe2b563f9cebb2d7ad5e46e5191f38254fa7ae5c5d8e487cc",
       "families": [
         "server_lifecycle_and_workers"
       ]
@@ -58360,6 +58360,34 @@
       "node_role": "compatibility_adapter",
       "reviewer": "agent /root/skill_packaging",
       "review_reference": "doc/plans/2026-12-11-runtime-source-reduction.md#second-batch-stage-review",
+      "review_status": "reviewed"
+    },
+    {
+      "path": "server/src/services/knowledge-portability/organization-portability.package.ts",
+      "base_sha256": "775e10da88736024da3e40b919b7293f0bbad279f44db056f75f5c1a2052d919",
+      "head_sha256": "c70df2683a087b30187bacce0d5ebb38f19e2ecd0ebb7f3f7df91808f1312b9e",
+      "rust_authority": "Organization Portability and local Skill sources retain their existing Node file parsing ownership. This reduction does not migrate those paths.",
+      "scope": "Use the existing Skill source frontmatter parser with explicit package semantics.",
+      "compatibility_boundary": "Portable package and skill metadata parse as before, including different body whitespace and block scalar rules, nesting, malformed delimiters, and CRLF.",
+      "retirement_criterion": "Retire this Node compatibility when the replacement owner supports the same document formats and the existing import and export callers.",
+      "change_kind": "modified_node_compatibility",
+      "node_role": "compatibility_adapter",
+      "reviewer": "agent /root/skill_packaging",
+      "review_reference": "doc/plans/2026-12-11-runtime-source-reduction.md#third-batch-stage-review",
+      "review_status": "reviewed"
+    },
+    {
+      "path": "server/src/services/knowledge-portability/organization-skills.sources.ts",
+      "base_sha256": "019c246302eb575b70150b39a07818a74da1c0d99a07e30d38ee21d235fe85cf",
+      "head_sha256": "2afd1e8c2942f6fbe2b563f9cebb2d7ad5e46e5191f38254fa7ae5c5d8e487cc",
+      "rust_authority": "Organization Portability and local Skill sources retain their existing Node file parsing ownership. This reduction does not migrate those paths.",
+      "scope": "Share the existing parsers while retaining the Skill document mode and its block scalar handling.",
+      "compatibility_boundary": "Portable package and skill metadata parse as before, including different body whitespace and block scalar rules, nesting, malformed delimiters, and CRLF.",
+      "retirement_criterion": "Retire this Node compatibility when the replacement owner supports the same document formats and the existing import and export callers.",
+      "change_kind": "modified_node_compatibility",
+      "node_role": "compatibility_adapter",
+      "reviewer": "agent /root/skill_packaging",
+      "review_reference": "doc/plans/2026-12-11-runtime-source-reduction.md#third-batch-stage-review",
       "review_status": "reviewed"
     }
   ],

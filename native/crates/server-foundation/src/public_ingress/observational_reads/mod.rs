@@ -10,7 +10,6 @@ use crate::{
     member_directory_auth::MemberDirectoryNativeAccess, native_session_auth::NativeIngressIdentity,
 };
 use actix_web::http::Method;
-use futures_util::StreamExt;
 use serde_json::{Value, json};
 use sqlx::Row;
 use std::collections::HashMap;
@@ -74,67 +73,24 @@ pub(super) async fn dispatch_alias(
     let Some(endpoint) = endpoint(request.uri().path(), request.method()) else {
         return error(StatusCode::NOT_FOUND, "Not found");
     };
-    let mut body = Vec::new();
-    while let Some(chunk) = payload.next().await {
-        let Ok(chunk) = chunk else {
-            return error(StatusCode::BAD_REQUEST, "Invalid request body");
-        };
-        if body.len().saturating_add(chunk.len())
-            > state
-                .foundation
-                .config
-                .max_request_bytes
-                .min(10 * 1024 * 1024)
-        {
-            return error(StatusCode::PAYLOAD_TOO_LARGE, "Request body is too large");
-        }
-        body.extend_from_slice(&chunk);
-    }
-    if let Some(response) = malformed_public_json_response(&request, &body) {
+    let body = match read_request::load_body(&state, &mut payload).await {
+        Ok(body) => body,
+        Err(response) => return response,
+    };
+    if let Some(response) = read_request::body_or_host_rejection(&state, &request, &body) {
         return response;
     }
-    if let Some(response) = private_host_rejection(&state, &request) {
-        return response;
-    }
-    if state.config.forwarding_policy.identity(&request).is_err() {
-        return state
-            .foundation
-            .json_error(StatusCode::BAD_REQUEST, "invalid_forwarding_identity");
-    }
-    let _permit = match state.foundation.admission.acquire().await {
-        Ok(permit) => permit,
-        Err(AdmissionError::QueueFull) => {
-            return state
-                .foundation
-                .json_error(StatusCode::SERVICE_UNAVAILABLE, "request_queue_full");
-        }
-    };
-    if state.config.identity_auth.is_none() {
-        return state.foundation.json_error(
-            StatusCode::SERVICE_UNAVAILABLE,
-            "native_identity_unavailable",
-        );
-    }
-    let DatabaseState::Configured(pool) = &state.foundation.database else {
-        return state
-            .foundation
-            .json_error(StatusCode::SERVICE_UNAVAILABLE, "database_disabled");
-    };
-    let identity = match resolve_public_http_identity(&state, &request).await {
+    let read_identity = match read_request::resolve_identity(&state, &request).await {
         Ok(identity) => identity,
-        Err((status, reason)) => return state.foundation.json_error(status, reason),
+        Err(response) => return response,
     };
-    if let Some(response) = agent_run_context_mismatch_response(&request, &identity) {
-        return response;
-    }
-    let Some((actor, session_id)) = agent_core::actor_and_session(&identity) else {
-        return error(StatusCode::UNAUTHORIZED, "Unauthorized");
+    let auth = match read_identity.authorizer() {
+        Ok(auth) => auth,
+        Err(response) => return response,
     };
-    let Some(auth) = agent_core::native_authorizer(&identity, &actor, &session_id, &state) else {
-        return error(StatusCode::UNAUTHORIZED, "Unauthorized");
-    };
+    let (pool, identity) = (read_identity.pool, &read_identity.identity);
     // Authentication precedes all target lookups, including missing or malformed IDs.
-    let (org, target) = match resolve_target(pool, &state, &identity, &auth, &endpoint).await {
+    let (org, target) = match resolve_target(pool, &state, identity, &auth, &endpoint).await {
         Ok(value) => value,
         Err(response) => return response,
     };
@@ -155,7 +111,7 @@ pub(super) async fn dispatch_alias(
             return error(StatusCode::UNAUTHORIZED, "Unauthorized");
         }
         Ok(MemberDirectoryNativeAccess::Forbidden) => {
-            return project_reads::forbidden_response(&identity);
+            return project_reads::forbidden_response(identity);
         }
         Err(_) => return internal_error(),
     }
@@ -169,7 +125,7 @@ pub(super) async fn dispatch_alias(
         | Endpoint::Ledger(_, _)
         | Endpoint::IssueRuns(_)
         | Endpoint::RunIssues(_, _) => {
-            activity::read(pool, &org, target.as_deref(), &identity, &query, endpoint).await
+            activity::read(pool, &org, target.as_deref(), identity, &query, endpoint).await
         }
         Endpoint::Overview(_, budget) => overview::read(pool, &org, budget).await,
         Endpoint::WorkspaceList(_) | Endpoint::Workspace(_) => {

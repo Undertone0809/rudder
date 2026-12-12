@@ -165,3 +165,50 @@ Run boundaries retain their original caller-specific projection rules.
 The second batch reduces tracked nonblank runtime source by 4,281 lines,
 from 694,409 to 690,128. Cumulative reduction from the original baseline is
 8,513 lines (1.218%). Another 270,944 net lines would meet the same 40% target.
+
+# Third batch stage review
+
+The Rust ingress read families share their bounded request body collector and
+public identity setup. The permit lives through response construction. The
+existing caller-specific request ordering, response payloads, authorization
+and query transactions remain at their entry points. Stage reviewer
+`/root/native_consolidation` accepted the following SHA-256 over sorted paths,
+each followed by a NUL, its contents and a NUL.
+
+```text
+0444303d30b74271e460dd02d97367753688c54200b7fe37a979d28547f7f1ae
+```
+
+The reviewed ingress tests passed 160 ordinary cases and seven public HTTP
+cases against migrated PostgreSQL. The acceptance packet includes direct
+Approval, body boundary and error precedence, access denial, admission queue
+recovery, and database outage and recovery.
+
+Organization Portability and Skill file loading share the richer existing
+parser with explicit input modes. Package Markdown retains its newline
+handling and the Skill reader retains its block scalars and body trimming.
+Stage reviewer `/root/skill_packaging` accepted the following source hashes
+and matched 165 directed parser results to the original callers. The final
+candidate passed 73 existing focused server cases.
+
+| Reviewed source | Base SHA-256 | Candidate SHA-256 |
+| --- | --- | --- |
+| `organization-portability.package.ts` | `775e10da88736024da3e40b919b7293f0bbad279f44db056f75f5c1a2052d919` | `c70df2683a087b30187bacce0d5ebb38f19e2ecd0ebb7f3f7df91808f1312b9e` |
+| `organization-skills.sources.ts` | `019c246302eb575b70150b39a07818a74da1c0d99a07e30d38ee21d235fe85cf` | `2afd1e8c2942f6fbe2b563f9cebb2d7ad5e46e5191f38254fa7ae5c5d8e487cc` |
+
+The Library file browser and integrated sidebar share their Create, Rename,
+and Delete dialogs. Their existing parent state, permissions, and mutations
+drive the same controls. Create and Rename require a valid name. Delete
+identifies the selected entry and preserves the workspace warning. Each
+dialog preserves the primary action, Cancel, close, pending, and reopen
+behavior for that operation. Stage review `/root/source_reachability` approved
+the three UI files at SHA-256
+`fd13027978305d51b046cecf900fd9b6f288a5b7723b36c654dd230cd92ed1ba`,
+and verified that compiled Tailwind CSS was byte-identical. Acceptance
+covers the desktop sidebar and constrained inline browser, the name
+validation and mutation retry, and orphaned workspace confirmation.
+
+The third batch reduces 690,128 to 689,705 nonblank runtime-source lines.
+The 423-line net reduction includes 224 native, 123 server, and 76 UI lines.
+The combined reduction is 8,936 lines (1.279%). Another 270,521 net lines
+would meet the original 40% target.
