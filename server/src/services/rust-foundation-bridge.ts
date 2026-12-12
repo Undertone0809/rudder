@@ -205,7 +205,12 @@ type StartupReceipt = {
   productWriteAuthority?: unknown;
   privateMutationAuthorities?: unknown;
   readOnlyAuthorities?: unknown;
-  publicIngress?: { boundAddr?: unknown; publicListener?: unknown; localAccountLifecycle?: { authority?: unknown; protocolVersion?: unknown; routes?: unknown } };
+  publicIngress?: {
+    boundAddr?: unknown;
+    publicListener?: unknown;
+    approvalLifecycleWrites?: unknown;
+    localAccountLifecycle?: { authority?: unknown; protocolVersion?: unknown; routes?: unknown };
+  };
 };
 
 type RustFoundationChild = ChildProcessByStdio<Writable, Readable, Readable>;
@@ -531,6 +536,9 @@ export function createRustFoundationBridge(options: RustFoundationBridgeOptions)
           || Number(publicAddr.slice(publicAddr.lastIndexOf(":") + 1)) > 65535
           || publicAddr === boundAddr) {
           throw new RustFoundationBridgeError("startup_failed", "Rust public ingress binding did not match the requested listener");
+        }
+        if (options.publicIngress.identityAuth && receipt.publicIngress?.approvalLifecycleWrites !== true) {
+          throw new RustFoundationBridgeError("startup_failed", "Rust public Approval lifecycle authority was not confirmed");
         }
         if (options.publicIngress.localAccountLifecycle) {
           const lifecycle = receipt.publicIngress?.localAccountLifecycle;

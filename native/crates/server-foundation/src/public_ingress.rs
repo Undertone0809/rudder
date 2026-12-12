@@ -22,6 +22,7 @@ mod agent_core;
 mod agent_execution;
 mod agent_runs;
 mod approval_reads;
+mod approval_writes;
 mod asset_svg;
 mod assets;
 mod automation_reads;
@@ -418,6 +419,32 @@ impl PublicIngressRuntime {
                 )
                 .route(
                     "/api/orgs/{org_id}/approvals",
+                    web::post().to(approval_writes::dispatch_alias),
+                )
+                .route(
+                    "/api/approvals/{approval_id}/approve",
+                    web::post().to(approval_writes::dispatch_alias),
+                )
+                .route(
+                    "/api/approvals/{approval_id}/reject",
+                    web::post().to(approval_writes::dispatch_alias),
+                )
+                .route(
+                    "/api/approvals/{approval_id}/request-revision",
+                    web::post().to(approval_writes::dispatch_alias),
+                )
+                .route(
+                    "/api/approvals/{approval_id}/resubmit",
+                    web::post().to(approval_writes::dispatch_alias),
+                )
+                .route(
+                    "/api/approvals/{approval_id}/comments",
+                    web::route()
+                        .guard(guard::Any(guard::Get()).or(guard::Head()).or(guard::Post()))
+                        .to(approval_writes::dispatch_alias),
+                )
+                .route(
+                    "/api/orgs/{org_id}/approvals",
                     web::route()
                         .guard(guard::Any(guard::Get()).or(guard::Head()))
                         .to(approval_reads::dispatch_alias),
@@ -657,6 +684,7 @@ fn public_ingress_startup_receipt(
     serde_json::json!({
         "boundAddr": bound_addr,
         "publicListener": true,
+        "approvalLifecycleWrites": native_identity_enabled,
         "directAuthorities": if native_identity_enabled {
             vec!["native_managed_http_identity_resolver", "native_session_cookie_resolver", "native_agent_jwt_resolver", "native_local_implicit_policy"]
         } else if session_auth_kind.is_some() {
@@ -882,6 +910,9 @@ async fn proxy_request(
     }
     if issue_core::is_reserved_path(request.uri().path(), request.method()) {
         return issue_core::dispatch_alias(state, proxy, request, payload).await;
+    }
+    if approval_writes::is_reserved_path(request.uri().path(), request.method()) {
+        return approval_writes::dispatch_alias(state, request, payload).await;
     }
     if approval_reads::is_reserved_path(request.uri().path(), request.method()) {
         return approval_reads::dispatch_alias(state, request, payload).await;
@@ -2575,6 +2606,8 @@ mod tests {
     use std::{env, str::FromStr, time::Instant};
     use uuid::Uuid;
 
+    #[path = "approval_write_http_tests.rs"]
+    mod approval_write_http_tests;
     #[path = "asset_http_tests.rs"]
     mod asset_http_tests;
     #[path = "automation_read_http_tests.rs"]
@@ -2735,6 +2768,7 @@ mod tests {
         let address = "127.0.0.1:3100".parse().unwrap();
         let bearer_only = public_ingress_startup_receipt(address, None, false, false, false, false);
         assert_eq!(bearer_only["publicListener"], true);
+        assert_eq!(bearer_only["approvalLifecycleWrites"], false);
         assert_eq!(
             bearer_only["nativeAuthentication"]["directRoutes"],
             serde_json::json!([
@@ -2763,6 +2797,7 @@ mod tests {
         );
 
         let managed_http = public_ingress_startup_receipt(address, None, true, true, false, false);
+        assert_eq!(managed_http["approvalLifecycleWrites"], true);
         assert_eq!(
             managed_http["nativeAuthentication"]["supportedCredentialStores"],
             serde_json::json!(["board_api_keys", "agent_api_keys", "agent_jwt"])

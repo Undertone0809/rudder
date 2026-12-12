@@ -573,7 +573,7 @@ async fn enqueue_issue_wakeup_with_agent(
     .fetch_one(&mut **tx)
     .await?;
     let id: String = issue_context.try_get("id")?;
-    let identifier: String = issue_context.try_get("identifier")?;
+    let identifier: Option<String> = issue_context.try_get("identifier")?;
     let title: String = issue_context.try_get("title")?;
     let description: Option<String> = issue_context.try_get("description")?;
     let status: String = issue_context.try_get("status")?;
