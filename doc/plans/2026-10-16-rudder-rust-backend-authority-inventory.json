@@ -606,7 +606,7 @@
     },
     {
       "path": "cli/src/commands/start-windows.ts",
-      "sha256": "a1f3d23d440abba5c2724f2451253a640926004f7320cc697f9d79e894a6e69b",
+      "sha256": "5b1603e9377753bb99f55b7ca1dc919a753e89c93f0dbbbf914dd4d9577ff1e6",
       "families": [
         "first_party_cli_and_mcp"
       ]
@@ -823,7 +823,7 @@
     },
     {
       "path": "cli/src/runtime/install.ts",
-      "sha256": "270868bc0de218086157eb93e78435f32fd37cf5510276e01597c3143c19aa19",
+      "sha256": "f0137a129e0f0230c6281c55c4d9169763c2ea3d4e573f809f58bfbd63695fdc",
       "families": [
         "first_party_cli_and_mcp"
       ]
@@ -844,7 +844,7 @@
     },
     {
       "path": "cli/src/runtime/postgres-archive-node.ts",
-      "sha256": "881c7d48f859616df94078c313ca3b90d2908271583bee53241a947af1c5beb8",
+      "sha256": "4556e19f4109bfe4ea1289c9385a72f583943650d828d827204f9e07a688db3e",
       "families": [
         "first_party_cli_and_mcp"
       ]
@@ -58163,161 +58163,42 @@
   },
   "reviewed_node_changes": [
     {
-      "path": "server/src/bootstrap/register-api-routes.ts",
-      "change_kind": "modified_node_compatibility",
-      "node_role": "transport_adapter",
-      "rust_authority": "native/crates/server-foundation/src/browser_liveness.rs",
-      "scope": "Pass the existing Rust Foundation bridge to the existing Browser router.",
-      "compatibility_boundary": "The registry wires the same router at the same position. Rust owns the liveness decision in both ingress modes.",
-      "retirement_criterion": "Remove the Browser compatibility registration when all supported public routers have native ingress.",
-      "reviewer": "/root/execution_slices",
-      "review_reference": "Independent Browser liveness source-stage acceptance on exact e4b5ec21d11f2ea4a2fac436876f2fd09c5b59db over edb2b315d599df2995d0b3a892ee08821eb1cac3.",
-      "review_status": "reviewed",
-      "base_sha256": "3c6e8b20b607bc9af456bede2fcaf060ca8c99b6e333d45cc7650d525e4729d0",
-      "head_sha256": "1e1a98240b9cac8773f7ac6d3f838981570178d1d1c52945da001bf99f40352f"
-    },
-    {
-      "path": "server/src/routes/browser.ts",
+      "path": "cli/src/commands/start-windows.ts",
       "change_kind": "modified_node_compatibility",
       "node_role": "compatibility_adapter",
-      "rust_authority": "native/crates/server-foundation/src/browser_liveness.rs",
-      "scope": "Replace the Browser liveness decision with forwarding to Rust.",
-      "compatibility_boundary": "Other Browser actions still use the broker. Native public ingress serves the liveness endpoint directly and the compatibility ingress forwards it.",
-      "retirement_criterion": "Remove the forwarding handler when supported entrypoints no longer use the Node router.",
-      "reviewer": "/root/execution_slices",
-      "review_reference": "Independent Browser liveness source-stage acceptance on exact e4b5ec21d11f2ea4a2fac436876f2fd09c5b59db over edb2b315d599df2995d0b3a892ee08821eb1cac3.",
-      "review_status": "reviewed",
-      "base_sha256": "7e716a87fe8f0d3925651418b02aa9c33d6dc9ca0ff8c068edce04d44b2ac3ba",
-      "head_sha256": "cf1a72aab874f5b147c9f3bc278ef4a427a499e3b744944d9fb118026d0762b9"
-    },
-    {
-      "path": "packages/db/src/schema/heartbeat_runs.ts",
-      "change_kind": "modified_node_compatibility",
-      "node_role": "compatibility_adapter",
-      "base_sha256": "f79e10c616c67ab6e2abdfccb76181e9c5a381ffa953942322c196018a7efcd2",
-      "head_sha256": "da1f6913a2baf8477c134995cebc90d7f96297868f330282a4699df896cfe043",
-      "rust_authority": "native/crates/migration-service/src/apply.rs applies the 0185 PostgreSQL heartbeat authority constraint through the Rust migration operator.",
-      "compatibility_boundary": "Keep the Drizzle declaration in sync with 0185. The native non-Chat wakeup may omit Goal only with complete common Run identity. Existing legacy, Chat and Goal row shapes and existing ownership guards remain supported. This change enables no execution worker, writer or HTTP route.",
-      "retirement_criterion": "Retire this Node schema declaration when the remaining supported Drizzle schema consumers move to the authoritative migration representation.",
-      "reviewer": "/root/ledger_review",
-      "review_reference": "Independent 0185 source-stage review 2026-12-03, commit c5b43b9d565da26c0c21e07ec8892abb516c94dc.",
+      "base_sha256": "a1f3d23d440abba5c2724f2451253a640926004f7320cc697f9d79e894a6e69b",
+      "head_sha256": "5b1603e9377753bb99f55b7ca1dc919a753e89c93f0dbbbf914dd4d9577ff1e6",
+      "rust_authority": "native/crates/postgres-lifecycle/src/owner.rs owns PostgreSQL lifecycle; the Node code stages verified CLI and Desktop installation archives.",
+      "compatibility_boundary": "Windows Desktop and PostgreSQL ZIP extraction use the OS-provided System32 tar with separate path arguments. Existing archive selection and verification are preserved.",
+      "retirement_criterion": "Retire the Node extraction adapter when Rust owns archive staging for the corresponding installation paths.",
+      "reviewer": "/root/release_review",
+      "review_reference": "Independent source-stage acceptance of the exact three source hashes against 7c795787e23025976e7bfef319a1736f5dc1babe on 2026-12-11.",
       "review_status": "reviewed"
     },
     {
-      "path": "server/src/config.ts",
+      "path": "cli/src/runtime/install.ts",
       "change_kind": "modified_node_compatibility",
       "node_role": "compatibility_adapter",
-      "rust_authority": "native/crates/server-foundation/src/public_ingress.rs",
-      "scope": "Select compiled versus source defaults and validate explicit off.",
-      "compatibility_boundary": "Compiled standalone defaults to Rust. Source development and explicit off callers retain their supported public listener selections.",
-      "retirement_criterion": "Retire this boundary when supported development and packaged startup no longer need to select a Node public listener.",
-      "reviewer": "/root/ledger_review",
-      "review_reference": "/private/tmp/rudder-standalone-default-review.AFLlb7/stage-review.md (sha256=c5059ee0d8ae8234204785c2bb4a57335c497ac376d713b37ec92fb72b507355; source-stage accept)",
-      "review_status": "reviewed",
-      "base_sha256": "aa8d15b8515ed86071d95052caf3febb8b8af832c5186a015e13756d1b49ff02",
-      "head_sha256": "debf7e55cee3831eb951c40fdd470d6dc084d6807e97fc7d290a0469ea669ccf"
-    },
-    {
-      "path": "server/src/bootstrap/public-ingress-startup.ts",
-      "change_kind": "modified_node_compatibility",
-      "node_role": "transport_adapter",
-      "base_sha256": "0df378ac886369f522dc998257a2ee58679310ed95acc5843dc1b828425ced1b",
-      "head_sha256": "ea9fbbce0806fd668c94562f826a897f060526a1c8e32485b6d14fa64f32ea10",
-      "rust_authority": "native/crates/server-foundation/src/public_ingress.rs and public_ingress_config.rs",
-      "compatibility_boundary": "Transport the bound private Node loopback socket, its readiness identity, and the independently resolved public listen address to Rust. The private socket stays bound during operation.",
-      "retirement_criterion": "Retire this adapter when the Rust launcher owns managed startup and the remaining legacy listener and bridge are removed.",
-      "reviewer": "/root/standalone_refresh_review",
-      "review_reference": "Independent adjacent port source-stage accept on 2026-12-07, scoped diff SHA-256 0a65a970d6dd15034cc6192a62e94b6ee99fa2d7cbb2f42fe8cb1f7aed0e7e07.",
-      "review_status": "reviewed",
-      "transport_surface_owner": "server/src/bootstrap/public-ingress-startup.ts::bindPrivateNodeListener",
-      "allowed_transport_surfaces": [
-        "server/src/bootstrap/public-ingress-startup.ts|listener|server|0"
-      ]
-    },
-    {
-      "path": "server/src/index.ts",
-      "change_kind": "modified_node_compatibility",
-      "node_role": "transport_adapter",
-      "base_sha256": "c9765482067498cb3ef43a878f7b6199097b578b641e05cb76679118c1ebbfc0",
-      "head_sha256": "c5d7eb8d35eb8b8cece6021edaf3c095fa025db10a65efb455e52d23f5897953",
-      "rust_authority": "native/crates/server-foundation/src/public_ingress.rs and public_ingress_config.rs",
-      "compatibility_boundary": "Hold and drain the private compatibility socket across managed startup, delegate readiness to Rust, and retain explicit off and caller-specific attach behavior.",
-      "retirement_criterion": "Retire this adapter when the Rust launcher owns managed startup and the remaining legacy listener and bridge are removed.",
-      "reviewer": "/root/standalone_refresh_review",
-      "review_reference": "Independent adjacent port source-stage accept on 2026-12-07, scoped diff SHA-256 0a65a970d6dd15034cc6192a62e94b6ee99fa2d7cbb2f42fe8cb1f7aed0e7e07.",
-      "review_status": "reviewed",
-      "transport_surface_owner": "server/src/index.ts::startServerRuntime",
-      "allowed_transport_surfaces": [
-        "server/src/index.ts|http-server|starting",
-        "server/src/index.ts|supervisor-own|private-node-listener-startup"
-      ]
-    },
-    {
-      "path": "server/src/local-runtime.ts",
-      "change_kind": "modified_node_compatibility",
-      "node_role": "compatibility_adapter",
-      "base_sha256": "75d24b200a78a08645ff41afec6516ce8c8e23779d108646cf32cf6685cc9925",
-      "head_sha256": "6e27800a16748973b83717b4a75c4ff75b83347c2510563f97ac35f5c1e36ea0",
-      "rust_authority": "native/crates/server-foundation/src/public_ingress.rs and public_ingress_config.rs",
-      "compatibility_boundary": "Read Rust readiness for managed native runtime descriptors and retain legacy public API health and liveness detection.",
-      "retirement_criterion": "Retire this adapter when the Rust launcher owns managed startup and the remaining legacy listener and bridge are removed.",
-      "reviewer": "/root/standalone_refresh_review",
-      "review_reference": "Independent standalone source-stage accept on 2026-12-07, scoped diff SHA-256 a149883bb3e42a7812bce9a34b90a0cc9fc4fe1a16aba067de2a88dfd6c16691.",
+      "base_sha256": "270868bc0de218086157eb93e78435f32fd37cf5510276e01597c3143c19aa19",
+      "head_sha256": "f0137a129e0f0230c6281c55c4d9169763c2ea3d4e573f809f58bfbd63695fdc",
+      "rust_authority": "native/crates/postgres-lifecycle/src/owner.rs owns PostgreSQL lifecycle; the Node code stages verified CLI and Desktop installation archives.",
+      "compatibility_boundary": "Delegate legacy PostgreSQL ZIP extraction to the existing Node archive adapter with the same installation deadline and Rust-first fallback gate.",
+      "retirement_criterion": "Retire the Node extraction adapter when Rust owns archive staging for the corresponding installation paths.",
+      "reviewer": "/root/release_review",
+      "review_reference": "Independent source-stage acceptance of the exact three source hashes against 7c795787e23025976e7bfef319a1736f5dc1babe on 2026-12-11.",
       "review_status": "reviewed"
     },
     {
-      "path": "server/src/middleware/private-hostname-guard.ts",
+      "path": "cli/src/runtime/postgres-archive-node.ts",
       "change_kind": "modified_node_compatibility",
       "node_role": "compatibility_adapter",
-      "base_sha256": "b3996f9e437594ea43aaf1e56c136e249166536759afd281fa6d81bd23c9f469",
-      "head_sha256": "11bddf1641c2b442f3f5832f8aa40a7b1bb96b9abe8920cb5e9b22cc58727147",
-      "rust_authority": "native/crates/server-foundation/src/public_ingress.rs and public_ingress_config.rs",
-      "compatibility_boundary": "Normalize bracketed IPv6 Host headers consistently with Rust for the retained Express routes.",
-      "retirement_criterion": "Retire this adapter when the Rust launcher owns managed startup and the remaining legacy listener and bridge are removed.",
-      "reviewer": "/root/standalone_refresh_review",
-      "review_reference": "Independent standalone source-stage accept on 2026-12-07, scoped diff SHA-256 a149883bb3e42a7812bce9a34b90a0cc9fc4fe1a16aba067de2a88dfd6c16691.",
-      "review_status": "reviewed"
-    },
-    {
-      "path": "server/src/services/rust-foundation-bridge.ts",
-      "base_sha256": "601b69ddad5658c648bd6a082e69bf37b75b56af5da1306ab3ad0e557225f01b",
-      "head_sha256": "476fca0cc14dfb1f4369d5e2ea854af395a5387a54ec477bed159e400984d2da",
-      "change_kind": "modified_node_compatibility",
-      "node_role": "transport_adapter",
-      "rust_authority": "native/bins/rudder-server-foundation/src/main.rs starts Server Foundation; native/crates/server-foundation/src/public_ingress.rs owns its public ingress.",
-      "scope": "Delegate Foundation binary lookup to the adjacent ingress configuration helper with the original bridge URL and configured path.",
-      "compatibility_boundary": "The existing explicit path or installation target and executable checks apply in the original order. A packaged Server uses its installed native asset. Source modules can also use repository debug and release assets. Discovery receives the original bridge module URL.",
-      "retirement_criterion": "Retire this adapter lookup when the Node compatibility bridge no longer launches Server Foundation.",
-      "reviewer": "/root/stack_policy_review",
-      "review_reference": "Independent Foundation binary lookup composition stage accept against protected main 368b87b9; source patch SHA-256 929f328a97b0b6d3601b641d1458ac6b4a93ee103b8b7bc733cfdfd819507817.",
-      "review_status": "reviewed"
-    },
-    {
-      "path": "server/src/services/cron.ts",
-      "base_sha256": "0ec50088227554bbd0a1ef2ffafc80de4aa686df7294b0f468cd2d1c2ae1b0f8",
-      "head_sha256": "cfea4d9cf116b99b7e9425d08381653b150dd8462cfc297849b827f28ec7f3a0",
-      "change_kind": "modified_node_compatibility",
-      "node_role": "compatibility_adapter",
-      "rust_authority": "native/crates/d1-persistence/src/automation_management/schedule.rs governs Rust-owned schedules. Existing Node callers remain migration debt.",
-      "scope": "Delete eight stale or redundant comments in nextCronTick. JavaScript emitted without comments is identical to base.",
-      "compatibility_boundary": "Preserve the existing Node parser and scheduler semantics, including the UTC search and matching rules. No expansion of Node authority.",
-      "retirement_criterion": "Remove this helper when Rust owns the remaining legacy scheduler and cron validation call sites.",
-      "reviewer": "/root/comment_policy_review",
-      "review_reference": "Independent final handoff accept for source commit d927ade0a9d9304b09b560fb3d57b0f3df667668 against 5166ff5df, verifying identical comment-free TypeScript emit.",
-      "review_status": "reviewed"
-    },
-    {
-      "path": "server/src/services/rust-public-ingress-config.ts",
-      "base_sha256": "d2f690d4d841826b233978c373ea22a6adb083906df81a478a426ba5096d8167",
-      "head_sha256": "547d19de7dce0fe19319ef2a16d361f83d63d1abb11348e5f35fdd444c1a8b90",
-      "change_kind": "modified_node_compatibility",
-      "node_role": "transport_adapter",
-      "rust_authority": "native/bins/rudder-server-foundation/src/main.rs starts Server Foundation; native/crates/server-foundation/src/public_ingress.rs owns its public ingress.",
-      "scope": "Delete one redundant comment on the source-only path fallback. JavaScript emitted without comments is identical to base.",
-      "compatibility_boundary": "Preserve explicit-path handling and source-only repository fallback. A compiled runtime without a packaged binary or explicit path remains fail-closed.",
-      "retirement_criterion": "Retire this adapter lookup when the Node compatibility bridge no longer launches Server Foundation.",
-      "reviewer": "/root/comment_policy_review",
-      "review_reference": "Independent final handoff accept for source commit d927ade0a9d9304b09b560fb3d57b0f3df667668 against 5166ff5df, verifying identical comment-free TypeScript emit.",
+      "base_sha256": "881c7d48f859616df94078c313ca3b90d2908271583bee53241a947af1c5beb8",
+      "head_sha256": "4556e19f4109bfe4ea1289c9385a72f583943650d828d827204f9e07a688db3e",
+      "rust_authority": "native/crates/postgres-lifecycle/src/owner.rs owns PostgreSQL lifecycle; the Node code stages verified CLI and Desktop installation archives.",
+      "compatibility_boundary": "Invoke the shared System32 ZIP command on Windows and preserve Unix tar, timeout, staging, and error propagation.",
+      "retirement_criterion": "Retire the Node extraction adapter when Rust owns archive staging for the corresponding installation paths.",
+      "reviewer": "/root/release_review",
+      "review_reference": "Independent source-stage acceptance of the exact three source hashes against 7c795787e23025976e7bfef319a1736f5dc1babe on 2026-12-11.",
       "review_status": "reviewed"
     },
     {

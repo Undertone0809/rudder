@@ -21,6 +21,7 @@ import {
   removeRuntimeInstallLocks,
   type SpawnSyncResultLike,
 } from "./platform-dependencies.js";
+import { extractRuntimePostgresArchiveNode } from "./postgres-archive-node.js";
 import { downloadRuntimePostgresArchive } from "./postgres-runtime-download.js";
 import { resolvePostgresRuntimeArchiveSource } from "./postgres-runtime-source.js";
 export const RUNTIME_NPM_PACKAGE_NAME = "@rudderhq/server";
@@ -1327,27 +1328,7 @@ function extractRuntimePostgresArchive(
   deadline?: RuntimeInstallDeadline,
 ): void {
   const timeout = remainingRuntimeInstallMs(deadline, cacheDir, "extract PostgreSQL runtime archive");
-  const result = process.platform === "win32"
-    ? spawnSync("powershell.exe", [
-        "-NoProfile",
-        "-NonInteractive",
-        "-ExecutionPolicy",
-        "Bypass",
-        "-Command",
-        "$ErrorActionPreference='Stop'; Expand-Archive -LiteralPath $env:PG_ARCHIVE_PATH -DestinationPath $env:PG_EXTRACT_DIR -Force",
-      ], {
-        encoding: "utf8",
-        env: { ...process.env, PG_ARCHIVE_PATH: archivePath, PG_EXTRACT_DIR: extractDir },
-        windowsHide: true,
-        ...(timeout === undefined ? {} : { timeout }),
-      })
-    : spawnSync("tar", ["-xf", archivePath, "-C", extractDir], {
-        encoding: "utf8",
-        ...(timeout === undefined ? {} : { timeout }),
-      });
-  if (result.status !== 0) {
-    throw new Error(`failed to extract PostgreSQL archive: ${result.stderr || result.stdout}`);
-  }
+  extractRuntimePostgresArchiveNode(archivePath, extractDir, timeout);
 }
 
 async function findRuntimePostgresBinDir(

@@ -1,19 +1,18 @@
-function powershellQuote(value: string): string {
-  return `'${value.replaceAll("'", "''")}'`;
+import { win32 } from "node:path";
+
+export function buildWindowsZipExtractCommand(
+  zipPath: string,
+  outputDir: string,
+  systemRoot = process.env.SystemRoot ?? "C:\\Windows",
+): { command: string; args: string[] } {
+  return {
+    command: win32.join(systemRoot, "System32", "tar.exe"),
+    args: ["-xf", zipPath, "-C", outputDir],
+  };
 }
 
-export function buildWindowsZipExtractCommand(zipPath: string, outputDir: string): { command: string; args: string[] } {
-  return {
-    command: "powershell.exe",
-    args: [
-      "-NoProfile",
-      "-NonInteractive",
-      "-ExecutionPolicy",
-      "Bypass",
-      "-Command",
-      `$ErrorActionPreference='Stop'; Expand-Archive -LiteralPath ${powershellQuote(zipPath)} -DestinationPath ${powershellQuote(outputDir)} -Force`,
-    ],
-  };
+function powershellQuote(value: string): string {
+  return `'${value.replaceAll("'", "''")}'`;
 }
 
 export { powershellQuote };

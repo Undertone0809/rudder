@@ -8,7 +8,6 @@ import type { Writable } from "node:stream";
 import { PassThrough } from "node:stream";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { describe, expect, it, vi } from "vitest";
-import { powershellQuote } from "../commands/start-windows.js";
 import {
   assertChecksumMatch,
   buildGithubReleaseAssetDownloadUrl,
@@ -56,6 +55,7 @@ import {
   withDesktopDownloadOrigins,
   withDesktopInstallLock,
 } from "../commands/start.js";
+import { extractRuntimePostgresArchiveNode } from "../runtime/postgres-archive-node.js";
 import {
   CLI_NPM_PACKAGE_NAME,
   detectPersistentCliState,
@@ -804,16 +804,9 @@ describe("desktop start command helpers", () => {
   });
 
   it("uses Windows-native archive and mirror commands for portable app installs", () => {
-    expect(buildWindowsZipExtractCommand("C:\\Temp\\Rudder.zip", "C:\\Temp\\rudder-extract")).toEqual({
-      command: "powershell.exe",
-      args: [
-        "-NoProfile",
-        "-NonInteractive",
-        "-ExecutionPolicy",
-        "Bypass",
-        "-Command",
-        "$ErrorActionPreference='Stop'; Expand-Archive -LiteralPath 'C:\\Temp\\Rudder.zip' -DestinationPath 'C:\\Temp\\rudder-extract' -Force",
-      ],
+    expect(buildWindowsZipExtractCommand("D:\\User Files\\Rudder's build.zip", "D:\\User Files\\extract", "D:\\Windows")).toEqual({
+      command: "D:\\Windows\\System32\\tar.exe",
+      args: ["-xf", "D:\\User Files\\Rudder's build.zip", "-C", "D:\\User Files\\extract"],
     });
     expect(buildWindowsRobocopyMirrorCommand("C:\\Temp\\win-unpacked", "C:\\Users\\test\\AppData\\Local\\Programs\\Rudder")).toEqual({
       command: "robocopy.exe",
@@ -837,7 +830,7 @@ describe("desktop start command helpers", () => {
     expect(isSuccessfulRobocopyExitCode(null)).toBe(false);
   });
 
-  it.runIf(process.platform === "win32")("extracts a Desktop archive from Windows paths with spaces and apostrophes", async () => {
+  it.runIf(process.platform === "win32")("extracts Desktop and PostgreSQL ZIPs on Windows and rejects a corrupt ZIP", async () => {
     const root = await mkdtemp(path.join(tmpdir(), "rudder-windows-archive-test."));
     try {
       const sourceDir = path.join(root, "source files' input");
@@ -847,20 +840,28 @@ describe("desktop start command helpers", () => {
       await mkdir(outputDir, { recursive: true });
       await writeFile(path.join(sourceDir, "probe.txt"), "windows archive probe", "utf8");
 
-      const createResult = spawnSync("powershell.exe", [
-        "-NoProfile",
-        "-NonInteractive",
-        "-ExecutionPolicy",
-        "Bypass",
-        "-Command",
-        `$ErrorActionPreference='Stop'; Compress-Archive -LiteralPath ${powershellQuote(path.join(sourceDir, "probe.txt"))} -DestinationPath ${powershellQuote(archivePath)} -Force`,
-      ], { encoding: "utf8" });
+      const extractCommand = buildWindowsZipExtractCommand(archivePath, outputDir);
+      const createResult = spawnSync(
+        extractCommand.command,
+        ["-acf", archivePath, "-C", sourceDir, "probe.txt"],
+        { encoding: "utf8" },
+      );
       expect(createResult.status, createResult.stderr || createResult.stdout).toBe(0);
 
-      const extractCommand = buildWindowsZipExtractCommand(archivePath, outputDir);
       const extractResult = spawnSync(extractCommand.command, extractCommand.args, { encoding: "utf8" });
       expect(extractResult.status, extractResult.stderr || extractResult.stdout).toBe(0);
       await expect(readFile(path.join(outputDir, "probe.txt"), "utf8")).resolves.toBe("windows archive probe");
+
+      const postgresDir = path.join(root, "PostgreSQL's extracted files");
+      await mkdir(postgresDir);
+      extractRuntimePostgresArchiveNode(archivePath, postgresDir, 10_000);
+      await expect(readFile(path.join(postgresDir, "probe.txt"), "utf8")).resolves.toBe("windows archive probe");
+
+      const corruptPath = path.join(root, "broken archive.zip");
+      await writeFile(corruptPath, (await readFile(archivePath)).subarray(0, 12));
+      expect(() => extractRuntimePostgresArchiveNode(corruptPath, postgresDir, 10_000)).toThrow(
+        "failed to extract PostgreSQL archive",
+      );
     } finally {
       await rm(root, { recursive: true, force: true });
     }
