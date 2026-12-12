@@ -5,7 +5,6 @@
 use super::*;
 use crate::native_session_auth::NativeIngressIdentity;
 use actix_web::http::Method;
-use futures_util::StreamExt;
 use rudder_d1_persistence::{
     StoreError,
     goal_start::{
@@ -52,21 +51,10 @@ pub(super) async fn dispatch_alias(
     let Some(endpoint) = endpoint_for_path(request.uri().path(), request.method()) else {
         return HttpResponse::NotFound().json(json!({"error":"Goal route not found"}));
     };
-    let max_bytes = state
-        .foundation
-        .config
-        .max_request_bytes
-        .min(10 * 1024 * 1024);
-    let mut body = Vec::new();
-    while let Some(chunk) = payload.next().await {
-        let Ok(chunk) = chunk else {
-            return HttpResponse::BadRequest().json(json!({"error":"Invalid request body"}));
-        };
-        if body.len().saturating_add(chunk.len()) > max_bytes {
-            return HttpResponse::PayloadTooLarge().json(json!({"error":"Request body too large"}));
-        }
-        body.extend_from_slice(&chunk);
-    }
+    let body = match read_request::load_write_body(&state, &mut payload).await {
+        Ok(body) => body,
+        Err(response) => return response,
+    };
     execute(state, proxy, request, web::Bytes::from(body), endpoint).await
 }
 
@@ -150,10 +138,7 @@ async fn execute(
     body: web::Bytes,
     endpoint: Endpoint,
 ) -> HttpResponse {
-    if let Some(response) = malformed_public_json_response(&request, &body) {
-        return response;
-    }
-    if let Some(response) = private_host_rejection(&state, &request) {
+    if let Some(response) = read_request::body_or_host_rejection(&state, &request, &body) {
         return response;
     }
     let (operation, input, preview_input, start_input) = match &endpoint {

@@ -46,7 +46,7 @@
         "server/src",
         "identity/src"
       ],
-      "source_files": 386,
+      "source_files": 387,
       "structural_surfaces": 90
     },
     {
@@ -5283,7 +5283,7 @@
     },
     {
       "path": "server/src/services/activity-link-read-bridge.ts",
-      "sha256": "6644dd282cfa733244cfe03c0d01cf203b80e0d1decf0f03011f0e62a1d9f47c",
+      "sha256": "f9cf22067e5f8eae58194faacd82038fc19f2f308a12c5d9313bfb55a71d1bd3",
       "families": [
         "database_queries_and_writers",
         "server_lifecycle_and_workers"
@@ -5299,7 +5299,7 @@
     },
     {
       "path": "server/src/services/activity-read-bridge.ts",
-      "sha256": "c29c6e005a10806065261789a402216924eb79820b3ea15b01dcda9eb7cefd5d",
+      "sha256": "b2041d2b01c2e491a87d04a827c4c6a553513ba004c73f693205c21e040a7e94",
       "families": [
         "database_queries_and_writers",
         "server_lifecycle_and_workers"
@@ -5406,7 +5406,7 @@
     },
     {
       "path": "server/src/services/approval-read-bridge.ts",
-      "sha256": "3d53a78685d57e41f668e2076e42a9d89e6f4a7cb974f6fbe166fd5004559950",
+      "sha256": "04be0e837769fe617b5b17453f2793bbfe60f65b744b4b936d1fee5b0d3ec9e2",
       "families": [
         "database_queries_and_writers",
         "server_lifecycle_and_workers"
@@ -5438,7 +5438,7 @@
     },
     {
       "path": "server/src/services/automation-read-bridge.ts",
-      "sha256": "fdbcb499c98936393c8cccca0609108a32d48d90a31e2454e9c202f3a697bf02",
+      "sha256": "703385d1c490a27cc83bee4d906761dabe296f23a06bc7b840b44c9b1434b97e",
       "families": [
         "server_lifecycle_and_workers"
       ]
@@ -5811,7 +5811,7 @@
     },
     {
       "path": "server/src/services/cost-read-bridge.ts",
-      "sha256": "a03ff14ecb3a581d43737f4275733323dca4e3ef8c3834b012e9f8e4e8bf4915",
+      "sha256": "e39144be1559d659757f1b7964225559e82b021e759f3483a0a70af1dc7a885e",
       "families": [
         "server_lifecycle_and_workers"
       ]
@@ -6067,7 +6067,7 @@
     },
     {
       "path": "server/src/services/issue-metadata-read-bridge.ts",
-      "sha256": "790c21cb1de85bb4153e238b16e18bd1e0a87d2eabe5f689f7ac59a871a8e45c",
+      "sha256": "b6cd2ba941bf765f39a894748eee61cc286088c874c7be5d6aace2302a479bbc",
       "families": [
         "database_queries_and_writers",
         "server_lifecycle_and_workers"
@@ -6443,14 +6443,14 @@
     },
     {
       "path": "server/src/services/native-chat-message-reader-bridge.ts",
-      "sha256": "38d9378994060625131d0b7061006c988bd4ecb94706507b50f652a125325ec7",
+      "sha256": "be8209275739fe9c6269586367bc2347b4cf9e8dd35397bfcfdfb9db905d76d8",
       "families": [
         "server_lifecycle_and_workers"
       ]
     },
     {
       "path": "server/src/services/native-chat-transcript-bridge.ts",
-      "sha256": "fb033fda09d8f1789d7f65186f6acac7d5cbfd75461c221e3469ae176f0702b1",
+      "sha256": "8c9c98526378d55cc20b1177c2b17f96421476298f7a04cc4fd26b198db335a0",
       "families": [
         "server_lifecycle_and_workers"
       ]
@@ -6487,7 +6487,7 @@
     },
     {
       "path": "server/src/services/organization-catalog-read-bridge.ts",
-      "sha256": "296d63bfe81a137878769efa751cf6e0de5fae88a183235f7c6c5075aa410720",
+      "sha256": "05c9f1593db8440d8791c51e4f338938d5cd08cd0a0e10079939619a1f2cb854",
       "families": [
         "database_queries_and_writers",
         "server_lifecycle_and_workers"
@@ -6691,7 +6691,7 @@
     },
     {
       "path": "server/src/services/request-read-bridge.ts",
-      "sha256": "88a4e954ae7a576ef6794ec544a21bc68daedffc8f99061d1901da55e53bf77d",
+      "sha256": "d98a7ae0d047a36e6645db98d06d73480042340b885ecdbe6b417ea4251d9603",
       "families": [
         "server_lifecycle_and_workers"
       ]
@@ -6780,7 +6780,7 @@
     },
     {
       "path": "server/src/services/run-workspace-read-bridge.ts",
-      "sha256": "2ff9d60e718ef813cba0f82339dfdc90d53c260a388a4151eca6220e89e7e278",
+      "sha256": "2905354d76002e720ecb8b4e3d8a1c11944640c907b868da230a6037449e74be",
       "families": [
         "database_queries_and_writers",
         "server_lifecycle_and_workers"
@@ -6926,7 +6926,14 @@
     },
     {
       "path": "server/src/services/rust-foundation-bridge.ts",
-      "sha256": "e31cfb4d2fbf1022e6649a09a2b3a26fa262f2e38a27d4d9b484f01cd718cd85",
+      "sha256": "d539359a29711eaa25a2557ce13f0a33347aff0287ee049421c1d421390706e3",
+      "families": [
+        "server_lifecycle_and_workers"
+      ]
+    },
+    {
+      "path": "server/src/services/rust-organization-request.ts",
+      "sha256": "574e628a5d69ef42bd07edda0cb79cab319b8016bf7b6f9ea41cbf95b6f1c3d4",
       "families": [
         "server_lifecycle_and_workers"
       ]
@@ -22172,7 +22179,7 @@
       "type": "database_call_candidate",
       "family": "database_queries_and_writers",
       "source": "server/src/services/activity-link-read-bridge.ts",
-      "line": 72,
+      "line": 50,
       "signature": "server/src/services/activity-link-read-bridge.ts|db-call|db|execute|sql<{ timezone: string }>`SELECT current_setting('TimeZone') AS timezone`",
       "receiver": "db",
       "method": "execute",
@@ -22183,7 +22190,7 @@
       "type": "database_write_candidate",
       "family": "database_queries_and_writers",
       "source": "server/src/services/activity-link-read-bridge.ts",
-      "line": 72,
+      "line": 50,
       "signature": "server/src/services/activity-link-read-bridge.ts|db-write-candidate|db|execute|sql<{ timezone: string }>`SELECT current_setting('TimeZone') AS timezone`",
       "receiver": "db",
       "method": "execute",
@@ -22226,7 +22233,7 @@
       "type": "database_call_candidate",
       "family": "database_queries_and_writers",
       "source": "server/src/services/activity-read-bridge.ts",
-      "line": 53,
+      "line": 45,
       "signature": "server/src/services/activity-read-bridge.ts|db-call|db|execute|sql<{ timezone: string }>`SELECT current_setting('TimeZone') AS timezone`",
       "receiver": "db",
       "method": "execute",
@@ -22237,7 +22244,7 @@
       "type": "database_write_candidate",
       "family": "database_queries_and_writers",
       "source": "server/src/services/activity-read-bridge.ts",
-      "line": 53,
+      "line": 45,
       "signature": "server/src/services/activity-read-bridge.ts|db-write-candidate|db|execute|sql<{ timezone: string }>`SELECT current_setting('TimeZone') AS timezone`",
       "receiver": "db",
       "method": "execute",
@@ -23744,7 +23751,7 @@
       "type": "database_call_candidate",
       "family": "database_queries_and_writers",
       "source": "server/src/services/approval-read-bridge.ts",
-      "line": 69,
+      "line": 46,
       "signature": "server/src/services/approval-read-bridge.ts|db-call|db|execute|sql<{ timezone: string }>`SELECT current_setting('TimeZone') AS timezone`",
       "receiver": "db",
       "method": "execute",
@@ -23755,7 +23762,7 @@
       "type": "database_call_candidate",
       "family": "database_queries_and_writers",
       "source": "server/src/services/approval-read-bridge.ts",
-      "line": 24,
+      "line": 21,
       "signature": "server/src/services/approval-read-bridge.ts|db-call|db|select|{ id: table.id, orgId: table.orgId }",
       "receiver": "db",
       "method": "select",
@@ -23766,7 +23773,7 @@
       "type": "database_write_candidate",
       "family": "database_queries_and_writers",
       "source": "server/src/services/approval-read-bridge.ts",
-      "line": 69,
+      "line": 46,
       "signature": "server/src/services/approval-read-bridge.ts|db-write-candidate|db|execute|sql<{ timezone: string }>`SELECT current_setting('TimeZone') AS timezone`",
       "receiver": "db",
       "method": "execute",
@@ -37207,7 +37214,7 @@
       "type": "database_call_candidate",
       "family": "database_queries_and_writers",
       "source": "server/src/services/issue-metadata-read-bridge.ts",
-      "line": 60,
+      "line": 37,
       "signature": "server/src/services/issue-metadata-read-bridge.ts|db-call|db|execute|sql<{ timezone: string }>`SELECT current_setting('TimeZone') AS timezone`",
       "receiver": "db",
       "method": "execute",
@@ -37218,7 +37225,7 @@
       "type": "database_call_candidate",
       "family": "database_queries_and_writers",
       "source": "server/src/services/issue-metadata-read-bridge.ts",
-      "line": 72,
+      "line": 49,
       "signature": "server/src/services/issue-metadata-read-bridge.ts|db-call|db|select|{ id: issues.id, orgId: issues.orgId }",
       "receiver": "db",
       "method": "select",
@@ -37229,7 +37236,7 @@
       "type": "database_write_candidate",
       "family": "database_queries_and_writers",
       "source": "server/src/services/issue-metadata-read-bridge.ts",
-      "line": 60,
+      "line": 37,
       "signature": "server/src/services/issue-metadata-read-bridge.ts|db-write-candidate|db|execute|sql<{ timezone: string }>`SELECT current_setting('TimeZone') AS timezone`",
       "receiver": "db",
       "method": "execute",
@@ -45094,7 +45101,7 @@
       "type": "database_call_candidate",
       "family": "database_queries_and_writers",
       "source": "server/src/services/organization-catalog-read-bridge.ts",
-      "line": 57,
+      "line": 34,
       "signature": "server/src/services/organization-catalog-read-bridge.ts|db-call|db|execute|sql<{ timezone: string }>`SELECT current_setting('TimeZone') AS timezone`",
       "receiver": "db",
       "method": "execute",
@@ -45105,7 +45112,7 @@
       "type": "database_write_candidate",
       "family": "database_queries_and_writers",
       "source": "server/src/services/organization-catalog-read-bridge.ts",
-      "line": 57,
+      "line": 34,
       "signature": "server/src/services/organization-catalog-read-bridge.ts|db-write-candidate|db|execute|sql<{ timezone: string }>`SELECT current_setting('TimeZone') AS timezone`",
       "receiver": "db",
       "method": "execute",
@@ -51197,7 +51204,7 @@
       "type": "database_call_candidate",
       "family": "database_queries_and_writers",
       "source": "server/src/services/run-workspace-read-bridge.ts",
-      "line": 29,
+      "line": 21,
       "signature": "server/src/services/run-workspace-read-bridge.ts|db-call|db|execute|sql<{ timezone: string }>`SELECT current_setting('TimeZone') AS timezone`",
       "receiver": "db",
       "method": "execute",
@@ -51208,7 +51215,7 @@
       "type": "database_write_candidate",
       "family": "database_queries_and_writers",
       "source": "server/src/services/run-workspace-read-bridge.ts",
-      "line": 29,
+      "line": 21,
       "signature": "server/src/services/run-workspace-read-bridge.ts|db-write-candidate|db|execute|sql<{ timezone: string }>`SELECT current_setting('TimeZone') AS timezone`",
       "receiver": "db",
       "method": "execute",
@@ -55284,7 +55291,7 @@
       "type": "worker_schedule_candidate",
       "family": "server_lifecycle_and_workers",
       "source": "server/src/services/rust-foundation-bridge.ts",
-      "line": 367,
+      "line": 368,
       "signature": "server/src/services/rust-foundation-bridge.ts|worker-schedule-candidate|setTimeout|() => finish(false)",
       "receiver": null,
       "method": "setTimeout",
@@ -55294,7 +55301,7 @@
       "type": "worker_schedule_candidate",
       "family": "server_lifecycle_and_workers",
       "source": "server/src/services/rust-foundation-bridge.ts",
-      "line": 1237,
+      "line": 978,
       "signature": "server/src/services/rust-foundation-bridge.ts|worker-schedule-candidate|setTimeout|() => headerDeadline.abort()",
       "receiver": null,
       "method": "setTimeout",
@@ -57229,7 +57236,7 @@
   "completion_gate": {
     "blocked": true,
     "blocking_unknown_count": 9,
-    "remaining_backend_node_source_files": 798,
+    "remaining_backend_node_source_files": 799,
     "excluded_retained_electron_shell_source_files": 116,
     "reason": "Unknown/unclassified Node surfaces or any remaining backend Node source block a full Rust-backend completion claim. Electron shell source is inventoried as an explicit retained exception. Structural inventory is not semantic acceptance."
   },
@@ -57445,17 +57452,17 @@
     },
     {
       "path": "server/src/services/rust-foundation-bridge.ts",
+      "base_sha256": "e31cfb4d2fbf1022e6649a09a2b3a26fa262f2e38a27d4d9b484f01cd718cd85",
+      "head_sha256": "d539359a29711eaa25a2557ce13f0a33347aff0287ee049421c1d421390706e3",
       "change_kind": "modified_node_compatibility",
       "node_role": "transport_adapter",
-      "rust_authority": "native/crates/d1-persistence/src/automation_management/definitions.rs",
-      "scope": "Wire the Automation delete transport to the supervised Foundation and its advertised delete capability.",
-      "compatibility_boundary": "Reuse the existing actor signing key and loopback transport. Keep the protected stdin lease and Foundation lifecycle.",
-      "retirement_criterion": "Remove the signed compatibility transport with the Node ingress.",
-      "reviewer": "/root/stack_policy_review",
-      "review_reference": "PR #443 independent composition stage accept, source review receipt SHA-256 2c660813f566aeb051df72a58797a39676887197dbef8f5c62bdd9f798bad62e.",
-      "review_status": "reviewed",
-      "base_sha256": "476fca0cc14dfb1f4369d5e2ea854af395a5387a54ec477bed159e400984d2da",
-      "head_sha256": "e31cfb4d2fbf1022e6649a09a2b3a26fa262f2e38a27d4d9b484f01cd718cd85"
+      "rust_authority": "The existing private Server Foundation endpoints verify the actor envelope and dispatch to their Rust domain handlers.",
+      "scope": "Share the existing startup check and request configuration across the signed organization operations. Keep specialized readers and writes separate.",
+      "compatibility_boundary": "Keep the same signed organization, action, request path, byte payload, response and timeout policy. No new routes, database access, retries or fallback.",
+      "retirement_criterion": "Retire this compatibility transport when no supported Node callers use the corresponding private Rust HTTP endpoints.",
+      "reviewer": "agent /root/six_review",
+      "review_reference": "Integration review by /root/six_review over 4c91509af, server and native diff 8a697fea276175419728bfe60be6b761b2ea164e1eec49eed3338e67488b940b. Preserve Automation delete authority and its separate write bridge.",
+      "review_status": "reviewed"
     },
     {
       "path": "server/src/services/cron.ts",
@@ -57719,6 +57726,174 @@
       "node_role": "compatibility_adapter",
       "reviewer": "agent /root/fifth_review",
       "review_reference": "doc/plans/2026-12-11-runtime-source-reduction.md#fifth-batch-stage-review",
+      "review_status": "reviewed"
+    },
+    {
+      "path": "server/src/services/native-chat-transcript-bridge.ts",
+      "base_sha256": "fb033fda09d8f1789d7f65186f6acac7d5cbfd75461c221e3469ae176f0702b1",
+      "head_sha256": "8c9c98526378d55cc20b1177c2b17f96421476298f7a04cc4fd26b198db335a0",
+      "change_kind": "modified_node_compatibility",
+      "node_role": "transport_adapter",
+      "rust_authority": "The existing private Server Foundation endpoints verify the actor envelope and dispatch to their Rust domain handlers.",
+      "scope": "Keep the existing native chat transcript bridge entry point and use the shared signed JSON transport.",
+      "compatibility_boundary": "Keep the same signed organization, action, request path, byte payload, response and timeout policy. No new routes, database access, retries or fallback.",
+      "retirement_criterion": "Retire this compatibility transport when no supported Node callers use the corresponding private Rust HTTP endpoints.",
+      "reviewer": "agent /root/six_review",
+      "review_reference": "doc/plans/2026-12-11-runtime-source-reduction.md#sixth-batch-stage-review",
+      "review_status": "reviewed"
+    },
+    {
+      "path": "server/src/services/run-workspace-read-bridge.ts",
+      "base_sha256": "2ff9d60e718ef813cba0f82339dfdc90d53c260a388a4151eca6220e89e7e278",
+      "head_sha256": "2905354d76002e720ecb8b4e3d8a1c11944640c907b868da230a6037449e74be",
+      "change_kind": "modified_node_compatibility",
+      "node_role": "transport_adapter",
+      "rust_authority": "The existing private Server Foundation endpoints verify the actor envelope and dispatch to their Rust domain handlers.",
+      "scope": "Keep the existing run workspace read bridge entry point and use the shared signed JSON transport.",
+      "compatibility_boundary": "Keep the same signed organization, action, request path, byte payload, response and timeout policy. No new routes, database access, retries or fallback.",
+      "retirement_criterion": "Retire this compatibility transport when no supported Node callers use the corresponding private Rust HTTP endpoints.",
+      "reviewer": "agent /root/six_review",
+      "review_reference": "doc/plans/2026-12-11-runtime-source-reduction.md#sixth-batch-stage-review",
+      "review_status": "reviewed"
+    },
+    {
+      "path": "server/src/services/native-chat-message-reader-bridge.ts",
+      "base_sha256": "38d9378994060625131d0b7061006c988bd4ecb94706507b50f652a125325ec7",
+      "head_sha256": "be8209275739fe9c6269586367bc2347b4cf9e8dd35397bfcfdfb9db905d76d8",
+      "change_kind": "modified_node_compatibility",
+      "node_role": "transport_adapter",
+      "rust_authority": "The existing private Server Foundation endpoints verify the actor envelope and dispatch to their Rust domain handlers.",
+      "scope": "Keep the existing native chat message reader bridge entry point and use the shared signed JSON transport.",
+      "compatibility_boundary": "Keep the same signed organization, action, request path, byte payload, response and timeout policy. No new routes, database access, retries or fallback.",
+      "retirement_criterion": "Retire this compatibility transport when no supported Node callers use the corresponding private Rust HTTP endpoints.",
+      "reviewer": "agent /root/six_review",
+      "review_reference": "doc/plans/2026-12-11-runtime-source-reduction.md#sixth-batch-stage-review",
+      "review_status": "reviewed"
+    },
+    {
+      "path": "server/src/services/approval-read-bridge.ts",
+      "base_sha256": "3d53a78685d57e41f668e2076e42a9d89e6f4a7cb974f6fbe166fd5004559950",
+      "head_sha256": "04be0e837769fe617b5b17453f2793bbfe60f65b744b4b936d1fee5b0d3ec9e2",
+      "change_kind": "modified_node_compatibility",
+      "node_role": "transport_adapter",
+      "rust_authority": "The existing private Server Foundation endpoints verify the actor envelope and dispatch to their Rust domain handlers.",
+      "scope": "Keep the existing approval read bridge entry point and use the shared signed JSON transport.",
+      "compatibility_boundary": "Keep the same signed organization, action, request path, byte payload, response and timeout policy. No new routes, database access, retries or fallback.",
+      "retirement_criterion": "Retire this compatibility transport when no supported Node callers use the corresponding private Rust HTTP endpoints.",
+      "reviewer": "agent /root/six_review",
+      "review_reference": "doc/plans/2026-12-11-runtime-source-reduction.md#sixth-batch-stage-review",
+      "review_status": "reviewed"
+    },
+    {
+      "path": "server/src/services/request-read-bridge.ts",
+      "base_sha256": "88a4e954ae7a576ef6794ec544a21bc68daedffc8f99061d1901da55e53bf77d",
+      "head_sha256": "d98a7ae0d047a36e6645db98d06d73480042340b885ecdbe6b417ea4251d9603",
+      "change_kind": "modified_node_compatibility",
+      "node_role": "transport_adapter",
+      "rust_authority": "The existing private Server Foundation endpoints verify the actor envelope and dispatch to their Rust domain handlers.",
+      "scope": "Keep the existing request read bridge entry point and use the shared signed JSON transport.",
+      "compatibility_boundary": "Keep the same signed organization, action, request path, byte payload, response and timeout policy. No new routes, database access, retries or fallback.",
+      "retirement_criterion": "Retire this compatibility transport when no supported Node callers use the corresponding private Rust HTTP endpoints.",
+      "reviewer": "agent /root/six_review",
+      "review_reference": "doc/plans/2026-12-11-runtime-source-reduction.md#sixth-batch-stage-review",
+      "review_status": "reviewed"
+    },
+    {
+      "path": "server/src/services/issue-metadata-read-bridge.ts",
+      "base_sha256": "790c21cb1de85bb4153e238b16e18bd1e0a87d2eabe5f689f7ac59a871a8e45c",
+      "head_sha256": "b6cd2ba941bf765f39a894748eee61cc286088c874c7be5d6aace2302a479bbc",
+      "change_kind": "modified_node_compatibility",
+      "node_role": "transport_adapter",
+      "rust_authority": "The existing private Server Foundation endpoints verify the actor envelope and dispatch to their Rust domain handlers.",
+      "scope": "Keep the existing issue metadata read bridge entry point and use the shared signed JSON transport.",
+      "compatibility_boundary": "Keep the same signed organization, action, request path, byte payload, response and timeout policy. No new routes, database access, retries or fallback.",
+      "retirement_criterion": "Retire this compatibility transport when no supported Node callers use the corresponding private Rust HTTP endpoints.",
+      "reviewer": "agent /root/six_review",
+      "review_reference": "doc/plans/2026-12-11-runtime-source-reduction.md#sixth-batch-stage-review",
+      "review_status": "reviewed"
+    },
+    {
+      "path": "server/src/services/activity-link-read-bridge.ts",
+      "base_sha256": "6644dd282cfa733244cfe03c0d01cf203b80e0d1decf0f03011f0e62a1d9f47c",
+      "head_sha256": "f9cf22067e5f8eae58194faacd82038fc19f2f308a12c5d9313bfb55a71d1bd3",
+      "change_kind": "modified_node_compatibility",
+      "node_role": "transport_adapter",
+      "rust_authority": "The existing private Server Foundation endpoints verify the actor envelope and dispatch to their Rust domain handlers.",
+      "scope": "Keep the existing activity link read bridge entry point and use the shared signed JSON transport.",
+      "compatibility_boundary": "Keep the same signed organization, action, request path, byte payload, response and timeout policy. No new routes, database access, retries or fallback.",
+      "retirement_criterion": "Retire this compatibility transport when no supported Node callers use the corresponding private Rust HTTP endpoints.",
+      "reviewer": "agent /root/six_review",
+      "review_reference": "doc/plans/2026-12-11-runtime-source-reduction.md#sixth-batch-stage-review",
+      "review_status": "reviewed"
+    },
+    {
+      "path": "server/src/services/cost-read-bridge.ts",
+      "base_sha256": "a03ff14ecb3a581d43737f4275733323dca4e3ef8c3834b012e9f8e4e8bf4915",
+      "head_sha256": "e39144be1559d659757f1b7964225559e82b021e759f3483a0a70af1dc7a885e",
+      "change_kind": "modified_node_compatibility",
+      "node_role": "transport_adapter",
+      "rust_authority": "The existing private Server Foundation endpoints verify the actor envelope and dispatch to their Rust domain handlers.",
+      "scope": "Keep the existing cost read bridge entry point and use the shared signed JSON transport.",
+      "compatibility_boundary": "Keep the same signed organization, action, request path, byte payload, response and timeout policy. No new routes, database access, retries or fallback.",
+      "retirement_criterion": "Retire this compatibility transport when no supported Node callers use the corresponding private Rust HTTP endpoints.",
+      "reviewer": "agent /root/six_review",
+      "review_reference": "doc/plans/2026-12-11-runtime-source-reduction.md#sixth-batch-stage-review",
+      "review_status": "reviewed"
+    },
+    {
+      "path": "server/src/services/activity-read-bridge.ts",
+      "base_sha256": "c29c6e005a10806065261789a402216924eb79820b3ea15b01dcda9eb7cefd5d",
+      "head_sha256": "b2041d2b01c2e491a87d04a827c4c6a553513ba004c73f693205c21e040a7e94",
+      "change_kind": "modified_node_compatibility",
+      "node_role": "transport_adapter",
+      "rust_authority": "The existing private Server Foundation endpoints verify the actor envelope and dispatch to their Rust domain handlers.",
+      "scope": "Keep the existing activity read bridge entry point and use the shared signed JSON transport.",
+      "compatibility_boundary": "Keep the same signed organization, action, request path, byte payload, response and timeout policy. No new routes, database access, retries or fallback.",
+      "retirement_criterion": "Retire this compatibility transport when no supported Node callers use the corresponding private Rust HTTP endpoints.",
+      "reviewer": "agent /root/six_review",
+      "review_reference": "doc/plans/2026-12-11-runtime-source-reduction.md#sixth-batch-stage-review",
+      "review_status": "reviewed"
+    },
+    {
+      "path": "server/src/services/rust-organization-request.ts",
+      "base_sha256": null,
+      "head_sha256": "574e628a5d69ef42bd07edda0cb79cab319b8016bf7b6f9ea41cbf95b6f1c3d4",
+      "change_kind": "new_transport_adapter",
+      "node_role": "transport_adapter",
+      "rust_authority": "The existing private Server Foundation endpoints verify the actor envelope and dispatch to their Rust domain handlers.",
+      "scope": "Centralize signed organization-scoped JSON POST transport for buffered requests with a deadline.",
+      "compatibility_boundary": "Keep the same signed organization, action, request path, byte payload, response and timeout policy. No new routes, database access, retries or fallback.",
+      "retirement_criterion": "Retire this compatibility transport when no supported Node callers use the corresponding private Rust HTTP endpoints.",
+      "reviewer": "agent /root/six_review",
+      "review_reference": "doc/plans/2026-12-11-runtime-source-reduction.md#sixth-batch-stage-review",
+      "review_status": "reviewed"
+    },
+    {
+      "path": "server/src/services/organization-catalog-read-bridge.ts",
+      "base_sha256": "296d63bfe81a137878769efa751cf6e0de5fae88a183235f7c6c5075aa410720",
+      "head_sha256": "05c9f1593db8440d8791c51e4f338938d5cd08cd0a0e10079939619a1f2cb854",
+      "change_kind": "modified_node_compatibility",
+      "node_role": "transport_adapter",
+      "rust_authority": "The existing private Server Foundation endpoints verify the actor envelope and dispatch to their Rust domain handlers.",
+      "scope": "Keep the existing organization catalog read bridge entry point and use the shared signed JSON transport.",
+      "compatibility_boundary": "Keep the same signed organization, action, request path, byte payload, response and timeout policy. No new routes, database access, retries or fallback.",
+      "retirement_criterion": "Retire this compatibility transport when no supported Node callers use the corresponding private Rust HTTP endpoints.",
+      "reviewer": "agent /root/six_review",
+      "review_reference": "doc/plans/2026-12-11-runtime-source-reduction.md#sixth-batch-stage-review",
+      "review_status": "reviewed"
+    },
+    {
+      "path": "server/src/services/automation-read-bridge.ts",
+      "base_sha256": "fdbcb499c98936393c8cccca0609108a32d48d90a31e2454e9c202f3a697bf02",
+      "head_sha256": "703385d1c490a27cc83bee4d906761dabe296f23a06bc7b840b44c9b1434b97e",
+      "change_kind": "modified_node_compatibility",
+      "node_role": "transport_adapter",
+      "rust_authority": "The existing private Server Foundation endpoints verify the actor envelope and dispatch to their Rust domain handlers.",
+      "scope": "Keep the existing automation read bridge entry point and use the shared signed JSON transport.",
+      "compatibility_boundary": "Keep the same signed organization, action, request path, byte payload, response and timeout policy. No new routes, database access, retries or fallback.",
+      "retirement_criterion": "Retire this compatibility transport when no supported Node callers use the corresponding private Rust HTTP endpoints.",
+      "reviewer": "agent /root/six_review",
+      "review_reference": "doc/plans/2026-12-11-runtime-source-reduction.md#sixth-batch-stage-review",
       "review_status": "reviewed"
     }
   ],

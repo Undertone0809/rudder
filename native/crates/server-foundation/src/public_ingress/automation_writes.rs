@@ -6,7 +6,6 @@ use crate::{
     native_agent_jwt::NativeAgentJwtIdentity, native_session_auth::NativeIngressIdentity,
 };
 use actix_web::http::Method;
-use futures_util::StreamExt;
 use rudder_d1_persistence::automation_management::{
     Actor, Command, Error, Operation, execute, normalize_input,
 };
@@ -315,26 +314,11 @@ pub(super) async fn dispatch_alias(
     let Some(endpoint) = endpoint_for_path(request.uri().path(), request.method()) else {
         return error(404, "Automation route not found");
     };
-    let mut body = Vec::new();
-    while let Some(chunk) = payload.next().await {
-        let Ok(chunk) = chunk else {
-            return error(400, "Invalid request body");
-        };
-        if body.len().saturating_add(chunk.len())
-            > state
-                .foundation
-                .config
-                .max_request_bytes
-                .min(10 * 1024 * 1024)
-        {
-            return error(413, "Request body too large");
-        }
-        body.extend_from_slice(&chunk);
-    }
-    if let Some(response) = malformed_public_json_response(&request, &body) {
-        return response;
-    }
-    if let Some(response) = private_host_rejection(&state, &request) {
+    let body = match read_request::load_write_body(&state, &mut payload).await {
+        Ok(body) => body,
+        Err(response) => return response,
+    };
+    if let Some(response) = read_request::body_or_host_rejection(&state, &request, &body) {
         return response;
     }
     let has_json = request

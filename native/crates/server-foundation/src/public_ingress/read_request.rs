@@ -9,6 +9,25 @@ pub(super) async fn load_body(
     state: &IngressState,
     payload: &mut web::Payload,
 ) -> Result<Vec<u8>, HttpResponse> {
+    collect_body(state, payload, "Request body is too large").await
+}
+
+// Preserve the shorter 413 message used by these legacy write endpoints.
+// Other operations (including Issue writes) use load_body above.
+#[allow(clippy::result_large_err)]
+pub(super) async fn load_write_body(
+    state: &IngressState,
+    payload: &mut web::Payload,
+) -> Result<Vec<u8>, HttpResponse> {
+    collect_body(state, payload, "Request body too large").await
+}
+
+#[allow(clippy::result_large_err)]
+async fn collect_body(
+    state: &IngressState,
+    payload: &mut web::Payload,
+    too_large: &'static str,
+) -> Result<Vec<u8>, HttpResponse> {
     let max_bytes = state
         .foundation
         .config
@@ -20,9 +39,7 @@ pub(super) async fn load_body(
             HttpResponse::BadRequest().json(json!({"error":"Invalid request body"}))
         })?;
         if body.len().saturating_add(chunk.len()) > max_bytes {
-            return Err(
-                HttpResponse::PayloadTooLarge().json(json!({"error":"Request body is too large"}))
-            );
+            return Err(HttpResponse::PayloadTooLarge().json(json!({"error":too_large})));
         }
         body.extend_from_slice(&chunk);
     }

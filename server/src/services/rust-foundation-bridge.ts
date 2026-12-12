@@ -40,6 +40,7 @@ import type { RunReadInput } from "./run-read-bridge.js";
 import { encodeRunWorkspaceOrdinaryUpdate } from "./run-workspace-ordinary-wire.js";
 import { requestRunWorkspaceRead, type RunWorkspaceReadInput } from "./run-workspace-read-bridge.js";
 import { requestRuntimeBinding, type RuntimeBindingInput } from "./runtime-binding-bridge.js";
+import { signedOrganizationRequest, type OrganizationRequest } from "./rust-organization-request.js";
 import {
   createFoundationChildEnvironment,
   resolveRustFoundationBinaryPath,
@@ -681,6 +682,14 @@ export function createRustFoundationBridge(options: RustFoundationBridgeOptions)
     } satisfies RustFoundationResponse;
   }
 
+  function bindOrganizationRequest<Input>(request: OrganizationRequest<Input>) {
+    return async (actor: RustFoundationActor, orgId: string, input: Input) => {
+      await ensureStarted();
+      if (!baseUrl) throw new RustFoundationBridgeError("request_failed", "Rust foundation bridge is not running");
+      return request(baseUrl, actorEnvelopeKey, requestTimeoutMs, actor, orgId, input);
+    };
+  }
+
   return {
     mode,
     organizationBrandingMode,
@@ -735,67 +744,19 @@ export function createRustFoundationBridge(options: RustFoundationBridgeOptions)
       return { status: response.status, contentType: response.headers.get("content-type") ?? "application/json",
         body: Buffer.from(await response.arrayBuffer()) };
     },
-    async runtimeBinding(actor, orgId, input) {
-      await ensureStarted();
-      if (!baseUrl) throw new RustFoundationBridgeError("request_failed", "Rust foundation bridge is not running");
-      return requestRuntimeBinding(baseUrl, actorEnvelopeKey, requestTimeoutMs, actor, orgId, input);
-    },
-    async nativeChatTranscript(actor, orgId, input) {
-      await ensureStarted();
-      if (!baseUrl) throw new RustFoundationBridgeError("request_failed", "Rust foundation bridge is not running");
-      return requestNativeChatTranscript(baseUrl, actorEnvelopeKey, requestTimeoutMs, actor, orgId, input);
-    },
-    async nativeChatMessages(actor, orgId, input) {
-      await ensureStarted();
-      if (!baseUrl) throw new RustFoundationBridgeError("request_failed", "Rust foundation bridge is not running");
-      return requestNativeChatMessages(baseUrl, actorEnvelopeKey, requestTimeoutMs, actor, orgId, input);
-    },
-    async automationRead(actor, orgId, input) {
-      await ensureStarted();
-      if (!baseUrl) throw new RustFoundationBridgeError("request_failed", "Rust foundation bridge is not running");
-      return requestAutomationRead(baseUrl, actorEnvelopeKey, requestTimeoutMs, actor, orgId, input);
-    },
+    runtimeBinding: bindOrganizationRequest(requestRuntimeBinding),
+    nativeChatTranscript: bindOrganizationRequest(requestNativeChatTranscript),
+    nativeChatMessages: bindOrganizationRequest(requestNativeChatMessages),
+    automationRead: bindOrganizationRequest(requestAutomationRead),
     ...createAutomationWriteBridge({ ensureStarted, getBaseUrl: () => baseUrl, actorEnvelopeKey }),
-    async activityLinkRead(actor, orgId, input) {
-      await ensureStarted();
-      if (!baseUrl) throw new RustFoundationBridgeError("request_failed", "Rust foundation bridge is not running");
-      return requestActivityLinkRead(baseUrl, actorEnvelopeKey, requestTimeoutMs, actor, orgId, input);
-    },
-    async issueMetadataRead(actor, orgId, input) {
-      await ensureStarted();
-      if (!baseUrl) throw new RustFoundationBridgeError("request_failed", "Rust foundation bridge is not running");
-      return requestIssueMetadataRead(baseUrl, actorEnvelopeKey, requestTimeoutMs, actor, orgId, input);
-    },
-    async organizationCatalogRead(actor, orgId, input) {
-      await ensureStarted();
-      if (!baseUrl) throw new RustFoundationBridgeError("request_failed", "Rust foundation bridge is not running");
-      return requestOrganizationCatalogRead(baseUrl, actorEnvelopeKey, requestTimeoutMs, actor, orgId, input);
-    },
-    async approvalRead(actor, orgId, input) {
-      await ensureStarted();
-      if (!baseUrl) throw new RustFoundationBridgeError("request_failed", "Rust foundation bridge is not running");
-      return requestApprovalRead(baseUrl, actorEnvelopeKey, requestTimeoutMs, actor, orgId, input);
-    },
-    async requestRead(actor, orgId, input) {
-      await ensureStarted();
-      if (!baseUrl) throw new RustFoundationBridgeError("request_failed", "Rust foundation bridge is not running");
-      return requestRequestRead(baseUrl, actorEnvelopeKey, requestTimeoutMs, actor, orgId, input);
-    },
-    async overviewRead(actor, orgId, input) {
-      await ensureStarted();
-      if (!baseUrl) throw new RustFoundationBridgeError("request_failed", "Rust foundation bridge is not running");
-      return requestOverviewRead(baseUrl, actorEnvelopeKey, requestTimeoutMs, actor, orgId, input);
-    },
-    async runWorkspaceRead(actor, orgId, input) {
-      await ensureStarted();
-      if (!baseUrl) throw new RustFoundationBridgeError("request_failed", "Rust foundation bridge is not running");
-      return requestRunWorkspaceRead(baseUrl, actorEnvelopeKey, requestTimeoutMs, actor, orgId, input);
-    },
-    async activityRead(actor, orgId, input) {
-      await ensureStarted();
-      if (!baseUrl) throw new RustFoundationBridgeError("request_failed", "Rust foundation bridge is not running");
-      return requestActivityRead(baseUrl, actorEnvelopeKey, requestTimeoutMs, actor, orgId, input);
-    },
+    activityLinkRead: bindOrganizationRequest(requestActivityLinkRead),
+    issueMetadataRead: bindOrganizationRequest(requestIssueMetadataRead),
+    organizationCatalogRead: bindOrganizationRequest(requestOrganizationCatalogRead),
+    approvalRead: bindOrganizationRequest(requestApprovalRead),
+    requestRead: bindOrganizationRequest(requestRequestRead),
+    overviewRead: bindOrganizationRequest(requestOverviewRead),
+    runWorkspaceRead: bindOrganizationRequest(requestRunWorkspaceRead),
+    activityRead: bindOrganizationRequest(requestActivityRead),
     async activityCreate(actor, orgId, input) {
       await ensureStarted();
       if (!baseUrl) throw new RustFoundationBridgeError("request_failed", "Rust foundation bridge is not running");
@@ -868,263 +829,43 @@ export function createRustFoundationBridge(options: RustFoundationBridgeOptions)
         instructionsHost: resolveRustAgentInstructionsHost(command.orgId),
       });
     },
-    async goalRead(actor, orgId, input) {
-      await ensureStarted();
-      if (!baseUrl) throw new RustFoundationBridgeError("request_failed", "Rust foundation bridge is not running");
-      const requestPath = `/internal/orgs/${encodeURIComponent(orgId)}/goal-reads`;
-      const body = Buffer.from(JSON.stringify(input), "utf8");
-      const requestId = randomUUID();
-      const envelope = createRustActorEnvelope({
-        actor,
-        organizationId: orgId,
-        method: "POST",
-        path: requestPath,
-        action: "goal.read",
-        body,
-        secret: actorEnvelopeKey,
-        requestId,
-      });
-      try {
-        const response = await fetch(`${baseUrl}${requestPath}`, {
-          method: "POST",
-          headers: {
-            "content-type": "application/json",
-            "x-rudder-actor-envelope": JSON.stringify(envelope),
-            "x-rudder-request-id": requestId,
-          },
-          body: body as unknown as BodyInit,
-          signal: AbortSignal.timeout(requestTimeoutMs),
-        });
-        return {
-          status: response.status,
-          contentType: response.headers.get("content-type") ?? "application/json",
-          body: Buffer.from(await response.arrayBuffer()),
-        } satisfies RustFoundationResponse;
-      } catch (error) {
-        throw new RustFoundationBridgeError("request_failed", "Rust Goal read request failed", { cause: error });
-      }
-    },
-    async calendar(actor, orgId, input) {
-      await ensureStarted();
-      if (!baseUrl) throw new RustFoundationBridgeError("request_failed", "Rust foundation bridge is not running");
-      const requestPath = `/internal/orgs/${encodeURIComponent(orgId)}/calendar`;
-      const body = Buffer.from(JSON.stringify(input), "utf8");
-      const requestId = randomUUID();
-      const envelope = createRustActorEnvelope({
-        actor,
-        organizationId: orgId,
-        method: "POST",
-        path: requestPath,
-        action: "calendar.mutate",
-        body,
-        secret: actorEnvelopeKey,
-        requestId,
-      });
-      try {
-        const response = await fetch(`${baseUrl}${requestPath}`, {
-          method: "POST",
-          headers: {
-            "content-type": "application/json",
-            "x-rudder-actor-envelope": JSON.stringify(envelope),
-            "x-rudder-request-id": requestId,
-          },
-          body: body as unknown as BodyInit,
-          signal: AbortSignal.timeout(requestTimeoutMs),
-        });
-        return {
-          status: response.status,
-          contentType: response.headers.get("content-type") ?? "application/json",
-          body: Buffer.from(await response.arrayBuffer()),
-        } satisfies RustFoundationResponse;
-      } catch (error) {
-        throw new RustFoundationBridgeError("request_failed", "Rust Calendar request failed", { cause: error });
-      }
-    },
-    async secret(actor, orgId, input) {
-      await ensureStarted();
-      if (!baseUrl) throw new RustFoundationBridgeError("request_failed", "Rust foundation bridge is not running");
-      const requestPath = `/internal/orgs/${encodeURIComponent(orgId)}/secrets`;
-      const body = Buffer.from(JSON.stringify(input), "utf8");
-      const requestId = randomUUID();
-      const envelope = createRustActorEnvelope({
-        actor,
-        organizationId: orgId,
-        method: "POST",
-        path: requestPath,
-        action: "secrets.mutate",
-        body,
-        secret: actorEnvelopeKey,
-        requestId,
-      });
-      try {
-        const response = await fetch(`${baseUrl}${requestPath}`, {
-          method: "POST",
-          headers: {
-            "content-type": "application/json",
-            "x-rudder-actor-envelope": JSON.stringify(envelope),
-            "x-rudder-request-id": requestId,
-          },
-          body: body as unknown as BodyInit,
-          signal: AbortSignal.timeout(requestTimeoutMs),
-        });
-        return {
-          status: response.status,
-          contentType: response.headers.get("content-type") ?? "application/json",
-          body: Buffer.from(await response.arrayBuffer()),
-        } satisfies RustFoundationResponse;
-      } catch (error) {
-        throw new RustFoundationBridgeError("request_failed", "Rust Secrets request failed", { cause: error });
-      }
-    },
-    async costRead(actor, orgId, input) {
-      await ensureStarted();
-      if (!baseUrl) throw new RustFoundationBridgeError("request_failed", "Rust foundation bridge is not running");
-      return requestCostRead(baseUrl, actorEnvelopeKey, requestTimeoutMs, actor, orgId, input);
-    },
-    async projectRead(actor, orgId, input) {
-      await ensureStarted();
-      if (!baseUrl) throw new RustFoundationBridgeError("request_failed", "Rust foundation bridge is not running");
-      const requestPath = `/internal/orgs/${encodeURIComponent(orgId)}/project-reads`;
-      const body = Buffer.from(JSON.stringify(input), "utf8");
-      const requestId = randomUUID();
-      const envelope = createRustActorEnvelope({
-        actor,
-        organizationId: orgId,
-        method: "POST",
-        path: requestPath,
-        action: PROJECT_READ_ACTION,
-        body,
-        secret: actorEnvelopeKey,
-        requestId,
-      });
-      try {
-        const response = await fetch(`${baseUrl}${requestPath}`, {
-          method: "POST",
-          headers: {
-            "content-type": "application/json",
-            "x-rudder-actor-envelope": JSON.stringify(envelope),
-            "x-rudder-request-id": requestId,
-          },
-          body: body as unknown as BodyInit,
-          signal: AbortSignal.timeout(requestTimeoutMs),
-        });
-        return {
-          status: response.status,
-          contentType: response.headers.get("content-type") ?? "application/json",
-          body: Buffer.from(await response.arrayBuffer()),
-        } satisfies RustFoundationResponse;
-      } catch (error) {
-        throw new RustFoundationBridgeError("request_failed", "Rust Project read request failed", { cause: error });
-      }
-    },
-    async runRead(actor, orgId, input) {
-      await ensureStarted();
-      if (!baseUrl) throw new RustFoundationBridgeError("request_failed", "Rust foundation bridge is not running");
-      const requestPath = `/internal/orgs/${encodeURIComponent(orgId)}/run-reads`;
-      const body = Buffer.from(JSON.stringify(input));
-      const requestId = randomUUID();
-      const envelope = createRustActorEnvelope({
-        actor,
-        organizationId: orgId,
-        method: "POST",
-        path: requestPath,
-        action: "run.read",
-        body,
-        secret: actorEnvelopeKey,
-        requestId,
-      });
-      try {
-        const response = await fetch(`${baseUrl}${requestPath}`, {
-          method: "POST",
-          headers: {
-            "content-type": "application/json",
-            "x-rudder-actor-envelope": JSON.stringify(envelope),
-            "x-rudder-request-id": requestId,
-          },
-          body: body as unknown as BodyInit,
-          signal: AbortSignal.timeout(requestTimeoutMs),
-        });
-        return {
-          status: response.status,
-          contentType: response.headers.get("content-type") ?? "application/json",
-          body: Buffer.from(await response.arrayBuffer()),
-        } satisfies RustFoundationResponse;
-      } catch (error) {
-        throw new RustFoundationBridgeError("request_failed", "Rust foundation request failed", { cause: error });
-      }
-    },
-    async liveRunRead(actor, orgId, input) {
-      await ensureStarted();
-      if (!baseUrl) throw new RustFoundationBridgeError("request_failed", "Rust foundation bridge is not running");
-      const requestPath = `/internal/orgs/${encodeURIComponent(orgId)}/live-run-reads`;
-      const body = Buffer.from(JSON.stringify(input));
-      const requestId = randomUUID();
-      const envelope = createRustActorEnvelope({
-        actor,
-        organizationId: orgId,
-        method: "POST",
-        path: requestPath,
-        action: "live_run.read",
-        body,
-        secret: actorEnvelopeKey,
-        requestId,
-      });
-      try {
-        const response = await fetch(`${baseUrl}${requestPath}`, {
-          method: "POST",
-          headers: {
-            "content-type": "application/json",
-            "x-rudder-actor-envelope": JSON.stringify(envelope),
-            "x-rudder-request-id": requestId,
-          },
-          body: body as unknown as BodyInit,
-          signal: AbortSignal.timeout(requestTimeoutMs),
-        });
-        return {
-          status: response.status,
-          contentType: response.headers.get("content-type") ?? "application/json",
-          body: Buffer.from(await response.arrayBuffer()),
-        } satisfies RustFoundationResponse;
-      } catch (error) {
-        throw new RustFoundationBridgeError("request_failed", "Rust foundation request failed", { cause: error });
-      }
-    },
-    async messengerState(actor, orgId, input) {
-      await ensureStarted();
-      if (!baseUrl) throw new RustFoundationBridgeError("request_failed", "Rust foundation bridge is not running");
-      const requestPath = `/internal/orgs/${encodeURIComponent(orgId)}/messenger-state`;
-      const body = Buffer.from(JSON.stringify({ input, auditContext: messengerAuditContext() }));
-      const requestId = randomUUID();
-      const envelope = createRustActorEnvelope({
-        actor,
-        organizationId: orgId,
-        method: "POST",
-        path: requestPath,
-        action: "messenger.state",
-        body,
-        secret: actorEnvelopeKey,
-        requestId,
-      });
-      try {
-        const response = await fetch(`${baseUrl}${requestPath}`, {
-          method: "POST",
-          headers: {
-            "content-type": "application/json",
-            "x-rudder-actor-envelope": JSON.stringify(envelope),
-            "x-rudder-request-id": requestId,
-          },
-          body: body as unknown as BodyInit,
-          signal: AbortSignal.timeout(requestTimeoutMs),
-        });
-        return {
-          status: response.status,
-          contentType: response.headers.get("content-type") ?? "application/json",
-          body: Buffer.from(await response.arrayBuffer()),
-        } satisfies RustFoundationResponse;
-      } catch (error) {
-        throw new RustFoundationBridgeError("request_failed", "Rust foundation request failed", { cause: error });
-      }
-    },
+    goalRead: bindOrganizationRequest(signedOrganizationRequest({
+      resource: "goal-reads",
+      action: "goal.read",
+      failureMessage: "Rust Goal read request failed",
+    })),
+    calendar: bindOrganizationRequest(signedOrganizationRequest({
+      resource: "calendar",
+      action: "calendar.mutate",
+      failureMessage: "Rust Calendar request failed",
+    })),
+    secret: bindOrganizationRequest(signedOrganizationRequest({
+      resource: "secrets",
+      action: "secrets.mutate",
+      failureMessage: "Rust Secrets request failed",
+    })),
+    costRead: bindOrganizationRequest(requestCostRead),
+    projectRead: bindOrganizationRequest(signedOrganizationRequest({
+      resource: "project-reads",
+      action: PROJECT_READ_ACTION,
+      failureMessage: "Rust Project read request failed",
+    })),
+    runRead: bindOrganizationRequest(signedOrganizationRequest({
+      resource: "run-reads",
+      action: "run.read",
+      failureMessage: "Rust foundation request failed",
+    })),
+    liveRunRead: bindOrganizationRequest(signedOrganizationRequest({
+      resource: "live-run-reads",
+      action: "live_run.read",
+      failureMessage: "Rust foundation request failed",
+    })),
+    messengerState: bindOrganizationRequest(signedOrganizationRequest<MessengerStateInput>({
+      resource: "messenger-state",
+      action: "messenger.state",
+      failureMessage: "Rust foundation request failed",
+      payload: (input) => ({ input, auditContext: messengerAuditContext() }),
+    })),
     async issueCheckout(actor, orgId, input) {
       return requestIssueCheckout({ ensureStarted, getBaseUrl: () => baseUrl, actorEnvelopeKey }, actor, orgId, input);
     },

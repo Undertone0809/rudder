@@ -286,3 +286,37 @@ The three production files account for 1,298 net nonblank lines removed.
 The net across all eight files including test changes is 1,135 lines.
 The runtime count falls from 688,403 to 687,105, a cumulative reduction of
 11,536 lines (1.651%). Another 267,921 net lines would meet the target.
+
+# Sixth batch stage review
+
+Twenty organization operations now bind to the same bridge startup check.
+Eighteen of them use a common signed JSON request with a timeout and a
+buffered response. Runtime Binding retains its bounded decoder and Overview
+retains the single timestamp for month selection and signature issuance.
+The remaining writes and streaming paths keep their existing deadlines and
+idempotency rules.
+
+Rust shares authentication, input validation and pool selection for eleven
+private read endpoints. Actor and timestamp checks still precede pool use
+on the endpoints that require them. Nine public handlers also reuse bounded
+body collection, including both existing oversize response messages.
+
+Reviewer `/root/six_review` accepted the implementation and acceptance
+packet against `9223b185f`. The server diff SHA-256 is
+`9c223007db3c17d04ecc7fd3fbd96197dd931190c60320606c8e5093c9a6357c`.
+The native diff SHA-256 is
+`c4221765ec5931d8513acd16619eb4430d9276fc4ff9f65fd468216bd1c09823`.
+
+Two added tests passed on both implementations. They check exact signed
+request bodies and actions, distinct request IDs, signing failures, and
+response stream failures. A separate comparison of eleven adapters matched
+2,640 combinations of request bytes, headers, response bytes and failures,
+including 990 requests that reached the simulated transport. The acceptance
+packet also requires real PostgreSQL, both supported ingress paths, invalid
+credentials and payloads, replay handling and an unavailable backend.
+
+The runtime count falls from 687,105 to 686,436 lines. The 669-line net
+reduction comprises 472 server and 197 native lines, including the cost
+of the new Rust regression cases in the measured tree. The cumulative
+reduction is 12,205 lines (1.747%). Another 267,252 net lines would meet
+the original target.
