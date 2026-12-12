@@ -113,24 +113,32 @@ export async function runNativeChildProcessOrFallback(
   }
 }
 
-function nativeTarget(): string | null {
-  if (process.platform === "darwin" && process.arch === "arm64") return "aarch64-apple-darwin";
-  if (process.platform === "darwin" && process.arch === "x64") return "x86_64-apple-darwin";
-  if (process.platform === "win32" && process.arch === "x64") return "x86_64-pc-windows-msvc";
-  if (process.platform === "linux" && process.arch === "x64") return "x86_64-unknown-linux-gnu";
-  return null;
+function processHostBinaryName(): string {
+  return process.platform === "win32" ? "rudder-process-host.exe" : "rudder-process-host";
+}
+
+function bundledProcessHostPath(resourcesPath: string): string | null {
+  const target = resolveRudderNativeTarget();
+  if (!target) return null;
+  const bundled = path.join(resourcesPath, "native", target, processHostBinaryName());
+  return existsSync(bundled) ? bundled : null;
+}
+
+export function configureBundledNativeProcessHost(resourcesPath: string, env: NodeJS.ProcessEnv = process.env): void {
+  if (env.RUDDER_NATIVE_PROCESS_HOST_PATH?.trim()) return;
+  const bundled = bundledProcessHostPath(resourcesPath);
+  if (bundled) env.RUDDER_NATIVE_PROCESS_HOST_PATH = bundled;
 }
 
 export function resolveNativeProcessHostPath(env: NodeJS.ProcessEnv = process.env): string | null {
   const configured = env.RUDDER_NATIVE_PROCESS_HOST_PATH?.trim();
   if (configured) return path.resolve(configured);
-  const target = nativeTarget();
-  if (!target) return null;
-  const binary = process.platform === "win32" ? "rudder-process-host.exe" : "rudder-process-host";
+  if (!resolveRudderNativeTarget()) return null;
+  const binary = processHostBinaryName();
   const resourcesPath = (process as NodeJS.Process & { resourcesPath?: string }).resourcesPath;
   if (resourcesPath) {
-    const packaged = path.join(resourcesPath, "native", target, binary);
-    if (existsSync(packaged)) return packaged;
+    const bundled = bundledProcessHostPath(resourcesPath);
+    if (bundled) return bundled;
   }
 
   let current = path.dirname(fileURLToPath(import.meta.url));
@@ -247,7 +255,7 @@ export async function runNativeChildProcess(
   if (!binaryPath) {
     throw new NativeProcessUnavailableError(
       "Rust process host binary is unavailable for this platform",
-      nativeTarget() ? "binary_unavailable" : "target_unsupported",
+      resolveRudderNativeTarget() ? "binary_unavailable" : "target_unsupported",
     );
   }
   const runtimeRoot = path.resolve(opts.runtimeRoot ?? defaultRuntimeRoot(process.env));
