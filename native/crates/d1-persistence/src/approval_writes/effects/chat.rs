@@ -50,50 +50,42 @@ pub(super) async fn create_issue(
 ) -> Result<()> {
     let org = approval.organization_id();
     let payload = &approval.value()["payload"];
-    let mut proposed = payload
+    let direct = payload
         .get("proposedIssue")
-        .filter(|v| v.is_object())
-        .cloned()
+        .filter(|value| value.is_object())
         .ok_or_else(|| http(422, "Issue proposal payload was incomplete"))?;
-    validate_owner(tx, context, org, &proposed).await?;
-    if let Some(agent) = text(payload, "proposedByAgentId") {
-        scoped_agent(tx, org, &uuid(agent)?).await?;
-        labels(tx, org, &proposed).await?;
-    }
-    if let Some(note) = text(approval.value(), "decisionNote") {
-        let body = proposed["description"].as_str().unwrap_or_default();
-        proposed["description"] = json!(format!(
-            "{}\n\n## Approval feedback\n\n{note}",
-            body.trim_end()
-        ));
-    }
+    let mut proposed = issue_proposal(direct).clone();
     let mut source_message = if let Some(id) = text(payload, "chatMessageId") {
         sqlx::query("SELECT id::text,structured_payload,replying_agent_id::text FROM chat_messages WHERE id=$1::uuid AND org_id=$2::uuid AND conversation_id=$3::uuid").bind(uuid(id)?).bind(org).bind(&conversation).fetch_optional(&mut **tx).await?
     } else {
         None
     };
-    let parse_proposal = |value: &Value| {
-        let proposal = value
-            .get("issueProposal")
-            .filter(|v| v.is_object())
-            .unwrap_or(value);
-        (text(proposal, "title").is_some() && text(proposal, "description").is_some())
-            .then(|| proposal.clone())
-    };
-    if primary.is_none() && parse_proposal(&proposed).is_none() {
+    if primary.is_none()
+        && (text(&proposed, "title").is_none() || text(&proposed, "description").is_none())
+    {
         if source_message.is_none() {
             source_message=sqlx::query("SELECT id::text,structured_payload,replying_agent_id::text FROM chat_messages WHERE org_id=$1::uuid AND conversation_id=$2::uuid AND kind='issue_proposal' ORDER BY created_at DESC LIMIT 1").bind(org).bind(&conversation).fetch_optional(&mut **tx).await?;
         }
         let message = source_message
             .as_ref()
             .ok_or_else(|| http(422, "No issue proposal found for this conversation"))?;
-        proposed = parse_proposal(
-            &message
-                .try_get::<Option<Value>, _>("structured_payload")?
-                .unwrap_or(Value::Null),
+        let stored: Option<Value> = message.try_get("structured_payload")?;
+        proposed = issue_proposal(
+            stored
+                .as_ref()
+                .ok_or_else(|| http(422, "Issue proposal payload was incomplete"))?,
         )
-        .ok_or_else(|| http(422, "Issue proposal payload was incomplete"))?;
-        validate_owner(tx, context, org, &proposed).await?;
+        .clone();
+    }
+    // Use the same resolved fields for grants, labels, feedback and insertion.
+    validate_owner(tx, context, org, &proposed).await?;
+    if let Some(note) = text(approval.value(), "decisionNote")
+        && let Some(body) = text(&proposed, "description")
+    {
+        proposed["description"] = json!(format!(
+            "{}\n\n## Approval feedback\n\n{note}",
+            body.trim_end()
+        ));
     }
     let source_id = source_message
         .as_ref()
@@ -105,6 +97,10 @@ pub(super) async fn create_issue(
         .transpose()?
         .flatten();
     let creator = text(payload, "proposedByAgentId").or(source_agent.as_deref());
+    if let Some(agent) = creator {
+        scoped_agent(tx, org, &uuid(agent)?).await?;
+        labels(tx, org, &proposed).await?;
+    }
     let issue = if let Some(id) = primary {
         let raw = sqlx::query_scalar::<_, String>(
             "SELECT to_jsonb(i)::text FROM issues i WHERE org_id=$1::uuid AND id=$2::uuid",
@@ -149,6 +145,13 @@ pub(super) async fn create_issue(
         wake_best_effort(tx,context,approval,agent,"assignment","issue_assigned",json!({"issueId":issue_id,"mutation":"chat_approval_approved"}),json!({"issueId":issue_id,"issue":issue,"source":"chat.approval_approved","wakeReason":"issue_assigned"}),"chat.issue_assignee_wakeup").await?;
     }
     Ok(())
+}
+
+fn issue_proposal(value: &Value) -> &Value {
+    value
+        .get("issueProposal")
+        .filter(|v| v.is_object())
+        .unwrap_or(value)
 }
 
 async fn validate_owner(
@@ -200,10 +203,6 @@ async fn new_issue(
     creator: Option<&str>,
     staged_assets: &mut Vec<String>,
 ) -> Result<Value> {
-    let source = source
-        .get("issueProposal")
-        .filter(|v| v.is_object())
-        .unwrap_or(source);
     let title =
         text(source, "title").ok_or_else(|| http(422, "Issue proposal payload was incomplete"))?;
     let description = text(source, "description")
@@ -351,6 +350,18 @@ pub(super) async fn operation(
                 422,
                 "Rust-owned Chat branding changes cannot be combined with other organization fields",
             ));
+        }
+        if branding {
+            // Public branding changes can hold this row before asking for
+            // the organization fence that Approval already owns.
+            sqlx::query(
+                "SELECT org_id FROM organization_branding_mutation_state
+                         WHERE org_id=$1::uuid FOR UPDATE NOWAIT",
+            )
+            .bind(approval.organization_id())
+            .execute(&mut **tx)
+            .await
+            .map_err(lock_error)?;
         }
         let key = format!(
             "{:x}",

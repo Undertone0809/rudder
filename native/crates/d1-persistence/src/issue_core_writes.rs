@@ -702,24 +702,31 @@ async fn create_issue(tx: &mut Tx<'_>, context: IssueCreateContext<'_>) -> Resul
                 "Parent issue must belong to the same organization",
             ));
         }
-        let row = sqlx::query_as::<_, (String, Option<String>)>(
-            "SELECT org_id::text,project_id::text FROM issues WHERE id=$1::uuid",
-        )
-        .bind(parent)
-        .fetch_optional(&mut **tx)
-        .await?;
-        let Some((parent_org, parent_project)) = row else {
+        let lookup = if approved_chat.is_some() {
+            // Pin the parent before inserting the FK. Checkout may already
+            // hold the parent and be waiting for the organization fence.
+            "SELECT project_id::text FROM issues
+             WHERE id=$1::uuid AND org_id=$2::uuid FOR KEY SHARE NOWAIT"
+        } else {
+            "SELECT project_id::text FROM issues WHERE id=$1::uuid AND org_id=$2::uuid"
+        };
+        let row = sqlx::query_scalar::<_, Option<String>>(lookup)
+            .bind(parent)
+            .bind(org)
+            .fetch_optional(&mut **tx)
+            .await
+            .map_err(|error| match error {
+                sqlx::Error::Database(e) if e.code().as_deref() == Some("55P03") => {
+                    http(409, "Parent Issue is busy, retry the approval")
+                }
+                other => other.into(),
+            })?;
+        let Some(parent_project) = row else {
             return Err(http(
                 422,
                 "Parent issue must belong to the same organization",
             ));
         };
-        if parent_org != org {
-            return Err(http(
-                422,
-                "Parent issue must belong to the same organization",
-            ));
-        }
         parent_project
     } else {
         None

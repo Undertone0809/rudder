@@ -198,15 +198,6 @@ pub async fn apply_approval_write(
         return Err(http(403, "Board access required"));
     }
     let mut tx = pool.begin().await?;
-    // Organization branding takes this component lock before the shared
-    // organization row. Keep the established order when a Chat Approval can
-    // compose a branding receipt in the same transaction.
-    sqlx::query(
-        "SELECT org_id FROM organization_branding_mutation_state WHERE org_id=$1::uuid FOR UPDATE",
-    )
-    .bind(&org)
-    .execute(&mut *tx)
-    .await?;
     // Legacy Goal claims lock the organization row after the Agent and Goal.
     // The shared mutation fence serializes the graph without reversing that order.
     lock_organization_mutation_state(&mut tx, &org).await?;

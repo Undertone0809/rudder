@@ -45,28 +45,60 @@ async fn post(
     value
 }
 
-async fn wait_for_db_waiter(pool: &PgPool, blocker: i32, other_blocker: i32) -> i32 {
+async fn assert_approval_conflict(
+    pool: &PgPool,
+    client: &reqwest::Client,
+    base: &str,
+    token: &str,
+    approval: &str,
+    lock: &str,
+    resource: &str,
+) {
+    let mut busy = pool.begin().await.unwrap();
+    sqlx::query(lock)
+        .bind(resource)
+        .fetch_one(&mut *busy)
+        .await
+        .unwrap();
+    tokio::time::timeout(
+        Duration::from_secs(5),
+        post(
+            client,
+            base,
+            token,
+            &format!("/api/approvals/{approval}/approve"),
+            json!({}),
+            409,
+        ),
+    )
+    .await
+    .expect("Approval must yield to the current owner");
+    let untouched: bool = sqlx::query_scalar(
+        "SELECT a.status='pending' AND NOT EXISTS
+         (SELECT 1 FROM agent_wakeup_requests WHERE org_id=a.org_id AND payload->>'approvalId'=a.id::text)
+         FROM approvals a WHERE a.id=$1::uuid",
+    ).bind(approval).fetch_one(&mut *busy).await.unwrap();
+    assert!(untouched);
+    busy.rollback().await.unwrap();
+}
+
+async fn wait_for_checkout(pool: &PgPool, blocker: i32) {
     tokio::time::timeout(Duration::from_secs(8), async {
-        loop {
-            let pid = sqlx::query_scalar::<_, i32>(
-                "SELECT pid FROM pg_stat_activity
-                 WHERE datname=current_database() AND wait_event_type='Lock'
-                   AND pid<>$2 AND pg_blocking_pids(pid) && ARRAY[$1,$2]
-                 ORDER BY pid LIMIT 1",
-            )
-            .bind(blocker)
-            .bind(other_blocker)
-            .fetch_optional(pool)
-            .await
-            .unwrap();
-            if let Some(pid) = pid {
-                return pid;
-            }
+        while !sqlx::query_scalar::<_, bool>(
+            "SELECT EXISTS(SELECT 1 FROM pg_stat_activity
+             WHERE datname=current_database() AND wait_event_type='Lock'
+              AND $1=ANY(pg_blocking_pids(pid)))",
+        )
+        .bind(blocker)
+        .fetch_one(pool)
+        .await
+        .unwrap()
+        {
             tokio::time::sleep(Duration::from_millis(25)).await;
         }
     })
     .await
-    .expect("the expected HTTP request never reached its PostgreSQL lock")
+    .expect("checkout never reached the Issue lock")
 }
 
 async fn create(
@@ -505,39 +537,13 @@ async fn public_approval_lifecycle_comments_and_domain_effects_run_without_node(
     )
     .await;
     let linked_id = linked["id"].as_str().unwrap();
-    // A legacy Goal submission may already own the Agent when it asks for
-    // the organization fence. A worker may own just its execution lock.
-    // Neither conflict may be swallowed by the best-effort wake savepoint.
+    // Legacy Goal submissions and the worker can each own half the
+    // execution lock. Neither conflict may be swallowed by the wake savepoint.
     for lock in [
         "SELECT id FROM agents WHERE id=$1::uuid FOR UPDATE",
         "SELECT pg_advisory_xact_lock(hashtext('agent-run-state:' || $1::text))",
     ] {
-        let mut busy = pool.begin().await.unwrap();
-        sqlx::query(lock)
-            .bind(&agent)
-            .execute(&mut *busy)
-            .await
-            .unwrap();
-        tokio::time::timeout(
-            Duration::from_secs(5),
-            post(
-                &client,
-                &base,
-                &token,
-                &format!("/api/approvals/{linked_id}/approve"),
-                json!({}),
-                409,
-            ),
-        )
-        .await
-        .expect("Approval must yield to a busy Agent");
-        let untouched: bool = sqlx::query_scalar(
-            "SELECT a.status='pending' AND i.status='blocked' AND NOT EXISTS
-             (SELECT 1 FROM agent_wakeup_requests WHERE org_id=a.org_id AND payload->>'approvalId'=a.id::text)
-             FROM approvals a JOIN issues i ON i.org_id=a.org_id WHERE a.id=$1::uuid AND i.id=$2::uuid",
-        ).bind(linked_id).bind(&issue).fetch_one(&mut *busy).await.unwrap();
-        assert!(untouched);
-        busy.rollback().await.unwrap();
+        assert_approval_conflict(&pool, &client, &base, &token, linked_id, lock, &agent).await;
     }
     // Queue checkout ahead of Approval while this session owns the Issue.
     // The previous lock order let Approval take the organization lock and
@@ -567,25 +573,19 @@ async fn public_approval_lifecycle_comments_and_domain_effects_run_without_node(
         )
         .await
     });
-    let checkout_pid = wait_for_db_waiter(&pool, holder, holder).await;
-    let (approval_client, approval_base, approval_token) =
-        (client.clone(), base.clone(), token.clone());
+    wait_for_checkout(&pool, holder).await;
     let approval_path = format!("/api/approvals/{linked_id}/approve");
-    let approval = actix_web::rt::spawn(async move {
-        post(
-            &approval_client,
-            &approval_base,
-            &approval_token,
-            &approval_path,
-            json!({}),
-            200,
-        )
-        .await
-    });
-    wait_for_db_waiter(&pool, holder, checkout_pid).await;
+    tokio::time::timeout(
+        Duration::from_secs(5),
+        post(&client, &base, &token, &approval_path, json!({}), 409),
+    )
+    .await
+    .expect("Approval must yield to checkout");
+    assert!(!checkout.is_finished());
     held_issue.commit().await.unwrap();
     checkout.await.unwrap();
-    assert_eq!(approval.await.unwrap()["status"], "approved");
+    let approved = post(&client, &base, &token, &approval_path, json!({}), 200).await;
+    assert_eq!(approved["status"], "approved");
     let run = wait_issue(&pool, &issue).await;
     let (status, result) = call(
         &client,
@@ -644,7 +644,12 @@ async fn public_approval_lifecycle_comments_and_domain_effects_run_without_node(
         .bind(&source_id).bind(&org).bind(&source_key).bind(source_bytes.len() as i32).execute(&pool).await.unwrap();
     let description =
         format!("Public Approval conversion ![image](/api/assets/{source_id}/content)");
-    let chat=create(&client,&base,&token,&org,"chat_issue_creation",json!({"chatConversationId":conversation,"proposedByAgentId":agent,"proposedIssue":{"title":"Approved chat Issue","description":description,"assigneeAgentId":agent}})).await;
+    // Outer fields must never authorize a different nested assignment.
+    let chat = create(&client, &base, &token, &org, "chat_issue_creation", json!({
+        "chatConversationId":conversation, "proposedByAgentId":agent,
+        "proposedIssue":{"assigneeUnassignedReason":"No owner on the wrapper",
+            "issueProposal":{"title":"Approved chat Issue", "description":description, "assigneeAgentId":agent, "parentId":issue}}
+    })).await;
     post(
         &client,
         &base,
@@ -652,6 +657,16 @@ async fn public_approval_lifecycle_comments_and_domain_effects_run_without_node(
         &format!("/api/approvals/{chat}/approve"),
         json!({}),
         403,
+    )
+    .await;
+    assert_approval_conflict(
+        &pool,
+        &client,
+        &base,
+        &token,
+        &chat,
+        "SELECT id FROM issues WHERE id=$1::uuid FOR UPDATE",
+        &issue,
     )
     .await;
     // A sequence survives a SQL rollback, proving we reached a deferred COMMIT
@@ -804,6 +819,10 @@ async fn public_approval_lifecycle_comments_and_domain_effects_run_without_node(
         ),
     ] {
         let approval=create(&client,&base,&token,&org,"chat_operation",json!({"chatConversationId":conversation,"operationProposal":{"targetType":target,"targetId":if target=="agent" {&agent} else {&org},"summary":summary,"patch":patch}})).await;
+        if patch.get("brandColor").is_some() {
+            assert_approval_conflict(&pool,&client,&base,&token,&approval,
+                "SELECT org_id FROM organization_branding_mutation_state WHERE org_id=$1::uuid FOR UPDATE", &org).await;
+        }
         post(
             &client,
             &base,
