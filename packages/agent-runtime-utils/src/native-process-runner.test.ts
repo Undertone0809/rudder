@@ -1,11 +1,17 @@
+import { resolveRudderNativeTarget } from "@rudderhq/shared";
 import { spawn, type ChildProcess } from "node:child_process";
 import { EventEmitter } from "node:events";
-import { access, mkdtemp, readFile, rm } from "node:fs/promises";
+import { access, copyFile, mkdir, mkdtemp, readFile, rm } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { PassThrough } from "node:stream";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
-import { NativeProcessUnavailableError, runNativeChildProcess, runNativeChildProcessOrFallback } from "./native-process-runner.js";
+import {
+  configureBundledNativeProcessHost,
+  NativeProcessUnavailableError,
+  runNativeChildProcess,
+  runNativeChildProcessOrFallback,
+} from "./native-process-runner.js";
 
 const spawnSafety = vi.hoisted(() => ({ interceptedTaskkills: 0 }));
 vi.mock("node:child_process", async (importOriginal) => {
@@ -29,10 +35,8 @@ vi.mock("node:child_process", async (importOriginal) => {
 });
 
 const nativeHostPath = process.env.RUDDER_NATIVE_PROCESS_HOST_PATH;
-const supportedTarget = (process.platform === "darwin" && ["arm64", "x64"].includes(process.arch))
-  || (process.platform === "win32" && process.arch === "x64")
-  || (process.platform === "linux" && process.arch === "x64");
-const nativeOnly = it.skipIf(!nativeHostPath || !supportedTarget);
+const nativeTarget = resolveRudderNativeTarget();
+const nativeOnly = it.skipIf(!nativeHostPath || !nativeTarget);
 
 // Fake lifecycle frames never authorize a signal to a real process or group.
 // Keep this guard in the fixture itself, including cleanup-negative tests.
@@ -349,14 +353,26 @@ describe("Rust Agent Run process host", () => {
     });
   });
 
-  nativeOnly("returns a nonzero provider result after Rust cleanup and preserves its failed receipt", async () => {
+  nativeOnly("uses the bundled Rust host and preserves a nonzero provider result and receipt", async () => {
     const root = await mkdtemp(path.join(os.tmpdir(), "rudder-native-provider-nonzero-"));
     const runtimeRoot = path.join(root, "receipts");
+    const resources = path.join(root, "resources");
+    const hostDirectory = path.join(resources, "native", nativeTarget!);
+    const bundledHost = path.join(hostDirectory, process.platform === "win32" ? "rudder-process-host.exe" : "rudder-process-host");
+    const previousHostPath = process.env.RUDDER_NATIVE_PROCESS_HOST_PATH;
     try {
+      await mkdir(hostDirectory, { recursive: true });
+      await copyFile(nativeHostPath!, bundledHost);
+      configureBundledNativeProcessHost(resources);
+      expect(process.env.RUDDER_NATIVE_PROCESS_HOST_PATH).toBe(previousHostPath);
+      delete process.env.RUDDER_NATIVE_PROCESS_HOST_PATH;
+      configureBundledNativeProcessHost(resources);
+      expect(process.env.RUDDER_NATIVE_PROCESS_HOST_PATH).toBe(bundledHost);
+
       const result = await runNativeChildProcessOrFallback("provider-nonzero", process.execPath, [
         "-e", "process.stdout.write('provider-output'); process.stderr.write('provider-diagnostic'); process.exitCode=7",
-      ], { RUDDER_NATIVE_MODE: "required", PATH: process.env.PATH ?? "" }, {
-        cwd: root, timeoutSec: 10, graceSec: 1, binaryPath: nativeHostPath!, runtimeRoot,
+      ], { PATH: process.env.PATH ?? "" }, {
+        cwd: root, timeoutSec: 10, graceSec: 1, runtimeRoot,
         onLog: async () => {}, onLogError: () => {},
       });
       expect(result).toMatchObject({
@@ -370,6 +386,8 @@ describe("Rust Agent Run process host", () => {
         status: "failed", errorCode: "child_exit", cleanupProven: true, receiptWritten: true,
       });
     } finally {
+      if (previousHostPath === undefined) delete process.env.RUDDER_NATIVE_PROCESS_HOST_PATH;
+      else process.env.RUDDER_NATIVE_PROCESS_HOST_PATH = previousHostPath;
       await rm(root, { recursive: true, force: true });
     }
   });

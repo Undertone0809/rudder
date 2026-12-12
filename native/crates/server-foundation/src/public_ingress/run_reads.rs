@@ -11,15 +11,12 @@ use crate::{
     run_reads::Surface,
 };
 use actix_web::http::Method;
-use futures_util::StreamExt;
 use serde_json::{Value, json};
 use sqlx::Row;
 use time::{
     Date, OffsetDateTime, PrimitiveDateTime, UtcOffset,
     format_description::well_known::{Rfc2822, Rfc3339},
 };
-
-const MAX_BODY_BYTES: usize = 10 * 1024 * 1024;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum RunOperation {
@@ -165,22 +162,10 @@ pub(super) async fn dispatch_alias(
     let Some(endpoint) = endpoint_for_path(request.uri().path(), request.method()) else {
         return HttpResponse::NotFound().json(json!({"error":"Run route not found"}));
     };
-    let max_bytes = state
-        .foundation
-        .config
-        .max_request_bytes
-        .min(MAX_BODY_BYTES);
-    let mut body = Vec::new();
-    while let Some(chunk) = payload.next().await {
-        let Ok(chunk) = chunk else {
-            return HttpResponse::BadRequest().json(json!({"error":"Invalid request body"}));
-        };
-        if body.len().saturating_add(chunk.len()) > max_bytes {
-            return HttpResponse::PayloadTooLarge()
-                .json(json!({"error":"Request body is too large"}));
-        }
-        body.extend_from_slice(&chunk);
-    }
+    let body = match read_request::load_body(&state, &mut payload).await {
+        Ok(body) => body,
+        Err(response) => return response,
+    };
     if let Some(response) = malformed_public_json_response(&request, &body) {
         return response;
     }

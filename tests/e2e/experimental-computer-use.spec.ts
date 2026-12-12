@@ -125,6 +125,12 @@ test.describe("Experimental Computer Use", () => {
       method: "tools/call",
       params: { name: "rudder_computer_click", arguments: { observationId: "not-a-uuid", x: 1, y: 2 } },
     })}\n`);
+    child.stdin.write(`${JSON.stringify({
+      jsonrpc: "2.0",
+      id: 3,
+      method: "tools/call",
+      params: { name: "rudder_computer_verify_state", arguments: { pid: 1, labelContains: "A label" } },
+    })}\n`);
     child.stdin.end();
 
     const exitCode = await new Promise<number | null>((resolve, reject) => {
@@ -134,10 +140,16 @@ test.describe("Experimental Computer Use", () => {
     expect(exitCode, stderr).toBe(0);
     const responses = stdout.split(/\r?\n/u).filter(Boolean).map((line) => JSON.parse(line) as McpResponse);
     const tools = responses.find((response) => response.id === 1)?.result?.tools ?? [];
-    expect(tools).toHaveLength(13);
+    expect(tools).toHaveLength(14);
     expect(tools.every((tool) => tool.name.startsWith("rudder_computer_"))).toBe(true);
     expect(tools.map((tool) => tool.name)).toContain("rudder_computer_launch_app");
+    expect(tools.find((tool) => tool.name === "rudder_computer_verify_state")?.inputSchema.required)
+      .toEqual(["pid", "windowId", "labelContains"]);
     expect(responses.find((response) => response.id === 2)?.result).toMatchObject({
+      isError: true,
+      structuredContent: { code: "computer_invalid_argument" },
+    });
+    expect(responses.find((response) => response.id === 3)?.result).toMatchObject({
       isError: true,
       structuredContent: { code: "computer_invalid_argument" },
     });

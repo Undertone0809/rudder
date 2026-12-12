@@ -259,14 +259,17 @@ function domScript(
     const binary = atob("${payload}");
     const input = JSON.parse(new TextDecoder().decode(Uint8Array.from(binary, (character) => character.charCodeAt(0))));
     const normalize = (value) => String(value ?? "").trim().replace(/\\s+/g, " ");
-    const isCredentialControl = (element) => element instanceof HTMLInputElement
+    const isElement = (node) => node?.nodeType === Node.ELEMENT_NODE;
+    const isCredentialControl = (element) => element.namespaceURI === "http://www.w3.org/1999/xhtml"
+      && element.localName === "input"
       && ["password", "hidden"].includes(String(element.type || "").toLowerCase());
     const exactMatch = (actual, expected, exact) => exact ? normalize(actual) === normalize(expected) : normalize(actual).toLowerCase().includes(normalize(expected).toLowerCase());
     const visible = (element) => {
-      if (!(element instanceof Element) || !element.isConnected) return false;
+      if (!isElement(element) || !element.isConnected) return false;
+      const view = element.ownerDocument.defaultView;
       let current = element;
       while (current) {
-        const style = getComputedStyle(current);
+        const style = view.getComputedStyle(current);
         if (current.hidden || current.hasAttribute("inert") || current.getAttribute("aria-hidden") === "true" || style.display === "none" || style.visibility === "hidden" || style.opacity === "0") return false;
         current = current.parentElement;
       }
@@ -274,7 +277,7 @@ function domScript(
       return rect.width > 0 && rect.height > 0;
     };
     const boundedText = (element, maxChars = 500, maxNodes = 100) => {
-      if (!(element instanceof Element) || maxChars <= 0 || maxNodes <= 0) return "";
+      if (!isElement(element) || maxChars <= 0 || maxNodes <= 0) return "";
       const parts = [];
       let chars = 0;
       let inspected = 0;
@@ -425,12 +428,12 @@ function domScript(
       let x = rect.x + (hasFrameOffset ? Number(input.args.__frameOffsetX) : 0);
       let y = rect.y + (hasFrameOffset ? Number(input.args.__frameOffsetY) : 0);
       if (!hasFrameOffset) {
-        let currentWindow = element.ownerDocument.defaultView;
-        while (currentWindow?.frameElement) {
-          const frameRect = currentWindow.frameElement.getBoundingClientRect();
-          x += frameRect.x;
-          y += frameRect.y;
-          currentWindow = currentWindow.parent;
+        let frame = element.ownerDocument.defaultView?.frameElement;
+        while (frame) {
+          const frameRect = frame.getBoundingClientRect();
+          x += frameRect.x + frame.clientLeft;
+          y += frameRect.y + frame.clientTop;
+          frame = frame.ownerDocument.defaultView?.frameElement;
         }
       }
       return { x, y, width: rect.width, height: rect.height };
@@ -444,8 +447,8 @@ function domScript(
       const maxNodes = Math.max(1, Math.min(Number(options.maxNodes || 1500), 3000));
       let count = 0;
       let truncated = false;
-      const visit = (element, depth, framePath) => {
-        if (!(element instanceof Element) || count >= maxNodes) { truncated = true; return null; }
+      const visit = (element, depth, framePath, framesVisible = true) => {
+        if (!isElement(element) || count >= maxNodes) { truncated = true; return null; }
         count += 1;
         const role = implicitRole(element);
         const interactive = interactionNode(element);
@@ -461,7 +464,7 @@ function domScript(
           role,
           name: isCredentialControl(element) ? "" : accessibleName(element).slice(0, 500),
           text: element.childElementCount === 0 ? normalize(boundedText(element, 1000, 100)) : "",
-          visible: visible(element),
+          visible: framesVisible && visible(element),
           attributes,
           ...(options.boxes === true ? { box: box(element) } : {}),
           framePath,
@@ -472,22 +475,19 @@ function domScript(
           let childIndex = 0;
           for (; childIndex < children.length && count < maxNodes; childIndex += 1) {
             const child = children.item(childIndex);
-            if (!(child instanceof Element)) continue;
-            const childNode = visit(child, depth + 1, framePath);
+            if (!isElement(child)) continue;
+            const childNode = visit(child, depth + 1, framePath, framesVisible);
             if (childNode) node.children.push(childNode);
-            if (child.tagName.toLowerCase() === "iframe") {
-              try {
-                const frameRoot = child.contentDocument?.documentElement;
-                if (frameRoot) {
-                  const frameNode = visit(frameRoot, depth + 1, framePath.concat(child.getAttribute("name") || child.id || "iframe"));
-                  if (frameNode) node.children.push(frameNode);
-                } else {
-                  node.children.push({ tag: "iframe-boundary", role: "document", name: "Cross-origin frame", text: "", visible: true, attributes: {}, framePath, children: [] });
-                }
-              } catch {
-                node.children.push({ tag: "iframe-boundary", role: "document", name: "Cross-origin frame", text: "", visible: true, attributes: {}, framePath, children: [] });
-              }
+            if (child.tagName.toLowerCase() !== "iframe") continue;
+            let frameNode = { tag: "iframe-boundary", role: "document", name: "Cross-origin frame", text: "", visible: true, attributes: {}, framePath, children: [] };
+            try {
+              const frameRoot = child.contentDocument?.documentElement;
+              const nestedPath = framePath.concat(child.getAttribute("name") || child.id || "iframe");
+              if (frameRoot) frameNode = visit(frameRoot, depth + 1, nestedPath, childNode?.visible === true);
+            } catch {
+              // Keep the boundary if the frame becomes inaccessible during traversal.
             }
+            if (frameNode) node.children.push(frameNode);
           }
           if (childIndex < children.length) truncated = true;
         } else if (depth < maxDepth && element.childElementCount > 0) {

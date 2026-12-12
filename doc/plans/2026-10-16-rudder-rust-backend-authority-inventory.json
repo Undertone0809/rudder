@@ -46,7 +46,7 @@
         "server/src",
         "identity/src"
       ],
-      "source_files": 388,
+      "source_files": 386,
       "structural_surfaces": 90
     },
     {
@@ -56,8 +56,8 @@
         "packages/db/src",
         "packages/identity-db/src"
       ],
-      "source_files": 284,
-      "structural_surfaces": 3651
+      "source_files": 283,
+      "structural_surfaces": 3649
     },
     {
       "id": "schema_and_migration_apply",
@@ -67,7 +67,7 @@
         "packages/identity-db/src",
         "identity/src"
       ],
-      "source_files": 158,
+      "source_files": 156,
       "structural_surfaces": 0
     },
     {
@@ -81,7 +81,7 @@
         "server/src/auth",
         "server/src/routes"
       ],
-      "source_files": 107,
+      "source_files": 105,
       "structural_surfaces": 0
     },
     {
@@ -113,8 +113,8 @@
       "roots": [
         "cli/src"
       ],
-      "source_files": 110,
-      "structural_surfaces": 194
+      "source_files": 109,
+      "structural_surfaces": 188
     },
     {
       "id": "rudder_owned_runtime_adapters",
@@ -376,13 +376,6 @@
     {
       "path": "cli/src/commands/auth-bootstrap-ceo.ts",
       "sha256": "4d5c7d1b51a2e013a6d812bd7585ace4ffa0f161c79aa694b5cedf5b7b14f0a4",
-      "families": [
-        "first_party_cli_and_mcp"
-      ]
-    },
-    {
-      "path": "cli/src/commands/benchmark-create-agent.ts",
-      "sha256": "82471b4b89b982cd64c903b0d344c1b4556f66472d9983a51eca133ea65d3d47",
       "families": [
         "first_party_cli_and_mcp"
       ]
@@ -1040,7 +1033,7 @@
     },
     {
       "path": "desktop/src/browser-agent-advanced.ts",
-      "sha256": "1badb911d5b12e17133d14c8c2183e3c96750a308dca42ac8df8df1ce6cd1aa0",
+      "sha256": "d5f63915244e2fd66ea604d6cd6c956dff55dc93d7c8821680fa83ca7994d45b",
       "families": [
         "electron_process_graph"
       ]
@@ -1222,7 +1215,7 @@
     },
     {
       "path": "desktop/src/computer-runtime.ts",
-      "sha256": "91a9395a43f5309bf82d3311118e00c3f14783cf57e7e1139da9a1320582d414",
+      "sha256": "795e6a120e7aee65ecbf38966bd3f5de96b64cc1b369bcbd9ffed0af694b2925",
       "families": [
         "electron_process_graph"
       ]
@@ -1355,7 +1348,7 @@
     },
     {
       "path": "desktop/src/desktop-window-effects.ts",
-      "sha256": "0829ec18b3f5a5d45fc187462a5ad41e4347e285e54aa84c8850648b417b2356",
+      "sha256": "da58460a45eda0aac51db4f6438af7f4fbd0ce2c624b7a8f2e121516313b7efd",
       "families": [
         "electron_process_graph"
       ]
@@ -1593,7 +1586,7 @@
     },
     {
       "path": "desktop/src/main.ts",
-      "sha256": "de4b7d342ca925c2c6d06c83f58e5ab1095c15d5289417402b65a8da5e2b1930",
+      "sha256": "fa077bd92f9992586369d4ad672778251126f74cb0316b4f69e4aaaa455dbbfc",
       "families": [
         "electron_process_graph"
       ]
@@ -1746,15 +1739,6 @@
       ]
     },
     {
-      "path": "identity/src/auth.ts",
-      "sha256": "dd459badf8d8a70e20eab5fae4e34bea3a3de0efe74e4fa916d6cb089f67eac7",
-      "families": [
-        "identity_and_sessions",
-        "schema_and_migration_apply",
-        "server_lifecycle_and_workers"
-      ]
-    },
-    {
       "path": "identity/src/client-script.ts",
       "sha256": "76e7d20feba8267da375a56b73de57d315b87c8cc354543edb6ac0ae0438f381",
       "families": [
@@ -1859,16 +1843,6 @@
       "path": "identity/src/telemetry-sync.ts",
       "sha256": "a3c0b7ebdbb294a958fec3f08039ffbb6876ff3e5af9ddb1838f3bf6e2dc59af",
       "families": [
-        "identity_and_sessions",
-        "schema_and_migration_apply",
-        "server_lifecycle_and_workers"
-      ]
-    },
-    {
-      "path": "identity/src/verified-identity-adapter.ts",
-      "sha256": "8730dc87d3066831ba3f47bd72122d009b23a2aa68996fe6e5fdf795bc6c78bc",
-      "families": [
-        "database_queries_and_writers",
         "identity_and_sessions",
         "schema_and_migration_apply",
         "server_lifecycle_and_workers"
@@ -2023,7 +1997,7 @@
     },
     {
       "path": "packages/agent-runtime-utils/src/native-process-runner.ts",
-      "sha256": "cf886f5e03f4bcccbf4142176ff76af46ed5ab8061aabb1b5a96ad02076584ae",
+      "sha256": "18ec006c65d4d7cae0327d180a5b0df0f9a1dddadc112aa03f70cb1886ed83f5",
       "families": [
         "rudder_owned_runtime_adapters"
       ]
@@ -2142,7 +2116,7 @@
     },
     {
       "path": "packages/agent-runtime-utils/src/server-utils.ts",
-      "sha256": "3ab4d40239bfc950900cb124b9af17237691d835a8a611f51c74173b1b1d0cba",
+      "sha256": "9235ccaf4919b8c681d1bbd02beb789170a7f11de941938d496e36e36d541b2a",
       "families": [
         "rudder_owned_runtime_adapters"
       ]
@@ -4133,7 +4107,7 @@
     },
     {
       "path": "packages/run-intelligence-core/src/loaders/rudder.ts",
-      "sha256": "533ea3e6d4fe008434d0296061a4ffac2cd4ff87f5fea36a36b36fbaf520cff6",
+      "sha256": "058f0bc177623a4f97449cb9c2abd448705df3c329cec48abcf7e3d5baa09f63",
       "families": [
         "identity_and_shared_domain",
         "rudder_owned_runtime_adapters"
@@ -4442,7 +4416,7 @@
     },
     {
       "path": "server/src/index.ts",
-      "sha256": "c5d7eb8d35eb8b8cece6021edaf3c095fa025db10a65efb455e52d23f5897953",
+      "sha256": "8cad7b7ceeb86693f2db58d03a92c7bb734c1d667dc1ff5a45fa9b6aa0136dda",
       "families": [
         "database_queries_and_writers",
         "server_lifecycle_and_workers"
@@ -5642,7 +5616,7 @@
     },
     {
       "path": "server/src/services/chat-inline-annotation-rendering.ts",
-      "sha256": "7dce585c7a78b8ea9a3e7db2296adb9fa057f4e0c71209a509d0d314981139c8",
+      "sha256": "6c59730504848a60e9d114c61135cb31bd394c2c7f6f1e0e3c2cefdbaacf6f3d",
       "families": [
         "server_lifecycle_and_workers"
       ]
@@ -5852,7 +5826,7 @@
     },
     {
       "path": "server/src/services/cron.ts",
-      "sha256": "0ec50088227554bbd0a1ef2ffafc80de4aa686df7294b0f468cd2d1c2ae1b0f8",
+      "sha256": "cfea4d9cf116b99b7e9425d08381653b150dd8462cfc297849b827f28ec7f3a0",
       "families": [
         "server_lifecycle_and_workers"
       ]
@@ -6168,7 +6142,7 @@
     },
     {
       "path": "server/src/services/knowledge-portability/organization-portability.package.ts",
-      "sha256": "775e10da88736024da3e40b919b7293f0bbad279f44db056f75f5c1a2052d919",
+      "sha256": "c70df2683a087b30187bacce0d5ebb38f19e2ecd0ebb7f3f7df91808f1312b9e",
       "families": [
         "server_lifecycle_and_workers"
       ]
@@ -6210,7 +6184,7 @@
     },
     {
       "path": "server/src/services/knowledge-portability/organization-skills.sources.ts",
-      "sha256": "019c246302eb575b70150b39a07818a74da1c0d99a07e30d38ee21d235fe85cf",
+      "sha256": "2afd1e8c2942f6fbe2b563f9cebb2d7ad5e46e5191f38254fa7ae5c5d8e487cc",
       "families": [
         "server_lifecycle_and_workers"
       ]
@@ -6959,7 +6933,7 @@
     },
     {
       "path": "server/src/services/rust-public-ingress-config.ts",
-      "sha256": "d2f690d4d841826b233978c373ea22a6adb083906df81a478a426ba5096d8167",
+      "sha256": "547d19de7dce0fe19319ef2a16d361f83d63d1abb11348e5f35fdd444c1a8b90",
       "families": [
         "server_lifecycle_and_workers"
       ]
@@ -7019,7 +6993,7 @@
     },
     {
       "path": "server/src/services/workspace-backup-v2.ts",
-      "sha256": "342d12134309b3e7bd54651a9e1c619cb8dbf90abbc8f4f6473cd287cb6b5d46",
+      "sha256": "7a558a2163f57cf34188e6254f35c4040cb44ea83ad05c829072cacd63a035a2",
       "families": [
         "server_lifecycle_and_workers"
       ]
@@ -8896,9 +8870,9 @@
     ]
   },
   "structural_surface_counts": {
-    "cli_command_candidate": 189,
-    "database_call_candidate": 2530,
-    "database_write_candidate": 1121,
+    "cli_command_candidate": 183,
+    "database_call_candidate": 2529,
+    "database_write_candidate": 1120,
     "http_route": 526,
     "http_server_construction": 6,
     "listener_start": 6,
@@ -8948,66 +8922,6 @@
       "operation": "UPDATE",
       "table": "mutable",
       "certainty": "structural_candidate_requires_semantic_review"
-    },
-    {
-      "type": "cli_command_candidate",
-      "family": "first_party_cli_and_mcp",
-      "source": "cli/src/commands/benchmark-create-agent.ts",
-      "line": 603,
-      "signature": "cli/src/commands/benchmark-create-agent.ts|cli_command_candidate|benchmark|command|create-agent",
-      "receiver": "benchmark",
-      "method": "command",
-      "name": "create-agent"
-    },
-    {
-      "type": "cli_command_candidate",
-      "family": "first_party_cli_and_mcp",
-      "source": "cli/src/commands/benchmark-create-agent.ts",
-      "line": 693,
-      "signature": "cli/src/commands/benchmark-create-agent.ts|cli_command_candidate|createAgent|command|report",
-      "receiver": "createAgent",
-      "method": "command",
-      "name": "report"
-    },
-    {
-      "type": "cli_command_candidate",
-      "family": "first_party_cli_and_mcp",
-      "source": "cli/src/commands/benchmark-create-agent.ts",
-      "line": 676,
-      "signature": "cli/src/commands/benchmark-create-agent.ts|cli_command_candidate|createAgent|command|rescore",
-      "receiver": "createAgent",
-      "method": "command",
-      "name": "rescore"
-    },
-    {
-      "type": "cli_command_candidate",
-      "family": "first_party_cli_and_mcp",
-      "source": "cli/src/commands/benchmark-create-agent.ts",
-      "line": 607,
-      "signature": "cli/src/commands/benchmark-create-agent.ts|cli_command_candidate|createAgent|command|run",
-      "receiver": "createAgent",
-      "method": "command",
-      "name": "run"
-    },
-    {
-      "type": "cli_command_candidate",
-      "family": "first_party_cli_and_mcp",
-      "source": "cli/src/commands/benchmark-create-agent.ts",
-      "line": 631,
-      "signature": "cli/src/commands/benchmark-create-agent.ts|cli_command_candidate|createAgent|command|run-set",
-      "receiver": "createAgent",
-      "method": "command",
-      "name": "run-set"
-    },
-    {
-      "type": "cli_command_candidate",
-      "family": "first_party_cli_and_mcp",
-      "source": "cli/src/commands/benchmark-create-agent.ts",
-      "line": 602,
-      "signature": "cli/src/commands/benchmark-create-agent.ts|cli_command_candidate|program|command|benchmark",
-      "receiver": "program",
-      "method": "command",
-      "name": "benchmark"
     },
     {
       "type": "cli_command_candidate",
@@ -11473,28 +11387,6 @@
       "receiver": null,
       "method": "setTimeout",
       "expression": "() => controller.abort()"
-    },
-    {
-      "type": "database_call_candidate",
-      "family": "database_queries_and_writers",
-      "source": "identity/src/verified-identity-adapter.ts",
-      "line": 74,
-      "signature": "identity/src/verified-identity-adapter.ts|db-call|db|insert|identityUsers",
-      "receiver": "db",
-      "method": "insert",
-      "target": "identityUsers",
-      "certainty": "structural_candidate_requires_semantic_review"
-    },
-    {
-      "type": "database_write_candidate",
-      "family": "database_queries_and_writers",
-      "source": "identity/src/verified-identity-adapter.ts",
-      "line": 74,
-      "signature": "identity/src/verified-identity-adapter.ts|db-write-candidate|db|insert|identityUsers",
-      "receiver": "db",
-      "method": "insert",
-      "target": "identityUsers",
-      "certainty": "structural_candidate_requires_semantic_review"
     },
     {
       "type": "sql_dml_candidate",
@@ -15292,7 +15184,7 @@
       "type": "database_call_candidate",
       "family": "database_queries_and_writers",
       "source": "server/src/index.ts",
-      "line": 181,
+      "line": 182,
       "signature": "server/src/index.ts|db-call|db|execute|SELECT 1",
       "receiver": "db",
       "method": "execute",
@@ -15303,7 +15195,7 @@
       "type": "database_call_candidate",
       "family": "database_queries_and_writers",
       "source": "server/src/index.ts",
-      "line": 566,
+      "line": 571,
       "signature": "server/src/index.ts|db-call|db|insert|authUsers",
       "receiver": "db",
       "method": "insert",
@@ -15314,7 +15206,7 @@
       "type": "database_call_candidate",
       "family": "database_queries_and_writers",
       "source": "server/src/index.ts",
-      "line": 583,
+      "line": 588,
       "signature": "server/src/index.ts|db-call|db|insert|instanceUserRoles",
       "receiver": "db",
       "method": "insert",
@@ -15325,7 +15217,7 @@
       "type": "database_call_candidate",
       "family": "database_queries_and_writers",
       "source": "server/src/index.ts",
-      "line": 231,
+      "line": 232,
       "signature": "server/src/index.ts|db-call|db|insert|invites",
       "receiver": "db",
       "method": "insert",
@@ -15336,7 +15228,7 @@
       "type": "database_call_candidate",
       "family": "database_queries_and_writers",
       "source": "server/src/index.ts",
-      "line": 603,
+      "line": 608,
       "signature": "server/src/index.ts|db-call|db|insert|organizationMemberships",
       "receiver": "db",
       "method": "insert",
@@ -15347,7 +15239,7 @@
       "type": "database_call_candidate",
       "family": "database_queries_and_writers",
       "source": "server/src/index.ts",
-      "line": 206,
+      "line": 207,
       "signature": "server/src/index.ts|db-call|db|select|",
       "receiver": "db",
       "method": "select",
@@ -15358,7 +15250,7 @@
       "type": "database_call_candidate",
       "family": "database_queries_and_writers",
       "source": "server/src/index.ts",
-      "line": 560,
+      "line": 565,
       "signature": "server/src/index.ts|db-call|db|select|{ id: authUsers.id }",
       "receiver": "db",
       "method": "select",
@@ -15369,7 +15261,7 @@
       "type": "database_call_candidate",
       "family": "database_queries_and_writers",
       "source": "server/src/index.ts",
-      "line": 578,
+      "line": 583,
       "signature": "server/src/index.ts|db-call|db|select|{ id: instanceUserRoles.id }",
       "receiver": "db",
       "method": "select",
@@ -15380,7 +15272,7 @@
       "type": "database_call_candidate",
       "family": "database_queries_and_writers",
       "source": "server/src/index.ts",
-      "line": 592,
+      "line": 597,
       "signature": "server/src/index.ts|db-call|db|select|{ id: organizationMemberships.id }",
       "receiver": "db",
       "method": "select",
@@ -15391,7 +15283,7 @@
       "type": "database_call_candidate",
       "family": "database_queries_and_writers",
       "source": "server/src/index.ts",
-      "line": 589,
+      "line": 594,
       "signature": "server/src/index.ts|db-call|db|select|{ id: organizations.id }",
       "receiver": "db",
       "method": "select",
@@ -15402,7 +15294,7 @@
       "type": "database_call_candidate",
       "family": "database_queries_and_writers",
       "source": "server/src/index.ts",
-      "line": 676,
+      "line": 681,
       "signature": "server/src/index.ts|db-call|db|select|{ id: organizations.id, name: organizations.name, urlKey: organizations.urlKey }",
       "receiver": "db",
       "method": "select",
@@ -15413,7 +15305,7 @@
       "type": "database_call_candidate",
       "family": "database_queries_and_writers",
       "source": "server/src/index.ts",
-      "line": 217,
+      "line": 218,
       "signature": "server/src/index.ts|db-call|db|update|invites",
       "receiver": "db",
       "method": "update",
@@ -15424,7 +15316,7 @@
       "type": "database_write_candidate",
       "family": "database_queries_and_writers",
       "source": "server/src/index.ts",
-      "line": 181,
+      "line": 182,
       "signature": "server/src/index.ts|db-write-candidate|db|execute|SELECT 1",
       "receiver": "db",
       "method": "execute",
@@ -15435,7 +15327,7 @@
       "type": "database_write_candidate",
       "family": "database_queries_and_writers",
       "source": "server/src/index.ts",
-      "line": 566,
+      "line": 571,
       "signature": "server/src/index.ts|db-write-candidate|db|insert|authUsers",
       "receiver": "db",
       "method": "insert",
@@ -15446,7 +15338,7 @@
       "type": "database_write_candidate",
       "family": "database_queries_and_writers",
       "source": "server/src/index.ts",
-      "line": 583,
+      "line": 588,
       "signature": "server/src/index.ts|db-write-candidate|db|insert|instanceUserRoles",
       "receiver": "db",
       "method": "insert",
@@ -15457,7 +15349,7 @@
       "type": "database_write_candidate",
       "family": "database_queries_and_writers",
       "source": "server/src/index.ts",
-      "line": 231,
+      "line": 232,
       "signature": "server/src/index.ts|db-write-candidate|db|insert|invites",
       "receiver": "db",
       "method": "insert",
@@ -15468,7 +15360,7 @@
       "type": "database_write_candidate",
       "family": "database_queries_and_writers",
       "source": "server/src/index.ts",
-      "line": 603,
+      "line": 608,
       "signature": "server/src/index.ts|db-write-candidate|db|insert|organizationMemberships",
       "receiver": "db",
       "method": "insert",
@@ -15479,7 +15371,7 @@
       "type": "database_write_candidate",
       "family": "database_queries_and_writers",
       "source": "server/src/index.ts",
-      "line": 217,
+      "line": 218,
       "signature": "server/src/index.ts|db-write-candidate|db|update|invites",
       "receiver": "db",
       "method": "update",
@@ -15490,7 +15382,7 @@
       "type": "http_server_construction",
       "family": "server_lifecycle_and_workers",
       "source": "server/src/index.ts",
-      "line": 860,
+      "line": 865,
       "signature": "server/src/index.ts|http-server|starting",
       "expression": "starting"
     },
@@ -15498,7 +15390,7 @@
       "type": "listener_start",
       "family": "server_lifecycle_and_workers",
       "source": "server/src/index.ts",
-      "line": 1331,
+      "line": 1336,
       "signature": "server/src/index.ts|listener|server|ingress.nodeListenPort",
       "receiver": "server",
       "expression": "ingress.nodeListenPort"
@@ -15507,7 +15399,7 @@
       "type": "runtime_resource_ownership",
       "family": "server_lifecycle_and_workers",
       "source": "server/src/index.ts",
-      "line": 671,
+      "line": 676,
       "signature": "server/src/index.ts|supervisor-own|database-pool",
       "receiver": "supervisor",
       "resource": "database-pool"
@@ -15516,7 +15408,7 @@
       "type": "runtime_resource_ownership",
       "family": "server_lifecycle_and_workers",
       "source": "server/src/index.ts",
-      "line": 648,
+      "line": 653,
       "signature": "server/src/index.ts|supervisor-own|embedded-postgres",
       "receiver": "supervisor",
       "resource": "embedded-postgres"
@@ -15525,7 +15417,7 @@
       "type": "runtime_resource_ownership",
       "family": "server_lifecycle_and_workers",
       "source": "server/src/index.ts",
-      "line": 1004,
+      "line": 1009,
       "signature": "server/src/index.ts|supervisor-own|feishu-runtime",
       "receiver": "supervisor",
       "resource": "feishu-runtime"
@@ -15534,7 +15426,7 @@
       "type": "runtime_resource_ownership",
       "family": "server_lifecycle_and_workers",
       "source": "server/src/index.ts",
-      "line": 1010,
+      "line": 1015,
       "signature": "server/src/index.ts|supervisor-own|feishu-runtime-registry",
       "receiver": "supervisor",
       "resource": "feishu-runtime-registry"
@@ -15543,7 +15435,7 @@
       "type": "runtime_resource_ownership",
       "family": "server_lifecycle_and_workers",
       "source": "server/src/index.ts",
-      "line": 1333,
+      "line": 1338,
       "signature": "server/src/index.ts|supervisor-own|http-ingress",
       "receiver": "supervisor",
       "resource": "http-ingress"
@@ -15552,7 +15444,7 @@
       "type": "runtime_resource_ownership",
       "family": "server_lifecycle_and_workers",
       "source": "server/src/index.ts",
-      "line": 948,
+      "line": 953,
       "signature": "server/src/index.ts|supervisor-own|http-server-drain",
       "receiver": "supervisor",
       "resource": "http-server-drain"
@@ -15561,7 +15453,7 @@
       "type": "runtime_resource_ownership",
       "family": "server_lifecycle_and_workers",
       "source": "server/src/index.ts",
-      "line": 964,
+      "line": 969,
       "signature": "server/src/index.ts|supervisor-own|live-events-websocket",
       "receiver": "supervisor",
       "resource": "live-events-websocket"
@@ -15570,7 +15462,7 @@
       "type": "runtime_resource_ownership",
       "family": "server_lifecycle_and_workers",
       "source": "server/src/index.ts",
-      "line": 998,
+      "line": 1003,
       "signature": "server/src/index.ts|supervisor-own|managed-mcp-oauth-session-gc",
       "receiver": "supervisor",
       "resource": "managed-mcp-oauth-session-gc"
@@ -15579,7 +15471,7 @@
       "type": "runtime_resource_ownership",
       "family": "server_lifecycle_and_workers",
       "source": "server/src/index.ts",
-      "line": 980,
+      "line": 985,
       "signature": "server/src/index.ts|supervisor-own|name",
       "receiver": "supervisor",
       "resource": "name"
@@ -15588,7 +15480,7 @@
       "type": "runtime_resource_ownership",
       "family": "server_lifecycle_and_workers",
       "source": "server/src/index.ts",
-      "line": 873,
+      "line": 878,
       "signature": "server/src/index.ts|supervisor-own|private-node-listener-startup",
       "receiver": "supervisor",
       "resource": "private-node-listener-startup"
@@ -15597,7 +15489,7 @@
       "type": "runtime_resource_ownership",
       "family": "server_lifecycle_and_workers",
       "source": "server/src/index.ts",
-      "line": 1394,
+      "line": 1399,
       "signature": "server/src/index.ts|supervisor-own|process-signal-listeners",
       "receiver": "supervisor",
       "resource": "process-signal-listeners"
@@ -15606,7 +15498,7 @@
       "type": "runtime_resource_ownership",
       "family": "server_lifecycle_and_workers",
       "source": "server/src/index.ts",
-      "line": 428,
+      "line": 429,
       "signature": "server/src/index.ts|supervisor-own|runtime-descriptor",
       "receiver": "supervisor",
       "resource": "runtime-descriptor"
@@ -15615,7 +15507,7 @@
       "type": "worker_schedule_candidate",
       "family": "server_lifecycle_and_workers",
       "source": "server/src/index.ts",
-      "line": 1038,
+      "line": 1043,
       "signature": "server/src/index.ts|worker-schedule-candidate|setInterval|() => { void heartbeat .recoverNetworkWaitingRuns() .then(() => heartbeat.reapTimedOutRuns({ maxRuntim… [sha256:4ff3e87ec312f4bb922fe31fc5993b706c9a650f75df88884c1fb686c67f57bf]",
       "receiver": null,
       "method": "setInterval",
@@ -15625,7 +15517,7 @@
       "type": "worker_schedule_candidate",
       "family": "server_lifecycle_and_workers",
       "source": "server/src/index.ts",
-      "line": 1053,
+      "line": 1058,
       "signature": "server/src/index.ts|worker-schedule-candidate|setInterval|() => { void heartbeat .tickTimers(new Date()) .then((result) => { if (result.enqueued > 0) { logger.i… [sha256:836394bb771c6983d27882ad1a77902f9b5b4b9d448a4d8b3ab46fc1871ff562]",
       "receiver": null,
       "method": "setInterval",
@@ -15635,7 +15527,7 @@
       "type": "worker_schedule_candidate",
       "family": "server_lifecycle_and_workers",
       "source": "server/src/index.ts",
-      "line": 1125,
+      "line": 1130,
       "signature": "server/src/index.ts|worker-schedule-candidate|setInterval|() => { void runScheduledBackup(); }",
       "receiver": null,
       "method": "setInterval",
@@ -15645,7 +15537,7 @@
       "type": "worker_schedule_candidate",
       "family": "server_lifecycle_and_workers",
       "source": "server/src/index.ts",
-      "line": 1258,
+      "line": 1263,
       "signature": "server/src/index.ts|worker-schedule-candidate|setInterval|() => { void runScheduledWorkspaceBackups(\"running\"); }",
       "receiver": null,
       "method": "setInterval",
@@ -58206,11 +58098,53 @@
   "completion_gate": {
     "blocked": true,
     "blocking_unknown_count": 9,
-    "remaining_backend_node_source_files": 801,
+    "remaining_backend_node_source_files": 798,
     "excluded_retained_electron_shell_source_files": 116,
     "reason": "Unknown/unclassified Node surfaces or any remaining backend Node source block a full Rust-backend completion claim. Electron shell source is inventoried as an explicit retained exception. Structural inventory is not semantic acceptance."
   },
   "reviewed_node_changes": [
+    {
+      "path": "server/src/bootstrap/register-api-routes.ts",
+      "change_kind": "modified_node_compatibility",
+      "node_role": "transport_adapter",
+      "rust_authority": "native/crates/server-foundation/src/browser_liveness.rs",
+      "scope": "Pass the existing Rust Foundation bridge to the existing Browser router.",
+      "compatibility_boundary": "The registry wires the same router at the same position. Rust owns the liveness decision in both ingress modes.",
+      "retirement_criterion": "Remove the Browser compatibility registration when all supported public routers have native ingress.",
+      "reviewer": "/root/execution_slices",
+      "review_reference": "Independent Browser liveness source-stage acceptance on exact e4b5ec21d11f2ea4a2fac436876f2fd09c5b59db over edb2b315d599df2995d0b3a892ee08821eb1cac3.",
+      "review_status": "reviewed",
+      "base_sha256": "3c6e8b20b607bc9af456bede2fcaf060ca8c99b6e333d45cc7650d525e4729d0",
+      "head_sha256": "1e1a98240b9cac8773f7ac6d3f838981570178d1d1c52945da001bf99f40352f"
+    },
+    {
+      "path": "server/src/routes/browser.ts",
+      "change_kind": "modified_node_compatibility",
+      "node_role": "compatibility_adapter",
+      "rust_authority": "native/crates/server-foundation/src/browser_liveness.rs",
+      "scope": "Replace the Browser liveness decision with forwarding to Rust.",
+      "compatibility_boundary": "Other Browser actions still use the broker. Native public ingress serves the liveness endpoint directly and the compatibility ingress forwards it.",
+      "retirement_criterion": "Remove the forwarding handler when supported entrypoints no longer use the Node router.",
+      "reviewer": "/root/execution_slices",
+      "review_reference": "Independent Browser liveness source-stage acceptance on exact e4b5ec21d11f2ea4a2fac436876f2fd09c5b59db over edb2b315d599df2995d0b3a892ee08821eb1cac3.",
+      "review_status": "reviewed",
+      "base_sha256": "7e716a87fe8f0d3925651418b02aa9c33d6dc9ca0ff8c068edce04d44b2ac3ba",
+      "head_sha256": "cf1a72aab874f5b147c9f3bc278ef4a427a499e3b744944d9fb118026d0762b9"
+    },
+    {
+      "path": "desktop/src/browser-agent-advanced.ts",
+      "change_kind": "modified_node_compatibility",
+      "node_role": "compatibility_adapter",
+      "rust_authority": "Browser capability liveness remains at native/crates/server-foundation/src/browser_liveness.rs. Chromium owns DOM origin enforcement and the renderer-scoped snapshot; there is no Rust snapshot authority in this change.",
+      "scope": "Correct same-origin iframe snapshots through the existing Electron renderer bridge.",
+      "compatibility_boundary": "Keep the existing Browser tool and DOM read boundary. Use owner-document element and style checks, carry embedding visibility and include iframe border offsets.",
+      "retirement_criterion": "Retire the compatibility bridge when Browser observation projection moves to the native Browser owner and Chromium page access uses a dedicated renderer transport.",
+      "reviewer": "/root/computer_upstream_scope",
+      "review_reference": "Independent source stage acceptance for the Browser snapshot driver at 706c2a3f6d21277c5632d02258210ee2ced7f0e4.",
+      "review_status": "reviewed",
+      "base_sha256": "1badb911d5b12e17133d14c8c2183e3c96750a308dca42ac8df8df1ce6cd1aa0",
+      "head_sha256": "d5f63915244e2fd66ea604d6cd6c956dff55dc93d7c8821680fa83ca7994d45b"
+    },
     {
       "path": "packages/db/src/schema/heartbeat_runs.ts",
       "change_kind": "modified_node_compatibility",
@@ -58223,6 +58157,20 @@
       "reviewer": "/root/ledger_review",
       "review_reference": "Independent 0185 source-stage review 2026-12-03, commit c5b43b9d565da26c0c21e07ec8892abb516c94dc.",
       "review_status": "reviewed"
+    },
+    {
+      "path": "server/src/config.ts",
+      "change_kind": "modified_node_compatibility",
+      "node_role": "compatibility_adapter",
+      "rust_authority": "native/crates/server-foundation/src/public_ingress.rs",
+      "scope": "Select compiled versus source defaults and validate explicit off.",
+      "compatibility_boundary": "Compiled standalone defaults to Rust. Source development and explicit off callers retain their supported public listener selections.",
+      "retirement_criterion": "Retire this boundary when supported development and packaged startup no longer need to select a Node public listener.",
+      "reviewer": "/root/ledger_review",
+      "review_reference": "/private/tmp/rudder-standalone-default-review.AFLlb7/stage-review.md (sha256=c5059ee0d8ae8234204785c2bb4a57335c497ac376d713b37ec92fb72b507355; source-stage accept)",
+      "review_status": "reviewed",
+      "base_sha256": "aa8d15b8515ed86071d95052caf3febb8b8af832c5186a015e13756d1b49ff02",
+      "head_sha256": "debf7e55cee3831eb951c40fdd470d6dc084d6807e97fc7d290a0469ea669ccf"
     },
     {
       "path": "server/src/bootstrap/public-ingress-startup.ts",
@@ -58242,50 +58190,17 @@
       ]
     },
     {
-      "path": "server/src/bootstrap/register-api-routes.ts",
-      "change_kind": "modified_node_compatibility",
-      "node_role": "transport_adapter",
-      "rust_authority": "native/crates/server-foundation/src/browser_liveness.rs",
-      "scope": "Pass the existing Rust Foundation bridge to the existing Browser router.",
-      "compatibility_boundary": "The registry wires the same router at the same position. Rust owns the liveness decision in both ingress modes.",
-      "retirement_criterion": "Remove the Browser compatibility registration when all supported public routers have native ingress.",
-      "reviewer": "/root/execution_slices",
-      "review_reference": "Independent Browser liveness source-stage acceptance on exact e4b5ec21d11f2ea4a2fac436876f2fd09c5b59db over edb2b315d599df2995d0b3a892ee08821eb1cac3.",
-      "review_status": "reviewed",
-      "base_sha256": "3c6e8b20b607bc9af456bede2fcaf060ca8c99b6e333d45cc7650d525e4729d0",
-      "head_sha256": "1e1a98240b9cac8773f7ac6d3f838981570178d1d1c52945da001bf99f40352f"
-    },
-    {
-      "path": "server/src/config.ts",
-      "change_kind": "modified_node_compatibility",
-      "node_role": "compatibility_adapter",
-      "rust_authority": "native/crates/server-foundation/src/public_ingress.rs",
-      "scope": "Select compiled versus source defaults and validate explicit off.",
-      "compatibility_boundary": "Compiled standalone defaults to Rust. Source development and explicit off callers retain their supported public listener selections.",
-      "retirement_criterion": "Retire this boundary when supported development and packaged startup no longer need to select a Node public listener.",
-      "reviewer": "/root/ledger_review",
-      "review_reference": "/private/tmp/rudder-standalone-default-review.AFLlb7/stage-review.md (sha256=c5059ee0d8ae8234204785c2bb4a57335c497ac376d713b37ec92fb72b507355; source-stage accept)",
-      "review_status": "reviewed",
-      "base_sha256": "aa8d15b8515ed86071d95052caf3febb8b8af832c5186a015e13756d1b49ff02",
-      "head_sha256": "debf7e55cee3831eb951c40fdd470d6dc084d6807e97fc7d290a0469ea669ccf"
-    },
-    {
       "path": "server/src/index.ts",
       "change_kind": "modified_node_compatibility",
       "node_role": "transport_adapter",
-      "base_sha256": "c9765482067498cb3ef43a878f7b6199097b578b641e05cb76679118c1ebbfc0",
-      "head_sha256": "c5d7eb8d35eb8b8cece6021edaf3c095fa025db10a65efb455e52d23f5897953",
-      "rust_authority": "native/crates/server-foundation/src/public_ingress.rs and public_ingress_config.rs",
-      "compatibility_boundary": "Hold and drain the private compatibility socket across managed startup, delegate readiness to Rust, and retain explicit off and caller-specific attach behavior.",
-      "retirement_criterion": "Retire this adapter when the Rust launcher owns managed startup and the remaining legacy listener and bridge are removed.",
-      "reviewer": "/root/standalone_refresh_review",
-      "review_reference": "Independent adjacent port source-stage accept on 2026-12-07, scoped diff SHA-256 0a65a970d6dd15034cc6192a62e94b6ee99fa2d7cbb2f42fe8cb1f7aed0e7e07.",
-      "review_status": "reviewed",
-      "transport_surface_owner": "server/src/index.ts::startServerRuntime",
-      "allowed_transport_surfaces": [
-        "server/src/index.ts|http-server|starting",
-        "server/src/index.ts|supervisor-own|private-node-listener-startup"
-      ]
+      "base_sha256": "c5d7eb8d35eb8b8cece6021edaf3c095fa025db10a65efb455e52d23f5897953",
+      "head_sha256": "8cad7b7ceeb86693f2db58d03a92c7bb734c1d667dc1ff5a45fa9b6aa0136dda",
+      "rust_authority": "native/bins/rudder-process-host/src/main.rs",
+      "compatibility_boundary": "Pass the package-local binary to the existing Rust process host transport at Server startup; the public listener and agent execution policies are unchanged.",
+      "retirement_criterion": "Remove this adapter when the standalone backend runs provider processes directly through the Rust runtime.",
+      "reviewer": "/root/stack_policy_review",
+      "review_reference": "Independent stage accept of the public server-utils facade correction against 23e0f7bf, patch SHA-256 5c49d4c956bb506ac3e18c733cb2a22297d00c6832b9afaa4347bd82b733ccc4.",
+      "review_status": "reviewed"
     },
     {
       "path": "server/src/local-runtime.ts",
@@ -58299,6 +58214,48 @@
       "reviewer": "/root/standalone_refresh_review",
       "review_reference": "Independent standalone source-stage accept on 2026-12-07, scoped diff SHA-256 a149883bb3e42a7812bce9a34b90a0cc9fc4fe1a16aba067de2a88dfd6c16691.",
       "review_status": "reviewed"
+    },
+    {
+      "path": "desktop/src/computer-runtime.ts",
+      "change_kind": "modified_node_compatibility",
+      "node_role": "compatibility_adapter",
+      "rust_authority": "@trycua/cua-driver@0.19.2 Rust SDK",
+      "scope": "Present eligible click feedback and omit the element-only driver snapshot ID for explicit coordinate clicks.",
+      "compatibility_boundary": "The Desktop broker preserves the run-bound observation, driver routing and action result. Geometry and native delivery receipts determine local presentation.",
+      "retirement_criterion": "Retire the TypeScript driver handoff when the native Computer Use entry owns that handoff. Native desktop presentation remains an Electron responsibility.",
+      "reviewer": "/root/computer_upstream_scope",
+      "review_reference": "Independent source stage acceptance and real macOS fixture verification for exact substantive candidate 43eeaa3c45fc32401cb39ec3d299c1f309a9c688.",
+      "review_status": "reviewed",
+      "base_sha256": "09e170419f86377f5f09d7d5855d01df26b774742603aaff6f2ce3a8038ee53c",
+      "head_sha256": "795e6a120e7aee65ecbf38966bd3f5de96b64cc1b369bcbd9ffed0af694b2925"
+    },
+    {
+      "path": "desktop/src/desktop-window-effects.ts",
+      "change_kind": "modified_node_compatibility",
+      "node_role": "compatibility_adapter",
+      "rust_authority": "@trycua/cua-driver@0.19.2 Rust SDK",
+      "scope": "Render the transient local click indication as an Electron window stacked at the exact target.",
+      "compatibility_boundary": "The renderer receives only local cursor coordinates and presentation state. Rust remains responsible for window resolution and input dispatch.",
+      "retirement_criterion": "Retain Electron presentation until a native desktop shell owns the feedback window.",
+      "reviewer": "/root/computer_upstream_scope",
+      "review_reference": "Independent source stage acceptance and real macOS fixture verification for exact substantive candidate 43eeaa3c45fc32401cb39ec3d299c1f309a9c688.",
+      "review_status": "reviewed",
+      "base_sha256": "0829ec18b3f5a5d45fc187462a5ad41e4347e285e54aa84c8850648b417b2356",
+      "head_sha256": "da58460a45eda0aac51db4f6438af7f4fbd0ce2c624b7a8f2e121516313b7efd"
+    },
+    {
+      "path": "desktop/src/main.ts",
+      "change_kind": "modified_node_compatibility",
+      "node_role": "compatibility_adapter",
+      "rust_authority": "@trycua/cua-driver@0.19.2 Rust SDK",
+      "scope": "Connect macOS Computer Use to the existing Electron window-effects module and share broker fetch wiring.",
+      "compatibility_boundary": "The Browser and Computer brokers continue to use the existing default Electron session. The Rust driver continues to own Computer Use dispatch.",
+      "retirement_criterion": "Retain this Electron process wiring until a native desktop shell owns the local broker lifecycle.",
+      "reviewer": "/root/computer_upstream_scope",
+      "review_reference": "Independent source stage acceptance and real macOS fixture verification for exact substantive candidate 43eeaa3c45fc32401cb39ec3d299c1f309a9c688.",
+      "review_status": "reviewed",
+      "base_sha256": "de4b7d342ca925c2c6d06c83f58e5ab1095c15d5289417402b65a8da5e2b1930",
+      "head_sha256": "fa077bd92f9992586369d4ad672778251126f74cb0316b4f69e4aaaa455dbbfc"
     },
     {
       "path": "server/src/middleware/private-hostname-guard.ts",
@@ -58326,20 +58283,6 @@
       "review_status": "reviewed",
       "base_sha256": "306f0dd17f52837ad847a13e8f27a1643a271f82492cbd9d70ef3a0136b2b036",
       "head_sha256": "6f5b482e320d692cbf9f1c6797aef293dbc10d50cd5b0433c22ed159851bdca6"
-    },
-    {
-      "path": "server/src/routes/browser.ts",
-      "change_kind": "modified_node_compatibility",
-      "node_role": "compatibility_adapter",
-      "rust_authority": "native/crates/server-foundation/src/browser_liveness.rs",
-      "scope": "Replace the Browser liveness decision with forwarding to Rust.",
-      "compatibility_boundary": "Other Browser actions still use the broker. Native public ingress serves the liveness endpoint directly and the compatibility ingress forwards it.",
-      "retirement_criterion": "Remove the forwarding handler when supported entrypoints no longer use the Node router.",
-      "reviewer": "/root/execution_slices",
-      "review_reference": "Independent Browser liveness source-stage acceptance on exact e4b5ec21d11f2ea4a2fac436876f2fd09c5b59db over edb2b315d599df2995d0b3a892ee08821eb1cac3.",
-      "review_status": "reviewed",
-      "base_sha256": "7e716a87fe8f0d3925651418b02aa9c33d6dc9ca0ff8c068edce04d44b2ac3ba",
-      "head_sha256": "cf1a72aab874f5b147c9f3bc278ef4a427a499e3b744944d9fb118026d0762b9"
     },
     {
       "path": "server/src/services/automation-write-bridge.ts",
@@ -58384,17 +58327,127 @@
       "head_sha256": "e31cfb4d2fbf1022e6649a09a2b3a26fa262f2e38a27d4d9b484f01cd718cd85"
     },
     {
+      "path": "server/src/services/cron.ts",
+      "base_sha256": "0ec50088227554bbd0a1ef2ffafc80de4aa686df7294b0f468cd2d1c2ae1b0f8",
+      "head_sha256": "cfea4d9cf116b99b7e9425d08381653b150dd8462cfc297849b827f28ec7f3a0",
+      "change_kind": "modified_node_compatibility",
+      "node_role": "compatibility_adapter",
+      "rust_authority": "native/crates/d1-persistence/src/automation_management/schedule.rs governs Rust-owned schedules. Existing Node callers remain migration debt.",
+      "scope": "Delete eight stale or redundant comments in nextCronTick. JavaScript emitted without comments is identical to base.",
+      "compatibility_boundary": "Preserve the existing Node parser and scheduler semantics, including the UTC search and matching rules. No expansion of Node authority.",
+      "retirement_criterion": "Remove this helper when Rust owns the remaining legacy scheduler and cron validation call sites.",
+      "reviewer": "/root/comment_policy_review",
+      "review_reference": "Independent final handoff accept for source commit d927ade0a9d9304b09b560fb3d57b0f3df667668 against 5166ff5df, verifying identical comment-free TypeScript emit.",
+      "review_status": "reviewed"
+    },
+    {
       "path": "server/src/services/rust-public-ingress-config.ts",
-      "base_sha256": "658d76395d407680a0650c249298392505136e6d0b0f4523744b759eb4f152a3",
-      "head_sha256": "d2f690d4d841826b233978c373ea22a6adb083906df81a478a426ba5096d8167",
+      "base_sha256": "d2f690d4d841826b233978c373ea22a6adb083906df81a478a426ba5096d8167",
+      "head_sha256": "547d19de7dce0fe19319ef2a16d361f83d63d1abb11348e5f35fdd444c1a8b90",
       "change_kind": "modified_node_compatibility",
       "node_role": "transport_adapter",
       "rust_authority": "native/bins/rudder-server-foundation/src/main.rs starts Server Foundation; native/crates/server-foundation/src/public_ingress.rs owns its public ingress.",
-      "scope": "Host the existing Foundation binary path and executable checks for the launcher. The helper returns one accepted binary path or null.",
-      "compatibility_boundary": "The existing explicit path or installation target and executable checks apply in the original order. A packaged Server uses its installed native asset. Source modules can also use repository debug and release assets. Discovery receives the original bridge module URL.",
+      "scope": "Delete one redundant comment on the source-only path fallback. JavaScript emitted without comments is identical to base.",
+      "compatibility_boundary": "Preserve explicit-path handling and source-only repository fallback. A compiled runtime without a packaged binary or explicit path remains fail-closed.",
       "retirement_criterion": "Retire this adapter lookup when the Node compatibility bridge no longer launches Server Foundation.",
+      "reviewer": "/root/comment_policy_review",
+      "review_reference": "Independent final handoff accept for source commit d927ade0a9d9304b09b560fb3d57b0f3df667668 against 5166ff5df, verifying identical comment-free TypeScript emit.",
+      "review_status": "reviewed"
+    },
+    {
+      "path": "server/src/services/workspace-backup-v2.ts",
+      "change_kind": "modified_node_compatibility",
+      "node_role": "compatibility_adapter",
+      "base_sha256": "342d12134309b3e7bd54651a9e1c619cb8dbf90abbc8f4f6473cd287cb6b5d46",
+      "head_sha256": "7a558a2163f57cf34188e6254f35c4040cb44ea83ad05c829072cacd63a035a2",
+      "rust_authority": "rudder-process-host archive and native/crates/archive-core for native v2 archive creation",
+      "scope": "Removes the buffered ZIP writer and inspector used only by tests. No runtime owner, caller, or fallback changes.",
+      "compatibility_boundary": "The existing file-backed Node comparator, allowed fallback and independent archive verification remain. Native mode continues to use the existing Rust archive operator.",
+      "retirement_criterion": "Retire the Node v2 archive path after Rust owns file archive creation, bounded verification and restore in all supported modes and preserves the existing archive, recovery and failure contracts.",
+      "reviewer": "agent /root/scope_review",
+      "review_reference": "doc/plans/2026-12-11-runtime-source-reduction.md#first-batch-stage-review",
+      "review_status": "reviewed"
+    },
+    {
+      "path": "server/src/services/chat-inline-annotation-rendering.ts",
+      "base_sha256": "7dce585c7a78b8ea9a3e7db2296adb9fa057f4e0c71209a509d0d314981139c8",
+      "head_sha256": "6c59730504848a60e9d114c61135cb31bd394c2c7f6f1e0e3c2cefdbaacf6f3d",
+      "rust_authority": "Server Foundation retains existing Rust Chat authority. The compatibility annotation renderer projects selected text for the existing Node validation path.",
+      "scope": "Use the browser and Node shared Markdown normalizer for the existing text selection projection.",
+      "compatibility_boundary": "Message source boundaries, marker placement, GFM rendering, visible text and caller error behavior remain equivalent.",
+      "retirement_criterion": "Retire this Node rendering caller when the annotation validation path consumes an equivalent shared projection under its replacement owner.",
+      "change_kind": "modified_node_compatibility",
+      "node_role": "compatibility_adapter",
+      "reviewer": "agent /root/skill_packaging",
+      "review_reference": "doc/plans/2026-12-11-runtime-source-reduction.md#second-batch-stage-review",
+      "review_status": "reviewed"
+    },
+    {
+      "path": "packages/run-intelligence-core/src/loaders/rudder.ts",
+      "base_sha256": "533ea3e6d4fe008434d0296061a4ffac2cd4ff87f5fea36a36b36fbaf520cff6",
+      "head_sha256": "058f0bc177623a4f97449cb9c2abd448705df3c329cec48abcf7e3d5baa09f63",
+      "rust_authority": "Server Foundation Run reads keep their existing Rust authority. This adapter is an HTTP and filesystem read client.",
+      "scope": "Use the shared transcript entry decoder for run-intelligence clients.",
+      "compatibility_boundary": "Preserve event filtering, history precedence, invalid payload rejection, and the caller-specific lazy timestamp fallback.",
+      "retirement_criterion": "Retire the duplicate client-side projection when the shared semantic transcript is available from all supported Run detail and filesystem readers.",
+      "change_kind": "modified_node_compatibility",
+      "node_role": "compatibility_adapter",
+      "reviewer": "agent /root/skill_packaging",
+      "review_reference": "doc/plans/2026-12-11-runtime-source-reduction.md#second-batch-stage-review",
+      "review_status": "reviewed"
+    },
+    {
+      "path": "server/src/services/knowledge-portability/organization-portability.package.ts",
+      "base_sha256": "775e10da88736024da3e40b919b7293f0bbad279f44db056f75f5c1a2052d919",
+      "head_sha256": "c70df2683a087b30187bacce0d5ebb38f19e2ecd0ebb7f3f7df91808f1312b9e",
+      "rust_authority": "Organization Portability and local Skill sources retain their existing Node file parsing ownership. This reduction does not migrate those paths.",
+      "scope": "Use the existing Skill source frontmatter parser with explicit package semantics.",
+      "compatibility_boundary": "Portable package and skill metadata parse as before, including different body whitespace and block scalar rules, nesting, malformed delimiters, and CRLF.",
+      "retirement_criterion": "Retire this Node compatibility when the replacement owner supports the same document formats and the existing import and export callers.",
+      "change_kind": "modified_node_compatibility",
+      "node_role": "compatibility_adapter",
+      "reviewer": "agent /root/skill_packaging",
+      "review_reference": "doc/plans/2026-12-11-runtime-source-reduction.md#third-batch-stage-review",
+      "review_status": "reviewed"
+    },
+    {
+      "path": "server/src/services/knowledge-portability/organization-skills.sources.ts",
+      "base_sha256": "019c246302eb575b70150b39a07818a74da1c0d99a07e30d38ee21d235fe85cf",
+      "head_sha256": "2afd1e8c2942f6fbe2b563f9cebb2d7ad5e46e5191f38254fa7ae5c5d8e487cc",
+      "rust_authority": "Organization Portability and local Skill sources retain their existing Node file parsing ownership. This reduction does not migrate those paths.",
+      "scope": "Share the existing parsers while retaining the Skill document mode and its block scalar handling.",
+      "compatibility_boundary": "Portable package and skill metadata parse as before, including different body whitespace and block scalar rules, nesting, malformed delimiters, and CRLF.",
+      "retirement_criterion": "Retire this Node compatibility when the replacement owner supports the same document formats and the existing import and export callers.",
+      "change_kind": "modified_node_compatibility",
+      "node_role": "compatibility_adapter",
+      "reviewer": "agent /root/skill_packaging",
+      "review_reference": "doc/plans/2026-12-11-runtime-source-reduction.md#third-batch-stage-review",
+      "review_status": "reviewed"
+    },
+    {
+      "path": "packages/agent-runtime-utils/src/native-process-runner.ts",
+      "change_kind": "modified_node_compatibility",
+      "node_role": "transport_adapter",
+      "base_sha256": "cf886f5e03f4bcccbf4142176ff76af46ed5ab8061aabb1b5a96ad02076584ae",
+      "head_sha256": "18ec006c65d4d7cae0327d180a5b0df0f9a1dddadc112aa03f70cb1886ed83f5",
+      "rust_authority": "native/bins/rudder-process-host/src/main.rs",
+      "compatibility_boundary": "Resolve the installed process host using the shipped platform target while keeping the existing Rust protocol and operator-selected override.",
+      "retirement_criterion": "Remove this adapter when the standalone backend runs provider processes directly through the Rust runtime.",
       "reviewer": "/root/stack_policy_review",
-      "review_reference": "Independent Foundation binary lookup composition stage accept against protected main 368b87b9; source patch SHA-256 929f328a97b0b6d3601b641d1458ac6b4a93ee103b8b7bc733cfdfd819507817.",
+      "review_reference": "Exact standalone process host source-stage review against protected main 368b87b9300e6a7d679c736ddec48c0b1336c0fb.",
+      "review_status": "reviewed"
+    },
+    {
+      "path": "packages/agent-runtime-utils/src/server-utils.ts",
+      "change_kind": "modified_node_compatibility",
+      "node_role": "transport_adapter",
+      "base_sha256": "3ab4d40239bfc950900cb124b9af17237691d835a8a611f51c74173b1b1d0cba",
+      "head_sha256": "9235ccaf4919b8c681d1bbd02beb789170a7f11de941938d496e36e36d541b2a",
+      "rust_authority": "native/bins/rudder-process-host/src/main.rs",
+      "compatibility_boundary": "Expose the package-local native process host configuration helper through the existing Server-facing package facade.",
+      "retirement_criterion": "Remove this export when standalone startup and process hosting run directly through the Rust runtime.",
+      "reviewer": "/root/stack_policy_review",
+      "review_reference": "Independent stage accept of the public server-utils facade correction against 23e0f7bf, patch SHA-256 5c49d4c956bb506ac3e18c733cb2a22297d00c6832b9afaa4347bd82b733ccc4.",
       "review_status": "reviewed"
     }
   ],

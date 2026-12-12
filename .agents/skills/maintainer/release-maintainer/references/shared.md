@@ -61,7 +61,7 @@ early.
   gives automatic canary and manual stable runs the same concurrency identity;
   a real stable dispatch replaces duplicate automatic work for that source.
 - Canary and stable share the non-cancelling `release-publish` concurrency
-  group in the current workflow.
+  group. Test events ineligible for publication cannot occupy that group.
 - Do not let an in-flight canary for the same or an older base hold a ready
   stable release behind Desktop asset generation. After the locked stable SHA
   passes exact-source CI and stable preflight, record whether canary npm/tag
@@ -75,9 +75,8 @@ early.
 - A `GITHUB_TOKEN` tag push does not trigger another workflow automatically;
   the unified Release uploads its own verified Desktop artifacts and explicitly
   dispatches only the post-stable Test handoff.
-- After a stable campaign begins, release-only candidate repairs use
-  `[skip canary]` unless canary publication is explicitly required. Confirm CI
-  for the repair SHA and confirm the automatic Release workflow was skipped.
+- Qualify stable candidate repairs on the controlled maintenance branch
+  before merging. A successful Test push on `main` can trigger a canary.
 
 ## Progressive Qualification And Candidate Identity
 
