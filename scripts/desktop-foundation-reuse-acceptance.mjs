@@ -36,6 +36,11 @@ export function validateSource(context) {
   assert(Number.isSafeInteger(context.attempt) && context.attempt > 0, "Invalid acceptance attempt");
 }
 
+function matchesPullRequest(run, context) {
+  return run.pull_requests?.some((pr) => pr.number === context.pr
+    && pr.head.sha === context.headSha && pr.base.sha === context.baseSha);
+}
+
 export function validateRun(run, workflow, context) {
   validateSource(context);
   assert.equal(workflow.path, ".github/workflows/ci.yml");
@@ -48,8 +53,7 @@ export function validateRun(run, workflow, context) {
   assert.equal(run.event, "pull_request", "Only the corresponding PR Test run is allowed");
   assert(Number.isSafeInteger(run.run_attempt) && run.run_attempt > 0, "Invalid producer attempt");
   assert([context.headSha, context.sourceSha].includes(run.head_sha), "Producer head is not this PR head/merge");
-  assert(run.pull_requests?.some((pr) => pr.number === context.pr
-    && pr.head.sha === context.headSha && pr.base.sha === context.baseSha), "Producer PR/base identity differs");
+  assert(matchesPullRequest(run, context), "Producer PR/base identity differs");
 }
 
 export function validatePlan(plan, context) {
@@ -141,6 +145,18 @@ function readPlan(artifact) {
   return JSON.parse(plan);
 }
 
+export function selectReadyTestRun(runs, workflow, context, { once = false } = {}) {
+  // A newer Test supersedes older results for the same PR head and base, even while queued.
+  const run = once
+    ? runs[0]
+    : runs.toSorted((a, b) => b.id - a.id).find((candidate) => matchesPullRequest(candidate, context));
+  if (!run) return null;
+  validateRun(run, workflow, context);
+  if (run.status !== "completed") return null;
+  assert.equal(run.conclusion, "success", `Exact Test run ${run.id} ended ${run.conclusion}`);
+  return run;
+}
+
 async function waitForArtifacts({ once = false } = {}) {
   const context = sourceContext();
   const workflow = api(`repos/${REPOSITORY}/actions/workflows/ci.yml`);
@@ -150,13 +166,8 @@ async function waitForArtifacts({ once = false } = {}) {
     const runs = once
       ? [api(`repos/${REPOSITORY}/actions/runs/${process.env.FOUNDATION_RUN_ID}`)]
       : pages(`repos/${REPOSITORY}/actions/workflows/ci.yml/runs?event=pull_request&head_sha=${context.headSha}&per_page=100`, "workflow_runs");
-    for (const run of runs.sort((a, b) => b.id - a.id)) {
-      try { validateRun(run, workflow, context); } catch (error) {
-        if (once) throw error;
-        continue; // An older base with the same PR head is not this candidate.
-      }
-      if (run.status !== "completed") continue;
-      assert.equal(run.conclusion, "success", `Exact Test run ${run.id} ended ${run.conclusion}`);
+    const run = selectReadyTestRun(runs, workflow, context, { once });
+    if (run) {
       const jobs = pages(`repos/${REPOSITORY}/actions/runs/${run.id}/attempts/${run.run_attempt}/jobs?per_page=100`, "jobs");
       validateProducers(jobs, run);
       const artifacts = validateArtifacts(pages(`repos/${REPOSITORY}/actions/runs/${run.id}/artifacts?per_page=100`, "artifacts"), run, context);
