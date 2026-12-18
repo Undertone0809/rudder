@@ -128,26 +128,13 @@ async fn execute(
             "native_identity_unavailable",
         );
     }
-    let _permit = match state.foundation.admission.acquire().await {
-        Ok(permit) => permit,
-        Err(AdmissionError::QueueFull) => {
-            return state
-                .foundation
-                .json_error(StatusCode::SERVICE_UNAVAILABLE, "request_queue_full");
-        }
-    };
+    let _permit = try_response!(state.foundation.admit().await);
     let DatabaseState::Configured(pool) = &state.foundation.database else {
         return state
             .foundation
             .json_error(StatusCode::SERVICE_UNAVAILABLE, "database_disabled");
     };
-    let identity = match resolve_public_http_identity(&state, &request).await {
-        Ok(identity) => identity,
-        Err((status, reason)) => return state.foundation.json_error(status, reason),
-    };
-    if let Some(response) = agent_run_context_mismatch_response(&request, &identity) {
-        return response;
-    }
+    let identity = try_response!(state.checked_identity(&request).await);
 
     match endpoint {
         Endpoint::Create => {
@@ -471,18 +458,6 @@ fn mutation_error(state: &IngressState, request: &HttpRequest, error: StoreError
             json!({"error":"Instance admin access required"}),
         ),
         other => state.foundation.mutation_error(other),
-    }
-}
-
-fn json_response(request: &HttpRequest, status: StatusCode, body: Value) -> HttpResponse {
-    if request.method() == Method::HEAD {
-        let encoded = serde_json::to_vec(&body).unwrap_or_default();
-        HttpResponse::build(status)
-            .content_type("application/json")
-            .insert_header((header::CONTENT_LENGTH, encoded.len().to_string()))
-            .finish()
-    } else {
-        HttpResponse::build(status).json(body)
     }
 }
 

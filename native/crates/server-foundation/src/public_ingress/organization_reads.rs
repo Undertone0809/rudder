@@ -369,18 +369,6 @@ fn foundation_error(
     )
 }
 
-fn json_response(request: &HttpRequest, status: StatusCode, body: Value) -> HttpResponse {
-    if request.method() == Method::HEAD {
-        let encoded = serde_json::to_vec(&body).unwrap_or_default();
-        HttpResponse::build(status)
-            .content_type("application/json")
-            .insert_header((header::CONTENT_LENGTH, encoded.len().to_string()))
-            .finish()
-    } else {
-        HttpResponse::build(status).json(body)
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

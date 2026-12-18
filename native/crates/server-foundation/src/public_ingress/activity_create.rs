@@ -48,11 +48,7 @@ pub(super) async fn handle(
     if let Some(response) = agent_run_context_mismatch_response(&request, &identity) {
         return response;
     }
-    if state.config.forwarding_policy.identity(&request).is_err() {
-        return state
-            .foundation
-            .json_error(StatusCode::BAD_REQUEST, "invalid_forwarding_identity");
-    }
+    try_response!(state.check_forwarding(&request));
 
     // The existing proxy checked identity before forwarding to express.json().
     // Do not retain database admission during the bounded client upload.

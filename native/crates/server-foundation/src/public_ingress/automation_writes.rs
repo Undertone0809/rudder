@@ -1,5 +1,6 @@
 //! Automation management writes. Run/fire and the scheduler retain their
 //! existing owner; selected writes have no Node callback or fallback.
+use super::api_error_response as error;
 use super::*;
 use crate::{
     ActorEnvelopeVerificationError, AppState, member_directory_auth::MemberDirectoryNativeAuth,
@@ -571,10 +572,7 @@ pub(super) async fn dispatch_alias(
     let Some(endpoint) = endpoint_for_path(request.uri().path(), request.method()) else {
         return error(404, "Automation route not found");
     };
-    let body = match read_request::load_write_body(&state, &mut payload).await {
-        Ok(body) => body,
-        Err(response) => return response,
-    };
+    let body = try_response!(read_request::load_write_body(&state, &mut payload).await);
     if let Some(response) = read_request::body_or_host_rejection(&state, &request, &body) {
         return response;
     }
@@ -609,48 +607,25 @@ pub(super) async fn dispatch_alias(
     if let Err(error) = normalize_input(endpoint.operation, input.clone()) {
         return failure(error);
     }
-    if state.config.forwarding_policy.identity(&request).is_err() {
-        return state
-            .foundation
-            .json_error(StatusCode::BAD_REQUEST, "invalid_forwarding_identity");
-    }
-    if state.config.identity_auth.is_none() {
-        return error(503, "Rust Automation management is unavailable");
-    }
-    let identity = match resolve_public_http_identity(&state, &request).await {
-        Ok(identity) => identity,
-        Err((status, code)) => return state.foundation.json_error(status, code),
-    };
-    if let Some(response) = agent_run_context_mismatch_response(&request, &identity) {
-        return response;
-    }
-    let Some((actor, session_id)) = agent_core::actor_and_session(&identity) else {
-        return error(401, "Unauthorized");
-    };
-    if matches!(&identity, NativeIngressIdentity::Session(_))
-        && !crate::local_account_ingress::has_trusted_board_origin(&request)
-    {
-        return error(403, crate::local_account_ingress::BOARD_ORIGIN_ERROR);
-    }
-    let Some(authorizer) = agent_core::native_authorizer(&identity, &actor, &session_id, &state)
-    else {
-        return error(401, "Unauthorized");
-    };
-    let _permit = match state.foundation.admission.acquire().await {
-        Ok(p) => p,
-        Err(_) => {
-            return state
-                .foundation
-                .json_error(StatusCode::SERVICE_UNAVAILABLE, "request_queue_full");
-        }
-    };
+    let access = try_response!(
+        WriteActor::resolve(
+            &state,
+            &request,
+            WriteScope::BoardOrAgent,
+            "Rust Automation management is unavailable"
+        )
+        .await
+    );
+    let authorizer = try_response!(access.authorizer(&state));
+    let actor = &access.actor;
+    let _permit = try_response!(state.foundation.admit().await);
     let DatabaseState::Configured(pool) = &state.foundation.database else {
         return error(503, "Rust Automation management is unavailable");
     };
     let api_url = std::env::var("RUDDER_NATIVE_HOST_API_URL")
         .or_else(|_| std::env::var("RUDDER_API_URL"))
         .unwrap_or_else(|_| "undefined".to_owned());
-    let run_id = match &identity {
+    let run_id = match &access.identity {
         NativeIngressIdentity::AgentJwt(jwt) => Some(jwt.run_id.as_str()),
         _ => request
             .headers()
@@ -665,7 +640,7 @@ pub(super) async fn dispatch_alias(
                 kind: &actor.kind,
                 id: &actor.id,
                 run_id,
-                local_implicit: matches!(&identity, NativeIngressIdentity::LocalImplicit),
+                local_implicit: matches!(&access.identity, NativeIngressIdentity::LocalImplicit),
             },
             Command {
                 operation: endpoint.operation,
@@ -693,10 +668,6 @@ fn unavailable() -> HttpResponse {
     error(503, "Rust Automation management is unavailable")
 }
 
-fn error(status: u16, message: &str) -> HttpResponse {
-    HttpResponse::build(StatusCode::from_u16(status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR))
-        .json(json!({"error":message}))
-}
 fn failure(failure: Error) -> HttpResponse {
     match failure {
         Error::Http(status, message) => error(status, &message),

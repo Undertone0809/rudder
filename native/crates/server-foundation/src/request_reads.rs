@@ -32,10 +32,7 @@ pub(super) async fn request_reads(
 
 impl AppState {
     async fn request_read(&self, request: &HttpRequest, org_id: &str, body: &[u8]) -> HttpResponse {
-        let (pool, _, input) = match READ.prepare(self, request, org_id, body) {
-            Ok(value) => value,
-            Err(response) => return response,
-        };
+        let (pool, _, input) = try_response!(READ.prepare(self, request, org_id, body));
         match read_requests(pool, org_id, &input).await {
             Ok(response) => json_body(response),
             Err(RequestReadError::Store(StoreError::NotFound)) => {

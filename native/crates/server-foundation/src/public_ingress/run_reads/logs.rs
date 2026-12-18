@@ -18,10 +18,7 @@ pub(super) async fn read(
     workspace: bool,
     missing_entity: &'static str,
 ) -> HttpResponse {
-    let owner = match crate::run_reads::native_run_owner(identity) {
-        Ok(owner) => owner,
-        Err(response) => return response,
-    };
+    let owner = try_response!(crate::run_reads::native_run_owner(identity));
     let mut tx = match pool.begin().await {
         Ok(tx) => tx,
         Err(error) => return db_error(error),

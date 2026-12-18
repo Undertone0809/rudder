@@ -4,11 +4,12 @@
 mod host_paths;
 
 use super::*;
+use crate::agent_core::response_error;
 use crate::{MemberDirectoryNativeAuth, native_session_auth::NativeIngressIdentity};
 use actix_web::http::header::CONTENT_TYPE;
 use futures_util::StreamExt;
 use rudder_d1_persistence::agent_core::{
-    AgentCoreError, AgentCoreRequest, admit_agent, execute_agent_with_native_auth,
+    AgentCoreRequest, admit_agent, execute_agent_with_native_auth,
     execute_public_agent_create_with_native_auth, normalize_public_agent_create_input,
     normalize_public_input, parse_public_json_value,
 };
@@ -269,11 +270,7 @@ async fn execute(
     if !method_matches(&request, &endpoint) {
         return not_found();
     }
-    if state.config.forwarding_policy.identity(&request).is_err() {
-        return state
-            .foundation
-            .json_error(StatusCode::BAD_REQUEST, "invalid_forwarding_identity");
-    }
+    try_response!(state.check_forwarding(&request));
     let public_agent_create = is_agent_create_endpoint(&endpoint, &request);
     let public_agent_update =
         matches!(&endpoint, Endpoint::Detail(_)) && *request.method() == Method::PATCH;
@@ -336,13 +333,7 @@ async fn execute(
             return response_error(error);
         }
     }
-    let identity = match resolve_public_http_identity(&state, &request).await {
-        Ok(identity) => identity,
-        Err((status, code)) => return state.foundation.json_error(status, code),
-    };
-    if let Some(response) = agent_run_context_mismatch_response(&request, &identity) {
-        return response;
-    }
+    let identity = try_response!(state.checked_identity(&request).await);
     if let Some(response) = agent_cli_context_mismatch_response(&request, &identity) {
         return response;
     }
@@ -378,14 +369,7 @@ async fn execute(
         return HttpResponse::Forbidden()
             .json(json!({"error":crate::local_account_ingress::BOARD_ORIGIN_ERROR}));
     }
-    let _permit = match state.foundation.admission.acquire().await {
-        Ok(permit) => permit,
-        Err(AdmissionError::QueueFull) => {
-            return state
-                .foundation
-                .json_error(StatusCode::SERVICE_UNAVAILABLE, "request_queue_full");
-        }
-    };
+    let _permit = try_response!(state.foundation.admit().await);
     let Some((actor, session_id)) = actor_and_session(&identity) else {
         return state
             .foundation
@@ -978,25 +962,6 @@ pub(super) fn project_create_state_root(org_id: &str) -> Result<String, ()> {
     root.is_absolute()
         .then(|| root.to_string_lossy().into_owned())
         .ok_or(())
-}
-
-fn response_error(error: AgentCoreError) -> HttpResponse {
-    match error {
-        AgentCoreError::Http(status, message, details) => {
-            let mut value = json!({"error":message});
-            if let Some(details) = details {
-                value["details"] = details;
-            }
-            HttpResponse::build(
-                StatusCode::from_u16(status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR),
-            )
-            .json(value)
-        }
-        AgentCoreError::Database(error) => {
-            tracing::warn!(error=?error,"Agent authority database command failed");
-            HttpResponse::InternalServerError().json(json!({"error":"Internal server error"}))
-        }
-    }
 }
 
 #[cfg(test)]

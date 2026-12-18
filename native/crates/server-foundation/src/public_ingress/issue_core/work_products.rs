@@ -64,10 +64,7 @@ async fn write(
         }
     };
     let (identity, actor, session_id, run_id) =
-        match super::public_issue_actor(&state, &request).await {
-            Ok(actor) => actor,
-            Err(response) => return response,
-        };
+        try_response!(super::public_issue_actor(&state, &request).await);
     let Some(authorizer) = agent_core::native_authorizer(&identity, &actor, &session_id, &state)
     else {
         return HttpResponse::Unauthorized().json(json!({"error":"Unauthorized"}));

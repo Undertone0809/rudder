@@ -1,6 +1,7 @@
 //! Complete public Messenger personal-state write entrypoints. The existing
 //! Foundation writer owns transactions; Rust also owns the eight former Node
 //! workflows. Every selected native failure is terminal, never proxied.
+use super::api_error_response as error;
 use super::*;
 use crate::native_session_auth::NativeIngressIdentity;
 use futures_util::StreamExt;
@@ -66,10 +67,6 @@ fn endpoint(path: &str, method: &Method) -> Option<Endpoint> {
 }
 pub(super) fn is_reserved_path(path: &str, method: &Method) -> bool {
     endpoint(path, method).is_some()
-}
-fn error(status: u16, message: &str) -> HttpResponse {
-    HttpResponse::build(StatusCode::from_u16(status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR))
-        .json(json!({"error":message}))
 }
 #[allow(clippy::result_large_err)]
 fn decode(raw: &str) -> Result<String, HttpResponse> {

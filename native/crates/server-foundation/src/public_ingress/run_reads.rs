@@ -103,10 +103,7 @@ pub(super) async fn dispatch_alias(
     let Some(endpoint) = endpoint_for_path(request.uri().path(), request.method()) else {
         return HttpResponse::NotFound().json(json!({"error":"Run route not found"}));
     };
-    let body = match read_request::load_body(&state, &mut payload).await {
-        Ok(body) => body,
-        Err(response) => return response,
-    };
+    let body = try_response!(read_request::load_body(&state, &mut payload).await);
     if let Some(response) = malformed_public_json_response(&request, &body) {
         return response;
     }
@@ -191,7 +188,7 @@ async fn execute(
             operation,
         } => {
             let not_found = not_found_run_message(surface);
-            let (run_id, organization_id) = match resolve_run_reference(
+            let (run_id, organization_id) = try_response!(resolve_run_reference(
                 pool,
                 &state,
                 &identity,
@@ -199,11 +196,7 @@ async fn execute(
                 &reference,
                 not_found,
             )
-            .await
-            {
-                Ok(resolution) => resolution,
-                Err(response) => return response,
-            };
+            .await);
             if operation == RunOperation::Log {
                 return logs::read(
                     pool,

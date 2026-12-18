@@ -1,7 +1,7 @@
 //! Six local Calendar source/event writes over the public native listener.
 //! Existing D1 validators, policy, SQL and atomic receipts remain authoritative.
+use super::api_error_response as error;
 use super::*;
-use crate::native_session_auth::NativeIngressIdentity;
 use actix_web::http::Method;
 use rudder_d1_persistence::calendar::{CalendarError, execute_calendar_for_actor};
 use serde_json::{Value, json};
@@ -42,51 +42,22 @@ pub(super) async fn dispatch_alias(
     let Some(endpoint) = endpoint_for_path(request.uri().path(), request.method()) else {
         return error(404, "Calendar route not found");
     };
-    let body = match read_request::load_write_body(&state, &mut payload).await {
-        Ok(body) => body,
-        Err(response) => return response,
-    };
+    let body = try_response!(read_request::load_write_body(&state, &mut payload).await);
     if let Some(response) = read_request::body_or_host_rejection(&state, &request, &body) {
         return response;
     }
-    if state.config.forwarding_policy.identity(&request).is_err() {
-        return state
-            .foundation
-            .json_error(StatusCode::BAD_REQUEST, "invalid_forwarding_identity");
-    }
-    if state.config.identity_auth.is_none() {
-        return error(503, "Rust Calendar is unavailable");
-    }
-    let identity = match resolve_public_http_identity(&state, &request).await {
-        Ok(identity) => identity,
-        Err((status, code)) => return state.foundation.json_error(status, code),
-    };
-    if let Some(response) = agent_run_context_mismatch_response(&request, &identity) {
-        return response;
-    }
-    let Some((actor, session_id)) = agent_core::actor_and_session(&identity) else {
-        return error(403, "Board access required");
-    };
-    if actor.kind != "user" {
-        return error(403, "Board access required");
-    }
-    if matches!(&identity, NativeIngressIdentity::Session(_))
-        && !crate::local_account_ingress::has_trusted_board_origin(&request)
-    {
-        return error(403, crate::local_account_ingress::BOARD_ORIGIN_ERROR);
-    }
-    let Some(authorizer) = agent_core::native_authorizer(&identity, &actor, &session_id, &state)
-    else {
-        return error(401, "Unauthorized");
-    };
-    let _permit = match state.foundation.admission.acquire().await {
-        Ok(permit) => permit,
-        Err(_) => {
-            return state
-                .foundation
-                .json_error(StatusCode::SERVICE_UNAVAILABLE, "request_queue_full");
-        }
-    };
+    let access = try_response!(
+        WriteActor::resolve(
+            &state,
+            &request,
+            WriteScope::Board,
+            "Rust Calendar is unavailable"
+        )
+        .await
+    );
+    let authorizer = try_response!(access.authorizer(&state));
+    let actor = &access.actor;
+    let _permit = try_response!(state.foundation.admit().await);
     let DatabaseState::Configured(pool) = &state.foundation.database else {
         return error(503, "Rust Calendar is unavailable");
     };
@@ -137,10 +108,6 @@ pub(super) async fn dispatch_alias(
         Err(CalendarError::Http(status, message)) => error(status, &message),
         Err(CalendarError::Database(_)) => error(500, "Internal server error"),
     }
-}
-fn error(status: u16, message: &str) -> HttpResponse {
-    HttpResponse::build(StatusCode::from_u16(status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR))
-        .json(json!({"error":message}))
 }
 
 #[cfg(test)]

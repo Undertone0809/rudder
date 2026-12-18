@@ -1,5 +1,6 @@
 //! Native public Messenger read ingress. The D1 domain owns aggregation,
 //! visibility and GET effects; Node is absent for these selected read shapes.
+use super::read_request::query;
 use super::*;
 use rudder_d1_persistence::messenger_reads::{self as domain, Read};
 use serde_json::{Value, json};
@@ -44,39 +45,13 @@ pub(super) async fn dispatch(
     let Some((org, endpoint)) = endpoint(request.uri().path(), request.method()) else {
         return error(StatusCode::NOT_FOUND, "Not found");
     };
-    let body = match read_request::load_body(&state, &mut payload).await {
-        Ok(body) => body,
-        Err(response) => return response,
-    };
+    let body = try_response!(read_request::load_body(&state, &mut payload).await);
     if let Some(response) = read_request::body_or_host_rejection(&state, &request, &body) {
         return response;
     }
-    if state.config.forwarding_policy.identity(&request).is_err() {
-        return state
-            .foundation
-            .json_error(StatusCode::BAD_REQUEST, "invalid_forwarding_identity");
-    }
-    let _permit = match state.foundation.admission.acquire().await {
-        Ok(permit) => permit,
-        Err(AdmissionError::QueueFull) => {
-            return state
-                .foundation
-                .json_error(StatusCode::SERVICE_UNAVAILABLE, "request_queue_full");
-        }
-    };
-    if state.config.identity_auth.is_none() {
-        return state.foundation.json_error(
-            StatusCode::SERVICE_UNAVAILABLE,
-            "native_identity_unavailable",
-        );
-    }
-    let identity = match resolve_public_http_identity(&state, &request).await {
-        Ok(identity) => identity,
-        Err((status, reason)) => return state.foundation.json_error(status, reason),
-    };
-    if let Some(response) = agent_run_context_mismatch_response(&request, &identity) {
-        return response;
-    }
+    try_response!(state.check_forwarding(&request));
+    let _permit = try_response!(state.foundation.admit().await);
+    let identity = try_response!(state.checked_identity(&request).await);
     let Some((actor, session)) = agent_core::actor_and_session(&identity) else {
         return error(StatusCode::UNAUTHORIZED, "Unauthorized");
     };
@@ -93,10 +68,7 @@ pub(super) async fn dispatch(
             .foundation
             .json_error(StatusCode::SERVICE_UNAVAILABLE, "database_disabled");
     };
-    let org = match decode(&org) {
-        Ok(org) => org,
-        Err(response) => return response,
-    };
+    let org = try_response!(decode(&org));
     let org = match Uuid::parse_str(&org) {
         Ok(org) => org.to_string(),
         Err(_) => return error(StatusCode::NOT_FOUND, "Organization not found"),
@@ -163,19 +135,6 @@ fn decode(raw: &str) -> Result<String, HttpResponse> {
         .decode_utf8()
         .map(|s| s.into_owned())
         .map_err(|_| error(StatusCode::BAD_REQUEST, "Invalid path parameter"))
-}
-fn query(request: &HttpRequest) -> std::collections::HashMap<String, Value> {
-    let mut query = std::collections::HashMap::new();
-    for (key, value) in url::form_urlencoded::parse(request.query_string().as_bytes()) {
-        query
-            .entry(key.into_owned())
-            .and_modify(|old| match old {
-                Value::Array(values) => values.push(json!(value)),
-                old => *old = json!([old.clone(), value]),
-            })
-            .or_insert_with(|| json!(value));
-    }
-    query
 }
 /// Express Number.parseInt(value,10), followed by the existing bounded limit.
 fn parse_limit(raw: &str) -> Option<u32> {

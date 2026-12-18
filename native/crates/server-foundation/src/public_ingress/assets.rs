@@ -1,4 +1,5 @@
 //! Standalone Assets use the same native storage, auth, audit, and rows as Issues.
+use super::api_error_response as error;
 use super::*;
 use actix_multipart::Multipart;
 use actix_web::body::SizedStream;
@@ -39,10 +40,7 @@ pub(super) async fn handle(
         return error(404, "Asset not found");
     };
     let (identity, actor, session_id, run_id) =
-        match issue_core::public_issue_actor(&state, &request).await {
-            Ok(actor) => actor,
-            Err(response) => return response,
-        };
+        try_response!(issue_core::public_issue_actor(&state, &request).await);
     if !matches!(endpoint, Endpoint::Content(_))
         && matches!(&identity, NativeIngressIdentity::Session(_))
         && !crate::local_account_ingress::has_trusted_board_origin(&request)
@@ -311,10 +309,6 @@ fn too_large(logo: bool) -> HttpResponse {
 }
 fn invalid_metadata(details: Vec<serde_json::Value>) -> HttpResponse {
     HttpResponse::BadRequest().json(json!({"error":"Invalid image metadata","details":details}))
-}
-fn error(status: u16, message: &str) -> HttpResponse {
-    HttpResponse::build(StatusCode::from_u16(status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR))
-        .json(json!({"error":message}))
 }
 fn domain_error(err: IssueAttachmentError) -> HttpResponse {
     match err {
