@@ -15,11 +15,10 @@ import {
   automationTriggers,
   chatConversations,
   chatMessages,
-  goals,
   heartbeatRuns,
   issues,
   organizationSecrets,
-  projects,
+  projects
 } from "@rudderhq/db";
 import type {
   AgentRuntimeType,
@@ -28,28 +27,22 @@ import type {
   AutomationListItem,
   AutomationRunSummary,
   AutomationTrigger,
-  AutomationTriggerSecretMaterial,
   ChatAttachment,
   ChatConversation,
   ChatMessage,
-  CreateAutomation,
-  CreateAutomationTrigger,
   RunAutomation,
-  UpdateAutomation,
-  UpdateAutomationTrigger,
 } from "@rudderhq/shared";
 import { chatIssueProposalFromStructuredPayload } from "@rudderhq/shared";
 import { and, asc, desc, eq, inArray, isNotNull, isNull, lte, ne, sql } from "drizzle-orm";
 import crypto from "node:crypto";
 import { MAX_ATTACHMENT_BYTES } from "../attachment-types.js";
-import { conflict, forbidden, notFound, unauthorized, unprocessable } from "../errors.js";
+import { conflict, forbidden, notFound, unauthorized } from "../errors.js";
 import { logger } from "../middleware/logger.js";
 import { getStorageService } from "../storage/index.js";
 import type { StorageService } from "../storage/types.js";
 import { logActivity } from "./activity-log.js";
 import type { SettleAutomationChatTerminal } from "./automation-chat-terminal-bridge.js";
 import {
-  assertTimeZone,
   LIVE_HEARTBEAT_RUN_STATUSES,
   MAX_CATCH_UP_RUNS,
   nextCronTickInTimeZone,
@@ -61,7 +54,6 @@ import { chatAssistantService, ChatAssistantStreamError, userVisiblePartialBodyF
 import { chatEffortFromConfig } from "./chat-assistant.runtime-overrides.js";
 import { claimChatGeneration, hasActiveChatGeneration } from "./chat-generation-locks.js";
 import { chatService } from "./chats.js";
-import { validateCron } from "./cron.js";
 import { heartbeatService } from "./heartbeat.js";
 import { queueIssueAssignmentWakeup, type IssueAssignmentWakeupDeps } from "./issue-assignment-wakeup.js";
 import { issueService } from "./issues.js";
@@ -69,7 +61,6 @@ import { publishLiveEvent } from "./live-events.js";
 import { isPostgresError } from "./postgres-errors.js";
 import { secretService } from "./secrets.js";
 
-type Actor = { agentId?: string | null; userId?: string | null };
 type AutomationRow = typeof automations.$inferSelect;
 type ChatAssistantService = ReturnType<typeof chatAssistantService>;
 type AutomationServiceDeps = {
@@ -128,55 +119,6 @@ export function automationService(db: Db, deps: AutomationServiceDeps = {}) {
       .then((rows) => rows[0] ?? null);
   }
 
-  async function assertAutomationAccess(orgId: string, automationId: string) {
-    const automation = await getAutomationById(automationId);
-    if (!automation) throw notFound("Automation not found");
-    if (automation.orgId !== orgId) throw forbidden("Automation must belong to same organization");
-    return automation;
-  }
-
-  async function assertAssignableAgent(orgId: string, agentId: string) {
-    const agent = await db
-      .select({ id: agents.id, orgId: agents.orgId, status: agents.status })
-      .from(agents)
-      .where(eq(agents.id, agentId))
-      .then((rows) => rows[0] ?? null);
-    if (!agent) throw notFound("Assignee agent not found");
-    if (agent.orgId !== orgId) throw unprocessable("Assignee must belong to same organization");
-    if (agent.status === "pending_approval") throw conflict("Cannot assign automations to pending approval agents");
-    if (agent.status === "terminated") throw conflict("Cannot assign automations to terminated agents");
-  }
-
-  async function assertProject(orgId: string, projectId: string) {
-    const project = await db
-      .select({ id: projects.id, orgId: projects.orgId })
-      .from(projects)
-      .where(eq(projects.id, projectId))
-      .then((rows) => rows[0] ?? null);
-    if (!project) throw notFound("Project not found");
-    if (project.orgId !== orgId) throw unprocessable("Project must belong to same organization");
-  }
-
-  async function assertGoal(orgId: string, goalId: string) {
-    const goal = await db
-      .select({ id: goals.id, orgId: goals.orgId })
-      .from(goals)
-      .where(eq(goals.id, goalId))
-      .then((rows) => rows[0] ?? null);
-    if (!goal) throw notFound("Goal not found");
-    if (goal.orgId !== orgId) throw unprocessable("Goal must belong to same organization");
-  }
-
-  async function assertParentIssue(orgId: string, issueId: string) {
-    const parentIssue = await db
-      .select({ id: issues.id, orgId: issues.orgId })
-      .from(issues)
-      .where(eq(issues.id, issueId))
-      .then((rows) => rows[0] ?? null);
-    if (!parentIssue) throw notFound("Parent issue not found");
-    if (parentIssue.orgId !== orgId) throw unprocessable("Parent issue must belong to same organization");
-  }
-
   async function notifyAutomationIssueCreated(input: {
     automation: AutomationRow;
     run: typeof automationRuns.$inferSelect;
@@ -213,48 +155,6 @@ export function automationService(db: Db, deps: AutomationServiceDeps = {}) {
         "failed to publish automation issue-created notification",
       );
     }
-  }
-
-  function assertChatOutputDestination(input: {
-    outputMode: string;
-    chatConversationId: string | null | undefined;
-    existingChatConversationId?: string | null;
-    isCreate?: boolean;
-  }) {
-    if (input.outputMode !== "chat_output" || !input.chatConversationId) return;
-    if (!input.isCreate && input.chatConversationId === input.existingChatConversationId) {
-      return;
-    }
-    throw unprocessable("Chat output creates an automation-owned conversation; existing chats cannot be selected");
-  }
-
-  function normalizeCreateNotification(input: CreateAutomation, actor: Actor) {
-    const enabled = input.outputMode === "track_issue" && input.notifyOnIssueCreated && Boolean(actor.userId);
-    return {
-      enabled,
-      userId: enabled ? actor.userId! : null,
-    };
-  }
-
-  function normalizeUpdateNotification(input: {
-    existing: AutomationRow;
-    patch: UpdateAutomation;
-    actor: Actor;
-    nextOutputMode: string;
-  }) {
-    if (input.nextOutputMode !== "track_issue") {
-      return { enabled: false, userId: null };
-    }
-    const enabled = input.patch.notifyOnIssueCreated ?? input.existing.notifyOnIssueCreated;
-    if (!enabled) {
-      return { enabled: false, userId: null };
-    }
-    if (input.patch.notifyOnIssueCreated === true) {
-      const userId = input.actor.userId ?? input.existing.notifyOnIssueCreatedUserId;
-      return { enabled: Boolean(userId), userId: userId ?? null };
-    }
-    const userId = input.existing.notifyOnIssueCreatedUserId;
-    return { enabled: Boolean(userId), userId: userId ?? null };
   }
 
   async function resolveAutomationRunChatConversationId(input: {
@@ -1244,25 +1144,6 @@ export function automationService(db: Db, deps: AutomationServiceDeps = {}) {
     return message;
   }
 
-  async function createWebhookSecret(
-    orgId: string,
-    automationId: string,
-    actor: Actor,
-  ) {
-    const secretValue = crypto.randomBytes(24).toString("hex");
-    const secret = await secretsSvc.create(
-      orgId,
-      {
-        name: `automation-${automationId}-${crypto.randomBytes(6).toString("hex")}`,
-        provider: "local_encrypted",
-        value: secretValue,
-        description: `Webhook auth for automation ${automationId}`,
-      },
-      actor,
-    );
-    return { secret, secretValue };
-  }
-
   async function resolveTriggerSecret(trigger: typeof automationTriggers.$inferSelect, orgId: string) {
     if (!trigger.secretId) throw notFound("Automation trigger secret not found");
     const secret = await db
@@ -1689,265 +1570,6 @@ export function automationService(db: Db, deps: AutomationServiceDeps = {}) {
         triggers: triggers as AutomationTrigger[],
         recentRuns,
         activeIssue,
-      };
-    },
-
-    create: async (orgId: string, input: CreateAutomation, actor: Actor): Promise<Automation> => {
-      if (input.projectId) await assertProject(orgId, input.projectId);
-      await assertAssignableAgent(orgId, input.assigneeAgentId);
-      if (input.goalId) await assertGoal(orgId, input.goalId);
-      if (input.parentIssueId) await assertParentIssue(orgId, input.parentIssueId);
-      assertChatOutputDestination({
-        outputMode: input.outputMode,
-        chatConversationId: input.chatConversationId,
-        isCreate: true,
-      });
-      const notification = normalizeCreateNotification(input, actor);
-      const [created] = await db
-        .insert(automations)
-        .values({
-          orgId,
-          projectId: input.projectId ?? null,
-          goalId: input.goalId ?? null,
-          parentIssueId: input.parentIssueId ?? null,
-          title: input.title,
-          description: input.description ?? null,
-          assigneeAgentId: input.assigneeAgentId,
-          assigneeAgentRuntimeOverrides: input.assigneeAgentRuntimeOverrides ?? null,
-          outputMode: input.outputMode,
-          chatConversationId: null,
-          notifyOnIssueCreated: notification.enabled,
-          notifyOnIssueCreatedUserId: notification.userId,
-          priority: input.priority,
-          status: input.status,
-          concurrencyPolicy: input.concurrencyPolicy,
-          catchUpPolicy: input.catchUpPolicy,
-          createdByAgentId: actor.agentId ?? null,
-          createdByUserId: actor.userId ?? null,
-          updatedByAgentId: actor.agentId ?? null,
-          updatedByUserId: actor.userId ?? null,
-        })
-        .returning();
-      return toAutomation(created);
-    },
-
-    update: async (id: string, patch: UpdateAutomation, actor: Actor): Promise<Automation | null> => {
-      const existing = await getAutomationById(id);
-      if (!existing) return null;
-      const nextProjectId = patch.projectId === undefined ? existing.projectId : patch.projectId;
-      const assigneeChanged = patch.assigneeAgentId !== undefined && patch.assigneeAgentId !== existing.assigneeAgentId;
-      const nextAssigneeAgentId = patch.assigneeAgentId ?? existing.assigneeAgentId;
-      const nextAssigneeAgentRuntimeOverrides = assigneeChanged
-        ? patch.assigneeAgentRuntimeOverrides ?? null
-        : patch.assigneeAgentRuntimeOverrides === undefined
-          ? existing.assigneeAgentRuntimeOverrides ?? null
-          : patch.assigneeAgentRuntimeOverrides;
-      const nextOutputMode = patch.outputMode ?? existing.outputMode;
-      const requestedChatConversationId = patch.chatConversationId === undefined ? existing.chatConversationId : patch.chatConversationId;
-      if (nextProjectId) await assertProject(existing.orgId, nextProjectId);
-      if (patch.assigneeAgentId) await assertAssignableAgent(existing.orgId, nextAssigneeAgentId);
-      if (patch.goalId) await assertGoal(existing.orgId, patch.goalId);
-      if (patch.parentIssueId) await assertParentIssue(existing.orgId, patch.parentIssueId);
-      assertChatOutputDestination({
-        outputMode: nextOutputMode,
-        chatConversationId: requestedChatConversationId,
-        existingChatConversationId: existing.chatConversationId,
-      });
-      const nextChatConversationId = null;
-      const notification = normalizeUpdateNotification({
-        existing,
-        patch,
-        actor,
-        nextOutputMode,
-      });
-      const [updated] = await db
-        .update(automations)
-        .set({
-          projectId: nextProjectId,
-          goalId: patch.goalId === undefined ? existing.goalId : patch.goalId,
-          parentIssueId: patch.parentIssueId === undefined ? existing.parentIssueId : patch.parentIssueId,
-          title: patch.title ?? existing.title,
-          description: patch.description === undefined ? existing.description : patch.description,
-          assigneeAgentId: nextAssigneeAgentId,
-          assigneeAgentRuntimeOverrides: nextAssigneeAgentRuntimeOverrides,
-          outputMode: nextOutputMode,
-          chatConversationId: nextChatConversationId,
-          notifyOnIssueCreated: notification.enabled,
-          notifyOnIssueCreatedUserId: notification.userId,
-          priority: patch.priority ?? existing.priority,
-          status: patch.status ?? existing.status,
-          concurrencyPolicy: patch.concurrencyPolicy ?? existing.concurrencyPolicy,
-          catchUpPolicy: patch.catchUpPolicy ?? existing.catchUpPolicy,
-          updatedByAgentId: actor.agentId ?? null,
-          updatedByUserId: actor.userId ?? null,
-          updatedAt: new Date(),
-        })
-        .where(eq(automations.id, id))
-        .returning();
-      return updated ? toAutomation(updated) : null;
-    },
-
-    delete: async (id: string): Promise<Automation | null> => {
-      const existing = await getAutomationById(id);
-      if (!existing) return null;
-
-      const secretRows = await db
-        .select({ secretId: automationTriggers.secretId })
-        .from(automationTriggers)
-        .where(and(eq(automationTriggers.automationId, id), isNotNull(automationTriggers.secretId)));
-      const secretIds = [...new Set(secretRows.map((row) => row.secretId).filter((secretId): secretId is string => Boolean(secretId)))];
-
-      await db.transaction(async (tx) => {
-        if (secretIds.length > 0) {
-          await tx.delete(organizationSecrets).where(inArray(organizationSecrets.id, secretIds));
-        }
-        await tx.delete(automations).where(eq(automations.id, id));
-      });
-
-      return toAutomation(existing);
-    },
-
-    createTrigger: async (
-      automationId: string,
-      input: CreateAutomationTrigger,
-      actor: Actor,
-    ): Promise<{ trigger: AutomationTrigger; secretMaterial: AutomationTriggerSecretMaterial | null }> => {
-      const automation = await getAutomationById(automationId);
-      if (!automation) throw notFound("Automation not found");
-
-      let secretMaterial: AutomationTriggerSecretMaterial | null = null;
-      let secretId: string | null = null;
-      let publicId: string | null = null;
-      let nextRunAt: Date | null = null;
-
-      if (input.kind === "schedule") {
-        const timeZone = input.timezone || "UTC";
-        assertTimeZone(timeZone);
-        const error = validateCron(input.cronExpression);
-        if (error) throw unprocessable(error);
-        nextRunAt = nextCronTickInTimeZone(input.cronExpression, timeZone, new Date());
-      }
-
-      if (input.kind === "webhook") {
-        publicId = crypto.randomBytes(12).toString("hex");
-        const created = await createWebhookSecret(automation.orgId, automation.id, actor);
-        secretId = created.secret.id;
-        secretMaterial = {
-          webhookUrl: `${process.env.RUDDER_API_URL}/api/automation-triggers/public/${publicId}/fire`,
-          webhookSecret: created.secretValue,
-        };
-      }
-
-      const [trigger] = await db
-        .insert(automationTriggers)
-        .values({
-          orgId: automation.orgId,
-          automationId: automation.id,
-          kind: input.kind,
-          label: input.label ?? null,
-          enabled: input.enabled ?? true,
-          cronExpression: input.kind === "schedule" ? input.cronExpression : null,
-          timezone: input.kind === "schedule" ? (input.timezone || "UTC") : null,
-          nextRunAt,
-          publicId,
-          secretId,
-          signingMode: input.kind === "webhook" ? input.signingMode : null,
-          replayWindowSec: input.kind === "webhook" ? input.replayWindowSec : null,
-          lastRotatedAt: input.kind === "webhook" ? new Date() : null,
-          createdByAgentId: actor.agentId ?? null,
-          createdByUserId: actor.userId ?? null,
-          updatedByAgentId: actor.agentId ?? null,
-          updatedByUserId: actor.userId ?? null,
-        })
-        .returning();
-
-      return {
-        trigger: trigger as AutomationTrigger,
-        secretMaterial,
-      };
-    },
-
-    updateTrigger: async (id: string, patch: UpdateAutomationTrigger, actor: Actor): Promise<AutomationTrigger | null> => {
-      const existing = await getTriggerById(id);
-      if (!existing) return null;
-
-      let nextRunAt = existing.nextRunAt;
-      let cronExpression = existing.cronExpression;
-      let timezone = existing.timezone;
-
-      if (existing.kind === "schedule") {
-        if (patch.cronExpression !== undefined) {
-          if (patch.cronExpression == null) throw unprocessable("Scheduled triggers require cronExpression");
-          const error = validateCron(patch.cronExpression);
-          if (error) throw unprocessable(error);
-          cronExpression = patch.cronExpression;
-        }
-        if (patch.timezone !== undefined) {
-          if (patch.timezone == null) throw unprocessable("Scheduled triggers require timezone");
-          assertTimeZone(patch.timezone);
-          timezone = patch.timezone;
-        }
-        if (cronExpression && timezone) {
-          nextRunAt = nextCronTickInTimeZone(cronExpression, timezone, new Date());
-        }
-      }
-
-      const [updated] = await db
-        .update(automationTriggers)
-        .set({
-          label: patch.label === undefined ? existing.label : patch.label,
-          enabled: patch.enabled ?? existing.enabled,
-          cronExpression,
-          timezone,
-          nextRunAt,
-          signingMode: patch.signingMode === undefined ? existing.signingMode : patch.signingMode,
-          replayWindowSec: patch.replayWindowSec === undefined ? existing.replayWindowSec : patch.replayWindowSec,
-          updatedByAgentId: actor.agentId ?? null,
-          updatedByUserId: actor.userId ?? null,
-          updatedAt: new Date(),
-        })
-        .where(eq(automationTriggers.id, id))
-        .returning();
-
-      return (updated as AutomationTrigger | undefined) ?? null;
-    },
-
-    deleteTrigger: async (id: string): Promise<boolean> => {
-      const existing = await getTriggerById(id);
-      if (!existing) return false;
-      await db.delete(automationTriggers).where(eq(automationTriggers.id, id));
-      return true;
-    },
-
-    rotateTriggerSecret: async (
-      id: string,
-      actor: Actor,
-    ): Promise<{ trigger: AutomationTrigger; secretMaterial: AutomationTriggerSecretMaterial }> => {
-      const existing = await getTriggerById(id);
-      if (!existing) throw notFound("Automation trigger not found");
-      if (existing.kind !== "webhook" || !existing.publicId || !existing.secretId) {
-        throw unprocessable("Only webhook triggers can rotate secrets");
-      }
-
-      const secretValue = crypto.randomBytes(24).toString("hex");
-      await secretsSvc.rotate(existing.secretId, { value: secretValue }, actor);
-      const [updated] = await db
-        .update(automationTriggers)
-        .set({
-          lastRotatedAt: new Date(),
-          updatedByAgentId: actor.agentId ?? null,
-          updatedByUserId: actor.userId ?? null,
-          updatedAt: new Date(),
-        })
-        .where(eq(automationTriggers.id, id))
-        .returning();
-
-      return {
-        trigger: updated as AutomationTrigger,
-        secretMaterial: {
-          webhookUrl: `${process.env.RUDDER_API_URL}/api/automation-triggers/public/${existing.publicId}/fire`,
-          webhookSecret: secretValue,
-        },
       };
     },
 

@@ -44,9 +44,9 @@ const issueSvc = {
 const automationSvc = {
   list: vi.fn(),
   getDetail: vi.fn(),
-  create: vi.fn(),
-  createTrigger: vi.fn(),
 };
+const automationCreateFromHost = vi.fn();
+const ensureAutomationCreate = vi.fn();
 
 const organizationSkillSvc = {
   list: vi.fn(),
@@ -210,52 +210,12 @@ describe("organization portability", () => {
       const rows = await automationSvc.list();
       return rows.find((row: { id: string }) => row.id === id) ?? null;
     });
-    automationSvc.create.mockImplementation(async (_companyId: string, input: Record<string, unknown>) => ({
-      id: "automation-created",
-      orgId: "organization-1",
-      projectId: input.projectId,
-      goalId: null,
-      parentIssueId: null,
-      title: input.title,
-      description: input.description ?? null,
-      assigneeAgentId: input.assigneeAgentId,
-      priority: input.priority ?? "medium",
-      status: input.status ?? "active",
-      concurrencyPolicy: input.concurrencyPolicy ?? "coalesce_if_active",
-      catchUpPolicy: input.catchUpPolicy ?? "skip_missed",
-      createdByAgentId: null,
-      createdByUserId: null,
-      updatedByAgentId: null,
-      updatedByUserId: null,
-      lastTriggeredAt: null,
-      lastEnqueuedAt: null,
-      createdAt: new Date(),
-      updatedAt: new Date(),
-    }));
-    automationSvc.createTrigger.mockImplementation(async (_automationId: string, input: Record<string, unknown>) => ({
-      id: "trigger-created",
-      orgId: "organization-1",
-      automationId: "automation-created",
-      kind: input.kind,
-      label: input.label ?? null,
-      enabled: input.enabled ?? true,
-      cronExpression: input.kind === "schedule" ? input.cronExpression ?? null : null,
-      timezone: input.kind === "schedule" ? input.timezone ?? null : null,
-      nextRunAt: null,
-      lastFiredAt: null,
-      publicId: null,
-      secretId: null,
-      signingMode: input.kind === "webhook" ? input.signingMode ?? "bearer" : null,
-      replayWindowSec: input.kind === "webhook" ? input.replayWindowSec ?? 300 : null,
-      lastRotatedAt: null,
-      lastResult: null,
-      createdByAgentId: null,
-      createdByUserId: null,
-      updatedByAgentId: null,
-      updatedByUserId: null,
-      createdAt: new Date(),
-      updatedAt: new Date(),
-    }));
+    ensureAutomationCreate.mockResolvedValue(undefined);
+    automationCreateFromHost.mockResolvedValue({
+      status: 201,
+      contentType: "application/json",
+      body: Buffer.from(JSON.stringify({ automation: { id: "automation-created" }, triggers: [] })),
+    });
     const organizationSkills = [
       {
         id: "skill-1",
@@ -1367,7 +1327,9 @@ describe("organization portability", () => {
   });
 
   it("imports recurring task packages as automations instead of one-time issues", async () => {
-    const portability = organizationPortabilityService({} as any);
+    const portability = organizationPortabilityService({} as any, undefined, {
+      rustFoundationBridge: { automationCreateFromHost, ensureAutomationCreate } as any,
+    });
 
     companySvc.create.mockResolvedValue({
       id: "organization-imported",
@@ -1455,40 +1417,38 @@ describe("organization portability", () => {
       }),
     ]);
 
-    await portability.importBundle({
+    const importRequest = {
       source: { type: "inline", rootPath: "rudder-demo", files },
       include: { organization: true, agents: true, projects: true, issues: true, skills: false },
       target: { mode: "new_organization", newOrganizationName: "Imported Rudder" },
       agents: "all",
       collisionStrategy: "rename",
-    }, "user-1");
+    } as const;
+    ensureAutomationCreate.mockRejectedValueOnce(new Error("older Foundation"));
+    await expect(portability.importBundle(importRequest, "user-1")).rejects.toMatchObject({ status: 503 });
+    expect(companySvc.create).not.toHaveBeenCalled();
+    expect(automationCreateFromHost).not.toHaveBeenCalled();
+    await portability.importBundle(importRequest, "user-1");
 
-    expect(automationSvc.create).toHaveBeenCalledWith("organization-imported", expect.objectContaining({
-      projectId: "project-created",
-      title: "Monday Review",
-      assigneeAgentId: "agent-created",
-      priority: "high",
-      status: "paused",
-      concurrencyPolicy: "always_enqueue",
-      catchUpPolicy: "enqueue_missed_with_cap",
-    }), expect.any(Object));
-    expect(automationSvc.createTrigger).toHaveBeenCalledTimes(2);
-    expect(automationSvc.createTrigger).toHaveBeenCalledWith("automation-created", expect.objectContaining({
-      kind: "schedule",
-      cronExpression: "0 9 * * 1",
-      timezone: "America/Chicago",
-    }), expect.any(Object));
-    expect(automationSvc.createTrigger).toHaveBeenCalledWith("automation-created", expect.objectContaining({
-      kind: "webhook",
-      enabled: false,
-      signingMode: "hmac_sha256",
-      replayWindowSec: 120,
-    }), expect.any(Object));
+    expect(automationCreateFromHost).toHaveBeenCalledExactlyOnceWith({
+      organizationId: "organization-imported",
+      origin: { kind: "import", userId: "user-1" },
+      definition: expect.objectContaining({
+        projectId: "project-created", title: "Monday Review", assigneeAgentId: "agent-created",
+        priority: "high", status: "paused", concurrencyPolicy: "always_enqueue", catchUpPolicy: "enqueue_missed_with_cap",
+      }),
+      triggers: [
+        expect.objectContaining({ kind: "schedule", cronExpression: "0 9 * * 1", timezone: "America/Chicago" }),
+        expect.objectContaining({ kind: "webhook", enabled: false, signingMode: "hmac_sha256", replayWindowSec: 120 }),
+      ],
+    });
     expect(issueSvc.create).not.toHaveBeenCalled();
   });
 
   it("migrates legacy schedule.recurrence imports into automation triggers", async () => {
-    const portability = organizationPortabilityService({} as any);
+    const portability = organizationPortabilityService({} as any, undefined, {
+      rustFoundationBridge: { automationCreateFromHost, ensureAutomationCreate } as any,
+    });
 
     companySvc.create.mockResolvedValue({
       id: "organization-imported",
@@ -1553,11 +1513,16 @@ describe("organization portability", () => {
       collisionStrategy: "rename",
     }, "user-1");
 
-    expect(automationSvc.createTrigger).toHaveBeenCalledWith("automation-created", expect.objectContaining({
-      kind: "schedule",
-      cronExpression: "0 9 * * 1",
-      timezone: "America/Chicago",
-    }), expect.any(Object));
+    expect(automationCreateFromHost).toHaveBeenCalledWith({
+      organizationId: "organization-imported",
+      origin: { kind: "import", userId: "user-1" },
+      definition: expect.objectContaining({ outputMode: "track_issue" }),
+      triggers: [expect.objectContaining({
+        kind: "schedule",
+        cronExpression: "0 9 * * 1",
+        timezone: "America/Chicago",
+      })],
+    });
     expect(issueSvc.create).not.toHaveBeenCalled();
   });
 
