@@ -409,6 +409,7 @@ export function createRustFoundationBridge(options: RustFoundationBridgeOptions)
   const requiresStartup = true;
   let child: RustFoundationChild | null = null;
   let baseUrl: string | null = null;
+  let privateMutationAuthorities: readonly string[] = [];
   let publicIngressBaseUrl: string | null = null;
   let lifecycleState: BridgeLifecycleState = "idle";
   let lifecycleTail: Promise<void> = Promise.resolve();
@@ -516,6 +517,7 @@ export function createRustFoundationBridge(options: RustFoundationBridgeOptions)
         throw new RustFoundationBridgeError("startup_failed", "Rust Browser liveness authority was not confirmed");
       }
       if (!options.publicIngress) assertAutomationWriteAuthorities(receipt.privateMutationAuthorities);
+      privateMutationAuthorities = receipt.privateMutationAuthorities;
       baseUrl = `http://${boundAddr}`;
       if (options.publicIngress) {
         const publicAddr = receipt.publicIngress?.boundAddr;
@@ -748,7 +750,7 @@ export function createRustFoundationBridge(options: RustFoundationBridgeOptions)
     nativeChatTranscript: bindOrganizationRequest(requestNativeChatTranscript),
     nativeChatMessages: bindOrganizationRequest(requestNativeChatMessages),
     automationRead: bindOrganizationRequest(requestAutomationRead),
-    ...createAutomationWriteBridge({ ensureStarted, getBaseUrl: () => baseUrl, actorEnvelopeKey }),
+    ...createAutomationWriteBridge({ ensureStarted, getBaseUrl: () => baseUrl, getAuthorities: () => privateMutationAuthorities, actorEnvelopeKey }),
     activityLinkRead: bindOrganizationRequest(requestActivityLinkRead),
     issueMetadataRead: bindOrganizationRequest(requestIssueMetadataRead),
     organizationCatalogRead: bindOrganizationRequest(requestOrganizationCatalogRead),
