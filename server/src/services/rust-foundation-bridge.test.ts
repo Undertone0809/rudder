@@ -945,6 +945,29 @@ describe("rust foundation bridge lifecycle", () => {
     await waitForProcessExit(await fixture.readPid());
   });
 
+  it("rejects a listener that did not take ownership of the configured Issue schedule", async () => {
+    const fixture = await createFixture("public-ready");
+    const bridge = createBridge(fixture, { publicIngress: {
+      listenAddr: "127.0.0.1:0", nodeUpstream: "http://127.0.0.1:3101",
+      authorizationKey: "0123456789abcdef0123456789abcdef",
+      issueScheduleIntervalMs: 30_000,
+      identityAuth: {
+        assertionKey: "0123456789abcdef0123456789abcdef",
+        agentJwtSecret: "fixture-agent-jwt-secret",
+        agentJwtIssuer: "fixture-issuer",
+        agentJwtAudience: "fixture-audience",
+        localImplicitEnabled: true,
+      },
+    } });
+    await expect(bridge.start()).rejects.toMatchObject({
+      code: "startup_failed",
+      message: "Rust Issue scheduler ownership was not confirmed",
+    });
+    expect((await fixture.readEnv()).RUDDER_NATIVE_ISSUE_SCHEDULE_INTERVAL_MS).toBe("30000");
+    expect(bridge.publicIngressBaseUrl).toBeNull();
+    await waitForProcessExit(await fixture.readPid());
+  });
+
   it("rejects a missing, unexpected or wrong public listener instead of accepting private readiness", async () => {
     for (const [mode, listenAddr] of [["ready", "127.0.0.1:0"], ["public-ready", "127.0.0.1:1"]] as const) {
       const fixture = await createFixture(mode);

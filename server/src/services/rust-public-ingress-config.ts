@@ -164,6 +164,7 @@ export type RustPublicIngressOptions = {
   nodeUpstream: string;
   authorizationKey: string;
   runtimeReadinessId?: string;
+  issueScheduleIntervalMs?: number;
   /** Runtime mode used by Rust-owned Agent capability projection. */
   deploymentMode?: "local_trusted" | "authenticated";
   /** Effective Express private-host gate, copied to direct Rust public handlers. */
@@ -189,6 +190,7 @@ export type RustPublicIngressReceipt = {
   approvalLifecycleWrites?: unknown;
   localAccountLifecycle?: { authority?: unknown; protocolVersion?: unknown; routes?: unknown };
   organizationMutationOutbox?: unknown;
+  issueScheduleIntervalMs?: unknown;
 };
 
 export function verifiedPublicIngressAddress(
@@ -222,6 +224,9 @@ export function verifiedPublicIngressAddress(
 
   if (options.identityAuth && receipt.approvalLifecycleWrites !== true) {
     throw new RustFoundationBridgeError("startup_failed", "Rust public Approval lifecycle authority was not confirmed");
+  }
+  if (options.issueScheduleIntervalMs !== receipt.issueScheduleIntervalMs) {
+    throw new RustFoundationBridgeError("startup_failed", "Rust Issue scheduler ownership was not confirmed");
   }
   if (options.identityAuth && receipt.organizationMutationOutbox !== true) {
     throw new RustFoundationBridgeError("startup_failed", "Rust organization mutation outbox authority was not confirmed");
@@ -420,6 +425,9 @@ export function createFoundationChildEnvironment(input: {
       : {}),
     ...(input.publicIngress ? {
       RUDDER_NATIVE_PUBLIC_LISTEN: input.publicIngress.listenAddr,
+      ...(input.publicIngress.issueScheduleIntervalMs !== undefined
+        ? { RUDDER_NATIVE_ISSUE_SCHEDULE_INTERVAL_MS: String(input.publicIngress.issueScheduleIntervalMs) }
+        : {}),
       RUDDER_NATIVE_NODE_UPSTREAM: input.publicIngress.nodeUpstream,
       RUDDER_NATIVE_INGRESS_AUTH_KEY: input.publicIngress.authorizationKey,
       ...(input.publicIngress.runtimeReadinessId

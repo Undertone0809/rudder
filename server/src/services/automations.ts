@@ -33,7 +33,7 @@ import type {
   RunAutomation,
 } from "@rudderhq/shared";
 import { chatIssueProposalFromStructuredPayload } from "@rudderhq/shared";
-import { and, asc, desc, eq, inArray, isNotNull, isNull, lte, ne, sql } from "drizzle-orm";
+import { and, asc, desc, eq, inArray, isNull, lte, ne, sql } from "drizzle-orm";
 import crypto from "node:crypto";
 import { MAX_ATTACHMENT_BYTES } from "../attachment-types.js";
 import { conflict, forbidden, notFound, unauthorized } from "../errors.js";
@@ -67,6 +67,7 @@ type AutomationServiceDeps = {
   chatAssistant?: Pick<ChatAssistantService, "enrichConversation" | "streamChatAssistantReply">;
   storage?: StorageService;
   autoStartChatOutputRuns?: boolean;
+  nativeIssueScheduler?: boolean;
 };
 
 const CHAT_OUTPUT_STALE_RUN_MS = 30 * 60 * 1000;
@@ -1747,9 +1748,10 @@ export function automationService(db: Db, deps: AutomationServiceDeps = {}) {
         .where(
           and(
             eq(automationTriggers.kind, "schedule"),
+            eq(automations.orgId, automationTriggers.orgId),
+            deps.nativeIssueScheduler ? eq(automations.outputMode, "chat_output") : undefined,
             eq(automationTriggers.enabled, true),
             eq(automations.status, "active"),
-            isNotNull(automationTriggers.nextRunAt),
             lte(automationTriggers.nextRunAt, now),
           ),
         )
@@ -1759,34 +1761,31 @@ export function automationService(db: Db, deps: AutomationServiceDeps = {}) {
       for (const row of due) {
         if (!row.trigger.nextRunAt || !row.trigger.cronExpression || !row.trigger.timezone) continue;
 
-        let runCount = 1;
-        let claimedNextRunAt = nextCronTickInTimeZone(row.trigger.cronExpression, row.trigger.timezone, now);
+        const catchUp = row.automation.catchUpPolicy === "enqueue_missed_with_cap";
+        let nextRunAt: Date | null = catchUp ? row.trigger.nextRunAt : now;
+        let runCount = 0;
+        do {
+          runCount++;
+          nextRunAt = nextCronTickInTimeZone(row.trigger.cronExpression, row.trigger.timezone, nextRunAt);
+        } while (catchUp && nextRunAt && nextRunAt <= now && runCount < MAX_CATCH_UP_RUNS);
 
-        if (row.automation.catchUpPolicy === "enqueue_missed_with_cap") {
-          let cursor: Date | null = row.trigger.nextRunAt;
-          runCount = 0;
-          while (cursor && cursor <= now && runCount < MAX_CATCH_UP_RUNS) {
-            runCount += 1;
-            claimedNextRunAt = nextCronTickInTimeZone(row.trigger.cronExpression, row.trigger.timezone, cursor);
-            cursor = claimedNextRunAt;
-          }
-        }
-
-        const claimed = await db
+        const [claimed] = await db
           .update(automationTriggers)
-          .set({
-            nextRunAt: claimedNextRunAt,
-            updatedAt: new Date(),
-          })
+          .set({ nextRunAt, updatedAt: new Date() })
           .where(
             and(
               eq(automationTriggers.id, row.trigger.id),
+              eq(automationTriggers.orgId, row.automation.orgId),
+              eq(automationTriggers.automationId, row.automation.id),
+              eq(automationTriggers.kind, "schedule"),
+              sql`exists (select 1 from automations a
+                where a.id = ${row.automation.id} and a.org_id = ${row.automation.orgId}
+                and a.status = 'active' and a.output_mode = ${row.automation.outputMode})`,
               eq(automationTriggers.enabled, true),
               eq(automationTriggers.nextRunAt, row.trigger.nextRunAt),
             ),
           )
-          .returning({ id: automationTriggers.id })
-          .then((rows) => rows[0] ?? null);
+          .returning({ id: automationTriggers.id });
         if (!claimed) continue;
 
         for (let i = 0; i < runCount; i += 1) {

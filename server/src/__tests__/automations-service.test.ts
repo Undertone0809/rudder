@@ -337,6 +337,27 @@ describe("automation service live-execution coalescing", () => {
     };
   }
 
+  it("leaves Issue schedules due for Rust while continuing Chat and off-mode dispatch", async () => {
+    const { orgId, agentId, automation, svc, wakeups } = await seedFixture();
+    const chat = await seedAutomation({
+      orgId, assigneeAgentId: agentId, title: "Scheduled chat", outputMode: "chat_output", status: "active",
+    });
+    const now = new Date("2026-02-03T04:05:00Z");
+    await db.insert(automationTriggers).values([automation, chat].map(({ id }) => ({
+      orgId, automationId: id, kind: "schedule", enabled: true,
+      cronExpression: "* * * * *", timezone: "UTC", nextRunAt: now,
+    })));
+    const split = automationService(db, { nativeIssueScheduler: true, autoStartChatOutputRuns: false });
+    expect(await split.tickScheduledTriggers(now)).toEqual({ triggered: 1 });
+    const [run] = await db.select().from(automationRuns);
+    expect(run).toMatchObject({ automationId: chat.id, source: "schedule", status: "running" });
+    expect(await split.tickScheduledTriggers(now)).toEqual({ triggered: 0 });
+    expect(await svc.tickScheduledTriggers(now)).toEqual({ triggered: 1 });
+    expect(wakeups).toHaveLength(1);
+    expect(await db.select().from(automationRuns).where(eq(automationRuns.automationId, automation.id)))
+      .toMatchObject([{ source: "schedule", status: "issue_created" }]);
+  });
+
   it("creates a fresh execution issue when the previous automation issue is open but idle", async () => {
     const { orgId, issueSvc, automation, svc } = await seedFixture();
     const previousRunId = randomUUID();

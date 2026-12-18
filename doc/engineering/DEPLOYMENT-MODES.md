@@ -197,3 +197,18 @@ This prevents lockout when a user migrates from long-running local trusted usage
 - implementation plan: `doc/plans/deployment-auth-mode-consolidation.md`
 - Historical V1 baseline: `doc/archive/SPEC-implementation.md`
 - operator workflows: `doc/engineering/DEVELOPING.md` and `doc/engineering/CLI.md`
+
+### Scheduled Automation ownership
+
+When the heartbeat scheduler is enabled with Rust public ingress, Foundation
+claims due `track_issue` triggers. It waits one configured heartbeat interval
+before its first pass. The launcher verifies the interval in the startup
+receipt. A mismatched Foundation fails startup before Node yields ownership.
+The run, Issue, wake request, audit and next occurrence commit together.
+Database or schedule errors leave that trigger due without blocking later
+triggers in the same pass. A rejected Issue records a failed run and advances
+the schedule.
+
+Node continues to dispatch scheduled `chat_output` runs, manual requests and
+webhooks. With public ingress explicitly off, Node schedules both output modes.
+Disabling the heartbeat scheduler suppresses both timers.
