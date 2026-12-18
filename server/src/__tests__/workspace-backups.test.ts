@@ -105,8 +105,15 @@ async function readDownloadContent(download: {
 }
 
 async function unzipArchive(archivePath: string, outputDir: string): Promise<void> {
+  await fs.mkdir(outputDir, { recursive: true });
+  // Windows includes a ZIP-capable BSD tar. Git for Windows may put GNU tar on PATH.
+  const windows = process.platform === "win32";
+  const executable = windows
+    ? path.join(process.env.SystemRoot ?? "C:\\Windows", "System32", "tar.exe")
+    : "unzip";
+  const args = windows ? ["-xf", archivePath, "-C", outputDir] : ["-q", archivePath, "-d", outputDir];
   await new Promise<void>((resolve, reject) => {
-    execFile("unzip", ["-q", archivePath, "-d", outputDir], (error) => {
+    execFile(executable, args, (error) => {
       if (error) reject(error);
       else resolve();
     });

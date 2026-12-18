@@ -1,10 +1,9 @@
-import { resolveRudderNativeTarget, type DeploymentMode } from "@rudderhq/shared";
+import type { DeploymentMode } from "@rudderhq/shared";
 import type { Request } from "express";
 import { spawn, type ChildProcessByStdio } from "node:child_process";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
-import { accessSync, existsSync, constants as fsConstants, statSync } from "node:fs";
 import { homedir } from "node:os";
-import { basename, dirname, join, resolve } from "node:path";
+import { dirname, resolve } from "node:path";
 import { createInterface } from "node:readline";
 import type { Readable, Writable } from "node:stream";
 import { setTimeout as delay } from "node:timers/promises";
@@ -27,6 +26,7 @@ import { requestActivityLinkRead, type ActivityLinkReadInput } from "./activity-
 import { requestActivityRead, type ActivityReadInput } from "./activity-read-bridge.js";
 import { requestApprovalRead, type ApprovalReadInput } from "./approval-read-bridge.js";
 import { requestAutomationRead, type AutomationReadInput } from "./automation-read-bridge.js";
+import { assertAutomationWriteAuthorities, createAutomationWriteBridge, type AutomationWriteBridge } from "./automation-write-bridge.js";
 import { requestCostRead, type CostReadInput } from "./cost-read-bridge.js";
 import { requestIssueMetadataRead, type IssueMetadataReadInput } from "./issue-metadata-read-bridge.js";
 import type { LiveRunReadInput } from "./live-run-read-bridge.js";
@@ -42,6 +42,7 @@ import { requestRunWorkspaceRead, type RunWorkspaceReadInput } from "./run-works
 import { requestRuntimeBinding, type RuntimeBindingInput } from "./runtime-binding-bridge.js";
 import {
   createFoundationChildEnvironment,
+  resolveRustFoundationBinaryPath,
   type RustPublicIngressOptions,
 } from "./rust-public-ingress-config.js";
 
@@ -72,7 +73,7 @@ export type RustActivityCreateCredential =
   | { kind: "session" }
   | { kind: "localImplicit" };
 
-export interface RustFoundationBridge {
+export interface RustFoundationBridge extends AutomationWriteBridge {
   browserLiveness?(actor: RustFoundationActor, deploymentMode: DeploymentMode): Promise<RustFoundationResponse>;
   runtimeBinding?(actor: RustFoundationActor, orgId: string, input: RuntimeBindingInput): Promise<RustFoundationResponse>;
   nativeChatTranscript?(actor: RustFoundationActor, orgId: string, input: NativeChatTranscriptInput): Promise<RustFoundationResponse>;
@@ -339,47 +340,6 @@ function isLoopbackBoundAddress(value: string) {
   return host === "127.0.0.1" || host === "localhost" || host === "::1";
 }
 
-function candidateBinaryPaths(configured: string | undefined) {
-  const explicit = configured?.trim();
-  if (explicit) return [explicit];
-
-  const moduleDirectory = dirname(fileURLToPath(import.meta.url));
-  const repositoryRoot = resolve(moduleDirectory, "../../..");
-  const serverPackageRoot = resolve(moduleDirectory, "../..");
-  const isSourceRuntime = basename(moduleDirectory) === "services"
-    && basename(dirname(moduleDirectory)) === "src";
-  const binaryName = process.platform === "win32"
-    ? "rudder-server-foundation.exe"
-    : "rudder-server-foundation";
-  const candidates: string[] = [];
-  const target = resolveRudderNativeTarget();
-  if (target) {
-    candidates.push(join(serverPackageRoot, "resources", "native", target, binaryName));
-  }
-  // Only source modules get repository build outputs; installed modules fail closed without their packaged asset.
-  if (isSourceRuntime) {
-    candidates.push(
-      join(repositoryRoot, "native", "target", "debug", binaryName),
-      join(repositoryRoot, "native", "target", "release", binaryName),
-    );
-  }
-  return candidates;
-}
-
-
-function resolveBinaryPath(configured: string | undefined) {
-  const candidate = candidateBinaryPaths(configured).find((value) => {
-    try {
-      if (!existsSync(value) || !statSync(value).isFile()) return false;
-      accessSync(value, process.platform === "win32" ? fsConstants.F_OK : fsConstants.X_OK);
-      return true;
-    } catch {
-      return false;
-    }
-  });
-  return candidate ?? null;
-}
-
 function childHasExited(child: RustFoundationChild) {
   return child.exitCode !== null || child.signalCode !== null;
 }
@@ -448,6 +408,7 @@ export function createRustFoundationBridge(options: RustFoundationBridgeOptions)
   const requiresStartup = true;
   let child: RustFoundationChild | null = null;
   let baseUrl: string | null = null;
+  let privateMutationAuthorities: readonly string[] = [];
   let publicIngressBaseUrl: string | null = null;
   let lifecycleState: BridgeLifecycleState = "idle";
   let lifecycleTail: Promise<void> = Promise.resolve();
@@ -463,7 +424,10 @@ export function createRustFoundationBridge(options: RustFoundationBridgeOptions)
       if (!options.databaseUrl.trim()) {
         throw new RustFoundationBridgeError("database_unconfigured", "Rust foundation bridge requires the active database URL");
       }
-      const binary = resolveBinaryPath(options.binaryPath ?? process.env.RUDDER_SERVER_FOUNDATION_PATH);
+      const binary = resolveRustFoundationBinaryPath(
+        options.binaryPath ?? process.env.RUDDER_SERVER_FOUNDATION_PATH,
+        import.meta.url,
+      );
       if (!binary) {
         throw new RustFoundationBridgeError("binary_unavailable", "rudder-server-foundation binary is unavailable");
       }
@@ -551,6 +515,8 @@ export function createRustFoundationBridge(options: RustFoundationBridgeOptions)
       if (!Array.isArray(receipt.readOnlyAuthorities) || !receipt.readOnlyAuthorities.includes("browser_liveness")) {
         throw new RustFoundationBridgeError("startup_failed", "Rust Browser liveness authority was not confirmed");
       }
+      if (!options.publicIngress) assertAutomationWriteAuthorities(receipt.privateMutationAuthorities);
+      privateMutationAuthorities = receipt.privateMutationAuthorities;
       baseUrl = `http://${boundAddr}`;
       if (options.publicIngress) {
         const publicAddr = receipt.publicIngress?.boundAddr;
@@ -791,6 +757,7 @@ export function createRustFoundationBridge(options: RustFoundationBridgeOptions)
       if (!baseUrl) throw new RustFoundationBridgeError("request_failed", "Rust foundation bridge is not running");
       return requestAutomationRead(baseUrl, actorEnvelopeKey, requestTimeoutMs, actor, orgId, input);
     },
+    ...createAutomationWriteBridge({ ensureStarted, getBaseUrl: () => baseUrl, getAuthorities: () => privateMutationAuthorities, actorEnvelopeKey }),
     async activityLinkRead(actor, orgId, input) {
       await ensureStarted();
       if (!baseUrl) throw new RustFoundationBridgeError("request_failed", "Rust foundation bridge is not running");

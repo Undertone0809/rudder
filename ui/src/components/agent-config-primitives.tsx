@@ -4,9 +4,8 @@ import {
   TooltipContent,
   TooltipTrigger,
 } from "@/components/ui/tooltip";
-import { AGENT_ROLE_LABELS } from "@rudderhq/shared";
 import { ChevronDown, ChevronRight, HelpCircle } from "lucide-react";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useEffect, useState } from "react";
 import { cn } from "../lib/utils";
 
 /* ---- Help text for (?) tooltips ---- */
@@ -65,8 +64,6 @@ export const adapterLabels: Record<string, string> = {
   process: "Process",
   http: "HTTP",
 };
-
-export const roleLabels = AGENT_ROLE_LABELS as Record<string, string>;
 
 /* ---- Primitive components ---- */
 
@@ -253,46 +250,6 @@ export function CollapsibleSection({
   );
 }
 
-export function AutoExpandTextarea({
-  value,
-  onChange,
-  onBlur,
-  placeholder,
-  minRows,
-}: {
-  value: string;
-  onChange: (v: string) => void;
-  onBlur?: () => void;
-  placeholder?: string;
-  minRows?: number;
-}) {
-  const textareaRef = useRef<HTMLTextAreaElement>(null);
-  const rows = minRows ?? 3;
-  const lineHeight = 20;
-  const minHeight = rows * lineHeight;
-
-  const adjustHeight = useCallback(() => {
-    const el = textareaRef.current;
-    if (!el) return;
-    el.style.height = "auto";
-    el.style.height = `${Math.max(minHeight, el.scrollHeight)}px`;
-  }, [minHeight]);
-
-  useEffect(() => { adjustHeight(); }, [value, adjustHeight]);
-
-  return (
-    <textarea
-      ref={textareaRef}
-      className="w-full rounded-md border border-border px-2.5 py-1.5 bg-transparent outline-none text-sm font-mono placeholder:text-muted-foreground/40 resize-none overflow-hidden"
-      placeholder={placeholder}
-      value={value}
-      onChange={(e) => onChange(e.target.value)}
-      onBlur={onBlur}
-      style={{ minHeight }}
-    />
-  );
-}
-
 /**
  * Text input that manages internal draft state.
  * Calls `onCommit` on blur (and optionally on every change if `immediate` is set).
@@ -324,57 +281,6 @@ export function DraftInput({
         if (draft !== value) onCommit(draft);
       }}
       {...props}
-    />
-  );
-}
-
-/**
- * Auto-expanding textarea with draft state and blur-commit.
- */
-export function DraftTextarea({
-  value,
-  onCommit,
-  immediate,
-  placeholder,
-  minRows,
-}: {
-  value: string;
-  onCommit: (v: string) => void;
-  immediate?: boolean;
-  placeholder?: string;
-  minRows?: number;
-}) {
-  const [draft, setDraft] = useState(value);
-  useEffect(() => setDraft(value), [value]);
-
-  const textareaRef = useRef<HTMLTextAreaElement>(null);
-  const rows = minRows ?? 3;
-  const lineHeight = 20;
-  const minHeight = rows * lineHeight;
-
-  const adjustHeight = useCallback(() => {
-    const el = textareaRef.current;
-    if (!el) return;
-    el.style.height = "auto";
-    el.style.height = `${Math.max(minHeight, el.scrollHeight)}px`;
-  }, [minHeight]);
-
-  useEffect(() => { adjustHeight(); }, [draft, adjustHeight]);
-
-  return (
-    <textarea
-      ref={textareaRef}
-      className="w-full rounded-md border border-border px-2.5 py-1.5 bg-transparent outline-none text-sm font-mono placeholder:text-muted-foreground/40 resize-none overflow-hidden"
-      placeholder={placeholder}
-      value={draft}
-      onChange={(e) => {
-        setDraft(e.target.value);
-        if (immediate) onCommit(e.target.value);
-      }}
-      onBlur={() => {
-        if (draft !== value) onCommit(draft);
-      }}
-      style={{ minHeight }}
     />
   );
 }
@@ -412,20 +318,5 @@ export function DraftNumberInput({
       }}
       {...props}
     />
-  );
-}
-
-/**
- * Label + input rendered on the same line (inline layout for compact fields).
- */
-export function InlineField({ label, hint, children }: { label: string; hint?: string; children: React.ReactNode }) {
-  return (
-    <div className="flex items-center gap-3">
-      <div className="flex items-center gap-1.5 shrink-0">
-        <label className="text-xs text-muted-foreground">{label}</label>
-        {hint && <HintIcon text={hint} />}
-      </div>
-      <div className="w-24 ml-auto">{children}</div>
-    </div>
   );
 }

@@ -35,6 +35,7 @@ import { ChatAssistantStreamError } from "../services/chat-assistant.ts";
 import { claimChatGeneration } from "../services/chat-generation-locks.ts";
 import { issueService } from "../services/issues.ts";
 import { messengerService } from "../services/messenger.ts";
+import { secretService } from "../services/secrets.ts";
 import { sidebarBadgeService } from "../services/sidebar-badges.ts";
 
 type EmbeddedPostgresInstance = {
@@ -153,7 +154,15 @@ describe("automation service live-execution coalescing", () => {
     }
   });
 
+  async function seedAutomation(input: typeof automations.$inferInsert) {
+    const [definition] = await db.insert(automations).values(input).returning();
+    return definition!;
+  }
+
   async function seedFixture(opts?: {
+    notifyIssueUserId?: string;
+    outputMode?: "track_issue" | "chat_output";
+    concurrencyPolicy?: "coalesce_if_active" | "always_enqueue";
     runtimeOverrides?: {
       agentRuntimeConfig?: Record<string, unknown>;
       useProjectWorkspace?: boolean;
@@ -256,26 +265,24 @@ describe("automation service live-execution coalescing", () => {
       autoStartChatOutputRuns: false,
     });
     const issueSvc = issueService(db);
-    const automation = await svc.create(
+    const automation = await seedAutomation({
       orgId,
-      {
-        projectId,
-        goalId: null,
-        parentIssueId: null,
-        title: "ascii frog",
-        description: "Run the frog automation",
-        assigneeAgentId: agentId,
-        assigneeAgentRuntimeOverrides: opts?.runtimeOverrides ?? null,
-        outputMode: "track_issue",
-        chatConversationId: null,
-        notifyOnIssueCreated: false,
-        priority: "medium",
-        status: "active",
-        concurrencyPolicy: "coalesce_if_active",
-        catchUpPolicy: "skip_missed",
-      },
-      {},
-    );
+      projectId,
+      goalId: null,
+      parentIssueId: null,
+      title: "ascii frog",
+      description: "Run the frog automation",
+      assigneeAgentId: agentId,
+      assigneeAgentRuntimeOverrides: opts?.runtimeOverrides ?? null,
+      outputMode: opts?.outputMode ?? "track_issue",
+      chatConversationId: null,
+      notifyOnIssueCreated: Boolean(opts?.notifyIssueUserId),
+      notifyOnIssueCreatedUserId: opts?.notifyIssueUserId ?? null,
+      priority: "medium",
+      status: "active",
+      concurrencyPolicy: opts?.concurrencyPolicy ?? "coalesce_if_active",
+      catchUpPolicy: "skip_missed",
+    });
 
     return { orgId, agentId, issueSvc, projectId, automation, svc, wakeups };
   }
@@ -497,8 +504,7 @@ describe("automation service live-execution coalescing", () => {
   });
 
   it("surfaces a fresh execution issue as unread in Messenger without pinning it when issue-created notifications are enabled", async () => {
-    const { agentId, automation, svc, wakeups } = await seedFixture();
-    await svc.update(automation.id, { notifyOnIssueCreated: true }, { userId: "board-user" });
+    const { agentId, automation, svc, wakeups } = await seedFixture({ notifyIssueUserId: "board-user" });
 
     const run = await svc.runAutomation(automation.id, { source: "manual" });
     const messengerSvc = messengerService(db);
@@ -573,6 +579,7 @@ describe("automation service live-execution coalescing", () => {
 
   it("does not hold issue-notification work inside the dispatch transaction while waking the assignee", async () => {
     const { automation, svc } = await seedFixture({
+      notifyIssueUserId: "board-user",
       wakeup: async (_agentId, wakeupOpts) => {
         const issueId =
           (typeof wakeupOpts.payload?.issueId === "string" && wakeupOpts.payload.issueId) ||
@@ -587,7 +594,6 @@ describe("automation service live-execution coalescing", () => {
         return { id: randomUUID() };
       },
     });
-    await svc.update(automation.id, { notifyOnIssueCreated: true }, { userId: "board-user" });
 
     const run = await svc.runAutomation(automation.id, { source: "manual" });
 
@@ -600,103 +606,25 @@ describe("automation service live-execution coalescing", () => {
     expect(follows).toHaveLength(0);
   });
 
-  it("keeps issue-created notifications targeted to the enabling board user", async () => {
-    const { automation, svc } = await seedFixture();
-    await svc.update(automation.id, { notifyOnIssueCreated: true }, { userId: "board-user-a" });
-    const edited = await svc.update(automation.id, { title: "edited by another board user" }, { userId: "board-user-b" });
-
-    expect(edited?.notifyOnIssueCreated).toBe(true);
-    expect(edited?.notifyOnIssueCreatedUserId).toBe("board-user-a");
-
-    const run = await svc.runAutomation(automation.id, { source: "manual" });
-    expect(run.linkedIssueId).toBeTruthy();
-    const follows = await db
-      .select()
-      .from(issueFollows)
-      .where(eq(issueFollows.issueId, run.linkedIssueId!));
-    expect(follows).toHaveLength(0);
-    const [notificationActivity] = await db
-      .select()
-      .from(activityLog)
-      .where(eq(activityLog.entityId, run.linkedIssueId!));
-    expect(notificationActivity).toMatchObject({
-      action: "automation.issue_created_notification",
-      details: expect.objectContaining({
-        userId: "board-user-a",
-      }),
-    });
-  });
-
-  it("clears issue-created notifications when switching to chat output", async () => {
-    const { automation, svc } = await seedFixture();
-    await svc.update(automation.id, { notifyOnIssueCreated: true }, { userId: "board-user" });
-
-    const updated = await svc.update(automation.id, { outputMode: "chat_output" }, { userId: "board-user" });
-
-    expect(updated?.outputMode).toBe("chat_output");
-    expect(updated?.notifyOnIssueCreated).toBe(false);
-    expect(updated?.notifyOnIssueCreatedUserId).toBeNull();
-  });
-
-  it("rejects arbitrary existing chat output destinations", async () => {
-    const { agentId, orgId, projectId, svc } = await seedFixture();
-    const [chat] = await db
-      .insert(chatConversations)
-      .values({
-        orgId,
-        title: "Daily standup",
-        preferredAgentId: agentId,
-        status: "active",
-        issueCreationMode: "manual_approval",
-        planMode: false,
-      })
-      .returning();
-    expect(chat).toBeTruthy();
-
-    await expect(
-      svc.create(
-        orgId,
-        {
-          projectId,
-          goalId: null,
-          parentIssueId: null,
-          title: "Daily standup",
-          description: "Summarize active work.",
-          assigneeAgentId: agentId,
-          outputMode: "chat_output",
-          chatConversationId: chat!.id,
-          priority: "medium",
-          status: "active",
-          concurrencyPolicy: "coalesce_if_active",
-          catchUpPolicy: "skip_missed",
-        },
-        {},
-      ),
-    ).rejects.toThrow("Chat output creates an automation-owned conversation");
-  });
-
   it("runs chat output through a chat-native user and assistant turn", async () => {
     const chatAssistant = createChatAssistantStub();
     const { agentId, orgId, projectId, svc } = await seedFixture({ chatAssistant });
-    const automation = await svc.create(
+    const automation = await seedAutomation({
       orgId,
-      {
-        projectId,
-        goalId: null,
-        parentIssueId: null,
-        title: "Daily standup",
-        description: "Summarize active work.",
-        assigneeAgentId: agentId,
-        outputMode: "chat_output",
-        chatConversationId: null,
-        notifyOnIssueCreated: false,
-        priority: "medium",
-        status: "active",
-        concurrencyPolicy: "coalesce_if_active",
-        catchUpPolicy: "skip_missed",
-      },
-      {},
-    );
+      projectId,
+      goalId: null,
+      parentIssueId: null,
+      title: "Daily standup",
+      description: "Summarize active work.",
+      assigneeAgentId: agentId,
+      outputMode: "chat_output",
+      chatConversationId: null,
+      notifyOnIssueCreated: false,
+      priority: "medium",
+      status: "active",
+      concurrencyPolicy: "coalesce_if_active",
+      catchUpPolicy: "skip_missed",
+    });
 
     const run = await svc.runAutomation(automation.id, { source: "manual" });
 
@@ -798,6 +726,7 @@ describe("automation service live-execution coalescing", () => {
 
   it("snapshots the automation runtime override on a new chat output conversation", async () => {
     const { automation, svc } = await seedFixture({
+      outputMode: "chat_output",
       runtimeOverrides: {
         agentRuntimeConfig: {
           model: "gpt-5.6-sol",
@@ -806,7 +735,6 @@ describe("automation service live-execution coalescing", () => {
       },
       chatAssistant: createChatAssistantStub(),
     });
-    await svc.update(automation.id, { outputMode: "chat_output" }, { userId: "board-user" });
 
     const run = await svc.runAutomation(automation.id, { source: "manual" });
     const conversation = await db
@@ -845,25 +773,22 @@ describe("automation service live-execution coalescing", () => {
       }),
     };
     const { agentId, orgId, projectId, svc } = await seedFixture({ chatAssistant });
-    const automation = await svc.create(
+    const automation = await seedAutomation({
       orgId,
-      {
-        projectId,
-        goalId: null,
-        parentIssueId: null,
-        title: "Daily standup",
-        description: "Summarize active work.",
-        assigneeAgentId: agentId,
-        outputMode: "chat_output",
-        chatConversationId: null,
-        notifyOnIssueCreated: false,
-        priority: "medium",
-        status: "active",
-        concurrencyPolicy: "coalesce_if_active",
-        catchUpPolicy: "skip_missed",
-      },
-      {},
-    );
+      projectId,
+      goalId: null,
+      parentIssueId: null,
+      title: "Daily standup",
+      description: "Summarize active work.",
+      assigneeAgentId: agentId,
+      outputMode: "chat_output",
+      chatConversationId: null,
+      notifyOnIssueCreated: false,
+      priority: "medium",
+      status: "active",
+      concurrencyPolicy: "coalesce_if_active",
+      catchUpPolicy: "skip_missed",
+    });
 
     const run = await svc.runAutomation(automation.id, { source: "manual" });
     await svc.executeChatOutputAutomationRun(run.id);
@@ -918,25 +843,22 @@ describe("automation service live-execution coalescing", () => {
       },
     });
     const { agentId, orgId, projectId, svc } = await seedFixture({ chatAssistant });
-    const automation = await svc.create(
+    const automation = await seedAutomation({
       orgId,
-      {
-        projectId,
-        goalId: null,
-        parentIssueId: null,
-        title: "Ask operator",
-        description: "Ask the operator for the next path.",
-        assigneeAgentId: agentId,
-        outputMode: "chat_output",
-        chatConversationId: null,
-        notifyOnIssueCreated: false,
-        priority: "medium",
-        status: "active",
-        concurrencyPolicy: "coalesce_if_active",
-        catchUpPolicy: "skip_missed",
-      },
-      {},
-    );
+      projectId,
+      goalId: null,
+      parentIssueId: null,
+      title: "Ask operator",
+      description: "Ask the operator for the next path.",
+      assigneeAgentId: agentId,
+      outputMode: "chat_output",
+      chatConversationId: null,
+      notifyOnIssueCreated: false,
+      priority: "medium",
+      status: "active",
+      concurrencyPolicy: "coalesce_if_active",
+      catchUpPolicy: "skip_missed",
+    });
 
     const run = await svc.runAutomation(automation.id, { source: "manual" });
     await svc.executeChatOutputAutomationRun(run.id);
@@ -989,25 +911,22 @@ describe("automation service live-execution coalescing", () => {
       ],
     });
     const issueFixture = await seedFixture({ chatAssistant: issueProposalAssistant, storage });
-    const issueAutomation = await issueFixture.svc.create(
-      issueFixture.orgId,
-      {
-        projectId: issueFixture.projectId,
-        goalId: null,
-        parentIssueId: null,
-        title: "Propose issue",
-        description: "Propose a follow-up issue.",
-        assigneeAgentId: issueFixture.agentId,
-        outputMode: "chat_output",
-        chatConversationId: null,
-        notifyOnIssueCreated: false,
-        priority: "medium",
-        status: "active",
-        concurrencyPolicy: "coalesce_if_active",
-        catchUpPolicy: "skip_missed",
-      },
-      {},
-    );
+    const issueAutomation = await seedAutomation({
+      orgId: issueFixture.orgId,
+      projectId: issueFixture.projectId,
+      goalId: null,
+      parentIssueId: null,
+      title: "Propose issue",
+      description: "Propose a follow-up issue.",
+      assigneeAgentId: issueFixture.agentId,
+      outputMode: "chat_output",
+      chatConversationId: null,
+      notifyOnIssueCreated: false,
+      priority: "medium",
+      status: "active",
+      concurrencyPolicy: "coalesce_if_active",
+      catchUpPolicy: "skip_missed",
+    });
     const issueRun = await issueFixture.svc.runAutomation(issueAutomation.id, { source: "manual" });
     await issueFixture.svc.executeChatOutputAutomationRun(issueRun.id);
 
@@ -1070,25 +989,22 @@ describe("automation service live-execution coalescing", () => {
       },
     });
     const operationFixture = await seedFixture({ chatAssistant: operationAssistant });
-    const operationAutomation = await operationFixture.svc.create(
-      operationFixture.orgId,
-      {
-        projectId: operationFixture.projectId,
-        goalId: null,
-        parentIssueId: null,
-        title: "Propose operation",
-        description: "Propose a lightweight operation.",
-        assigneeAgentId: operationFixture.agentId,
-        outputMode: "chat_output",
-        chatConversationId: null,
-        notifyOnIssueCreated: false,
-        priority: "medium",
-        status: "active",
-        concurrencyPolicy: "coalesce_if_active",
-        catchUpPolicy: "skip_missed",
-      },
-      {},
-    );
+    const operationAutomation = await seedAutomation({
+      orgId: operationFixture.orgId,
+      projectId: operationFixture.projectId,
+      goalId: null,
+      parentIssueId: null,
+      title: "Propose operation",
+      description: "Propose a lightweight operation.",
+      assigneeAgentId: operationFixture.agentId,
+      outputMode: "chat_output",
+      chatConversationId: null,
+      notifyOnIssueCreated: false,
+      priority: "medium",
+      status: "active",
+      concurrencyPolicy: "coalesce_if_active",
+      catchUpPolicy: "skip_missed",
+    });
     const operationRun = await operationFixture.svc.runAutomation(operationAutomation.id, { source: "manual" });
     await operationFixture.svc.executeChatOutputAutomationRun(operationRun.id);
 
@@ -1130,25 +1046,22 @@ describe("automation service live-execution coalescing", () => {
     const { agentId, orgId, projectId, svc } = await seedFixture({
       chatAssistant: createChatAssistantStub("Fresh result after stale run."),
     });
-    const automation = await svc.create(
+    const automation = await seedAutomation({
       orgId,
-      {
-        projectId,
-        goalId: null,
-        parentIssueId: null,
-        title: "Recover chat run",
-        description: "Run after an interrupted chat output.",
-        assigneeAgentId: agentId,
-        outputMode: "chat_output",
-        chatConversationId: null,
-        notifyOnIssueCreated: false,
-        priority: "medium",
-        status: "active",
-        concurrencyPolicy: "coalesce_if_active",
-        catchUpPolicy: "skip_missed",
-      },
-      {},
-    );
+      projectId,
+      goalId: null,
+      parentIssueId: null,
+      title: "Recover chat run",
+      description: "Run after an interrupted chat output.",
+      assigneeAgentId: agentId,
+      outputMode: "chat_output",
+      chatConversationId: null,
+      notifyOnIssueCreated: false,
+      priority: "medium",
+      status: "active",
+      concurrencyPolicy: "coalesce_if_active",
+      catchUpPolicy: "skip_missed",
+    });
     const staleConversationId = randomUUID();
     const staleRunId = randomUUID();
     await db.insert(chatConversations).values({
@@ -1189,25 +1102,22 @@ describe("automation service live-execution coalescing", () => {
 
   it("does not expire a stale-dated chat output run while chat generation is active", async () => {
     const { agentId, orgId, projectId, svc } = await seedFixture();
-    const automation = await svc.create(
+    const automation = await seedAutomation({
       orgId,
-      {
-        projectId,
-        goalId: null,
-        parentIssueId: null,
-        title: "Long chat run",
-        description: "Keep generating a long answer.",
-        assigneeAgentId: agentId,
-        outputMode: "chat_output",
-        chatConversationId: null,
-        notifyOnIssueCreated: false,
-        priority: "medium",
-        status: "active",
-        concurrencyPolicy: "coalesce_if_active",
-        catchUpPolicy: "skip_missed",
-      },
-      {},
-    );
+      projectId,
+      goalId: null,
+      parentIssueId: null,
+      title: "Long chat run",
+      description: "Keep generating a long answer.",
+      assigneeAgentId: agentId,
+      outputMode: "chat_output",
+      chatConversationId: null,
+      notifyOnIssueCreated: false,
+      priority: "medium",
+      status: "active",
+      concurrencyPolicy: "coalesce_if_active",
+      catchUpPolicy: "skip_missed",
+    });
     const activeConversationId = randomUUID();
     const activeRunId = randomUUID();
     await db.insert(chatConversations).values({
@@ -1256,25 +1166,22 @@ describe("automation service live-execution coalescing", () => {
     const { agentId, orgId, projectId, svc } = await seedFixture({
       chatAssistant: createChatAssistantStub("Fresh digest result."),
     });
-    const automation = await svc.create(
+    const automation = await seedAutomation({
       orgId,
-      {
-        projectId,
-        goalId: null,
-        parentIssueId: null,
-        title: "Daily digest",
-        description: "Post a fresh digest.",
-        assigneeAgentId: agentId,
-        outputMode: "chat_output",
-        chatConversationId: null,
-        notifyOnIssueCreated: false,
-        priority: "medium",
-        status: "active",
-        concurrencyPolicy: "coalesce_if_active",
-        catchUpPolicy: "skip_missed",
-      },
-      {},
-    );
+      projectId,
+      goalId: null,
+      parentIssueId: null,
+      title: "Daily digest",
+      description: "Post a fresh digest.",
+      assigneeAgentId: agentId,
+      outputMode: "chat_output",
+      chatConversationId: null,
+      notifyOnIssueCreated: false,
+      priority: "medium",
+      status: "active",
+      concurrencyPolicy: "coalesce_if_active",
+      catchUpPolicy: "skip_missed",
+    });
 
     const run = await svc.runAutomation(automation.id, { source: "manual" });
 
@@ -1352,25 +1259,22 @@ describe("automation service live-execution coalescing", () => {
 
   it("does not create an empty new chat for coalesced chat-output runs", async () => {
     const { agentId, orgId, projectId, svc } = await seedFixture();
-    const automation = await svc.create(
+    const automation = await seedAutomation({
       orgId,
-      {
-        projectId,
-        goalId: null,
-        parentIssueId: null,
-        title: "Say hello",
-        description: "Say hello to me.",
-        assigneeAgentId: agentId,
-        outputMode: "chat_output",
-        chatConversationId: null,
-        notifyOnIssueCreated: false,
-        priority: "medium",
-        status: "active",
-        concurrencyPolicy: "coalesce_if_active",
-        catchUpPolicy: "skip_missed",
-      },
-      {},
-    );
+      projectId,
+      goalId: null,
+      parentIssueId: null,
+      title: "Say hello",
+      description: "Say hello to me.",
+      assigneeAgentId: agentId,
+      outputMode: "chat_output",
+      chatConversationId: null,
+      notifyOnIssueCreated: false,
+      priority: "medium",
+      status: "active",
+      concurrencyPolicy: "coalesce_if_active",
+      catchUpPolicy: "skip_missed",
+    });
 
     const firstRun = await svc.runAutomation(automation.id, { source: "manual" });
     const secondRun = await svc.runAutomation(automation.id, { source: "manual" });
@@ -1398,25 +1302,22 @@ describe("automation service live-execution coalescing", () => {
 
   it("does not create an empty new chat for skipped chat-output runs", async () => {
     const { agentId, orgId, projectId, svc } = await seedFixture();
-    const automation = await svc.create(
+    const automation = await seedAutomation({
       orgId,
-      {
-        projectId,
-        goalId: null,
-        parentIssueId: null,
-        title: "Say hello",
-        description: "Say hello to me.",
-        assigneeAgentId: agentId,
-        outputMode: "chat_output",
-        chatConversationId: null,
-        notifyOnIssueCreated: false,
-        priority: "medium",
-        status: "active",
-        concurrencyPolicy: "skip_if_active",
-        catchUpPolicy: "skip_missed",
-      },
-      {},
-    );
+      projectId,
+      goalId: null,
+      parentIssueId: null,
+      title: "Say hello",
+      description: "Say hello to me.",
+      assigneeAgentId: agentId,
+      outputMode: "chat_output",
+      chatConversationId: null,
+      notifyOnIssueCreated: false,
+      priority: "medium",
+      status: "active",
+      concurrencyPolicy: "skip_if_active",
+      catchUpPolicy: "skip_missed",
+    });
 
     const firstRun = await svc.runAutomation(automation.id, { source: "manual" });
     const secondRun = await svc.runAutomation(automation.id, { source: "manual" });
@@ -1442,72 +1343,24 @@ describe("automation service live-execution coalescing", () => {
     );
   });
 
-  it("rejects chat output destination updates to arbitrary existing chats", async () => {
-    const { agentId, orgId, projectId, svc } = await seedFixture();
-    const automation = await svc.create(
-      orgId,
-      {
-        projectId,
-        goalId: null,
-        parentIssueId: null,
-        title: "Digest",
-        description: "Post a digest.",
-        assigneeAgentId: agentId,
-        outputMode: "chat_output",
-        chatConversationId: null,
-        notifyOnIssueCreated: false,
-        priority: "medium",
-        status: "active",
-        concurrencyPolicy: "coalesce_if_active",
-        catchUpPolicy: "skip_missed",
-      },
-      {},
-    );
-    const [chat] = await db
-      .insert(chatConversations)
-      .values({
-        orgId,
-        title: "Unrelated digest",
-        preferredAgentId: agentId,
-        status: "active",
-        issueCreationMode: "manual_approval",
-        planMode: false,
-      })
-      .returning();
-
-    await expect(
-      svc.update(
-        automation.id,
-        {
-          outputMode: "chat_output",
-          chatConversationId: chat!.id,
-        },
-        {},
-      ),
-    ).rejects.toThrow("Chat output creates an automation-owned conversation");
-  });
-
   it("creates and runs automations without a project", async () => {
     const { agentId, orgId, svc } = await seedFixture();
-    const automation = await svc.create(
+    const automation = await seedAutomation({
       orgId,
-      {
-        projectId: null,
-        goalId: null,
-        parentIssueId: null,
-        title: "Inbox sweep",
-        description: "Review projectless intake.",
-        assigneeAgentId: agentId,
-        outputMode: "track_issue",
-        chatConversationId: null,
-        notifyOnIssueCreated: false,
-        priority: "medium",
-        status: "active",
-        concurrencyPolicy: "coalesce_if_active",
-        catchUpPolicy: "skip_missed",
-      },
-      {},
-    );
+      projectId: null,
+      goalId: null,
+      parentIssueId: null,
+      title: "Inbox sweep",
+      description: "Review projectless intake.",
+      assigneeAgentId: agentId,
+      outputMode: "track_issue",
+      chatConversationId: null,
+      notifyOnIssueCreated: false,
+      priority: "medium",
+      status: "active",
+      concurrencyPolicy: "coalesce_if_active",
+      catchUpPolicy: "skip_missed",
+    });
 
     expect(automation.projectId).toBeNull();
 
@@ -1521,35 +1374,6 @@ describe("automation service live-execution coalescing", () => {
       .where(eq(issues.id, run.linkedIssueId!))
       .then((rows) => rows[0] ?? null);
     expect(linkedIssue?.projectId).toBeNull();
-  });
-
-  it("hard-deletes automations and cascades triggers, runs, and webhook secrets", async () => {
-    const { automation, svc } = await seedFixture();
-    const triggerResult = await svc.createTrigger(
-      automation.id,
-      {
-        kind: "webhook",
-        label: "incoming",
-        enabled: true,
-        signingMode: "bearer",
-        replayWindowSec: 300,
-      },
-      {},
-    );
-    expect(triggerResult.trigger.secretId).toBeTruthy();
-
-    const run = await svc.runAutomation(automation.id, { source: "manual" });
-    expect(run.id).toBeTruthy();
-
-    const deleted = await svc.delete(automation.id);
-    expect(deleted?.id).toBe(automation.id);
-
-    await expect(db.select().from(automations).where(eq(automations.id, automation.id))).resolves.toHaveLength(0);
-    await expect(db.select().from(automationTriggers).where(eq(automationTriggers.automationId, automation.id))).resolves.toHaveLength(0);
-    await expect(db.select().from(automationRuns).where(eq(automationRuns.automationId, automation.id))).resolves.toHaveLength(0);
-    await expect(db.select().from(organizationSecrets).where(eq(organizationSecrets.id, triggerResult.trigger.secretId!))).resolves.toHaveLength(0);
-    await expect(db.select().from(organizationSecretVersions).where(eq(organizationSecretVersions.secretId, triggerResult.trigger.secretId!))).resolves.toHaveLength(0);
-    await expect(svc.getDetail(automation.id)).resolves.toBeNull();
   });
 
   it("waits for the assignee wakeup to be queued before returning the automation run", async () => {
@@ -1633,8 +1457,7 @@ describe("automation service live-execution coalescing", () => {
   });
 
   it("creates distinct execution issues for always-enqueue dispatches", async () => {
-    const { automation, svc } = await seedFixture();
-    await svc.update(automation.id, { concurrencyPolicy: "always_enqueue" }, {});
+    const { automation, svc } = await seedFixture({ concurrencyPolicy: "always_enqueue" });
 
     const first = await svc.runAutomation(automation.id, { source: "manual" });
     const second = await svc.runAutomation(automation.id, { source: "manual" });
@@ -1727,29 +1550,26 @@ describe("automation service live-execution coalescing", () => {
   });
 
   it("accepts standard second-precision webhook timestamps for HMAC triggers", async () => {
-    const { automation, svc } = await seedFixture();
-    const { trigger, secretMaterial } = await svc.createTrigger(
-      automation.id,
-      {
-        kind: "webhook",
-        signingMode: "hmac_sha256",
-        replayWindowSec: 300,
-      },
-      {},
-    );
-
-    expect(trigger.publicId).toBeTruthy();
-    expect(secretMaterial?.webhookSecret).toBeTruthy();
+    const { orgId, automation, svc } = await seedFixture();
+    const value = randomUUID();
+    const secret = await secretService(db).create(orgId, {
+      name: "fixture-webhook", provider: "local_encrypted", value,
+    }, {});
+    const publicId = randomUUID();
+    await db.insert(automationTriggers).values({
+      orgId, automationId: automation.id, publicId, secretId: secret.id,
+      kind: "webhook", signingMode: "hmac_sha256", replayWindowSec: 300,
+    });
 
     const payload = { ok: true };
     const rawBody = Buffer.from(JSON.stringify(payload));
     const timestampSeconds = String(Math.floor(Date.now() / 1000));
-    const signature = `sha256=${createHmac("sha256", secretMaterial!.webhookSecret)
+    const signature = `sha256=${createHmac("sha256", value)
       .update(`${timestampSeconds}.`)
       .update(rawBody)
       .digest("hex")}`;
 
-    const run = await svc.firePublicTrigger(trigger.publicId!, {
+    const run = await svc.firePublicTrigger(publicId, {
       signatureHeader: signature,
       timestampHeader: timestampSeconds,
       rawBody,

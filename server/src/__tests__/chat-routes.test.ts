@@ -73,9 +73,6 @@ const mockChatService = vi.hoisted(() => ({
   cancelQueuedMessage: vi.fn(),
   cancelQueuedMessageWithStagedAttachments: vi.fn(),
   finalizeQueuedAnnotationAssetCleanup: vi.fn(),
-  scheduleSteerContinuation: vi.fn(),
-  markQueuedMessageSteerFallback: vi.fn(),
-  beginSteerControlAction: vi.fn(),
   claimSteerProviderSend: vi.fn(),
   releaseSteerProviderSendClaim: vi.fn(),
   resolveSteerControlAction: vi.fn(),
@@ -133,10 +130,7 @@ const mockAccessService = vi.hoisted(() => ({
   hasPermission: vi.fn(),
 }));
 
-const mockAutomationService = vi.hoisted(() => ({
-  create: vi.fn(),
-  createTrigger: vi.fn(),
-}));
+const mockHostAutomationCreate = vi.hoisted(() => vi.fn());
 
 const mockHeartbeatService = vi.hoisted(() => ({
   wakeup: vi.fn(),
@@ -194,7 +188,6 @@ const mockStorage = vi.hoisted(() => ({
 vi.mock("../services/index.js", () => ({
   accessService: () => mockAccessService,
   agentService: () => mockAgentService,
-  automationService: () => mockAutomationService,
   chatService: () => mockChatService,
   heartbeatService: () => mockHeartbeatService,
   organizationService: () => mockCompanyService,
@@ -463,12 +456,6 @@ describe("chat routes", { retry: 2 }, () => {
     mockChatAssistantService.enrichConversations.mockImplementation(async (conversations) => conversations);
     mockChatAgentRuns.linkAssistantMessage.mockResolvedValue(null);
     mockChatAgentRuns.finalizeRun.mockResolvedValue(null);
-    mockChatSteerMessages.beginControlAction.mockImplementation((input) => (
-      mockChatService.beginSteerControlAction(input)
-    ));
-    mockChatSteerMessages.scheduleContinuation.mockImplementation((input) => (
-      mockChatService.scheduleSteerContinuation(input)
-    ));
     mockChatWorkManifest.reconcileConversation.mockResolvedValue(undefined);
     mockChatWorkManifest.getConversationManifest.mockResolvedValue({
       conversationId: "chat-1",
@@ -505,56 +492,13 @@ describe("chat routes", { retry: 2 }, () => {
     mockHeartbeatService.wakeup.mockResolvedValue({ id: "wake-1" });
     mockAccessService.canUser.mockResolvedValue(true);
     mockAccessService.hasPermission.mockResolvedValue(true);
-    mockAutomationService.create.mockResolvedValue({
-      id: "automation-1",
-      orgId: "organization-1",
-      title: "每天中午 12 点发送 AI HOT 日报",
-      description: "每天北京时间 12:00 使用 aihot 生成中文短日报并发送到 chat。",
-      assigneeAgentId: "agent-1",
-      projectId: null,
-      goalId: null,
-      parentIssueId: null,
-      outputMode: "chat_output",
-      chatConversationId: null,
-      priority: "medium",
-      status: "active",
-      concurrencyPolicy: "coalesce_if_active",
-      catchUpPolicy: "skip_missed",
-      createdByAgentId: "agent-1",
-      createdByUserId: "user-1",
-      updatedByAgentId: "agent-1",
-      updatedByUserId: "user-1",
-      lastTriggeredAt: null,
-      lastEnqueuedAt: null,
-      createdAt: new Date("2026-03-26T08:02:00.000Z"),
-      updatedAt: new Date("2026-03-26T08:02:00.000Z"),
-    });
-    mockAutomationService.createTrigger.mockResolvedValue({
-      trigger: {
-        id: "trigger-1",
-        orgId: "organization-1",
-        automationId: "automation-1",
-        kind: "schedule",
-        label: "daily noon",
-        enabled: true,
-        cronExpression: "0 12 * * *",
-        timezone: "Asia/Shanghai",
-        nextRunAt: new Date("2026-03-27T04:00:00.000Z"),
-        lastFiredAt: null,
-        publicId: null,
-        secretId: null,
-        signingMode: null,
-        replayWindowSec: null,
-        lastRotatedAt: null,
-        lastResult: null,
-        createdByAgentId: "agent-1",
-        createdByUserId: "user-1",
-        updatedByAgentId: "agent-1",
-        updatedByUserId: "user-1",
-        createdAt: new Date("2026-03-26T08:02:00.000Z"),
-        updatedAt: new Date("2026-03-26T08:02:00.000Z"),
-      },
-      secretMaterial: null,
+    mockHostAutomationCreate.mockResolvedValue({
+      status: 201,
+      contentType: "application/json",
+      body: Buffer.from(JSON.stringify({
+        automation: { id: "automation-1", title: "每天中午 12 点发送 AI HOT 日报", assigneeAgentId: "agent-1" },
+        triggers: [{ id: "trigger-1", kind: "schedule", cronExpression: "0 12 * * *", timezone: "Asia/Shanghai" }],
+      })),
     });
     mockIssueService.listLabels.mockResolvedValue([]);
     mockOperatorProfileService.get.mockResolvedValue({
@@ -729,11 +673,6 @@ describe("chat routes", { retry: 2 }, () => {
       cleanupAttachments: [],
     });
     mockChatService.finalizeQueuedAnnotationAssetCleanup.mockResolvedValue([]);
-    mockChatService.markQueuedMessageSteerFallback.mockResolvedValue({
-      id: "queued-1",
-      status: "queued",
-      lastDeliveryReason: "unsupported",
-    });
     mockChatService.claimSteerProviderSend.mockResolvedValue(null);
     mockChatService.releaseSteerProviderSendClaim.mockResolvedValue({ id: "control-action-1" });
     mockChatService.appendGenerationEvent.mockResolvedValue({ id: "event-1" });
@@ -3698,7 +3637,8 @@ describe("chat routes", { retry: 2 }, () => {
     expect(mockChatService.releaseQueuedMessageClaim).not.toHaveBeenCalled();
     expect(mockChatService.updateQueuedMessage).not.toHaveBeenCalled();
     expect(mockChatService.cancelQueuedMessage).not.toHaveBeenCalled();
-    expect(mockChatService.markQueuedMessageSteerFallback).not.toHaveBeenCalled();
+    expect(mockChatSteerMessages.beginControlAction).not.toHaveBeenCalled();
+    expect(mockChatSteerMessages.scheduleContinuation).not.toHaveBeenCalled();
   });
 
   it("validates and snapshots the submitted message runtime when a queued message is admitted", async () => {
@@ -3845,7 +3785,7 @@ describe("chat routes", { retry: 2 }, () => {
       activeGenerationStatus: "stopped",
       items: [item],
     });
-    mockChatService.beginSteerControlAction.mockResolvedValueOnce({
+    mockChatSteerMessages.beginControlAction.mockResolvedValueOnce({
       action: {
         id: controlActionId,
         expectedGenerationId: generationId,
@@ -4044,7 +3984,7 @@ describe("chat routes", { retry: 2 }, () => {
       activeGenerationStatus: "running",
       items: [item],
     });
-    mockChatService.beginSteerControlAction.mockResolvedValue({
+    mockChatSteerMessages.beginControlAction.mockResolvedValue({
       action,
       item,
       generation: { id: generationId, attemptEpoch: 1, controlVersion: 1 },
@@ -4120,7 +4060,6 @@ describe("chat routes", { retry: 2 }, () => {
         }),
       );
       expect(mockChatSteerMessages.scheduleContinuation).not.toHaveBeenCalled();
-      expect(mockChatService.markQueuedMessageSteerFallback).not.toHaveBeenCalled();
     } finally {
       release?.();
     }
@@ -4173,7 +4112,7 @@ describe("chat routes", { retry: 2 }, () => {
       activeGenerationStatus: "running",
       items: [item],
     });
-    mockChatService.beginSteerControlAction.mockResolvedValue({
+    mockChatSteerMessages.beginControlAction.mockResolvedValue({
       action,
       item,
       generation: { id: generationId, attemptEpoch: 1, controlVersion: 1 },
@@ -5150,31 +5089,24 @@ describe("chat routes", { retry: 2 }, () => {
       },
     });
 
-    const res = await request(createApp())
+    const res = await request(createApp(undefined, undefined, undefined, {
+      automationCreateFromHost: mockHostAutomationCreate,
+    }))
       .post("/api/chats/chat-1/messages")
       .send({ body: "每天中午 12 点自动发 AI HOT 日报" });
 
     expect(res.status).toBe(201);
     expect(mockChatService.createProposalApproval).not.toHaveBeenCalled();
-    expect(mockAutomationService.create).toHaveBeenCalledWith(
-      "organization-1",
-      expect.objectContaining({
+    expect(mockHostAutomationCreate).toHaveBeenCalledExactlyOnceWith({
+      organizationId: "organization-1",
+      definition: expect.objectContaining({
         title: "每天中午 12 点发送 AI HOT 日报",
         assigneeAgentId: "agent-1",
         outputMode: "chat_output",
       }),
-      { agentId: "agent-1", userId: "user-1" },
-    );
-    expect(mockAutomationService.createTrigger).toHaveBeenCalledWith(
-      "automation-1",
-      expect.objectContaining({
-        kind: "schedule",
-        cronExpression: "0 12 * * *",
-        timezone: "Asia/Shanghai",
-      }),
-      { agentId: "agent-1", userId: "user-1" },
-    );
-    expect(mockAutomationService.createTrigger.mock.calls[0]?.[1]).not.toHaveProperty("label");
+      triggers: [{ kind: "schedule", enabled: true, cronExpression: "0 12 * * *", timezone: "Asia/Shanghai" }],
+      origin: { kind: "chat", agentId: "agent-1", userId: "user-1", runId: null, conversationId: "chat-1" },
+    });
     expect(mockChatService.addMessage).toHaveBeenNthCalledWith(
       2,
       "chat-1",
@@ -5201,7 +5133,7 @@ describe("chat routes", { retry: 2 }, () => {
     expect(res.body.messages).toHaveLength(3);
   });
 
-  it("rejects invalid automation_create schedules before creating an automation", async () => {
+  it("relays Rust schedule rejection without emitting a success event", async () => {
     const conversation = createConversation();
     const userMessage = createMessage("message-user", "user", "message", "每天中午 12 点自动发 AI HOT 日报");
 
@@ -5230,13 +5162,20 @@ describe("chat routes", { retry: 2 }, () => {
       },
     });
 
-    const res = await request(createApp())
+    mockHostAutomationCreate.mockResolvedValueOnce({
+      status: 422,
+      contentType: "application/json",
+      body: Buffer.from(JSON.stringify({ error: "Invalid schedule" })),
+    });
+    const res = await request(createApp(undefined, undefined, undefined, {
+      automationCreateFromHost: mockHostAutomationCreate,
+    }))
       .post("/api/chats/chat-1/messages")
       .send({ body: "每天中午 12 点自动发 AI HOT 日报" });
 
     expect(res.status).toBe(422);
-    expect(mockAutomationService.create).not.toHaveBeenCalled();
-    expect(mockAutomationService.createTrigger).not.toHaveBeenCalled();
+    expect(mockHostAutomationCreate).toHaveBeenCalledOnce();
+    expect(mockLogActivity).not.toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ action: "chat.automation_created" }));
     expect(mockChatService.createProposalApproval).not.toHaveBeenCalled();
   });
 
