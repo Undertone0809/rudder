@@ -1437,7 +1437,6 @@ export function automationService(db: Db, deps: AutomationServiceDeps = {}) {
 
   return {
     get: getAutomationById,
-    getTrigger: getTriggerById,
     executeChatOutputAutomationRun,
 
     list: async (orgId: string): Promise<AutomationListItem[]> => {
@@ -1650,90 +1649,6 @@ export function automationService(db: Db, deps: AutomationServiceDeps = {}) {
         payload: input.payload,
         idempotencyKey: input.idempotencyKey,
       });
-    },
-
-    listRuns: async (automationId: string, limit = 50): Promise<AutomationRunSummary[]> => {
-      const cappedLimit = Math.max(1, Math.min(limit, 200));
-      const rows = await db
-        .select({
-          id: automationRuns.id,
-          orgId: automationRuns.orgId,
-          automationId: automationRuns.automationId,
-          triggerId: automationRuns.triggerId,
-          source: automationRuns.source,
-          status: automationRuns.status,
-          triggeredAt: automationRuns.triggeredAt,
-          idempotencyKey: automationRuns.idempotencyKey,
-          triggerPayload: automationRuns.triggerPayload,
-          linkedIssueId: automationRuns.linkedIssueId,
-          linkedChatConversationId: automationRuns.linkedChatConversationId,
-          startedChatMessageId: automationRuns.startedChatMessageId,
-          terminalChatMessageId: automationRuns.terminalChatMessageId,
-          lastChatMessageId: automationRuns.lastChatMessageId,
-          coalescedIntoRunId: automationRuns.coalescedIntoRunId,
-          failureReason: automationRuns.failureReason,
-          completedAt: automationRuns.completedAt,
-          createdAt: automationRuns.createdAt,
-          updatedAt: automationRuns.updatedAt,
-          triggerKind: automationTriggers.kind,
-          triggerLabel: automationTriggers.label,
-          issueIdentifier: issues.identifier,
-          issueTitle: issues.title,
-          issueStatus: issues.status,
-          issuePriority: issues.priority,
-          issueUpdatedAt: issues.updatedAt,
-          chatTitle: chatConversations.title,
-          chatStatus: chatConversations.status,
-          chatPreferredAgentId: chatConversations.preferredAgentId,
-          chatLastMessageAt: chatConversations.lastMessageAt,
-        })
-        .from(automationRuns)
-        .leftJoin(automationTriggers, eq(automationRuns.triggerId, automationTriggers.id))
-        .leftJoin(issues, eq(automationRuns.linkedIssueId, issues.id))
-        .leftJoin(chatConversations, eq(automationRuns.linkedChatConversationId, chatConversations.id))
-        .where(eq(automationRuns.automationId, automationId))
-        .orderBy(desc(automationRuns.createdAt))
-        .limit(cappedLimit);
-
-      return rows.map((row) => ({
-        id: row.id,
-        orgId: row.orgId,
-        automationId: row.automationId,
-        triggerId: row.triggerId,
-        source: row.source as AutomationRunSummary["source"],
-        status: row.status as AutomationRunSummary["status"],
-        triggeredAt: row.triggeredAt,
-        idempotencyKey: row.idempotencyKey,
-        triggerPayload: row.triggerPayload as Record<string, unknown> | null,
-        linkedIssueId: row.linkedIssueId,
-        linkedChatConversationId: row.linkedChatConversationId,
-        startedChatMessageId: row.startedChatMessageId,
-        terminalChatMessageId: row.terminalChatMessageId,
-        lastChatMessageId: row.lastChatMessageId,
-        coalescedIntoRunId: row.coalescedIntoRunId,
-        failureReason: row.failureReason,
-        completedAt: row.completedAt,
-        createdAt: row.createdAt,
-        updatedAt: row.updatedAt,
-        linkedIssue: row.linkedIssueId
-          ? {
-            id: row.linkedIssueId,
-            identifier: row.issueIdentifier,
-            title: row.issueTitle ?? "Automation execution",
-            status: row.issueStatus ?? "todo",
-            priority: row.issuePriority ?? "medium",
-            updatedAt: row.issueUpdatedAt ?? row.updatedAt,
-          }
-          : null,
-        linkedChatConversation: linkedChatConversationFromRow(row),
-        trigger: row.triggerId
-          ? {
-            id: row.triggerId,
-            kind: row.triggerKind as NonNullable<AutomationRunSummary["trigger"]>["kind"],
-            label: row.triggerLabel,
-          }
-          : null,
-      }));
     },
 
     tickScheduledTriggers: async (now: Date = new Date()) => {
