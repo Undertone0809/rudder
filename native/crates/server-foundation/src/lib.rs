@@ -159,6 +159,7 @@ const PRIVATE_MUTATION_AUTHORITIES: &[&str] = &[
     "calendar",
     "activity_create",
     "automation_delete",
+    "automation_trigger_delete",
     "automation_trigger_update",
     "secrets",
     "agent_core",
@@ -3083,6 +3084,10 @@ impl ServerRuntime {
                 .route(
                     public_ingress::automation_writes::PRIVATE_DELETE_PATH,
                     web::post().to(public_ingress::automation_writes::private_delete),
+                )
+                .route(
+                    public_ingress::automation_writes::PRIVATE_TRIGGER_DELETE_PATH,
+                    web::post().to(public_ingress::automation_writes::private_trigger_delete),
                 )
                 .service(
                     web::resource(public_ingress::automation_writes::PRIVATE_TRIGGER_UPDATE_PATH)

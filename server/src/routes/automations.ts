@@ -249,30 +249,12 @@ export function automationRoutes(db: Db, rustBridge?: RustFoundationBridge) {
 
   if (!nativeAutomationReads) {
     router.delete("/automation-triggers/:id", async (req, res) => {
-      const trigger = await svc.getTrigger(req.params.id as string);
-      if (!trigger) {
-        res.status(404).json({ error: "Automation trigger not found" });
-        return;
-      }
-      const automation = await assertCanManageExistingAutomation(req, trigger.automationId);
-      if (!automation) {
-        res.status(404).json({ error: "Automation not found" });
-        return;
-      }
-      await svc.deleteTrigger(trigger.id);
-      const actor = getActorInfo(req);
-      await logActivity(db, {
-        orgId: automation.orgId,
-        actorType: actor.actorType,
-        actorId: actor.actorId,
-        agentId: actor.agentId,
-        runId: actor.runId,
-        action: "automation.trigger_deleted",
-        entityType: "automation_trigger",
-        entityId: trigger.id,
-        details: { automationId: automation.id, kind: trigger.kind },
-      });
-      res.status(204).end();
+      const credential = automationWriteCredential(req);
+      await sendAutomationWrite(res, () => rustBridge?.automationTriggerDelete?.(req.actor, {
+        triggerId: req.params.id as string,
+        credential,
+        runId: req.actor.runId,
+      }));
     });
   }
 
