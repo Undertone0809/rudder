@@ -1,0 +1,69 @@
+name: Hosted Identity exchange
+
+on:
+  pull_request:
+    paths:
+      - .github/workflows/hosted-identity-exchange.yml
+      - identity/**
+      - packages/identity-core/**
+      - packages/identity-db/**
+  push:
+    branches: [main]
+    paths:
+      - .github/workflows/hosted-identity-exchange.yml
+      - identity/**
+      - packages/identity-core/**
+      - packages/identity-db/**
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    name: Verify hosted Identity with PostgreSQL
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      CARGO_INCREMENTAL: "0"
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      CARGO_PROFILE_TEST_DEBUG: "0"
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_DB: rudder_hosted_identity_exchange_test
+          POSTGRES_HOST_AUTH_METHOD: trust
+        ports:
+          - 5432/tcp
+        options: >-
+          --health-cmd "pg_isready -U postgres -d rudder_hosted_identity_exchange_test"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 10
+    steps:
+      - uses: actions/checkout@v6
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - name: Prepare isolated schema and recovery database
+        env:
+          POSTGRES_CONTAINER: ${{ job.services.postgres.id }}
+        run: |
+          set -euo pipefail
+          docker exec "$POSTGRES_CONTAINER" createdb -U postgres rudder_hosted_identity_recovery_test
+          for migration in packages/identity-db/src/migrations/[0-9]*.sql; do
+            docker exec -i "$POSTGRES_CONTAINER" psql \
+              -X -v ON_ERROR_STOP=1 -U postgres -d rudder_hosted_identity_exchange_test < "$migration"
+          done
+
+      - name: Build and verify the hosted function and its PostgreSQL transactions
+        env:
+          RUDDER_HOSTED_IDENTITY_TEST_DATABASE_URL: postgresql://postgres@127.0.0.1:${{ job.services.postgres.ports['5432'] }}/rudder_hosted_identity_exchange_test
+          RUDDER_IDENTITY_RECOVERY_TEST_DATABASE_URL: postgresql://postgres@127.0.0.1:${{ job.services.postgres.ports['5432'] }}/rudder_hosted_identity_recovery_test
+        run: |
+          set -euo pipefail
+          cargo fmt --manifest-path identity/Cargo.toml -- --check
+          cargo clippy --locked --manifest-path identity/Cargo.toml --all-targets -- -D warnings
+          cargo build --locked --manifest-path identity/Cargo.toml --bin server-exchange-rust
+          cargo test --locked --manifest-path identity/Cargo.toml --lib -- --include-ignored
