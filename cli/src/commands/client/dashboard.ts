@@ -1,34 +1,22 @@
 import type { DashboardSummary } from "@rudderhq/shared";
 import { Command } from "commander";
 import {
-  addCommonClientOptions,
-  handleCommandError,
+  addClientAction,
   printOutput,
-  resolveCommandContext,
-  type BaseClientOptions,
 } from "./common.js";
-
-interface DashboardGetOptions extends BaseClientOptions {
-  orgId?: string;
-}
 
 export function registerDashboardCommands(program: Command): void {
   const dashboard = program.command("dashboard").description("Dashboard summary operations");
 
-  addCommonClientOptions(
+  addClientAction(
     dashboard
       .command("get")
       .description("Get dashboard summary for an organization")
-      .option("-O, --org-id <id>", "Organization ID")
-      .action(async (opts: DashboardGetOptions) => {
-        try {
-          const ctx = resolveCommandContext(opts, { requireCompany: true });
-          const row = await ctx.api.get<DashboardSummary>(`/api/orgs/${ctx.orgId}/dashboard`);
-          printOutput(row, { json: ctx.json });
-        } catch (err) {
-          handleCommandError(err);
-        }
-      }),
-    { includeCompany: false },
+      .option("-O, --org-id <id>", "Organization ID"),
+    async (ctx) => {
+      const row = await ctx.api.get<DashboardSummary>(`/api/orgs/${ctx.orgId}/dashboard`);
+      printOutput(row, { json: ctx.json });
+    },
+    { requireCompany: true },
   );
 }
