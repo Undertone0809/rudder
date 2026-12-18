@@ -8,13 +8,12 @@ import {
   type Issue,
 } from "@rudderhq/shared";
 import { Command } from "commander";
-import { readFile } from "node:fs/promises";
-import path from "node:path";
 import { getAgentCliCapabilityById } from "../../agent-v1-registry.js";
 import {
   addClientAction,
   formatInlineRecord,
   printOutput,
+  readTextInputFile,
   type BaseClientOptions,
 } from "./common.js";
 import { formatExamplesAndCautions } from "./help.js";
@@ -250,24 +249,6 @@ async function resolveBodyFile(inputPath: string | undefined): Promise<string> {
     throw new Error("Provide --body-file <path>; use --body-file - for stdin");
   }
   return readTextInputFile(inputPath, "--body-file");
-}
-
-async function readTextInputFile(inputPath: string, optionName: string): Promise<string> {
-  if (inputPath === "-") {
-    return readStdinText();
-  }
-  const resolvedPath = path.resolve(process.cwd(), inputPath);
-  return readFile(resolvedPath, "utf8").catch((err: unknown) => {
-    throw new Error(`Unable to read ${optionName} ${inputPath}: ${err instanceof Error ? err.message : String(err)}`);
-  });
-}
-
-async function readStdinText(): Promise<string> {
-  const chunks: Buffer[] = [];
-  for await (const chunk of process.stdin) {
-    chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
-  }
-  return Buffer.concat(chunks).toString("utf8");
 }
 
 function parseCsv(value: string | undefined): string[] | undefined {

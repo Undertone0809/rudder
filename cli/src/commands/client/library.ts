@@ -3,14 +3,13 @@ import type {
   OrganizationWorkspaceFileList,
 } from "@rudderhq/shared";
 import { Command } from "commander";
-import { readFile } from "node:fs/promises";
-import path from "node:path";
 import { getAgentCliCapabilityById } from "../../agent-v1-registry.js";
 import {
   addClientAction,
   addCommonClientOptions,
   handleCommandError,
   printOutput,
+  readTextInputFile,
   resolveCommandContext,
   type BaseClientOptions,
 } from "./common.js";
@@ -185,19 +184,5 @@ async function resolveBodyFileInput(inputPath: string | undefined): Promise<stri
   if (inputPath === undefined) {
     throw new Error("Provide --body-file <path>; use --body-file - for stdin");
   }
-  if (inputPath === "-") {
-    return readStdinText();
-  }
-  const resolvedPath = path.resolve(process.cwd(), inputPath);
-  return readFile(resolvedPath, "utf8").catch((err: unknown) => {
-    throw new Error(`Unable to read --body-file ${inputPath}: ${err instanceof Error ? err.message : String(err)}`);
-  });
-}
-
-async function readStdinText(): Promise<string> {
-  const chunks: Buffer[] = [];
-  for await (const chunk of process.stdin) {
-    chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
-  }
-  return Buffer.concat(chunks).toString("utf8");
+  return readTextInputFile(inputPath, "--body-file");
 }
