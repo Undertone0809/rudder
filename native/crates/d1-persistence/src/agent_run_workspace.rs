@@ -267,6 +267,26 @@ pub async fn persist_workspace(
     Ok(Some(id))
 }
 
+/// Recover persisted local services once on a full server boot, before run
+/// workers can start new services in this database.
+pub async fn reconcile_startup_services(pool: &PgPool) -> std::result::Result<u64, sqlx::Error> {
+    let mut tx = pool.begin().await?;
+    sqlx::query("SET LOCAL statement_timeout = '5s'")
+        .execute(&mut *tx)
+        .await?;
+    let result = sqlx::query(
+        "UPDATE workspace_runtime_services
+         SET status = 'stopped', health_status = 'unknown',
+             stopped_at = statement_timestamp(), last_used_at = statement_timestamp(),
+             updated_at = statement_timestamp()
+         WHERE provider = 'local_process' AND status IN ('starting', 'running')",
+    )
+    .execute(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    Ok(result.rows_affected())
+}
+
 pub async fn persist_service(pool: &PgPool, claim: &AgentRunClaim, service: &Value) -> Result<()> {
     let mut tx = pool.begin().await?;
     owned(&mut tx, claim).await?;
