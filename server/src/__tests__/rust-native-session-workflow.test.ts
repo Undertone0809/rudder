@@ -633,7 +633,7 @@ describe("source-built Rust public native session workflow", () => {
     const resolverCallsBefore = sessionResolverCalls;
     const startup = await preparePublicIngressStartup({
       host: "127.0.0.1", deploymentMode: "local_trusted", rustPublicIngressMode: "required",
-    } as Config, publicPort, { sessionSecret: SESSION_SECRET });
+    } as Config, publicPort, privateNodePort, { sessionSecret: SESSION_SECRET });
     const ready = vi.fn();
     const reject = vi.fn();
     const app = {

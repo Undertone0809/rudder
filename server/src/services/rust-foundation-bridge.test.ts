@@ -63,7 +63,7 @@ vi.mock("node:url", async (importOriginal) => {
 
 type FixtureMode = "invalid" | "not-ready" | "ready" | "ignore-term" | "public-ready" | "public-local-account" | "delayed"
   | "recovery-complete" | "recovery-failed" | "old-oauth-expiry"
-  | "old-private" | "old-public" | "old-browser-private" | "old-browser-public"
+  | "old-private" | "old-public" | "old-browser-private" | "old-browser-public" | "old-approval-public"
   | "stream-missing-terminal" | "stream-bad-checksum" | "stream-transport-error"
   | "stream-invalid-json" | "stream-invalid-frame" | "stream-invalid-utf8"
   | "stream-wrong-content-type" | "stream-count-mismatch";
@@ -203,10 +203,11 @@ if (mode === "invalid") {
         : {}),
     };
     const emit = () => process.stdout.write(JSON.stringify(receipt) + "\\n");
-    if (mode === "public-ready" || mode === "public-local-account" || mode === "old-public" || mode === "old-browser-public") {
+    if (["public-ready", "public-local-account", "old-public", "old-browser-public", "old-approval-public"].includes(mode)) {
       publicServer = http.createServer((req, res) => res.end("ready"));
       publicServer.listen(0, "127.0.0.1", () => {
         receipt.publicIngress = { boundAddr: "127.0.0.1:" + publicServer.address().port, publicListener: true };
+        if (mode !== "old-approval-public") receipt.publicIngress.approvalLifecycleWrites = true;
         if (mode === "public-local-account") {
           receipt.publicIngress.localAccountLifecycle = {
             authority: "rust", protocolVersion: 1,
@@ -691,6 +692,38 @@ describe("rust foundation bridge lifecycle", () => {
       await waitForProcessExit(await fixture.readPid());
     },
   );
+
+  it("requires Approval lifecycle writes only when public identity owns those routes", async () => {
+    const fixture = await createFixture("old-approval-public");
+    const publicIngress = {
+      listenAddr: "127.0.0.1:0",
+      nodeUpstream: "http://127.0.0.1:3101",
+      authorizationKey: "0123456789abcdef0123456789abcdef",
+    };
+    const bearerOnly = createBridge(fixture, { publicIngress });
+    await bearerOnly.start();
+    await bearerOnly.close();
+
+    const managed = createBridge(fixture, { publicIngress: {
+      ...publicIngress,
+      identityAuth: {
+        assertionKey: publicIngress.authorizationKey,
+        agentJwtSecret: "test-agent-jwt-secret",
+        agentJwtIssuer: "test-issuer",
+        agentJwtAudience: "test-audience",
+        localImplicitEnabled: true,
+      },
+    } });
+    await expect(managed.start()).rejects.toMatchObject({
+      code: "startup_failed",
+      message: "Rust public Approval lifecycle authority was not confirmed",
+    });
+    expect(managed.publicIngressBaseUrl).toBeNull();
+    await waitForProcessExit(await fixture.readPid());
+    await fixture.setMode("public-ready");
+    await managed.start();
+    expect(managed.publicIngressBaseUrl).toMatch(/^http:\/\/127\.0\.0\.1:/);
+  });
 
   it("owns an explicitly requested public listener and clears its identity on shutdown", async () => {
     const fixture = await createFixture("public-ready");

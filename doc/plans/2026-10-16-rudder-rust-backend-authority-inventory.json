@@ -47,7 +47,7 @@
         "identity/src"
       ],
       "source_files": 388,
-      "structural_surfaces": 86
+      "structural_surfaces": 88
     },
     {
       "id": "database_queries_and_writers",
@@ -4359,7 +4359,7 @@
     },
     {
       "path": "server/src/bootstrap/public-ingress-startup.ts",
-      "sha256": "b0f5fba621011b2d3687b47acc9baa11de467ecb423c5ff06781f388cb1f1314",
+      "sha256": "2fd9f57af172c12aa988020a70bea3622d41102b5407038bc4d6b1388c217b5b",
       "families": [
         "http_middleware_and_auth",
         "public_http_and_routes",
@@ -4393,7 +4393,7 @@
     },
     {
       "path": "server/src/config.ts",
-      "sha256": "aa8d15b8515ed86071d95052caf3febb8b8af832c5186a015e13756d1b49ff02",
+      "sha256": "debf7e55cee3831eb951c40fdd470d6dc084d6807e97fc7d290a0469ea669ccf",
       "families": [
         "server_lifecycle_and_workers"
       ]
@@ -4442,7 +4442,7 @@
     },
     {
       "path": "server/src/index.ts",
-      "sha256": "7d5ceac3caec7199176333028702ce5b1a7115d140457e49450659039559f179",
+      "sha256": "f35752d61462ba5eee246484d881619f755d6e8d08fdb81512df313956df96d7",
       "families": [
         "database_queries_and_writers",
         "server_lifecycle_and_workers"
@@ -4450,7 +4450,7 @@
     },
     {
       "path": "server/src/local-runtime.ts",
-      "sha256": "75d24b200a78a08645ff41afec6516ce8c8e23779d108646cf32cf6685cc9925",
+      "sha256": "6e27800a16748973b83717b4a75c4ff75b83347c2510563f97ac35f5c1e36ea0",
       "families": [
         "server_lifecycle_and_workers"
       ]
@@ -4513,7 +4513,7 @@
     },
     {
       "path": "server/src/middleware/private-hostname-guard.ts",
-      "sha256": "b3996f9e437594ea43aaf1e56c136e249166536759afd281fa6d81bd23c9f469",
+      "sha256": "11bddf1641c2b442f3f5832f8aa40a7b1bb96b9abe8920cb5e9b22cc58727147",
       "families": [
         "http_middleware_and_auth",
         "server_lifecycle_and_workers"
@@ -4693,7 +4693,7 @@
     },
     {
       "path": "server/src/routes/approvals.ts",
-      "sha256": "5252978da88af622bea5873b045923f18c570f4015e51647f2424920d08b38d3",
+      "sha256": "8cb8212867f2c6575ea3082d4ca2f900d64bc544b635d6c65fdeb38a6aa8bf9d",
       "families": [
         "database_queries_and_writers",
         "identity_and_sessions",
@@ -5845,7 +5845,7 @@
     },
     {
       "path": "server/src/services/cron.ts",
-      "sha256": "0ec50088227554bbd0a1ef2ffafc80de4aa686df7294b0f468cd2d1c2ae1b0f8",
+      "sha256": "cfea4d9cf116b99b7e9425d08381653b150dd8462cfc297849b827f28ec7f3a0",
       "families": [
         "server_lifecycle_and_workers"
       ]
@@ -6945,7 +6945,7 @@
     },
     {
       "path": "server/src/services/rust-foundation-bridge.ts",
-      "sha256": "5f16584d6a20206a0b32d5dd42cdbbb3f45b50ebf02bb94da262c486c98c98b5",
+      "sha256": "cc66d6832d6d5a3c9734c4efd1289240ad38422e85c82f75382529fcfe225750",
       "families": [
         "server_lifecycle_and_workers"
       ]
@@ -6959,7 +6959,7 @@
     },
     {
       "path": "server/src/services/rust-public-ingress-config.ts",
-      "sha256": "602c6ecab3755c7f061b849a26c0f2358cf388f8b7333bded9a184c57cd74b17",
+      "sha256": "6e45eb95fc4836ddc3788dd5d0e6c0c3da2c5fb17842b8fa3345714513e202c7",
       "families": [
         "server_lifecycle_and_workers"
       ]
@@ -8901,9 +8901,9 @@
     "database_write_candidate": 1116,
     "http_route": 526,
     "http_server_construction": 6,
-    "listener_start": 5,
+    "listener_start": 6,
     "middleware_mount": 65,
-    "runtime_resource_ownership": 13,
+    "runtime_resource_ownership": 14,
     "sql_dml_candidate": 38,
     "websocket_event": 3,
     "worker_schedule_candidate": 62
@@ -14920,6 +14920,15 @@
       "expression": "port"
     },
     {
+      "type": "listener_start",
+      "family": "server_lifecycle_and_workers",
+      "source": "server/src/bootstrap/public-ingress-startup.ts",
+      "line": 23,
+      "signature": "server/src/bootstrap/public-ingress-startup.ts|listener|server|0",
+      "receiver": "server",
+      "expression": "0"
+    },
+    {
       "type": "middleware_mount",
       "family": "http_middleware_and_auth",
       "source": "server/src/bootstrap/register-api-routes.ts",
@@ -15284,7 +15293,7 @@
       "type": "database_call_candidate",
       "family": "database_queries_and_writers",
       "source": "server/src/index.ts",
-      "line": 177,
+      "line": 178,
       "signature": "server/src/index.ts|db-call|db|execute|SELECT 1",
       "receiver": "db",
       "method": "execute",
@@ -15295,7 +15304,7 @@
       "type": "database_call_candidate",
       "family": "database_queries_and_writers",
       "source": "server/src/index.ts",
-      "line": 549,
+      "line": 563,
       "signature": "server/src/index.ts|db-call|db|insert|authUsers",
       "receiver": "db",
       "method": "insert",
@@ -15306,7 +15315,7 @@
       "type": "database_call_candidate",
       "family": "database_queries_and_writers",
       "source": "server/src/index.ts",
-      "line": 566,
+      "line": 580,
       "signature": "server/src/index.ts|db-call|db|insert|instanceUserRoles",
       "receiver": "db",
       "method": "insert",
@@ -15317,7 +15326,7 @@
       "type": "database_call_candidate",
       "family": "database_queries_and_writers",
       "source": "server/src/index.ts",
-      "line": 227,
+      "line": 228,
       "signature": "server/src/index.ts|db-call|db|insert|invites",
       "receiver": "db",
       "method": "insert",
@@ -15328,7 +15337,7 @@
       "type": "database_call_candidate",
       "family": "database_queries_and_writers",
       "source": "server/src/index.ts",
-      "line": 586,
+      "line": 600,
       "signature": "server/src/index.ts|db-call|db|insert|organizationMemberships",
       "receiver": "db",
       "method": "insert",
@@ -15339,7 +15348,7 @@
       "type": "database_call_candidate",
       "family": "database_queries_and_writers",
       "source": "server/src/index.ts",
-      "line": 202,
+      "line": 203,
       "signature": "server/src/index.ts|db-call|db|select|",
       "receiver": "db",
       "method": "select",
@@ -15350,7 +15359,7 @@
       "type": "database_call_candidate",
       "family": "database_queries_and_writers",
       "source": "server/src/index.ts",
-      "line": 543,
+      "line": 557,
       "signature": "server/src/index.ts|db-call|db|select|{ id: authUsers.id }",
       "receiver": "db",
       "method": "select",
@@ -15361,7 +15370,7 @@
       "type": "database_call_candidate",
       "family": "database_queries_and_writers",
       "source": "server/src/index.ts",
-      "line": 561,
+      "line": 575,
       "signature": "server/src/index.ts|db-call|db|select|{ id: instanceUserRoles.id }",
       "receiver": "db",
       "method": "select",
@@ -15372,7 +15381,7 @@
       "type": "database_call_candidate",
       "family": "database_queries_and_writers",
       "source": "server/src/index.ts",
-      "line": 575,
+      "line": 589,
       "signature": "server/src/index.ts|db-call|db|select|{ id: organizationMemberships.id }",
       "receiver": "db",
       "method": "select",
@@ -15383,7 +15392,7 @@
       "type": "database_call_candidate",
       "family": "database_queries_and_writers",
       "source": "server/src/index.ts",
-      "line": 572,
+      "line": 586,
       "signature": "server/src/index.ts|db-call|db|select|{ id: organizations.id }",
       "receiver": "db",
       "method": "select",
@@ -15394,7 +15403,7 @@
       "type": "database_call_candidate",
       "family": "database_queries_and_writers",
       "source": "server/src/index.ts",
-      "line": 659,
+      "line": 673,
       "signature": "server/src/index.ts|db-call|db|select|{ id: organizations.id, name: organizations.name, urlKey: organizations.urlKey }",
       "receiver": "db",
       "method": "select",
@@ -15405,7 +15414,7 @@
       "type": "database_call_candidate",
       "family": "database_queries_and_writers",
       "source": "server/src/index.ts",
-      "line": 213,
+      "line": 214,
       "signature": "server/src/index.ts|db-call|db|update|invites",
       "receiver": "db",
       "method": "update",
@@ -15416,7 +15425,7 @@
       "type": "database_write_candidate",
       "family": "database_queries_and_writers",
       "source": "server/src/index.ts",
-      "line": 177,
+      "line": 178,
       "signature": "server/src/index.ts|db-write-candidate|db|execute|SELECT 1",
       "receiver": "db",
       "method": "execute",
@@ -15427,7 +15436,7 @@
       "type": "database_write_candidate",
       "family": "database_queries_and_writers",
       "source": "server/src/index.ts",
-      "line": 549,
+      "line": 563,
       "signature": "server/src/index.ts|db-write-candidate|db|insert|authUsers",
       "receiver": "db",
       "method": "insert",
@@ -15438,7 +15447,7 @@
       "type": "database_write_candidate",
       "family": "database_queries_and_writers",
       "source": "server/src/index.ts",
-      "line": 566,
+      "line": 580,
       "signature": "server/src/index.ts|db-write-candidate|db|insert|instanceUserRoles",
       "receiver": "db",
       "method": "insert",
@@ -15449,7 +15458,7 @@
       "type": "database_write_candidate",
       "family": "database_queries_and_writers",
       "source": "server/src/index.ts",
-      "line": 227,
+      "line": 228,
       "signature": "server/src/index.ts|db-write-candidate|db|insert|invites",
       "receiver": "db",
       "method": "insert",
@@ -15460,7 +15469,7 @@
       "type": "database_write_candidate",
       "family": "database_queries_and_writers",
       "source": "server/src/index.ts",
-      "line": 586,
+      "line": 600,
       "signature": "server/src/index.ts|db-write-candidate|db|insert|organizationMemberships",
       "receiver": "db",
       "method": "insert",
@@ -15471,7 +15480,7 @@
       "type": "database_write_candidate",
       "family": "database_queries_and_writers",
       "source": "server/src/index.ts",
-      "line": 213,
+      "line": 214,
       "signature": "server/src/index.ts|db-write-candidate|db|update|invites",
       "receiver": "db",
       "method": "update",
@@ -15482,15 +15491,15 @@
       "type": "http_server_construction",
       "family": "server_lifecycle_and_workers",
       "source": "server/src/index.ts",
-      "line": 911,
-      "signature": "server/src/index.ts|http-server|appHandle.app as unknown as Parameters<typeof createServer>[0]",
-      "expression": "appHandle.app as unknown as Parameters<typeof createServer>[0]"
+      "line": 857,
+      "signature": "server/src/index.ts|http-server|starting",
+      "expression": "starting"
     },
     {
       "type": "listener_start",
       "family": "server_lifecycle_and_workers",
       "source": "server/src/index.ts",
-      "line": 1213,
+      "line": 1298,
       "signature": "server/src/index.ts|listener|server|ingress.nodeListenPort",
       "receiver": "server",
       "expression": "ingress.nodeListenPort"
@@ -15499,7 +15508,7 @@
       "type": "runtime_resource_ownership",
       "family": "server_lifecycle_and_workers",
       "source": "server/src/index.ts",
-      "line": 654,
+      "line": 668,
       "signature": "server/src/index.ts|supervisor-own|database-pool",
       "receiver": "supervisor",
       "resource": "database-pool"
@@ -15508,7 +15517,7 @@
       "type": "runtime_resource_ownership",
       "family": "server_lifecycle_and_workers",
       "source": "server/src/index.ts",
-      "line": 631,
+      "line": 645,
       "signature": "server/src/index.ts|supervisor-own|embedded-postgres",
       "receiver": "supervisor",
       "resource": "embedded-postgres"
@@ -15517,7 +15526,7 @@
       "type": "runtime_resource_ownership",
       "family": "server_lifecycle_and_workers",
       "source": "server/src/index.ts",
-      "line": 945,
+      "line": 971,
       "signature": "server/src/index.ts|supervisor-own|feishu-runtime",
       "receiver": "supervisor",
       "resource": "feishu-runtime"
@@ -15526,7 +15535,7 @@
       "type": "runtime_resource_ownership",
       "family": "server_lifecycle_and_workers",
       "source": "server/src/index.ts",
-      "line": 951,
+      "line": 977,
       "signature": "server/src/index.ts|supervisor-own|feishu-runtime-registry",
       "receiver": "supervisor",
       "resource": "feishu-runtime-registry"
@@ -15535,7 +15544,7 @@
       "type": "runtime_resource_ownership",
       "family": "server_lifecycle_and_workers",
       "source": "server/src/index.ts",
-      "line": 1268,
+      "line": 1300,
       "signature": "server/src/index.ts|supervisor-own|http-ingress",
       "receiver": "supervisor",
       "resource": "http-ingress"
@@ -15544,7 +15553,7 @@
       "type": "runtime_resource_ownership",
       "family": "server_lifecycle_and_workers",
       "source": "server/src/index.ts",
-      "line": 920,
+      "line": 946,
       "signature": "server/src/index.ts|supervisor-own|http-server-drain",
       "receiver": "supervisor",
       "resource": "http-server-drain"
@@ -15553,7 +15562,7 @@
       "type": "runtime_resource_ownership",
       "family": "server_lifecycle_and_workers",
       "source": "server/src/index.ts",
-      "line": 937,
+      "line": 963,
       "signature": "server/src/index.ts|supervisor-own|live-events-websocket",
       "receiver": "supervisor",
       "resource": "live-events-websocket"
@@ -15562,7 +15571,7 @@
       "type": "runtime_resource_ownership",
       "family": "server_lifecycle_and_workers",
       "source": "server/src/index.ts",
-      "line": 941,
+      "line": 967,
       "signature": "server/src/index.ts|supervisor-own|name",
       "receiver": "supervisor",
       "resource": "name"
@@ -15571,7 +15580,16 @@
       "type": "runtime_resource_ownership",
       "family": "server_lifecycle_and_workers",
       "source": "server/src/index.ts",
-      "line": 1326,
+      "line": 870,
+      "signature": "server/src/index.ts|supervisor-own|private-node-listener-startup",
+      "receiver": "supervisor",
+      "resource": "private-node-listener-startup"
+    },
+    {
+      "type": "runtime_resource_ownership",
+      "family": "server_lifecycle_and_workers",
+      "source": "server/src/index.ts",
+      "line": 1361,
       "signature": "server/src/index.ts|supervisor-own|process-signal-listeners",
       "receiver": "supervisor",
       "resource": "process-signal-listeners"
@@ -15580,7 +15598,7 @@
       "type": "runtime_resource_ownership",
       "family": "server_lifecycle_and_workers",
       "source": "server/src/index.ts",
-      "line": 411,
+      "line": 425,
       "signature": "server/src/index.ts|supervisor-own|runtime-descriptor",
       "receiver": "supervisor",
       "resource": "runtime-descriptor"
@@ -15589,7 +15607,7 @@
       "type": "worker_schedule_candidate",
       "family": "server_lifecycle_and_workers",
       "source": "server/src/index.ts",
-      "line": 979,
+      "line": 1005,
       "signature": "server/src/index.ts|worker-schedule-candidate|setInterval|() => { void heartbeat .recoverNetworkWaitingRuns() .then(() => heartbeat.reapTimedOutRuns({ maxRuntim… [sha256:4ff3e87ec312f4bb922fe31fc5993b706c9a650f75df88884c1fb686c67f57bf]",
       "receiver": null,
       "method": "setInterval",
@@ -15599,7 +15617,7 @@
       "type": "worker_schedule_candidate",
       "family": "server_lifecycle_and_workers",
       "source": "server/src/index.ts",
-      "line": 994,
+      "line": 1020,
       "signature": "server/src/index.ts|worker-schedule-candidate|setInterval|() => { void heartbeat .tickTimers(new Date()) .then((result) => { if (result.enqueued > 0) { logger.i… [sha256:836394bb771c6983d27882ad1a77902f9b5b4b9d448a4d8b3ab46fc1871ff562]",
       "receiver": null,
       "method": "setInterval",
@@ -15609,7 +15627,7 @@
       "type": "worker_schedule_candidate",
       "family": "server_lifecycle_and_workers",
       "source": "server/src/index.ts",
-      "line": 1066,
+      "line": 1092,
       "signature": "server/src/index.ts|worker-schedule-candidate|setInterval|() => { void runScheduledBackup(); }",
       "receiver": null,
       "method": "setInterval",
@@ -15619,7 +15637,7 @@
       "type": "worker_schedule_candidate",
       "family": "server_lifecycle_and_workers",
       "source": "server/src/index.ts",
-      "line": 1199,
+      "line": 1225,
       "signature": "server/src/index.ts|worker-schedule-candidate|setInterval|() => { void runScheduledWorkspaceBackups(\"running\"); }",
       "receiver": null,
       "method": "setInterval",
@@ -15629,7 +15647,7 @@
       "type": "worker_schedule_candidate",
       "family": "server_lifecycle_and_workers",
       "source": "server/src/local-runtime.ts",
-      "line": 180,
+      "line": 182,
       "signature": "server/src/local-runtime.ts|worker-schedule-candidate|setTimeout|resolve",
       "receiver": null,
       "method": "setTimeout",
@@ -17598,7 +17616,7 @@
       "type": "database_call_candidate",
       "family": "database_queries_and_writers",
       "source": "server/src/routes/approvals.ts",
-      "line": 166,
+      "line": 167,
       "signature": "server/src/routes/approvals.ts|db-call|db|select|{ count: sql<number>`count(*)` }",
       "receiver": "db",
       "method": "select",
@@ -17609,7 +17627,7 @@
       "type": "database_call_candidate",
       "family": "database_queries_and_writers",
       "source": "server/src/routes/approvals.ts",
-      "line": 145,
+      "line": 146,
       "signature": "server/src/routes/approvals.ts|db-call|db|select|{ id: labels.id }",
       "receiver": "db",
       "method": "select",
@@ -17620,7 +17638,7 @@
       "type": "database_call_candidate",
       "family": "database_queries_and_writers",
       "source": "server/src/routes/approvals.ts",
-      "line": 157,
+      "line": 158,
       "signature": "server/src/routes/approvals.ts|db-call|db|select|{ labelId: issueLabels.labelId }",
       "receiver": "db",
       "method": "select",
@@ -17631,7 +17649,7 @@
       "type": "http_route",
       "family": "public_http_and_routes",
       "source": "server/src/routes/approvals.ts",
-      "line": 190,
+      "line": 191,
       "signature": "server/src/routes/approvals.ts|http-route|router|GET|/approvals/:id",
       "receiver": "router",
       "method": "GET",
@@ -17641,7 +17659,7 @@
       "type": "http_route",
       "family": "public_http_and_routes",
       "source": "server/src/routes/approvals.ts",
-      "line": 743,
+      "line": 744,
       "signature": "server/src/routes/approvals.ts|http-route|router|GET|/approvals/:id/comments",
       "receiver": "router",
       "method": "GET",
@@ -17651,7 +17669,7 @@
       "type": "http_route",
       "family": "public_http_and_routes",
       "source": "server/src/routes/approvals.ts",
-      "line": 272,
+      "line": 273,
       "signature": "server/src/routes/approvals.ts|http-route|router|GET|/approvals/:id/issues",
       "receiver": "router",
       "method": "GET",
@@ -17661,7 +17679,7 @@
       "type": "http_route",
       "family": "public_http_and_routes",
       "source": "server/src/routes/approvals.ts",
-      "line": 182,
+      "line": 183,
       "signature": "server/src/routes/approvals.ts|http-route|router|GET|/orgs/:orgId/approvals",
       "receiver": "router",
       "method": "GET",
@@ -17671,7 +17689,7 @@
       "type": "http_route",
       "family": "public_http_and_routes",
       "source": "server/src/routes/approvals.ts",
-      "line": 284,
+      "line": 285,
       "signature": "server/src/routes/approvals.ts|http-route|router|POST|/approvals/:id/approve",
       "receiver": "router",
       "method": "POST",
@@ -17681,7 +17699,7 @@
       "type": "http_route",
       "family": "public_http_and_routes",
       "source": "server/src/routes/approvals.ts",
-      "line": 755,
+      "line": 756,
       "signature": "server/src/routes/approvals.ts|http-route|router|POST|/approvals/:id/comments",
       "receiver": "router",
       "method": "POST",
@@ -17691,7 +17709,7 @@
       "type": "http_route",
       "family": "public_http_and_routes",
       "source": "server/src/routes/approvals.ts",
-      "line": 600,
+      "line": 601,
       "signature": "server/src/routes/approvals.ts|http-route|router|POST|/approvals/:id/reject",
       "receiver": "router",
       "method": "POST",
@@ -17701,7 +17719,7 @@
       "type": "http_route",
       "family": "public_http_and_routes",
       "source": "server/src/routes/approvals.ts",
-      "line": 672,
+      "line": 673,
       "signature": "server/src/routes/approvals.ts|http-route|router|POST|/approvals/:id/request-revision",
       "receiver": "router",
       "method": "POST",
@@ -17711,7 +17729,7 @@
       "type": "http_route",
       "family": "public_http_and_routes",
       "source": "server/src/routes/approvals.ts",
-      "line": 702,
+      "line": 703,
       "signature": "server/src/routes/approvals.ts|http-route|router|POST|/approvals/:id/resubmit",
       "receiver": "router",
       "method": "POST",
@@ -17721,7 +17739,7 @@
       "type": "http_route",
       "family": "public_http_and_routes",
       "source": "server/src/routes/approvals.ts",
-      "line": 202,
+      "line": 203,
       "signature": "server/src/routes/approvals.ts|http-route|router|POST|/orgs/:orgId/approvals",
       "receiver": "router",
       "method": "POST",
@@ -56114,7 +56132,7 @@
       "type": "worker_schedule_candidate",
       "family": "server_lifecycle_and_workers",
       "source": "server/src/services/rust-foundation-bridge.ts",
-      "line": 1255,
+      "line": 1217,
       "signature": "server/src/services/rust-foundation-bridge.ts|worker-schedule-candidate|setTimeout|() => headerDeadline.abort()",
       "receiver": null,
       "method": "setTimeout",
@@ -58022,6 +58040,48 @@
   },
   "reviewed_node_changes": [
     {
+      "path": "server/src/bootstrap/register-api-routes.ts",
+      "base_sha256": "e49cf8302bb1043604e0fb64907ea4f10d2bd9bef3abbeab15bfb3ecbec6aa2c",
+      "head_sha256": "f8b766c2243b8bf60d44669c804581b49721e1b8a2550e1fedee36b70b8c912f",
+      "change_kind": "modified_node_compatibility",
+      "node_role": "compatibility_adapter",
+      "rust_authority": "native/crates/d1-persistence/src/mcp_oauth_expiry.rs and native/crates/server-foundation/src/mcp_oauth_expiry.rs",
+      "scope": "Pass the existing signed Rust transport into the existing Managed MCP route factory without changing its native runtime fence.",
+      "compatibility_boundary": "Pass the existing signed Rust transport into the existing Managed MCP route factory without changing its native runtime fence.",
+      "retirement_criterion": "Retire the relay when the public Managed MCP OAuth start and callback transactions are owned by Rust.",
+      "reviewer": "/root/desktop_ready_dec18",
+      "review_reference": "Independent stage accept for #472 over 2b59df332, patch e32c296e6b251df68d0a849b50a71d284fbe9a193bcfe0725d1712400955479b. Approval and workspace recovery preserved. MCP expiry belongs to Rust.",
+      "review_status": "reviewed"
+    },
+    {
+      "path": "server/src/routes/browser.ts",
+      "change_kind": "modified_node_compatibility",
+      "node_role": "compatibility_adapter",
+      "rust_authority": "native/crates/server-foundation/src/browser_liveness.rs",
+      "scope": "Replace the Browser liveness decision with forwarding to Rust.",
+      "compatibility_boundary": "Other Browser actions still use the broker. Native public ingress serves the liveness endpoint directly and the compatibility ingress forwards it.",
+      "retirement_criterion": "Remove the forwarding handler when supported entrypoints no longer use the Node router.",
+      "reviewer": "/root/execution_slices",
+      "review_reference": "Independent Browser liveness source-stage acceptance on exact e4b5ec21d11f2ea4a2fac436876f2fd09c5b59db over edb2b315d599df2995d0b3a892ee08821eb1cac3.",
+      "review_status": "reviewed",
+      "base_sha256": "7e716a87fe8f0d3925651418b02aa9c33d6dc9ca0ff8c068edce04d44b2ac3ba",
+      "head_sha256": "cf1a72aab874f5b147c9f3bc278ef4a427a499e3b744944d9fb118026d0762b9"
+    },
+    {
+      "path": "server/src/services/rust-foundation-bridge.ts",
+      "base_sha256": "1cbb33c6bff9ffa59888f713cccf90b151c259118137924ec2b06e9e020e1e4d",
+      "head_sha256": "cc66d6832d6d5a3c9734c4efd1289240ad38422e85c82f75382529fcfe225750",
+      "change_kind": "modified_node_compatibility",
+      "node_role": "compatibility_adapter",
+      "rust_authority": "native/crates/d1-persistence/src/mcp_oauth_expiry.rs and native/crates/server-foundation/src/mcp_oauth_expiry.rs",
+      "scope": "Verify every receipt for Rust expiry authority, send a signed scoped request, and supervise the top-level Foundation child after a crash.",
+      "compatibility_boundary": "Verify every receipt for Rust expiry authority, send a signed scoped request, and supervise the top-level Foundation child after a crash.",
+      "retirement_criterion": "Retire the relay when the public Managed MCP OAuth start and callback transactions are owned by Rust.",
+      "reviewer": "/root/desktop_ready_dec18",
+      "review_reference": "Independent stage accept for #472 over 2b59df332, patch e32c296e6b251df68d0a849b50a71d284fbe9a193bcfe0725d1712400955479b. Approval and workspace recovery preserved. MCP expiry belongs to Rust.",
+      "review_status": "reviewed"
+    },
+    {
       "path": "packages/db/src/schema/heartbeat_runs.ts",
       "change_kind": "modified_node_compatibility",
       "node_role": "compatibility_adapter",
@@ -58035,45 +58095,84 @@
       "review_status": "reviewed"
     },
     {
+      "path": "server/src/config.ts",
+      "change_kind": "modified_node_compatibility",
+      "node_role": "compatibility_adapter",
+      "rust_authority": "native/crates/server-foundation/src/public_ingress.rs",
+      "scope": "Select compiled versus source defaults and validate explicit off.",
+      "compatibility_boundary": "Compiled standalone defaults to Rust. Source development and explicit off callers retain their supported public listener selections.",
+      "retirement_criterion": "Retire this boundary when supported development and packaged startup no longer need to select a Node public listener.",
+      "reviewer": "/root/ledger_review",
+      "review_reference": "/private/tmp/rudder-standalone-default-review.AFLlb7/stage-review.md (sha256=c5059ee0d8ae8234204785c2bb4a57335c497ac376d713b37ec92fb72b507355; source-stage accept)",
+      "review_status": "reviewed",
+      "base_sha256": "aa8d15b8515ed86071d95052caf3febb8b8af832c5186a015e13756d1b49ff02",
+      "head_sha256": "debf7e55cee3831eb951c40fdd470d6dc084d6807e97fc7d290a0469ea669ccf"
+    },
+    {
       "path": "server/src/bootstrap/public-ingress-startup.ts",
-      "base_sha256": "0df378ac886369f522dc998257a2ee58679310ed95acc5843dc1b828425ced1b",
-      "head_sha256": "b0f5fba621011b2d3687b47acc9baa11de467ecb423c5ff06781f388cb1f1314",
+      "base_sha256": "ea9fbbce0806fd668c94562f826a897f060526a1c8e32485b6d14fa64f32ea10",
+      "head_sha256": "2fd9f57af172c12aa988020a70bea3622d41102b5407038bc4d6b1388c217b5b",
       "change_kind": "modified_node_compatibility",
       "node_role": "compatibility_adapter",
       "rust_authority": "native/crates/server-foundation/src/public_ingress/{agent_execution,desktop,live_events,managed_mcp}.rs; agent_run_worker; agent_run_context; native_chat_startup; native/crates/d1-persistence/src/agent_execution",
-      "scope": "Transport existing resolved public API URL and auth public base URL installation facts to Rust; no authentication or domain decisions added.",
-      "compatibility_boundary": "Transport existing resolved public API URL and auth public base URL installation facts to Rust; no authentication or domain decisions added.",
-      "retirement_criterion": "Remove legacy Node handlers and the raw-fact/frame transport when remaining legacy domain producers and Node launcher retire after final default no-Node-backend acceptance.",
-      "reviewer": "/root/generic_execution_stage_review",
-      "review_reference": "/Users/zeeland/.codex/rudder-rust-delivery/2026-10-28/agent-execution-core-source-r1/stage-claude-parity-review.md sha256=5dbffd74fe9a4f78cd725e71974e71da756adf05b463bc5cdebba27623258cc1; original boundary classification /Users/zeeland/.codex/rudder-rust-delivery/2026-10-28/agent-execution-core-source-r1/stage-review.md sha256=3c596f87bec6635ef3a7ca8ccdbcd762586a24616cdc0014785bc30ed94fa220; stage only, PAV/final publication pending",
-      "review_status": "reviewed"
-    },
-    {
-      "path": "server/src/bootstrap/register-api-routes.ts",
-      "base_sha256": "e49cf8302bb1043604e0fb64907ea4f10d2bd9bef3abbeab15bfb3ecbec6aa2c",
-      "head_sha256": "f8b766c2243b8bf60d44669c804581b49721e1b8a2550e1fedee36b70b8c912f",
-      "change_kind": "modified_node_compatibility",
-      "node_role": "compatibility_adapter",
-      "rust_authority": "native/crates/d1-persistence/src/mcp_oauth_expiry.rs and native/crates/server-foundation/src/mcp_oauth_expiry.rs",
-      "scope": "Pass the existing signed Rust transport into the existing Managed MCP route factory without changing its native runtime fence.",
-      "compatibility_boundary": "Pass the existing signed Rust transport into the existing Managed MCP route factory without changing its native runtime fence.",
-      "retirement_criterion": "Retire the relay when the public Managed MCP OAuth start and callback transactions are owned by Rust.",
-      "reviewer": "/root/oauth_expiry_review",
-      "review_reference": "Managed MCP OAuth expiry stage source review, including signed scope and parent-before-session locks.",
+      "compatibility_boundary": "Send the resolved API and configured auth origins to Rust. Preserve the held private Node socket and managed readiness identity from main.",
+      "retirement_criterion": "Remove this adapter after the Rust launcher owns startup and the remaining Node execution, runtime-fact forwarding, and off-mode compatibility are retired.",
+      "reviewer": "/root/stack_policy_review",
+      "review_reference": "PR #398, 2026-12-10 independent composition stage ACCEPT on main 368b87b9. Exact scoped receipt SHA-256 d3e97fa9030c2bba315eca64a031e306536f55c8623c3b8f6cc2cb623763ad39.",
       "review_status": "reviewed"
     },
     {
       "path": "server/src/index.ts",
-      "base_sha256": "a6101a5ad0fe4c63d0264cdcecdba5c37c4360be8e17059ecd43f1d188b07f6c",
-      "head_sha256": "7d5ceac3caec7199176333028702ce5b1a7115d140457e49450659039559f179",
+      "base_sha256": "8f7899118dc6a6e957991d3d554d961b8e95a79857d05f8e2c5b1d6ffe792605",
+      "head_sha256": "f35752d61462ba5eee246484d881619f755d6e8d08fdb81512df313956df96d7",
       "change_kind": "modified_node_compatibility",
       "node_role": "compatibility_adapter",
       "rust_authority": "native/crates/d1-persistence/src/mcp_oauth_expiry.rs and native/crates/server-foundation/src/mcp_oauth_expiry.rs",
       "scope": "Retire the Node OAuth expiry scheduler; Foundation runs the periodic sweep with the existing database pool.",
       "compatibility_boundary": "Retire the Node OAuth expiry scheduler; Foundation runs the periodic sweep with the existing database pool.",
       "retirement_criterion": "Retire the relay when the public Managed MCP OAuth start and callback transactions are owned by Rust.",
-      "reviewer": "/root/oauth_expiry_review",
-      "review_reference": "Managed MCP OAuth expiry stage source review, including signed scope and parent-before-session locks.",
+      "reviewer": "/root/desktop_ready_dec18",
+      "review_reference": "Independent stage accept for #472 over 2b59df332, patch e32c296e6b251df68d0a849b50a71d284fbe9a193bcfe0725d1712400955479b. Approval and workspace recovery preserved. MCP expiry belongs to Rust.",
+      "review_status": "reviewed"
+    },
+    {
+      "path": "server/src/local-runtime.ts",
+      "change_kind": "modified_node_compatibility",
+      "node_role": "compatibility_adapter",
+      "base_sha256": "75d24b200a78a08645ff41afec6516ce8c8e23779d108646cf32cf6685cc9925",
+      "head_sha256": "6e27800a16748973b83717b4a75c4ff75b83347c2510563f97ac35f5c1e36ea0",
+      "rust_authority": "native/crates/server-foundation/src/public_ingress.rs and public_ingress_config.rs",
+      "compatibility_boundary": "Read Rust readiness for managed native runtime descriptors and retain legacy public API health and liveness detection.",
+      "retirement_criterion": "Retire this adapter when the Rust launcher owns managed startup and the remaining legacy listener and bridge are removed.",
+      "reviewer": "/root/standalone_refresh_review",
+      "review_reference": "Independent standalone source-stage accept on 2026-12-07, scoped diff SHA-256 a149883bb3e42a7812bce9a34b90a0cc9fc4fe1a16aba067de2a88dfd6c16691.",
+      "review_status": "reviewed"
+    },
+    {
+      "path": "server/src/middleware/private-hostname-guard.ts",
+      "change_kind": "modified_node_compatibility",
+      "node_role": "compatibility_adapter",
+      "base_sha256": "b3996f9e437594ea43aaf1e56c136e249166536759afd281fa6d81bd23c9f469",
+      "head_sha256": "11bddf1641c2b442f3f5832f8aa40a7b1bb96b9abe8920cb5e9b22cc58727147",
+      "rust_authority": "native/crates/server-foundation/src/public_ingress.rs and public_ingress_config.rs",
+      "compatibility_boundary": "Normalize bracketed IPv6 Host headers consistently with Rust for the retained Express routes.",
+      "retirement_criterion": "Retire this adapter when the Rust launcher owns managed startup and the remaining legacy listener and bridge are removed.",
+      "reviewer": "/root/standalone_refresh_review",
+      "review_reference": "Independent standalone source-stage accept on 2026-12-07, scoped diff SHA-256 a149883bb3e42a7812bce9a34b90a0cc9fc4fe1a16aba067de2a88dfd6c16691.",
+      "review_status": "reviewed"
+    },
+    {
+      "path": "server/src/services/rust-public-ingress-config.ts",
+      "base_sha256": "901bb3f0219827c85ad097de842a4d2e83ea28a5786864fd665a859b95369d9e",
+      "head_sha256": "6e45eb95fc4836ddc3788dd5d0e6c0c3da2c5fb17842b8fa3345714513e202c7",
+      "change_kind": "modified_node_compatibility",
+      "node_role": "compatibility_adapter",
+      "rust_authority": "native/crates/d1-persistence/src/agent_run_workspace.rs::reconcile_startup_services and native/bins/rudder-server-foundation/src/main.rs",
+      "scope": "Encode the explicit startup-only option and move existing public ingress receipt validation out of the bridge.",
+      "compatibility_boundary": "Encode the explicit startup-only option and move existing public ingress receipt validation out of the bridge.",
+      "retirement_criterion": "Remove this launcher transport or remaining legacy lifecycle code when the relevant Node server entry and workspace runtime are retired.",
+      "reviewer": "/root/reduce_stack_dec18",
+      "review_reference": "Independent stage accept for #470 against 900e00596, source patch 3adab68c1d8965b48ffa4d4ff885d758d94a52cbb1f9b8339645853690a41cac. Full boot only, existing approval checks and child replacement behavior preserved.",
       "review_status": "reviewed"
     },
     {
@@ -58105,20 +58204,6 @@
       "review_status": "reviewed"
     },
     {
-      "path": "server/src/routes/browser.ts",
-      "change_kind": "modified_node_compatibility",
-      "node_role": "compatibility_adapter",
-      "rust_authority": "native/crates/server-foundation/src/browser_liveness.rs",
-      "scope": "Replace the Browser liveness decision with forwarding to Rust.",
-      "compatibility_boundary": "Other Browser actions still use the broker. Native public ingress serves the liveness endpoint directly and the compatibility ingress forwards it.",
-      "retirement_criterion": "Remove the forwarding handler when supported entrypoints no longer use the Node router.",
-      "reviewer": "/root/execution_slices",
-      "review_reference": "Independent Browser liveness source-stage acceptance on exact e4b5ec21d11f2ea4a2fac436876f2fd09c5b59db over edb2b315d599df2995d0b3a892ee08821eb1cac3.",
-      "review_status": "reviewed",
-      "base_sha256": "7e716a87fe8f0d3925651418b02aa9c33d6dc9ca0ff8c068edce04d44b2ac3ba",
-      "head_sha256": "cf1a72aab874f5b147c9f3bc278ef4a427a499e3b744944d9fb118026d0762b9"
-    },
-    {
       "path": "server/src/routes/managed-mcp-connections.ts",
       "base_sha256": "a4caff90b827ef0f2edaa6f8b246326ed0fee1469d3c554a6712c98f2d19713a",
       "head_sha256": "0192cf8781cbde50609973234f180ef49750274da3b08a708de5f34bc5a724dd",
@@ -58128,8 +58213,8 @@
       "scope": "After the existing organization owner check, forward an org-scoped expiry request before each OAuth start.",
       "compatibility_boundary": "After the existing organization owner check, forward an org-scoped expiry request before each OAuth start.",
       "retirement_criterion": "Retire the relay when the public Managed MCP OAuth start and callback transactions are owned by Rust.",
-      "reviewer": "/root/oauth_expiry_review",
-      "review_reference": "Managed MCP OAuth expiry stage source review, including signed scope and parent-before-session locks.",
+      "reviewer": "/root/desktop_ready_dec18",
+      "review_reference": "Independent stage accept for #472 over 2b59df332, patch e32c296e6b251df68d0a849b50a71d284fbe9a193bcfe0725d1712400955479b. Approval and workspace recovery preserved. MCP expiry belongs to Rust.",
       "review_status": "reviewed"
     },
     {
@@ -58189,32 +58274,18 @@
       "review_status": "reviewed"
     },
     {
-      "path": "server/src/services/rust-foundation-bridge.ts",
-      "base_sha256": "cd102e1ce94e2f1a3f9b67ab7c1d0e45e7c03b390b0214857f6c49d8a5ef3e32",
-      "head_sha256": "5f16584d6a20206a0b32d5dd42cdbbb3f45b50ebf02bb94da262c486c98c98b5",
+      "path": "server/src/routes/approvals.ts",
+      "base_sha256": "5252978da88af622bea5873b045923f18c570f4015e51647f2424920d08b38d3",
+      "head_sha256": "8cb8212867f2c6575ea3082d4ca2f900d64bc544b635d6c65fdeb38a6aa8bf9d",
       "change_kind": "modified_node_compatibility",
       "node_role": "compatibility_adapter",
-      "rust_authority": "native/crates/d1-persistence/src/mcp_oauth_expiry.rs and native/crates/server-foundation/src/mcp_oauth_expiry.rs",
-      "scope": "Verify every receipt for Rust expiry authority, send a signed scoped request, and supervise the top-level Foundation child after a crash.",
-      "compatibility_boundary": "Verify every receipt for Rust expiry authority, send a signed scoped request, and supervise the top-level Foundation child after a crash.",
-      "retirement_criterion": "Retire the relay when the public Managed MCP OAuth start and callback transactions are owned by Rust.",
-      "reviewer": "/root/stack_policy_review",
-      "review_reference": "Independent stage ACCEPT of the exact composed managed MCP OAuth lifecycle adapter and writable launcher lease over 5ee364005. Scoped staged diff SHA-256 e068f823ffdf4b4a69e074adc74c0209929f914eea295101e2bbc0d68fb2f6db.",
-      "review_status": "reviewed"
-    },
-    {
-      "path": "server/src/services/rust-public-ingress-config.ts",
-      "base_sha256": "b31c529abcb7c60742f762c6f4bdecf023156960d2fef44b3f24495b4bbe2273",
-      "head_sha256": "602c6ecab3755c7f061b849a26c0f2358cf388f8b7333bded9a184c57cd74b17",
-      "change_kind": "modified_node_compatibility",
-      "node_role": "compatibility_adapter",
-      "rust_authority": "native/crates/d1-persistence/src/agent_run_workspace.rs::reconcile_startup_services and native/bins/rudder-server-foundation/src/main.rs",
-      "scope": "Encode the explicit startup-only option and move existing public ingress receipt validation out of the bridge.",
-      "compatibility_boundary": "Encode the explicit startup-only option and move existing public ingress receipt validation out of the bridge.",
-      "retirement_criterion": "Remove this launcher transport or remaining legacy lifecycle code when the relevant Node server entry and workspace runtime are retired.",
-      "reviewer": "/root/workspace_recovery_review",
-      "review_reference": "Workspace runtime recovery product stage verdict and exact startup-caller admission review.",
-      "review_status": "reviewed"
+      "rust_authority": "native/crates/server-foundation/src/public_ingress/approval_writes.rs; native/crates/d1-persistence/src/approval_writes; existing Agent, Issue, organization and Goal domain writers; agent_execution admission",
+      "scope": "Extend the existing nativeApprovalReads guard to return the empty router before initializing Approval services; all public Approval creation, decisions, revision/resubmit and comment reads/writes are mounted in Rust. The legacy branch remains source-identical below this negative retirement guard.",
+      "compatibility_boundary": "No Node Approval route or service initializes for the existing native public ingress cohort. The option remains the existing registration identity fact; no new checker admission or Node business rule.",
+      "retirement_criterion": "Remove the legacy Approval router/services when all Node callers/producers retire and the installed no-Node public Approval workflow is independently accepted.",
+      "review_status": "reviewed",
+      "reviewer": "/root/messenger_merge_review",
+      "review_reference": "/Users/zeeland/.codex/rudder-rust-delivery/2026-10-28/approval-authority-source-r1/stage-review-r2.md (sha256=2f49c29a64fc70813c2f2e94891f9cfad2339c6a206d32e32d3d66a9b382a268; draft-CI stage accept)"
     },
     {
       "path": "server/src/bootstrap/create-http-app.ts",
@@ -58226,8 +58297,8 @@
       "scope": "Forward the first server launch recovery option; the native identity mount and restricted email-auth fence are unchanged.",
       "compatibility_boundary": "Forward the first server launch recovery option; the native identity mount and restricted email-auth fence are unchanged.",
       "retirement_criterion": "Remove this launcher transport or remaining legacy lifecycle code when the relevant Node server entry and workspace runtime are retired.",
-      "reviewer": "/root/workspace_recovery_review",
-      "review_reference": "Workspace runtime recovery product stage verdict and exact startup-caller admission review.",
+      "reviewer": "/root/reduce_stack_dec18",
+      "review_reference": "Independent stage accept for #470 against 900e00596, source patch 3adab68c1d8965b48ffa4d4ff885d758d94a52cbb1f9b8339645853690a41cac. Full boot only, existing approval checks and child replacement behavior preserved.",
       "review_status": "reviewed"
     },
     {
@@ -58240,8 +58311,8 @@
       "scope": "Declare the existing launcher handoff option for recovery on full server startup.",
       "compatibility_boundary": "Declare the existing launcher handoff option for recovery on full server startup.",
       "retirement_criterion": "Remove this launcher transport or remaining legacy lifecycle code when the relevant Node server entry and workspace runtime are retired.",
-      "reviewer": "/root/workspace_recovery_review",
-      "review_reference": "Workspace runtime recovery product stage verdict and exact startup-caller admission review.",
+      "reviewer": "/root/reduce_stack_dec18",
+      "review_reference": "Independent stage accept for #470 against 900e00596, source patch 3adab68c1d8965b48ffa4d4ff885d758d94a52cbb1f9b8339645853690a41cac. Full boot only, existing approval checks and child replacement behavior preserved.",
       "review_status": "reviewed"
     },
     {
@@ -58254,8 +58325,8 @@
       "scope": "Remove the retired Node startup writer export.",
       "compatibility_boundary": "Remove the retired Node startup writer export.",
       "retirement_criterion": "Remove this launcher transport or remaining legacy lifecycle code when the relevant Node server entry and workspace runtime are retired.",
-      "reviewer": "/root/workspace_recovery_review",
-      "review_reference": "Workspace runtime recovery product stage verdict and exact startup-caller admission review.",
+      "reviewer": "/root/reduce_stack_dec18",
+      "review_reference": "Independent stage accept for #470 against 900e00596, source patch 3adab68c1d8965b48ffa4d4ff885d758d94a52cbb1f9b8339645853690a41cac. Full boot only, existing approval checks and child replacement behavior preserved.",
       "review_status": "reviewed"
     },
     {
@@ -58268,8 +58339,8 @@
       "scope": "Remove the previous Node reconciliation writes while retaining runtime service lifecycle compatibility.",
       "compatibility_boundary": "Remove the previous Node reconciliation writes while retaining runtime service lifecycle compatibility.",
       "retirement_criterion": "Remove this launcher transport or remaining legacy lifecycle code when the relevant Node server entry and workspace runtime are retired.",
-      "reviewer": "/root/workspace_recovery_review",
-      "review_reference": "Workspace runtime recovery product stage verdict and exact startup-caller admission review.",
+      "reviewer": "/root/reduce_stack_dec18",
+      "review_reference": "Independent stage accept for #470 against 900e00596, source patch 3adab68c1d8965b48ffa4d4ff885d758d94a52cbb1f9b8339645853690a41cac. Full boot only, existing approval checks and child replacement behavior preserved.",
       "review_status": "reviewed"
     },
     {
@@ -58282,8 +58353,8 @@
       "scope": "Send an actor-, organization-, path- and empty-body-bound request to the existing loopback Rust Foundation.",
       "compatibility_boundary": "Send an actor-, organization-, path- and empty-body-bound request to the existing loopback Rust Foundation.",
       "retirement_criterion": "Retire the relay when the public Managed MCP OAuth start and callback transactions are owned by Rust.",
-      "reviewer": "/root/oauth_expiry_review",
-      "review_reference": "Managed MCP OAuth expiry stage source review, including signed scope and parent-before-session locks.",
+      "reviewer": "/root/desktop_ready_dec18",
+      "review_reference": "Independent stage accept for #472 over 2b59df332, patch e32c296e6b251df68d0a849b50a71d284fbe9a193bcfe0725d1712400955479b. Approval and workspace recovery preserved. MCP expiry belongs to Rust.",
       "review_status": "reviewed"
     },
     {
@@ -58296,8 +58367,8 @@
       "scope": "Retire Node batch cleanup queries while keeping the transaction-local callback flow.",
       "compatibility_boundary": "Retire Node batch cleanup queries while keeping the transaction-local callback flow.",
       "retirement_criterion": "Retire the relay when the public Managed MCP OAuth start and callback transactions are owned by Rust.",
-      "reviewer": "/root/oauth_expiry_review",
-      "review_reference": "Managed MCP OAuth expiry stage source review, including signed scope and parent-before-session locks.",
+      "reviewer": "/root/desktop_ready_dec18",
+      "review_reference": "Independent stage accept for #472 over 2b59df332, patch e32c296e6b251df68d0a849b50a71d284fbe9a193bcfe0725d1712400955479b. Approval and workspace recovery preserved. MCP expiry belongs to Rust.",
       "review_status": "reviewed"
     },
     {
@@ -58310,8 +58381,8 @@
       "scope": "Manage the existing Foundation process shutdown/exit wait and redact its typed worker diagnostics for the Node launcher.",
       "compatibility_boundary": "Manage the existing Foundation process shutdown/exit wait and redact its typed worker diagnostics for the Node launcher.",
       "retirement_criterion": "Remove when the Node process launcher is retired.",
-      "reviewer": "/root/stack_policy_review",
-      "review_reference": "Independent stage ACCEPT of the exact composed managed MCP OAuth lifecycle adapter and writable launcher lease over 5ee364005. Scoped staged diff SHA-256 e068f823ffdf4b4a69e074adc74c0209929f914eea295101e2bbc0d68fb2f6db.",
+      "reviewer": "/root/desktop_ready_dec18",
+      "review_reference": "Independent stage accept for #472 over 2b59df332, patch e32c296e6b251df68d0a849b50a71d284fbe9a193bcfe0725d1712400955479b. Approval and workspace recovery preserved. MCP expiry belongs to Rust.",
       "review_status": "reviewed"
     }
   ],
@@ -58346,22 +58417,6 @@
       "mount_source_sha256": "f8b766c2243b8bf60d44669c804581b49721e1b8a2550e1fedee36b70b8c912f",
       "mount_guard": "Boolean(opts.rustPublicIngress?.identityAuth)",
       "order_before": "agent_core_compatibility_handlers",
-      "reviewer": "/root/automation_execution_review",
-      "review_reference": "PR #398 stage review 6f3375d23f0f034f837fdce16739bbba6bd4a5bd"
-    },
-    {
-      "id": "rust-native-approval-reads-router-v1",
-      "mount_source_path": "server/src/bootstrap/register-api-routes.ts",
-      "mount_source_sha256": "f8b766c2243b8bf60d44669c804581b49721e1b8a2550e1fedee36b70b8c912f",
-      "mount_receiver": "api",
-      "mount_expression": "approvalRoutes(db, rustFoundationBridge, { nativeApprovalReads: Boolean(opts.rustPublicIngress), })",
-      "mount_guard": "Boolean(opts.rustPublicIngress)",
-      "order_after": "goal_routes",
-      "order_before": "request_routes",
-      "rust_proof_owner": "native/crates/server-foundation/src/public_ingress/approval_reads.rs",
-      "compatibility_boundary": "Pass the immutable startup nativeApprovalReads selection. In native mode omit this slice of existing Node GETs; all five public reads, permissions, reference resolution and response projection run in Rust. Preserve unrelated legacy Issue/Approval operations as debt.",
-      "retirement_criterion": "Delete the corresponding Node read compatibility when native reads are supported in every deployment.",
-      "review_status": "reviewed",
       "reviewer": "/root/automation_execution_review",
       "review_reference": "PR #398 stage review 6f3375d23f0f034f837fdce16739bbba6bd4a5bd"
     },
@@ -58423,6 +58478,22 @@
       "review_status": "reviewed"
     },
     {
+      "id": "rust-native-project-reads-router-v1",
+      "mount_source_path": "server/src/bootstrap/register-api-routes.ts",
+      "mount_source_sha256": "f8b766c2243b8bf60d44669c804581b49721e1b8a2550e1fedee36b70b8c912f",
+      "mount_receiver": "api",
+      "mount_expression": "projectRoutes(db, rustFoundationBridge, { nativeProjectReads: Boolean(opts.rustPublicIngress), })",
+      "mount_guard": "Boolean(opts.rustPublicIngress)",
+      "order_after": "asset_routes",
+      "order_before": "app_builder_routes",
+      "rust_proof_owner": "native/crates/server-foundation/src/public_ingress/project_reads.rs",
+      "compatibility_boundary": "The existing compatibility-named nativeProjectReads startup flag selects Rust ownership for migrated Project reads and writes together. Node exposes no corresponding handlers in configured public Rust mode. The reviewed Node boundary explicitly records the Rust Project write owner; this mount keeps the exact existing trusted expression.",
+      "retirement_criterion": "Remove the Node Project read adapter after Rust owns these endpoints in every supported deployment and default no-Node acceptance covers collection/detail reads.",
+      "review_status": "reviewed",
+      "reviewer": "/root/automation_execution_review",
+      "review_reference": "PR #398 stage review 6f3375d23f0f034f837fdce16739bbba6bd4a5bd"
+    },
+    {
       "id": "rust-native-issue-approval-reads-router-v1",
       "mount_source_path": "server/src/bootstrap/register-api-routes.ts",
       "mount_source_sha256": "f8b766c2243b8bf60d44669c804581b49721e1b8a2550e1fedee36b70b8c912f",
@@ -58431,6 +58502,22 @@
       "mount_guard": "Boolean(opts.rustPublicIngress)",
       "order_after": "product_analytics_routes",
       "order_before": "messenger_routes",
+      "rust_proof_owner": "native/crates/server-foundation/src/public_ingress/approval_reads.rs",
+      "compatibility_boundary": "Pass the immutable startup nativeApprovalReads selection. In native mode omit this slice of existing Node GETs; all five public reads, permissions, reference resolution and response projection run in Rust. Preserve unrelated legacy Issue/Approval operations as debt.",
+      "retirement_criterion": "Delete the corresponding Node read compatibility when native reads are supported in every deployment.",
+      "review_status": "reviewed",
+      "reviewer": "/root/automation_execution_review",
+      "review_reference": "PR #398 stage review 6f3375d23f0f034f837fdce16739bbba6bd4a5bd"
+    },
+    {
+      "id": "rust-native-approval-reads-router-v1",
+      "mount_source_path": "server/src/bootstrap/register-api-routes.ts",
+      "mount_source_sha256": "f8b766c2243b8bf60d44669c804581b49721e1b8a2550e1fedee36b70b8c912f",
+      "mount_receiver": "api",
+      "mount_expression": "approvalRoutes(db, rustFoundationBridge, { nativeApprovalReads: Boolean(opts.rustPublicIngress), })",
+      "mount_guard": "Boolean(opts.rustPublicIngress)",
+      "order_after": "goal_routes",
+      "order_before": "request_routes",
       "rust_proof_owner": "native/crates/server-foundation/src/public_ingress/approval_reads.rs",
       "compatibility_boundary": "Pass the immutable startup nativeApprovalReads selection. In native mode omit this slice of existing Node GETs; all five public reads, permissions, reference resolution and response projection run in Rust. Preserve unrelated legacy Issue/Approval operations as debt.",
       "retirement_criterion": "Delete the corresponding Node read compatibility when native reads are supported in every deployment.",
@@ -58456,22 +58543,6 @@
       "review_status": "reviewed",
       "reviewer": "/root/oauth_expiry_review",
       "review_reference": "Reviewed source-pinned Managed MCP expiry transport and retained native runtime fence."
-    },
-    {
-      "id": "rust-native-project-reads-router-v1",
-      "mount_source_path": "server/src/bootstrap/register-api-routes.ts",
-      "mount_source_sha256": "f8b766c2243b8bf60d44669c804581b49721e1b8a2550e1fedee36b70b8c912f",
-      "mount_receiver": "api",
-      "mount_expression": "projectRoutes(db, rustFoundationBridge, { nativeProjectReads: Boolean(opts.rustPublicIngress), })",
-      "mount_guard": "Boolean(opts.rustPublicIngress)",
-      "order_after": "asset_routes",
-      "order_before": "app_builder_routes",
-      "rust_proof_owner": "native/crates/server-foundation/src/public_ingress/project_reads.rs",
-      "compatibility_boundary": "The existing compatibility-named nativeProjectReads startup flag selects Rust ownership for migrated Project reads and writes together. Node exposes no corresponding handlers in configured public Rust mode. The reviewed Node boundary explicitly records the Rust Project write owner; this mount keeps the exact existing trusted expression.",
-      "retirement_criterion": "Remove the Node Project read adapter after Rust owns these endpoints in every supported deployment and default no-Node acceptance covers collection/detail reads.",
-      "review_status": "reviewed",
-      "reviewer": "/root/automation_execution_review",
-      "review_reference": "PR #398 stage review 6f3375d23f0f034f837fdce16739bbba6bd4a5bd"
     }
   ]
 }
