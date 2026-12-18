@@ -16,6 +16,7 @@ import {
   type ResolvedClientContext,
 } from "./common.js";
 import { formatExamplesAndCautions } from "./help.js";
+import { readStdinText } from "./text-input.js";
 
 interface ChatListOptions extends BaseClientOptions {
   status?: string;
@@ -245,7 +246,7 @@ export function registerChatCommands(program: Command): void {
       .option("--issue-creation-mode <mode>", "Issue creation mode")
       .option("--plan-mode", "Create a plan-mode chat"),
     async (ctx, opts: ChatCreateOptions) => {
-      const body = opts.body ?? await readStdin();
+      const body = opts.body ?? await readStdinText();
       const payload = createChatConversationSchema.parse({
         ...parseJsonObjectOption(opts.payload, "--payload"),
         initialMessage: { body },
@@ -287,7 +288,7 @@ export function registerChatCommands(program: Command): void {
         ],
       })),
     async (ctx, chatId: string, opts: ChatSendOptions) => {
-      const body = opts.body ?? await readStdin();
+      const body = opts.body ?? await readStdinText();
       const payload = addChatMessageSchema.parse({
         body,
         editUserMessageId: opts.editUserMessageId,
@@ -454,12 +455,4 @@ function parseJsonObjectOption(value: string | undefined, label: string): Record
 
 function definedRecord(record: Record<string, unknown>) {
   return Object.fromEntries(Object.entries(record).filter(([, value]) => value !== undefined));
-}
-
-async function readStdin() {
-  const chunks: Buffer[] = [];
-  for await (const chunk of process.stdin) {
-    chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
-  }
-  return Buffer.concat(chunks).toString("utf8");
 }

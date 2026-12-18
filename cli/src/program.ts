@@ -28,6 +28,7 @@ import { heartbeatRun } from "./commands/heartbeat-run.js";
 import { onboard } from "./commands/onboard.js";
 import { runCommand } from "./commands/run.js";
 import { startCommand } from "./commands/start.js";
+import { registerWorktreeOptions } from "./commands/worktree-options.js";
 import { applyDataDirOverride, type DataDirOptionLike } from "./config/data-dir.js";
 import { loadRudderEnvFile } from "./config/env.js";
 import { applyLocalEnvProfile } from "./config/local-env.js";
@@ -37,7 +38,6 @@ const DATA_DIR_OPTION_HELP =
   "Rudder data directory root (isolates state from ~/.rudder)";
 const LOCAL_ENV_OPTION_HELP =
   "Local environment profile (dev, prod_local, e2e)";
-const DEFAULT_WORKTREE_HOME = "~/.rudder-worktrees";
 
 async function importLazyCommandModule<T>(specifier: string, commandName: string): Promise<T> {
   try {
@@ -276,75 +276,14 @@ function registerLazyWorktreeCommands(program: Command): void {
     "./commands/worktree.js",
     "rudder worktree",
   );
-  const worktree = program.command("worktree").description("Worktree-local Rudder instance helpers");
-
-  program
-    .command("worktree:make")
-    .description("Create ~/NAME as a git worktree, then initialize an isolated Rudder instance inside it")
-    .argument("<name>", "Worktree name — auto-prefixed with rudder- if needed (created at ~/rudder-NAME)")
-    .option("--start-point <ref>", "Remote ref to base the new branch on (env: RUDDER_WORKTREE_START_POINT)")
-    .option("--instance <id>", "Explicit isolated instance id")
-    .option("--home <path>", `Home root for worktree instances (env: RUDDER_WORKTREES_DIR, default: ${DEFAULT_WORKTREE_HOME})`)
-    .option("--from-config <path>", "Source config.json to seed from")
-    .option("--from-data-dir <path>", "Source RUDDER_HOME used when deriving the source config")
-    .option("--from-instance <id>", "Source instance id when deriving the source config", "default")
-    .option("--server-port <port>", "Preferred server port", numberOption)
-    .option("--db-port <port>", "Preferred embedded Postgres port", numberOption)
-    .option("--seed-mode <mode>", "Seed profile: minimal or full (default: minimal)", "minimal")
-    .option("--no-seed", "Skip database seeding from the source instance")
-    .option("--force", "Replace existing repo-local config and isolated instance data", false)
-    .action(async (nameArg: string, opts) => (await load()).worktreeMakeCommand(nameArg, opts));
-
-  worktree
-    .command("init")
-    .description("Create repo-local config/env and an isolated instance for this worktree")
-    .option("--name <name>", "Display name used to derive the instance id")
-    .option("--instance <id>", "Explicit isolated instance id")
-    .option("--home <path>", `Home root for worktree instances (env: RUDDER_WORKTREES_DIR, default: ${DEFAULT_WORKTREE_HOME})`)
-    .option("--from-config <path>", "Source config.json to seed from")
-    .option("--from-data-dir <path>", "Source RUDDER_HOME used when deriving the source config")
-    .option("--from-instance <id>", "Source instance id when deriving the source config", "default")
-    .option("--server-port <port>", "Preferred server port", numberOption)
-    .option("--db-port <port>", "Preferred embedded Postgres port", numberOption)
-    .option("--seed-mode <mode>", "Seed profile: minimal or full (default: minimal)", "minimal")
-    .option("--no-seed", "Skip database seeding from the source instance")
-    .option("--force", "Replace existing repo-local config and isolated instance data", false)
-    .action(async (opts) => (await load()).worktreeInitCommand(opts));
-
-  worktree
-    .command("env")
-    .description("Print shell exports for the current worktree-local Rudder instance")
-    .option("-c, --config <path>", "Path to config file")
-    .option("--json", "Print JSON instead of shell exports")
-    .action(async (opts) => (await load()).worktreeEnvCommand(opts));
-
-  program
-    .command("worktree:list")
-    .description("List git worktrees visible from this repo and whether they look like Rudder worktrees")
-    .option("--json", "Print JSON instead of text output")
-    .action(async (opts) => (await load()).worktreeListCommand(opts));
-
-  program
-    .command("worktree:merge-history")
-    .description("Preview or import issue/comment history from another worktree into the current instance")
-    .argument("[source]", "Optional source worktree path, directory name, or branch name (back-compat alias for --from)")
-    .option("--from <worktree>", "Source worktree path, directory name, branch name, or current")
-    .option("--to <worktree>", "Target worktree path, directory name, branch name, or current (defaults to current)")
-    .option("--company <id-or-prefix>", "Shared company id or issue prefix inside the chosen source/target instances")
-    .option("--scope <items>", "Comma-separated scopes to import (issues, comments)", "issues,comments")
-    .option("--apply", "Apply the import after previewing the plan", false)
-    .option("--dry", "Preview only and do not import anything", false)
-    .option("--yes", "Skip the interactive confirmation prompt when applying", false)
-    .action(async (sourceArg: string | undefined, opts) => (await load()).worktreeMergeHistoryCommand(sourceArg, opts));
-
-  program
-    .command("worktree:cleanup")
-    .description("Safely remove a worktree, its branch, and its isolated instance data")
-    .argument("<name>", "Worktree name — auto-prefixed with rudder- if needed")
-    .option("--instance <id>", "Explicit instance id (if different from the worktree name)")
-    .option("--home <path>", `Home root for worktree instances (env: RUDDER_WORKTREES_DIR, default: ${DEFAULT_WORKTREE_HOME})`)
-    .option("--force", "Bypass safety checks (uncommitted changes, unique commits)", false)
-    .action(async (nameArg: string, opts) => (await load()).worktreeCleanupCommand(nameArg, opts));
+  registerWorktreeOptions(program, {
+    worktreeMakeCommand: async (name, opts) => (await load()).worktreeMakeCommand(name, opts),
+    worktreeInitCommand: async (opts) => (await load()).worktreeInitCommand(opts),
+    worktreeEnvCommand: async (opts) => (await load()).worktreeEnvCommand(opts),
+    worktreeListCommand: async (opts) => (await load()).worktreeListCommand(opts),
+    worktreeMergeHistoryCommand: async (source, opts) => (await load()).worktreeMergeHistoryCommand(source, opts),
+    worktreeCleanupCommand: async (name, opts) => (await load()).worktreeCleanupCommand(name, opts),
+  });
 }
 
 function registerLazyBenchmarkCommands(program: Command): void {
