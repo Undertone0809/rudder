@@ -185,6 +185,14 @@ fn overrides(errors: &mut Vec<Value>, out: &mut Map<String, Value>, body: &Map<S
     out.insert("assigneeAgentRuntimeOverrides".into(), value.clone());
 }
 pub fn normalize_input(operation: Operation, input: Value) -> Result<Value> {
+    normalize(operation, input, false)
+}
+
+pub(super) fn normalize_import_definition(input: Value) -> Result<Value> {
+    normalize(Operation::Create, input, true)
+}
+
+fn normalize(operation: Operation, input: Value, preserve_title: bool) -> Result<Value> {
     if matches!(operation, Operation::Delete | Operation::TriggerDelete) {
         return Ok(json!({}));
     }
@@ -212,9 +220,9 @@ pub fn normalize_input(operation: Operation, input: Value) -> Result<Value> {
                 "title",
                 create,
                 false,
-                true,
+                !preserve_title,
                 Some(1),
-                Some(200),
+                (!preserve_title).then_some(200),
             );
             for key in ["instructions", "description"] {
                 string(

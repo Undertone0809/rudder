@@ -84,15 +84,6 @@ export function automationRoutes(db: Db, rustBridge?: RustFoundationBridge) {
     }
   }
 
-  function assertCanManageCompanyAutomation(req: Request, orgId: string, assigneeAgentId?: string | null) {
-    assertCompanyAccess(req, orgId);
-    if (req.actor.type === "board") return;
-    if (req.actor.type !== "agent" || !req.actor.agentId) throw unauthorized();
-    if (assigneeAgentId && assigneeAgentId !== req.actor.agentId) {
-      throw forbidden("Agents can only manage automations assigned to themselves");
-    }
-  }
-
   async function assertCanManageExistingAutomation(req: Request, automationId: string) {
     const automation = await svc.get(automationId);
     if (!automation) return null;
@@ -115,26 +106,13 @@ export function automationRoutes(db: Db, rustBridge?: RustFoundationBridge) {
 
   if (!nativeAutomationReads) {
     router.post("/orgs/:orgId/automations", validate(createAutomationSchema), async (req, res) => {
-      const orgId = req.params.orgId as string;
-      await assertBoardCanAssignTasks(req, orgId);
-      assertCanManageCompanyAutomation(req, orgId, req.body.assigneeAgentId);
-      const created = await svc.create(orgId, req.body, {
-        agentId: req.actor.type === "agent" ? req.actor.agentId : null,
-        userId: req.actor.type === "board" ? req.actor.userId ?? "board" : null,
-      });
-      const actor = getActorInfo(req);
-      await logActivity(db, {
-        orgId,
-        actorType: actor.actorType,
-        actorId: actor.actorId,
-        agentId: actor.agentId,
-        runId: actor.runId,
-        action: "automation.created",
-        entityType: "automation",
-        entityId: created.id,
-        details: { title: created.title, assigneeAgentId: created.assigneeAgentId },
-      });
-      res.status(201).json(created);
+      const credential = automationWriteCredential(req);
+      await sendAutomationWrite(res, () => rustBridge?.automationCreate?.(req.actor, {
+        organizationId: req.params.orgId as string,
+        credential,
+        runId: req.actor.runId,
+        definition: req.body,
+      }));
     });
   }
 
@@ -152,32 +130,13 @@ export function automationRoutes(db: Db, rustBridge?: RustFoundationBridge) {
 
   if (!nativeAutomationReads) {
     router.patch("/automations/:id", validate(updateAutomationSchema), async (req, res) => {
-      const automation = await assertCanManageExistingAutomation(req, req.params.id as string);
-      if (!automation) {
-        res.status(404).json({ error: "Automation not found" });
-        return;
-      }
-      const assigneeWillChange =
-        req.body.assigneeAgentId !== undefined &&
-        req.body.assigneeAgentId !== automation.assigneeAgentId;
-      if (assigneeWillChange) {
-        await assertBoardCanAssignTasks(req, automation.orgId);
-      }
-      const statusWillActivate =
-        req.body.status !== undefined &&
-        req.body.status === "active" &&
-        automation.status !== "active";
-      if (statusWillActivate) {
-        await assertBoardCanAssignTasks(req, automation.orgId);
-      }
-      if (req.actor.type === "agent" && req.body.assigneeAgentId && req.body.assigneeAgentId !== req.actor.agentId) {
-        throw forbidden("Agents can only assign automations to themselves");
-      }
-      const updated = await svc.update(automation.id, req.body, {
-        agentId: req.actor.type === "agent" ? req.actor.agentId : null,
-        userId: req.actor.type === "board" ? req.actor.userId ?? "board" : null,
-      });
-      res.json(updated);
+      const credential = automationWriteCredential(req);
+      await sendAutomationWrite(res, () => rustBridge?.automationUpdate?.(req.actor, {
+        automationId: req.params.id as string,
+        credential,
+        runId: req.actor.runId,
+        patch: req.body,
+      }));
     });
   }
 
