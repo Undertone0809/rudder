@@ -466,6 +466,110 @@ async fn public_goal_and_generic_execution_stream_stop_retry_and_failures_are_na
     let invoked_id = invoked["id"].as_str().unwrap();
     completed(&client, &base, token, invoked_id, "succeeded").await;
     settled(&database.pool, invoked_id).await;
+    let project = Uuid::new_v4().to_string();
+    let issue = Uuid::new_v4().to_string();
+    sqlx::query(
+        "INSERT INTO projects (id,org_id,name) VALUES($1::uuid,$2::uuid,'Concurrent wake fixture')",
+    )
+    .bind(&project)
+    .bind(support::ORG)
+    .execute(&database.pool)
+    .await
+    .unwrap();
+    sqlx::query("INSERT INTO issues (id,org_id,project_id,title,status,identifier,assignee_agent_id) VALUES($1::uuid,$2::uuid,$3::uuid,'Concurrent wake fixture','todo','WAKE-1',$4::uuid)")
+        .bind(&issue).bind(support::ORG).bind(&project).bind(&agent).execute(&database.pool).await.unwrap();
+    let mut issue_gate = database.pool.begin().await.unwrap();
+    // Keep both requests pending on this Issue. A project-only key-share
+    // lock is compatible with the gate; the Issue write locks wait for it.
+    sqlx::query("SELECT id FROM issues WHERE id=$1::uuid FOR NO KEY UPDATE")
+        .bind(&issue)
+        .execute(&mut *issue_gate)
+        .await
+        .unwrap();
+    let gate_pid: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
+        .fetch_one(&mut *issue_gate)
+        .await
+        .unwrap();
+    let release_when_queued = async {
+        tokio::time::timeout(Duration::from_secs(4), async {
+            loop {
+                let waiting: i64 = sqlx::query_scalar(
+                    "WITH RECURSIVE waiters(pid) AS (
+                        SELECT $1::int
+                        UNION
+                        SELECT a.pid FROM pg_stat_activity a JOIN waiters w
+                          ON w.pid = ANY(pg_blocking_pids(a.pid))
+                        WHERE a.datname = current_database()
+                    ) SELECT count(*) - 1 FROM waiters",
+                )
+                .bind(gate_pid)
+                .fetch_one(&database.pool)
+                .await
+                .unwrap();
+                if waiting == 2 {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("both public wakes are waiting on the issue transaction");
+        issue_gate.commit().await.unwrap();
+    };
+    let wake_path = format!("/api/agents/{agent}/wakeup");
+    let request = json!({
+        "reason":"public_fixture",
+        "idempotencyKey":"public-native-issue-lock",
+        "payload":{"issueId":issue},
+    });
+    let (first, second, ()) = tokio::join!(
+        call(
+            &client,
+            &base,
+            token,
+            Method::POST,
+            &wake_path,
+            Some(request.clone())
+        ),
+        call(
+            &client,
+            &base,
+            token,
+            Method::POST,
+            &wake_path,
+            Some(request)
+        ),
+        release_when_queued,
+    );
+    assert_eq!(first.0, StatusCode::ACCEPTED, "{}", first.1);
+    assert_eq!(second.0, StatusCode::ACCEPTED, "{}", second.1);
+    let run = first.1["id"].as_str().unwrap();
+    assert_eq!(second.1["id"], run, "both requests return the same run");
+    let native_runs: Vec<String> = sqlx::query_scalar(
+        "SELECT r.id::text FROM heartbeat_runs r
+         JOIN agent_wakeup_requests w ON r.wakeup_request_id=w.id
+         WHERE w.org_id=$1::uuid AND w.agent_id=$2::uuid
+           AND w.idempotency_key='public-native-issue-lock' AND w.execution_authority='native_rust'
+           AND r.execution_authority='native_rust' AND r.context_snapshot->>'issueId'=$3",
+    )
+    .bind(support::ORG)
+    .bind(&agent)
+    .bind(&issue)
+    .fetch_all(&database.pool)
+    .await
+    .unwrap();
+    assert_eq!(native_runs, [run], "one durable native wake and run");
+    let (code, admitted) = call(
+        &client,
+        &base,
+        token,
+        Method::GET,
+        &format!("/api/agent-runs/{run}"),
+        None,
+    )
+    .await;
+    assert_eq!(code, StatusCode::OK, "{admitted}");
+    assert_eq!(admitted["id"], run);
     let (code, denied) = call(
         &client,
         &base,

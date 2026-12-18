@@ -108,7 +108,8 @@ pub async fn admit(
         .map(|value| claim::canonical_id(&value))
         .transpose()?;
     if let Some(issue_id) = issue_id.as_deref() {
-        sqlx::query("SELECT p.id FROM projects p JOIN issues i ON i.project_id=p.id WHERE i.org_id=$1::uuid AND i.id=$2::uuid FOR KEY SHARE")
+        // Lock the project first. Concurrent wakes acquire the Issue write lock below.
+        sqlx::query("SELECT p.id FROM projects p JOIN issues i ON i.project_id=p.id WHERE i.org_id=$1::uuid AND i.id=$2::uuid FOR KEY SHARE OF p")
             .bind(&org).bind(issue_id).execute(&mut *tx).await?;
         sqlx::query("SELECT id FROM issues WHERE org_id=$1::uuid AND id=$2::uuid FOR UPDATE")
             .bind(&org)
