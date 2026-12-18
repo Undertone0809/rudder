@@ -250,6 +250,8 @@ describe("automation routes end-to-end", { timeout: 20_000 }, () => {
     await db.delete(issues);
     await db.delete(principalPermissionGrants);
     await db.delete(organizationMemberships);
+    await db.delete(authSessions);
+    await db.delete(authUsers);
     await db.delete(automations);
     await db.delete(chatMessages);
     await db.delete(chatConversations);
@@ -368,7 +370,11 @@ describe("automation routes end-to-end", { timeout: 20_000 }, () => {
       userId,
     );
 
-    return { orgId, agentId, projectId, userId };
+    const sessionId = randomUUID();
+    const now = new Date();
+    await db.insert(authUsers).values({ id: userId, name: "Automation operator", email: `${userId}@example.test`, createdAt: now, updatedAt: now });
+    await db.insert(authSessions).values({ id: sessionId, userId, token: randomUUID(), expiresAt: new Date(now.getTime() + 60_000), createdAt: now, updatedAt: now });
+    return { orgId, agentId, projectId, userId, sessionId };
   }
 
   it("persists agent chat sends as direct operator-facing messages without a user prompt turn", async () => {
@@ -450,11 +456,7 @@ describe("automation routes end-to-end", { timeout: 20_000 }, () => {
   });
 
   it("supports creating, scheduling, and manually running an automation through the API", async () => {
-    const { orgId, agentId, projectId, userId } = await seedFixture();
-    const sessionId = randomUUID();
-    const now = new Date();
-    await db.insert(authUsers).values({ id: userId, name: "Automation operator", email: `${userId}@example.test`, createdAt: now, updatedAt: now });
-    await db.insert(authSessions).values({ id: sessionId, userId, token: randomUUID(), expiresAt: new Date(now.getTime() + 60_000), createdAt: now, updatedAt: now });
+    const { orgId, agentId, projectId, userId, sessionId } = await seedFixture();
     const app = await createApp({
       type: "board",
       userId,
@@ -591,10 +593,11 @@ describe("automation routes end-to-end", { timeout: 20_000 }, () => {
   });
 
   it("supports always-enqueue automation runs through the API", async () => {
-    const { orgId, agentId, projectId, userId } = await seedFixture();
+    const { orgId, agentId, projectId, userId, sessionId } = await seedFixture();
     const app = await createApp({
       type: "board",
       userId,
+      sessionId,
       source: "session",
       isInstanceAdmin: false,
       orgIds: [orgId],
@@ -644,10 +647,11 @@ describe("automation routes end-to-end", { timeout: 20_000 }, () => {
   }, 20_000);
 
   it("creates a chat-output automation result chat and publishes the final output", async () => {
-    const { orgId, agentId, projectId, userId } = await seedFixture();
+    const { orgId, agentId, projectId, userId, sessionId } = await seedFixture();
     const app = await createApp({
       type: "board",
       userId,
+      sessionId,
       source: "session",
       isInstanceAdmin: false,
       orgIds: [orgId],

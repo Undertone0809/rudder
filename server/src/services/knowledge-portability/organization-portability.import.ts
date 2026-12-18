@@ -1,5 +1,6 @@
 import type { Db } from "@rudderhq/db";
 import type {
+  CreateAutomation,
   CreateAutomationTrigger,
   OrganizationPortabilityImport,
   OrganizationPortabilityImportResult
@@ -24,8 +25,7 @@ import { accessService } from "../access.js";
 import { agentInstructionsService } from "../agent-instructions.js";
 import { agentService } from "../agents.js";
 import { assetService } from "../assets.js";
-import { createAutomationTriggerFromHost, requireAutomationTriggerCreation } from "../automation-write-bridge.js";
-import { automationService } from "../automations.js";
+import { createAutomationFromHost, requireAutomationCreation } from "../automation-write-bridge.js";
 import { issueService } from "../issues.js";
 import { organizationSkillService } from "../organization-skills.js";
 import { organizationService } from "../orgs.js";
@@ -150,8 +150,8 @@ export function createOrganizationPortabilityImportHandlers(context: ImportConte
         throw new HttpError(503, "Rust Project-Goal authority is unavailable");
       }
     }
-    if (plan.requiresAutomationTriggerCreation) {
-      await requireAutomationTriggerCreation(rustFoundationBridge);
+    if (plan.requiresAutomationCreation) {
+      await requireAutomationCreation(rustFoundationBridge);
     }
     const trustedImportKey = request?.header("x-rudder-idempotency-key")?.trim() || null;
     const projectCommandKey = trustedImportKey ?? randomUUID();
@@ -615,7 +615,6 @@ export function createOrganizationPortabilityImportHandlers(context: ImportConte
     }
 
     if (include.issues) {
-      const automations = automationService(db);
       const importedSlugToIssueId = new Map<string, string>();
       const issueBySlug = new Map(sourceManifest.issues.map((i) => [i.slug, i]));
 
@@ -677,7 +676,7 @@ export function createOrganizationPortabilityImportHandlers(context: ImportConte
             catchUpPolicy: null,
             triggers: [],
           };
-          const createAutomationInput = {
+          const definition: CreateAutomation = {
             projectId,
             goalId: null,
             parentIssueId,
@@ -698,28 +697,22 @@ export function createOrganizationPortabilityImportHandlers(context: ImportConte
               automationDefinition.catchUpPolicy && AUTOMATION_CATCH_UP_POLICIES.includes(automationDefinition.catchUpPolicy as any)
                 ? automationDefinition.catchUpPolicy as typeof AUTOMATION_CATCH_UP_POLICIES[number]
                 : "skip_missed",
-          } as Parameters<typeof automations.create>[1] & {
-            outputMode?: "track_issue";
-            chatConversationId?: null;
+            outputMode: "track_issue",
+            chatConversationId: null,
+            notifyOnIssueCreated: false,
           };
-          createAutomationInput.outputMode = "track_issue";
-          createAutomationInput.chatConversationId = null;
-          const createdAutomation = await automations.create(targetOrganization.id, createAutomationInput, {
-            agentId: null,
-            userId: actorUserId ?? null,
-          });
-          for (const trigger of automationDefinition.triggers) {
+          const triggers = automationDefinition.triggers.map((trigger): CreateAutomationTrigger => {
             const fields = { label: trigger.label, enabled: trigger.enabled };
-            let input: CreateAutomationTrigger;
             if (trigger.kind === "schedule") {
-              input = {
+              return {
                 ...fields,
                 kind: "schedule",
                 cronExpression: trigger.cronExpression!,
                 timezone: trigger.timezone!,
               };
-            } else if (trigger.kind === "webhook") {
-              input = {
+            }
+            if (trigger.kind === "webhook") {
+              return {
                 ...fields,
                 kind: "webhook",
                 signingMode:
@@ -728,17 +721,16 @@ export function createOrganizationPortabilityImportHandlers(context: ImportConte
                     : "bearer",
                 replayWindowSec: trigger.replayWindowSec ?? 300,
               };
-            } else {
-              input = { ...fields, kind: "api" };
             }
-            await createAutomationTriggerFromHost(rustFoundationBridge, {
-              organizationId: targetOrganization.id,
-              automationId: createdAutomation.id,
-              trigger: input,
-              origin: { kind: "import", userId: actorUserId ?? null },
-            });
-          }
-          importedSlugToIssueId.set(manifestIssue.slug, createdAutomation.id);
+            return { ...fields, kind: "api" };
+          });
+          const { automation } = await createAutomationFromHost(rustFoundationBridge, {
+            organizationId: targetOrganization.id,
+            definition,
+            triggers,
+            origin: { kind: "import", userId: actorUserId ?? null },
+          });
+          importedSlugToIssueId.set(manifestIssue.slug, automation.id);
           continue;
         }
         const createdIssue = await issues.create(targetOrganization.id, {
