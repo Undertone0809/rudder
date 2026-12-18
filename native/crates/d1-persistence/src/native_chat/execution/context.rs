@@ -382,133 +382,46 @@ async fn lock_execution(
     {
         return Err(http(409, "Run, binding, and current segment do not match"));
     }
-    let codex_identity_matches = checkpoint.provider() == NativeChatProvider::CodexLocal
-        && fence.runtime_type() == "codex_local"
-        && attempt_thread.as_deref() == checkpoint.thread_id()
-        && attempt_turn.as_deref() == checkpoint.turn_id()
-        && generation_thread.as_deref() == checkpoint.thread_id()
-        && generation_turn.as_deref() == checkpoint.turn_id()
-        && match (
-            segment_state.as_str(),
-            native_session_id.as_deref(),
-            checkpoint.thread_id(),
-        ) {
-            ("pending", None, None) => matches!(
-                checkpoint.phase(),
-                NativeChatProtocolPhase::NoThreadRequest
-                    | NativeChatProtocolPhase::ThreadStartIndeterminate
-            ),
-            ("open", Some(stored), Some(thread)) => stored == thread && !stored.trim().is_empty(),
-            _ => false,
-        };
-    let hermes_identity_matches = checkpoint.provider() == NativeChatProvider::HermesLocal
-        && fence.runtime_type() == "hermes_local"
-        && attempt_thread.is_none()
-        && attempt_turn.is_none()
-        && generation_thread.is_none()
-        && generation_turn.is_none()
-        && match (
-            segment_state.as_str(),
-            native_session_id.as_deref(),
-            checkpoint.hermes_session(),
-        ) {
-            ("pending", None, None) => matches!(
-                checkpoint.phase(),
-                NativeChatProtocolPhase::NoThreadRequest
-                    | NativeChatProtocolPhase::ThreadStartIndeterminate
-            ),
-            ("open", Some(stored), Some(selector)) => stored == selector.as_str(),
-            _ => false,
-        };
-    let pi_identity_matches = checkpoint.provider() == NativeChatProvider::PiLocal
-        && fence.runtime_type() == "pi_local"
-        && attempt_thread.is_none()
-        && attempt_turn.is_none()
-        && generation_thread.is_none()
-        && generation_turn.is_none()
-        && match (
-            segment_state.as_str(),
-            native_session_id.as_deref(),
-            checkpoint.pi_session(),
-        ) {
-            ("pending", None, None) => matches!(
-                checkpoint.phase(),
-                NativeChatProtocolPhase::NoThreadRequest
-                    | NativeChatProtocolPhase::ThreadStartIndeterminate
-            ),
-            ("open", Some(stored), Some(selector)) => stored == selector.session_id.as_str(),
-            _ => false,
-        };
-    let claude_identity_matches = checkpoint.provider() == NativeChatProvider::ClaudeLocal
-        && fence.runtime_type() == "claude_local"
-        && attempt_thread.is_none()
-        && attempt_turn.is_none()
-        && generation_thread.is_none()
-        && generation_turn.is_none()
-        && match (
-            segment_state.as_str(),
-            native_session_id.as_deref(),
-            checkpoint.claude_session(),
-        ) {
-            ("pending", None, None) => matches!(
-                checkpoint.phase(),
-                NativeChatProtocolPhase::NoThreadRequest
-                    | NativeChatProtocolPhase::ThreadStartIndeterminate
-            ),
-            ("open", Some(stored), Some(selector)) => {
-                stored == selector.as_str() && ClaudeSessionSelector::from_persisted(stored).is_ok()
+    let provider = checkpoint.provider();
+    let ids_match = if provider == NativeChatProvider::CodexLocal {
+        attempt_thread.as_deref() == checkpoint.thread_id()
+            && attempt_turn.as_deref() == checkpoint.turn_id()
+            && generation_thread.as_deref() == checkpoint.thread_id()
+            && generation_turn.as_deref() == checkpoint.turn_id()
+    } else {
+        attempt_thread.is_none()
+            && attempt_turn.is_none()
+            && generation_thread.is_none()
+            && generation_turn.is_none()
+    };
+    let segment_matches = match (
+        segment_state.as_str(),
+        native_session_id.as_deref(),
+        super::session_id(&checkpoint, provider),
+    ) {
+        ("pending", None, None) => matches!(
+            checkpoint.phase(),
+            NativeChatProtocolPhase::NoThreadRequest
+                | NativeChatProtocolPhase::ThreadStartIndeterminate
+        ),
+        ("open", Some(stored), Some(selector)) if stored == selector => match provider {
+            NativeChatProvider::CodexLocal => !stored.trim().is_empty(),
+            NativeChatProvider::HermesLocal | NativeChatProvider::PiLocal => true,
+            NativeChatProvider::ClaudeLocal => {
+                ClaudeSessionSelector::from_persisted(stored).is_ok()
             }
-            _ => false,
-        };
-    let opencode_identity_matches = checkpoint.provider() == NativeChatProvider::OpenCodeLocal
-        && fence.runtime_type() == "opencode_local"
-        && attempt_thread.is_none()
-        && attempt_turn.is_none()
-        && generation_thread.is_none()
-        && generation_turn.is_none()
-        && match (
-            segment_state.as_str(),
-            native_session_id.as_deref(),
-            checkpoint.opencode_session(),
-        ) {
-            ("pending", None, None) => matches!(
-                checkpoint.phase(),
-                NativeChatProtocolPhase::NoThreadRequest
-                    | NativeChatProtocolPhase::ThreadStartIndeterminate
-            ),
-            ("open", Some(stored), Some(selector)) => {
-                stored == selector.as_str()
-                    && OpenCodeSessionSelector::from_persisted(stored).is_ok()
+            NativeChatProvider::OpenCodeLocal => {
+                OpenCodeSessionSelector::from_persisted(stored).is_ok()
             }
-            _ => false,
-        };
-    let cursor_identity_matches = checkpoint.provider() == NativeChatProvider::CursorLocal
-        && matches!(fence.runtime_type(), "cursor" | "cursor_local")
-        && attempt_thread.is_none()
-        && attempt_turn.is_none()
-        && generation_thread.is_none()
-        && generation_turn.is_none()
-        && match (
-            segment_state.as_str(),
-            native_session_id.as_deref(),
-            checkpoint.cursor_session(),
-        ) {
-            ("pending", None, None) => matches!(
-                checkpoint.phase(),
-                NativeChatProtocolPhase::NoThreadRequest
-                    | NativeChatProtocolPhase::ThreadStartIndeterminate
-            ),
-            ("open", Some(stored), Some(selector)) => {
-                stored == selector.as_str() && CursorSessionSelector::from_persisted(stored).is_ok()
+            NativeChatProvider::CursorLocal => {
+                CursorSessionSelector::from_persisted(stored).is_ok()
             }
-            _ => false,
-        };
-    if !codex_identity_matches
-        && !hermes_identity_matches
-        && !pi_identity_matches
-        && !claude_identity_matches
-        && !opencode_identity_matches
-        && !cursor_identity_matches
+        },
+        _ => false,
+    };
+    if super::runtime_provider(fence.runtime_type()) != Some(provider)
+        || !ids_match
+        || !segment_matches
     {
         return Err(http(
             409,

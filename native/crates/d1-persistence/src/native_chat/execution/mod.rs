@@ -47,6 +47,7 @@ pub use submission::{SubmissionInput, load_submission, validate_submission_sourc
 pub use types::{CheckpointSnapshot, ExecutionFence, ExecutionIdentity};
 
 use crate::runtime_bindings::Error;
+use rudder_runtime_core::native_chat::{NativeChatProtocolCheckpoint, NativeChatProvider};
 
 pub type Result<T> = std::result::Result<T, Error>;
 
@@ -57,3 +58,33 @@ fn http(status: u16, message: impl Into<String>) -> Error {
 const NATIVE_WRITE_MARKER: &str = "native_chat:execution";
 const GENERATION_CONTROL_LEASE_SECONDS: f64 = 30.0;
 const RUN_EXECUTION_LEASE_SECONDS: f64 = 60.0;
+
+pub(super) fn runtime_provider(runtime: &str) -> Option<NativeChatProvider> {
+    use NativeChatProvider::*;
+    Some(match runtime {
+        "codex_local" => CodexLocal,
+        "hermes_local" => HermesLocal,
+        "pi_local" => PiLocal,
+        "claude_local" => ClaudeLocal,
+        "cursor" | "cursor_local" => CursorLocal,
+        "opencode_local" => OpenCodeLocal,
+        _ => return None,
+    })
+}
+
+// Project an opaque session locator only. The caller separately checks phase,
+// provider, persisted selector validity and ownership for its operation.
+pub(super) fn session_id(
+    checkpoint: &NativeChatProtocolCheckpoint,
+    provider: NativeChatProvider,
+) -> Option<&str> {
+    use NativeChatProvider::*;
+    match provider {
+        CodexLocal => checkpoint.thread_id(),
+        HermesLocal => checkpoint.hermes_session().map(|s| s.as_str()),
+        PiLocal => checkpoint.pi_session().map(|s| s.session_id.as_str()),
+        ClaudeLocal => checkpoint.claude_session().map(|s| s.as_str()),
+        CursorLocal => checkpoint.cursor_session().map(|s| s.as_str()),
+        OpenCodeLocal => checkpoint.opencode_session().map(|s| s.as_str()),
+    }
+}
