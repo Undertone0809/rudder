@@ -29,6 +29,7 @@ import { requestActivityLinkRead, type ActivityLinkReadInput } from "./activity-
 import { requestActivityRead, type ActivityReadInput } from "./activity-read-bridge.js";
 import { requestApprovalRead, type ApprovalReadInput } from "./approval-read-bridge.js";
 import { requestAutomationRead, type AutomationReadInput } from "./automation-read-bridge.js";
+import { assertAutomationWriteAuthorities, createAutomationWriteBridge, type AutomationWriteBridge } from "./automation-write-bridge.js";
 import { requestCostRead, type CostReadInput } from "./cost-read-bridge.js";
 import { requestIssueMetadataRead, type IssueMetadataReadInput } from "./issue-metadata-read-bridge.js";
 import type { LiveRunReadInput } from "./live-run-read-bridge.js";
@@ -77,7 +78,7 @@ export type RustActivityCreateCredential =
   | { kind: "session" }
   | { kind: "localImplicit" };
 
-export interface RustFoundationBridge {
+export interface RustFoundationBridge extends AutomationWriteBridge {
   browserLiveness?(actor: RustFoundationActor, deploymentMode: DeploymentMode): Promise<RustFoundationResponse>;
   runtimeBinding?(actor: RustFoundationActor, orgId: string, input: RuntimeBindingInput): Promise<RustFoundationResponse>;
   nativeChatTranscript?(actor: RustFoundationActor, orgId: string, input: NativeChatTranscriptInput): Promise<RustFoundationResponse>;
@@ -368,6 +369,7 @@ export function createRustFoundationBridge(options: RustFoundationBridgeOptions)
   const requiresStartup = true;
   let child: RustFoundationChild | null = null;
   let baseUrl: string | null = null;
+  let privateMutationAuthorities: readonly string[] = [];
   let publicIngressBaseUrl: string | null = null;
   let lifecycleState: BridgeLifecycleState = "idle";
   let disposeLiveEventTransport: (() => void) | null = null;
@@ -483,6 +485,8 @@ export function createRustFoundationBridge(options: RustFoundationBridgeOptions)
       if (!receipt.privateMutationAuthorities.includes("mcp_oauth_session_expiry")) {
         throw new RustFoundationBridgeError("startup_failed", "Rust managed MCP OAuth session cleanup was not confirmed");
       }
+      if (!options.publicIngress) assertAutomationWriteAuthorities(receipt.privateMutationAuthorities);
+      privateMutationAuthorities = receipt.privateMutationAuthorities;
       if (reconcileStartupWorkspaceServices) {
         const reconciled = receipt.startupWorkspaceServicesReconciled;
         if (reconciled !== null && (typeof reconciled !== "number" || !Number.isSafeInteger(reconciled) || reconciled < 0)) {
@@ -736,6 +740,7 @@ export function createRustFoundationBridge(options: RustFoundationBridgeOptions)
       if (!baseUrl) throw new RustFoundationBridgeError("request_failed", "Rust foundation bridge is not running");
       return requestAutomationRead(baseUrl, actorEnvelopeKey, requestTimeoutMs, actor, orgId, input);
     },
+    ...createAutomationWriteBridge({ ensureStarted, getBaseUrl: () => baseUrl, getAuthorities: () => privateMutationAuthorities, actorEnvelopeKey }),
     async activityLinkRead(actor, orgId, input) {
       await ensureStarted();
       if (!baseUrl) throw new RustFoundationBridgeError("request_failed", "Rust foundation bridge is not running");

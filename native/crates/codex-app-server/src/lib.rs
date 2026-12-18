@@ -13,7 +13,6 @@ mod receipts;
 mod session;
 mod thread_read;
 mod transport;
-mod value;
 
 pub use effect_response::EffectResponseReceipt;
 pub use framing::{FrameDecoder, MAX_CHUNK_BYTES, MAX_FRAME_BYTES};

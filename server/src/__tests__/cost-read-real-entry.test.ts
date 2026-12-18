@@ -12,33 +12,14 @@ import type { Server } from "node:http";
 import net from "node:net";
 import os from "node:os";
 import path from "node:path";
-import { fileURLToPath } from "node:url";
 import request from "supertest";
-import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { actorMiddleware } from "../middleware/auth.js";
 import { errorHandler } from "../middleware/error-handler.js";
 import { costRoutes } from "../routes/costs.js";
-import { costService } from "../services/costs.js";
-import { financeService } from "../services/finance.js";
 import { createRustFoundationBridge, type CostReadOperation, type RustFoundationBridge } from "../services/rust-foundation-bridge.js";
+import { foundationTestBinary } from "./helpers/foundation-test-binary.js";
 import { nativeIdentityIngressFixture } from "./helpers/native-identity-ingress.js";
-
-// The legacy services are oracle-only. Public route construction gets throwing
-// read stubs, proving successful public responses cannot silently use Node SQL.
-vi.mock("../services/index.js", async (importOriginal) => {
-  const original = await importOriginal<typeof import("../services/index.js")>();
-  const forbidden = () => { throw new Error("Node cost/finance read authority must not execute"); };
-  return {
-    ...original,
-    costService: (...args: Parameters<typeof costService>) => ({ ...original.costService(...args),
-      summary: forbidden, byAgent: forbidden, trend: forbidden, byAgentModel: forbidden,
-      byProvider: forbidden, byBiller: forbidden, byProject: forbidden, windowSpend: forbidden,
-    }),
-    financeService: (...args: Parameters<typeof financeService>) => ({ ...original.financeService(...args),
-      summary: forbidden, byBiller: forbidden, byKind: forbidden, list: forbidden,
-    }),
-  };
-});
 
 type EmbeddedPostgresInstance = { initialise(): Promise<void>; start(): Promise<void>; stop(): Promise<void> };
 type EmbeddedPostgresCtor = new (opts: {
@@ -46,30 +27,50 @@ type EmbeddedPostgresCtor = new (opts: {
   initdbFlags: string[]; postgresFlags?: string[]; onLog: () => void; onError: () => void;
 }) => EmbeddedPostgresInstance;
 const operations: CostReadOperation[] = ["summary", "by-agent", "trend", "by-agent-model", "by-provider", "by-biller", "by-project", "window-spend", "finance-summary", "finance-by-biller", "finance-by-kind", "finance-events"];
-const wire = (value: unknown) => JSON.parse(JSON.stringify(value)) as unknown;
-function canonical(value: unknown) {
-  const stable = (item: unknown): unknown => Array.isArray(item) ? item.map(stable)
-    : item && typeof item === "object" ? Object.fromEntries(Object.entries(item).sort(([a], [b]) => a.localeCompare(b)).map(([key, val]) => [key, stable(val)]))
-    : item;
-  const data = stable(wire(value));
-  return Array.isArray(data) ? data.sort((a, b) => JSON.stringify(a).localeCompare(JSON.stringify(b))) : data;
+const hourMs = 60 * 60 * 1000;
+
+function costAmounts(costCents: number, inputTokens: number, cachedInputTokens = 0, outputTokens = 0) {
+  return { costCents, inputTokens, cachedInputTokens, outputTokens };
 }
-function expectContractOrder(operation: CostReadOperation, rows: unknown, expected: unknown) {
-  if (!Array.isArray(rows) || !Array.isArray(expected)) return;
-  if (["trend", "finance-events"].includes(operation)) { expect(rows).toEqual(wire(expected)); return; }
-  if (operation === "by-agent-model") {
-    const keys = (values: typeof rows) => values.map((row) => [row.provider, row.biller, row.billingType, row.model]);
-    expect(keys(rows)).toEqual(keys(expected)); return;
-  }
-  if (operation.startsWith("finance-by-")) {
-    const key = operation === "finance-by-kind" ? "eventKind" : "biller";
-    expect(rows.map((row) => [row.netCents, row[key]])).toEqual(expected.map((row) => [row.netCents, row[key]])); return;
-  }
-  if (operation === "window-spend") {
-    expect(rows.map((row) => [row.windowHours, row.costCents])).toEqual(expected.map((row) => [row.windowHours, row.costCents])); return;
-  }
-  expect(rows.map((row) => row.costCents)).toEqual(expected.map((row) => row.costCents));
+
+function trendBucket(date: string, amounts: ReturnType<typeof costAmounts>, eventCount = 1) {
+  return { date, ...amounts, totalTokens: amounts.inputTokens + amounts.outputTokens, eventCount };
 }
+
+function billingUsage(
+  apiRunCount = 0,
+  subscriptionRunCount = 0,
+  subscriptionInputTokens = 0,
+  subscriptionCachedInputTokens = 0,
+  subscriptionOutputTokens = 0,
+) {
+  return { apiRunCount, subscriptionRunCount, subscriptionInputTokens, subscriptionCachedInputTokens, subscriptionOutputTokens };
+}
+
+function financeAmounts(debitCents: number, creditCents: number, estimatedDebitCents: number, eventCount: number) {
+  return { debitCents, creditCents, netCents: debitCents - creditCents, estimatedDebitCents, eventCount };
+}
+
+function financeWire(event: {
+  id: string;
+  orgId: string;
+  biller: string;
+  eventKind: string;
+  amountCents: number;
+  direction: string;
+  estimated: boolean;
+  occurredAt: string | null;
+  createdAt: string;
+  metadataJson: unknown;
+}) {
+  return {
+    agentId: null, issueId: null, projectId: null, goalId: null, heartbeatRunId: null, costEventId: null,
+    billingCode: null, description: null, provider: null, executionAgentRuntimeType: null, pricingTier: null,
+    region: null, model: null, quantity: null, unit: null, currency: "USD", externalInvoiceId: null,
+    ...event,
+  };
+}
+
 async function port() {
   return await new Promise<number>((resolve, reject) => {
     const server = net.createServer(); server.on("error", reject);
@@ -103,6 +104,132 @@ describe.each(["off", "required"] as const)("Cost read real public workflow (ing
   const issueIds = [randomUUID(), randomUUID()];
   const agentToken = `cost-agent-${randomUUID()}`, boardToken = `cost-board-${randomUUID()}`, userId = randomUUID();
   const from = new Date("2024-02-29T00:00:00.000Z"), to = new Date("2024-03-01T00:00:00.000Z");
+  const runningSince = from.getTime() + 2 * hourMs;
+  const cachedInputTokenSemantics = "included_in_input";
+  const financeEntries = Array.from({ length: 110 }, (_, index) => ({
+    id: randomUUID(),
+    orgId,
+    biller: index % 2 ? "openai" : "claude",
+    eventKind: index % 3 ? "usage" : "subscription",
+    direction: index % 7 ? "debit" : "credit",
+    amountCents: index + 1,
+    estimated: index % 2 === 0,
+    occurredAt: index < 3 ? from : to,
+    createdAt: new Date(from.getTime() + index),
+    metadataJson: index === 0 ? { nested: { snake_key: [true, null] } } : null,
+  }));
+  const orderedFinanceEvents = financeEntries.slice().reverse().map((event) => financeWire({
+    ...event, occurredAt: event.occurredAt.toISOString(), createdAt: event.createdAt.toISOString(),
+  }));
+  const deepMetadata = `${"[".repeat(600)}9007199254740993${"]".repeat(600)}`;
+  const timestampEdges = [
+    ["year-infinity", "infinity", null],
+    ["year-10000", "10000-01-01 00:00:00Z", "+010000-01-01T00:00:00.000Z"],
+    ["year-2026", "2026-01-02 03:04:05.123456Z", "2026-01-02T03:04:05.123Z"],
+    ["year-1969", "1969-12-31 23:59:59.999999Z", "1969-12-31T23:59:59.999Z"],
+    ["year-0099", "0099-01-01 00:00:00Z", "0099-01-01T00:00:00.000Z"],
+    ["year-0044", "0044-01-02 03:04:05.123456Z", "0044-01-02T03:04:05.123Z", "0044-01-03 04:05:06.654321Z", "0044-01-03T04:05:06.654Z"],
+    ["year-0032", "0032-01-01 00:00:00Z", "0032-01-01T00:00:00.000Z"],
+    ["utc-projection-probe", "0012-02-01 00:00:00Z", "0012-02-01T00:00:00.000Z", "2024-01-02Z", "2024-01-02T00:00:00.000Z"],
+    ["year-0012", "0012-02-01 00:00:00Z", "0012-02-01T00:00:00.000Z"],
+    ["year-0001", "0001-01-01 00:00:00Z", "0001-01-01T00:00:00.000Z"],
+    ["year-bc", "0001-01-01 00:00:00Z BC", null],
+  ] as const;
+  const historicalFinance = timestampEdges.map(([eventKind, timestamp, occurredAt, createdTimestamp = "2024-01-01Z", createdAt = "2024-01-01T00:00:00.000Z"]) => {
+    const metadata = eventKind === "utc-projection-probe" ? '{"utcProjectionProbe":true}' : deepMetadata;
+    return {
+      timestamp, createdTimestamp, metadata,
+      expected: financeWire({
+        id: randomUUID(), orgId: dateOrgId, biller: "date", eventKind, amountCents: 1, direction: "debit",
+        estimated: false, occurredAt, createdAt, metadataJson: JSON.parse(metadata) as unknown,
+      }),
+    };
+  });
+  let recentCosts: { hours: number; occurredAt: Date }[];
+
+  function expectedCostReads(inRange: boolean): Record<CostReadOperation, unknown> {
+    const anthropic = costAmounts(101, 120, 20, 10);
+    const openai = costAmounts(202, 200, 30, 40);
+    const overage = costAmounts(53, 0);
+    const unknown = costAmounts(17, 500, 0, 10);
+    const newerProject = { projectId: projectIds[1], projectName: "Project 1", ...anthropic };
+    const explicitProject = { projectId: projectIds[0], projectName: "Project 0", ...openai };
+    const modelRows = [
+      { provider: "Anthropic", biller: "claude", billingType: "subscription_included", model: "a", ...anthropic },
+      { provider: "claude", biller: "claude", billingType: "subscription_overage", model: "c", ...overage },
+      { provider: "openai", biller: "azure", billingType: "metered_api", model: "recent", ...costAmounts(231, 231) },
+      { provider: "openai", biller: "azure", billingType: "unknown", model: "d", ...unknown },
+      { provider: "openai", biller: "openai", billingType: "metered_api", model: "b", ...openai },
+      { provider: "openai", biller: "openai", billingType: "metered_api", model: "recent", ...costAmounts(1, 1) },
+    ];
+    const subscription = billingUsage(0, 1, 120, 20, 10);
+    const providerRows = [
+      { ...modelRows[2], ...billingUsage() },
+      { ...modelRows[4], ...billingUsage(1) },
+      { ...modelRows[0], ...subscription },
+      { ...modelRows[1], ...billingUsage(0, 1) },
+      { ...modelRows[3], ...billingUsage() },
+      { ...modelRows[5], ...billingUsage() },
+    ];
+
+    // The window fixtures age relative to startup and may share a UTC day.
+    const recentDays = new Map<string, { amount: number; count: number }>();
+    for (const { hours, occurredAt } of recentCosts) {
+      const day = occurredAt.toISOString().slice(0, 10);
+      const bucket = recentDays.get(day) ?? { amount: 0, count: 0 };
+      bucket.amount += hours;
+      bucket.count++;
+      recentDays.set(day, bucket);
+    }
+    const recentTrend = Array.from(recentDays, ([date, { amount, count }]) =>
+      trendBucket(date, costAmounts(amount, amount), count));
+    const leapDay = trendBucket("2024-02-29", anthropic);
+
+    return {
+      summary: {
+        orgId, budgetCents: 10000, spendCents: inRange ? 303 : 605, utilizationPercent: inRange ? 3.03 : 6.05,
+        inputTokens: inRange ? 320 : 1052, cachedInputTokens: 50, outputTokens: inRange ? 50 : 60,
+        totalTokens: inRange ? 370 : 1112, eventCount: inRange ? 2 : 8, tokenEventCount: inRange ? 2 : 7,
+        activeDurationMs: inRange ? 94 * hourMs : expect.any(Number),
+      },
+      "by-agent": [{
+        agentId, agentName: "Reader", agentIcon: null, agentRole: "general", agentStatus: "idle", cachedInputTokenSemantics,
+        ...(inRange ? costAmounts(303, 320, 50, 50) : costAmounts(605, 1052, 50, 60)),
+        ...billingUsage(1, inRange ? 1 : 2, 120, 20, 10),
+      }],
+      trend: inRange
+        ? [leapDay, trendBucket("2024-03-01", openai)]
+        : [trendBucket("2024-02-28", unknown), leapDay, trendBucket("2024-03-01", costAmounts(255, 200, 30, 40), 2), ...recentTrend],
+      "by-agent-model": (inRange ? [modelRows[0], modelRows[4]] : modelRows)
+        .map((row) => ({ agentId, agentName: "Reader", cachedInputTokenSemantics, ...row })),
+      "by-provider": (inRange ? [providerRows[1], providerRows[2]] : providerRows)
+        .map((row) => ({ cachedInputTokenSemantics, ...row })),
+      "by-biller": [
+        ...(!inRange ? [{ biller: "azure", ...costAmounts(248, 731, 0, 10), ...billingUsage(), providerCount: 1, modelCount: 2 }] : []),
+        { biller: "openai", ...(inRange ? openai : costAmounts(203, 201, 30, 40)), ...billingUsage(1), providerCount: 1, modelCount: inRange ? 1 : 2 },
+        { biller: "claude", ...(inRange ? anthropic : costAmounts(154, 120, 20, 10)), ...billingUsage(0, inRange ? 1 : 2, 120, 20, 10), providerCount: inRange ? 1 : 2, modelCount: inRange ? 1 : 2 },
+      ],
+      "by-project": [
+        ...(!inRange ? [{ projectId: null, projectName: null, ...costAmounts(302, 732, 0, 10) }] : []),
+        explicitProject, newerProject,
+      ],
+      "window-spend": [
+        { provider: "openai", biller: "openai", window: "5h", windowHours: 5, cachedInputTokenSemantics, ...costAmounts(1, 1) },
+        { provider: "openai", biller: "mixed", window: "24h", windowHours: 24, cachedInputTokenSemantics, ...costAmounts(7, 7) },
+        { provider: "openai", biller: "mixed", window: "7d", windowHours: 168, cachedInputTokenSemantics, ...costAmounts(32, 32) },
+      ],
+      "finance-summary": { orgId, ...financeAmounts(5249, 856, 2625, 110) },
+      "finance-by-biller": [
+        { biller: "claude", kindCount: 2, ...financeAmounts(2625, 400, 2625, 55) },
+        { biller: "openai", kindCount: 2, ...financeAmounts(2624, 456, 0, 55) },
+      ],
+      "finance-by-kind": [
+        { eventKind: "usage", billerCount: 2, ...financeAmounts(3535, 535, 1709, 73) },
+        { eventKind: "subscription", billerCount: 2, ...financeAmounts(1714, 321, 916, 37) },
+      ],
+      "finance-events": orderedFinanceEvents.slice(0, 100),
+    };
+  }
 
   async function startApp(
     selectedBridge?: RustFoundationBridge,
@@ -131,36 +258,8 @@ describe.each(["off", "required"] as const)("Cost read real public workflow (ing
     }
     return result;
   }
-  async function oracle(operation: CostReadOperation, org = orgId, range?: { from?: Date; to?: Date }) {
-    const costs = costService(db), finance = financeService(db);
-    switch (operation) {
-      case "summary": return costs.summary(org, range);
-      case "by-agent": return costs.byAgent(org, range);
-      case "trend": return costs.trend(org, range);
-      case "by-agent-model": return costs.byAgentModel(org, range);
-      case "by-provider": return costs.byProvider(org, range);
-      case "by-biller": return costs.byBiller(org, range);
-      case "by-project": return costs.byProject(org, range);
-      case "window-spend": return costs.windowSpend(org);
-      case "finance-summary": return finance.summary(org, range);
-      case "finance-by-biller": return finance.byBiller(org, range);
-      case "finance-by-kind": return finance.byKind(org, range);
-      case "finance-events": return finance.list(org, range);
-    }
-  }
-
   beforeAll(async () => {
-    const repoRoot = fileURLToPath(new URL("../../../", import.meta.url));
-    const binaryTarget = path.resolve(repoRoot, process.env.CARGO_TARGET_DIR ?? "native/target");
-    const binaryName = process.platform === "win32" ? "rudder-server-foundation.exe" : "rudder-server-foundation";
-    const explicitBinary = process.env.RUDDER_SERVER_FOUNDATION_PATH?.trim();
-    const candidates = explicitBinary ? [path.resolve(repoRoot, explicitBinary)]
-      : [path.join(binaryTarget, "debug", binaryName), path.join(binaryTarget, "release", binaryName)];
-    const binary = candidates.find((candidate) => {
-      try { fs.accessSync(candidate, process.platform === "win32" ? fs.constants.F_OK : fs.constants.X_OK); return fs.statSync(candidate).isFile(); }
-      catch { return false; }
-    }) ?? candidates[0]!;
-    fs.accessSync(binary, process.platform === "win32" ? fs.constants.F_OK : fs.constants.X_OK);
+    const binary = foundationTestBinary();
     dataDir = fs.mkdtempSync(path.join(os.tmpdir(), "rudder-cost-read-postgres-"));
     const dbPort = await port();
     const EmbeddedPostgres = (await import("embedded-postgres")).default as EmbeddedPostgresCtor;
@@ -194,43 +293,31 @@ describe.each(["off", "required"] as const)("Cost read real public workflow (ing
     await db.insert(projects).values(projectIds.map((id, index) => ({ id, orgId, name: `Project ${index}` })));
     await db.insert(heartbeatRuns).values(runIds.map((id, index) => ({ id, orgId, agentId, status: "succeeded", startedAt: new Date(from.getTime() - 3600000 * (index + 1)), finishedAt: new Date(to.getTime() + 3600000 * index) })));
     await db.insert(heartbeatRuns).values([
-      { orgId, agentId, status: "running", startedAt: new Date(from.getTime() + 7200000), finishedAt: null },
+      { orgId, agentId, status: "running", startedAt: new Date(runningSince), finishedAt: null },
       { orgId, agentId, status: "queued", startedAt: null, finishedAt: null },
       { orgId, agentId, status: "running", startedAt: new Date(Date.now() + 86400000), finishedAt: null },
     ]);
     await db.insert(issues).values(issueIds.map((id, index) => ({ id, orgId, projectId: projectIds[index], title: `Attribution ${index}` })));
     await db.insert(activityLog).values(issueIds.map((entityId, index) => ({ orgId, actorType: "agent", actorId: agentId, action: "issue.updated", entityType: "issue", entityId, runId: runIds[0], createdAt: new Date(from.getTime() + index * 1000) })));
+    const now = Date.now();
+    recentCosts = [200, 25, 6, 1].map((hours) => ({ hours, occurredAt: new Date(now - hours * hourMs) }));
     const common = { orgId, agentId, createdAt: from };
     await db.insert(costEvents).values([
       { ...common, provider: "Anthropic", biller: "claude", billingType: "subscription_included", model: "a", inputTokens: 100, cachedInputTokens: 20, outputTokens: 10, costCents: 101, occurredAt: from, heartbeatRunId: runIds[0] },
       { ...common, provider: "openai", biller: "openai", billingType: "metered_api", model: "b", inputTokens: 200, cachedInputTokens: 30, outputTokens: 40, costCents: 202, occurredAt: to, heartbeatRunId: runIds[0], projectId: projectIds[0] },
       { ...common, provider: "claude", biller: "claude", billingType: "subscription_overage", model: "c", costCents: 53, occurredAt: new Date(to.getTime() + 1), heartbeatRunId: runIds[1] },
       { ...common, provider: "openai", biller: "azure", billingType: "unknown", model: "d", inputTokens: 500, outputTokens: 10, costCents: 17, occurredAt: new Date(from.getTime() - 1) },
-      ...[1, 6, 25, 200].map((hours) => ({ ...common, provider: "openai", biller: hours === 1 ? "openai" : "azure", billingType: "metered_api", model: "recent", inputTokens: hours, costCents: hours, occurredAt: new Date(Date.now() - hours * 3600000) })),
+      ...recentCosts.map(({ hours, occurredAt }) => ({ ...common, provider: "openai", biller: hours === 1 ? "openai" : "azure", billingType: "metered_api", model: "recent", inputTokens: hours, costCents: hours, occurredAt })),
       { ...common, orgId: foreignOrgId, agentId: foreignAgentId, provider: "foreign", model: "secret", costCents: 99999, occurredAt: from },
     ]);
-    await db.insert(financeEvents).values(Array.from({ length: 110 }, (_, index) => ({ orgId, biller: index % 2 ? "openai" : "claude", eventKind: index % 3 ? "usage" : "subscription", direction: index % 7 ? "debit" : "credit", amountCents: index + 1, estimated: index % 2 === 0, occurredAt: index < 3 ? from : to, createdAt: new Date(from.getTime() + index), metadataJson: index === 0 ? { nested: { snake_key: [true, null] } } : null })));
+    await db.insert(financeEvents).values(financeEntries);
     await db.insert(financeEvents).values({ orgId: foreignOrgId, biller: "foreign", eventKind: "secret", amountCents: 99999, occurredAt: from });
     await db.insert(costEvents).values(Array.from({ length: 3 }, () => ({ orgId: volumeOrgId, agentId: volumeAgentId, provider: "anthropic", biller: "anthropic", model: "big", inputTokens: 2_000_000_000, cachedInputTokens: 2_000_000_000, outputTokens: 2_000_000_000, costCents: 2_000_000_000, occurredAt: from })));
     await db.insert(financeEvents).values(Array.from({ length: 3 }, () => ({ orgId: volumeOrgId, biller: "big", eventKind: "usage", amountCents: 2_000_000_000, occurredAt: from })));
-    const timestampEdges = [
-      ["10000-01-01 00:00:00Z", "year-10000"],
-      ["0001-01-01 00:00:00Z", "year-0001"],
-      ["0012-02-01 00:00:00Z", "year-0012"],
-      ["0032-01-01 00:00:00Z", "year-0032"],
-      ["0044-01-02 03:04:05.123456Z", "year-0044"],
-      ["0099-01-01 00:00:00Z", "year-0099"],
-      ["0001-01-01 00:00:00Z BC", "year-bc"],
-      ["1969-12-31 23:59:59.999999Z", "year-1969"],
-      ["infinity", "year-infinity"],
-      ["2026-01-02 03:04:05.123456Z", "year-2026"],
-    ] as const;
-    for (const [timestamp, eventKind] of timestampEdges) {
-      await db.execute(sql`INSERT INTO finance_events (org_id,biller,event_kind,amount_cents,occurred_at,created_at,metadata_json)
-        VALUES (${dateOrgId}::uuid,'date',${eventKind},1,${timestamp}::timestamptz,${eventKind === "year-0044" ? "0044-01-03 04:05:06.654321Z" : "2024-01-01Z"}::timestamptz,${`${"[".repeat(600)}9007199254740993${"]".repeat(600)}`}::jsonb)`);
+    for (const { timestamp, createdTimestamp, metadata, expected } of historicalFinance) {
+      await db.execute(sql`INSERT INTO finance_events (id,org_id,biller,event_kind,amount_cents,occurred_at,created_at,metadata_json)
+        VALUES (${expected.id}::uuid,${dateOrgId}::uuid,'date',${expected.eventKind},1,${timestamp}::timestamptz,${createdTimestamp}::timestamptz,${metadata}::jsonb)`);
     }
-    await db.execute(sql`INSERT INTO finance_events (org_id,biller,event_kind,amount_cents,occurred_at,created_at,metadata_json)
-      VALUES (${dateOrgId}::uuid,'date','utc-projection-probe',1,'0012-02-01 00:00:00Z'::timestamptz,'2024-01-02Z',${JSON.stringify({ utcProjectionProbe: true })}::jsonb)`);
     baseline = await snapshot();
     const listenPort = ingressMode === "required" ? await port() : 0;
     bridge = createRustFoundationBridge({ databaseUrl, binaryPath: binary, mode: "off", organizationBrandingMode: "off", projectGoalSetMode: "off", requestTimeoutMs: 10000,
@@ -255,46 +342,57 @@ describe.each(["off", "required"] as const)("Cost read real public workflow (ing
   }
 
   it.each(operations)("preserves %s legacy JSON through the native authority", async (operation) => {
-    const expected = await oracle(operation);
+    const beforeRequest = Date.now();
     const response = await get(operation);
+    const afterRequest = Date.now();
     expect(response.status, response.text).toBe(200);
+    expect(response.body).toEqual(expectedCostReads(false)[operation]);
     if (operation === "summary") {
-      const expectedSummary = expected as { activeDurationMs: number };
-      expect(response.body.activeDurationMs).toBeGreaterThanOrEqual(expectedSummary.activeDurationMs);
-      expect(response.body.activeDurationMs - expectedSummary.activeDurationMs).toBeLessThan(10000);
-      expect(canonical(response.body)).toEqual(canonical({ ...expectedSummary, activeDurationMs: response.body.activeDurationMs }));
-    } else {
-      expect(canonical(response.body)).toEqual(canonical(expected));
-      expectContractOrder(operation, response.body, expected);
+      // The three finished runs total 81 hours. The only other started run
+      // contributes through the response time.
+      const completedDurationMs = 81 * hourMs;
+      expect(response.body.activeDurationMs).toBeGreaterThanOrEqual(completedDurationMs + beforeRequest - runningSince);
+      expect(response.body.activeDurationMs).toBeLessThanOrEqual(completedDurationMs + afterRequest - runningSince);
     }
     const empty = await get(operation, emptyOrgId, boardToken);
     expect(empty.status, empty.text).toBe(200);
-    expect(canonical(empty.body)).toEqual(canonical(await oracle(operation, emptyOrgId)));
+    const emptyBodies: Partial<Record<CostReadOperation, unknown>> = {
+      summary: {
+        orgId: emptyOrgId, spendCents: 0, budgetCents: 0, utilizationPercent: 0, inputTokens: 0, cachedInputTokens: 0,
+        outputTokens: 0, totalTokens: 0, eventCount: 0, tokenEventCount: 0, activeDurationMs: 0,
+      },
+      "finance-summary": { orgId: emptyOrgId, ...financeAmounts(0, 0, 0, 0) },
+    };
+    expect(empty.body).toEqual(emptyBodies[operation] ?? []);
   });
 
   it.each(operations.filter((operation) => operation !== "window-spend"))("honors inclusive offset date bounds for %s", async (operation) => {
     const response = await get(operation).query({ from: "2024-02-29T08:00:00+08:00", to: "2024-03-01T01:00:00+01:00" });
     expect(response.status, response.text).toBe(200);
-    const expected = await oracle(operation, orgId, { from, to });
-    expect(canonical(response.body)).toEqual(canonical(expected));
-    expectContractOrder(operation, response.body, expected);
+    expect(response.body).toEqual(expectedCostReads(true)[operation]);
   });
 
   it("preserves latest run attribution, explicit project precedence and hourly filter combination", async () => {
-    for (const projectId of projectIds) {
+    const projectTrends = [
+      [trendBucket(to.toISOString(), costAmounts(202, 200, 30, 40))],
+      [trendBucket(from.toISOString(), costAmounts(101, 120, 20, 10))],
+    ];
+    for (const [index, projectId] of projectIds.entries()) {
       const response = await get("trend").query({ agentId, projectId, granularity: "hour", from: from.toISOString(), to: to.toISOString() });
       expect(response.status, response.text).toBe(200);
-      expect(response.body).toEqual(wire(await costService(db).trend(orgId, { from, to }, "hour", { agentId, projectId })));
+      expect(response.body).toEqual(projectTrends[index]);
     }
     const compactId = agentId.replaceAll("-", "");
-    expect((await get("trend").query({ agentId: compactId })).body).toEqual(wire(await costService(db).trend(orgId, undefined, "day", { agentId: compactId })));
+    const compact = await get("trend").query({ agentId: compactId });
+    expect(compact.status, compact.text).toBe(200);
+    expect(compact.body).toEqual(expectedCostReads(false).trend);
   });
 
   it("preserves finance ordering, defaults and limits", async () => {
     for (const limit of [1, 25, 100, 500]) {
       const response = await get("finance-events").query({ limit });
       expect(response.status, response.text).toBe(200);
-      expect(response.body).toEqual(wire(await financeService(db).list(orgId, undefined, limit)));
+      expect(response.body).toEqual(orderedFinanceEvents.slice(0, limit));
       expect(response.body.length).toBe(Math.min(limit, 110));
     }
   });
@@ -302,29 +400,7 @@ describe.each(["off", "required"] as const)("Cost read real public workflow (ing
   it("serializes historical finance timestamps as UTC, independent of the database timezone", async () => {
     const response = await get("finance-events", dateOrgId, boardToken);
     expect(response.status, response.text).toBe(200);
-    const expected = wire(await financeService(db).list(dateOrgId));
-    const canonicalDates: Record<string, string | null> = {
-      "year-10000": "+010000-01-01T00:00:00.000Z",
-      "year-0001": "0001-01-01T00:00:00.000Z",
-      "year-0012": "0012-02-01T00:00:00.000Z",
-      "year-0032": "0032-01-01T00:00:00.000Z",
-      "year-0044": "0044-01-02T03:04:05.123Z",
-      "year-0099": "0099-01-01T00:00:00.000Z",
-      "year-bc": null,
-      "year-1969": "1969-12-31T23:59:59.999Z",
-      "year-infinity": null,
-      "year-2026": "2026-01-02T03:04:05.123Z",
-      "utc-projection-probe": "0012-02-01T00:00:00.000Z",
-    };
-    for (const event of expected) {
-      if (event.eventKind in canonicalDates) event.occurredAt = canonicalDates[event.eventKind]!;
-      if (event.eventKind === "year-0044") event.createdAt = "0044-01-03T04:05:06.654Z";
-    }
-    expect(response.body).toEqual(expected);
-    expect(response.body[0].occurredAt).toBeNull(); // PostgreSQL infinity -> invalid JS Date -> null
-    expect(response.body[1].occurredAt).toBe("+010000-01-01T00:00:00.000Z");
-    const utcProbe = response.body.find((event: { metadataJson?: { utcProjectionProbe?: boolean } }) => event.metadataJson?.utcProjectionProbe);
-    expect(utcProbe?.occurredAt).toBe("0012-02-01T00:00:00.000Z");
+    expect(response.body).toEqual(historicalFinance.map(({ expected }) => expected));
   });
 
   it("widens token and finance aggregation past signed 32-bit limits", async () => {

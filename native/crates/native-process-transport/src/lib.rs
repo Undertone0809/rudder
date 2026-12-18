@@ -13,6 +13,7 @@ pub use connection::{
     DurableHostCleanupReceipt, HostCleanupProof, UnboundCleanupObservation,
     read_durable_cleanup_receipt, read_unbound_cleanup_observation,
 };
+pub use strict_json::decode_unique_fields;
 
 use rudder_native_protocol::Command;
 use rudder_process_host::{HostInput, LifecycleEvent, LifecycleSink, run_host};
