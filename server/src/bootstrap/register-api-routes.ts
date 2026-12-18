@@ -49,6 +49,7 @@ export function registerApiRoutes(
   chatBackgroundRuntime?: ChatBackgroundRuntime,
   rustFoundationBridge?: RustFoundationBridge,
 ) {
+  if (rustFoundationBridge?.settleAutomationChatTerminal) opts.registerAutomationChatTerminal?.(rustFoundationBridge.settleAutomationChatTerminal);
   const api = Router();
   const pluginMcpOptions = {
     deploymentMode: opts.deploymentMode,

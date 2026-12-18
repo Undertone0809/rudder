@@ -35,6 +35,7 @@ import { ChatAssistantStreamError } from "../services/chat-assistant.ts";
 import { claimChatGeneration } from "../services/chat-generation-locks.ts";
 import { issueService } from "../services/issues.ts";
 import { messengerService } from "../services/messenger.ts";
+import { createRustFoundationBridge, type RustFoundationBridge } from "../services/rust-foundation-bridge.ts";
 import { secretService } from "../services/secrets.ts";
 import { sidebarBadgeService } from "../services/sidebar-badges.ts";
 
@@ -118,12 +119,20 @@ describe("automation service live-execution coalescing", () => {
   let db!: ReturnType<typeof createDb>;
   let instance: EmbeddedPostgresInstance | null = null;
   let dataDir = "";
+  let bridge: RustFoundationBridge | undefined;
 
   beforeAll(async () => {
     const started = await startTempDatabase();
     db = createDb(started.connectionString);
     instance = started.instance;
     dataDir = started.dataDir;
+    bridge = createRustFoundationBridge({
+      databaseUrl: started.connectionString,
+      mode: "off",
+      organizationBrandingMode: "off",
+      projectGoalSetMode: "off",
+      actorEnvelopeKey: "synthetic-automation-service-test-key",
+    });
   }, 20_000);
 
   afterEach(async () => {
@@ -148,9 +157,12 @@ describe("automation service live-execution coalescing", () => {
   });
 
   afterAll(async () => {
-    await instance?.stop();
-    if (dataDir) {
-      fs.rmSync(dataDir, { recursive: true, force: true });
+    try {
+      await bridge?.close();
+      await db?.$client.end({ timeout: 5 });
+    } finally {
+      await instance?.stop();
+      if (dataDir) fs.rmSync(dataDir, { recursive: true, force: true });
     }
   });
 
@@ -263,6 +275,7 @@ describe("automation service live-execution coalescing", () => {
       chatAssistant: opts?.chatAssistant,
       storage: opts?.storage,
       autoStartChatOutputRuns: false,
+      settleChatTerminal: bridge?.settleAutomationChatTerminal,
     });
     const issueSvc = issueService(db);
     const automation = await seedAutomation({
