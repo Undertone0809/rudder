@@ -58,6 +58,13 @@ node cli/node_modules/tsx/dist/cli.mjs ...
 
 ### 1. Identify the run
 
+Confirm the authorized instance and organization before reading logs. Resolve
+a prefix within that organization to one complete run ID. If it is ambiguous,
+narrow by Agent or time. The loader scans across organizations and selects the
+first match. Use the scoped API directly if cross-organization listing or
+filesystem access is outside the authorized scope. Redact credentials and
+unrelated private content from evidence.
+
 If the user gives:
 - a full run ID: use it directly
 - a short prefix like `7d28669d`: treat it as a prefix
@@ -96,17 +103,9 @@ Workflow:
 6. Output optimization proposals tied to evidence, not a generic agent-quality
    essay.
 
-If localhost, API, or Postgres access is blocked by sandbox or runtime policy,
-do not stop. Pivot to filesystem-side evidence:
-
-- `~/.rudder/instances/*/data/run-logs`
-- local run-intelligence artifacts or log stores
-- workspace artifacts referenced by recent runs
-- database directory or config files that identify the likely instance
-- available JSON summaries, excerpts, and session ids
-
-State which sources were unavailable and label any conclusions that are based
-on fallback evidence rather than live API/DB reads.
+Use only authorized evidence for that cohort. An access denial is a boundary.
+Do not bypass it via another store. If a source is unavailable, identify the
+gap and qualify conclusions from independently authorized excerpts.
 
 ### 1.2 Separate root cause evidence from fix proof
 
@@ -153,71 +152,47 @@ Use these first when working locally in this repo.
 
 **High-level diagnosis**
 ```bash
-node cli/node_modules/tsx/dist/cli.mjs packages/run-intelligence-core/src/cli/analyze.ts <run-id-or-prefix> [auto|quick|error|perf|full]
+node cli/node_modules/tsx/dist/cli.mjs packages/run-intelligence-core/src/cli/analyze.ts <full-run-id> [auto|quick|error|perf|full]
 ```
 
 **Outline model turns / steps**
 ```bash
-node cli/node_modules/tsx/dist/cli.mjs packages/run-intelligence-core/src/cli/trace-outline.ts <run-id-or-prefix>
+node cli/node_modules/tsx/dist/cli.mjs packages/run-intelligence-core/src/cli/trace-outline.ts <full-run-id>
 ```
 
 **Inspect a specific step**
 ```bash
-node cli/node_modules/tsx/dist/cli.mjs packages/run-intelligence-core/src/cli/trace-entry.ts <run-id-or-prefix> <stepIndex|turn:N>
+node cli/node_modules/tsx/dist/cli.mjs packages/run-intelligence-core/src/cli/trace-entry.ts <full-run-id> <stepIndex|turn:N>
 ```
 
-These commands already know how to:
-- search by run prefix across orgs
-- fetch run metadata, events, and logs through the API
-- fall back to filesystem run logs if the API path is unavailable
-- parse runtime-specific stdout into transcript entries
+For these helpers, `RUDDER_API_URL` includes `/api`. The default is
+`http://localhost:3100/api`. Check the selected instance and log root first.
 
 ### 3. API path if you need raw data
 
 If the local Rudder server is up, use the run-intelligence API directly.
 
-Useful endpoints:
-
-```bash
-curl http://127.0.0.1:3100/api/orgs
-curl "http://127.0.0.1:3100/api/run-intelligence/orgs/<org-id>/runs?limit=50&runIdPrefix=<prefix>"
-curl "http://127.0.0.1:3100/api/run-intelligence/runs/<run-id>"
-curl "http://127.0.0.1:3100/api/run-intelligence/runs/<run-id>/events"
-curl "http://127.0.0.1:3100/api/run-intelligence/runs/<run-id>/log"
-```
-
-If `RUDDER_API_URL` is set, use that base URL instead of `http://127.0.0.1:3100/api`.
+Start with `GET /api/run-intelligence/orgs/<org-id>/runs?runIdPrefix=<prefix>`.
+Confirm the full ID and organization before requesting
+`GET /api/run-intelligence/runs/<run-id>` or its `/events` and `/log` paths.
+Use the actual instance origin, handle pagination and check for truncation.
 
 ### 4. Filesystem fallback
 
-If the API path is unavailable, the run-intelligence CLI loader can still fall back to filesystem logs automatically.
-
-Default local run-log root:
-
-```text
-~/.rudder/instances/dev/data/run-logs
-```
-
-If the run came from a different local instance, also check sibling stores such as:
-
-```text
-~/.rudder/instances/e2e/data/run-logs
-```
-
-This matters when:
-- run detail and events resolve correctly through one server
-- but `/run-intelligence/runs/<id>/log` returns `404`
-- and the raw log actually exists under another instance root
-
-Use the same CLI commands above before inventing a custom parser.
+The CLI checks `RUDDER_RUN_LOG_DIR` (default
+`~/.rudder/instances/dev/data/run-logs`) when the initial lookup fails or
+finds no match. Once metadata matches, a missing log does not trigger another
+lookup. On a log 404, verify the instance and configured storage. Only use a
+local log if access is separately authorized and the organization and full ID
+match. If unavailable, report that the transcript could not be verified.
 
 ### 5. Direct DB fallback
 
 Use DB queries only when you need targeted supplementary checks.
 
-Examples:
+Bind `$1` to the verified organization UUID and `$2` to the complete run UUID.
 
-**Run metadata by prefix**
+**Run metadata**
 ```sql
 SELECT
   r.id,
@@ -237,12 +212,12 @@ SELECT
   a.name AS agent_name,
   a.agent_runtime_type
 FROM heartbeat_runs r
-JOIN agents a ON r.agent_id = a.id
-WHERE r.id::text ILIKE '7d28669d%'
+JOIN agents a ON r.agent_id = a.id AND a.org_id = r.org_id
+WHERE r.org_id = $1 AND r.id = $2
 ORDER BY r.created_at DESC;
 ```
 
-**Run events by prefix**
+**Run events**
 ```sql
 SELECT
   seq,
@@ -253,7 +228,7 @@ SELECT
   payload,
   created_at
 FROM heartbeat_run_events
-WHERE run_id::text ILIKE '7d28669d%'
+WHERE org_id = $1 AND run_id = $2
 ORDER BY seq, id;
 ```
 
@@ -267,7 +242,7 @@ SELECT
   message,
   payload
 FROM heartbeat_run_events
-WHERE run_id::text ILIKE '7d28669d%'
+WHERE org_id = $1 AND run_id = $2
   AND (
     stream = 'stderr'
     OR level = 'error'

@@ -17,18 +17,24 @@ Repair from the first missing surface without repeating immutable successes.
 
 ## Common Cases
 
-### npm published, tag or GitHub Release missing
+### Stable npm published, tag, Release or Desktop files missing
 
-Do not republish. Rerun the original Release with `resume_missing: true` against
-the locked source. It verifies package-map versions, creates the missing tag or
-Release, and uploads only exact candidate artifacts from the rerun.
+Read back the locked source, matching tag (if present), published package
+versions and the original candidate manifest. For an authorized repair,
+dispatch the unified Release with all four inputs.
 
-### Release exists, Desktop assets missing
+| Input | Value |
+| --- | --- |
+| `source_ref` | Locked full 40-character commit SHA |
+| `dry_run` | `false` |
+| `resume_missing` | `true` |
+| `candidate_run_id` | Numeric ID of the run that built the verified candidate |
 
-Rerun the original Release with `resume_missing: true` against the same locked
-source. The full candidate gates run again; existing asset bytes must match the
-new candidate and only missing architecture-specific assets are uploaded. Never
-run an independent rebuild that can overwrite previously verified assets.
+Reuse the original immutable bytes. Verify the candidate, checksums and any
+existing assets before filling gaps. Never republish npm, move an existing tag
+or rebuild missing binaries. If the candidate is unavailable, expired or
+mismatched, report the blocker and preserve the published state. This stable
+dispatch cannot repair a canary.
 
 ### Docs promotion failed
 

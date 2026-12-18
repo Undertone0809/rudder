@@ -35,7 +35,8 @@ Rudder 精选目录，输入 `skills add` 兼容的公开 GitHub 来源，或导
 
 ## 安装和设置
 
-1. 在主导航栏中选择 **Hub**，打开 **Plugins**。
+1. 在主导航栏选择 **Hub**，打开 **Plugins**。如果看不到入口，请联系实例管理员
+   检查实验性设置中的**启用 Plugins**。
 2. 打开一个精选插件，使用 **URL Import** 输入
    `coreyhaines31/marketingskills` 这类公开来源，或选择 **Import** 后再选
    **Plugin folder** / **Plugin ZIP**。也可以添加 **Local marketplace** 或
@@ -47,7 +48,7 @@ Rudder 精选目录，输入 `skills add` 兼容的公开 GitHub 来源，或导
    然后把软件包安装到当前组织。
 5. 对于技能，选择 **Add to Agent**，再选择可以使用它的 Agent。
 6. 对于 MCP 定义，选择 **Set up**，然后在托管 MCP 设置中继续认证、启用和 Agent 访问配置。
-7. 本地应用可以从 **Hub > Plugins** 直接打开。Codex `.app.json` 别名会被保留，但不是可执行的 Rudder 本地应用。
+7. 本地应用可以从 **Hub > Apps** 直接打开。Codex `.app.json` 别名会被保留，但不是可执行的 Rudder 本地应用。
 8. 如果已启用的托管 MCP 连接提供 `HTML` 界面资源，可以从 MCP 组件中打开。
    Rudder 会在禁止网络访问的沙箱中渲染。
 
@@ -78,9 +79,6 @@ Rudder 精选目录，输入 `skills add` 兼容的公开 GitHub 来源，或导
 
 更新成功后，可以选择 **Roll back** 重新启用保留的上一份不可变软件包。回滚不会
 改写任何一个软件包快照。
-
-应用构建器产生新的本地应用版本时，**Hub** 会显示 **Update available**。当前版本会继续运行，
-直到用户在插件详情中选择 **Apply update**。
 
 ## 禁用或卸载
 

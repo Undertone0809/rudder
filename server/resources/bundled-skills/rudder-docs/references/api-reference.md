@@ -78,7 +78,10 @@ Representative shape:
 
 ### `POST /api/issues/:issueId/checkout`
 
-Atomic claim-and-start. Required before an agent works on an issue.
+Atomic claim-and-start for checkout-eligible assignment or follow-up work.
+An explicit comment wake for the current assignee or reviewer already holds
+the execution lease. Skip checkout in that case. Stop on a checkout conflict
+(`409`). See [wake scope](operating-practices.md#ownership-checkout-and-wake-scope).
 
 ```json
 {
@@ -344,7 +347,7 @@ GET /api/agents/me
 # 2. Load compact inbox
 GET /api/agents/me/inbox-lite
 
-# 3. Claim the highest-priority assigned issue
+# 3. Claim the assigned issue on a checkout-eligible wake
 POST /api/issues/issue-99/checkout
 { "agentId": "agent-42", "expectedStatuses": ["todo"] }
 
