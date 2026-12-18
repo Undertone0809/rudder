@@ -3,6 +3,8 @@ import {
   agents,
   agentWakeupRequests,
   applyPendingMigrations,
+  authSessions,
+  authUsers,
   automationRuns,
   automations,
   automationTriggers,
@@ -15,6 +17,7 @@ import {
   instanceSettings,
   issues,
   organizationMemberships,
+  organizationMutationOutbox,
   organizations,
   principalPermissionGrants,
   projects,
@@ -235,7 +238,9 @@ describe("automation routes end-to-end", { timeout: 20_000 }, () => {
     })));
     activeServers.clear();
     vi.doUnmock("../services/index.js");
+    vi.doUnmock("../services/chat-assistant.js");
     vi.resetModules();
+    await db.delete(organizationMutationOutbox);
     await db.delete(activityLog);
     await db.delete(automationRuns);
     await db.delete(automationTriggers);
@@ -269,9 +274,39 @@ describe("automation routes end-to-end", { timeout: 20_000 }, () => {
     }
   });
 
-  async function createApp(actor: Record<string, unknown>) {
+  async function createApp(actor: Record<string, unknown>, chatAutomationAgentId?: string) {
     vi.resetModules();
     mockServicesIndex();
+    if (chatAutomationAgentId) {
+      vi.doMock("../services/chat-assistant.js", async (importOriginal) => {
+        const actual = await importOriginal<typeof import("../services/chat-assistant.js")>();
+        return {
+          ...actual,
+          chatAssistantService: (...args: Parameters<typeof actual.chatAssistantService>) => ({
+            ...actual.chatAssistantService(...args),
+            getChatAssistantAvailability: async () => ({
+              available: true, sourceType: "agent", runtimeAgentId: chatAutomationAgentId, agentRuntimeType: "codex_local",
+            }),
+            enrichConversation: async (conversation: unknown) => conversation,
+            streamChatAssistantReply: async () => ({
+              outcome: "completed",
+              replyingAgentId: chatAutomationAgentId,
+              partialBody: "Scheduled the synthetic review.",
+              reply: {
+                kind: "automation_create",
+                body: "Scheduled the synthetic review.",
+                structuredPayload: {
+                  automationCreate: {
+                    title: "Scheduled review from Chat",
+                    schedule: { cronExpression: "0 9 * * 1-5", timezone: "America/Chicago" },
+                  },
+                },
+              },
+            }),
+          }),
+        };
+      });
+    }
     const { automationRoutes } = await import("../routes/automations.js");
     const { chatRoutes } = await import("../routes/chats.js");
     const app = express();
@@ -281,7 +316,7 @@ describe("automation routes end-to-end", { timeout: 20_000 }, () => {
       next();
     });
     app.use("/api", automationRoutes(db, rustBridge));
-    app.use("/api", chatRoutes(db, {} as any));
+    app.use("/api", chatRoutes(db, {} as any, undefined, undefined, rustBridge));
     app.use(errorHandler);
     const server = app.listen(0, "127.0.0.1");
     activeServers.add(server);
@@ -416,9 +451,14 @@ describe("automation routes end-to-end", { timeout: 20_000 }, () => {
 
   it("supports creating, scheduling, and manually running an automation through the API", async () => {
     const { orgId, agentId, projectId, userId } = await seedFixture();
+    const sessionId = randomUUID();
+    const now = new Date();
+    await db.insert(authUsers).values({ id: userId, name: "Automation operator", email: `${userId}@example.test`, createdAt: now, updatedAt: now });
+    await db.insert(authSessions).values({ id: sessionId, userId, token: randomUUID(), expiresAt: new Date(now.getTime() + 60_000), createdAt: now, updatedAt: now });
     const app = await createApp({
       type: "board",
       userId,
+      sessionId,
       source: "session",
       isInstanceAdmin: false,
       orgIds: [orgId],
@@ -528,6 +568,27 @@ describe("automation routes end-to-end", { timeout: 20_000 }, () => {
       ]),
     );
   }, 20_000);
+
+  it("persists a scheduled trigger and its attribution from a real Chat response", async () => {
+    const { orgId, agentId, userId } = await seedFixture();
+    const [conversation] = await db.insert(chatConversations).values({
+      orgId, title: "Synthetic review schedule", preferredAgentId: agentId, createdByUserId: userId,
+    }).returning();
+    const app = await createApp({ type: "board", userId, source: "session", orgIds: [orgId] }, agentId);
+    const reply = await request(app).post(`/api/chats/${conversation!.id}/messages`).send({ body: "Schedule a weekday review" });
+    expect(reply.status).toBe(201);
+    const value = reply.body.messages.find((message: { kind: string }) => message.kind === "system_event");
+    expect(value.structuredPayload).toMatchObject({ eventType: "automation_created", timezone: "America/Chicago" });
+    const { triggerId, automationId } = value.structuredPayload;
+    const [trigger] = await db.select().from(automationTriggers).where(eq(automationTriggers.id, triggerId));
+    expect(trigger).toMatchObject({ orgId, automationId, createdByAgentId: agentId, createdByUserId: userId });
+    expect(trigger?.nextRunAt).toBeTruthy();
+    const audit = await db.select().from(activityLog).where(eq(activityLog.entityId, triggerId));
+    expect(audit).toEqual([expect.objectContaining({
+      action: "automation.trigger_created", actorType: "agent", actorId: agentId,
+      details: { automationId, kind: "schedule", source: "chat_automation_create", chatConversationId: conversation!.id },
+    })]);
+  });
 
   it("supports always-enqueue automation runs through the API", async () => {
     const { orgId, agentId, projectId, userId } = await seedFixture();
