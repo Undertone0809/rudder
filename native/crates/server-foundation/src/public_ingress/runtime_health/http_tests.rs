@@ -176,12 +176,19 @@ async fn public_runtime_health_owns_payload_and_preserves_private_readiness() {
             },
         })
     );
+    let alias = format!("{health_url}//");
+    let mut response = client.get(&alias).send().await.unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(response.json::<Value>().await.unwrap(), health);
+    let mut response = client.request(Method::HEAD, &alias).send().await.unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    assert!(response.body().await.unwrap().is_empty());
     let row_count: i64 = sqlx::query_scalar("SELECT count(*) FROM instance_settings")
         .fetch_one(&database.pool)
         .await
         .unwrap();
     assert_eq!(row_count, 0, "public GET never initializes settings");
-    assert_eq!(readiness_probes.load(Ordering::SeqCst), 1);
+    assert_eq!(readiness_probes.load(Ordering::SeqCst), 3);
 
     sqlx::query(
         "INSERT INTO invites (invite_type,token_hash,expires_at) VALUES

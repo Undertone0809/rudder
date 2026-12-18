@@ -54,6 +54,14 @@ impl RuntimeHealthConfig {
     }
 }
 
+// The legacy router mounts /api/health and then handles "/" inside it.
+// Both accept a trailing slash, so up to two can reach the health handler.
+fn health_path(path: &str) -> &str {
+    path.strip_suffix("//")
+        .or_else(|| path.strip_suffix('/'))
+        .unwrap_or(path)
+}
+
 pub(super) fn is_route(state: &IngressState, request: &HttpRequest) -> bool {
     let Some(config) = &state.config.runtime_health else {
         return false;
@@ -67,11 +75,7 @@ pub(super) fn is_route(state: &IngressState, request: &HttpRequest) -> bool {
     });
     !on_preview_host
         && matches!(*request.method(), Method::GET | Method::HEAD)
-        && request
-            .path()
-            .strip_suffix('/')
-            .unwrap_or(request.path())
-            .eq_ignore_ascii_case("/api/health")
+        && health_path(request.path()).eq_ignore_ascii_case("/api/health")
 }
 
 pub(super) async fn get(
@@ -108,7 +112,7 @@ pub(super) async fn get(
     if let Some(response) = public_json_body_rejection(&request, payload).await {
         return response;
     }
-    if anonymous && !matches!(request.path(), "/api/health" | "/api/health/") {
+    if anonymous && health_path(request.path()) != "/api/health" {
         return HttpResponse::Unauthorized().json(json!({
             "error": "Rudder Account session required",
             "code": "account_session_required",

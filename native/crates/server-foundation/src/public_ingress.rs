@@ -24,7 +24,7 @@ mod approval_reads;
 mod asset_svg;
 mod assets;
 mod automation_reads;
-mod automation_writes;
+pub(crate) mod automation_writes;
 mod browser_liveness;
 mod browser_session;
 mod calendar_writes;
@@ -45,6 +45,7 @@ mod organization_reads;
 mod organization_resources;
 mod project_reads;
 mod project_writes;
+mod read_request;
 mod request_reads;
 mod run_reads;
 mod runtime_bindings;
@@ -771,6 +772,11 @@ async fn proxy_request(
     request: HttpRequest,
     payload: web::Payload,
 ) -> HttpResponse {
+    if crate::automation_chat_terminal::is_private_path(request.uri().path()) {
+        return state
+            .foundation
+            .json_error(StatusCode::NOT_FOUND, "route_not_found");
+    }
     if runtime_health::is_route(&state, &request) {
         return runtime_health::get(state, request, payload).await;
     }

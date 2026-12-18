@@ -1,7 +1,7 @@
 use super::{LocalHostContext, Result, fingerprint, invalid, runtime, unsupported};
 use crate::agent_core::instructions;
 use serde_json::{Value, json};
-use sqlx::{Postgres, Row, Transaction};
+use sqlx::{Postgres, Row, Transaction, postgres::PgRow};
 use std::{
     fs::{self, File, OpenOptions},
     io::{self, Read},
@@ -89,37 +89,7 @@ pub(crate) async fn resolve_codex_config(
             "selected native Codex profile requires trusted executable paths",
         ));
     }
-    let row = match sqlx::query(
-        "/* native_chat_config_agent_lock */
-         SELECT c.status AS conversation_status, c.conversation_kind,
-                c.preferred_agent_id::text AS preferred_agent_id,
-                c.routed_agent_id::text AS routed_agent_id,
-                c.primary_issue_id::text AS primary_issue_id,
-                c.model_override, c.effort_override, c.plan_mode,
-                a.id::text AS agent_id, a.name AS agent_name, a.role AS agent_role,
-                a.status AS agent_status, a.workspace_key,
-                a.agent_runtime_type, a.agent_runtime_config::text AS agent_runtime_config
-         FROM chat_conversations c
-         JOIN agents a ON a.org_id=c.org_id
-                      AND a.id=COALESCE(c.preferred_agent_id,c.routed_agent_id)
-         WHERE c.org_id=$1::uuid AND c.id=$2::uuid
-         FOR UPDATE OF c FOR SHARE OF a NOWAIT",
-    )
-    .bind(&organization_id)
-    .bind(&conversation_id)
-    .fetch_optional(&mut **tx)
-    .await
-    {
-        Ok(Some(row)) => row,
-        Ok(None) => return Err(invalid("Chat or selected Agent is unavailable")),
-        Err(sqlx::Error::Database(error)) if error.code().as_deref() == Some("55P03") => {
-            return Err(super::super::http(
-                409,
-                "Native Chat Agent is being changed or removed",
-            ));
-        }
-        Err(error) => return Err(error.into()),
-    };
+    let row = load_chat_agent(tx, &organization_id, &conversation_id).await?;
 
     let conversation_status: String = row.try_get("conversation_status")?;
     let conversation_kind: String = row.try_get("conversation_kind")?;
@@ -174,70 +144,21 @@ pub(crate) async fn resolve_codex_config(
         }
     }
 
-    let issue_ref: Option<String> = row.try_get("primary_issue_id")?;
-    let (issue_project_id, issue_workspace_id) = if let Some(issue_id) = issue_ref.as_deref() {
-        let issue = sqlx::query(
-            "SELECT project_id::text AS project_id,
-                    project_workspace_id::text AS project_workspace_id
-             FROM issues WHERE org_id=$1::uuid AND id=$2::uuid FOR SHARE",
-        )
-        .bind(&organization_id)
-        .bind(issue_id)
-        .fetch_optional(&mut **tx)
-        .await?
-        .ok_or_else(|| invalid("Chat primary issue is outside the organization"))?;
-        (
-            issue.try_get::<Option<String>, _>("project_id")?,
-            issue.try_get::<Option<String>, _>("project_workspace_id")?,
-        )
-    } else {
-        (None, None)
-    };
-    let workspace = resolve_issue_workspace(
+    let ChatWorkspace {
+        cwd,
+        workspace_binding_id,
+        instructions,
+        ..
+    } = resolve_chat_workspace(
         tx,
         &organization_id,
-        issue_ref.as_deref(),
-        issue_project_id.as_deref(),
-        issue_workspace_id.as_deref(),
+        &row,
+        host,
+        &agent_id,
+        &config,
+        settings.cwd_override.as_deref(),
     )
     .await?;
-
-    let agent_row = json!({
-        "id": agent_id,
-        "orgId": organization_id,
-        "name": row.try_get::<String, _>("agent_name")?,
-        "role": row.try_get::<String, _>("agent_role")?,
-        "workspaceKey": row.try_get::<Option<String>, _>("workspace_key")?,
-        "agentRuntimeConfig": config,
-    });
-    let fallback_cwd = instructions::managed_agent_workspace_path(
-        host.instance_root(),
-        host.workspace_home(),
-        host.previous_documents_root(),
-        host.friendly_workspace_home(),
-        &organization_id,
-        &agent_row,
-    )
-    .map_err(|_| invalid("managed Agent workspace is unavailable"))?;
-    let cwd = if let Some(workspace) = workspace.as_ref() {
-        workspace.cwd.clone()
-    } else if let Some(cwd) = &settings.cwd_override {
-        canonical_cwd(cwd)?
-    } else {
-        validate_managed_cwd(&fallback_cwd, host.workspace_home())?
-    };
-
-    let instructions = instructions::resolve_readonly_for_runtime(
-        host.instance_root(),
-        host.workspace_home(),
-        host.previous_documents_root(),
-        host.friendly_workspace_home(),
-        &organization_id,
-        &agent_row,
-        host.operator_home(),
-        &cwd,
-    )
-    .map_err(|_| invalid("Agent instruction bundle cannot be resolved safely"))?;
 
     let (profile_home, profile_config_fingerprint) = if native_managed_profile {
         let home = resolve_native_codex_profile_home(
@@ -261,7 +182,6 @@ pub(crate) async fn resolve_codex_config(
         )
     };
     let profile_id = format!("managed-codex:{}:{}", agent_id, settings.profile_id);
-    let workspace_binding_id = issue_workspace_binding(&workspace);
     let mut revision_input = settings.capability_revision_input;
     revision_input["effectiveCwd"] = json!(cwd.to_string_lossy());
     revision_input["workspaceBindingId"] = json!(workspace_binding_id);
@@ -520,26 +440,132 @@ fn ensure_regular_config_file(file: &File) -> io::Result<()> {
     Ok(())
 }
 
-pub(super) struct ResolvedWorkspace {
-    pub id: String,
-    pub cwd: PathBuf,
+pub(super) async fn load_chat_agent(
+    tx: &mut Transaction<'_, Postgres>,
+    organization_id: &str,
+    conversation_id: &str,
+) -> Result<PgRow> {
+    sqlx::query(
+        "/* native_chat_config_agent_lock */
+         SELECT c.status AS conversation_status, c.conversation_kind,
+                c.preferred_agent_id::text AS preferred_agent_id,
+                c.routed_agent_id::text AS routed_agent_id,
+                c.primary_issue_id::text AS primary_issue_id,
+                c.model_override, c.effort_override, c.plan_mode,
+                a.id::text AS agent_id, a.name AS agent_name, a.role AS agent_role,
+                a.status AS agent_status, a.workspace_key,
+                a.agent_runtime_type, a.agent_runtime_config::text AS agent_runtime_config
+         FROM chat_conversations c
+         JOIN agents a ON a.org_id=c.org_id
+                      AND a.id=COALESCE(c.preferred_agent_id,c.routed_agent_id)
+         WHERE c.org_id=$1::uuid AND c.id=$2::uuid
+         FOR UPDATE OF c FOR SHARE OF a NOWAIT",
+    )
+    .bind(organization_id)
+    .bind(conversation_id)
+    .fetch_optional(&mut **tx)
+    .await
+    .map_err(|error| match error {
+        sqlx::Error::Database(ref database) if database.code().as_deref() == Some("55P03") => {
+            super::http(409, "Native Chat Agent is being changed or removed")
+        }
+        other => other.into(),
+    })?
+    .ok_or_else(|| invalid("Chat or selected Agent is unavailable"))
 }
 
-pub(super) fn issue_workspace_binding(workspace: &Option<ResolvedWorkspace>) -> Option<String> {
-    workspace.as_ref().map(|workspace| workspace.id.clone())
+pub(super) struct ChatWorkspace {
+    pub(super) cwd: PathBuf,
+    pub(super) workspace_binding_id: Option<String>,
+    pub(super) instructions: instructions::RuntimeInstructionRevision,
+    pub(super) agent_home: PathBuf,
+    pub(super) uses_agent_workspace: bool,
 }
 
-pub(super) async fn resolve_issue_workspace(
+pub(super) async fn resolve_chat_workspace(
+    tx: &mut Transaction<'_, Postgres>,
+    organization_id: &str,
+    row: &PgRow,
+    host: &LocalHostContext,
+    agent_id: &str,
+    config: &Value,
+    configured_cwd: Option<&Path>,
+) -> Result<ChatWorkspace> {
+    let issue_id: Option<String> = row.try_get("primary_issue_id")?;
+    let workspace = resolve_issue_workspace(tx, organization_id, issue_id.as_deref()).await?;
+    let agent_row = json!({
+        "id": agent_id,
+        "orgId": organization_id,
+        "name": row.try_get::<String, _>("agent_name")?,
+        "role": row.try_get::<String, _>("agent_role")?,
+        "workspaceKey": row.try_get::<Option<String>, _>("workspace_key")?,
+        "agentRuntimeConfig": config,
+    });
+    let agent_home = instructions::managed_agent_workspace_path(
+        host.instance_root(),
+        host.workspace_home(),
+        host.previous_documents_root(),
+        host.friendly_workspace_home(),
+        organization_id,
+        &agent_row,
+    )
+    .map_err(|_| invalid("managed Agent workspace is unavailable"))?;
+    let cwd = if let Some(workspace) = workspace.as_ref() {
+        workspace.cwd.clone()
+    } else if let Some(configured_cwd) = configured_cwd {
+        canonical_cwd(configured_cwd)?
+    } else {
+        validate_managed_cwd(&agent_home, host.workspace_home())?
+    };
+    let instructions = instructions::resolve_readonly_for_runtime(
+        host.instance_root(),
+        host.workspace_home(),
+        host.previous_documents_root(),
+        host.friendly_workspace_home(),
+        organization_id,
+        &agent_row,
+        host.operator_home(),
+        &cwd,
+    )
+    .map_err(|_| invalid("Agent instruction bundle cannot be resolved safely"))?;
+    let uses_agent_workspace =
+        issue_id.is_none() && workspace.is_none() && configured_cwd.is_none() && cwd == agent_home;
+    Ok(ChatWorkspace {
+        cwd,
+        workspace_binding_id: workspace.map(|workspace| workspace.id),
+        instructions,
+        agent_home,
+        uses_agent_workspace,
+    })
+}
+
+struct ResolvedWorkspace {
+    id: String,
+    cwd: PathBuf,
+}
+
+async fn resolve_issue_workspace(
     tx: &mut Transaction<'_, Postgres>,
     organization_id: &str,
     issue_id: Option<&str>,
-    project_id: Option<&str>,
-    issue_workspace_id: Option<&str>,
 ) -> Result<Option<ResolvedWorkspace>> {
-    if issue_id.is_none() {
+    let Some(issue_id) = issue_id else {
         return Ok(None);
-    }
-    if let Some(workspace_id) = issue_workspace_id {
+    };
+    let issue = sqlx::query(
+        "SELECT project_id::text AS project_id,
+                project_workspace_id::text AS project_workspace_id
+         FROM issues WHERE org_id=$1::uuid AND id=$2::uuid FOR SHARE",
+    )
+    .bind(organization_id)
+    .bind(issue_id)
+    .fetch_optional(&mut **tx)
+    .await?
+    .ok_or_else(|| invalid("Chat primary issue is outside the organization"))?;
+    let project_id: Option<String> = issue.try_get("project_id")?;
+    let issue_workspace_id: Option<String> = issue.try_get("project_workspace_id")?;
+    let project_id = project_id.as_deref();
+    if let Some(workspace_id) = issue_workspace_id.as_deref() {
         let rows = workspace_rows(tx, organization_id, workspace_id, project_id).await?;
         if rows.len() != 1 {
             return Err(invalid("Chat issue workspace is unavailable or mismatched"));
@@ -665,6 +691,78 @@ pub(super) fn validate_managed_cwd(path: &Path, workspace_home: &Path) -> Result
         }
     }
     Err(invalid("managed Agent cwd escaped its trusted workspace"))
+}
+
+pub(super) fn resolve_managed_profile_home(
+    root: &Path,
+    profile_id: &str,
+    provider: &str,
+) -> Result<PathBuf> {
+    let expected = if profile_id == "default" {
+        root.to_path_buf()
+    } else {
+        root.join("profiles").join(profile_id)
+    };
+    let unavailable = || invalid(format_args!("selected {provider} profile is unavailable"));
+    let metadata = fs::symlink_metadata(&expected).map_err(|_| unavailable())?;
+    if !metadata.is_dir() || metadata.file_type().is_symlink() {
+        return Err(invalid(format_args!(
+            "selected {provider} profile is not a real directory"
+        )));
+    }
+    let canonical = expected.canonicalize().map_err(|_| unavailable())?;
+    let root = root
+        .canonicalize()
+        .map_err(|_| invalid(format_args!("{provider} profile root is unavailable")))?;
+    if !canonical.starts_with(&root) {
+        return Err(invalid(format_args!(
+            "selected {provider} profile escaped its trusted root"
+        )));
+    }
+    Ok(canonical)
+}
+
+pub(super) fn resolve_cli_profile_home(
+    root: &Path,
+    operator_home: &Path,
+    profile_id: &str,
+    provider: &str,
+    config_dir_name: &str,
+) -> Result<PathBuf> {
+    let operator_profile = profile_id == "operator-default";
+    let (profile_home, profile_label) = if operator_profile {
+        (
+            operator_home.canonicalize().map_err(|_| {
+                invalid(format_args!(
+                    "operator {provider} profile home is unavailable"
+                ))
+            })?,
+            "operator",
+        )
+    } else {
+        (
+            resolve_managed_profile_home(root, profile_id, provider)?,
+            "selected",
+        )
+    };
+    let config_dir = profile_home.join(config_dir_name);
+    let metadata = fs::symlink_metadata(&config_dir).map_err(|_| {
+        invalid(format_args!(
+            "{profile_label} {provider} profile has no {config_dir_name} directory"
+        ))
+    })?;
+    let invalid_path = || {
+        invalid(format_args!(
+            "{profile_label} {provider} profile {config_dir_name} path is invalid"
+        ))
+    };
+    if !metadata.is_dir() || metadata.file_type().is_symlink() {
+        return Err(invalid_path());
+    }
+    if operator_profile && config_dir.canonicalize().map_err(|_| invalid_path())? != config_dir {
+        return Err(invalid_path());
+    }
+    Ok(profile_home)
 }
 
 pub(super) fn managed_profile_home(

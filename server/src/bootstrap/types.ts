@@ -7,6 +7,7 @@ import type {
 } from "@rudderhq/shared";
 import type { Request, RequestHandler } from "express";
 import type { BetterAuthSessionResult } from "../auth/better-auth.js";
+import type { SettleAutomationChatTerminal } from "../services/automation-chat-terminal-bridge.js";
 import type { LocalAccountExchangePolicy } from "../services/local-account-auth.js";
 import type { LocalAccountSessionRevocation } from "../services/local-account-session-revocation.js";
 import type { McpDeploymentAllowlists } from "../services/mcp/security-policy.js";
@@ -73,4 +74,5 @@ export interface RudderAppOptions {
   localAccountSessionRevocation?: LocalAccountSessionRevocation;
   /** Allows the global heartbeat coordinator to dispatch Chat wait recovery. */
   registerNetworkWaitingRunHandler?: (handler: (run: NetworkWaitingRun) => Promise<boolean>) => void;
+  registerAutomationChatTerminal?: (settle: SettleAutomationChatTerminal) => void;
 }

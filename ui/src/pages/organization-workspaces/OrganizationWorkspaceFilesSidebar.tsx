@@ -1,13 +1,4 @@
 import { Button } from "@/components/ui/button";
-import {
-  Dialog,
-  DialogContent,
-  DialogDescription,
-  DialogFooter,
-  DialogHeader,
-  DialogTitle,
-} from "@/components/ui/dialog";
-import { Input } from "@/components/ui/input";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { WorkspaceContextSidebar } from "@/components/workbench/WorkspaceContextSidebar";
 import { useNavigate, useSearchParams } from "@/lib/router";
@@ -51,7 +42,6 @@ import {
   hasExternalFileDragPayload,
   hasWorkspaceDragPayload,
   isDraggingOverWorkspaceTreeEntry,
-  isValidWorkspaceEntryName,
   isWorkspaceBackedOrganizationSkill,
   joinWorkspaceEntryPath,
   joinWorkspacePath,
@@ -60,6 +50,7 @@ import {
   parentWorkspaceDirectoryPath,
   projectResourceFolderPath,
 } from "../../lib/workspace-tree-policy";
+import { WorkspaceEntryDialogs } from "./WorkspaceEntryDialogs";
 import { WorkspaceTreeNode, didDragLeaveCurrentTarget, parseWorkspaceDragEntry } from "./WorkspaceFileTree";
 import {
   copyWorkspaceText,
@@ -931,166 +922,30 @@ export function OrganizationWorkspaceFilesSidebar({ onCollapseSidebar }: { onCol
         </section>
       </WorkspaceContextSidebar>
 
-      <Dialog open={createTarget !== null} onOpenChange={(open) => {
-        if (!open && !createWorkspaceEntry.isPending) {
+      <WorkspaceEntryDialogs
+        createTarget={createTarget}
+        createDraft={createDraft}
+        isCreating={createWorkspaceEntry.isPending}
+        onCreateDraftChange={setCreateDraft}
+        onCloseCreate={() => {
           setCreateTarget(null);
           setCreateDraft("");
-        }
-      }}>
-        <DialogContent>
-          <DialogHeader>
-            <DialogTitle>{createTarget?.kind === "folder" ? "New folder" : "New file"}</DialogTitle>
-            <DialogDescription>
-              Create inside {createTarget?.parent.path ?? "this folder"}.
-            </DialogDescription>
-          </DialogHeader>
-          <label className="space-y-1.5">
-            <span className="text-xs text-muted-foreground">Name</span>
-            <Input
-              value={createDraft}
-              onChange={(event) => setCreateDraft(event.target.value)}
-              onKeyDown={(event) => {
-                if (event.key !== "Enter" || !createTarget || !isValidWorkspaceEntryName(createDraft)) return;
-                event.preventDefault();
-                createWorkspaceEntry.mutate({
-                  parent: createTarget.parent,
-                  kind: createTarget.kind,
-                  name: createDraft,
-                });
-              }}
-              autoFocus
-            />
-          </label>
-          <DialogFooter>
-            <Button
-              type="button"
-              variant="outline"
-              onClick={() => {
-                setCreateTarget(null);
-                setCreateDraft("");
-              }}
-              disabled={createWorkspaceEntry.isPending}
-            >
-              Cancel
-            </Button>
-            <Button
-              type="button"
-              onClick={() => {
-                if (!createTarget) return;
-                createWorkspaceEntry.mutate({
-                  parent: createTarget.parent,
-                  kind: createTarget.kind,
-                  name: createDraft,
-                });
-              }}
-              disabled={!createTarget || !isValidWorkspaceEntryName(createDraft) || createWorkspaceEntry.isPending}
-            >
-              {createWorkspaceEntry.isPending
-                ? "Creating..."
-                : createTarget?.kind === "folder"
-                  ? "Create folder"
-                  : "Create file"}
-            </Button>
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
-
-      <Dialog open={renameTarget !== null} onOpenChange={(open) => {
-        if (!open && !renameWorkspaceEntry.isPending) {
+        }}
+        onSubmitCreate={(payload) => createWorkspaceEntry.mutate(payload)}
+        renameTarget={renameTarget}
+        renameDraft={renameDraft}
+        isRenaming={renameWorkspaceEntry.isPending}
+        onRenameDraftChange={setRenameDraft}
+        onCloseRename={() => {
           setRenameTarget(null);
           setRenameDraft("");
-        }
-      }}>
-        <DialogContent>
-          <DialogHeader>
-            <DialogTitle>Rename entry</DialogTitle>
-            <DialogDescription>
-              Rename this workspace file or folder without changing its parent folder.
-            </DialogDescription>
-          </DialogHeader>
-          <label className="space-y-1.5">
-            <span className="text-xs text-muted-foreground">Name</span>
-            <Input
-              value={renameDraft}
-              onChange={(event) => setRenameDraft(event.target.value)}
-              onKeyDown={(event) => {
-                if (event.key !== "Enter" || !renameTarget) return;
-                event.preventDefault();
-                renameWorkspaceEntry.mutate({ entry: renameTarget, name: renameDraft });
-              }}
-              autoFocus
-            />
-          </label>
-          <DialogFooter>
-            <Button
-              type="button"
-              variant="outline"
-              onClick={() => {
-                setRenameTarget(null);
-                setRenameDraft("");
-              }}
-              disabled={renameWorkspaceEntry.isPending}
-            >
-              Cancel
-            </Button>
-            <Button
-              type="button"
-              onClick={() => {
-                if (!renameTarget) return;
-                renameWorkspaceEntry.mutate({ entry: renameTarget, name: renameDraft });
-              }}
-              disabled={
-                !renameTarget
-                || renameDraft.trim().length === 0
-                || renameDraft.trim() === renameTarget.name
-                || renameWorkspaceEntry.isPending
-              }
-            >
-              {renameWorkspaceEntry.isPending ? "Renaming..." : "Rename"}
-            </Button>
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
-
-      <Dialog open={deleteTarget !== null} onOpenChange={(open) => {
-        if (!open && !deleteWorkspaceEntry.isPending) setDeleteTarget(null);
-      }}>
-        <DialogContent>
-          <DialogHeader>
-            <DialogTitle>
-              {deleteTarget?.entityType === "orphaned_agent_workspace"
-                ? "Delete deleted agent folder?"
-                : "Delete entry"}
-            </DialogTitle>
-            <DialogDescription>
-              {deleteTarget?.entityType === "orphaned_agent_workspace"
-                ? `This folder is no longer linked to an active agent. This will permanently delete ${deleteTarget.path} and everything inside it from the organization Library.`
-                : `This will permanently delete ${deleteTarget?.path ?? "this entry"} from the organization Library.`}
-            </DialogDescription>
-          </DialogHeader>
-          <DialogFooter>
-            <Button
-              type="button"
-              variant="outline"
-              onClick={() => setDeleteTarget(null)}
-              disabled={deleteWorkspaceEntry.isPending}
-            >
-              Cancel
-            </Button>
-            <Button
-              type="button"
-              variant="destructive"
-              onClick={() => {
-                if (!deleteTarget) return;
-                deleteWorkspaceEntry.mutate(deleteTarget);
-              }}
-              disabled={!deleteTarget || deleteWorkspaceEntry.isPending}
-            >
-              {deleteWorkspaceEntry.isPending ? "Deleting..." : "Delete"}
-            </Button>
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
+        }}
+        onSubmitRename={(payload) => renameWorkspaceEntry.mutate(payload)}
+        deleteTarget={deleteTarget}
+        isDeleting={deleteWorkspaceEntry.isPending}
+        onCloseDelete={() => setDeleteTarget(null)}
+        onSubmitDelete={(entry) => deleteWorkspaceEntry.mutate(entry)}
+      />
 
     </>
   );

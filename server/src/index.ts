@@ -1,4 +1,5 @@
 /// <reference path="./types/express.d.ts" />
+import { configureBundledNativeProcessHost } from "@rudderhq/agent-runtime-utils/server-utils";
 import {
   authUsers,
   createDb,
@@ -26,7 +27,7 @@ import { homedir } from "node:os";
 import { delimiter, dirname, resolve } from "node:path";
 import { stdin, stdout } from "node:process";
 import { createInterface } from "node:readline/promises";
-import { pathToFileURL } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { createRudderApp, createRudderAppStartupOptions, ownRudderAppAndOutbox } from "./app.js";
 import { shouldStartAutomaticBackupSchedulers } from "./backup-scheduler-policy.js";
 import { getBoardClaimWarningUrl } from "./board-claim.js";
@@ -434,6 +435,10 @@ async function startServerRuntime(
     process.env.RUDDER_RUNTIME_OWNER_KIND = runtimeOwnerKind;
   }
   const config = mergeRuntimeConfig(loadConfig(), options.runtimeOverrides);
+  if (runtimeOwnerKind !== "desktop") {
+    // Adapters may load their own copy of the runtime utilities.
+    configureBundledNativeProcessHost(fileURLToPath(new URL("../resources/", import.meta.url)));
+  }
   const publicBindHost = await resolvePublicIngressBindHost(config, Boolean(options.localAccountAuth), runtimeOwnerKind);
   if (process.env.RUDDER_SECRETS_PROVIDER === undefined) {
     process.env.RUDDER_SECRETS_PROVIDER = config.secretsProvider;
@@ -931,6 +936,7 @@ async function startServerRuntime(
   const storageService = createStorageServiceFromConfig(config);
   options.onEvent?.({ stage: "app", message: "Creating Rudder app" });
   const networkWaitingRunHandlers: Array<(run: any) => Promise<boolean>> = [];
+  let settleChatTerminal: import("./services/automation-chat-terminal-bridge.js").SettleAutomationChatTerminal | undefined;
   const appHandle = await createRudderApp(db as any, {
     uiMode,
     serverPort: listenPort,
@@ -953,6 +959,7 @@ async function startServerRuntime(
     resolveSession,
     localAccountExchangePolicy,
     localAccountSessionRevocation,
+    registerAutomationChatTerminal: (settle) => { settleChatTerminal = settle; },
     registerNetworkWaitingRunHandler: (handler) => {
       networkWaitingRunHandlers.push(handler);
     },
@@ -1062,7 +1069,7 @@ async function startServerRuntime(
   }, config.heartbeatSchedulerIntervalMs));
 
   if (config.heartbeatSchedulerEnabled) {
-    const automations = automationService(db as any);
+    const automations = automationService(db as any, { settleChatTerminal });
     ownInterval("heartbeat-scheduler-interval", setInterval(() => {
       void heartbeat
         .tickTimers(new Date())
