@@ -63,13 +63,20 @@ pub(super) async fn update(
 ) -> Result<Value> {
     let mut value = json!({"label":input.get("label").unwrap_or(&old["label"]),"enabled":input.get("enabled").unwrap_or(&old["enabled"]),"cronExpression":old["cronExpression"],"timezone":old["timezone"],"nextRunAt":old["nextRunAt"],"signingMode":input.get("signingMode").unwrap_or(&old["signingMode"]),"replayWindowSec":input.get("replayWindowSec").unwrap_or(&old["replayWindowSec"])});
     if old["kind"] == "schedule" {
-        for key in ["cronExpression", "timezone"] {
-            if let Some(v) = input.get(key) {
-                if v.is_null() {
-                    return Err(http(422, format!("Scheduled triggers require {key}")));
-                }
-                value[key] = v.clone();
-            }
+        if let Some(cron) = input.get("cronExpression") {
+            schedule::validate_cron(
+                cron.as_str()
+                    .ok_or_else(|| http(422, "Scheduled triggers require cronExpression"))?,
+            )?;
+            value["cronExpression"] = cron.clone();
+        }
+        if let Some(timezone) = input.get("timezone") {
+            schedule::validate_timezone(
+                timezone
+                    .as_str()
+                    .ok_or_else(|| http(422, "Scheduled triggers require timezone"))?,
+            )?;
+            value["timezone"] = timezone.clone();
         }
         if let (Some(expression), Some(zone)) =
             (text(&value, "cronExpression"), text(&value, "timezone"))

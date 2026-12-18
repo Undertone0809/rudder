@@ -36,7 +36,6 @@ import type {
   CreateAutomationTrigger,
   RunAutomation,
   UpdateAutomation,
-  UpdateAutomationTrigger,
 } from "@rudderhq/shared";
 import { chatIssueProposalFromStructuredPayload } from "@rudderhq/shared";
 import { and, asc, desc, eq, inArray, isNotNull, isNull, lte, ne, sql } from "drizzle-orm";
@@ -1787,26 +1786,6 @@ export function automationService(db: Db, deps: AutomationServiceDeps = {}) {
       return updated ? toAutomation(updated) : null;
     },
 
-    delete: async (id: string): Promise<Automation | null> => {
-      const existing = await getAutomationById(id);
-      if (!existing) return null;
-
-      const secretRows = await db
-        .select({ secretId: automationTriggers.secretId })
-        .from(automationTriggers)
-        .where(and(eq(automationTriggers.automationId, id), isNotNull(automationTriggers.secretId)));
-      const secretIds = [...new Set(secretRows.map((row) => row.secretId).filter((secretId): secretId is string => Boolean(secretId)))];
-
-      await db.transaction(async (tx) => {
-        if (secretIds.length > 0) {
-          await tx.delete(organizationSecrets).where(inArray(organizationSecrets.id, secretIds));
-        }
-        await tx.delete(automations).where(eq(automations.id, id));
-      });
-
-      return toAutomation(existing);
-    },
-
     createTrigger: async (
       automationId: string,
       input: CreateAutomationTrigger,
@@ -1865,51 +1844,6 @@ export function automationService(db: Db, deps: AutomationServiceDeps = {}) {
         trigger: trigger as AutomationTrigger,
         secretMaterial,
       };
-    },
-
-    updateTrigger: async (id: string, patch: UpdateAutomationTrigger, actor: Actor): Promise<AutomationTrigger | null> => {
-      const existing = await getTriggerById(id);
-      if (!existing) return null;
-
-      let nextRunAt = existing.nextRunAt;
-      let cronExpression = existing.cronExpression;
-      let timezone = existing.timezone;
-
-      if (existing.kind === "schedule") {
-        if (patch.cronExpression !== undefined) {
-          if (patch.cronExpression == null) throw unprocessable("Scheduled triggers require cronExpression");
-          const error = validateCron(patch.cronExpression);
-          if (error) throw unprocessable(error);
-          cronExpression = patch.cronExpression;
-        }
-        if (patch.timezone !== undefined) {
-          if (patch.timezone == null) throw unprocessable("Scheduled triggers require timezone");
-          assertTimeZone(patch.timezone);
-          timezone = patch.timezone;
-        }
-        if (cronExpression && timezone) {
-          nextRunAt = nextCronTickInTimeZone(cronExpression, timezone, new Date());
-        }
-      }
-
-      const [updated] = await db
-        .update(automationTriggers)
-        .set({
-          label: patch.label === undefined ? existing.label : patch.label,
-          enabled: patch.enabled ?? existing.enabled,
-          cronExpression,
-          timezone,
-          nextRunAt,
-          signingMode: patch.signingMode === undefined ? existing.signingMode : patch.signingMode,
-          replayWindowSec: patch.replayWindowSec === undefined ? existing.replayWindowSec : patch.replayWindowSec,
-          updatedByAgentId: actor.agentId ?? null,
-          updatedByUserId: actor.userId ?? null,
-          updatedAt: new Date(),
-        })
-        .where(eq(automationTriggers.id, id))
-        .returning();
-
-      return (updated as AutomationTrigger | undefined) ?? null;
     },
 
     deleteTrigger: async (id: string): Promise<boolean> => {

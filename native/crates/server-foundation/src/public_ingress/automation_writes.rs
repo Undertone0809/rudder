@@ -1,15 +1,246 @@
 //! Seven Automation management writes. Run/fire and the scheduler retain their
 //! existing owner; selected writes have no Node callback or fallback.
 use super::*;
-use crate::native_session_auth::NativeIngressIdentity;
+use crate::{
+    ActorEnvelopeVerificationError, AppState, member_directory_auth::MemberDirectoryNativeAuth,
+    native_agent_jwt::NativeAgentJwtIdentity, native_session_auth::NativeIngressIdentity,
+};
 use actix_web::http::Method;
 use futures_util::StreamExt;
 use rudder_d1_persistence::automation_management::{
     Actor, Command, Error, Operation, execute, normalize_input,
 };
-#[cfg(test)]
-use serde_json::Value;
-use serde_json::json;
+use serde::Deserialize;
+use serde_json::{Value, json, value::RawValue};
+use uuid::Uuid;
+
+pub(crate) const PRIVATE_DELETE_PATH: &str = "/internal/automation-delete";
+const DELETE_SCOPE: &str = "automation-delete";
+const DELETE_ACTION: &str = "automation.delete";
+pub(crate) const PRIVATE_TRIGGER_UPDATE_PATH: &str = "/internal/automation-trigger-update";
+pub(crate) const PRIVATE_TRIGGER_UPDATE_BODY_LIMIT: usize = 11 * 1024 * 1024;
+const TRIGGER_UPDATE_SCOPE: &str = "automation-trigger-update";
+const TRIGGER_UPDATE_ACTION: &str = "automation.trigger_update";
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct DeleteRequest {
+    automation_id: String,
+    credential: AutomationWriteCredential,
+    run_id: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct TriggerUpdateRequest {
+    trigger_id: String,
+    credential: AutomationWriteCredential,
+    run_id: Option<String>,
+    patch: Box<RawValue>,
+}
+
+#[derive(Deserialize)]
+#[serde(
+    tag = "kind",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase",
+    deny_unknown_fields
+)]
+enum AutomationWriteCredential {
+    BearerKey {
+        token_hash: String,
+    },
+    Session,
+    AgentJwt {
+        org_id: String,
+        adapter_type: String,
+        expires_at: f64,
+    },
+    LocalImplicit,
+}
+
+enum PrivateWrite {
+    Delete,
+    TriggerUpdate,
+}
+
+pub(crate) async fn private_delete(
+    state: web::Data<AppState>,
+    request: HttpRequest,
+    body: web::Bytes,
+) -> HttpResponse {
+    private_write(state, request, body, PrivateWrite::Delete).await
+}
+
+pub(crate) async fn private_trigger_update(
+    state: web::Data<AppState>,
+    request: HttpRequest,
+    body: web::Bytes,
+) -> HttpResponse {
+    private_write(state, request, body, PrivateWrite::TriggerUpdate).await
+}
+
+/// The adapter sends current, signed authentication evidence only. Automation
+/// ownership and assignment are both determined under the existing row lock.
+async fn private_write(
+    state: web::Data<AppState>,
+    request: HttpRequest,
+    body: web::Bytes,
+    write: PrivateWrite,
+) -> HttpResponse {
+    let (scope, action, operation) = match write {
+        PrivateWrite::Delete => (DELETE_SCOPE, DELETE_ACTION, Operation::Delete),
+        PrivateWrite::TriggerUpdate => (
+            TRIGGER_UPDATE_SCOPE,
+            TRIGGER_UPDATE_ACTION,
+            Operation::TriggerUpdate,
+        ),
+    };
+    let envelope = match state.verify_actor_envelope(&request, scope, action, None, &body) {
+        Ok(envelope) => envelope,
+        Err(ActorEnvelopeVerificationError::Invalid) => return error(401, "Unauthorized"),
+        Err(ActorEnvelopeVerificationError::Unconfigured) => return unavailable(),
+    };
+    let (id, credential, run_id, patch) = match write {
+        PrivateWrite::Delete => {
+            let Ok(input) = serde_json::from_slice::<DeleteRequest>(&body) else {
+                return error(400, "Invalid Automation deletion request");
+            };
+            (input.automation_id, input.credential, input.run_id, None)
+        }
+        PrivateWrite::TriggerUpdate => {
+            let Ok(input) = serde_json::from_slice::<TriggerUpdateRequest>(&body) else {
+                return error(400, "Invalid Automation trigger update request");
+            };
+            (
+                input.trigger_id,
+                input.credential,
+                input.run_id,
+                Some(input.patch),
+            )
+        }
+    };
+    let actor = envelope.actor();
+    let session_id = envelope.session_id();
+    let jwt_identity;
+    let authorization = match &credential {
+        AutomationWriteCredential::BearerKey { token_hash }
+            if token_hash.len() == 64
+                && token_hash.bytes().all(|byte| byte.is_ascii_hexdigit()) =>
+        {
+            MemberDirectoryNativeAuth::Bearer {
+                actor,
+                session_id,
+                token_hash,
+            }
+        }
+        AutomationWriteCredential::Session if actor.kind == "user" => {
+            MemberDirectoryNativeAuth::SignedSession {
+                user_id: &actor.id,
+                session_id,
+            }
+        }
+        AutomationWriteCredential::AgentJwt {
+            org_id,
+            adapter_type,
+            expires_at,
+        } if actor.kind == "agent" && session_id == format!("agent-jwt:{}", actor.id) => {
+            let Some(run_id) = run_id.as_ref() else {
+                return error(401, "Unauthorized");
+            };
+            jwt_identity = NativeAgentJwtIdentity {
+                agent_id: actor.id.clone(),
+                org_id: org_id.clone(),
+                adapter_type: adapter_type.clone(),
+                run_id: run_id.clone(),
+                expires_at: *expires_at,
+                token_id: None,
+            };
+            MemberDirectoryNativeAuth::AgentJwt {
+                identity: &jwt_identity,
+            }
+        }
+        AutomationWriteCredential::LocalImplicit
+            if actor.kind == "user"
+                && actor.id == "local-board"
+                && session_id == "local-implicit" =>
+        {
+            MemberDirectoryNativeAuth::LocalImplicit
+        }
+        _ => return error(401, "Unauthorized"),
+    };
+    let Some(id) = legacy_automation_id(&id) else {
+        return error(500, "Internal server error");
+    };
+    let id = id.to_string();
+    let input = match patch {
+        Some(patch) => {
+            let Ok(input) = rudder_d1_persistence::agent_core::parse_public_json_value(patch.get())
+            else {
+                return error(400, "Invalid request body");
+            };
+            input
+        }
+        None => Value::Null,
+    };
+    let _permit = match state.admission.acquire().await {
+        Ok(permit) => permit,
+        Err(_) => return state.json_error(StatusCode::SERVICE_UNAVAILABLE, "request_queue_full"),
+    };
+    let DatabaseState::Configured(pool) = &state.database else {
+        return unavailable();
+    };
+    let result = execute(
+        pool,
+        &authorization,
+        Actor {
+            kind: &actor.kind,
+            id: &actor.id,
+            run_id: run_id.as_deref(),
+            local_implicit: matches!(authorization, MemberDirectoryNativeAuth::LocalImplicit),
+        },
+        Command {
+            operation,
+            organization_id: None,
+            id: Some(&id),
+            input: &input,
+            api_url: "",
+        },
+    )
+    .await;
+    if matches!(&result, Err(Error::Http(403, message)) if message == "Agent cannot access this organization")
+    {
+        return error(403, "Agent key cannot access another organization");
+    }
+    response(result)
+}
+
+// The previous Express route passed its capture directly to PostgreSQL's uuid
+// comparison. PostgreSQL allows optional hyphens after every four hex digits
+// and optional enclosing braces. Apply that grammar only to the off adapter.
+fn legacy_automation_id(raw: &str) -> Option<Uuid> {
+    let raw = match raw.strip_prefix('{') {
+        Some(braced) => braced.strip_suffix('}')?,
+        None => raw,
+    };
+    let mut rest = raw.as_bytes();
+    let mut hex = [0; 32];
+    let mut groups = hex.as_chunks_mut::<4>().0.iter_mut().peekable();
+    while let Some(group) = groups.next() {
+        let (digits, suffix) = rest.split_at_checked(group.len())?;
+        group.copy_from_slice(digits);
+        rest = if groups.peek().is_some() {
+            suffix.strip_prefix(b"-").unwrap_or(suffix)
+        } else {
+            suffix
+        };
+    }
+    if !rest.is_empty() {
+        return None;
+    }
+    Uuid::try_parse_ascii(&hex).ok()
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Endpoint {
     operation: Operation,
@@ -185,25 +416,30 @@ pub(super) async fn dispatch_alias(
             .get("x-rudder-run-id")
             .and_then(|v| v.to_str().ok()),
     };
-    match execute(
-        pool,
-        &authorizer,
-        Actor {
-            kind: &actor.kind,
-            id: &actor.id,
-            run_id,
-            local_implicit: matches!(&identity, NativeIngressIdentity::LocalImplicit),
-        },
-        Command {
-            operation: endpoint.operation,
-            organization_id: endpoint.organization_id.as_deref(),
-            id: endpoint.id.as_deref(),
-            input: &input,
-            api_url: &api_url,
-        },
+    response(
+        execute(
+            pool,
+            &authorizer,
+            Actor {
+                kind: &actor.kind,
+                id: &actor.id,
+                run_id,
+                local_implicit: matches!(&identity, NativeIngressIdentity::LocalImplicit),
+            },
+            Command {
+                operation: endpoint.operation,
+                organization_id: endpoint.organization_id.as_deref(),
+                id: endpoint.id.as_deref(),
+                input: &input,
+                api_url: &api_url,
+            },
+        )
+        .await,
     )
-    .await
-    {
+}
+
+fn response(result: Result<(u16, Value), Error>) -> HttpResponse {
+    match result {
         Ok((204, _)) => HttpResponse::NoContent().finish(),
         Ok((status, value)) => HttpResponse::build(
             StatusCode::from_u16(status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR),
@@ -212,6 +448,10 @@ pub(super) async fn dispatch_alias(
         Err(error) => failure(error),
     }
 }
+fn unavailable() -> HttpResponse {
+    error(503, "Rust Automation management is unavailable")
+}
+
 fn error(status: u16, message: &str) -> HttpResponse {
     HttpResponse::build(StatusCode::from_u16(status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR))
         .json(json!({"error":message}))
@@ -236,6 +476,30 @@ mod http_tests;
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn off_delete_matches_postgres_uuid_spellings() {
+        let expected = Uuid::parse_str("a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11").unwrap();
+        for raw in [
+            "A0EEBC99-9C0B-4EF8-BB6D-6BB9BD380A11",
+            "a0eebc999c0b4ef8bb6d6bb9bd380a11",
+            "a0ee-bc99-9c0b-4ef8-bb6d-6bb9-bd38-0a11",
+            "{a0eebc99-9c0b4ef8-bb6d6bb9-bd380a11}",
+        ] {
+            assert_eq!(legacy_automation_id(raw), Some(expected), "{raw}");
+        }
+        for raw in [
+            "urn:uuid:a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11",
+            "a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11-",
+            "a0ee--bc999c0b4ef8bb6d6bb9bd380a11",
+            "a0eebc9-99c0b4ef8bb6d6bb9bd380a11",
+            "{a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11",
+            " a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11",
+            "a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a1雪",
+        ] {
+            assert_eq!(legacy_automation_id(raw), None, "{raw}");
+        }
+    }
+
     #[test]
     fn reserves_only_management_writes_and_decodes_express_captures() {
         assert_eq!(

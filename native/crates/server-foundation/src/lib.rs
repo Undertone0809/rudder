@@ -158,6 +158,8 @@ const PRIVATE_MUTATION_AUTHORITIES: &[&str] = &[
     "messenger_state",
     "calendar",
     "activity_create",
+    "automation_delete",
+    "automation_trigger_update",
     "secrets",
     "agent_core",
     "run_workspace_ordinary_update",
@@ -3077,6 +3079,20 @@ impl ServerRuntime {
                 .route(
                     browser_liveness::PRIVATE_PATH,
                     web::post().to(browser_liveness::private_probe),
+                )
+                .route(
+                    public_ingress::automation_writes::PRIVATE_DELETE_PATH,
+                    web::post().to(public_ingress::automation_writes::private_delete),
+                )
+                .service(
+                    web::resource(public_ingress::automation_writes::PRIVATE_TRIGGER_UPDATE_PATH)
+                        .app_data(web::PayloadConfig::new(
+                            public_ingress::automation_writes::PRIVATE_TRIGGER_UPDATE_BODY_LIMIT,
+                        ))
+                        .route(
+                            web::post()
+                                .to(public_ingress::automation_writes::private_trigger_update),
+                        ),
                 )
                 .service(
                     web::resource("/internal/orgs/{org_id}/activity-create")
