@@ -26,9 +26,7 @@ pub struct OrganizationCatalogReadInput {
 }
 impl OrganizationCatalogReadInput {
     pub fn validate(&self) -> Result<(), StoreError> {
-        if self.legacy_date_timezone.as_ref().is_some_and(|zone| {
-            zone.is_empty() || zone.len() > 256 || zone.chars().any(char::is_control)
-        }) {
+        if crate::transaction::invalid_timezone(self.legacy_date_timezone.as_deref()) {
             return Err(StoreError::InvalidInput);
         }
         Ok(())
@@ -300,10 +298,7 @@ pub async fn read_organization_catalog(
     input: &OrganizationCatalogReadInput,
 ) -> Result<String, OrganizationCatalogReadError> {
     input.validate()?;
-    let mut tx = pool.begin().await?;
-    sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
-        .execute(&mut *tx)
-        .await?;
+    let mut tx = crate::transaction::read_snapshot(pool).await?;
     let output = read_organization_catalog_on_connection(&mut tx, org, input).await?;
     tx.commit().await?;
     Ok(output)
@@ -318,10 +313,7 @@ pub async fn read_organization_catalog_public(
     authorizer: &dyn NativeAgentAuthorizer,
 ) -> Result<String, OrganizationCatalogReadError> {
     let mut input = input.clone();
-    let mut tx = pool.begin().await?;
-    sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
-        .execute(&mut *tx)
-        .await?;
+    let mut tx = crate::transaction::read_snapshot(pool).await?;
     if input.legacy_date_timezone.is_none() {
         input.legacy_date_timezone = Some(
             sqlx::query_scalar("SELECT current_setting('TimeZone')")
@@ -345,12 +337,8 @@ async fn read_organization_catalog_on_connection(
     org: &str,
     input: &OrganizationCatalogReadInput,
 ) -> Result<String, OrganizationCatalogReadError> {
-    if let Some(zone) = &input.legacy_date_timezone {
-        sqlx::query("SELECT set_config('TimeZone',$1,true)")
-            .bind(zone)
-            .execute(&mut *connection)
-            .await?;
-    }
+    crate::transaction::set_legacy_timezone(connection, input.legacy_date_timezone.as_deref())
+        .await?;
     let output = match input.operation {
         OrganizationCatalogReadOperation::Resources => {
             let value = projection(

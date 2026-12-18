@@ -1,4 +1,4 @@
-use crate::activity::{ActivityActor, ActivityOptions, ActivityWrite, write_activity_options};
+use crate::activity::ActivityActor;
 use rudder_auth_core::VerifiedActor;
 use serde_json::{Value, json};
 use sqlx::{PgPool, Row};
@@ -148,38 +148,24 @@ pub(super) async fn bind(
         return Err(http(409, "Native segment locator changed concurrently"));
     }
 
-    let audit = ActivityActor {
-        actor_type: if actor.actor().kind == "agent" {
-            "agent"
-        } else {
-            "user"
-        },
-        actor_id: actor.actor().id.clone(),
-        run_id: Some(context.run_id.clone()),
-    };
+    let audit = ActivityActor::from_identity(actor.actor(), Some(&context.run_id));
     let details = json!({
         "spanId": span_id,
         "bindingId": context.binding_id,
         "segmentId": context.segment_id,
         "attemptEpoch": context.attempt_epoch
     });
-    write_activity_options(
-        &mut tx,
-        ActivityWrite {
-            org: organization_id,
-            audit: &audit,
-            action: "runtime.span.locator_bound",
-            entity_type: "run_runtime_span",
-            entity_id: &span_id,
-            details: Some(&details),
-            options: ActivityOptions {
-                agent_id: (actor.actor().kind == "agent").then_some(actor.actor().id.as_str()),
-                bind_run: false,
-                ..Default::default()
-            },
-        },
-    )
-    .await?;
+    audit
+        .event(
+            organization_id,
+            "runtime.span.locator_bound",
+            "run_runtime_span",
+            &span_id,
+            Some(&details),
+        )
+        .with_agent(audit.agent_id())
+        .write(&mut tx)
+        .await?;
 
     let result = span_and_segment(
         &mut tx,

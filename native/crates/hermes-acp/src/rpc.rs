@@ -2,7 +2,7 @@ use rudder_native_process_transport::{
     ConnectionIdentity, ConnectionLaunchPermit, ConnectionReceipt, HostCleanupProof,
     HostConnection, HostError, HostEvent, OwnedHost, decode_unique_fields,
 };
-use rudder_native_protocol::{Command, ProtocolVersion, lines::LineDecoder};
+use rudder_native_protocol::lines::LineDecoder;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{
@@ -465,37 +465,16 @@ pub struct HermesProgressReceipt {
 }
 
 impl HermesProgressReceipt {
-    pub fn session(&self) -> &HermesSessionSelector {
-        &self.session
+    rudder_native_process_transport::receipt_checks! {
+        identity: connection_receipt_id, matches_connection_claim
     }
-    pub fn request_id(&self) -> u64 {
-        self.request_id
-    }
-    pub fn connection_receipt_id(&self) -> &str {
-        self.identity.connection_receipt_id()
-    }
-    pub fn source_message_id(&self) -> &str {
-        &self.source_message_id
-    }
-    pub fn input_fingerprint(&self) -> &str {
-        &self.input_fingerprint
-    }
-    pub fn ordinal(&self) -> u64 {
-        self.ordinal
-    }
-    pub fn kind(&self) -> &HermesProgressKind {
-        &self.kind
-    }
-    pub fn matches_connection_claim(
-        &self,
-        run_id: &str,
-        attempt_id: &str,
-        owner_token: &str,
-        epoch: i32,
-        claim_id: &str,
-    ) -> bool {
-        self.identity
-            .matches_connection_claim(run_id, attempt_id, owner_token, epoch, claim_id)
+    rudder_native_process_transport::receipt_fields! {
+        session: &HermesSessionSelector => borrow,
+        request_id: u64 => copy,
+        source_message_id: &str => borrow,
+        input_fingerprint: &str => borrow,
+        ordinal: u64 => copy,
+        kind: &HermesProgressKind => borrow,
     }
 }
 
@@ -530,25 +509,14 @@ pub struct HermesSessionStartReceipt {
     session: HermesSessionSelector,
 }
 impl HermesSessionStartReceipt {
+    rudder_native_process_transport::receipt_checks! {
+        identity: connection_receipt_id, matches_connection_claim
+    }
     pub fn session(&self) -> &HermesSessionSelector {
         &self.session
     }
-    pub fn connection_receipt_id(&self) -> &str {
-        self.identity.connection_receipt_id()
-    }
     pub fn correlation(&self) -> String {
         format!("session/new:{}", self.session.as_str())
-    }
-    pub fn matches_connection_claim(
-        &self,
-        run_id: &str,
-        attempt_id: &str,
-        owner_token: &str,
-        epoch: i32,
-        claim_id: &str,
-    ) -> bool {
-        self.identity
-            .matches_connection_claim(run_id, attempt_id, owner_token, epoch, claim_id)
     }
 }
 impl fmt::Debug for HermesSessionStartReceipt {
@@ -560,15 +528,19 @@ impl fmt::Debug for HermesSessionStartReceipt {
     }
 }
 impl HermesTurnReceipt {
-    pub fn session(&self) -> &HermesSessionSelector {
-        &self.session
+    rudder_native_process_transport::receipt_checks! {
+        identity: connection_receipt_id, matches_execution, matches_connection_claim
     }
-    pub fn request_id(&self) -> u64 {
-        self.request_id
+    rudder_native_process_transport::receipt_fields! {
+        session: &HermesSessionSelector => borrow,
+        request_id: u64 => copy,
+        user_message_id: &str => borrow,
+        input_fingerprint: &str => borrow,
+        final_text: &str => borrow,
+        stop_reason: HermesStopReason => copy,
+        usage: Option<HermesUsage> => copy,
     }
-    pub fn connection_receipt_id(&self) -> &str {
-        self.identity.connection_receipt_id()
-    }
+
     pub fn correlation(&self) -> String {
         format!(
             "session/prompt:{}:{}",
@@ -576,78 +548,26 @@ impl HermesTurnReceipt {
             self.request_id
         )
     }
-    pub fn user_message_id(&self) -> &str {
-        &self.user_message_id
-    }
-    pub fn input_fingerprint(&self) -> &str {
-        &self.input_fingerprint
-    }
-    pub fn final_text(&self) -> &str {
-        &self.final_text
-    }
-    pub fn stop_reason(&self) -> HermesStopReason {
-        self.stop_reason
-    }
-    pub fn usage(&self) -> Option<HermesUsage> {
-        self.usage
-    }
-    pub fn matches_execution(&self, run_id: &str, attempt_id: &str, owner_token: &str) -> bool {
-        self.identity
-            .matches_execution(run_id, attempt_id, owner_token)
-    }
-    pub fn matches_connection_claim(
-        &self,
-        run_id: &str,
-        attempt_id: &str,
-        owner_token: &str,
-        epoch: i32,
-        claim_id: &str,
-    ) -> bool {
-        self.identity
-            .matches_connection_claim(run_id, attempt_id, owner_token, epoch, claim_id)
-    }
 }
 
 impl HermesPromptErrorAfterCancel {
-    pub fn session(&self) -> &HermesSessionSelector {
-        &self.session
+    rudder_native_process_transport::receipt_checks! {
+        identity: connection_receipt_id, matches_execution, matches_connection_claim
     }
-    pub fn request_id(&self) -> u64 {
-        self.request_id
+    rudder_native_process_transport::receipt_fields! {
+        session: &HermesSessionSelector => borrow,
+        request_id: u64 => copy,
+        user_message_id: &str => borrow,
+        input_fingerprint: &str => borrow,
+        error_code: i64 => copy,
     }
-    pub fn connection_receipt_id(&self) -> &str {
-        self.identity.connection_receipt_id()
-    }
+
     pub fn correlation(&self) -> String {
         format!(
             "session/prompt-error-after-cancel:{}:{}",
             self.session.as_str(),
             self.request_id
         )
-    }
-    pub fn user_message_id(&self) -> &str {
-        &self.user_message_id
-    }
-    pub fn input_fingerprint(&self) -> &str {
-        &self.input_fingerprint
-    }
-    pub fn error_code(&self) -> i64 {
-        self.error_code
-    }
-    pub fn matches_execution(&self, run_id: &str, attempt_id: &str, owner_token: &str) -> bool {
-        self.identity
-            .matches_execution(run_id, attempt_id, owner_token)
-    }
-    pub fn matches_connection_claim(
-        &self,
-        run_id: &str,
-        attempt_id: &str,
-        owner_token: &str,
-        epoch: i32,
-        claim_id: &str,
-    ) -> bool {
-        self.identity
-            .matches_connection_claim(run_id, attempt_id, owner_token, epoch, claim_id)
     }
 }
 
@@ -683,32 +603,17 @@ pub struct HermesCleanupReceipt {
     proof: HostCleanupProof,
 }
 impl HermesCleanupReceipt {
+    rudder_native_process_transport::receipt_checks! {
+        proof: matches_execution, matches_connection_claim, connection_receipt_id
+    }
     fn new(proof: HostCleanupProof) -> Self {
         Self { proof }
-    }
-    pub fn matches_execution(&self, run_id: &str, attempt_id: &str, owner_token: &str) -> bool {
-        self.proof
-            .matches_execution(run_id, attempt_id, owner_token)
-    }
-    pub fn matches_connection_claim(
-        &self,
-        run_id: &str,
-        attempt_id: &str,
-        owner_token: &str,
-        epoch: i32,
-        claim_id: &str,
-    ) -> bool {
-        self.proof
-            .matches_connection_claim(run_id, attempt_id, owner_token, epoch, claim_id)
     }
     pub fn proves_quiescence_for(&self, turn: &HermesTurnReceipt) -> bool {
         self.proof.matches_identity(&turn.identity)
     }
     pub fn proves_quiescence_for_prompt_error(&self, error: &HermesPromptErrorAfterCancel) -> bool {
         self.proof.matches_identity(&error.identity)
-    }
-    pub fn connection_receipt_id(&self) -> &str {
-        self.proof.connection_receipt_id()
     }
     /// Opaque identity for D1's Stop binding path. This is derived from the
     /// owned-host cleanup proof; callers cannot construct a connection receipt
@@ -751,8 +656,6 @@ pub struct HermesAcpTransport {
     messages: VecDeque<Message>,
     next_request_id: u64,
     next_write_id: u64,
-    request_id: String,
-    owner_token: String,
     spawned: bool,
     terminal: bool,
     initialized: bool,
@@ -770,8 +673,6 @@ impl HermesAcpTransport {
     ) -> Result<Self, HermesTransportError> {
         let launch = validate_launch(launch)?;
         let instruction_bootstrap_active = launch.ephemeral_system_prompt.is_some();
-        let request_id = launch.attempt_id.clone();
-        let owner_token = launch.owner_token.clone();
         let mut env = launch.env;
         if env.keys().any(|key| protected_environment_key(key)) {
             return Err(HermesTransportError::InvalidLaunch);
@@ -814,41 +715,26 @@ impl HermesAcpTransport {
             )
         };
         let host = OwnedHost::launch_external(
-            HostConnection {
-                request_id: request_id.clone(),
-                run_id: launch.run_id.clone(),
-                attempt_id: launch.attempt_id.clone(),
-                owner_token: owner_token.clone(),
-            },
+            HostConnection::for_attempt(launch.run_id, launch.attempt_id, launch.owner_token),
             &launch.process_host,
             Some(permit),
         )
         .map_err(map_host_error)?;
-        let command = Command::StartProcess {
-            protocol_version: Some(ProtocolVersion::default()),
-            request_id: Some(request_id.clone()),
+        host.start_interactive(
             executable,
             argv,
-            cwd: launch.cwd.to_string_lossy().into_owned(),
+            &launch.cwd,
             env,
-            owner_token: Some(owner_token.clone()),
-            runtime_root: Some(launch.runtime_root.to_string_lossy().into_owned()),
-            stdin: None,
-            interactive_stdin: true,
-            grace_ms: Some(1000),
-        };
-        command
-            .validate()
-            .map_err(|_| HermesTransportError::InvalidLaunch)?;
-        host.send(command).map_err(map_host_error)?;
+            &launch.runtime_root,
+            1000,
+        )
+        .map_err(map_host_error)?;
         Ok(Self {
             host,
             decoder: LineDecoder::default(),
             messages: VecDeque::new(),
             next_request_id: 0,
             next_write_id: 0,
-            request_id,
-            owner_token,
             spawned: false,
             terminal: false,
             initialized: false,
@@ -1086,10 +972,18 @@ impl HermesAcpTransport {
         let id = self.send_request("session/prompt", prompt_json, deadline)?;
         let mut final_text = String::new();
         let mut message_id_seen: Option<String> = None;
-        let mut progress_count = 0usize;
-        let mut progress_text_bytes = 0usize;
-        let mut progress_truncated = false;
-        let mut pending_progress: Option<(HermesProgressKind, Instant)> = None;
+        let mut progress = PromptProgress {
+            session: &session,
+            request_id,
+            source_message_id: message_id,
+            input_fingerprint: &fingerprint,
+            cancellation,
+            on_progress: &mut on_progress,
+            pending: None,
+            count: 0,
+            text_bytes: 0,
+            truncated: false,
+        };
         let mut tool_progress = crate::tool_progress::ToolProgress::default();
         let mut approval_required = false;
         let mut cancel_sent = false;
@@ -1101,7 +995,7 @@ impl HermesAcpTransport {
                 // Stop freezes the D1 projection before the poll hook returns
                 // false. Uncommitted text is beyond that cutoff and must be
                 // discarded rather than flushed into the stopped turn.
-                pending_progress = None;
+                progress.pending = None;
                 self.send_notification(
                     "session/cancel",
                     json!({"sessionId":session.as_str()}),
@@ -1110,23 +1004,12 @@ impl HermesAcpTransport {
                 cancel_sent = true;
             }
             let Some(message) = self.receive_message(deadline, true)? else {
-                if pending_progress
+                if progress
+                    .pending
                     .as_ref()
                     .is_some_and(|(_, started)| started.elapsed() >= PROGRESS_BATCH_INTERVAL)
                 {
-                    flush_pending_progress(
-                        &self.host,
-                        &session,
-                        request_id,
-                        message_id,
-                        &fingerprint,
-                        &mut pending_progress,
-                        &mut progress_count,
-                        &mut progress_text_bytes,
-                        &mut progress_truncated,
-                        cancellation,
-                        &mut on_progress,
-                    );
+                    progress.flush(&self.host);
                 }
                 // A cancelable receive is a bounded poll. Return control to
                 // this loop so it can observe cancellation and send
@@ -1140,19 +1023,7 @@ impl HermesAcpTransport {
                     result: Some(result),
                     error: None,
                 } if response_id == id => {
-                    flush_pending_progress(
-                        &self.host,
-                        &session,
-                        request_id,
-                        message_id,
-                        &fingerprint,
-                        &mut pending_progress,
-                        &mut progress_count,
-                        &mut progress_text_bytes,
-                        &mut progress_truncated,
-                        cancellation,
-                        &mut on_progress,
-                    );
+                    progress.flush(&self.host);
                     let (reason, usage, echoed_message) = parse_prompt_response(&result)?;
                     if echoed_message.is_some_and(|echo| echo != message_id) {
                         return Err(HermesTransportError::InvalidMessage);
@@ -1237,68 +1108,7 @@ impl HermesAcpTransport {
                             }
                             final_text.push_str(chunk);
                         }
-                        if !progress_truncated {
-                            match kind {
-                                HermesProgressKind::ThinkingChunk(text) => queue_text_progress(
-                                    &self.host,
-                                    &session,
-                                    request_id,
-                                    message_id,
-                                    &fingerprint,
-                                    true,
-                                    text,
-                                    &mut pending_progress,
-                                    &mut progress_count,
-                                    &mut progress_text_bytes,
-                                    &mut progress_truncated,
-                                    cancellation,
-                                    &mut on_progress,
-                                ),
-                                HermesProgressKind::AssistantChunk(text) => queue_text_progress(
-                                    &self.host,
-                                    &session,
-                                    request_id,
-                                    message_id,
-                                    &fingerprint,
-                                    false,
-                                    text,
-                                    &mut pending_progress,
-                                    &mut progress_count,
-                                    &mut progress_text_bytes,
-                                    &mut progress_truncated,
-                                    cancellation,
-                                    &mut on_progress,
-                                ),
-                                other => {
-                                    flush_pending_progress(
-                                        &self.host,
-                                        &session,
-                                        request_id,
-                                        message_id,
-                                        &fingerprint,
-                                        &mut pending_progress,
-                                        &mut progress_count,
-                                        &mut progress_text_bytes,
-                                        &mut progress_truncated,
-                                        cancellation,
-                                        &mut on_progress,
-                                    );
-                                    emit_progress_kind(
-                                        &self.host,
-                                        &session,
-                                        request_id,
-                                        message_id,
-                                        &fingerprint,
-                                        other,
-                                        &mut progress_count,
-                                        &mut progress_text_bytes,
-                                        &mut progress_truncated,
-                                        cancellation,
-                                        &mut on_progress,
-                                    );
-                                }
-                            }
-                        }
+                        progress.push(&self.host, kind);
                     }
                 }
                 Message::Notification { method, .. } if is_benign_acp_notification(&method) => {}
@@ -1321,7 +1131,6 @@ impl HermesAcpTransport {
                         deadline,
                     )?;
                 }
-                Message::Notification { method, .. } if is_benign_acp_notification(&method) => {}
                 Message::Request { id, .. } => {
                     self.send_error_response(id, -32601, "Method not supported", deadline)?;
                 }
@@ -1419,13 +1228,7 @@ impl HermesAcpTransport {
         timeout: Duration,
     ) -> Result<HermesCleanupReceipt, HermesTransportError> {
         if !self.terminal {
-            self.host
-                .send(Command::Stop {
-                    protocol_version: Some(ProtocolVersion::default()),
-                    request_id: Some(self.request_id.clone()),
-                    grace_ms: Some(1000),
-                })
-                .map_err(map_host_error)?;
+            self.host.request_stop(1000).map_err(map_host_error)?;
             let deadline = Instant::now() + timeout;
             while !self.terminal {
                 self.receive_until(deadline)?;
@@ -1549,15 +1352,10 @@ impl HermesAcpTransport {
             .checked_add(1)
             .ok_or(HermesTransportError::InvalidMessage)?;
         let write_id = format!("hermes-write-{}", self.next_write_id);
+        let expected_bytes = bytes.len();
         let frame = String::from_utf8(bytes).map_err(|_| HermesTransportError::InvalidMessage)?;
         self.host
-            .send(Command::WriteStdin {
-                protocol_version: Some(ProtocolVersion::default()),
-                request_id: Some(self.request_id.clone()),
-                owner_token: Some(self.owner_token.clone()),
-                write_id: Some(write_id.clone()),
-                data: frame.clone(),
-            })
+            .write_stdin(write_id.clone(), frame)
             .map_err(map_host_error)?;
         loop {
             let remaining = deadline.saturating_duration_since(Instant::now());
@@ -1567,23 +1365,14 @@ impl HermesAcpTransport {
             match self.host.receive(remaining) {
                 Ok(HostEvent::Lifecycle(value)) => {
                     self.observe_lifecycle(&value)?;
-                    let kind = value.get("type").and_then(Value::as_str).unwrap_or("");
-                    if kind == "stdin-write-complete"
-                        && value.get("writeId").and_then(Value::as_str) == Some(&write_id)
-                        && value.get("bytesWritten").and_then(Value::as_u64)
-                            == Some(frame.len() as u64)
-                    {
+                    if rudder_native_process_transport::write_acknowledged(
+                        &value,
+                        &write_id,
+                        expected_bytes,
+                        HermesTransportError::Rejected,
+                        HermesTransportError::WriteIndeterminate,
+                    )? {
                         return Ok(());
-                    }
-                    if kind == "stdin-write-rejected"
-                        && value.get("writeId").and_then(Value::as_str) == Some(&write_id)
-                    {
-                        return Err(HermesTransportError::Rejected);
-                    }
-                    if kind == "stdin-write-failed"
-                        && value.get("writeId").and_then(Value::as_str) == Some(&write_id)
-                    {
-                        return Err(HermesTransportError::WriteIndeterminate);
                     }
                 }
                 Ok(HostEvent::Stdout(data)) => self.decode(&data)?,
@@ -1603,35 +1392,32 @@ impl HermesAcpTransport {
         if let Some(message) = self.messages.pop_front() {
             return Ok(Some(message));
         }
-        let remaining = deadline.saturating_duration_since(Instant::now());
-        if remaining.is_zero() {
-            return Err(HermesTransportError::Timeout);
-        }
-        match self.host.receive(if cancelable {
-            remaining.min(Duration::from_millis(100))
-        } else {
-            remaining
-        }) {
-            Ok(HostEvent::Lifecycle(value)) => self.observe_lifecycle(&value)?,
-            Ok(HostEvent::Stdout(data)) => self.decode(&data)?,
-            Ok(HostEvent::Stderr(_)) => {}
-            Ok(HostEvent::Failure) => return Err(HermesTransportError::Closed),
-            Err(HostError::Timeout) if cancelable => return Ok(None),
-            Err(err) => return Err(map_host_error(err)),
-        }
+        self.receive_one(deadline, cancelable)?;
         Ok(self.messages.pop_front())
     }
 
     fn receive_until(&mut self, deadline: Instant) -> Result<(), HermesTransportError> {
-        let remaining = deadline.saturating_duration_since(Instant::now());
+        self.receive_one(deadline, false)
+    }
+
+    fn receive_one(
+        &mut self,
+        deadline: Instant,
+        cancelable: bool,
+    ) -> Result<(), HermesTransportError> {
+        let mut remaining = deadline.saturating_duration_since(Instant::now());
         if remaining.is_zero() {
             return Err(HermesTransportError::Timeout);
+        }
+        if cancelable {
+            remaining = remaining.min(Duration::from_millis(100));
         }
         match self.host.receive(remaining) {
             Ok(HostEvent::Lifecycle(value)) => self.observe_lifecycle(&value),
             Ok(HostEvent::Stdout(data)) => self.decode(&data),
             Ok(HostEvent::Stderr(_)) => Ok(()),
             Ok(HostEvent::Failure) => Err(HermesTransportError::Closed),
+            Err(HostError::Timeout) if cancelable => Ok(()),
             Err(err) => Err(map_host_error(err)),
         }
     }
@@ -1657,9 +1443,7 @@ impl HermesAcpTransport {
         if kind == "handshake" {
             return Ok(());
         }
-        if value.get("requestId").and_then(Value::as_str) != Some(&self.request_id)
-            || value.get("ownerToken").and_then(Value::as_str) != Some(&self.owner_token)
-        {
+        if !self.host.matches_lifecycle(value) {
             return Err(HermesTransportError::InvalidMessage);
         }
         match kind {
@@ -1693,183 +1477,90 @@ impl HermesAcpTransport {
     }
 }
 
-#[allow(clippy::too_many_arguments)]
-fn queue_text_progress<F>(
-    host: &OwnedHost,
-    session: &HermesSessionSelector,
+/// Batching, byte accounting and receipt ordinals belong to one prompt. The
+/// final assistant text is accumulated separately even after truncation.
+struct PromptProgress<'a, F> {
+    session: &'a HermesSessionSelector,
     request_id: u64,
-    source_message_id: &str,
-    input_fingerprint: &str,
-    thinking: bool,
-    text: String,
-    pending: &mut Option<(HermesProgressKind, Instant)>,
-    progress_count: &mut usize,
-    progress_text_bytes: &mut usize,
-    progress_truncated: &mut bool,
-    cancellation: &HermesCancellation,
-    on_progress: &mut F,
-) where
-    F: FnMut(&HermesProgressReceipt) -> bool,
-{
-    if text.len() > MAX_PROGRESS_TEXT_BYTES {
-        flush_pending_progress(
-            host,
-            session,
-            request_id,
-            source_message_id,
-            input_fingerprint,
-            pending,
-            progress_count,
-            progress_text_bytes,
-            progress_truncated,
-            cancellation,
-            on_progress,
-        );
-        emit_progress_kind(
-            host,
-            session,
-            request_id,
-            source_message_id,
-            input_fingerprint,
-            HermesProgressKind::Truncated,
-            progress_count,
-            progress_text_bytes,
-            progress_truncated,
-            cancellation,
-            on_progress,
-        );
-        return;
-    }
+    source_message_id: &'a str,
+    input_fingerprint: &'a str,
+    cancellation: &'a HermesCancellation,
+    on_progress: &'a mut F,
+    pending: Option<(HermesProgressKind, Instant)>,
+    count: usize,
+    text_bytes: usize,
+    truncated: bool,
+}
 
-    let same_kind = pending.as_ref().is_some_and(|(kind, _)| {
-        matches!(kind, HermesProgressKind::ThinkingChunk(_)) == thinking
-            && matches!(kind, HermesProgressKind::AssistantChunk(_)) != thinking
-    });
-    if !same_kind {
-        flush_pending_progress(
-            host,
-            session,
-            request_id,
-            source_message_id,
-            input_fingerprint,
-            pending,
-            progress_count,
-            progress_text_bytes,
-            progress_truncated,
-            cancellation,
-            on_progress,
-        );
-        *pending = Some((
-            if thinking {
-                HermesProgressKind::ThinkingChunk(text)
-            } else {
-                HermesProgressKind::AssistantChunk(text)
-            },
-            Instant::now(),
-        ));
-    } else if let Some((kind, _)) = pending.as_mut() {
-        match kind {
-            HermesProgressKind::ThinkingChunk(buffer)
-            | HermesProgressKind::AssistantChunk(buffer) => buffer.push_str(&text),
-            _ => unreachable!("only text progress is batched"),
+impl<F: FnMut(&HermesProgressReceipt) -> bool> PromptProgress<'_, F> {
+    fn push(&mut self, host: &OwnedHost, kind: HermesProgressKind) {
+        use HermesProgressKind::{AssistantChunk, ThinkingChunk, Truncated};
+        if self.truncated {
+            return;
+        }
+        if !matches!(kind, ThinkingChunk(_) | AssistantChunk(_)) {
+            self.flush(host);
+            self.emit(host, kind);
+            return;
+        }
+        if progress_kind_text_bytes(&kind) > MAX_PROGRESS_TEXT_BYTES {
+            self.flush(host);
+            self.emit(host, Truncated);
+            return;
+        }
+
+        match (&mut self.pending, kind) {
+            (Some((ThinkingChunk(buffer), _)), ThinkingChunk(text))
+            | (Some((AssistantChunk(buffer), _)), AssistantChunk(text)) => buffer.push_str(&text),
+            (_, next) => {
+                self.flush(host);
+                self.pending = Some((next, Instant::now()));
+            }
+        }
+        if self
+            .pending
+            .as_ref()
+            .is_some_and(|(kind, _)| progress_kind_text_bytes(kind) >= PROGRESS_BATCH_BYTES)
+        {
+            self.flush(host);
         }
     }
-    if pending
-        .as_ref()
-        .is_some_and(|(kind, _)| progress_kind_text_bytes(kind) >= PROGRESS_BATCH_BYTES)
-    {
-        flush_pending_progress(
-            host,
-            session,
-            request_id,
-            source_message_id,
-            input_fingerprint,
-            pending,
-            progress_count,
-            progress_text_bytes,
-            progress_truncated,
-            cancellation,
-            on_progress,
-        );
-    }
-}
 
-#[allow(clippy::too_many_arguments)]
-fn flush_pending_progress<F>(
-    host: &OwnedHost,
-    session: &HermesSessionSelector,
-    request_id: u64,
-    source_message_id: &str,
-    input_fingerprint: &str,
-    pending: &mut Option<(HermesProgressKind, Instant)>,
-    progress_count: &mut usize,
-    progress_text_bytes: &mut usize,
-    progress_truncated: &mut bool,
-    cancellation: &HermesCancellation,
-    on_progress: &mut F,
-) where
-    F: FnMut(&HermesProgressReceipt) -> bool,
-{
-    if let Some((kind, _)) = pending.take() {
-        emit_progress_kind(
-            host,
-            session,
-            request_id,
-            source_message_id,
-            input_fingerprint,
+    fn flush(&mut self, host: &OwnedHost) {
+        if let Some((kind, _)) = self.pending.take() {
+            self.emit(host, kind);
+        }
+    }
+
+    fn emit(&mut self, host: &OwnedHost, mut kind: HermesProgressKind) {
+        if self.truncated || self.count >= MAX_PROGRESS_EVENTS {
+            return;
+        }
+        let next_bytes = self
+            .text_bytes
+            .saturating_add(progress_kind_text_bytes(&kind));
+        if matches!(kind, HermesProgressKind::Truncated)
+            || self.count >= MAX_PROGRESS_EVENTS - 1
+            || next_bytes > MAX_PROGRESS_TEXT_BYTES
+        {
+            kind = HermesProgressKind::Truncated;
+            self.truncated = true;
+        } else {
+            self.text_bytes = next_bytes;
+        }
+        self.count += 1;
+        let receipt = HermesProgressReceipt {
+            identity: host.connection_identity(),
+            session: self.session.clone(),
+            request_id: self.request_id,
+            source_message_id: self.source_message_id.to_owned(),
+            input_fingerprint: self.input_fingerprint.to_owned(),
+            ordinal: self.count as u64,
             kind,
-            progress_count,
-            progress_text_bytes,
-            progress_truncated,
-            cancellation,
-            on_progress,
-        );
-    }
-}
-
-#[allow(clippy::too_many_arguments)]
-fn emit_progress_kind<F>(
-    host: &OwnedHost,
-    session: &HermesSessionSelector,
-    request_id: u64,
-    source_message_id: &str,
-    input_fingerprint: &str,
-    mut kind: HermesProgressKind,
-    progress_count: &mut usize,
-    progress_text_bytes: &mut usize,
-    progress_truncated: &mut bool,
-    cancellation: &HermesCancellation,
-    on_progress: &mut F,
-) where
-    F: FnMut(&HermesProgressReceipt) -> bool,
-{
-    if *progress_truncated || *progress_count >= MAX_PROGRESS_EVENTS {
-        return;
-    }
-    let text_bytes = progress_kind_text_bytes(&kind);
-    if !matches!(kind, HermesProgressKind::Truncated)
-        && (*progress_count >= MAX_PROGRESS_EVENTS - 1
-            || progress_text_bytes.saturating_add(text_bytes) > MAX_PROGRESS_TEXT_BYTES)
-    {
-        kind = HermesProgressKind::Truncated;
-        *progress_truncated = true;
-    } else if matches!(kind, HermesProgressKind::Truncated) {
-        *progress_truncated = true;
-    } else {
-        *progress_text_bytes = progress_text_bytes.saturating_add(text_bytes);
-    }
-    *progress_count += 1;
-    let receipt = HermesProgressReceipt {
-        identity: host.connection_identity(),
-        session: session.clone(),
-        request_id,
-        source_message_id: source_message_id.to_owned(),
-        input_fingerprint: input_fingerprint.to_owned(),
-        ordinal: *progress_count as u64,
-        kind,
-    };
-    if !on_progress(&receipt) {
-        cancellation.cancel();
+        };
+        if !(self.on_progress)(&receipt) {
+            self.cancellation.cancel();
+        }
     }
 }
 

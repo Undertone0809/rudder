@@ -1,21 +1,7 @@
 use super::{Error, Result};
+use crate::invalid_type as wrong;
 use serde_json::{Value, json};
 
-fn kind(value: Option<&Value>) -> &'static str {
-    match value {
-        None => "undefined",
-        Some(Value::Null) => "null",
-        Some(Value::Bool(_)) => "boolean",
-        Some(Value::Number(_)) => "number",
-        Some(Value::String(_)) => "string",
-        Some(Value::Array(_)) => "array",
-        Some(Value::Object(_)) => "object",
-    }
-}
-fn wrong(expected: &str, value: Option<&Value>, path: Value) -> Value {
-    let received = kind(value);
-    json!({"code":"invalid_type","expected":expected,"received":received,"path":path,"message":if received=="undefined"{"Required".to_owned()}else{format!("Expected {expected}, received {received}")}})
-}
 pub(super) fn validate(input: Option<&Value>) -> Result<Value> {
     let fail =
         |issues: Vec<Value>| Error::Http(400, "Validation error".into(), Some(json!(issues)));

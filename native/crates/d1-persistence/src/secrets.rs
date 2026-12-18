@@ -7,7 +7,7 @@
 
 use crate::{
     activity::{ActivityActor, write_activity},
-    agent_core::{NativeAgentAccess, NativeAgentAuthorizer},
+    agent_core::NativeAgentAuthorizer,
 };
 use base64::{Engine as _, engine::general_purpose};
 use ring::aead::{AES_256_GCM, Aad, LessSafeKey, Nonce, UnboundKey};
@@ -125,11 +125,7 @@ async fn write_secret_activity(
     write_activity(
         tx,
         org,
-        &ActivityActor {
-            actor_type: "user",
-            actor_id: actor_id.to_owned(),
-            run_id: None,
-        },
+        &ActivityActor::new("user", actor_id, None),
         action,
         "secret",
         secret_id,
@@ -795,13 +791,10 @@ async fn revalidate_actor(
     authorizer: Option<&dyn NativeAgentAuthorizer>,
 ) -> Result<(), SecretsError> {
     if let Some(authorizer) = authorizer {
-        match authorizer.revalidate(tx, organization_id).await? {
-            NativeAgentAccess::Authorized => {}
-            NativeAgentAccess::Unauthorized => return Err(http(401, "Unauthorized")),
-            NativeAgentAccess::Forbidden => {
-                return Err(http(403, "User does not have access to this organization"));
-            }
-        }
+        authorizer
+            .revalidate(tx, organization_id)
+            .await?
+            .require_org_access(http)?;
     }
     Ok(())
 }

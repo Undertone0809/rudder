@@ -260,7 +260,7 @@ pub async fn patch_public(
         None
     };
     let mut tx = pool.begin().await?;
-    revalidate_public_identity(&mut tx, &organization_id, authorizer).await?;
+    crate::agent_core::revalidate_public_identity(&mut tx, &organization_id, authorizer).await?;
     // Branding writers take the component lock before the organization row.
     // Keep this order when a complete organization update includes branding.
     if patch.brand_color.is_some() || patch.logo_asset_id.is_some() {
@@ -273,7 +273,7 @@ pub async fn patch_public(
         .await?;
     }
     lock_organization(&mut tx, &organization_id).await?;
-    revalidate_public_identity(&mut tx, &organization_id, authorizer).await?;
+    crate::agent_core::revalidate_public_identity(&mut tx, &organization_id, authorizer).await?;
     if actor_kind == "agent" {
         let role = sqlx::query_scalar::<_, String>(
             "SELECT role FROM agents WHERE id=$1::uuid AND org_id=$2::uuid
@@ -353,7 +353,8 @@ pub async fn patch_public(
         )?;
         // The keyed pilot contract revalidates current identity in this write
         // transaction before the store checks replay or changes state.
-        revalidate_public_identity(&mut tx, &organization_id, authorizer).await?;
+        crate::agent_core::revalidate_public_identity(&mut tx, &organization_id, authorizer)
+            .await?;
         let _committed = crate::branding::apply(&mut tx, command, &metadata).await?;
         tx.commit().await?;
         let mut connection = pool.acquire().await?;
@@ -408,9 +409,9 @@ pub async fn archive_public(
 ) -> Result<Option<Value>, StoreError> {
     let organization_id = transaction::uuid(organization_id)?.to_ascii_lowercase();
     let mut tx = pool.begin().await?;
-    revalidate_public_identity(&mut tx, &organization_id, authorizer).await?;
+    crate::agent_core::revalidate_public_identity(&mut tx, &organization_id, authorizer).await?;
     lock_organization(&mut tx, &organization_id).await?;
-    revalidate_public_identity(&mut tx, &organization_id, authorizer).await?;
+    crate::agent_core::revalidate_public_identity(&mut tx, &organization_id, authorizer).await?;
     sqlx::query("UPDATE organizations SET status='archived', updated_at=now() WHERE id=$1::uuid")
         .bind(&organization_id)
         .execute(&mut *tx)
@@ -418,11 +419,7 @@ pub async fn archive_public(
     activity::write_activity(
         &mut tx,
         &organization_id,
-        &activity::ActivityActor {
-            actor_type: "user",
-            actor_id: actor_id.to_owned(),
-            run_id: None,
-        },
+        &activity::ActivityActor::new("user", actor_id, None),
         "organization.archived",
         "organization",
         &organization_id,
@@ -446,9 +443,9 @@ pub async fn delete_public(
 ) -> Result<bool, StoreError> {
     let organization_id = transaction::uuid(organization_id)?.to_ascii_lowercase();
     let mut tx = pool.begin().await?;
-    revalidate_public_identity(&mut tx, &organization_id, authorizer).await?;
+    crate::agent_core::revalidate_public_identity(&mut tx, &organization_id, authorizer).await?;
     lock_organization(&mut tx, &organization_id).await?;
-    revalidate_public_identity(&mut tx, &organization_id, authorizer).await?;
+    crate::agent_core::revalidate_public_identity(&mut tx, &organization_id, authorizer).await?;
     let exists = sqlx::query_scalar::<_, bool>(
         "SELECT EXISTS(SELECT 1 FROM organizations WHERE id=$1::uuid)",
     )
@@ -584,20 +581,6 @@ async fn lock_organization(
         return Err(StoreError::NotFound);
     }
     Ok(())
-}
-
-async fn revalidate_public_identity(
-    tx: &mut Transaction<'_, Postgres>,
-    org: &str,
-    authorizer: &dyn crate::agent_core::NativeAgentAuthorizer,
-) -> Result<(), StoreError> {
-    match authorizer.revalidate(tx, org).await? {
-        crate::agent_core::NativeAgentAccess::Authorized => Ok(()),
-        crate::agent_core::NativeAgentAccess::Unauthorized => {
-            Err(StoreError::PublicIdentityUnauthorized)
-        }
-        crate::agent_core::NativeAgentAccess::Forbidden => Err(StoreError::PublicIdentityForbidden),
-    }
 }
 
 async fn create_row(

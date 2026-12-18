@@ -81,6 +81,55 @@ pub use project_creations::{
     ProjectCreateProvisioner,
 };
 
+/// Shared JavaScript input semantics. Individual schemas choose which fields
+/// to trim, whether null is allowed, and how to order their errors.
+/// ECMAScript trims BOM but keeps U+0085, including in persisted Library paths.
+fn js_trim(value: &str) -> &str {
+    value.trim_matches(|c| {
+        matches!(c,
+            '\u{0009}'..='\u{000d}' | '\u{0020}' | '\u{00a0}' | '\u{1680}' |
+            '\u{2000}'..='\u{200a}' | '\u{2028}' | '\u{2029}' | '\u{202f}' |
+            '\u{205f}' | '\u{3000}' | '\u{feff}'
+        )
+    })
+}
+
+fn is_legacy_uuid(value: &str) -> bool {
+    let bytes = value.as_bytes();
+    bytes.len() == 36
+        && [8, 13, 18, 23].iter().all(|index| bytes[*index] == b'-')
+        && matches!(bytes[14], b'1'..=b'5')
+        && matches!(bytes[19].to_ascii_lowercase(), b'8' | b'9' | b'a' | b'b')
+        && bytes
+            .iter()
+            .enumerate()
+            .all(|(index, byte)| [8, 13, 18, 23].contains(&index) || byte.is_ascii_hexdigit())
+}
+
+fn invalid_type(expected: &str, value: Option<&Value>, path: Value) -> Value {
+    let received = match value {
+        None => "undefined",
+        Some(Value::Null) => "null",
+        Some(Value::Bool(_)) => "boolean",
+        Some(Value::Number(_)) => "number",
+        Some(Value::String(_)) => "string",
+        Some(Value::Array(_)) => "array",
+        Some(Value::Object(_)) => "object",
+    };
+    let message = if value.is_none() {
+        "Required".to_owned()
+    } else {
+        format!("Expected {expected}, received {received}")
+    };
+    serde_json::json!({
+        "code":"invalid_type",
+        "expected":expected,
+        "received":received,
+        "path":path,
+        "message":message,
+    })
+}
+
 const COMMAND_KIND_BRANDING: &str = "organization_branding";
 const COMMAND_KIND_PROJECT_GOAL_LINK: &str = "project_goal_link";
 const COMMAND_KIND_PROJECT_GOAL_SET: &str = "project_goal_set_replacement";

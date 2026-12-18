@@ -597,18 +597,7 @@ impl OpenCodeClient {
         if validate_identifier(input_message_id, "msg").is_err() {
             return Err(OpenCodeWaitError::InvalidInputMessageId);
         }
-        let messages = self
-            .get_messages(
-                session_id,
-                MessageListQuery {
-                    directory: None,
-                    workspace: None,
-                    limit: Some(256),
-                    before: None,
-                },
-            )
-            .await
-            .map_err(|error| OpenCodeWaitError::Provider(error.to_string()))?;
+        let messages = self.poll_history(session_id).await?;
         Ok(poll_input_terminal_from_messages(
             &messages,
             session_id,
@@ -617,24 +606,28 @@ impl OpenCodeClient {
         ))
     }
 
+    async fn poll_history(
+        &self,
+        session_id: &str,
+    ) -> Result<Vec<MessageEnvelope>, OpenCodeWaitError> {
+        self.get_messages(
+            session_id,
+            MessageListQuery {
+                limit: Some(256),
+                ..Default::default()
+            },
+        )
+        .await
+        .map_err(|error| OpenCodeWaitError::Provider(error.to_string()))
+    }
+
     async fn poll_completed_assistant_inner(
         &self,
         session_id: &str,
         known_assistant_ids: &[&str],
         expected_input_message_id: Option<&str>,
     ) -> Result<Option<OpenCodeTurnReceipt>, OpenCodeWaitError> {
-        let messages = self
-            .get_messages(
-                session_id,
-                MessageListQuery {
-                    directory: None,
-                    workspace: None,
-                    limit: Some(256),
-                    before: None,
-                },
-            )
-            .await
-            .map_err(|error| OpenCodeWaitError::Provider(error.to_string()))?;
+        let messages = self.poll_history(session_id).await?;
         completed_assistant_from_messages(
             &messages,
             session_id,
@@ -753,6 +746,49 @@ fn message_sort_key(message: &AssistantMessage) -> u64 {
         .unwrap_or_default()
 }
 
+/// Both readers ignore already-known assistants, but only the exact-input
+/// path requires a session and parent match. Preserve last-on-tie ordering.
+fn unseen_assistants<'a>(
+    messages: &'a [MessageEnvelope],
+    session_id: &str,
+    known_assistant_ids: &[&str],
+    input_id: Option<&str>,
+) -> impl Iterator<Item = &'a AssistantMessage> {
+    messages.iter().filter_map(move |message| {
+        let MessageInfo::Assistant(assistant) = &message.info else {
+            return None;
+        };
+        if known_assistant_ids.contains(&assistant.id.as_str())
+            || input_id.is_some_and(|expected| {
+                assistant.session_id.as_deref() != Some(session_id)
+                    || assistant.parent_id.as_deref() != Some(expected)
+            })
+        {
+            return None;
+        }
+        Some(assistant.as_ref())
+    })
+}
+
+fn turn_receipt(
+    messages: &[MessageEnvelope],
+    session_id: &str,
+    input_id: Option<&str>,
+    assistant: &AssistantMessage,
+) -> OpenCodeTurnReceipt {
+    OpenCodeTurnReceipt {
+        session_id: session_id.to_owned(),
+        user_message_id: input_id
+            .map(str::to_owned)
+            .or_else(|| assistant.parent_id.clone())
+            .or_else(|| latest_user_message_id(messages)),
+        assistant_message_id: assistant.id.clone(),
+        final_text: assistant_text(messages, &assistant.id),
+        tokens: assistant.tokens.clone(),
+        cost: assistant.cost,
+    }
+}
+
 fn completed_assistant_from_messages(
     messages: &[MessageEnvelope],
     session_id: &str,
@@ -760,63 +796,35 @@ fn completed_assistant_from_messages(
     expected_input_message_id: Option<&str>,
 ) -> Result<Option<OpenCodeTurnReceipt>, OpenCodeWaitError> {
     let mut first_error = None;
-    let mut latest: Option<(&AssistantMessage, Option<String>)> = None;
-    for message in messages {
-        let MessageInfo::Assistant(assistant) = &message.info else {
-            continue;
-        };
-        if known_assistant_ids
-            .iter()
-            .any(|known| *known == assistant.id)
-            || expected_input_message_id.is_some_and(|expected| {
-                assistant.session_id.as_deref() != Some(session_id)
-                    || assistant.parent_id.as_deref() != Some(expected)
-            })
-        {
-            continue;
-        }
-        if let Some(error) = assistant.error.as_ref() {
+    let latest = unseen_assistants(
+        messages,
+        session_id,
+        known_assistant_ids,
+        expected_input_message_id,
+    )
+    .filter(|assistant| {
+        if let Some(error) = &assistant.error {
             first_error.get_or_insert_with(|| error.to_string());
-            continue;
+            return false;
         }
-        let terminal = assistant
+        assistant
             .time
             .as_ref()
             .and_then(|time| time.completed)
             .is_some()
-            || assistant.finish.is_some();
-        if !terminal {
-            continue;
-        }
-        let user_id = match expected_input_message_id {
-            Some(expected) => Some(expected.to_owned()),
-            None => assistant
-                .parent_id
-                .clone()
-                .or_else(|| latest_user_message_id(messages)),
-        };
-        if latest
-            .as_ref()
-            .is_none_or(|(current, _)| message_sort_key(assistant) >= message_sort_key(current))
-        {
-            latest = Some((assistant.as_ref(), user_id));
-        }
+            || assistant.finish.is_some()
+    })
+    .max_by_key(|message| message_sort_key(message));
+    match (latest, first_error) {
+        (Some(assistant), _) => Ok(Some(turn_receipt(
+            messages,
+            session_id,
+            expected_input_message_id,
+            assistant,
+        ))),
+        (None, Some(error)) => Err(OpenCodeWaitError::Provider(error)),
+        (None, None) => Ok(None),
     }
-    if let Some((assistant, user_message_id)) = latest {
-        let assistant_message_id = assistant.id.clone();
-        return Ok(Some(OpenCodeTurnReceipt {
-            session_id: session_id.to_owned(),
-            user_message_id,
-            assistant_message_id: assistant_message_id.clone(),
-            final_text: assistant_text(messages, &assistant_message_id),
-            tokens: assistant.tokens.clone(),
-            cost: assistant.cost,
-        }));
-    }
-    if let Some(error) = first_error {
-        return Err(OpenCodeWaitError::Provider(error));
-    }
-    Ok(None)
 }
 
 fn poll_input_terminal_from_messages(
@@ -825,64 +833,44 @@ fn poll_input_terminal_from_messages(
     known_assistant_ids: &[&str],
     input_message_id: &str,
 ) -> OpenCodeInputProgress {
-    let mut latest: Option<(&AssistantMessage, bool)> = None;
-    for message in messages {
-        let MessageInfo::Assistant(assistant) = &message.info else {
-            continue;
-        };
-        if known_assistant_ids
-            .iter()
-            .any(|known| *known == assistant.id)
-            || assistant.session_id.as_deref() != Some(session_id)
-            || assistant.parent_id.as_deref() != Some(input_message_id)
-            || validate_identifier(&assistant.id, "msg").is_err()
-        {
-            continue;
-        }
-        let is_error = assistant.error.is_some();
-        // OpenCode stores one assistant message per model step. The native
-        // session loop treats `tool-calls` and `unknown` as nonterminal; keep
-        // that distinction when resolving this exact input's final outcome.
-        let terminal = assistant
-            .time
-            .as_ref()
-            .and_then(|time| time.completed)
-            .is_some()
+    // One assistant message per model step. OpenCode treats tool calls and
+    // unknown finishes as nonterminal, even when a completion time exists.
+    let latest = unseen_assistants(
+        messages,
+        session_id,
+        known_assistant_ids,
+        Some(input_message_id),
+    )
+    .filter(|assistant| {
+        validate_identifier(&assistant.id, "msg").is_ok()
+            && assistant
+                .time
+                .as_ref()
+                .and_then(|time| time.completed)
+                .is_some()
             && assistant
                 .finish
                 .as_deref()
-                .is_some_and(|finish| !matches!(finish, "tool-calls" | "unknown"));
-        if !terminal {
-            continue;
-        }
-        if latest
-            .as_ref()
-            .is_none_or(|(current, _)| message_sort_key(assistant) >= message_sort_key(current))
-        {
-            latest = Some((assistant.as_ref(), is_error));
-        }
-    }
-    match latest {
-        Some((assistant, true)) => OpenCodeInputProgress::Terminal(OpenCodeInputTerminal::Failed(
-            OpenCodeProviderErrorTerminal {
-                session_id: session_id.to_owned(),
-                user_message_id: input_message_id.to_owned(),
-                assistant_message_id: assistant.id.clone(),
-            },
-        )),
-        Some((assistant, false)) => {
-            let assistant_message_id = assistant.id.clone();
-            OpenCodeInputProgress::Terminal(OpenCodeInputTerminal::Completed(OpenCodeTurnReceipt {
-                session_id: session_id.to_owned(),
-                user_message_id: Some(input_message_id.to_owned()),
-                assistant_message_id: assistant_message_id.clone(),
-                final_text: assistant_text(messages, &assistant_message_id),
-                tokens: assistant.tokens.clone(),
-                cost: assistant.cost,
-            }))
-        }
-        None => OpenCodeInputProgress::Pending,
-    }
+                .is_some_and(|finish| !matches!(finish, "tool-calls" | "unknown"))
+    })
+    .max_by_key(|message| message_sort_key(message));
+    let Some(assistant) = latest else {
+        return OpenCodeInputProgress::Pending;
+    };
+    OpenCodeInputProgress::Terminal(if assistant.error.is_some() {
+        OpenCodeInputTerminal::Failed(OpenCodeProviderErrorTerminal {
+            session_id: session_id.to_owned(),
+            user_message_id: input_message_id.to_owned(),
+            assistant_message_id: assistant.id.clone(),
+        })
+    } else {
+        OpenCodeInputTerminal::Completed(turn_receipt(
+            messages,
+            session_id,
+            Some(input_message_id),
+            assistant,
+        ))
+    })
 }
 
 fn latest_user_message_id(messages: &[MessageEnvelope]) -> Option<String> {
@@ -1087,64 +1075,52 @@ pub enum MessageInfo {
     Assistant(Box<AssistantMessage>),
 }
 
-#[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq)]
-#[serde(rename_all = "camelCase")]
-pub struct UserMessage {
-    pub id: String,
-    #[serde(default)]
-    #[serde(rename = "sessionID")]
-    pub session_id: Option<String>,
-    #[serde(default)]
-    pub time: Option<MessageTime>,
-    #[serde(default)]
-    pub agent: Option<String>,
-    #[serde(default)]
-    pub model: Option<ModelSelection>,
-    #[serde(default)]
-    pub system: Option<String>,
-    #[serde(default)]
-    pub tools: BTreeMap<String, bool>,
+// Messages and parts require an ID, accept the optional OpenCode session
+// locator and default each remaining field independently.
+macro_rules! message_struct {
+    ($name:ident { $( $(#[$attr:meta])* $field:ident : $ty:ty),* $(,)? }) => {
+        #[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq)]
+        #[serde(rename_all = "camelCase")]
+        pub struct $name {
+            pub id: String,
+            #[serde(default, rename = "sessionID")]
+            pub session_id: Option<String>,
+            $(
+                $(#[$attr])*
+                #[serde(default)]
+                pub $field: $ty,
+            )*
+        }
+    };
 }
 
-#[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq)]
-#[serde(rename_all = "camelCase")]
-pub struct AssistantMessage {
-    pub id: String,
-    #[serde(default)]
-    #[serde(rename = "sessionID")]
-    pub session_id: Option<String>,
-    #[serde(default)]
-    pub time: Option<AssistantTime>,
-    #[serde(default)]
+message_struct!(UserMessage {
+    time: Option<MessageTime>,
+    agent: Option<String>,
+    model: Option<ModelSelection>,
+    system: Option<String>,
+    tools: BTreeMap<String, bool>,
+});
+
+message_struct!(AssistantMessage {
+    time: Option<AssistantTime>,
     #[serde(rename = "parentID")]
-    pub parent_id: Option<String>,
-    #[serde(default)]
+    parent_id: Option<String>,
     #[serde(rename = "modelID")]
-    pub model_id: Option<String>,
-    #[serde(default)]
+    model_id: Option<String>,
     #[serde(rename = "providerID")]
-    pub provider_id: Option<String>,
-    #[serde(default)]
-    pub mode: Option<String>,
-    #[serde(default)]
-    pub agent: Option<String>,
-    #[serde(default)]
-    pub path: Option<MessagePath>,
-    #[serde(default)]
-    pub summary: Option<bool>,
-    #[serde(default)]
-    pub cost: Option<f64>,
-    #[serde(default)]
-    pub tokens: Option<TokenUsage>,
-    #[serde(default)]
-    pub structured: Option<Value>,
-    #[serde(default)]
-    pub variant: Option<String>,
-    #[serde(default)]
-    pub finish: Option<String>,
-    #[serde(default)]
-    pub error: Option<Value>,
-}
+    provider_id: Option<String>,
+    mode: Option<String>,
+    agent: Option<String>,
+    path: Option<MessagePath>,
+    summary: Option<bool>,
+    cost: Option<f64>,
+    tokens: Option<TokenUsage>,
+    structured: Option<Value>,
+    variant: Option<String>,
+    finish: Option<String>,
+    error: Option<Value>,
+});
 
 #[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
@@ -1182,40 +1158,13 @@ pub struct MessageEnvelope {
     pub parts: Vec<Part>,
 }
 
-#[derive(Clone, Debug, PartialEq)]
-pub enum Part {
-    Text(TextPart),
-    Subtask(SubtaskPart),
-    Reasoning(ReasoningPart),
-    File(FilePart),
-    Tool(ToolPart),
-    StepStart(StepStartPart),
-    StepFinish(StepFinishPart),
-    Snapshot(SnapshotPart),
-    Patch(PatchPart),
-    Agent(AgentPart),
-    Retry(RetryPart),
-    Compaction(CompactionPart),
-    Unknown {
-        kind: String,
-        raw: Map<String, Value>,
-    },
-}
-
 macro_rules! part_struct {
-    ($name:ident { $( $(#[$attr:meta])* $field:ident : $ty:ty),* $(,)? }) => {
-        #[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq)]
-        #[serde(rename_all = "camelCase")]
-        pub struct $name {
-            pub id: String,
-            #[serde(default)]
-        #[serde(rename = "sessionID")]
-            pub session_id: Option<String>,
-            #[serde(default)]
-        #[serde(rename = "messageID")]
-            pub message_id: Option<String>,
-            $($(#[$attr])* #[serde(default)] pub $field: $ty,)*
-        }
+    ($name:ident { $($fields:tt)* }) => {
+        message_struct!($name {
+            #[serde(rename = "messageID")]
+            message_id: Option<String>,
+            $($fields)*
+        });
     };
 }
 
@@ -1251,80 +1200,63 @@ pub struct PartTime {
     pub end: Option<u64>,
 }
 
-impl<'de> Deserialize<'de> for Part {
-    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
-    where
-        D: serde::Deserializer<'de>,
-    {
-        let raw = Value::deserialize(deserializer)?;
-        let kind = raw
-            .get("type")
-            .and_then(Value::as_str)
-            .ok_or_else(|| serde::de::Error::custom("OpenCode part missing type"))?;
-        macro_rules! known {
-            ($variant:ident, $ty:ty) => {
-                serde_json::from_value::<$ty>(raw.clone())
-                    .map(Part::$variant)
-                    .map_err(serde::de::Error::custom)
-            };
+// Keep known tags in one place for parsing, public variants and encoding.
+// Unrecognized tags retain the original object, including its type field.
+macro_rules! part_kinds {
+    ($($tag:literal => $variant:ident($payload:ty)),+ $(,)?) => {
+        #[derive(Clone, Debug, PartialEq)]
+        pub enum Part {
+            $($variant($payload),)+
+            Unknown { kind: String, raw: Map<String, Value> },
         }
-        match kind {
-            "text" => known!(Text, TextPart),
-            "subtask" => known!(Subtask, SubtaskPart),
-            "reasoning" => known!(Reasoning, ReasoningPart),
-            "file" => known!(File, FilePart),
-            "tool" => known!(Tool, ToolPart),
-            "step-start" => known!(StepStart, StepStartPart),
-            "step-finish" => known!(StepFinish, StepFinishPart),
-            "snapshot" => known!(Snapshot, SnapshotPart),
-            "patch" => known!(Patch, PatchPart),
-            "agent" => known!(Agent, AgentPart),
-            "retry" => known!(Retry, RetryPart),
-            "compaction" => known!(Compaction, CompactionPart),
-            other => {
-                let raw = raw
-                    .as_object()
-                    .cloned()
-                    .ok_or_else(|| serde::de::Error::custom("OpenCode part must be an object"))?;
-                Ok(Part::Unknown {
-                    kind: other.to_owned(),
-                    raw,
-                })
+
+        impl<'de> Deserialize<'de> for Part {
+            fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+                let raw = Value::deserialize(deserializer)?;
+                let kind = raw.get("type").and_then(Value::as_str)
+                    .ok_or_else(|| serde::de::Error::custom("OpenCode part missing type"))?;
+                match kind {
+                    $($tag => serde_json::from_value(raw).map(Self::$variant).map_err(serde::de::Error::custom),)+
+                    other => {
+                        let kind = other.to_owned();
+                        let Value::Object(raw) = raw else {
+                            return Err(serde::de::Error::custom("OpenCode part must be an object"));
+                        };
+                        Ok(Self::Unknown {kind, raw})
+                    }
+                }
             }
         }
-    }
+
+        impl Serialize for Part {
+            fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+                let (kind, value) = match self {
+                    $(Self::$variant(value) => ($tag, serde_json::to_value(value)),)+
+                    Self::Unknown { raw, .. } => return raw.serialize(serializer),
+                };
+                let Value::Object(mut object) = value.map_err(serde::ser::Error::custom)? else {
+                    return Err(serde::ser::Error::custom("OpenCode part is not an object"));
+                };
+                object.insert("type".to_owned(), Value::String(kind.to_owned()));
+                object.serialize(serializer)
+            }
+        }
+    };
 }
 
-impl Serialize for Part {
-    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
-    where
-        S: serde::Serializer,
-    {
-        let (kind, value) = match self {
-            Self::Text(value) => ("text", serde_json::to_value(value)),
-            Self::Subtask(value) => ("subtask", serde_json::to_value(value)),
-            Self::Reasoning(value) => ("reasoning", serde_json::to_value(value)),
-            Self::File(value) => ("file", serde_json::to_value(value)),
-            Self::Tool(value) => ("tool", serde_json::to_value(value)),
-            Self::StepStart(value) => ("step-start", serde_json::to_value(value)),
-            Self::StepFinish(value) => ("step-finish", serde_json::to_value(value)),
-            Self::Snapshot(value) => ("snapshot", serde_json::to_value(value)),
-            Self::Patch(value) => ("patch", serde_json::to_value(value)),
-            Self::Agent(value) => ("agent", serde_json::to_value(value)),
-            Self::Retry(value) => ("retry", serde_json::to_value(value)),
-            Self::Compaction(value) => ("compaction", serde_json::to_value(value)),
-            Self::Unknown { raw, .. } => ("", Ok(Value::Object(raw.clone()))),
-        };
-        let mut object = value
-            .map_err(serde::ser::Error::custom)?
-            .as_object()
-            .cloned()
-            .ok_or_else(|| serde::ser::Error::custom("OpenCode part is not an object"))?;
-        if !kind.is_empty() {
-            object.insert("type".to_owned(), Value::String(kind.to_owned()));
-        }
-        object.serialize(serializer)
-    }
+part_kinds! {
+    "text" => Text(TextPart),
+    "subtask" => Subtask(SubtaskPart),
+    "reasoning" => Reasoning(ReasoningPart),
+    "file" => File(FilePart),
+    "tool" => Tool(ToolPart),
+    "step-start" => StepStart(StepStartPart),
+    "step-finish" => StepFinish(StepFinishPart),
+    "snapshot" => Snapshot(SnapshotPart),
+    "patch" => Patch(PatchPart),
+    "agent" => Agent(AgentPart),
+    "retry" => Retry(RetryPart),
+    "compaction" => Compaction(CompactionPart),
 }
 
 #[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq)]
@@ -1334,54 +1266,58 @@ pub struct CreateSessionRequest {
     pub body: CreateSessionBody,
 }
 
-#[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq)]
-#[serde(rename_all = "camelCase")]
-pub struct SessionCreateQuery {
-    #[serde(skip)]
-    pub directory: Option<String>,
-    #[serde(skip)]
-    pub workspace: Option<String>,
+// These fields belong exclusively in the URL. Preserve each public type,
+// its ownership and the declared parameter order. Empty queries add no '?'.
+macro_rules! url_query {
+    ($name:ident $(<$life:lifetime>)? { $($field:ident : $ty:ty),+ $(,)? }) => {
+        #[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq)]
+        #[serde(rename_all = "camelCase")]
+        pub struct $name $(<$life>)? {
+            $(
+                #[serde(skip)]
+                pub $field: Option<$ty>,
+            )+
+        }
+
+        impl $(<$life>)? $name $(<$life>)? {
+            fn append_to(&self, url: &mut Url) {
+                if $(self.$field.is_none())&&+ {
+                    return;
+                }
+                let mut query = url.query_pairs_mut();
+                $(
+                    if let Some(value) = &self.$field {
+                        query.append_pair(stringify!($field), url_query!(@value $field value));
+                    }
+                )+
+            }
+        }
+    };
+    (@value limit $value:ident) => { &$value.to_string() };
+    (@value $field:ident $value:ident) => { $value };
 }
 
-impl SessionCreateQuery {
-    fn append_to(&self, url: &mut Url) {
-        if self.directory.is_none() && self.workspace.is_none() {
-            return;
-        }
-        let mut query = url.query_pairs_mut();
-        if let Some(value) = self.directory.as_deref() {
-            query.append_pair("directory", value);
-        }
-        if let Some(value) = self.workspace.as_deref() {
-            query.append_pair("workspace", value);
-        }
-        drop(query);
-    }
-}
-
-#[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq)]
-#[serde(rename_all = "camelCase")]
-pub struct EventQuery<'a> {
-    #[serde(skip)]
-    pub directory: Option<&'a str>,
-    #[serde(skip)]
-    pub workspace: Option<&'a str>,
-}
-
-impl EventQuery<'_> {
-    fn append_to(&self, url: &mut Url) {
-        if self.directory.is_none() && self.workspace.is_none() {
-            return;
-        }
-        let mut query = url.query_pairs_mut();
-        if let Some(value) = self.directory {
-            query.append_pair("directory", value);
-        }
-        if let Some(value) = self.workspace {
-            query.append_pair("workspace", value);
-        }
-    }
-}
+url_query!(SessionCreateQuery {
+    directory: String,
+    workspace: String
+});
+url_query!(PromptQuery {
+    directory: String,
+    workspace: String
+});
+url_query!(EventQuery<'a> { directory: &'a str, workspace: &'a str });
+url_query!(SessionListQuery<'a> {
+    directory: &'a str,
+    workspace: &'a str,
+    limit: u64,
+    before: &'a str,
+});
+url_query!(MessageListQuery<'a> {
+    directory: &'a str,
+    workspace: &'a str,
+    limit: u64,
+    before: &'a str,
+});
 
 #[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
@@ -1430,98 +1366,11 @@ pub struct CreateSessionBody {
 
 #[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
-pub struct SessionListQuery<'a> {
-    #[serde(skip)]
-    pub directory: Option<&'a str>,
-    #[serde(skip)]
-    pub workspace: Option<&'a str>,
-    #[serde(skip)]
-    pub limit: Option<u64>,
-    #[serde(skip)]
-    pub before: Option<&'a str>,
-}
-
-impl SessionListQuery<'_> {
-    fn append_to(&self, url: &mut Url) {
-        if self.directory.is_none()
-            && self.workspace.is_none()
-            && self.limit.is_none()
-            && self.before.is_none()
-        {
-            return;
-        }
-        let mut query = url.query_pairs_mut();
-        if let Some(value) = self.directory {
-            query.append_pair("directory", value);
-        }
-        if let Some(value) = self.workspace {
-            query.append_pair("workspace", value);
-        }
-        if let Some(value) = self.limit {
-            query.append_pair("limit", &value.to_string());
-        }
-        if let Some(value) = self.before {
-            query.append_pair("before", value);
-        }
-    }
-}
-
-#[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq)]
-#[serde(rename_all = "camelCase")]
-pub struct MessageListQuery<'a> {
-    #[serde(skip)]
-    pub directory: Option<&'a str>,
-    #[serde(skip)]
-    pub workspace: Option<&'a str>,
-    #[serde(skip)]
-    pub limit: Option<u64>,
-    #[serde(skip)]
-    pub before: Option<&'a str>,
-}
-
-impl MessageListQuery<'_> {
-    fn append_to(&self, url: &mut Url) {
-        let query = SessionListQuery {
-            directory: self.directory,
-            workspace: self.workspace,
-            limit: self.limit,
-            before: self.before,
-        };
-        query.append_to(url);
-    }
-}
-
-#[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq)]
-#[serde(rename_all = "camelCase")]
 pub struct PromptRequest {
     #[serde(skip)]
     pub query: PromptQuery,
     #[serde(flatten)]
     pub prompt: Prompt,
-}
-
-#[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq)]
-#[serde(rename_all = "camelCase")]
-pub struct PromptQuery {
-    #[serde(skip)]
-    pub directory: Option<String>,
-    #[serde(skip)]
-    pub workspace: Option<String>,
-}
-
-impl PromptQuery {
-    fn append_to(&self, url: &mut Url) {
-        if self.directory.is_none() && self.workspace.is_none() {
-            return;
-        }
-        let mut query = url.query_pairs_mut();
-        if let Some(value) = self.directory.as_deref() {
-            query.append_pair("directory", value);
-        }
-        if let Some(value) = self.workspace.as_deref() {
-            query.append_pair("workspace", value);
-        }
-    }
 }
 
 #[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq)]

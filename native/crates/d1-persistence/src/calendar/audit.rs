@@ -13,11 +13,11 @@ pub(super) async fn audit(
     crate::activity::write_activity(
         tx,
         org,
-        &crate::activity::ActivityActor {
-            actor_type: audit.actor_type,
-            actor_id: audit.actor_id.clone(),
-            run_id: audit.run_id.clone(),
-        },
+        &crate::activity::ActivityActor::new(
+            audit.actor_type,
+            &audit.actor_id,
+            audit.run_id.as_deref(),
+        ),
         action,
         entity_type,
         entity_id,

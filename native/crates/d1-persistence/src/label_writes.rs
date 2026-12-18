@@ -1,5 +1,5 @@
 //! Label CRUD and its transactional activity/outbox receipts.
-use crate::activity::{ActivityActor, ActivityOptions, ActivityWrite, write_activity_options};
+use crate::activity::ActivityActor;
 use crate::agent_core::{NativeAgentAccess, NativeAgentAuthorizer};
 use serde_json::{Value, json};
 use sqlx::PgPool;
@@ -35,30 +35,11 @@ struct Input {
     name: Option<String>,
     color: Option<String>,
 }
-fn kind(value: Option<&Value>) -> &'static str {
-    match value {
-        None => "undefined",
-        Some(Value::Null) => "null",
-        Some(Value::Bool(_)) => "boolean",
-        Some(Value::Number(_)) => "number",
-        Some(Value::String(_)) => "string",
-        Some(Value::Array(_)) => "array",
-        Some(Value::Object(_)) => "object",
-    }
-}
-fn type_issue(value: Option<&Value>, expected: &str, path: Value) -> Value {
-    let received = kind(value);
-    json!({"code":"invalid_type","expected":expected,"received":received,"path":path,
-        "message":if received=="undefined" {"Required".to_owned()}else{format!("Expected {expected}, received {received}")}})
-}
-fn trim(value: &str) -> &str {
-    value.trim_matches(|c| matches!(c,'\u{0009}'..='\u{000d}'|'\u{0020}'|'\u{00a0}'|'\u{1680}'|'\u{2000}'..='\u{200a}'|'\u{2028}'|'\u{2029}'|'\u{202f}'|'\u{205f}'|'\u{3000}'|'\u{feff}'))
-}
 fn validate(body: Option<&Value>, partial: bool) -> Result<Input, Error> {
     let Some(value) = body.and_then(Value::as_object) else {
-        return Err(Error::Validation(vec![type_issue(
-            body,
+        return Err(Error::Validation(vec![crate::invalid_type(
             "object",
+            body,
             json!([]),
         )]));
     };
@@ -71,11 +52,11 @@ fn validate(body: Option<&Value>, partial: bool) -> Result<Input, Error> {
             continue;
         }
         let Some(raw) = raw.and_then(Value::as_str) else {
-            issues.push(type_issue(raw, "string", json!([key])));
+            issues.push(crate::invalid_type("string", raw, json!([key])));
             continue;
         };
         if key == "name" {
-            let value = trim(raw).to_owned();
+            let value = crate::js_trim(raw).to_owned();
             let length = value.encode_utf16().count();
             if length < 1 {
                 issues.push(json!({"code":"too_small","minimum":1,"type":"string","inclusive":true,"exact":false,"message":"String must contain at least 1 character(s)","path":[key]}));
@@ -219,28 +200,19 @@ pub async fn execute(pool: &PgPool, write: Write<'_>) -> Result<(u16, Value), Er
         Operation::Update => "label.updated",
         Operation::Delete => "label.deleted",
     };
-    let actor = ActivityActor {
-        actor_type: audit.actor_type,
-        actor_id: audit.actor_id.clone(),
-        run_id: audit.run_id.clone(),
-    };
-    write_activity_options(
-        &mut tx,
-        ActivityWrite {
-            org: org_id,
-            audit: &actor,
+    let actor = ActivityActor::new(audit.actor_type, &audit.actor_id, audit.run_id.as_deref());
+    actor
+        .event(
+            org_id,
             action,
-            entity_type: "label",
-            entity_id: &id,
-            details: Some(&json!({"name":value["name"],"color":value["color"]})),
-            options: ActivityOptions {
-                agent_id: (audit.actor_type == "agent").then_some(audit.actor_id.as_str()),
-                bind_run: true,
-                effects: None,
-            },
-        },
-    )
-    .await?;
+            "label",
+            &id,
+            Some(&json!({"name":value["name"],"color":value["color"]})),
+        )
+        .with_agent(actor.agent_id())
+        .bind_run()
+        .write(&mut tx)
+        .await?;
     tx.commit().await?;
     Ok((
         if operation == Operation::Create {

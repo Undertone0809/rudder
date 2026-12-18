@@ -3,8 +3,8 @@
 
 use crate::{
     StoreError,
-    activity::{ActivityActor, ActivityOptions, ActivityWrite, write_activity_options},
-    agent_core::{NativeAgentAccess, NativeAgentAuthorizer},
+    activity::ActivityActor,
+    agent_core::NativeAgentAuthorizer,
     goal_runs,
     goal_writes::lock_organization,
     issue_checkout::{
@@ -217,13 +217,10 @@ pub async fn apply_issue_core_write(
     let mut tx = pool.begin().await?;
     let result = async {
         lock_organization(&mut tx, &org).await?;
-        match authorizer.revalidate(&mut tx, &org).await? {
-            NativeAgentAccess::Authorized => {}
-            NativeAgentAccess::Unauthorized => return Err(http(401, "Unauthorized")),
-            NativeAgentAccess::Forbidden => {
-                return Err(http(403, "User does not have access to this organization"));
-            }
-        }
+        authorizer
+            .revalidate(&mut tx, &org)
+            .await?
+            .require_org_access(http)?;
         if matches!(
             operation,
             IssueCoreWriteOperation::Create | IssueCoreWriteOperation::Update
@@ -469,12 +466,8 @@ async fn create_issue(tx: &mut Tx<'_>, context: IssueCreateContext<'_>) -> Resul
     };
     let billing_code = optional_text(input, "billingCode")?;
     let label_ids = optional_uuid_array(input, "labelIds")?;
-    let execution_workspace_id = alias_uuid(input, "runWorkspaceId", "executionWorkspaceId")?;
-    let execution_workspace_preference = alias_text(
-        input,
-        "runWorkspacePreference",
-        "executionWorkspacePreference",
-    )?;
+    let execution_workspace_id = workspace_id(input)?.flatten();
+    let execution_workspace_preference = workspace_preference(input)?.flatten();
     if let Some(preference) = execution_workspace_preference.as_deref() {
         validate_choice(
             preference,
@@ -489,8 +482,7 @@ async fn create_issue(tx: &mut Tx<'_>, context: IssueCreateContext<'_>) -> Resul
             "Invalid run workspace preference",
         )?;
     }
-    let execution_workspace_settings =
-        alias_json(input, "runWorkspaceSettings", "executionWorkspaceSettings")?;
+    let execution_workspace_settings = workspace_settings(input)?.flatten();
     let runtime_overrides = json_field(input, "assigneeAgentRuntimeOverrides")?;
 
     let (origin_kind, origin_id, origin_run_id) = if let Some(request_id) =
@@ -779,28 +771,19 @@ async fn create_issue(tx: &mut Tx<'_>, context: IssueCreateContext<'_>) -> Resul
         crate::issue_checkout::IssueCheckoutError::Json(error) => IssueCoreWriteError::Json(error),
         crate::issue_checkout::IssueCheckoutError::Http(_, message, _) => http(422, &message),
     })?;
-    let audit = ActivityActor {
-        actor_type: activity_actor_type(actor_kind),
-        actor_id: actor_id.to_owned(),
-        run_id: run_id.map(ToOwned::to_owned),
-    };
-    write_activity_options(
-        tx,
-        ActivityWrite {
+    let audit = ActivityActor::issue_actor(actor_kind, actor_id, run_id);
+    audit
+        .event(
             org,
-            audit: &audit,
-            action: "issue.created",
-            entity_type: "issue",
-            entity_id: &id,
-            details: Some(&json!({"title":title,"identifier":identifier})),
-            options: ActivityOptions {
-                agent_id: actor_agent_id,
-                effects: None,
-                bind_run: true,
-            },
-        },
-    )
-    .await?;
+            "issue.created",
+            "issue",
+            &id,
+            Some(&json!({"title":title,"identifier":identifier})),
+        )
+        .with_agent(actor_agent_id)
+        .bind_run()
+        .write(tx)
+        .await?;
     crate::issue_lifecycle_analytics::record_issue_created(tx, org, &issue).await?;
     let mut wakeups = Vec::new();
     if let Some(agent_id) = issue["assigneeAgentId"].as_str()
@@ -874,7 +857,7 @@ async fn stage_issue_description_assets(
         let Some(raw_id) = captures.get(1).map(|value| value.as_str().trim()) else {
             continue;
         };
-        if is_uuid_like(raw_id) {
+        if crate::is_legacy_uuid(raw_id) {
             let id = raw_id.to_ascii_lowercase();
             if unique_ids.insert(id.clone()) {
                 source_asset_ids.push(id);
@@ -1019,18 +1002,6 @@ async fn stage_issue_description_assets(
         description: Some(rewritten.into_owned()),
         attachments,
     })
-}
-
-fn is_uuid_like(value: &str) -> bool {
-    let bytes = value.as_bytes();
-    bytes.len() == 36
-        && [8, 13, 18, 23].iter().all(|index| bytes[*index] == b'-')
-        && matches!(bytes[14], b'1'..=b'5')
-        && matches!(bytes[19].to_ascii_lowercase(), b'8' | b'9' | b'a' | b'b')
-        && bytes
-            .iter()
-            .enumerate()
-            .all(|(index, byte)| [8, 13, 18, 23].contains(&index) || byte.is_ascii_hexdigit())
 }
 
 fn issue_description_object_key(
@@ -1381,15 +1352,9 @@ async fn update_issue(
         "Parent issue ID",
     )
     .await?;
-    let mut execution_workspace_id =
-        alias_field_uuid(input, "runWorkspaceId", "executionWorkspaceId")?;
-    let execution_workspace_preference = alias_field_text(
-        input,
-        "runWorkspacePreference",
-        "executionWorkspacePreference",
-    )?;
-    let execution_workspace_settings =
-        alias_field_json(input, "runWorkspaceSettings", "executionWorkspaceSettings")?;
+    let mut execution_workspace_id = workspace_id(input)?;
+    let execution_workspace_preference = workspace_preference(input)?;
+    let execution_workspace_settings = workspace_settings(input)?;
     let label_ids = if input.get("labelIds").is_some() {
         Some(optional_uuid_array(input, "labelIds")?)
     } else {
@@ -1827,29 +1792,14 @@ async fn update_issue(
         .get("_previous")
         .and_then(Value::as_object)
         .is_some_and(|previous| !previous.is_empty());
-    let audit = ActivityActor {
-        actor_type: activity_actor_type(actor_kind),
-        actor_id: actor_id.to_owned(),
-        run_id: run_id.map(ToOwned::to_owned),
-    };
+    let audit = ActivityActor::issue_actor(actor_kind, actor_id, run_id);
     if has_material_changes || has_field_changes || reopened || reviewed_completion_normalized {
-        write_activity_options(
-            tx,
-            ActivityWrite {
-                org,
-                audit: &audit,
-                action: "issue.updated",
-                entity_type: "issue",
-                entity_id: id,
-                details: Some(&details),
-                options: ActivityOptions {
-                    agent_id: actor_agent_id,
-                    effects: None,
-                    bind_run: true,
-                },
-            },
-        )
-        .await?;
+        audit
+            .event(org, "issue.updated", "issue", id, Some(&details))
+            .with_agent(actor_agent_id)
+            .bind_run()
+            .write(tx)
+            .await?;
     }
     if let (Some(body), Some(comment)) = (comment_body.as_deref(), comment.as_ref()) {
         let mut comment_details = json!({
@@ -1871,23 +1821,18 @@ async fn update_issue(
                 comment_details[key] = value.clone();
             }
         }
-        write_activity_options(
-            tx,
-            ActivityWrite {
+        audit
+            .event(
                 org,
-                audit: &audit,
-                action: "issue.comment_added",
-                entity_type: "issue",
-                entity_id: id,
-                details: Some(&comment_details),
-                options: ActivityOptions {
-                    agent_id: actor_agent_id,
-                    effects: None,
-                    bind_run: true,
-                },
-            },
-        )
-        .await?;
+                "issue.comment_added",
+                "issue",
+                id,
+                Some(&comment_details),
+            )
+            .with_agent(actor_agent_id)
+            .bind_run()
+            .write(tx)
+            .await?;
     }
     let review_activity_id = if let Some(decision) = review_decision {
         let review_details = json!({
@@ -1898,23 +1843,18 @@ async fn update_issue(
             "commentId": comment.as_ref().map(|value| value["id"].clone()).unwrap_or(Value::Null),
         });
         Some(
-            write_activity_options(
-                tx,
-                ActivityWrite {
+            audit
+                .event(
                     org,
-                    audit: &audit,
-                    action: "issue.review_decision_recorded",
-                    entity_type: "issue",
-                    entity_id: id,
-                    details: Some(&review_details),
-                    options: ActivityOptions {
-                        agent_id: actor_agent_id,
-                        effects: None,
-                        bind_run: true,
-                    },
-                },
-            )
-            .await?,
+                    "issue.review_decision_recorded",
+                    "issue",
+                    id,
+                    Some(&review_details),
+                )
+                .with_agent(actor_agent_id)
+                .bind_run()
+                .write(tx)
+                .await?,
         )
     } else {
         None
@@ -2255,29 +2195,19 @@ async fn claim_issue_block(
             "previousBlockerFingerprint":previous_fingerprint,
             "blockerFingerprint":fingerprint
         });
-        let audit = ActivityActor {
-            actor_type: "agent",
-            actor_id: agent_id.to_owned(),
-            run_id: Some(run_id.to_owned()),
-        };
-        crate::activity::write_activity_idempotent(
-            tx,
-            ActivityWrite {
+        let audit = ActivityActor::new("agent", agent_id, Some(run_id));
+        audit
+            .event(
                 org,
-                audit: &audit,
-                action: "request.superseded",
-                entity_type: "request",
-                entity_id: &superseded_id,
-                details: Some(&details),
-                options: ActivityOptions {
-                    agent_id: Some(agent_id),
-                    effects: None,
-                    bind_run: true,
-                },
-            },
-            &idempotency_key,
-        )
-        .await?;
+                "request.superseded",
+                "request",
+                &superseded_id,
+                Some(&details),
+            )
+            .with_agent(Some(agent_id))
+            .bind_run()
+            .write_once(tx, &idempotency_key)
+            .await?;
         let payload = json!({
             "requestId":superseded_id,
             "issueId":issue_id,
@@ -2434,30 +2364,20 @@ async fn claim_issue_block(
         "statusAfter":status_after,
         "resetReason":reset_reason
     });
-    let audit = ActivityActor {
-        actor_type: "agent",
-        actor_id: agent_id.to_owned(),
-        run_id: Some(run_id.to_owned()),
-    };
+    let audit = ActivityActor::new("agent", agent_id, Some(run_id));
     let idempotency_key = format!("issue-block-audit:{issue_id}:{run_id}");
-    crate::activity::write_activity_idempotent(
-        tx,
-        ActivityWrite {
+    audit
+        .event(
             org,
-            audit: &audit,
-            action: "issue.block_audit_attempted",
-            entity_type: "issue",
-            entity_id: issue_id,
-            details: Some(&details),
-            options: ActivityOptions {
-                agent_id: Some(agent_id),
-                effects: None,
-                bind_run: true,
-            },
-        },
-        &idempotency_key,
-    )
-    .await?;
+            "issue.block_audit_attempted",
+            "issue",
+            issue_id,
+            Some(&details),
+        )
+        .with_agent(Some(agent_id))
+        .bind_run()
+        .write_once(tx, &idempotency_key)
+        .await?;
     let run_event_message =
         format!("Block Audit attempt {attempt}/{BLOCK_AUDIT_REQUIRED_ATTEMPTS}");
     let run_event_payload = json!({
@@ -2655,27 +2575,19 @@ async fn supersede_open_assistance(
     .bind(reason)
     .fetch_all(&mut **tx)
     .await?;
-    let audit = ActivityActor {
-        actor_type: "system",
-        actor_id: "request-lifecycle".to_owned(),
-        run_id: None,
-    };
+    let audit = ActivityActor::new("system", "request-lifecycle", None);
     for (request_id, details) in rows {
         let idempotency_key = format!("request-superseded:{request_id}:{reason}");
-        crate::activity::write_activity_idempotent(
-            tx,
-            ActivityWrite {
+        audit
+            .event(
                 org,
-                audit: &audit,
-                action: "request.superseded",
-                entity_type: "request",
-                entity_id: &request_id,
-                details: Some(&details),
-                options: ActivityOptions::default(),
-            },
-            &idempotency_key,
-        )
-        .await?;
+                "request.superseded",
+                "request",
+                &request_id,
+                Some(&details),
+            )
+            .write_once(tx, &idempotency_key)
+            .await?;
     }
     Ok(())
 }
@@ -2896,28 +2808,13 @@ async fn delete_issue(
             .execute(&mut **tx)
             .await?;
     }
-    let audit = ActivityActor {
-        actor_type: activity_actor_type(actor_kind),
-        actor_id: actor_id.to_owned(),
-        run_id: run_id.map(ToOwned::to_owned),
-    };
-    write_activity_options(
-        tx,
-        ActivityWrite {
-            org,
-            audit: &audit,
-            action: "issue.deleted",
-            entity_type: "issue",
-            entity_id: id,
-            details: None,
-            options: ActivityOptions {
-                agent_id: actor_agent_id,
-                effects: None,
-                bind_run: true,
-            },
-        },
-    )
-    .await?;
+    let audit = ActivityActor::issue_actor(actor_kind, actor_id, run_id);
+    audit
+        .event(org, "issue.deleted", "issue", id, None)
+        .with_agent(actor_agent_id)
+        .bind_run()
+        .write(tx)
+        .await?;
     Ok((issue, asset_object_keys))
 }
 
@@ -3027,24 +2924,11 @@ async fn reorder_issue(tx: &mut Tx<'_>, org: &str, actor_id: &str, input: &Value
         request_issue_run_cancellation(tx, org, &id, &linked_run_ids).await?;
     }
     let details = json!({"identifier":issue["identifier"],"status":issue["status"],"boardOrder":issue["boardOrder"],"previousIssueId":previous,"nextIssueId":next,"position":position,"_previous":{"status":current_status,"boardOrder":current_order}});
-    let audit = ActivityActor {
-        actor_type: "user",
-        actor_id: actor_id.to_owned(),
-        run_id: None,
-    };
-    write_activity_options(
-        tx,
-        ActivityWrite {
-            org,
-            audit: &audit,
-            action: "issue.reordered",
-            entity_type: "issue",
-            entity_id: &id,
-            details: Some(&details),
-            options: ActivityOptions::default(),
-        },
-    )
-    .await?;
+    let audit = ActivityActor::new("user", actor_id, None);
+    audit
+        .event(org, "issue.reordered", "issue", &id, Some(&details))
+        .write(tx)
+        .await?;
     Ok(issue)
 }
 
@@ -3360,14 +3244,6 @@ fn http(status: u16, message: &str) -> IssueCoreWriteError {
     IssueCoreWriteError::Http(status, message.to_owned())
 }
 
-fn activity_actor_type(actor_kind: &str) -> &'static str {
-    match actor_kind {
-        "user" => "user",
-        "agent" => "agent",
-        _ => "system",
-    }
-}
-
 fn canonical_uuid(value: &str) -> std::result::Result<String, IssueCoreWriteError> {
     Uuid::parse_str(value)
         .map(|id| id.to_string())
@@ -3607,69 +3483,81 @@ fn validate_choice(value: &str, choices: &[&str], message: &str) -> Result<()> {
         Err(http(422, message))
     }
 }
-fn alias_uuid(input: &Value, canonical: &str, legacy: &str) -> Result<Option<String>> {
-    let a = optional_uuid(input, canonical)?;
-    let b = optional_uuid(input, legacy)?;
-    if input.get(canonical).is_some() && input.get(legacy).is_some() && a != b {
-        return Err(http(
-            422,
-            &format!("{canonical} conflicts with deprecated {legacy}"),
-        ));
-    }
-    Ok(a.or(b))
-}
-fn alias_text(input: &Value, canonical: &str, legacy: &str) -> Result<Option<String>> {
-    let a = optional_text(input, canonical)?;
-    let b = optional_text(input, legacy)?;
-    if input.get(canonical).is_some() && input.get(legacy).is_some() && a != b {
-        return Err(http(
-            422,
-            &format!("{canonical} conflicts with deprecated {legacy}"),
-        ));
-    }
-    Ok(a.or(b))
-}
-fn alias_json(input: &Value, canonical: &str, legacy: &str) -> Result<Option<Value>> {
-    let a = input.get(canonical).filter(|v| !v.is_null()).cloned();
-    let b = input.get(legacy).filter(|v| !v.is_null()).cloned();
-    if input.get(canonical).is_some() && input.get(legacy).is_some() && a != b {
-        return Err(http(
-            422,
-            &format!("{canonical} conflicts with deprecated {legacy}"),
-        ));
-    }
-    Ok(a.or(b))
-}
-fn alias_field_uuid(
+/// Compare parsed values so UUID aliases can differ in case. Preserve the
+/// distinction between an absent PATCH field and an explicit null.
+fn aliased<T: PartialEq>(
     input: &Value,
     canonical: &str,
     legacy: &str,
-) -> Result<Option<Option<String>>> {
-    if input.get(canonical).is_none() && input.get(legacy).is_none() {
-        return Ok(None);
+    parse: impl Fn(&Value, &str) -> Result<Option<T>>,
+) -> Result<Option<Option<T>>> {
+    let read = |key: &str| input.get(key).map(|_| parse(input, key)).transpose();
+    let current = read(canonical)?;
+    let deprecated = read(legacy)?;
+    if current.is_some() && deprecated.is_some() && current != deprecated {
+        return Err(http(
+            422,
+            &format!("{canonical} conflicts with deprecated {legacy}"),
+        ));
     }
-    alias_uuid(input, canonical, legacy).map(Some)
+    Ok(current.or(deprecated))
 }
-fn alias_field_text(
-    input: &Value,
-    canonical: &str,
-    legacy: &str,
-) -> Result<Option<Option<String>>> {
-    if input.get(canonical).is_none() && input.get(legacy).is_none() {
-        return Ok(None);
-    }
-    alias_text(input, canonical, legacy).map(Some)
+
+fn workspace_settings(input: &Value) -> Result<Option<Option<Value>>> {
+    aliased(
+        input,
+        "runWorkspaceSettings",
+        "executionWorkspaceSettings",
+        |object, key| Ok(object.get(key).filter(|v| !v.is_null()).cloned()),
+    )
 }
-fn alias_field_json(input: &Value, canonical: &str, legacy: &str) -> Result<Option<Option<Value>>> {
-    if input.get(canonical).is_none() && input.get(legacy).is_none() {
-        return Ok(None);
-    }
-    alias_json(input, canonical, legacy).map(Some)
+
+fn workspace_preference(input: &Value) -> Result<Option<Option<String>>> {
+    aliased(
+        input,
+        "runWorkspacePreference",
+        "executionWorkspacePreference",
+        optional_text,
+    )
+}
+
+fn workspace_id(input: &Value) -> Result<Option<Option<String>>> {
+    aliased(
+        input,
+        "runWorkspaceId",
+        "executionWorkspaceId",
+        optional_uuid,
+    )
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn run_workspace_aliases_preserve_patch_presence_and_compare_normalized_values() {
+        assert_eq!(workspace_id(&json!({})).unwrap(), None);
+        assert_eq!(
+            workspace_id(&json!({"executionWorkspaceId":null})).unwrap(),
+            Some(None)
+        );
+        let id = "a0000000-0000-4000-8000-000000000001";
+        assert_eq!(
+            workspace_id(&json!({"runWorkspaceId": id, "executionWorkspaceId": id.to_uppercase()}))
+                .unwrap(),
+            Some(Some(id.to_owned())),
+        );
+        assert!(matches!(
+            workspace_preference(&json!({"runWorkspacePreference":null, "executionWorkspacePreference":"inherit"})),
+            Err(IssueCoreWriteError::Http(422, message))
+                if message == "runWorkspacePreference conflicts with deprecated executionWorkspacePreference"
+        ));
+        let settings = json!({"mode":"shared_workspace"});
+        assert_eq!(
+            workspace_settings(&json!({"executionWorkspaceSettings":settings})).unwrap(),
+            Some(Some(settings))
+        );
+    }
 
     #[test]
     fn issue_update_activity_contains_only_changed_values_and_previous_snapshot() {
