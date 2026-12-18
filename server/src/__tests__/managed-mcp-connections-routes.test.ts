@@ -13,6 +13,7 @@ const connectionId = "44444444-4444-4444-8444-444444444444";
 
 const mockMembership = vi.hoisted(() => vi.fn());
 const mockLogActivity = vi.hoisted(() => vi.fn());
+const mockExpireMcpOAuthSessions = vi.hoisted(() => vi.fn());
 const mockService = vi.hoisted(() => ({
   catalog: vi.fn(),
   list: vi.fn(),
@@ -87,6 +88,7 @@ async function createApp(actor: Record<string, unknown>, nativeRuntime = false) 
   app.use("/api", managedMcpConnectionRoutes({} as never, {
     deploymentMode: "authenticated",
     nativeRuntime,
+    rustFoundationBridge: { expireMcpOAuthSessions: mockExpireMcpOAuthSessions },
     serverPort: 3100,
     authPublicBaseUrl: "https://rudder.example.test",
     allowlists: {
@@ -126,6 +128,7 @@ describe("managed MCP connection organization routes", () => {
   beforeEach(() => {
     vi.resetAllMocks();
     capturedErrorBody = undefined;
+    mockExpireMcpOAuthSessions.mockResolvedValue(undefined);
     mockMembership.mockResolvedValue({
       status: "active",
       membershipRole: "owner",
@@ -382,7 +385,18 @@ describe("managed MCP connection organization routes", () => {
       orgId,
       connectionId,
       expect.objectContaining({ userId: "owner-1" }),
+      undefined,
     );
+    expect(mockExpireMcpOAuthSessions).toHaveBeenCalledWith(expect.objectContaining({ userId: "owner-1" }), orgId);
+    expect(mockExpireMcpOAuthSessions).toHaveBeenCalledBefore(mockOAuthService.start);
+  });
+
+  it("leaves the authorization untouched when Rust cleanup is unavailable", async () => {
+    mockExpireMcpOAuthSessions.mockRejectedValue(new Error("Foundation unavailable"));
+    const owner = await createClient({ type: "board", userId: "owner-1", orgIds: [orgId], source: "session" });
+    const response = await owner.post(`/api/orgs/${orgId}/mcp/connections/${connectionId}/oauth/start`).send({});
+    expect(response.status).toBe(503);
+    expect(mockOAuthService.start).not.toHaveBeenCalled();
   });
 
   it("stages an organization access change through OAuth without patching the live connection", async () => {
@@ -508,6 +522,7 @@ describe("managed MCP connection organization routes", () => {
     expect(capturedErrorBody).toBe("[REDACTED]");
 
     capturedErrorBody = undefined;
+    mockExpireMcpOAuthSessions.mockResolvedValue(undefined);
     const patchResponse = await request(app)
       .patch(`/api/orgs/${orgId}/mcp/connections/${connectionId}`)
       .send({
@@ -687,6 +702,7 @@ describe("managed MCP connection organization routes", () => {
     expect(mockOAuthService.start).not.toHaveBeenCalled();
     expect(mockOAuthService.getGrantSummary).not.toHaveBeenCalled();
     expect(mockOAuthService.listScopeOptions).not.toHaveBeenCalled();
+    expect(mockExpireMcpOAuthSessions).not.toHaveBeenCalled();
     expect(mockOAuthService.selectScope).not.toHaveBeenCalled();
     expect(mockOAuthService.revoke).not.toHaveBeenCalled();
     expect(mockService.get).not.toHaveBeenCalled();

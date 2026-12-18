@@ -32,12 +32,9 @@ import {
 } from "@rudderhq/shared";
 import {
   and,
-  asc,
   eq,
-  gt,
   inArray,
   isNull,
-  lte,
   sql,
 } from "drizzle-orm";
 import {
@@ -616,117 +613,6 @@ export function managedMcpOAuthService(
     }
   }
 
-  async function cleanupExpiredSessions(
-    orgId?: string,
-    limit = 100,
-  ): Promise<number> {
-    const databaseClock = await db.execute(sql<{ value: string }>`
-      select clock_timestamp()::text as value
-    `) as Array<{ value: string }>;
-    const now = new Date(databaseClock[0]!.value);
-    const boundedLimit = Math.max(1, Math.min(limit, 1_000));
-    const candidates = await db.select({
-      id: mcpOAuthSessions.id,
-      connectionId: mcpOAuthSessions.connectionId,
-      orgId: mcpOAuthSessions.orgId,
-    }).from(mcpOAuthSessions).where(and(
-      eq(mcpOAuthSessions.status, "authorizing"),
-      isNull(mcpOAuthSessions.consumedAt),
-      lte(mcpOAuthSessions.expiresAt, now),
-      ...(orgId ? [eq(mcpOAuthSessions.orgId, orgId)] : []),
-    ))
-      .orderBy(asc(mcpOAuthSessions.expiresAt), asc(mcpOAuthSessions.id))
-      .limit(boundedLimit);
-    const groupedCandidates = new Map<string, {
-      connectionId: string;
-      orgId: string;
-      sessionIds: string[];
-    }>();
-    for (const candidate of candidates) {
-      const key = `${candidate.orgId}:${candidate.connectionId}`;
-      const group = groupedCandidates.get(key);
-      if (group) {
-        group.sessionIds.push(candidate.id);
-      } else {
-        groupedCandidates.set(key, {
-          connectionId: candidate.connectionId,
-          orgId: candidate.orgId,
-          sessionIds: [candidate.id],
-        });
-      }
-    }
-    const keys = Array.from(groupedCandidates.values()).sort((left, right) => (
-      left.connectionId.localeCompare(right.connectionId)
-    ));
-    let cleaned = 0;
-    for (const key of keys) {
-      cleaned += await db.transaction(async (tx) => {
-        const transactionClock = await tx.execute(sql<{ value: string }>`
-          select clock_timestamp()::text as value
-        `) as Array<{ value: string }>;
-        const transactionNow = new Date(transactionClock[0]!.value);
-        const connection = await tx.select().from(mcpConnections)
-          .where(and(
-            eq(mcpConnections.orgId, key.orgId),
-            eq(mcpConnections.id, key.connectionId),
-          ))
-          .for("update")
-          .then((rows) => rows[0] ?? null);
-        if (!connection) return 0;
-        const expired = await tx.select().from(mcpOAuthSessions)
-          .where(and(
-            eq(mcpOAuthSessions.orgId, key.orgId),
-            eq(mcpOAuthSessions.connectionId, key.connectionId),
-            inArray(mcpOAuthSessions.id, key.sessionIds),
-            eq(mcpOAuthSessions.status, "authorizing"),
-            isNull(mcpOAuthSessions.consumedAt),
-            lte(mcpOAuthSessions.expiresAt, transactionNow),
-          ))
-          .for("update");
-        if (expired.length === 0) return 0;
-        const secretIds = expired
-          .map((session) => session.credentialSecretId)
-          .filter((id): id is string => Boolean(id));
-        await tx.update(mcpOAuthSessions).set({
-          status: "expired",
-          consumedAt: transactionNow,
-          credentialSecretId: null,
-          statusMetadata: { reason: "ttl_expired" },
-        }).where(inArray(mcpOAuthSessions.id, expired.map((session) => session.id)));
-        if (secretIds.length > 0) {
-          await tx.delete(organizationSecrets)
-            .where(inArray(organizationSecrets.id, secretIds));
-        }
-        const stillAuthorizing = await tx.select({ id: mcpOAuthSessions.id })
-          .from(mcpOAuthSessions)
-          .where(and(
-            eq(mcpOAuthSessions.orgId, key.orgId),
-            eq(mcpOAuthSessions.connectionId, key.connectionId),
-            eq(mcpOAuthSessions.status, "authorizing"),
-            isNull(mcpOAuthSessions.consumedAt),
-            gt(mcpOAuthSessions.expiresAt, transactionNow),
-          ))
-          .for("share")
-          .then((rows) => rows[0] ?? null);
-        if (connection.status === "authorizing" && !stillAuthorizing) {
-          await tx.update(mcpConnections).set({
-            status: "error",
-            lifecycleRevision: connection.lifecycleRevision + 1,
-            updatedAt: transactionNow,
-          }).where(eq(mcpConnections.id, connection.id));
-        }
-        await tx.insert(activityLog).values(oauthActivityValues({
-          orgId: key.orgId,
-          connectionId: key.connectionId,
-          action: "mcp_oauth.sessions_expired",
-          details: { count: expired.length },
-        }));
-        return expired.length;
-      });
-    }
-    return cleaned;
-  }
-
   async function start(
     orgId: string,
     connectionId: string,
@@ -735,7 +621,6 @@ export function managedMcpOAuthService(
       requestedAccessMode?: "read_only" | "read_write";
     } = {},
   ): Promise<McpOAuthStartResponse> {
-    await cleanupExpiredSessions(orgId);
     const connection = await findConnection(orgId, connectionId);
     assertCurated(connection);
     if (
@@ -2186,7 +2071,6 @@ export function managedMcpOAuthService(
     createCredential,
     requireUsableGrant,
     resolveProviderEndpoint,
-    cleanupExpiredSessions,
   };
 }
 
