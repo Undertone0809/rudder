@@ -4,18 +4,15 @@ import {
   DropdownMenuCheckboxItem,
   DropdownMenuContent,
   DropdownMenuItem,
-  DropdownMenuTrigger
+  DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
-import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
-import { useNavigate, useSearchParams } from "@/lib/router";
+import { useNavigate } from "@/lib/router";
 import { cn } from "@/lib/utils";
 import {
   type OrganizationSkillFileDetail,
   type OrganizationWorkspaceFileDetail,
   type OrganizationWorkspaceFileEntry,
-  type Project,
-  type ProjectResourceAttachment,
-  type WorkspaceWebPreviewNetworkMode
+  type WorkspaceWebPreviewNetworkMode,
 } from "@rudderhq/shared";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
@@ -25,17 +22,15 @@ import {
   FilePlus2,
   FileText,
   FolderOpen,
-  FolderPlus,
   HardDrive,
   Loader2,
   MoreHorizontal,
-  X
+  X,
 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState, type DragEvent, type MouseEvent, type ReactNode } from "react";
 import { assetsApi } from "../api/assets";
 import { organizationSkillsApi } from "../api/organizationSkills";
 import { organizationsApi } from "../api/orgs";
-import { projectsApi } from "../api/projects";
 import { EmptyState } from "../components/EmptyState";
 import { InspectableImage } from "../components/InspectableImage";
 import { IssueDetailFind } from "../components/IssueDetailFind";
@@ -52,13 +47,12 @@ import {
   WorkspaceLaunchTargetIcon,
 } from "../components/workspaces/WorkspaceLaunchControls";
 import { useBreadcrumbs } from "../context/BreadcrumbContext";
-import { useDialog } from "../context/DialogContext";
 import { useI18n } from "../context/I18nContext";
 import { useSidePanel } from "../context/SidePanelContext";
 import { useToast } from "../context/ToastContext";
 import { useScrollbarActivityRef } from "../hooks/useScrollbarActivityRef";
 import { useViewedOrganization } from "../hooks/useViewedOrganization";
-import { readDesktopShell, type DesktopIdeTarget, type DesktopWorkspaceLaunchTarget } from "../lib/desktop-shell";
+import { readDesktopShell, type DesktopWorkspaceLaunchTarget } from "../lib/desktop-shell";
 import { extractDocumentOutline, type DocumentOutlineItem } from "../lib/document-outline";
 import type { AtomicInlineTokenElement } from "../lib/inline-token-dom";
 import { libraryCopy } from "../lib/library-copy";
@@ -76,17 +70,13 @@ import {
   isWorkspaceMarkdownFilePath,
   joinYamlFrontmatter,
   splitYamlFrontmatter,
-  workspaceImageAssetNamespace
+  workspaceImageAssetNamespace,
 } from "../lib/workspace-document-policy";
 import {
   isWorkspaceHtmlContentType,
   isWorkspaceHtmlFilePath,
 } from "../lib/workspace-html-preview";
-import {
-  directoryAndParentDirectories,
-  normalizeRequestedPath,
-  parentDirectories,
-} from "../lib/workspace-path-policy";
+import { normalizeRequestedPath } from "../lib/workspace-path-policy";
 import {
   appendWorkspaceOpenFilePath,
   isWorkspaceCloseCurrentTabShortcut,
@@ -102,58 +92,39 @@ import {
   writeStoredWorkspaceLaunchTargetId,
   writeStoredWorkspaceOpenFileTabState,
   writeStoredWorkspaceUnsupportedFileLaunchTargetId,
-  type WorkspaceFileOpenTarget,
   type WorkspaceOpenTargetId,
-  type WorkspaceUnsupportedFileLaunchTarget
+  type WorkspaceUnsupportedFileLaunchTarget,
 } from "../lib/workspace-preferences";
 import {
   applyMovedWorkspacePath,
   applyOrganizationSkillBreadcrumbLabels,
-  buildWorkspaceEntryLinkMarkdown,
   buildWorkspaceFileLinkMarkdown,
-  canCopyWorkspaceEntry,
   canCreateInsideWorkspaceDirectory,
-  canDeleteWorkspaceEntry,
-  canDropWorkspaceEntryIntoDirectory,
-  canRenameWorkspaceEntry,
   displayWorkspaceFileTabLabel,
   findProjectResourceSelection,
-  getWorkspaceImportDropFiles,
-  hasExternalFileDragPayload,
-  hasWorkspaceDragPayload,
-  isDraggingOverWorkspaceTreeEntry,
   isLegacyAgentHeartbeatInstructionPath,
   isWorkspaceBackedOrganizationSkill,
-  joinWorkspaceEntryPath,
   joinWorkspacePath,
-  mergeWorkspaceAndVirtualSkillEntries,
   organizationSkillFileTreePath,
   parentWorkspaceDirectoryPath,
-  projectResourceFolderPath,
-  workspacePathBreadcrumb
+  workspacePathBreadcrumb,
 } from "../lib/workspace-tree-policy";
 import {
-  copyWorkspaceText,
-  createWorkspaceFilesFromDroppedFiles,
-  isHttpUrl,
-  requestWorkspaceDraftFlush,
-  resolveResourceOpenPath,
   updateSelectedDirectory,
   updateSelectedPath,
   updateSelectedResource,
   updateSelectedSkillFile,
-  useProjectResourceTreeGroups,
   WORKSPACE_FLUSH_DRAFT_EVENT,
 } from "./organization-workspaces/organizationWorkspaceCapabilities";
 import { ProjectResourceDetailPanel } from "./organization-workspaces/ProjectResourceDetailPanel";
+import { isAtOrBelow, useWorkspaceFiles, useWorkspaceLocation } from "./organization-workspaces/useWorkspaceFiles";
 import { useWorkspaceFileSaveQueue } from "./organization-workspaces/useWorkspaceFileSaveQueue";
 import { CsvWorkspaceEditor, LegacyHeartbeatInstructionsDialog } from "./organization-workspaces/WorkspaceDocumentEditors";
 import { WorkspaceEntryDialogs } from "./organization-workspaces/WorkspaceEntryDialogs";
+import { WorkspaceCreateButtons, WorkspaceFilesCard, WorkspaceTreeTools } from "./organization-workspaces/WorkspaceFilesCard";
 import {
   didDragLeaveCurrentTarget,
   focusWorkspaceTreeEntry,
-  parseWorkspaceDragEntry,
-  WorkspaceTreeNode,
 } from "./organization-workspaces/WorkspaceFileTree";
 import { WorkspaceTabContextMenu } from "./organization-workspaces/WorkspaceTabContextMenu";
 
@@ -162,17 +133,8 @@ export { OrganizationWorkspaceFilesSidebar } from "./organization-workspaces/Org
 export { WorkspaceLaunchTargetIcon };
 
 const MOBILE_BREAKPOINT = 768;
-const WORKSPACE_TREE_ENTRY_SELECTOR = "[data-workspace-entry-path]";
 const WORKSPACE_TAB_CONTEXT_MENU_WIDTH = 220;
 const WORKSPACE_TAB_CONTEXT_MENU_MAX_HEIGHT = 256;
-const SKILL_INSTALL_CHAT_PREFILL = [
-  "Install or import a skill into this Rudder organization.",
-  "",
-  "Source or command:",
-  "<paste a GitHub URL, local path, or skills.sh command here>",
-  "",
-  "After importing, verify it appears in Library / skills and explain whether it is editable or read-only.",
-].join("\n");
 const WORKSPACE_TAB_DND_MIME = "application/x-rudder-workspace-tab";
 
 function clampWorkspaceTabContextMenuPosition(left: number, top: number) {
@@ -203,22 +165,18 @@ function OrganizationWorkspaceBrowserForOrganization({
   ),
 }: OrganizationWorkspaceBrowserProps) {
   const { setBreadcrumbs, setHeaderActions } = useBreadcrumbs();
-  const { confirm } = useDialog();
   const { locale } = useI18n();
   const { pushToast } = useToast();
   const { openTarget: openSidePanelTarget } = useSidePanel();
   const queryClient = useQueryClient();
   const navigate = useNavigate();
-  const { viewedOrganization, viewedOrganizationId } = useViewedOrganization();
-  const [searchParams, setSearchParams] = useSearchParams();
-  const requestedDocumentId = normalizeRequestedPath(searchParams.get("doc"));
-  const requestedEntryId = normalizeRequestedPath(searchParams.get("entry"));
-  const requestedSkillId = requestedEntryId || requestedDocumentId ? null : normalizeRequestedPath(searchParams.get("skill"));
-  const requestedSkillFilePath = requestedSkillId ? (normalizeRequestedPath(searchParams.get("skillFile")) ?? "SKILL.md") : null;
+  const location = useWorkspaceLocation("editor");
+  const {
+    viewedOrganization, viewedOrganizationId, searchParams, setSearchParams,
+    requestedDocumentId, requestedEntryId, requestedSkillId, requestedSkillFilePath,
+    requestedFilePath, requestedResourceAttachmentId, requestedDirectoryPath,
+  } = location;
   const requestedEntryPathHint = requestedEntryId ? normalizeRequestedPath(searchParams.get("path")) : null;
-  const requestedFilePath = requestedEntryId || requestedDocumentId || requestedSkillId ? null : normalizeRequestedPath(searchParams.get("path"));
-  const requestedResourceAttachmentId = requestedEntryId || requestedDocumentId || requestedSkillId ? null : normalizeRequestedPath(searchParams.get("resource"));
-  const requestedDirectoryPath = requestedEntryId || requestedDocumentId || requestedSkillId ? null : normalizeRequestedPath(searchParams.get("directory"));
   const cachedRequestedEntryPath = normalizeRequestedPath(
     getCachedLibraryEntryMetadata(viewedOrganizationId, requestedEntryId)?.currentPath ?? null,
   );
@@ -261,36 +219,18 @@ function OrganizationWorkspaceBrowserForOrganization({
   const [draftContent, setDraftContent] = useState("");
   const [draftFilePath, setDraftFilePath] = useState<string | null>(null);
   const selectedFilePathRef = useRef<string | null>(selectedFilePath);
-  const [availableIdes, setAvailableIdes] = useState<DesktopIdeTarget[]>([]);
-  const [workspaceLaunchTargets, setWorkspaceLaunchTargets] = useState<DesktopWorkspaceLaunchTarget[]>([]);
   const [lastWorkspaceLaunchTargetId, setLastWorkspaceLaunchTargetId] = useState<
     DesktopWorkspaceLaunchTarget["id"] | null
   >(() => readStoredWorkspaceLaunchTargetId());
-  const [openingWorkspaceTargetId, setOpeningWorkspaceTargetId] = useState<
-    WorkspaceOpenTargetId | null
-  >(null);
   const [lastUnsupportedFileLaunchTargetId, setLastUnsupportedFileLaunchTargetId] = useState<
     WorkspaceOpenTargetId | null
   >(() => readStoredWorkspaceUnsupportedFileLaunchTargetId());
   const [isMobileViewport, setIsMobileViewport] = useState(() =>
     typeof window !== "undefined" ? window.innerWidth < MOBILE_BREAKPOINT : false,
   );
-  const [renameTarget, setRenameTarget] = useState<OrganizationWorkspaceFileEntry | null>(null);
-  const [renameDraft, setRenameDraft] = useState("");
-  const [deleteTarget, setDeleteTarget] = useState<OrganizationWorkspaceFileEntry | null>(null);
   const [legacyHeartbeatDialogPath, setLegacyHeartbeatDialogPath] = useState<string | null>(
     isLegacyAgentHeartbeatInstructionPath(requestedFilePath) ? requestedFilePath : null,
   );
-  const [rootDropActive, setRootDropActive] = useState(false);
-  const [draggedEntryPath, setDraggedEntryPath] = useState<string | null>(null);
-  const [activeEntryPath, setActiveEntryPath] = useState<string | null>(
-    fastRequestedEntryPath ?? requestedFilePath ?? requestedDirectoryPath,
-  );
-  const [createTarget, setCreateTarget] = useState<{
-    parent: OrganizationWorkspaceFileEntry;
-    kind: "file" | "folder";
-  } | null>(null);
-  const [createDraft, setCreateDraft] = useState("");
   const draftStateRef = useRef<{
     draftContent: string;
     draftFilePath: string | null;
@@ -333,19 +273,6 @@ function OrganizationWorkspaceBrowserForOrganization({
     });
     setCsvFileMode("table");
   }, [selectedFilePath, viewedOrganizationId]);
-
-  useEffect(() => {
-    const clearRootDropState = () => {
-      setRootDropActive(false);
-      setDraggedEntryPath(null);
-    };
-    window.addEventListener("dragend", clearRootDropState);
-    window.addEventListener("drop", clearRootDropState, true);
-    return () => {
-      window.removeEventListener("dragend", clearRootDropState);
-      window.removeEventListener("drop", clearRootDropState, true);
-    };
-  }, []);
 
   useEffect(() => {
     if (typeof window === "undefined") return;
@@ -393,86 +320,67 @@ function OrganizationWorkspaceBrowserForOrganization({
     setBreadcrumbs([{ label: breadcrumbLabel }]);
   }, [breadcrumbLabel, setBreadcrumbs]);
 
-  useEffect(() => {
-    const desktopShell = readDesktopShell();
-    if (!desktopShell) {
-      setAvailableIdes([]);
-      setWorkspaceLaunchTargets([]);
-      return;
-    }
-
-    let cancelled = false;
-    if (typeof desktopShell.listAvailableIdes === "function") {
-      desktopShell.listAvailableIdes()
-        .then((targets) => {
-          if (!cancelled) setAvailableIdes(targets);
-        })
-        .catch(() => {
-          if (!cancelled) setAvailableIdes([]);
-        });
-    } else {
-      setAvailableIdes([]);
-    }
-    if (typeof desktopShell.listWorkspaceLaunchTargets === "function") {
-      desktopShell.listWorkspaceLaunchTargets()
-        .then((targets) => {
-          if (!cancelled) setWorkspaceLaunchTargets(targets);
-        })
-        .catch(() => {
-          if (!cancelled) setWorkspaceLaunchTargets([]);
-        });
-    } else {
-      setWorkspaceLaunchTargets([]);
-    }
-
-    return () => {
-      cancelled = true;
-    };
-  }, []);
-
-  const rootQuery = useQuery({
-    queryKey: queryKeys.organizations.workspaceFiles(viewedOrganizationId ?? "__none__", ""),
-    queryFn: () => organizationsApi.listWorkspaceFiles(viewedOrganizationId!, ""),
-    enabled: !!viewedOrganizationId && !requestedDocumentId,
-    refetchOnWindowFocus: false,
+  const files = useWorkspaceFiles(location, selectedFilePath, {
+    initialEntryPath: fastRequestedEntryPath,
+    flushCurrentDraft,
+    rememberTarget: setLastWorkspaceLaunchTargetId,
+    openFile(path, detail) {
+      setSelectedFilePath(path);
+      openWorkspaceFileTab(path);
+      setDraftFilePath(detail ? path : null);
+      if (detail) syncedFileRef.current = { filePath: path, content: detail.content ?? "" };
+      updateSelectedPath(searchParams, setSearchParams, path);
+      if (detail) setDraftContent(detail.content ?? "");
+    },
+    relocate(previousPath, path, operation) {
+      // A rename only rewrites open tabs while a file is selected. Moving a
+      // folder also remaps the inactive tabs when viewing a resource.
+      if (operation === "move" || selectedFilePath) {
+        setOpenFilePaths((current) => current.map((file) => applyMovedWorkspacePath(file, previousPath, path)));
+      }
+      if (!selectedFilePath) return;
+      const next = applyMovedWorkspacePath(selectedFilePath, previousPath, path);
+      if (next === selectedFilePath) return;
+      setSelectedFilePath(next);
+      setDraftFilePath(next);
+      if (syncedFileRef.current.filePath === previousPath) {
+        syncedFileRef.current = { ...syncedFileRef.current, filePath: next };
+      }
+    },
+    remove(path) {
+      setOpenFilePaths((current) => current.filter((file) => !isAtOrBelow(file, path)));
+      if (isAtOrBelow(selectedFilePath, path)) {
+        setSelectedFilePath(null);
+        setDraftFilePath(null);
+        syncedFileRef.current = { filePath: null, content: "" };
+      }
+    },
+    clearSelection() {
+      setSelectedFilePath(null);
+      setDraftFilePath(null);
+    },
   });
+  const {
+    activeEntryPath, setActiveEntryPath, rootQuery, libraryEntryQuery, selectedOrganizationSkill,
+    selectedVirtualOrganizationSkill, selectedSkillTreePath, projectResourceTree,
+    selectedProjectResource, selectedResourcePath, workspaceRootPath,
+  } = files;
+  const {
+    availableIdes, workspaceLaunchTargets, openingWorkspaceTargetId, setOpeningWorkspaceTargetId,
+    handleOpenWorkspaceTarget, handleOpenEntryTarget, handleCopyWorkspaceAbsolutePath,
+  } = files.launcher;
+  const { invalidateWorkspaceBrowser, startCreateRoot: handleStartCreateRootEntry, startCreate: handleStartCreateEntry } = files.actions;
   const legacyDocumentQuery = useQuery({
     queryKey: queryKeys.organizations.libraryDocument(viewedOrganizationId ?? "__none__", requestedDocumentId ?? ""),
     queryFn: () => organizationsApi.getLibraryDocument(viewedOrganizationId!, requestedDocumentId!),
     enabled: !!viewedOrganizationId && !!requestedDocumentId,
     refetchOnWindowFocus: false,
   });
-  const libraryEntryQuery = useQuery({
-    queryKey: queryKeys.organizations.libraryEntry(viewedOrganizationId ?? "__none__", requestedEntryId ?? ""),
-    queryFn: () => organizationsApi.getLibraryEntry(viewedOrganizationId!, requestedEntryId!),
-    enabled: !!viewedOrganizationId && !!requestedEntryId && !requestedDocumentId,
-    refetchOnWindowFocus: false,
-  });
-  const organizationSkillsQuery = useQuery({
-    queryKey: queryKeys.organizationSkills.list(viewedOrganizationId ?? "__none__"),
-    queryFn: () => organizationSkillsApi.list(viewedOrganizationId!),
-    enabled: !!viewedOrganizationId && !requestedDocumentId,
-    refetchOnWindowFocus: false,
-  });
-  const organizationSkills = organizationSkillsQuery.data ?? [];
-  const selectedOrganizationSkill = organizationSkills.find((skill) => skill.id === requestedSkillId) ?? null;
-  const selectedVirtualOrganizationSkill = selectedOrganizationSkill && !isWorkspaceBackedOrganizationSkill(selectedOrganizationSkill)
-    ? selectedOrganizationSkill
-    : null;
-  const selectedSkillTreePath = selectedVirtualOrganizationSkill && requestedSkillFilePath
-    ? organizationSkillFileTreePath(selectedVirtualOrganizationSkill, requestedSkillFilePath)
-    : null;
   const requestedEntryPath = normalizeRequestedPath(
     libraryEntryQuery.data?.status === "active"
       ? libraryEntryQuery.data.currentPath
       : fastRequestedEntryPath,
   );
-  const projectResourceTree = useProjectResourceTreeGroups(viewedOrganizationId);
-  const selectedProjectResource = useMemo(
-    () => findProjectResourceSelection(projectResourceTree.projects, requestedResourceAttachmentId),
-    [projectResourceTree.projects, requestedResourceAttachmentId],
-  );
-  const selectedResourcePath = selectedProjectResource?.path ?? null;
 
   useEffect(() => {
     if (requestedDocumentId) {
@@ -755,17 +663,6 @@ function OrganizationWorkspaceBrowserForOrganization({
     return () => window.cancelAnimationFrame(frameId);
   }, [openFilePaths, selectedFilePath]);
 
-  const expandedDirectories = useMemo(
-    () => {
-      if (selectedFilePath) return parentDirectories(selectedFilePath);
-      if (selectedSkillTreePath) return parentDirectories(selectedSkillTreePath);
-      if (selectedResourcePath) return parentDirectories(selectedResourcePath);
-      if (requestedDirectoryPath) return directoryAndParentDirectories(requestedDirectoryPath);
-      return new Set<string>();
-    },
-    [requestedDirectoryPath, selectedFilePath, selectedResourcePath, selectedSkillTreePath],
-  );
-
   const {
     clearNotice: clearWorkspaceFileSaveNotice,
     notices: workspaceFileSaveNotices,
@@ -860,52 +757,6 @@ function OrganizationWorkspaceBrowserForOrganization({
     return () => window.removeEventListener("keydown", handleKeyDown, true);
   }, [handleCloseFileTab]);
 
-  const invalidateWorkspaceBrowser = useCallback(async () => {
-    await Promise.all([
-      queryClient.invalidateQueries({ queryKey: ["organizations", viewedOrganizationId, "workspace-files"] }),
-      queryClient.invalidateQueries({ queryKey: ["organizations", viewedOrganizationId, "workspace-file"] }),
-    ]);
-  }, [queryClient, viewedOrganizationId]);
-
-  const removeProjectResourceAttachment = useMutation({
-    mutationFn: (payload: { project: Project; attachment: ProjectResourceAttachment }) =>
-      projectsApi.removeResourceAttachment(payload.project.id, payload.attachment.id, payload.project.orgId),
-    onSuccess: (removed, payload) => {
-      void queryClient.invalidateQueries({ queryKey: queryKeys.projects.list(payload.project.orgId) });
-      void queryClient.invalidateQueries({ queryKey: queryKeys.projects.resources(payload.project.id) });
-      if (requestedResourceAttachmentId === payload.attachment.id) {
-        setSelectedFilePath(null);
-        setDraftFilePath(null);
-        updateSelectedPath(searchParams, setSearchParams, null);
-        setActiveEntryPath(projectResourceFolderPath(payload.project));
-      }
-      pushToast({
-        title: "Resource unlinked",
-        body: removed.resource.name,
-        tone: "success",
-      });
-    },
-    onError: (error) => {
-      pushToast({
-        title: error instanceof Error ? error.message : "Failed to unlink resource",
-        tone: "error",
-      });
-    },
-  });
-
-  const confirmAndRemoveProjectResourceAttachment = async (
-    project: Project,
-    attachment: ProjectResourceAttachment,
-  ) => {
-    const confirmed = await confirm({
-      title: `Remove "${attachment.resource.name}" from this project?`,
-      description: "This removes the source from the project. The underlying resource and its files are not deleted.",
-      confirmLabel: "Remove source",
-      tone: "destructive",
-    });
-    if (confirmed) removeProjectResourceAttachment.mutate({ project, attachment });
-  };
-
   const deleteLegacyHeartbeatInstructions = useMutation({
     mutationFn: () => organizationsApi.deleteLegacyHeartbeatInstructions(viewedOrganizationId!),
     onSuccess: (result) => {
@@ -959,281 +810,6 @@ function OrganizationWorkspaceBrowserForOrganization({
     };
   }, [flushCurrentDraft, invalidateWorkspaceBrowser, viewedOrganizationId]);
 
-  const renameWorkspaceEntry = useMutation({
-    mutationFn: (payload: { entry: OrganizationWorkspaceFileEntry; name: string }) =>
-      organizationsApi.renameWorkspaceEntry(viewedOrganizationId!, payload.entry.path, {
-        name: payload.name,
-      }),
-    onSuccess: (result) => {
-      if (!viewedOrganizationId) return;
-      void invalidateWorkspaceBrowser();
-      setRenameTarget(null);
-      setRenameDraft("");
-
-      const previousPath = result.previousPath;
-      if (previousPath && selectedFilePath) {
-        setOpenFilePaths((current) => current.map((filePath) => {
-          if (filePath === previousPath) return result.path;
-          if (filePath.startsWith(`${previousPath}/`)) {
-            return `${result.path}${filePath.slice(previousPath.length)}`;
-          }
-          return filePath;
-        }));
-        const nextSelectedPath = selectedFilePath === previousPath
-          ? result.path
-          : selectedFilePath.startsWith(`${previousPath}/`)
-            ? `${result.path}${selectedFilePath.slice(previousPath.length)}`
-            : selectedFilePath;
-        if (nextSelectedPath !== selectedFilePath) {
-          setSelectedFilePath(nextSelectedPath);
-          setDraftFilePath(nextSelectedPath);
-          if (syncedFileRef.current.filePath === previousPath) {
-            syncedFileRef.current = { ...syncedFileRef.current, filePath: nextSelectedPath };
-          }
-          updateSelectedPath(searchParams, setSearchParams, nextSelectedPath);
-        }
-      }
-      if (previousPath && activeEntryPath) {
-        setActiveEntryPath(applyMovedWorkspacePath(activeEntryPath, previousPath, result.path));
-      }
-      pushToast({
-        title: "Workspace entry renamed",
-        body: result.previousPath ? `${result.previousPath} -> ${result.path}` : result.path,
-        tone: "success",
-      });
-    },
-    onError: (error) => {
-      pushToast({
-        title: error instanceof Error ? error.message : "Failed to rename workspace entry",
-        tone: "error",
-      });
-    },
-  });
-
-  const moveWorkspaceEntry = useMutation({
-    mutationFn: (payload: {
-      entry: Pick<OrganizationWorkspaceFileEntry, "path" | "isDirectory">;
-      destinationDirectoryPath: string;
-    }) =>
-      organizationsApi.moveWorkspaceEntry(viewedOrganizationId!, payload.entry.path, {
-        destinationDirectoryPath: payload.destinationDirectoryPath,
-      }),
-    onSuccess: (result) => {
-      if (!viewedOrganizationId) return;
-      void invalidateWorkspaceBrowser();
-      const previousPath = result.previousPath;
-      if (previousPath) {
-        setOpenFilePaths((current) =>
-          current.map((filePath) => applyMovedWorkspacePath(filePath, previousPath, result.path)),
-        );
-        if (selectedFilePath) {
-          const nextSelectedPath = applyMovedWorkspacePath(selectedFilePath, previousPath, result.path);
-          if (nextSelectedPath !== selectedFilePath) {
-            setSelectedFilePath(nextSelectedPath);
-            setDraftFilePath(nextSelectedPath);
-            if (syncedFileRef.current.filePath === previousPath) {
-              syncedFileRef.current = { ...syncedFileRef.current, filePath: nextSelectedPath };
-            }
-            updateSelectedPath(searchParams, setSearchParams, nextSelectedPath);
-          }
-        }
-        if (activeEntryPath) {
-          setActiveEntryPath(applyMovedWorkspacePath(activeEntryPath, previousPath, result.path));
-        }
-      }
-      pushToast({
-        title: "Workspace entry moved",
-        body: result.previousPath ? `${result.previousPath} -> ${result.path}` : result.path,
-        tone: "success",
-      });
-    },
-    onError: (error) => {
-      pushToast({
-        title: error instanceof Error ? error.message : "Failed to move workspace entry",
-        tone: "error",
-      });
-    },
-  });
-
-  const copyWorkspaceEntry = useMutation({
-    mutationFn: (entry: OrganizationWorkspaceFileEntry) => {
-      flushCurrentDraft();
-      return organizationsApi.copyWorkspaceEntry(viewedOrganizationId!, entry.path);
-    },
-    onSuccess: (result) => {
-      if (!viewedOrganizationId) return;
-      void invalidateWorkspaceBrowser();
-      setActiveEntryPath(result.path);
-      if (!result.isDirectory) {
-        setSelectedFilePath(result.path);
-        openWorkspaceFileTab(result.path);
-        setDraftFilePath(null);
-        updateSelectedPath(searchParams, setSearchParams, result.path);
-      }
-      pushToast({
-        title: "Workspace entry copied",
-        body: result.previousPath ? `${result.previousPath} -> ${result.path}` : result.path,
-        tone: "success",
-      });
-    },
-    onError: (error) => {
-      pushToast({
-        title: error instanceof Error ? error.message : "Failed to copy workspace entry",
-        tone: "error",
-      });
-    },
-  });
-
-  const createWorkspaceEntry = useMutation({
-    mutationFn: async (payload: {
-      parent: OrganizationWorkspaceFileEntry;
-      kind: "file" | "folder";
-      name: string;
-    }) => {
-      requestWorkspaceDraftFlush();
-      const entryPath = joinWorkspaceEntryPath(payload.parent.path, payload.name.trim());
-      if (payload.kind === "folder") {
-        return {
-          kind: payload.kind,
-          result: await organizationsApi.createWorkspaceDirectory(viewedOrganizationId!, {
-            directoryPath: entryPath,
-          }),
-        };
-      }
-      return {
-        kind: payload.kind,
-        result: await organizationsApi.createWorkspaceFile(viewedOrganizationId!, {
-          filePath: entryPath,
-          content: "",
-        }),
-      };
-    },
-    onSuccess: ({ kind, result }) => {
-      if (!viewedOrganizationId) return;
-      void invalidateWorkspaceBrowser();
-      setCreateTarget(null);
-      setCreateDraft("");
-      if (kind === "file" && "filePath" in result) {
-        queryClient.setQueryData(
-          queryKeys.organizations.workspaceFile(viewedOrganizationId, result.filePath),
-          result,
-        );
-        setSelectedFilePath(result.filePath);
-        openWorkspaceFileTab(result.filePath);
-        setDraftFilePath(result.filePath);
-        syncedFileRef.current = { filePath: result.filePath, content: result.content ?? "" };
-        updateSelectedPath(searchParams, setSearchParams, result.filePath);
-        setDraftContent(result.content ?? "");
-      }
-      const createdPath = "filePath" in result ? result.filePath : result.path;
-      pushToast({
-        title: kind === "file" ? "File created" : "Folder created",
-        body: createdPath,
-        tone: "success",
-      });
-    },
-    onError: (error) => {
-      pushToast({
-        title: error instanceof Error ? error.message : "Failed to create workspace entry",
-        tone: "error",
-      });
-    },
-  });
-
-  const importWorkspaceFiles = useMutation({
-    mutationFn: async (payload: { files: File[]; destinationDirectoryPath: string; unsupportedCount?: number }) => {
-      flushCurrentDraft();
-      const result = await createWorkspaceFilesFromDroppedFiles(
-        viewedOrganizationId!,
-        payload.destinationDirectoryPath,
-        payload.files,
-      );
-      return { ...result, unsupportedCount: payload.unsupportedCount ?? 0 };
-    },
-    onSuccess: ({ imported, failed, unsupportedCount }) => {
-      if (!viewedOrganizationId) return;
-      if (imported.length > 0) {
-        void invalidateWorkspaceBrowser();
-        for (const result of imported) {
-          queryClient.setQueryData(
-            queryKeys.organizations.workspaceFile(viewedOrganizationId, result.filePath),
-            result,
-          );
-        }
-      }
-      const lastResult = imported.at(-1);
-      if (lastResult) {
-        setSelectedFilePath(lastResult.filePath);
-        openWorkspaceFileTab(lastResult.filePath);
-        setDraftFilePath(lastResult.filePath);
-        syncedFileRef.current = { filePath: lastResult.filePath, content: lastResult.content ?? "" };
-        updateSelectedPath(searchParams, setSearchParams, lastResult.filePath);
-        setDraftContent(lastResult.content ?? "");
-        setActiveEntryPath(lastResult.filePath);
-      }
-      const failedSummary = [
-        ...failed.map((failure) => `${failure.fileName}: ${failure.message}`),
-        ...(unsupportedCount > 0 ? [`${unsupportedCount} unsupported file${unsupportedCount === 1 ? "" : "s"}`] : []),
-      ].join(", ");
-      if (imported.length === 0) {
-        pushToast({
-          title: "No files imported",
-          body: failedSummary || "Only text, Markdown, and code files can be imported.",
-          tone: failed.length > 0 ? "error" : "warn",
-        });
-        return;
-      }
-      pushToast({
-        title: failed.length > 0 || unsupportedCount > 0
-          ? `Imported ${imported.length} of ${imported.length + failed.length + unsupportedCount} files`
-          : imported.length === 1 ? "File imported" : `${imported.length} files imported`,
-        body: failedSummary
-          ? `${imported.map((result) => result.filePath).join(", ")}. Failed: ${failedSummary}`
-          : imported.map((result) => result.filePath).join(", "),
-        tone: failed.length > 0 || unsupportedCount > 0 ? "warn" : "success",
-      });
-    },
-    onError: (error) => {
-      pushToast({
-        title: error instanceof Error ? error.message : "Failed to import files",
-        tone: "error",
-      });
-    },
-  });
-
-  const deleteWorkspaceEntry = useMutation({
-    mutationFn: (entry: OrganizationWorkspaceFileEntry) =>
-      organizationsApi.deleteWorkspaceEntry(viewedOrganizationId!, entry.path),
-    onSuccess: (result) => {
-      if (!viewedOrganizationId) return;
-      void invalidateWorkspaceBrowser();
-      setDeleteTarget(null);
-      setOpenFilePaths((current) =>
-        current.filter((filePath) => filePath !== result.path && !filePath.startsWith(`${result.path}/`)),
-      );
-      if (selectedFilePath && (selectedFilePath === result.path || selectedFilePath.startsWith(`${result.path}/`))) {
-        setSelectedFilePath(null);
-        setDraftFilePath(null);
-        syncedFileRef.current = { filePath: null, content: "" };
-        updateSelectedPath(searchParams, setSearchParams, null);
-      }
-      if (activeEntryPath && (activeEntryPath === result.path || activeEntryPath.startsWith(`${result.path}/`))) {
-        setActiveEntryPath(parentWorkspaceDirectoryPath(result.path) || null);
-      }
-      pushToast({
-        title: "Workspace entry deleted",
-        body: result.path,
-        tone: "success",
-      });
-    },
-    onError: (error) => {
-      pushToast({
-        title: error instanceof Error ? error.message : "Failed to delete workspace entry",
-        tone: "error",
-      });
-    },
-  });
-
   useEffect(() => {
     if (!selectedFilePath) return;
     if (draftFilePath !== selectedFilePath) return;
@@ -1263,97 +839,11 @@ function OrganizationWorkspaceBrowserForOrganization({
     selectedFilePath,
   ]);
 
-  const workspaceRootPath = rootQuery.data?.rootExists ? rootQuery.data.rootPath : null;
   const selectedWorkspaceLaunchTarget = (
     lastWorkspaceLaunchTargetId
       ? workspaceLaunchTargets.find((target) => target.id === lastWorkspaceLaunchTargetId)
       : null
   ) ?? workspaceLaunchTargets[0] ?? null;
-  const workspaceRootEntry = useMemo<OrganizationWorkspaceFileEntry>(
-    () => ({ name: "", path: "", isDirectory: true, displayLabel: libraryCopy("library", locale) }),
-    [locale],
-  );
-  const handleStartCreateRootEntry = useCallback((kind: "file" | "folder") => {
-    flushCurrentDraft();
-    setCreateTarget({ parent: workspaceRootEntry, kind });
-    setCreateDraft(kind === "file" ? "untitled.md" : "new-folder");
-  }, [flushCurrentDraft, workspaceRootEntry]);
-
-  const handleCopyEntry = useCallback((entry: OrganizationWorkspaceFileEntry) => {
-    if (!canCopyWorkspaceEntry(entry)) return;
-    copyWorkspaceEntry.mutate(entry);
-  }, [copyWorkspaceEntry]);
-
-  const handleOpenWorkspaceTarget = useCallback(async (
-    rootPath: string,
-    target: DesktopWorkspaceLaunchTarget,
-    toastLabel = "workspace",
-  ) => {
-    const desktopShell = readDesktopShell();
-    if (!desktopShell?.openWorkspace) return;
-
-    setOpeningWorkspaceTargetId(target.id);
-    try {
-      await desktopShell.openWorkspace(rootPath, target.id);
-      setLastWorkspaceLaunchTargetId(target.id);
-      writeStoredWorkspaceLaunchTargetId(target.id);
-      pushToast({
-        title: `Opened ${toastLabel} in ${target.label}`,
-        tone: "info",
-      });
-    } catch (error) {
-      pushToast({
-        title: `Failed to open ${toastLabel}`,
-        body: error instanceof Error ? error.message : `Could not open the ${toastLabel} in ${target.label}.`,
-        tone: "error",
-      });
-    } finally {
-      setOpeningWorkspaceTargetId(null);
-    }
-  }, [pushToast]);
-
-  const handleOpenEntryTarget = useCallback(async (
-    entry: OrganizationWorkspaceFileEntry,
-    target: DesktopWorkspaceLaunchTarget | WorkspaceFileOpenTarget,
-  ) => {
-    if (entry.isDirectory) {
-      if (isWorkspaceFileOpenTarget(target)) return;
-      await handleOpenWorkspaceTarget(joinWorkspacePath(workspaceRootPath, entry.path), target, "folder");
-      return;
-    }
-
-    if (!workspaceRootPath) return;
-    const desktopShell = readDesktopShell();
-    if (typeof desktopShell?.openWorkspaceFileInIde !== "function") return;
-
-    const fileTarget = isWorkspaceFileOpenTarget(target)
-      ? target
-      : workspaceFileOpenTargets([target]).find((candidate) => candidate.id === target.id);
-    if (!fileTarget) return;
-
-    setOpeningWorkspaceTargetId(fileTarget.id);
-    try {
-      await desktopShell.openWorkspaceFileInIde(workspaceRootPath, entry.path, fileTarget.id);
-      if (fileTarget.workspaceTarget) {
-        setLastWorkspaceLaunchTargetId(fileTarget.workspaceTarget.id);
-        writeStoredWorkspaceLaunchTargetId(fileTarget.workspaceTarget.id);
-      }
-      pushToast({
-        title: fileTarget.id === "defaultApp" ? "Opened file" : `Opened file in ${fileTarget.label}`,
-        body: entry.path,
-        tone: "info",
-      });
-    } catch (error) {
-      pushToast({
-        title: "Failed to open file",
-        body: error instanceof Error ? error.message : `Could not open ${entry.path} in ${fileTarget.label}.`,
-        tone: "error",
-      });
-    } finally {
-      setOpeningWorkspaceTargetId(null);
-    }
-  }, [handleOpenWorkspaceTarget, pushToast, workspaceRootPath]);
-
   const handleSelectWorkspaceLaunchTarget = useCallback((target: DesktopWorkspaceLaunchTarget) => {
     setLastWorkspaceLaunchTargetId(target.id);
     writeStoredWorkspaceLaunchTargetId(target.id);
@@ -1403,30 +893,7 @@ function OrganizationWorkspaceBrowserForOrganization({
 
     setHeaderActions(
       <div className="flex items-center gap-2">
-        <Button
-          type="button"
-          variant="ghost"
-          size="icon"
-          className="h-8 w-8"
-          onClick={() => handleStartCreateRootEntry("file")}
-          disabled={!workspaceRootPath}
-          aria-label="New file"
-          data-testid="org-workspaces-new-file-button"
-        >
-          <FilePlus2 className="h-3.5 w-3.5" />
-        </Button>
-        <Button
-          type="button"
-          variant="ghost"
-          size="icon"
-          className="h-8 w-8"
-          onClick={() => handleStartCreateRootEntry("folder")}
-          disabled={!workspaceRootPath}
-          aria-label="New folder"
-          data-testid="org-workspaces-new-folder-button"
-        >
-          <FolderPlus className="h-3.5 w-3.5" />
-        </Button>
+        <WorkspaceCreateButtons placement="header" disabled={!workspaceRootPath} onCreate={handleStartCreateRootEntry} />
         {workspaceRootPath && !selectedProjectResource ? (
           <WorkspaceLaunchMenu
             rootPath={workspaceRootPath}
@@ -1530,14 +997,7 @@ function OrganizationWorkspaceBrowserForOrganization({
     }
   }
 
-  const workspace = rootQuery.data ?? {
-    rootExists: true,
-    rootPath: "",
-    directoryPath: "",
-    entries: [],
-    message: null,
-  };
-  const workspaceRootTreeEntries = mergeWorkspaceAndVirtualSkillEntries("", workspace.entries, organizationSkills);
+  const workspace = rootQuery.data ?? { rootExists: true, message: null };
 
   const handleSelectFile = (filePath: string) => {
     setTabContextMenu(null);
@@ -1867,139 +1327,7 @@ function OrganizationWorkspaceBrowserForOrganization({
       )
       : null;
     const copyValue = buildWorkspaceFileLinkMarkdown(filePath, label, cachedDetail?.libraryEntryId ?? null);
-    try {
-      await copyWorkspaceText(copyValue);
-      pushToast({
-        title: "Library link copied",
-        tone: "info",
-      });
-    } catch (error) {
-      pushToast({
-        title: "Failed to copy Library link",
-        body: error instanceof Error ? error.message : copyValue,
-        tone: "error",
-      });
-    }
-  }
-
-  async function handleCopyWorkspaceAbsolutePath(entryPath: string) {
-    const copyValue = joinWorkspacePath(workspaceRootPath, entryPath);
-    try {
-      await copyWorkspaceText(copyValue);
-      pushToast({
-        title: "Absolute path copied",
-        body: copyValue,
-        tone: "info",
-      });
-    } catch (error) {
-      pushToast({
-        title: "Failed to copy absolute path",
-        body: error instanceof Error ? error.message : copyValue,
-        tone: "error",
-      });
-    }
-  }
-
-  async function handleCopyEntryLink(entry: OrganizationWorkspaceFileEntry) {
-    const copyValue = buildWorkspaceEntryLinkMarkdown(entry);
-    try {
-      await copyWorkspaceText(copyValue);
-      pushToast({
-        title: "Library link copied",
-        tone: "info",
-      });
-    } catch (error) {
-      pushToast({
-        title: "Failed to copy Library link",
-        body: error instanceof Error ? error.message : copyValue,
-        tone: "error",
-      });
-    }
-  }
-
-  async function handleCopyEntryAbsolutePath(entry: OrganizationWorkspaceFileEntry) {
-    await handleCopyWorkspaceAbsolutePath(entry.path);
-  }
-
-  async function handleOpenEntryDefault(entry: OrganizationWorkspaceFileEntry) {
-    const targetPath = joinWorkspacePath(workspaceRootPath, entry.path);
-    const desktopShell = readDesktopShell();
-    if (!desktopShell?.openPath) {
-      return;
-    }
-
-    try {
-      await desktopShell.openPath(targetPath);
-      pushToast({
-        title: entry.isDirectory ? "Opened folder" : "Opened in editor",
-        body: targetPath,
-        tone: "info",
-      });
-    } catch (error) {
-      pushToast({
-        title: entry.isDirectory ? "Failed to open folder" : "Failed to open in editor",
-        body: error instanceof Error ? error.message : targetPath,
-        tone: "error",
-      });
-    }
-  }
-
-  function handleAddProjectResources(project: Project) {
-    navigate(`/projects/${project.urlKey ?? project.id}/resources`);
-  }
-
-  async function handleCopyResourceLocator(attachment: ProjectResourceAttachment) {
-    const copyValue = attachment.resource.locator;
-    const desktopShell = readDesktopShell();
-    try {
-      if (desktopShell?.copyText) {
-        await desktopShell.copyText(copyValue);
-      } else if (navigator.clipboard?.writeText) {
-        await navigator.clipboard.writeText(copyValue);
-      } else {
-        throw new Error("Clipboard is not available in this environment.");
-      }
-      pushToast({
-        title: "Resource locator copied",
-        body: copyValue,
-        tone: "info",
-      });
-    } catch (error) {
-      pushToast({
-        title: "Failed to copy resource locator",
-        body: error instanceof Error ? error.message : copyValue,
-        tone: "error",
-      });
-    }
-  }
-
-  async function handleOpenResourceDefault(attachment: ProjectResourceAttachment) {
-    const locator = attachment.resource.locator.trim();
-    const desktopShell = readDesktopShell();
-    try {
-      if (attachment.resource.kind === "url" || isHttpUrl(locator)) {
-        if (desktopShell?.openExternal) {
-          await desktopShell.openExternal(locator);
-        } else {
-          window.open(locator, "_blank", "noopener,noreferrer");
-        }
-        pushToast({ title: "Opened resource link", body: locator, tone: "info" });
-        return;
-      }
-
-      const targetPath = resolveResourceOpenPath(attachment, workspaceRootPath);
-      if (!targetPath || !desktopShell?.openPath) {
-        throw new Error("This resource cannot be opened from the current shell.");
-      }
-      await desktopShell.openPath(targetPath);
-      pushToast({ title: "Opened resource", body: targetPath, tone: "info" });
-    } catch (error) {
-      pushToast({
-        title: "Failed to open resource",
-        body: error instanceof Error ? error.message : locator,
-        tone: "error",
-      });
-    }
+    await files.launcher.copyLink(copyValue);
   }
 
   function handleOpenTabContextMenu(event: MouseEvent<HTMLElement>, filePath: string) {
@@ -2106,78 +1434,6 @@ function OrganizationWorkspaceBrowserForOrganization({
     );
   }
 
-  function handleStartRename(entry: OrganizationWorkspaceFileEntry) {
-    if (!canRenameWorkspaceEntry(entry)) return;
-    setRenameTarget(entry);
-    setRenameDraft(entry.name);
-  }
-
-  function handleStartDelete(entry: OrganizationWorkspaceFileEntry) {
-    if (!canDeleteWorkspaceEntry(entry)) return;
-    setDeleteTarget(entry);
-  }
-
-  function handleStartCreateEntry(entry: OrganizationWorkspaceFileEntry, kind: "file" | "folder") {
-    if (!entry.isDirectory || !canCreateInsideWorkspaceDirectory(entry.path)) return;
-    setCreateTarget({ parent: entry, kind });
-    setCreateDraft(kind === "file" ? "untitled.md" : "new-folder");
-  }
-
-  function handleMoveEntry(
-    entry: Pick<OrganizationWorkspaceFileEntry, "path" | "isDirectory">,
-    destinationDirectoryPath: string,
-  ) {
-    setRootDropActive(false);
-    if (!canDropWorkspaceEntryIntoDirectory(entry, destinationDirectoryPath)) return;
-    flushCurrentDraft();
-    moveWorkspaceEntry.mutate({ entry, destinationDirectoryPath });
-  }
-
-  function handleImportFiles(files: File[], destinationDirectoryPath: string, unsupportedCount = 0) {
-    setRootDropActive(false);
-    if (files.length === 0) {
-      if (unsupportedCount > 0) {
-        pushToast({
-          title: "No files imported",
-          body: "Only text, Markdown, and code files can be imported.",
-          tone: "warn",
-        });
-      }
-      return;
-    }
-    importWorkspaceFiles.mutate({ files, destinationDirectoryPath, unsupportedCount });
-  }
-
-  function handleRootDragOver(event: DragEvent<HTMLElement>) {
-    if (!hasWorkspaceDragPayload(event.dataTransfer) && !hasExternalFileDragPayload(event.dataTransfer)) return;
-    if (isDraggingOverWorkspaceTreeEntry(event)) {
-      setRootDropActive(false);
-      return;
-    }
-    event.preventDefault();
-    event.dataTransfer.dropEffect = hasExternalFileDragPayload(event.dataTransfer) ? "copy" : "move";
-    setRootDropActive(true);
-  }
-
-  function handleRootDragLeave(event: DragEvent<HTMLElement>) {
-    if (didDragLeaveCurrentTarget(event)) {
-      setRootDropActive(false);
-    }
-  }
-
-  function handleRootDrop(event: DragEvent<HTMLElement>) {
-    event.preventDefault();
-    setRootDropActive(false);
-    if (hasExternalFileDragPayload(event.dataTransfer)) {
-      const { supported, unsupportedCount } = getWorkspaceImportDropFiles(event.dataTransfer);
-      handleImportFiles(supported, "", unsupportedCount);
-      return;
-    }
-    const source = parseWorkspaceDragEntry(event);
-    if (!source || !canDropWorkspaceEntryIntoDirectory(source, "")) return;
-    handleMoveEntry(source, "");
-  }
-
   const showInlineFiles = isMobileViewport;
 
   return (
@@ -2191,132 +1447,23 @@ function OrganizationWorkspaceBrowserForOrganization({
       ) : (
         <div className="flex min-h-0 flex-1 flex-col lg:h-full lg:overflow-hidden lg:flex-row">
           {showInlineFiles ? (
-            <section
-              data-testid="org-workspaces-files-card"
-              data-active-surface={importWorkspaceFiles.isPending ? "workspace-import" : undefined}
-              className={cn(
-                "flex min-h-[320px] flex-col rounded-[var(--radius-lg)] border border-border bg-card transition-colors lg:min-h-0 lg:w-[320px] lg:flex-none",
-                rootDropActive && "bg-[#2f80ed]/5 ring-1 ring-inset ring-[#2f80ed]/25",
-                importWorkspaceFiles.isPending && "active-surface-ring",
-              )}
-              onDragOver={handleRootDragOver}
-              onDragLeave={handleRootDragLeave}
-              onDrop={handleRootDrop}
+            <WorkspaceFilesCard
+              files={files}
+              className="flex min-h-[320px] flex-col rounded-[var(--radius-lg)] border border-border bg-card transition-colors lg:min-h-0 lg:w-[320px] lg:flex-none"
+              scrollRef={filesScrollRef}
+              onSelectFile={handleSelectFile}
+              onSelectSkillFile={handleSelectSkillFile}
+              onSelectResource={handleSelectResource}
             >
               <div className="flex items-center justify-between gap-3 border-b border-border px-4 py-3">
                 <div className="min-w-0">
                   <div className="truncate text-sm font-medium">{libraryCopy("library", locale)}</div>
                 </div>
                 <div className="flex shrink-0 items-center gap-1">
-                  {workspaceRootPath && !selectedProjectResource ? (
-                    <WorkspaceLaunchMenu
-                      rootPath={workspaceRootPath}
-                      targets={workspaceLaunchTargets}
-                      openingTargetId={workspaceLaunchMenuOpeningId(openingWorkspaceTargetId)}
-                      onOpenTarget={handleOpenWorkspaceTarget}
-                      contentAlign="start"
-                      testId="org-workspaces-sidebar-launcher"
-                      targetTestIdPrefix="org-workspaces-sidebar-launch-target"
-                    />
-                  ) : null}
-                  <Tooltip>
-                    <TooltipTrigger asChild>
-                      <Button
-                        type="button"
-                        variant="ghost"
-                        size="icon"
-                        className="h-7 w-7"
-                        onClick={() => handleStartCreateRootEntry("file")}
-                        disabled={!workspaceRootPath}
-                        aria-label="New file"
-                        data-testid="org-workspaces-inline-new-file-button"
-                      >
-                        <FilePlus2 className="h-3.5 w-3.5" />
-                      </Button>
-                    </TooltipTrigger>
-                    <TooltipContent>New file</TooltipContent>
-                  </Tooltip>
-                  <Tooltip>
-                    <TooltipTrigger asChild>
-                      <Button
-                        type="button"
-                        variant="ghost"
-                        size="icon"
-                        className="h-7 w-7"
-                        onClick={() => handleStartCreateRootEntry("folder")}
-                        disabled={!workspaceRootPath}
-                        aria-label="New folder"
-                        data-testid="org-workspaces-inline-new-folder-button"
-                      >
-                        <FolderPlus className="h-3.5 w-3.5" />
-                      </Button>
-                    </TooltipTrigger>
-                    <TooltipContent>New folder</TooltipContent>
-                  </Tooltip>
+                  <WorkspaceTreeTools files={files} />
                 </div>
               </div>
-              <div
-                ref={filesScrollRef}
-                data-testid="org-workspaces-files-scroll"
-                className="scrollbar-auto-hide min-h-0 flex-1 overflow-auto"
-              >
-                <div className="px-2 py-2">
-                  {workspaceRootTreeEntries.length === 0 ? (
-                    <div className="px-2 py-3 text-sm text-muted-foreground">
-                      {workspace.message ?? "This folder is empty."}
-                    </div>
-                  ) : (
-                    <ul className="space-y-0.5">
-                      {workspaceRootTreeEntries.map((entry) => (
-                        <WorkspaceTreeNode
-                          key={entry.path}
-                          orgId={viewedOrganizationId}
-                          entry={entry}
-                          organizationSkills={organizationSkills}
-                          selectedFilePath={selectedFilePath}
-                          selectedSkillTreePath={selectedSkillTreePath}
-                          selectedResourcePath={selectedResourcePath}
-                          activeEntryPath={activeEntryPath}
-                          draggedEntryPath={draggedEntryPath}
-                          onSelectFile={handleSelectFile}
-                          onSelectSkillFile={handleSelectSkillFile}
-                          onSelectResource={handleSelectResource}
-                          onFocusEntry={setActiveEntryPath}
-                          onDragStartEntry={setDraggedEntryPath}
-                          onDragEndEntry={() => setDraggedEntryPath(null)}
-                          onCopyLink={(entryToCopy) => void handleCopyEntryLink(entryToCopy)}
-                          onCopyAbsolutePath={(entryToCopy) => void handleCopyEntryAbsolutePath(entryToCopy)}
-                          onOpenEntry={readDesktopShell()?.openPath
-                            ? (entryToOpen) => void handleOpenEntryDefault(entryToOpen)
-                            : undefined}
-                          onOpenEntryTarget={(entryToOpen, target) => {
-                            void handleOpenEntryTarget(entryToOpen, target);
-                          }}
-                          onStartCreateEntry={handleStartCreateEntry}
-                          onCopyEntry={handleCopyEntry}
-                          onStartRename={handleStartRename}
-                          onStartDelete={handleStartDelete}
-                          onMoveEntry={handleMoveEntry}
-                          onImportFiles={handleImportFiles}
-                          onAddResources={handleAddProjectResources}
-                          onCopyResourceLocator={(attachment) => void handleCopyResourceLocator(attachment)}
-                          onOpenResource={(attachment) => void handleOpenResourceDefault(attachment)}
-                          onUnlinkResource={(project, attachment) => {
-                            void confirmAndRemoveProjectResourceAttachment(project, attachment);
-                          }}
-                          onOpenSkillAddDialog={() => navigate("/hub?tab=skills")}
-                          unlinkingResourceId={removeProjectResourceAttachment.variables?.attachment.id ?? null}
-                          expandedDirectories={expandedDirectories}
-                          workspaceLaunchTargets={workspaceLaunchTargets}
-                          openingWorkspaceTargetId={openingWorkspaceTargetId}
-                          projectResourceGroupsByLibraryPath={projectResourceTree.groupsByLibraryPath}
-                        />
-                      ))}
-                    </ul>
-                  )}
-                </div>
-              </div>
-            </section>
+            </WorkspaceFilesCard>
           ) : null}
 
           <WorkspaceTabs.WorkspaceTabbedSurface
@@ -2914,31 +2061,7 @@ function OrganizationWorkspaceBrowserForOrganization({
         onDeleteAll={() => deleteLegacyHeartbeatInstructions.mutate()}
       />
 
-      <WorkspaceEntryDialogs
-        createTarget={createTarget}
-        createDraft={createDraft}
-        isCreating={createWorkspaceEntry.isPending}
-        onCreateDraftChange={setCreateDraft}
-        onCloseCreate={() => {
-          setCreateTarget(null);
-          setCreateDraft("");
-        }}
-        onSubmitCreate={(payload) => createWorkspaceEntry.mutate(payload)}
-        renameTarget={renameTarget}
-        renameDraft={renameDraft}
-        isRenaming={renameWorkspaceEntry.isPending}
-        onRenameDraftChange={setRenameDraft}
-        onCloseRename={() => {
-          setRenameTarget(null);
-          setRenameDraft("");
-        }}
-        onSubmitRename={(payload) => renameWorkspaceEntry.mutate(payload)}
-        deleteTarget={deleteTarget}
-        isDeleting={deleteWorkspaceEntry.isPending}
-        onCloseDelete={() => setDeleteTarget(null)}
-        onSubmitDelete={(entry) => deleteWorkspaceEntry.mutate(entry)}
-      />
-
+      <WorkspaceEntryDialogs {...files.actions.dialogProps} />
     </>
   );
 }
