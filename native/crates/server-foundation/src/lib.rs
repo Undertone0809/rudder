@@ -85,6 +85,7 @@ mod llm_reflection;
 pub mod local_account_auth;
 mod local_account_ingress;
 pub mod managed_mcp_runtime;
+mod mcp_oauth_expiry;
 mod member_directory_auth;
 mod native_bearer_auth;
 mod native_session_auth;
@@ -166,11 +167,19 @@ pub const PROJECT_CREATE_ACTION: &str = "project.create";
 pub const ORGANIZATION_RESOURCE_ACTION: &str = "organization.resource.mutate";
 
 const PRIVATE_MUTATION_AUTHORITIES: &[&str] = &[
+    mcp_oauth_expiry::AUTHORITY,
     "runtime_bindings",
     "runtime_spans",
     "messenger_state",
     "calendar",
     "activity_create",
+    "automation_create",
+    "automation_update",
+    "automation_delete",
+    "automation_trigger_create",
+    "automation_trigger_delete",
+    "automation_trigger_rotate_secret",
+    "automation_trigger_update",
     "secrets",
     "agent_core",
     "run_workspace_ordinary_update",
@@ -1452,7 +1461,15 @@ impl AppState {
                         && request.path() == "/internal/agent-core")
                     || (org_id == "run-workspace-ordinary-update"
                         && action == "run_workspace.ordinary_update"
-                        && request.path() == "/internal/run-workspace-ordinary-update"))
+                        && request.path() == "/internal/run-workspace-ordinary-update")
+                    || (org_id == public_ingress::automation_writes::CREATE_HOST_SCOPE
+                        && action == public_ingress::automation_writes::CREATE_HOST_ACTION
+                        && request.path()
+                            == public_ingress::automation_writes::PRIVATE_CREATE_HOST_PATH)
+                    || (org_id == public_ingress::automation_writes::TRIGGER_CREATE_HOST_SCOPE
+                        && action == public_ingress::automation_writes::TRIGGER_CREATE_HOST_ACTION
+                        && request.path()
+                            == public_ingress::automation_writes::PRIVATE_TRIGGER_CREATE_HOST_PATH))
                 && request.method() == actix_web::http::Method::POST)
         {
             return Err(ActorEnvelopeVerificationError::Invalid);
@@ -2844,6 +2861,14 @@ async fn request_guard(
         // metadata sidecar. This bound is specific to the ordinary command.
         "/internal/run-workspace-ordinary-update" => 80 * 1024 * 1024,
         "/internal/agent-core" => 20 * 1024 * 1024,
+        public_ingress::automation_writes::PRIVATE_CREATE_PATH
+        | public_ingress::automation_writes::PRIVATE_CREATE_HOST_PATH => {
+            public_ingress::automation_writes::PRIVATE_CREATE_BODY_LIMIT
+        }
+        public_ingress::automation_writes::PRIVATE_TRIGGER_CREATE_PATH
+        | public_ingress::automation_writes::PRIVATE_TRIGGER_CREATE_HOST_PATH => {
+            public_ingress::automation_writes::PRIVATE_TRIGGER_CREATE_BODY_LIMIT
+        }
         path if path
             .strip_prefix("/internal/orgs/")
             .and_then(|path| path.split_once('/'))
@@ -3031,6 +3056,19 @@ pub struct ServerControl {
 }
 
 impl ServerRuntime {
+    pub async fn reconcile_startup_workspace_services(&self) -> Option<u64> {
+        let DatabaseState::Configured(pool) = &self.control.state.database else {
+            return None;
+        };
+        match rudder_d1_persistence::agent_run_workspace::reconcile_startup_services(pool).await {
+            Ok(reconciled) => Some(reconciled),
+            Err(error) => {
+                warn!(%error, "startup reconciliation of persisted runtime services failed");
+                None
+            }
+        }
+    }
+
     pub fn bind_public_ingress(
         &self,
         config: PublicIngressConfig,
@@ -3065,6 +3103,11 @@ impl ServerRuntime {
                     web::resource("/internal/agent-core")
                         .app_data(web::PayloadConfig::new(20 * 1024 * 1024))
                         .route(web::post().to(agent_core::agent_core)),
+                )
+                .service(
+                    web::resource("/internal/orgs/{org_id}/mcp-oauth-expiry")
+                        .app_data(web::PayloadConfig::new(128))
+                        .route(web::post().to(mcp_oauth_expiry::expire_for_organization)),
                 )
                 .route(
                     "/internal/orgs/{org_id}/calendar",
@@ -3109,6 +3152,76 @@ impl ServerRuntime {
                 .route(
                     browser_liveness::PRIVATE_PATH,
                     web::post().to(browser_liveness::private_probe),
+                )
+                .service(
+                    web::resource(public_ingress::automation_writes::PRIVATE_CREATE_PATH)
+                        .app_data(web::PayloadConfig::new(
+                            public_ingress::automation_writes::PRIVATE_CREATE_BODY_LIMIT,
+                        ))
+                        .route(web::post().to(public_ingress::automation_writes::private_create)),
+                )
+                .service(
+                    web::resource(public_ingress::automation_writes::PRIVATE_CREATE_HOST_PATH)
+                        .app_data(web::PayloadConfig::new(
+                            public_ingress::automation_writes::PRIVATE_CREATE_BODY_LIMIT,
+                        ))
+                        .route(
+                            web::post()
+                                .to(public_ingress::automation_writes::private_create_from_host),
+                        ),
+                )
+                .service(
+                    web::resource(public_ingress::automation_writes::PRIVATE_UPDATE_PATH)
+                        .app_data(web::PayloadConfig::new(
+                            public_ingress::automation_writes::PRIVATE_UPDATE_BODY_LIMIT,
+                        ))
+                        .route(web::post().to(public_ingress::automation_writes::private_update)),
+                )
+                .route(
+                    public_ingress::automation_writes::PRIVATE_DELETE_PATH,
+                    web::post().to(public_ingress::automation_writes::private_delete),
+                )
+                .service(
+                    web::resource(public_ingress::automation_writes::PRIVATE_TRIGGER_CREATE_PATH)
+                        .app_data(web::PayloadConfig::new(
+                            public_ingress::automation_writes::PRIVATE_TRIGGER_CREATE_BODY_LIMIT,
+                        ))
+                        .route(
+                            web::post()
+                                .to(public_ingress::automation_writes::private_trigger_create),
+                        ),
+                )
+                .service(
+                    web::resource(
+                        public_ingress::automation_writes::PRIVATE_TRIGGER_CREATE_HOST_PATH,
+                    )
+                    .app_data(web::PayloadConfig::new(
+                        public_ingress::automation_writes::PRIVATE_TRIGGER_CREATE_BODY_LIMIT,
+                    ))
+                    .route(
+                        web::post().to(
+                            public_ingress::automation_writes::private_trigger_create_from_host,
+                        ),
+                    ),
+                )
+                .route(
+                    public_ingress::automation_writes::PRIVATE_TRIGGER_DELETE_PATH,
+                    web::post().to(public_ingress::automation_writes::private_trigger_delete),
+                )
+                .route(
+                    public_ingress::automation_writes::PRIVATE_TRIGGER_ROTATE_SECRET_PATH,
+                    web::post()
+                        .to(public_ingress::automation_writes::private_trigger_rotate_secret),
+                )
+                .service(
+                    web::resource(public_ingress::automation_writes::PRIVATE_TRIGGER_UPDATE_PATH)
+                        .app_data(web::PayloadConfig::new(
+                            public_ingress::automation_writes::PRIVATE_TRIGGER_UPDATE_BODY_LIMIT,
+                        ))
+                        .route(
+                            web::post()
+                                .to(public_ingress::automation_writes::private_trigger_update),
+                        ),
                 )
                 .service(
                     web::resource("/internal/orgs/{org_id}/activity-create")
@@ -3252,11 +3365,18 @@ impl ServerRuntime {
     }
 
     pub async fn run(mut self) -> std::io::Result<()> {
-        let result = self
+        let server = self
             .server
             .take()
-            .ok_or_else(|| std::io::Error::other("server runtime already consumed"))?
-            .await;
+            .ok_or_else(|| std::io::Error::other("server runtime already consumed"))?;
+        let result = if let DatabaseState::Configured(pool) = &self.control.state.database {
+            tokio::select! {
+                result = server => result,
+                sweep = mcp_oauth_expiry::sweep_forever(pool) => match sweep {},
+            }
+        } else {
+            server.await
+        };
         if let Some(worker) = &self.control.state.native_chat_worker {
             worker
                 .shutdown(self.control.state.config.shutdown_grace)

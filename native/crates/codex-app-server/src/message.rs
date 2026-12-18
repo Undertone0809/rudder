@@ -1,5 +1,5 @@
-use crate::value::StrictValue;
 use crate::{MAX_FRAME_BYTES, ProtocolError};
+use rudder_native_process_transport::decode_unique_fields;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use std::fmt;
@@ -81,8 +81,7 @@ impl fmt::Debug for Message {
 
 impl Message {
     pub(crate) fn decode(frame: &[u8]) -> Result<Self, ProtocolError> {
-        let StrictValue(value) =
-            serde_json::from_slice(frame).map_err(|_| ProtocolError::InvalidFrame)?;
+        let value = decode_unique_fields(frame).map_err(|_| ProtocolError::InvalidFrame)?;
         let Value::Object(mut object) = value else {
             return Err(ProtocolError::InvalidMessage);
         };

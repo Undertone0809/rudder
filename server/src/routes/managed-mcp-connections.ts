@@ -10,7 +10,7 @@ import {
 } from "@rudderhq/shared";
 import { Router, type Request } from "express";
 import { z } from "zod";
-import { forbidden, unprocessable } from "../errors.js";
+import { HttpError, forbidden, unprocessable } from "../errors.js";
 import { markHttpRequestBodySensitive } from "../middleware/logger.js";
 import { validate } from "../middleware/validate.js";
 import {
@@ -21,6 +21,7 @@ import {
 } from "../services/index.js";
 import type { ManagedMcpConnectionServiceOptions } from "../services/mcp/managed-connections.js";
 import { managedMcpRuntimeService } from "../services/mcp/managed-runtime.js";
+import type { RustFoundationBridge } from "../services/rust-foundation-bridge.js";
 import { assertBoard, assertCompanyAccess } from "./authz.js";
 import { managedMcpRuntimeRoutes } from "./managed-mcp-runtime.js";
 
@@ -46,6 +47,7 @@ export interface ManagedMcpConnectionRoutesOptions
   authPublicBaseUrl?: string | null;
   /** Rust owns signed Run proxy execution; connection management remains migration debt. */
   nativeRuntime?: boolean;
+  rustFoundationBridge?: Pick<RustFoundationBridge, "expireMcpOAuthSessions">;
 }
 
 export function managedMcpConnectionRoutes(
@@ -111,6 +113,22 @@ export function managedMcpConnectionRoutes(
       isInstanceAdmin: req.actor.isInstanceAdmin === true,
       localImplicit: req.actor.source === "local_implicit",
     };
+  }
+
+  async function startOAuth(
+    req: Request,
+    orgId: string,
+    connectionId: string,
+    input?: Parameters<typeof oauth.start>[3],
+  ) {
+    const expireSessions = options.rustFoundationBridge?.expireMcpOAuthSessions;
+    if (!expireSessions) throw new HttpError(503, "Managed MCP OAuth session cleanup is unavailable");
+    try {
+      await expireSessions(req.actor, orgId);
+    } catch {
+      throw new HttpError(503, "Managed MCP OAuth session cleanup is unavailable");
+    }
+    return oauth.start(orgId, connectionId, oauthActor(req), input);
   }
 
   router.use("/orgs/:orgId/mcp/connections", (req, _res, next) => {
@@ -271,11 +289,7 @@ export function managedMcpConnectionRoutes(
           "GitHub connections use personal access tokens and do not support managed OAuth",
         );
       }
-      res.status(201).json(await oauth.start(
-        orgId,
-        connectionId,
-        oauthActor(req),
-      ));
+      res.status(201).json(await startOAuth(req, orgId, connectionId));
     },
   );
 
@@ -290,11 +304,7 @@ export function managedMcpConnectionRoutes(
         connectionId,
         mutationActor(req),
       );
-      res.status(201).json(await oauth.start(
-        orgId,
-        candidate.id,
-        oauthActor(req),
-      ));
+      res.status(201).json(await startOAuth(req, orgId, candidate.id));
     },
   );
 
@@ -311,12 +321,9 @@ export function managedMcpConnectionRoutes(
           "GitHub connections use personal access tokens and do not support managed OAuth",
         );
       }
-      res.status(201).json(await oauth.start(
-        orgId,
-        connectionId,
-        oauthActor(req),
-        { requestedAccessMode: req.body.accessMode },
-      ));
+      res.status(201).json(await startOAuth(req, orgId, connectionId, {
+        requestedAccessMode: req.body.accessMode,
+      }));
     },
   );
 
@@ -369,7 +376,7 @@ export function managedMcpConnectionRoutes(
         res.json(await svc.get(orgId, connectionId));
         return;
       }
-      res.status(201).json(await oauth.start(orgId, connectionId, oauthActor(req)));
+      res.status(201).json(await startOAuth(req, orgId, connectionId));
     },
   );
 

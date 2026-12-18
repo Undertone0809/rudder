@@ -23,7 +23,6 @@ function candidateBinaryPaths(configured: string | undefined, moduleUrl: string)
   if (target) {
     candidates.push(join(serverPackageRoot, "resources", "native", target, binaryName));
   }
-  // Only source modules can fall back to repository build outputs.
   if (isSourceRuntime) {
     candidates.push(
       join(repositoryRoot, "native", "target", "debug", binaryName),
@@ -187,6 +186,7 @@ export type RustPublicIngressOptions = {
 export type RustPublicIngressReceipt = {
   boundAddr?: unknown;
   publicListener?: unknown;
+  approvalLifecycleWrites?: unknown;
   localAccountLifecycle?: { authority?: unknown; protocolVersion?: unknown; routes?: unknown };
   organizationMutationOutbox?: unknown;
 };
@@ -220,7 +220,10 @@ export function verifiedPublicIngressAddress(
     throw new RustFoundationBridgeError("startup_failed", "Rust public ingress binding did not match the requested listener");
   }
 
-  if (options.identityAuth && receipt?.organizationMutationOutbox !== true) {
+  if (options.identityAuth && receipt.approvalLifecycleWrites !== true) {
+    throw new RustFoundationBridgeError("startup_failed", "Rust public Approval lifecycle authority was not confirmed");
+  }
+  if (options.identityAuth && receipt.organizationMutationOutbox !== true) {
     throw new RustFoundationBridgeError("startup_failed", "Rust organization mutation outbox authority was not confirmed");
   }
   if (options.localAccountLifecycle) {
@@ -336,6 +339,7 @@ export function nativeLocalAccountLifecycleEnvironment(
 export function createFoundationChildEnvironment(input: {
   databaseUrl: string;
   actorEnvelopeKey: string;
+  reconcileStartupWorkspaceServices?: boolean;
   publicIngress?: RustPublicIngressOptions;
   secretsMasterKey?: string;
   secretsMasterKeyFile: string;
@@ -349,6 +353,9 @@ export function createFoundationChildEnvironment(input: {
     RUDDER_NATIVE_LISTEN: "127.0.0.1:0",
     RUDDER_NATIVE_DATABASE_URL: input.databaseUrl,
     RUDDER_NATIVE_DATABASE_REQUIRED: "true",
+    ...(input.reconcileStartupWorkspaceServices
+      ? { RUDDER_NATIVE_RECONCILE_STARTUP_WORKSPACE_SERVICES: "true" }
+      : {}),
     RUDDER_NATIVE_ACTOR_ENVELOPE_KEY: input.actorEnvelopeKey,
     // These existing feature gates must reach the native authority as well as
     // the public transport. Do not inherit the rest of the ambient environment.

@@ -1,5 +1,7 @@
 import type { Db } from "@rudderhq/db";
 import type {
+  CreateAutomation,
+  CreateAutomationTrigger,
   OrganizationPortabilityImport,
   OrganizationPortabilityImportResult
 } from "@rudderhq/shared";
@@ -23,7 +25,7 @@ import { accessService } from "../access.js";
 import { agentInstructionsService } from "../agent-instructions.js";
 import { agentService } from "../agents.js";
 import { assetService } from "../assets.js";
-import { automationService } from "../automations.js";
+import { createAutomationFromHost, requireAutomationCreation } from "../automation-write-bridge.js";
 import { issueService } from "../issues.js";
 import { organizationSkillService } from "../organization-skills.js";
 import { organizationService } from "../orgs.js";
@@ -147,6 +149,9 @@ export function createOrganizationPortabilityImportHandlers(context: ImportConte
       } catch {
         throw new HttpError(503, "Rust Project-Goal authority is unavailable");
       }
+    }
+    if (plan.requiresAutomationCreation) {
+      await requireAutomationCreation(rustFoundationBridge);
     }
     const trustedImportKey = request?.header("x-rudder-idempotency-key")?.trim() || null;
     const projectCommandKey = trustedImportKey ?? randomUUID();
@@ -610,7 +615,6 @@ export function createOrganizationPortabilityImportHandlers(context: ImportConte
     }
 
     if (include.issues) {
-      const automations = automationService(db);
       const importedSlugToIssueId = new Map<string, string>();
       const issueBySlug = new Map(sourceManifest.issues.map((i) => [i.slug, i]));
 
@@ -672,7 +676,7 @@ export function createOrganizationPortabilityImportHandlers(context: ImportConte
             catchUpPolicy: null,
             triggers: [],
           };
-          const createAutomationInput = {
+          const definition: CreateAutomation = {
             projectId,
             goalId: null,
             parentIssueId,
@@ -693,56 +697,40 @@ export function createOrganizationPortabilityImportHandlers(context: ImportConte
               automationDefinition.catchUpPolicy && AUTOMATION_CATCH_UP_POLICIES.includes(automationDefinition.catchUpPolicy as any)
                 ? automationDefinition.catchUpPolicy as typeof AUTOMATION_CATCH_UP_POLICIES[number]
                 : "skip_missed",
-          } as Parameters<typeof automations.create>[1] & {
-            outputMode?: "track_issue";
-            chatConversationId?: null;
+            outputMode: "track_issue",
+            chatConversationId: null,
+            notifyOnIssueCreated: false,
           };
-          createAutomationInput.outputMode = "track_issue";
-          createAutomationInput.chatConversationId = null;
-          const createdAutomation = await automations.create(targetOrganization.id, createAutomationInput, {
-            agentId: null,
-            userId: actorUserId ?? null,
-          });
-          for (const trigger of automationDefinition.triggers) {
+          const triggers = automationDefinition.triggers.map((trigger): CreateAutomationTrigger => {
+            const fields = { label: trigger.label, enabled: trigger.enabled };
             if (trigger.kind === "schedule") {
-              await automations.createTrigger(createdAutomation.id, {
+              return {
+                ...fields,
                 kind: "schedule",
-                label: trigger.label,
-                enabled: trigger.enabled,
                 cronExpression: trigger.cronExpression!,
                 timezone: trigger.timezone!,
-              }, {
-                agentId: null,
-                userId: actorUserId ?? null,
-              });
-              continue;
+              };
             }
             if (trigger.kind === "webhook") {
-              await automations.createTrigger(createdAutomation.id, {
+              return {
+                ...fields,
                 kind: "webhook",
-                label: trigger.label,
-                enabled: trigger.enabled,
                 signingMode:
                   trigger.signingMode && AUTOMATION_TRIGGER_SIGNING_MODES.includes(trigger.signingMode as any)
                     ? trigger.signingMode as typeof AUTOMATION_TRIGGER_SIGNING_MODES[number]
                     : "bearer",
                 replayWindowSec: trigger.replayWindowSec ?? 300,
-              }, {
-                agentId: null,
-                userId: actorUserId ?? null,
-              });
-              continue;
+              };
             }
-            await automations.createTrigger(createdAutomation.id, {
-              kind: "api",
-              label: trigger.label,
-              enabled: trigger.enabled,
-            }, {
-              agentId: null,
-              userId: actorUserId ?? null,
-            });
-          }
-          importedSlugToIssueId.set(manifestIssue.slug, createdAutomation.id);
+            return { ...fields, kind: "api" };
+          });
+          const { automation } = await createAutomationFromHost(rustFoundationBridge, {
+            organizationId: targetOrganization.id,
+            definition,
+            triggers,
+            origin: { kind: "import", userId: actorUserId ?? null },
+          });
+          importedSlugToIssueId.set(manifestIssue.slug, automation.id);
           continue;
         }
         const createdIssue = await issues.create(targetOrganization.id, {

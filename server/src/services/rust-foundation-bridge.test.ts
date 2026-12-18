@@ -62,7 +62,8 @@ vi.mock("node:url", async (importOriginal) => {
 });
 
 type FixtureMode = "invalid" | "not-ready" | "ready" | "ignore-term" | "public-ready" | "public-local-account" | "delayed"
-  | "old-private" | "old-public" | "old-browser-private" | "old-browser-public" | "old-outbox-public"
+  | "recovery-complete" | "recovery-failed" | "old-oauth-expiry"
+  | "old-private" | "old-public" | "old-browser-private" | "old-browser-public" | "old-automation-delete" | "old-trigger-update" | "old-trigger-delete" | "old-trigger-rotate" | "old-approval-public" | "old-outbox-public"
   | "stream-missing-terminal" | "stream-bad-checksum" | "stream-transport-error"
   | "stream-invalid-json" | "stream-invalid-frame" | "stream-invalid-utf8"
   | "stream-wrong-content-type" | "stream-count-mismatch";
@@ -115,12 +116,23 @@ if (mode === "invalid") {
   process.stdout.write("not-json\\n");
 } else {
   server = http.createServer((req, res) => {
+    if (req.url?.endsWith("/mcp-oauth-expiry")) {
+      const chunks = [];
+      req.on("data", (chunk) => chunks.push(chunk));
+      req.on("end", () => {
+        fs.writeFileSync(${JSON.stringify(requestPath)}, JSON.stringify({ method: req.method, url: req.url, headers: req.headers, body: Buffer.concat(chunks).toString("utf8") }));
+        res.statusCode = 204;
+        res.end();
+      });
+      return;
+    }
     if (req.url === "/readyz") {
       res.statusCode = mode === "not-ready" ? 503 : 200;
       res.end(mode === "not-ready" ? "not ready" : "ready");
       return;
     }
-    if (req.url === "/internal/browser/liveness" || req.url === "/internal/run-workspace-ordinary-update" || req.url === "/internal/agent-core" || req.url?.includes("/goal-reads") || req.url?.includes("/workspace/backup-reads") || req.url?.includes("/cost-reads") || req.url?.includes("/project-reads") || req.url?.includes("/members") || req.url?.includes("/workspace/backups") || req.url?.includes("/branding") || req.url?.includes("/goal-set") || req.url?.includes("/resources/") || req.url?.endsWith("/activity-create") || req.method === "DELETE" || (req.method === "POST" && req.url?.endsWith("/projects"))) {
+    const automationDelete = req.url === "/internal/automation-delete" || req.url === "/internal/automation-trigger-delete";
+    if (req.url === "/internal/browser/liveness" || req.url === "/internal/run-workspace-ordinary-update" || req.url === "/internal/agent-core" || req.url?.includes("/goal-reads") || req.url?.includes("/workspace/backup-reads") || req.url?.includes("/cost-reads") || req.url?.includes("/project-reads") || req.url?.includes("/members") || req.url?.includes("/workspace/backups") || req.url?.includes("/branding") || req.url?.includes("/goal-set") || req.url?.includes("/resources/") || req.url?.endsWith("/activity-create") || automationDelete || req.url === "/internal/automation-trigger-update" || req.url === "/internal/automation-trigger-rotate-secret" || req.method === "DELETE" || (req.method === "POST" && req.url?.endsWith("/projects"))) {
       const chunks = [];
       req.on("data", (chunk) => chunks.push(chunk));
       req.on("end", () => {
@@ -167,6 +179,18 @@ if (mode === "invalid") {
           else finish();
           return;
         }
+        if (req.url === "/internal/automation-trigger-rotate-secret") {
+          res.statusCode = 200;
+          res.setHeader("content-type", "application/json");
+          res.end(JSON.stringify({ trigger: { id: "fixture-trigger" } }));
+          return;
+        }
+        if (automationDelete) {
+          const finish = () => { res.statusCode = 204; res.end(); };
+          if (mode === "delayed") setTimeout(finish, 75);
+          else finish();
+          return;
+        }
         res.setHeader("content-type", "application/json");
         if (req.method === "POST" && !req.url?.includes("/project-reads") && !req.url?.includes("/cost-reads") && !req.url?.includes("/workspace/backup-reads") && !req.url?.includes("/goal-reads")) res.statusCode = 201;
         const finish = () => res.end(JSON.stringify({ status: "accepted" }));
@@ -185,14 +209,27 @@ if (mode === "invalid") {
       boundAddr: "127.0.0.1:" + address.port,
       publicListener: false,
       productWriteAuthority: false,
-      ...(mode === "old-private" || mode === "old-public" ? {} : { privateMutationAuthorities: ["activity_create"] }),
+      ...(mode === "old-private" || mode === "old-public" ? {} : {
+        privateMutationAuthorities: [
+          "activity_create",
+          ...(mode === "old-oauth-expiry" ? [] : ["mcp_oauth_session_expiry"]),
+          ...(mode === "old-automation-delete" ? [] : ["automation_delete"]),
+          ...(mode === "old-trigger-update" ? [] : ["automation_trigger_update"]),
+          ...(mode === "old-trigger-delete" ? [] : ["automation_trigger_delete"]),
+          ...(mode === "old-trigger-rotate" ? [] : ["automation_trigger_rotate_secret"]),
+        ],
+      }),
       ...(mode.startsWith("old-browser-") ? {} : { readOnlyAuthorities: ["browser_liveness"] }),
+      ...(process.env.RUDDER_NATIVE_RECONCILE_STARTUP_WORKSPACE_SERVICES === "true" && mode.startsWith("recovery-")
+        ? { startupWorkspaceServicesReconciled: mode === "recovery-complete" ? 2 : null }
+        : {}),
     };
     const emit = () => process.stdout.write(JSON.stringify(receipt) + "\\n");
-    if (mode === "public-ready" || mode === "public-local-account" || mode === "old-public" || mode === "old-browser-public" || mode === "old-outbox-public") {
+    if (["public-ready", "public-local-account", "old-public", "old-browser-public", "old-approval-public", "old-outbox-public"].includes(mode)) {
       publicServer = http.createServer((req, res) => res.end("ready"));
       publicServer.listen(0, "127.0.0.1", () => {
         receipt.publicIngress = { boundAddr: "127.0.0.1:" + publicServer.address().port, publicListener: true };
+        if (mode !== "old-approval-public") receipt.publicIngress.approvalLifecycleWrites = true;
         if (mode !== "old-outbox-public") receipt.publicIngress.organizationMutationOutbox = true;
         if (mode === "public-local-account") {
           receipt.publicIngress.localAccountLifecycle = {
@@ -576,6 +613,116 @@ describe("rust foundation bridge lifecycle", () => {
     }, "bridge-test-secret");
   });
 
+  it("binds the Automation deletion command and waits for its outcome", async () => {
+    const fixture = await createFixture("delayed");
+    const bridge = createBridge(fixture, { requestTimeoutMs: 25 });
+    const actor = { type: "agent", source: "agent_key", agentId: "fixture-agent", sessionId: "agent-key:fixture" } as const;
+    const input = { automationId: "fixture-automation", credential: { kind: "bearerKey", tokenHash: "a".repeat(64) } as const };
+    await expect(bridge.automationDelete!(actor, input)).resolves.toMatchObject({ status: 204, body: Buffer.alloc(0) });
+    const captured = await fixture.readRequest();
+    expect(captured.url).toBe("/internal/automation-delete");
+    expect(JSON.parse(captured.body)).toEqual(input);
+    expectEnvelopeSignedWith(captured, {
+      actor, organizationId: "automation-delete", method: "POST", path: captured.url,
+      action: "automation.delete", body: Buffer.from(captured.body),
+    }, "bridge-test-secret");
+  });
+
+  it("binds trigger deletion to its own signed scope and waits for the result", async () => {
+    const fixture = await createFixture("delayed");
+    const bridge = createBridge(fixture, { requestTimeoutMs: 25 });
+    const actor = { type: "agent", source: "agent_key", agentId: "fixture-agent", sessionId: "agent-key:fixture" } as const;
+    const input = { triggerId: "fixture-trigger", credential: { kind: "bearerKey", tokenHash: "a".repeat(64) } as const };
+    await expect(bridge.automationTriggerDelete!(actor, input)).resolves.toMatchObject({ status: 204, body: Buffer.alloc(0) });
+    const captured = await fixture.readRequest();
+    expect(captured.url).toBe("/internal/automation-trigger-delete");
+    expect(JSON.parse(captured.body)).toEqual(input);
+    expectEnvelopeSignedWith(captured, {
+      actor, organizationId: "automation-trigger-delete", method: "POST", path: captured.url,
+      action: "automation.trigger.delete", body: Buffer.from(captured.body),
+    }, "bridge-test-secret");
+  });
+
+  it("only withholds trigger deletion when the paired Foundation lacks its private command", async () => {
+    const fixture = await createFixture("old-trigger-delete");
+    const bridge = createBridge(fixture);
+    const actor = { type: "board", source: "local_implicit", userId: "local-board", sessionId: "local-implicit" } as const;
+    const credential = { kind: "localImplicit" } as const;
+    await expect(bridge.automationTriggerDelete!(actor, { triggerId: "fixture-trigger", credential }))
+      .rejects.toThrow("Rust Automation trigger deletion authority was not confirmed");
+    await expect(fixture.readRequest()).rejects.toMatchObject({ code: "ENOENT" });
+    await expect(bridge.automationTriggerUpdate!(actor, { triggerId: "fixture-trigger", credential, patch: { enabled: false } }))
+      .resolves.toMatchObject({ status: 201 });
+    await expect(bridge.automationDelete!(actor, { automationId: "fixture-automation", credential }))
+      .resolves.toMatchObject({ status: 204 });
+  });
+
+  it("binds webhook rotation to the signed operation and the current public URL", async () => {
+    const fixture = await createFixture("ready");
+    const bridge = createBridge(fixture);
+    const actor = { type: "board", source: "local_implicit", userId: "local-board", sessionId: "local-implicit" } as const;
+    const input = { triggerId: "fixture-trigger", credential: { kind: "localImplicit" } as const };
+    try {
+      await bridge.start();
+      vi.stubEnv("RUDDER_API_URL", "https://current.example.test");
+      await expect(bridge.automationTriggerRotateSecret!(actor, input)).resolves.toMatchObject({ status: 200 });
+      const captured = await fixture.readRequest();
+      expect(captured.url).toBe("/internal/automation-trigger-rotate-secret");
+      expect(JSON.parse(captured.body)).toEqual({ ...input, apiUrl: "https://current.example.test" });
+      expectEnvelopeSignedWith(captured, {
+        actor, organizationId: "automation-trigger-rotate-secret", method: "POST", path: captured.url,
+        action: "automation.trigger.rotate_secret", body: Buffer.from(captured.body),
+      }, "bridge-test-secret");
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it("keeps the older Foundation available when only trigger rotation is missing", async () => {
+    const fixture = await createFixture("old-trigger-rotate");
+    const bridge = createBridge(fixture);
+    const actor = { type: "board", source: "local_implicit", userId: "local-board", sessionId: "local-implicit" } as const;
+    const input = { triggerId: "fixture-trigger", credential: { kind: "localImplicit" } as const };
+    await expect(bridge.automationTriggerRotateSecret!(actor, input))
+      .rejects.toThrow("Rust Automation trigger secret rotation authority was not confirmed");
+    await expect(fixture.readRequest()).rejects.toMatchObject({ code: "ENOENT" });
+    await expect(bridge.automationTriggerDelete!(actor, input)).resolves.toMatchObject({ status: 204 });
+  });
+
+  it("rejects a prior private Foundation without Automation deletion authority", async () => {
+    const fixture = await createFixture("old-automation-delete");
+    const bridge = createBridge(fixture);
+    await expect(bridge.start()).rejects.toMatchObject({ code: "startup_failed", message: "Rust Automation deletion authority was not confirmed" });
+    await expect(fixture.readRequest()).rejects.toMatchObject({ code: "ENOENT" });
+    await waitForProcessExit(await fixture.readPid());
+  });
+
+  it("signs the trigger update and waits for its outcome beyond the general bridge deadline", async () => {
+    const fixture = await createFixture("delayed");
+    const bridge = createBridge(fixture, { requestTimeoutMs: 25 });
+    const actor = { type: "board", source: "session", userId: "fixture-user", sessionId: "fixture-session" } as const;
+    const input = { triggerId: "fixture-trigger", credential: { kind: "session" } as const, patch: { enabled: false } };
+
+    await expect(bridge.automationTriggerUpdate!(actor, input)).resolves.toMatchObject({ status: 201 });
+    const captured = await fixture.readRequest();
+    expect(captured.url).toBe("/internal/automation-trigger-update");
+    expect(JSON.parse(captured.body)).toEqual(input);
+    expectEnvelopeSignedWith(captured, {
+      actor, organizationId: "automation-trigger-update", method: "POST", path: captured.url,
+      action: "automation.trigger_update", body: Buffer.from(captured.body),
+    }, "bridge-test-secret");
+  });
+
+  it("rejects a stale Foundation before off-ingress trigger updates can write", async () => {
+    const fixture = await createFixture("old-trigger-update");
+    const bridge = createBridge(fixture);
+    await expect(bridge.start()).rejects.toMatchObject({
+      code: "startup_failed", message: "Rust Automation trigger update authority was not confirmed",
+    });
+    await expect(fixture.readRequest()).rejects.toMatchObject({ code: "ENOENT" });
+    await waitForProcessExit(await fixture.readPid());
+  });
+
   it.each(["old-private", "old-public"] as const)("rejects a stale %s Foundation before Activity can write", async (mode) => {
     const fixture = await createFixture(mode);
     const bridge = createBridge(fixture, mode === "old-public" ? { publicIngress: {
@@ -584,6 +731,62 @@ describe("rust foundation bridge lifecycle", () => {
     await expect(bridge.start()).rejects.toMatchObject({ code: "startup_failed", message: "Rust Activity write authority was not confirmed" });
     expect(bridge.publicIngressBaseUrl).toBeNull();
     await expect(fixture.readRequest()).rejects.toMatchObject({ code: "ENOENT" });
+    await waitForProcessExit(await fixture.readPid());
+  });
+
+  it("rejects a Foundation without OAuth expiry authority on its ordinary launch path", async () => {
+    const fixture = await createFixture("old-oauth-expiry");
+    await expect(createBridge(fixture).start()).rejects.toMatchObject({
+      code: "startup_failed",
+      message: "Rust managed MCP OAuth session cleanup was not confirmed",
+    });
+    await waitForProcessExit(await fixture.readPid());
+  });
+
+  it("signs an organization-scoped OAuth expiry request with no credential payload", async () => {
+    const fixture = await createFixture("ready");
+    const bridge = createBridge(fixture);
+    const actor = { type: "board", userId: "local-board", source: "local_implicit" } as const;
+    await expect(bridge.expireMcpOAuthSessions!(actor, "org-1")).resolves.toBeUndefined();
+    const captured = await fixture.readRequest();
+    expect(captured.url).toBe("/internal/orgs/org-1/mcp-oauth-expiry");
+    expect(captured.body).toBe("");
+    expectEnvelopeSignedWith(captured, {
+      actor, organizationId: "org-1", method: "POST", path: captured.url,
+      action: "mcp_oauth.expire_sessions", body: Buffer.alloc(0),
+    }, "bridge-test-secret");
+  });
+
+  it("restores a crashed Foundation without API traffic or rerunning workspace recovery", async () => {
+    const fixture = await createFixture("recovery-complete");
+    const bridge = createBridge(fixture);
+    await bridge.start(true);
+    expect((await fixture.readEnv()).RUDDER_NATIVE_RECONCILE_STARTUP_WORKSPACE_SERVICES).toBe("true");
+
+    const pid = await fixture.readPid();
+    process.kill(pid, "SIGKILL");
+    await waitForProcessExit(pid);
+    await vi.waitFor(async () => expect(await fixture.readPid()).not.toBe(pid), { timeout: 5_000 });
+
+    const actor = { type: "agent", source: "agent_jwt", agentId: "fixture-agent", orgId: "fixture-org",
+      runId: "fixture-run", adapterType: "codex_local", credentialExpiresAt: 2_000_000_000 } as const;
+    await bridge.browserLiveness!(actor, "local_trusted");
+    expect((await fixture.readRequest()).url).toBe("/internal/browser/liveness");
+    expect(await fixture.readPid()).not.toBe(pid);
+    expect((await fixture.readEnv()).RUDDER_NATIVE_RECONCILE_STARTUP_WORKSPACE_SERVICES).toBeUndefined();
+  });
+
+  it("continues when Foundation reports a workspace service recovery failure", async () => {
+    const fixture = await createFixture("recovery-failed");
+    await expect(createBridge(fixture).start(true)).resolves.toBeUndefined();
+  });
+
+  it("rejects a stale Foundation that did not acknowledge workspace service recovery", async () => {
+    const fixture = await createFixture("ready");
+    await expect(createBridge(fixture).start(true)).rejects.toMatchObject({
+      code: "startup_failed",
+      message: "Rust startup workspace service recovery was not confirmed",
+    });
     await waitForProcessExit(await fixture.readPid());
   });
 
@@ -622,6 +825,38 @@ describe("rust foundation bridge lifecycle", () => {
       await waitForProcessExit(await fixture.readPid());
     },
   );
+
+  it("requires Approval lifecycle writes only when public identity owns those routes", async () => {
+    const fixture = await createFixture("old-approval-public");
+    const publicIngress = {
+      listenAddr: "127.0.0.1:0",
+      nodeUpstream: "http://127.0.0.1:3101",
+      authorizationKey: "0123456789abcdef0123456789abcdef",
+    };
+    const bearerOnly = createBridge(fixture, { publicIngress });
+    await bearerOnly.start();
+    await bearerOnly.close();
+
+    const managed = createBridge(fixture, { publicIngress: {
+      ...publicIngress,
+      identityAuth: {
+        assertionKey: publicIngress.authorizationKey,
+        agentJwtSecret: "test-agent-jwt-secret",
+        agentJwtIssuer: "test-issuer",
+        agentJwtAudience: "test-audience",
+        localImplicitEnabled: true,
+      },
+    } });
+    await expect(managed.start()).rejects.toMatchObject({
+      code: "startup_failed",
+      message: "Rust public Approval lifecycle authority was not confirmed",
+    });
+    expect(managed.publicIngressBaseUrl).toBeNull();
+    await waitForProcessExit(await fixture.readPid());
+    await fixture.setMode("public-ready");
+    await managed.start();
+    expect(managed.publicIngressBaseUrl).toMatch(/^http:\/\/127\.0\.0\.1:/);
+  });
 
   it("owns an explicitly requested public listener and clears its identity on shutdown", async () => {
     const fixture = await createFixture("public-ready");

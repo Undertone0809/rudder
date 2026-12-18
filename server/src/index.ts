@@ -1,4 +1,5 @@
 /// <reference path="./types/express.d.ts" />
+import { configureBundledNativeProcessHost } from "@rudderhq/agent-runtime-utils/server-utils";
 import {
   authUsers,
   createDb,
@@ -26,7 +27,7 @@ import { homedir } from "node:os";
 import { delimiter, dirname, resolve } from "node:path";
 import { stdin, stdout } from "node:process";
 import { createInterface } from "node:readline/promises";
-import { pathToFileURL } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { createRudderApp, createRudderAppStartupOptions, ownRudderAppAndOutbox } from "./app.js";
 import { shouldStartAutomaticBackupSchedulers } from "./backup-scheduler-policy.js";
 import { getBoardClaimWarningUrl } from "./board-claim.js";
@@ -68,7 +69,6 @@ import {
   automationService,
   heartbeatService,
   logActivity,
-  reconcilePersistedRuntimeServicesOnStartup,
   reconcileWorkspaceBackupArtifactStorage,
   reconcileWorkspaceRestoreReceipts,
   WORKSPACE_BACKUP_OFFLINE_INTERVAL_MS,
@@ -80,8 +80,6 @@ import {
   isFeishuLongConnectionEnabled,
 } from "./services/integrations/feishu/runtime-registry.js";
 import { feishuIntegrationRuntimeService } from "./services/integrations/feishu/runtime.js";
-import { startManagedMcpOAuthSessionGc } from "./services/mcp/oauth-session-gc.js";
-import { managedMcpOAuthService } from "./services/mcp/oauth.js";
 import { NativeMigrationApplyError, runNativeMigrationStartup } from "./services/migration-apply.js";
 import { resolveNativeChatProviderHostFields } from "./services/rust-public-ingress-config.js";
 import { printStartupBanner } from "./startup-banner.js";
@@ -433,6 +431,10 @@ async function startServerRuntime(
     process.env.RUDDER_RUNTIME_OWNER_KIND = runtimeOwnerKind;
   }
   const config = mergeRuntimeConfig(loadConfig(), options.runtimeOverrides);
+  if (runtimeOwnerKind !== "desktop") {
+    // Adapters may load their own copy of the runtime utilities.
+    configureBundledNativeProcessHost(fileURLToPath(new URL("../resources/", import.meta.url)));
+  }
   const publicBindHost = await resolvePublicIngressBindHost(config, Boolean(options.localAccountAuth), runtimeOwnerKind);
   if (process.env.RUDDER_SECRETS_PROVIDER === undefined) {
     process.env.RUDDER_SECRETS_PROVIDER = config.secretsProvider;
@@ -932,6 +934,7 @@ async function startServerRuntime(
     workspacePreviewOrigin: config.workspacePreviewOrigin,
     ...createRudderAppStartupOptions(config, activeDatabaseConnectionString, authReady),
     ...ingress.appOptions,
+    reconcileStartupWorkspaceServices: true,
     mcpDeploymentAllowlists: config.mcpDeploymentAllowlists,
     instanceId,
     localEnv,
@@ -966,42 +969,9 @@ async function startServerRuntime(
     supervisor.own("live-events-websocket", () => liveEventsRuntime.close());
   }
 
-  void reconcilePersistedRuntimeServicesOnStartup(db as any)
-    .then((result) => {
-      if (result.reconciled > 0) {
-        logger.warn(
-          { reconciled: result.reconciled },
-          "reconciled persisted runtime services from a previous server process",
-        );
-      }
-    })
-    .catch((err) => {
-      logger.error({ err }, "startup reconciliation of persisted runtime services failed");
-    });
-  
   const ownInterval = (name: string, handle: ReturnType<typeof setInterval>) => {
     supervisor.own(name, () => clearInterval(handle));
   };
-  const managedMcpOAuthSessionGc = startManagedMcpOAuthSessionGc(
-    managedMcpOAuthService(db as any, {
-      deploymentMode: config.deploymentMode,
-      serverPort: listenPort,
-      authPublicBaseUrl: config.authPublicBaseUrl ?? null,
-      allowlists: config.mcpDeploymentAllowlists,
-    }),
-    {
-      onError: (error) => {
-        logger.warn(
-          { errorName: error instanceof Error ? error.name : "UnknownError" },
-          "Managed MCP OAuth session cleanup failed",
-        );
-      },
-    },
-  );
-  supervisor.own(
-    "managed-mcp-oauth-session-gc",
-    () => managedMcpOAuthSessionGc.stop(),
-  );
   const feishuRuntime = feishuIntegrationRuntimeService(db as any, { storage: storageService });
   networkWaitingRunHandlers.unshift((run) => feishuRuntime.recoverNetworkWaitingRun(run));
   supervisor.own("feishu-runtime", () => feishuRuntime.stop());

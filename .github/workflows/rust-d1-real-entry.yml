@@ -10,6 +10,8 @@ on:
       - "cli/**"
       - "scripts/acceptance/**"
       - "scripts/smoke/rust-branding-real-entry.ts"
+      - "scripts/smoke/server-runtime-lifecycle*.ts"
+      - "scripts/smoke/server-runtime-lifecycle.mjs"
       - "scripts/smoke/rust-project-goal-real-entry.ts"
       - "scripts/smoke/rust-project-delete-real-entry.ts"
       - "scripts/smoke/rust-project-delete-real-entry.test.ts"
@@ -109,6 +111,17 @@ jobs:
             2>&1 | tee -a "$RUNNER_TEMP/rust-d1-real-entry.log"
           test -x native/target/debug/rudder-process-host
 
+      - name: Verify Rust workspace service recovery on normal server restart
+        env:
+          RUDDER_NATIVE_MODE: required
+          RUDDER_NATIVE_MIGRATION_PREFLIGHT_PATH: ${{ github.workspace }}/native/target/debug/migration-preflight
+          RUDDER_SERVER_FOUNDATION_PATH: ${{ github.workspace }}/native/target/debug/rudder-server-foundation
+          RUDDER_RUST_PUBLIC_INGRESS_MODE: "off"
+        run: |
+          set -o pipefail
+          node scripts/smoke/server-runtime-lifecycle.mjs \
+            2>&1 | tee -a "$RUNNER_TEMP/rust-d1-real-entry.log"
+
       - name: Verify public Rust domain workflows against PostgreSQL
         env:
           DATABASE_URL: postgresql://postgres@127.0.0.1:5432/rudder_issue_core_test
@@ -120,12 +133,26 @@ jobs:
           RUDDER_NATIVE_HOST_RUDDER_HOME: ${{ runner.temp }}/rudder-public-workflow/instance-home
           RUDDER_NATIVE_HOST_INSTANCE_ID: ci-public-workflow
           RUDDER_NATIVE_HOST_HOSTNAME: ci-public-workflow-host
+          RUDDER_TEST_PROCESS_HOST: ${{ github.workspace }}/native/target/debug/rudder-process-host
+          RUDDER_SECRETS_PROVIDER: local_encrypted
+          RUDDER_SECRETS_MASTER_KEY_FILE: ${{ runner.temp }}/rudder-approval-public/synthetic-master.key
+          RUN_LOG_BASE_PATH: ${{ runner.temp }}/rudder-approval-public/run-logs
+          TMPDIR: ${{ runner.temp }}/rudder-approval-public/tmp
         run: |
           set -euo pipefail
           mkdir -p "$RUDDER_NATIVE_HOST_ORGANIZATION_WORKSPACE_HOME" \
-            "$RUDDER_NATIVE_HOST_HOME_DIRECTORY" "$RUDDER_NATIVE_HOST_RUDDER_HOME"
+            "$RUDDER_NATIVE_HOST_HOME_DIRECTORY" "$RUDDER_NATIVE_HOST_RUDDER_HOME" \
+            "$TMPDIR" "$RUN_LOG_BASE_PATH"
           pnpm --filter @rudderhq/db migrate \
             2>&1 | tee -a "$RUNNER_TEMP/rust-d1-real-entry.log"
+          approval_case=public_ingress::tests::approval_write_http_tests::public_approval_lifecycle_comments_and_domain_effects_run_without_node
+          approval_log="$RUNNER_TEMP/rudder-approval-public/http-workflow.log"
+          cargo test --locked --manifest-path native/Cargo.toml \
+            --package rudder-server-foundation-core --lib "$approval_case" \
+            -- --exact --ignored --nocapture --test-threads=1 \
+            2>&1 | tee "$approval_log" | tee -a "$RUNNER_TEMP/rust-d1-real-entry.log"
+          grep -Fx 'running 1 test' "$approval_log"
+          grep -E '^test result: ok\. 1 passed; 0 failed; 0 ignored;' "$approval_log"
           cargo test --locked --manifest-path native/Cargo.toml \
             --package rudder-server-foundation-core --lib \
             public_ingress::tests::issue_core_http_tests::public_issue_reads_and_agent_board_checkout_use_rust_without_node_fallback \
@@ -224,14 +251,21 @@ jobs:
             -- --exact --ignored --nocapture --test-threads=1 \
             2>&1 | tee -a "$RUNNER_TEMP/rust-d1-real-entry.log"
 
-      - name: Verify Rust API reads and Chat branding against PostgreSQL
+      - name: Verify Rust API reads, Automation deletion, and Chat branding against PostgreSQL
         run: |
           set -o pipefail
           pnpm exec vitest run --root server --config vitest.config.ts \
             src/__tests__/activity-link-read-real-entry.test.ts \
             src/__tests__/activity-read-real-entry.test.ts \
             src/__tests__/approval-read-real-entry.test.ts \
+            src/__tests__/automation-definition-create-real-entry.test.ts \
+            src/__tests__/automation-definition-update-real-entry.test.ts \
+            src/__tests__/automation-delete-real-entry.test.ts \
             src/__tests__/automation-read-real-entry.test.ts \
+            src/__tests__/automation-trigger-create-real-entry.test.ts \
+            src/__tests__/automation-trigger-delete-real-entry.test.ts \
+            src/__tests__/automation-trigger-rotate-real-entry.test.ts \
+            src/__tests__/automation-trigger-update-real-entry.test.ts \
             src/__tests__/chat-branding-real-entry.test.ts \
             src/__tests__/cost-read-real-entry.test.ts \
             src/__tests__/issue-metadata-read-real-entry.test.ts \

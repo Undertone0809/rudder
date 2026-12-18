@@ -68,7 +68,7 @@ async function closeServer(server: Server | undefined) {
   });
 }
 
-import { createWorkspaceBackupV2 } from "../services/workspace-backup-v2.js";
+import { createWorkspaceBackupV2File } from "../services/workspace-backup-v2.js";
 import { workspaceBackupService } from "../services/workspace-backups.js";
 
 describe("backup artifact reads through authenticated public HTTP, Rust and PostgreSQL", () => {
@@ -161,22 +161,22 @@ describe("backup artifact reads through authenticated public HTTP, Rust and Post
       })];
     const legacy = Buffer.from(JSON.stringify({ version: 1, orgId, instanceId: "synthetic", createdAt: createdAt.toISOString(), rootPath: source, entries, warnings: [] }));
     const v1Path = path.join(artifacts, "legacy.json"); fs.writeFileSync(v1Path, legacy);
-    const v2 = await createWorkspaceBackupV2({ rootPath: source, orgId, instanceId: "synthetic", createdAt });
-    const v2Path = path.join(artifacts, "current.zip"); fs.writeFileSync(v2Path, v2.archive);
+    const v2Path = path.join(artifacts, "current.zip");
+    const v2 = await createWorkspaceBackupV2File({ rootPath: source, orgId, instanceId: "synthetic", createdAt, artifactPath: v2Path });
     const caseBytes = Buffer.from(JSON.stringify({ version: 1, orgId, createdAt: createdAt.toISOString(), rootPath: source,
       entries: [
         { path: "A.txt", kind: "file", byteSize: 1, dataBase64: Buffer.from("A").toString("base64") },
         { path: "a.txt", kind: "file", byteSize: 1, dataBase64: Buffer.from("a").toString("base64") },
       ] }));
     const casePath = path.join(artifacts, "case-sensitive.json"); fs.writeFileSync(casePath, caseBytes);
-    const foreignV2 = await createWorkspaceBackupV2({ rootPath: source, orgId: foreignOrgId, instanceId: "synthetic", createdAt });
-    const foreignV2Path = path.join(artifacts, "foreign-identity.zip"); fs.writeFileSync(foreignV2Path, foreignV2.archive);
+    const foreignV2Path = path.join(artifacts, "foreign-identity.zip");
+    const foreignV2 = await createWorkspaceBackupV2File({ rootPath: source, orgId: foreignOrgId, instanceId: "synthetic", createdAt, artifactPath: foreignV2Path });
     await db.insert(workspaceBackups).values([
       { id: ids.caseSensitive, orgId, status: "succeeded", artifactRef: casePath, archiveSha256: sha(caseBytes) },
       { id: ids.corruptV2, orgId, status: "succeeded", artifactRef: v2Path, archiveSha256: "0".repeat(64) },
-      { id: ids.wrongOrgV2, orgId, status: "succeeded", artifactRef: foreignV2Path, archiveSha256: sha(foreignV2.archive) },
+      { id: ids.wrongOrgV2, orgId, status: "succeeded", artifactRef: foreignV2Path, archiveSha256: foreignV2.archiveSha256 },
       { id: ids.v1, orgId, status: "succeeded", artifactRef: v1Path, archiveSha256: sha(legacy) },
-      { id: ids.v2, orgId, status: "succeeded", artifactRef: v2Path, archiveSha256: sha(v2.archive) },
+      { id: ids.v2, orgId, status: "succeeded", artifactRef: v2Path, archiveSha256: v2.archiveSha256 },
       { id: ids.foreign, orgId: foreignOrgId, status: "succeeded", artifactRef: v1Path },
       { id: ids.deleted, orgId, status: "deleted", artifactRef: v1Path },
       { id: ids.running, orgId, status: "running", artifactRef: v1Path },
