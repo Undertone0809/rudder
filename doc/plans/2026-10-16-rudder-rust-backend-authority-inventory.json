@@ -1983,7 +1983,7 @@
     },
     {
       "path": "packages/agent-runtime-utils/src/model-fallbacks.ts",
-      "sha256": "548d75d358849ac267929ebf2632efb635db151cf27f86c601ea3777eabc65e3",
+      "sha256": "64f00c7c0ad4cfd50720dfe54cc9a852c6dc8f5777c7dd7009aab1c561c87853",
       "families": [
         "rudder_owned_runtime_adapters"
       ]
@@ -2221,7 +2221,7 @@
     },
     {
       "path": "packages/agent-runtimes/claude-local/src/ui/build-config.ts",
-      "sha256": "f3008b872e02ef428a3345dc551236d8800cdd936e53b7c40fffb0ab3b953651",
+      "sha256": "86cbb66a440b2259c34065d0b904929d84ecee905ce73bc6e1cde5c554a559eb",
       "families": [
         "rudder_owned_runtime_adapters"
       ]
@@ -2389,7 +2389,7 @@
     },
     {
       "path": "packages/agent-runtimes/codex-local/src/ui/build-config.ts",
-      "sha256": "c85af6f7498775dcbb2a44b78c63205fd5edd257bd2905e6000bec55c3fda269",
+      "sha256": "89846f20c20bb08fdb46fdf931bddbd0c04d71fed43c54eea4ac2279398a0e5c",
       "families": [
         "rudder_owned_runtime_adapters"
       ]
@@ -2480,7 +2480,7 @@
     },
     {
       "path": "packages/agent-runtimes/cursor-local/src/ui/build-config.ts",
-      "sha256": "699d0b907bd5a7e61368cb74b92a8614d2caf5f45664d8a9f395cb47d458c1fc",
+      "sha256": "32b8fdb360c6f736310d6e8cfaaec5ee2dee4ee327c9b983ca8cb0f0b5207b5a",
       "families": [
         "rudder_owned_runtime_adapters"
       ]
@@ -2592,7 +2592,7 @@
     },
     {
       "path": "packages/agent-runtimes/openclaw-gateway/src/ui/build-config.ts",
-      "sha256": "68de1ae886c986e6e4771b07d5d281e99d8ef0f025d299c103b96696c49b725a",
+      "sha256": "a35c2b5855ee5651861295dd2a31f35924fdcd35d43ede4dd44f3af9fbe37875",
       "families": [
         "rudder_owned_runtime_adapters"
       ]
@@ -2683,7 +2683,7 @@
     },
     {
       "path": "packages/agent-runtimes/opencode-local/src/ui/build-config.ts",
-      "sha256": "e5421b97aabf144449f95d09c489877212cb2e1abd3609af2dd2e366dca2c52c",
+      "sha256": "07c35a17a6a694ecccce0edec2771cdfacce32677cb8ada3d84ee0883d3e83a5",
       "families": [
         "rudder_owned_runtime_adapters"
       ]
@@ -2795,7 +2795,7 @@
     },
     {
       "path": "packages/agent-runtimes/pi-local/src/ui/build-config.ts",
-      "sha256": "578b18c3c6428af18d768657597908127a0e58f71956487e10e4e97c3a547f03",
+      "sha256": "fef2f9730a20b9fc05968dc48aadb36262f79ddaa8e235c15c51553ec3c79c33",
       "families": [
         "rudder_owned_runtime_adapters"
       ]
@@ -57607,6 +57607,104 @@
       "reviewer": "automation_definition_create_review",
       "review_status": "reviewed",
       "review_reference": "independent Automation definition creation stage review, ffe0a9f6d9fbf67168836c7b2dbc1325089a550c"
+    },
+    {
+      "path": "packages/agent-runtime-utils/src/model-fallbacks.ts",
+      "base_sha256": "548d75d358849ac267929ebf2632efb635db151cf27f86c601ea3777eabc65e3",
+      "head_sha256": "64f00c7c0ad4cfd50720dfe54cc9a852c6dc8f5777c7dd7009aab1c561c87853",
+      "rust_authority": "Rust runtime ownership and execution remain unchanged. These adapters only transform input values for existing client interfaces.",
+      "scope": "Share form input parsing across the existing runtime configuration builders.",
+      "compatibility_boundary": "Preserve per-runtime configuration, validation defaults and binding precedence. No execution or persistence work.",
+      "retirement_criterion": "Retain client conversion until replacement adapters support the same inputs and pass the differential fixtures.",
+      "change_kind": "modified_node_compatibility",
+      "node_role": "compatibility_adapter",
+      "reviewer": "agent /root/bridge445",
+      "review_reference": "Independent stage review against 03b96b16f, packages SHA-256 d6a90cffbf51f97d6693df69abd2231583843c00397ef35be300a4fd026a442b",
+      "review_status": "reviewed"
+    },
+    {
+      "path": "packages/agent-runtimes/claude-local/src/ui/build-config.ts",
+      "base_sha256": "f3008b872e02ef428a3345dc551236d8800cdd936e53b7c40fffb0ab3b953651",
+      "head_sha256": "86cbb66a440b2259c34065d0b904929d84ecee905ce73bc6e1cde5c554a559eb",
+      "rust_authority": "Rust runtime ownership and execution remain unchanged. These adapters only transform input values for existing client interfaces.",
+      "scope": "Share form input parsing across the existing runtime configuration builders.",
+      "compatibility_boundary": "Preserve per-runtime configuration, validation defaults and binding precedence. No execution or persistence work.",
+      "retirement_criterion": "Retain client conversion until replacement adapters support the same inputs and pass the differential fixtures.",
+      "change_kind": "modified_node_compatibility",
+      "node_role": "compatibility_adapter",
+      "reviewer": "agent /root/bridge445",
+      "review_reference": "Independent stage review against 03b96b16f, packages SHA-256 d6a90cffbf51f97d6693df69abd2231583843c00397ef35be300a4fd026a442b",
+      "review_status": "reviewed"
+    },
+    {
+      "path": "packages/agent-runtimes/codex-local/src/ui/build-config.ts",
+      "base_sha256": "c85af6f7498775dcbb2a44b78c63205fd5edd257bd2905e6000bec55c3fda269",
+      "head_sha256": "89846f20c20bb08fdb46fdf931bddbd0c04d71fed43c54eea4ac2279398a0e5c",
+      "rust_authority": "Rust runtime ownership and execution remain unchanged. These adapters only transform input values for existing client interfaces.",
+      "scope": "Share form input parsing across the existing runtime configuration builders.",
+      "compatibility_boundary": "Preserve per-runtime configuration, validation defaults and binding precedence. No execution or persistence work.",
+      "retirement_criterion": "Retain client conversion until replacement adapters support the same inputs and pass the differential fixtures.",
+      "change_kind": "modified_node_compatibility",
+      "node_role": "compatibility_adapter",
+      "reviewer": "agent /root/bridge445",
+      "review_reference": "Independent stage review against 03b96b16f, packages SHA-256 d6a90cffbf51f97d6693df69abd2231583843c00397ef35be300a4fd026a442b",
+      "review_status": "reviewed"
+    },
+    {
+      "path": "packages/agent-runtimes/cursor-local/src/ui/build-config.ts",
+      "base_sha256": "699d0b907bd5a7e61368cb74b92a8614d2caf5f45664d8a9f395cb47d458c1fc",
+      "head_sha256": "32b8fdb360c6f736310d6e8cfaaec5ee2dee4ee327c9b983ca8cb0f0b5207b5a",
+      "rust_authority": "Rust runtime ownership and execution remain unchanged. These adapters only transform input values for existing client interfaces.",
+      "scope": "Share form input parsing across the existing runtime configuration builders.",
+      "compatibility_boundary": "Preserve per-runtime configuration, validation defaults and binding precedence. No execution or persistence work.",
+      "retirement_criterion": "Retain client conversion until replacement adapters support the same inputs and pass the differential fixtures.",
+      "change_kind": "modified_node_compatibility",
+      "node_role": "compatibility_adapter",
+      "reviewer": "agent /root/bridge445",
+      "review_reference": "Independent stage review against 03b96b16f, packages SHA-256 d6a90cffbf51f97d6693df69abd2231583843c00397ef35be300a4fd026a442b",
+      "review_status": "reviewed"
+    },
+    {
+      "path": "packages/agent-runtimes/openclaw-gateway/src/ui/build-config.ts",
+      "base_sha256": "68de1ae886c986e6e4771b07d5d281e99d8ef0f025d299c103b96696c49b725a",
+      "head_sha256": "a35c2b5855ee5651861295dd2a31f35924fdcd35d43ede4dd44f3af9fbe37875",
+      "rust_authority": "Rust runtime ownership and execution remain unchanged. These adapters only transform input values for existing client interfaces.",
+      "scope": "Share form input parsing across the existing runtime configuration builders.",
+      "compatibility_boundary": "Preserve per-runtime configuration, validation defaults and binding precedence. No execution or persistence work.",
+      "retirement_criterion": "Retain client conversion until replacement adapters support the same inputs and pass the differential fixtures.",
+      "change_kind": "modified_node_compatibility",
+      "node_role": "compatibility_adapter",
+      "reviewer": "agent /root/bridge445",
+      "review_reference": "Independent stage review against 03b96b16f, packages SHA-256 d6a90cffbf51f97d6693df69abd2231583843c00397ef35be300a4fd026a442b",
+      "review_status": "reviewed"
+    },
+    {
+      "path": "packages/agent-runtimes/opencode-local/src/ui/build-config.ts",
+      "base_sha256": "e5421b97aabf144449f95d09c489877212cb2e1abd3609af2dd2e366dca2c52c",
+      "head_sha256": "07c35a17a6a694ecccce0edec2771cdfacce32677cb8ada3d84ee0883d3e83a5",
+      "rust_authority": "Rust runtime ownership and execution remain unchanged. These adapters only transform input values for existing client interfaces.",
+      "scope": "Share form input parsing across the existing runtime configuration builders.",
+      "compatibility_boundary": "Preserve per-runtime configuration, validation defaults and binding precedence. No execution or persistence work.",
+      "retirement_criterion": "Retain client conversion until replacement adapters support the same inputs and pass the differential fixtures.",
+      "change_kind": "modified_node_compatibility",
+      "node_role": "compatibility_adapter",
+      "reviewer": "agent /root/bridge445",
+      "review_reference": "Independent stage review against 03b96b16f, packages SHA-256 d6a90cffbf51f97d6693df69abd2231583843c00397ef35be300a4fd026a442b",
+      "review_status": "reviewed"
+    },
+    {
+      "path": "packages/agent-runtimes/pi-local/src/ui/build-config.ts",
+      "base_sha256": "578b18c3c6428af18d768657597908127a0e58f71956487e10e4e97c3a547f03",
+      "head_sha256": "fef2f9730a20b9fc05968dc48aadb36262f79ddaa8e235c15c51553ec3c79c33",
+      "rust_authority": "Rust runtime ownership and execution remain unchanged. These adapters only transform input values for existing client interfaces.",
+      "scope": "Share form input parsing across the existing runtime configuration builders.",
+      "compatibility_boundary": "Preserve per-runtime configuration, validation defaults and binding precedence. No execution or persistence work.",
+      "retirement_criterion": "Retain client conversion until replacement adapters support the same inputs and pass the differential fixtures.",
+      "change_kind": "modified_node_compatibility",
+      "node_role": "compatibility_adapter",
+      "reviewer": "agent /root/bridge445",
+      "review_reference": "Independent stage review against 03b96b16f, packages SHA-256 d6a90cffbf51f97d6693df69abd2231583843c00397ef35be300a4fd026a442b",
+      "review_status": "reviewed"
     }
   ],
   "reviewed_legacy_fence_changes": [],

@@ -1,5 +1,5 @@
+import { buildConfigEnv, parseCommaArgs, parseJsonObject } from "@rudderhq/agent-runtime-utils/config-inputs";
 import { describe, expect, it } from "vitest";
-import { buildConfigEnv, parseCommaArgs, parseJsonObject } from "./config-inputs.js";
 
 describe("runtime configuration inputs", () => {
   it("keeps valid bindings ahead of legacy values and falls back for invalid bindings", () => {
