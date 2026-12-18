@@ -251,9 +251,7 @@ export function validateCron(expression: string): string | null {
  * @returns The next matching `Date`, or `null` if no match found within the search window.
  */
 export function nextCronTick(cron: ParsedCron, after: Date): Date | null {
-  // Work in local minutes — start from the minute after `after`
   const d = new Date(after.getTime());
-  // Advance to the next whole minute
   d.setUTCSeconds(0, 0);
   d.setUTCMinutes(d.getUTCMinutes() + 1);
 
@@ -269,9 +267,7 @@ export function nextCronTick(cron: ParsedCron, after: Date): Date | null {
     const hour = d.getUTCHours(); // 0-23
     const minute = d.getUTCMinutes(); // 0-59
 
-    // Check month
     if (!cron.months.includes(month)) {
-      // Skip to the first day of the next matching month
       advanceToNextMonth(d, cron.months);
       continue;
     }
@@ -284,9 +280,7 @@ export function nextCronTick(cron: ParsedCron, after: Date): Date | null {
       continue;
     }
 
-    // Check hour
     if (!cron.hours.includes(hour)) {
-      // Advance to next matching hour within the day
       const nextHour = findNext(cron.hours, hour);
       if (nextHour !== null) {
         d.setUTCHours(nextHour, 0, 0, 0);
@@ -298,7 +292,6 @@ export function nextCronTick(cron: ParsedCron, after: Date): Date | null {
       continue;
     }
 
-    // Check minute
     if (!cron.minutes.includes(minute)) {
       const nextMin = findNext(cron.minutes, minute);
       if (nextMin !== null) {
@@ -310,7 +303,6 @@ export function nextCronTick(cron: ParsedCron, after: Date): Date | null {
       continue;
     }
 
-    // All fields match!
     return new Date(d.getTime());
   }
 

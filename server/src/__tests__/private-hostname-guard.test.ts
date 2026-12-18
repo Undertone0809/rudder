@@ -42,9 +42,9 @@ describe("privateHostnameGuard", () => {
     expect(res.status).toBe(200);
   });
 
-  it("allows loopback hostnames", async () => {
+  it.each(["localhost:3100", "[::1]:3100"])("allows loopback host %s", async (host) => {
     const app = await createApp({ enabled: true });
-    const res = await request(app).get("/api/health").set("Host", "localhost:3100");
+    const res = await request(app).get("/api/health").set("Host", host);
     expect(res.status).toBe(200);
   });
 

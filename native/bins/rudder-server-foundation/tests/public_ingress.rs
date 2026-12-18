@@ -25,10 +25,13 @@ fn dual_listener_receipt_and_readiness_use_the_loopback_node_health_upstream() {
     let _serial = process_test_lock();
     let node = MockHealthServer::start();
     let upstream = format!("http://{}", node.addr());
+    let runtime_id = "f6181a4f-1f5d-4bc7-ba92-ad3339c6ac79";
     let mut env = vec![
         ("RUDDER_NATIVE_PUBLIC_LISTEN", "127.0.0.1:0"),
         ("RUDDER_NATIVE_NODE_UPSTREAM", &upstream),
         ("RUDDER_NATIVE_INGRESS_AUTH_KEY", INGRESS_AUTH_KEY),
+        ("RUDDER_NATIVE_INGRESS_TRUSTED_PROXIES", "127.0.0.1"),
+        ("RUDDER_NATIVE_INGRESS_RUNTIME_READINESS_ID", runtime_id),
     ];
     env.extend(identity_auth_env());
     let child = ServerChild::spawn(&env);
@@ -60,8 +63,17 @@ fn dual_listener_receipt_and_readiness_use_the_loopback_node_health_upstream() {
         public_readiness.contains("\"status\":\"ready\""),
         "{public_readiness}"
     );
+    assert!(!public_readiness.contains(runtime_id));
+    let readiness = http_get_with_headers(
+        public_addr,
+        "/readyz",
+        &format!("x-rudder-managed-runtime: {runtime_id}\r\n"),
+    )
+    .expect("managed readiness response");
+    assert!(readiness.starts_with("HTTP/1.1 200"), "{readiness}");
+    assert!(readiness.contains(&format!("x-rudder-managed-runtime: {runtime_id}\r\n")));
     assert!(node.requests().iter().any(|(request, host)| {
-        request == "GET /api/health HTTP/1.1" && host == &public_addr.to_string()
+        request == "GET /api/health HTTP/1.1" && host == &node.addr().to_string()
     }));
 }
 
@@ -221,12 +233,16 @@ fn get_http_200(addr: SocketAddr, path: &str) -> String {
 }
 
 fn http_get(addr: SocketAddr, path: &str) -> io::Result<String> {
+    http_get_with_headers(addr, path, "")
+}
+
+fn http_get_with_headers(addr: SocketAddr, path: &str, headers: &str) -> io::Result<String> {
     let mut stream = TcpStream::connect_timeout(&addr, Duration::from_millis(250))?;
     stream.set_read_timeout(Some(Duration::from_secs(2)))?;
     stream.set_write_timeout(Some(Duration::from_secs(2)))?;
     write!(
         stream,
-        "GET {path} HTTP/1.1\r\nHost: {addr}\r\nConnection: close\r\n\r\n"
+        "GET {path} HTTP/1.1\r\nHost: {addr}\r\nConnection: close\r\n{headers}\r\n"
     )?;
     let mut response = String::new();
     stream.read_to_string(&mut response)?;

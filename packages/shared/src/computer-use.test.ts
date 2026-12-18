@@ -19,7 +19,7 @@ describe("Computer Use contract", () => {
   });
 
   it("requires a fresh observation for every mutating action", () => {
-    for (const action of COMPUTER_USE_ACTIONS.filter((name) => !["list_apps", "launch_app", "list_windows", "get_app_state", "stop"].includes(name))) {
+    for (const action of COMPUTER_USE_ACTIONS.filter((name) => !["list_apps", "launch_app", "list_windows", "get_app_state", "verify_state", "stop"].includes(name))) {
       expect(computerUseActionSchemas[action].safeParse({}).success, action).toBe(false);
     }
   });
@@ -28,6 +28,35 @@ describe("Computer Use contract", () => {
     expect(computerUseActionSchemas.launch_app.safeParse({ name: "Calculator" }).success).toBe(true);
     expect(computerUseActionSchemas.launch_app.safeParse({ bundleId: "com.apple.calculator" }).success).toBe(true);
     expect(computerUseActionSchemas.launch_app.safeParse({}).success).toBe(false);
+  });
+
+  it("requires an exact verification target and restricts it to one bounded criterion", () => {
+    const schema = computerUseActionSchemas.verify_state;
+    const target = { pid: 42, windowId: 7, labelContains: "Status" };
+    expect(schema.parse(target)).toEqual(target);
+    expect(schema.parse({ ...target, labelContains: " Status ", role: "AXStaticText", valueEquals: "", timeoutMs: 0 }))
+      .toMatchObject({ labelContains: " Status ", role: "AXStaticText", valueEquals: "", timeoutMs: 0 });
+    expect(schema.safeParse({ ...target, timeoutMs: 10_000 }).success).toBe(true);
+
+    for (const invalid of [
+      { labelContains: "Status" },
+      { pid: 42, labelContains: "Status" },
+      { pid: 42, windowId: 7 },
+      { ...target, pid: 0 },
+      { ...target, windowId: Number.MAX_SAFE_INTEGER + 1 },
+      { ...target, labelContains: "   " },
+      { ...target, labelContains: "x".repeat(257) },
+      { ...target, role: "x".repeat(65) },
+      { ...target, valueEquals: "x".repeat(257) },
+      { ...target, timeoutMs: 10_001 },
+      { ...target, timeoutMs: -1 },
+      { ...target, timeoutMs: 0.5 },
+      { ...target, expect: [] },
+      { ...target, includeScreenshot: true },
+      { ...target, observationId: "observation" },
+    ]) {
+      expect(schema.safeParse(invalid).success, JSON.stringify(invalid)).toBe(false);
+    }
   });
 
   it("inherits the Codex confirmation taxonomy without gating ordinary actions", () => {
