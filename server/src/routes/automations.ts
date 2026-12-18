@@ -84,15 +84,6 @@ export function automationRoutes(db: Db, rustBridge?: RustFoundationBridge) {
     }
   }
 
-  function assertCanManageCompanyAutomation(req: Request, orgId: string, assigneeAgentId?: string | null) {
-    assertCompanyAccess(req, orgId);
-    if (req.actor.type === "board") return;
-    if (req.actor.type !== "agent" || !req.actor.agentId) throw unauthorized();
-    if (assigneeAgentId && assigneeAgentId !== req.actor.agentId) {
-      throw forbidden("Agents can only manage automations assigned to themselves");
-    }
-  }
-
   async function assertCanManageExistingAutomation(req: Request, automationId: string) {
     const automation = await svc.get(automationId);
     if (!automation) return null;
@@ -115,26 +106,13 @@ export function automationRoutes(db: Db, rustBridge?: RustFoundationBridge) {
 
   if (!nativeAutomationReads) {
     router.post("/orgs/:orgId/automations", validate(createAutomationSchema), async (req, res) => {
-      const orgId = req.params.orgId as string;
-      await assertBoardCanAssignTasks(req, orgId);
-      assertCanManageCompanyAutomation(req, orgId, req.body.assigneeAgentId);
-      const created = await svc.create(orgId, req.body, {
-        agentId: req.actor.type === "agent" ? req.actor.agentId : null,
-        userId: req.actor.type === "board" ? req.actor.userId ?? "board" : null,
-      });
-      const actor = getActorInfo(req);
-      await logActivity(db, {
-        orgId,
-        actorType: actor.actorType,
-        actorId: actor.actorId,
-        agentId: actor.agentId,
-        runId: actor.runId,
-        action: "automation.created",
-        entityType: "automation",
-        entityId: created.id,
-        details: { title: created.title, assigneeAgentId: created.assigneeAgentId },
-      });
-      res.status(201).json(created);
+      const credential = automationWriteCredential(req);
+      await sendAutomationWrite(res, () => rustBridge?.automationCreate?.(req.actor, {
+        organizationId: req.params.orgId as string,
+        credential,
+        runId: req.actor.runId,
+        definition: req.body,
+      }));
     });
   }
 

@@ -3,16 +3,15 @@ fn material(api: &str, public: &str, secret: &str) -> Value {
     json!({"webhookUrl":format!("{api}/api/automation-triggers/public/{public}/fire"),"webhookSecret":secret})
 }
 
-pub(super) enum Creator<'a> {
-    Request(&'a Actor<'a>),
-    Chat {
-        actor: &'a Actor<'a>,
-        user_id: Option<&'a str>,
-        conversation_id: &'a str,
-    },
-    Import {
-        user_id: Option<&'a str>,
-    },
+pub(super) struct CreatedTrigger {
+    pub(super) trigger: Value,
+    secret_material: Option<Value>,
+}
+
+impl CreatedTrigger {
+    pub(super) fn receipt(self) -> Value {
+        json!({"trigger":self.trigger,"secretMaterial":self.secret_material})
+    }
 }
 
 pub(super) async fn create(
@@ -21,18 +20,11 @@ pub(super) async fn create(
     creator: Creator<'_>,
     automation: &Value,
     input: &Value,
-    api: &str,
-) -> Result<Value> {
+    api: Option<&str>,
+) -> Result<CreatedTrigger> {
     let automation_id = text(automation, "id").unwrap();
     let kind = text(input, "kind").unwrap();
-    let (agent_id, user_id) = match creator {
-        Creator::Request(actor) => (
-            (actor.kind == "agent").then_some(actor.id),
-            (actor.kind == "user").then_some(actor.id),
-        ),
-        Creator::Chat { actor, user_id, .. } => (Some(actor.id), user_id),
-        Creator::Import { user_id } => (None, user_id),
-    };
+    let (agent_id, user_id) = creator.attribution();
     let mut row = json!({
         "automationId": automation_id,
         "kind": kind,
@@ -51,7 +43,7 @@ pub(super) async fn create(
         "updatedByAgentId": agent_id,
         "updatedByUserId": user_id,
     });
-    let mut secret_material = Value::Null;
+    let mut secret_material = None;
     if kind == "schedule" {
         let zone = text(input, "timezone").unwrap_or("UTC");
         row["cronExpression"] = input["cronExpression"].clone();
@@ -70,7 +62,7 @@ pub(super) async fn create(
         row["signingMode"] = input["signingMode"].clone();
         row["replayWindowSec"] = input["replayWindowSec"].clone();
         row["lastRotatedAt"] = json!(schedule::stamp(now_ms())?);
-        secret_material = material(api, &public, &secret);
+        secret_material = api.map(|api| material(api, &public, &secret));
     }
     let id = projection::write(tx, org, None, true, &row).await?;
     let trigger = projection::trigger(tx, &id, false)
@@ -92,7 +84,7 @@ pub(super) async fn create(
         audit(
             tx,
             org,
-            actor,
+            &actor,
             "automation.trigger_created",
             "automation_trigger",
             &id,
@@ -100,7 +92,10 @@ pub(super) async fn create(
         )
         .await?;
     }
-    Ok(json!({"trigger":trigger,"secretMaterial":secret_material}))
+    Ok(CreatedTrigger {
+        trigger,
+        secret_material,
+    })
 }
 pub(super) async fn update(
     tx: &mut Tx<'_>,
@@ -140,7 +135,7 @@ pub(super) async fn update(
     value
         .as_object_mut()
         .unwrap()
-        .extend(actor_fields(actor, false).as_object().unwrap().clone());
+        .extend(actor_fields(actor).as_object().unwrap().clone());
     value["updatedAt"] = json!(schedule::stamp(now_ms())?);
     let id = text(old, "id").unwrap();
     projection::write(tx, org, Some(id), true, &value).await?;
@@ -205,7 +200,7 @@ pub(super) async fn rotate(
         return Err(http(422, "Only webhook triggers can rotate secrets"));
     }
     let secret = secrets::rotate(tx, org, secret_id, actor).await?;
-    let mut value = actor_fields(actor, false);
+    let mut value = actor_fields(actor);
     value["lastRotatedAt"] = json!(schedule::stamp(now_ms())?);
     value["updatedAt"] = value["lastRotatedAt"].clone();
     let id = text(old, "id").unwrap();
