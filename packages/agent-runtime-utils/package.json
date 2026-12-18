@@ -14,6 +14,7 @@
   "type": "module",
   "exports": {
     ".": "./src/index.ts",
+    "./transcript-values": "./src/log-redaction.ts",
     "./*": "./src/*.ts"
   },
   "publishConfig": {
@@ -22,6 +23,10 @@
       ".": {
         "types": "./dist/index.d.ts",
         "import": "./dist/index.js"
+      },
+      "./transcript-values": {
+        "types": "./dist/log-redaction.d.ts",
+        "import": "./dist/log-redaction.js"
       },
       "./*": {
         "types": "./dist/*.d.ts",
