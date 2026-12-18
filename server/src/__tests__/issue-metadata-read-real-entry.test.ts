@@ -1,7 +1,10 @@
 import {
-  agentApiKeys, agents, applyPendingMigrations, assets, authUsers, boardApiKeys,
-  createDb, createLocalPostgresInstance, ensurePostgresDatabase, issueAttachments,
+  agentApiKeys, agents, applyPendingMigrations, assets, authUsers, boardApiKeys, costEvents,
+  createDb, createLocalPostgresInstance, ensurePostgresDatabase,
+  instanceUserRoles,
+  issueAttachments,
   issueFollows, issueWorkProducts, issues, organizationIntelligenceProfiles,
+  organizationIssuePrefixAliases, organizationLogos,
   organizationMemberships, organizationResources, organizations, type LocalPostgresInstance,
 } from "@rudderhq/db";
 import { parseShortRef } from "@rudderhq/shared";
@@ -27,6 +30,7 @@ import { resolveIssueReference } from "../services/issue-references.js";
 import { issueService } from "../services/issues.js";
 import { requestOrganizationCatalogRead } from "../services/organization-catalog-read-bridge.js";
 import { organizationIntelligenceProfileService } from "../services/organization-intelligence-profiles.js";
+import { organizationService } from "../services/orgs.js";
 import { resourceCatalogService } from "../services/resource-catalog.js";
 import { createRustFoundationBridge, type RustFoundationBridge } from "../services/rust-foundation-bridge.js";
 import { workProductService } from "../services/work-products.js";
@@ -42,6 +46,7 @@ vi.mock("../services/index.js", async (original) => {
     workProductService: (...args: Parameters<typeof services.workProductService>) => ({ ...services.workProductService(...args), listForIssue: forbidden }),
     resourceCatalogService: (...args: Parameters<typeof services.resourceCatalogService>) => ({ ...services.resourceCatalogService(...args), listOrganizationResources: forbidden }),
     organizationIntelligenceProfileService: (...args: Parameters<typeof services.organizationIntelligenceProfileService>) => ({ ...services.organizationIntelligenceProfileService(...args), list: forbidden }),
+    organizationService: (...args: Parameters<typeof services.organizationService>) => ({ ...services.organizationService(...args), getById: forbidden }),
   };
 });
 async function afterIdentity(id: string) {
@@ -53,6 +58,7 @@ async function afterIdentity(id: string) {
 function legacyRoutes(db: ReturnType<typeof createDb>) {
   const router = express.Router(), svc = issueService(db), products = workProductService(db);
   const resources = resourceCatalogService(db), profiles = organizationIntelligenceProfileService(db);
+  const organizations = organizationService(db);
   router.param("id", async (req, _res, next, rawId) => {
     try {
       if (/^[A-Z][A-Z0-9]*-\d+$/i.test(rawId)) { const row = await svc.getByIdentifier(rawId); if (row) { req.params.id = row.id; next(); return; } }
@@ -79,6 +85,13 @@ function legacyRoutes(db: ReturnType<typeof createDb>) {
   });
   router.get("/orgs/:orgId/resources", async (req, res) => { const orgId = req.params.orgId as string; assertCompanyAccess(req, orgId); if (req.actor.type !== "agent") assertBoard(req); res.json(await resources.listOrganizationResources(orgId)); });
   router.get("/orgs/:orgId/intelligence-profiles", async (req, res) => { const orgId = req.params.orgId as string; assertCompanyAccess(req, orgId); assertBoard(req); res.json(await profiles.list(orgId)); });
+  router.get("/orgs/:orgId", async (req, res) => {
+    const orgId = req.params.orgId as string;
+    assertCompanyAccess(req, orgId);
+    const organization = await organizations.getById(orgId);
+    if (!organization) { res.status(404).json({ error: "Organization not found" }); return; }
+    res.json(organization);
+  });
   return router;
 }
 async function freePort() { const socket = net.createServer(); socket.listen(0, "127.0.0.1"); await once(socket, "listening"); const port = (socket.address() as net.AddressInfo).port; await new Promise<void>((resolve) => socket.close(() => resolve())); return port; }
@@ -184,6 +197,54 @@ describe.each(modes)("Issue metadata and organization catalog public contracts (
     const actual = await request(target).get(`/api${url}`).set("authorization", `Bearer ${credential}`).set(headers);
     expect(actual.status).toBe(expected.status); expect(actual.body).toEqual(expected.body); return actual;
   }
+
+  it("returns scoped organization detail and its bodyless HEAD through the public entry", async () => {
+    const logo = randomUUID(), adminUser = randomUUID();
+    const adminToken = `pcp_board_${randomUUID()}`;
+    await db.insert(assets).values(assetValue(logo, org));
+    await db.insert(organizationLogos).values({ orgId: org, assetId: logo });
+    await db.insert(organizationIssuePrefixAliases).values({ orgId: org, prefix: "METAOLD" });
+    await db.insert(costEvents).values({
+      orgId: org, agentId: agent, model: "test", provider: "test", costCents: 19, occurredAt: new Date(),
+    });
+    await db.insert(authUsers).values({
+      id: adminUser, name: "Instance admin", email: "metadata-admin@example.test", createdAt: new Date(), updatedAt: new Date(),
+    });
+    await db.insert(instanceUserRoles).values({ userId: adminUser, role: "instance_admin" });
+    await db.insert(boardApiKeys).values({
+      userId: adminUser, name: "Metadata admin",
+      keyHash: createHash("sha256").update(adminToken).digest("hex"),
+    });
+    const catalog = bridge && vi.spyOn(bridge, "organizationCatalogRead");
+    try {
+      const pathname = `/orgs/${org}`;
+      const board = await pair(pathname, boardToken);
+      expect(board.status).toBe(200);
+      expect(board.body).toMatchObject({
+        id: org, name: "Release metadata", workspace: null, logoAssetId: logo,
+        logoUrl: `/api/assets/${logo}/content`, issuePrefixAliases: ["METAOLD"], spentMonthlyCents: 19,
+      });
+      expect((await pair(pathname)).body).toEqual(board.body);
+      const head = await request(target).head(`/API/ORGS/${org}/`).set("authorization", `Bearer ${boardToken}`);
+      expect(head.status).toBe(200);
+      expect(head.headers["content-type"]).toContain("application/json");
+      expect(head.headers["content-length"]).toBe(board.headers["content-length"]);
+      expect(head.text ?? "").toBe("");
+      expect((await pair(pathname, foreignToken)).status).toBe(403);
+      expect((await request(target).get(`/api${pathname}`)).status).toBe(401);
+      const missing = await pair(`/orgs/${randomUUID()}`, adminToken);
+      expect(missing.status).toBe(404);
+      expect(missing.body).toEqual({ error: "Organization not found" });
+      if (mode === "off") {
+        expect(catalog).toHaveBeenCalledTimes(4);
+        expect(catalog).toHaveBeenCalledWith(expect.anything(), org, { operation: "detail" });
+      } else if (mode === "required") {
+        expect(catalog).not.toHaveBeenCalled();
+      }
+    } finally {
+      catalog?.mockRestore();
+    }
+  });
 
   it("excludes foreign attachment links and assets while retaining same-org metadata", async () => {
     const result = await pair(`/issues/${ownIssue}/attachments`); observe("dirty attachments", result.body);
@@ -423,7 +484,7 @@ describe.each(modes)("Issue metadata and organization catalog public contracts (
           expect(actual.body).toEqual(oracle.body);
         }
       }
-      for (const url of [`/orgs/${org}/resources`,`/orgs/${org}/intelligence-profiles`])
+      for (const url of [`/orgs/${org}`,`/orgs/${org}/resources`,`/orgs/${org}/intelligence-profiles`])
         expect((await request(outageTarget).get(`/api${url}`).set("authorization", `Bearer ${boardToken}`)).status).toBe(mode === "required" ? 200 : 503);
     }
   });

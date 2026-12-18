@@ -76,6 +76,14 @@ impl AppState {
             Ok(response) => HttpResponse::Ok()
                 .content_type("application/json")
                 .body(response),
+            Err(OrganizationCatalogReadError::Store(StoreError::NotFound)) => {
+                HttpResponse::NotFound().json(serde_json::json!({"error":"Organization not found"}))
+            }
+            Err(OrganizationCatalogReadError::Detail(error)) => {
+                tracing::warn!(%error, "organization detail projection failed");
+                HttpResponse::InternalServerError()
+                    .json(serde_json::json!({"error":"Internal server error"}))
+            }
             Err(OrganizationCatalogReadError::Store(StoreError::InvalidInput)) => read_error(
                 StatusCode::UNPROCESSABLE_ENTITY,
                 "organization_catalog_read_invalid",
@@ -150,6 +158,7 @@ mod tests {
                 503,
             ),
             ("agent", br#"{"operation":"resources"}"#.as_slice(), 503),
+            ("agent", br#"{"operation":"detail"}"#.as_slice(), 503),
             (
                 "user",
                 br#"{"operation":"resources","boardUserContext":false}"#.as_slice(),

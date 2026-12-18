@@ -8,7 +8,7 @@ import {
 } from "./rust-foundation-bridge.js";
 
 export type OrganizationCatalogReadInput = {
-  operation: "resources" | "intelligence-profiles";
+  operation: "detail" | "resources" | "intelligence-profiles";
   /** Signed Node connection context, never a caller-controlled query filter. */
   legacyDateTimezone?: string;
 };
@@ -54,9 +54,13 @@ export async function sendOrganizationCatalogRead(
   }
   let response: RustFoundationResponse;
   try {
-    const [context] = await db.execute(sql<{ timezone: string }>`SELECT current_setting('TimeZone') AS timezone`);
-    if (typeof context?.timezone !== "string") throw new Error("Missing database date context");
-    response = await bridge.organizationCatalogRead(actor, orgId, { ...input, legacyDateTimezone: context.timezone });
+    let request = input;
+    if (input.operation !== "detail") {
+      const [context] = await db.execute(sql<{ timezone: string }>`SELECT current_setting('TimeZone') AS timezone`);
+      if (typeof context?.timezone !== "string") throw new Error("Missing database date context");
+      request = { ...input, legacyDateTimezone: context.timezone };
+    }
+    response = await bridge.organizationCatalogRead(actor, orgId, request);
   } catch {
     res.status(503).json({ error: "Rust Organization catalog reads are unavailable", code: "rust_foundation_organization_catalog_read_request_failed" });
     return;
