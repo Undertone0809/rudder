@@ -44,7 +44,7 @@ fn unsupported(detail: &'static str) -> Error {
     )
 }
 
-fn invalid(detail: &'static str) -> Error {
+fn invalid(detail: impl std::fmt::Display) -> Error {
     http(
         409,
         format!("Native Codex Chat configuration is invalid: {detail}"),

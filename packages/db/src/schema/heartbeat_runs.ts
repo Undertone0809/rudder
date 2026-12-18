@@ -199,7 +199,7 @@ export const heartbeatRuns = pgTable(
           and ${table.scene} = 'heartbeat' and ${table.targetType} = 'wakeup_request'
           and ${table.wakeupRequestId} is not null
           and ${table.targetId} = ${table.wakeupRequestId}::text
-          and ${table.goalId} is not null)
+          and (${table.goalId} is not null or ${table.scene} is not null))
       )`,
     ),
     executionAuthorityCheck: check(

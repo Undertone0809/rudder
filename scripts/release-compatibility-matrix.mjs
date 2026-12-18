@@ -13,7 +13,7 @@ const migrationsPath = "packages/db/src/migrations";
 
 export const migrationCompatibilityMatrix = {
   "0.7.25": {
-    candidateFingerprint: "fb22327dbc6c8e8241a5599ea0de0499177aa83af7038db1c1cb5a17f4a07729",
+    candidateFingerprint: "edbedb06affbddaff050b73887c06f555cdea981ef4c81e84dd017c50c34d409",
     fixtures: [
       {
         version: "0.7.24",

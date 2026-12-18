@@ -9,7 +9,7 @@
   "scripts": {
     "dev": "pnpm --filter @rudderhq/identity-core build && pnpm --filter @rudderhq/server prepare:ui-dist && node -e \"require('node:fs').rmSync('dist',{recursive:true,force:true})\" && tsc -p tsconfig.json && pnpm run stage:app-builder-toolchain && node scripts/dev.mjs",
     "build": "node scripts/build.mjs",
-    "dist": "pnpm run build && node scripts/prune-packaging-node-modules.mjs && node scripts/dist.mjs && node scripts/verify-server-package.mjs",
+    "dist": "pnpm run build --defer-runtime-staging && node scripts/prune-packaging-node-modules.mjs && node scripts/dist.mjs && node scripts/verify-server-package.mjs",
     "prune:packaging-node-modules": "node scripts/prune-packaging-node-modules.mjs",
     "stage:server": "node scripts/stage-server.mjs",
     "stage:cli": "node scripts/stage-cli.mjs",

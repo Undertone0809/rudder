@@ -188,6 +188,22 @@ fn reads_workspace_files_with_a_bounded_envelope() {
     assert_eq!(response["byteSize"], 8);
     assert!(response["modifiedMillis"].as_u64().is_some());
     assert_eq!(response["content"], "Aé🙂Z");
+
+    fs::write(root.path().join("docs/invalid.md"), [0xc3, 0x28]).unwrap();
+    let (code, response, _) = run(&[
+        "workspace",
+        "read",
+        root.path().to_str().unwrap(),
+        "docs/invalid.md",
+        "1024",
+        "4096",
+    ]);
+    assert_eq!(code, 2);
+    assert_eq!(response["ok"], false);
+    assert_eq!(response["capability"], "workspace.read");
+    assert_eq!(response["protocolVersion"], 1);
+    assert_eq!(response["accepted"], false);
+    assert_eq!(response["errorCode"], "non_utf8_workspace_file");
 }
 
 #[test]

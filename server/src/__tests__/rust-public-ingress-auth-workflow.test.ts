@@ -101,6 +101,7 @@ let sessionResolverCalls = 0;
 let boardKeyLookupCalls = 0;
 let agentKeyLookupCalls = 0;
 let privateRequestCalls = 0;
+let privateHealthReady = true;
 
 const agentKeyHash = createHash("sha256").update(agentToken).digest("hex");
 const revokedAgentKeyHash = createHash("sha256").update(revokedAgentToken).digest("hex");
@@ -284,7 +285,9 @@ function createPrivateAuthApp(sourceDb: Db) {
     actorEnvelopeKey,
     db: sourceDb,
   }));
-  app.get("/api/health", (_req, res) => res.status(200).json({ status: "ok" }));
+  app.get("/api/health", (_req, res) => {
+    res.status(privateHealthReady ? 200 : 503).json({ status: privateHealthReady ? "ok" : "unavailable" });
+  });
   app.use(errorHandler);
   return app;
 }
@@ -1190,13 +1193,21 @@ describe("source-binary public Actix authentication workflow", () => {
   });
 
   it("keeps health and readiness probes outside the public Host gate", async () => {
-    const health = await getPublicIngress("/healthz", { host: "attacker.example.test" });
+    const deniedHost = { host: "attacker.example.test" };
+    const health = await getPublicIngress("/healthz", deniedHost);
     expect(health.status).toBe(200);
-    const readiness = await getPublicIngress("/readyz");
-    expect(readiness.status).toBe(200);
-    const deniedProbe = await getPublicIngress("/readyz", { host: "attacker.example.test" });
-    expect(deniedProbe.status).toBe(503);
-    expect(JSON.parse(deniedProbe.body).reason).toBe("private_node_not_ready");
+    expect((await getPublicIngress("/readyz")).status).toBe(200);
+    expect((await getPublicIngress("/readyz", deniedHost)).status).toBe(200);
+
+    privateHealthReady = false;
+    try {
+      const unavailable = await getPublicIngress("/readyz", deniedHost);
+      expect(unavailable.status).toBe(503);
+      expect(JSON.parse(unavailable.body).reason).toBe("private_node_not_ready");
+    } finally {
+      privateHealthReady = true;
+    }
+    expect((await getPublicIngress("/readyz", deniedHost)).status).toBe(200);
   });
 
   it("resolves a persisted same-organization Agent key directly and preserves its CLI context", async () => {

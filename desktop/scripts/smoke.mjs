@@ -13,7 +13,7 @@ import path from "node:path";
 import readline from "node:readline";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { macPortableZipArgs } from "./archive.mjs";
-import { createDesktopSmokeShutdownRegistry } from "./desktop-smoke-shutdown.mjs";
+import { createDesktopSmokeShutdownRegistry, isLoopbackTcpListenerReachable } from "./desktop-smoke-shutdown.mjs";
 import {
   assertExactLocalAppSavedViewTarget,
   assertNoLocalAppRuntimeDetails,
@@ -1039,7 +1039,7 @@ async function createPackagedIdentitySmokeExecutable(scenarioRoot) {
   // Node's clone flag does not use macOS clonefile. Reuse the update fixture's
   // independently writable APFS clone copy instead of duplicating the app.
   if (process.platform === "darwin") {
-    await clonePackagedAppForUpdateSmoke(sourceRoot, copiedRoot);
+    await cloneMacSmokeDirectory(sourceRoot, copiedRoot);
   } else {
     await cp(sourceRoot, copiedRoot, {
       recursive: true,
@@ -1230,11 +1230,13 @@ async function preparePackagedExternalRuntimeFixture(userDataDir, options = {}) 
     "utf8",
   );
   await mkdir(sharedPostgresRoot, { recursive: true });
-  await symlink(
-    packagedPostgresRuntimeDir,
-    sharedPostgresPlatformDir,
-    process.platform === "win32" ? "junction" : "dir",
-  );
+  if (options.materializePostgresRuntime && process.platform === "darwin") {
+    await cloneMacSmokeDirectory(packagedPostgresRuntimeDir, sharedPostgresPlatformDir);
+  } else if (options.materializePostgresRuntime) {
+    await cp(packagedPostgresRuntimeDir, sharedPostgresPlatformDir, { recursive: true, dereference: true });
+  } else {
+    await symlink(packagedPostgresRuntimeDir, sharedPostgresPlatformDir, process.platform === "win32" ? "junction" : "dir");
+  }
   await symlink(
     process.platform === "win32"
       ? sharedPostgresRoot
@@ -2189,6 +2191,9 @@ async function verifyAgentBrowserBroker(electronApp, baseUrl, databaseUrl, compa
         name: "rudder_browser_snapshot",
         arguments: { tabId: opened.tabId, boxes: true, depth: 20, maxNodes: 2000 },
       }), "rudder_browser_snapshot");
+      const frameInput = findBrowserSnapshotNode(domSnapshot.root, (node) => node.name === "Frame input");
+      assert.deepEqual(frameInput?.framePath, ["fixture-frame"], "Agent Browser should include controls inside a same-origin frame");
+      assert.ok(frameInput.box?.width > 0, "Agent Browser should include a target box for same-origin frame controls");
       const serializedSnapshot = JSON.stringify(domSnapshot);
       for (const secret of ["password-secret-value", "hidden-secret-value", "attribute-secret-value", "server-cookie-secret", "local-storage-secret", "session-storage-secret"]) {
         assert.equal(serializedSnapshot.includes(secret), false, `Agent Browser snapshot should not expose ${secret}`);
@@ -3450,13 +3455,13 @@ async function capturePackagedUpdateUiEvidence(electronApp, initialPage, options
   return evidence;
 }
 
-async function clonePackagedAppForUpdateSmoke(sourceAppPath, targetAppPath) {
-  assert.equal(process.platform, "darwin", "packaged update clone copies are macOS-only");
-  await mkdir(path.dirname(targetAppPath), { recursive: true });
-  const result = await runCapturedProcess("cp", ["-cRL", sourceAppPath, targetAppPath], {
+async function cloneMacSmokeDirectory(sourceDir, targetDir) {
+  assert.equal(process.platform, "darwin", "APFS smoke fixture cloning requires macOS");
+  await mkdir(path.dirname(targetDir), { recursive: true });
+  const result = await runCapturedProcess("cp", ["-cRL", sourceDir, targetDir], {
     timeoutMs: 120_000,
   });
-  assert.equal(result.code, 0, `packaged update clone copy failed: ${result.stderr}`);
+  assert.equal(result.code, 0, `smoke fixture clone failed: ${result.stderr}`);
 }
 
 async function discardCompletedAutoUpdateScenarioStorage(scenarioRoot) {
@@ -3473,7 +3478,7 @@ async function runPackagedRuntimeFallbackAutoUpdateScenario(mode, fixture) {
   const paths = resolveInstancePaths(scenarioRoot);
   const installPath = path.join(scenarioRoot, "installed", "Rudder.app");
   const statePath = path.join(paths.electronUserDataDir, "desktop-auto-update.json");
-  await clonePackagedAppForUpdateSmoke(fixture.sourceAppPath, installPath);
+  await cloneMacSmokeDirectory(fixture.sourceAppPath, installPath);
 
   const requestStart = fixture.releaseRequests.length;
   const run = await launchDesktopWindow(scenarioRoot, mode, await allocateSmokePorts(), {
@@ -3534,7 +3539,7 @@ async function runPackagedPublicFullOnlyAutoUpdateScenario(mode, fixture) {
   const lifecyclePath = path.join(scenarioRoot, "lifecycle.jsonl");
   const instanceSentinelPath = path.join(paths.instanceRoot, "full-update-preserved.txt");
   const instanceSentinel = "preserve-instance-data-across-full-update\n";
-  await clonePackagedAppForUpdateSmoke(fixture.sourceAppPath, installPath);
+  await cloneMacSmokeDirectory(fixture.sourceAppPath, installPath);
   await mkdir(paths.instanceRoot, { recursive: true });
   await writeFile(instanceSentinelPath, instanceSentinel, "utf8");
 
@@ -3691,10 +3696,10 @@ async function runPackagedPublicAutoUpdateScenario(mode) {
     runtimeVersion: candidateVersion,
     verifyProcessHost: false,
   });
-  await clonePackagedAppForUpdateSmoke(sourceAppPath, installPath);
+  await cloneMacSmokeDirectory(sourceAppPath, installPath);
   const installedBaseline = JSON.parse(await readFile(path.join(installPath, "Contents", "Resources", "app", "package.json"), "utf8"));
   assert.equal(installedBaseline.version, expectedReleaseVersion, "public update must replace the current installed bundle");
-  await clonePackagedAppForUpdateSmoke(sourceAppPath, candidateAppPath);
+  await cloneMacSmokeDirectory(sourceAppPath, candidateAppPath);
   const candidatePackagePath = path.join(candidateAppPath, "Contents", "Resources", "app", "package.json");
   const candidatePackage = JSON.parse(await readFile(candidatePackagePath, "utf8"));
   candidatePackage.version = candidateVersion;
@@ -3725,7 +3730,7 @@ async function runPackagedPublicAutoUpdateScenario(mode) {
   // candidate copy down to the shell asset below.
   const fallbackScenarioRoot = path.join(tmpRoot, "auto-update-public-release-notes-fallback");
   const fallbackAppPath = path.join(fallbackScenarioRoot, "release", "Rudder.app");
-  await clonePackagedAppForUpdateSmoke(candidateAppPath, fallbackAppPath);
+  await cloneMacSmokeDirectory(candidateAppPath, fallbackAppPath);
   await rm(
     path.join(fallbackAppPath, "Contents", "Resources", "app", "releases", "zh", `v${candidateVersion}.md`),
     { force: true },
@@ -7894,7 +7899,7 @@ async function runAgentBrowserScenario(mode) {
 
 async function runPostgresRuntimeHandoffScenario(mode) {
   assert.equal(mode, "packaged", "PostgreSQL runtime handoff requires a packaged Desktop app");
-  const scenarioRoot = path.join(tmpRoot, "postgres-runtime-handoff");
+  const scenarioRoot = path.join(await realpath(tmpRoot), "postgres-runtime-handoff");
   const firstPorts = await allocateSmokePorts();
   let secondPorts = await allocateSmokePorts();
   while (
@@ -7905,7 +7910,10 @@ async function runPostgresRuntimeHandoffScenario(mode) {
   ) {
     secondPorts = await allocateSmokePorts();
   }
-  const packagedRuntime = await preparePackagedExternalRuntimeFixture(scenarioRoot, { authBypass: true });
+  const packagedRuntime = await preparePackagedExternalRuntimeFixture(scenarioRoot, {
+    authBypass: true,
+    materializePostgresRuntime: true,
+  });
   const launchEnv = {
     ...packagedRuntime.env,
     RUDDER_DESKTOP_SMOKE_AUTH_BYPASS: "1",
@@ -7963,47 +7971,40 @@ async function runPostgresRuntimeHandoffScenario(mode) {
         path.join("..", "..", "runtime-payloads", "postgres-18.4"),
       );
     }
+    const company = await createCompany(firstRun.baseUrl);
     const firstDesktopProcess = firstRun.electronApp.process();
     assert.ok(firstDesktopProcess, "packaged Desktop should expose its owned process");
     const firstDesktopExit = new Promise((resolve) => firstDesktopProcess.once("exit", resolve));
     assert.equal(firstDesktopProcess.kill("SIGKILL"), true, "crash fixture should terminate only Desktop");
     await firstDesktopExit;
     desktopShutdownRegistry.releaseExited(firstRun.electronApp, firstDesktopProcess);
+    await waitForSmokeCondition("owned PostgreSQL to stop after the Desktop crash", async () => (
+      !isSmokeProcessAlive(postmasterPid) && !(await isLoopbackTcpListenerReachable(actualPostgresPort))
+    ));
+    postmasterPid = null;
 
     secondRun = await launchDesktop(scenarioRoot, mode, secondPorts, launchEnv);
     const relaunchedPidLines = (await readFile(
       resolveInstancePaths(scenarioRoot).postmasterPidPath,
       "utf8",
     )).split(/\r?\n/u);
-    assert.equal(
-      Number(relaunchedPidLines[0]?.trim()),
-      postmasterPid,
-      "rapid relaunch should reuse the live embedded PostgreSQL process",
-    );
-    assert.equal(
-      Number(relaunchedPidLines[3]?.trim()),
-      firstPorts.dbPort,
-      "rapid relaunch should keep the live postmaster's actual port",
-    );
-    assert.notEqual(
-      secondPorts.dbPort,
-      firstPorts.dbPort,
-      "rapid relaunch fixture should supply a different configured database port",
-    );
+    const restartedPostmasterPid = Number(relaunchedPidLines[0]?.trim());
+    assert.equal(Number.isSafeInteger(restartedPostmasterPid) && restartedPostmasterPid >= 2, true);
+    assert.equal(Number(relaunchedPidLines[3]?.trim()), secondPorts.dbPort);
     assert.equal(
       new URL(secondRun.baseUrl).port,
       String(secondPorts.appPort),
       "rapid relaunch should start the new Desktop API on its newly configured app port",
     );
-    await closeDesktop(secondRun.electronApp, { expectDatabaseRelease: false });
+    await verifyCompaniesPersist(secondRun.baseUrl, company.id);
+    await closeDesktop(secondRun.electronApp);
     secondRun = null;
-    await stopSmokeProcess(postmasterPid);
     console.log(
-      `[desktop-smoke] rapid relaunch reused PostgreSQL pid=${postmasterPid} port=${firstPorts.dbPort} while ignoring configured port=${secondPorts.dbPort}`,
+      `[desktop-smoke] Desktop crash stopped owned PostgreSQL and relaunch preserved organization data on port=${secondPorts.dbPort}`,
     );
   } catch (error) {
     if (secondRun) {
-      await closeDesktop(secondRun.electronApp, { expectDatabaseRelease: false }).catch(() => {});
+      await closeDesktop(secondRun.electronApp).catch(() => {});
     }
     if (postmasterPid) await stopSmokeProcess(postmasterPid).catch(() => {});
     throw error;

@@ -1,0 +1,28 @@
+[package]
+name = "rudder-hosted-identity"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[lib]
+path = "rust/lib.rs"
+
+[[bin]]
+name = "server-exchange-rust"
+path = "api/server-exchange-rust.rs"
+
+[dependencies]
+base64 = "0.22"
+chrono = { version = "0.4.42", default-features = false, features = ["clock"] }
+http-body-util = "0.1"
+serde_json = "1"
+sha2 = "0.10"
+sqlx = { version = "0.8.6", default-features = false, features = ["postgres", "runtime-tokio", "tls-rustls-ring-webpki", "chrono", "json"] }
+thiserror = "2"
+tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
+url = "2"
+uuid = { version = "1", features = ["v4"] }
+vercel_runtime = "=2.4.1"
+
+[profile.release]
+strip = true

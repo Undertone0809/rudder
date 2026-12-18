@@ -89,44 +89,6 @@ export function runSourceLabel(source: string, locale: InstanceLocale = "en"): s
   return humanizeToken(source, locale);
 }
 
-export function runStatusTitle(status: string, locale: InstanceLocale = "en"): string {
-  switch (status) {
-    case "issue_created":
-      return locale === "zh-CN" ? "运行创建了任务" : "Run created an issue";
-    case "running":
-      return locale === "zh-CN" ? "运行正在执行" : "Run in progress";
-    case "failed":
-      return locale === "zh-CN" ? "运行失败" : "Run failed";
-    case "coalesced":
-      return locale === "zh-CN" ? "运行已合并到已有运行" : "Run joined an existing run";
-    case "skipped":
-      return locale === "zh-CN" ? "运行已跳过" : "Run skipped";
-    case "completed":
-      return locale === "zh-CN" ? "运行已完成" : "Run completed";
-    default:
-      return locale === "zh-CN" ? `运行 ${humanizeToken(status, locale)}` : `Run ${humanizeToken(status, locale)}`;
-  }
-}
-
-export function runStatusDetail(status: string, locale: InstanceLocale = "en"): string | null {
-  switch (status) {
-    case "issue_created":
-      return locale === "zh-CN" ? "已创建执行任务" : "Execution issue was opened";
-    case "running":
-      return locale === "zh-CN" ? "运行处于活跃状态" : "Run is active";
-    case "failed":
-      return locale === "zh-CN" ? "执行失败" : "Execution failed";
-    case "coalesced":
-      return locale === "zh-CN" ? "已有实时运行" : "A live run already exists";
-    case "skipped":
-      return locale === "zh-CN" ? "已有运行处于活跃状态，因此已跳过" : "Skipped because a run is already active";
-    case "completed":
-      return locale === "zh-CN" ? "运行已完成" : "Run completed";
-    default:
-      return null;
-  }
-}
-
 export function getLocalTimezone(): string {
   try {
     return Intl.DateTimeFormat().resolvedOptions().timeZone;
@@ -163,17 +125,6 @@ export function automationRiskLabel(input: {
   if (input.latestRunStatus === "failed") return "Last failed";
   if (input.hasLiveRun) return "Active run";
   return "Normal";
-}
-
-export function automationNextActionLabel(input: {
-  status: string;
-  triggerCount: number;
-  hasLiveRun: boolean;
-}): string {
-  if (input.triggerCount === 0) return "Add trigger";
-  if (input.status !== "active") return "Enable";
-  if (input.hasLiveRun) return "Monitor run";
-  return "Run now";
 }
 
 export function SidebarSection({
@@ -241,28 +192,6 @@ export function SidebarSelectValue({ children }: { children: ReactNode }) {
       <span className="flex min-w-0 items-center gap-1.5">{children}</span>
       <ChevronDown className="h-3.5 w-3.5 shrink-0 text-muted-foreground/80" />
     </>
-  );
-}
-
-export function OverviewMetaPill({
-  label,
-  value,
-  icon,
-  className,
-}: {
-  label: string;
-  value: ReactNode;
-  icon?: ReactNode;
-  className?: string;
-}) {
-  return (
-    <div
-      className={`inline-flex min-w-0 items-center gap-1.5 rounded-md border border-border/60 bg-background/50 px-2 py-1.5 text-xs text-foreground ${className ?? ""}`}
-    >
-      {icon ? <span className="shrink-0 text-muted-foreground">{icon}</span> : null}
-      <span className="shrink-0 text-muted-foreground">{label}</span>
-      <span className="truncate">{value}</span>
-    </div>
   );
 }
 
