@@ -14,33 +14,24 @@ enum Endpoint {
     System(String),
 }
 fn endpoint(path: &str, method: &Method) -> Option<(String, Endpoint)> {
-    if method != Method::GET && method != Method::HEAD {
+    if !matches!(*method, Method::GET | Method::HEAD) {
         return None;
     }
-    let path = path.strip_prefix('/')?;
-    let raw = path
-        .strip_suffix('/')
-        .unwrap_or(path)
-        .split('/')
-        .collect::<Vec<_>>();
-    if raw.iter().any(|part| part.is_empty()) {
+    let path = ApiPath::parse(path)?;
+    let parts = path.segments();
+    let ["orgs", _, "messenger", tail @ ..] = parts.as_slice() else {
         return None;
-    }
-    let lower = raw
-        .iter()
-        .map(|part| part.to_ascii_lowercase())
-        .collect::<Vec<_>>();
-    let parts = lower.iter().map(String::as_str).collect::<Vec<_>>();
-    let endpoint = match parts.as_slice() {
-        ["api", "orgs", _, "messenger", "groups"] => Endpoint::Groups,
-        ["api", "orgs", _, "messenger", "threads"] => Endpoint::Threads,
-        ["api", "orgs", _, "messenger", "chat", _] => Endpoint::Chat(raw[5].into()),
-        ["api", "orgs", _, "messenger", "issues"] => Endpoint::Issues,
-        ["api", "orgs", _, "messenger", "approvals"] => Endpoint::Approvals,
-        ["api", "orgs", _, "messenger", "system", _] => Endpoint::System(raw[5].into()),
+    };
+    let endpoint = match tail {
+        ["groups"] => Endpoint::Groups,
+        ["threads"] => Endpoint::Threads,
+        ["chat", _] => Endpoint::Chat(path.raw(4)?.into()),
+        ["issues"] => Endpoint::Issues,
+        ["approvals"] => Endpoint::Approvals,
+        ["system", _] => Endpoint::System(path.raw(4)?.into()),
         _ => return None,
     };
-    Some((raw[2].into(), endpoint))
+    Some((path.raw(1)?.into(), endpoint))
 }
 pub(super) fn is_reserved_path(path: &str, method: &Method) -> bool {
     endpoint(path, method).is_some()

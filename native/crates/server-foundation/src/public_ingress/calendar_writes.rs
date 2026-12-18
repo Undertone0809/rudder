@@ -17,37 +17,19 @@ pub(super) fn is_reserved_path(path: &str, method: &Method) -> bool {
     endpoint_for_path(path, method).is_some()
 }
 fn endpoint_for_path(path: &str, method: &Method) -> Option<Endpoint> {
-    let path = path.strip_prefix('/')?;
-    let parts: Vec<_> = path.strip_suffix('/').unwrap_or(path).split('/').collect();
-    if parts.iter().any(|part| part.is_empty())
-        || !(parts.len() == 5 || parts.len() == 6)
-        || !parts[0].eq_ignore_ascii_case("api")
-        || !parts[1].eq_ignore_ascii_case("orgs")
-        || !parts[3].eq_ignore_ascii_case("calendar")
-    {
-        return None;
-    }
-    let operation = match (
-        parts[4].to_ascii_lowercase().as_str(),
-        parts.len(),
-        method.as_str(),
-    ) {
-        ("sources", 5, "POST") => "source.create",
-        ("sources", 6, "PATCH") => "source.update",
-        ("sources", 6, "DELETE") => "source.delete",
-        ("events", 5, "POST") => "event.create",
-        ("events", 6, "PATCH") => "event.update",
-        ("events", 6, "DELETE") => "event.delete",
+    let path = ApiPath::parse(path)?;
+    let operation = match (path.segments().as_slice(), method.as_str()) {
+        (["orgs", _, "calendar", "sources"], "POST") => "source.create",
+        (["orgs", _, "calendar", "sources", _], "PATCH") => "source.update",
+        (["orgs", _, "calendar", "sources", _], "DELETE") => "source.delete",
+        (["orgs", _, "calendar", "events"], "POST") => "event.create",
+        (["orgs", _, "calendar", "events", _], "PATCH") => "event.update",
+        (["orgs", _, "calendar", "events", _], "DELETE") => "event.delete",
         _ => return None,
     };
-    let decode = |raw: &str| {
-        percent_encoding::percent_decode_str(raw)
-            .decode_utf8_lossy()
-            .into_owned()
-    };
     Some(Endpoint {
-        organization_id: decode(parts[2]),
-        id: parts.get(5).map(|id| decode(id)),
+        organization_id: path.decode_lossy(1)?,
+        id: path.decode_lossy(4),
         operation,
     })
 }

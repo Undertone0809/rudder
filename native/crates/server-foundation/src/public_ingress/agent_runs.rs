@@ -17,21 +17,11 @@ pub(super) fn cancellation_reference(request: &HttpRequest) -> Option<String> {
     if *request.method() != Method::POST {
         return None;
     }
-    let path = request.uri().path().strip_prefix('/')?;
-    let path = path.strip_suffix('/').unwrap_or(path);
-    let parts = path.split('/').collect::<Vec<_>>();
-    if parts.len() != 4
-        || !parts[0].eq_ignore_ascii_case("api")
-        || !parts[1].eq_ignore_ascii_case("agent-runs")
-        || !parts[3].eq_ignore_ascii_case("cancel")
-    {
-        return None;
+    let path = ApiPath::parse(request.uri().path())?;
+    match path.segments().as_slice() {
+        ["agent-runs", _, "cancel"] => path.decode(1),
+        _ => None,
     }
-    percent_encoding::percent_decode_str(parts[2])
-        .decode_utf8()
-        .ok()
-        .map(|value| value.into_owned())
-        .filter(|value| !value.is_empty())
 }
 
 pub(super) async fn resolve_native_goal_cancel_target(

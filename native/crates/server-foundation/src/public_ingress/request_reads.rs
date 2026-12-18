@@ -23,40 +23,19 @@ fn endpoint_for_path(path: &str, method: &Method) -> Option<Endpoint> {
     if !matches!(*method, Method::GET | Method::HEAD) {
         return None;
     }
-    let path = path.strip_prefix('/')?;
-    let path = path.strip_suffix('/').unwrap_or(path);
-    let parts = path.split('/').collect::<Vec<_>>();
-    if parts.iter().any(|part| part.is_empty()) {
-        return None;
-    }
-    match parts.as_slice() {
-        [api, orgs, raw_organization_id, requests]
-            if api.eq_ignore_ascii_case("api")
-                && orgs.eq_ignore_ascii_case("orgs")
-                && requests.eq_ignore_ascii_case("requests") =>
-        {
-            Some(Endpoint::List {
-                raw_organization_id: (*raw_organization_id).to_owned(),
-            })
-        }
-        [api, requests, raw_request_id, attempts]
-            if api.eq_ignore_ascii_case("api")
-                && requests.eq_ignore_ascii_case("requests")
-                && attempts.eq_ignore_ascii_case("block-audit-attempts") =>
-        {
-            Some(Endpoint::BlockAuditAttempts {
-                raw_request_id: (*raw_request_id).to_owned(),
-            })
-        }
-        [api, requests, raw_request_id]
-            if api.eq_ignore_ascii_case("api") && requests.eq_ignore_ascii_case("requests") =>
-        {
-            Some(Endpoint::Detail {
-                raw_request_id: (*raw_request_id).to_owned(),
-            })
-        }
-        _ => None,
-    }
+    let path = ApiPath::parse(path)?;
+    Some(match path.segments().as_slice() {
+        ["orgs", _, "requests"] => Endpoint::List {
+            raw_organization_id: path.raw(1)?.to_owned(),
+        },
+        ["requests", _, "block-audit-attempts"] => Endpoint::BlockAuditAttempts {
+            raw_request_id: path.raw(1)?.to_owned(),
+        },
+        ["requests", _] => Endpoint::Detail {
+            raw_request_id: path.raw(1)?.to_owned(),
+        },
+        _ => return None,
+    })
 }
 
 pub(super) fn is_reserved_path(path: &str, method: &Method) -> bool {

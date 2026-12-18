@@ -15,20 +15,11 @@ pub(super) fn organization_path(path: &str, method: &Method) -> Option<String> {
     if *method != Method::POST {
         return None;
     }
-    let path = path.strip_prefix('/')?;
-    let path = path.strip_suffix('/').unwrap_or(path);
-    let parts = path.split('/').collect::<Vec<_>>();
-    let [api, orgs, org, activity] = parts.as_slice() else {
-        return None;
-    };
-    if !api.eq_ignore_ascii_case("api")
-        || !orgs.eq_ignore_ascii_case("orgs")
-        || org.is_empty()
-        || !activity.eq_ignore_ascii_case("activity")
-    {
-        return None;
+    let path = ApiPath::parse(path)?;
+    match path.segments().as_slice() {
+        ["orgs", _, "activity"] => Some(path.raw(1)?.to_owned()),
+        _ => None,
     }
-    Some((*org).to_owned())
 }
 
 pub(super) async fn handle(

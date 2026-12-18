@@ -537,60 +537,27 @@ struct Endpoint {
     id: Option<String>,
 }
 fn endpoint_for_path(path: &str, method: &Method) -> Option<Endpoint> {
-    let parts = path
-        .strip_prefix('/')?
-        .strip_suffix('/')
-        .unwrap_or(path.strip_prefix('/')?)
-        .split('/')
-        .collect::<Vec<_>>();
-    if parts.iter().any(|p| p.is_empty()) || !parts.first()?.eq_ignore_ascii_case("api") {
-        return None;
-    }
-    let decode = |raw: &str| {
-        percent_encoding::percent_decode_str(raw)
-            .decode_utf8_lossy()
-            .into_owned()
-    };
-    let (operation, organization_id, id) = match parts.as_slice() {
-        [_, orgs, org, automations]
-            if orgs.eq_ignore_ascii_case("orgs")
-                && automations.eq_ignore_ascii_case("automations")
-                && *method == Method::POST =>
-        {
-            (Operation::Create, Some(decode(org)), None)
+    let path = ApiPath::parse(path)?;
+    let operation = match (path.segments().as_slice(), method.as_str()) {
+        (["orgs", _, "automations"], "POST") => {
+            return Some(Endpoint {
+                operation: Operation::Create,
+                organization_id: path.decode_lossy(1),
+                id: None,
+            });
         }
-        [_, automations, id] if automations.eq_ignore_ascii_case("automations") => match *method {
-            Method::PATCH => (Operation::Update, None, Some(decode(id))),
-            Method::DELETE => (Operation::Delete, None, Some(decode(id))),
-            _ => return None,
-        },
-        [_, automations, id, triggers]
-            if automations.eq_ignore_ascii_case("automations")
-                && triggers.eq_ignore_ascii_case("triggers")
-                && *method == Method::POST =>
-        {
-            (Operation::TriggerCreate, None, Some(decode(id)))
-        }
-        [_, triggers, id] if triggers.eq_ignore_ascii_case("automation-triggers") => {
-            match *method {
-                Method::PATCH => (Operation::TriggerUpdate, None, Some(decode(id))),
-                Method::DELETE => (Operation::TriggerDelete, None, Some(decode(id))),
-                _ => return None,
-            }
-        }
-        [_, triggers, id, rotate]
-            if triggers.eq_ignore_ascii_case("automation-triggers")
-                && rotate.eq_ignore_ascii_case("rotate-secret")
-                && *method == Method::POST =>
-        {
-            (Operation::RotateSecret, None, Some(decode(id)))
-        }
+        (["automations", _], "PATCH") => Operation::Update,
+        (["automations", _], "DELETE") => Operation::Delete,
+        (["automations", _, "triggers"], "POST") => Operation::TriggerCreate,
+        (["automation-triggers", _], "PATCH") => Operation::TriggerUpdate,
+        (["automation-triggers", _], "DELETE") => Operation::TriggerDelete,
+        (["automation-triggers", _, "rotate-secret"], "POST") => Operation::RotateSecret,
         _ => return None,
     };
     Some(Endpoint {
         operation,
-        organization_id,
-        id,
+        organization_id: None,
+        id: path.decode_lossy(1),
     })
 }
 pub(super) fn is_reserved_path(path: &str, method: &Method) -> bool {

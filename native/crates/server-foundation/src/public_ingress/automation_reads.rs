@@ -27,41 +27,19 @@ fn endpoint_for_path(path: &str, method: &Method) -> Option<Endpoint> {
     if !matches!(*method, Method::GET | Method::HEAD) {
         return None;
     }
-    let path = path.strip_prefix('/')?;
-    let path = path.strip_suffix('/').unwrap_or(path);
-    let parts = path.split('/').collect::<Vec<_>>();
-    if parts.iter().any(|part| part.is_empty()) {
-        return None;
-    }
-    match parts.as_slice() {
-        [api, orgs, raw_org_id, automations]
-            if api.eq_ignore_ascii_case("api")
-                && orgs.eq_ignore_ascii_case("orgs")
-                && automations.eq_ignore_ascii_case("automations") =>
-        {
-            Some(Endpoint::List {
-                organization_id: decode_capture(raw_org_id)?,
-            })
-        }
-        [api, automations, raw_automation_id, runs]
-            if api.eq_ignore_ascii_case("api")
-                && automations.eq_ignore_ascii_case("automations")
-                && runs.eq_ignore_ascii_case("runs") =>
-        {
-            Some(Endpoint::Runs {
-                automation_id: decode_capture(raw_automation_id)?,
-            })
-        }
-        [api, automations, raw_automation_id]
-            if api.eq_ignore_ascii_case("api")
-                && automations.eq_ignore_ascii_case("automations") =>
-        {
-            Some(Endpoint::Detail {
-                automation_id: decode_capture(raw_automation_id)?,
-            })
-        }
-        _ => None,
-    }
+    let path = ApiPath::parse(path)?;
+    Some(match path.segments().as_slice() {
+        ["orgs", _, "automations"] => Endpoint::List {
+            organization_id: path.decode(1)?,
+        },
+        ["automations", _, "runs"] => Endpoint::Runs {
+            automation_id: path.decode(1)?,
+        },
+        ["automations", _] => Endpoint::Detail {
+            automation_id: path.decode(1)?,
+        },
+        _ => return None,
+    })
 }
 
 pub(super) fn is_reserved_path(path: &str, method: &Method) -> bool {
@@ -198,13 +176,6 @@ async fn execute(
         }
         Err(_) => internal_error(),
     }
-}
-
-fn decode_capture(value: &str) -> Option<String> {
-    percent_encoding::percent_decode_str(value)
-        .decode_utf8()
-        .ok()
-        .map(|value| value.into_owned())
 }
 
 fn runs_limit(request: &HttpRequest) -> f64 {

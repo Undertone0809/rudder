@@ -42,58 +42,25 @@ pub(super) async fn dispatch_alias(
 }
 
 fn endpoint_for_path(path: &str) -> Option<Endpoint> {
-    let path = path.strip_prefix('/')?;
-    let path = path.strip_suffix('/').unwrap_or(path);
-    let parts = path.split('/').collect::<Vec<_>>();
-    if parts.iter().any(|part| part.is_empty()) {
-        return None;
-    }
-    match parts.as_slice() {
-        [api, orgs, organization_id, approvals]
-            if api.eq_ignore_ascii_case("api")
-                && orgs.eq_ignore_ascii_case("orgs")
-                && approvals.eq_ignore_ascii_case("approvals") =>
-        {
-            Some(Endpoint::List {
-                organization_id: decode_capture(organization_id)?,
-            })
-        }
-        [api, orgs, organization_id, labels]
-            if api.eq_ignore_ascii_case("api")
-                && orgs.eq_ignore_ascii_case("orgs")
-                && labels.eq_ignore_ascii_case("labels") =>
-        {
-            Some(Endpoint::Labels {
-                organization_id: decode_capture(organization_id)?,
-            })
-        }
-        [api, approvals, approval_id, issues]
-            if api.eq_ignore_ascii_case("api")
-                && approvals.eq_ignore_ascii_case("approvals")
-                && issues.eq_ignore_ascii_case("issues") =>
-        {
-            Some(Endpoint::Issues {
-                approval_id: decode_capture(approval_id)?,
-            })
-        }
-        [api, issues, issue_id, approvals]
-            if api.eq_ignore_ascii_case("api")
-                && issues.eq_ignore_ascii_case("issues")
-                && approvals.eq_ignore_ascii_case("approvals") =>
-        {
-            Some(Endpoint::IssueApprovals {
-                issue_reference: decode_capture(issue_id)?,
-            })
-        }
-        [api, approvals, approval_id]
-            if api.eq_ignore_ascii_case("api") && approvals.eq_ignore_ascii_case("approvals") =>
-        {
-            Some(Endpoint::Detail {
-                approval_id: decode_capture(approval_id)?,
-            })
-        }
-        _ => None,
-    }
+    let path = ApiPath::parse(path)?;
+    Some(match path.segments().as_slice() {
+        ["orgs", _, "approvals"] => Endpoint::List {
+            organization_id: path.decode(1)?,
+        },
+        ["orgs", _, "labels"] => Endpoint::Labels {
+            organization_id: path.decode(1)?,
+        },
+        ["approvals", _, "issues"] => Endpoint::Issues {
+            approval_id: path.decode(1)?,
+        },
+        ["issues", _, "approvals"] => Endpoint::IssueApprovals {
+            issue_reference: path.decode(1)?,
+        },
+        ["approvals", _] => Endpoint::Detail {
+            approval_id: path.decode(1)?,
+        },
+        _ => return None,
+    })
 }
 
 fn endpoint_path_shape(path: &str) -> bool {
@@ -115,13 +82,6 @@ fn endpoint_path_shape(path: &str) -> bool {
             if api.eq_ignore_ascii_case("api") && issues.eq_ignore_ascii_case("issues") && approvals.eq_ignore_ascii_case("approvals"))
         || matches!(parts.as_slice(), [api, orgs, _, labels]
             if api.eq_ignore_ascii_case("api") && orgs.eq_ignore_ascii_case("orgs") && labels.eq_ignore_ascii_case("labels"))
-}
-
-fn decode_capture(value: &str) -> Option<String> {
-    percent_encoding::percent_decode_str(value)
-        .decode_utf8()
-        .ok()
-        .map(|value| value.into_owned())
 }
 
 fn status_query(query: &str) -> Option<String> {

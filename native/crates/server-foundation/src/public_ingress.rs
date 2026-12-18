@@ -17,6 +17,56 @@ use actix_web::http::header::HeaderMap;
 use rudder_d1_persistence::goal_reads::{GoalReadRequest, GoalReadView};
 use uuid::Uuid;
 
+/// Match API literals without case sensitivity, but never fold or decode a
+/// captured identifier until the owning route selects its decoding policy.
+/// Segment indices start after the /api/ prefix.
+struct ApiPath<'a> {
+    raw: &'a str,
+    folded: std::borrow::Cow<'a, str>,
+}
+
+impl<'a> ApiPath<'a> {
+    fn parse(path: &'a str) -> Option<Self> {
+        let (api, rest) = path.strip_prefix('/')?.split_once('/')?;
+        if !api.eq_ignore_ascii_case("api") {
+            return None;
+        }
+        let raw = rest.strip_suffix('/').unwrap_or(rest);
+        if raw.split('/').any(str::is_empty) {
+            return None;
+        }
+        let folded = if raw.bytes().any(|byte| byte.is_ascii_uppercase()) {
+            std::borrow::Cow::Owned(raw.to_ascii_lowercase())
+        } else {
+            std::borrow::Cow::Borrowed(raw)
+        };
+        Some(Self { raw, folded })
+    }
+
+    fn segments(&self) -> Vec<&str> {
+        self.folded.split('/').collect()
+    }
+
+    fn raw(&self, index: usize) -> Option<&'a str> {
+        self.raw.split('/').nth(index)
+    }
+
+    fn decode(&self, index: usize) -> Option<String> {
+        percent_encoding::percent_decode_str(self.raw(index)?)
+            .decode_utf8()
+            .ok()
+            .map(|s| s.into_owned())
+    }
+
+    fn decode_lossy(&self, index: usize) -> Option<String> {
+        self.raw(index).map(|s| {
+            percent_encoding::percent_decode_str(s)
+                .decode_utf8_lossy()
+                .into_owned()
+        })
+    }
+}
+
 mod activity_create;
 mod agent_core;
 mod agent_runs;
@@ -2479,6 +2529,26 @@ mod tests {
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
     use std::{env, str::FromStr, time::Instant};
     use uuid::Uuid;
+
+    #[actix_web::test]
+    async fn api_path_separates_literal_matching_from_capture_decoding() {
+        let path = ApiPath::parse("/ApI/AgEnTs/Ab%2Fc/%FF/").unwrap();
+        assert_eq!(path.segments(), ["agents", "ab%2fc", "%ff"]);
+        assert_eq!(path.raw(1), Some("Ab%2Fc"));
+        assert_eq!(path.decode(1).as_deref(), Some("Ab/c"));
+        assert_eq!(path.decode(2), None);
+        assert_eq!(path.decode_lossy(2).as_deref(), Some("�"));
+        for invalid in [
+            "api/a",
+            "/%61pi/a",
+            "/api/",
+            "/api//a",
+            "/api/a//",
+            "/api/a//b",
+        ] {
+            assert!(ApiPath::parse(invalid).is_none(), "{invalid}");
+        }
+    }
 
     #[path = "asset_http_tests.rs"]
     mod asset_http_tests;
