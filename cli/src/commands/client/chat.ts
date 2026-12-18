@@ -12,11 +12,11 @@ import {
   addClientAction,
   formatCliRunId,
   printOutput,
+  readStdinText,
   type BaseClientOptions,
   type ResolvedClientContext,
 } from "./common.js";
 import { formatExamplesAndCautions } from "./help.js";
-import { readStdinText } from "./text-input.js";
 
 interface ChatListOptions extends BaseClientOptions {
   status?: string;

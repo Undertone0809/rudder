@@ -13,10 +13,10 @@ import {
   addClientAction,
   formatInlineRecord,
   printOutput,
+  readTextInputFile,
   type BaseClientOptions,
 } from "./common.js";
 import { formatExamplesAndCautions } from "./help.js";
-import { readTextInputFile } from "./text-input.js";
 
 interface ApprovalListOptions extends BaseClientOptions {
   orgId?: string;

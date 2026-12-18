@@ -18,11 +18,11 @@ import {
   addClientAction,
   formatInlineRecord,
   printOutput,
+  readTextInputFile,
   type BaseClientOptions,
   type ResolvedClientContext,
 } from "./common.js";
 import { formatExamplesAndCautions } from "./help.js";
-import { readTextInputFile } from "./text-input.js";
 
 interface IssueBaseOptions extends BaseClientOptions {
   status?: string;

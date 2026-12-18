@@ -9,11 +9,11 @@ import {
   addCommonClientOptions,
   handleCommandError,
   printOutput,
+  readTextInputFile,
   resolveCommandContext,
   type BaseClientOptions,
 } from "./common.js";
 import { formatExamplesAndCautions } from "./help.js";
-import { readTextInputFile } from "./text-input.js";
 
 interface LibraryFilePutOptions extends BaseClientOptions {
   bodyFile?: string;

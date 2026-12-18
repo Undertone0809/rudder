@@ -28,7 +28,7 @@ import { heartbeatRun } from "./commands/heartbeat-run.js";
 import { onboard } from "./commands/onboard.js";
 import { runCommand } from "./commands/run.js";
 import { startCommand } from "./commands/start.js";
-import { registerWorktreeOptions } from "./commands/worktree-options.js";
+import { registerWorktreeOptions } from "./commands/worktree-register.js";
 import { applyDataDirOverride, type DataDirOptionLike } from "./config/data-dir.js";
 import { loadRudderEnvFile } from "./config/env.js";
 import { applyLocalEnvProfile } from "./config/local-env.js";
