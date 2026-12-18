@@ -14,7 +14,7 @@ related_code:
   - server/src/services/workspace-backup-v2.ts
   - ui/src/components/MarkdownEditor.parts.tsx
 commit_refs: []
-updated_at: 2026-12-11
+updated_at: 2026-12-12
 ---
 
 # Outcome
@@ -65,6 +65,15 @@ for ref in ([sys.argv[1]], sys.argv[2:3]):
     print(ref[0] if ref else 'working tree', dict(sorted(totals.items())), sum(totals.values()))
 PY
 ```
+
+# Integration accounting
+
+The batch measurements below isolate the changes made by this work. While
+the fourth batch was under review, independent PR #480 added 12 runtime
+lines to main, bringing the integration base to 689,717 at `51f0b1072`.
+That change affects the absolute size of the merged tree. It contributes
+no deletions to these batches. Remeasure the actual main tip against the
+original baseline for the remaining target after each merge.
 
 # Reduction order
 
@@ -212,3 +221,68 @@ The third batch reduces 690,128 to 689,705 nonblank runtime-source lines.
 The 423-line net reduction includes 224 native, 123 server, and 76 UI lines.
 The combined reduction is 8,936 lines (1.279%). Another 270,521 net lines
 would meet the original 40% target.
+
+# Fourth batch stage review
+
+The registered Steer endpoint already uses the dedicated service for both
+continuation and active generation handling. Three old methods on the general
+Chat service had no production callers. The PostgreSQL tests now call the
+same service as the endpoint and verify durable message identity on retries
+and competing actions. The route suite passed 194 tests and the Messenger
+suite passed 188 against a disposable PostgreSQL 17 instance.
+
+Five local providers share the existing command directory and environment
+setup. Pi still advertises the original workspace when an agent home yields
+to a configured directory. Codex preserves its managed home. Claude and Codex
+retain the worktree and runtime service fields. A differential check matched
+30,000 sets of working directories, ordered environment entries and repository
+fields to the previous adapters. Acceptance observes each adapter launching
+a local CLI fixture in isolation.
+
+The native Chat configuration readers share workspace selection, instruction
+lookup, and the common locked Chat and Agent load. Provider-specific eligibility,
+profile validation, messages and execution settings remain part of the contract.
+The acceptance packet covers the real PostgreSQL and HTTP paths for a rejected
+permission check, a first message and replay, and a Claude Goal launch because
+the Goal path uses the same configuration code.
+
+Reviewer `/root/fourth_review` accepted the two implementation slices relative
+to `bfe03a9dc`. The SHA-256 values below cover the binary Git diff for each
+listed scope, with Git's default seven or more unique object digits in this
+checkout. The authority inventory also records individual Node file hashes.
+
+| Scope | SHA-256 |
+| --- | --- |
+| `packages server` | `091e770aab7880d8bbecf43ddfb7ecad3abf02f4399d140d4542e385e2843576` |
+| `native` | `94056697291519b5183b5e71ffd9f363164863e6d02fac568e555e37763fb05a` |
+
+This batch reduces 689,705 to 688,403 nonblank runtime lines. It removes 434
+from Server, 406 from workspace packages and 462 from Native. The cumulative
+reduction is 10,238 lines (1.465%). Another 269,219 net lines would meet the
+original 40% target. The stage verdicts cover these changes only.
+
+# Fifth batch stage review
+
+The Calendar, Cost and Finance public routes already use Rust for local
+Calendar source and event operations and the twelve Cost and Finance reads.
+The old Node implementations had only test callers. Google integration,
+cost recording, monthly rollups, budget checks and finance event creation
+remain in their existing services. No route, provider, schema or fallback
+policy changed.
+
+Tests compare the HTTP results with persisted rows and explicit wire values.
+The acceptance packet covers scoped Calendar writes and redaction, rejected
+writes and native unavailability, UTC cost windows and historical entries,
+finance filters and attribution, both ingress modes, and direct native
+Calendar requests against disposable PostgreSQL. The test binary resolver
+selects an explicit override or the configured Cargo output before considering
+a staged executable. All 117 distinct targeted tests passed in a Los Angeles
+time zone with a custom Cargo target and no explicit Foundation binary.
+
+Reviewer `/root/fifth_review` accepted the eight-file server diff against
+`8b981961f` with SHA-256
+`efabb8c54a2f9442f0a8a3a37b0a606ba22c223c0ca43e2feb4ffab660fb1907`.
+The three production files account for 1,298 net nonblank lines removed.
+The net across all eight files including test changes is 1,135 lines.
+The runtime count falls from 688,403 to 687,105, a cumulative reduction of
+11,536 lines (1.651%). Another 267,921 net lines would meet the target.
