@@ -12,6 +12,7 @@ pub use connection::{
     ConnectionIdentity, ConnectionLaunchPermit, ConnectionReceipt, DurableCleanupReceiptError,
     DurableHostCleanupReceipt, HostCleanupProof, read_durable_cleanup_receipt,
 };
+pub use strict_json::decode_unique_fields;
 
 use rudder_native_protocol::Command;
 use rudder_process_host::{HostInput, LifecycleEvent, LifecycleSink, run_host};
