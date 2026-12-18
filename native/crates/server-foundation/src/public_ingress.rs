@@ -22,6 +22,7 @@ mod agent_core;
 mod agent_execution;
 mod agent_runs;
 mod approval_reads;
+mod approval_writes;
 mod asset_svg;
 mod assets;
 mod automation_reads;
@@ -418,6 +419,32 @@ impl PublicIngressRuntime {
                 )
                 .route(
                     "/api/orgs/{org_id}/approvals",
+                    web::post().to(approval_writes::dispatch_alias),
+                )
+                .route(
+                    "/api/approvals/{approval_id}/approve",
+                    web::post().to(approval_writes::dispatch_alias),
+                )
+                .route(
+                    "/api/approvals/{approval_id}/reject",
+                    web::post().to(approval_writes::dispatch_alias),
+                )
+                .route(
+                    "/api/approvals/{approval_id}/request-revision",
+                    web::post().to(approval_writes::dispatch_alias),
+                )
+                .route(
+                    "/api/approvals/{approval_id}/resubmit",
+                    web::post().to(approval_writes::dispatch_alias),
+                )
+                .route(
+                    "/api/approvals/{approval_id}/comments",
+                    web::route()
+                        .guard(guard::Any(guard::Get()).or(guard::Head()).or(guard::Post()))
+                        .to(approval_writes::dispatch_alias),
+                )
+                .route(
+                    "/api/orgs/{org_id}/approvals",
                     web::route()
                         .guard(guard::Any(guard::Get()).or(guard::Head()))
                         .to(approval_reads::dispatch_alias),
@@ -657,6 +684,7 @@ fn public_ingress_startup_receipt(
     serde_json::json!({
         "boundAddr": bound_addr,
         "publicListener": true,
+        "approvalLifecycleWrites": native_identity_enabled,
         "directAuthorities": if native_identity_enabled {
             vec!["native_managed_http_identity_resolver", "native_session_cookie_resolver", "native_agent_jwt_resolver", "native_local_implicit_policy"]
         } else if session_auth_kind.is_some() {
@@ -721,7 +749,7 @@ async fn ingress_health(state: web::Data<IngressState>) -> HttpResponse {
 }
 
 async fn ingress_readiness(state: web::Data<IngressState>, request: HttpRequest) -> HttpResponse {
-    let database = state.foundation.readiness().await;
+    let mut database = state.foundation.readiness().await;
     if !database.status().is_success() {
         return database;
     }
@@ -729,10 +757,8 @@ async fn ingress_readiness(state: web::Data<IngressState>, request: HttpRequest)
         .disable_redirects()
         .timeout(Duration::from_secs(3))
         .finish();
+    // Use the configured loopback upstream's authority for this private probe.
     let mut probe = client.get(format!("{}/api/health", state.config.node_upstream));
-    if let Some(host) = request.headers().get(header::HOST) {
-        probe = probe.insert_header((header::HOST, host.clone()));
-    }
     let assertion_key = state
         .config
         .identity_auth
@@ -762,7 +788,25 @@ async fn ingress_readiness(state: web::Data<IngressState>, request: HttpRequest)
         probe = probe.insert_header(("x-rudder-native-session-proof", proof));
     }
     match probe.send().await {
-        Ok(response) if response.status().is_success() => database,
+        Ok(response) if response.status().is_success() => {
+            const RUNTIME_ID_HEADER: &str = "x-rudder-managed-runtime";
+            let requested_id = request
+                .headers()
+                .get(RUNTIME_ID_HEADER)
+                .and_then(|id| id.to_str().ok())
+                .and_then(|id| Uuid::parse_str(id).ok());
+            if let Some(id) = state
+                .config
+                .runtime_readiness_id
+                .filter(|id| Some(*id) == requested_id)
+            {
+                database.headers_mut().insert(
+                    header::HeaderName::from_static(RUNTIME_ID_HEADER),
+                    header::HeaderValue::from_str(&id.to_string()).expect("UUID is a header value"),
+                );
+            }
+            database
+        }
         _ => state
             .foundation
             .json_error(StatusCode::SERVICE_UNAVAILABLE, "private_node_not_ready"),
@@ -866,6 +910,9 @@ async fn proxy_request(
     }
     if issue_core::is_reserved_path(request.uri().path(), request.method()) {
         return issue_core::dispatch_alias(state, proxy, request, payload).await;
+    }
+    if approval_writes::is_reserved_path(request.uri().path(), request.method()) {
+        return approval_writes::dispatch_alias(state, request, payload).await;
     }
     if approval_reads::is_reserved_path(request.uri().path(), request.method()) {
         return approval_reads::dispatch_alias(state, request, payload).await;
@@ -2559,6 +2606,8 @@ mod tests {
     use std::{env, str::FromStr, time::Instant};
     use uuid::Uuid;
 
+    #[path = "approval_write_http_tests.rs"]
+    mod approval_write_http_tests;
     #[path = "asset_http_tests.rs"]
     mod asset_http_tests;
     #[path = "automation_read_http_tests.rs"]
@@ -2719,6 +2768,7 @@ mod tests {
         let address = "127.0.0.1:3100".parse().unwrap();
         let bearer_only = public_ingress_startup_receipt(address, None, false, false, false, false);
         assert_eq!(bearer_only["publicListener"], true);
+        assert_eq!(bearer_only["approvalLifecycleWrites"], false);
         assert_eq!(
             bearer_only["nativeAuthentication"]["directRoutes"],
             serde_json::json!([
@@ -2747,6 +2797,7 @@ mod tests {
         );
 
         let managed_http = public_ingress_startup_receipt(address, None, true, true, false, false);
+        assert_eq!(managed_http["approvalLifecycleWrites"], true);
         assert_eq!(
             managed_http["nativeAuthentication"]["supportedCredentialStores"],
             serde_json::json!(["board_api_keys", "agent_api_keys", "agent_jwt"])

@@ -1,10 +1,15 @@
 .git
 .github
 .rudder
+**/.env
+**/.env.*
+!**/.env.example
 .pnpm-store
 node_modules
 **/node_modules
 **/dist
+native/target
+server/resources/native
 coverage
 data
 desktop/.packaged

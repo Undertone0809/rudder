@@ -548,6 +548,76 @@ async fn timer_without_actionable_work_skips_and_paused_same_scope_wakes_resume_
     assert_eq!(runs, 1);
 }
 
+#[tokio::test]
+#[ignore = "requires disposable PostgreSQL188"]
+async fn deferred_goal_focus_batch_does_not_starve_the_next_wake() {
+    use support::{CEO, GOAL, GOAL_TWO, ORG};
+    let database = support::Database::start().await;
+    let pool = &database.pool;
+    // Both timestamps put the focused Goal last, regardless of UUID order.
+    sqlx::query(
+        "WITH active AS (
+             UPDATE goals SET status='active',lifecycle='active',owner_agent_id=$2::uuid,
+                              focus=(id=$4::uuid)
+             WHERE org_id=$1::uuid AND id IN ($3::uuid,$4::uuid)
+             RETURNING org_id,owner_agent_id,id,focus
+         )
+         INSERT INTO agent_wakeup_requests
+            (org_id,agent_id,source,trigger_detail,reason,execution_authority,payload,status,requested_at,updated_at)
+         SELECT org_id,owner_agent_id,'on_demand','system','goal_change_decided','native_rust',
+                jsonb_build_object('goalId',id,'_rudderExecutionProducer','goal_start_v1',
+                    'taskKey',format('goal:%s:goal_change_decided:%s',id,n),
+                    '_paperclipWakeContext',jsonb_build_object('goalId',id)),
+                CASE WHEN focus THEN 'queued' ELSE 'deferred_goal_focus' END,
+                now()-(34-n)*interval '1 second',now()-(34-n)*interval '1 second'
+         FROM active JOIN generate_series(1,33) n ON focus=(n=33)",
+    )
+    .bind(ORG)
+    .bind(CEO)
+    .bind(GOAL)
+    .bind(GOAL_TWO)
+    .execute(pool)
+    .await
+    .unwrap();
+
+    assert_eq!(agent_execution::resume_pending(pool).await.unwrap(), 0);
+    assert_eq!(agent_execution::resume_pending(pool).await.unwrap(), 1);
+    let (deferred, runs, run): (i64, i64, String) = sqlx::query_as(
+        "SELECT (SELECT count(*) FROM agent_wakeup_requests
+                 WHERE org_id=$1::uuid AND payload->>'goalId'=$2 AND status='deferred_goal_focus'
+                   AND error='goal.focused_elsewhere' AND run_id IS NULL),
+                (SELECT count(*) FROM heartbeat_runs WHERE org_id=$1::uuid),
+                (SELECT r.id::text FROM heartbeat_runs r JOIN agent_wakeup_requests w
+                 ON w.org_id=r.org_id AND w.id=r.wakeup_request_id AND w.run_id=r.id
+                 WHERE r.org_id=$1::uuid AND r.goal_id=$3::uuid AND r.status='queued'
+                   AND w.payload->>'goalId'=$3::text AND w.status='queued')",
+    )
+    .bind(ORG)
+    .bind(GOAL)
+    .bind(GOAL_TWO)
+    .fetch_one(pool)
+    .await
+    .unwrap();
+    assert_eq!((deferred, runs), (32, 1));
+
+    let mut writer = pool.begin().await.unwrap();
+    sqlx::query("SELECT org_id FROM organization_mutation_state WHERE org_id=$1::uuid FOR UPDATE")
+        .bind(ORG)
+        .fetch_one(&mut *writer)
+        .await
+        .unwrap();
+    let claim = || agent_execution::claim_queued_run(pool, ORG, &run);
+    assert!(
+        tokio::time::timeout(Duration::from_secs(5), claim())
+            .await
+            .expect("claim must skip a concurrent focus writer")
+            .unwrap()
+            .is_none()
+    );
+    writer.rollback().await.unwrap();
+    assert!(claim().await.unwrap().is_some());
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "requires disposable PostgreSQL188 and prebuilt process host; observes actual10s lease renewal under continuous output"]
 async fn continuous_stdout_renews_the_owned_lease_and_shutdown_joins_process_cleanup() {

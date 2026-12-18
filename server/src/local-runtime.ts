@@ -16,6 +16,7 @@ export type LocalRuntimeDescriptor = {
   version: string;
   ownerKind: LocalRuntimeOwnerKind;
   startedAt: string;
+  rustReadinessId?: string;
   postgresBinDir?: string;
   postgresRuntimeKey?: string;
 };
@@ -38,7 +39,7 @@ export type LocalRuntimeProbe =
   | { kind: "missing" }
   | {
       kind: "unusable";
-      reason: "invalid_descriptor" | "pid_dead" | "health_unreachable" | "health_mismatch";
+      reason: "invalid_descriptor" | "pid_dead" | "health_unreachable" | "health_mismatch" | "rust_readiness_unverified";
       descriptor?: LocalRuntimeDescriptor;
       health?: RuntimeHealthSnapshot | null;
     }
@@ -126,6 +127,7 @@ function isValidRuntimeDescriptor(value: unknown): value is LocalRuntimeDescript
     && typeof candidate.apiUrl === "string"
     && typeof candidate.version === "string"
     && parseRuntimeOwnerKind(typeof candidate.ownerKind === "string" ? candidate.ownerKind : null) !== null
+    && (candidate.rustReadinessId === undefined || typeof candidate.rustReadinessId === "string")
     && typeof candidate.startedAt === "string";
 }
 
@@ -293,6 +295,21 @@ export async function fetchRuntimeHealth(apiUrl: string, timeoutMs = 2_000): Pro
   }
 }
 
+export async function hasRustPublicIngress(apiUrl: string): Promise<boolean> {
+  try {
+    const response = await fetch(new URL("/healthz", apiUrl), {
+      signal: AbortSignal.timeout(2_000),
+      redirect: "error",
+    });
+    if (!response.ok) return false;
+    const receipt = await response.json() as { schema?: string; component?: string; status?: string };
+    return receipt.schema === "rudder.native.server.health.v1"
+      && receipt.component === "server-foundation" && receipt.status === "ok";
+  } catch {
+    return false;
+  }
+}
+
 export async function probeLocalRuntime(input: {
   instanceId?: string;
   localEnv?: string | null;
@@ -311,13 +328,16 @@ export async function probeLocalRuntime(input: {
     return { kind: "unusable", reason: "pid_dead", descriptor };
   }
 
-  const health = await fetchRuntimeHealth(descriptor.apiUrl);
+  const health = descriptor.rustReadinessId
+    ? await fetchRustRuntimeHealth(descriptor, descriptor.rustReadinessId)
+    : await fetchRuntimeHealth(descriptor.apiUrl);
   if (!health) {
-    await removeLocalRuntimeDescriptorIfOwned({
-      instanceId,
-      pid: descriptor.pid,
-      apiUrl: descriptor.apiUrl,
-    });
+    // Old Rust runtimes lack a readiness ID. Liveness can identify Rust in
+    // that case, but cannot prove the instance identity needed to attach.
+    if (descriptor.rustReadinessId || await hasRustPublicIngress(descriptor.apiUrl)) {
+      return { kind: "unusable", reason: "rust_readiness_unverified", descriptor, health: null };
+    }
+    await removeLocalRuntimeDescriptorIfOwned({ instanceId, pid: descriptor.pid, apiUrl: descriptor.apiUrl });
     return { kind: "unusable", reason: "health_unreachable", descriptor, health: null };
   }
 
@@ -341,6 +361,29 @@ export async function probeLocalRuntime(input: {
       normalizeString(input.expectedVersion) === null
       || normalizeString(health.version) === normalizeString(input.expectedVersion),
   };
+}
+
+async function fetchRustRuntimeHealth(descriptor: LocalRuntimeDescriptor, readinessId: string): Promise<RuntimeHealthSnapshot | null> {
+  const runtimeIdHeader = "x-rudder-managed-runtime";
+  try {
+    const response = await fetch(new URL("/readyz", descriptor.apiUrl), {
+      headers: { [runtimeIdHeader]: readinessId },
+      signal: AbortSignal.timeout(2_000),
+      redirect: "error",
+    });
+    if (!response.ok || response.headers.get(runtimeIdHeader) !== readinessId) return null;
+    const receipt = await response.json() as { schema?: string; ready?: boolean };
+    if (receipt.schema !== "rudder.native.server.readiness.v1" || receipt.ready !== true) return null;
+    return {
+      status: "ok",
+      instanceId: descriptor.instanceId,
+      localEnv: descriptor.localEnv,
+      version: descriptor.version,
+      runtimeOwnerKind: descriptor.ownerKind,
+    };
+  } catch {
+    return null;
+  }
 }
 
 export async function gracefullyStopRuntime(
