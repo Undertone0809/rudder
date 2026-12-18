@@ -13,7 +13,7 @@ use std::{
 
 const ENVELOPE_KEY: &[u8] = b"automation-write-test-envelope-key";
 
-async fn signed_create(
+async fn signed_post(
     client: &awc::Client,
     base: &str,
     (path, scope, action): (&str, &str, &str),
@@ -344,15 +344,43 @@ async fn native_automation_management_preserves_full_journey_permissions_secret_
         update_receipts, 1,
         "definition PATCH emits its bound outbox"
     );
-    call(
+    let token_hash = crate::native_bearer_auth::hash_token(&token);
+    let key_id: String =
+        sqlx::query_scalar("SELECT id::text FROM board_api_keys WHERE key_hash=$1")
+            .bind(&token_hash)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    let command = json!({
+        "automationId": format!("{{{}}}", id.replace('-', "").to_uppercase()),
+        "credential": {"kind": "bearerKey", "tokenHash": token_hash},
+        "patch": {"assigneeAgentId": agent, "title": "  Private definition update  "}
+    });
+    assert_eq!(
+        call(
+            &client,
+            &private_base,
+            Method::POST,
+            PRIVATE_UPDATE_PATH,
+            None,
+            Some(command.clone()),
+        )
+        .await
+        .0,
+        StatusCode::UNAUTHORIZED
+    );
+    let (status, updated) = signed_post(
         &client,
-        &base,
-        Method::PATCH,
-        &path,
-        Some(&token),
-        Some(json!({"assigneeAgentId":agent})),
+        &private_base,
+        (PRIVATE_UPDATE_PATH, UPDATE_SCOPE, UPDATE_ACTION),
+        ("user", &user, &format!("board-key:{key_id}")),
+        command,
     )
     .await;
+    assert_eq!(status, StatusCode::OK, "{updated}");
+    assert_eq!(updated["id"], id);
+    assert_eq!(updated["assigneeAgentId"], agent);
+    assert_eq!(updated["title"], "Private definition update");
     let agent_created = call(
         &client,
         &base,
@@ -523,7 +551,7 @@ async fn native_automation_management_preserves_full_journey_permissions_secret_
     );
     let host_actor = ("anonymous", "anonymous", "none:unknown");
     let host_create =
-        async |body| signed_create(&client, &private_base, host_route, host_actor, body).await;
+        async |body| signed_post(&client, &private_base, host_route, host_actor, body).await;
     let chat_cmd = json!({
         "organizationId":org, "automationId":id, "apiUrl":"http://fixture.invalid",
         "origin":{"kind":"chat","agentId":agent,"userId":user,"runId":run_id,"conversationId":conversation},
@@ -544,7 +572,7 @@ async fn native_automation_management_preserves_full_journey_permissions_secret_
         StatusCode::UNAUTHORIZED
     );
     assert_eq!(
-        signed_create(
+        signed_post(
             &client,
             &private_base,
             host_route,
@@ -556,7 +584,7 @@ async fn native_automation_management_preserves_full_journey_permissions_secret_
         StatusCode::UNAUTHORIZED
     );
     assert_eq!(
-        signed_create(&client, &private_base, request_route, host_actor, json!({}))
+        signed_post(&client, &private_base, request_route, host_actor, json!({}))
             .await
             .0,
         StatusCode::UNAUTHORIZED

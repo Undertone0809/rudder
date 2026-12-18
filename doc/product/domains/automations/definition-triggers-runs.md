@@ -116,6 +116,10 @@ Invariants:
 
 Evidence:
 
+- The Automation definition PATCH uses the same Rust writer in both public
+  ingress modes. It commits the definition and `automation.updated` activity
+  together. `server/src/__tests__/automation-definition-update-real-entry.test.ts`
+  covers permissions, rollback, and concurrent edits through the public API.
 - `server/src/__tests__/automations-service.test.ts` and
   `server/src/__tests__/automations-routes.test.ts` are the primary regression
   evidence for definition validation and permission boundaries.

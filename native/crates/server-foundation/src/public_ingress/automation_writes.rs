@@ -1,4 +1,4 @@
-//! Seven Automation management writes. Run/fire and the scheduler retain their
+//! Automation management writes. Run/fire and the scheduler retain their
 //! existing owner; selected writes have no Node callback or fallback.
 use super::*;
 use crate::{
@@ -15,6 +15,10 @@ use serde::Deserialize;
 use serde_json::{Value, json, value::RawValue};
 use uuid::Uuid;
 
+pub(crate) const PRIVATE_UPDATE_PATH: &str = "/internal/automation-update";
+pub(crate) const PRIVATE_UPDATE_BODY_LIMIT: usize = 11 * 1024 * 1024;
+const UPDATE_SCOPE: &str = "automation-update";
+const UPDATE_ACTION: &str = "automation.update";
 pub(crate) const PRIVATE_DELETE_PATH: &str = "/internal/automation-delete";
 const DELETE_SCOPE: &str = "automation-delete";
 const DELETE_ACTION: &str = "automation.delete";
@@ -37,6 +41,15 @@ pub(crate) const PRIVATE_TRIGGER_UPDATE_PATH: &str = "/internal/automation-trigg
 pub(crate) const PRIVATE_TRIGGER_UPDATE_BODY_LIMIT: usize = 11 * 1024 * 1024;
 const TRIGGER_UPDATE_SCOPE: &str = "automation-trigger-update";
 const TRIGGER_UPDATE_ACTION: &str = "automation.trigger_update";
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct UpdateRequest {
+    automation_id: String,
+    credential: AutomationWriteCredential,
+    run_id: Option<String>,
+    patch: Box<RawValue>,
+}
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -103,11 +116,20 @@ enum AutomationWriteCredential {
 }
 
 enum PrivateWrite {
+    Update,
     Delete,
     TriggerCreate,
     TriggerDelete,
     TriggerRotateSecret,
     TriggerUpdate,
+}
+
+pub(crate) async fn private_update(
+    state: web::Data<AppState>,
+    request: HttpRequest,
+    body: web::Bytes,
+) -> HttpResponse {
+    private_write(state, request, body, PrivateWrite::Update).await
 }
 
 pub(crate) async fn private_delete(
@@ -184,6 +206,7 @@ async fn private_write(
     write: PrivateWrite,
 ) -> HttpResponse {
     let (scope, action, operation) = match write {
+        PrivateWrite::Update => (UPDATE_SCOPE, UPDATE_ACTION, Operation::Update),
         PrivateWrite::Delete => (DELETE_SCOPE, DELETE_ACTION, Operation::Delete),
         PrivateWrite::TriggerCreate => (
             TRIGGER_CREATE_SCOPE,
@@ -212,6 +235,18 @@ async fn private_write(
         Err(ActorEnvelopeVerificationError::Unconfigured) => return unavailable(),
     };
     let (id, credential, run_id, input, api_url) = match write {
+        PrivateWrite::Update => {
+            let Ok(input) = serde_json::from_slice::<UpdateRequest>(&body) else {
+                return error(400, "Invalid Automation update request");
+            };
+            (
+                input.automation_id,
+                input.credential,
+                input.run_id,
+                Some(input.patch),
+                String::new(),
+            )
+        }
         PrivateWrite::Delete => {
             let Ok(input) = serde_json::from_slice::<DeleteRequest>(&body) else {
                 return error(400, "Invalid Automation deletion request");
