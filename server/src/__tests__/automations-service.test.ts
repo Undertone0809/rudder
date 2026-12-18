@@ -35,6 +35,7 @@ import { ChatAssistantStreamError } from "../services/chat-assistant.ts";
 import { claimChatGeneration } from "../services/chat-generation-locks.ts";
 import { issueService } from "../services/issues.ts";
 import { messengerService } from "../services/messenger.ts";
+import { secretService } from "../services/secrets.ts";
 import { sidebarBadgeService } from "../services/sidebar-badges.ts";
 
 type EmbeddedPostgresInstance = {
@@ -1698,29 +1699,26 @@ describe("automation service live-execution coalescing", () => {
   });
 
   it("accepts standard second-precision webhook timestamps for HMAC triggers", async () => {
-    const { automation, svc } = await seedFixture();
-    const { trigger, secretMaterial } = await svc.createTrigger(
-      automation.id,
-      {
-        kind: "webhook",
-        signingMode: "hmac_sha256",
-        replayWindowSec: 300,
-      },
-      {},
-    );
-
-    expect(trigger.publicId).toBeTruthy();
-    expect(secretMaterial?.webhookSecret).toBeTruthy();
+    const { orgId, automation, svc } = await seedFixture();
+    const value = randomUUID();
+    const secret = await secretService(db).create(orgId, {
+      name: "fixture-webhook", provider: "local_encrypted", value,
+    }, {});
+    const publicId = randomUUID();
+    await db.insert(automationTriggers).values({
+      orgId, automationId: automation.id, publicId, secretId: secret.id,
+      kind: "webhook", signingMode: "hmac_sha256", replayWindowSec: 300,
+    });
 
     const payload = { ok: true };
     const rawBody = Buffer.from(JSON.stringify(payload));
     const timestampSeconds = String(Math.floor(Date.now() / 1000));
-    const signature = `sha256=${createHmac("sha256", secretMaterial!.webhookSecret)
+    const signature = `sha256=${createHmac("sha256", value)
       .update(`${timestampSeconds}.`)
       .update(rawBody)
       .digest("hex")}`;
 
-    const run = await svc.firePublicTrigger(trigger.publicId!, {
+    const run = await svc.firePublicTrigger(publicId, {
       signatureHeader: signature,
       timestampHeader: timestampSeconds,
       rawBody,

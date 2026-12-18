@@ -1,4 +1,8 @@
 use super::*;
+use crate::{
+    ACTOR_ENVELOPE_AUDIENCE, ACTOR_ENVELOPE_HEADER, ACTOR_ENVELOPE_REQUEST_ID_HEADER,
+    ActorEnvelope, ActorIdentity, ServerRuntime, unix_time_seconds,
+};
 use actix_web::{App, HttpServer};
 use sqlx::PgPool;
 use std::{
@@ -6,6 +10,50 @@ use std::{
     net::TcpListener,
     sync::atomic::{AtomicUsize, Ordering},
 };
+
+const ENVELOPE_KEY: &[u8] = b"automation-write-test-envelope-key";
+
+async fn signed_create(
+    client: &awc::Client,
+    base: &str,
+    (path, scope, action): (&str, &str, &str),
+    (actor_kind, actor_id, session_id): (&str, &str, &str),
+    body: Value,
+) -> (StatusCode, Value) {
+    let bytes = serde_json::to_vec(&body).unwrap();
+    let request_id = Uuid::new_v4().to_string();
+    let now = unix_time_seconds();
+    let envelope = ActorEnvelope::new(
+        ActorIdentity::new(actor_kind, actor_id).unwrap(),
+        scope,
+        session_id,
+        1,
+        ACTOR_ENVELOPE_AUDIENCE,
+        "POST",
+        path,
+        action,
+        &bytes,
+        &request_id,
+        Uuid::new_v4().to_string(),
+        now,
+        now + 60,
+    )
+    .unwrap()
+    .sign_with_key(&SigningKey::new(ENVELOPE_KEY).unwrap())
+    .unwrap();
+    let mut response = client
+        .post(format!("{base}{path}"))
+        .insert_header((header::CONTENT_TYPE, "application/json"))
+        .insert_header((
+            ACTOR_ENVELOPE_HEADER,
+            serde_json::to_string(&envelope).unwrap(),
+        ))
+        .insert_header((ACTOR_ENVELOPE_REQUEST_ID_HEADER, request_id))
+        .send_body(bytes)
+        .await
+        .unwrap();
+    (response.status(), response.json().await.unwrap())
+}
 
 async fn call(
     client: &awc::Client,
@@ -112,17 +160,16 @@ async fn native_automation_management_preserves_full_journey_permissions_secret_
     .run();
     let node_control = node.handle();
     let node_task = actix_web::rt::spawn(node);
-    let foundation = Arc::new(
-        AppState::new(ServerConfig {
-            database_url: Some(url),
-            actor_envelope_key: Some(
-                SigningKey::new(b"automation-write-test-envelope-key").unwrap(),
-            ),
-            workers: 1,
-            ..ServerConfig::default()
-        })
-        .unwrap(),
-    );
+    let private_runtime = ServerRuntime::bind(ServerConfig {
+        database_url: Some(url),
+        actor_envelope_key: Some(SigningKey::new(ENVELOPE_KEY).unwrap()),
+        workers: 1,
+        ..ServerConfig::default()
+    })
+    .unwrap();
+    let private_base = format!("http://{}", private_runtime.bound_addr());
+    let private_control = private_runtime.control();
+    let foundation = private_control.state.clone();
     let mut config = PublicIngressConfig::new(
         "127.0.0.1:0".parse().unwrap(),
         &upstream,
@@ -143,6 +190,7 @@ async fn native_automation_management_preserves_full_journey_permissions_secret_
     let base = format!("http://{}", runtime.bound_addr());
     let control = runtime.control();
     let task = actix_web::rt::spawn(runtime.run());
+    let private_task = actix_web::rt::spawn(private_runtime.run());
     let client = awc::Client::default();
 
     let collection = format!("/api/orgs/{org}/automations");
@@ -442,10 +490,151 @@ async fn native_automation_management_preserves_full_journey_permissions_secret_
         secret_events, 0,
         "Automation secret creation has only trigger audit"
     );
+
+    let organization_chat = async |org: &str| {
+        sqlx::query_scalar::<_, String>(
+            "INSERT INTO chat_conversations(org_id,title) VALUES($1::uuid,'Trigger creation fixture') RETURNING id::text",
+        )
+        .bind(org)
+        .fetch_one(&pool)
+        .await
+        .unwrap()
+    };
+    let conversation = organization_chat(&org).await;
+    let foreign_conversation = organization_chat(&foreign).await;
+    let run_id = sqlx::query_scalar::<_, String>(
+        "INSERT INTO heartbeat_runs(org_id,agent_id,status,chat_conversation_id) VALUES($1::uuid,$2::uuid,'succeeded',$3::uuid) RETURNING id::text",
+    )
+    .bind(&org)
+    .bind(&agent)
+    .bind(&conversation)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    let host_route = (
+        PRIVATE_TRIGGER_CREATE_HOST_PATH,
+        TRIGGER_CREATE_HOST_SCOPE,
+        TRIGGER_CREATE_HOST_ACTION,
+    );
+    let request_route = (
+        PRIVATE_TRIGGER_CREATE_PATH,
+        TRIGGER_CREATE_SCOPE,
+        TRIGGER_CREATE_ACTION,
+    );
+    let host_actor = ("anonymous", "anonymous", "none:unknown");
+    let host_create =
+        async |body| signed_create(&client, &private_base, host_route, host_actor, body).await;
+    let chat_cmd = json!({
+        "organizationId":org, "automationId":id, "apiUrl":"http://fixture.invalid",
+        "origin":{"kind":"chat","agentId":agent,"userId":user,"runId":run_id,"conversationId":conversation},
+        "trigger":{"kind":"schedule","cronExpression":"* * * * *","timezone":"UTC"}
+    });
+    let before = snapshot(&pool, &org).await;
+    assert_eq!(
+        call(
+            &client,
+            &private_base,
+            Method::POST,
+            PRIVATE_TRIGGER_CREATE_HOST_PATH,
+            None,
+            Some(chat_cmd.clone())
+        )
+        .await
+        .0,
+        StatusCode::UNAUTHORIZED
+    );
+    assert_eq!(
+        signed_create(
+            &client,
+            &private_base,
+            host_route,
+            ("agent", &agent, "agent-test"),
+            chat_cmd.clone()
+        )
+        .await
+        .0,
+        StatusCode::UNAUTHORIZED
+    );
+    assert_eq!(
+        signed_create(&client, &private_base, request_route, host_actor, json!({}))
+            .await
+            .0,
+        StatusCode::UNAUTHORIZED
+    );
+    for (path, value, expected) in [
+        ("/organizationId", json!(foreign), StatusCode::NOT_FOUND),
+        (
+            "/origin/conversationId",
+            json!(foreign_conversation),
+            StatusCode::NOT_FOUND,
+        ),
+        ("/origin/agentId", json!(other_agent), StatusCode::FORBIDDEN),
+        (
+            "/trigger",
+            json!({"kind":"webhook"}),
+            StatusCode::UNPROCESSABLE_ENTITY,
+        ),
+    ] {
+        let mut command = chat_cmd.clone();
+        *command.pointer_mut(path).unwrap() = value;
+        assert_eq!(host_create(command).await.0, expected, "{path}");
+    }
+    assert_eq!(snapshot(&pool, &org).await, before);
+    let (status, chat_trigger) = host_create(chat_cmd.clone()).await;
+    assert_eq!(status, StatusCode::CREATED, "{chat_trigger}");
+    assert_eq!(chat_trigger["trigger"]["createdByAgentId"], agent);
+    assert_eq!(chat_trigger["trigger"]["createdByUserId"], user);
+    assert_eq!(chat_trigger["trigger"]["updatedByUserId"], user);
+    assert!(chat_trigger["trigger"]["nextRunAt"].is_string());
+    let chat_activity = sqlx::query_scalar::<_, String>(
+        "SELECT jsonb_build_object('actorId',a.actor_id,'agentId',a.agent_id,'runId',a.run_id,'details',a.details)::text FROM activity_log a JOIN organization_mutation_outbox o ON o.activity_id=a.id AND o.org_id=a.org_id WHERE a.org_id=$1::uuid AND a.action='automation.trigger_created' AND a.entity_id=$2 AND o.payload->>'runId'=a.run_id::text",
+    )
+    .bind(&org)
+    .bind(chat_trigger["trigger"]["id"].as_str().unwrap())
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        serde_json::from_str::<Value>(&chat_activity).unwrap(),
+        json!({
+            "actorId":agent, "agentId":agent, "runId":run_id,
+            "details":{"automationId":id,"kind":"schedule","source":"chat_automation_create","chatConversationId":conversation}
+        })
+    );
+
+    let portable_label = "x".repeat(121);
+    let import_cmd = json!({
+        "organizationId":org, "automationId":id, "apiUrl":"http://fixture.invalid",
+        "origin":{"kind":"import","userId":null},
+        "trigger":{"kind":"webhook","label":portable_label,"signingMode":"hmac_sha256","replayWindowSec":12}
+    });
+    let (status, imported) = host_create(import_cmd.clone()).await;
+    assert_eq!(status, StatusCode::CREATED, "{imported}");
+    assert_eq!(imported["trigger"]["createdByAgentId"], Value::Null);
+    assert_eq!(imported["trigger"]["createdByUserId"], Value::Null);
+    assert_eq!(imported["trigger"]["label"], portable_label);
+    assert_eq!(imported["trigger"]["replayWindowSec"], 12);
+    let (secret_user, material, audit_count): (Option<String>, String, i64) = sqlx::query_as(
+        "SELECT s.created_by_user_id,v.material::text,(SELECT count(*) FROM activity_log WHERE org_id=s.org_id AND action='automation.trigger_created' AND entity_id=$2) FROM organization_secrets s JOIN organization_secret_versions v ON v.secret_id=s.id WHERE s.id=$1::uuid",
+    )
+    .bind(imported["trigger"]["secretId"].as_str().unwrap())
+    .bind(imported["trigger"]["id"].as_str().unwrap())
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(secret_user, None);
+    assert!(material.contains("local_encrypted_v1"));
+    assert_eq!(audit_count, 0);
+
     let failure = format!("automation_write_fail_{}", &suffix[..12]);
     for target in ["activity_log", "organization_mutation_outbox"] {
         sqlx::raw_sql(&format!("CREATE FUNCTION {failure}() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN IF NEW.org_id='{org}'::uuid THEN RAISE EXCEPTION 'synthetic automation receipt failure'; END IF; RETURN NEW; END $$; CREATE TRIGGER {failure} BEFORE INSERT ON {target} FOR EACH ROW EXECUTE FUNCTION {failure}();")).execute(&pool).await.unwrap();
         let before = snapshot(&pool, &org).await;
+        assert_eq!(
+            host_create(chat_cmd.clone()).await.0,
+            StatusCode::INTERNAL_SERVER_ERROR
+        );
+        assert_eq!(snapshot(&pool, &org).await, before);
         for (method, path, payload) in [
             (Method::POST, collection.as_str(), Some(body.clone())),
             (
@@ -482,6 +671,19 @@ async fn native_automation_management_preserves_full_journey_permissions_secret_
         .await
         .unwrap();
     }
+    sqlx::raw_sql(&format!("CREATE FUNCTION {failure}() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN IF NEW.org_id='{org}'::uuid THEN RAISE EXCEPTION 'synthetic trigger insertion failure'; END IF; RETURN NEW; END $$; CREATE TRIGGER {failure} BEFORE INSERT ON automation_triggers FOR EACH ROW EXECUTE FUNCTION {failure}();")).execute(&pool).await.unwrap();
+    let before = snapshot(&pool, &org).await;
+    assert_eq!(
+        host_create(import_cmd).await.0,
+        StatusCode::INTERNAL_SERVER_ERROR
+    );
+    assert_eq!(snapshot(&pool, &org).await, before);
+    sqlx::raw_sql(&format!(
+        "DROP TRIGGER {failure} ON automation_triggers; DROP FUNCTION {failure}();"
+    ))
+    .execute(&pool)
+    .await
+    .unwrap();
     assert_eq!(
         call(
             &client,
@@ -595,8 +797,8 @@ async fn native_automation_management_preserves_full_journey_permissions_secret_
     let dispatched:(i64,i64,i64)=sqlx::query_as("SELECT (SELECT count(*) FROM automation_runs WHERE org_id=$1::uuid),(SELECT count(*) FROM heartbeat_runs WHERE org_id=$1::uuid),(SELECT count(*) FROM agent_wakeup_requests WHERE org_id=$1::uuid)").bind(&org).fetch_one(&pool).await.unwrap();
     assert_eq!(
         dispatched,
-        (0, 0, 0),
-        "management never dispatches or creates execution intents"
+        (0, 1, 0),
+        "management creates no execution intent beyond the pre-seeded Chat run"
     );
 
     assert_eq!(
@@ -639,17 +841,20 @@ async fn native_automation_management_preserves_full_journey_permissions_secret_
         (Method::DELETE, schedule_path.as_str(), None),
         (Method::POST, rotate.as_str(), Some(json!({}))),
     ] {
+        let (status, body) =
+            call(&client, &base, method.clone(), path, Some(&token), payload).await;
         assert_eq!(
-            call(&client, &base, method, path, Some(&token), payload)
-                .await
-                .0,
-            StatusCode::SERVICE_UNAVAILABLE
+            status,
+            StatusCode::SERVICE_UNAVAILABLE,
+            "{method} {path}: {body}"
         );
     }
     assert_eq!(snapshot(&pool, &org).await, before);
     assert_eq!(count.load(Ordering::SeqCst), 0);
     control.stop(true).await;
     task.await.unwrap().unwrap();
+    private_control.shutdown().await;
+    private_task.await.unwrap().unwrap();
     node_control.stop(true).await;
     node_task.await.unwrap().unwrap();
     pool.close().await;

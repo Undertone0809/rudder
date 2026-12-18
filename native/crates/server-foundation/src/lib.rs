@@ -159,6 +159,7 @@ const PRIVATE_MUTATION_AUTHORITIES: &[&str] = &[
     "calendar",
     "activity_create",
     "automation_delete",
+    "automation_trigger_create",
     "automation_trigger_delete",
     "automation_trigger_rotate_secret",
     "automation_trigger_update",
@@ -1429,7 +1430,11 @@ impl AppState {
                         && request.path() == "/internal/agent-core")
                     || (org_id == "run-workspace-ordinary-update"
                         && action == "run_workspace.ordinary_update"
-                        && request.path() == "/internal/run-workspace-ordinary-update"))
+                        && request.path() == "/internal/run-workspace-ordinary-update")
+                    || (org_id == public_ingress::automation_writes::TRIGGER_CREATE_HOST_SCOPE
+                        && action == public_ingress::automation_writes::TRIGGER_CREATE_HOST_ACTION
+                        && request.path()
+                            == public_ingress::automation_writes::PRIVATE_TRIGGER_CREATE_HOST_PATH))
                 && request.method() == actix_web::http::Method::POST)
         {
             return Err(ActorEnvelopeVerificationError::Invalid);
@@ -2821,6 +2826,10 @@ async fn request_guard(
         // metadata sidecar. This bound is specific to the ordinary command.
         "/internal/run-workspace-ordinary-update" => 80 * 1024 * 1024,
         "/internal/agent-core" => 20 * 1024 * 1024,
+        public_ingress::automation_writes::PRIVATE_TRIGGER_CREATE_PATH
+        | public_ingress::automation_writes::PRIVATE_TRIGGER_CREATE_HOST_PATH => {
+            public_ingress::automation_writes::PRIVATE_TRIGGER_CREATE_BODY_LIMIT
+        }
         path if path
             .strip_prefix("/internal/orgs/")
             .and_then(|path| path.split_once('/'))
@@ -3085,6 +3094,29 @@ impl ServerRuntime {
                 .route(
                     public_ingress::automation_writes::PRIVATE_DELETE_PATH,
                     web::post().to(public_ingress::automation_writes::private_delete),
+                )
+                .service(
+                    web::resource(public_ingress::automation_writes::PRIVATE_TRIGGER_CREATE_PATH)
+                        .app_data(web::PayloadConfig::new(
+                            public_ingress::automation_writes::PRIVATE_TRIGGER_CREATE_BODY_LIMIT,
+                        ))
+                        .route(
+                            web::post()
+                                .to(public_ingress::automation_writes::private_trigger_create),
+                        ),
+                )
+                .service(
+                    web::resource(
+                        public_ingress::automation_writes::PRIVATE_TRIGGER_CREATE_HOST_PATH,
+                    )
+                    .app_data(web::PayloadConfig::new(
+                        public_ingress::automation_writes::PRIVATE_TRIGGER_CREATE_BODY_LIMIT,
+                    ))
+                    .route(
+                        web::post().to(
+                            public_ingress::automation_writes::private_trigger_create_from_host,
+                        ),
+                    ),
                 )
                 .route(
                     public_ingress::automation_writes::PRIVATE_TRIGGER_DELETE_PATH,
