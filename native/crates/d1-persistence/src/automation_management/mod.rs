@@ -1,9 +1,11 @@
-//! Automation definition/trigger management. Execution and scheduling retain
-//! their existing owner; these commands never dispatch agent work.
+//! Automation definitions, triggers, and scheduled Issue admission.
 mod definitions;
 mod host;
 mod projection;
 mod schedule;
+mod scheduled_issues;
+pub(crate) use scheduled_issues::ScheduledIssue;
+pub use scheduled_issues::tick_scheduled_issues;
 mod secrets;
 mod triggers;
 mod validation;

@@ -149,6 +149,7 @@ struct IssueCreateContext<'a> {
     input: &'a Value,
     asset_storage: Option<&'a dyn IssueAssetStorage>,
     staged_asset_objects: &'a mut Vec<String>,
+    scheduled: Option<&'a crate::automation_management::ScheduledIssue<'a>>,
     approved_chat: Option<&'a crate::approval_writes::LockedApproval>,
     approved_chat_creator: Option<&'a str>,
 }
@@ -248,6 +249,7 @@ pub async fn apply_issue_core_write(
                             input,
                             asset_storage,
                             staged_asset_objects: &mut staged_asset_objects,
+                            scheduled: None,
                             approved_chat: None,
                             approved_chat_creator: None,
                         },
@@ -429,6 +431,7 @@ pub(crate) async fn create_approved_chat_issue(
             input,
             asset_storage: context.asset_storage,
             staged_asset_objects,
+            scheduled: None,
             approved_chat: Some(approval),
             approved_chat_creator: creator,
         },
@@ -462,6 +465,37 @@ pub(crate) async fn reactivate_approved_issue(
     Ok(result)
 }
 
+pub(crate) async fn create_scheduled_issue(
+    tx: &mut Tx<'_>,
+    dispatch: &crate::automation_management::ScheduledIssue<'_>,
+) -> Result<Value> {
+    let automation = dispatch.definition();
+    let input = json!({
+        "projectId": automation["projectId"], "goalId": automation["goalId"],
+        "parentId": automation["parentIssueId"], "title": automation["title"],
+        "description": automation["description"], "status": "todo",
+        "priority": automation["priority"], "assigneeAgentId": automation["assigneeAgentId"],
+        "assigneeAgentRuntimeOverrides": automation["assigneeAgentRuntimeOverrides"],
+    });
+    create_issue(
+        tx,
+        IssueCreateContext {
+            org: dispatch.org(),
+            actor_kind: "system",
+            actor_id: "automation-dispatch",
+            actor_agent_id: None,
+            run_id: None,
+            input: &input,
+            asset_storage: None,
+            staged_asset_objects: &mut Vec::new(),
+            scheduled: Some(dispatch),
+            approved_chat: None,
+            approved_chat_creator: None,
+        },
+    )
+    .await
+}
+
 async fn create_issue(tx: &mut Tx<'_>, context: IssueCreateContext<'_>) -> Result<Value> {
     let IssueCreateContext {
         org,
@@ -472,6 +506,7 @@ async fn create_issue(tx: &mut Tx<'_>, context: IssueCreateContext<'_>) -> Resul
         input,
         asset_storage,
         staged_asset_objects,
+        scheduled,
         approved_chat,
         approved_chat_creator,
     } = context;
@@ -602,6 +637,12 @@ async fn create_issue(tx: &mut Tx<'_>, context: IssueCreateContext<'_>) -> Resul
             "agent_issue_creation",
             Some(request_id.to_owned()),
             run_id.map(ToOwned::to_owned),
+        )
+    } else if let Some(dispatch) = scheduled {
+        (
+            "automation_execution",
+            Some(required_text(dispatch.definition(), "id")?),
+            Some(dispatch.run_id().to_owned()),
         )
     } else {
         ("manual", None, None)
@@ -914,7 +955,11 @@ async fn create_issue(tx: &mut Tx<'_>, context: IssueCreateContext<'_>) -> Resul
             "assignment",
             "issue_assigned",
             "create",
-            "issue.create",
+            if scheduled.is_some() {
+                "automation.dispatch"
+            } else {
+                "issue.create"
+            },
         ));
     }
     if matches!(issue["status"].as_str(), Some("in_review" | "blocked"))
