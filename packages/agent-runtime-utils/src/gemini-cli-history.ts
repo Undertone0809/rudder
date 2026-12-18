@@ -1,4 +1,4 @@
-import { asNumber, asRecord, asString, stringifyUnknown as stringify } from "./transcript-values.js";
+import { asNumber, asRecord, asString, stringifyUnknown as stringify } from "./log-redaction.js";
 import type { TranscriptEntry } from "./types.js";
 
 function readText(value: unknown): string {

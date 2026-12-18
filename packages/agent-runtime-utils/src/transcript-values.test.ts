@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { asNumber, asRecord, asString, errorText, safeJsonParse, stringifyUnknown } from "./transcript-values.js";
+import { asNumber, asRecord, asString, errorText, safeJsonParse, stringifyUnknown } from "./log-redaction.js";
 
 describe("transcript values", () => {
   it("keeps valid non-object JSON distinct from records and malformed lines", () => {

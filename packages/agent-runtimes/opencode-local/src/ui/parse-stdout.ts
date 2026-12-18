@@ -1,6 +1,5 @@
 import type { TranscriptEntry } from "@rudderhq/agent-runtime-utils";
-import { asNumber, asRecord, asString, safeJsonParse } from "@rudderhq/agent-runtime-utils/transcript-values";
-import { errorText } from "../shared/error-text.js";
+import { asNumber, asRecord, asString, openCodeErrorText as errorText, safeJsonParse } from "@rudderhq/agent-runtime-utils/transcript-values";
 
 function parseToolUse(parsed: Record<string, unknown>, ts: string): TranscriptEntry[] {
   const part = asRecord(parsed.part);

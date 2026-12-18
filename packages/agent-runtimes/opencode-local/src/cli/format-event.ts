@@ -1,6 +1,5 @@
-import { asNumber, asRecord, asString, safeJsonParse } from "@rudderhq/agent-runtime-utils/transcript-values";
+import { asNumber, asRecord, asString, openCodeErrorText as errorText, safeJsonParse } from "@rudderhq/agent-runtime-utils/transcript-values";
 import pc from "picocolors";
-import { errorText } from "../shared/error-text.js";
 
 export function printOpenCodeStreamEvent(raw: string, _debug: boolean): void {
   const line = raw.trim();
