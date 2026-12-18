@@ -32,42 +32,21 @@ pub(super) fn is_reserved_path(path: &str, method: &Method) -> bool {
 }
 
 fn endpoint_for_path(path: &str, method: &Method) -> Option<Endpoint> {
-    let path = path.strip_prefix('/')?;
-    let path = path.strip_suffix('/').unwrap_or(path);
-    let segments = path.split('/').collect::<Vec<_>>();
-    if segments.iter().any(|segment| segment.is_empty())
-        || segments.len() < 2
-        || !segments[0].eq_ignore_ascii_case("api")
-        || !segments[1].eq_ignore_ascii_case("orgs")
-    {
-        return None;
-    }
-    match segments.as_slice() {
-        [_, _] if *method == Method::POST => Some(Endpoint::Create),
-        [_, _, raw_org] if *method == Method::PATCH => {
-            decode_capture(raw_org).map(|id| Endpoint::Patch {
-                organization_id: id,
-                branding: false,
-            })
-        }
-        [_, _, raw_org] if *method == Method::DELETE => {
-            decode_capture(raw_org).map(Endpoint::Delete)
-        }
-        [_, _, raw_org, route]
-            if route.eq_ignore_ascii_case("branding") && *method == Method::PATCH =>
-        {
-            decode_capture(raw_org).map(|id| Endpoint::Patch {
-                organization_id: id,
-                branding: true,
-            })
-        }
-        [_, _, raw_org, route]
-            if route.eq_ignore_ascii_case("archive") && *method == Method::POST =>
-        {
-            decode_capture(raw_org).map(Endpoint::Archive)
-        }
-        _ => None,
-    }
+    let path = ApiPath::parse(path)?;
+    Some(match (path.segments().as_slice(), method.as_str()) {
+        (["orgs"], "POST") => Endpoint::Create,
+        (["orgs", _], "PATCH") => Endpoint::Patch {
+            organization_id: path.decode(1)?,
+            branding: false,
+        },
+        (["orgs", _], "DELETE") => Endpoint::Delete(path.decode(1)?),
+        (["orgs", _, "branding"], "PATCH") => Endpoint::Patch {
+            organization_id: path.decode(1)?,
+            branding: true,
+        },
+        (["orgs", _, "archive"], "POST") => Endpoint::Archive(path.decode(1)?),
+        _ => return None,
+    })
 }
 
 fn unsupported_mutation_path(path: &str, method: &Method) -> bool {
@@ -493,13 +472,6 @@ fn mutation_error(state: &IngressState, request: &HttpRequest, error: StoreError
         ),
         other => state.foundation.mutation_error(other),
     }
-}
-
-fn decode_capture(value: &str) -> Option<String> {
-    percent_encoding::percent_decode_str(value)
-        .decode_utf8()
-        .ok()
-        .map(|value| value.into_owned())
 }
 
 fn json_response(request: &HttpRequest, status: StatusCode, body: Value) -> HttpResponse {

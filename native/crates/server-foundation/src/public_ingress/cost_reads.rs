@@ -23,22 +23,12 @@ fn endpoint_for_path(path: &str, method: &Method) -> Option<Endpoint> {
     if !matches!(*method, Method::GET | Method::HEAD) {
         return None;
     }
-    let path = path.strip_prefix('/')?;
-    let path = path.strip_suffix('/').unwrap_or(path);
-    let parts = path.split('/').collect::<Vec<_>>();
-    if parts.iter().any(|part| part.is_empty()) {
-        return None;
-    }
-    let [api, orgs, raw_org_id, costs, raw_operation] = parts.as_slice() else {
+    let path = ApiPath::parse(path)?;
+    let parts = path.segments();
+    let ["orgs", _, "costs", raw_operation] = parts.as_slice() else {
         return None;
     };
-    if !api.eq_ignore_ascii_case("api")
-        || !orgs.eq_ignore_ascii_case("orgs")
-        || !costs.eq_ignore_ascii_case("costs")
-    {
-        return None;
-    }
-    let operation = match raw_operation.to_ascii_lowercase().as_str() {
+    let operation = match *raw_operation {
         "summary" => CostReadOperation::Summary,
         "by-agent" => CostReadOperation::ByAgent,
         "trend" => CostReadOperation::Trend,
@@ -53,12 +43,8 @@ fn endpoint_for_path(path: &str, method: &Method) -> Option<Endpoint> {
         "finance-events" => CostReadOperation::FinanceEvents,
         _ => return None,
     };
-    let organization_id = percent_encoding::percent_decode_str(raw_org_id)
-        .decode_utf8()
-        .ok()?
-        .into_owned();
     Some(Endpoint {
-        organization_id,
+        organization_id: path.decode(1)?,
         operation,
     })
 }

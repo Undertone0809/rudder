@@ -77,34 +77,13 @@ pub(super) async fn dispatch_alias(
 }
 
 fn endpoint_for_path(path: &str) -> Option<Endpoint> {
-    let path = path.strip_prefix('/')?;
-    let path = path.strip_suffix('/').unwrap_or(path);
-    let segments: Vec<_> = path.split('/').collect();
-    if segments.iter().any(|segment| segment.is_empty()) {
-        return None;
-    }
-    match segments.as_slice() {
-        [api, projects, project_ref, resources]
-            if api.eq_ignore_ascii_case("api")
-                && projects.eq_ignore_ascii_case("projects")
-                && resources.eq_ignore_ascii_case("resources") =>
-        {
-            decode_capture(project_ref).map(Endpoint::Resources)
-        }
-        [api, orgs, org_id, projects]
-            if api.eq_ignore_ascii_case("api")
-                && orgs.eq_ignore_ascii_case("orgs")
-                && projects.eq_ignore_ascii_case("projects") =>
-        {
-            decode_capture(org_id).map(Endpoint::Collection)
-        }
-        [api, projects, project_ref]
-            if api.eq_ignore_ascii_case("api") && projects.eq_ignore_ascii_case("projects") =>
-        {
-            decode_capture(project_ref).map(Endpoint::Detail)
-        }
-        _ => None,
-    }
+    let path = ApiPath::parse(path)?;
+    Some(match path.segments().as_slice() {
+        ["projects", _, "resources"] => Endpoint::Resources(path.decode(1)?),
+        ["orgs", _, "projects"] => Endpoint::Collection(path.decode(1)?),
+        ["projects", _] => Endpoint::Detail(path.decode(1)?),
+        _ => return None,
+    })
 }
 
 fn endpoint_path_shape(path: &str) -> bool {
@@ -133,13 +112,6 @@ fn endpoint_path_shape(path: &str) -> bool {
         [api, projects, _project_ref]
             if api.eq_ignore_ascii_case("api") && projects.eq_ignore_ascii_case("projects")
     )
-}
-
-fn decode_capture(value: &str) -> Option<String> {
-    percent_encoding::percent_decode_str(value)
-        .decode_utf8()
-        .ok()
-        .map(|value| value.into_owned())
 }
 
 fn route_not_found() -> HttpResponse {

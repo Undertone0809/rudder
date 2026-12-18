@@ -59,76 +59,37 @@ pub(super) async fn dispatch_alias(
 }
 
 fn endpoint_for_path(path: &str, method: &Method) -> Option<Endpoint> {
-    let path = path.strip_prefix('/')?;
-    let path = path.strip_suffix('/').unwrap_or(path);
-    let parts = path.split('/').collect::<Vec<_>>();
-    if parts.iter().any(|part| part.is_empty()) {
-        return None;
-    }
-    if parts.len() == 4
-        && parts[0].eq_ignore_ascii_case("api")
-        && parts[1].eq_ignore_ascii_case("orgs")
-        && parts[3].eq_ignore_ascii_case("goals")
-        && *method == Method::POST
-    {
-        return Some(Endpoint::Create {
-            organization_id: decode_capture(parts[2])?,
-        });
-    }
-    if parts.len() == 5
-        && parts[0].eq_ignore_ascii_case("api")
-        && parts[1].eq_ignore_ascii_case("orgs")
-        && parts[3].eq_ignore_ascii_case("goals")
-        && parts[4].eq_ignore_ascii_case("start")
-        && *method == Method::POST
-    {
-        return Some(Endpoint::Start {
-            organization_id: decode_capture(parts[2])?,
-        });
-    }
-    if parts.len() == 5
-        && parts[0].eq_ignore_ascii_case("api")
-        && parts[1].eq_ignore_ascii_case("orgs")
-        && parts[3].eq_ignore_ascii_case("goals")
-        && parts[4].eq_ignore_ascii_case("start-preview")
-        && *method == Method::POST
-    {
-        return Some(Endpoint::StartPreview {
-            organization_id: decode_capture(parts[2])?,
-        });
-    }
-    if parts.len() == 3
-        && parts[0].eq_ignore_ascii_case("api")
-        && parts[1].eq_ignore_ascii_case("goals")
-    {
-        let goal_id = decode_capture(parts[2])?;
-        return match *method {
-            Method::PATCH => Some(Endpoint::Update { goal_id }),
-            Method::DELETE => Some(Endpoint::Delete { goal_id }),
-            _ => None,
-        };
-    }
-    if parts.len() == 4
-        && parts[0].eq_ignore_ascii_case("api")
-        && parts[1].eq_ignore_ascii_case("goals")
-    {
-        let goal_id = decode_capture(parts[2])?;
-        return match (parts[3].to_ascii_lowercase().as_str(), method.as_str()) {
-            ("activate", "POST") => Some(Endpoint::Activate { goal_id }),
-            ("plan", "POST") => Some(Endpoint::UpdatePlan { goal_id }),
-            ("activities", "POST") => Some(Endpoint::CreateActivity { goal_id }),
-            ("owner", "POST") => Some(Endpoint::AssignOwner { goal_id }),
-            _ => None,
-        };
-    }
-    None
-}
-
-fn decode_capture(value: &str) -> Option<String> {
-    percent_encoding::percent_decode_str(value)
-        .decode_utf8()
-        .ok()
-        .map(|value| value.into_owned())
+    let path = ApiPath::parse(path)?;
+    Some(match (path.segments().as_slice(), method.as_str()) {
+        (["orgs", _, "goals"], "POST") => Endpoint::Create {
+            organization_id: path.decode(1)?,
+        },
+        (["orgs", _, "goals", "start"], "POST") => Endpoint::Start {
+            organization_id: path.decode(1)?,
+        },
+        (["orgs", _, "goals", "start-preview"], "POST") => Endpoint::StartPreview {
+            organization_id: path.decode(1)?,
+        },
+        (["goals", _], "PATCH") => Endpoint::Update {
+            goal_id: path.decode(1)?,
+        },
+        (["goals", _], "DELETE") => Endpoint::Delete {
+            goal_id: path.decode(1)?,
+        },
+        (["goals", _, "activate"], "POST") => Endpoint::Activate {
+            goal_id: path.decode(1)?,
+        },
+        (["goals", _, "plan"], "POST") => Endpoint::UpdatePlan {
+            goal_id: path.decode(1)?,
+        },
+        (["goals", _, "activities"], "POST") => Endpoint::CreateActivity {
+            goal_id: path.decode(1)?,
+        },
+        (["goals", _, "owner"], "POST") => Endpoint::AssignOwner {
+            goal_id: path.decode(1)?,
+        },
+        _ => return None,
+    })
 }
 
 async fn execute(

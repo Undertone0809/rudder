@@ -9,35 +9,17 @@ struct Endpoint {
     reference: String,
 }
 fn endpoint(path: &str, method: &Method) -> Option<Endpoint> {
-    let path = path.strip_prefix('/')?;
-    let parts: Vec<_> = path.strip_suffix('/').unwrap_or(path).split('/').collect();
-    if parts.iter().any(|s| s.is_empty()) || !parts.first()?.eq_ignore_ascii_case("api") {
-        return None;
-    }
-    match parts.as_slice() {
-        [_, orgs, id, labels]
-            if orgs.eq_ignore_ascii_case("orgs")
-                && labels.eq_ignore_ascii_case("labels")
-                && *method == Method::POST =>
-        {
-            Some(Endpoint {
-                operation: Operation::Create,
-                reference: (*id).into(),
-            })
-        }
-        [_, labels, id] if labels.eq_ignore_ascii_case("labels") => match *method {
-            Method::PATCH => Some(Endpoint {
-                operation: Operation::Update,
-                reference: (*id).into(),
-            }),
-            Method::DELETE => Some(Endpoint {
-                operation: Operation::Delete,
-                reference: (*id).into(),
-            }),
-            _ => None,
-        },
-        _ => None,
-    }
+    let path = ApiPath::parse(path)?;
+    let operation = match (path.segments().as_slice(), method.as_str()) {
+        (["orgs", _, "labels"], "POST") => Operation::Create,
+        (["labels", _], "PATCH") => Operation::Update,
+        (["labels", _], "DELETE") => Operation::Delete,
+        _ => return None,
+    };
+    Some(Endpoint {
+        operation,
+        reference: path.raw(1)?.into(),
+    })
 }
 pub(super) fn is_reserved_path(path: &str, method: &Method) -> bool {
     endpoint(path, method).is_some()

@@ -39,38 +39,14 @@ pub(super) fn is_reserved_path(path: &str, method: &Method) -> bool {
     endpoint_for_path(path, method).is_some()
 }
 fn endpoint_for_path(path: &str, method: &Method) -> Option<Endpoint> {
-    let path = path.strip_prefix('/')?;
-    let parts: Vec<_> = path.strip_suffix('/').unwrap_or(path).split('/').collect();
-    if parts.iter().any(|p| p.is_empty()) || !parts.first()?.eq_ignore_ascii_case("api") {
-        return None;
-    }
-    let capture = |value: &str| {
-        percent_encoding::percent_decode_str(value)
-            .decode_utf8_lossy()
-            .into_owned()
-    };
-    match parts.as_slice() {
-        [_, orgs, org, secrets]
-            if orgs.eq_ignore_ascii_case("orgs")
-                && secrets.eq_ignore_ascii_case("secrets")
-                && *method == Method::POST =>
-        {
-            Some(Endpoint::Create(capture(org)))
-        }
-        [_, secrets, id, rotate]
-            if secrets.eq_ignore_ascii_case("secrets")
-                && rotate.eq_ignore_ascii_case("rotate")
-                && *method == Method::POST =>
-        {
-            Some(Endpoint::Rotate(capture(id)))
-        }
-        [_, secrets, id] if secrets.eq_ignore_ascii_case("secrets") => match *method {
-            Method::PATCH => Some(Endpoint::Update(capture(id))),
-            Method::DELETE => Some(Endpoint::Delete(capture(id))),
-            _ => None,
-        },
-        _ => None,
-    }
+    let path = ApiPath::parse(path)?;
+    Some(match (path.segments().as_slice(), method.as_str()) {
+        (["orgs", _, "secrets"], "POST") => Endpoint::Create(path.decode_lossy(1)?),
+        (["secrets", _, "rotate"], "POST") => Endpoint::Rotate(path.decode_lossy(1)?),
+        (["secrets", _], "PATCH") => Endpoint::Update(path.decode_lossy(1)?),
+        (["secrets", _], "DELETE") => Endpoint::Delete(path.decode_lossy(1)?),
+        _ => return None,
+    })
 }
 
 pub(super) async fn dispatch_alias(

@@ -155,176 +155,43 @@ fn is_agent_create_endpoint(endpoint: &Endpoint, request: &HttpRequest) -> bool 
 }
 
 fn endpoint_for_path(path: &str) -> Option<Endpoint> {
-    let path = path.strip_prefix('/')?;
-    let path = path.strip_suffix('/').unwrap_or(path);
-    let segments: Vec<_> = path.split('/').collect();
-    if segments.iter().any(|segment| segment.is_empty()) {
-        return None;
-    }
-    if segments.len() == 3
-        && segments[0].eq_ignore_ascii_case("api")
-        && segments[1].eq_ignore_ascii_case("instance")
-        && segments[2].eq_ignore_ascii_case("scheduler-heartbeats")
-    {
-        return Some(Endpoint::SchedulerHeartbeats);
-    }
-    if segments.len() == 5
-        && segments[0].eq_ignore_ascii_case("api")
-        && segments[1].eq_ignore_ascii_case("agents")
-        && segments[3].eq_ignore_ascii_case("runtime-state")
-        && segments[4].eq_ignore_ascii_case("reset-session")
-    {
-        return decode_capture(segments[2]).map(Endpoint::ResetSession);
-    }
-    if segments.len() == 4
-        && segments[0].eq_ignore_ascii_case("api")
-        && segments[1].eq_ignore_ascii_case("agents")
-        && segments[2].eq_ignore_ascii_case("me")
-        && segments[3].eq_ignore_ascii_case("inbox-lite")
-    {
-        return Some(Endpoint::Inbox);
-    }
-    if segments.len() == 4
-        && segments[0].eq_ignore_ascii_case("api")
-        && segments[1].eq_ignore_ascii_case("agents")
-        && segments[3].eq_ignore_ascii_case("runtime-state")
-    {
-        return decode_capture(segments[2]).map(Endpoint::RuntimeState);
-    }
-    if segments.len() == 4
-        && segments[0].eq_ignore_ascii_case("api")
-        && segments[1].eq_ignore_ascii_case("agents")
-        && segments[3].eq_ignore_ascii_case("task-sessions")
-    {
-        return decode_capture(segments[2]).map(Endpoint::TaskSessions);
-    }
-    if segments.len() == 3
-        && segments[0].eq_ignore_ascii_case("api")
-        && segments[1].eq_ignore_ascii_case("agents")
-    {
-        // Express matches the literal route before the parameter route. An
-        // encoded capture remains an Agent reference, just as in Express.
-        return if segments[2].eq_ignore_ascii_case("me") {
-            Some(Endpoint::Me)
-        } else {
-            decode_capture(segments[2]).map(Endpoint::Detail)
-        };
-    }
-    if segments.len() == 6
-        && segments[0].eq_ignore_ascii_case("api")
-        && segments[1].eq_ignore_ascii_case("orgs")
-        && segments[3].eq_ignore_ascii_case("agents")
-        && segments[5].eq_ignore_ascii_case("instructions-path")
-    {
-        return Some(Endpoint::InstructionsPath {
-            org_id: decode_capture(segments[2])?,
-            agent_id: decode_capture(segments[4])?,
-        });
-    }
-    if segments.len() == 5
-        && segments[0].eq_ignore_ascii_case("api")
-        && segments[1].eq_ignore_ascii_case("agents")
-        && segments[3].eq_ignore_ascii_case("keys")
-    {
-        return Some(Endpoint::KeyRevoke {
-            agent_id: decode_capture(segments[2])?,
-            key_id: decode_capture(segments[4])?,
-        });
-    }
-    if segments.len() == 5
-        && segments[0].eq_ignore_ascii_case("api")
-        && segments[1].eq_ignore_ascii_case("orgs")
-        && segments[3].eq_ignore_ascii_case("agents")
-        && segments[4].eq_ignore_ascii_case("name-suggestion")
-    {
-        return decode_capture(segments[2]).map(Endpoint::NameSuggestion);
-    }
-    if segments.len() == 4
-        && segments[0].eq_ignore_ascii_case("api")
-        && segments[1].eq_ignore_ascii_case("orgs")
-        && segments[3].eq_ignore_ascii_case("agent-configurations")
-    {
-        return decode_capture(segments[2]).map(Endpoint::Configurations);
-    }
-    if segments.len() == 6
-        && segments[0].eq_ignore_ascii_case("api")
-        && segments[1].eq_ignore_ascii_case("agents")
-        && segments[3].eq_ignore_ascii_case("config-revisions")
-        && segments[5].eq_ignore_ascii_case("rollback")
-    {
-        return Some(Endpoint::Rollback {
-            agent_id: decode_capture(segments[2])?,
-            revision_id: decode_capture(segments[4])?,
-        });
-    }
-    if segments.len() == 5
-        && segments[0].eq_ignore_ascii_case("api")
-        && segments[1].eq_ignore_ascii_case("agents")
-        && segments[3].eq_ignore_ascii_case("config-revisions")
-    {
-        return Some(Endpoint::Revision {
-            agent_id: decode_capture(segments[2])?,
-            revision_id: decode_capture(segments[4])?,
-        });
-    }
-    if segments.len() == 5
-        && segments[0].eq_ignore_ascii_case("api")
-        && segments[1].eq_ignore_ascii_case("agents")
-        && segments[3].eq_ignore_ascii_case("instructions-bundle")
-        && segments[4].eq_ignore_ascii_case("file")
-    {
-        return decode_capture(segments[2]).map(Endpoint::InstructionsFile);
-    }
-    if segments.len() == 4
-        && segments[0].eq_ignore_ascii_case("api")
-        && segments[1].eq_ignore_ascii_case("agents")
-        && segments[3].eq_ignore_ascii_case("instructions-bundle")
-    {
-        return decode_capture(segments[2]).map(Endpoint::InstructionsBundle);
-    }
-    if segments.len() != 4 {
-        return None;
-    }
-    if segments[0].eq_ignore_ascii_case("api")
-        && segments[1].eq_ignore_ascii_case("orgs")
-        && segments[3].eq_ignore_ascii_case("agents")
-    {
-        return decode_capture(segments[2]).map(Endpoint::Roster);
-    }
-    if segments[0].eq_ignore_ascii_case("api")
-        && segments[1].eq_ignore_ascii_case("agents")
-        && segments[3].eq_ignore_ascii_case("keys")
-    {
-        return decode_capture(segments[2]).map(Endpoint::Keys);
-    }
-    if segments[0].eq_ignore_ascii_case("api")
-        && segments[1].eq_ignore_ascii_case("agents")
-        && segments[3].eq_ignore_ascii_case("permissions")
-    {
-        return decode_capture(segments[2]).map(Endpoint::Permissions);
-    }
-    if segments.len() == 4
-        && segments[0].eq_ignore_ascii_case("api")
-        && segments[1].eq_ignore_ascii_case("agents")
-        && segments[3].eq_ignore_ascii_case("configuration")
-    {
-        return decode_capture(segments[2]).map(Endpoint::Configuration);
-    }
-    if segments.len() == 4
-        && segments[0].eq_ignore_ascii_case("api")
-        && segments[1].eq_ignore_ascii_case("agents")
-        && segments[3].eq_ignore_ascii_case("config-revisions")
-    {
-        return decode_capture(segments[2]).map(Endpoint::Revisions);
-    }
-    None
-}
-
-fn decode_capture(value: &str) -> Option<String> {
-    percent_encoding::percent_decode_str(value)
-        .decode_utf8()
-        .ok()
-        .map(|value| value.into_owned())
+    let path = ApiPath::parse(path)?;
+    Some(match path.segments().as_slice() {
+        ["instance", "scheduler-heartbeats"] => Endpoint::SchedulerHeartbeats,
+        ["agents", _, "runtime-state", "reset-session"] => Endpoint::ResetSession(path.decode(1)?),
+        ["agents", "me", "inbox-lite"] => Endpoint::Inbox,
+        ["agents", _, "runtime-state"] => Endpoint::RuntimeState(path.decode(1)?),
+        ["agents", _, "task-sessions"] => Endpoint::TaskSessions(path.decode(1)?),
+        // Express matches the literal first. Encoded "me" remains an Agent reference.
+        ["agents", "me"] => Endpoint::Me,
+        ["agents", _] => Endpoint::Detail(path.decode(1)?),
+        ["orgs", _, "agents", _, "instructions-path"] => Endpoint::InstructionsPath {
+            org_id: path.decode(1)?,
+            agent_id: path.decode(3)?,
+        },
+        ["agents", _, "keys", _] => Endpoint::KeyRevoke {
+            agent_id: path.decode(1)?,
+            key_id: path.decode(3)?,
+        },
+        ["orgs", _, "agents", "name-suggestion"] => Endpoint::NameSuggestion(path.decode(1)?),
+        ["orgs", _, "agent-configurations"] => Endpoint::Configurations(path.decode(1)?),
+        ["agents", _, "config-revisions", _, "rollback"] => Endpoint::Rollback {
+            agent_id: path.decode(1)?,
+            revision_id: path.decode(3)?,
+        },
+        ["agents", _, "config-revisions", _] => Endpoint::Revision {
+            agent_id: path.decode(1)?,
+            revision_id: path.decode(3)?,
+        },
+        ["agents", _, "instructions-bundle", "file"] => Endpoint::InstructionsFile(path.decode(1)?),
+        ["agents", _, "instructions-bundle"] => Endpoint::InstructionsBundle(path.decode(1)?),
+        ["orgs", _, "agents"] => Endpoint::Roster(path.decode(1)?),
+        ["agents", _, "keys"] => Endpoint::Keys(path.decode(1)?),
+        ["agents", _, "permissions"] => Endpoint::Permissions(path.decode(1)?),
+        ["agents", _, "configuration"] => Endpoint::Configuration(path.decode(1)?),
+        ["agents", _, "config-revisions"] => Endpoint::Revisions(path.decode(1)?),
+        _ => return None,
+    })
 }
 
 fn method_matches(request: &HttpRequest, endpoint: &Endpoint) -> bool {
