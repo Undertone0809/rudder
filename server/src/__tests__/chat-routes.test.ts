@@ -73,9 +73,6 @@ const mockChatService = vi.hoisted(() => ({
   cancelQueuedMessage: vi.fn(),
   cancelQueuedMessageWithStagedAttachments: vi.fn(),
   finalizeQueuedAnnotationAssetCleanup: vi.fn(),
-  scheduleSteerContinuation: vi.fn(),
-  markQueuedMessageSteerFallback: vi.fn(),
-  beginSteerControlAction: vi.fn(),
   claimSteerProviderSend: vi.fn(),
   releaseSteerProviderSendClaim: vi.fn(),
   resolveSteerControlAction: vi.fn(),
@@ -463,12 +460,6 @@ describe("chat routes", { retry: 2 }, () => {
     mockChatAssistantService.enrichConversations.mockImplementation(async (conversations) => conversations);
     mockChatAgentRuns.linkAssistantMessage.mockResolvedValue(null);
     mockChatAgentRuns.finalizeRun.mockResolvedValue(null);
-    mockChatSteerMessages.beginControlAction.mockImplementation((input) => (
-      mockChatService.beginSteerControlAction(input)
-    ));
-    mockChatSteerMessages.scheduleContinuation.mockImplementation((input) => (
-      mockChatService.scheduleSteerContinuation(input)
-    ));
     mockChatWorkManifest.reconcileConversation.mockResolvedValue(undefined);
     mockChatWorkManifest.getConversationManifest.mockResolvedValue({
       conversationId: "chat-1",
@@ -729,11 +720,6 @@ describe("chat routes", { retry: 2 }, () => {
       cleanupAttachments: [],
     });
     mockChatService.finalizeQueuedAnnotationAssetCleanup.mockResolvedValue([]);
-    mockChatService.markQueuedMessageSteerFallback.mockResolvedValue({
-      id: "queued-1",
-      status: "queued",
-      lastDeliveryReason: "unsupported",
-    });
     mockChatService.claimSteerProviderSend.mockResolvedValue(null);
     mockChatService.releaseSteerProviderSendClaim.mockResolvedValue({ id: "control-action-1" });
     mockChatService.appendGenerationEvent.mockResolvedValue({ id: "event-1" });
@@ -3698,7 +3684,8 @@ describe("chat routes", { retry: 2 }, () => {
     expect(mockChatService.releaseQueuedMessageClaim).not.toHaveBeenCalled();
     expect(mockChatService.updateQueuedMessage).not.toHaveBeenCalled();
     expect(mockChatService.cancelQueuedMessage).not.toHaveBeenCalled();
-    expect(mockChatService.markQueuedMessageSteerFallback).not.toHaveBeenCalled();
+    expect(mockChatSteerMessages.beginControlAction).not.toHaveBeenCalled();
+    expect(mockChatSteerMessages.scheduleContinuation).not.toHaveBeenCalled();
   });
 
   it("validates and snapshots the submitted message runtime when a queued message is admitted", async () => {
@@ -3845,7 +3832,7 @@ describe("chat routes", { retry: 2 }, () => {
       activeGenerationStatus: "stopped",
       items: [item],
     });
-    mockChatService.beginSteerControlAction.mockResolvedValueOnce({
+    mockChatSteerMessages.beginControlAction.mockResolvedValueOnce({
       action: {
         id: controlActionId,
         expectedGenerationId: generationId,
@@ -4044,7 +4031,7 @@ describe("chat routes", { retry: 2 }, () => {
       activeGenerationStatus: "running",
       items: [item],
     });
-    mockChatService.beginSteerControlAction.mockResolvedValue({
+    mockChatSteerMessages.beginControlAction.mockResolvedValue({
       action,
       item,
       generation: { id: generationId, attemptEpoch: 1, controlVersion: 1 },
@@ -4120,7 +4107,6 @@ describe("chat routes", { retry: 2 }, () => {
         }),
       );
       expect(mockChatSteerMessages.scheduleContinuation).not.toHaveBeenCalled();
-      expect(mockChatService.markQueuedMessageSteerFallback).not.toHaveBeenCalled();
     } finally {
       release?.();
     }
@@ -4173,7 +4159,7 @@ describe("chat routes", { retry: 2 }, () => {
       activeGenerationStatus: "running",
       items: [item],
     });
-    mockChatService.beginSteerControlAction.mockResolvedValue({
+    mockChatSteerMessages.beginControlAction.mockResolvedValue({
       action,
       item,
       generation: { id: generationId, attemptEpoch: 1, controlVersion: 1 },

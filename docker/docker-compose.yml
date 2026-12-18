@@ -27,6 +27,7 @@ services:
       SERVE_UI: "true"
       RUDDER_DEPLOYMENT_MODE: "authenticated"
       RUDDER_DEPLOYMENT_EXPOSURE: "private"
+      RUDDER_RUST_PUBLIC_INGRESS_MODE: "${RUDDER_RUST_PUBLIC_INGRESS_MODE:-}"
       RUDDER_PUBLIC_URL: "${RUDDER_PUBLIC_URL:-http://localhost:3100}"
       BETTER_AUTH_SECRET: "${BETTER_AUTH_SECRET:?BETTER_AUTH_SECRET must be set}"
     volumes:

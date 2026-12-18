@@ -4,16 +4,14 @@ Maintainer runbook for shipping Rudder across npm, GitHub, and the website-facin
 
 The release model is now commit-driven:
 
-1. Every successful `Test` run for a `main` push publishes a canary automatically, except explicit release-infra maintenance commits marked `[skip canary]`.
+1. A successful `Test` run for the current `main` push starts automatic canary publication for that exact source.
 2. Stable releases are manually promoted from a chosen tested commit SHA.
 3. Stable release notes live in `releases/vX.Y.Z.md`.
 4. Stable releases get user-facing GitHub Releases; canaries may get prerelease GitHub Releases for Desktop portable assets.
 
-`[skip canary]` is reserved for an explicitly active stable-release repair or
-the generated post-stable version handoff. Ordinary product, migration and
-maintenance PRs must follow the automatic canary path. The legacy
-`[skip release]` marker has no effect on automatic canaries; inherited markers
-in merged PR messages must not silently suppress product releases.
+Commit messages do not control automatic publication. In particular,
+`[skip canary]` and `[skip release]` have no effect on Release. GitHub's own CI
+skip directives can still prevent Test from running.
 
 Database compatibility is checked before publication. For the locked source,
 preflight verifies migration-manifest immutability, and all four
@@ -41,9 +39,10 @@ Important constraints:
 - all public packages must share that same stable semver before release
 - canary publishes derive the next prerelease from the committed stable version
 - after publishing stable `X.Y.Z`, the workflow opens/reuses a PR for the public
-  package version bump, for example `X.Y.Z -> X.Y.(Z+1)`, marks the maintenance
-  commit `[skip canary]`, and explicitly dispatches Test for it; the release
-  operator merges through protected `main` after required checks pass
+  package version bump, for example `X.Y.Z -> X.Y.(Z+1)`, and explicitly
+  dispatches Test for it. The release operator merges through protected
+  `main` after required checks pass, then the successful push Test qualifies
+  that source for the next canary.
 - `./scripts/release.sh canary --print-version` fails if the committed canary
   base already exists as stable npm package `X.Y.Z` or remote git tag `vX.Y.Z`
 
@@ -127,9 +126,10 @@ Use this model for an explicit stable release:
    integrates the drafts.
 3. Require successful exact-source Test, stable preflight, immutable npm/tag
    checks, and package validation before publication.
-4. Use `[skip canary]` on release-only candidate repair commits after the
-   stable campaign starts, unless a canary is explicitly required. This keeps
-   exact-source Test while suppressing a duplicate automatic canary release.
+4. Qualify release-only repairs on the controlled maintenance branch before
+   merging through the protected PR. A successful push Test on `main` can
+   start an automatic canary. Apply the stable priority rule for the same
+   or an older version base.
 5. Run one production stable execution with the full 40-character source SHA.
    Do not make a separate dry-run workflow
    a human or agent hand-off and then repeat checkout, dependency installation,
@@ -230,7 +230,10 @@ npm version or rebuilds Desktop assets.
 
 ### Canary
 
-Every successful `Test` workflow for a `main` push starts the canary path inside [`.github/workflows/release.yml`](../../.github/workflows/release.yml), unless the head commit message contains `[skip canary]`.
+A successful `Test` workflow for a same-repository `main` push starts the
+canary path inside [`.github/workflows/release.yml`](../../.github/workflows/release.yml)
+when its commit is still the tip of `main` at trigger time. It publishes the
+exact tested source when the release gates pass.
 
 It:
 
@@ -238,7 +241,8 @@ It:
   structure and static-search qualification
 - runs a fast version/tag/npm preflight before installing dependencies
 - derives the next canary prerelease from the committed semver
-- publishes under npm dist-tag `canary`
+- publishes under npm dist-tag `canary` with npm Trusted Publishing for
+  `release.yml` and the `npm-canary` environment
 - while no stable npm version exists yet, also points npm dist-tag `latest` at
   the same canary so the alpha `npx @rudderhq/cli@latest start` path works
 - creates a git tag `canary/vX.Y.Z-canary.N`
@@ -255,9 +259,9 @@ the locked source passes exact-source Test and preflight. Record any completed
 public mutation before stopping obsolete remaining orchestration; never
 unpublish the canary npm version or stop an active next-base canary.
 
-GitHub retains at most one pending job per group rather than a FIFO queue. If a
-pending manual stable is superseded, rerun the same locked stable SHA; do not
-silently retarget it.
+GitHub retains at most one pending run in the shared publish group. Ineligible
+Test events use a separate group and cannot replace it. If a qualified publish
+supersedes a pending manual stable, rerun the same locked stable SHA.
 
 Users install canaries with:
 
@@ -339,7 +343,7 @@ The workflow:
   the released stable version or older, while preserving the current npm
   `@rudderhq/cli@canary` target if the next-base canary has not been published
   yet
-- proposes the next canary/stable base through a `[skip canary]` PR and
+- proposes the next canary/stable base through a maintenance PR and
   dispatches Test on that maintenance branch with the immutable bump SHA, unless
   `main` already advanced; the release operator completes protected PR merge
   and verifies merged `main` CI
