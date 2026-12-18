@@ -221,7 +221,7 @@
     },
     {
       "path": "cli/src/agent-v1-mcp-server.ts",
-      "sha256": "f7de8a4991b696c4600e2780c0afd0e1dc75847882183c1729fa9520b417d9d0",
+      "sha256": "0baea7aea6ab649019fb0fe2d53c85f94aa0abcb62ec7a57de5152994c495181",
       "families": [
         "first_party_cli_and_mcp"
       ]
@@ -57607,6 +57607,20 @@
       "reviewer": "automation_definition_create_review",
       "review_status": "reviewed",
       "review_reference": "independent Automation definition creation stage review, ffe0a9f6d9fbf67168836c7b2dbc1325089a550c"
+    },
+    {
+      "path": "cli/src/agent-v1-mcp-server.ts",
+      "change_kind": "modified_node_compatibility",
+      "node_role": "compatibility_adapter",
+      "rust_authority": "native/crates/agent-request-planner/src/lib.rs",
+      "scope": "Share argument mapping between the direct API and CLI MCP request planners.",
+      "compatibility_boundary": "The Node MCP adapter retains schema validation, alias precedence, error mapping and image cleanup. The Rust planner and authorization boundaries are unchanged.",
+      "retirement_criterion": "Retire this adapter when the native MCP path covers the same argument, file, response and failure contracts.",
+      "reviewer": "/root/bridge445",
+      "review_reference": "Independent stage review against 03b96b16f, CLI diff SHA-256 74b126cffdea01b36bce9e6263a63f5b5b1ce558294dc5ac04cc163f2f07ff45.",
+      "review_status": "reviewed",
+      "base_sha256": "f7de8a4991b696c4600e2780c0afd0e1dc75847882183c1729fa9520b417d9d0",
+      "head_sha256": "0baea7aea6ab649019fb0fe2d53c85f94aa0abcb62ec7a57de5152994c495181"
     }
   ],
   "reviewed_legacy_fence_changes": [],
