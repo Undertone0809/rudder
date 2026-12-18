@@ -1,4 +1,5 @@
 //! Public label mutations, including Agent keys and transactional native auth.
+use super::api_error_response as response;
 use super::*;
 use crate::native_session_auth::NativeIngressIdentity;
 use rudder_d1_persistence::label_writes::{self as domain, Operation};
@@ -32,10 +33,7 @@ pub(super) async fn handle(
     let Some(endpoint) = endpoint(request.uri().path(), request.method()) else {
         return response(404, "Label route not found");
     };
-    let bytes = match read_request::load_write_body(&state, &mut payload).await {
-        Ok(body) => body,
-        Err(response) => return response,
-    };
+    let bytes = try_response!(read_request::load_write_body(&state, &mut payload).await);
     if let Some(response) = read_request::body_or_host_rejection(&state, &request, &bytes) {
         return response;
     }
@@ -62,45 +60,22 @@ pub(super) async fn handle(
     if let Err(error) = domain::validate_public(input.as_ref(), endpoint.operation) {
         return domain_error(error);
     }
-    if state.config.forwarding_policy.identity(&request).is_err() {
-        return state
-            .foundation
-            .json_error(StatusCode::BAD_REQUEST, "invalid_forwarding_identity");
-    }
-    if state.config.identity_auth.is_none() {
-        return response(503, "Rust labels are unavailable");
-    }
-    let identity = match resolve_public_http_identity(&state, &request).await {
-        Ok(identity) => identity,
-        Err((status, code)) => return state.foundation.json_error(status, code),
-    };
-    if let Some(response) = agent_run_context_mismatch_response(&request, &identity) {
-        return response;
-    }
-    let Some((actor, session_id)) = agent_core::actor_and_session(&identity) else {
-        return response(401, "Unauthorized");
-    };
-    if matches!(&identity, NativeIngressIdentity::Session(_))
-        && !crate::local_account_ingress::has_trusted_board_origin(&request)
-    {
-        return response(403, crate::local_account_ingress::BOARD_ORIGIN_ERROR);
-    }
-    let Some(authorizer) = agent_core::native_authorizer(&identity, &actor, &session_id, &state)
-    else {
-        return response(401, "Unauthorized");
-    };
+    let access = try_response!(
+        WriteActor::resolve(
+            &state,
+            &request,
+            WriteScope::BoardOrAgent,
+            "Rust labels are unavailable"
+        )
+        .await
+    );
+    let authorizer = try_response!(access.authorizer(&state));
+    let actor = &access.actor;
     let reference = match percent_encoding::percent_decode_str(&endpoint.reference).decode_utf8() {
         Ok(value) => value.into_owned(),
         Err(_) => return response(400, "Invalid path parameter"),
     };
-    let _permit = match state.foundation.admission.acquire().await {
-        Ok(permit) => permit,
-        Err(_) => {
-            return state
-                .foundation
-                .json_error(StatusCode::SERVICE_UNAVAILABLE, "request_queue_full");
-        }
-    };
+    let _permit = try_response!(state.foundation.admit().await);
     let DatabaseState::Configured(pool) = &state.foundation.database else {
         return response(503, "Rust labels are unavailable");
     };
@@ -120,7 +95,7 @@ pub(super) async fn handle(
             "user"
         },
         actor_id: actor.id.clone(),
-        run_id: match &identity {
+        run_id: match &access.identity {
             NativeIngressIdentity::AgentJwt(identity) => Some(identity.run_id.clone()),
             NativeIngressIdentity::AgentKey { .. } => agent_run_id_header(&request),
             _ => None,
@@ -141,10 +116,6 @@ pub(super) async fn handle(
         .json(value),
         Err(error) => domain_error(error),
     }
-}
-fn response(status: u16, message: &str) -> HttpResponse {
-    HttpResponse::build(StatusCode::from_u16(status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR))
-        .json(json!({"error":message}))
 }
 fn domain_error(error: domain::Error) -> HttpResponse {
     match error {

@@ -3,7 +3,6 @@
 //! native transaction commits.
 
 use super::*;
-use crate::native_session_auth::NativeIngressIdentity;
 use actix_web::http::Method;
 use rudder_d1_persistence::{
     StoreError,
@@ -51,10 +50,7 @@ pub(super) async fn dispatch_alias(
     let Some(endpoint) = endpoint_for_path(request.uri().path(), request.method()) else {
         return HttpResponse::NotFound().json(json!({"error":"Goal route not found"}));
     };
-    let body = match read_request::load_write_body(&state, &mut payload).await {
-        Ok(body) => body,
-        Err(response) => return response,
-    };
+    let body = try_response!(read_request::load_write_body(&state, &mut payload).await);
     execute(state, proxy, request, web::Bytes::from(body), endpoint).await
 }
 
@@ -148,45 +144,9 @@ async fn execute(
     if matches!(&endpoint, Endpoint::Start { .. }) && !native_goal_runtime_configured(&state) {
         return forward_legacy_body(state, proxy, request, body).await;
     }
-    if state.config.forwarding_policy.identity(&request).is_err() {
-        return state
-            .foundation
-            .json_error(StatusCode::BAD_REQUEST, "invalid_forwarding_identity");
-    }
-    if state.config.identity_auth.is_none() {
-        return state.foundation.json_error(
-            StatusCode::SERVICE_UNAVAILABLE,
-            "native_identity_unavailable",
-        );
-    }
-    let identity = match resolve_public_http_identity(&state, &request).await {
-        Ok(identity) => identity,
-        Err((status, code)) => return state.foundation.json_error(status, code),
-    };
-    if let Some(response) = agent_run_context_mismatch_response(&request, &identity) {
-        return response;
-    }
-    if matches!(&identity, NativeIngressIdentity::Session(_))
-        && !crate::local_account_ingress::has_trusted_board_origin(&request)
-    {
-        return HttpResponse::Forbidden()
-            .json(json!({"error":crate::local_account_ingress::BOARD_ORIGIN_ERROR}));
-    }
-    let permit = match state.foundation.admission.acquire().await {
-        Ok(permit) => permit,
-        Err(_) => {
-            return state
-                .foundation
-                .json_error(StatusCode::SERVICE_UNAVAILABLE, "request_queue_full");
-        }
-    };
-    let Some((actor, session_id)) = agent_core::actor_and_session(&identity) else {
-        return HttpResponse::Unauthorized().json(json!({"error":"Unauthorized"}));
-    };
-    let Some(authorizer) = agent_core::native_authorizer(&identity, &actor, &session_id, &state)
-    else {
-        return HttpResponse::Unauthorized().json(json!({"error":"Unauthorized"}));
-    };
+    let (access, permit) = try_response!(WriteActor::admitted(&state, &request).await);
+    let authorizer = try_response!(access.authorizer(&state));
+    let actor = &access.actor;
     let DatabaseState::Configured(pool) = &state.foundation.database else {
         return state
             .foundation
@@ -286,7 +246,7 @@ async fn execute(
         Ok(value) => value.to_string(),
         Err(_) => return HttpResponse::NotFound().json(json!({"error":"Goal not found"})),
     };
-    let run_id = identity_run_id(&identity);
+    let run_id = identity_run_id(&access.identity);
     let context = GoalWriteContext {
         organization_id: &organization_id,
         actor_kind: actor.kind.as_str(),
@@ -651,13 +611,6 @@ fn normalize_activation(object: &mut Map<String, Value>) {
                 });
             }
         }
-    }
-}
-
-fn identity_run_id(identity: &NativeIngressIdentity) -> Option<String> {
-    match identity {
-        NativeIngressIdentity::AgentJwt(identity) => Some(identity.run_id.clone()),
-        _ => None,
     }
 }
 

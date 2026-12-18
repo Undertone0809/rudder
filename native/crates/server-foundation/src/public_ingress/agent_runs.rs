@@ -71,52 +71,13 @@ pub(super) async fn cancel_native_goal_run(
     // Express's JSON parser runs before its route handlers. Preserve its
     // malformed-body precedence only after D1 has established this native
     // route; legacy requests keep their original untouched Payload.
-    let body = match read_request::load_write_body(&state, &mut payload).await {
-        Ok(body) => body,
-        Err(response) => return response,
-    };
+    let body = try_response!(read_request::load_write_body(&state, &mut payload).await);
     if let Some(response) = read_request::body_or_host_rejection(&state, &request, &body) {
         return response;
     }
-    if state.config.forwarding_policy.identity(&request).is_err() {
-        return state
-            .foundation
-            .json_error(StatusCode::BAD_REQUEST, "invalid_forwarding_identity");
-    }
-    if state.config.identity_auth.is_none() {
-        return state.foundation.json_error(
-            StatusCode::SERVICE_UNAVAILABLE,
-            "native_identity_unavailable",
-        );
-    }
-    let identity = match resolve_public_http_identity(&state, &request).await {
-        Ok(identity) => identity,
-        Err((status, code)) => return state.foundation.json_error(status, code),
-    };
-    if let Some(response) = agent_run_context_mismatch_response(&request, &identity) {
-        return response;
-    }
-    if matches!(&identity, NativeIngressIdentity::Session(_))
-        && !crate::local_account_ingress::has_trusted_board_origin(&request)
-    {
-        return HttpResponse::Forbidden()
-            .json(json!({"error":crate::local_account_ingress::BOARD_ORIGIN_ERROR}));
-    }
-    let permit = match state.foundation.admission.acquire().await {
-        Ok(permit) => permit,
-        Err(_) => {
-            return state
-                .foundation
-                .json_error(StatusCode::SERVICE_UNAVAILABLE, "request_queue_full");
-        }
-    };
-    let Some((actor, session_id)) = agent_core::actor_and_session(&identity) else {
-        return HttpResponse::Unauthorized().json(json!({"error":"Unauthorized"}));
-    };
-    let Some(authorizer) = agent_core::native_authorizer(&identity, &actor, &session_id, &state)
-    else {
-        return HttpResponse::Unauthorized().json(json!({"error":"Unauthorized"}));
-    };
+    let (access, permit) = try_response!(WriteActor::admitted(&state, &request).await);
+    let authorizer = try_response!(access.authorizer(&state));
+    let actor = &access.actor;
     let DatabaseState::Configured(pool) = &state.foundation.database else {
         return state.foundation.json_error(
             StatusCode::SERVICE_UNAVAILABLE,

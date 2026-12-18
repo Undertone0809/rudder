@@ -37,10 +37,7 @@ pub(super) async fn upload(
     issue_id: &str,
 ) -> HttpResponse {
     let (identity, actor, session_id, run_id) =
-        match super::public_issue_actor(&state, &request).await {
-            Ok(actor) => actor,
-            Err(response) => return response,
-        };
+        try_response!(super::public_issue_actor(&state, &request).await);
     let Some(org_id) = super::canonical_org_id(org_id) else {
         return super::not_found("Organization not found");
     };
@@ -60,14 +57,8 @@ pub(super) async fn upload(
     let Some(storage) = state.config.issue_asset_storage.as_deref() else {
         return storage_unavailable();
     };
-    let body = match read_upload_body(&mut payload).await {
-        Ok(body) => body,
-        Err(response) => return response,
-    };
-    let form = match parse_upload_form(&request, body).await {
-        Ok(form) => form,
-        Err(response) => return response,
-    };
+    let body = try_response!(read_upload_body(&mut payload).await);
+    let form = try_response!(parse_upload_form(&request, body).await);
     let Some(form) = form else {
         return HttpResponse::BadRequest().json(json!({"error":"Missing file field 'file'"}));
     };
@@ -126,15 +117,9 @@ pub(super) async fn import_workspace_file(
     org_id: &str,
     issue_id: &str,
 ) -> HttpResponse {
-    let path = match validated_workspace_path(body) {
-        Ok(path) => path,
-        Err(response) => return response,
-    };
+    let path = try_response!(validated_workspace_path(body));
     let (identity, actor, session_id, run_id) =
-        match super::public_issue_actor(&state, &request).await {
-            Ok(actor) => actor,
-            Err(response) => return response,
-        };
+        try_response!(super::public_issue_actor(&state, &request).await);
     let Some(org_id) = super::canonical_org_id(org_id) else {
         return super::not_found("Organization not found");
     };
@@ -206,10 +191,8 @@ pub(super) async fn content(
     request: HttpRequest,
     attachment_id: &str,
 ) -> HttpResponse {
-    let (identity, actor, session_id, _) = match super::public_issue_actor(&state, &request).await {
-        Ok(actor) => actor,
-        Err(response) => return response,
-    };
+    let (identity, actor, session_id, _) =
+        try_response!(super::public_issue_actor(&state, &request).await);
     let Some(authorizer) =
         super::agent_core::native_authorizer(&identity, &actor, &session_id, &state)
     else {
@@ -271,10 +254,7 @@ pub(super) async fn delete(
     attachment_id: &str,
 ) -> HttpResponse {
     let (identity, actor, session_id, run_id) =
-        match super::public_issue_actor(&state, &request).await {
-            Ok(actor) => actor,
-            Err(response) => return response,
-        };
+        try_response!(super::public_issue_actor(&state, &request).await);
     let Some(authorizer) =
         super::agent_core::native_authorizer(&identity, &actor, &session_id, &state)
     else {

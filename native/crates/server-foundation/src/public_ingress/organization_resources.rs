@@ -4,8 +4,8 @@
 //! projections. Resource writes claim the individual legacy resource row in
 //! the same transaction as the mutation; they do not claim attached Projects.
 
+use super::agent_core::{actor_and_session, native_authorizer};
 use super::*;
-use crate::member_directory_auth::MemberDirectoryNativeAuth;
 use crate::native_session_auth::NativeIngressIdentity;
 use actix_web::http::Method;
 use rudder_d1_persistence::{
@@ -18,7 +18,6 @@ use rudder_d1_persistence::{
     },
 };
 use serde_json::{Value, json};
-use uuid::Uuid;
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(super) enum Endpoint {
@@ -110,26 +109,12 @@ pub(super) fn reserved_path(path: &str) -> bool {
 }
 
 fn path_parts(path: &str) -> Vec<String> {
-    let decoded = decode_path(path);
+    let decoded = decoded_path(path);
     decoded
         .split('/')
         .filter(|segment| !segment.is_empty())
         .map(str::to_owned)
         .collect()
-}
-
-fn decode_path(path: &str) -> String {
-    let mut decoded = path.to_owned();
-    for _ in 0..4 {
-        let next = percent_encoding::percent_decode_str(&decoded)
-            .decode_utf8_lossy()
-            .into_owned();
-        if next == decoded {
-            break;
-        }
-        decoded = next;
-    }
-    decoded
 }
 
 pub(super) async fn handle(
@@ -141,14 +126,7 @@ pub(super) async fn handle(
     if let Some(response) = private_host_rejection(&state, &request) {
         return response;
     }
-    let _admission = match state.foundation.admission.acquire().await {
-        Ok(permit) => permit,
-        Err(_) => {
-            return state
-                .foundation
-                .json_error(StatusCode::SERVICE_UNAVAILABLE, "request_queue_full");
-        }
-    };
+    let _admission = try_response!(state.foundation.admit().await);
     let identity = match resolve_public_http_identity(&state, &request).await {
         Ok(identity) => identity,
         Err((status, reason)) => return state.foundation.json_error(status, reason),
@@ -159,10 +137,7 @@ pub(super) async fn handle(
         return HttpResponse::Forbidden()
             .json(json!({"error":crate::local_account_ingress::BOARD_ORIGIN_ERROR}));
     }
-    let body = match read_request::load_write_body(&state, &mut payload).await {
-        Ok(body) => body,
-        Err(response) => return response,
-    };
+    let body = try_response!(read_request::load_write_body(&state, &mut payload).await);
     let Some((actor, session_id)) = actor_and_session(&identity) else {
         return state
             .foundation
@@ -344,67 +319,6 @@ fn endpoint_organization_id(endpoint: &Endpoint) -> &str {
     }
 }
 
-fn actor_and_session(identity: &NativeIngressIdentity) -> Option<(ActorIdentity, String)> {
-    match identity {
-        NativeIngressIdentity::None => None,
-        NativeIngressIdentity::LocalImplicit => Some((
-            ActorIdentity::new("user", "local-board").ok()?,
-            "local-implicit".to_owned(),
-        )),
-        NativeIngressIdentity::Session(identity) => Some((
-            ActorIdentity::new("user", &identity.user_id).ok()?,
-            identity.session_id.clone(),
-        )),
-        NativeIngressIdentity::BoardKey {
-            user_id, key_id, ..
-        } => Some((
-            ActorIdentity::new("user", user_id).ok()?,
-            format!("board-key:{key_id}"),
-        )),
-        NativeIngressIdentity::AgentKey {
-            agent_id, key_id, ..
-        } => Some((
-            ActorIdentity::new("agent", agent_id).ok()?,
-            format!("agent-key:{key_id}"),
-        )),
-        NativeIngressIdentity::AgentJwt(identity) => Some((
-            ActorIdentity::new("agent", &identity.agent_id).ok()?,
-            format!("agent-jwt:{}", identity.agent_id),
-        )),
-    }
-}
-
-fn native_authorizer<'a>(
-    identity: &'a NativeIngressIdentity,
-    actor: &'a ActorIdentity,
-    session_id: &'a str,
-    state: &'a IngressState,
-) -> Option<MemberDirectoryNativeAuth<'a>> {
-    match identity {
-        NativeIngressIdentity::None => None,
-        NativeIngressIdentity::LocalImplicit => Some(MemberDirectoryNativeAuth::LocalImplicit),
-        NativeIngressIdentity::Session(identity) => Some(MemberDirectoryNativeAuth::Session {
-            identity,
-            kind: state
-                .config
-                .session_auth
-                .as_ref()
-                .map_or(NativeSessionAuthKind::BetterAuth, |config| config.kind),
-        }),
-        NativeIngressIdentity::BoardKey { token_hash, .. }
-        | NativeIngressIdentity::AgentKey { token_hash, .. } => {
-            Some(MemberDirectoryNativeAuth::Bearer {
-                actor,
-                session_id,
-                token_hash,
-            })
-        }
-        NativeIngressIdentity::AgentJwt(identity) => {
-            Some(MemberDirectoryNativeAuth::AgentJwt { identity })
-        }
-    }
-}
-
 async fn catalog_read(
     state: &IngressState,
     organization_id: &str,
@@ -480,17 +394,6 @@ fn mutation_error(state: &IngressState, error: PublicOrganizationResourceError) 
             "resource_mutation_failed",
         ),
     }
-}
-
-fn request_idempotency_key(request: &HttpRequest) -> String {
-    request
-        .headers()
-        .get("x-rudder-idempotency-key")
-        .and_then(|value| value.to_str().ok())
-        .map(str::trim)
-        .filter(|value| !value.is_empty() && value.len() <= 256)
-        .map(ToOwned::to_owned)
-        .unwrap_or_else(|| Uuid::new_v4().to_string())
 }
 
 // Keep the ready-to-send transport error at this narrow ingress boundary.

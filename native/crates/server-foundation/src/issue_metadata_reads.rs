@@ -37,10 +37,7 @@ impl AppState {
         org_id: &str,
         body: &[u8],
     ) -> HttpResponse {
-        let (actor, input) = match READ.authenticated_input(self, request, org_id, body) {
-            Ok(value) => value,
-            Err(response) => return response,
-        };
+        let (actor, input) = try_response!(READ.authenticated_input(self, request, org_id, body));
         let user_id = if input.operation == IssueMetadataReadOperation::Follows {
             if actor.actor().kind != "user" {
                 return HttpResponse::Forbidden()
@@ -54,10 +51,7 @@ impl AppState {
         } else {
             None
         };
-        let pool = match READ.pool(self) {
-            Ok(pool) => pool,
-            Err(response) => return response,
-        };
+        let pool = try_response!(READ.pool(self));
         match read_issue_metadata(pool, org_id, &input, user_id).await {
             Ok(response) => json_body(response),
             Err(IssueMetadataReadError::Store(StoreError::NotFound)) => {

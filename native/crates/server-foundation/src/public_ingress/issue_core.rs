@@ -1,5 +1,6 @@
 //! Public Issue row lifecycle, metadata reads, and transactional checkout.
 
+use super::project_reads::agent_organization_id as actor_org_id;
 use super::*;
 use crate::native_session_auth::NativeIngressIdentity;
 use actix_web::http::Method;
@@ -352,10 +353,8 @@ async fn read_collection(
     let Some(org_id) = canonical_org_id(organization_id) else {
         return not_found("Organization not found");
     };
-    let (identity, actor, session_id, run_id) = match public_issue_actor(&state, &request).await {
-        Ok(actor) => actor,
-        Err(response) => return response,
-    };
+    let (identity, actor, session_id, run_id) =
+        try_response!(public_issue_actor(&state, &request).await);
     let Some(authorizer) = agent_core::native_authorizer(&identity, &actor, &session_id, &state)
     else {
         return HttpResponse::Unauthorized().json(json!({"error":"Unauthorized"}));
@@ -387,10 +386,8 @@ async fn read_issue(
     request: HttpRequest,
     issue_ref: &str,
 ) -> HttpResponse {
-    let (identity, actor, session_id, run_id) = match public_issue_actor(&state, &request).await {
-        Ok(actor) => actor,
-        Err(response) => return response,
-    };
+    let (identity, actor, session_id, run_id) =
+        try_response!(public_issue_actor(&state, &request).await);
     let Some(authorizer) = agent_core::native_authorizer(&identity, &actor, &session_id, &state)
     else {
         return HttpResponse::Unauthorized().json(json!({"error":"Unauthorized"}));
@@ -478,10 +475,8 @@ async fn execute_issue_write(
     issue_ref: Option<&str>,
     operation: IssueCoreWriteOperation,
 ) -> HttpResponse {
-    let (identity, actor, session_id, run_id) = match public_issue_actor(&state, &request).await {
-        Ok(actor) => actor,
-        Err(response) => return response,
-    };
+    let (identity, actor, session_id, run_id) =
+        try_response!(public_issue_actor(&state, &request).await);
     if operation == IssueCoreWriteOperation::Reorder && actor.kind != "user" {
         return HttpResponse::Forbidden().json(json!({"error":"Board authentication required"}));
     }
@@ -688,10 +683,7 @@ async fn read_metadata(
     issue_id: &str,
     operation: IssueMetadataReadOperation,
 ) -> HttpResponse {
-    let (identity, actor, _, _) = match public_issue_actor(&state, &request).await {
-        Ok(actor) => actor,
-        Err(response) => return response,
-    };
+    let (identity, actor, _, _) = try_response!(public_issue_actor(&state, &request).await);
     let Some(pool) = configured_pool(&state) else {
         return unavailable();
     };
@@ -762,24 +754,8 @@ async fn read_metadata_for_identity(
     org_id: &str,
     input: IssueMetadataReadInput,
 ) -> HttpResponse {
-    if state.config.forwarding_policy.identity(&request).is_err() {
-        return state
-            .foundation
-            .json_error(StatusCode::BAD_REQUEST, "invalid_forwarding_identity");
-    }
-    if state.config.identity_auth.is_none() {
-        return state.foundation.json_error(
-            StatusCode::SERVICE_UNAVAILABLE,
-            "native_identity_unavailable",
-        );
-    }
-    let identity = match resolve_public_http_identity(&state, &request).await {
-        Ok(identity) => identity,
-        Err((status, code)) => return state.foundation.json_error(status, code),
-    };
-    if let Some(response) = agent_run_context_mismatch_response(&request, &identity) {
-        return response;
-    }
+    try_response!(state.check_forwarding(&request));
+    let identity = try_response!(state.checked_identity(&request).await);
     if actor_org_id(&identity).is_some_and(|actor_org| actor_org != org_id) {
         return HttpResponse::Forbidden().json(json!({
             "error":"Agent key cannot access another organization"
@@ -860,24 +836,8 @@ async fn checkout(
             .json(json!({"error":"Invalid issue checkout request"}));
     };
 
-    if state.config.forwarding_policy.identity(&request).is_err() {
-        return state
-            .foundation
-            .json_error(StatusCode::BAD_REQUEST, "invalid_forwarding_identity");
-    }
-    if state.config.identity_auth.is_none() {
-        return state.foundation.json_error(
-            StatusCode::SERVICE_UNAVAILABLE,
-            "native_identity_unavailable",
-        );
-    }
-    let identity = match resolve_public_http_identity(&state, &request).await {
-        Ok(identity) => identity,
-        Err((status, code)) => return state.foundation.json_error(status, code),
-    };
-    if let Some(response) = agent_run_context_mismatch_response(&request, &identity) {
-        return response;
-    }
+    try_response!(state.check_forwarding(&request));
+    let identity = try_response!(state.checked_identity(&request).await);
     if identity_agent_id(&identity).is_some()
         && matches!(&identity, NativeIngressIdentity::AgentJwt(_))
         && agent_run_id_header(&request).is_none()
@@ -965,14 +925,6 @@ fn identity_agent_id(identity: &NativeIngressIdentity) -> Option<&str> {
     match identity {
         NativeIngressIdentity::AgentKey { agent_id, .. } => Some(agent_id),
         NativeIngressIdentity::AgentJwt(identity) => Some(&identity.agent_id),
-        _ => None,
-    }
-}
-
-fn actor_org_id(identity: &NativeIngressIdentity) -> Option<&str> {
-    match identity {
-        NativeIngressIdentity::AgentKey { org_id, .. } => Some(org_id),
-        NativeIngressIdentity::AgentJwt(identity) => Some(&identity.org_id),
         _ => None,
     }
 }
