@@ -375,6 +375,12 @@ export { createGoalCheckpointSchema } from "./validators/goal.js";
 export { deriveAgentUrlKey, isUuidLike, normalizeAgentUrlKey } from "./agent-url-key.js";
 export { API, API_PREFIX } from "./api.js";
 export {
+  normalizeEscapedMarkdownNewlines,
+  normalizeMarkdownHtmlBreaks,
+  normalizeRelaxedMarkdownSyntax,
+  normalizeRenderedMarkdownSource
+} from "./markdown-normalize.js";
+export {
   createMarkdownSourceBoundaryMap,
   type MarkdownSourceBoundaryMap
 } from "./markdown-source-boundary.js";
@@ -442,6 +448,7 @@ export {
   type ParsedProjectMention
 } from "./project-mentions.js";
 export { deriveProjectUrlKey, normalizeProjectUrlKey } from "./project-url-key.js";
+export { decodeRunTranscriptEntry } from "./run-transcript-entry.js";
 export {
   isShortRef,
   parseShortRef,

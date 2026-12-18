@@ -103,6 +103,7 @@ import {
 import { createDesktopUpdatePolicyLoader } from "./desktop-update-policy-loader.js";
 import { resolveDesktopUpdateTrustKeys } from "./desktop-update-trust.js";
 import {
+  createComputerUseFeedbackWindow,
   resolveDesktopWindowChromeOptions,
   resolveDesktopWindowEffectMode,
   resolveDesktopWindowEffects,
@@ -1281,14 +1282,12 @@ async function closeAgentBrowserGuests(): Promise<void> {
   if (failure) throw failure.reason;
 }
 
+const fetchRuntimeApi: typeof globalThis.fetch = (input, init) =>
+  session.defaultSession.fetch(input instanceof URL ? input.toString() : input, init);
+
 function replaceBrowserRuntimeLifecycle(): void {
   const controller = requireBrowserProfileController();
-  const browserApi = createDesktopBrowserApiClient(
-    (input, init) => session.defaultSession.fetch(
-      input instanceof URL ? input.toString() : input,
-      init,
-    ),
-  );
+  const browserApi = createDesktopBrowserApiClient(fetchRuntimeApi);
   const partition = controller.getPartition();
   const agentTabs = createBrowserAgentTabController({
     createTab: createElectronBrowserAgentTabFactory({
@@ -1341,13 +1340,13 @@ function replaceBrowserRuntimeLifecycle(): void {
 }
 
 function replaceComputerRuntimeLifecycle(): void {
-  const runtime = createComputerRuntime({ createDriver: createCuaComputerDriver });
-  const computerApi = createDesktopComputerApiClient(
-    (input, init) => session.defaultSession.fetch(
-      input instanceof URL ? input.toString() : input,
-      init,
-    ),
-  );
+  const runtime = createComputerRuntime({
+    createDriver: createCuaComputerDriver,
+    ...(process.platform === "darwin" ? {
+      feedback: createComputerUseFeedbackWindow(BrowserWindow, screen),
+    } : {}),
+  });
+  const computerApi = createDesktopComputerApiClient(fetchRuntimeApi);
   computerRuntimeLifecycle = createDesktopComputerRuntimeLifecycle({
     runtime,
     readSettings: computerApi.readSettings,

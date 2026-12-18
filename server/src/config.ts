@@ -13,7 +13,8 @@ import {
 } from "@rudderhq/shared";
 import { parse as parseEnvFileContents } from "dotenv";
 import { existsSync, readFileSync, realpathSync } from "node:fs";
-import { resolve } from "node:path";
+import { basename, dirname, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 import { readConfigFile } from "./config-file.js";
 import {
   resolveDefaultBackupDir,
@@ -204,6 +205,20 @@ export function normalizeWorkspacePreviewOrigin(rawValue: string | undefined): s
   return url.origin;
 }
 
+export function resolveRustPublicIngressMode(
+  value = process.env.RUDDER_RUST_PUBLIC_INGRESS_MODE,
+  moduleUrl = import.meta.url,
+): NonNullable<Config["rustPublicIngressMode"]> {
+  // Published runtimes and Docker run dist/index.js with the platform payload
+  // staged at build time. Raw source entry points keep their development mode.
+  const compiled = basename(dirname(fileURLToPath(moduleUrl))) === "dist";
+  const mode = value?.trim() || (compiled ? "required" : "off");
+  if (mode !== "off" && mode !== "required") {
+    throw new Error("RUDDER_RUST_PUBLIC_INGRESS_MODE must be off or required");
+  }
+  return mode;
+}
+
 export function loadConfig(): Config {
   const fileConfig = readConfigFile();
   const localEnv = resolveEffectiveLocalEnvName();
@@ -376,10 +391,7 @@ export function loadConfig(): Config {
   );
   const rustFoundationBinaryPath = process.env.RUDDER_SERVER_FOUNDATION_PATH?.trim() || undefined;
   const rustFoundationActorEnvelopeKey = process.env.RUDDER_NATIVE_ACTOR_ENVELOPE_KEY?.trim() || undefined;
-  const rustPublicIngressMode = process.env.RUDDER_RUST_PUBLIC_INGRESS_MODE?.trim() || "off";
-  if (rustPublicIngressMode !== "off" && rustPublicIngressMode !== "required") {
-    throw new Error("RUDDER_RUST_PUBLIC_INGRESS_MODE must be off or required");
-  }
+  const rustPublicIngressMode = resolveRustPublicIngressMode();
   const mcpDeploymentAllowlists = parseMcpDeploymentPolicyEnv(process.env);
 
   return {

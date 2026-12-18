@@ -4,10 +4,10 @@
 
 Canary normally follows a successful exact `main` Test run:
 
-Ordinary product and migration PRs must not opt out. Only an explicitly active
-stable-release repair or generated post-stable version handoff uses
-`[skip canary]`. Legacy `[skip release]` text in commit or merged PR messages
-does not suppress automatic publication.
+A successful same-repository push Test qualifies its exact source when it is
+still the tip of `main` at trigger time. Legacy `[skip canary]` and
+`[skip release]` markers do not affect publication. npm uses Trusted Publishing
+from the `npm-canary` environment.
 
 1. verify the Release workflow consumes that CI head SHA rather than resolving
    a moving branch;
