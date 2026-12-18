@@ -1846,38 +1846,6 @@ export function automationService(db: Db, deps: AutomationServiceDeps = {}) {
       };
     },
 
-    rotateTriggerSecret: async (
-      id: string,
-      actor: Actor,
-    ): Promise<{ trigger: AutomationTrigger; secretMaterial: AutomationTriggerSecretMaterial }> => {
-      const existing = await getTriggerById(id);
-      if (!existing) throw notFound("Automation trigger not found");
-      if (existing.kind !== "webhook" || !existing.publicId || !existing.secretId) {
-        throw unprocessable("Only webhook triggers can rotate secrets");
-      }
-
-      const secretValue = crypto.randomBytes(24).toString("hex");
-      await secretsSvc.rotate(existing.secretId, { value: secretValue }, actor);
-      const [updated] = await db
-        .update(automationTriggers)
-        .set({
-          lastRotatedAt: new Date(),
-          updatedByAgentId: actor.agentId ?? null,
-          updatedByUserId: actor.userId ?? null,
-          updatedAt: new Date(),
-        })
-        .where(eq(automationTriggers.id, id))
-        .returning();
-
-      return {
-        trigger: updated as AutomationTrigger,
-        secretMaterial: {
-          webhookUrl: `${process.env.RUDDER_API_URL}/api/automation-triggers/public/${existing.publicId}/fire`,
-          webhookSecret: secretValue,
-        },
-      };
-    },
-
     runAutomation: async (id: string, input: RunAutomation) => {
       const automation = await getAutomationById(id);
       if (!automation) throw notFound("Automation not found");

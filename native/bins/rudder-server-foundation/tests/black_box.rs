@@ -2040,6 +2040,7 @@ fn health_readiness_capabilities_and_sigterm_are_observable() {
             "activity_create",
             "automation_delete",
             "automation_trigger_delete",
+            "automation_trigger_rotate_secret",
             "automation_trigger_update",
             "secrets",
             "agent_core",

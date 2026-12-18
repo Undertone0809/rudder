@@ -62,7 +62,7 @@ vi.mock("node:url", async (importOriginal) => {
 });
 
 type FixtureMode = "invalid" | "not-ready" | "ready" | "ignore-term" | "public-ready" | "public-local-account" | "delayed"
-  | "old-private" | "old-public" | "old-browser-private" | "old-browser-public" | "old-automation-delete" | "old-trigger-update" | "old-trigger-delete"
+  | "old-private" | "old-public" | "old-browser-private" | "old-browser-public" | "old-automation-delete" | "old-trigger-update" | "old-trigger-delete" | "old-trigger-rotate"
   | "stream-missing-terminal" | "stream-bad-checksum" | "stream-transport-error"
   | "stream-invalid-json" | "stream-invalid-frame" | "stream-invalid-utf8"
   | "stream-wrong-content-type" | "stream-count-mismatch";
@@ -121,7 +121,7 @@ if (mode === "invalid") {
       return;
     }
     const automationDelete = req.url === "/internal/automation-delete" || req.url === "/internal/automation-trigger-delete";
-    if (req.url === "/internal/browser/liveness" || req.url === "/internal/run-workspace-ordinary-update" || req.url === "/internal/agent-core" || req.url?.includes("/goal-reads") || req.url?.includes("/workspace/backup-reads") || req.url?.includes("/cost-reads") || req.url?.includes("/project-reads") || req.url?.includes("/members") || req.url?.includes("/workspace/backups") || req.url?.includes("/branding") || req.url?.includes("/goal-set") || req.url?.includes("/resources/") || req.url?.endsWith("/activity-create") || automationDelete || req.url === "/internal/automation-trigger-update" || req.method === "DELETE" || (req.method === "POST" && req.url?.endsWith("/projects"))) {
+    if (req.url === "/internal/browser/liveness" || req.url === "/internal/run-workspace-ordinary-update" || req.url === "/internal/agent-core" || req.url?.includes("/goal-reads") || req.url?.includes("/workspace/backup-reads") || req.url?.includes("/cost-reads") || req.url?.includes("/project-reads") || req.url?.includes("/members") || req.url?.includes("/workspace/backups") || req.url?.includes("/branding") || req.url?.includes("/goal-set") || req.url?.includes("/resources/") || req.url?.endsWith("/activity-create") || automationDelete || req.url === "/internal/automation-trigger-update" || req.url === "/internal/automation-trigger-rotate-secret" || req.method === "DELETE" || (req.method === "POST" && req.url?.endsWith("/projects"))) {
       const chunks = [];
       req.on("data", (chunk) => chunks.push(chunk));
       req.on("end", () => {
@@ -168,6 +168,12 @@ if (mode === "invalid") {
           else finish();
           return;
         }
+        if (req.url === "/internal/automation-trigger-rotate-secret") {
+          res.statusCode = 200;
+          res.setHeader("content-type", "application/json");
+          res.end(JSON.stringify({ trigger: { id: "fixture-trigger" } }));
+          return;
+        }
         if (automationDelete) {
           const finish = () => { res.statusCode = 204; res.end(); };
           if (mode === "delayed") setTimeout(finish, 75);
@@ -198,6 +204,7 @@ if (mode === "invalid") {
           ...(mode === "old-automation-delete" ? [] : ["automation_delete"]),
           ...(mode === "old-trigger-update" ? [] : ["automation_trigger_update"]),
           ...(mode === "old-trigger-delete" ? [] : ["automation_trigger_delete"]),
+          ...(mode === "old-trigger-rotate" ? [] : ["automation_trigger_rotate_secret"]),
         ],
       }),
       ...(mode.startsWith("old-browser-") ? {} : { readOnlyAuthorities: ["browser_liveness"] }),
@@ -631,6 +638,38 @@ describe("rust foundation bridge lifecycle", () => {
       .resolves.toMatchObject({ status: 201 });
     await expect(bridge.automationDelete!(actor, { automationId: "fixture-automation", credential }))
       .resolves.toMatchObject({ status: 204 });
+  });
+
+  it("binds webhook rotation to the signed operation and the current public URL", async () => {
+    const fixture = await createFixture("ready");
+    const bridge = createBridge(fixture);
+    const actor = { type: "board", source: "local_implicit", userId: "local-board", sessionId: "local-implicit" } as const;
+    const input = { triggerId: "fixture-trigger", credential: { kind: "localImplicit" } as const };
+    try {
+      await bridge.start();
+      vi.stubEnv("RUDDER_API_URL", "https://current.example.test");
+      await expect(bridge.automationTriggerRotateSecret!(actor, input)).resolves.toMatchObject({ status: 200 });
+      const captured = await fixture.readRequest();
+      expect(captured.url).toBe("/internal/automation-trigger-rotate-secret");
+      expect(JSON.parse(captured.body)).toEqual({ ...input, apiUrl: "https://current.example.test" });
+      expectEnvelopeSignedWith(captured, {
+        actor, organizationId: "automation-trigger-rotate-secret", method: "POST", path: captured.url,
+        action: "automation.trigger.rotate_secret", body: Buffer.from(captured.body),
+      }, "bridge-test-secret");
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it("keeps the older Foundation available when only trigger rotation is missing", async () => {
+    const fixture = await createFixture("old-trigger-rotate");
+    const bridge = createBridge(fixture);
+    const actor = { type: "board", source: "local_implicit", userId: "local-board", sessionId: "local-implicit" } as const;
+    const input = { triggerId: "fixture-trigger", credential: { kind: "localImplicit" } as const };
+    await expect(bridge.automationTriggerRotateSecret!(actor, input))
+      .rejects.toThrow("Rust Automation trigger secret rotation authority was not confirmed");
+    await expect(fixture.readRequest()).rejects.toMatchObject({ code: "ENOENT" });
+    await expect(bridge.automationTriggerDelete!(actor, input)).resolves.toMatchObject({ status: 204 });
   });
 
   it("rejects a prior private Foundation without Automation deletion authority", async () => {
