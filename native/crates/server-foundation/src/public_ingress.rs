@@ -185,6 +185,7 @@ pub struct PublicIngressRuntime {
     goal_run_worker: Option<crate::goal_run_worker::GoalRunWorker>,
     agent_run_worker: Option<crate::agent_run_worker::AgentRunWorker>,
     organization_mutation_outbox: Option<OutboxWorker>,
+    issue_scheduler: Option<(u32, tokio::task::JoinSet<()>)>,
     session_auth_kind: Option<NativeSessionAuthKind>,
     native_identity_enabled: bool,
     local_implicit_enabled: bool,
@@ -315,6 +316,7 @@ impl PublicIngressRuntime {
         let workers = foundation.config.workers;
         let shutdown_grace = foundation.config.shutdown_grace.as_secs();
         let native_identity_enabled = config.identity_auth.is_some();
+        let issue_schedule_interval_ms = config.issue_schedule_interval_ms;
         let session_auth_kind = config.session_auth.as_ref().map(|settings| settings.kind);
         let local_account_lifecycle_enabled = config.local_account_auth.is_some();
         let goal_run_runtime = config.native_chat_runtime.clone();
@@ -543,6 +545,38 @@ impl PublicIngressRuntime {
             }
             _ => None,
         };
+        let issue_scheduler = match (&foundation.database, issue_schedule_interval_ms) {
+            (DatabaseState::Configured(pool), Some(ms)) if agent_run_worker.is_some() => {
+                let mut tasks = tokio::task::JoinSet::new();
+                let pool = pool.clone();
+                let mut shutdown = foundation.live_event_publisher.shutdown_receiver();
+                tasks.spawn(async move {
+                    let period = Duration::from_millis(u64::from(ms));
+                    // Preserve the launcher's delayed first tick and never overlap catch-up passes.
+                    let mut ticks =
+                        tokio::time::interval_at(tokio::time::Instant::now() + period, period);
+                    ticks.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+                    loop {
+                        let claim = async {
+                            ticks.tick().await;
+                            let now = (time::OffsetDateTime::now_utc().unix_timestamp_nanos() / 1_000_000) as i64;
+                            rudder_d1_persistence::automation_management::tick_scheduled_issues(&pool, now).await
+                        };
+                        tokio::select! {
+                            biased;
+                            _ = shutdown.wait_for(|closed| *closed) => break,
+                            result = claim => {
+                                if let Err(error) = result {
+                                    tracing::warn!(%error, "one or more scheduled Issue triggers failed");
+                                }
+                            }
+                        }
+                    }
+                });
+                Some((ms, tasks))
+            }
+            _ => None,
+        };
         let organization_mutation_outbox = match &foundation.database {
             DatabaseState::Configured(pool) if native_identity_enabled => Some(
                 OutboxWorker::start(pool.clone(), foundation.live_event_publisher.clone()),
@@ -555,6 +589,7 @@ impl PublicIngressRuntime {
             bound_addr,
             goal_run_worker,
             agent_run_worker,
+            issue_scheduler,
             organization_mutation_outbox,
             session_auth_kind,
             native_identity_enabled,
@@ -587,6 +622,9 @@ impl PublicIngressRuntime {
                 ],
             });
         }
+        if let Some((ms, _)) = &self.issue_scheduler {
+            receipt["issueScheduleIntervalMs"] = serde_json::json!(ms);
+        }
         if self.organization_mutation_outbox.is_some() {
             receipt["organizationMutationOutbox"] = serde_json::json!(true);
         }
@@ -600,10 +638,14 @@ impl PublicIngressRuntime {
             server,
             mut goal_run_worker,
             mut agent_run_worker,
+            issue_scheduler,
             mut organization_mutation_outbox,
             ..
         } = self;
         let result = server.await;
+        if let Some((_, mut tasks)) = issue_scheduler {
+            tasks.shutdown().await;
+        }
         if let Some(worker) = organization_mutation_outbox.as_mut() {
             worker.shutdown().await;
         }

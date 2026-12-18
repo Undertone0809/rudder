@@ -916,6 +916,10 @@ async function startServerRuntime(
     browserSessionAuth,
     publicBindHost,
   );
+  const publicIngress = ingress.appOptions.rustPublicIngress;
+  if (config.heartbeatSchedulerEnabled && publicIngress?.identityAuth) {
+    publicIngress.issueScheduleIntervalMs = Math.trunc(config.heartbeatSchedulerIntervalMs);
+  }
   const uiMode = config.uiDevMiddleware ? "vite-dev" : config.serveUi ? "static" : "none";
   const storageService = createStorageServiceFromConfig(config);
   options.onEvent?.({ stage: "app", message: "Creating Rudder app" });
@@ -1022,7 +1026,9 @@ async function startServerRuntime(
   }, config.heartbeatSchedulerIntervalMs));
 
   if (config.heartbeatSchedulerEnabled) {
-    const automations = automationService(db as any);
+    const automations = automationService(db as any, {
+      nativeIssueScheduler: publicIngress?.issueScheduleIntervalMs !== undefined,
+    });
     ownInterval("heartbeat-scheduler-interval", setInterval(() => {
       void heartbeat
         .tickTimers(new Date())
