@@ -6,9 +6,8 @@
 //! in-process executor; it never accepts a URL, token, plugin, or command from
 //! an HTTP request.
 
-use super::resolve::{issue_workspace_binding, resolve_issue_workspace, validate_managed_cwd};
+use super::resolve::{ChatWorkspace, load_chat_agent, resolve_chat_workspace};
 use super::{LocalHostContext, Result, fingerprint, invalid, runtime, unsupported};
-use crate::agent_core::instructions;
 use rudder_opencode_native::OpenCodeClient;
 use serde_json::{Value, json};
 use sqlx::{Postgres, Row, Transaction};
@@ -92,33 +91,7 @@ pub(crate) async fn resolve_opencode_config(
             "OpenCode native Chat requires an owned local Server executable and endpoint",
         ));
     }
-    let row = sqlx::query(
-        "/* native_chat_config_agent_lock */
-         SELECT c.status AS conversation_status, c.conversation_kind,
-                c.preferred_agent_id::text AS preferred_agent_id,
-                c.routed_agent_id::text AS routed_agent_id,
-                c.primary_issue_id::text AS primary_issue_id,
-                c.model_override, c.effort_override, c.plan_mode,
-                a.id::text AS agent_id, a.name AS agent_name, a.role AS agent_role,
-                a.status AS agent_status, a.workspace_key,
-                a.agent_runtime_type, a.agent_runtime_config::text AS agent_runtime_config
-         FROM chat_conversations c
-         JOIN agents a ON a.org_id=c.org_id
-                      AND a.id=COALESCE(c.preferred_agent_id,c.routed_agent_id)
-         WHERE c.org_id=$1::uuid AND c.id=$2::uuid
-         FOR UPDATE OF c FOR SHARE OF a NOWAIT",
-    )
-    .bind(&organization_id)
-    .bind(&conversation_id)
-    .fetch_optional(&mut **tx)
-    .await
-    .map_err(|error| match error {
-        sqlx::Error::Database(ref database) if database.code().as_deref() == Some("55P03") => {
-            super::http(409, "Native Chat Agent is being changed or removed")
-        }
-        other => other.into(),
-    })?
-    .ok_or_else(|| invalid("Chat or selected Agent is unavailable"))?;
+    let row = load_chat_agent(tx, &organization_id, &conversation_id).await?;
 
     let selected_agent_id = row
         .try_get::<Option<String>, _>("preferred_agent_id")?
@@ -190,15 +163,17 @@ pub(crate) async fn resolve_opencode_config(
     // Legacy local OpenCode used the operator's native config/auth in place.
     // Preserve that choice when no selector was stored; explicit managed mode
     // must point at a provisioned, stable profile rather than a per-Run HOME.
-    let profile_id = bounded_string(object.get("profileId"), "profileId")?.unwrap_or_else(|| {
-        if executable.is_some() {
-            "operator-default"
-        } else {
-            "default"
-        }
-        .to_owned()
-    });
-    validate_profile_id(&profile_id)?;
+    let profile_id =
+        runtime::bounded_runtime_string(object.get("profileId"), "OpenCode profileId is invalid")?
+            .unwrap_or_else(|| {
+                if executable.is_some() {
+                    "operator-default"
+                } else {
+                    "default"
+                }
+                .to_owned()
+            });
+    runtime::validate_profile_id(&profile_id, 128, "OpenCode profileId is invalid")?;
     let profile_home = match profile_id.as_str() {
         "default" if executable.is_some() => {
             let home = host
@@ -239,23 +214,29 @@ pub(crate) async fn resolve_opencode_config(
         .map(operator_profile_revision)
         .transpose()?;
     let model_override: Option<String> = row.try_get("model_override")?;
-    let model = model_override
-        .filter(|value| !value.trim().is_empty())
-        .or(bounded_string(object.get("model"), "model")?);
+    let model = model_override.filter(|value| !value.trim().is_empty()).or(
+        runtime::bounded_runtime_string(object.get("model"), "OpenCode model is invalid")?,
+    );
     if let Some(model) = model.as_deref() {
         validate_model(model)?;
     }
     let variant = row
         .try_get::<Option<String>, _>("effort_override")?
         .filter(|value| !value.trim().is_empty())
-        .or(bounded_string(object.get("variant"), "variant")?);
+        .or(runtime::bounded_runtime_string(
+            object.get("variant"),
+            "OpenCode directory is invalid",
+        )?);
     if let Some(variant) = &variant {
         validate_provider_id(variant, "OpenCode variant")?;
     }
-    let agent = bounded_string(object.get("agent"), "agent")?;
-    let workspace = bounded_string(object.get("workspace"), "workspace")?;
-    let directory = bounded_string(object.get("directory"), "directory")?;
-    let configured_cwd = bounded_string(object.get("cwd"), "cwd")?;
+    let agent = runtime::bounded_runtime_string(object.get("agent"), "OpenCode agent is invalid")?;
+    let workspace =
+        runtime::bounded_runtime_string(object.get("workspace"), "OpenCode workspace is invalid")?;
+    let directory =
+        runtime::bounded_runtime_string(object.get("directory"), "OpenCode directory is invalid")?;
+    let configured_cwd =
+        runtime::bounded_runtime_string(object.get("cwd"), "OpenCode directory is invalid")?;
     if directory.is_some() && configured_cwd.is_some() && directory != configured_cwd {
         return Err(invalid(
             "OpenCode directory and cwd must identify the same workspace",
@@ -266,69 +247,21 @@ pub(crate) async fn resolve_opencode_config(
         validate_provider_id(workspace, "OpenCode workspace")?;
     }
 
-    let issue_id: Option<String> = row.try_get("primary_issue_id")?;
-    let (project_id, workspace_id) = if let Some(issue_id) = issue_id.as_deref() {
-        let issue = sqlx::query(
-            "SELECT project_id::text AS project_id,
-                    project_workspace_id::text AS workspace_id
-             FROM issues WHERE org_id=$1::uuid AND id=$2::uuid FOR SHARE",
-        )
-        .bind(&organization_id)
-        .bind(issue_id)
-        .fetch_optional(&mut **tx)
-        .await?
-        .ok_or_else(|| invalid("Chat primary issue is outside the organization"))?;
-        (
-            issue.try_get::<Option<String>, _>("project_id")?,
-            issue.try_get::<Option<String>, _>("workspace_id")?,
-        )
-    } else {
-        (None, None)
-    };
-    let workspace_binding = resolve_issue_workspace(
+    let ChatWorkspace {
+        cwd,
+        workspace_binding_id,
+        instructions,
+        ..
+    } = resolve_chat_workspace(
         tx,
         &organization_id,
-        issue_id.as_deref(),
-        project_id.as_deref(),
-        workspace_id.as_deref(),
+        &row,
+        host,
+        &agent_id,
+        &config,
+        configured_directory.as_deref().map(Path::new),
     )
     .await?;
-    let agent_row = json!({
-        "id": agent_id,
-        "orgId": organization_id,
-        "name": row.try_get::<String, _>("agent_name")?,
-        "role": row.try_get::<String, _>("agent_role")?,
-        "workspaceKey": row.try_get::<Option<String>, _>("workspace_key")?,
-        "agentRuntimeConfig": config,
-    });
-    let fallback_cwd = instructions::managed_agent_workspace_path(
-        host.instance_root(),
-        host.workspace_home(),
-        host.previous_documents_root(),
-        host.friendly_workspace_home(),
-        &organization_id,
-        &agent_row,
-    )
-    .map_err(|_| invalid("managed Agent workspace is unavailable"))?;
-    let cwd = if let Some(workspace) = workspace_binding.as_ref() {
-        workspace.cwd.clone()
-    } else if let Some(directory) = configured_directory.as_deref() {
-        super::resolve::canonical_cwd(Path::new(directory))?
-    } else {
-        validate_managed_cwd(&fallback_cwd, host.workspace_home())?
-    };
-    let instructions = instructions::resolve_readonly_for_runtime(
-        host.instance_root(),
-        host.workspace_home(),
-        host.previous_documents_root(),
-        host.friendly_workspace_home(),
-        &organization_id,
-        &agent_row,
-        host.operator_home(),
-        &cwd,
-    )
-    .map_err(|_| invalid("Agent instruction bundle cannot be resolved safely"))?;
-    let workspace_binding_id = issue_workspace_binding(&workspace_binding);
     let mut revision_input = json!({
         "runtimeType": "opencode_local",
         "profileId": profile_id,
@@ -411,39 +344,6 @@ pub(crate) async fn resolve_opencode_config(
         cursor: None,
         opencode: Some(opencode),
     })
-}
-
-fn bounded_string(value: Option<&Value>, label: &str) -> Result<Option<String>> {
-    match value {
-        None | Some(Value::Null) => Ok(None),
-        Some(Value::String(value)) if value.trim().is_empty() => Ok(None),
-        Some(Value::String(value))
-            if value.len() <= 4096 && !value.chars().any(char::is_control) =>
-        {
-            Ok(Some(value.trim().to_owned()))
-        }
-        _ => Err(invalid(match label {
-            "profileId" => "OpenCode profileId is invalid",
-            "model" => "OpenCode model is invalid",
-            "agent" => "OpenCode agent is invalid",
-            "workspace" => "OpenCode workspace is invalid",
-            _ => "OpenCode directory is invalid",
-        })),
-    }
-}
-
-fn validate_profile_id(value: &str) -> Result<()> {
-    if value.is_empty()
-        || value.len() > 128
-        || value == "."
-        || value == ".."
-        || !value
-            .bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || b"._-".contains(&byte))
-    {
-        return Err(invalid("OpenCode profileId is invalid"));
-    }
-    Ok(())
 }
 
 fn owned_endpoint_is_valid(url: &Url) -> bool {

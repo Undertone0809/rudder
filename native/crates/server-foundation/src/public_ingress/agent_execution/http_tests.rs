@@ -154,7 +154,14 @@ async fn public_goal_and_generic_execution_stream_stop_retry_and_failures_are_na
         operator_home: operator,
         process_cwd: cwd.clone(),
         executable_search_path: "/usr/bin:/bin".into(),
-        environment: BTreeMap::from([("PATH".into(), "/usr/bin:/bin".into())]),
+        environment: BTreeMap::from([
+            ("PATH".into(), "/usr/bin:/bin".into()),
+            (
+                "DATABASE_URL".into(),
+                "postgres://operator:db-sentinel@localhost/private".into(),
+            ),
+            ("UNRELATED".into(), "ambient-sentinel".into()),
+        ]),
         runtime_root,
         rudder_cli: PathBuf::from("/usr/bin/false"),
         process_host: std::env::var_os("RUDDER_TEST_PROCESS_HOST")
@@ -340,6 +347,16 @@ async fn public_goal_and_generic_execution_stream_stop_retry_and_failures_are_na
         evidence.2, 0,
         "plain process reports no billable tokens or cost"
     );
+    let invocation: Value = sqlx::query_scalar(
+        "SELECT payload FROM heartbeat_run_events WHERE run_id=$1::uuid AND event_type='adapter.invoke'",
+    )
+    .bind(&goal_run)
+    .fetch_one(&database.pool)
+    .await
+    .unwrap();
+    assert_eq!(invocation["env"], json!({}));
+    let encoded = invocation.to_string();
+    assert!(!encoded.contains("db-sentinel") && !encoded.contains("ambient-sentinel"));
     std::fs::write(&goal_ready, "goal retry may finish").unwrap();
     let (code, goal_retry) = call(
         &client,
