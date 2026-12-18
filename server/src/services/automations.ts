@@ -28,12 +28,10 @@ import type {
   AutomationListItem,
   AutomationRunSummary,
   AutomationTrigger,
-  AutomationTriggerSecretMaterial,
   ChatAttachment,
   ChatConversation,
   ChatMessage,
   CreateAutomation,
-  CreateAutomationTrigger,
   RunAutomation,
   UpdateAutomation,
 } from "@rudderhq/shared";
@@ -47,7 +45,6 @@ import { getStorageService } from "../storage/index.js";
 import type { StorageService } from "../storage/types.js";
 import { logActivity } from "./activity-log.js";
 import {
-  assertTimeZone,
   LIVE_HEARTBEAT_RUN_STATUSES,
   MAX_CATCH_UP_RUNS,
   nextCronTickInTimeZone,
@@ -59,7 +56,6 @@ import { chatAssistantService, ChatAssistantStreamError, userVisiblePartialBodyF
 import { chatEffortFromConfig } from "./chat-assistant.runtime-overrides.js";
 import { claimChatGeneration, hasActiveChatGeneration } from "./chat-generation-locks.js";
 import { chatService } from "./chats.js";
-import { validateCron } from "./cron.js";
 import { heartbeatService } from "./heartbeat.js";
 import { queueIssueAssignmentWakeup, type IssueAssignmentWakeupDeps } from "./issue-assignment-wakeup.js";
 import { issueService } from "./issues.js";
@@ -1244,25 +1240,6 @@ export function automationService(db: Db, deps: AutomationServiceDeps = {}) {
     return message;
   }
 
-  async function createWebhookSecret(
-    orgId: string,
-    automationId: string,
-    actor: Actor,
-  ) {
-    const secretValue = crypto.randomBytes(24).toString("hex");
-    const secret = await secretsSvc.create(
-      orgId,
-      {
-        name: `automation-${automationId}-${crypto.randomBytes(6).toString("hex")}`,
-        provider: "local_encrypted",
-        value: secretValue,
-        description: `Webhook auth for automation ${automationId}`,
-      },
-      actor,
-    );
-    return { secret, secretValue };
-  }
-
   async function resolveTriggerSecret(trigger: typeof automationTriggers.$inferSelect, orgId: string) {
     if (!trigger.secretId) throw notFound("Automation trigger secret not found");
     const secret = await db
@@ -1784,66 +1761,6 @@ export function automationService(db: Db, deps: AutomationServiceDeps = {}) {
         .where(eq(automations.id, id))
         .returning();
       return updated ? toAutomation(updated) : null;
-    },
-
-    createTrigger: async (
-      automationId: string,
-      input: CreateAutomationTrigger,
-      actor: Actor,
-    ): Promise<{ trigger: AutomationTrigger; secretMaterial: AutomationTriggerSecretMaterial | null }> => {
-      const automation = await getAutomationById(automationId);
-      if (!automation) throw notFound("Automation not found");
-
-      let secretMaterial: AutomationTriggerSecretMaterial | null = null;
-      let secretId: string | null = null;
-      let publicId: string | null = null;
-      let nextRunAt: Date | null = null;
-
-      if (input.kind === "schedule") {
-        const timeZone = input.timezone || "UTC";
-        assertTimeZone(timeZone);
-        const error = validateCron(input.cronExpression);
-        if (error) throw unprocessable(error);
-        nextRunAt = nextCronTickInTimeZone(input.cronExpression, timeZone, new Date());
-      }
-
-      if (input.kind === "webhook") {
-        publicId = crypto.randomBytes(12).toString("hex");
-        const created = await createWebhookSecret(automation.orgId, automation.id, actor);
-        secretId = created.secret.id;
-        secretMaterial = {
-          webhookUrl: `${process.env.RUDDER_API_URL}/api/automation-triggers/public/${publicId}/fire`,
-          webhookSecret: created.secretValue,
-        };
-      }
-
-      const [trigger] = await db
-        .insert(automationTriggers)
-        .values({
-          orgId: automation.orgId,
-          automationId: automation.id,
-          kind: input.kind,
-          label: input.label ?? null,
-          enabled: input.enabled ?? true,
-          cronExpression: input.kind === "schedule" ? input.cronExpression : null,
-          timezone: input.kind === "schedule" ? (input.timezone || "UTC") : null,
-          nextRunAt,
-          publicId,
-          secretId,
-          signingMode: input.kind === "webhook" ? input.signingMode : null,
-          replayWindowSec: input.kind === "webhook" ? input.replayWindowSec : null,
-          lastRotatedAt: input.kind === "webhook" ? new Date() : null,
-          createdByAgentId: actor.agentId ?? null,
-          createdByUserId: actor.userId ?? null,
-          updatedByAgentId: actor.agentId ?? null,
-          updatedByUserId: actor.userId ?? null,
-        })
-        .returning();
-
-      return {
-        trigger: trigger as AutomationTrigger,
-        secretMaterial,
-      };
     },
 
     runAutomation: async (id: string, input: RunAutomation) => {

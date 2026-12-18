@@ -2,17 +2,55 @@ use super::*;
 fn material(api: &str, public: &str, secret: &str) -> Value {
     json!({"webhookUrl":format!("{api}/api/automation-triggers/public/{public}/fire"),"webhookSecret":secret})
 }
+
+pub(super) enum Creator<'a> {
+    Request(&'a Actor<'a>),
+    Chat {
+        actor: &'a Actor<'a>,
+        user_id: Option<&'a str>,
+        conversation_id: &'a str,
+    },
+    Import {
+        user_id: Option<&'a str>,
+    },
+}
+
 pub(super) async fn create(
     tx: &mut Tx<'_>,
     org: &str,
-    actor: &Actor<'_>,
+    creator: Creator<'_>,
     automation: &Value,
     input: &Value,
     api: &str,
 ) -> Result<Value> {
     let automation_id = text(automation, "id").unwrap();
     let kind = text(input, "kind").unwrap();
-    let mut row = json!({"automationId":automation_id,"kind":kind,"label":input["label"],"enabled":input["enabled"],"cronExpression":null,"timezone":null,"nextRunAt":null,"publicId":null,"secretId":null,"signingMode":null,"replayWindowSec":null,"lastRotatedAt":null});
+    let (agent_id, user_id) = match creator {
+        Creator::Request(actor) => (
+            (actor.kind == "agent").then_some(actor.id),
+            (actor.kind == "user").then_some(actor.id),
+        ),
+        Creator::Chat { actor, user_id, .. } => (Some(actor.id), user_id),
+        Creator::Import { user_id } => (None, user_id),
+    };
+    let mut row = json!({
+        "automationId": automation_id,
+        "kind": kind,
+        "label": input["label"],
+        "enabled": input["enabled"],
+        "cronExpression": null,
+        "timezone": null,
+        "nextRunAt": null,
+        "publicId": null,
+        "secretId": null,
+        "signingMode": null,
+        "replayWindowSec": null,
+        "lastRotatedAt": null,
+        "createdByAgentId": agent_id,
+        "createdByUserId": user_id,
+        "updatedByAgentId": agent_id,
+        "updatedByUserId": user_id,
+    });
     let mut secret_material = Value::Null;
     if kind == "schedule" {
         let zone = text(input, "timezone").unwrap_or("UTC");
@@ -26,7 +64,7 @@ pub(super) async fn create(
     }
     if kind == "webhook" {
         let public = random_hex(12)?;
-        let (id, secret) = secrets::create(tx, org, automation_id, actor).await?;
+        let (id, secret) = secrets::create(tx, org, automation_id, agent_id, user_id).await?;
         row["publicId"] = json!(public);
         row["secretId"] = json!(id);
         row["signingMode"] = input["signingMode"].clone();
@@ -34,23 +72,34 @@ pub(super) async fn create(
         row["lastRotatedAt"] = json!(schedule::stamp(now_ms())?);
         secret_material = material(api, &public, &secret);
     }
-    row.as_object_mut()
-        .unwrap()
-        .extend(actor_fields(actor, true).as_object().unwrap().clone());
     let id = projection::write(tx, org, None, true, &row).await?;
     let trigger = projection::trigger(tx, &id, false)
         .await?
         .ok_or_else(|| http(500, "Internal server error"))?;
-    audit(
-        tx,
-        org,
-        actor,
-        "automation.trigger_created",
-        "automation_trigger",
-        &id,
-        json!({"automationId":automation_id,"kind":kind}),
-    )
-    .await?;
+    let activity = match creator {
+        Creator::Request(actor) => Some((actor, json!({"automationId":automation_id,"kind":kind}))),
+        Creator::Chat {
+            actor,
+            conversation_id,
+            ..
+        } => Some((
+            actor,
+            json!({"automationId":automation_id,"kind":kind,"source":"chat_automation_create","chatConversationId":conversation_id}),
+        )),
+        Creator::Import { .. } => None,
+    };
+    if let Some((actor, details)) = activity {
+        audit(
+            tx,
+            org,
+            actor,
+            "automation.trigger_created",
+            "automation_trigger",
+            &id,
+            details,
+        )
+        .await?;
+    }
     Ok(json!({"trigger":trigger,"secretMaterial":secret_material}))
 }
 pub(super) async fn update(

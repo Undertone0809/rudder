@@ -68,7 +68,6 @@ const mockAutomationService = vi.hoisted(() => ({
   update: vi.fn(),
   create: vi.fn(),
   listRuns: vi.fn(),
-  createTrigger: vi.fn(),
   getTrigger: vi.fn(),
   runAutomation: vi.fn(),
   firePublicTrigger: vi.fn(),
@@ -196,14 +195,20 @@ describe("automation routes", () => {
     expect(mockAutomationService.update).not.toHaveBeenCalled();
   });
 
-  it("requires tasks:assign permission to create a trigger", async () => {
+  it("relays the Rust tasks:assign denial for trigger creation", async () => {
+    const create = vi.fn().mockResolvedValue({
+      status: 403,
+      contentType: "application/json",
+      body: Buffer.from(JSON.stringify({ error: "Missing permission: tasks:assign" })),
+    });
     const app = await createApp({
       type: "board",
       userId: "board-user",
+      sessionId: "session-id",
       source: "session",
       isInstanceAdmin: false,
       orgIds: [orgId],
-    });
+    }, { automationTriggerCreate: create } as never);
 
     const res = await request(app)
       .post(`/api/automations/${automationId}/triggers`)
@@ -215,7 +220,9 @@ describe("automation routes", () => {
 
     expect(res.status).toBe(403);
     expect(res.body.error).toContain("tasks:assign");
-    expect(mockAutomationService.createTrigger).not.toHaveBeenCalled();
+    expect(create).toHaveBeenCalledOnce();
+    expect(mockAutomationService.get).not.toHaveBeenCalled();
+    expect(mockLogActivity).not.toHaveBeenCalled();
   });
 
   it("reports missing Rust trigger update authority without a Node lookup", async () => {
