@@ -70,7 +70,6 @@ const mockAutomationService = vi.hoisted(() => ({
   listRuns: vi.fn(),
   createTrigger: vi.fn(),
   getTrigger: vi.fn(),
-  rotateTriggerSecret: vi.fn(),
   runAutomation: vi.fn(),
   firePublicTrigger: vi.fn(),
 }));
