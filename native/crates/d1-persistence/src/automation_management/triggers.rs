@@ -118,11 +118,15 @@ pub(super) async fn delete(
     old: &Value,
 ) -> Result<()> {
     let id = text(old, "id").unwrap();
-    sqlx::query("DELETE FROM automation_triggers WHERE id=$1::uuid AND org_id=$2::uuid")
-        .bind(id)
-        .bind(org)
-        .execute(&mut **tx)
-        .await?;
+    let deleted =
+        sqlx::query("DELETE FROM automation_triggers WHERE id=$1::uuid AND org_id=$2::uuid")
+            .bind(id)
+            .bind(org)
+            .execute(&mut **tx)
+            .await?;
+    if deleted.rows_affected() == 0 {
+        return Err(http(404, "Automation trigger not found"));
+    }
     audit(
         tx,
         org,
