@@ -18,13 +18,17 @@ vi.mock("../services/automations.js", async (importOriginal) => {
       construction.nodeTargetLookups += 1;
       return service.get(...lookupArgs);
     };
-    return construction.native ? { ...service, get: targetLookup, list: forbidden, getDetail: forbidden, listRuns: forbidden } : service;
+    return construction.native ? { ...service, get: targetLookup, list: forbidden, getDetail: forbidden } : service;
   } };
 });
 
 describe.each(["off", "required"] as const)("Automation public reads (%s ingress)", (ingress) => {
   let fixture: Database, ids: Awaited<ReturnType<typeof identities>>, server: Awaited<ReturnType<typeof publicServer>>;
   let automationId: string, projectId: string, parentId: string, foreignAgent: string, foreignAutomation: string;
+  let expectedRuns: ReturnType<typeof unlinkedRun>[];
+  function unlinkedRun(row: typeof automationRuns.$inferSelect) {
+    return { ...row, trigger: null, linkedIssue: null, linkedChatConversation: null };
+  }
   const tables = ["automations", "automation_triggers", "automation_runs", "issues", "heartbeat_runs", "activity_log", "instance_settings"];
   const get = (route: string, token = ids.agentToken) => request(server.target).get(`/api/${route}`).set("authorization", `Bearer ${token}`);
   async function addAutomation(extra: Partial<typeof automations.$inferInsert> = {}) {
@@ -41,7 +45,9 @@ describe.each(["off", "required"] as const)("Automation public reads (%s ingress
     automationId = await addAutomation({ title: "Main automation", projectId, parentIssueId: parentId, assigneeAgentRuntimeOverrides: { nested: [1, true] } });
     foreignAutomation = await addAutomation({ orgId: ids.foreign, assigneeAgentId: foreignAgent, title: "Foreign automation" });
     await fixture.db.insert(automationTriggers).values([1, 2].map((index) => ({ orgId: ids.orgId, automationId, kind: index === 1 ? "schedule" : "webhook", label: `Trigger ${index}`, createdAt: new Date(1700000000000 + index) })));
-    await fixture.db.insert(automationRuns).values(Array.from({ length: 4 }, (_, index) => ({ orgId: ids.orgId, automationId, source: "manual", createdAt: sql`${`2032-01-01T00:00:00.000${index + 1}00Z`}::timestamptz`, triggerPayload: { index } })));
+    const seeded = await fixture.db.insert(automationRuns).values(Array.from({ length: 4 }, (_, index) => ({ orgId: ids.orgId, automationId, source: "manual", createdAt: sql`${`2032-01-01T00:00:00.000${index + 1}00Z`}::timestamptz`, triggerPayload: { index } }))).returning();
+    // The four timestamps differ only below JS Date precision.
+    expectedRuns = seeded.sort((a, b) => Number(b.triggerPayload?.index) - Number(a.triggerPayload?.index)).map(unlinkedRun);
     server = await publicServer(fixture, ingress, (app, bridge) => { construction.native = true; try { app.use("/api", automationRoutes(fixture.db, bridge)); } finally { construction.native = false; } });
   }, 120000);
   afterAll(async () => { await server?.close(); await fixture?.close(); });
@@ -51,11 +57,11 @@ describe.each(["off", "required"] as const)("Automation public reads (%s ingress
     for (const [route, expected] of [
       [`orgs/${ids.orgId}/automations`, await automationService(fixture.db).list(ids.orgId)],
       [`automations/${automationId}`, await automationService(fixture.db).getDetail(automationId)],
-      [`automations/${automationId}/runs`, await automationService(fixture.db).listRuns(automationId)],
+      [`automations/${automationId}/runs`, expectedRuns],
     ] as const) { const response = await get(route); expect(response.status, response.text).toBe(200); expect(response.body).toEqual(wire(expected)); }
     expect(await snapshot(fixture.db, tables)).toEqual(before);
   });
-  it.skipIf(ingress !== "required")("keeps selected public GET/HEAD reads in Rust and leaves trigger writes on Node", async () => {
+  it.skipIf(ingress !== "required")("keeps public GET/HEAD reads and invalid trigger requests out of Node projections", async () => {
     const beforeReads = construction.nodeReadCalls, beforeLookups = construction.nodeTargetLookups;
     const routes = [`orgs/${ids.orgId}/automations`, `automations/${automationId}`, `automations/${automationId}/runs`];
     for (const route of routes) {
@@ -74,17 +80,16 @@ describe.each(["off", "required"] as const)("Automation public reads (%s ingress
   });
   it("preserves archived detail404, list exclusion and archived runs200", async () => {
     const id = await addAutomation({ status: "archived" });
-    await fixture.db.insert(automationRuns).values({ orgId: ids.orgId, automationId: id, source: "manual" });
+    const [run] = await fixture.db.insert(automationRuns).values({ orgId: ids.orgId, automationId: id, source: "manual" }).returning();
     expect((await get(`automations/${id}`)).status).toBe(404);
     expect((await get(`orgs/${ids.orgId}/automations`)).body.some((row: { id: string }) => row.id === id)).toBe(false);
-    expect((await get(`automations/${id}/runs`)).body).toEqual(wire(await automationService(fixture.db).listRuns(id)));
+    expect((await get(`automations/${id}/runs`)).body).toEqual(wire([unlinkedRun(run!)]));
   });
   it("preserves Number coercion, clamping, repeated values and fractional SQL failure", async () => {
-    for (const [query, limit] of [["", 50], ["?limit=", 0], ["?limit=-2", -2], ["?limit=0x2", 2], ["?limit=1e1", 10], ["?limit=Infinity", 50], ["?limit=2&limit=3", 50]] as const) {
+    for (const [query, limit] of [["", 50], ["?limit=", 1], ["?limit=-2", 1], ["?limit=0x2", 2], ["?limit=1e1", 10], ["?limit=Infinity", 50], ["?limit=2&limit=3", 50]] as const) {
       const response = await get(`automations/${automationId}/runs${query}`); expect(response.status, response.text).toBe(200);
-      expect(response.body).toEqual(wire(await automationService(fixture.db).listRuns(automationId, limit)));
+      expect(response.body).toEqual(wire(expectedRuns.slice(0, limit)));
     }
-    await expect(automationService(fixture.db).listRuns(automationId, 1.5)).rejects.toThrow();
     expect((await get(`automations/${automationId}/runs?limit=1.5`)).status).toBe(500);
   });
   it("excludes foreign detail references and child rows before their limits", async () => {
@@ -108,9 +113,9 @@ describe.each(["off", "required"] as const)("Automation public reads (%s ingress
     await fixture.db.insert(automationTriggers).values({ id: trigger, orgId: ids.foreign, automationId: foreignAutomation, kind: "webhook", label: "Foreign trigger" });
     await fixture.db.insert(issues).values({ id: issue, orgId: ids.foreign, title: "Foreign issue" });
     await fixture.db.insert(chatConversations).values({ id: chat, orgId: ids.foreign, title: "Foreign chat" });
-    await fixture.db.insert(automationRuns).values({ orgId: ids.orgId, automationId: id, source: "manual", triggerId: trigger, linkedIssueId: issue, linkedChatConversationId: chat });
-    const legacy = wire((await automationService(fixture.db).listRuns(id))[0]); expect(legacy.trigger.label).toBe("Foreign trigger");
-    const expected = { ...legacy, trigger: { id: trigger, kind: null, label: null }, linkedIssue: { id: issue, identifier: null, title: "Automation execution", status: "todo", priority: "medium", updatedAt: legacy.updatedAt }, linkedChatConversation: { id: chat, title: "Chat", status: "active", preferredAgentId: null, lastMessageAt: null } };
+    const [row] = await fixture.db.insert(automationRuns).values({ orgId: ids.orgId, automationId: id, source: "manual", triggerId: trigger, linkedIssueId: issue, linkedChatConversationId: chat }).returning();
+    const run = wire(row);
+    const expected = { ...run, trigger: { id: trigger, kind: null, label: null }, linkedIssue: { id: issue, identifier: null, title: "Automation execution", status: "todo", priority: "medium", updatedAt: run.updatedAt }, linkedChatConversation: { id: chat, title: "Chat", status: "active", preferredAgentId: null, lastMessageAt: null } };
     const response = await get(`automations/${id}/runs`); expect(response.status, response.text).toBe(200); expect(response.body).toEqual([expected]);
   });
   it("redacts private linked Chat hydration while preserving Automation rows, raw IDs, order and limits", async () => {
@@ -129,7 +134,8 @@ describe.each(["off", "required"] as const)("Automation public reads (%s ingress
     await fixture.db.insert(automationRuns).values(linkedIds.map((linkedChatConversationId, index) => ({ orgId: ids.orgId, automationId: id, source: "manual", linkedChatConversationId, createdAt: sql`${`2047-01-01T00:00:00.000${9 - index}00Z`}::timestamptz` })));
     // The real FK clears the raw reference on deletion; no constraints are removed.
     await fixture.db.delete(chatConversations).where(eq(chatConversations.id, deleted));
-    const originalRuns = wire(await automationService(fixture.db).listRuns(id)), originalDetail = wire(await automationService(fixture.db).getDetail(id)), originalList = wire(await automationService(fixture.db).list(ids.orgId)).find((row: { id: string }) => row.id === id);
+    const originalDetail = wire(await automationService(fixture.db).getDetail(id)), originalList = wire(await automationService(fixture.db).list(ids.orgId)).find((row: { id: string }) => row.id === id);
+    const originalRuns = originalDetail.recentRuns;
     expect(originalRuns[0].linkedChatConversation.title).toBe("PRIVATE_AUTOMATION_active"); expect(originalRuns.at(-1).linkedChatConversationId).toBeNull();
     const before = await snapshot(fixture.db, [...tables, "chat_conversations"]);
     for (const [token, owner] of [[ids.boardToken, true], [otherToken, false], [ids.agentToken, false]] as const) {

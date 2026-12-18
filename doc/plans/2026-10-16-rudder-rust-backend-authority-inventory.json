@@ -57,7 +57,7 @@
         "packages/identity-db/src"
       ],
       "source_files": 283,
-      "structural_surfaces": 3556
+      "structural_surfaces": 3555
     },
     {
       "id": "schema_and_migration_apply",
@@ -5466,7 +5466,7 @@
     },
     {
       "path": "server/src/services/automations.ts",
-      "sha256": "9f4fa9e466ff4dc072b947e526d1ce26644d99b0b4ace5d6f56edc9aabee95fb",
+      "sha256": "06927de059698e86f7cac24054612d0a025c2b3ab20d685cb6717638a7b2f677",
       "families": [
         "database_queries_and_writers",
         "server_lifecycle_and_workers"
@@ -8878,7 +8878,7 @@
   },
   "structural_surface_counts": {
     "cli_command_candidate": 183,
-    "database_call_candidate": 2459,
+    "database_call_candidate": 2458,
     "database_write_candidate": 1097,
     "http_route": 526,
     "http_server_construction": 6,
@@ -24202,7 +24202,18 @@
       "type": "database_call_candidate",
       "family": "database_queries_and_writers",
       "source": "server/src/services/automations.ts",
-      "line": 1445,
+      "line": 1444,
+      "signature": "server/src/services/automations.ts|db-call|db|select|",
+      "receiver": "db",
+      "method": "select",
+      "target": "",
+      "certainty": "structural_candidate_requires_semantic_review"
+    },
+    {
+      "type": "database_call_candidate",
+      "family": "database_queries_and_writers",
+      "source": "server/src/services/automations.ts",
+      "line": 1475,
       "signature": "server/src/services/automations.ts|db-call|db|select|",
       "receiver": "db",
       "method": "select",
@@ -24224,7 +24235,7 @@
       "type": "database_call_candidate",
       "family": "database_queries_and_writers",
       "source": "server/src/services/automations.ts",
-      "line": 1477,
+      "line": 1478,
       "signature": "server/src/services/automations.ts|db-call|db|select|",
       "receiver": "db",
       "method": "select",
@@ -24235,7 +24246,7 @@
       "type": "database_call_candidate",
       "family": "database_queries_and_writers",
       "source": "server/src/services/automations.ts",
-      "line": 1479,
+      "line": 1600,
       "signature": "server/src/services/automations.ts|db-call|db|select|",
       "receiver": "db",
       "method": "select",
@@ -24246,18 +24257,7 @@
       "type": "database_call_candidate",
       "family": "database_queries_and_writers",
       "source": "server/src/services/automations.ts",
-      "line": 1601,
-      "signature": "server/src/services/automations.ts|db-call|db|select|",
-      "receiver": "db",
-      "method": "select",
-      "target": "",
-      "certainty": "structural_candidate_requires_semantic_review"
-    },
-    {
-      "type": "database_call_candidate",
-      "family": "database_queries_and_writers",
-      "source": "server/src/services/automations.ts",
-      "line": 1481,
+      "line": 1480,
       "signature": "server/src/services/automations.ts|db-call|db|select|{ id: automationRuns.id, orgId: automationRuns.orgId, automationId: automationRuns.automationId, triggerId:… [sha256:d938fdb83ec17571c1c81e23ea68548b726eda12489fd5a0a0eff11cd10f660f]",
       "receiver": "db",
       "method": "select",
@@ -24268,18 +24268,7 @@
       "type": "database_call_candidate",
       "family": "database_queries_and_writers",
       "source": "server/src/services/automations.ts",
-      "line": 1658,
-      "signature": "server/src/services/automations.ts|db-call|db|select|{ id: automationRuns.id, orgId: automationRuns.orgId, automationId: automationRuns.automationId, triggerId:… [sha256:d938fdb83ec17571c1c81e23ea68548b726eda12489fd5a0a0eff11cd10f660f]",
-      "receiver": "db",
-      "method": "select",
-      "target": "{ id: automationRuns.id, orgId: automationRuns.orgId, automationId: automationRuns.automationId, triggerId: automationRuns.triggerId, source: automationRuns.sou… [sha256:aa936cd5f6e88c3488d99a1be70fbab38fd7e616a8385d682c712ec96a01a21a]",
-      "certainty": "structural_candidate_requires_semantic_review"
-    },
-    {
-      "type": "database_call_candidate",
-      "family": "database_queries_and_writers",
-      "source": "server/src/services/automations.ts",
-      "line": 1807,
+      "line": 1722,
       "signature": "server/src/services/automations.ts|db-call|db|select|{ id: issues.id, status: issues.status, originKind: issues.originKind, originId: issues.originId, originRunId: issues.originRunId, }",
       "receiver": "db",
       "method": "select",
@@ -24290,7 +24279,7 @@
       "type": "database_call_candidate",
       "family": "database_queries_and_writers",
       "source": "server/src/services/automations.ts",
-      "line": 1741,
+      "line": 1656,
       "signature": "server/src/services/automations.ts|db-call|db|select|{ trigger: automationTriggers, automation: automations, }",
       "receiver": "db",
       "method": "select",
@@ -24323,7 +24312,7 @@
       "type": "database_call_candidate",
       "family": "database_queries_and_writers",
       "source": "server/src/services/automations.ts",
-      "line": 1776,
+      "line": 1691,
       "signature": "server/src/services/automations.ts|db-call|db|update|automationTriggers",
       "receiver": "db",
       "method": "update",
@@ -24565,7 +24554,7 @@
       "type": "database_write_candidate",
       "family": "database_queries_and_writers",
       "source": "server/src/services/automations.ts",
-      "line": 1776,
+      "line": 1691,
       "signature": "server/src/services/automations.ts|db-write-candidate|db|update|automationTriggers",
       "receiver": "db",
       "method": "update",
@@ -57284,13 +57273,13 @@
       "path": "server/src/services/automations.ts",
       "change_kind": "modified_node_compatibility",
       "node_role": "compatibility_adapter",
-      "base_sha256": "a9272507087a643d3578c36d339782639e9918aaa38e58f02b7048b60f937768",
-      "head_sha256": "9f4fa9e466ff4dc072b947e526d1ce26644d99b0b4ace5d6f56edc9aabee95fb",
-      "rust_authority": "native/crates/d1-persistence/src/automation_chat_terminal.rs",
-      "compatibility_boundary": "Settle the persisted assistant result in Rust and suppress duplicate generation on a dispatch replay.",
-      "retirement_criterion": "Remove the Node relay when Rust owns the direct Automation chat worker.",
-      "reviewer": "/root/desktop_ready_dec18",
-      "review_reference": "Independent Automation chat terminal review against 03b96b16f929fc0a7596baa6262739edb32dd240, source diff c15dad669086bb7d51458934071b415fd9c002dd2e8a89d9dae7f80884045a4f.",
+      "base_sha256": "9f4fa9e466ff4dc072b947e526d1ce26644d99b0b4ace5d6f56edc9aabee95fb",
+      "head_sha256": "06927de059698e86f7cac24054612d0a025c2b3ab20d685cb6717638a7b2f677",
+      "rust_authority": "native/crates/server-foundation/src/public_ingress/automation_reads.rs",
+      "compatibility_boundary": "Remove the unused Node run list and trigger lookup export. Both HTTP transports already read runs in Rust.",
+      "retirement_criterion": "Remove the remaining Node detail and list queries when organization exports use the Rust projection.",
+      "reviewer": "/root/reduce_stack_dec18",
+      "review_reference": "Independent deletion review against face12b2e238824dc2f4be3376555d339e4c3b7a, source diff 80c65c4f71ee1cdd628175498c2ec2c8e03c1cf65d4ce6cf9ae1831d0f69067f.",
       "review_status": "reviewed"
     },
     {
@@ -57639,42 +57628,7 @@
       "review_status": "reviewed"
     }
   ],
-  "reviewed_legacy_fence_changes": [
-    {
-      "id": "automation-run-dispatch-replay-receipt",
-      "path": "server/src/services/automations.ts",
-      "base_sha256": "a9272507087a643d3578c36d339782639e9918aaa38e58f02b7048b60f937768",
-      "head_sha256": "9f4fa9e466ff4dc072b947e526d1ce26644d99b0b4ace5d6f56edc9aabee95fb",
-      "change_kind": "existing_operation_mapping",
-      "semantic_operation": "automation.run.dispatch",
-      "base_surface": {
-        "type": "database_call_candidate",
-        "line": 1167,
-        "signature": "server/src/services/automations.ts|db-call|db|transaction|async (tx) => { const txDb = tx as unknown as Db; await tx.execute( sql`select id from ${automations} … [sha256:34a1798d1b0e7448b205920fee32c7e27b07d52d6f1dab2dc2b425e69e9a9058]"
-      },
-      "head_surface": {
-        "type": "database_call_candidate",
-        "line": 1166,
-        "signature": "server/src/services/automations.ts|db-call|db|transaction|async (tx) => { const txDb = tx as unknown as Db; await tx.execute( sql`select id from ${automations} … [sha256:afc6ab5b25904e0f9b705207bbe3c6c0cb7bc38ce717c83c1c12aa43215a87b9]"
-      },
-      "base_protected_surface": {
-        "type": "database_write_candidate",
-        "line": 1194,
-        "signature": "server/src/services/automations.ts|db-write-candidate|txDb|insert|automationRuns"
-      },
-      "head_protected_surface": {
-        "type": "database_write_candidate",
-        "line": 1193,
-        "signature": "server/src/services/automations.ts|db-write-candidate|txDb|insert|automationRuns"
-      },
-      "rust_authority": "native/crates/d1-persistence/src/automation_chat_terminal.rs",
-      "compatibility_boundary": "Tag the replay return while preserving the original dispatch INSERT.",
-      "retirement_criterion": "Remove the legacy transaction when Rust owns Automation dispatch.",
-      "reviewer": "/root/desktop_ready_dec18",
-      "review_reference": "Independent Automation chat terminal review against 03b96b16f929fc0a7596baa6262739edb32dd240, source diff c15dad669086bb7d51458934071b415fd9c002dd2e8a89d9dae7f80884045a4f.",
-      "review_status": "reviewed"
-    }
-  ],
+  "reviewed_legacy_fence_changes": [],
   "reviewed_transport_admissions": [
     {
       "mount_receiver": "router",
