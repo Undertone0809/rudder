@@ -31,7 +31,6 @@ const projectSvc = {
   create: vi.fn(),
   update: vi.fn(),
   createWorkspace: vi.fn(),
-  listWorkspaces: vi.fn(),
 };
 
 const issueSvc = {
@@ -201,7 +200,6 @@ describe("organization portability", () => {
     ]);
     projectSvc.list.mockResolvedValue([]);
     projectSvc.createWorkspace.mockResolvedValue(null);
-    projectSvc.listWorkspaces.mockResolvedValue([]);
     issueSvc.list.mockResolvedValue([]);
     issueSvc.getById.mockResolvedValue(null);
     issueSvc.getByIdentifier.mockResolvedValue(null);
