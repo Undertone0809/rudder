@@ -32,8 +32,7 @@ import type { NetworkWaitingRun } from "../bootstrap/types.js";
 import { conflict, forbidden, HttpError, notFound, unauthorized, unprocessable } from "../errors.js";
 import { logger } from "../middleware/logger.js";
 import { validate } from "../middleware/validate.js";
-import { createAutomationTriggerFromHost, requireAutomationTriggerCreation } from "../services/automation-write-bridge.js";
-import { assertTimeZone } from "../services/automations.scheduler.js";
+import { createAutomationFromHost } from "../services/automation-write-bridge.js";
 import { chatAgentRunService } from "../services/chat-agent-runs.js";
 import { buildChatNativeSteerFeedback } from "../services/chat-assistant.annotations.js";
 import {
@@ -64,11 +63,9 @@ import {
   chatTitleGenerationService,
 } from "../services/chat-title-generation.js";
 import { chatWorkManifestService } from "../services/chat-work-manifest.js";
-import { validateCron } from "../services/cron.js";
 import {
   accessService,
   agentService,
-  automationService,
   chatService,
   goalService,
   heartbeatService,
@@ -136,7 +133,6 @@ export function chatRoutes(
   const issuesSvc = issueService(db, storage);
   const projectsSvc = projectService(db);
   const agentsSvc = agentService(db);
-  const automationsSvc = automationService(db);
   const goalsSvc = goalService(db);
   const access = accessService(db);
   const assistantSvc = chatAssistantService(db, storage, {
@@ -779,39 +775,30 @@ export function chatRoutes(
       if (!replyingAgentId) {
         throw new Error("automation_create requires a selected chat agent");
       }
-      assertTimeZone(automationCreate.schedule.timezone);
-      const scheduleError = validateCron(automationCreate.schedule.cronExpression);
-      if (scheduleError) throw unprocessable(scheduleError);
       const scheduleTrigger = {
         kind: "schedule" as const,
         enabled: automationCreate.schedule.enabled,
         cronExpression: automationCreate.schedule.cronExpression,
         timezone: automationCreate.schedule.timezone,
       };
-      await requireAutomationTriggerCreation(rustFoundationBridge);
-      const assigneeAgentId = replyingAgentId;
-      const automation = await automationsSvc.create(conversation.orgId, {
-        projectId: automationCreate.projectId ?? null,
-        goalId: automationCreate.goalId ?? null,
-        parentIssueId: automationCreate.parentIssueId ?? null,
-        title: automationCreate.title,
-        description: automationCreate.instructions ?? null,
-        assigneeAgentId,
-        priority: automationCreate.priority,
-        status: automationCreate.status,
-        concurrencyPolicy: automationCreate.concurrencyPolicy,
-        catchUpPolicy: automationCreate.catchUpPolicy,
-        outputMode: automationCreate.outputMode,
-        chatConversationId: null,
-        notifyOnIssueCreated: false,
-      }, {
-        agentId: replyingAgentId,
-        userId: actor.actorType === "user" ? actor.actorId : null,
-      });
-      const triggerResult = await createAutomationTriggerFromHost(rustFoundationBridge, {
+      const { automation, triggers } = await createAutomationFromHost(rustFoundationBridge, {
         organizationId: conversation.orgId,
-        automationId: automation.id,
-        trigger: scheduleTrigger,
+        definition: {
+          projectId: automationCreate.projectId ?? null,
+          goalId: automationCreate.goalId ?? null,
+          parentIssueId: automationCreate.parentIssueId ?? null,
+          title: automationCreate.title,
+          description: automationCreate.instructions ?? null,
+          assigneeAgentId: replyingAgentId,
+          priority: automationCreate.priority,
+          status: automationCreate.status,
+          concurrencyPolicy: automationCreate.concurrencyPolicy,
+          catchUpPolicy: automationCreate.catchUpPolicy,
+          outputMode: automationCreate.outputMode,
+          chatConversationId: null,
+          notifyOnIssueCreated: false,
+        },
+        triggers: [scheduleTrigger],
         origin: {
           kind: "chat",
           agentId: replyingAgentId,
@@ -820,6 +807,7 @@ export function chatRoutes(
           conversationId: conversation.id,
         },
       });
+      const trigger = triggers[0]!;
 
       const assistantMessage = await saveAssistantMessage({
         kind: "message",
@@ -828,7 +816,7 @@ export function chatRoutes(
           ...(assistantReply.structuredPayload ?? {}),
           automationCreated: {
             automationId: automation.id,
-            triggerId: triggerResult.trigger.id,
+            triggerId: trigger.id,
           },
         },
       });
@@ -843,47 +831,29 @@ export function chatRoutes(
           eventType: "automation_created",
           automationId: automation.id,
           automationTitle: automation.title,
-          triggerId: triggerResult.trigger.id,
-          triggerKind: triggerResult.trigger.kind,
-          cronExpression: triggerResult.trigger.cronExpression,
-          timezone: triggerResult.trigger.timezone,
+          triggerId: trigger.id,
+          triggerKind: trigger.kind,
+          cronExpression: trigger.cronExpression,
+          timezone: trigger.timezone,
         },
         chatTurnId,
         turnVariant,
       });
       createdMessages.push(systemMessage as ChatMessage);
 
-      await Promise.all([
-        logActivity(db, {
-          orgId: conversation.orgId,
-          actorType: "agent",
-          actorId: replyingAgentId,
-          agentId: replyingAgentId,
-          runId: actor.runId,
-          action: "automation.created",
-          entityType: "automation",
-          entityId: automation.id,
-          details: {
-            title: automation.title,
-            assigneeAgentId: automation.assigneeAgentId,
-            source: "chat_automation_create",
-            chatConversationId: conversation.id,
-          },
-        }),
-        logActivity(db, {
-          orgId: conversation.orgId,
-          actorType: "system",
-          actorId: "chat-assistant",
-          action: "chat.automation_created",
-          entityType: "chat",
-          entityId: conversation.id,
-          details: {
-            automationId: automation.id,
-            triggerId: triggerResult.trigger.id,
-            source: "automation_create",
-          },
-        }),
-      ]);
+      await logActivity(db, {
+        orgId: conversation.orgId,
+        actorType: "system",
+        actorId: "chat-assistant",
+        action: "chat.automation_created",
+        entityType: "chat",
+        entityId: conversation.id,
+        details: {
+          automationId: automation.id,
+          triggerId: trigger.id,
+          source: "automation_create",
+        },
+      });
 
       return createdMessages;
     }
