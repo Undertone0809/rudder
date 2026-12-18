@@ -1571,6 +1571,39 @@ test("inventory recognizes Express and direct identity routes without mistaking 
   assert.equal(identity.unknown.some((entry) => entry.type === "dynamic_identity_http_route_path"), false);
 });
 
+test("regex literals keep quotes, escaped slashes, character classes and flags inside one token", () => {
+  const source = String.raw`
+    const router = Router();
+    const filename = input.replace(/["\r\n]/g, "");
+    const separator = /[\/\]"']+/giu;
+    function pattern() { return /router.get("text", handler)/; }
+    router.get("/first", handler);
+    router.post("/second", validate(/^a\/b[/'"]*$/i), handler);
+    db.select(records);
+  `;
+  const { surfaces, unknown } = scanSource("server/src/routes/example.ts", source);
+  assert.deepEqual(surfaces.filter((surface) => surface.type === "http_route").map((surface) => surface.path), ["/first", "/second"]);
+  assert.equal(surfaces.filter((surface) => surface.type === "database_call_candidate").length, 1);
+  assert.deepEqual(unknown, []);
+});
+
+test("division and comments leave subsequent calls visible", () => {
+  const source = `
+    const router = Router();
+    const fraction = (count + 1) / router.get("/first", handler).length / 2;
+    const fallback = limits.return / router.get("/second", handler).length / 2;
+    const remaining = index++ / router.get("/third", handler).length / 2;
+    const instantiation = estimate<number> / router.get("/fourth", handler).length / 2;
+    const nonNull = estimate! / router.get("/fifth", handler).length / 2;
+    // router.get("/line-comment", handler);
+    /* router.get("/block-comment", handler); */
+    router.get("/sixth", handler);
+  `;
+  const { surfaces } = scanSource("server/src/routes/example.ts", source);
+  assert.deepEqual(surfaces.filter((surface) => surface.type === "http_route").map((surface) => surface.path),
+    ["/first", "/second", "/third", "/fourth", "/fifth", "/sixth"]);
+});
+
 test("long candidate expressions remain distinguishable without bloating the inventory", () => {
   const query = `UPDATE records SET payload = '${"x".repeat(600)}'`;
   const result = scanSource("server/src/services/large-query.ts", `db.execute(${JSON.stringify(query)});`);
