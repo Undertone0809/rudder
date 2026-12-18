@@ -191,6 +191,9 @@ impl LiveEventPublisher {
             publisher: Arc::downgrade(&self.inner),
         })
     }
+    pub(crate) fn shutdown_receiver(&self) -> watch::Receiver<bool> {
+        self.shutdown.subscribe()
+    }
     /// Listener shutdown closes native sockets and drops their subscriptions.
     pub fn close(&self) {
         let mut state = lock(&self.inner);

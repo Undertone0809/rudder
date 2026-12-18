@@ -25,7 +25,15 @@ it.each(["off", "required"] as const)("creates Automation definitions and atomic
       secrets: await db.select().from(organizationSecrets).orderBy(organizationSecrets.id),
       versions: await db.select().from(organizationSecretVersions).orderBy(organizationSecretVersions.id),
       audit: await db.select().from(activityLog).orderBy(activityLog.id),
-      outbox: await db.select().from(organizationMutationOutbox).orderBy(organizationMutationOutbox.id),
+      // Delivery may advance while we compare the receipts committed by the request.
+      outbox: await db.select({
+        id: organizationMutationOutbox.id,
+        orgId: organizationMutationOutbox.orgId,
+        activityId: organizationMutationOutbox.activityId,
+        eventType: organizationMutationOutbox.eventType,
+        payload: organizationMutationOutbox.payload,
+        createdAt: organizationMutationOutbox.createdAt,
+      }).from(organizationMutationOutbox).orderBy(organizationMutationOutbox.id),
     });
     const before = await rows();
     expect((await create(boardToken, { title: "Denied", assigneeAgentId: agentId })).status).toBe(403);
