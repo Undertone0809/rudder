@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import test from "node:test";
-import { TARGETS, disablePublishing, summarizeJobs, validateArtifacts, validatePlan, validateProducers, validateRun, validateSource, verifyCopiedBytes } from "./desktop-foundation-reuse-acceptance.mjs";
+import { TARGETS, artifactPin, artifactProducers, disablePublishing, summarizeJobs, terminalProducer, validateArtifacts, validatePlan, validateProducers, validateRun, validateSource, verifyCopiedBytes } from "./desktop-foundation-reuse-acceptance.mjs";
 
 const sha = (c) => c.repeat(40);
 const context = { repository: "Undertone0809/rudder", headRepository: "Undertone0809/rudder", pr: 123, headSha: sha("a"), sourceSha: sha("b"), treeSha: sha("c"), baseSha: sha("d"), attempt: 1 };
@@ -12,8 +12,8 @@ function fixture() {
   const run = { id: 1234, run_attempt: 1, workflow_id: 7, path: workflow.path, name: "Test", repository: { id: 1, full_name: context.repository }, head_repository: { id: 1, full_name: context.repository }, event: "pull_request", head_sha: context.headSha, head_branch: "codex/foundation-reuse", pull_requests: [{ number: 123, head: { sha: context.headSha }, base: { sha: context.baseSha } }], status: "completed", conclusion: "success" };
   const body = { profile: "pr_affected", qualification: "full", event: "pull_request", sourceSha: context.sourceSha, sourceTreeSha: context.treeSha, comparisonSha: context.baseSha, requiredFamilies: ["architecture", "docs", "verify", "native", "desktop"], fullQualification: true };
   const plan = { ...body, planDigest: createHash("sha256").update(JSON.stringify(body)).digest("hex") };
-  const artifacts = [`ci-impact-plan-${run.id}`, ...TARGETS.map((target) => `server-foundation-${target}`)].map((name, index) => ({ id: index + 1, name, expired: false, expires_at: new Date(Date.now() + 7 * 24 * 60 * 60_000).toISOString(), size_in_bytes: 1000, digest: `sha256:${"a".repeat(64)}`, workflow_run: { id: run.id, repository_id: 1, head_repository_id: 1, head_sha: run.head_sha, head_branch: run.head_branch } }));
-  const jobs = ["Plan qualification profile", "Qualification summary", ...TARGETS.map((target) => `Server foundation artifact ${target} (${["aarch64-unknown-linux-gnu", "aarch64-pc-windows-msvc"].includes(target) ? "cross-compile" : "native-build"})`)].map((name) => ({ name, run_id: run.id, run_attempt: 1, status: "completed", conclusion: "success" }));
+  const artifacts = [`ci-impact-plan-${run.id}`, ...TARGETS.map((target) => `server-foundation-${target}`)].map((name, index) => ({ id: index + 1, name, expired: false, created_at: "2026-11-10T10:10:00Z", expires_at: new Date(Date.now() + 7 * 24 * 60 * 60_000).toISOString(), size_in_bytes: 1000, digest: `sha256:${"a".repeat(64)}`, workflow_run: { id: run.id, repository_id: 1, head_repository_id: 1, head_sha: run.head_sha, head_branch: run.head_branch } }));
+  const jobs = ["Plan qualification profile", "Qualification summary", ...TARGETS.map((target) => `Server foundation artifact ${target} (${["aarch64-unknown-linux-gnu", "aarch64-pc-windows-msvc"].includes(target) ? "cross-compile" : "native-build"})`)].map((name) => ({ name, run_id: run.id, run_attempt: 1, status: "completed", conclusion: "success", started_at: "2026-11-10T10:00:00Z", completed_at: "2026-11-10T10:10:00Z" }));
   return { run, plan, artifacts, jobs };
 }
 function redigest(plan) {
@@ -26,7 +26,7 @@ test("accepts exact PR head metadata bound to the actual synthetic merge/tree pl
   validateRun(run, workflow, context);
   validatePlan(plan, context);
   validateProducers(jobs, run);
-  assert.equal(validateArtifacts(artifacts, run, context).length, 7);
+  assert.equal(validateArtifacts(artifacts, run, artifactProducers(jobs, run)).length, 7);
 });
 for (const field of ["sourceSha", "sourceTreeSha", "comparisonSha"]) {
   test(`rejects a recomputed but wrong ${field} impact plan`, () => {
@@ -54,15 +54,54 @@ test("rejects fork, malformed SHA, invalid attempt and invalid PR context", () =
   validateRun({ ...run, run_attempt: 2 }, workflow, { ...context, attempt: 2 });
 });
 test("requires every one of the six target artifacts", () => {
-  const { run, artifacts } = fixture();
-  for (let i = 1; i < artifacts.length; i += 1) assert.throws(() => validateArtifacts(artifacts.filter((_, index) => index !== i), run, context));
+  const { run, artifacts, jobs } = fixture();
+  const producers = artifactProducers(jobs, run);
+  for (let i = 1; i < artifacts.length; i += 1) assert.throws(() => validateArtifacts(artifacts.filter((_, index) => index !== i), run, producers));
 });
 test("rejects duplicate, expired, near-expiry, wrong-run and malformed artifacts", () => {
-  const { run, artifacts } = fixture();
-  assert.throws(() => validateArtifacts([...artifacts, artifacts[1]], run, context));
+  const { run, artifacts, jobs } = fixture();
+  const producers = artifactProducers(jobs, run);
+  assert.throws(() => validateArtifacts([...artifacts, artifacts[1]], run, producers));
   for (const patch of [{ expired: true }, { expires_at: new Date(Date.now() + 60_000).toISOString() }, { expires_at: "unknown" }, { id: -1 }, { size_in_bytes: 0 }, { size_in_bytes: 300 * 1024 * 1024 }, { digest: null }, { workflow_run: { ...artifacts[1].workflow_run, id: 999 } }, { workflow_run: { ...artifacts[1].workflow_run, head_repository_id: 2 } }, { workflow_run: { ...artifacts[1].workflow_run, head_sha: sha("e") } }]) {
-    assert.throws(() => validateArtifacts(artifacts.map((artifact, i) => i === 1 ? { ...artifact, ...patch } : artifact), run, context));
+    assert.throws(() => validateArtifacts(artifacts.map((artifact, i) => i === 1 ? { ...artifact, ...patch } : artifact), run, producers));
   }
+});
+test("package inputs become ready before full Test success once their own jobs finish", () => {
+  const { run, jobs, artifacts } = fixture();
+  const pending = { ...run, status: "in_progress", conclusion: null };
+  const earlyJobs = jobs.filter((job) => job.name !== "Qualification summary");
+  assert.equal(validateArtifacts(artifacts, pending, artifactProducers(earlyJobs, pending)).length, 7);
+  const incomplete = earlyJobs.map((job, index) => index === 1 ? { ...job, status: "in_progress", conclusion: null } : job);
+  assert.equal(artifactProducers(incomplete, pending), null);
+  assert.throws(() => validateProducers(earlyJobs, pending), /Test is not terminal/);
+  assert.throws(() => validateProducers(earlyJobs, run), /Missing completed Qualification summary/);
+  validateProducers(jobs, run);
+});
+test("discovery waits for delayed uploads and final Test job metadata within the frozen deadline", () => {
+  const { run, artifacts, jobs } = fixture();
+  const producers = artifactProducers(jobs, run);
+  assert.equal(validateArtifacts(artifacts.slice(0, -1), run, producers, { discovery: true }), null);
+  assert.throws(() => validateArtifacts([artifacts[0], artifacts[0]], run, producers, { discovery: true }), /Expected exactly one artifact/);
+  assert.equal(validateArtifacts(artifacts, run, producers, { discovery: true }).length, 7);
+  const deadline = Date.parse("2026-11-10T10:10:00Z");
+  assert.equal(terminalProducer(jobs.filter((job) => job.name !== "Qualification summary"), run, deadline), undefined);
+  assert.equal(terminalProducer(jobs, run, deadline).summary.name, "Qualification summary");
+  assert.throws(() => terminalProducer(jobs, run, deadline - 1), /finished after the 65-minute readiness bound/);
+});
+test("reruns cannot use a previous attempt's artifacts or change the pinned input set", () => {
+  const { run, jobs, artifacts } = fixture();
+  const rerun = { ...run, run_attempt: 2 };
+  assert.throws(() => artifactProducers(jobs, rerun));
+  const rerunJobs = jobs.map((job) => ({ ...job, run_attempt: 2, started_at: "2026-11-10T10:20:00Z", completed_at: "2026-11-10T10:30:00Z" }));
+  assert.throws(() => validateArtifacts(artifacts, rerun, artifactProducers(rerunJobs, rerun)), /not created during producer attempt 2/);
+  const validated = validateArtifacts(artifacts, run, artifactProducers(jobs, run));
+  const deadline = Date.now();
+  const pin = artifactPin(run, validated, deadline);
+  for (const replacement of [{ id: 88 }, { digest: `sha256:${"b".repeat(64)}` }]) {
+    const changed = [{ ...validated[0], ...replacement }, ...validated.slice(1)];
+    assert.notDeepEqual(artifactPin(run, changed, deadline), pin);
+  }
+  assert.notDeepEqual(artifactPin(rerun, validated, deadline), pin);
 });
 test("requires successful actual aggregate and every artifact producer", () => {
   const { run, jobs } = fixture();
@@ -114,6 +153,11 @@ test("workflow preserves the actual macOS Intel 25-minute ceiling and isolates r
   assert.doesNotMatch(jobSection("package"), /acceptance\.mjs wait|sleep /);
   assert.match(jobSection("terminal"), /needs: \[readiness, package\]/);
   assert.match(jobSection("terminal"), /if: always\(\)/);
+  for (const phase of ["package", "terminal"]) {
+    assert.match(jobSection(phase), /FOUNDATION_PIN: \$\{\{ needs\.readiness\.outputs\.pin \}\}/);
+  }
+  assert.match(jobSection("terminal"), /READINESS_RESULT: \$\{\{ needs\.readiness\.result \}\}/);
+  assert.match(jobSection("terminal"), /PACKAGE_RESULT: \$\{\{ needs\.package\.result \}\}/);
 });
 
 test("archive and release repairs trigger the same targeted Cargo-cache acceptance path", () => {
