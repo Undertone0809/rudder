@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { chmod, link, mkdir, mkdtemp, open, readFile, readdir, rm, symlink, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -6,10 +7,8 @@ import {
   WORKSPACE_BACKUP_V2_MANIFEST_PATH,
   WORKSPACE_BACKUP_V2_MAX_FILE_BYTES,
   WORKSPACE_BACKUP_V2_MAX_TOTAL_BYTES,
-  createWorkspaceBackupV2,
   createWorkspaceBackupV2File,
   createWorkspaceBackupV2Native,
-  inspectWorkspaceBackupV2,
   inspectWorkspaceBackupV2File,
   inspectWorkspaceBackupV2FileNative,
   readWorkspaceBackupV2File,
@@ -19,12 +18,14 @@ import {
 } from "./workspace-backup-v2.js";
 
 async function fixture() {
-  const root = await mkdtemp(path.join(os.tmpdir(), "rudder-workspace-v2-"));
-  return { root, dispose: () => rm(root, { recursive: true, force: true }) };
+  const artifacts = await mkdtemp(path.join(os.tmpdir(), "rudder-workspace-v2-"));
+  const root = path.join(artifacts, "workspace");
+  await mkdir(root);
+  return { root, artifacts, dispose: () => rm(artifacts, { recursive: true, force: true }) };
 }
 
-async function fakeNative(root: string, behavior: string) {
-  const script = path.join(root, "fake-native.mjs");
+async function fakeNative(directory: string, behavior: string) {
+  const script = path.join(directory, "fake-native.mjs");
   await writeFile(script, `#!/usr/bin/env node
 import fs from "node:fs";
 import crypto from "node:crypto";
@@ -124,13 +125,12 @@ describe("workspace backup v2 comparator", () => {
     const previousTimeout = process.env.RUDDER_NATIVE_ARCHIVE_TIMEOUT_MS;
     try {
       await writeFile(path.join(f.root, "file.txt"), "content");
-      const comparator = await createWorkspaceBackupV2({ rootPath: f.root, orgId: "org", instanceId: "instance" });
-      const comparatorPath = path.join(f.root, "comparator.zip");
-      await writeFile(comparatorPath, comparator.archive);
-      process.env.RUDDER_NATIVE_ARCHIVE_PATH = await fakeNative(f.root, behavior);
+      const comparatorPath = path.join(f.artifacts, "comparator.zip");
+      await createWorkspaceBackupV2File({ rootPath: f.root, orgId: "org", instanceId: "instance", artifactPath: comparatorPath });
+      process.env.RUDDER_NATIVE_ARCHIVE_PATH = await fakeNative(f.artifacts, behavior);
       process.env.RUDDER_TEST_NATIVE_ARCHIVE = comparatorPath;
       process.env.RUDDER_NATIVE_ARCHIVE_TIMEOUT_MS = behavior === "timeout" ? "25" : "2000";
-      const output = path.join(f.root, "native-output.zip");
+      const output = path.join(f.artifacts, "native-output.zip");
       let caught: unknown;
       try {
         await createWorkspaceBackupV2Native({ rootPath: f.root, orgId: "org", instanceId: "instance", artifactPath: output });
@@ -138,7 +138,7 @@ describe("workspace backup v2 comparator", () => {
       expect(workspaceBackupV2NativeDiagnostic(caught)).toMatchObject({ category, code, fallbackAllowed: true });
       expect(workspaceBackupV2NativeDiagnostic(caught).detail.length).toBeLessThanOrEqual(180);
       await expect(readFile(output)).rejects.toThrow();
-      expect((await readdir(f.root)).filter((entry) => entry.startsWith(".rudder-native-archive-"))).toEqual([]);
+      expect((await readdir(f.artifacts)).filter((entry) => entry.startsWith(".rudder-native-archive-"))).toEqual([]);
     } finally {
       if (previousPath === undefined) delete process.env.RUDDER_NATIVE_ARCHIVE_PATH; else process.env.RUDDER_NATIVE_ARCHIVE_PATH = previousPath;
       if (previousArchive === undefined) delete process.env.RUDDER_TEST_NATIVE_ARCHIVE; else process.env.RUDDER_TEST_NATIVE_ARCHIVE = previousArchive;
@@ -153,12 +153,11 @@ describe("workspace backup v2 comparator", () => {
     const previousArchive = process.env.RUDDER_TEST_NATIVE_ARCHIVE;
     try {
       await writeFile(path.join(f.root, "file.txt"), "content");
-      const comparator = await createWorkspaceBackupV2({ rootPath: f.root, orgId: "org", instanceId: "instance" });
-      const comparatorPath = path.join(f.root, "comparator.zip");
-      await writeFile(comparatorPath, comparator.archive);
-      process.env.RUDDER_NATIVE_ARCHIVE_PATH = await fakeNative(f.root, "success");
+      const comparatorPath = path.join(f.artifacts, "comparator.zip");
+      await createWorkspaceBackupV2File({ rootPath: f.root, orgId: "org", instanceId: "instance", artifactPath: comparatorPath });
+      process.env.RUDDER_NATIVE_ARCHIVE_PATH = await fakeNative(f.artifacts, "success");
       process.env.RUDDER_TEST_NATIVE_ARCHIVE = comparatorPath;
-      const output = path.join(f.root, "native-output.zip");
+      const output = path.join(f.artifacts, "native-output.zip");
       await writeFile(output, "keep");
       await expect(createWorkspaceBackupV2Native({ rootPath: f.root, orgId: "org", instanceId: "instance", artifactPath: output }))
         .rejects.toMatchObject({ diagnostic: { category: "publication", code: "final_exists", fallbackAllowed: false } });
@@ -177,16 +176,15 @@ describe("workspace backup v2 comparator", () => {
       const previousArchive = process.env.RUDDER_TEST_NATIVE_ARCHIVE;
       try {
         await writeFile(path.join(f.root, "file.txt"), "content");
-        const output = path.join(f.root, `${mode}.zip`);
+        const output = path.join(f.artifacts, `${mode}.zip`);
         const beforePublish = async () => { await writeFile(output, "raced-final", { flag: "wx" }); };
         if (mode === "node") {
           await expect(createWorkspaceBackupV2File({ rootPath: f.root, orgId: "org", instanceId: "instance", artifactPath: output, beforePublish }))
             .rejects.toMatchObject({ diagnostic: { category: "publication", code: "final_exists" } });
         } else {
-          const comparator = await createWorkspaceBackupV2({ rootPath: f.root, orgId: "org", instanceId: "instance" });
-          const comparatorPath = path.join(f.root, "comparator.zip");
-          await writeFile(comparatorPath, comparator.archive);
-          process.env.RUDDER_NATIVE_ARCHIVE_PATH = await fakeNative(f.root, "success");
+          const comparatorPath = path.join(f.artifacts, "comparator.zip");
+          await createWorkspaceBackupV2File({ rootPath: f.root, orgId: "org", instanceId: "instance", artifactPath: comparatorPath });
+          process.env.RUDDER_NATIVE_ARCHIVE_PATH = await fakeNative(f.artifacts, "success");
           process.env.RUDDER_TEST_NATIVE_ARCHIVE = comparatorPath;
           await expect(createWorkspaceBackupV2Native({ rootPath: f.root, orgId: "org", instanceId: "instance", artifactPath: output, beforePublish }))
             .rejects.toMatchObject({ diagnostic: { category: "publication", code: "final_exists" } });
@@ -204,27 +202,28 @@ describe("workspace backup v2 comparator", () => {
     const f = await fixture();
     const previousPath = process.env.RUDDER_NATIVE_ARCHIVE_PATH;
     const previousArchive = process.env.RUDDER_TEST_NATIVE_ARCHIVE;
+    const injectedFailure = failure === "unlink" ? "injected unlink failure" : "injected rollback sync failure";
     try {
       await writeFile(path.join(f.root, "file.txt"), "content");
-      const invalidArchive = path.join(f.root, "invalid.zip");
+      const invalidArchive = path.join(f.artifacts, "invalid.zip");
       await writeFile(invalidArchive, "not-a-zip");
-      process.env.RUDDER_NATIVE_ARCHIVE_PATH = await fakeNative(f.root, "success");
+      process.env.RUDDER_NATIVE_ARCHIVE_PATH = await fakeNative(f.artifacts, "success");
       process.env.RUDDER_TEST_NATIVE_ARCHIVE = invalidArchive;
-      const output = path.join(f.root, "published-invalid.zip");
+      const output = path.join(f.artifacts, "published-invalid.zip");
       const publicationOps = {
         link: async (source: string, destination: string) => { await link(source, destination); },
         rm: async (filePath: string) => {
-          if (failure === "unlink" && filePath === output) throw new Error("injected unlink failure");
+          if (failure === "unlink" && filePath === output) throw new Error(injectedFailure);
           await rm(filePath);
         },
         syncParent: async (filePath: string) => {
-          if (failure === "sync" && filePath === output && !await readFile(output).then(() => true).catch(() => false)) throw new Error("injected rollback sync failure");
+          if (failure === "sync" && filePath === output && !await readFile(output).then(() => true).catch(() => false)) throw new Error(injectedFailure);
           const handle = await open(path.dirname(filePath), "r");
           try { await handle.sync(); } finally { await handle.close(); }
         },
       };
       await expect(createWorkspaceBackupV2Native({ rootPath: f.root, orgId: "org", instanceId: "instance", artifactPath: output, publicationOps }))
-        .rejects.toMatchObject({ diagnostic: { category: "publication", code: "publication_recovery_required", fallbackAllowed: false } });
+        .rejects.toMatchObject({ diagnostic: { category: "publication", code: "publication_recovery_required", detail: expect.stringContaining(injectedFailure), fallbackAllowed: false } });
     } finally {
       if (previousPath === undefined) delete process.env.RUDDER_NATIVE_ARCHIVE_PATH; else process.env.RUDDER_NATIVE_ARCHIVE_PATH = previousPath;
       if (previousArchive === undefined) delete process.env.RUDDER_TEST_NATIVE_ARCHIVE; else process.env.RUDDER_TEST_NATIVE_ARCHIVE = previousArchive;
@@ -238,16 +237,17 @@ describe("workspace backup v2 comparator", () => {
       await mkdir(path.join(f.root, "nested"));
       await writeFile(path.join(f.root, "nested", "one.txt"), "one\n");
       await writeFile(path.join(f.root, "nested", "two.txt"), "two\n");
-      const artifactPath = path.join(f.root, "backup.zip");
+      const artifactPath = path.join(f.artifacts, "backup.zip");
       const artifact = await createWorkspaceBackupV2File({ rootPath: f.root, orgId: "org", instanceId: "instance", artifactPath, createdAt: new Date("2026-01-01T00:00:00.000Z") });
       expect(artifact).not.toHaveProperty("archive");
       expect(artifact.artifactPath).toBe(artifactPath);
-      expect(artifact.compressedSize).toBe((await readFile(artifactPath)).byteLength);
-      expect(artifact.archiveSha256).toMatch(/^[a-f0-9]{64}$/);
+      const archive = await readFile(artifactPath);
+      expect(artifact.compressedSize).toBe(archive.byteLength);
+      expect(artifact.archiveSha256).toBe(createHash("sha256").update(archive).digest("hex"));
       const inspected = await inspectWorkspaceBackupV2File(artifactPath);
       expect(inspected.manifest).toEqual(artifact.manifest);
       await expect(readWorkspaceBackupV2File(artifactPath, inspected, "nested/two.txt")).resolves.toEqual(Buffer.from("two\n"));
-      const tempArtifacts = (await readdir(f.root)).filter((entry) => entry.includes(".tmp"));
+      const tempArtifacts = (await readdir(f.artifacts)).filter((entry) => entry.includes(".tmp"));
       expect(tempArtifacts).toEqual([]);
     } finally { await f.dispose(); }
   });
@@ -258,13 +258,14 @@ describe("workspace backup v2 comparator", () => {
     const previousManifest = process.env.RUDDER_TEST_NATIVE_MANIFEST;
     try {
       await writeFile(path.join(f.root, "file.txt"), "content");
-      const comparator = await createWorkspaceBackupV2({ rootPath: f.root, orgId: "org", instanceId: "instance" });
-      const archivePath = path.join(f.root, "unlisted.zip");
-      await writeFile(archivePath, appendUnlistedByteEntry(comparator.archive));
-      process.env.RUDDER_NATIVE_ARCHIVE_PATH = await fakeNative(f.root, "inspect-unlisted");
+      const comparatorPath = path.join(f.artifacts, "comparator.zip");
+      const comparator = await createWorkspaceBackupV2File({ rootPath: f.root, orgId: "org", instanceId: "instance", artifactPath: comparatorPath });
+      const archivePath = path.join(f.artifacts, "unlisted.zip");
+      await writeFile(archivePath, appendUnlistedByteEntry(await readFile(comparatorPath)));
+      process.env.RUDDER_NATIVE_ARCHIVE_PATH = await fakeNative(f.artifacts, "inspect-unlisted");
       process.env.RUDDER_TEST_NATIVE_MANIFEST = Buffer.from(JSON.stringify(comparator.manifest)).toString("base64");
       await expect(inspectWorkspaceBackupV2FileNative(archivePath)).rejects.toMatchObject({
-        diagnostic: { category: "integrity", code: "archive_manifest_entry_mismatch" },
+        diagnostic: { category: "integrity", code: "archive_manifest_entry_mismatch", detail: "unlisted v2 backup archive entry: overflow.bin" },
       });
     } finally {
       if (previousPath === undefined) delete process.env.RUDDER_NATIVE_ARCHIVE_PATH; else process.env.RUDDER_NATIVE_ARCHIVE_PATH = previousPath;
@@ -280,7 +281,7 @@ describe("workspace backup v2 comparator", () => {
       for (let index = 0; index < 20; index += 1) {
         await writeFile(path.join(f.root, `payload-${String(index).padStart(2, "0")}.bin`), payload);
       }
-      const artifactPath = path.join(f.root, "backup-100m.zip");
+      const artifactPath = path.join(f.artifacts, "backup-100m.zip");
       const artifact = await createWorkspaceBackupV2File({
         rootPath: f.root,
         orgId: "org",
@@ -291,7 +292,7 @@ describe("workspace backup v2 comparator", () => {
       expect(artifact.byteSize).toBe(100 * 1024 * 1024);
       const inspected = await inspectWorkspaceBackupV2File(artifactPath);
       expect(inspected.manifest.entries.filter((entry) => entry.kind === "file")).toHaveLength(20);
-      const overflowPath = path.join(f.root, "backup-100m-plus-one.zip");
+      const overflowPath = path.join(f.artifacts, "backup-100m-plus-one.zip");
       await writeFile(overflowPath, appendUnlistedByteEntry(await readFile(artifactPath)));
       await expect(inspectWorkspaceBackupV2File(overflowPath)).rejects.toThrow("total uncompressed byte limit");
     } finally { await f.dispose(); }
@@ -302,13 +303,14 @@ describe("workspace backup v2 comparator", () => {
     try {
       await mkdir(path.join(f.root, "nested"));
       await writeFile(path.join(f.root, "nested", "你好.txt"), Buffer.from([0, 1, 2, 255]));
-      const artifact = await createWorkspaceBackupV2({ rootPath: f.root, orgId: "org-1", instanceId: "instance-1", createdAt: new Date("2026-01-01T00:00:00.000Z") });
-      const inspected = inspectWorkspaceBackupV2(artifact.archive);
+      const artifactPath = path.join(f.artifacts, "unicode.zip");
+      await createWorkspaceBackupV2File({ rootPath: f.root, orgId: "org-1", instanceId: "instance-1", artifactPath, createdAt: new Date("2026-01-01T00:00:00.000Z") });
+      const inspected = await inspectWorkspaceBackupV2File(artifactPath);
       expect(inspected.manifest.identity.orgId).toBe("org-1");
       expect(inspected.manifest.entries.map((entry) => entry.path)).toEqual(["nested", "nested/你好.txt"]);
-      expect(inspected.files.get("nested/你好.txt")).toEqual(Buffer.from([0, 1, 2, 255]));
+      await expect(readWorkspaceBackupV2File(artifactPath, inspected, "nested/你好.txt")).resolves.toEqual(Buffer.from([0, 1, 2, 255]));
       expect(inspected.manifest).not.toHaveProperty("dataBase64");
-      expect(artifact.archive.includes(Buffer.from(WORKSPACE_BACKUP_V2_MANIFEST_PATH))).toBe(true);
+      expect(inspected.manifestEntry.archivePath).toBe(WORKSPACE_BACKUP_V2_MANIFEST_PATH);
     } finally { await f.dispose(); }
   });
 
@@ -351,14 +353,26 @@ describe("workspace backup v2 comparator", () => {
     const f = await fixture();
     try {
       await writeFile(path.join(f.root, "file.txt"), "content");
-      const archive = await createWorkspaceBackupV2({ rootPath: f.root, orgId: "org", instanceId: "instance" });
-      expect(() => inspectWorkspaceBackupV2(archive.archive.subarray(0, archive.archive.length - 8))).toThrow();
-      const tampered = Buffer.from(archive.archive);
-      const marker = Buffer.from("content");
-      const index = tampered.indexOf(marker);
-      expect(index).toBeGreaterThan(0);
-      tampered[index] ^= 1;
-      expect(() => inspectWorkspaceBackupV2(tampered)).toThrow(/checksum|invalid|corrupt/i);
+      const artifactPath = path.join(f.artifacts, "backup.zip");
+      await createWorkspaceBackupV2File({ rootPath: f.root, orgId: "org", instanceId: "instance", artifactPath });
+      const archive = await readFile(artifactPath);
+      const truncatedPath = path.join(f.artifacts, "truncated.zip");
+      await writeFile(truncatedPath, archive.subarray(0, -8));
+      await expect(inspectWorkspaceBackupV2File(truncatedPath)).rejects.toThrow("ZIP end record is missing");
+
+      const inspected = await inspectWorkspaceBackupV2File(artifactPath);
+      const corruptManifestPath = path.join(f.artifacts, "corrupt-manifest.zip");
+      const corruptManifest = Buffer.from(archive);
+      corruptManifest[inspected.manifestEntry.dataOffset] ^= 1;
+      await writeFile(corruptManifestPath, corruptManifest);
+      await expect(inspectWorkspaceBackupV2File(corruptManifestPath)).rejects.toThrow(`checksum mismatch: ${WORKSPACE_BACKUP_V2_MANIFEST_PATH}`);
+
+      const target = inspected.entries.get("file.txt")!;
+      archive[target.dataOffset] ^= 1;
+      const tamperedPath = path.join(f.artifacts, "tampered.zip");
+      await writeFile(tamperedPath, archive);
+      const tampered = await inspectWorkspaceBackupV2File(tamperedPath);
+      await expect(readWorkspaceBackupV2File(tamperedPath, tampered, "file.txt")).rejects.toThrow(`checksum mismatch: ${target.archivePath}`);
       await expect(readFile(path.join(f.root, "file.txt"))).resolves.toEqual(Buffer.from("content"));
     } finally { await f.dispose(); }
   });

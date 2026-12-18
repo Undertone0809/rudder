@@ -66,11 +66,6 @@ export type WorkspaceBackupV2Walk = {
   treeSha256: string;
 };
 
-export type WorkspaceBackupV2Artifact = WorkspaceBackupV2Walk & {
-  archive: Buffer;
-  manifest: WorkspaceBackupV2Manifest;
-};
-
 export type WorkspaceBackupV2NativeArtifact = WorkspaceBackupV2Walk & {
   artifactPath: string;
   archiveSha256: string;
@@ -324,46 +319,6 @@ function zipEntry(pathName: string, data: Buffer, mtimeMs: number | null, direct
 
 function rootSegment(rootPath: string) {
   return path.basename(rootPath).replaceAll("\\", "/").split("/").filter(Boolean).join("-") || "workspace";
-}
-
-export async function createWorkspaceBackupV2(input: {
-  rootPath: string;
-  orgId: string;
-  instanceId: string;
-  createdAt?: Date;
-}): Promise<WorkspaceBackupV2Artifact> {
-  const walked = await walkWorkspaceBackupV2(input.rootPath);
-  const manifest: WorkspaceBackupV2Manifest = {
-    version: WORKSPACE_BACKUP_V2_VERSION,
-    policyVersion: WORKSPACE_BACKUP_V2_POLICY_VERSION,
-    identity: { orgId: input.orgId, instanceId: input.instanceId, rootPath: path.resolve(input.rootPath) },
-    createdAt: (input.createdAt ?? new Date()).toISOString(),
-    entries: walked.entries,
-    treeSha256: walked.treeSha256,
-    warnings: walked.warnings,
-  };
-  const local: Buffer[] = [];
-  const central: Buffer[] = [];
-  let offset = 0;
-  const add = (name: string, data: Buffer, mtimeMs: number | null, directory = false) => {
-    const parts = zipEntry(name, data, mtimeMs, directory, offset);
-    local.push(parts.local);
-    central.push(parts.central);
-    offset += parts.local.length;
-  };
-  const root = rootSegment(input.rootPath);
-  add(`${WORKSPACE_BACKUP_V2_MANIFEST_PATH}`, Buffer.from(JSON.stringify(manifest)), new Date(manifest.createdAt).getTime());
-  add(`${root}/`, Buffer.alloc(0), new Date(manifest.createdAt).getTime(), true);
-  for (const entry of walked.entries) {
-    const name = `${root}/${entry.path}${entry.kind === "directory" ? "/" : ""}`;
-    const data = entry.kind === "file" ? await readBoundedFile(path.join(input.rootPath, entry.path), entry.byteSize) : Buffer.alloc(0);
-    add(name, data, entry.mtimeMs, entry.kind === "directory");
-  }
-  const directory = Buffer.concat(central);
-  const entryCount = 2 + walked.entries.length;
-  if (entryCount > 0xffff || directory.length > 0xffffffff || offset > 0xffffffff) throw new Error("v2 backup exceeds classic ZIP limits");
-  const end = Buffer.concat([u32(0x06054b50), u16(0), u16(0), u16(entryCount), u16(entryCount), u32(directory.length), u32(offset), u16(0)]);
-  return { ...walked, manifest, archive: Buffer.concat([...local, directory, end]) };
 }
 
 /**
@@ -878,78 +833,6 @@ function findEocd(archive: Uint8Array) {
   throw new Error("v2 backup ZIP end record is missing");
 }
 
-function parseZipRecords(archive: Uint8Array): ZipRecord[] {
-  if (archive.byteLength > WORKSPACE_BACKUP_V2_MAX_ARCHIVE_BYTES) throw new Error("v2 backup archive exceeds the bounded archive limit");
-  const eocd = findEocd(archive);
-  const commentLength = archive[eocd + 20]! | (archive[eocd + 21]! << 8);
-  if (eocd + EOCD_MIN_BYTES + commentLength !== archive.byteLength) throw new Error("v2 backup ZIP has trailing bytes");
-  const disk = archive[eocd + 4]! | (archive[eocd + 5]! << 8);
-  const centralDisk = archive[eocd + 6]! | (archive[eocd + 7]! << 8);
-  const entriesOnDisk = archive[eocd + 8]! | (archive[eocd + 9]! << 8);
-  const entryCount = archive[eocd + 10]! | (archive[eocd + 11]! << 8);
-  const centralSize = archive[eocd + 12]! | (archive[eocd + 13]! << 8) | (archive[eocd + 14]! << 16) | (archive[eocd + 15]! << 24);
-  const centralOffset = archive[eocd + 16]! | (archive[eocd + 17]! << 8) | (archive[eocd + 18]! << 16) | (archive[eocd + 19]! << 24);
-  if (disk !== 0 || centralDisk !== 0 || entriesOnDisk !== entryCount || centralSize < 0 || centralSize > WORKSPACE_BACKUP_V2_MAX_CENTRAL_DIRECTORY_BYTES) {
-    throw new Error("v2 backup ZIP multi-disk or central-directory limits are unsupported");
-  }
-  if (entryCount === 0xffff || centralSize + centralOffset > eocd) throw new Error("v2 backup ZIP uses unsupported ZIP64 or has an invalid central directory");
-  const records: ZipRecord[] = [];
-  let cursor = centralOffset;
-  for (let index = 0; index < entryCount; index += 1) {
-    if (cursor + ZIP_CENTRAL_HEADER_BYTES > centralOffset + centralSize || archive[cursor] !== 0x50 || archive[cursor + 1] !== 0x4b || archive[cursor + 2] !== 0x01 || archive[cursor + 3] !== 0x02) {
-      throw new Error("v2 backup ZIP central directory is malformed");
-    }
-    const flags = archive[cursor + 8]! | (archive[cursor + 9]! << 8);
-    const method = archive[cursor + 10]! | (archive[cursor + 11]! << 8);
-    const crc = (archive[cursor + 16]! | (archive[cursor + 17]! << 8) | (archive[cursor + 18]! << 16) | (archive[cursor + 19]! << 24)) >>> 0;
-    const compressedSize = (archive[cursor + 20]! | (archive[cursor + 21]! << 8) | (archive[cursor + 22]! << 16) | (archive[cursor + 23]! << 24)) >>> 0;
-    const byteSize = (archive[cursor + 24]! | (archive[cursor + 25]! << 8) | (archive[cursor + 26]! << 16) | (archive[cursor + 27]! << 24)) >>> 0;
-    const nameLength = archive[cursor + 28]! | (archive[cursor + 29]! << 8);
-    const extraLength = archive[cursor + 30]! | (archive[cursor + 31]! << 8);
-    const commentLength = archive[cursor + 32]! | (archive[cursor + 33]! << 8);
-    const externalAttributes = (archive[cursor + 38]! | (archive[cursor + 39]! << 8) | (archive[cursor + 40]! << 16) | (archive[cursor + 41]! << 24)) >>> 0;
-    const localOffset = (archive[cursor + 42]! | (archive[cursor + 43]! << 8) | (archive[cursor + 44]! << 16) | (archive[cursor + 45]! << 24)) >>> 0;
-    const end = cursor + ZIP_CENTRAL_HEADER_BYTES + nameLength + extraLength + commentLength;
-    if (end > centralOffset + centralSize) throw new Error("v2 backup ZIP central entry exceeds its directory");
-    const nameBytes = Buffer.from(archive.subarray(cursor + ZIP_CENTRAL_HEADER_BYTES, cursor + ZIP_CENTRAL_HEADER_BYTES + nameLength));
-    const archivePath = decodeUtf8(nameBytes, "v2 backup ZIP path");
-    if ((flags & 0x0001) !== 0 || (flags & 0x0008) !== 0 || method !== 0) throw new Error(`v2 backup ZIP entry is encrypted, uses a descriptor, or has unsupported compression: ${archivePath}`);
-    if (compressedSize !== byteSize || byteSize > WORKSPACE_BACKUP_V2_MAX_FILE_BYTES) throw new Error(`v2 backup ZIP entry exceeds safe uncompressed limits: ${archivePath}`);
-    const directory = archivePath.endsWith("/");
-    if (directory && byteSize !== 0) throw new Error(`v2 backup directory has data: ${archivePath}`);
-    if (!directory && (externalAttributes & 0x10) !== 0) throw new Error(`v2 backup file has directory attributes: ${archivePath}`);
-    if (localOffset + ZIP_LOCAL_HEADER_BYTES > centralOffset) throw new Error(`v2 backup local entry offset is invalid: ${archivePath}`);
-    const local = archive.subarray(localOffset, localOffset + ZIP_LOCAL_HEADER_BYTES);
-    if (local[0] !== 0x50 || local[1] !== 0x4b || local[2] !== 0x03 || local[3] !== 0x04) throw new Error(`v2 backup local entry is malformed: ${archivePath}`);
-    const localFlags = local[6]! | (local[7]! << 8);
-    const localMethod = local[8]! | (local[9]! << 8);
-    const localNameLength = local[26]! | (local[27]! << 8);
-    const localExtraLength = local[28]! | (local[29]! << 8);
-    const dataOffset = localOffset + ZIP_LOCAL_HEADER_BYTES + localNameLength + localExtraLength;
-    if (localFlags !== flags || localMethod !== method || !Buffer.from(archive.subarray(localOffset + ZIP_LOCAL_HEADER_BYTES, dataOffset)).equals(nameBytes) || dataOffset + compressedSize > centralOffset) {
-      throw new Error(`v2 backup local entry does not match its central directory: ${archivePath}`);
-    }
-    records.push({ archivePath, kind: directory ? "directory" : "file", compressedSize, byteSize, crc32: crc, dataOffset, flags, method, nameBytes });
-    cursor = end;
-  }
-  if (cursor !== centralOffset + centralSize) throw new Error("v2 backup ZIP central directory has trailing records");
-  const names = new Set<string>();
-  const foldedNames = new Set<string>();
-  let totalBytes = 0;
-  for (const record of records) {
-    if (names.has(record.archivePath)) throw new Error(`duplicate v2 backup ZIP path: ${record.archivePath}`);
-    const folded = record.archivePath.toLowerCase();
-    if (foldedNames.has(folded)) throw new Error(`case-colliding v2 backup ZIP path: ${record.archivePath}`);
-    names.add(record.archivePath);
-    foldedNames.add(folded);
-    totalBytes += record.kind === "file" && record.archivePath !== WORKSPACE_BACKUP_V2_MANIFEST_PATH ? record.byteSize : 0;
-    if (totalBytes > WORKSPACE_BACKUP_V2_MAX_TOTAL_BYTES) throw new Error("v2 backup ZIP exceeds the total uncompressed byte limit");
-    if (record.kind === "file") assertSafeWorkspaceBackupV2Path(record.archivePath);
-    else if (!assertSafeWorkspaceBackupV2Path(record.archivePath.slice(0, -1))) throw new Error(`invalid v2 backup directory path: ${record.archivePath}`);
-  }
-  return records;
-}
-
 function parseManifest(value: Buffer): WorkspaceBackupV2Manifest {
   let manifest: unknown;
   try { manifest = JSON.parse(value.toString("utf8")); } catch { throw new Error("v2 backup manifest is malformed"); }
@@ -990,7 +873,7 @@ function parseManifest(value: Buffer): WorkspaceBackupV2Manifest {
   return result;
 }
 
-function validateArchiveAgainstManifest(records: ZipRecord[], manifest: WorkspaceBackupV2Manifest, readEntry?: (record: ZipRecord) => Buffer): WorkspaceBackupV2ArchiveIndex {
+function validateArchiveAgainstManifest(records: ZipRecord[], manifest: WorkspaceBackupV2Manifest): WorkspaceBackupV2ArchiveIndex {
   const byName = new Map(records.map((record) => [record.archivePath, record]));
   const root = rootSegment(manifest.identity.rootPath);
   const expected = new Set<string>([WORKSPACE_BACKUP_V2_MANIFEST_PATH, `${root}/`]);
@@ -1002,31 +885,10 @@ function validateArchiveAgainstManifest(records: ZipRecord[], manifest: Workspac
     expected.add(archivePath);
     const record = byName.get(archivePath);
     if (!record || record.kind !== entry.kind || record.byteSize !== entry.byteSize) throw new Error(`v2 backup archive entry mismatch: ${entry.path}`);
-    if (entry.kind === "file" && readEntry) {
-      const data = readEntry(record);
-      if (sha256(data) !== entry.sha256) throw new Error(`v2 backup checksum mismatch: ${entry.path}`);
-    }
     entries.set(entry.path, record);
   }
   for (const record of records) if (!expected.has(record.archivePath)) throw new Error(`unlisted v2 backup archive entry: ${record.archivePath}`);
   return { archiveSize: 0, manifest, manifestEntry: manifestRecord, entries };
-}
-
-function readBufferEntry(archive: Uint8Array, record: ZipRecord) {
-  const data = Buffer.from(archive.subarray(record.dataOffset, record.dataOffset + record.byteSize));
-  if (crc32(data) !== record.crc32) throw new Error(`v2 backup checksum mismatch: ${record.archivePath}`);
-  return data;
-}
-
-export function inspectWorkspaceBackupV2(archive: Uint8Array): { manifest: WorkspaceBackupV2Manifest; files: Map<string, Buffer> } {
-  const records = parseZipRecords(archive);
-  const manifestRecord = records.find((record) => record.archivePath === WORKSPACE_BACKUP_V2_MANIFEST_PATH);
-  if (!manifestRecord) throw new Error("v2 backup manifest is missing");
-  const manifest = parseManifest(readBufferEntry(archive, manifestRecord));
-  validateArchiveAgainstManifest(records, manifest, (record) => readBufferEntry(archive, record));
-  const files = new Map<string, Buffer>();
-  for (const entry of manifest.entries) if (entry.kind === "file") files.set(entry.path, readBufferEntry(archive, records.find((record) => record.archivePath === `${rootSegment(manifest.identity.rootPath)}/${entry.path}`)!));
-  return { manifest, files };
 }
 
 async function readAt(handle: fs.FileHandle, offset: number, length: number) {

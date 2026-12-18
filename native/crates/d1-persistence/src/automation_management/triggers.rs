@@ -2,18 +2,48 @@ use super::*;
 fn material(api: &str, public: &str, secret: &str) -> Value {
     json!({"webhookUrl":format!("{api}/api/automation-triggers/public/{public}/fire"),"webhookSecret":secret})
 }
+
+pub(super) struct CreatedTrigger {
+    pub(super) trigger: Value,
+    secret_material: Option<Value>,
+}
+
+impl CreatedTrigger {
+    pub(super) fn receipt(self) -> Value {
+        json!({"trigger":self.trigger,"secretMaterial":self.secret_material})
+    }
+}
+
 pub(super) async fn create(
     tx: &mut Tx<'_>,
     org: &str,
-    actor: &Actor<'_>,
+    creator: Creator<'_>,
     automation: &Value,
     input: &Value,
-    api: &str,
-) -> Result<Value> {
+    api: Option<&str>,
+) -> Result<CreatedTrigger> {
     let automation_id = text(automation, "id").unwrap();
     let kind = text(input, "kind").unwrap();
-    let mut row = json!({"automationId":automation_id,"kind":kind,"label":input["label"],"enabled":input["enabled"],"cronExpression":null,"timezone":null,"nextRunAt":null,"publicId":null,"secretId":null,"signingMode":null,"replayWindowSec":null,"lastRotatedAt":null});
-    let mut secret_material = Value::Null;
+    let (agent_id, user_id) = creator.attribution();
+    let mut row = json!({
+        "automationId": automation_id,
+        "kind": kind,
+        "label": input["label"],
+        "enabled": input["enabled"],
+        "cronExpression": null,
+        "timezone": null,
+        "nextRunAt": null,
+        "publicId": null,
+        "secretId": null,
+        "signingMode": null,
+        "replayWindowSec": null,
+        "lastRotatedAt": null,
+        "createdByAgentId": agent_id,
+        "createdByUserId": user_id,
+        "updatedByAgentId": agent_id,
+        "updatedByUserId": user_id,
+    });
+    let mut secret_material = None;
     if kind == "schedule" {
         let zone = text(input, "timezone").unwrap_or("UTC");
         row["cronExpression"] = input["cronExpression"].clone();
@@ -26,32 +56,46 @@ pub(super) async fn create(
     }
     if kind == "webhook" {
         let public = random_hex(12)?;
-        let (id, secret) = secrets::create(tx, org, automation_id, actor).await?;
+        let (id, secret) = secrets::create(tx, org, automation_id, agent_id, user_id).await?;
         row["publicId"] = json!(public);
         row["secretId"] = json!(id);
         row["signingMode"] = input["signingMode"].clone();
         row["replayWindowSec"] = input["replayWindowSec"].clone();
         row["lastRotatedAt"] = json!(schedule::stamp(now_ms())?);
-        secret_material = material(api, &public, &secret);
+        secret_material = api.map(|api| material(api, &public, &secret));
     }
-    row.as_object_mut()
-        .unwrap()
-        .extend(actor_fields(actor, true).as_object().unwrap().clone());
     let id = projection::write(tx, org, None, true, &row).await?;
     let trigger = projection::trigger(tx, &id, false)
         .await?
         .ok_or_else(|| http(500, "Internal server error"))?;
-    audit(
-        tx,
-        org,
-        actor,
-        "automation.trigger_created",
-        "automation_trigger",
-        &id,
-        json!({"automationId":automation_id,"kind":kind}),
-    )
-    .await?;
-    Ok(json!({"trigger":trigger,"secretMaterial":secret_material}))
+    let activity = match creator {
+        Creator::Request(actor) => Some((actor, json!({"automationId":automation_id,"kind":kind}))),
+        Creator::Chat {
+            actor,
+            conversation_id,
+            ..
+        } => Some((
+            actor,
+            json!({"automationId":automation_id,"kind":kind,"source":"chat_automation_create","chatConversationId":conversation_id}),
+        )),
+        Creator::Import { .. } => None,
+    };
+    if let Some((actor, details)) = activity {
+        audit(
+            tx,
+            org,
+            &actor,
+            "automation.trigger_created",
+            "automation_trigger",
+            &id,
+            details,
+        )
+        .await?;
+    }
+    Ok(CreatedTrigger {
+        trigger,
+        secret_material,
+    })
 }
 pub(super) async fn update(
     tx: &mut Tx<'_>,
@@ -63,13 +107,20 @@ pub(super) async fn update(
 ) -> Result<Value> {
     let mut value = json!({"label":input.get("label").unwrap_or(&old["label"]),"enabled":input.get("enabled").unwrap_or(&old["enabled"]),"cronExpression":old["cronExpression"],"timezone":old["timezone"],"nextRunAt":old["nextRunAt"],"signingMode":input.get("signingMode").unwrap_or(&old["signingMode"]),"replayWindowSec":input.get("replayWindowSec").unwrap_or(&old["replayWindowSec"])});
     if old["kind"] == "schedule" {
-        for key in ["cronExpression", "timezone"] {
-            if let Some(v) = input.get(key) {
-                if v.is_null() {
-                    return Err(http(422, format!("Scheduled triggers require {key}")));
-                }
-                value[key] = v.clone();
-            }
+        if let Some(cron) = input.get("cronExpression") {
+            schedule::validate_cron(
+                cron.as_str()
+                    .ok_or_else(|| http(422, "Scheduled triggers require cronExpression"))?,
+            )?;
+            value["cronExpression"] = cron.clone();
+        }
+        if let Some(timezone) = input.get("timezone") {
+            schedule::validate_timezone(
+                timezone
+                    .as_str()
+                    .ok_or_else(|| http(422, "Scheduled triggers require timezone"))?,
+            )?;
+            value["timezone"] = timezone.clone();
         }
         if let (Some(expression), Some(zone)) =
             (text(&value, "cronExpression"), text(&value, "timezone"))
@@ -84,7 +135,7 @@ pub(super) async fn update(
     value
         .as_object_mut()
         .unwrap()
-        .extend(actor_fields(actor, false).as_object().unwrap().clone());
+        .extend(actor_fields(actor).as_object().unwrap().clone());
     value["updatedAt"] = json!(schedule::stamp(now_ms())?);
     let id = text(old, "id").unwrap();
     projection::write(tx, org, Some(id), true, &value).await?;
@@ -111,11 +162,15 @@ pub(super) async fn delete(
     old: &Value,
 ) -> Result<()> {
     let id = text(old, "id").unwrap();
-    sqlx::query("DELETE FROM automation_triggers WHERE id=$1::uuid AND org_id=$2::uuid")
-        .bind(id)
-        .bind(org)
-        .execute(&mut **tx)
-        .await?;
+    let deleted =
+        sqlx::query("DELETE FROM automation_triggers WHERE id=$1::uuid AND org_id=$2::uuid")
+            .bind(id)
+            .bind(org)
+            .execute(&mut **tx)
+            .await?;
+    if deleted.rows_affected() == 0 {
+        return Err(http(404, "Automation trigger not found"));
+    }
     audit(
         tx,
         org,
@@ -135,6 +190,9 @@ pub(super) async fn rotate(
     old: &Value,
     api: &str,
 ) -> Result<Value> {
+    if old["orgId"] != automation["orgId"] {
+        return Err(http(404, "Automation trigger not found"));
+    }
     let (Some(public), Some(secret_id)) = (text(old, "publicId"), text(old, "secretId")) else {
         return Err(http(422, "Only webhook triggers can rotate secrets"));
     };
@@ -142,7 +200,7 @@ pub(super) async fn rotate(
         return Err(http(422, "Only webhook triggers can rotate secrets"));
     }
     let secret = secrets::rotate(tx, org, secret_id, actor).await?;
-    let mut value = actor_fields(actor, false);
+    let mut value = actor_fields(actor);
     value["lastRotatedAt"] = json!(schedule::stamp(now_ms())?);
     value["updatedAt"] = value["lastRotatedAt"].clone();
     let id = text(old, "id").unwrap();

@@ -2191,6 +2191,9 @@ async function verifyAgentBrowserBroker(electronApp, baseUrl, databaseUrl, compa
         name: "rudder_browser_snapshot",
         arguments: { tabId: opened.tabId, boxes: true, depth: 20, maxNodes: 2000 },
       }), "rudder_browser_snapshot");
+      const frameInput = findBrowserSnapshotNode(domSnapshot.root, (node) => node.name === "Frame input");
+      assert.deepEqual(frameInput?.framePath, ["fixture-frame"], "Agent Browser should include controls inside a same-origin frame");
+      assert.ok(frameInput.box?.width > 0, "Agent Browser should include a target box for same-origin frame controls");
       const serializedSnapshot = JSON.stringify(domSnapshot);
       for (const secret of ["password-secret-value", "hidden-secret-value", "attribute-secret-value", "server-cookie-secret", "local-storage-secret", "session-storage-secret"]) {
         assert.equal(serializedSnapshot.includes(secret), false, `Agent Browser snapshot should not expose ${secret}`);
