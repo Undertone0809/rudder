@@ -14,6 +14,7 @@
   "type": "module",
   "exports": {
     ".": "./src/index.ts",
+    "./config-inputs": "./src/model-fallbacks.ts",
     "./*": "./src/*.ts"
   },
   "publishConfig": {
@@ -22,6 +23,10 @@
       ".": {
         "types": "./dist/index.d.ts",
         "import": "./dist/index.js"
+      },
+      "./config-inputs": {
+        "types": "./dist/model-fallbacks.d.ts",
+        "import": "./dist/model-fallbacks.js"
       },
       "./*": {
         "types": "./dist/*.d.ts",
