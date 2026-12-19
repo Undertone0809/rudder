@@ -68,6 +68,8 @@ const TRUSTED_TRANSPORT_ADMISSIONS = Object.freeze({
       "b3580b2c76654def69d268dd8037ed04179cd4cba39b264e4e72fd72bac0de05",
       // Cold-start option for Rust workspace-service recovery.
       "fb7fc334c111f5ed5406560b69e1e4b7466079ee137b00a75259112e632bd6d6",
+      // Forward the Rust Chat settlement callback on the existing HTTP app handle.
+      "a966b8fea77763dbc9bb62aaa135e5a60d4eb06d39474cb33d35e884057b174b",
     ].map((source_sha256) => Object.freeze({
       source_sha256,
       additional_mounts: Object.freeze([

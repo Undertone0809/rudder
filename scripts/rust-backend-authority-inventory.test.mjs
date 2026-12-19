@@ -2042,6 +2042,7 @@ test("trusted-base policy pins the exact Rust identity-proof source and mount wi
     "5fe3bdda7c8e7b7c09b9d5bda617224d086bd94b15be30163a01ac146c75bcd0",
     "b3580b2c76654def69d268dd8037ed04179cd4cba39b264e4e72fd72bac0de05",
     "fb7fc334c111f5ed5406560b69e1e4b7466079ee137b00a75259112e632bd6d6",
+    "a966b8fea77763dbc9bb62aaa135e5a60d4eb06d39474cb33d35e884057b174b",
   ]);
   assert.deepEqual(identityPolicy.conditional_source_variants[0].additional_mounts, [{
     expression: '(req, res, next) => { if (isNativeEmailAuthRequest(req.method, req.originalUrl)) { res.status(404).json({ error: "API route not found" }); return; } next(); }',
