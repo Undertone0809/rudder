@@ -6,7 +6,7 @@ import {
   updateBudgetSchema,
   upsertBudgetPolicySchema,
 } from "@rudderhq/shared";
-import { Router, type Request, type Response } from "express";
+import { Router, type Request, type RequestHandler, type Response } from "express";
 import { badRequest } from "../errors.js";
 import { validate } from "../middleware/validate.js";
 import {
@@ -159,87 +159,36 @@ export function costRoutes(
     return agentId || projectId ? { agentId, projectId } : undefined;
   }
 
-  if (!nativeCostReads) {
-    router.get("/orgs/:orgId/costs/summary", async (req, res) => {
+  function costReport(operation: CostReadInput["operation"]): RequestHandler {
+    return async (req, res) => {
       const orgId = req.params.orgId as string;
       assertCompanyAccess(req, orgId);
-      const range = parseDateRange(req.query);
-      await forwardCostRead(req, res, orgId, { operation: "summary", ...rangeInput(range) });
-    });
-
-    router.get("/orgs/:orgId/costs/by-agent", async (req, res) => {
-      const orgId = req.params.orgId as string;
-      assertCompanyAccess(req, orgId);
-      const range = parseDateRange(req.query);
-      await forwardCostRead(req, res, orgId, { operation: "by-agent", ...rangeInput(range) });
-    });
-
-    router.get("/orgs/:orgId/costs/trend", async (req, res) => {
-      const orgId = req.params.orgId as string;
-      assertCompanyAccess(req, orgId);
-      const range = parseDateRange(req.query);
-      const granularity = parseTrendGranularity(req.query);
-      const filter = parseTrendFilter(req.query);
-      await forwardCostRead(req, res, orgId, { operation: "trend", ...rangeInput(range), granularity, ...filter });
-    });
-
-    router.get("/orgs/:orgId/costs/by-agent-model", async (req, res) => {
-      const orgId = req.params.orgId as string;
-      assertCompanyAccess(req, orgId);
-      const range = parseDateRange(req.query);
-      await forwardCostRead(req, res, orgId, { operation: "by-agent-model", ...rangeInput(range) });
-    });
-
-    router.get("/orgs/:orgId/costs/by-provider", async (req, res) => {
-      const orgId = req.params.orgId as string;
-      assertCompanyAccess(req, orgId);
-      const range = parseDateRange(req.query);
-      await forwardCostRead(req, res, orgId, { operation: "by-provider", ...rangeInput(range) });
-    });
-
-    router.get("/orgs/:orgId/costs/by-biller", async (req, res) => {
-      const orgId = req.params.orgId as string;
-      assertCompanyAccess(req, orgId);
-      const range = parseDateRange(req.query);
-      await forwardCostRead(req, res, orgId, { operation: "by-biller", ...rangeInput(range) });
-    });
-
-    router.get("/orgs/:orgId/costs/finance-summary", async (req, res) => {
-      const orgId = req.params.orgId as string;
-      assertCompanyAccess(req, orgId);
-      const range = parseDateRange(req.query);
-      await forwardCostRead(req, res, orgId, { operation: "finance-summary", ...rangeInput(range) });
-    });
-
-    router.get("/orgs/:orgId/costs/finance-by-biller", async (req, res) => {
-      const orgId = req.params.orgId as string;
-      assertCompanyAccess(req, orgId);
-      const range = parseDateRange(req.query);
-      await forwardCostRead(req, res, orgId, { operation: "finance-by-biller", ...rangeInput(range) });
-    });
-
-    router.get("/orgs/:orgId/costs/finance-by-kind", async (req, res) => {
-      const orgId = req.params.orgId as string;
-      assertCompanyAccess(req, orgId);
-      const range = parseDateRange(req.query);
-      await forwardCostRead(req, res, orgId, { operation: "finance-by-kind", ...rangeInput(range) });
-    });
-
-    router.get("/orgs/:orgId/costs/window-spend", async (req, res) => {
-      const orgId = req.params.orgId as string;
-      assertCompanyAccess(req, orgId);
-      await forwardCostRead(req, res, orgId, { operation: "window-spend" });
-    });
+      const input: CostReadInput = { operation };
+      if (operation !== "window-spend") {
+        Object.assign(input, rangeInput(parseDateRange(req.query)));
+      }
+      if (operation === "trend") {
+        input.granularity = parseTrendGranularity(req.query);
+        Object.assign(input, parseTrendFilter(req.query));
+      } else if (operation === "finance-events") {
+        input.limit = parseLimit(req.query);
+      }
+      await forwardCostRead(req, res, orgId, input);
+    };
   }
 
   if (!nativeCostReads) {
-    router.get("/orgs/:orgId/costs/finance-events", async (req, res) => {
-      const orgId = req.params.orgId as string;
-      assertCompanyAccess(req, orgId);
-      const range = parseDateRange(req.query);
-      const limit = parseLimit(req.query);
-      await forwardCostRead(req, res, orgId, { operation: "finance-events", ...rangeInput(range), limit });
-    });
+    router.get("/orgs/:orgId/costs/summary", costReport("summary"));
+    router.get("/orgs/:orgId/costs/by-agent", costReport("by-agent"));
+    router.get("/orgs/:orgId/costs/trend", costReport("trend"));
+    router.get("/orgs/:orgId/costs/by-agent-model", costReport("by-agent-model"));
+    router.get("/orgs/:orgId/costs/by-provider", costReport("by-provider"));
+    router.get("/orgs/:orgId/costs/by-biller", costReport("by-biller"));
+    router.get("/orgs/:orgId/costs/finance-summary", costReport("finance-summary"));
+    router.get("/orgs/:orgId/costs/finance-by-biller", costReport("finance-by-biller"));
+    router.get("/orgs/:orgId/costs/finance-by-kind", costReport("finance-by-kind"));
+    router.get("/orgs/:orgId/costs/window-spend", costReport("window-spend"));
+    router.get("/orgs/:orgId/costs/finance-events", costReport("finance-events"));
   }
 
   router.get("/orgs/:orgId/costs/quota-windows", async (req, res) => {
@@ -298,12 +247,7 @@ export function costRoutes(
   );
 
   if (!nativeCostReads) {
-    router.get("/orgs/:orgId/costs/by-project", async (req, res) => {
-      const orgId = req.params.orgId as string;
-      assertCompanyAccess(req, orgId);
-      const range = parseDateRange(req.query);
-      await forwardCostRead(req, res, orgId, { operation: "by-project", ...rangeInput(range) });
-    });
+    router.get("/orgs/:orgId/costs/by-project", costReport("by-project"));
   }
 
   router.patch("/orgs/:orgId/budgets", validate(updateBudgetSchema), async (req, res) => {

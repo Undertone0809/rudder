@@ -25,7 +25,7 @@ import {
   type AgentSkillAnalytics,
   type AgentSkillSnapshot
 } from "@rudderhq/shared";
-import { Router, type Request, type Response } from "express";
+import { Router, type Request, type RequestHandler, type Response } from "express";
 import multer from "multer";
 import path from "node:path";
 import sharp from "sharp";
@@ -336,15 +336,11 @@ export function agentRoutes(db: Db, storage?: StorageService, rustFoundationBrid
       });
     }
 
-    let runtimeResult: Awaited<ReturnType<typeof ensureFeishuIntegrationRuntimeStarted>>;
-    try {
-      runtimeResult = await ensureFeishuIntegrationRuntimeStarted(
-        integration.id,
-        "feishu_setup_session_completed",
-      );
-    } catch (err) {
+    async function setupFailed(failure?: { err: unknown }) {
       await integrationsSvc.markErrorForAgent(agent.orgId, agent.id, integration.id);
-      logger.warn({ err, integrationId: integration.id }, "Feishu long-connection runtime refresh failed after setup");
+      if (failure) {
+        logger.warn({ err: failure.err, integrationId: integration.id }, "Feishu long-connection runtime refresh failed after setup");
+      }
       await Promise.resolve(logActivity(db, {
         orgId: agent.orgId,
         actorType: "system",
@@ -355,7 +351,9 @@ export function agentRoutes(db: Db, storage?: StorageService, rustFoundationBrid
         details: {
           provider: "feishu",
           reason: "feishu_setup_session_completed",
-          error: err instanceof Error ? err.message : String(err),
+          error: failure
+            ? failure.err instanceof Error ? failure.err.message : String(failure.err)
+            : "Feishu long-connection runtime did not start for the new integration",
         },
       })).catch(() => undefined);
       return {
@@ -364,26 +362,16 @@ export function agentRoutes(db: Db, storage?: StorageService, rustFoundationBrid
       };
     }
 
-    if (runtimeResult.enabled && !runtimeResult.running) {
-      await integrationsSvc.markErrorForAgent(agent.orgId, agent.id, integration.id);
-      await Promise.resolve(logActivity(db, {
-        orgId: agent.orgId,
-        actorType: "system",
-        actorId: "feishu-runtime",
-        action: "agent.integration.runtime_refresh_failed",
-        entityType: "agent_integration",
-        entityId: integration.id,
-        details: {
-          provider: "feishu",
-          reason: "feishu_setup_session_completed",
-          error: "Feishu long-connection runtime did not start for the new integration",
-        },
-      })).catch(() => undefined);
-      return {
-        error: unprocessable("Feishu app was created, but Rudder could not start its chat connection"),
-        session: { ...existingSession, status: "failed" as const, statusDetail: "Feishu chat connection failed" },
-      };
+    let runtimeResult: Awaited<ReturnType<typeof ensureFeishuIntegrationRuntimeStarted>>;
+    try {
+      runtimeResult = await ensureFeishuIntegrationRuntimeStarted(
+        integration.id,
+        "feishu_setup_session_completed",
+      );
+    } catch (err) {
+      return setupFailed({ err });
     }
+    if (runtimeResult.enabled && !runtimeResult.running) return setupFailed();
 
     return {
       session: feishuAppRegistrationSessions.markCompleted({
@@ -400,7 +388,7 @@ export function agentRoutes(db: Db, storage?: StorageService, rustFoundationBrid
     input: Parameters<typeof completeFeishuSetupSession>[0],
   ) {
     const completed = await completeFeishuSetupSession(input);
-    if (completed.error) {
+    if ("error" in completed && completed.error) {
       const { error, session } = completed;
       res.status(error.status).json({
         error: error.message,
@@ -955,66 +943,52 @@ export function agentRoutes(db: Db, storage?: StorageService, rustFoundationBrid
     },
   );
 
-  router.post(
-    "/agents/:id/skills/sync",
-    validate(agentSkillSyncSchema),
-    async (req, res) => {
+  function changeSkills(operation: "sync" | "enable"): RequestHandler {
+    return async (req, res) => {
       const agent = await agentForRequest(req, res, assertCanUpdateAgent);
       if (!agent) return;
 
-      const requestedSkills = Array.from(
-        new Set(
-          (req.body.desiredSkills as string[])
-            .map((value) => value.trim())
-            .filter(Boolean),
-        ),
-      );
-      const { config: runtimeConfig } = await secretsSvc.resolveAdapterConfigForRuntime(
-        agent.orgId,
-        agent.agentRuntimeConfig,
-      );
-      const { desiredSkills } = await resolveDesiredSkillAssignmentForAgent(
-        agent,
-        runtimeConfig,
-        requestedSkills,
-      );
+      const sync = operation === "sync";
+      const skills: string[] = sync ? req.body.desiredSkills : req.body.skills;
+      const requestedSkills = Array.from(new Set(skills.map((value) => value.trim()).filter(Boolean)));
+      let { config } = await secretsSvc.resolveAdapterConfigForRuntime(agent.orgId, agent.agentRuntimeConfig);
+      const selection = sync
+        ? requestedSkills
+        : [...await organizationSkills.getEnabledSkillKeysForAgent(agent.orgId, agent), ...requestedSkills];
+      const { desiredSkills } = await resolveDesiredSkillAssignmentForAgent(agent, config, selection);
       const actor = getActorInfo(req);
-      await organizationSkills.replaceEnabledSkillKeysForAgent(agent.orgId, agent.id, desiredSkills);
-      const sanitizedAdapterConfig = stripPersistedSkillSyncConfig(
-        (agent.agentRuntimeConfig as Record<string, unknown>) ?? {},
-      );
-      let updatedAgent = agent;
-      if (JSON.stringify(sanitizedAdapterConfig) !== JSON.stringify(agent.agentRuntimeConfig ?? {})) {
-        updatedAgent = await svc.update(agent.id, {
-          agentRuntimeConfig: sanitizedAdapterConfig,
-        }, {
-          recordRevision: {
-            createdByAgentId: actor.agentId,
-            createdByUserId: actor.actorType === "user" ? actor.actorId : null,
-            source: "skill-sync",
-          },
-        }) ?? agent;
+      let updated = agent;
+      if (sync) {
+        await organizationSkills.replaceEnabledSkillKeysForAgent(agent.orgId, agent.id, desiredSkills);
+        const original = agent.agentRuntimeConfig ?? {};
+        const sanitized = stripPersistedSkillSyncConfig(original as Record<string, unknown>);
+        if (JSON.stringify(sanitized) !== JSON.stringify(original)) {
+          updated = await svc.update(agent.id, { agentRuntimeConfig: sanitized }, {
+            recordRevision: {
+              createdByAgentId: actor.agentId,
+              createdByUserId: actor.actorType === "user" ? actor.actorId : null,
+              source: "skill-sync",
+            },
+          }) ?? agent;
+        }
+        ({ config } = await secretsSvc.resolveAdapterConfigForRuntime(updated.orgId, updated.agentRuntimeConfig));
+      } else {
+        await organizationSkills.addEnabledSkillKeysForAgent(agent.orgId, agent.id, desiredSkills);
       }
 
-      const updated = updatedAgent;
-      const { config: updatedRuntimeConfig } = await secretsSvc.resolveAdapterConfigForRuntime(
-        updated.orgId,
-        updated.agentRuntimeConfig,
-      );
-      const snapshot = await buildAgentSkillSnapshot(updated, updatedRuntimeConfig);
-
+      const snapshot = await buildAgentSkillSnapshot(updated, config);
       await logActivity(db, {
         orgId: updated.orgId,
         actorType: actor.actorType,
         actorId: actor.actorId,
-        action: "agent.skills_synced",
+        action: sync ? "agent.skills_synced" : "agent.skills_enabled",
         entityType: "agent",
         entityId: updated.id,
         agentId: actor.agentId,
         runId: actor.runId,
         details: {
           agentRuntimeType: updated.agentRuntimeType,
-          desiredSkills,
+          ...(sync ? { desiredSkills } : { requestedSkills, desiredSkills: snapshot.desiredSkills }),
           mode: snapshot.mode,
           supported: snapshot.supported,
           entryCount: snapshot.entries.length,
@@ -1023,62 +997,11 @@ export function agentRoutes(db: Db, storage?: StorageService, rustFoundationBrid
       });
 
       res.json(snapshot);
-    },
-  );
+    };
+  }
 
-  router.post(
-    "/agents/:id/skills/enable",
-    validate(agentSkillEnableSchema),
-    async (req, res) => {
-      const agent = await agentForRequest(req, res, assertCanUpdateAgent);
-      if (!agent) return;
-
-      const requestedSkills = Array.from(
-        new Set(
-          (req.body.skills as string[])
-            .map((value) => value.trim())
-            .filter(Boolean),
-        ),
-      );
-      const { config: runtimeConfig } = await secretsSvc.resolveAdapterConfigForRuntime(
-        agent.orgId,
-        agent.agentRuntimeConfig,
-      );
-      const currentDesiredSkills = await organizationSkills.getEnabledSkillKeysForAgent(agent.orgId, agent);
-      const { desiredSkills } = await resolveDesiredSkillAssignmentForAgent(
-        agent,
-        runtimeConfig,
-        [...currentDesiredSkills, ...requestedSkills],
-      );
-
-      const actor = getActorInfo(req);
-      await organizationSkills.addEnabledSkillKeysForAgent(agent.orgId, agent.id, desiredSkills);
-
-      const snapshot = await buildAgentSkillSnapshot(agent, runtimeConfig);
-
-      await logActivity(db, {
-        orgId: agent.orgId,
-        actorType: actor.actorType,
-        actorId: actor.actorId,
-        action: "agent.skills_enabled",
-        entityType: "agent",
-        entityId: agent.id,
-        agentId: actor.agentId,
-        runId: actor.runId,
-        details: {
-          agentRuntimeType: agent.agentRuntimeType,
-          requestedSkills,
-          desiredSkills: snapshot.desiredSkills,
-          mode: snapshot.mode,
-          supported: snapshot.supported,
-          entryCount: snapshot.entries.length,
-          warningCount: snapshot.warnings.length,
-        },
-      });
-
-      res.json(snapshot);
-    },
-  );
+  router.post("/agents/:id/skills/sync", validate(agentSkillSyncSchema), changeSkills("sync"));
+  router.post("/agents/:id/skills/enable", validate(agentSkillEnableSchema), changeSkills("enable"));
 
   router.get("/agents/:id/integrations", async (req, res) => {
     const agent = await agentForRequest(req, res, assertCanReadAgent);

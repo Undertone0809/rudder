@@ -118,6 +118,22 @@ export function registerAgentManagementRoutes(ctx: AgentManagementRouteContext) 
   } = ctx;
   const replyRustInstructions = createRustInstructionsResponder(rustFoundationBridge);
   const delegation = delegationRunService(db, { heartbeat, access });
+  function logAgentActivity(
+    agent: { id: string; orgId: string },
+    actor: ReturnType<typeof getActorInfo>,
+    action: string,
+    details: Record<string, unknown>,
+  ) {
+    return logActivity(db, {
+      orgId: agent.orgId,
+      ...actor,
+      action,
+      entityType: "agent",
+      entityId: agent.id,
+      details,
+    });
+  }
+
   const findFirstAgentId = async (orgId: string) => {
     const [firstAgent] = await db
       .select({ id: agentsTable.id })
@@ -279,20 +295,13 @@ export function registerAgentManagementRoutes(ctx: AgentManagementRouteContext) 
       }
     }
 
-    await logActivity(db, {
-      orgId,
-      ...actor,
-      action: "agent.hire_created",
-      entityType: "agent",
-      entityId: agent.id,
-      details: {
-        name: agent.name,
-        role: agent.role,
-        requiresApproval,
-        approvalId: approval?.id ?? null,
-        issueIds: sourceIssueIds,
-        desiredSkills: desiredSkillAssignment.desiredSkills,
-      },
+    await logAgentActivity({ orgId, id: agent.id }, actor, "agent.hire_created", {
+      name: agent.name,
+      role: agent.role,
+      requiresApproval,
+      approvalId: approval?.id ?? null,
+      issueIds: sourceIssueIds,
+      desiredSkills: desiredSkillAssignment.desiredSkills,
     });
 
     await applyDefaultAgentTaskAssignGrant(
@@ -390,17 +399,10 @@ export function registerAgentManagementRoutes(ctx: AgentManagementRouteContext) 
     }
 
     const actor = getActorInfo(req);
-    await logActivity(db, {
-      orgId,
-      ...actor,
-      action: "agent.created",
-      entityType: "agent",
-      entityId: agent.id,
-      details: {
-        name: agent.name,
-        role: agent.role,
-        desiredSkills: desiredSkillAssignment.desiredSkills,
-      },
+    await logAgentActivity({ orgId, id: agent.id }, actor, "agent.created", {
+      name: agent.name,
+      role: agent.role,
+      desiredSkills: desiredSkillAssignment.desiredSkills,
     });
 
     await applyDefaultAgentTaskAssignGrant(
@@ -506,18 +508,11 @@ export function registerAgentManagementRoutes(ctx: AgentManagementRouteContext) 
       return;
     }
 
-    await logActivity(db, {
-      orgId: agent.orgId,
-      ...actor,
-      action: "agent.avatar_updated",
-      entityType: "agent",
-      entityId: agent.id,
-      details: {
-        assetId: asset.id,
-        contentType: asset.contentType,
-        byteSize: asset.byteSize,
-        originalFilename: asset.originalFilename,
-      },
+    await logAgentActivity(agent, actor, "agent.avatar_updated", {
+      assetId: asset.id,
+      contentType: asset.contentType,
+      byteSize: asset.byteSize,
+      originalFilename: asset.originalFilename,
     });
 
     res.status(201).json(redactAgentForResponse(agent));
@@ -618,17 +613,10 @@ export function registerAgentManagementRoutes(ctx: AgentManagementRouteContext) 
     const updatedAdapterConfig = asRecord(agent.agentRuntimeConfig) ?? {};
     const pathValue = asNonEmptyString(updatedAdapterConfig[agentRuntimeConfigKey]);
 
-    await logActivity(db, {
-      orgId: agent.orgId,
-      ...actor,
-      action: "agent.instructions_path_updated",
-      entityType: "agent",
-      entityId: agent.id,
-      details: {
-        agentRuntimeConfigKey,
-        path: pathValue,
-        cleared: req.body.path === null,
-      },
+    await logAgentActivity(agent, actor, "agent.instructions_path_updated", {
+      agentRuntimeConfigKey,
+      path: pathValue,
+      cleared: req.body.path === null,
     });
 
     res.json({
@@ -655,18 +643,11 @@ export function registerAgentManagementRoutes(ctx: AgentManagementRouteContext) 
     const { bundle, agentRuntimeConfig } = await instructions.updateBundle(existing, req.body);
     await saveBundleConfig(id, existing, actor, agentRuntimeConfig, "instructions_bundle_patch");
 
-    await logActivity(db, {
-      orgId: existing.orgId,
-      ...actor,
-      action: "agent.instructions_bundle_updated",
-      entityType: "agent",
-      entityId: existing.id,
-      details: {
-        mode: bundle.mode,
-        rootPath: bundle.rootPath,
-        entryFile: bundle.entryFile,
-        clearLegacyPromptTemplate: req.body.clearLegacyPromptTemplate === true,
-      },
+    await logAgentActivity(existing, actor, "agent.instructions_bundle_updated", {
+      mode: bundle.mode,
+      rootPath: bundle.rootPath,
+      entryFile: bundle.entryFile,
+      clearLegacyPromptTemplate: req.body.clearLegacyPromptTemplate === true,
     });
 
     res.json(bundle);
@@ -699,17 +680,10 @@ export function registerAgentManagementRoutes(ctx: AgentManagementRouteContext) 
     });
     await saveBundleConfig(id, existing, actor, result.agentRuntimeConfig, "instructions_bundle_file_put");
 
-    await logActivity(db, {
-      orgId: existing.orgId,
-      ...actor,
-      action: "agent.instructions_file_updated",
-      entityType: "agent",
-      entityId: existing.id,
-      details: {
-        path: result.file.path,
-        size: result.file.size,
-        clearLegacyPromptTemplate: req.body.clearLegacyPromptTemplate === true,
-      },
+    await logAgentActivity(existing, actor, "agent.instructions_file_updated", {
+      path: result.file.path,
+      size: result.file.size,
+      clearLegacyPromptTemplate: req.body.clearLegacyPromptTemplate === true,
     });
 
     res.json(result.file);
@@ -726,16 +700,7 @@ export function registerAgentManagementRoutes(ctx: AgentManagementRouteContext) 
     const actor = getActorInfo(req);
     const result = await instructions.deleteFile(existing, relativePath);
     await saveBundleConfig(id, existing, actor, result.agentRuntimeConfig, "instructions_bundle_file_delete");
-    await logActivity(db, {
-      orgId: existing.orgId,
-      ...actor,
-      action: "agent.instructions_file_deleted",
-      entityType: "agent",
-      entityId: existing.id,
-      details: {
-        path: relativePath,
-      },
-    });
+    await logAgentActivity(existing, actor, "agent.instructions_file_deleted", { path: relativePath });
 
     res.json(result.bundle);
   });
@@ -842,14 +807,7 @@ export function registerAgentManagementRoutes(ctx: AgentManagementRouteContext) 
       return;
     }
 
-    await logActivity(db, {
-      orgId: agent.orgId,
-      ...actor,
-      action: "agent.updated",
-      entityType: "agent",
-      entityId: agent.id,
-      details: summarizeAgentUpdateDetails(patchData),
-    });
+    await logAgentActivity(agent, actor, "agent.updated", summarizeAgentUpdateDetails(patchData));
 
     res.json(redactAgentForResponse(agent));
   });
@@ -892,52 +850,58 @@ export function registerAgentManagementRoutes(ctx: AgentManagementRouteContext) 
   router.post("/agents/:id/terminate", changeStatus("terminate"));
   router.delete("/agents/:id", changeStatus("remove"));
 
-  router.post("/agents/:id/wakeup", validate(wakeAgentSchema), async (req, res) => {
-    const id = req.params.id as string;
-    const agent = await svc.getById(id);
-    if (!agent) {
-      res.status(404).json({ error: "Agent not found" });
-      return;
-    }
-    assertCompanyAccess(req, agent.orgId);
+  function invokeAgent(operation: "wakeup" | "invoke"): RequestHandler {
+    return async (req, res) => {
+      const id = req.params.id as string;
+      const agent = await svc.getById(id);
+      if (!agent) {
+        res.status(404).json({ error: "Agent not found" });
+        return;
+      }
+      assertCompanyAccess(req, agent.orgId);
 
-    if (req.actor.type === "agent" && req.actor.agentId !== id) {
-      res.status(403).json({ error: "Agent can only invoke itself" });
-      return;
-    }
+      if (req.actor.type === "agent" && req.actor.agentId !== id) {
+        res.status(403).json({ error: "Agent can only invoke itself" });
+        return;
+      }
 
-    const run = await heartbeat.wakeup(id, {
-      source: req.body.source,
-      triggerDetail: req.body.triggerDetail ?? "manual",
-      reason: req.body.reason ?? null,
-      payload: req.body.payload ?? null,
-      idempotencyKey: req.body.idempotencyKey ?? null,
-      requestedByActorType: req.actor.type === "agent" ? "agent" : "user",
-      requestedByActorId: req.actor.type === "agent" ? req.actor.agentId ?? null : req.actor.userId ?? null,
-      contextSnapshot: {
-        triggeredBy: req.actor.type,
-        actorId: req.actor.type === "agent" ? req.actor.agentId : req.actor.userId,
-        forceFreshSession: req.body.forceFreshSession === true,
-      },
-    });
+      const isAgent = req.actor.type === "agent";
+      const actorId = isAgent ? req.actor.agentId : req.actor.userId;
+      const actorType = isAgent ? "agent" : "user";
+      const context = { triggeredBy: req.actor.type, actorId };
+      const run = operation === "wakeup"
+        ? await heartbeat.wakeup(id, {
+            source: req.body.source,
+            triggerDetail: req.body.triggerDetail ?? "manual",
+            reason: req.body.reason ?? null,
+            payload: req.body.payload ?? null,
+            idempotencyKey: req.body.idempotencyKey ?? null,
+            requestedByActorType: actorType,
+            requestedByActorId: actorId ?? null,
+            contextSnapshot: { ...context, forceFreshSession: req.body.forceFreshSession === true },
+          })
+        : await heartbeat.invoke(id, "on_demand", context, "manual", { actorType, actorId: actorId ?? null });
 
-    if (!run) {
-      res.status(202).json({ status: "skipped" });
-      return;
-    }
+      if (!run) {
+        res.status(202).json({ status: "skipped" });
+        return;
+      }
 
-    const actor = getActorInfo(req);
-    await logActivity(db, {
-      orgId: agent.orgId,
-      ...actor,
-      action: "heartbeat.invoked",
-      entityType: "heartbeat_run",
-      entityId: run.id,
-      details: { agentId: id },
-    });
+      const actor = getActorInfo(req);
+      await logActivity(db, {
+        orgId: agent.orgId,
+        ...actor,
+        action: "heartbeat.invoked",
+        entityType: "heartbeat_run",
+        entityId: run.id,
+        details: { agentId: id },
+      });
 
-    res.status(202).json(toHeartbeatRun(run));
-  });
+      res.status(202).json(toHeartbeatRun(run));
+    };
+  }
+
+  router.post("/agents/:id/wakeup", validate(wakeAgentSchema), invokeAgent("wakeup"));
 
   router.post("/agent-runs/delegation", validate(createDelegationRunSchema), async (req, res) => {
     if (req.actor.type !== "agent" || !req.actor.agentId || !req.actor.runId) {
@@ -992,51 +956,7 @@ export function registerAgentManagementRoutes(ctx: AgentManagementRouteContext) 
     });
   });
 
-  router.post("/agents/:id/heartbeat/invoke", async (req, res) => {
-    const id = req.params.id as string;
-    const agent = await svc.getById(id);
-    if (!agent) {
-      res.status(404).json({ error: "Agent not found" });
-      return;
-    }
-    assertCompanyAccess(req, agent.orgId);
-
-    if (req.actor.type === "agent" && req.actor.agentId !== id) {
-      res.status(403).json({ error: "Agent can only invoke itself" });
-      return;
-    }
-
-    const run = await heartbeat.invoke(
-      id,
-      "on_demand",
-      {
-        triggeredBy: req.actor.type,
-        actorId: req.actor.type === "agent" ? req.actor.agentId : req.actor.userId,
-      },
-      "manual",
-      {
-        actorType: req.actor.type === "agent" ? "agent" : "user",
-        actorId: req.actor.type === "agent" ? req.actor.agentId ?? null : req.actor.userId ?? null,
-      },
-    );
-
-    if (!run) {
-      res.status(202).json({ status: "skipped" });
-      return;
-    }
-
-    const actor = getActorInfo(req);
-    await logActivity(db, {
-      orgId: agent.orgId,
-      ...actor,
-      action: "heartbeat.invoked",
-      entityType: "heartbeat_run",
-      entityId: run.id,
-      details: { agentId: id },
-    });
-
-    res.status(202).json(toHeartbeatRun(run));
-  });
+  router.post("/agents/:id/heartbeat/invoke", invokeAgent("invoke"));
 
   router.post("/agents/:id/claude-login", async (req, res) => {
     assertBoard(req);
@@ -1125,11 +1045,16 @@ export function registerAgentManagementRoutes(ctx: AgentManagementRouteContext) 
   if (rustFoundationBridge?.publicIngressEnabled !== true) router.get("/heartbeat-runs/:runId", detailForRequest("heartbeat", "Heartbeat run not found"));
   if (rustFoundationBridge?.publicIngressEnabled !== true) router.get("/agent-runs/:runId", detailForRequest("agent", "Agent run not found"));
 
-  async function getAuthorizedRunReference(req: Request, res: any, notFoundMessage: string) {
-    const runId = await resolveHeartbeatRunIdReference(db, req.params.runId as string, {
+  function requestedRunId(req: Request, notFoundMessage: string) {
+    return resolveHeartbeatRunIdReference(db, req.params.runId as string, {
       sideChatOwnerId: req.actor.type === "board" ? (req.actor.userId ?? "local-board") : null,
-      orgIds: getAuthorizedOrgScope(req), notFoundMessage,
+      orgIds: getAuthorizedOrgScope(req),
+      notFoundMessage,
     });
+  }
+
+  async function getAuthorizedRunReference(req: Request, res: any, notFoundMessage: string) {
+    const runId = await requestedRunId(req, notFoundMessage);
     // Only identity is read here for the existing access check. Native code
     // rereads the org-scoped row and owns every public payload field.
     const [run] = await db.select({ id: heartbeatRuns.id, orgId: heartbeatRuns.orgId })
@@ -1150,11 +1075,7 @@ export function registerAgentManagementRoutes(ctx: AgentManagementRouteContext) 
   });
 
   async function cancelRunForRequest(req: Request, notFoundMessage: string) {
-    const runId = await resolveHeartbeatRunIdReference(db, req.params.runId as string, {
-      sideChatOwnerId: req.actor.type === "board" ? (req.actor.userId ?? "local-board") : null,
-      orgIds: getAuthorizedOrgScope(req),
-      notFoundMessage,
-    });
+    const runId = await requestedRunId(req, notFoundMessage);
     const originalRun = await heartbeat.getRun(runId);
     if (!originalRun) {
       throw notFound(notFoundMessage);
@@ -1192,11 +1113,7 @@ export function registerAgentManagementRoutes(ctx: AgentManagementRouteContext) 
   });
 
   async function retryRunForRequest(req: Request, res: any, notFoundMessage: string) {
-    const runId = await resolveHeartbeatRunIdReference(db, req.params.runId as string, {
-      sideChatOwnerId: req.actor.type === "board" ? (req.actor.userId ?? "local-board") : null,
-      orgIds: getAuthorizedOrgScope(req),
-      notFoundMessage,
-    });
+    const runId = await requestedRunId(req, notFoundMessage);
     const originalRun = await heartbeat.getRun(runId);
     if (!originalRun) {
       res.status(404).json({ error: notFoundMessage });
@@ -1244,41 +1161,32 @@ export function registerAgentManagementRoutes(ctx: AgentManagementRouteContext) 
   if (rustFoundationBridge?.publicIngressEnabled !== true) router.get("/heartbeat-runs/:runId/events", eventsForRequest("Heartbeat run not found"));
   if (rustFoundationBridge?.publicIngressEnabled !== true) router.get("/agent-runs/:runId/events", eventsForRequest("Agent run not found"));
 
-  if (rustFoundationBridge?.publicIngressEnabled !== true) router.get("/heartbeat-runs/:runId/log", async (req, res) => {
-    const result = await readRunLogForRequest(req, res, "Heartbeat run not found");
-    if (!result) return;
-    res.setHeader("Cache-Control", "no-cache, no-store, must-revalidate");
-    res.json(result);
-  });
+  function runLogForRequest(notFoundMessage: string): RequestHandler {
+    return async (req, res) => {
+      const runId = await requestedRunId(req, notFoundMessage);
+      const run = await heartbeat.getRun(runId);
+      if (!run) {
+        res.status(404).json({ error: notFoundMessage });
+        return;
+      }
+      assertCompanyAccess(req, run.orgId);
 
-  if (rustFoundationBridge?.publicIngressEnabled !== true) router.get("/agent-runs/:runId/log", async (req, res) => {
-    const result = await readRunLogForRequest(req, res, "Agent run not found");
-    if (!result) return;
-    res.setHeader("Cache-Control", "no-cache, no-store, must-revalidate");
-    res.json(result);
-  });
+      const offset = Number(req.query.offset ?? 0);
+      const limitBytes = Number(req.query.limitBytes ?? 256000);
+      const result = await heartbeat.readLog(runId, {
+        offset: Number.isFinite(offset) ? offset : 0,
+        limitBytes: Number.isFinite(limitBytes) ? limitBytes : 256000,
+      });
 
-  async function readRunLogForRequest(req: Request, res: any, notFoundMessage: string) {
-    const runId = await resolveHeartbeatRunIdReference(db, req.params.runId as string, {
-      sideChatOwnerId: req.actor.type === "board" ? (req.actor.userId ?? "local-board") : null,
-      orgIds: getAuthorizedOrgScope(req),
-      notFoundMessage,
-    });
-    const run = await heartbeat.getRun(runId);
-    if (!run) {
-      res.status(404).json({ error: notFoundMessage });
-      return null;
-    }
-    assertCompanyAccess(req, run.orgId);
+      if (!result) return;
+      res.setHeader("Cache-Control", "no-cache, no-store, must-revalidate");
+      res.json(result);
+    };
+  }
 
-    const offset = Number(req.query.offset ?? 0);
-    const limitBytes = Number(req.query.limitBytes ?? 256000);
-    const result = await heartbeat.readLog(runId, {
-      offset: Number.isFinite(offset) ? offset : 0,
-      limitBytes: Number.isFinite(limitBytes) ? limitBytes : 256000,
-    });
-
-    return result;
+  if (rustFoundationBridge?.publicIngressEnabled !== true) {
+    router.get("/heartbeat-runs/:runId/log", runLogForRequest("Heartbeat run not found"));
+    router.get("/agent-runs/:runId/log", runLogForRequest("Agent run not found"));
   }
 
   function workspaceOperationsForRequest(notFoundMessage: string): RequestHandler {

@@ -337,27 +337,27 @@ export function accessRoutes(
     if (!allowed) throw forbidden("Permission denied");
   }
 
-  async function createCompanyInviteForCompany(input: {
-    req: Request;
-    orgId: string;
-    allowedJoinTypes: "human" | "agent" | "both";
-    defaultsPayload?: Record<string, unknown> | null;
-    agentMessage?: string | null;
-  }) {
-    const normalizedAgentMessage =
-      typeof input.agentMessage === "string"
-        ? input.agentMessage.trim() || null
-        : null;
+  function inviteActor({ actor }: Request) {
+    return actor.type === "agent"
+      ? { actorType: "agent" as const, actorId: actor.agentId ?? "unknown-agent" }
+      : { actorType: "user" as const, actorId: actor.userId ?? "board" };
+  }
+
+  async function createInvite(
+    req: Request,
+    orgId: string,
+    action: "invite.created" | "invite.openclaw_prompt_created"
+  ) {
+    const openClaw = action === "invite.openclaw_prompt_created";
+    const message = req.body.agentMessage;
+    const normalizedAgentMessage = typeof message === "string" ? message.trim() || null : null;
     const insertValues = {
-      orgId: input.orgId,
+      orgId,
       inviteType: "company_join" as const,
-      allowedJoinTypes: input.allowedJoinTypes,
-      defaultsPayload: mergeInviteDefaults(
-        input.defaultsPayload ?? null,
-        normalizedAgentMessage
-      ),
+      allowedJoinTypes: openClaw ? "agent" : req.body.allowedJoinTypes,
+      defaultsPayload: mergeInviteDefaults(openClaw ? null : req.body.defaultsPayload ?? null, normalizedAgentMessage),
       expiresAt: companyInviteExpiresAt(),
-      invitedByUserId: input.req.actor.userId ?? null
+      invitedByUserId: req.actor.userId ?? null
     };
 
     let token: string | null = null;
@@ -386,7 +386,29 @@ export function accessRoutes(
       throw conflict("Failed to generate a unique invite token. Please retry.");
     }
 
-    return { token, created, normalizedAgentMessage };
+    await logActivity(db, {
+      orgId,
+      ...inviteActor(req),
+      action,
+      entityType: "invite",
+      entityId: created.id,
+      details: {
+        inviteType: created.inviteType,
+        allowedJoinTypes: created.allowedJoinTypes,
+        expiresAt: created.expiresAt.toISOString(),
+        hasAgentMessage: Boolean(normalizedAgentMessage)
+      }
+    });
+
+    const inviteSummary = toInviteSummaryResponse(req, token, created);
+    return {
+      ...created,
+      token,
+      inviteUrl: `/invite/${token}`,
+      onboardingTextPath: inviteSummary.onboardingTextPath,
+      onboardingTextUrl: inviteSummary.onboardingTextUrl,
+      inviteMessage: inviteSummary.inviteMessage
+    };
   }
 
   router.get("/skills/available", (_req, res) => {
@@ -418,42 +440,8 @@ export function accessRoutes(
     async (req, res) => {
       const orgId = req.params.orgId as string;
       await assertCompanyPermission(req, orgId, "users:invite");
-      const { token, created, normalizedAgentMessage } =
-        await createCompanyInviteForCompany({
-          req,
-          orgId,
-          allowedJoinTypes: req.body.allowedJoinTypes,
-          defaultsPayload: req.body.defaultsPayload ?? null,
-          agentMessage: req.body.agentMessage ?? null
-        });
-
-      await logActivity(db, {
-        orgId,
-        actorType: req.actor.type === "agent" ? "agent" : "user",
-        actorId:
-          req.actor.type === "agent"
-            ? req.actor.agentId ?? "unknown-agent"
-            : req.actor.userId ?? "board",
-        action: "invite.created",
-        entityType: "invite",
-        entityId: created.id,
-        details: {
-          inviteType: created.inviteType,
-          allowedJoinTypes: created.allowedJoinTypes,
-          expiresAt: created.expiresAt.toISOString(),
-          hasAgentMessage: Boolean(normalizedAgentMessage)
-        }
-      });
-
-      const inviteSummary = toInviteSummaryResponse(req, token, created);
-      res.status(201).json({
-        ...created,
-        token,
-        inviteUrl: `/invite/${token}`,
-        onboardingTextPath: inviteSummary.onboardingTextPath,
-        onboardingTextUrl: inviteSummary.onboardingTextUrl,
-        inviteMessage: inviteSummary.inviteMessage
-      });
+      const result = await createInvite(req, orgId, "invite.created");
+      res.status(201).json(result);
     }
   );
 
@@ -463,46 +451,12 @@ export function accessRoutes(
     async (req, res) => {
       const orgId = req.params.orgId as string;
       await assertCanGenerateOpenClawInvitePrompt(req, orgId);
-      const { token, created, normalizedAgentMessage } =
-        await createCompanyInviteForCompany({
-          req,
-          orgId,
-          allowedJoinTypes: "agent",
-          defaultsPayload: null,
-          agentMessage: req.body.agentMessage ?? null
-        });
-
-      await logActivity(db, {
-        orgId,
-        actorType: req.actor.type === "agent" ? "agent" : "user",
-        actorId:
-          req.actor.type === "agent"
-            ? req.actor.agentId ?? "unknown-agent"
-            : req.actor.userId ?? "board",
-        action: "invite.openclaw_prompt_created",
-        entityType: "invite",
-        entityId: created.id,
-        details: {
-          inviteType: created.inviteType,
-          allowedJoinTypes: created.allowedJoinTypes,
-          expiresAt: created.expiresAt.toISOString(),
-          hasAgentMessage: Boolean(normalizedAgentMessage)
-        }
-      });
-
-      const inviteSummary = toInviteSummaryResponse(req, token, created);
-      res.status(201).json({
-        ...created,
-        token,
-        inviteUrl: `/invite/${token}`,
-        onboardingTextPath: inviteSummary.onboardingTextPath,
-        onboardingTextUrl: inviteSummary.onboardingTextUrl,
-        inviteMessage: inviteSummary.inviteMessage
-      });
+      const result = await createInvite(req, orgId, "invite.openclaw_prompt_created");
+      res.status(201).json(result);
     }
   );
 
-  router.get("/invites/:token", async (req, res) => {
+  async function readInvite(req: Request, purpose: "summary" | "onboarding") {
     const token = (req.params.token as string).trim();
     if (!token) throw notFound("Invite not found");
     const invite = await db
@@ -510,44 +464,25 @@ export function accessRoutes(
       .from(invites)
       .where(eq(invites.tokenHash, hashToken(token)))
       .then((rows) => rows[0] ?? null);
-    if (
-      !invite ||
-      invite.revokedAt ||
-      invite.acceptedAt ||
-      inviteExpired(invite)
-    ) {
+    if (!invite || invite.revokedAt || (purpose === "summary" && invite.acceptedAt) || inviteExpired(invite)) {
       throw notFound("Invite not found");
     }
+    return { token, invite };
+  }
 
+  router.get("/invites/:token", async (req, res) => {
+    const { token, invite } = await readInvite(req, "summary");
     res.json(toInviteSummaryResponse(req, token, invite));
   });
 
   router.get("/invites/:token/onboarding", async (req, res) => {
-    const token = (req.params.token as string).trim();
-    if (!token) throw notFound("Invite not found");
-    const invite = await db
-      .select()
-      .from(invites)
-      .where(eq(invites.tokenHash, hashToken(token)))
-      .then((rows) => rows[0] ?? null);
-    if (!invite || invite.revokedAt || inviteExpired(invite)) {
-      throw notFound("Invite not found");
-    }
+    const { token, invite } = await readInvite(req, "onboarding");
 
     res.json(buildInviteOnboardingManifest(req, token, invite, opts));
   });
 
   router.get("/invites/:token/onboarding.txt", async (req, res) => {
-    const token = (req.params.token as string).trim();
-    if (!token) throw notFound("Invite not found");
-    const invite = await db
-      .select()
-      .from(invites)
-      .where(eq(invites.tokenHash, hashToken(token)))
-      .then((rows) => rows[0] ?? null);
-    if (!invite || invite.revokedAt || inviteExpired(invite)) {
-      throw notFound("Invite not found");
-    }
+    const { token, invite } = await readInvite(req, "onboarding");
 
     res
       .type("text/plain; charset=utf-8")
@@ -555,16 +490,7 @@ export function accessRoutes(
   });
 
   router.get("/invites/:token/test-resolution", async (req, res) => {
-    const token = (req.params.token as string).trim();
-    if (!token) throw notFound("Invite not found");
-    const invite = await db
-      .select()
-      .from(invites)
-      .where(eq(invites.tokenHash, hashToken(token)))
-      .then((rows) => rows[0] ?? null);
-    if (!invite || invite.revokedAt || inviteExpired(invite)) {
-      throw notFound("Invite not found");
-    }
+    const { token, invite } = await readInvite(req, "onboarding");
 
     const rawUrl =
       typeof req.query.url === "string" ? req.query.url.trim() : "";
@@ -1012,11 +938,7 @@ export function accessRoutes(
     if (invite.orgId) {
       await logActivity(db, {
         orgId: invite.orgId,
-        actorType: req.actor.type === "agent" ? "agent" : "user",
-        actorId:
-          req.actor.type === "agent"
-            ? req.actor.agentId ?? "unknown-agent"
-            : req.actor.userId ?? "board",
+        ...inviteActor(req),
         action: "invite.revoked",
         entityType: "invite",
         entityId: id
@@ -1044,26 +966,31 @@ export function accessRoutes(
     res.json(filtered.map(toJoinRequestResponse));
   });
 
+  async function pendingJoinRequest(req: Request) {
+    const orgId = req.params.orgId as string;
+    const requestId = req.params.requestId as string;
+    await assertCompanyPermission(req, orgId, "joins:approve");
+
+    const existing = await db
+      .select()
+      .from(joinRequests)
+      .where(
+        and(
+          eq(joinRequests.orgId, orgId),
+          eq(joinRequests.id, requestId)
+        )
+      )
+      .then((rows) => rows[0] ?? null);
+    if (!existing) throw notFound("Join request not found");
+    if (existing.status !== "pending_approval")
+      throw conflict("Join request is not pending");
+    return { orgId, requestId, existing };
+  }
+
   router.post(
     "/orgs/:orgId/join-requests/:requestId/approve",
     async (req, res) => {
-      const orgId = req.params.orgId as string;
-      const requestId = req.params.requestId as string;
-      await assertCompanyPermission(req, orgId, "joins:approve");
-
-      const existing = await db
-        .select()
-        .from(joinRequests)
-        .where(
-          and(
-            eq(joinRequests.orgId, orgId),
-            eq(joinRequests.id, requestId)
-          )
-        )
-        .then((rows) => rows[0] ?? null);
-      if (!existing) throw notFound("Join request not found");
-      if (existing.status !== "pending_approval")
-        throw conflict("Join request is not pending");
+      const { orgId, requestId, existing } = await pendingJoinRequest(req);
 
       const invite = await db
         .select()
@@ -1194,23 +1121,7 @@ export function accessRoutes(
   router.post(
     "/orgs/:orgId/join-requests/:requestId/reject",
     async (req, res) => {
-      const orgId = req.params.orgId as string;
-      const requestId = req.params.requestId as string;
-      await assertCompanyPermission(req, orgId, "joins:approve");
-
-      const existing = await db
-        .select()
-        .from(joinRequests)
-        .where(
-          and(
-            eq(joinRequests.orgId, orgId),
-            eq(joinRequests.id, requestId)
-          )
-        )
-        .then((rows) => rows[0] ?? null);
-      if (!existing) throw notFound("Join request not found");
-      if (existing.status !== "pending_approval")
-        throw conflict("Join request is not pending");
+      const { orgId, requestId, existing } = await pendingJoinRequest(req);
 
       const rejected = await db
         .update(joinRequests)
