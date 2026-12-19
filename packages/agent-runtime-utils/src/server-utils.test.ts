@@ -6,6 +6,8 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   cleanupLegacyRudderDocsManagedEntry,
   cleanupRetiredRudderManagedEntries,
+  createLocalSessionCodec,
+  createModelDiscoveryCache,
   createOperatorInterruptAbortReason,
   createRudderSkillDirectoryLink,
   ensureLocalCliCredentialShimsInPath,
@@ -14,6 +16,7 @@ import {
   loadAgentInstructionsPrefix,
   prepareAgentInstructionRuntimeContext,
   prepareLocalRuntimeWorkspace,
+  readLocalSession,
   readRudderRuntimeSkillEntries,
   renderTemplate,
   resolveDesktopCliSpawnTarget,
@@ -26,6 +29,7 @@ import {
   runChildProcess,
   selectPromptTemplate,
   shouldIncludeRuntimeHeartbeatInstructions,
+  summarizeProbeDetail,
   syncLocalCliCredentialHomeEntries,
 } from "./server-utils.js";
 
@@ -58,6 +62,72 @@ function readPathValue(env: NodeJS.ProcessEnv): string {
 function shimName(): string {
   return process.platform === "win32" ? "rudder.cmd" : "rudder";
 }
+
+describe("local runtime compatibility", () => {
+  it.each(["Claude", "Codex", "Cursor", "OpenCode", "Pi"] as const)(
+    "keeps %s session aliases, whitespace and workspace metadata",
+    (provider) => {
+      const codec = createLocalSessionCodec(provider);
+      const opaque = provider === "Cursor";
+      const legacy = {
+        sessionId: "  ", session_id: " token ", sessionID: " alt ", session: " pi ",
+        workdir: " /workspace ", workspace_id: " id ", repo_url: " repo ", repo_ref: " ref ",
+      };
+      const expected = {
+        sessionId: opaque ? " token " : "token",
+        cwd: "/workspace",
+        ...(provider === "Pi" ? {} : { workspaceId: "id", repoUrl: "repo", repoRef: "ref" }),
+      };
+      expect(codec.deserialize(legacy)).toEqual(expected);
+      expect(codec.serialize(legacy)).toEqual(expected);
+      expect(codec.getDisplayId?.(legacy)).toBe(expected.sessionId);
+      expect(codec.deserialize([])).toBeNull();
+      const alt = { sessionID: " alt ", session: " pi " };
+      const ids = { Claude: null, Codex: null, Cursor: " alt ", OpenCode: "alt", Pi: "pi" };
+      expect(codec.getDisplayId?.(alt)).toBe(ids[provider]);
+    },
+  );
+
+  it("keeps the prior session for fallback while suppressing resume across working directories", () => {
+    const runtime = {
+      sessionId: "previous", sessionDisplayId: null, taskKey: null,
+      sessionParams: { sessionId: " opaque ", cwd: "/workspace" },
+    };
+    expect(readLocalSession("Cursor", runtime, "/workspace/.").sessionId).toBe(" opaque ");
+    expect(readLocalSession("Cursor", runtime, "/other")).toEqual({
+      runtimeSessionId: " opaque ",
+      sessionId: null,
+      warning: '[rudder] Cursor session " opaque " was saved for cwd "/workspace" and will not be resumed in "/other".\n',
+    });
+    runtime.sessionParams.sessionId = " ";
+    expect(readLocalSession("Cursor", runtime, "/workspace").sessionId).toBe("previous");
+    expect(readLocalSession("Codex", runtime, "/workspace").sessionId).toBe(" ");
+  });
+
+  it("keeps the model caches isolated and includes HOME only for Pi", async () => {
+    const discover = vi.fn(async () => [{ id: "vendor/model", label: "Model" }]);
+    const opencode = createModelDiscoveryCache("OpenCode", () => "cli", discover);
+    const pi = createModelDiscoveryCache("Pi", () => "cli", discover);
+    const first = { env: { HOME: "/one", RUDDER_RUN_ID: "1" } };
+    const second = { env: { HOME: "/two", RUDDER_RUN_ID: "2" } };
+    const original = await opencode.discoverCached(first);
+    expect(await opencode.discoverCached(second)).toBe(original);
+    expect(await pi.discoverCached(first)).not.toBe(original);
+    const next = await pi.discoverCached(second);
+    expect(await pi.discoverCached({ env: { HOME: "/two" } })).toBe(next);
+    expect(discover).toHaveBeenCalledTimes(3);
+    opencode.reset();
+    expect(await opencode.discoverCached(first)).not.toBe(original);
+    expect(await pi.discoverCached(second)).toBe(next);
+  });
+
+  it("retains the CLI-specific suffix after trimming a long diagnostic", () => {
+    const prefix = "x".repeat(239);
+    expect(summarizeProbeDetail("stdout", "stderr", prefix + "yz")).toBe(prefix + "…");
+    expect(summarizeProbeDetail("", prefix + "yz", null, "...")).toBe(prefix + "...");
+    expect(summarizeProbeDetail("stdout", " \n  first   line\nlast", " ")).toBe("first line");
+  });
+});
 
 describe("prepareLocalRuntimeWorkspace", () => {
   it.each(["codex", "claude", "cursor", "opencode", "pi"] as const)(

@@ -1,53 +1,21 @@
 import type {
-  AgentRuntimeEnvironmentCheck,
   AgentRuntimeEnvironmentTestContext,
   AgentRuntimeEnvironmentTestResult,
 } from "@rudderhq/agent-runtime-utils";
 import {
   asString,
-  asStringArray,
-  ensureAbsoluteDirectory,
-  ensureCommandResolvable,
+  commandLooksLike,
+  configuredRuntimeArgs,
   ensurePathInEnv,
-  parseObject,
+  isNonEmpty,
   runChildProcess,
+  runtimeEnvStrings,
+  startRuntimeProbe,
+  summarizeProbeDetail,
 } from "@rudderhq/agent-runtime-utils/server-utils";
-import path from "node:path";
 import { applyCursorModelEffort, DEFAULT_CURSOR_LOCAL_MODEL } from "../index.js";
 import { hasCursorTrustBypassArg } from "../shared/trust.js";
 import { parseCursorJsonl } from "./parse.js";
-
-function summarizeStatus(checks: AgentRuntimeEnvironmentCheck[]): AgentRuntimeEnvironmentTestResult["status"] {
-  if (checks.some((check) => check.level === "error")) return "fail";
-  if (checks.some((check) => check.level === "warn")) return "warn";
-  return "pass";
-}
-
-function isNonEmpty(value: unknown): value is string {
-  return typeof value === "string" && value.trim().length > 0;
-}
-
-function firstNonEmptyLine(text: string): string {
-  return (
-    text
-      .split(/\r?\n/)
-      .map((line) => line.trim())
-      .find(Boolean) ?? ""
-  );
-}
-
-function commandLooksLikeAny(command: string, expected: string[]): boolean {
-  const base = path.basename(command).toLowerCase();
-  return expected.some((name) => base === name || base === `${name}.cmd` || base === `${name}.exe`);
-}
-
-function summarizeProbeDetail(stdout: string, stderr: string, parsedError: string | null): string | null {
-  const raw = parsedError?.trim() || firstNonEmptyLine(stderr) || firstNonEmptyLine(stdout);
-  if (!raw) return null;
-  const clean = raw.replace(/\s+/g, " ").trim();
-  const max = 240;
-  return clean.length > max ? `${clean.slice(0, max - 1)}…` : clean;
-}
 
 const CURSOR_AUTH_REQUIRED_RE =
   /(?:authentication\s+required|not\s+authenticated|not\s+logged\s+in|unauthorized|invalid(?:\s+or\s+missing)?\s+api(?:[_\s-]?key)?|cursor[_\s-]?api[_\s-]?key|run\s+'?agent\s+login'?\s+first|api(?:[_\s-]?key)?(?:\s+is)?\s+required)/i;
@@ -58,48 +26,10 @@ const DEFAULT_CURSOR_HELLO_PROBE_TIMEOUT_SEC = 90;
 export async function testEnvironment(
   ctx: AgentRuntimeEnvironmentTestContext,
 ): Promise<AgentRuntimeEnvironmentTestResult> {
-  const checks: AgentRuntimeEnvironmentCheck[] = [];
-  const config = parseObject(ctx.config);
-  const command = asString(config.command, "cursor-agent");
-  const cwd = asString(config.cwd, process.cwd());
-
-  try {
-    await ensureAbsoluteDirectory(cwd, { createIfMissing: true });
-    checks.push({
-      code: "cursor_cwd_valid",
-      level: "info",
-      message: `Working directory is valid: ${cwd}`,
-    });
-  } catch (err) {
-    checks.push({
-      code: "cursor_cwd_invalid",
-      level: "error",
-      message: err instanceof Error ? err.message : "Invalid working directory",
-      detail: cwd,
-    });
-  }
-
-  const envConfig = parseObject(config.env);
-  const env: Record<string, string> = {};
-  for (const [key, value] of Object.entries(envConfig)) {
-    if (typeof value === "string") env[key] = value;
-  }
+  const { config, command, cwd, checks, checkCommand, finish } = await startRuntimeProbe(ctx, "cursor");
+  const env = runtimeEnvStrings(config.env);
   const runtimeEnv = ensurePathInEnv({ ...process.env, ...env });
-  try {
-    await ensureCommandResolvable(command, cwd, runtimeEnv);
-    checks.push({
-      code: "cursor_command_resolvable",
-      level: "info",
-      message: `Command is executable: ${command}`,
-    });
-  } catch (err) {
-    checks.push({
-      code: "cursor_command_unresolvable",
-      level: "error",
-      message: err instanceof Error ? err.message : "Command is not executable",
-      detail: command,
-    });
-  }
+  const canRunProbe = await checkCommand(runtimeEnv);
 
   const configCursorApiKey = env.CURSOR_API_KEY;
   const hostCursorApiKey = process.env.CURSOR_API_KEY;
@@ -120,10 +50,8 @@ export async function testEnvironment(
     });
   }
 
-  const canRunProbe =
-    checks.every((check) => check.code !== "cursor_cwd_invalid" && check.code !== "cursor_command_unresolvable");
   if (canRunProbe) {
-    if (!commandLooksLikeAny(command, ["cursor-agent", "agent"])) {
+    if (!commandLooksLike(command, "cursor-agent", "agent")) {
       checks.push({
         code: "cursor_hello_probe_skipped_custom_command",
         level: "info",
@@ -137,11 +65,7 @@ export async function testEnvironment(
         asString(config.effort, ""),
       );
       const helloProbeTimeoutSec = Math.max(1, Number(config.helloProbeTimeoutSec) || DEFAULT_CURSOR_HELLO_PROBE_TIMEOUT_SEC);
-      const extraArgs = (() => {
-        const fromExtraArgs = asStringArray(config.extraArgs);
-        if (fromExtraArgs.length > 0) return fromExtraArgs;
-        return asStringArray(config.args);
-      })();
+      const extraArgs = configuredRuntimeArgs(config);
       const autoTrustEnabled = !hasCursorTrustBypassArg(extraArgs);
       const args = ["-p", "--mode", "ask", "--output-format", "json", "--workspace", cwd];
       if (model) args.push("--model", model);
@@ -216,10 +140,5 @@ export async function testEnvironment(
     }
   }
 
-  return {
-    agentRuntimeType: ctx.agentRuntimeType,
-    status: summarizeStatus(checks),
-    checks,
-    testedAt: new Date().toISOString(),
-  };
+  return finish();
 }
