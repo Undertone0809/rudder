@@ -48,7 +48,7 @@ import {
 import { HttpError, notFound, unprocessable } from "../../errors.js";
 import { getSecretProvider } from "../../secrets/provider-registry.js";
 import { lockManagedMcpOAuthAuthorizer } from "./authorizer-lock.js";
-import { ensureDefaultManagedMcpBindingsForConnection } from "./managed-bindings.js";
+import { ensureDefaultManagedMcpBindingsForConnection, publicConnection } from "./managed-bindings.js";
 import {
   accessToken,
   defaultDiscoverProviderScope,
@@ -233,34 +233,6 @@ function publicGrant(row: McpOAuthGrantRow): McpOAuthGrantSummary {
     hasCredentials: Boolean(row.credentialSecretId),
     expiresAt: row.expiresAt,
     lastRefreshedAt: row.lastRefreshedAt,
-    revokedAt: row.revokedAt,
-    createdAt: row.createdAt,
-    updatedAt: row.updatedAt,
-  };
-}
-
-function publicConnection(row: McpConnectionRow): McpConnectionSummary {
-  return {
-    id: row.id,
-    orgId: row.orgId,
-    scope: row.scope as McpConnectionSummary["scope"],
-    ownerAgentId: row.ownerAgentId,
-    name: row.name,
-    displayName: row.displayName,
-    provider: row.provider as McpConnectionSummary["provider"],
-    transport: row.transport as McpConnectionSummary["transport"],
-    externalScope: row.externalScope,
-    accessMode: row.accessMode as McpConnectionSummary["accessMode"],
-    status: row.status as McpConnectionSummary["status"],
-    safeConfig: row.safeConfig,
-    startupTimeoutMs: row.startupTimeoutMs,
-    toolTimeoutMs: row.toolTimeoutMs,
-    enabled: row.enabled,
-    required: row.required,
-    hasCredentials: Boolean(row.credentialSecretId),
-    lastDiscoveredAt: row.lastDiscoveredAt,
-    activatedAt: row.activatedAt,
-    disabledAt: row.disabledAt,
     revokedAt: row.revokedAt,
     createdAt: row.createdAt,
     updatedAt: row.updatedAt,

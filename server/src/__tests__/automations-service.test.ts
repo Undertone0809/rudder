@@ -337,6 +337,63 @@ describe("automation service live-execution coalescing", () => {
     };
   }
 
+  it("keeps trigger metadata and run limits consistent across list, detail and history", async () => {
+    const { orgId, automation, svc } = await seedFixture();
+    const automationId = automation.id;
+    const [trigger] = await db.insert(automationTriggers).values({
+      orgId, automationId, kind: "schedule", label: "Morning",
+    }).returning();
+    const rows = Array.from({ length: 201 }, (_, index) => ({
+      orgId,
+      automationId,
+      source: "schedule",
+      triggerId: index === 1 ? null : trigger.id,
+      createdAt: new Date(Date.UTC(2026, 2, index + 1)),
+      triggerPayload: { index },
+    }));
+    await db.insert(automationRuns).values(rows);
+
+    const history = await svc.listRuns(automationId, 201);
+    expect(history).toHaveLength(200);
+    expect(await svc.listRuns(automationId)).toStrictEqual(history.slice(0, 50));
+    expect(history[0]).toMatchObject({
+      trigger: { id: trigger.id, kind: "schedule", label: "Morning" },
+      triggerPayload: { index: 200 },
+      linkedIssue: null,
+      linkedChatConversation: null,
+    });
+    expect(history[199].trigger).toBeNull();
+    expect((await svc.list(orgId))[0].lastRun).toStrictEqual(history[0]);
+    expect((await svc.getDetail(automationId))?.recentRuns).toStrictEqual(history.slice(0, 25));
+    expect(await svc.listRuns(automationId, 0)).toStrictEqual(history.slice(0, 1));
+    expect(await svc.list(randomUUID())).toEqual([]);
+  });
+
+  it("prefers direct execution over a newer snapshot, ignoring hidden and completed issues", async () => {
+    const { orgId, agentId, automation, svc } = await seedFixture();
+    const origin = { orgId, originKind: "automation_execution", originId: automation.id };
+    const [direct, snapshot] = await db.insert(issues).values([
+      { ...origin, title: "Direct", updatedAt: new Date("2026-03-20") },
+      { ...origin, title: "Snapshot", updatedAt: new Date("2026-03-21") },
+    ]).returning();
+    const run = { orgId, agentId, invocationSource: "assignment", status: "running" };
+    const [execution] = await db.insert(heartbeatRuns).values([
+      run,
+      { ...run, contextSnapshot: { issueId: snapshot.id } },
+    ]).returning();
+    await db.update(issues).set({ executionRunId: execution.id }).where(eq(issues.id, direct.id));
+
+    async function expectActive(id: string | null) {
+      expect((await svc.list(orgId))[0].activeIssue?.id ?? null).toBe(id);
+      expect((await svc.getDetail(automation.id))?.activeIssue?.id ?? null).toBe(id);
+    }
+    await expectActive(direct.id);
+    await db.update(issues).set({ hiddenAt: new Date() }).where(eq(issues.id, direct.id));
+    await expectActive(snapshot.id);
+    await db.update(issues).set({ status: "done" }).where(eq(issues.id, snapshot.id));
+    await expectActive(null);
+  });
+
   it("creates a fresh execution issue when the previous automation issue is open but idle", async () => {
     const { orgId, issueSvc, automation, svc } = await seedFixture();
     const previousRunId = randomUUID();
@@ -633,6 +690,10 @@ describe("automation service live-execution coalescing", () => {
     expect(run.linkedChatConversationId).toBeTruthy();
     expect(run.startedChatMessageId).toBeTruthy();
     expect(run.lastChatMessageId).toBe(run.startedChatMessageId);
+    const [summary] = await svc.listRuns(automation.id);
+    expect(summary.linkedChatConversation?.id).toBe(run.linkedChatConversationId);
+    expect((await svc.getDetail(automation.id))?.recentRuns[0]).toStrictEqual(summary);
+    expect((await svc.list(orgId)).find((item) => item.id === automation.id)?.lastRun).toStrictEqual(summary);
 
     const automationIssues = await db
       .select()

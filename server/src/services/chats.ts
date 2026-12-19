@@ -16,8 +16,7 @@ import {
   chatQueuedMessages,
 } from "@rudderhq/db";
 import { parseShortRef, sanitizeChatStructuredPayload, type ChatControlDisposition, type ChatInlineVisualMapping, type ChatMessage, type ChatProviderControlDisposition, type ChatQueuedMessagePayload, type ChatQueuedMessageStatus, type ChatStreamTranscriptEntry, type RudderInlineVisualMapping } from "@rudderhq/shared";
-import { withChatTranscriptGenerationProvenance } from "@rudderhq/shared/chat-transcript-provenance";
-import { and, asc, desc, eq, gt, inArray, isNotNull, isNull, lt, lte, or, sql } from "drizzle-orm";
+import { and, asc, desc, eq, gt, inArray, isNotNull, isNull, lt, or, sql } from "drizzle-orm";
 import { randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import { conflict, HttpError, notFound, unprocessable } from "../errors.js";
@@ -41,15 +40,16 @@ import {
   type StagedQueuedAnnotationAttachment,
 } from "./chat-queued-message-materialization.js";
 import {
-  compareChatGenerationSelection,
   listChatGenerationTranscripts,
   listDetachedChatTranscripts,
   listDetachedChatTranscriptSummaries,
+  listGenerationCandidates,
+  listSelectedTranscripts,
   loadChatTranscripts,
   replaceDetachedChatTranscript,
   selectChatTranscript,
-  transcriptSummaryFromSources,
-  type ChatGenerationSelectionCandidate,
+  selectedTranscriptConditions,
+  selectMessageGenerations,
 } from "./chat-transcript-persistence.js";
 import { createChatAnnotationMessagePersistence, createChatMessageMutationLookup } from "./chats.annotation-persistence.js";
 import {
@@ -69,6 +69,7 @@ import {
   CHAT_TRANSCRIPT_KEY,
   chatShortRef,
   chatTranscriptFromPayload,
+  chatTranscriptSummaryFromEntries,
   contentPath,
   escapeLikePattern,
   incomingMessagePreviewSql,
@@ -276,6 +277,12 @@ export function chatService(
 
   async function listLatestReplyPreviews(orgId: string, conversationIds: string[]) {
     if (conversationIds.length === 0) return new Map<string, string | null>();
+    const previewScope = and(
+      eq(chatMessages.orgId, orgId),
+      inArray(chatMessages.conversationId, conversationIds),
+      isNull(chatMessages.supersededAt),
+      incomingMessagePreviewSql(),
+    );
 
     const latestReplyAt = db
       .select({
@@ -283,14 +290,7 @@ export function chatService(
         latestReplyAt: sql<Date>`max(${chatMessages.createdAt})`.as("latest_reply_at"),
       })
       .from(chatMessages)
-      .where(
-        and(
-          eq(chatMessages.orgId, orgId),
-          inArray(chatMessages.conversationId, conversationIds),
-          isNull(chatMessages.supersededAt),
-          incomingMessagePreviewSql(),
-        ),
-      )
+      .where(previewScope)
       .groupBy(chatMessages.conversationId)
       .as("latest_chat_reply_at");
 
@@ -307,14 +307,7 @@ export function chatService(
           eq(chatMessages.createdAt, latestReplyAt.latestReplyAt),
         ),
       )
-      .where(
-        and(
-          eq(chatMessages.orgId, orgId),
-          inArray(chatMessages.conversationId, conversationIds),
-          isNull(chatMessages.supersededAt),
-          incomingMessagePreviewSql(),
-        ),
-      )
+      .where(previewScope)
       .orderBy(desc(chatMessages.createdAt), desc(chatMessages.id));
 
     const map = new Map<string, string | null>();
@@ -328,6 +321,14 @@ export function chatService(
 
   async function listUserMessageSummaries(orgId: string, conversationIds: string[]) {
     if (conversationIds.length === 0) return new Map<string, { count: number; latestPreview: string | null }>();
+    const previewScope = and(
+      eq(chatMessages.orgId, orgId),
+      inArray(chatMessages.conversationId, conversationIds),
+      isNull(chatMessages.supersededAt),
+      eq(chatMessages.role, "user"),
+      eq(chatMessages.kind, "message"),
+      sql<boolean>`btrim(${chatMessages.body}) <> ''`,
+    );
 
     const countRows = await db
       .select({
@@ -335,16 +336,7 @@ export function chatService(
         count: sql<number>`count(*)`,
       })
       .from(chatMessages)
-      .where(
-        and(
-          eq(chatMessages.orgId, orgId),
-          inArray(chatMessages.conversationId, conversationIds),
-          isNull(chatMessages.supersededAt),
-          eq(chatMessages.role, "user"),
-          eq(chatMessages.kind, "message"),
-          sql<boolean>`btrim(${chatMessages.body}) <> ''`,
-        ),
-      )
+      .where(previewScope)
       .groupBy(chatMessages.conversationId);
 
     const latestUserAt = db
@@ -353,16 +345,7 @@ export function chatService(
         latestUserAt: sql<Date>`max(${chatMessages.createdAt})`.as("latest_user_at"),
       })
       .from(chatMessages)
-      .where(
-        and(
-          eq(chatMessages.orgId, orgId),
-          inArray(chatMessages.conversationId, conversationIds),
-          isNull(chatMessages.supersededAt),
-          eq(chatMessages.role, "user"),
-          eq(chatMessages.kind, "message"),
-          sql<boolean>`btrim(${chatMessages.body}) <> ''`,
-        ),
-      )
+      .where(previewScope)
       .groupBy(chatMessages.conversationId)
       .as("latest_chat_user_at");
 
@@ -379,16 +362,7 @@ export function chatService(
           eq(chatMessages.createdAt, latestUserAt.latestUserAt),
         ),
       )
-      .where(
-        and(
-          eq(chatMessages.orgId, orgId),
-          inArray(chatMessages.conversationId, conversationIds),
-          isNull(chatMessages.supersededAt),
-          eq(chatMessages.role, "user"),
-          eq(chatMessages.kind, "message"),
-          sql<boolean>`btrim(${chatMessages.body}) <> ''`,
-        ),
-      )
+      .where(previewScope)
       .orderBy(desc(chatMessages.createdAt), desc(chatMessages.id));
 
     const map = new Map<string, { count: number; latestPreview: string | null }>();
@@ -517,12 +491,16 @@ export function chatService(
     });
   }
 
-  async function getConversationOrThrow(id: string) {
-    const row = await db
+  function conversationRow(id: string) {
+    return db
       .select()
       .from(chatConversations)
       .where(eq(chatConversations.id, id))
       .then((rows) => rows[0] ?? null);
+  }
+
+  async function getConversationOrThrow(id: string) {
+    const row = await conversationRow(id);
     if (!row) throw notFound("Chat conversation not found");
     return row;
   }
@@ -2646,26 +2624,7 @@ export function chatService(
       listAttachmentsForMessageIds(rows.map((row) => row.id)),
       listApprovalsForMessages(rows),
       assistantMessageIds.length > 0
-        ? db
-          .select({
-            assistantMessageId: chatGenerationEvents.assistantMessageId,
-            generationId: chatGenerationEvents.generationId,
-            generationCreatedAt: chatGenerations.createdAt,
-            eventRecordedAt: chatGenerationEvents.recordedAt,
-            generationSeq: chatGenerationEvents.generationSeq,
-          })
-          .from(chatGenerationEvents)
-          .innerJoin(chatGenerations, eq(chatGenerations.id, chatGenerationEvents.generationId))
-          .where(and(
-            inArray(chatGenerationEvents.assistantMessageId, assistantMessageIds),
-            inArray(chatGenerationEvents.orgId, [...new Set(rows.map((row) => row.orgId))]),
-          ))
-          .orderBy(
-            desc(chatGenerations.createdAt),
-            desc(chatGenerationEvents.recordedAt),
-            desc(chatGenerationEvents.generationSeq),
-            desc(chatGenerationEvents.generationId),
-          )
+        ? listGenerationCandidates(db, rows, assistantMessageIds)
         : Promise.resolve([]),
       nativeSteerMessageIds.length > 0
         ? db
@@ -2702,27 +2661,10 @@ export function chatService(
           inArray(chatGenerations.orgId, [...new Set(rows.map((row) => row.orgId))]),
         )))
         .map((generation) => [generation.id, generation]));
-    const messageById = new Map(rows.map((row) => [row.id, row]));
-    const generationIdByAssistantMessageId = new Map<string, string>();
-    const generationSelectionByAssistantMessageId = new Map<string, ChatGenerationSelectionCandidate>();
-    for (const generationMessageRow of generationMessageRows) {
-      const assistantMessageId = generationMessageRow.assistantMessageId;
-      if (!assistantMessageId) continue;
-      const message = messageById.get(assistantMessageId);
-      const generation = generationsById.get(generationMessageRow.generationId);
-      if (!message || !generation) continue;
-      if (generation.orgId !== message.orgId || generation.conversationId !== message.conversationId) continue;
-      const candidate = {
-        generationId: generationMessageRow.generationId,
-        generationCreatedAt: generationMessageRow.generationCreatedAt,
-        eventRecordedAt: generationMessageRow.eventRecordedAt,
-        generationSeq: generationMessageRow.generationSeq,
-      } satisfies ChatGenerationSelectionCandidate;
-      const current = generationSelectionByAssistantMessageId.get(assistantMessageId);
-      if (current && compareChatGenerationSelection(candidate, current) <= 0) continue;
-      generationSelectionByAssistantMessageId.set(assistantMessageId, candidate);
-      generationIdByAssistantMessageId.set(assistantMessageId, generationMessageRow.generationId);
-    }
+    const {
+      generationIdByMessageId: generationIdByAssistantMessageId,
+      generationTerminalReasonByMessageId,
+    } = selectMessageGenerations(rows, generationMessageRows, generationsById);
     const steerDispositionByMessageId = new Map<string, string>();
     for (const queueRow of linkedSteerQueueRows) {
       const messageIds = new Set([
@@ -2773,73 +2715,19 @@ export function chatService(
       : nativeSteerAssistantMessageIds.length > 0
         ? await listDetachedChatTranscripts(db, rows)
         : detachedTranscriptByMessageId;
-    const assistantGenerationIds = [
-      ...new Set(generationIdByAssistantMessageId.values()),
-    ];
-    const assistantGenerationPairs = [...generationIdByAssistantMessageId].map(
-      ([assistantMessageId, generationId]) => ({ assistantMessageId, generationId }),
+    const assistantMessageIdsNeedingFullTranscript = [...generationIdByAssistantMessageId]
+      .filter(([, generationId]) => includeTranscript || nativeSteerTargetGenerationIds.has(generationId))
+      .map(([messageId]) => messageId);
+    const transcriptByAssistantMessageId = await listSelectedTranscripts(
+      db,
+      generationIdByAssistantMessageId,
+      assistantMessageIdsNeedingFullTranscript,
     );
-    const selectedGenerationEventCondition = assistantGenerationPairs.length > 0
-      ? or(...assistantGenerationPairs.map(({ assistantMessageId, generationId }) => and(
-        eq(chatGenerationEvents.assistantMessageId, assistantMessageId),
-        eq(chatGenerationEvents.generationId, generationId),
-      )))
-      : undefined;
-    const generationIdsNeedingFullTranscript = includeTranscript
-      ? assistantGenerationIds
-      : [...nativeSteerTargetGenerationIds].filter((generationId) =>
-        assistantGenerationIds.includes(generationId));
-    const assistantMessageIdsNeedingFullTranscript = assistantGenerationPairs
-      .filter(({ generationId }) => generationIdsNeedingFullTranscript.includes(generationId))
-      .map(({ assistantMessageId }) => assistantMessageId);
-    const transcriptByAssistantMessageId = new Map<string, ChatStreamTranscriptEntry[]>();
-    if (generationIdsNeedingFullTranscript.length > 0) {
-      const transcriptEventRows = await db
-        .select({
-          assistantMessageId: chatGenerationEvents.assistantMessageId,
-          generationId: chatGenerationEvents.generationId,
-          generationSeq: chatGenerationEvents.generationSeq,
-          payload: chatGenerationEvents.payload,
-        })
-        .from(chatGenerationEvents)
-        .innerJoin(chatGenerations, eq(chatGenerations.id, chatGenerationEvents.generationId))
-        .where(and(
-          selectedGenerationEventCondition,
-          inArray(chatGenerationEvents.assistantMessageId, assistantMessageIdsNeedingFullTranscript),
-          eq(chatGenerationEvents.eventKind, "transcript"),
-          or(
-            isNull(chatGenerations.acceptedThroughSeq),
-            lte(chatGenerationEvents.generationSeq, chatGenerations.acceptedThroughSeq),
-          ),
-        ))
-        .orderBy(
-          asc(chatGenerationEvents.generationId),
-          asc(chatGenerationEvents.generationSeq),
-        );
-      for (const eventRow of transcriptEventRows) {
-        if (!eventRow.assistantMessageId) continue;
-        const entry = eventRow.payload.entry;
-        if (!entry || typeof entry !== "object" || Array.isArray(entry)) continue;
-        const provenancedEntry = withChatTranscriptGenerationProvenance(
-          entry as ChatStreamTranscriptEntry,
-          {
-            generationId: eventRow.generationId,
-            generationSeq: eventRow.generationSeq,
-          },
-        );
-        const transcript = transcriptByAssistantMessageId.get(eventRow.assistantMessageId);
-        if (transcript) transcript.push(provenancedEntry);
-        else transcriptByAssistantMessageId.set(
-          eventRow.assistantMessageId,
-          [provenancedEntry],
-        );
-      }
-    }
     const transcriptSummaryByAssistantMessageId = new Map<
       string,
       MessageHydrationRow["transcriptSummary"]
     >();
-    if (!includeTranscript && assistantGenerationPairs.length > 0) {
+    if (!includeTranscript && generationIdByAssistantMessageId.size > 0) {
       const summaryRows = await db
         .select({
           assistantMessageId: chatGenerationEvents.assistantMessageId,
@@ -2849,14 +2737,7 @@ export function chatService(
         })
         .from(chatGenerationEvents)
         .innerJoin(chatGenerations, eq(chatGenerations.id, chatGenerationEvents.generationId))
-        .where(and(
-          selectedGenerationEventCondition,
-          eq(chatGenerationEvents.eventKind, "transcript"),
-          or(
-            isNull(chatGenerations.acceptedThroughSeq),
-            lte(chatGenerationEvents.generationSeq, chatGenerations.acceptedThroughSeq),
-          ),
-        ))
+        .where(and(...selectedTranscriptConditions(generationIdByAssistantMessageId)))
         .groupBy(chatGenerationEvents.assistantMessageId);
       for (const summaryRow of summaryRows) {
         if (!summaryRow.assistantMessageId) continue;
@@ -2906,11 +2787,7 @@ export function chatService(
         })
         : [];
       const transcriptSummary = includeRowTranscript
-        ? transcriptSummaryFromSources({
-          ledger: ledgerTranscript,
-          detached: hydratedDetachedTranscriptByMessageId.get(row.id),
-          legacyPayload: transcriptPayload,
-        })
+        ? chatTranscriptSummaryFromEntries(transcript)
         : transcriptSummaryByAssistantMessageId.get(row.id)
           ?? detachedTranscriptSummaryByMessageId.get(row.id)
           ?? row.transcriptSummary
@@ -2920,7 +2797,7 @@ export function chatService(
         ...publicRow,
         ...(messageShortRef(row.id) ? { shortRef: messageShortRef(row.id) } : {}),
         generationId,
-        generationTerminalReason: generationId ? (generationsById.get(generationId)?.terminalReason ?? null) : null,
+        generationTerminalReason: generationId ? (generationTerminalReasonByMessageId.get(row.id) ?? null) : null,
         structuredPayload: stripChatMetadataFromPayload(structuredPayload),
         transcript: includeRowTranscript ? transcript : undefined,
         transcriptSummary,
@@ -3105,14 +2982,10 @@ export function chatService(
   }
 
   async function getById(id: string, userId?: string | null) {
-      const row = await db
-        .select()
-        .from(chatConversations)
-        .where(eq(chatConversations.id, id))
-        .then((rows) => rows[0] ?? null);
-      if (!row) return null;
-      const [conversation] = await hydrateConversations([row], userId);
-      return conversation ?? null;
+    const row = await conversationRow(id);
+    if (!row) return null;
+    const [conversation] = await hydrateConversations([row], userId);
+    return conversation ?? null;
   }
 
   async function resolveByReference(reference: string, orgIds?: string[]) {
@@ -3365,17 +3238,22 @@ export function chatService(
     return getById(created.id, input.userId);
   }
 
-  async function update(id: string, patch: Partial<typeof chatConversations.$inferInsert>) {
-      const [updated] = await db
-        .update(chatConversations)
-        .set({
-          ...patch,
-          updatedAt: new Date(),
-        })
-        .where(eq(chatConversations.id, id))
-        .returning();
-      if (!updated) return null;
-      return getById(id);
+  async function updateConversation(
+    id: string,
+    patch: Partial<typeof chatConversations.$inferInsert>,
+    titleCondition?: ReturnType<typeof eq>,
+  ) {
+    const idCondition = eq(chatConversations.id, id);
+    const [updated] = await db
+      .update(chatConversations)
+      .set({ ...patch, updatedAt: new Date() })
+      .where(titleCondition ? and(idCondition, titleCondition) : idCondition)
+      .returning();
+    return updated ? getById(id) : null;
+  }
+
+  function update(id: string, patch: Partial<typeof chatConversations.$inferInsert>) {
+    return updateConversation(id, patch);
   }
 
   async function updateAgentModelInvariant(input: {
@@ -3387,33 +3265,12 @@ export function chatService(
     return getById(input.id);
   }
 
-  async function updateDefaultTitle(id: string, title: string, expectedCurrentTitle = "New chat") {
-    const [updated] = await db
-      .update(chatConversations)
-      .set({
-        title,
-        updatedAt: new Date(),
-      })
-      .where(and(eq(chatConversations.id, id), eq(chatConversations.title, expectedCurrentTitle)))
-      .returning();
-    if (!updated) return null;
-    return getById(id);
+  function updateDefaultTitle(id: string, title: string, expectedCurrentTitle = "New chat") {
+    return updateConversation(id, { title }, eq(chatConversations.title, expectedCurrentTitle));
   }
 
-  async function replaceSystemGeneratedTitle(id: string, expectedTitle: string, title: string) {
-    const [updated] = await db
-      .update(chatConversations)
-      .set({
-        title,
-        updatedAt: new Date(),
-      })
-      .where(and(
-        eq(chatConversations.id, id),
-        inArray(chatConversations.title, [expectedTitle, "New chat"]),
-      ))
-      .returning();
-    if (!updated) return null;
-    return getById(id);
+  function replaceSystemGeneratedTitle(id: string, expectedTitle: string, title: string) {
+    return updateConversation(id, { title }, inArray(chatConversations.title, [expectedTitle, "New chat"]));
   }
 
   async function listAttachmentsForConversation(conversationId: string) {
@@ -3504,30 +3361,33 @@ export function chatService(
     return updated ? getById(id) : null;
   }
 
-  async function markRead(conversationId: string, orgId: string, userId: string, readAt = new Date()) {
-    const now = new Date();
+  async function saveConversationUserState(
+    conversationId: string,
+    orgId: string,
+    userId: string,
+    lastReadAt: Date,
+    pinRequest?: { pinned: boolean },
+  ) {
+    const updatedAt = new Date();
+    const pin = pinRequest ? { pinnedAt: pinRequest.pinned ? updatedAt : null } : undefined;
     const [row] = await db
       .insert(chatConversationUserStates)
-      .values({
-        orgId,
-        conversationId,
-        userId,
-        lastReadAt: readAt,
-        updatedAt: now,
-      })
+      .values({ orgId, conversationId, userId, lastReadAt, ...pin, updatedAt })
       .onConflictDoUpdate({
         target: [
           chatConversationUserStates.orgId,
           chatConversationUserStates.conversationId,
           chatConversationUserStates.userId,
         ],
-        set: {
-          lastReadAt: readAt,
-          updatedAt: now,
-        },
+        // Pinning only initializes the unread cursor for a newly inserted row.
+        set: { ...(pin ?? { lastReadAt }), updatedAt },
       })
       .returning();
     return row;
+  }
+
+  function markRead(conversationId: string, orgId: string, userId: string, readAt = new Date()) {
+    return saveConversationUserState(conversationId, orgId, userId, readAt);
   }
 
   async function markUnread(conversationId: string, orgId: string, userId: string) {
@@ -3546,44 +3406,14 @@ export function chatService(
       .limit(1)
       .then((rows) => rows[0] ?? null);
 
-    if (!latestIncomingMessage) {
-      return markRead(conversationId, orgId, userId, new Date(0));
-    }
-
-    return markRead(
-      conversationId,
-      orgId,
-      userId,
-      new Date(latestIncomingMessage.createdAt.getTime() - 1),
-    );
+    const readAt = new Date(latestIncomingMessage ? latestIncomingMessage.createdAt.getTime() - 1 : 0);
+    return markRead(conversationId, orgId, userId, readAt);
   }
 
   async function setPinned(conversationId: string, orgId: string, userId: string, pinned: boolean) {
     const conversation = await getConversationOrThrow(conversationId);
-    const now = new Date();
-    const [row] = await db
-      .insert(chatConversationUserStates)
-      .values({
-        orgId,
-        conversationId,
-        userId,
-        lastReadAt: conversation.lastMessageAt ?? conversation.updatedAt ?? conversation.createdAt,
-        pinnedAt: pinned ? now : null,
-        updatedAt: now,
-      })
-      .onConflictDoUpdate({
-        target: [
-          chatConversationUserStates.orgId,
-          chatConversationUserStates.conversationId,
-          chatConversationUserStates.userId,
-        ],
-        set: {
-          pinnedAt: pinned ? now : null,
-          updatedAt: now,
-        },
-      })
-      .returning();
-    return row;
+    const lastReadAt = conversation.lastMessageAt ?? conversation.updatedAt ?? conversation.createdAt;
+    return saveConversationUserState(conversationId, orgId, userId, lastReadAt, { pinned });
   }
 
   function transcriptSummarySql() {
@@ -3680,30 +3510,27 @@ export function chatService(
         .where(and(eq(chatMessages.conversationId, conversationId), eq(chatMessages.id, messageId)))
         .then((rows) => rows[0] ?? null);
       if (!row) return null;
-      const [generation, detached] = await Promise.all([
-        listChatGenerationTranscripts(db, [row]),
-        listDetachedChatTranscripts(db, [row]),
-      ]);
+      const transcripts = await loadChatTranscripts(db, [row]);
       return {
         messageId: row.id,
         messageRef: messageShortRef(row.id),
-        transcript: selectChatTranscript({
-          ledger: generation.transcriptByMessageId.get(row.id),
-          detached: detached.get(row.id),
-          legacyPayload: row.structuredPayload,
-        }),
+        transcript: transcripts.get(row.id) ?? [],
       };
+  }
+
+  function messageRow(conversationId: string, messageId: string) {
+    return db
+      .select()
+      .from(chatMessages)
+      .where(and(eq(chatMessages.conversationId, conversationId), eq(chatMessages.id, messageId)))
+      .then((rows) => rows[0] ?? null);
   }
 
   async function getMessage(
     conversationId: string,
     messageId: string,
   ): Promise<ChatMessage | null> {
-      const row = await db
-        .select()
-        .from(chatMessages)
-        .where(and(eq(chatMessages.conversationId, conversationId), eq(chatMessages.id, messageId)))
-        .then((rows) => rows[0] ?? null);
+      const row = await messageRow(conversationId, messageId);
       if (!row) return null;
       const [hydrated] = await hydrateMessages([row]);
       return hydrated ? hydrated as ChatMessage : null;
@@ -3837,11 +3664,7 @@ export function chatService(
         replyingAgentId?: string | null;
       },
     ) {
-      const existing = await db
-        .select()
-        .from(chatMessages)
-        .where(and(eq(chatMessages.conversationId, conversationId), eq(chatMessages.id, messageId)))
-        .then((rows) => rows[0] ?? null);
+      const existing = await messageRow(conversationId, messageId);
       if (!existing) return null;
 
       const now = new Date();
@@ -3958,11 +3781,7 @@ export function chatService(
       messageId: string,
       structuredPayload: Record<string, unknown> | null,
     ) {
-      const existing = await db
-        .select()
-        .from(chatMessages)
-        .where(and(eq(chatMessages.conversationId, conversationId), eq(chatMessages.id, messageId)))
-        .then((rows) => rows[0] ?? null);
+      const existing = await messageRow(conversationId, messageId);
       if (!existing) return null;
       const sanitizedPayload = sanitizeChatStructuredPayload(structuredPayload);
       const requestedTranscript = Object.hasOwn(sanitizedPayload ?? {}, CHAT_TRANSCRIPT_KEY)
@@ -4272,11 +4091,7 @@ export function chatService(
       },
     ) {
       const conversation = await getConversationOrThrow(conversationId);
-      const message = await db
-        .select()
-        .from(chatMessages)
-        .where(and(eq(chatMessages.conversationId, conversationId), eq(chatMessages.id, messageId)))
-        .then((rows) => rows[0] ?? null);
+      const message = await messageRow(conversationId, messageId);
       if (!message || message.kind !== "operation_proposal") {
         throw notFound("Operation proposal not found");
       }
@@ -4318,43 +4133,48 @@ export function chatService(
       }
 
       const decisionNote = safeTrim(input.decisionNote);
-      const decidedAtIso = new Date().toISOString();
-
-      if (input.action === "approve") {
+      const decidedAt = new Date().toISOString();
+      const approved = input.action === "approve";
+      const revision = input.action === "requestRevision";
+      if (approved) {
         const updated = await agentsSvc.update(
           proposal.targetId,
           proposal.patch as Partial<typeof agents.$inferInsert>,
         );
-        if (!updated || updated.orgId !== conversation.orgId) {
-          throw notFound("Agent not found");
-        }
-        const updatedMessage = await updateMessageStructuredPayload(
-          conversationId,
-          messageId,
-          withOperationProposalDecisionState(message.structuredPayload, {
-            status: "approved",
-            decisionNote,
-            decidedByUserId: input.actorUserId,
-            decidedAt: decidedAtIso,
-          }),
-        );
-        if (!updatedMessage) {
-          throw notFound("Operation proposal not found");
-        }
-        const systemMessage = await addMessage(conversationId, {
-          orgId: conversation.orgId,
-          role: "system",
-          kind: "system_event",
-          body: `Applied lightweight change: ${proposal.summary}.`,
-          structuredPayload: {
-            eventType: "operation_applied",
-            source: "chat",
-            sourceMessageId: messageId,
-            targetType: "agent",
-            targetId: proposal.targetId,
-            decisionNote,
-          },
-        });
+        if (!updated || updated.orgId !== conversation.orgId) throw notFound("Agent not found");
+      }
+
+      const updatedMessage = await updateMessageStructuredPayload(
+        conversationId,
+        messageId,
+        withOperationProposalDecisionState(message.structuredPayload, {
+          status: approved ? "approved" : revision ? "revision_requested" : "rejected",
+          decisionNote,
+          decidedByUserId: input.actorUserId,
+          decidedAt,
+        }),
+      );
+      if (!updatedMessage) throw notFound("Operation proposal not found");
+
+      const systemMessage = await addMessage(conversationId, {
+        orgId: conversation.orgId,
+        role: "system",
+        kind: "system_event",
+        body: approved
+          ? `Applied lightweight change: ${proposal.summary}.`
+          : revision
+            ? `Requested changes before applying lightweight change: ${proposal.summary}.`
+            : `Rejected lightweight change: ${proposal.summary}.`,
+        structuredPayload: {
+          eventType: approved ? "operation_applied" : revision ? "operation_revision_requested" : "operation_rejected",
+          source: "chat",
+          sourceMessageId: messageId,
+          targetType: approved ? "agent" : proposal.targetType,
+          targetId: proposal.targetId,
+          decisionNote,
+        },
+      });
+      if (approved) {
         await logActivity(db, {
           orgId: conversation.orgId,
           actorType: "user",
@@ -4369,41 +4189,7 @@ export function chatService(
             ...proposal.patch,
           },
         });
-        return { message: updatedMessage, systemMessage };
       }
-
-      const updatedMessage = await updateMessageStructuredPayload(
-        conversationId,
-        messageId,
-        withOperationProposalDecisionState(message.structuredPayload, {
-          status: input.action === "requestRevision" ? "revision_requested" : "rejected",
-          decisionNote,
-          decidedByUserId: input.actorUserId,
-          decidedAt: decidedAtIso,
-        }),
-      );
-      if (!updatedMessage) {
-        throw notFound("Operation proposal not found");
-      }
-
-      const systemMessage = await addMessage(conversationId, {
-        orgId: conversation.orgId,
-        role: "system",
-        kind: "system_event",
-        body:
-          input.action === "requestRevision"
-            ? `Requested changes before applying lightweight change: ${proposal.summary}.`
-            : `Rejected lightweight change: ${proposal.summary}.`,
-        structuredPayload: {
-          eventType: input.action === "requestRevision" ? "operation_revision_requested" : "operation_rejected",
-          source: "chat",
-          sourceMessageId: messageId,
-          targetType: proposal.targetType,
-          targetId: proposal.targetId,
-          decisionNote,
-        },
-      });
-
       return { message: updatedMessage, systemMessage };
   }
 
@@ -4417,6 +4203,8 @@ export function chatService(
         return null;
       }
 
+      const actorInfo = { orgId: approval.orgId, actorType: "user" as const, actorId: actorUserId ?? "board" };
+      const eventMessage = { orgId: approval.orgId, role: "system" as const, kind: "system_event" as const };
       const payload = approval.payload as Record<string, unknown>;
       const conversationId = safeTrim(typeof payload.chatConversationId === "string" ? payload.chatConversationId : null);
       const messageId = safeTrim(typeof payload.chatMessageId === "string" ? payload.chatMessageId : null);
@@ -4444,9 +4232,7 @@ export function chatService(
         });
         for (const link of links) {
           await logActivity(db, {
-            orgId: approval.orgId,
-            actorType: "user",
-            actorId: actorUserId ?? "board",
+            ...actorInfo,
             action: "issue.approval_linked",
             entityType: "issue",
             entityId: link.issueId,
@@ -4456,24 +4242,19 @@ export function chatService(
             },
           });
         }
+        const issueReference = { issueId: issue.id, issueIdentifier: issue.identifier, approvalId: approval.id };
         await addMessage(conversationId, {
-          orgId: approval.orgId,
-          role: "system",
-          kind: "system_event",
+          ...eventMessage,
           body: `Created issue ${issue.identifier ?? issue.id} from this chat conversation.`,
           structuredPayload: {
             eventType: "issue_created",
-            issueId: issue.id,
-            issueIdentifier: issue.identifier,
-            approvalId: approval.id,
+            ...issueReference,
           },
         });
         const approvalFeedback = safeTrim(approval.decisionNote);
         if (approvalFeedback) {
           await addMessage(conversationId, {
-            orgId: approval.orgId,
-            role: "system",
-            kind: "system_event",
+            ...eventMessage,
             body: [
               "Approved with execution feedback:",
               "",
@@ -4481,24 +4262,18 @@ export function chatService(
             ].join("\n"),
             structuredPayload: {
               eventType: "approval_feedback",
-              issueId: issue.id,
-              issueIdentifier: issue.identifier,
-              approvalId: approval.id,
+              ...issueReference,
               decisionNote: approvalFeedback,
             },
           });
         }
         await logActivity(db, {
-          orgId: approval.orgId,
-          actorType: "user",
-          actorId: actorUserId ?? "board",
+          ...actorInfo,
           action: "chat.issue_converted",
           entityType: "chat",
           entityId: conversationId,
           details: {
-            approvalId: approval.id,
-            issueId: issue.id,
-            issueIdentifier: issue.identifier,
+            ...issueReference,
             source: "approval",
           },
         });
@@ -4539,9 +4314,7 @@ export function chatService(
       );
       if (!updated) throw notFound("Agent not found");
       await addMessage(conversationId, {
-        orgId: approval.orgId,
-        role: "system",
-        kind: "system_event",
+        ...eventMessage,
         body: `Applied approved agent change: ${proposal.summary}.`,
         structuredPayload: {
           eventType: "operation_applied",
@@ -4551,9 +4324,7 @@ export function chatService(
         },
       });
       await logActivity(db, {
-        orgId: approval.orgId,
-        actorType: "user",
-        actorId: actorUserId ?? "board",
+        ...actorInfo,
         action: "agent.updated",
         entityType: "agent",
         entityId: proposal.targetId,

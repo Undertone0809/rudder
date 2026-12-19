@@ -1,9 +1,10 @@
-import { isAgentRuntimeNetworkSuspension, type TranscriptEntry } from "@rudderhq/agent-runtime-utils";
+import { isAgentRuntimeNetworkSuspension, type AgentRuntimeExecutionContext, type TranscriptEntry } from "@rudderhq/agent-runtime-utils";
 import type { Db } from "@rudderhq/db";
 import type {
   AgentRuntimeType,
   ChatContextLink,
-  ChatConversation
+  ChatConversation,
+  ChatRuntimeDescriptor,
 } from "@rudderhq/shared";
 import {
   createRudderInlineVisualStreamSuppressor,
@@ -126,15 +127,23 @@ export function chatAssistantService(
   const runContextSvc = agentRunContextService(db);
   const chatRunsSvc = chatAgentRunService(db);
 
-  async function resolveChatInvocation(input: {
-    conversation: Pick<ChatConversation, "id" | "orgId" | "preferredAgentId" | "modelOverride" | "effortOverride" | "primaryIssueId" | "contextLinks" | "planMode">;
+  type ChatRuntimeOptions = {
+    prepareRuntimeConfig?: boolean;
+    materializeManagedInstructions?: boolean;
+    materializeMissingRuntimeSkills?: boolean;
+  };
+  type InvocationConversation = Pick<
+    ChatConversation,
+    "id" | "orgId" | "preferredAgentId" | "modelOverride" | "effortOverride" | "primaryIssueId" | "contextLinks" | "planMode"
+  >;
+  type RuntimeSnapshot = Pick<GenerateChatAssistantReplyInput, "agentIdSnapshot" | "modelSnapshot" | "effortSnapshot">;
+
+  async function resolveChatInvocation(input: RuntimeSnapshot & {
+    conversation: InvocationConversation;
     contextLinks: ChatContextLink[];
     prepareExecutionContext?: boolean;
     materializeManagedInstructions?: boolean;
     materializeMissingRuntimeSkills?: boolean;
-    agentIdSnapshot?: string | null;
-    modelSnapshot?: string | null;
-    effortSnapshot?: string | null;
   }) {
     const runtimeSource = await resolveConversationRuntime(
       input.conversation,
@@ -147,47 +156,27 @@ export function chatAssistantService(
         ...(input.effortSnapshot !== undefined ? { effortSnapshot: input.effortSnapshot } : {}),
       },
     );
-    if (!runtimeSource.descriptor.available) {
+    function unavailable(availabilityError: string) {
       return {
         runtimeSource,
         adapter: null,
         config: null,
         linkedIssueIds: [] as string[],
-        linkedProjectId: null as string | null,
-        linkedGoalId: null as string | null,
+        linkedProjectId: null,
+        linkedGoalId: null,
         resolvedWorkspace: null,
         sceneContext: null,
-        availabilityError: runtimeSource.descriptor.error ?? "Chat assistant is not configured",
+        availabilityError,
       };
+    }
+    if (!runtimeSource.descriptor.available) {
+      return unavailable(runtimeSource.descriptor.error ?? "Chat assistant is not configured");
     }
     if (!runtimeSource.agentRuntimeType || !runtimeSource.agentRuntimeConfig || !runtimeSource.runtimeAgent) {
-      return {
-        runtimeSource,
-        adapter: null,
-        config: null,
-        linkedIssueIds: [] as string[],
-        linkedProjectId: null as string | null,
-        linkedGoalId: null as string | null,
-        resolvedWorkspace: null,
-        sceneContext: null,
-        availabilityError: runtimeSource.descriptor.error ?? "Chat runtime is not configured",
-      };
+      return unavailable(runtimeSource.descriptor.error ?? "Chat runtime is not configured");
     }
-
     const adapter = findServerAdapter(runtimeSource.agentRuntimeType);
-    if (!adapter) {
-      return {
-        runtimeSource,
-        adapter: null,
-        config: null,
-        linkedIssueIds: [] as string[],
-        linkedProjectId: null as string | null,
-        linkedGoalId: null as string | null,
-        resolvedWorkspace: null,
-        sceneContext: null,
-        availabilityError: `Unknown chat adapter type: ${runtimeSource.agentRuntimeType}`,
-      };
-    }
+    if (!adapter) return unavailable(`Unknown chat adapter type: ${runtimeSource.agentRuntimeType}`);
 
     const config = chatExecutionConfig(
       input.conversation,
@@ -197,18 +186,17 @@ export function chatAssistantService(
     const linkedIssueIds = linkedIssueIdsForChat(input.conversation, input.contextLinks);
     const linkedProjectId = linkedProjectIdForChat(input.contextLinks);
     const linkedGoalId = linkedGoalIdForChat(input.contextLinks);
+    const invocation = {
+      runtimeSource,
+      adapter,
+      config,
+      linkedIssueIds,
+      linkedProjectId,
+      linkedGoalId,
+      availabilityError: null,
+    };
     if (input.prepareExecutionContext === false) {
-      return {
-        runtimeSource,
-        adapter,
-        config,
-        linkedIssueIds,
-        linkedProjectId,
-        linkedGoalId,
-        resolvedWorkspace: null,
-        sceneContext: null,
-        availabilityError: null,
-      };
+      return { ...invocation, resolvedWorkspace: null, sceneContext: null };
     }
     const resolvedWorkspace = await runContextSvc.resolveWorkspaceForRun(
       runtimeSource.runtimeAgent,
@@ -228,240 +216,172 @@ export function chatAssistantService(
       chatConversationId: input.conversation.id,
     });
 
+    return { ...invocation, resolvedWorkspace, sceneContext };
+  }
+
+  function unavailableRuntime(
+    descriptor: ChatRuntimeDescriptor,
+    runtimeAgent: (NonNullable<ResolvedChatRuntimeSource["runtimeAgent"]> & { agentRuntimeType: AgentRuntimeType }) | null = null,
+  ): ResolvedChatRuntimeSource {
     return {
-      runtimeSource,
-      adapter,
-      config,
-      linkedIssueIds,
-      linkedProjectId,
-      linkedGoalId,
-      resolvedWorkspace,
-      sceneContext,
-      availabilityError: null,
+      descriptor,
+      runtimeAgent,
+      agentRuntimeType: runtimeAgent ? runtimeAgent.agentRuntimeType : null,
+      agentRuntimeConfig: null,
+      runtimeSkills: [],
     };
   }
 
   async function resolveAgentRuntime(
     orgId: string,
     agentId: string,
-    options?: {
-      prepareRuntimeConfig?: boolean;
-      materializeManagedInstructions?: boolean;
-      materializeMissingRuntimeSkills?: boolean;
-    },
-  ): Promise<ResolvedChatRuntimeSource | null> {
+    options?: ChatRuntimeOptions,
+  ): Promise<ResolvedChatRuntimeSource> {
     const agent = await agentsSvc.getInternalById(agentId);
     if (!agent || agent.orgId !== orgId || agent.status === "terminated") {
-      return {
-        descriptor: unavailableAgentDescriptor({
-          sourceLabel: "Selected agent",
-          runtimeAgentId: null,
-          agentRuntimeType: null,
-          model: null,
-          error: "The selected chat agent is unavailable. Choose another agent before sending messages.",
-        }),
-        runtimeAgent: null,
+      return unavailableRuntime(unavailableAgentDescriptor({
+        sourceLabel: "Selected agent",
+        runtimeAgentId: null,
         agentRuntimeType: null,
-        agentRuntimeConfig: null,
-        runtimeSkills: [],
-      };
+        model: null,
+        error: "The selected chat agent is unavailable. Choose another agent before sending messages.",
+      }));
     }
 
-    const agentAdapterType = agent.agentRuntimeType as AgentRuntimeType;
-    const agentAdapterConfig = asRecord(agent.agentRuntimeConfig) ?? {};
-    const registeredAdapter = findServerAdapter(agentAdapterType);
-
-    if (!registeredAdapter) {
-      return {
-        descriptor: unavailableAgentDescriptor({
-          sourceLabel: agent.name,
-          runtimeAgentId: agent.id,
-          agentRuntimeType: agentAdapterType,
-          model: modelLabel(agentAdapterConfig) ?? null,
-          error: "The selected agent runtime is not registered with Rudder Chat.",
-        }),
-        runtimeAgent: {
-          id: agent.id,
-          orgId: agent.orgId,
-          name: agent.name,
-          agentRuntimeType: agentAdapterType,
-          agentRuntimeConfig: agentAdapterConfig,
-        },
-        agentRuntimeType: agentAdapterType,
-        agentRuntimeConfig: null,
-        runtimeSkills: [],
-      };
+    const agentRuntimeType = agent.agentRuntimeType as AgentRuntimeType;
+    const runtimeAgent = {
+      id: agent.id,
+      orgId: agent.orgId,
+      name: agent.name,
+      agentRuntimeType,
+      agentRuntimeConfig: asRecord(agent.agentRuntimeConfig) ?? {},
+    };
+    const descriptor = {
+      sourceLabel: agent.name,
+      runtimeAgentId: agent.id,
+      agentRuntimeType,
+    };
+    const adapter = findServerAdapter(agentRuntimeType);
+    if (!adapter || CHAT_UNSUPPORTED_ADAPTER_TYPES.has(agentRuntimeType)) {
+      return unavailableRuntime(unavailableAgentDescriptor({
+        ...descriptor,
+        model: modelLabel(runtimeAgent.agentRuntimeConfig),
+        error: adapter
+          ? "The current user has not configured a chat model yet."
+          : "The selected agent runtime is not registered with Rudder Chat.",
+      }), runtimeAgent);
     }
 
-    if (CHAT_UNSUPPORTED_ADAPTER_TYPES.has(agentAdapterType)) {
-      return {
-        descriptor: unavailableAgentDescriptor({
-          sourceLabel: agent.name,
-          runtimeAgentId: agent.id,
-          agentRuntimeType: agentAdapterType,
-          model: modelLabel(agentAdapterConfig) ?? null,
-          error: "The current user has not configured a chat model yet.",
-        }),
-        runtimeAgent: {
-          id: agent.id,
-          orgId: agent.orgId,
-          name: agent.name,
-          agentRuntimeType: agentAdapterType,
-          agentRuntimeConfig: agentAdapterConfig,
-        },
-        agentRuntimeType: agentAdapterType,
-        agentRuntimeConfig: null,
-        runtimeSkills: [],
-      };
-    }
-
-    const shouldPrepareRuntimeConfig = options?.prepareRuntimeConfig !== false;
-    if (shouldPrepareRuntimeConfig) assertCompatibilityRuntime(agentAdapterType);
-    const preparedAgentRuntimeConfig = shouldPrepareRuntimeConfig && options?.materializeManagedInstructions
-      ? await runContextSvc.materializeManagedInstructionsForRun({
-        id: agent.id,
-        orgId: agent.orgId,
-        name: agent.name,
+    let runtimeSkills: ResolvedChatRuntimeSource["runtimeSkills"] = [];
+    if (options?.prepareRuntimeConfig !== false) {
+      assertCompatibilityRuntime(agentRuntimeType);
+      const preparationAgent = {
+        ...runtimeAgent,
         role: agent.role,
         workspaceKey: agent.workspaceKey,
         status: agent.status,
-        agentRuntimeType: agentAdapterType,
-        agentRuntimeConfig: agentAdapterConfig,
         metadata: agent.metadata ?? null,
-      })
-      : agentAdapterConfig;
-    const preparedRuntime = shouldPrepareRuntimeConfig
-      ? await runContextSvc.prepareRuntimeConfig({
+      };
+      const agentRuntimeConfig = options?.materializeManagedInstructions
+        ? await runContextSvc.materializeManagedInstructionsForRun({ ...preparationAgent })
+        : runtimeAgent.agentRuntimeConfig;
+      const prepared = await runContextSvc.prepareRuntimeConfig({
         scene: "chat",
         materializeMissingRuntimeSkills: options?.materializeMissingRuntimeSkills !== false,
-        agent: {
-          id: agent.id,
-          orgId: agent.orgId,
-          name: agent.name,
-          role: agent.role,
-          workspaceKey: agent.workspaceKey,
-          status: agent.status,
-          agentRuntimeType: agentAdapterType,
-          agentRuntimeConfig: preparedAgentRuntimeConfig,
-          metadata: agent.metadata ?? null,
-        },
-      })
-      : null;
-    const runtimeConfig = preparedRuntime?.runtimeConfig ?? preparedAgentRuntimeConfig;
-    const runtimeSkillEntries = preparedRuntime?.runtimeSkillEntries ?? [];
+        agent: { ...preparationAgent, agentRuntimeConfig },
+      });
+      runtimeAgent.agentRuntimeConfig = prepared?.runtimeConfig ?? agentRuntimeConfig;
+      runtimeSkills = summarizeRuntimeSkills(prepared?.runtimeSkillEntries ?? []);
+    }
+    const { agentRuntimeConfig } = runtimeAgent;
     return {
       descriptor: {
         sourceType: "agent",
-        sourceLabel: agent.name,
-        runtimeAgentId: agent.id,
-        agentRuntimeType: agentAdapterType,
-        model: modelLabel(runtimeConfig) ?? "Default model",
-        effort: chatEffortFromConfig(agentAdapterType, runtimeConfig),
+        ...descriptor,
+        model: modelLabel(agentRuntimeConfig) ?? "Default model",
+        effort: chatEffortFromConfig(agentRuntimeType, agentRuntimeConfig),
         available: true,
         error: null,
       },
-      runtimeAgent: {
-        id: agent.id,
-        orgId: agent.orgId,
-        name: agent.name,
-        agentRuntimeType: agentAdapterType,
-        agentRuntimeConfig: runtimeConfig,
-      },
-      agentRuntimeType: agentAdapterType,
-      agentRuntimeConfig: runtimeConfig,
-      runtimeSkills: summarizeRuntimeSkills(runtimeSkillEntries),
+      runtimeAgent,
+      agentRuntimeType,
+      agentRuntimeConfig,
+      runtimeSkills,
     };
   }
 
   async function resolveConversationRuntime(
     conversation: Pick<ChatConversation, "orgId" | "preferredAgentId" | "modelOverride" | "effortOverride">,
-    options?: {
-      prepareRuntimeConfig?: boolean;
-      materializeManagedInstructions?: boolean;
-      materializeMissingRuntimeSkills?: boolean;
-      agentIdSnapshot?: string | null;
-      modelSnapshot?: string | null;
-      effortSnapshot?: string | null;
-    },
+    options?: ChatRuntimeOptions & RuntimeSnapshot,
   ) {
     const preferredAgentId = options && Object.prototype.hasOwnProperty.call(options, "agentIdSnapshot")
       ? safeTrim(options.agentIdSnapshot)
       : conversation.preferredAgentId;
-    if (preferredAgentId) {
-      const agentRuntime = await resolveAgentRuntime(
-        conversation.orgId,
-        preferredAgentId,
-        options,
-      );
-      if (
-        agentRuntime?.agentRuntimeType
-        && agentRuntime.agentRuntimeConfig
-        && agentRuntime.runtimeAgent
-      ) {
-        const model = options && Object.prototype.hasOwnProperty.call(options, "modelSnapshot")
-          ? safeTrim(options.modelSnapshot)
-          : safeTrim(conversation.modelOverride);
-        const effort = options && Object.prototype.hasOwnProperty.call(options, "effortSnapshot")
-          ? safeTrim(options.effortSnapshot)
-          : conversation.effortOverride == null
-            ? undefined
-            : safeTrim(conversation.effortOverride);
-        if (!model && effort === undefined) return agentRuntime;
-        const shouldValidateRuntimeEffort = effort !== undefined
-          || chatEffortFromConfig(agentRuntime.agentRuntimeType, agentRuntime.agentRuntimeConfig) !== null;
-        let runtimeModelCatalog: Awaited<ReturnType<typeof discoverAgentRuntimeModels>>;
-        if (
-          !isRustOwnedRuntime(agentRuntime.agentRuntimeType)
-          && shouldValidateRuntimeEffort
-          && ["codex_local", "opencode_local", "pi_local", "cursor"].includes(agentRuntime.agentRuntimeType)
-        ) {
-          try {
-            runtimeModelCatalog = await discoverAgentRuntimeModels(agentRuntime.agentRuntimeType);
-          } catch {
-            // Model discovery is advisory. Preserve the configured runtime when
-            // a local CLI probe is unavailable; the adapter will still validate
-            // against its built-in contract where one exists.
-            runtimeModelCatalog = undefined;
-          }
-        }
-        const derivedConfig = applyChatRuntimeOverrides(
-          agentRuntime.agentRuntimeType,
-          agentRuntime.agentRuntimeConfig,
-          model,
-          effort,
-          runtimeModelCatalog,
-        );
-        return {
-          ...agentRuntime,
-          descriptor: {
-            ...agentRuntime.descriptor,
-            model: model ?? agentRuntime.descriptor.model,
-            effort: chatEffortFromConfig(agentRuntime.agentRuntimeType, derivedConfig),
-          },
-          runtimeAgent: {
-            ...agentRuntime.runtimeAgent,
-            agentRuntimeConfig: derivedConfig,
-          },
-          agentRuntimeConfig: derivedConfig,
-        };
-      }
-      if (agentRuntime) return agentRuntime;
+    if (!preferredAgentId) {
+      return unavailableRuntime(unconfiguredDescriptor("Choose a chat agent before sending messages."));
     }
-
+    const agentRuntime = await resolveAgentRuntime(conversation.orgId, preferredAgentId, options);
+    if (!agentRuntime.agentRuntimeType || !agentRuntime.agentRuntimeConfig || !agentRuntime.runtimeAgent) {
+      return agentRuntime;
+    }
+    const model = options && Object.prototype.hasOwnProperty.call(options, "modelSnapshot")
+      ? safeTrim(options.modelSnapshot)
+      : safeTrim(conversation.modelOverride);
+    const effort = options && Object.prototype.hasOwnProperty.call(options, "effortSnapshot")
+      ? safeTrim(options.effortSnapshot)
+      : conversation.effortOverride == null
+        ? undefined
+        : safeTrim(conversation.effortOverride);
+    if (!model && effort === undefined) return agentRuntime;
+    const shouldValidateRuntimeEffort = effort !== undefined
+      || chatEffortFromConfig(agentRuntime.agentRuntimeType, agentRuntime.agentRuntimeConfig) !== null;
+    let runtimeModelCatalog: Awaited<ReturnType<typeof discoverAgentRuntimeModels>>;
+    if (
+      !isRustOwnedRuntime(agentRuntime.agentRuntimeType)
+      && shouldValidateRuntimeEffort
+      && ["codex_local", "opencode_local", "pi_local", "cursor"].includes(agentRuntime.agentRuntimeType)
+    ) {
+      try {
+        runtimeModelCatalog = await discoverAgentRuntimeModels(agentRuntime.agentRuntimeType);
+      } catch {
+        // Model discovery is advisory. Preserve the configured runtime when
+        // a local CLI probe is unavailable; the adapter will still validate
+        // against its built-in contract where one exists.
+        runtimeModelCatalog = undefined;
+      }
+    }
+    const derivedConfig = applyChatRuntimeOverrides(
+      agentRuntime.agentRuntimeType,
+      agentRuntime.agentRuntimeConfig,
+      model,
+      effort,
+      runtimeModelCatalog,
+    );
     return {
-      descriptor: unconfiguredDescriptor("Choose a chat agent before sending messages."),
-      runtimeAgent: null,
-      agentRuntimeType: null,
-      agentRuntimeConfig: null,
-      runtimeSkills: [],
-    } satisfies ResolvedChatRuntimeSource;
+      ...agentRuntime,
+      descriptor: {
+        ...agentRuntime.descriptor,
+        model: model ?? agentRuntime.descriptor.model,
+        effort: chatEffortFromConfig(agentRuntime.agentRuntimeType, derivedConfig),
+      },
+      runtimeAgent: {
+        ...agentRuntime.runtimeAgent,
+        agentRuntimeConfig: derivedConfig,
+      },
+      agentRuntimeConfig: derivedConfig,
+    };
   }
 
-  async function enrichConversation<T extends ChatConversation>(conversation: T): Promise<T> {
+  async function conversationDescriptor(conversation: Parameters<typeof resolveConversationRuntime>[0]) {
     const resolved = await resolveConversationRuntime(conversation, {
       prepareRuntimeConfig: !nativeLocalChatOwnedByRust,
       materializeMissingRuntimeSkills: false,
     });
+    return resolved.descriptor;
+  }
+
+  async function enrichConversation<T extends ChatConversation>(conversation: T): Promise<T> {
+    const chatRuntime = await conversationDescriptor(conversation);
     let shortRef = conversation.shortRef;
     if (!shortRef) {
       try {
@@ -473,18 +393,25 @@ export function chatAssistantService(
     return {
       ...conversation,
       ...(shortRef ? { shortRef } : {}),
-      chatRuntime: resolved.descriptor,
+      chatRuntime,
     };
   }
 
   async function enrichConversations<T extends ChatConversation>(conversations: T[]): Promise<T[]> {
-    return enrichConversationRuntimeDescriptors(
-      conversations,
-      async (conversation) => (await resolveConversationRuntime(conversation, {
-        prepareRuntimeConfig: !nativeLocalChatOwnedByRust,
-        materializeMissingRuntimeSkills: false,
-      })).descriptor,
-    );
+    return enrichConversationRuntimeDescriptors(conversations, conversationDescriptor);
+  }
+
+  async function availability(conversation: InvocationConversation, prepareExecutionContext: boolean) {
+    const { runtimeSource, availabilityError } = await resolveChatInvocation({
+      conversation,
+      contextLinks: conversation.contextLinks,
+      prepareExecutionContext,
+      materializeMissingRuntimeSkills: false,
+    });
+    const { descriptor } = runtimeSource;
+    return descriptor.available && !availabilityError
+      ? { ...descriptor, available: true as const }
+      : { ...descriptor, available: false as const, error: availabilityError ?? descriptor.error };
   }
 
   async function streamChatAssistantReply(
@@ -564,16 +491,16 @@ export function chatAssistantService(
       runFinalized = true;
       return finalized;
     };
+    const runtimeFailureMessage = (error: unknown) => redactChatInlineVisualDiagnosticText(
+      error instanceof Error ? error.message : String(error),
+      "Chat runtime failed while handling private presentation data",
+    );
     const finalizeUnhandledRunFailure = async (error: unknown) => {
       if (runFinalized) return;
       const errorCode = (error as { errorCode?: unknown } | null)?.errorCode;
-      const safeError = redactChatInlineVisualDiagnosticText(
-        error instanceof Error ? error.message : String(error),
-        "Chat runtime failed while handling private presentation data",
-      );
       await finalizeChatRun({
         status: "failed",
-        error: safeError,
+        error: runtimeFailureMessage(error),
         errorCode: typeof errorCode === "string"
           ? redactChatInlineVisualDiagnosticText(errorCode, "chat_runtime_exception")
           : "chat_runtime_exception",
@@ -592,12 +519,12 @@ export function chatAssistantService(
     let transcriptDeltaOpen = false;
     let transcriptDeltaCarry = "";
     let stopCutoffPartialBody: string | null = null;
+    const visiblePartialBody = () => redactRudderInlineVisualSources(
+      partialBodyFromRawAssistantText(assistantTextAccumulator.fullText, resultSentinel)
+      || (safeTrim(sentinelStream.visibleText) ?? ""),
+    );
     const freezeStopCutoff = () => {
-      if (stopCutoffPartialBody !== null) return;
-      stopCutoffPartialBody = redactRudderInlineVisualSources(
-        partialBodyFromRawAssistantText(assistantTextAccumulator.fullText, resultSentinel)
-        || (safeTrim(sentinelStream.visibleText) ?? ""),
-      );
+      stopCutoffPartialBody ??= visiblePartialBody();
     };
     const isStopped = () => input.abortSignal?.aborted === true;
     let removeAbortListener: (() => void) | null = null;
@@ -703,46 +630,34 @@ export function chatAssistantService(
             if (isStopped()) return;
           }
           if (entry.kind === "assistant") {
+            let projected: TranscriptEntry;
             if (entry.phase === "commentary") {
-              // Streaming deltas may begin or end with meaningful whitespace.
-              // Keep one suppressor for the whole commentary stream so private
-              // inline visuals stay filtered without trimming token boundaries.
-              const commentaryText = entry.delta === true
+              // Preserve token whitespace while filtering private visuals across deltas.
+              const text = entry.delta === true
                 ? commentaryInlineVisualStream.push(entry.text)
                 : redactRudderInlineVisualSources(entry.text);
-              if (!commentaryText) continue;
-              const commentaryEntry: TranscriptEntry = {
+              if (!text) continue;
+              projected = {
                 kind: "assistant",
                 ts: entry.ts,
-                text: commentaryText,
+                text,
                 ...(entry.delta === true ? { delta: true } : {}),
                 phase: "commentary",
                 ...(entry.segmentId ? { segmentId: entry.segmentId } : {}),
               };
-              await maybeEmitObservedTranscriptEntry(input.onObservedTranscriptEntry, commentaryEntry);
-              if (isStopped()) return;
-              await maybeEmitTranscriptEntry(input.onTranscriptEntry, commentaryEntry);
-              if (isStopped()) return;
-              await chatRunsSvc.appendTranscriptEntry(chatRun, commentaryEntry);
-              continue;
+            } else {
+              const delta = assistantTextAccumulator.push(entry.text, entry.delta === true);
+              if (!delta) continue;
+              const text = inlineVisualStream.push(sentinelStream.push(delta));
+              const textBlock = parseAssistantTextBlock(assistantTextAccumulator.fullText);
+              if (!text || textBlock) continue;
+              projected = { kind: "assistant", ts: entry.ts, text, delta: true };
             }
-            const delta = assistantTextAccumulator.push(entry.text, entry.delta === true);
-            if (!delta) continue;
-            const visibleDelta = inlineVisualStream.push(sentinelStream.push(delta));
-            const textBlock = parseAssistantTextBlock(assistantTextAccumulator.fullText);
-            if (visibleDelta && !textBlock) {
-              const assistantTranscriptEntry: TranscriptEntry = {
-                kind: "assistant",
-                ts: entry.ts,
-                text: visibleDelta,
-                delta: true,
-              };
-              await maybeEmitObservedTranscriptEntry(input.onObservedTranscriptEntry, assistantTranscriptEntry);
-              if (isStopped()) return;
-              await maybeEmitTranscriptEntry(input.onTranscriptEntry, assistantTranscriptEntry);
-              if (isStopped()) return;
-              await chatRunsSvc.appendTranscriptEntry(chatRun, assistantTranscriptEntry);
-            }
+            await maybeEmitObservedTranscriptEntry(input.onObservedTranscriptEntry, projected);
+            if (isStopped()) return;
+            await maybeEmitTranscriptEntry(input.onTranscriptEntry, projected);
+            if (isStopped()) return;
+            await chatRunsSvc.appendTranscriptEntry(chatRun, projected);
             continue;
           }
           const suppressTranscriptSource = (text: string, delta = false) => {
@@ -870,9 +785,7 @@ export function chatAssistantService(
                 };
               case "tool_call":
                 {
-                  const rawInput = entry.input && typeof entry.input === "object" && !Array.isArray(entry.input)
-                    ? entry.input as Record<string, unknown>
-                    : null;
+                  const rawInput = asRecord(entry.input);
                   const normalizedToolName = entry.name.trim().toLowerCase().replace(/[\s_-]+/g, "");
                   const durableImage = normalizedToolName === "imageview" && typeof rawInput?.path === "string"
                     ? durableTranscriptImages.get(rawInput.path)
@@ -917,30 +830,16 @@ export function chatAssistantService(
                 };
             }
           })();
-          if (entry.kind === "result") {
-            const safeResultEntry = safeEntry.kind === "result" ? safeEntry : null;
-            const observedText = partialBodyFromRawAssistantText(safeResultEntry?.text ?? "", resultSentinel);
-            if (observedText) {
-              await maybeEmitObservedTranscriptEntry(input.onObservedTranscriptEntry, {
-                ...safeResultEntry!,
-                text: observedText,
-              });
-            }
-          } else if (
-            !(entry.kind === "stdout" && entry.text.includes(resultSentinel))
-            && !(
-              ("text" in safeEntry && typeof safeEntry.text === "string" && safeEntry.text.length === 0)
-              || (safeEntry.kind === "tool_result" && safeEntry.content.length === 0)
-            )
-          ) {
+          const empty = ("text" in safeEntry && typeof safeEntry.text === "string" && !safeEntry.text.length)
+            || (safeEntry.kind === "tool_result" && !safeEntry.content.length);
+          const suppressVisibleEntry = empty || shouldSuppressChatTranscriptEntry(entry, resultSentinel);
+          if (safeEntry.kind === "result") {
+            const text = partialBodyFromRawAssistantText(safeEntry.text, resultSentinel);
+            if (text) await maybeEmitObservedTranscriptEntry(input.onObservedTranscriptEntry, { ...safeEntry, text });
+          } else if (!suppressVisibleEntry) {
             await maybeEmitObservedTranscriptEntry(input.onObservedTranscriptEntry, safeEntry);
           }
           if (isStopped()) return;
-          const suppressVisibleEntry = shouldSuppressChatTranscriptEntry(entry, resultSentinel)
-            || (
-            ("text" in safeEntry && typeof safeEntry.text === "string" && safeEntry.text.length === 0)
-            || (safeEntry.kind === "tool_result" && safeEntry.content.length === 0)
-            );
           if (!suppressVisibleEntry) {
             await maybeEmitTranscriptEntry(input.onTranscriptEntry, safeEntry);
             if (isStopped()) return;
@@ -995,161 +894,94 @@ export function chatAssistantService(
         };
       });
 
-      const resumeSession = input.resumeRunId
-        ? {
-            sessionId: chatRun.sessionIdBefore ?? null,
-            sessionParams: recoveredChatRun?.sessionParamsBeforeJson ?? null,
-            sessionDisplayId: chatRun.sessionIdBefore ?? null,
-          }
-        : {
-            sessionId: null,
-            sessionParams: null,
-            sessionDisplayId: null,
-          };
+      const sessionId = input.resumeRunId ? chatRun.sessionIdBefore ?? null : null;
+      const sessionParams = input.resumeRunId ? recoveredChatRun?.sessionParamsBeforeJson ?? null : null;
+      const createAuthToken = (type: string) =>
+        createLocalAgentJwt(runtimeAgentId, input.conversation.orgId, type, runId) ?? undefined;
 
-      const executeChatAdapter = async (chatPrompt: string) => {
-        return executeAdapterWithModelFallbacks(adapter, {
+      const onLog: AgentRuntimeExecutionContext["onLog"] = async (stream, chunk) => {
+        if (isStopped() || stream !== "stdout") return;
+        if (chunk.startsWith("[rudder]")) {
+          await processTranscriptEntries([{
+            kind: "stdout",
+            ts: new Date().toISOString(),
+            text: chunk,
+          }]);
+          return;
+        }
+        await flushStdoutChunk(chunk);
+      };
+
+      const executionContext = (chatPrompt: string, repair: boolean): AgentRuntimeExecutionContext => {
+        // Repair uses only the primary model, with a fresh session and no
+        // attachments, control lease, or user-facing log and metadata callbacks.
+        const attemptConfig = repair ? projectPrimaryRuntimeConfig(config, runtimeAgentType) : config;
+        return {
           runId,
           agent: stubAgent({
             orgId: input.conversation.orgId,
             agentRuntimeType: runtimeAgentType,
-            agentRuntimeConfig: config,
+            agentRuntimeConfig: attemptConfig,
             sourceLabel: runtimeSource.descriptor.sourceLabel,
             sourceId: runtimeAgentId,
           }),
           runtime: {
-            sessionId: resumeSession.sessionId,
-            sessionParams: resumeSession.sessionParams,
-            sessionDisplayId: resumeSession.sessionDisplayId,
+            sessionId: repair ? null : sessionId,
+            sessionParams: repair ? null : sessionParams,
+            sessionDisplayId: repair ? null : sessionId,
             taskKey: null,
           },
-          config,
+          config: attemptConfig,
           context: {
             chatPrompt,
             chatConversationId: input.conversation.id,
             chatMode: true,
+            ...(repair ? { rudderChatResultRepair: true } : {}),
             rudderChatInlineVisualProtocolVersion: 1,
             rudderScene,
             rudderWorkspace,
             rudderWorkspaces,
             rudderStartupContext,
             rudderStartupContextMetrics,
-            ...(chatAttachments.length > 0 ? { chatAttachments } : {}),
+            ...(!repair && chatAttachments.length > 0 ? { chatAttachments } : {}),
             ...(rudderRuntimeServiceIntents ? { rudderRuntimeServiceIntents } : {}),
             ...(linkedProjectId ? { projectId: linkedProjectId } : {}),
             ...(linkedGoalId ? { goalId: linkedGoalId } : {}),
             ...(linkedIssueIds[0] ? { issueId: linkedIssueIds[0] } : {}),
             ...(linkedIssueIds.length > 0 ? { issueIds: linkedIssueIds } : {}),
           },
-          ...(media.length > 0 ? { media } : {}),
+          ...(!repair && media.length > 0 ? { media } : {}),
           onMeta: async (meta) => {
             if (isStopped()) return;
-            await chatRunsSvc.appendAdapterInvoke(chatRun, meta, runtimeSource.runtimeSkills);
-            if (isStopped()) return;
-            await input.onInvocationMeta?.({
+            await chatRunsSvc.appendAdapterInvoke(chatRun, repair ? {
               ...meta,
-              loadedSkills: runtimeSource.runtimeSkills,
-            });
+              commandNotes: [...(meta.commandNotes ?? []), "internal chat result sentinel repair"],
+              context: { ...(meta.context ?? {}), rudderChatResultRepair: true },
+            } : meta, runtimeSource.runtimeSkills);
+            if (repair || isStopped()) return;
+            await input.onInvocationMeta?.({ ...meta, loadedSkills: runtimeSource.runtimeSkills });
           },
-          authToken: adapter.supportsLocalAgentJwt
-            ? createLocalAgentJwt(
-              runtimeAgentId,
-              input.conversation.orgId,
-              runtimeAgentType,
-              runId,
-            ) ?? undefined
-            : undefined,
+          authToken: adapter.supportsLocalAgentJwt ? createAuthToken(runtimeAgentType) : undefined,
           abortSignal: input.abortSignal,
-          controlCoordinator: input.controlCoordinator,
-          onLog: async (stream, chunk) => {
-            if (isStopped()) return;
-            if (stream === "stdout") {
-              if (chunk.startsWith("[rudder]")) {
-                await processTranscriptEntries([{
-                  kind: "stdout",
-                  ts: new Date().toISOString(),
-                  text: chunk,
-                }]);
-                return;
-              }
-              await flushStdoutChunk(chunk);
-            }
-          },
-        }, {
+          ...(repair ? {} : { controlCoordinator: input.controlCoordinator }),
+          onLog: repair ? async () => undefined : onLog,
+        };
+      };
+
+      const executeChatAdapter = async (chatPrompt: string) =>
+        executeAdapterWithModelFallbacks(adapter, executionContext(chatPrompt, false), {
           resolveAdapter: (type) => isRustOwnedRuntime(type) ? null : findServerAdapter(type),
-          createAuthToken: (agentRuntimeType) =>
-            createLocalAgentJwt(
-              runtimeAgentId,
-              input.conversation.orgId,
-              agentRuntimeType,
-              runId,
-            ) ?? undefined,
+          createAuthToken,
           onAttemptStart: (_attempt, attemptAdapter) => {
             assertCompatibilityRuntime(attemptAdapter.type);
             parser = attemptAdapter.parseStdoutLine;
           },
         });
-      };
 
       const executeChatRepairAdapter = async (chatPrompt: string) => {
         assertCompatibilityRuntime(adapter.type);
         parser = adapter.parseStdoutLine;
-        const repairConfig = projectPrimaryRuntimeConfig(config, runtimeAgentType);
-        return adapter.execute({
-          runId,
-          agent: stubAgent({
-            orgId: input.conversation.orgId,
-            agentRuntimeType: runtimeAgentType,
-            agentRuntimeConfig: repairConfig,
-            sourceLabel: runtimeSource.descriptor.sourceLabel,
-            sourceId: runtimeAgentId,
-          }),
-          runtime: {
-            sessionId: null,
-            sessionParams: null,
-            sessionDisplayId: null,
-            taskKey: null,
-          },
-          config: repairConfig,
-          context: {
-            chatPrompt,
-            chatConversationId: input.conversation.id,
-            chatMode: true,
-            rudderChatResultRepair: true,
-            rudderChatInlineVisualProtocolVersion: 1,
-            rudderScene,
-            rudderWorkspace,
-            rudderWorkspaces,
-            rudderStartupContext,
-            rudderStartupContextMetrics,
-            ...(rudderRuntimeServiceIntents ? { rudderRuntimeServiceIntents } : {}),
-            ...(linkedProjectId ? { projectId: linkedProjectId } : {}),
-            ...(linkedGoalId ? { goalId: linkedGoalId } : {}),
-            ...(linkedIssueIds[0] ? { issueId: linkedIssueIds[0] } : {}),
-            ...(linkedIssueIds.length > 0 ? { issueIds: linkedIssueIds } : {}),
-          },
-          onMeta: async (meta) => {
-            if (isStopped()) return;
-            await chatRunsSvc.appendAdapterInvoke(chatRun, {
-              ...meta,
-              commandNotes: [...(meta.commandNotes ?? []), "internal chat result sentinel repair"],
-              context: {
-                ...(meta.context ?? {}),
-                rudderChatResultRepair: true,
-              },
-            }, runtimeSource.runtimeSkills);
-          },
-          authToken: adapter.supportsLocalAgentJwt
-            ? createLocalAgentJwt(
-              runtimeAgentId,
-              input.conversation.orgId,
-              runtimeAgentType,
-              runId,
-            ) ?? undefined
-            : undefined,
-          abortSignal: input.abortSignal,
-          onLog: async () => undefined,
-        });
+        return adapter.execute(executionContext(chatPrompt, true));
       };
 
       const result = await guardActiveRun(() => executeChatAdapter(prompt));
@@ -1164,10 +996,7 @@ export function chatAssistantService(
           ? result.suspension
           : null;
       if (networkSuspension) {
-        const partialBody = redactRudderInlineVisualSources(
-          partialBodyFromRawAssistantText(assistantTextAccumulator.fullText, resultSentinel)
-          || (safeTrim(sentinelStream.visibleText) ?? ""),
-        );
+        const partialBody = visiblePartialBody();
         await chatRunsSvc.markWaitingForNetwork(chatRun, networkSuspension);
         await input.onWaitingForNetwork?.(networkSuspension);
         return {
@@ -1197,28 +1026,34 @@ export function chatAssistantService(
 
       if (isStopped()) return finalizeStoppedReply();
 
-      if (result.timedOut) {
-        const errorCode = "chat_timed_out";
+      const finalError = async (
+        message: string,
+        errorCode: ChatRecoverableFailureCode,
+        options: NonNullable<ConstructorParameters<typeof ChatAssistantStreamError>[3]> = {},
+        diagnostics: Record<string, unknown> = {},
+        attachments: ChatAssistantResult["generatedAttachments"] = [],
+      ) => {
         await finalizeChatRun({
-          status: "timed_out",
-          error: "Chat request timed out",
+          status: errorCode === "chat_timed_out" ? "timed_out" : "failed",
+          error: message,
           errorCode,
           resultJson: {
             outcome: "failed",
-            recoverable: true,
+            recoverable: options.retryable ?? true,
             fallbackEnvelope: true,
+            ...options,
+            ...diagnostics,
             partialBody: finalPartialBody,
           },
         });
-        throw new ChatAssistantStreamError(
-          "Chat request timed out",
-          finalPartialBody,
-          [],
-          {
-            errorCode,
-            partialBodyUserVisible: Boolean(finalPartialBody),
-          },
-        );
+        return new ChatAssistantStreamError(message, finalPartialBody, attachments, {
+          errorCode,
+          partialBodyUserVisible: Boolean(finalPartialBody),
+          ...options,
+        });
+      };
+      if (result.timedOut) {
+        throw await finalError("Chat request timed out", "chat_timed_out");
       }
       if ((result.exitCode ?? 0) !== 0 || result.errorMessage) {
         const hasModelOutputEvidence = Boolean(
@@ -1249,49 +1084,25 @@ export function chatAssistantService(
           : hasModelOutputEvidence
             ? "chat_adapter_failed"
             : "chat_runtime_boot_failed";
-        const retryable = authProviderFailure ? false : errorCode !== "chat_runtime_boot_failed";
-        const failurePhase = errorCode === "chat_adapter_failed" ? "model_generation" : "runtime_boot";
-        const action = errorCode === "chat_adapter_failed" ? "retry" : "repair_runtime";
+        const retryable = errorCode === "chat_adapter_failed";
         const adapterErrorMessage = redactChatInlineVisualDiagnosticText(
           result.errorMessage,
           "Chat adapter execution failed while handling private presentation data",
         );
-        await finalizeChatRun({
-          status: "failed",
-          error: adapterErrorMessage,
-          errorCode,
-          resultJson: {
-            outcome: "failed",
-            recoverable: retryable,
-            fallbackEnvelope: true,
-            retryable,
-            failurePhase,
-            action,
-            exitCode: result.exitCode ?? null,
-            partialBody: finalPartialBody,
-            ...(authProviderFailure ? { providerFailure: authProviderFailure } : {}),
-          },
-        });
-        throw new ChatAssistantStreamError(
-          adapterErrorMessage,
-          finalPartialBody,
-          [],
-          {
-            errorCode,
-            partialBodyUserVisible: Boolean(finalPartialBody),
-            retryable,
-            failurePhase,
-            action,
-            ...(authProviderFailure ? { providerFailure: authProviderFailure } : {}),
-          },
-        );
+        throw await finalError(adapterErrorMessage, errorCode, {
+          retryable,
+          failurePhase: retryable ? "model_generation" : "runtime_boot",
+          action: retryable ? "retry" : "repair_runtime",
+          ...(authProviderFailure ? { providerFailure: authProviderFailure } : {}),
+        }, { exitCode: result.exitCode ?? null });
       }
 
       if (isStopped()) return finalizeStoppedReply();
       await guardActiveRun(() => maybeEmitAssistantState(input.onAssistantState, "finalizing"));
       if (isStopped()) return finalizeStoppedReply();
 
-      const raw = resultText(result) || assistantTextAccumulator.fullText;
+      const primaryText = resultText(result);
+      const raw = primaryText || assistantTextAccumulator.fullText;
       const generatedAttachments = extractGeneratedAttachments(result);
       const inlineVisualArtifacts = extractCodexInlineVisualArtifacts(result);
       generatedAttachments.push(...inlineVisualArtifacts.attachments);
@@ -1299,114 +1110,63 @@ export function chatAssistantService(
       const forbiddenAttachmentLocalPaths = [...preparedAttachments.references.values()]
         .map((reference) => reference.localPath)
         .filter((localPath): localPath is string => Boolean(localPath));
-      const proposalValidationOptions = {
+      const parseReply = (text: string) => parseCompletedAssistantReply(text, resultSentinel, {
+        requireSentinel: true,
         allowedProposalImageContentPaths: availableImageContentPaths,
         forbiddenAttachmentLocalPaths,
-      };
+      });
+      const containsProtocol = (text: string) =>
+        text.includes(resultSentinel) || text.includes("Rudder internal repair request:");
       let reply: ChatAssistantResult | null = null;
       let sentinelRepairAttempted = false;
       let sentinelRepairSucceeded = false;
       let repairResultUsage = null as typeof result.usage | null | undefined;
       try {
-        reply = parseCompletedAssistantReply(raw, resultSentinel, {
-          requireSentinel: true,
-          ...proposalValidationOptions,
-        });
+        reply = parseReply(raw);
       } catch (error) {
         const errorMessage = error instanceof Error ? error.message : "Chat adapter returned an invalid final reply";
         const errorCode: ChatRecoverableFailureCode = errorMessage.includes("without the required Rudder result sentinel")
           ? "chat_result_missing_sentinel"
           : "chat_result_malformed_json";
-        if (errorCode === "chat_result_missing_sentinel" && !input.abortSignal?.aborted) {
-          const priorText = resultText(result);
-          if (priorText) {
+        if (errorCode === "chat_result_missing_sentinel" && primaryText) {
+          if (!isStopped()) {
             sentinelRepairAttempted = true;
-            const repairPrompt = buildMissingResultSentinelRepairPrompt({
-              resultSentinel,
-              priorText,
-            });
+            const repairPrompt = buildMissingResultSentinelRepairPrompt({ resultSentinel, priorText: primaryText });
             const repairResult = await guardActiveRun(() => executeChatRepairAdapter(repairPrompt));
             if (isStopped()) return finalizeStoppedReply();
             repairResultUsage = repairResult.usage;
             if (!repairResult.timedOut && (repairResult.exitCode ?? 0) === 0 && !repairResult.errorMessage) {
               try {
-                const repairedReply = parseCompletedAssistantReply(resultText(repairResult), resultSentinel, {
-                  requireSentinel: true,
-                  ...proposalValidationOptions,
-                });
-                if (
-                  repairedReply.body.includes(resultSentinel)
-                  || repairedReply.body.includes("Rudder internal repair request:")
-                ) {
-                  throw new Error("Repair response leaked internal result protocol text");
+                const repairedReply = parseReply(resultText(repairResult));
+                if (!containsProtocol(repairedReply.body)) {
+                  reply = repairedReply;
+                  sentinelRepairSucceeded = true;
                 }
-                reply = repairedReply;
-                sentinelRepairSucceeded = true;
               } catch {
-                reply = null;
+                // An invalid repair may still fall back to the primary model's visible text.
               }
-            } else {
-              reply = null;
             }
           }
-        }
-
-        if (
-          !sentinelRepairSucceeded
-          && errorCode === "chat_result_missing_sentinel"
-          && safeTrim(resultText(result))
-        ) {
-          const fallbackBody = safeTrim(resultText(result)) ?? "";
-          if (
-            !fallbackBody.includes(resultSentinel)
-            && !fallbackBody.includes("Rudder internal repair request:")
-          ) {
-            reply = {
-              kind: "message",
-              body: fallbackBody,
-              structuredPayload: null,
-            };
+          const fallbackBody = reply ? null : safeTrim(resultText(result));
+          if (fallbackBody && !containsProtocol(fallbackBody)) {
+            reply = { kind: "message", body: fallbackBody, structuredPayload: null };
           }
         }
 
-        if (!reply && !sentinelRepairSucceeded) {
+        if (!reply) {
           const repairErrorMessage = sentinelRepairAttempted
             ? "Chat adapter did not produce the required Rudder result sentinel after internal repair"
             : errorMessage;
-          await finalizeChatRun({
-            status: "failed",
-            error: repairErrorMessage,
-            errorCode,
-            resultJson: {
-              outcome: "failed",
-              recoverable: true,
-              fallbackEnvelope: true,
-              errorCode,
-              userMessage: recoverableFailureMessage(errorCode),
-              partialBody: finalPartialBody,
-              ...(sentinelRepairAttempted
-                ? {
-                  sentinelRepairAttempted: true,
-                  sentinelRepairSucceeded: false,
-                }
-                : {}),
-            },
-          });
-          throw new ChatAssistantStreamError(
+          throw await finalError(
             repairErrorMessage,
-            finalPartialBody,
+            errorCode,
+            { userMessage: recoverableFailureMessage(errorCode) },
+            { errorCode, ...(sentinelRepairAttempted ? { sentinelRepairAttempted, sentinelRepairSucceeded } : {}) },
             generatedAttachments,
-            {
-              errorCode,
-              partialBodyUserVisible: Boolean(finalPartialBody),
-              userMessage: recoverableFailureMessage(errorCode),
-            },
           );
         }
       }
-      if (!reply) {
-        throw new Error("Chat adapter returned an invalid final reply");
-      }
+      if (!reply) throw new Error("Chat adapter returned an invalid final reply");
       const runtimeNeutralInlineVisuals = reply.kind === "message"
         ? extractRudderInlineVisualArtifacts(reply.body, {
           reservedSlots: inlineVisualArtifacts.inlineVisuals.length,
@@ -1473,12 +1233,8 @@ export function chatAssistantService(
         throw error;
       }
       const partialBody = redactRudderInlineVisualSources(safeTrim(sentinelStream.visibleText) ?? "");
-      const safeErrorMessage = redactChatInlineVisualDiagnosticText(
-        error instanceof Error ? error.message : String(error),
-        "Chat runtime failed while handling private presentation data",
-      );
       throw new ChatAssistantStreamError(
-        safeErrorMessage,
+        runtimeFailureMessage(error),
         partialBody,
         [],
         {
@@ -1496,22 +1252,8 @@ export function chatAssistantService(
     enrichConversation,
     enrichConversations,
     getChatAssistantAvailability: async (conversation: ChatConversation) => {
-      const resolved = await resolveChatInvocation({
-        conversation,
-        contextLinks: Array.isArray(conversation.contextLinks) ? conversation.contextLinks : [],
-        prepareExecutionContext: !nativeLocalChatOwnedByRust,
-        materializeMissingRuntimeSkills: false,
-      });
-      return resolved.runtimeSource.descriptor.available && !resolved.availabilityError
-        ? {
-          ...resolved.runtimeSource.descriptor,
-          available: true as const,
-        }
-        : {
-          ...resolved.runtimeSource.descriptor,
-          available: false as const,
-          error: resolved.availabilityError ?? resolved.runtimeSource.descriptor.error,
-        };
+      const target = Array.isArray(conversation.contextLinks) ? conversation : { ...conversation, contextLinks: [] };
+      return availability(target, !nativeLocalChatOwnedByRust);
     },
     getDraftChatAssistantAvailability: async (input: {
       orgId: string;
@@ -1521,29 +1263,16 @@ export function chatAssistantService(
       contextLinks?: Array<Pick<ChatContextLink, "entityType" | "entityId"> & Partial<ChatContextLink>>;
       planMode?: boolean;
     }) => {
-      const contextLinks = (input.contextLinks ?? []) as ChatContextLink[];
-      const resolved = await resolveChatInvocation({
-        conversation: {
-          id: randomUUID(),
-          orgId: input.orgId,
-          preferredAgentId: input.preferredAgentId,
-          modelOverride: input.modelOverride ?? null,
-          effortOverride: input.effortOverride ?? null,
-          primaryIssueId: null,
-          contextLinks,
-          planMode: input.planMode ?? false,
-        },
-        contextLinks,
-        prepareExecutionContext: false,
-        materializeMissingRuntimeSkills: false,
-      });
-      return resolved.runtimeSource.descriptor.available && !resolved.availabilityError
-        ? { ...resolved.runtimeSource.descriptor, available: true as const }
-        : {
-          ...resolved.runtimeSource.descriptor,
-          available: false as const,
-          error: resolved.availabilityError ?? resolved.runtimeSource.descriptor.error,
-        };
+      return availability({
+        id: randomUUID(),
+        orgId: input.orgId,
+        preferredAgentId: input.preferredAgentId,
+        modelOverride: input.modelOverride ?? null,
+        effortOverride: input.effortOverride ?? null,
+        primaryIssueId: null,
+        contextLinks: (input.contextLinks ?? []) as ChatContextLink[],
+        planMode: input.planMode ?? false,
+      }, false);
     },
     generateChatAssistantReply: async (
       input: GenerateChatAssistantReplyInput,

@@ -21,7 +21,7 @@ import {
   parseLibraryFileMentionHref,
   parseProjectMentionHref,
 } from "@rudderhq/shared";
-import { and, eq, or } from "drizzle-orm";
+import { and, eq, or, type SQL } from "drizzle-orm";
 import { JSDOM } from "jsdom";
 import { renderedMarkdownSelectionText } from "./chat-inline-annotation-rendering.js";
 import type { ValidationQuery } from "./chat-inline-annotation-validation.js";
@@ -44,43 +44,18 @@ type ResolvedLinkReplacement = MarkdownLinkSpan & {
   renderedCharacterSpans: Array<{ start: number; end: number }>;
 };
 
-function findClosingMarkdownToken(source: string, token: string, fromIndex: number) {
-  let escaped = false;
-  for (let index = fromIndex; index < source.length; index += 1) {
-    const character = source[index];
-    if (escaped) {
-      escaped = false;
-      continue;
-    }
-    if (character === "\\") {
-      escaped = true;
-      continue;
-    }
-    if (source.startsWith(token, index)) return index;
-  }
-  return null;
-}
-
-function findClosingMarkdownParen(source: string, fromIndex: number) {
-  let escaped = false;
+function findClosingMarkdownToken(source: string, token: "]" | ")", fromIndex: number) {
   let nested = 0;
   for (let index = fromIndex; index < source.length; index += 1) {
     const character = source[index];
-    if (escaped) {
-      escaped = false;
-      continue;
-    }
     if (character === "\\") {
-      escaped = true;
-      continue;
-    }
-    if (character === "(") {
+      index += 1;
+    } else if (token === ")" && character === "(") {
       nested += 1;
-      continue;
+    } else if (character === token) {
+      if (nested === 0) return index;
+      nested -= 1;
     }
-    if (character !== ")") continue;
-    if (nested === 0) return index;
-    nested -= 1;
   }
   return null;
 }
@@ -132,7 +107,7 @@ function markdownLinks(source: string) {
 
     const closeBracket = findClosingMarkdownToken(source, "]", index + 1);
     if (closeBracket === null || source[closeBracket + 1] !== "(") continue;
-    const closeParen = findClosingMarkdownParen(source, closeBracket + 2);
+    const closeParen = findClosingMarkdownToken(source, ")", closeBracket + 2);
     if (closeParen === null) continue;
     const href = source.slice(closeBracket + 2, closeParen).trim();
     if (href) {
@@ -207,19 +182,17 @@ async function resolveSkillLabel(
       }
     })
     .filter(Boolean);
-  if (scope === "org" && pathParts[0] && isUuid(pathParts[0])) {
-    const skill = await query
-      .select({
-        slug: organizationSkills.slug,
-      })
+  function findSkill(condition: SQL | undefined) {
+    return query
+      .select({ slug: organizationSkills.slug })
       .from(organizationSkills)
-      .where(and(
-        eq(organizationSkills.orgId, orgId),
-        eq(organizationSkills.id, pathParts[0]),
-      ))
+      .where(and(eq(organizationSkills.orgId, orgId), condition))
       .limit(1)
       .for("share")
       .then((rows) => rows[0] ?? null);
+  }
+  if (scope === "org" && pathParts[0] && isUuid(pathParts[0])) {
+    const skill = await findSkill(eq(organizationSkills.id, pathParts[0]));
     return formatSkillLabel(skill?.slug) || null;
   }
 
@@ -234,21 +207,10 @@ async function resolveSkillLabel(
     })
     .filter(Boolean);
   if (candidates.length > 0) {
-    const skill = await query
-      .select({
-        slug: organizationSkills.slug,
-      })
-      .from(organizationSkills)
-      .where(and(
-        eq(organizationSkills.orgId, orgId),
-        or(...candidates.flatMap((candidate) => [
-          eq(organizationSkills.key, candidate),
-          eq(organizationSkills.slug, candidate),
-        ])),
-      ))
-      .limit(1)
-      .for("share")
-      .then((rows) => rows[0] ?? null);
+    const skill = await findSkill(or(...candidates.flatMap((candidate) => [
+      eq(organizationSkills.key, candidate),
+      eq(organizationSkills.slug, candidate),
+    ])));
     if (skill?.slug) return formatSkillLabel(skill.slug);
   }
 
@@ -282,15 +244,22 @@ async function resolveCurrentLinkLabel(
     return agent && agent.status !== "terminated" ? formatAgentLabel(agent) : null;
   }
 
-  const projectMention = parseProjectMentionHref(href);
-  if (projectMention && isUuid(projectMention.projectId)) {
+  function readLabel(
+    table: typeof projects | typeof automations | typeof chatConversations | typeof documents | typeof libraryEntries,
+    condition: SQL,
+  ) {
     return query
-      .select({ label: projects.name })
-      .from(projects)
-      .where(and(eq(projects.orgId, orgId), eq(projects.id, projectMention.projectId)))
+      .select({ label: "name" in table ? table.name : table.title })
+      .from(table)
+      .where(and(eq(table.orgId, orgId), condition))
       .limit(1)
       .for("share")
       .then((rows) => normalizeMentionLabel(rows[0]?.label) || null);
+  }
+
+  const projectMention = parseProjectMentionHref(href);
+  if (projectMention && isUuid(projectMention.projectId)) {
+    return readLabel(projects, eq(projects.id, projectMention.projectId));
   }
 
   const issueMention = parseIssueMentionHref(href);
@@ -330,74 +299,28 @@ async function resolveCurrentLinkLabel(
 
   const automationMention = parseAutomationMentionHref(href);
   if (automationMention && isUuid(automationMention.automationId)) {
-    return query
-      .select({ label: automations.title })
-      .from(automations)
-      .where(and(
-        eq(automations.orgId, orgId),
-        eq(automations.id, automationMention.automationId),
-      ))
-      .limit(1)
-      .for("share")
-      .then((rows) => normalizeMentionLabel(rows[0]?.label) || null);
+    return readLabel(automations, eq(automations.id, automationMention.automationId));
   }
 
   const chatMention = parseChatMentionHref(href);
   if (chatMention && isUuid(chatMention.conversationId)) {
-    return query
-      .select({ label: chatConversations.title })
-      .from(chatConversations)
-      .where(and(
-        eq(chatConversations.orgId, orgId),
-        eq(chatConversations.id, chatMention.conversationId),
-      ))
-      .limit(1)
-      .for("share")
-      .then((rows) => normalizeMentionLabel(rows[0]?.label) || null);
+    return readLabel(chatConversations, eq(chatConversations.id, chatMention.conversationId));
   }
 
   const documentMention = parseLibraryDocMentionHref(href);
   if (documentMention && isUuid(documentMention.documentId)) {
-    return query
-      .select({ label: documents.title })
-      .from(documents)
-      .where(and(eq(documents.orgId, orgId), eq(documents.id, documentMention.documentId)))
-      .limit(1)
-      .for("share")
-      .then((rows) => normalizeMentionLabel(rows[0]?.label) || null);
+    return readLabel(documents, eq(documents.id, documentMention.documentId));
   }
 
   const entryMention = parseLibraryEntryMentionHref(href);
   if (entryMention && isUuid(entryMention.entryId)) {
-    return query
-      .select({ label: libraryEntries.title })
-      .from(libraryEntries)
-      .where(and(
-        eq(libraryEntries.orgId, orgId),
-        eq(libraryEntries.id, entryMention.entryId),
-      ))
-      .limit(1)
-      .for("share")
-      .then((rows) => normalizeMentionLabel(rows[0]?.label) || null);
+    return readLabel(libraryEntries, eq(libraryEntries.id, entryMention.entryId));
   }
 
   const fileMention = parseLibraryFileMentionHref(href);
   const directoryMention = parseLibraryDirectoryMentionHref(href);
   const currentPath = fileMention?.filePath ?? directoryMention?.directoryPath ?? null;
-  if (currentPath) {
-    return query
-      .select({ label: libraryEntries.title })
-      .from(libraryEntries)
-      .where(and(
-        eq(libraryEntries.orgId, orgId),
-        eq(libraryEntries.currentPath, currentPath),
-      ))
-      .limit(1)
-      .for("share")
-      .then((rows) => normalizeMentionLabel(rows[0]?.label) || null);
-  }
-
-  return null;
+  return currentPath ? readLabel(libraryEntries, eq(libraryEntries.currentPath, currentPath)) : null;
 }
 
 function decodedEntityAt(source: string, index: number) {
@@ -479,15 +402,9 @@ function projectedBoundaryCandidates(
     }
     if (rawBoundary === replacement.start) return [replacement.projectedStart];
     if (rawBoundary === replacement.end) return [replacement.projectedEnd];
-    const candidates = replacement.renderedCharacterSpans.flatMap((span, index) => {
-      if (edge === "start" && span.start === rawBoundary) {
-        return [replacement.projectedStart + index];
-      }
-      if (edge === "end" && span.end === rawBoundary) {
-        return [replacement.projectedStart + index + 1];
-      }
-      return [];
-    });
+    const candidates = replacement.renderedCharacterSpans.flatMap((span, index) =>
+      span[edge] === rawBoundary ? [replacement.projectedStart + index + (edge === "end" ? 1 : 0)] : []
+    );
     return [...new Set(candidates)];
   }
   return [rawBoundary + shift];
@@ -528,41 +445,22 @@ export async function renderedMarkdownSelectionTextWithResolvedLabels(
 ) {
   const overlappingLinks = markdownLinks(input.source)
     .filter((link) => link.start < input.end && link.end > input.start);
-  if (overlappingLinks.length === 0) {
-    return {
-      overlapsResolvableDynamicLabel: false,
-      selections: [],
-    };
-  }
-
   const replacements: ResolvedLinkReplacement[] = [];
   const usedMarkers = new Set<string>();
-  let projectedCursor = 0;
   let rawCursor = 0;
   let projectedSource = "";
   for (const link of overlappingLinks) {
     const label = await resolveCurrentLinkLabel(query, input.orgId, link.href);
     if (!label) continue;
-    if (label.length > MAX_RESOLVED_LABEL_LENGTH) {
-      return {
-        overlapsResolvableDynamicLabel: true,
-        selections: [],
-      };
-    }
-    const marker = uniqueProjectionMarker(input.source, usedMarkers);
-    if (!marker) {
-      return {
-        overlapsResolvableDynamicLabel: true,
-        selections: [],
-      };
-    }
+    const marker = label.length <= MAX_RESOLVED_LABEL_LENGTH
+      ? uniqueProjectionMarker(input.source, usedMarkers)
+      : null;
+    if (!marker) return { overlapsResolvableDynamicLabel: true, selections: [] };
     usedMarkers.add(marker);
     projectedSource += input.source.slice(rawCursor, link.start);
-    projectedCursor += link.start - rawCursor;
-    const projectedStart = projectedCursor;
+    const projectedStart = projectedSource.length;
     projectedSource += marker.repeat(label.length);
-    projectedCursor += label.length;
-    const projectedEnd = projectedCursor;
+    const projectedEnd = projectedSource.length;
     replacements.push({
       ...link,
       label,
@@ -585,16 +483,8 @@ export async function renderedMarkdownSelectionTextWithResolvedLabels(
   }
   projectedSource += input.source.slice(rawCursor);
 
-  const startCandidates = projectedBoundaryCandidates(
-    input.start,
-    "start",
-    replacements,
-  );
-  const endCandidates = projectedBoundaryCandidates(
-    input.end,
-    "end",
-    replacements,
-  );
+  const startCandidates = projectedBoundaryCandidates(input.start, "start", replacements);
+  const endCandidates = projectedBoundaryCandidates(input.end, "end", replacements);
   const candidates = new Set<string>();
   for (const projectedStart of startCandidates) {
     for (const projectedEnd of endCandidates) {

@@ -26,8 +26,7 @@ import { renderedMarkdownSelectionTextWithResolvedLabels } from "./chat-inline-a
 import { chatTranscriptFromPayload } from "./chats.helpers.js";
 import { organizationWorkspaceBrowserService } from "./organization-workspace-browser.js";
 
-const STABLE_ANNOTATION_MESSAGE_STATUSES = new Set(["completed", "stopped", "failed"]);
-const STABLE_ANNOTATION_GENERATION_STATUSES = new Set(["completed", "stopped", "failed"]);
+const STABLE_ANNOTATION_STATUSES = new Set(["completed", "stopped", "failed"]);
 const STABLE_AGENT_RUN_STATUSES = new Set(["succeeded", "failed", "cancelled", "timed_out"]);
 const MAX_PROCESS_ANNOTATION_EVENT_SPAN = 1_000;
 const MAX_AGENT_RUN_ANNOTATION_MEMBER_IDS = 100;
@@ -51,25 +50,14 @@ function assertSourceAnchor(
   if (annotation.sourceHash !== hashChatAnnotationSource(source)) {
     throw unprocessable("Annotation source hash does not match persisted source");
   }
-  if (
-    annotation.start < 0
-    || annotation.end <= annotation.start
-    || annotation.end > source.length
-  ) {
+  if (annotationRangeFallsOutsideVisibleProjection(annotation, source)) {
     throw unprocessable("Annotation source range is outside persisted source bounds");
   }
-  const actualPrefix = source.slice(
-    Math.max(0, annotation.start - annotation.prefix.length),
-    annotation.start,
-  );
-  if (actualPrefix !== annotation.prefix) {
+  const { start, end, prefix, suffix } = annotation;
+  if (source.slice(Math.max(0, start - prefix.length), start) !== prefix) {
     throw unprocessable("Annotation prefix no longer matches persisted source");
   }
-  const actualSuffix = source.slice(
-    annotation.end,
-    annotation.end + annotation.suffix.length,
-  );
-  if (actualSuffix !== annotation.suffix) {
+  if (source.slice(end, end + suffix.length) !== suffix) {
     throw unprocessable("Annotation suffix no longer matches persisted source");
   }
 }
@@ -117,39 +105,20 @@ async function assertSelectedTextExactlyMatchesRange(
   annotation: RangeBasedChatInlineAnnotation,
   source: string,
 ) {
-  const resolvedLabelProjection =
-    await renderedMarkdownSelectionTextWithResolvedLabels(query, {
-      orgId,
-      source,
-      start: annotation.start,
-      end: annotation.end,
-    });
-  const visibleResolvedSelections = resolvedLabelProjection.selections.filter(
-    (selection) => /[^\p{White_Space}\u200b\ufeff]/u.test(selection),
-  );
-  if (visibleResolvedSelections.includes(annotation.selectedText)) return;
-  if (resolvedLabelProjection.overlapsResolvableDynamicLabel) {
-    throw unprocessable(
-      "Annotation selected text does not exactly match its rendered Markdown source range",
-    );
+  const { start, end, selectedText } = annotation;
+  const projection = await renderedMarkdownSelectionTextWithResolvedLabels(query, { orgId, source, start, end });
+  const visible = (text: string) => /[^\p{White_Space}\u200b\ufeff]/u.test(text);
+  const selections = projection.selections.filter(visible);
+  if (selections.includes(selectedText)) return;
+  if (!projection.overlapsResolvableDynamicLabel) {
+    const raw = renderedMarkdownSelectionText(source, start, end);
+    if (raw !== null && visible(raw)) {
+      if (selectedText === raw) return;
+    } else if (selections.length === 0) {
+      throw unprocessable("Annotation source range must contain visible text");
+    }
   }
-  const expectedSelectedText = renderedMarkdownSelectionText(
-    source,
-    annotation.start,
-    annotation.end,
-  );
-  const rawRangeContainsVisibleText = expectedSelectedText !== null
-    && /[^\p{White_Space}\u200b\ufeff]/u.test(expectedSelectedText);
-  if (
-    rawRangeContainsVisibleText
-    && annotation.selectedText === expectedSelectedText
-  ) return;
-  if (!rawRangeContainsVisibleText && visibleResolvedSelections.length === 0) {
-    throw unprocessable("Annotation source range must contain visible text");
-  }
-  throw unprocessable(
-    "Annotation selected text does not exactly match its rendered Markdown source range",
-  );
+  throw unprocessable("Annotation selected text does not exactly match its rendered Markdown source range");
 }
 
 function trimTrailingWhitespace(value: string) {
@@ -245,15 +214,9 @@ function stripInternalResultProtocolFromVisibleProjection(
   };
 
   for (const entry of entries) {
-    if (entry.kind === "assistant") {
-      assistantGroup.push(entry);
-      continue;
-    }
-    if (
-      assistantGroup.length > 0
-      && entry.kind === "system"
-      && isInternalChatTranscriptLifecycleEntry(entry)
-    ) {
+    const lifecycle = assistantGroup.length > 0 && entry.kind === "system"
+      && isInternalChatTranscriptLifecycleEntry(entry);
+    if (entry.kind === "assistant" || lifecycle) {
       assistantGroup.push(entry);
       continue;
     }
@@ -280,53 +243,33 @@ function annotationSnapshotsAreSemanticallyIdentical(
   if (incoming.length !== persisted.length) return false;
   return incoming.every((annotation, index) => {
     const expected = persisted[index];
-    if (!expected) return false;
+    if (
+      !expected || annotation.surface !== expected.surface
+      || annotation.id !== expected.id
+      || annotation.selectedText !== expected.selectedText
+      || (annotation.comment ?? null) !== (expected.comment ?? null)
+      || annotation.sourceHash !== expected.sourceHash
+      || annotation.attachmentIds.length !== expected.attachmentIds.length
+      || annotation.attachmentIds.some((id, i) => id !== expected.attachmentIds[i])
+    ) return false;
+
     if (annotation.surface === "agent_run_transcript") {
       return expected.surface === "agent_run_transcript"
-        && annotation.id === expected.id
-        && annotation.selectedText === expected.selectedText
-        && (annotation.comment ?? null) === (expected.comment ?? null)
-        && annotation.sourceHash === expected.sourceHash
         && annotation.sourceRunId === expected.sourceRunId
         && annotation.sourceAgentId === expected.sourceAgentId
         && annotation.anchorKind === expected.anchorKind
         && String(annotation.sourceEntryId) === String(expected.sourceEntryId)
         && annotation.sourceMemberIds.length === expected.sourceMemberIds.length
-        && annotation.sourceMemberIds.every(
-          (memberId, memberIndex) => String(memberId) === String(expected.sourceMemberIds[memberIndex]),
-        )
-        && annotation.attachmentIds.length === expected.attachmentIds.length
-        && annotation.attachmentIds.every(
-          (attachmentId, attachmentIndex) => attachmentId === expected.attachmentIds[attachmentIndex],
-        );
+        && annotation.sourceMemberIds.every((id, i) => String(id) === String(expected.sourceMemberIds[i]));
     }
-    if (expected.surface === "agent_run_transcript") return false;
     if (
-      annotation.id !== expected.id
-      || annotation.surface !== expected.surface
-      || annotation.selectedText !== expected.selectedText
-      || (annotation.comment ?? null) !== (expected.comment ?? null)
-      || annotation.sourceConversationId !== expected.sourceConversationId
-      || annotation.sourceHash !== expected.sourceHash
-      || annotation.start !== expected.start
-      || annotation.end !== expected.end
-      || annotation.prefix !== expected.prefix
-      || annotation.suffix !== expected.suffix
-      || annotation.attachmentIds.length !== expected.attachmentIds.length
-      || annotation.attachmentIds.some(
-        (attachmentId, attachmentIndex) =>
-          attachmentId !== expected.attachmentIds[attachmentIndex],
-      )
-    ) {
-      return false;
-    }
-    if (annotation.surface === "assistant_body") {
-      return expected.surface === "assistant_body"
-        && annotation.sourceMessageId === expected.sourceMessageId;
-    }
+      annotation.sourceConversationId !== expected.sourceConversationId
+      || annotation.start !== expected.start || annotation.end !== expected.end
+      || annotation.prefix !== expected.prefix || annotation.suffix !== expected.suffix
+    ) return false;
+    if (annotation.surface === "assistant_body") return annotation.sourceMessageId === expected.sourceMessageId;
     if (annotation.surface === "process_transcript") {
-      return expected.surface === "process_transcript"
-        && annotation.sourceMessageId === expected.sourceMessageId
+      return annotation.sourceMessageId === expected.sourceMessageId
         && annotation.transcriptKind === expected.transcriptKind
         && annotation.generationId === expected.generationId
         && annotation.generationSeqStart === expected.generationSeqStart
@@ -335,14 +278,18 @@ function annotationSnapshotsAreSemanticallyIdentical(
     return expected.surface === annotation.surface
       && annotation.sourceFilePath === expected.sourceFilePath
       && annotation.sourceRenderMode === expected.sourceRenderMode
-      && (
-        annotation.surface !== "workspace_file"
-        || (
-          expected.surface === "workspace_file"
-          && annotation.sourceLibraryEntryId === expected.sourceLibraryEntryId
-        )
-      );
+      && (annotation.surface === "local_file" || annotation.sourceLibraryEntryId === expected.sourceLibraryEntryId);
   });
+}
+
+function readAnnotationMessage(query: ValidationQuery, messageId: string) {
+  return query
+    .select()
+    .from(chatMessages)
+    .where(eq(chatMessages.id, messageId))
+    .limit(1)
+    .for("share")
+    .then((rows) => rows[0] ?? null);
 }
 
 async function validateHistoricalAnnotationSnapshot(
@@ -356,13 +303,7 @@ async function validateHistoricalAnnotationSnapshot(
   },
 ) {
   if (!input.editUserMessageId) return null;
-  const target = await query
-    .select()
-    .from(chatMessages)
-    .where(eq(chatMessages.id, input.editUserMessageId))
-    .limit(1)
-    .for("share")
-    .then((rows) => rows[0] ?? null);
+  const target = await readAnnotationMessage(query, input.editUserMessageId);
   if (
     !target
     || target.orgId !== input.orgId
@@ -433,13 +374,7 @@ async function validateSourceMessage(
       "Annotation source must match the target conversation or its exact Side Chat parent anchor",
     );
   }
-  const source = await query
-    .select()
-    .from(chatMessages)
-    .where(eq(chatMessages.id, input.annotation.sourceMessageId))
-    .limit(1)
-    .for("share")
-    .then((rows) => rows[0] ?? null);
+  const source = await readAnnotationMessage(query, input.annotation.sourceMessageId);
   if (
     !source
     || source.orgId !== input.orgId
@@ -450,14 +385,10 @@ async function validateSourceMessage(
   if (source.role !== "assistant" || source.kind !== "message") {
     throw unprocessable("Annotation source must be an assistant response");
   }
-  if (
-    exactSideChatParentAnchor
-      ? source.status !== "completed"
-      : !STABLE_ANNOTATION_MESSAGE_STATUSES.has(source.status)
-  ) {
-    if (exactSideChatParentAnchor) {
-      throw unprocessable("Side Chat annotation source must be its completed parent assistant anchor");
-    }
+  if (exactSideChatParentAnchor && source.status !== "completed") {
+    throw unprocessable("Side Chat annotation source must be its completed parent assistant anchor");
+  }
+  if (!STABLE_ANNOTATION_STATUSES.has(source.status)) {
     throw unprocessable("Annotation source must have a stable completed, stopped, or failed status");
   }
   if (source.supersededAt) {
@@ -531,29 +462,25 @@ function validateFileAnnotationConversation(
 
 type AgentRunTranscriptAnnotation = Extract<ChatInlineAnnotation, { surface: "agent_run_transcript" }>;
 
-function runTranscriptEventPayload(event: typeof heartbeatRunEvents.$inferSelect) {
-  if (!event.payload || typeof event.payload !== "object" || Array.isArray(event.payload)) return null;
-  return event.payload as Record<string, unknown>;
+type RunEvent = typeof heartbeatRunEvents.$inferSelect;
+
+function transcriptRecord(value: unknown) {
+  return value && typeof value === "object" && !Array.isArray(value)
+    ? value as Record<string, unknown>
+    : null;
 }
 
-function runTranscriptEventText(event: typeof heartbeatRunEvents.$inferSelect) {
-  const payload = runTranscriptEventPayload(event);
+function runTranscriptEventText(event: RunEvent) {
+  const payload = transcriptRecord(event.payload);
   if (!payload) return null;
   if (typeof payload.text === "string") return payload.text;
-  const nestedEntry = payload.entry;
-  if (
-    nestedEntry
-    && typeof nestedEntry === "object"
-    && !Array.isArray(nestedEntry)
-    && typeof (nestedEntry as Record<string, unknown>).text === "string"
-  ) {
-    return (nestedEntry as Record<string, unknown>).text as string;
-  }
+  const entry = transcriptRecord(payload.entry);
+  if (typeof entry?.text === "string") return entry.text;
   return typeof event.message === "string" ? event.message : null;
 }
 
-function runTranscriptEventIds(event: typeof heartbeatRunEvents.$inferSelect) {
-  const payload = runTranscriptEventPayload(event);
+function runTranscriptEventIds(event: RunEvent) {
+  const payload = transcriptRecord(event.payload);
   const ids = [String(event.id)];
   for (const key of ["id", "entryId", "sourceEntryId", "memberId"]) {
     const value = payload?.[key];
@@ -585,49 +512,31 @@ function runTranscriptEventIds(event: typeof heartbeatRunEvents.$inferSelect) {
   return ids;
 }
 
-function runTranscriptEventIsDelta(event: typeof heartbeatRunEvents.$inferSelect) {
-  const payload = runTranscriptEventPayload(event);
-  return Boolean(payload?.delta === true
-    || (
-      payload?.entry
-      && typeof payload.entry === "object"
-      && !Array.isArray(payload.entry)
-      && (payload.entry as Record<string, unknown>).delta === true
-    ));
-}
-
-function joinRunTranscriptEventText(events: readonly (typeof heartbeatRunEvents.$inferSelect)[]) {
+function joinRunTranscriptEventText(events: readonly RunEvent[]) {
   let source = "";
   let previousWasDelta = false;
   for (const event of events) {
     const text = runTranscriptEventText(event);
     if (!text) continue;
-    source += source.length === 0 || (previousWasDelta && runTranscriptEventIsDelta(event))
-      ? text
-      : `\n${text}`;
-    previousWasDelta = runTranscriptEventIsDelta(event);
+    const payload = transcriptRecord(event.payload);
+    const delta = payload?.delta === true || transcriptRecord(payload?.entry)?.delta === true;
+    source += !source || (previousWasDelta && delta) ? text : `\n${text}`;
+    previousWasDelta = delta;
   }
   return source;
 }
 
-function isNiceTranscriptEvent(event: typeof heartbeatRunEvents.$inferSelect) {
-  const payload = runTranscriptEventPayload(event);
+function isNiceTranscriptEvent(event: RunEvent) {
+  const payload = transcriptRecord(event.payload);
   if (payload?.internal === true || payload?.hidden === true || payload?.private === true) return false;
   if (payload?.visibility === "internal" || payload?.visibility === "hidden") return false;
-  const nestedEntry = payload?.entry;
-  const lifecycleCandidate = payload?.kind === "system" && typeof payload.text === "string"
-    ? { kind: payload.kind, text: payload.text }
-    : nestedEntry
-      && typeof nestedEntry === "object"
-      && !Array.isArray(nestedEntry)
-      && (nestedEntry as Record<string, unknown>).kind === "system"
-      && typeof (nestedEntry as Record<string, unknown>).text === "string"
-      ? {
-        kind: (nestedEntry as Record<string, unknown>).kind as string,
-        text: (nestedEntry as Record<string, unknown>).text as string,
-      }
-      : null;
-  if (lifecycleCandidate && isInternalChatTranscriptLifecycleEntry(lifecycleCandidate)) return false;
+  const candidate = payload?.kind === "system" && typeof payload.text === "string"
+    ? payload
+    : transcriptRecord(payload?.entry);
+  if (candidate?.kind === "system" && typeof candidate.text === "string"
+    && isInternalChatTranscriptLifecycleEntry({ kind: candidate.kind, text: candidate.text })) {
+    return false;
+  }
   return !/(?:lifecycle|invocation|diagnostic|session)/iu.test(event.eventType);
 }
 
@@ -684,7 +593,7 @@ async function validateAgentRunTranscriptAnnotation(
     .for("share");
   const requestedMemberIds = input.annotation.sourceMemberIds.map((memberId) => String(memberId));
   const requestedEvidenceIds = new Set([...requestedMemberIds, String(input.annotation.sourceEntryId)]);
-  const eventByRequestedId = new Map<string, typeof heartbeatRunEvents.$inferSelect>();
+  const eventByRequestedId = new Map<string, RunEvent>();
   const ambiguousIds = new Set<string>();
   for (const event of events) {
     for (const eventId of runTranscriptEventIds(event)) {
@@ -703,7 +612,7 @@ async function validateAgentRunTranscriptAnnotation(
   if (memberEvents.some((event) => !event)) {
     throw unprocessable("Agent Run annotation transcript members are missing from the source run");
   }
-  const resolvedMemberEvents = memberEvents as Array<typeof heartbeatRunEvents.$inferSelect>;
+  const resolvedMemberEvents = memberEvents as RunEvent[];
   if (resolvedMemberEvents.some((event) => !isNiceTranscriptEvent(event))) {
     throw unprocessable("Agent Run annotation source must be visible Nice Transcript evidence");
   }
@@ -774,7 +683,7 @@ async function validateProcessAnnotation(
   ) {
     throw unprocessable("Annotation generation must belong to the source conversation and organization");
   }
-  if (!STABLE_ANNOTATION_GENERATION_STATUSES.has(generation.status)) {
+  if (!STABLE_ANNOTATION_STATUSES.has(generation.status)) {
     throw unprocessable("Process annotation generation must be terminal");
   }
   const eventSpan = input.annotation.generationSeqEnd - input.annotation.generationSeqStart + 1;
@@ -801,17 +710,10 @@ async function validateProcessAnnotation(
   }
   const textEntries: ChatStreamTranscriptTextEntry[] = [];
   for (const event of events) {
-    const rawEntry = event.payload.entry;
-    if (
-      event.eventKind !== "transcript"
-      || event.assistantMessageId !== input.sourceMessage.id
-      || !rawEntry
-      || typeof rawEntry !== "object"
-      || Array.isArray(rawEntry)
-    ) {
+    const entry = transcriptRecord(event.payload.entry);
+    if (event.eventKind !== "transcript" || event.assistantMessageId !== input.sourceMessage.id || !entry) {
       throw unprocessable("Process annotation range must contain only visible transcript evidence");
     }
-    const entry = rawEntry as Record<string, unknown>;
     if (
       isExplicitlyHiddenTranscriptEvidence(event.payload, entry)
       || entry.kind !== input.annotation.transcriptKind
@@ -833,31 +735,17 @@ async function validateProcessAnnotation(
   }
   const source = processAnnotationSource(textEntries);
   const projectedEntries = chatTranscriptFromPayload(input.sourceMessage.structuredPayload);
-  const projectedEntry = projectedEntries
-    .find((entry) =>
-      entry.kind === input.annotation.transcriptKind
-      && entry.generationId === generation.id
-      && entry.generationSeqStart === input.annotation.generationSeqStart
-      && entry.generationSeqEnd === input.annotation.generationSeqEnd
-      && entry.text === source
-    );
-  if (!projectedEntry) {
-    throw unprocessable("Process annotation evidence is not present in the visible message projection");
-  }
-  const visibleEntry = visibleChatTranscriptProjection(
-    projectedEntries,
-    input.sourceMessage.body,
-  ).find((entry): entry is ChatStreamTranscriptTextEntry =>
+  const matchesAnchor = (entry: ChatStreamTranscriptEntry): entry is ChatStreamTranscriptTextEntry =>
     (entry.kind === "assistant" || entry.kind === "thinking")
     && entry.kind === input.annotation.transcriptKind
     && entry.generationId === generation.id
     && entry.generationSeqStart === input.annotation.generationSeqStart
-    && entry.generationSeqEnd === input.annotation.generationSeqEnd
-  );
-  if (
-    !visibleEntry
-    || annotationRangeFallsOutsideVisibleProjection(input.annotation, visibleEntry.text)
-  ) {
+    && entry.generationSeqEnd === input.annotation.generationSeqEnd;
+  const present = projectedEntries.some((entry) => matchesAnchor(entry) && entry.text === source);
+  const visibleEntry = present
+    ? visibleChatTranscriptProjection(projectedEntries, input.sourceMessage.body).find(matchesAnchor)
+    : null;
+  if (!visibleEntry || annotationRangeFallsOutsideVisibleProjection(input.annotation, visibleEntry.text)) {
     throw unprocessable("Process annotation evidence is not present in the visible message projection");
   }
   return visibleEntry.text;
@@ -907,67 +795,39 @@ export async function validateCanonicalChatInlineAnnotations(
   const editTarget = await validateHistoricalAnnotationSnapshot(query, input);
   await validateExistingAttachmentOwnership(query, input, editTarget);
   if (editTarget) return;
+  const { orgId, conversationId } = input;
   for (const annotation of input.annotations) {
     if (annotation.surface === "agent_run_transcript") {
-      await validateAgentRunTranscriptAnnotation(query, {
-        orgId: input.orgId,
-        annotation,
-      });
+      await validateAgentRunTranscriptAnnotation(query, { orgId, annotation });
       continue;
     }
-    if (annotation.surface === "local_file") {
-      validateFileAnnotationConversation(
-        targetConversation,
-        input.conversationId,
-        annotation.sourceConversationId,
-      );
-      validateLocalFileSnapshot(annotation);
-      continue;
-    }
-    if (annotation.surface === "workspace_file") {
-      validateFileAnnotationConversation(
-        targetConversation,
-        input.conversationId,
-        annotation.sourceConversationId,
-      );
-      const anchorSource = await validateWorkspaceFileAnnotation(query, {
-        orgId: input.orgId,
-        annotation,
-      });
-      assertSourceAnchor(annotation, anchorSource);
-      if (annotation.sourceRenderMode === "markdown") {
-        await assertSelectedTextExactlyMatchesRange(
-          query,
-          input.orgId,
+    let anchorSource: string;
+    if (annotation.surface === "local_file" || annotation.surface === "workspace_file") {
+      validateFileAnnotationConversation(targetConversation, conversationId, annotation.sourceConversationId);
+      if (annotation.surface === "local_file") {
+        validateLocalFileSnapshot(annotation);
+        continue;
+      }
+      anchorSource = await validateWorkspaceFileAnnotation(query, { orgId, annotation });
+    } else {
+      const sourceMessage = await validateSourceMessage(query, { orgId, conversationId, targetConversation, annotation });
+      anchorSource = annotation.surface === "assistant_body"
+        ? sourceMessage.body
+        : await validateProcessAnnotation(query, {
+          orgId,
+          conversationId: annotation.sourceConversationId,
           annotation,
-          anchorSource,
-        );
-      } else if (anchorSource.slice(annotation.start, annotation.end) !== annotation.selectedText) {
+          sourceMessage,
+        });
+    }
+    assertSourceAnchor(annotation, anchorSource);
+    if (annotation.surface === "workspace_file" && annotation.sourceRenderMode !== "markdown") {
+      if (anchorSource.slice(annotation.start, annotation.end) !== annotation.selectedText) {
         throw unprocessable("Workspace text file annotation does not match the selected source range");
       }
-      continue;
+    } else {
+      await assertSelectedTextExactlyMatchesRange(query, orgId, annotation, anchorSource);
     }
-    const source = await validateSourceMessage(query, {
-      orgId: input.orgId,
-      conversationId: input.conversationId,
-      targetConversation,
-      annotation,
-    });
-    const anchorSource = annotation.surface === "assistant_body"
-      ? source.body
-      : await validateProcessAnnotation(query, {
-        orgId: input.orgId,
-        conversationId: annotation.sourceConversationId,
-        annotation,
-        sourceMessage: source,
-    });
-    assertSourceAnchor(annotation, anchorSource);
-    await assertSelectedTextExactlyMatchesRange(
-      query,
-      input.orgId,
-      annotation,
-      anchorSource,
-    );
   }
 }
 

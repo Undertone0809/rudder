@@ -28,7 +28,6 @@ import {
   preferChatWorkManifestCategory,
   rudderInlineVisualMappingsFromStructuredPayload,
   type ChatStreamTranscriptEntry,
-  type ChatWorkManifestCategory,
   type ChatWorkManifestItem,
   type ChatWorkManifestResponse,
   type ChatWorkManifestSubagentSummary,
@@ -38,26 +37,38 @@ import { and, asc, desc, eq, inArray, isNull, lte, ne, or, sql } from "drizzle-o
 import {
   compareChatGenerationSelection,
   listDetachedChatTranscripts,
+  selectChatTranscript,
   type ChatGenerationSelectionCandidate,
 } from "./chat-transcript-persistence.js";
 
-type ManifestCandidate = {
-  orgId: string;
-  conversationId: string;
-  projectId: string | null;
-  messageId: string | null;
-  runId: string | null;
-  category: ChatWorkManifestCategory;
-  targetType: ChatWorkManifestTargetType;
-  targetKey: string;
-  title: string;
-  url: string | null;
+type ManifestCandidate = Omit<ChatWorkManifestItem, "id" | "createdAt" | "updatedAt"> & {
   status: "ready";
-  sourceRole: "user" | "assistant" | "project";
-  createdByAgentId: string | null;
-  createdByUserId: string | null;
-  metadata: Record<string, unknown> | null;
+  sourceRole: NonNullable<ChatWorkManifestItem["sourceRole"]>;
 };
+
+function reference(candidate: ManifestCandidate, key: string) {
+  const value = candidate.metadata?.[key];
+  return typeof value === "string" ? value.trim() : "";
+}
+
+function referencedTitles(
+  candidates: Iterable<ManifestCandidate>,
+  type: "automation" | "chat_conversation",
+) {
+  const key = type === "automation" ? "automationId" : "conversationId";
+  const targets = [...candidates].filter((candidate) => candidate.targetType === type);
+  const ids = [...new Set(targets.map((target) => reference(target, key)).filter(isUuidLike))];
+  return {
+    ids,
+    apply(rows: { id: string; title: string }[]) {
+      const titles = new Map(rows.map((row) => [row.id, row.title]));
+      for (const target of targets) {
+        const title = titles.get(reference(target, key));
+        if (title?.trim()) target.title = title;
+      }
+    },
+  };
+}
 
 function artifactPath(metadata: Record<string, unknown>) {
   const path = typeof metadata.filePath === "string" ? metadata.filePath : "";
@@ -94,25 +105,12 @@ function resolvedIssueMetadata(
 
 function mergeCandidate(targets: Map<string, ManifestCandidate>, candidate: ManifestCandidate) {
   const current = targets.get(candidate.targetKey);
-  if (!current) {
-    targets.set(candidate.targetKey, candidate);
-    return;
-  }
-  const preferred = preferChatWorkManifestCategory(current.category, candidate.category);
-  if (preferred === candidate.category && preferred !== current.category) {
+  if (!current || (
+    current.category !== candidate.category
+    && preferChatWorkManifestCategory(current.category, candidate.category) === candidate.category
+  )) {
     targets.set(candidate.targetKey, candidate);
   }
-}
-
-function asManifestItem(row: typeof chatWorkManifestItems.$inferSelect): ChatWorkManifestItem {
-  return row as ChatWorkManifestItem;
-}
-
-function legacyTranscriptFromPayload(
-  payload: Record<string, unknown> | null,
-): ChatStreamTranscriptEntry[] {
-  const transcript = payload?.__chatTranscript;
-  return Array.isArray(transcript) ? transcript as ChatStreamTranscriptEntry[] : [];
 }
 
 const ACTIVE_GENERATION_STATUSES = new Set([
@@ -193,61 +191,43 @@ export function chatWorkManifestService(db: Db) {
       );
 
     const nativeByMessageId = new Map<string, {
-      generationId: string;
-      generationCreatedAt: Date;
-      generationStartedAt: Date;
+      selection: ChatGenerationSelectionCandidate;
       generationStatus: string;
       runId: string | null;
       entries: Array<{ generationSeq: number; entry: ChatStreamTranscriptEntry }>;
     }>();
-    const nativeSelectionByMessageId = new Map<string, ChatGenerationSelectionCandidate>();
     for (const row of eventRows) {
       if (!row.messageId) continue;
       const entry = row.payload.entry;
       if (!entry || typeof entry !== "object" || Array.isArray(entry)) continue;
-      const current = nativeByMessageId.get(row.messageId);
-      const candidate = {
-        generationId: row.generationId,
-        generationCreatedAt: row.generationCreatedAt,
-        eventRecordedAt: row.eventRecordedAt,
-        generationSeq: row.generationSeq,
-      } satisfies ChatGenerationSelectionCandidate;
-      const currentSelection = nativeSelectionByMessageId.get(row.messageId);
-      const sameGeneration = current?.generationId === row.generationId;
-      if (!current || (!sameGeneration && currentSelection !== undefined
-        && compareChatGenerationSelection(candidate, currentSelection) > 0)) {
-        nativeSelectionByMessageId.set(row.messageId, candidate);
-        nativeByMessageId.set(row.messageId, {
-          generationId: row.generationId,
-          generationCreatedAt: row.generationCreatedAt,
-          generationStartedAt: row.generationStartedAt,
+      let current = nativeByMessageId.get(row.messageId);
+      if (!current || current.selection.generationId !== row.generationId) {
+        if (current && !(compareChatGenerationSelection(row, current.selection) > 0)) continue;
+        current = {
+          selection: row,
           generationStatus: row.generationStatus,
           runId: row.eventRunId,
-          entries: [{ generationSeq: row.generationSeq, entry: entry as ChatStreamTranscriptEntry }],
-        });
-        continue;
+          entries: [],
+        };
+        nativeByMessageId.set(row.messageId, current);
+      } else {
+        if (compareChatGenerationSelection(row, current.selection) > 0) current.selection = row;
+        current.runId = row.eventRunId ?? current.runId;
+        current.generationStatus = row.generationStatus;
       }
-      if (current.generationId !== row.generationId) continue;
       current.entries.push({ generationSeq: row.generationSeq, entry: entry as ChatStreamTranscriptEntry });
-      if (!currentSelection || compareChatGenerationSelection(candidate, currentSelection) > 0) {
-        nativeSelectionByMessageId.set(row.messageId, candidate);
-      }
-      current.runId = row.eventRunId ?? current.runId;
-      current.generationStatus = row.generationStatus;
     }
 
     const summaries: ChatWorkManifestSubagentSummary[] = [];
     for (const message of messages) {
       const native = nativeByMessageId.get(message.id);
-      const nativeEntries = native?.entries
-        ?.slice()
-        .sort((left, right) => left.generationSeq - right.generationSeq)
-        .map((item) => item.entry);
-      const entries = nativeEntries?.length
-        ? nativeEntries
-        : detachedByMessageId.get(message.id)?.length
-          ? detachedByMessageId.get(message.id)!
-        : legacyTranscriptFromPayload(message.structuredPayload);
+      const entries = selectChatTranscript({
+        ledger: native?.entries.slice()
+          .sort((left, right) => left.generationSeq - right.generationSeq)
+          .map((item) => item.entry),
+        detached: detachedByMessageId.get(message.id),
+        legacyPayload: message.structuredPayload,
+      });
       if (entries.length === 0) continue;
       const sourceActive = native
         ? ACTIVE_GENERATION_STATUSES.has(native.generationStatus)
@@ -277,6 +257,18 @@ export function chatWorkManifestService(db: Db) {
     return { active, done, totalCount: active.length + done.length };
   }
 
+  async function linkedProjectId(orgId: string, conversationId: string) {
+    return db
+      .select({ entityId: chatContextLinks.entityId })
+      .from(chatContextLinks)
+      .where(and(
+        eq(chatContextLinks.orgId, orgId),
+        eq(chatContextLinks.conversationId, conversationId),
+        eq(chatContextLinks.entityType, "project"),
+      ))
+      .then((links) => links[0]?.entityId ?? null);
+  }
+
   async function reconcileConversation(conversationId: string) {
     const conversation = await db
       .select()
@@ -285,16 +277,8 @@ export function chatWorkManifestService(db: Db) {
       .then((rows) => rows[0] ?? null);
     if (!conversation) return;
 
-    const projectId = await db
-      .select({ entityId: chatContextLinks.entityId })
-      .from(chatContextLinks)
-      .where(and(
-        eq(chatContextLinks.orgId, conversation.orgId),
-        eq(chatContextLinks.conversationId, conversationId),
-        eq(chatContextLinks.entityType, "project"),
-      ))
-      .then((rows) => rows[0]?.entityId ?? null);
-
+    const projectId = await linkedProjectId(conversation.orgId, conversationId);
+    const scope = { orgId: conversation.orgId, conversationId, projectId, status: "ready" as const };
     const messages = await db
       .select()
       .from(chatMessages)
@@ -337,29 +321,23 @@ export function chatWorkManifestService(db: Db) {
     const inlineVisualTargetKeys = new Set<string>();
     for (const message of visibleMessages) {
       const messageAttachments = attachmentsByMessage.get(message.id) ?? [];
-      for (const mapping of chatInlineVisualMappingsFromStructuredPayload(message.structuredPayload)) {
+      const mappings = [
+        ...chatInlineVisualMappingsFromStructuredPayload(message.structuredPayload),
+        ...rudderInlineVisualMappingsFromStructuredPayload(message.structuredPayload),
+      ];
+      for (const mapping of mappings) {
         if (mapping.status !== "ready") continue;
         const attachment = messageAttachments.find((candidate) =>
           candidate.attachmentId === mapping.attachmentId
-          && candidate.contentType === "text/html"
           && candidate.originalFilename === mapping.file
           && Boolean(candidate.createdByAgentId)
           && !candidate.createdByUserId
-          && candidate.byteSize > 0
-          && candidate.byteSize <= 2 * 1024 * 1024
-        );
-        if (attachment) inlineVisualTargetKeys.add(`asset:${attachment.assetId}`);
-      }
-      for (const mapping of rudderInlineVisualMappingsFromStructuredPayload(message.structuredPayload)) {
-        if (mapping.status !== "ready") continue;
-        const attachment = messageAttachments.find((candidate) =>
-          candidate.attachmentId === mapping.attachmentId
-          && candidate.contentType === mapping.contentType
-          && candidate.originalFilename === mapping.file
-          && candidate.byteSize === mapping.byteSize
-          && candidate.sha256.toLowerCase() === mapping.sha256
-          && Boolean(candidate.createdByAgentId)
-          && !candidate.createdByUserId
+          && ("version" in mapping
+            ? candidate.contentType === mapping.contentType
+              && candidate.byteSize === mapping.byteSize
+              && candidate.sha256.toLowerCase() === mapping.sha256
+            : candidate.contentType === "text/html"
+              && candidate.byteSize > 0 && candidate.byteSize <= 2 * 1024 * 1024)
         );
         if (attachment) inlineVisualTargetKeys.add(`asset:${attachment.assetId}`);
       }
@@ -402,9 +380,7 @@ export function chatWorkManifestService(db: Db) {
           : null;
         const issueRef = issue.identifier ?? issue.id;
         mergeCandidate(candidates, {
-          orgId: conversation.orgId,
-          conversationId,
-          projectId,
+          ...scope,
           messageId: sourceMessage?.id ?? null,
           runId: sourceMessage?.runId ?? null,
           category: "reference",
@@ -412,7 +388,6 @@ export function chatWorkManifestService(db: Db) {
           targetKey: `issue:${issue.id}`,
           title: `${issueRef} · ${issue.title}`,
           url: null,
-          status: "ready",
           sourceRole: sourceMessage?.role === "user" ? "user" : "assistant",
           createdByAgentId: issue.createdByAgentId,
           createdByUserId: issue.createdByUserId,
@@ -422,6 +397,7 @@ export function chatWorkManifestService(db: Db) {
     }
     for (const message of visibleMessages) {
       const role = message.role as "user" | "assistant";
+      const messageScope = { ...scope, messageId: message.id, runId: message.runId, sourceRole: role };
       const annotationAttachmentIds = new Set(
         chatInlineAnnotationsFromStructuredPayload(message.structuredPayload)
           .flatMap((annotation) => annotation.attachmentIds),
@@ -440,18 +416,12 @@ export function chatWorkManifestService(db: Db) {
           ? `issue:${conversation.primaryIssueId}`
           : target.targetKey;
         mergeCandidate(candidates, {
-          orgId: conversation.orgId,
-          conversationId,
-          projectId,
-          messageId: message.id,
-          runId: message.runId,
+          ...messageScope,
           category: output ? "output" : rudderReference ? "reference" : role === "user" ? "source" : "reference",
           targetType: target.targetType,
           targetKey,
           title: target.title,
           url: target.url,
-          status: "ready",
-          sourceRole: role,
           createdByAgentId: role === "assistant" ? message.replyingAgentId : null,
           createdByUserId: role === "user" ? conversation.createdByUserId : null,
           metadata: target.metadata,
@@ -462,18 +432,12 @@ export function chatWorkManifestService(db: Db) {
         if (inlineVisualTargetKeys.has(`asset:${attachment.assetId}`)) continue;
         const output = role === "assistant" && Boolean(attachment.createdByAgentId);
         mergeCandidate(candidates, {
-          orgId: conversation.orgId,
-          conversationId,
-          projectId,
-          messageId: message.id,
-          runId: message.runId,
+          ...messageScope,
           category: output ? "output" : "source",
           targetType: "attachment",
           targetKey: `asset:${attachment.assetId}`,
           title: attachment.originalFilename ?? "Attachment",
           url: null,
-          status: "ready",
-          sourceRole: role,
           createdByAgentId: attachment.createdByAgentId,
           createdByUserId: attachment.createdByUserId,
           metadata: { assetId: attachment.assetId, contentType: attachment.contentType },
@@ -481,13 +445,10 @@ export function chatWorkManifestService(db: Db) {
       }
     }
 
+    const issueTargets = [...candidates.values()]
+      .filter(({ targetType }) => targetType === "issue" || targetType === "issue_comment");
     const referencedIssueAliases = [...new Set(
-      [...candidates.values()]
-        .filter((candidate) => candidate.targetType === "issue" || candidate.targetType === "issue_comment")
-        .map((candidate) => typeof candidate.metadata?.issueId === "string"
-          ? candidate.metadata.issueId.trim()
-          : "")
-        .filter(Boolean),
+      issueTargets.map((candidate) => reference(candidate, "issueId")).filter(Boolean),
     )];
     const referencedIssueIds = referencedIssueAliases.filter((alias) => isUuidLike(alias));
     const referencedIssueIdentifiers = referencedIssueAliases
@@ -499,25 +460,16 @@ export function chatWorkManifestService(db: Db) {
       title: issues.title,
       status: issues.status,
     };
+    function referencedIssues(column: typeof issues.id | typeof issues.identifier, aliases: string[]) {
+      if (aliases.length === 0) return Promise.resolve([]);
+      return db.select(issueSelection).from(issues).where(and(
+        eq(issues.orgId, conversation.orgId),
+        inArray(column, aliases),
+      ));
+    }
     const [referencedIssuesById, referencedIssuesByIdentifier] = await Promise.all([
-      referencedIssueIds.length > 0
-        ? db
-          .select(issueSelection)
-          .from(issues)
-          .where(and(
-            eq(issues.orgId, conversation.orgId),
-            inArray(issues.id, referencedIssueIds),
-          ))
-        : Promise.resolve([]),
-      referencedIssueIdentifiers.length > 0
-        ? db
-          .select(issueSelection)
-          .from(issues)
-          .where(and(
-            eq(issues.orgId, conversation.orgId),
-            inArray(issues.identifier, referencedIssueIdentifiers),
-          ))
-        : Promise.resolve([]),
+      referencedIssues(issues.id, referencedIssueIds),
+      referencedIssues(issues.identifier, referencedIssueIdentifiers),
     ]);
     const issueByAlias = new Map<string, ResolvedManifestIssue>();
     for (const issue of [...referencedIssuesById, ...referencedIssuesByIdentifier]) {
@@ -525,132 +477,78 @@ export function chatWorkManifestService(db: Db) {
       if (issue.identifier) issueByAlias.set(normalizeIssueAlias(issue.identifier), issue);
     }
 
-    const issueCommentCandidates = [...candidates.values()]
-      .filter((candidate) => candidate.targetType === "issue_comment")
-      .map((candidate) => {
-        const issueAlias = typeof candidate.metadata?.issueId === "string"
-          ? candidate.metadata.issueId.trim()
-          : "";
-        const commentRef = typeof candidate.metadata?.commentId === "string"
-          ? candidate.metadata.commentId.trim()
-          : "";
-        return {
-          issue: issueByAlias.get(normalizeIssueAlias(issueAlias)) ?? null,
-          commentRef,
-          shortRef: parseShortRef(commentRef),
-        };
-      });
-    const exactCommentIds = [...new Set(
-      issueCommentCandidates
-        .map(({ commentRef }) => commentRef)
-        .filter((commentRef) => isUuidLike(commentRef)),
-    )];
-    const shortCommentPrefixes = [...new Set(
-      issueCommentCandidates
-        .map(({ shortRef }) => shortRef?.kind === "issue_comment" ? shortRef.prefix : "")
-        .filter(Boolean),
-    )];
-    const candidateIssueIds = [...new Set(
-      issueCommentCandidates
-        .map(({ issue }) => issue?.id ?? "")
-        .filter(Boolean),
-    )];
+    const issueFor = (candidate: ManifestCandidate) =>
+      issueByAlias.get(normalizeIssueAlias(reference(candidate, "issueId")));
+    const exactCommentIds = new Set<string>();
+    const shortCommentPrefixes = new Set<string>();
+    const candidateIssueIds = new Set<string>();
+    for (const candidate of issueTargets) {
+      if (candidate.targetType !== "issue_comment") continue;
+      const commentRef = reference(candidate, "commentId");
+      if (isUuidLike(commentRef)) exactCommentIds.add(commentRef);
+      const shortRef = parseShortRef(commentRef);
+      if (shortRef?.kind === "issue_comment" && shortRef.prefix) shortCommentPrefixes.add(shortRef.prefix);
+      const issue = issueFor(candidate);
+      if (issue?.id) candidateIssueIds.add(issue.id);
+    }
     const commentReferenceConditions = [
-      ...(exactCommentIds.length > 0 ? [inArray(issueComments.id, exactCommentIds)] : []),
-      ...shortCommentPrefixes.map((prefix) =>
+      ...(exactCommentIds.size > 0 ? [inArray(issueComments.id, [...exactCommentIds])] : []),
+      ...[...shortCommentPrefixes].map((prefix) =>
         sql<boolean>`lower(replace(cast(${issueComments.id} as text), '-', '')) like ${`${prefix}%`}`
       ),
     ];
-    const referencedComments = candidateIssueIds.length > 0 && commentReferenceConditions.length > 0
+    const referencedComments = candidateIssueIds.size > 0 && commentReferenceConditions.length > 0
       ? await db
         .select({ id: issueComments.id, issueId: issueComments.issueId })
         .from(issueComments)
         .where(and(
           eq(issueComments.orgId, conversation.orgId),
-          inArray(issueComments.issueId, candidateIssueIds),
+          inArray(issueComments.issueId, [...candidateIssueIds]),
           isNull(issueComments.deletedAt),
           or(...commentReferenceConditions),
         ))
       : [];
 
-    const hydratedCandidates = new Map<string, ManifestCandidate>();
-    for (const candidate of candidates.values()) {
-      if (candidate.targetType !== "issue" && candidate.targetType !== "issue_comment") {
-        mergeCandidate(hydratedCandidates, candidate);
-        continue;
+    function resolveIssueTarget(candidate: ManifestCandidate): ManifestCandidate {
+      if (candidate.targetType !== "issue" && candidate.targetType !== "issue_comment") return candidate;
+      const issue = issueFor(candidate);
+      if (!issue) return candidate;
+      let commentId: string | undefined;
+      if (candidate.targetType === "issue_comment") {
+        const commentRef = reference(candidate, "commentId");
+        const shortRef = parseShortRef(commentRef);
+        const matches = referencedComments.filter((comment) =>
+          comment.issueId === issue.id && (
+            comment.id.toLowerCase() === commentRef.toLowerCase() ||
+            (shortRef?.kind === "issue_comment" &&
+              comment.id.replaceAll("-", "").toLowerCase().startsWith(shortRef.prefix))
+          )
+        );
+        if (matches.length !== 1) return candidate;
+        commentId = matches[0]!.id;
       }
-      const issueAlias = typeof candidate.metadata?.issueId === "string"
-        ? candidate.metadata.issueId.trim()
-        : "";
-      const issue = issueByAlias.get(normalizeIssueAlias(issueAlias));
-      if (!issue) {
-        mergeCandidate(hydratedCandidates, candidate);
-        continue;
-      }
-      const issueRef = issue.identifier ?? issue.id;
-      if (candidate.targetType === "issue") {
-        mergeCandidate(hydratedCandidates, {
-          ...candidate,
-          targetKey: `issue:${issue.id}`,
-          title: `${issueRef} · ${issue.title}`,
-          metadata: resolvedIssueMetadata(issue, candidate.metadata),
-        });
-        continue;
-      }
-      const commentRef = typeof candidate.metadata?.commentId === "string"
-        ? candidate.metadata.commentId.trim()
-        : "";
-      const normalizedCommentRef = commentRef.toLowerCase();
-      const shortRef = parseShortRef(commentRef);
-      const commentMatches = referencedComments.filter((comment) =>
-        comment.issueId === issue.id && (
-          comment.id.toLowerCase() === normalizedCommentRef ||
-          (shortRef?.kind === "issue_comment" &&
-            comment.id.replaceAll("-", "").toLowerCase().startsWith(shortRef.prefix))
-        )
-      );
-      if (commentMatches.length !== 1) {
-        mergeCandidate(hydratedCandidates, candidate);
-        continue;
-      }
-      const commentId = commentMatches[0]!.id;
-      mergeCandidate(hydratedCandidates, {
+      return {
         ...candidate,
-        targetKey: `issue-comment:${issue.id}:${commentId}`,
-        title: `${issueRef} · ${issue.title}`,
+        targetKey: commentId ? `issue-comment:${issue.id}:${commentId}` : `issue:${issue.id}`,
+        title: `${issue.identifier ?? issue.id} · ${issue.title}`,
         metadata: resolvedIssueMetadata(issue, candidate.metadata, commentId),
-      });
+      };
     }
-    candidates.clear();
-    for (const [targetKey, candidate] of hydratedCandidates) candidates.set(targetKey, candidate);
 
-    const referencedAutomationIds = [...new Set(
-      [...candidates.values()]
-        .filter((candidate) => candidate.targetType === "automation")
-        .map((candidate) => typeof candidate.metadata?.automationId === "string"
-          ? candidate.metadata.automationId.trim()
-          : "")
-        .filter((automationId) => isUuidLike(automationId)),
-    )];
-    if (referencedAutomationIds.length > 0) {
+    const unhydrated = [...candidates.values()];
+    candidates.clear();
+    for (const candidate of unhydrated) mergeCandidate(candidates, resolveIssueTarget(candidate));
+
+    const automationTitles = referencedTitles(candidates.values(), "automation");
+    if (automationTitles.ids.length > 0) {
       const referencedAutomations = await db
         .select({ id: automations.id, title: automations.title })
         .from(automations)
         .where(and(
           eq(automations.orgId, conversation.orgId),
-          inArray(automations.id, referencedAutomationIds),
+          inArray(automations.id, automationTitles.ids),
         ));
-      const referencedAutomationTitles = new Map(
-        referencedAutomations.map((automation) => [automation.id, automation.title]),
-      );
-      for (const candidate of candidates.values()) {
-        if (candidate.targetType !== "automation") continue;
-        const referencedAutomationId = typeof candidate.metadata?.automationId === "string"
-          ? candidate.metadata.automationId.trim()
-          : "";
-        const referencedAutomationTitle = referencedAutomationTitles.get(referencedAutomationId);
-        if (referencedAutomationTitle?.trim()) candidate.title = referencedAutomationTitle;
-      }
+      automationTitles.apply(referencedAutomations);
     }
 
     if (projectId) {
@@ -680,9 +578,7 @@ export function chatWorkManifestService(db: Db) {
           ));
         for (const resource of resources) {
           mergeCandidate(candidates, {
-            orgId: conversation.orgId,
-            conversationId,
-            projectId,
+            ...scope,
             messageId: null,
             runId: null,
             category: "source",
@@ -690,7 +586,6 @@ export function chatWorkManifestService(db: Db) {
             targetKey: `project-resource:${resource.id}`,
             title: resource.name,
             url: normalizeChatWorkExternalUrl(resource.locator),
-            status: "ready",
             sourceRole: "project",
             createdByAgentId: null,
             createdByUserId: null,
@@ -706,37 +601,17 @@ export function chatWorkManifestService(db: Db) {
       }
     }
 
-    const referencedConversationIds = [...new Set(
-      [...candidates.values()]
-        .filter((candidate) => candidate.targetType === "chat_conversation")
-        .map((candidate) => typeof candidate.metadata?.conversationId === "string"
-          ? candidate.metadata.conversationId.trim()
-          : "")
-        .filter((referencedConversationId) => isUuidLike(referencedConversationId)),
-    )];
-    if (referencedConversationIds.length > 0) {
+    const conversationTitles = referencedTitles(candidates.values(), "chat_conversation");
+    if (conversationTitles.ids.length > 0) {
       const referencedConversations = await db
         .select({ id: chatConversations.id, title: chatConversations.title })
         .from(chatConversations)
         .where(and(
           eq(chatConversations.orgId, conversation.orgId),
           ne(chatConversations.conversationKind, "side_chat"),
-          inArray(chatConversations.id, referencedConversationIds),
+          inArray(chatConversations.id, conversationTitles.ids),
         ));
-      const referencedConversationTitles = new Map(
-        referencedConversations.map((referencedConversation) => [
-          referencedConversation.id,
-          referencedConversation.title,
-        ]),
-      );
-      for (const candidate of candidates.values()) {
-        if (candidate.targetType !== "chat_conversation") continue;
-        const referencedConversationId = typeof candidate.metadata?.conversationId === "string"
-          ? candidate.metadata.conversationId.trim()
-          : "";
-        const referencedConversationTitle = referencedConversationTitles.get(referencedConversationId);
-        if (referencedConversationTitle?.trim()) candidate.title = referencedConversationTitle;
-      }
+      conversationTitles.apply(referencedConversations);
     }
 
     await db.transaction(async (tx) => {
@@ -818,15 +693,8 @@ export function chatWorkManifestService(db: Db) {
       ))
       .orderBy(chatWorkManifestItems.createdAt);
     const current = rows.filter((row) => row.sourceRole !== "project");
-    const projectId = await db
-      .select({ entityId: chatContextLinks.entityId })
-      .from(chatContextLinks)
-      .where(and(
-        eq(chatContextLinks.orgId, conversation.orgId),
-        eq(chatContextLinks.conversationId, conversationId),
-        eq(chatContextLinks.entityType, "project"),
-      ))
-      .then((links) => links[0]?.entityId ?? rows.find((row) => row.projectId)?.projectId ?? null);
+    const projectId = await linkedProjectId(conversation.orgId, conversationId)
+      ?? rows.find((row) => row.projectId)?.projectId ?? null;
     const projectTotal = projectId ? await db
       .select({ targetKey: chatWorkManifestItems.targetKey })
       .from(chatWorkManifestItems)
@@ -835,7 +703,7 @@ export function chatWorkManifestService(db: Db) {
         eq(chatWorkManifestItems.projectId, projectId),
       ))
       .then((projectRows) => new Set(projectRows.map((row) => row.targetKey)).size) : 0;
-    const items = current.map(asManifestItem);
+    const items = current as ChatWorkManifestItem[];
     const subagents = await getConversationSubagents(conversation);
     return {
       conversationId,

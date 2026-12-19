@@ -38,12 +38,17 @@ import { type AgentRunContextAgent } from "./agent-run-context.js";
 import {
   buildChatInlineAnnotationsPromptSection,
   buildCurrentUserAttachmentPromptSection,
+  type ChatAnnotationAttachmentPromptReference as ChatAttachmentPromptReference,
 } from "./chat-assistant.annotations.js";
 import {
   buildChatInlineVisualPromptSection
 } from "./chat-assistant.inline-visuals.js";
 import { validateIssueProposalAttachmentSafety } from "./chat-assistant.proposal-validation.js";
 
+export {
+  summarizeBody,
+  type ChatAnnotationAttachmentPromptReference as ChatAttachmentPromptReference
+} from "./chat-assistant.annotations.js";
 export {
   buildChatInlineVisualPromptSection,
   chatAssistantErrorForLog,
@@ -81,11 +86,6 @@ export type ChatFailureAction =
   | "retry"
   | "repair_runtime"
   | "inspect_run";
-
-export interface ChatAttachmentPromptReference {
-  localPath?: string;
-  localPathError?: string;
-}
 
 const CHAT_LOCAL_IMAGE_RUNTIME_TYPES = new Set<AgentRuntimeType>(["codex_local", "claude_local"]);
 
@@ -294,13 +294,6 @@ export function asString(value: unknown): string {
   return typeof value === "string" ? value : "";
 }
 
-export function summarizeBody(value: string, maxChars = 160) {
-  const normalized = value.replace(/\s+/g, " ").trim();
-  if (!normalized) return "(empty)";
-  if (normalized.length <= maxChars) return normalized;
-  return `${normalized.slice(0, maxChars - 1)}…`;
-}
-
 export function modelLabel(config: Record<string, unknown> | null | undefined) {
   return safeTrim(typeof config?.model === "string" ? config.model : null);
 }
@@ -350,12 +343,7 @@ export function buildPrompt(
   }));
 
   const history = input.messages.slice(-12).map((message) => {
-    const structuredPayload = message.structuredPayload
-      ? { ...message.structuredPayload }
-      : null;
-    if (structuredPayload) {
-      delete structuredPayload.inlineAnnotations;
-    }
+    const { inlineAnnotations: _inlineAnnotations, ...structuredPayload } = message.structuredPayload ?? {};
     return {
       role: message.role,
       kind: message.kind,
@@ -374,7 +362,7 @@ export function buildPrompt(
           ...(reference?.localPathError ? { localPathError: reference.localPathError } : {}),
         };
       }),
-      structuredPayload: structuredPayload && Object.keys(structuredPayload).length > 0
+      structuredPayload: Object.keys(structuredPayload).length > 0
         ? structuredPayload
         : null,
     };
@@ -850,10 +838,7 @@ export function base64PngToBuffer(value: unknown) {
 }
 
 export function extractGeneratedAttachments(result: AgentRuntimeExecutionResult): ChatGeneratedAttachment[] {
-  const raw =
-    result.resultJson && typeof result.resultJson === "object" && !Array.isArray(result.resultJson)
-      ? (result.resultJson as Record<string, unknown>)
-      : null;
+  const raw = asRecord(result.resultJson);
   const stdout = typeof raw?.stdout === "string" ? raw.stdout : "";
   if (!stdout) return [];
 
@@ -897,9 +882,7 @@ export function extractCodexInlineVisualArtifacts(result: AgentRuntimeExecutionR
   attachments: ChatGeneratedAttachment[];
   inlineVisuals: ChatInlineVisualResult[];
 } {
-  const raw = result.resultJson && typeof result.resultJson === "object" && !Array.isArray(result.resultJson)
-    ? result.resultJson as Record<string, unknown>
-    : null;
+  const raw = asRecord(result.resultJson);
   const entries = Array.isArray(raw?.inlineVisuals) ? raw.inlineVisuals : [];
   const attachments: ChatGeneratedAttachment[] = [];
   const inlineVisuals: ChatInlineVisualResult[] = [];
@@ -1067,10 +1050,7 @@ export function validateAssistantResult(
   const payloadBody = typeof payload.body === "string" ? payload.body.trim() : "";
   const body = options.bodyOverride?.trim() || payloadBody || options.bodyFallback?.trim() || "";
   const hasStructuredPayload = Object.hasOwn(payload, "structuredPayload");
-  const rawStructuredPayload =
-    payload.structuredPayload && typeof payload.structuredPayload === "object" && !Array.isArray(payload.structuredPayload)
-      ? payload.structuredPayload as Record<string, unknown>
-      : null;
+  const rawStructuredPayload = asRecord(payload.structuredPayload);
   const sanitizedStructuredPayload = rawStructuredPayload
     ? sanitizeChatStructuredPayload(rawStructuredPayload)
     : null;
@@ -1141,20 +1121,15 @@ export function buildConversationPrompt(
   orgResourcesPrompt: string,
   attachmentReferences: Map<string, ChatAttachmentPromptReference> = new Map(),
 ) {
-  const operatorProfileSection = buildOperatorProfilePromptSection(input.operatorProfile);
-  const selectedProjectSection = buildSelectedProjectPromptSection(input.contextLinks);
-  const selectedIssueSection = buildSelectedIssuePromptSection(input.conversation, input.contextLinks);
-  const selectedGoalSection = buildSelectedGoalPromptSection(input.contextLinks);
-  const issueLabelsSection = buildIssueLabelsPromptSection(input.issueLabels);
-  const automationRunInputSection = buildAutomationRunInputPromptSection(
-    input.messages,
-    input.runContext,
-  );
-  const inlineAnnotationsSection = buildChatInlineAnnotationsPromptSection(
-    input.messages.slice(-12),
-    attachmentReferences,
-  );
-  const currentUserAttachmentSection = buildCurrentUserAttachmentPromptSection(input.messages.slice(-12), attachmentReferences);
+  const operatorProfile = buildOperatorProfilePromptSection(input.operatorProfile);
+  const project = buildSelectedProjectPromptSection(input.contextLinks);
+  const issue = buildSelectedIssuePromptSection(input.conversation, input.contextLinks);
+  const goal = buildSelectedGoalPromptSection(input.contextLinks);
+  const labels = buildIssueLabelsPromptSection(input.issueLabels);
+  const automation = buildAutomationRunInputPromptSection(input.messages, input.runContext);
+  const recent = input.messages.slice(-12);
+  const annotations = buildChatInlineAnnotationsPromptSection(recent, attachmentReferences);
+  const attachments = buildCurrentUserAttachmentPromptSection(recent, attachmentReferences);
   /**
    * Chat prompt assembly stays compositional on purpose.
    *
@@ -1169,15 +1144,7 @@ export function buildConversationPrompt(
    */
   return [
     systemPrompt(runtimeSource, input.conversation, resultSentinel),
-    ...(selectedIssueSection ? [selectedIssueSection] : []),
-    ...(selectedGoalSection ? [selectedGoalSection] : []),
-    ...(selectedProjectSection ? [selectedProjectSection] : []),
-    ...(issueLabelsSection ? [issueLabelsSection] : []),
-    ...(automationRunInputSection ? [automationRunInputSection] : []),
-    ...(orgResourcesPrompt ? [orgResourcesPrompt] : []),
-    ...(operatorProfileSection ? [operatorProfileSection] : []),
-    ...(inlineAnnotationsSection ? [inlineAnnotationsSection] : []),
-    ...(currentUserAttachmentSection ? [currentUserAttachmentSection] : []),
+    ...[issue, goal, project, labels, automation, orgResourcesPrompt, operatorProfile, annotations, attachments].filter(Boolean),
     "Conversation input:",
     buildPrompt(input, attachmentReferences),
     buildTerminalResultEnvelopePromptSection(resultSentinel),
@@ -1188,18 +1155,9 @@ export function resultText(result: AgentRuntimeExecutionResult) {
   if (typeof result.summary === "string" && result.summary.trim().length > 0) {
     return result.summary.trim();
   }
-  const raw =
-    result.resultJson && typeof result.resultJson === "object" && !Array.isArray(result.resultJson)
-      ? (result.resultJson as Record<string, unknown>)
-      : null;
-  const candidate = typeof raw?.text === "string"
-    ? raw.text
-    : typeof raw?.message === "string"
-      ? raw.message
-      : typeof raw?.content === "string"
-        ? raw.content
-        : null;
-  return safeTrim(candidate) ?? "";
+  const raw = asRecord(result.resultJson);
+  const text = [raw?.text, raw?.message, raw?.content].find((value) => typeof value === "string");
+  return safeTrim(text) ?? "";
 }
 
 export function configArgs(agentRuntimeConfig: Record<string, unknown>) {
@@ -1510,17 +1468,10 @@ export function parseCompletedAssistantReply(
   if (options.requireSentinel && enveloped.usedSentinel && !enveloped.jsonPayload) {
     throw new Error("Chat adapter emitted the Rudder result sentinel without a valid JSON payload");
   }
-  if (enveloped.jsonPayload) {
-    return validateAssistantResult(enveloped.jsonPayload, {
-      bodyFallback: enveloped.usedSentinel ? enveloped.visibleBody : null,
-      allowedProposalImageContentPaths: options.allowedProposalImageContentPaths,
-      forbiddenAttachmentLocalPaths: options.forbiddenAttachmentLocalPaths,
-    });
-  }
-
-  const legacyPayload = extractJsonObject(rawText);
-  if (legacyPayload) {
-    return validateAssistantResult(legacyPayload, {
+  const payload = enveloped.jsonPayload ?? extractJsonObject(rawText);
+  if (payload) {
+    return validateAssistantResult(payload, {
+      bodyFallback: enveloped.jsonPayload && enveloped.usedSentinel ? enveloped.visibleBody : null,
       allowedProposalImageContentPaths: options.allowedProposalImageContentPaths,
       forbiddenAttachmentLocalPaths: options.forbiddenAttachmentLocalPaths,
     });
@@ -1583,13 +1534,7 @@ export async function maybeEmitTranscriptEntry(
   await callback(entry);
 }
 
-export async function maybeEmitObservedTranscriptEntry(
-  callback: StreamChatAssistantReplyInput["onObservedTranscriptEntry"],
-  entry: TranscriptEntry,
-) {
-  if (!callback) return;
-  await callback(entry);
-}
+export const maybeEmitObservedTranscriptEntry = maybeEmitTranscriptEntry;
 
 export function shouldSuppressChatTranscriptEntry(entry: TranscriptEntry, resultSentinel: string) {
   if (entry.kind === "result") {

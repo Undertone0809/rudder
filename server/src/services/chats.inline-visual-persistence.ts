@@ -51,6 +51,30 @@ export async function listRecentUserChatMessages(db: Db, conversationId: string,
   return rows.reverse();
 }
 
+type VisualMapping = ChatInlineVisualMapping | RudderInlineVisualMapping;
+type ReadyVisual = Extract<VisualMapping, { status: "ready" }>;
+
+function mapVisualAttachments(
+  legacy: ChatInlineVisualMapping[],
+  rudder: RudderInlineVisualMapping[],
+  reason: "fork_source_missing" | "ownership_mismatch",
+  resolve: (mapping: ReadyVisual) => string | null,
+) {
+  function bind(mapping: VisualMapping): VisualMapping {
+    if (mapping.status === "unavailable") return mapping;
+    const attachmentId = resolve(mapping);
+    if (attachmentId) return attachmentId === mapping.attachmentId ? mapping : { ...mapping, attachmentId };
+    const unavailable = { file: mapping.file, status: "unavailable" as const, reason };
+    return "version" in mapping
+      ? { version: 1, slot: mapping.slot, ...unavailable }
+      : { directiveIndex: mapping.directiveIndex, ...unavailable };
+  }
+  return {
+    ...(legacy.length ? { inlineVisuals: legacy.map(bind) } : {}),
+    ...(rudder.length ? { inlineVisualsV1: rudder.map(bind) } : {}),
+  };
+}
+
 export async function copyForkChatMessages(input: {
   tx: ChatTransaction;
   messages: ChatMessageRow[];
@@ -74,13 +98,10 @@ export async function copyForkChatMessages(input: {
     for (const annotation of chatInlineAnnotationsFromStructuredPayload(message.structuredPayload)) {
       annotation.attachmentIds.forEach((attachmentId) => attachmentIds.add(attachmentId));
     }
-    const visualMappings = chatInlineVisualMappingsFromStructuredPayload(
-      message.structuredPayload,
-    );
-    const visualMappingsV1 = rudderInlineVisualMappingsFromStructuredPayload(
-      message.structuredPayload,
-    );
-    [...visualMappings, ...visualMappingsV1]
+    [
+      ...chatInlineVisualMappingsFromStructuredPayload(message.structuredPayload),
+      ...rudderInlineVisualMappingsFromStructuredPayload(message.structuredPayload),
+    ]
       .filter((mapping) => mapping.status === "ready")
       .forEach((mapping) => attachmentIds.add(mapping.attachmentId));
   }
@@ -110,13 +131,9 @@ export async function copyForkChatMessages(input: {
     sourceAttachments.map((attachment) => [attachment.id, attachment]),
   );
   const copiedAttachmentIdBySourceId = new Map<string, string>();
-  const copiedAttachments: Array<{
-    id: string;
-    orgId: string;
-    conversationId: string;
-    messageId: string;
-    assetId: string;
-  }> = [];
+  const copiedAttachments: Pick<
+    typeof chatAttachments.$inferInsert, "id" | "orgId" | "conversationId" | "messageId" | "assetId"
+  >[] = [];
   function copyAttachment(
     sourceAttachmentId: string,
     sourceMessageId: string,
@@ -150,43 +167,22 @@ export async function copyForkChatMessages(input: {
     const copiedAnnotations = chatInlineAnnotationsFromStructuredPayload(
       message.structuredPayload,
     ).map((annotation) => {
-      if (annotation.surface === "workspace_file" || annotation.surface === "local_file") {
-        return {
-          ...annotation,
-          sourceConversationId: input.targetConversationId,
-          attachmentIds: annotation.attachmentIds.map((attachmentId) =>
-            copyAttachment(attachmentId, message.id)
-          ),
-        };
-      }
-      const sourceMessage = resolveAnnotationSource(annotation);
-      const copiedSourceMessageId = sourceMessage
-        ? copiedMessageIdBySourceId.get(sourceMessage.id)
-        : null;
-      if (
-        !copiedSourceMessageId
-        || !sourceMessage
-        || sourceMessage.role !== "assistant"
-        || sourceMessage.kind !== "message"
-      ) {
-        throw unprocessable("Fork annotation source message falls outside the copied range");
+      let sourceMessageId: string | undefined;
+      if (annotation.surface !== "workspace_file" && annotation.surface !== "local_file") {
+        const source = resolveAnnotationSource(annotation);
+        sourceMessageId = source ? copiedMessageIdBySourceId.get(source.id) : undefined;
+        if (!sourceMessageId || source?.role !== "assistant" || source.kind !== "message") {
+          throw unprocessable("Fork annotation source message falls outside the copied range");
+        }
       }
       return {
         ...annotation,
         sourceConversationId: input.targetConversationId,
-        sourceMessageId: copiedSourceMessageId,
-        attachmentIds: annotation.attachmentIds.map((attachmentId) =>
-          copyAttachment(attachmentId, message.id)
-        ),
+        ...(sourceMessageId ? { sourceMessageId } : {}),
+        attachmentIds: annotation.attachmentIds.map((attachmentId) => copyAttachment(attachmentId, message.id)),
       };
     });
-    function copiedSafeVisualAttachmentId(inputMapping: {
-      attachmentId: string;
-      file: string;
-      contentType?: string;
-      byteSize?: number;
-      sha256?: string;
-    }) {
+    function copiedSafeVisualAttachmentId(inputMapping: ReadyVisual) {
       const attachment = sourceAttachmentById.get(inputMapping.attachmentId);
       if (
         !attachment
@@ -199,7 +195,7 @@ export async function copyForkChatMessages(input: {
         return null;
       }
       if (
-        inputMapping.contentType !== undefined
+        "contentType" in inputMapping
         && (
           inputMapping.contentType !== attachment.contentType
           || inputMapping.byteSize !== attachment.byteSize
@@ -210,38 +206,15 @@ export async function copyForkChatMessages(input: {
       }
       return copyAttachment(inputMapping.attachmentId, message.id);
     }
-    const copiedVisualMappings = visualMappings.map((mapping) => {
-      if (mapping.status === "unavailable") return mapping;
-      const copiedAttachmentId = copiedSafeVisualAttachmentId(mapping);
-      return copiedAttachmentId
-        ? { ...mapping, attachmentId: copiedAttachmentId }
-        : {
-          directiveIndex: mapping.directiveIndex,
-          file: mapping.file,
-          status: "unavailable" as const,
-          reason: "fork_source_missing",
-        };
-    });
-    const copiedVisualMappingsV1 = visualMappingsV1.map((mapping) => {
-      if (mapping.status === "unavailable") return mapping;
-      const copiedAttachmentId = copiedSafeVisualAttachmentId(mapping);
-      return copiedAttachmentId
-        ? { ...mapping, attachmentId: copiedAttachmentId }
-        : {
-          version: 1 as const,
-          slot: mapping.slot,
-          file: mapping.file,
-          status: "unavailable" as const,
-          reason: "fork_source_missing",
-        };
-    });
+    const copiedVisuals = mapVisualAttachments(
+      visualMappings, visualMappingsV1, "fork_source_missing", copiedSafeVisualAttachmentId,
+    );
     const copiedStructuredPayload = {
       ...(sanitizeChatStructuredPayload(
         stripChatMetadataFromPayload(message.structuredPayload),
       ) ?? {}),
       ...(copiedAnnotations.length > 0 ? { inlineAnnotations: copiedAnnotations } : {}),
-      ...(copiedVisualMappings.length > 0 ? { inlineVisuals: copiedVisualMappings } : {}),
-      ...(copiedVisualMappingsV1.length > 0 ? { inlineVisualsV1: copiedVisualMappingsV1 } : {}),
+      ...copiedVisuals,
     } as Record<string, unknown>;
     return {
       id: copiedMessageId,
@@ -331,49 +304,21 @@ export async function updateTrustedInlineVisualMappings<THydrated>(input: {
       eq(chatAttachments.messageId, input.messageId),
       inArray(chatAttachments.id, readyAttachmentIds),
     ));
-  const inlineVisuals = requestedLegacy.map((mapping): ChatInlineVisualMapping => {
-    if (mapping.status === "unavailable") return mapping;
+  const visuals = mapVisualAttachments(requestedLegacy, requestedRudder, "ownership_mismatch", (mapping) => {
     const attachment = attachmentRows.find((row) =>
       row.id === mapping.attachmentId
-      && row.contentType === "text/html"
       && row.originalFilename === mapping.file
       && row.createdByAgentId === existing.replyingAgentId
       && !row.createdByUserId
-      && row.byteSize > 0
-      && row.byteSize <= 2 * 1024 * 1024
+      && ("version" in mapping
+        ? row.contentType === mapping.contentType
+          && row.byteSize === mapping.byteSize
+          && row.sha256.toLowerCase() === mapping.sha256
+        : row.contentType === "text/html" && row.byteSize > 0 && row.byteSize <= 2 * 1024 * 1024)
     );
-    return attachment ? mapping : {
-      directiveIndex: mapping.directiveIndex,
-      file: mapping.file,
-      status: "unavailable",
-      reason: "ownership_mismatch",
-    };
+    return attachment?.id ?? null;
   });
-  const inlineVisualsV1 = requestedRudder.map((mapping): RudderInlineVisualMapping => {
-    if (mapping.status === "unavailable") return mapping;
-    const attachment = attachmentRows.find((row) =>
-      row.id === mapping.attachmentId
-      && row.contentType === mapping.contentType
-      && row.originalFilename === mapping.file
-      && row.byteSize === mapping.byteSize
-      && row.sha256.toLowerCase() === mapping.sha256
-      && row.createdByAgentId === existing.replyingAgentId
-      && !row.createdByUserId
-    );
-    return attachment ? mapping : {
-      version: 1,
-      slot: mapping.slot,
-      file: mapping.file,
-      status: "unavailable",
-      reason: "ownership_mismatch",
-    };
-  });
-  const base = sanitizeChatStructuredPayload(existing.structuredPayload) ?? {};
-  const next = {
-    ...base,
-    ...(inlineVisuals.length > 0 ? { inlineVisuals } : {}),
-    ...(inlineVisualsV1.length > 0 ? { inlineVisualsV1 } : {}),
-  };
+  const next = { ...(sanitizeChatStructuredPayload(existing.structuredPayload) ?? {}), ...visuals };
   const [updated] = await input.db
     .update(chatMessages)
     .set({ structuredPayload: next, updatedAt: new Date() })
