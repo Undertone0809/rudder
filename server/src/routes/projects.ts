@@ -156,66 +156,68 @@ export function projectRoutes(
     res.status(response.status).set("content-type", response.contentType).send(response.body);
   }
 
-  type ProjectPatchForward =
-    | { kind: "node" }
-    | { kind: "missing_idempotency_key" }
-    | { kind: "unavailable"; code: string }
-    | { kind: "rust"; response: RustFoundationResponse };
-
+  // A Rust owner always supplies the response. Only a Node owner may fall
+  // through to a legacy mutation, including when the bridge is unavailable.
   async function forwardRustOwnedProjectPatch(
     req: Request,
+    res: Response,
     orgId: string,
-    projectId: string,
     patch: Record<string, unknown>,
-    forceRust: boolean,
-  ): Promise<ProjectPatchForward> {
+    target: "project" | "resource",
+  ): Promise<boolean> {
+    const projectId = req.params.id as string;
+    const forceRust = req.header("x-rudder-required-authority")?.trim().toLowerCase() === "rust";
     const owner = await svc.getMutationOwner(orgId, projectId);
-    if (forceRust && owner !== "rust") {
-      return { kind: "unavailable", code: "rust_foundation_project_goal_set_not_owned" };
+    if (owner !== "rust") {
+      if (!forceRust) return false;
+      res.status(503).json({
+        error: "Rust does not own this Project-Goal authority",
+        code: "rust_foundation_project_goal_set_not_owned",
+      });
+      return true;
     }
-    if (owner !== "rust") return { kind: "node" };
     if (rustFoundationBridge?.projectGoalSetMode !== "required") {
-      return { kind: "unavailable", code: "rust_foundation_project_goal_set_disabled" };
+      res.status(503).json({
+        error: "Rust Project-Goal authority is not enabled",
+        code: "rust_foundation_project_goal_set_disabled",
+      });
+      return true;
     }
     if (!req.header("x-rudder-idempotency-key")?.trim()) {
-      return { kind: "missing_idempotency_key" };
+      throw badRequest("x-rudder-idempotency-key is required for Rust Project updates");
     }
+    const goalSetOnly = (Object.hasOwn(patch, "goalIds") || Object.hasOwn(patch, "goalId"))
+      && Object.keys(patch).every((key) => key === "goalIds" || key === "goalId");
+    const goalIds = patch.goalIds !== undefined ? patch.goalIds as string[] : patch.goalId ? [patch.goalId] : [];
+    const body = goalSetOnly ? { goalIds, primaryGoalId: goalIds[0] ?? null } : { projectPatch: patch };
     const requestPath = `/api/orgs/${encodeURIComponent(orgId)}/projects/${encodeURIComponent(projectId)}/goal-set`;
+    let response: RustFoundationResponse;
     try {
-      const response = await rustFoundationBridge.projectGoalSet(
+      response = await rustFoundationBridge.projectGoalSet(
         req,
         orgId,
         projectId,
-        Buffer.from(JSON.stringify({
-          projectPatch: patch,
-          runId: req.actor.runId ?? null,
-        }), "utf8"),
+        Buffer.from(JSON.stringify({ ...body, runId: req.actor.runId ?? null }), "utf8"),
         requestPath,
       );
-      return { kind: "rust", response };
     } catch (error) {
-      return {
-        kind: "unavailable",
+      res.status(503).json({
+        error: "Rust Project-Goal authority is unavailable",
         code: `rust_foundation_project_goal_set_${error instanceof Error ? "request_failed" : "unavailable"}`,
-      };
+      });
+      return true;
     }
-  }
-
-  function sendProjectPatchForwardError(
-    result: Exclude<ProjectPatchForward, { kind: "node" } | { kind: "rust" }>,
-    res: Response,
-  ) {
-    if (result.kind === "missing_idempotency_key") {
-      throw badRequest("x-rudder-idempotency-key is required for Rust Project updates");
+    if (response.status < 200 || response.status >= 300) {
+      res.status(response.status).set("content-type", response.contentType).send(response.body);
+    } else if (target === "resource") {
+      const stored = await readResourceAttachmentReceiptResponse(req, orgId);
+      res.status(stored.status).json(stored.body);
+    } else {
+      const project = await svc.getById(projectId);
+      if (project) res.json(project);
+      else res.status(404).json({ error: "Project not found" });
     }
-    res.status(503).json({
-      error: result.code === "rust_foundation_project_goal_set_disabled"
-        ? "Rust Project-Goal authority is not enabled"
-        : result.code === "rust_foundation_project_goal_set_not_owned"
-          ? "Rust does not own this Project-Goal authority"
-          : "Rust Project-Goal authority is unavailable",
-      code: result.code,
-    });
+    return true;
   }
 
   async function resolveOrgIdForProjectReference(req: Request) {
@@ -257,6 +259,81 @@ export function projectRoutes(
   // Keep the existing Rust bridge routes in private-listener mode for
   // compatibility. When the public Rust ingress is required, the native
   // listener owns these paths and Node must not expose a fallback.
+  function readProject(resourcesOnly: boolean) {
+    return async (req: Request, res: Response) => {
+      const id = req.params.id as string;
+      const orgId = await svc.getOrganizationId(id);
+      if (!orgId) {
+        res.status(404).json({ error: "Project not found" });
+        return;
+      }
+      assertCompanyAccess(req, orgId);
+      await forwardProjectRead(req, res, orgId, id, resourcesOnly);
+    };
+  }
+
+  async function projectForMutation(req: Request, res: Response) {
+    const project = await svc.getById(req.params.id as string);
+    if (!project) {
+      res.status(404).json({ error: "Project not found" });
+      return null;
+    }
+    assertCompanyAccess(req, project.orgId);
+    return project;
+  }
+
+  function resourceMutation(kind: "attach" | "update" | "remove") {
+    const action = {
+      attach: "project.resource.attached",
+      update: "project.resource.updated",
+      remove: "project.resource.detached",
+    }[kind];
+    return async (req: Request, res: Response) => {
+      const id = req.params.id as string;
+      const attachmentId = req.params.attachmentId as string;
+      const project = await projectForMutation(req, res);
+      if (!project) return;
+      const existing = kind === "attach" || project.resources.some((resource) => resource.id === attachmentId);
+      const resourceAttachmentOperation = {
+        kind,
+        ...(kind === "attach" ? {} : { attachmentId }),
+        ...(kind === "remove" ? {} : req.body),
+      };
+      if (await forwardRustOwnedProjectPatch(req, res, project.orgId, { resourceAttachmentOperation }, "resource")) return;
+
+      // A replay can still have a Rust receipt after the attachment is gone.
+      let attachment;
+      if (kind === "attach") {
+        attachment = await resources.createProjectResourceAttachment(id, req.body);
+      } else if (existing) {
+        attachment = kind === "update"
+          ? await resources.updateProjectResourceAttachment(id, attachmentId, req.body)
+          : await resources.removeProjectResourceAttachment(id, attachmentId);
+      }
+      if (!attachment) {
+        const error = kind === "attach" ? "Resource not found" : "Project resource attachment not found";
+        res.status(404).json({ error });
+        return;
+      }
+      const actor = getActorInfo(req);
+      await logActivity(db, {
+        orgId: project.orgId,
+        ...actor,
+        action,
+        entityType: "project_resource_attachment",
+        entityId: attachment.id,
+        details: kind === "attach" ? {
+          projectId: project.id,
+          resourceId: attachment.resourceId,
+          role: attachment.role,
+          isPrimary: attachment.isPrimary,
+        } : kind === "update" ? req.body : { resourceId: attachment.resourceId },
+      });
+      if (kind === "attach") res.status(201);
+      res.json(attachment);
+    };
+  }
+
   if (!options.nativeProjectReads) {
     router.get("/orgs/:orgId/projects", async (req, res) => {
       const orgId = req.params.orgId as string;
@@ -264,32 +341,9 @@ export function projectRoutes(
       await forwardProjectRead(req, res, orgId, null);
     });
 
-    router.get("/projects/:id", async (req, res) => {
-      const id = req.params.id as string;
-      const orgId = await svc.getOrganizationId(id);
-      if (!orgId) {
-        res.status(404).json({ error: "Project not found" });
-        return;
-      }
-      assertCompanyAccess(req, orgId);
-      await forwardProjectRead(req, res, orgId, id);
-    });
-  }
+    router.get("/projects/:id", readProject(false));
+    router.get("/projects/:id/resources", readProject(true));
 
-  if (!options.nativeProjectReads) {
-    router.get("/projects/:id/resources", async (req, res) => {
-      const id = req.params.id as string;
-      const orgId = await svc.getOrganizationId(id);
-      if (!orgId) {
-        res.status(404).json({ error: "Project not found" });
-        return;
-      }
-      assertCompanyAccess(req, orgId);
-      await forwardProjectRead(req, res, orgId, id, true);
-    });
-  }
-
-  if (!options.nativeProjectReads) {
     router.post("/orgs/:orgId/projects", validate(createProjectSchema), async (req, res) => {
       const orgId = req.params.orgId as string;
       assertCompanyAccess(req, orgId);
@@ -311,80 +365,10 @@ export function projectRoutes(
 
     router.patch("/projects/:id", validate(updateProjectSchema), async (req, res) => {
       const id = req.params.id as string;
-      const existing = await svc.getById(id);
-      if (!existing) {
-        res.status(404).json({ error: "Project not found" });
-        return;
-      }
-      assertCompanyAccess(req, existing.orgId);
+      const existing = await projectForMutation(req, res);
+      if (!existing) return;
       const body = { ...req.body };
-      const hasGoalMutation = Object.prototype.hasOwnProperty.call(body, "goalIds")
-        || Object.prototype.hasOwnProperty.call(body, "goalId");
-      const nonGoalKeys = Object.keys(body).filter((key) => key !== "goalIds" && key !== "goalId");
-      const goalSetOnly = hasGoalMutation && nonGoalKeys.length === 0;
-      const rustRequiredHeader = req.header("x-rudder-required-authority")?.trim().toLowerCase() === "rust";
-      const mutationOwner = await svc.getMutationOwner(existing.orgId, id);
-      const rustOwnsProject = mutationOwner === "rust";
-
-      if (rustRequiredHeader && !rustOwnsProject) {
-        res.status(503).json({
-          error: "Rust does not own this Project-Goal authority",
-          code: "rust_foundation_project_goal_set_not_owned",
-        });
-        return;
-      }
-
-      if (rustOwnsProject || rustRequiredHeader) {
-        if (rustFoundationBridge?.projectGoalSetMode !== "required") {
-          res.status(503).json({
-            error: "Rust Project-Goal authority is not enabled",
-            code: "rust_foundation_project_goal_set_disabled",
-          });
-          return;
-        }
-        if (!req.header("x-rudder-idempotency-key")?.trim()) {
-          throw badRequest("x-rudder-idempotency-key is required for Rust Project updates");
-        }
-        const goalIds = body.goalIds !== undefined ? body.goalIds : body.goalId ? [body.goalId] : [];
-        const rustBody = goalSetOnly
-          ? {
-            goalIds,
-            primaryGoalId: goalIds[0] ?? null,
-            runId: req.actor.runId ?? null,
-          }
-          : {
-            projectPatch: body,
-            runId: req.actor.runId ?? null,
-          };
-        const requestPath = `/api/orgs/${encodeURIComponent(existing.orgId)}/projects/${encodeURIComponent(id)}/goal-set`;
-        let response;
-        try {
-          response = await rustFoundationBridge.projectGoalSet(
-            req,
-            existing.orgId,
-            id,
-            Buffer.from(JSON.stringify(rustBody), "utf8"),
-            requestPath,
-          );
-        } catch (error) {
-          res.status(503).json({
-            error: "Rust Project-Goal authority is unavailable",
-            code: `rust_foundation_project_goal_set_${error instanceof Error ? "request_failed" : "unavailable"}`,
-          });
-          return;
-        }
-        if (response.status < 200 || response.status >= 300) {
-          res.status(response.status).set("content-type", response.contentType).send(response.body);
-          return;
-        }
-        const project = await svc.getById(id);
-        if (!project) {
-          res.status(404).json({ error: "Project not found" });
-          return;
-        }
-        res.json(project);
-        return;
-      }
+      if (await forwardRustOwnedProjectPatch(req, res, existing.orgId, body, "project")) return;
       if (typeof body.archivedAt === "string") {
         body.archivedAt = new Date(body.archivedAt);
       }
@@ -397,10 +381,7 @@ export function projectRoutes(
       const actor = getActorInfo(req);
       await logActivity(db, {
         orgId: project.orgId,
-        actorType: actor.actorType,
-        actorId: actor.actorId,
-        agentId: actor.agentId,
-        runId: actor.runId,
+        ...actor,
         action: "project.updated",
         entityType: "project",
         entityId: project.id,
@@ -410,193 +391,13 @@ export function projectRoutes(
       res.json(project);
     });
 
-    router.post("/projects/:id/resources", validate(projectResourceAttachmentInputSchema), async (req, res) => {
-      const id = req.params.id as string;
-      const project = await svc.getById(id);
-      if (!project) {
-        res.status(404).json({ error: "Project not found" });
-        return;
-      }
-      assertCompanyAccess(req, project.orgId);
-
-      const rustRequiredHeader = req.header("x-rudder-required-authority")?.trim().toLowerCase() === "rust";
-      const forwarded = await forwardRustOwnedProjectPatch(
-        req,
-        project.orgId,
-        id,
-        { resourceAttachmentOperation: { kind: "attach", ...req.body } },
-        rustRequiredHeader,
-      );
-      if (forwarded.kind === "missing_idempotency_key" || forwarded.kind === "unavailable") {
-        sendProjectPatchForwardError(forwarded, res);
-        return;
-      }
-      if (forwarded.kind === "rust") {
-        if (forwarded.response.status < 200 || forwarded.response.status >= 300) {
-          res.status(forwarded.response.status)
-            .set("content-type", forwarded.response.contentType)
-            .send(forwarded.response.body);
-          return;
-        }
-        const stored = await readResourceAttachmentReceiptResponse(req, project.orgId);
-        res.status(stored.status).json(stored.body);
-        return;
-      }
-
-      const attachment = await resources.createProjectResourceAttachment(id, req.body);
-      if (!attachment) {
-        res.status(404).json({ error: "Resource not found" });
-        return;
-      }
-
-      const actor = getActorInfo(req);
-      await logActivity(db, {
-        orgId: project.orgId,
-        actorType: actor.actorType,
-        actorId: actor.actorId,
-        agentId: actor.agentId,
-        runId: actor.runId,
-        action: "project.resource.attached",
-        entityType: "project_resource_attachment",
-        entityId: attachment.id,
-        details: {
-          projectId: project.id,
-          resourceId: attachment.resourceId,
-          role: attachment.role,
-          isPrimary: attachment.isPrimary,
-        },
-      });
-
-      res.status(201).json(attachment);
-    });
-
+    router.post("/projects/:id/resources", validate(projectResourceAttachmentInputSchema), resourceMutation("attach"));
     router.patch(
       "/projects/:id/resources/:attachmentId",
       validate(updateProjectResourceAttachmentSchema),
-      async (req, res) => {
-        const id = req.params.id as string;
-        const attachmentId = req.params.attachmentId as string;
-        const project = await svc.getById(id);
-        if (!project) {
-          res.status(404).json({ error: "Project not found" });
-          return;
-        }
-        assertCompanyAccess(req, project.orgId);
-
-        const existingAttachment = project.resources.find((resource) => resource.id === attachmentId);
-        const rustRequiredHeader = req.header("x-rudder-required-authority")?.trim().toLowerCase() === "rust";
-        const forwarded = await forwardRustOwnedProjectPatch(
-          req,
-          project.orgId,
-          id,
-          { resourceAttachmentOperation: { kind: "update", attachmentId, ...req.body } },
-          rustRequiredHeader,
-        );
-        if (forwarded.kind === "missing_idempotency_key" || forwarded.kind === "unavailable") {
-          sendProjectPatchForwardError(forwarded, res);
-          return;
-        }
-        if (forwarded.kind === "rust") {
-          if (forwarded.response.status < 200 || forwarded.response.status >= 300) {
-            res.status(forwarded.response.status)
-              .set("content-type", forwarded.response.contentType)
-              .send(forwarded.response.body);
-            return;
-          }
-          const stored = await readResourceAttachmentReceiptResponse(req, project.orgId);
-          res.status(stored.status).json(stored.body);
-          return;
-        }
-
-        if (!existingAttachment) {
-          res.status(404).json({ error: "Project resource attachment not found" });
-          return;
-        }
-        const attachment = await resources.updateProjectResourceAttachment(id, attachmentId, req.body);
-        if (!attachment) {
-          res.status(404).json({ error: "Project resource attachment not found" });
-          return;
-        }
-
-        const actor = getActorInfo(req);
-        await logActivity(db, {
-          orgId: project.orgId,
-          actorType: actor.actorType,
-          actorId: actor.actorId,
-          agentId: actor.agentId,
-          runId: actor.runId,
-          action: "project.resource.updated",
-          entityType: "project_resource_attachment",
-          entityId: attachment.id,
-          details: req.body,
-        });
-
-        res.json(attachment);
-      },
+      resourceMutation("update"),
     );
-
-    router.delete("/projects/:id/resources/:attachmentId", async (req, res) => {
-      const id = req.params.id as string;
-      const attachmentId = req.params.attachmentId as string;
-      const project = await svc.getById(id);
-      if (!project) {
-        res.status(404).json({ error: "Project not found" });
-        return;
-      }
-      assertCompanyAccess(req, project.orgId);
-
-      const existingAttachment = project.resources.find((resource) => resource.id === attachmentId);
-      const rustRequiredHeader = req.header("x-rudder-required-authority")?.trim().toLowerCase() === "rust";
-      const forwarded = await forwardRustOwnedProjectPatch(
-        req,
-        project.orgId,
-        id,
-        { resourceAttachmentOperation: { kind: "remove", attachmentId } },
-        rustRequiredHeader,
-      );
-      if (forwarded.kind === "missing_idempotency_key" || forwarded.kind === "unavailable") {
-        sendProjectPatchForwardError(forwarded, res);
-        return;
-      }
-      if (forwarded.kind === "rust") {
-        if (forwarded.response.status < 200 || forwarded.response.status >= 300) {
-          res.status(forwarded.response.status)
-            .set("content-type", forwarded.response.contentType)
-            .send(forwarded.response.body);
-          return;
-        }
-        const stored = await readResourceAttachmentReceiptResponse(req, project.orgId);
-        res.status(stored.status).json(stored.body);
-        return;
-      }
-
-      if (!existingAttachment) {
-        res.status(404).json({ error: "Project resource attachment not found" });
-        return;
-      }
-      const attachment = await resources.removeProjectResourceAttachment(id, attachmentId);
-      if (!attachment) {
-        res.status(404).json({ error: "Project resource attachment not found" });
-        return;
-      }
-
-      const actor = getActorInfo(req);
-      await logActivity(db, {
-        orgId: project.orgId,
-        actorType: actor.actorType,
-        actorId: actor.actorId,
-        agentId: actor.agentId,
-        runId: actor.runId,
-        action: "project.resource.detached",
-        entityType: "project_resource_attachment",
-        entityId: attachment.id,
-        details: {
-          resourceId: attachment.resourceId,
-        },
-      });
-
-      res.json(attachment);
-    });
+    router.delete("/projects/:id/resources/:attachmentId", resourceMutation("remove"));
 
     router.delete("/projects/:id", async (req, res) => {
       const id = req.params.id as string;
@@ -614,12 +415,8 @@ export function projectRoutes(
         }
       }
 
-      const existing = await svc.getById(id);
-      if (!existing) {
-        res.status(404).json({ error: "Project not found" });
-        return;
-      }
-      assertCompanyAccess(req, existing.orgId);
+      const existing = await projectForMutation(req, res);
+      if (!existing) return;
 
       const mutationOwner = await svc.getMutationOwner(existing.orgId, id);
       const rustRequiredHeader = req.header("x-rudder-required-authority")?.trim().toLowerCase() === "rust";
@@ -650,10 +447,7 @@ export function projectRoutes(
       const actor = getActorInfo(req);
       await logActivity(db, {
         orgId: project.orgId,
-        actorType: actor.actorType,
-        actorId: actor.actorId,
-        agentId: actor.agentId,
-        runId: actor.runId,
+        ...actor,
         action: "project.deleted",
         entityType: "project",
         entityId: project.id,

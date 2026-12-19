@@ -159,42 +159,44 @@ export function organizationRoutes(
   const strictSecretsMode = process.env.RUDDER_SECRETS_STRICT_MODE === "true";
   const runtimeChain = organizationIntelligenceRuntimeChainService(db, { strictSecretsMode });
 
+  function boardOrgId(req: Request) {
+    const orgId = req.params.orgId as string;
+    assertCompanyAccess(req, orgId);
+    assertBoard(req);
+    return orgId;
+  }
+
+  function readableOrgId(req: Request) {
+    const orgId = req.params.orgId as string;
+    assertCompanyAccess(req, orgId);
+    if (req.actor.type !== "agent") assertBoard(req);
+    return orgId;
+  }
+
   // Preserve standalone legacy behavior; configured native public ingress owns
   // these paths directly and must never fall back through this router.
   if (!options.nativeResourceRoutes) {
     const resources = resourceCatalogService(db);
 
     router.get("/:orgId/resources", async (req, res) => {
-      const orgId = req.params.orgId as string;
-      assertCompanyAccess(req, orgId);
-      if (req.actor.type !== "agent") {
-        assertBoard(req);
-      }
+      const orgId = readableOrgId(req);
       await sendOrganizationCatalogRead(res, rustFoundationBridge, req.actor, orgId, { operation: "resources" }, db);
     });
 
     router.get("/:orgId/intelligence-profiles", async (req, res) => {
-      const orgId = req.params.orgId as string;
-      assertCompanyAccess(req, orgId);
-      assertBoard(req);
+      const orgId = boardOrgId(req);
       await sendOrganizationCatalogRead(res, rustFoundationBridge, req.actor, orgId, { operation: "intelligence-profiles" }, db);
     });
 
     router.post("/:orgId/resources", validate(createOrganizationResourceSchema), async (req, res) => {
-      const orgId = req.params.orgId as string;
-      assertCompanyAccess(req, orgId);
-      assertBoard(req);
+      const orgId = boardOrgId(req);
       const resource = await resources.createOrganizationResource(orgId, req.body);
-      const actor = getActorInfo(req);
       await logActivity(db, {
         orgId,
-        actorType: actor.actorType,
-        actorId: actor.actorId,
+        ...getActorInfo(req),
         action: "organization.resource.created",
         entityType: "organization_resource",
         entityId: resource.id,
-        agentId: actor.agentId,
-        runId: actor.runId,
         details: {
           name: resource.name,
           kind: resource.kind,
@@ -204,71 +206,38 @@ export function organizationRoutes(
       res.status(201).json(resource);
     });
 
-    router.patch("/:orgId/resources/:resourceId", validate(updateOrganizationResourceSchema), async (req, res) => {
-      const orgId = req.params.orgId as string;
-      const resourceId = req.params.resourceId as string;
-      assertCompanyAccess(req, orgId);
-      assertBoard(req);
-      const rustResponse = await forwardRustOrganizationResourceMutation(
-        db, rustFoundationBridge, req, orgId, resourceId, "update", req.body,
-      );
-      if (rustResponse) {
-        res.status(rustResponse.status).type(rustResponse.contentType).send(rustResponse.body);
-        return;
-      }
-      const resource = await resources.updateOrganizationResource(orgId, resourceId, req.body);
-      if (!resource) {
-        res.status(404).json({ error: "Resource not found" });
-        return;
-      }
-      const actor = getActorInfo(req);
-      await logActivity(db, {
-        orgId,
-        actorType: actor.actorType,
-        actorId: actor.actorId,
-        action: "organization.resource.updated",
-        entityType: "organization_resource",
-        entityId: resource.id,
-        agentId: actor.agentId,
-        runId: actor.runId,
-        details: req.body,
-      });
-      res.json(resource);
-    });
+    function resourceMutation(operation: "update" | "delete") {
+      return async (req: Request, res: Response) => {
+        const orgId = boardOrgId(req);
+        const resourceId = req.params.resourceId as string;
+        const rustResponse = await forwardRustOrganizationResourceMutation(
+          db, rustFoundationBridge, req, orgId, resourceId, operation, operation === "update" ? req.body : {},
+        );
+        if (rustResponse) {
+          res.status(rustResponse.status).type(rustResponse.contentType).send(rustResponse.body);
+          return;
+        }
+        const resource = operation === "update"
+          ? await resources.updateOrganizationResource(orgId, resourceId, req.body)
+          : await resources.removeOrganizationResource(orgId, resourceId);
+        if (!resource) {
+          res.status(404).json({ error: "Resource not found" });
+          return;
+        }
+        await logActivity(db, {
+          orgId,
+          ...getActorInfo(req),
+          action: operation === "update" ? "organization.resource.updated" : "organization.resource.deleted",
+          entityType: "organization_resource",
+          entityId: resource.id,
+          details: operation === "update" ? req.body : { name: resource.name },
+        });
+        res.json(resource);
+      };
+    }
 
-    router.delete("/:orgId/resources/:resourceId", async (req, res) => {
-      const orgId = req.params.orgId as string;
-      const resourceId = req.params.resourceId as string;
-      assertCompanyAccess(req, orgId);
-      assertBoard(req);
-      const rustResponse = await forwardRustOrganizationResourceMutation(
-        db, rustFoundationBridge, req, orgId, resourceId, "delete", {},
-      );
-      if (rustResponse) {
-        res.status(rustResponse.status).type(rustResponse.contentType).send(rustResponse.body);
-        return;
-      }
-      const resource = await resources.removeOrganizationResource(orgId, resourceId);
-      if (!resource) {
-        res.status(404).json({ error: "Resource not found" });
-        return;
-      }
-      const actor = getActorInfo(req);
-      await logActivity(db, {
-        orgId,
-        actorType: actor.actorType,
-        actorId: actor.actorId,
-        action: "organization.resource.deleted",
-        entityType: "organization_resource",
-        entityId: resource.id,
-        agentId: actor.agentId,
-        runId: actor.runId,
-        details: {
-          name: resource.name,
-        },
-      });
-      res.json(resource);
-    });
+    router.patch("/:orgId/resources/:resourceId", validate(updateOrganizationResourceSchema), resourceMutation("update"));
+    router.delete("/:orgId/resources/:resourceId", resourceMutation("delete"));
   }
 
   async function assertCanManagePortability(req: Request, orgId: string, capability: "imports" | "exports") {
@@ -359,12 +328,7 @@ export function organizationRoutes(
   });
 
   router.get("/:orgId", async (req, res) => {
-    const orgId = req.params.orgId as string;
-    assertCompanyAccess(req, orgId);
-    // Allow agents (CEO) to read their own organization; board always allowed
-    if (req.actor.type !== "agent") {
-      assertBoard(req);
-    }
+    const orgId = readableOrgId(req);
     const organization = await svc.getById(orgId);
     if (!organization) {
       res.status(404).json({ error: "Organization not found" });
@@ -374,19 +338,34 @@ export function organizationRoutes(
   });
 
   router.get("/:orgId/library/documents", async (req, res) => {
-    const orgId = req.params.orgId as string;
-    assertCompanyAccess(req, orgId);
-    if (req.actor.type !== "agent") {
-      assertBoard(req);
-    }
+    const orgId = readableOrgId(req);
     const result = await documents.listLibraryDocuments(orgId);
     res.json(result);
   });
 
+  function logDocument(
+    orgId: string,
+    actor: ReturnType<typeof getActorInfo>,
+    document: { id: string; title: string | null; latestRevisionNumber: number },
+    action: string,
+    restoredRevisionId?: string,
+  ) {
+    return logActivity(db, {
+      orgId,
+      ...actor,
+      action,
+      entityType: "document",
+      entityId: document.id,
+      details: {
+        title: document.title,
+        revisionNumber: document.latestRevisionNumber,
+        ...(restoredRevisionId === undefined ? {} : { restoredRevisionId }),
+      },
+    });
+  }
+
   router.post("/:orgId/library/documents", validate(createLibraryDocumentSchema), async (req, res) => {
-    const orgId = req.params.orgId as string;
-    assertCompanyAccess(req, orgId);
-    assertBoard(req);
+    const orgId = boardOrgId(req);
     const actor = getActorInfo(req);
     const document = await documents.createLibraryDocument({
       orgId,
@@ -397,44 +376,27 @@ export function organizationRoutes(
       createdByAgentId: actor.agentId ?? null,
       createdByUserId: actor.actorType === "user" ? actor.actorId : null,
     });
-    await logActivity(db, {
-      orgId,
-      actorType: actor.actorType,
-      actorId: actor.actorId,
-      action: "library.document.created",
-      entityType: "document",
-      entityId: document.id,
-      agentId: actor.agentId,
-      runId: actor.runId,
-      details: {
-        title: document.title,
-        revisionNumber: document.latestRevisionNumber,
-      },
-    });
+    await logDocument(orgId, actor, document, "library.document.created");
     res.status(201).json(document);
   });
 
-  router.get("/:orgId/library/documents/:documentId", async (req, res) => {
-    const orgId = req.params.orgId as string;
-    const documentId = req.params.documentId as string;
-    assertCompanyAccess(req, orgId);
-    if (req.actor.type !== "agent") {
-      assertBoard(req);
-    }
-    const document = await documents.getLibraryDocumentById(orgId, documentId);
-    if (!document) {
-      res.status(404).json({ error: "Library document not found" });
-      return;
-    }
-    res.json(document);
-  });
+  function readDocument(view: "document" | "revisions") {
+    return async (req: Request, res: Response) => {
+      const orgId = readableOrgId(req);
+      const documentId = req.params.documentId as string;
+      const document = await documents.getLibraryDocumentById(orgId, documentId);
+      if (!document) {
+        res.status(404).json({ error: "Library document not found" });
+        return;
+      }
+      res.json(view === "document" ? document : await documents.listLibraryDocumentRevisions(orgId, documentId));
+    };
+  }
+
+  router.get("/:orgId/library/documents/:documentId", readDocument("document"));
 
   router.get("/:orgId/library/entries/:entryId", async (req, res) => {
-    const orgId = req.params.orgId as string;
-    assertCompanyAccess(req, orgId);
-    if (req.actor.type !== "agent") {
-      assertBoard(req);
-    }
+    const orgId = readableOrgId(req);
     const entry = await libraryEntries.getById(orgId, req.params.entryId as string);
     if (!entry) {
       res.status(404).json({ error: "Library entry not found" });
@@ -444,10 +406,8 @@ export function organizationRoutes(
   });
 
   router.patch("/:orgId/library/documents/:documentId", validate(updateLibraryDocumentSchema), async (req, res) => {
-    const orgId = req.params.orgId as string;
+    const orgId = boardOrgId(req);
     const documentId = req.params.documentId as string;
-    assertCompanyAccess(req, orgId);
-    assertBoard(req);
     const actor = getActorInfo(req);
     const document = await documents.updateLibraryDocument({
       orgId,
@@ -464,48 +424,19 @@ export function organizationRoutes(
       res.status(404).json({ error: "Library document not found" });
       return;
     }
-    await logActivity(db, {
-      orgId,
-      actorType: actor.actorType,
-      actorId: actor.actorId,
-      action: "library.document.updated",
-      entityType: "document",
-      entityId: document.id,
-      agentId: actor.agentId,
-      runId: actor.runId,
-      details: {
-        title: document.title,
-        revisionNumber: document.latestRevisionNumber,
-      },
-    });
+    await logDocument(orgId, actor, document, "library.document.updated");
     res.json(document);
   });
 
-  router.get("/:orgId/library/documents/:documentId/revisions", async (req, res) => {
-    const orgId = req.params.orgId as string;
-    const documentId = req.params.documentId as string;
-    assertCompanyAccess(req, orgId);
-    if (req.actor.type !== "agent") {
-      assertBoard(req);
-    }
-    const document = await documents.getLibraryDocumentById(orgId, documentId);
-    if (!document) {
-      res.status(404).json({ error: "Library document not found" });
-      return;
-    }
-    const revisions = await documents.listLibraryDocumentRevisions(orgId, documentId);
-    res.json(revisions);
-  });
+  router.get("/:orgId/library/documents/:documentId/revisions", readDocument("revisions"));
 
   router.post(
     "/:orgId/library/documents/:documentId/revisions/:revisionId/restore",
     validate(restoreLibraryDocumentRevisionSchema),
     async (req, res) => {
-      const orgId = req.params.orgId as string;
+      const orgId = boardOrgId(req);
       const documentId = req.params.documentId as string;
       const revisionId = req.params.revisionId as string;
-      assertCompanyAccess(req, orgId);
-      assertBoard(req);
       const actor = getActorInfo(req);
       const document = await documents.restoreLibraryDocumentRevision({
         orgId,
@@ -519,21 +450,7 @@ export function organizationRoutes(
         res.status(404).json({ error: "Library document revision not found" });
         return;
       }
-      await logActivity(db, {
-        orgId,
-        actorType: actor.actorType,
-        actorId: actor.actorId,
-        action: "library.document.restored",
-        entityType: "document",
-        entityId: document.id,
-        agentId: actor.agentId,
-        runId: actor.runId,
-        details: {
-          title: document.title,
-          revisionNumber: document.latestRevisionNumber,
-          restoredRevisionId: revisionId,
-        },
-      });
+      await logDocument(orgId, actor, document, "library.document.restored", revisionId);
       res.json(document);
     },
   );
@@ -542,9 +459,7 @@ export function organizationRoutes(
     "/:orgId/intelligence-profiles/:purpose",
     validate(upsertOrganizationIntelligenceProfileSchema),
     async (req, res) => {
-      const orgId = req.params.orgId as string;
-      assertCompanyAccess(req, orgId);
-      assertBoard(req);
+      const orgId = boardOrgId(req);
       const purpose = organizationIntelligenceProfilePurposeSchema.safeParse(req.params.purpose);
       if (!purpose.success) {
         res.status(404).json({ error: "Unknown intelligence profile purpose" });
@@ -562,13 +477,9 @@ export function organizationRoutes(
         input.lastError = null;
       }
       const profile = await intelligenceProfiles.upsert(orgId, purpose.data, input);
-      const actor = getActorInfo(req);
       await logActivity(db, {
         orgId,
-        actorType: actor.actorType,
-        actorId: actor.actorId,
-        agentId: actor.agentId,
-        runId: actor.runId,
+        ...getActorInfo(req),
         action: "organization.intelligence_profile.updated",
         entityType: "organization_intelligence_profile",
         entityId: profile.id,
@@ -582,46 +493,41 @@ export function organizationRoutes(
     },
   );
 
-  router.get("/:orgId/workspace/files", async (req, res) => {
-    const orgId = req.params.orgId as string;
-    assertCompanyAccess(req, orgId);
-    if (req.actor.type !== "agent") {
-      assertBoard(req);
-    }
-    const directoryPath = typeof req.query.path === "string" ? req.query.path : "";
-    assertAgentLibraryProjectPath(req, directoryPath, "directory");
+  function workspacePath(req: Request) {
+    return typeof req.query.path === "string" ? req.query.path : "";
+  }
+
+  async function listUntilDisconnect(req: Request, res: Response, list: (signal: AbortSignal) => Promise<unknown>) {
     const controller = new AbortController();
     const abortOnDisconnect = () => controller.abort();
     req.once("aborted", abortOnDisconnect);
     res.once("close", abortOnDisconnect);
     try {
-      const result = await workspaceBrowser.listFiles(orgId, directoryPath, controller.signal);
-      res.json(result);
+      res.json(await list(controller.signal));
     } finally {
       req.off("aborted", abortOnDisconnect);
       res.off("close", abortOnDisconnect);
     }
+  }
+
+  router.get("/:orgId/workspace/files", async (req, res) => {
+    const orgId = readableOrgId(req);
+    const directoryPath = workspacePath(req);
+    assertAgentLibraryProjectPath(req, directoryPath, "directory");
+    await listUntilDisconnect(req, res, (signal) => workspaceBrowser.listFiles(orgId, directoryPath, signal));
   });
 
   router.get("/:orgId/workspace/file", async (req, res) => {
-    const orgId = req.params.orgId as string;
-    assertCompanyAccess(req, orgId);
-    if (req.actor.type !== "agent") {
-      assertBoard(req);
-    }
-    const filePath = typeof req.query.path === "string" ? req.query.path : "";
+    const orgId = readableOrgId(req);
+    const filePath = workspacePath(req);
     assertAgentLibraryProjectPath(req, filePath, "file");
     const result = await workspaceBrowser.readFile(orgId, filePath);
     res.json(result);
   });
 
   const sendWorkspaceFileContent = async (req: Request, res: Response, next: NextFunction) => {
-    const orgId = req.params.orgId as string;
-    assertCompanyAccess(req, orgId);
-    if (req.actor.type !== "agent") {
-      assertBoard(req);
-    }
-    const filePath = typeof req.query.path === "string" ? req.query.path : "";
+    const orgId = readableOrgId(req);
+    const filePath = workspacePath(req);
     assertAgentLibraryProjectPath(req, filePath, "file");
     const workspaceFile = await workspaceBrowser.resolveContentFile(orgId, filePath);
     if (!isInlineWorkspaceContentType(workspaceFile.contentType)) {
@@ -675,9 +581,7 @@ export function organizationRoutes(
       "/:orgId/workspace/web-preview-sessions",
       validate(createOrganizationWorkspaceWebPreviewSessionSchema),
       async (req, res) => {
-        const orgId = req.params.orgId as string;
-        assertCompanyAccess(req, orgId);
-        assertBoard(req);
+        const orgId = boardOrgId(req);
         const session = await workspacePreview.createSession({
           orgId,
           entryPath: req.body.entryPath,
@@ -691,27 +595,28 @@ export function organizationRoutes(
   }
 
   router.get("/:orgId/workspace/mention-files", async (req, res) => {
-    const orgId = req.params.orgId as string;
-    assertCompanyAccess(req, orgId);
-    assertBoard(req);
+    const orgId = boardOrgId(req);
     const query = typeof req.query.q === "string" ? req.query.q : "";
     const rawLimit = typeof req.query.limit === "string" ? Number.parseInt(req.query.limit, 10) : null;
-    const controller = new AbortController();
-    const abortOnDisconnect = () => controller.abort();
-    req.once("aborted", abortOnDisconnect);
-    res.once("close", abortOnDisconnect);
-    try {
-      const entries = await workspaceBrowser.listMentionableFiles(orgId, {
+    await listUntilDisconnect(req, res, async (signal) => ({
+      entries: await workspaceBrowser.listMentionableFiles(orgId, {
         query,
         limit: Number.isFinite(rawLimit) ? rawLimit : null,
-        signal: controller.signal,
-      });
-      res.json({ entries });
-    } finally {
-      req.off("aborted", abortOnDisconnect);
-      res.off("close", abortOnDisconnect);
-    }
+        signal,
+      }),
+    }));
   });
+
+  function logWorkspaceChange(req: Request, orgId: string, action: string, details: Record<string, unknown>) {
+    return logActivity(db, {
+      orgId,
+      ...getActorInfo(req),
+      action,
+      entityType: "organization",
+      entityId: orgId,
+      details,
+    });
+  }
 
   router.post("/:orgId/workspace/file", validate(createOrganizationWorkspaceFileSchema), async (req, res) => {
     const orgId = req.params.orgId as string;
@@ -720,41 +625,17 @@ export function organizationRoutes(
     const content = req.body.content ?? "";
     assertNoEmbeddedImageDataUrls(content);
     const result = await workspaceBrowser.createFile(orgId, req.body.filePath, content);
-    const actor = getActorInfo(req);
-    await logActivity(db, {
-      orgId,
-      actorType: actor.actorType,
-      actorId: actor.actorId,
-      action: "organization.workspace_file.created",
-      entityType: "organization",
-      entityId: orgId,
-      agentId: actor.agentId,
-      runId: actor.runId,
-      details: {
-        path: result.filePath,
-      },
+    await logWorkspaceChange(req, orgId, "organization.workspace_file.created", {
+      path: result.filePath,
     });
     res.status(201).json(result);
   });
 
   router.post("/:orgId/workspace/directory", validate(createOrganizationWorkspaceDirectorySchema), async (req, res) => {
-    const orgId = req.params.orgId as string;
-    assertCompanyAccess(req, orgId);
-    assertBoard(req);
+    const orgId = boardOrgId(req);
     const result = await workspaceBrowser.createDirectory(orgId, req.body.directoryPath);
-    const actor = getActorInfo(req);
-    await logActivity(db, {
-      orgId,
-      actorType: actor.actorType,
-      actorId: actor.actorId,
-      action: "organization.workspace_directory.created",
-      entityType: "organization",
-      entityId: orgId,
-      agentId: actor.agentId,
-      runId: actor.runId,
-      details: {
-        path: result.path,
-      },
+    await logWorkspaceChange(req, orgId, "organization.workspace_directory.created", {
+      path: result.path,
     });
     res.status(201).json(result);
   });
@@ -762,7 +643,7 @@ export function organizationRoutes(
   router.patch("/:orgId/workspace/file", validate(updateOrganizationWorkspaceFileSchema), async (req, res) => {
     const orgId = req.params.orgId as string;
     await assertCanWriteWorkspaceFile(req, orgId);
-    const filePath = typeof req.query.path === "string" ? req.query.path : "";
+    const filePath = workspacePath(req);
     assertAgentLibraryProjectPath(req, filePath, "file");
     assertNoEmbeddedImageDataUrls(req.body.content);
     const result = await workspaceBrowser.writeFile(
@@ -772,151 +653,64 @@ export function organizationRoutes(
       req.body.expectedContent,
     );
     await organizationSkills.syncWorkspaceFileChange(orgId, result.filePath, req.body.content);
-    const actor = getActorInfo(req);
-    await logActivity(db, {
-      orgId,
-      actorType: actor.actorType,
-      actorId: actor.actorId,
-      action: "organization.workspace_file.updated",
-      entityType: "organization",
-      entityId: orgId,
-      agentId: actor.agentId,
-      runId: actor.runId,
-      details: {
-        path: result.filePath,
-      },
+    await logWorkspaceChange(req, orgId, "organization.workspace_file.updated", {
+      path: result.filePath,
     });
     res.json(result);
   });
 
-  router.patch("/:orgId/workspace/entry", validate(renameOrganizationWorkspaceEntrySchema), async (req, res) => {
-    const orgId = req.params.orgId as string;
-    assertCompanyAccess(req, orgId);
-    assertBoard(req);
-    const entryPath = typeof req.query.path === "string" ? req.query.path : "";
-    const result = await workspaceBrowser.renameEntry(orgId, entryPath, req.body.name);
-    const actor = getActorInfo(req);
-    await logActivity(db, {
-      orgId,
-      actorType: actor.actorType,
-      actorId: actor.actorId,
-      action: "organization.workspace_entry.renamed",
-      entityType: "organization",
-      entityId: orgId,
-      agentId: actor.agentId,
-      runId: actor.runId,
-      details: {
+  function changeWorkspaceEntry(operation: "rename" | "move" | "copy") {
+    return async (req: Request, res: Response) => {
+      const orgId = boardOrgId(req);
+      const path = workspacePath(req);
+      const { destinationDirectoryPath } = req.body;
+      const result = operation === "rename"
+        ? await workspaceBrowser.renameEntry(orgId, path, req.body.name)
+        : operation === "move"
+          ? await workspaceBrowser.moveEntry(orgId, path, destinationDirectoryPath)
+          : await workspaceBrowser.copyEntry(orgId, path, destinationDirectoryPath);
+      const action = operation === "rename" ? "organization.workspace_entry.renamed"
+        : operation === "move" ? "organization.workspace_entry.moved" : "organization.workspace_entry.copied";
+      await logWorkspaceChange(req, orgId, action, {
         previousPath: result.previousPath,
         path: result.path,
+        ...(operation === "rename" ? {} : {
+          destinationDirectoryPath: operation === "copy" ? destinationDirectoryPath ?? null : destinationDirectoryPath,
+        }),
         isDirectory: result.isDirectory,
-      },
-    });
-    res.json(result);
-  });
+      });
+      if (operation === "copy") res.status(201);
+      res.json(result);
+    };
+  }
 
-  router.patch("/:orgId/workspace/entry/move", validate(moveOrganizationWorkspaceEntrySchema), async (req, res) => {
-    const orgId = req.params.orgId as string;
-    assertCompanyAccess(req, orgId);
-    assertBoard(req);
-    const entryPath = typeof req.query.path === "string" ? req.query.path : "";
-    const result = await workspaceBrowser.moveEntry(orgId, entryPath, req.body.destinationDirectoryPath);
-    const actor = getActorInfo(req);
-    await logActivity(db, {
-      orgId,
-      actorType: actor.actorType,
-      actorId: actor.actorId,
-      action: "organization.workspace_entry.moved",
-      entityType: "organization",
-      entityId: orgId,
-      agentId: actor.agentId,
-      runId: actor.runId,
-      details: {
-        previousPath: result.previousPath,
-        path: result.path,
-        destinationDirectoryPath: req.body.destinationDirectoryPath,
-        isDirectory: result.isDirectory,
-      },
-    });
-    res.json(result);
-  });
-
-  router.post("/:orgId/workspace/entry/copy", validate(copyOrganizationWorkspaceEntrySchema), async (req, res) => {
-    const orgId = req.params.orgId as string;
-    assertCompanyAccess(req, orgId);
-    assertBoard(req);
-    const entryPath = typeof req.query.path === "string" ? req.query.path : "";
-    const result = await workspaceBrowser.copyEntry(orgId, entryPath, req.body.destinationDirectoryPath);
-    const actor = getActorInfo(req);
-    await logActivity(db, {
-      orgId,
-      actorType: actor.actorType,
-      actorId: actor.actorId,
-      action: "organization.workspace_entry.copied",
-      entityType: "organization",
-      entityId: orgId,
-      agentId: actor.agentId,
-      runId: actor.runId,
-      details: {
-        previousPath: result.previousPath,
-        path: result.path,
-        destinationDirectoryPath: req.body.destinationDirectoryPath ?? null,
-        isDirectory: result.isDirectory,
-      },
-    });
-    res.status(201).json(result);
-  });
+  router.patch("/:orgId/workspace/entry", validate(renameOrganizationWorkspaceEntrySchema), changeWorkspaceEntry("rename"));
+  router.patch("/:orgId/workspace/entry/move", validate(moveOrganizationWorkspaceEntrySchema), changeWorkspaceEntry("move"));
+  router.post("/:orgId/workspace/entry/copy", validate(copyOrganizationWorkspaceEntrySchema), changeWorkspaceEntry("copy"));
 
   router.delete("/:orgId/workspace/entry", async (req, res) => {
-    const orgId = req.params.orgId as string;
-    assertCompanyAccess(req, orgId);
-    assertBoard(req);
-    const entryPath = typeof req.query.path === "string" ? req.query.path : "";
+    const orgId = boardOrgId(req);
+    const entryPath = workspacePath(req);
     const result = await workspaceBrowser.deleteEntry(orgId, entryPath);
-    const actor = getActorInfo(req);
-    await logActivity(db, {
-      orgId,
-      actorType: actor.actorType,
-      actorId: actor.actorId,
-      action: "organization.workspace_entry.deleted",
-      entityType: "organization",
-      entityId: orgId,
-      agentId: actor.agentId,
-      runId: actor.runId,
-      details: {
-        path: result.path,
-        isDirectory: result.isDirectory,
-      },
+    await logWorkspaceChange(req, orgId, "organization.workspace_entry.deleted", {
+      path: result.path,
+      isDirectory: result.isDirectory,
     });
     res.json(result);
   });
 
   router.delete("/:orgId/workspace/legacy-heartbeat-instructions", async (req, res) => {
-    const orgId = req.params.orgId as string;
-    assertCompanyAccess(req, orgId);
-    assertBoard(req);
+    const orgId = boardOrgId(req);
     const result = await workspaceBrowser.deleteLegacyHeartbeatInstructions(orgId);
-    const actor = getActorInfo(req);
-    await logActivity(db, {
-      orgId,
-      actorType: actor.actorType,
-      actorId: actor.actorId,
-      action: "organization.legacy_heartbeat_instructions.deleted",
-      entityType: "organization",
-      entityId: orgId,
-      agentId: actor.agentId,
-      runId: actor.runId,
-      details: {
-        deletedPaths: result.deleted.map((entry) => entry.path),
-        deletedCount: result.deleted.length,
-      },
+    await logWorkspaceChange(req, orgId, "organization.legacy_heartbeat_instructions.deleted", {
+      deletedPaths: result.deleted.map((entry) => entry.path),
+      deletedCount: result.deleted.length,
     });
     res.json(result);
   });
 
   if (rustFoundationBridge?.publicIngressEnabled !== true) router.get("/:orgId/workspace/backups", async (req, res) => {
-    const orgId = req.params.orgId as string;
-    assertCompanyAccess(req, orgId);
-    assertBoard(req);
+    const orgId = boardOrgId(req);
     if (!rustFoundationBridge) {
       throw new RustFoundationBridgeError("request_failed", "Rust workspace backup list bridge is unavailable");
     }
@@ -941,24 +735,18 @@ export function organizationRoutes(
   });
 
   router.post("/:orgId/workspace/backups", validate(createWorkspaceBackupSchema), async (req, res) => {
-    const orgId = req.params.orgId as string;
-    assertCompanyAccess(req, orgId);
-    assertBoard(req);
+    const orgId = boardOrgId(req);
     const result = await workspaceBackups.create({
       orgId,
       triggerSource: req.body.triggerSource,
       createdByUserId: req.actor.type === "board" ? req.actor.userId ?? null : null,
     });
-    const actor = getActorInfo(req);
     await logActivity(db, {
       orgId,
-      actorType: actor.actorType,
-      actorId: actor.actorId,
+      ...getActorInfo(req),
       action: result.status === "succeeded" ? "organization.workspace_backup.created" : "organization.workspace_backup.failed",
       entityType: "workspace_backup",
       entityId: result.id,
-      agentId: actor.agentId,
-      runId: actor.runId,
       details: {
         status: result.status,
         fileCount: result.fileCount,
@@ -975,50 +763,32 @@ export function organizationRoutes(
     res.status(201).json(result);
   });
 
-  if (rustFoundationBridge?.publicIngressEnabled !== true) router.get("/:orgId/workspace/backups/:backupId/files", async (req, res) => {
-    const orgId = req.params.orgId as string;
-    const backupId = req.params.backupId as string;
-    assertCompanyAccess(req, orgId);
-    assertBoard(req);
-    const directoryPath = typeof req.query.path === "string" ? req.query.path : "";
-    await sendWorkspaceBackupRead(req, res, rustFoundationBridge, orgId, { backupId, operation: "files", path: directoryPath });
-  });
-
-  if (rustFoundationBridge?.publicIngressEnabled !== true) router.get("/:orgId/workspace/backups/:backupId/file", async (req, res) => {
-    const orgId = req.params.orgId as string;
-    const backupId = req.params.backupId as string;
-    assertCompanyAccess(req, orgId);
-    assertBoard(req);
-    const filePath = typeof req.query.path === "string" ? req.query.path : "";
-    await sendWorkspaceBackupRead(req, res, rustFoundationBridge, orgId, { backupId, operation: "file", path: filePath });
-  });
-
-  if (rustFoundationBridge?.publicIngressEnabled !== true) router.get("/:orgId/workspace/backups/:backupId/download", async (req, res) => {
-    const orgId = req.params.orgId as string;
-    const backupId = req.params.backupId as string;
-    assertCompanyAccess(req, orgId);
-    assertBoard(req);
-    await sendWorkspaceBackupRead(req, res, rustFoundationBridge, orgId, { backupId, operation: "download", path: "" });
-  });
+  if (rustFoundationBridge?.publicIngressEnabled !== true) {
+    const readBackup = (operation: "files" | "file" | "download") => async (req: Request, res: Response) => {
+      const orgId = boardOrgId(req);
+      await sendWorkspaceBackupRead(req, res, rustFoundationBridge, orgId, {
+        operation,
+        backupId: req.params.backupId as string,
+        path: operation === "download" ? "" : workspacePath(req),
+      });
+    };
+    router.get("/:orgId/workspace/backups/:backupId/files", readBackup("files"));
+    router.get("/:orgId/workspace/backups/:backupId/file", readBackup("file"));
+    router.get("/:orgId/workspace/backups/:backupId/download", readBackup("download"));
+  }
 
   router.post("/:orgId/workspace/backups/:backupId/restore", validate(restoreWorkspaceBackupSchema), async (req, res) => {
-    const orgId = req.params.orgId as string;
+    const orgId = boardOrgId(req);
     const backupId = req.params.backupId as string;
-    assertCompanyAccess(req, orgId);
-    assertBoard(req);
     const result = await workspaceBackups.restore(orgId, backupId, {
       createdByUserId: req.actor.type === "board" ? req.actor.userId ?? null : null,
     });
-    const actor = getActorInfo(req);
     await logActivity(db, {
       orgId,
-      actorType: actor.actorType,
-      actorId: actor.actorId,
+      ...getActorInfo(req),
       action: "organization.workspace_backup.restored",
       entityType: "workspace_backup",
       entityId: result.restoredBackup.id,
-      agentId: actor.agentId,
-      runId: actor.runId,
       details: {
         preRestoreBackupId: result.preRestoreBackup.id,
         fileCount: result.restoredBackup.fileCount,
@@ -1029,21 +799,15 @@ export function organizationRoutes(
   });
 
   router.delete("/:orgId/workspace/backups/:backupId", async (req, res) => {
-    const orgId = req.params.orgId as string;
+    const orgId = boardOrgId(req);
     const backupId = req.params.backupId as string;
-    assertCompanyAccess(req, orgId);
-    assertBoard(req);
     const result = await workspaceBackups.remove(orgId, backupId);
-    const actor = getActorInfo(req);
     await logActivity(db, {
       orgId,
-      actorType: actor.actorType,
-      actorId: actor.actorId,
+      ...getActorInfo(req),
       action: "organization.workspace_backup.deleted",
       entityType: "workspace_backup",
       entityId: result.id,
-      agentId: actor.agentId,
-      runId: actor.runId,
       details: {
         fileCount: result.fileCount,
         byteSize: result.byteSize,
@@ -1059,41 +823,65 @@ export function organizationRoutes(
     res.json(result);
   });
 
-  router.post("/import/preview", validate(organizationPortabilityPreviewSchema), async (req, res) => {
+  function assertBoardImport(req: Request) {
     assertBoard(req);
     if (req.body.target.mode === "existing_organization") {
       assertCompanyAccess(req, req.body.target.orgId);
     }
-    const preview = await portability.previewImport(req.body);
-    res.json(preview);
-  });
+  }
 
-  router.post("/import", validate(organizationPortabilityImportSchema), async (req, res) => {
-    assertBoard(req);
-    if (req.body.target.mode === "existing_organization") {
-      assertCompanyAccess(req, req.body.target.orgId);
+  async function safeImportOptions(req: Request) {
+    const orgId = req.params.orgId as string;
+    await assertCanManagePortability(req, orgId, "imports");
+    if (req.body.target.mode === "existing_organization" && req.body.target.orgId !== orgId) {
+      throw forbidden("Safe import route can only target the route organization");
     }
+    if (req.body.collisionStrategy === "replace") {
+      throw forbidden("Safe import route does not allow replace collision strategy");
+    }
+    return { mode: "agent_safe" as const, sourceOrganizationId: orgId };
+  }
+
+  async function applyImport(
+    req: Request,
+    res: Response,
+    safeOptions?: Awaited<ReturnType<typeof safeImportOptions>>,
+  ) {
     const actor = getActorInfo(req);
-    const result = await portability.importBundle(req.body, req.actor.type === "board" ? req.actor.userId : null, undefined, req);
-    await handoffRequiredOrganizationBranding(db, rustFoundationBridge, result.organization.id);
+    const result = await portability.importBundle(
+      req.body,
+      req.actor.type === "board" ? req.actor.userId : null,
+      safeOptions,
+      req,
+    );
+    const orgId = result.organization.id;
+    await handoffRequiredOrganizationBranding(db, rustFoundationBridge, orgId);
     await logActivity(db, {
-      orgId: result.organization.id,
-      actorType: actor.actorType,
-      actorId: actor.actorId,
+      orgId,
+      ...actor,
       action: "organization.imported",
       entityType: "organization",
-      entityId: result.organization.id,
-      agentId: actor.agentId,
-      runId: actor.runId,
-      idempotencyKey: organizationImportAuditIdempotencyKey(req, actor, "public-import"),
+      entityId: orgId,
+      idempotencyKey: organizationImportAuditIdempotencyKey(req, actor, safeOptions ? "safe-import" : "public-import"),
       details: {
         include: req.body.include ?? null,
         agentCount: result.agents.length,
         warningCount: result.warnings.length,
         organizationAction: result.organization.action,
+        ...(safeOptions ? { importMode: "agent_safe" } : {}),
       },
     });
     res.json(result);
+  }
+
+  router.post("/import/preview", validate(organizationPortabilityPreviewSchema), async (req, res) => {
+    assertBoardImport(req);
+    res.json(await portability.previewImport(req.body));
+  });
+
+  router.post("/import", validate(organizationPortabilityImportSchema), async (req, res) => {
+    assertBoardImport(req);
+    await applyImport(req, res);
   });
 
   router.post("/:orgId/exports/preview", validate(organizationPortabilityExportSchema), async (req, res) => {
@@ -1112,51 +900,36 @@ export function organizationRoutes(
     res.status(202).json({ job });
   });
 
-  router.get("/:orgId/exports/jobs/:jobId", async (req, res) => {
-    const orgId = req.params.orgId as string;
-    const jobId = req.params.jobId as string;
-    await assertCanManagePortability(req, orgId, "exports");
-    const job = exportJobs.get(jobId);
-    if (!job || job.orgId !== orgId) {
-      res.status(404).json({ error: "Export job not found" });
-      return;
-    }
-    res.json(job);
-  });
+  function exportJob(operation: "get" | "cancel" | "result") {
+    return async (req: Request, res: Response) => {
+      const orgId = req.params.orgId as string;
+      const jobId = req.params.jobId as string;
+      await assertCanManagePortability(req, orgId, "exports");
+      const job = exportJobs.get(jobId);
+      if (!job || job.orgId !== orgId) {
+        res.status(404).json({ error: "Export job not found" });
+        return;
+      }
+      if (operation !== "result") {
+        res.json(operation === "cancel" ? exportJobs.cancel(jobId) : job);
+        return;
+      }
+      if (job.status !== "succeeded") {
+        res.status(409).json({ error: "Export job is not ready" });
+        return;
+      }
+      const result = exportJobs.getResult(jobId);
+      if (!result) {
+        res.status(404).json({ error: "Export result expired" });
+        return;
+      }
+      res.json(result);
+    };
+  }
 
-  router.delete("/:orgId/exports/jobs/:jobId", async (req, res) => {
-    const orgId = req.params.orgId as string;
-    const jobId = req.params.jobId as string;
-    await assertCanManagePortability(req, orgId, "exports");
-    const existing = exportJobs.get(jobId);
-    if (!existing || existing.orgId !== orgId) {
-      res.status(404).json({ error: "Export job not found" });
-      return;
-    }
-    const job = exportJobs.cancel(jobId);
-    res.json(job);
-  });
-
-  router.get("/:orgId/exports/jobs/:jobId/result", async (req, res) => {
-    const orgId = req.params.orgId as string;
-    const jobId = req.params.jobId as string;
-    await assertCanManagePortability(req, orgId, "exports");
-    const job = exportJobs.get(jobId);
-    if (!job || job.orgId !== orgId) {
-      res.status(404).json({ error: "Export job not found" });
-      return;
-    }
-    if (job.status !== "succeeded") {
-      res.status(409).json({ error: "Export job is not ready" });
-      return;
-    }
-    const result = exportJobs.getResult(jobId);
-    if (!result) {
-      res.status(404).json({ error: "Export result expired" });
-      return;
-    }
-    res.json(result);
-  });
+  router.get("/:orgId/exports/jobs/:jobId", exportJob("get"));
+  router.delete("/:orgId/exports/jobs/:jobId", exportJob("cancel"));
+  router.get("/:orgId/exports/jobs/:jobId/result", exportJob("result"));
 
   router.post("/:orgId/exports", validate(organizationPortabilityExportSchema), async (req, res) => {
     const orgId = req.params.orgId as string;
@@ -1166,55 +939,12 @@ export function organizationRoutes(
   });
 
   router.post("/:orgId/imports/preview", validate(organizationPortabilityPreviewSchema), async (req, res) => {
-    const orgId = req.params.orgId as string;
-    await assertCanManagePortability(req, orgId, "imports");
-    if (req.body.target.mode === "existing_organization" && req.body.target.orgId !== orgId) {
-      throw forbidden("Safe import route can only target the route organization");
-    }
-    if (req.body.collisionStrategy === "replace") {
-      throw forbidden("Safe import route does not allow replace collision strategy");
-    }
-    const preview = await portability.previewImport(req.body, {
-      mode: "agent_safe",
-      sourceOrganizationId: orgId,
-    });
-    res.json(preview);
+    const importOptions = await safeImportOptions(req);
+    res.json(await portability.previewImport(req.body, importOptions));
   });
 
   router.post("/:orgId/imports/apply", validate(organizationPortabilityImportSchema), async (req, res) => {
-    const orgId = req.params.orgId as string;
-    await assertCanManagePortability(req, orgId, "imports");
-    if (req.body.target.mode === "existing_organization" && req.body.target.orgId !== orgId) {
-      throw forbidden("Safe import route can only target the route organization");
-    }
-    if (req.body.collisionStrategy === "replace") {
-      throw forbidden("Safe import route does not allow replace collision strategy");
-    }
-    const actor = getActorInfo(req);
-    const result = await portability.importBundle(req.body, req.actor.type === "board" ? req.actor.userId : null, {
-      mode: "agent_safe",
-      sourceOrganizationId: orgId,
-    }, req);
-    await handoffRequiredOrganizationBranding(db, rustFoundationBridge, result.organization.id);
-    await logActivity(db, {
-      orgId: result.organization.id,
-      actorType: actor.actorType,
-      actorId: actor.actorId,
-      entityType: "organization",
-      entityId: result.organization.id,
-      agentId: actor.agentId,
-      runId: actor.runId,
-      action: "organization.imported",
-      idempotencyKey: organizationImportAuditIdempotencyKey(req, actor, "safe-import"),
-      details: {
-        include: req.body.include ?? null,
-        agentCount: result.agents.length,
-        warningCount: result.warnings.length,
-        organizationAction: result.organization.action,
-        importMode: "agent_safe",
-      },
-    });
-    res.json(result);
+    await applyImport(req, res, await safeImportOptions(req));
   });
 
   if (!options.nativeOrganizationWrites) {

@@ -52,13 +52,22 @@ export function goalRoutes(
   const svc = goalService(db);
   const heartbeat = heartbeatService(db);
 
+  type GoalReadView = Parameters<RustFoundationBridge["goalRead"]>[2]["view"];
+
+  function pagination(req: Request) {
+    return {
+      cursor: typeof req.query.cursor === "string" ? req.query.cursor : null,
+      limit: typeof req.query.limit === "string" ? req.query.limit : null,
+    };
+  }
+
   // Selected GETs always execute in Rust, regardless of mutation pilot ownership.
   // Node only authenticates and resolves goal references; no hydration fallback.
   async function forwardGoalRead(
     req: Request,
     res: Response,
     orgId: string,
-    view: Parameters<RustFoundationBridge["goalRead"]>[2]["view"],
+    view: GoalReadView,
     goalId: string | null,
     additional: Partial<Parameters<RustFoundationBridge["goalRead"]>[2]> = {},
   ) {
@@ -69,11 +78,9 @@ export function goalRoutes(
     let response: RustFoundationResponse;
     try {
       response = await rustFoundationBridge.goalRead(req.actor, orgId, {
-        view, goalId,
-        ...(view === "history" ? {
-          cursor: typeof req.query.cursor === "string" ? req.query.cursor : null,
-          limit: typeof req.query.limit === "string" ? req.query.limit : null,
-        } : {}),
+        view,
+        goalId,
+        ...(view === "history" ? pagination(req) : {}),
         ...additional,
       });
     } catch {
@@ -83,18 +90,7 @@ export function goalRoutes(
     res.status(response.status).set("content-type", response.contentType).send(response.body);
   }
 
-  async function dispatchGoalWakeup(dispatch: {
-    ownerAgentId: string;
-    wakeupRequestId: string;
-    source: "on_demand";
-    triggerDetail: "system";
-    reason: "goal_started" | "goal_feedback" | "goal_change_decided" | "goal_continuation";
-    payload: Record<string, unknown>;
-    contextSnapshot: Record<string, unknown>;
-    requestedByActorType: "user" | "agent" | "system";
-    requestedByActorId: string | null;
-    idempotencyKey: string;
-  }) {
+  function dispatchGoalWakeup(dispatch: Awaited<ReturnType<typeof svc.start>>["dispatch"]) {
     return heartbeat.wakeup(dispatch.ownerAgentId, {
       existingWakeupRequestId: dispatch.wakeupRequestId,
       source: dispatch.source,
@@ -108,35 +104,52 @@ export function goalRoutes(
     });
   }
 
-  async function loadAuthorizedGoal(req: Parameters<typeof assertCompanyAccess>[0], id: string) {
-    let resolvedId = id;
-    if (!isUuidLike(id) && req.actor.type === "agent" && req.actor.orgId) {
-      const resolved = await svc.resolveByReference(req.actor.orgId, id);
-      if (resolved.ambiguous) throw conflict("Goal short reference is ambiguous. Use a longer typed ref.");
-      resolvedId = resolved.goal?.id ?? id;
+  async function resolveGoalId(req: Request, id: string) {
+    if (isUuidLike(id) || req.actor.type !== "agent" || !req.actor.orgId) return id;
+    const resolved = await svc.resolveByReference(req.actor.orgId, id);
+    if (resolved.ambiguous) throw conflict("Goal short reference is ambiguous. Use a longer typed ref.");
+    return resolved.goal?.id ?? id;
+  }
+
+  router.param("id", async (req, _res, next, rawId) => {
+    try {
+      req.params.id = await resolveGoalId(req, rawId);
+      next();
+    } catch (error) {
+      next(error);
     }
-    if (!isUuidLike(resolvedId)) return null;
-    const goal = await svc.getById(resolvedId);
-    if (!goal) return null;
+  });
+
+  async function loadAuthorizedGoal(req: Request, res: Response) {
+    const id = await resolveGoalId(req, req.params.id as string);
+    const goal = isUuidLike(id) ? await svc.getById(id) : null;
+    if (!goal) {
+      res.status(404).json({ error: "Goal not found" });
+      return null;
+    }
     assertCompanyAccess(req, goal.orgId);
     return goal;
   }
 
-  router.param("id", (req, _res, next, rawId) => {
-    void (async () => {
-      if (isUuidLike(rawId) || req.actor.type !== "agent" || !req.actor.orgId) {
-        req.params.id = rawId;
-        next();
-        return;
-      }
-      const resolved = await svc.resolveByReference(req.actor.orgId, rawId);
-      if (resolved.ambiguous) throw conflict("Goal short reference is ambiguous. Use a longer typed ref.");
-      req.params.id = resolved.goal?.id ?? rawId;
-      next();
-    })().catch(next);
-  });
+  function readGoal(view: Extract<GoalReadView, "detail" | "workspace" | "timeline" | "history" | "dependencies" | "activities">) {
+    return async (req: Request, res: Response) => {
+      const goal = await loadAuthorizedGoal(req, res);
+      if (!goal) return;
+      const options = view === "timeline" ? pagination(req) : undefined;
+      await forwardGoalRead(req, res, goal.orgId, view, goal.id, options);
+    };
+  }
 
-  function requireRuntimeAgent(req: Parameters<typeof assertCompanyAccess>[0]) {
+  function logGoal(
+    actor: ReturnType<typeof getActorInfo>,
+    orgId: string,
+    entityId: string,
+    event: Pick<Parameters<typeof logActivity>[1], "action" | "details" | "idempotencyKey">,
+  ) {
+    return logActivity(db, { orgId, ...actor, entityType: "goal", entityId, ...event });
+  }
+
+  function requireRuntimeAgent(req: Request) {
     if (req.actor.type !== "agent" || !req.actor.agentId) {
       throw forbidden("Agent authentication required for Goal runtime context");
     }
@@ -199,33 +212,13 @@ export function goalRoutes(
     });
   });
 
-  router.get("/goals/:id", async (req, res) => {
-    const id = req.params.id as string;
-    const goal = await loadAuthorizedGoal(req, id);
-    if (!goal) {
-      res.status(404).json({ error: "Goal not found" });
-      return;
-    }
-    await forwardGoalRead(req, res, goal.orgId, "detail", goal.id);
-  });
+  router.get("/goals/:id", readGoal("detail"));
 
-  router.get("/goals/:id/workspace", async (req, res) => {
-    const id = req.params.id as string;
-    const goal = await loadAuthorizedGoal(req, id);
-    if (!goal) {
-      res.status(404).json({ error: "Goal not found" });
-      return;
-    }
-    await forwardGoalRead(req, res, goal.orgId, "workspace", goal.id);
-  });
+  router.get("/goals/:id/workspace", readGoal("workspace"));
 
   router.get("/goals/:id/agent-context", async (req, res) => {
-    const id = req.params.id as string;
-    const goal = await loadAuthorizedGoal(req, id);
-    if (!goal) {
-      res.status(404).json({ error: "Goal not found" });
-      return;
-    }
+    const goal = await loadAuthorizedGoal(req, res);
+    if (!goal) return;
     const agentId = requireRuntimeAgent(req);
     if (goal.ownerAgentId !== agentId) {
       throw forbidden("Agents can only read runtime context for Goals they own");
@@ -233,67 +226,22 @@ export function goalRoutes(
     await forwardGoalRead(req, res, goal.orgId, "agentContext", goal.id, { agentId });
   });
 
-  router.get("/goals/:id/history", async (req, res) => {
-    const goal = await loadAuthorizedGoal(req, req.params.id as string);
-    if (!goal) {
-      res.status(404).json({ error: "Goal not found" });
-      return;
-    }
-    await forwardGoalRead(req, res, goal.orgId, "history", goal.id);
-  });
+  router.get("/goals/:id/history", readGoal("history"));
 
-  router.get("/goals/:id/timeline", async (req, res) => {
-    const id = req.params.id as string;
-    const goal = await loadAuthorizedGoal(req, id);
-    if (!goal) {
-      res.status(404).json({ error: "Goal not found" });
-      return;
-    }
-    await forwardGoalRead(req, res, goal.orgId, "timeline", goal.id, {
-      cursor: typeof req.query.cursor === "string" ? req.query.cursor : null,
-      limit: typeof req.query.limit === "string" ? req.query.limit : null,
-    });
-  });
-
-  router.get("/goals/:id/dependencies", async (req, res) => {
-    const id = req.params.id as string;
-    const goal = await loadAuthorizedGoal(req, id);
-    if (!goal) {
-      res.status(404).json({ error: "Goal not found" });
-      return;
-    }
-    await forwardGoalRead(req, res, goal.orgId, "dependencies", goal.id);
-  });
-
-  router.get("/goals/:id/activities", async (req, res) => {
-    const goal = await loadAuthorizedGoal(req, req.params.id as string);
-    if (!goal) {
-      res.status(404).json({ error: "Goal not found" });
-      return;
-    }
-    await forwardGoalRead(req, res, goal.orgId, "activities", goal.id);
-  });
+  router.get("/goals/:id/timeline", readGoal("timeline"));
+  router.get("/goals/:id/dependencies", readGoal("dependencies"));
+  router.get("/goals/:id/activities", readGoal("activities"));
 
   router.post("/goals/:id/checkpoint", validate(createGoalCheckpointSchema), async (req, res) => {
     const id = req.params.id as string;
-    const goal = await loadAuthorizedGoal(req, id);
-    if (!goal) {
-      res.status(404).json({ error: "Goal not found" });
-      return;
-    }
+    const goal = await loadAuthorizedGoal(req, res);
+    if (!goal) return;
     const actor = getActorInfo(req);
     if (actor.actorType !== "agent") throw forbidden("Only the Goal Owner Agent can create a checkpoint");
     const result = await svc.checkpoint(id, { ...req.body, goal: id }, actor.agentId!, actor.runId!);
     if (result.dispatch) await dispatchGoalWakeup(result.dispatch);
-    await logActivity(db, {
-      orgId: goal.orgId,
-      actorType: actor.actorType,
-      actorId: actor.actorId,
-      agentId: actor.agentId,
-      runId: actor.runId,
+    await logGoal(actor, goal.orgId, id, {
       action: "goal.checkpointed",
-      entityType: "goal",
-      entityId: id,
       details: { checkpointId: result.checkpoint.id, planRevision: result.checkpoint.planRevisionAfter },
       idempotencyKey: `goal-checkpoint:${req.body.idempotencyKey}`,
     });
@@ -306,15 +254,8 @@ export function goalRoutes(
     assertCompanyAccess(req, orgId);
     const goal = await svc.create(orgId, req.body);
     const actor = getActorInfo(req);
-    await logActivity(db, {
-      orgId,
-      actorType: actor.actorType,
-      actorId: actor.actorId,
-      agentId: actor.agentId,
-      runId: actor.runId,
+    await logGoal(actor, orgId, goal.id, {
       action: "goal.created",
-      entityType: "goal",
-      entityId: goal.id,
       details: { lifecycle: goal.lifecycle, title: goal.title },
     });
     res.status(201).json(publicGoalView(goal));
@@ -337,15 +278,8 @@ export function goalRoutes(
       actorId: actor.actorId,
     });
     await dispatchGoalWakeup(dispatch);
-    await logActivity(db, {
-      orgId,
-      actorType: actor.actorType,
-      actorId: actor.actorId,
-      agentId: actor.agentId,
-      runId: actor.runId,
+    await logGoal(actor, orgId, goal.id, {
       action: "goal.started",
-      entityType: "goal",
-      entityId: goal.id,
       details: { ownerAgentId: goal.ownerAgentId, packetHash: req.body.packetHash },
       idempotencyKey: `goal-start:${req.body.requestKey}`,
     });
@@ -354,22 +288,11 @@ export function goalRoutes(
 
   legacyGoalWriteRoutes?.patch("/goals/:id", validate(updateGoalSchema), async (req, res) => {
     const id = req.params.id as string;
-    const existing = await loadAuthorizedGoal(req, id);
-    if (!existing) {
-      res.status(404).json({ error: "Goal not found" });
-      return;
-    }
+    if (!await loadAuthorizedGoal(req, res)) return;
     const actor = getActorInfo(req);
     const goal = await svc.update(id, req.body, actor.agentId);
-    await logActivity(db, {
-      orgId: goal!.orgId,
-      actorType: actor.actorType,
-      actorId: actor.actorId,
-      agentId: actor.agentId,
-      runId: actor.runId,
+    await logGoal(actor, goal!.orgId, id, {
       action: "goal.updated",
-      entityType: "goal",
-      entityId: id,
       details: req.body,
     });
     res.json(publicGoalView(goal));
@@ -377,22 +300,11 @@ export function goalRoutes(
 
   legacyGoalWriteRoutes?.post("/goals/:id/activate", validate(activateGoalSchema), async (req, res) => {
     const id = req.params.id as string;
-    const existing = await loadAuthorizedGoal(req, id);
-    if (!existing) {
-      res.status(404).json({ error: "Goal not found" });
-      return;
-    }
+    if (!await loadAuthorizedGoal(req, res)) return;
     const actor = getActorInfo(req);
     const goal = await svc.activate(id, req.body, actor.agentId);
-    await logActivity(db, {
-      orgId: goal.orgId,
-      actorType: actor.actorType,
-      actorId: actor.actorId,
-      agentId: actor.agentId,
-      runId: actor.runId,
+    await logGoal(actor, goal.orgId, id, {
       action: "goal.activated",
-      entityType: "goal",
-      entityId: id,
       details: { ownerAgentId: goal.ownerAgentId, objectiveMode: goal.objectiveMode },
     });
     res.json(publicGoalDetail(await svc.detail(id)));
@@ -400,22 +312,12 @@ export function goalRoutes(
 
   legacyGoalWriteRoutes?.post("/goals/:id/plan", validate(updateGoalPlanSchema), async (req, res) => {
     const id = req.params.id as string;
-    const existing = await loadAuthorizedGoal(req, id);
-    if (!existing) {
-      res.status(404).json({ error: "Goal not found" });
-      return;
-    }
+    const existing = await loadAuthorizedGoal(req, res);
+    if (!existing) return;
     const actor = getActorInfo(req);
     const plan = await svc.updatePlan(id, req.body, actor.agentId);
-    await logActivity(db, {
-      orgId: existing.orgId,
-      actorType: actor.actorType,
-      actorId: actor.actorId,
-      agentId: actor.agentId,
-      runId: actor.runId,
+    await logGoal(actor, existing.orgId, id, {
       action: "goal.plan_updated",
-      entityType: "goal",
-      entityId: id,
       details: { revision: plan.revision },
     });
     res.status(201).json(publicGoalPlan(plan));
@@ -423,26 +325,16 @@ export function goalRoutes(
 
   legacyGoalWriteRoutes?.post("/goals/:id/activities", validate(createGoalActivitySchema), async (req, res) => {
     const id = req.params.id as string;
-    const existing = await loadAuthorizedGoal(req, id);
-    if (!existing) {
-      res.status(404).json({ error: "Goal not found" });
-      return;
-    }
+    const existing = await loadAuthorizedGoal(req, res);
+    if (!existing) return;
     const actor = getActorInfo(req);
     const activity = await svc.createActivity(
       id,
       actor.runId ? { ...req.body, runRef: actor.runId } : req.body,
       actor.agentId,
     );
-    await logActivity(db, {
-      orgId: existing.orgId,
-      actorType: actor.actorType,
-      actorId: actor.actorId,
-      agentId: actor.agentId,
-      runId: actor.runId,
+    await logGoal(actor, existing.orgId, id, {
       action: "goal.activity_added",
-      entityType: "goal",
-      entityId: id,
       details: { activityId: activity?.id, activityKind: activity?.activityKind },
       idempotencyKey: req.body.idempotencyKey ?? null,
     });
@@ -452,23 +344,13 @@ export function goalRoutes(
   router.post("/goals/:id/feedback", validate(createGoalFeedbackSchema), async (req, res) => {
     assertBoard(req);
     const id = req.params.id as string;
-    const existing = await loadAuthorizedGoal(req, id);
-    if (!existing) {
-      res.status(404).json({ error: "Goal not found" });
-      return;
-    }
+    const existing = await loadAuthorizedGoal(req, res);
+    if (!existing) return;
     const actor = getActorInfo(req);
     const { feedback, dispatch } = await svc.feedback(id, req.body, actor.actorId);
     await dispatchGoalWakeup(dispatch);
-    await logActivity(db, {
-      orgId: existing.orgId,
-      actorType: actor.actorType,
-      actorId: actor.actorId,
-      agentId: actor.agentId,
-      runId: actor.runId,
+    await logGoal(actor, existing.orgId, id, {
       action: "goal.feedback_added",
-      entityType: "goal",
-      entityId: id,
       details: { feedbackId: feedback.id, feedbackKind: feedback.feedbackKind },
       idempotencyKey: `goal-feedback:${feedback.id}`,
     });
@@ -477,22 +359,12 @@ export function goalRoutes(
 
   router.post("/goals/:id/change-proposals", validate(createGoalChangeProposalSchema), async (req, res) => {
     const id = req.params.id as string;
-    const existing = await loadAuthorizedGoal(req, id);
-    if (!existing) {
-      res.status(404).json({ error: "Goal not found" });
-      return;
-    }
+    const existing = await loadAuthorizedGoal(req, res);
+    if (!existing) return;
     const actor = getActorInfo(req);
     const proposal = await svc.createChangeProposal(id, req.body, actor.agentId);
-    await logActivity(db, {
-      orgId: existing.orgId,
-      actorType: actor.actorType,
-      actorId: actor.actorId,
-      agentId: actor.agentId,
-      runId: actor.runId,
+    await logGoal(actor, existing.orgId, id, {
       action: "goal.change_proposed",
-      entityType: "goal",
-      entityId: id,
       details: { proposalId: proposal.id, expectedContractRevision: proposal.expectedContractRevision },
       idempotencyKey: `goal-change-proposal:${proposal.id}`,
     });
@@ -511,15 +383,8 @@ export function goalRoutes(
     const actor = getActorInfo(req);
     const { proposal, dispatch } = await svc.decideChangeProposal(proposalId, req.body, actor.actorId);
     await dispatchGoalWakeup(dispatch);
-    await logActivity(db, {
-      orgId: existing.orgId,
-      actorType: actor.actorType,
-      actorId: actor.actorId,
-      agentId: actor.agentId,
-      runId: actor.runId,
+    await logGoal(actor, existing.orgId, existing.goalId, {
       action: req.body.decision === "approve" ? "goal.change_approved" : "goal.change_rejected",
-      entityType: "goal",
-      entityId: existing.goalId,
       details: { proposalId, status: proposal.status, appliedRevision: proposal.appliedRevision },
       idempotencyKey: `goal-change-decision:${proposalId}:${req.body.decision}`,
     });
@@ -528,29 +393,19 @@ export function goalRoutes(
 
   router.post("/goals/:id/result-proposals", validate(createGoalResultProposalSchema), async (req, res) => {
     const id = req.params.id as string;
-    const existing = await loadAuthorizedGoal(req, id);
-    if (!existing) {
-      res.status(404).json({ error: "Goal not found" });
-      return;
-    }
+    const existing = await loadAuthorizedGoal(req, res);
+    if (!existing) return;
     const actor = getActorInfo(req);
     const proposal = await svc.createResultProposal(id, req.body, actor.agentId, actor.runId);
-    await logActivity(db, {
-      orgId: existing.orgId,
-      actorType: actor.actorType,
-      actorId: actor.actorId,
-      agentId: actor.agentId,
-      runId: actor.runId,
+    await logGoal(actor, existing.orgId, id, {
       action: "goal.result_proposed",
-      entityType: "goal",
-      entityId: id,
       details: { proposalId: proposal.id, status: proposal.status, outcome: proposal.preflight.outcome },
       idempotencyKey: `goal-result-proposal:${proposal.id}`,
     });
     res.status(201).json(publicGoalResultProposal(proposal));
   });
 
-  router.post("/goal-result-proposals/:proposalId/accept", validate(acceptGoalResultProposalSchema), async (req, res) => {
+  async function resultProposalForDecision(req: Request, res: Response) {
     assertBoard(req);
     const proposalId = req.params.proposalId as string;
     const existing = await svc.getResultProposalById(proposalId);
@@ -560,16 +415,16 @@ export function goalRoutes(
     }
     assertCompanyAccess(req, existing.orgId);
     const actor = getActorInfo(req);
+    return { proposalId, existing, actor };
+  }
+
+  router.post("/goal-result-proposals/:proposalId/accept", validate(acceptGoalResultProposalSchema), async (req, res) => {
+    const target = await resultProposalForDecision(req, res);
+    if (!target) return;
+    const { proposalId, existing, actor } = target;
     const goal = await svc.acceptResultProposal(proposalId, req.body, actor.actorId);
-    await logActivity(db, {
-      orgId: existing.orgId,
-      actorType: actor.actorType,
-      actorId: actor.actorId,
-      agentId: actor.agentId,
-      runId: actor.runId,
+    await logGoal(actor, existing.orgId, existing.goalId, {
       action: "goal.result_accepted",
-      entityType: "goal",
-      entityId: existing.goalId,
       details: { proposalId, outcome: goal.evaluationResult },
       idempotencyKey: `goal-result-accept:${proposalId}:${req.body.idempotencyKey}`,
     });
@@ -577,26 +432,13 @@ export function goalRoutes(
   });
 
   router.post("/goal-result-proposals/:proposalId/reject", validate(rejectGoalResultProposalSchema), async (req, res) => {
-    assertBoard(req);
-    const proposalId = req.params.proposalId as string;
-    const existing = await svc.getResultProposalById(proposalId);
-    if (!existing) {
-      res.status(404).json({ error: "Goal Result Proposal not found" });
-      return;
-    }
-    assertCompanyAccess(req, existing.orgId);
-    const actor = getActorInfo(req);
+    const target = await resultProposalForDecision(req, res);
+    if (!target) return;
+    const { proposalId, existing, actor } = target;
     const { proposal, dispatch } = await svc.rejectResultProposal(proposalId, req.body, actor.actorId);
     if (dispatch) await dispatchGoalWakeup(dispatch);
-    await logActivity(db, {
-      orgId: existing.orgId,
-      actorType: actor.actorType,
-      actorId: actor.actorId,
-      agentId: actor.agentId,
-      runId: actor.runId,
+    await logGoal(actor, existing.orgId, existing.goalId, {
       action: "goal.result_rejected",
-      entityType: "goal",
-      entityId: existing.goalId,
       details: { proposalId, status: proposal.status },
       idempotencyKey: `goal-result-reject:${proposalId}:${req.body.idempotencyKey}`,
     });
@@ -606,22 +448,12 @@ export function goalRoutes(
   legacyGoalWriteRoutes?.post("/goals/:id/owner", validate(assignGoalOwnerSchema), async (req, res) => {
     const id = req.params.id as string;
     assertBoard(req);
-    const existing = await loadAuthorizedGoal(req, id);
-    if (!existing) {
-      res.status(404).json({ error: "Goal not found" });
-      return;
-    }
+    const existing = await loadAuthorizedGoal(req, res);
+    if (!existing) return;
     const actor = getActorInfo(req);
     const assignment = await svc.assignOwner(id, req.body, actor.agentId);
-    await logActivity(db, {
-      orgId: existing.orgId,
-      actorType: actor.actorType,
-      actorId: actor.actorId,
-      agentId: actor.agentId,
-      runId: actor.runId,
+    await logGoal(actor, existing.orgId, id, {
       action: "goal.owner_reassigned",
-      entityType: "goal",
-      entityId: id,
       details: { agentId: assignment.agentId, assignmentRevision: assignment.assignmentRevision },
     });
     res.json(publicGoalOwnerAssignment(assignment));
@@ -630,22 +462,12 @@ export function goalRoutes(
   router.post("/goals/:id/focus", validate(setGoalFocusSchema), async (req, res) => {
     const id = req.params.id as string;
     assertBoard(req);
-    const existing = await loadAuthorizedGoal(req, id);
-    if (!existing) {
-      res.status(404).json({ error: "Goal not found" });
-      return;
-    }
+    const existing = await loadAuthorizedGoal(req, res);
+    if (!existing) return;
     const actor = getActorInfo(req);
     const goal = await svc.setFocus(id, req.body.focus, actor.agentId);
-    await logActivity(db, {
-      orgId: existing.orgId,
-      actorType: actor.actorType,
-      actorId: actor.actorId,
-      agentId: actor.agentId,
-      runId: actor.runId,
+    await logGoal(actor, existing.orgId, id, {
       action: "goal.focus_changed",
-      entityType: "goal",
-      entityId: id,
       details: { focus: goal?.focus ?? false },
     });
     await heartbeat.resumePendingWakeupRequests({ orgId: existing.orgId });
@@ -654,22 +476,12 @@ export function goalRoutes(
 
   router.post("/goals/:id/evaluate", validate(evaluateGoalSchema), async (req, res) => {
     const id = req.params.id as string;
-    const existing = await loadAuthorizedGoal(req, id);
-    if (!existing) {
-      res.status(404).json({ error: "Goal not found" });
-      return;
-    }
+    const existing = await loadAuthorizedGoal(req, res);
+    if (!existing) return;
     const actor = getActorInfo(req);
     const goal = await svc.evaluate(id, req.body, actor.agentId);
-    await logActivity(db, {
-      orgId: existing.orgId,
-      actorType: actor.actorType,
-      actorId: actor.actorId,
-      agentId: actor.agentId,
-      runId: actor.runId,
+    await logGoal(actor, existing.orgId, id, {
       action: "goal.evaluated",
-      entityType: "goal",
-      entityId: id,
       details: { result: goal.evaluationResult, lifecycle: goal.lifecycle },
     });
     res.json(publicGoalView(goal));
@@ -678,22 +490,11 @@ export function goalRoutes(
   legacyGoalWriteRoutes?.delete("/goals/:id", async (req, res) => {
     const id = req.params.id as string;
     assertBoard(req);
-    const existing = await loadAuthorizedGoal(req, id);
-    if (!existing) {
-      res.status(404).json({ error: "Goal not found" });
-      return;
-    }
+    if (!await loadAuthorizedGoal(req, res)) return;
     const goal = await svc.remove(id);
     const actor = getActorInfo(req);
-    await logActivity(db, {
-      orgId: goal!.orgId,
-      actorType: actor.actorType,
-      actorId: actor.actorId,
-      agentId: actor.agentId,
-      runId: actor.runId,
+    await logGoal(actor, goal!.orgId, id, {
       action: "goal.deleted",
-      entityType: "goal",
-      entityId: id,
     });
     res.json(publicGoalView(goal));
   });
