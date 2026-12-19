@@ -56,22 +56,14 @@ function transcriptEntryFromPayload(payload: unknown): ChatStreamTranscriptEntry
     : null;
 }
 
-export async function listChatGenerationTranscripts(
-  database: ReadDatabase,
-  messages: readonly ChatTranscriptMessageSource[],
-): Promise<ChatGenerationTranscriptResult> {
-  const assistantMessageIds = messages
-    .filter((message) => message.role === "assistant")
-    .map((message) => message.id);
-  const empty: ChatGenerationTranscriptResult = {
-    generationIdByMessageId: new Map(),
-    generationTerminalReasonByMessageId: new Map(),
-    transcriptByMessageId: new Map(),
-  };
-  if (assistantMessageIds.length === 0) return empty;
+type TranscriptMessageIdentity = Pick<ChatTranscriptMessageSource, "id" | "orgId" | "conversationId">;
 
-  const messageById = new Map(messages.map((message) => [message.id, message]));
-  const generationMessageRows = await database
+export function listGenerationCandidates(
+  database: ReadDatabase,
+  messages: readonly TranscriptMessageIdentity[],
+  assistantMessageIds: string[],
+) {
+  return database
     .select({
       assistantMessageId: chatGenerationEvents.assistantMessageId,
       generationId: chatGenerationEvents.generationId,
@@ -91,7 +83,101 @@ export async function listChatGenerationTranscripts(
       desc(chatGenerationEvents.generationSeq),
       desc(chatGenerationEvents.generationId),
     );
+}
 
+export function selectMessageGenerations(
+  messages: readonly TranscriptMessageIdentity[],
+  generationMessageRows: Awaited<ReturnType<typeof listGenerationCandidates>>,
+  generationsById: ReadonlyMap<string, { orgId: string; conversationId: string; terminalReason: string | null }>,
+) {
+  const messageById = new Map(messages.map((message) => [message.id, message]));
+  const generationIdByMessageId = new Map<string, string>();
+  const generationTerminalReasonByMessageId = new Map<string, string | null>();
+  const selectionByMessageId = new Map<string, ChatGenerationSelectionCandidate>();
+  for (const row of generationMessageRows) {
+    if (!row.assistantMessageId) continue;
+    const message = messageById.get(row.assistantMessageId);
+    const generation = generationsById.get(row.generationId);
+    if (!message || !generation) continue;
+    if (generation.orgId !== message.orgId || generation.conversationId !== message.conversationId) continue;
+    const current = selectionByMessageId.get(row.assistantMessageId);
+    if (current && compareChatGenerationSelection(row, current) <= 0) continue;
+    selectionByMessageId.set(row.assistantMessageId, row);
+    generationIdByMessageId.set(row.assistantMessageId, row.generationId);
+    generationTerminalReasonByMessageId.set(row.assistantMessageId, generation.terminalReason);
+  }
+
+  return { generationIdByMessageId, generationTerminalReasonByMessageId };
+}
+
+export function selectedTranscriptConditions(
+  selections: ReadonlyMap<string, string>,
+  assistantMessageIds?: string[],
+) {
+  return [
+    or(...[...selections].map(([messageId, generationId]) => and(
+      eq(chatGenerationEvents.assistantMessageId, messageId),
+      eq(chatGenerationEvents.generationId, generationId),
+    ))),
+    ...(assistantMessageIds ? [inArray(chatGenerationEvents.assistantMessageId, assistantMessageIds)] : []),
+    eq(chatGenerationEvents.eventKind, "transcript"),
+    or(
+      isNull(chatGenerations.acceptedThroughSeq),
+      lte(chatGenerationEvents.generationSeq, chatGenerations.acceptedThroughSeq),
+    ),
+  ];
+}
+
+export async function listSelectedTranscripts(
+  database: ReadDatabase,
+  selections: ReadonlyMap<string, string>,
+  assistantMessageIds?: string[],
+) {
+  const transcriptByMessageId = new Map<string, ChatStreamTranscriptEntry[]>();
+  if (!selections.size || assistantMessageIds?.length === 0) return transcriptByMessageId;
+  const transcriptRows = await database
+    .select({
+      assistantMessageId: chatGenerationEvents.assistantMessageId,
+      generationId: chatGenerationEvents.generationId,
+      generationSeq: chatGenerationEvents.generationSeq,
+      payload: chatGenerationEvents.payload,
+    })
+    .from(chatGenerationEvents)
+    .innerJoin(chatGenerations, eq(chatGenerations.id, chatGenerationEvents.generationId))
+    .where(and(...selectedTranscriptConditions(selections, assistantMessageIds)))
+    .orderBy(asc(chatGenerationEvents.generationId), asc(chatGenerationEvents.generationSeq));
+
+  for (const row of transcriptRows) {
+    if (!row.assistantMessageId) continue;
+    const entry = transcriptEntryFromPayload(row.payload.entry);
+    if (!entry) continue;
+    const provenancedEntry = withChatTranscriptGenerationProvenance(entry, {
+      generationId: row.generationId,
+      generationSeq: row.generationSeq,
+    });
+    const transcript = transcriptByMessageId.get(row.assistantMessageId);
+    if (transcript) transcript.push(provenancedEntry);
+    else transcriptByMessageId.set(row.assistantMessageId, [provenancedEntry]);
+  }
+
+  return transcriptByMessageId;
+}
+
+export async function listChatGenerationTranscripts(
+  database: ReadDatabase,
+  messages: readonly ChatTranscriptMessageSource[],
+): Promise<ChatGenerationTranscriptResult> {
+  const assistantMessageIds = messages
+    .filter((message) => message.role === "assistant")
+    .map((message) => message.id);
+  const empty: ChatGenerationTranscriptResult = {
+    generationIdByMessageId: new Map(),
+    generationTerminalReasonByMessageId: new Map(),
+    transcriptByMessageId: new Map(),
+  };
+  if (assistantMessageIds.length === 0) return empty;
+
+  const generationMessageRows = await listGenerationCandidates(database, messages, assistantMessageIds);
   const generationIds = [...new Set(generationMessageRows.map((row) => row.generationId))];
   const generationsById = generationIds.length === 0
     ? new Map<string, { orgId: string; conversationId: string; terminalReason: string | null; acceptedThroughSeq: number | null }>()
@@ -107,75 +193,21 @@ export async function listChatGenerationTranscripts(
       .where(inArray(chatGenerations.id, generationIds)))
       .map((generation) => [generation.id, generation]));
 
-  const generationIdByMessageId = new Map<string, string>();
-  const generationTerminalReasonByMessageId = new Map<string, string | null>();
-  const selectionByMessageId = new Map<string, ChatGenerationSelectionCandidate>();
-  for (const row of generationMessageRows) {
-    if (!row.assistantMessageId) continue;
-    const message = messageById.get(row.assistantMessageId);
-    const generation = generationsById.get(row.generationId);
-    if (!message || !generation) continue;
-    if (generation.orgId !== message.orgId || generation.conversationId !== message.conversationId) continue;
-    const candidate = {
-      generationId: row.generationId,
-      generationCreatedAt: row.generationCreatedAt,
-      eventRecordedAt: row.eventRecordedAt,
-      generationSeq: row.generationSeq,
-    } satisfies ChatGenerationSelectionCandidate;
-    const current = selectionByMessageId.get(row.assistantMessageId);
-    if (current && compareChatGenerationSelection(candidate, current) <= 0) continue;
-    selectionByMessageId.set(row.assistantMessageId, candidate);
-    generationIdByMessageId.set(row.assistantMessageId, row.generationId);
-    generationTerminalReasonByMessageId.set(row.assistantMessageId, generation.terminalReason);
-  }
-
-  const generationPairs = [...generationIdByMessageId].map(([messageId, generationId]) => ({ messageId, generationId }));
-  if (generationPairs.length === 0) {
-    return { generationIdByMessageId, generationTerminalReasonByMessageId, transcriptByMessageId: new Map() };
-  }
-
-  const selectedGenerationCondition = or(...generationPairs.map(({ messageId, generationId }) => and(
-    eq(chatGenerationEvents.assistantMessageId, messageId),
-    eq(chatGenerationEvents.generationId, generationId),
-  )));
-  const transcriptRows = await database
-    .select({
-      assistantMessageId: chatGenerationEvents.assistantMessageId,
-      generationId: chatGenerationEvents.generationId,
-      generationSeq: chatGenerationEvents.generationSeq,
-      payload: chatGenerationEvents.payload,
-    })
-    .from(chatGenerationEvents)
-    .innerJoin(chatGenerations, eq(chatGenerations.id, chatGenerationEvents.generationId))
-    .where(and(
-      selectedGenerationCondition,
-      eq(chatGenerationEvents.eventKind, "transcript"),
-      or(
-        isNull(chatGenerations.acceptedThroughSeq),
-        lte(chatGenerationEvents.generationSeq, chatGenerations.acceptedThroughSeq),
-      ),
-    ))
-    .orderBy(asc(chatGenerationEvents.generationId), asc(chatGenerationEvents.generationSeq));
-
-  const transcriptByMessageId = new Map<string, ChatStreamTranscriptEntry[]>();
-  for (const row of transcriptRows) {
-    if (!row.assistantMessageId) continue;
-    const entry = transcriptEntryFromPayload(row.payload.entry);
-    if (!entry) continue;
-    const provenancedEntry = withChatTranscriptGenerationProvenance(entry, {
-      generationId: row.generationId,
-      generationSeq: row.generationSeq,
-    });
-    const transcript = transcriptByMessageId.get(row.assistantMessageId);
-    if (transcript) transcript.push(provenancedEntry);
-    else transcriptByMessageId.set(row.assistantMessageId, [provenancedEntry]);
-  }
-
+  const selected = selectMessageGenerations(messages, generationMessageRows, generationsById);
   return {
-    generationIdByMessageId,
-    generationTerminalReasonByMessageId,
-    transcriptByMessageId,
+    ...selected,
+    transcriptByMessageId: await listSelectedTranscripts(database, selected.generationIdByMessageId),
   };
+}
+
+function detachedTranscriptScope(messages: readonly Pick<ChatTranscriptMessageSource, "id" | "orgId">[]) {
+  return and(
+    inArray(chatMessageTranscriptEntries.messageId, messages.map((message) => message.id)),
+    or(...messages.map((message) => and(
+      eq(chatMessageTranscriptEntries.messageId, message.id),
+      eq(chatMessageTranscriptEntries.orgId, message.orgId),
+    ))),
+  );
 }
 
 export async function listDetachedChatTranscripts(
@@ -194,13 +226,7 @@ export async function listDetachedChatTranscripts(
       eq(chatMessageTranscriptEntries.messageId, chatMessages.id),
       eq(chatMessageTranscriptEntries.orgId, chatMessages.orgId),
     ))
-    .where(and(
-      inArray(chatMessageTranscriptEntries.messageId, messages.map((message) => message.id)),
-      or(...messages.map((message) => and(
-        eq(chatMessageTranscriptEntries.messageId, message.id),
-        eq(chatMessageTranscriptEntries.orgId, message.orgId),
-      ))),
-    ))
+    .where(detachedTranscriptScope(messages))
     .orderBy(asc(chatMessageTranscriptEntries.messageId), asc(chatMessageTranscriptEntries.entrySeq));
   const byMessageId = new Map<string, ChatStreamTranscriptEntry[]>();
   for (const row of rows) {
@@ -250,13 +276,7 @@ export async function listDetachedChatTranscriptSummaries(
       eq(chatMessageTranscriptEntries.messageId, chatMessages.id),
       eq(chatMessageTranscriptEntries.orgId, chatMessages.orgId),
     ))
-    .where(and(
-      inArray(chatMessageTranscriptEntries.messageId, messages.map((message) => message.id)),
-      or(...messages.map((message) => and(
-        eq(chatMessageTranscriptEntries.messageId, message.id),
-        eq(chatMessageTranscriptEntries.orgId, message.orgId),
-      ))),
-    ))
+    .where(detachedTranscriptScope(messages))
     .groupBy(chatMessageTranscriptEntries.messageId);
   return new Map(rows.map((row) => [row.messageId, {
     entryCount: Number(row.entryCount),
@@ -273,21 +293,7 @@ export async function replaceDetachedChatTranscript(
     entries: readonly ChatStreamTranscriptEntry[];
   },
 ) {
-  const message = await database
-    .select({ id: chatMessages.id })
-    .from(chatMessages)
-    .where(and(
-      eq(chatMessages.id, input.messageId),
-      eq(chatMessages.orgId, input.orgId),
-    ))
-    .then((rows) => rows[0] ?? null);
-  if (!message) throw new Error("Cannot persist transcript for a message outside the organization");
-  await database
-    .delete(chatMessageTranscriptEntries)
-    .where(and(
-      eq(chatMessageTranscriptEntries.orgId, input.orgId),
-      eq(chatMessageTranscriptEntries.messageId, input.messageId),
-    ));
+  await deleteDetachedTranscript(database, input, "persist");
   if (input.entries.length === 0) return;
   await database
     .insert(chatMessageTranscriptEntries)
@@ -300,9 +306,17 @@ export async function replaceDetachedChatTranscript(
     .onConflictDoNothing();
 }
 
-export async function clearDetachedChatTranscript(
+export function clearDetachedChatTranscript(
   database: WriteDatabase,
   input: { orgId: string; messageId: string },
+) {
+  return deleteDetachedTranscript(database, input, "clear");
+}
+
+async function deleteDetachedTranscript(
+  database: WriteDatabase,
+  input: { orgId: string; messageId: string },
+  action: "clear" | "persist",
 ) {
   const message = await database
     .select({ id: chatMessages.id })
@@ -312,7 +326,7 @@ export async function clearDetachedChatTranscript(
       eq(chatMessages.orgId, input.orgId),
     ))
     .then((rows) => rows[0] ?? null);
-  if (!message) throw new Error("Cannot clear transcript for a message outside the organization");
+  if (!message) throw new Error(`Cannot ${action} transcript for a message outside the organization`);
   await database
     .delete(chatMessageTranscriptEntries)
     .where(and(

@@ -36,29 +36,17 @@ type ActiveChatGeneration = {
 
 const activeChatGenerations = new Map<string, ActiveChatGeneration>();
 
+type ChatControlOwner = {
+  generationId: string;
+  attemptEpoch: number;
+  ownerToken: string;
+};
+
 export interface ChatRuntimeControlPersistenceHooks {
-  onAttemptStarted?(input: {
-    generationId: string;
-    attemptEpoch: number;
-    ownerToken: string;
-    attempt: AgentRuntimeControlAttempt;
-  }): Promise<void>;
-  onHandleRegistered?(input: {
-    generationId: string;
-    attemptEpoch: number;
-    ownerToken: string;
-    handle: AgentRuntimeControlHandle;
-  }): Promise<void>;
-  onAttemptCompleted?(input: {
-    generationId: string;
-    attemptEpoch: number;
-    ownerToken: string;
-  }): Promise<void>;
-  onAttemptLeaseRenewed?(input: {
-    generationId: string;
-    attemptEpoch: number;
-    ownerToken: string;
-  }): Promise<void>;
+  onAttemptStarted?(input: ChatControlOwner & { attempt: AgentRuntimeControlAttempt }): Promise<void>;
+  onHandleRegistered?(input: ChatControlOwner & { handle: AgentRuntimeControlHandle }): Promise<void>;
+  onAttemptCompleted?(input: ChatControlOwner): Promise<void>;
+  onAttemptLeaseRenewed?(input: ChatControlOwner): Promise<void>;
 }
 
 function clearLeaseRenewal(active: ActiveChatGeneration) {
@@ -71,6 +59,13 @@ function notifyControlStateChanged(active: ActiveChatGeneration) {
   const waiters = [...active.controlWaiters];
   active.controlWaiters.clear();
   for (const resolve of waiters) resolve();
+}
+
+function releaseGeneration(conversationId: string, active: ActiveChatGeneration) {
+  notifyControlStateChanged(active);
+  activeChatGenerations.delete(conversationId);
+  clearLeaseRenewal(active);
+  if (active.control) void active.control.handle.dispose().catch(() => undefined);
 }
 
 export function claimChatGeneration(
@@ -98,12 +93,7 @@ export function claimChatGeneration(
 
   return () => {
     const active = activeChatGenerations.get(conversationId);
-    if (active?.token === token) {
-      notifyControlStateChanged(active);
-      activeChatGenerations.delete(conversationId);
-      clearLeaseRenewal(active);
-      if (active.control) void active.control.handle.dispose().catch(() => undefined);
-    }
+    if (active?.token === token) releaseGeneration(conversationId, active);
   };
 }
 
@@ -360,71 +350,42 @@ export async function steerActiveChatGeneration(input: {
   registrationWaitMs?: number;
 }): Promise<ActiveChatGenerationSteerResult> {
   const registrationDeadline = Date.now() + (input.registrationWaitMs ?? CHAT_CONTROL_REGISTRATION_WAIT_MS);
-  let active = activeChatGenerations.get(input.conversationId);
-  if (!active || active.generationId !== input.expectedGenerationId) {
-    return {
-      status: "stale_generation",
-      activeGenerationId: active?.generationId ?? null,
-    };
+  type Continuation = Extract<ActiveChatGenerationSteerResult, { status: "continuation_required" }>;
+  function continuation(attemptEpoch: number, reason: Continuation["reason"]): Continuation {
+    return { status: "continuation_required", attemptEpoch, reason };
   }
-  if (active.lifecycle === "stopping" || active.lifecycle === "closing") {
-    return {
-      status: "continuation_required",
-      attemptEpoch: active.attemptEpoch,
-      reason: "closing",
-    };
-  }
-  while (!active.control) {
-    const remainingMs = registrationDeadline - Date.now();
-    if (remainingMs <= 0) {
-      return {
-        status: "continuation_required",
-        attemptEpoch: active.attemptEpoch,
-        reason: "registration_timeout",
-      };
+
+  let control: NonNullable<ActiveChatGeneration["control"]>;
+  let timedOut = false;
+  while (true) {
+    const active = activeChatGenerations.get(input.conversationId);
+    if (!active || active.generationId !== input.expectedGenerationId) {
+      return { status: "stale_generation", activeGenerationId: active?.generationId ?? null };
     }
-    const waitResult = await waitForControlStateChange(input.conversationId, active, remainingMs);
-    const latest = activeChatGenerations.get(input.conversationId);
-    if (!latest || latest.generationId !== input.expectedGenerationId) {
-      return {
-        status: "stale_generation",
-        activeGenerationId: latest?.generationId ?? null,
-      };
-    }
-    active = latest;
     if (active.lifecycle === "stopping" || active.lifecycle === "closing") {
-      return {
-        status: "continuation_required",
-        attemptEpoch: active.attemptEpoch,
-        reason: "closing",
-      };
+      return continuation(active.attemptEpoch, "closing");
     }
-    if (waitResult === "timed_out" && !active.control) {
-      return {
-        status: "continuation_required",
-        attemptEpoch: active.attemptEpoch,
-        reason: "registration_timeout",
-      };
+    // A handle registered at the deadline still wins if it owns this generation.
+    if (active.control) {
+      control = active.control;
+      break;
     }
+    const remainingMs: number = timedOut ? 0 : registrationDeadline - Date.now();
+    if (remainingMs <= 0) return continuation(active.attemptEpoch, "registration_timeout");
+    timedOut = await waitForControlStateChange(input.conversationId, active, remainingMs) === "timed_out";
   }
-  const control = active.control;
-  if (
-    input.expectedAttemptEpoch !== undefined
-    && control.attemptEpoch !== input.expectedAttemptEpoch
-  ) {
-    return {
-      status: "continuation_required",
-      attemptEpoch: control.attemptEpoch,
-      reason: "owner_changed_before_send",
-    };
+  const { attemptEpoch, ownerToken, handle } = control;
+  if (input.expectedAttemptEpoch !== undefined && attemptEpoch !== input.expectedAttemptEpoch) {
+    return continuation(attemptEpoch, "owner_changed_before_send");
   }
-  if (control.handle.capabilities.steer !== "native") {
-    return {
-      status: "continuation_required",
-      attemptEpoch: control.attemptEpoch,
-      reason: "unsupported",
-    };
-  }
+  if (handle.capabilities.steer !== "native") return continuation(attemptEpoch, "unsupported");
+
+  const stillOwnsHandle = () => {
+    const latest = activeChatGenerations.get(input.conversationId);
+    return activeAttemptMatches(latest, input.expectedGenerationId, attemptEpoch, ownerToken)
+      && latest.control?.handle === handle && latest.lifecycle === "running";
+  };
+  const ownershipAfterSend = () => stillOwnsHandle() ? {} : { ownerChangedAfterSend: true as const };
 
   const sendClaim = input.claimProviderSend
     ? await input.claimProviderSend()
@@ -432,89 +393,41 @@ export async function steerActiveChatGeneration(input: {
         clientMessageId: input.feedback.clientMessageId,
         release: async () => undefined,
       };
-  if (!sendClaim) {
-    return { status: "provider_send_in_flight", attemptEpoch: control.attemptEpoch };
-  }
-  if ("sendDenied" in sendClaim) {
-    return {
-      status: "continuation_required",
-      attemptEpoch: control.attemptEpoch,
-      reason: sendClaim.reason,
-    };
-  }
-  const ownerBeforeSend = activeChatGenerations.get(input.conversationId);
-  if (
-    !activeAttemptMatches(
-      ownerBeforeSend,
-      input.expectedGenerationId,
-      control.attemptEpoch,
-      control.ownerToken,
-    )
-    || ownerBeforeSend.control?.handle !== control.handle
-    || ownerBeforeSend.lifecycle !== "running"
-  ) {
+  if (!sendClaim) return { status: "provider_send_in_flight", attemptEpoch };
+  if ("sendDenied" in sendClaim) return continuation(attemptEpoch, sendClaim.reason);
+  if (!stillOwnsHandle()) {
     try {
       await sendClaim.release();
     } catch (error) {
       return {
         status: "acceptance_unknown",
-        attemptEpoch: control.attemptEpoch,
+        attemptEpoch,
         reason: error instanceof Error ? error.message : String(error),
       };
     }
-    return {
-      status: "continuation_required",
-      attemptEpoch: control.attemptEpoch,
-      reason: "owner_changed_before_send",
-    };
+    return continuation(attemptEpoch, "owner_changed_before_send");
   }
 
   try {
-    const result = await control.handle.steer({
+    const result = await handle.steer({
       ...input.feedback,
       clientMessageId: sendClaim.clientMessageId,
     });
-    const latest = activeChatGenerations.get(input.conversationId);
-    const ownerChangedAfterSend = !activeAttemptMatches(
-      latest,
-      input.expectedGenerationId,
-      control.attemptEpoch,
-      control.ownerToken,
-    ) || latest.control?.handle !== control.handle || latest.lifecycle !== "running";
+    const ownership = ownershipAfterSend();
     if (result.disposition === "accepted_current") {
-      return {
-        ...result,
-        status: "delivered_current",
-        attemptEpoch: control.attemptEpoch,
-        ...(ownerChangedAfterSend ? { ownerChangedAfterSend: true as const } : {}),
-      };
+      return { ...result, status: "delivered_current", attemptEpoch, ...ownership };
     }
     if (result.disposition === "acceptance_unknown") {
-      return {
-        status: "acceptance_unknown",
-        attemptEpoch: control.attemptEpoch,
-        reason: result.reason,
-        ...(ownerChangedAfterSend ? { ownerChangedAfterSend: true as const } : {}),
-      };
+      return { status: "acceptance_unknown", attemptEpoch, reason: result.reason, ...ownership };
     }
-    return {
-      status: "continuation_required",
-      attemptEpoch: control.attemptEpoch,
-      reason: result.disposition,
-    };
+    return continuation(attemptEpoch, result.disposition);
   } catch (error) {
-    const latest = activeChatGenerations.get(input.conversationId);
-    const ownerChangedAfterSend = !activeAttemptMatches(
-      latest,
-      input.expectedGenerationId,
-      control.attemptEpoch,
-      control.ownerToken,
-    ) || latest.control?.handle !== control.handle || latest.lifecycle !== "running";
+    const ownership = ownershipAfterSend();
     return {
       status: "acceptance_unknown",
-      attemptEpoch: control.attemptEpoch,
+      attemptEpoch,
       reason: error instanceof Error ? error.message : String(error),
-      ...(ownerChangedAfterSend ? { ownerChangedAfterSend: true as const } : {}),
+      ...ownership,
     };
   }
 }
@@ -558,10 +471,7 @@ export function cancelAndReleaseActiveChatGeneration(conversationId: string): bo
   const active = activeChatGenerations.get(conversationId);
   if (!active) return false;
   void requestInterrupt(active, "operator_stop");
-  notifyControlStateChanged(active);
-  activeChatGenerations.delete(conversationId);
-  clearLeaseRenewal(active);
-  if (active.control) void active.control.handle.dispose().catch(() => undefined);
+  releaseGeneration(conversationId, active);
   return true;
 }
 
