@@ -12,52 +12,13 @@ disable or run termination aborts active Browser HTTP work, suppresses queued
 stdio responses, revokes Browser state, and permanently exits that process.
 Re-enable requires a fresh Browser server.
 
-## Codex In-App Browser Parity
+## Session boundary
 
-The baseline is the complete dynamic documentation returned by the Codex
-In-app Browser bundle `26.707.91948` on 2026-07-17. That IAB advertises only the
-Browser `visibility` and `viewport` capabilities plus the Tab `pageAssets`
-capability. Rudder uses typed MCP tools instead of the JavaScript object API and
-targets the mapped core task outcomes below.
-
-| Codex In-app Browser API | Rudder Browser MCP |
-| --- | --- |
-| `browser.user.openTabs()` | `rudder_browser_user_tabs` (coarse origin discovery only) |
-| `browser.tabs.list()`, `selected()`, `get()` | `rudder_browser_tabs` |
-| `browser.tabs.new()`, `tab.goto()` | `rudder_browser_open`, `rudder_browser_navigate` |
-| `tab.back()`, `forward()`, `reload()`, `close()` | matching navigation tools and `rudder_browser_close` |
-| `tab.title()`, `tab.url()` | tab results, locator reads, and `rudder_browser_read` |
-| `tab.playwright.domSnapshot()` | `rudder_browser_snapshot` |
-| Playwright locator builders, filters, reads, and waits | read-only `rudder_browser_locator` |
-| `frameLocator(...)` | locator `frame` chain |
-| `playwright.evaluate(...)`, `locator.evaluate(...)` | intentionally unavailable; use bounded declarative reads |
-| URL/load waits | `rudder_browser_wait` |
-| `tab.cua.*` | `rudder_browser_cua` |
-| `tab.dom_cua.*` | `rudder_browser_dom_cua` |
-| `tab.getJsDialog()` and dialog methods | `rudder_browser_dialog` |
-| `tab.screenshot(...)` | `rudder_browser_screenshot` |
-| `tab.clipboard.*` | `rudder_browser_clipboard` |
-| `tab.dev.logs(...)` | `rudder_browser_logs` |
-| Browser `visibility` capability | `rudder_browser_visibility` |
-| Browser `viewport` capability | `rudder_browser_viewport` |
-| Tab `pageAssets` capability | `rudder_browser_assets` |
-
-`browser.nameSession()` has no separate MCP action because every Rudder Browser
-session is already identified by its signed organization, Agent, and run. User
-tab ids are read-only context. Unlike Codex, Rudder returns only hostname and
-origin summaries for operator tabs because the Desktop profile can serve more
-than one organization. Titles, paths, queries, fragments, and credentials are
-never exposed to an Agent. This is shape/discovery parity, not exact user-tab
-inspection parity. The current IAB does not advertise extension-only tab
-claiming, history, finalize/handoff, browser authentication, raw CDP, bot-
-detection, or secure credential handoff, so those are not IAB parity blockers.
-Rudder also intentionally rejects arbitrary `file:` navigation; both the
-origin-only user-tab view and local-file boundary require an explicit product
-permission decision before literal parity would be safe.
-
-Rudder additionally provides read-only explicit-media download, text/PDF and
-Google Workspace export, element-at-coordinate inspection,
-and a compact legacy ref flow.
+Only explicit user selection authorizes using Rudder Browser. Organization,
+Agent and run identity scope the session. Operator tabs expose origin summaries
+only. Use a run-owned tab for interaction. Arbitrary `file:` navigation, file
+uploads and JavaScript evaluation are unavailable. Use the tools advertised
+by the current session and the bounded reads below.
 
 ## Tool Inventory
 

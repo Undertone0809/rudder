@@ -1,13 +1,13 @@
 interface:
   display_name: "App Builder"
   short_description: "Create or improve local web Apps for Rudder"
-  default_prompt: "Use $app-builder to create or improve this local web product, prepare it as a Rudder App, and verify it in the Browser."
+  default_prompt: "Use $app-builder to create or improve this local web product, prepare it as a Rudder App, and verify the rendered workflow in an isolated preview."
 
 dependencies:
   tools:
     - type: "mcp"
       value: "rudder-browser"
-      description: "Run-scoped Rudder Browser verification"
+      description: "For explicit user selection of Rudder Browser"
       transport: "stdio"
 
 policy:

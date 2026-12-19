@@ -71,7 +71,7 @@ Then choose the route that matches the work:
 
 - `native/`: Rust workspace; required home for new backend business logic
 - `server/`: existing Node/Express API, legacy services, and transport adapters; migrate backend authority to Rust under `doc/engineering/BACKEND_ARCHITECTURE.md`
-- `server/resources/bundled-skills/`: built-in Rudder runtime skills and their sibling reference docs
+- [Skill index](doc/README.md#skills): maintainer guidance, built-in runtime skills and community packages
 - `ui/`: React + Vite board UI
 - `packages/db/`: Drizzle schema, migrations, DB clients
 - `packages/shared/`: shared types, constants, validators, API path constants
@@ -87,17 +87,11 @@ pnpm install
 pnpm dev
 ```
 
-This starts:
-
-- API: `http://localhost:3100`
-- UI: `http://localhost:3100` (served by API server in dev middleware mode)
-
-Quick checks:
-
-```sh
-curl http://localhost:3100/api/health
-curl http://localhost:3100/api/orgs
-```
+This opens Desktop against the development runtime. The API and UI share
+an origin (normally `http://localhost:3100`). For another checkout, follow
+[worktree isolation](doc/engineering/DEVELOPING.md#concurrent-codex--worktree-development)
+before starting. Use the selected instance's runtime descriptor to find its
+actual origin and check `/api/health` for the expected `instanceId` and owner.
 
 Do not reset or delete an existing instance to diagnose startup. Preserve its
 data; use the Desktop recovery skill or a disposable instance. Deleting user
@@ -116,10 +110,9 @@ pnpm desktop:verify
 
 Notes:
 
-- `pnpm desktop:verify` runs:
-  - `pnpm --filter @rudderhq/desktop smoke`
-  - `pnpm desktop:dist`
-  - `node desktop/scripts/smoke.mjs --mode=packaged`
+- `pnpm desktop:verify` builds the CLI, Desktop and process host, runs development
+  smoke, packages the app, verifies the Computer Use payload and runs packaged
+  Desktop and App Builder smoke. See the root `package.json` for the sequence.
 - `pnpm prod` is a convenience command for humans. It builds the installer, verifies packaged boot, and opens the installer. Do not treat it as the only validation step while developing.
 - If you touched Desktop startup, migrations, profile routing, or packaging, do not hand off after dev-shell checks alone.
 - Give each concurrent verification command a distinct, short, canonical `TMPDIR`. Server Vitest cleanup treats PostgreSQL under that root as test-owned; never share it with Desktop smoke, even when their profile/data directories differ.
@@ -143,7 +136,7 @@ migration debt, not permission to extend it with new features.
 
 1. Keep changes organization-scoped.
 
-Every domain entity should be scoped to a organization and organization boundaries must be enforced in routes/services.
+Every domain entity should be scoped to an organization and organization boundaries must be enforced in routes/services.
 
 1. Keep contracts synchronized.
 
@@ -169,7 +162,7 @@ If you change a built-in Rudder skill under `server/resources/bundled-skills/<sl
 
 1. Name repo-local development skills with a `maintainer` suffix.
 
-Repository-based agent skills for local development, maintenance, release, debugging, preview, or operational workflows should use a `*-maintainer` name and directory under `.agents/skills/maintainer/` (for example `release-maintainer`, `stop-rudder-dev-maintainer`, or `pr-local-preview-maintainer`). Keep the directory name, `SKILL.md` frontmatter `name`, and any eval `skill_name` values synchronized.
+Repository-based agent skills for local development, maintenance, release, debugging, preview, or operational workflows should use a `*-maintainer` name and directory under `.agents/skills/maintainer/` (for example `release-maintainer`, `stop-rudder-dev-maintainer`, or `mock-data-maintainer`). Keep the directory name, `SKILL.md` frontmatter `name`, and any eval `skill_name` values synchronized.
 
 1. Keep plan docs dated and centralized.
 
@@ -326,21 +319,11 @@ states. Include current final screenshots in the handoff.
 When a required agent is unavailable, complete independent preparation and
 report the missing gate. Do not relabel self-review as independent acceptance.
 
-## 9.2 Codex Subagent Model Gate
+## 9.2 Codex subagents
 
-When a user request or goal calls for Codex subagents, explicitly set
-`model="gpt-6-luna"` and `reasoning_effort="xhigh"` for every execution,
-exploration, review, and verification agent. `max` is not an acceptable
-substitute. The spawn interface defaults omitted reasoning effort to medium, so
-never omit the explicit `reasoning_effort="xhigh"` argument.
-Do not omit either parameter or rely on a role name or inherited defaults.
-Before spawning, inspect the actual call arguments. After spawning, verify the
-actual model and reasoning effort from available session metadata before
-assigning follow-up work. If the pair mismatches or cannot be verified, stop
-and close that agent when possible, then report the limitation; do not silently
-retry at another model or create a thread as a substitute. This gate governs
-Codex orchestration subagents only; it does not change Rudder product Agent
-Runtime behavior or the parent thread's model.
+Use the parent model and reasoning effort for subagents by default. Omit
+overrides unless the user requests a different configuration. This applies to
+Codex delegation only. Rudder Agent Runtime settings are independent.
 
 ## 10. Definition of Done
 

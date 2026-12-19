@@ -41,7 +41,8 @@ pnpm --filter @rudderhq/desktop smoke
 
 ### Packaged or prod-local target
 
-Do not infer packaged identity from the current checkout's dev configuration.
+Development skips sign-in by default. Opening that workspace cannot verify
+packaged authentication. Check the selected profile and bypass setting.
 Use installed-app boot evidence and the prod-local runtime. Unless an explicit
 override or boot record proves otherwise, expect:
 

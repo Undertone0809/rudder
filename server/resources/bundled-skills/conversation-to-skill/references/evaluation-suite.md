@@ -34,11 +34,10 @@ the skill output is so subjective that formal grading would be fake precision.
 
 ## Layout
 
-Choose the skill location first, then set up evaluation paths around it.
-
-- Global skill: `~/.agents/skills/<skill-name>`
-- Project-based skill: `<project-path>/.agents/skills/<skill-name>`
-- Eval workspace: sibling directory named `<skill-name>-workspace/`
+In Rudder, keep evaluation output in the authorized project Library or
+organization artifacts folder. Use a separate `<skill-name>-workspace/`
+directory. Outside Rudder, use a writable sibling of the target package.
+Keep outputs out of bundled sources and runtime mounts.
 
 Within the workspace, organize by iteration:
 
@@ -386,10 +385,10 @@ python eval-viewer/generate_review.py \
 If the user wants a distributable skill package and the appropriate tooling is
 available, package it after the skill is stable.
 
-If the user wants packaging, use the local bundled script:
+For packaging, set `TARGET` to the skill directory and `OUTPUT_DIR` to a separate writable destination. From this skill root run
 
 ```bash
-python scripts/package_skill.py <path/to/skill-folder>
+python3 -B -m scripts.package_skill "$TARGET" "$OUTPUT_DIR"
 ```
 
 ## Final Rule

@@ -4,17 +4,11 @@ Use this reference for real local runtime verification setup and probe design.
 
 ## Source Of Truth
 
-Start with the real local Rudder API:
-
-```bash
-curl -sS http://127.0.0.1:3100/api/health
-```
-
-Record `version`, `deploymentMode`, `authReady`, and instance identity. If the
-user named another base URL, use that exact base and say so.
-
-Do not substitute unit tests, DB fixtures, or isolated mocks for a user-requested
-real local runtime probe.
+Resolve the requested instance from its runtime descriptor. Set
+`RUDDER_API_URL` to the verified **origin without /api** for this script.
+Check `GET /api/health` against that origin and record instance ID, owner,
+deployment mode, version and auth readiness. If the target is unclear, stop
+before writing. Mock results cannot establish real runtime behavior.
 
 ## Disposable Data
 
@@ -30,29 +24,23 @@ unless the user asks for cleanup.
 
 ## Probe Script Pattern
 
-If the repo has a purpose-built script such as
-`scripts/real-local-rudder-tools-runtime-probe.mjs`, prefer it. It should:
+`scripts/real-local-rudder-tools-runtime-probe.mjs` immediately creates records,
+invokes a provider and relaxes permission checks for Claude and OpenCode.
+Use it only on an authorized disposable instance with isolated credentials,
+workspace and data, and only when those permissions and cost are in scope.
+For narrower authority, use a permitted workflow or report the missing proof.
 
-- create disposable org/agent/issue/run data
-- inject a prompt forbidding Bash, shell, curl, and `rudder` CLI fallback
-- wait for terminal run status
-- load run-intelligence log or filesystem run log
-- parse structured tool calls per runtime
-- detect model-visible CLI fallback
-- detect internal MCP/tool errors such as `isError`, `status:error`,
-  `rudder_cli_command_failed`, missing argument, auth, or org failures
-- read back terminal effect such as issue status and comments
-- emit one JSON object with verdict and evidence
-
-When the script verdict and transcript disagree, trust the transcript and fix
-or flag the script.
+Treat its JSON verdict as a starting point. It can inspect only an initial log
+segment and accept final text as a signal. Check the complete structured tool
+calls, arguments, results and fallback paths, then read back any expected
+state change. Missing evidence leaves the corresponding claim unverified.
 
 ## Minimum Commands
 
 Tool availability:
 
 ```bash
-node scripts/real-local-rudder-tools-runtime-probe.mjs \
+RUDDER_API_URL="${RUDDER_API_URL:?set the verified disposable origin}" node scripts/real-local-rudder-tools-runtime-probe.mjs \
   --runtime=<runtime> \
   --model=<model> \
   --timeout-ms=180000
@@ -61,7 +49,7 @@ node scripts/real-local-rudder-tools-runtime-probe.mjs \
 Issue workflow:
 
 ```bash
-node scripts/real-local-rudder-tools-runtime-probe.mjs \
+RUDDER_API_URL="${RUDDER_API_URL:?set the verified disposable origin}" node scripts/real-local-rudder-tools-runtime-probe.mjs \
   --runtime=<runtime> \
   --model=<model> \
   --issue-workflow \
@@ -77,7 +65,7 @@ to separate provider/model failure from adapter failure. Keep both results.
 - `workflow`: representative work loop completed with persisted effect.
 - `manifest`: every exposed tool is listed with schema/metadata and identity
   boundary checked.
-- `full execution`: every safe tool or representative class was executed.
+- `full execution`: each in-scope tool was executed with verified results. Report skipped tools and representative samples separately.
 
 Do not call `availability` proof a full workflow pass.
 

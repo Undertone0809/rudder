@@ -557,4 +557,4 @@ CODEOWNERS routing is optional and is not part of the release gate.
 
 - [doc/engineering/RELEASING.md](RELEASING.md)
 - [doc/engineering/PUBLISHING.md](PUBLISHING.md)
-- [doc/plans/2026-03-17-release-automation-and-versioning.md](plans/2026-03-17-release-automation-and-versioning.md)
+- [doc/plans/2026-03-17-release-automation-and-versioning.md](../plans/2026-03-17-release-automation-and-versioning.md)

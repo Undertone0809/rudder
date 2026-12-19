@@ -85,7 +85,8 @@ exposing secrets, or expanding to another product/environment.
 - A stable tag points at the reviewed source commit, not a generated handoff
   commit.
 - Partial publication is repaired from its first missing surface; immutable
-  npm versions are not republished.
+  npm versions are not republished. Stable recovery requires the original
+  verified candidate run. See `references/partial-recovery.md` before dispatch.
 - Public completion requires applicable npm, tag, GitHub Release, Desktop,
   changelog/docs, install smoke, and next-version handoff evidence. A Discord
   announcement URL is required only when announcement delivery is in scope.

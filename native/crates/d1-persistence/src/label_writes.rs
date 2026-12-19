@@ -1,10 +1,12 @@
 //! Label CRUD and its transactional activity/outbox receipts.
 use crate::activity::{ActivityActor, ActivityOptions, ActivityWrite, write_activity_options};
 use crate::agent_core::{NativeAgentAccess, NativeAgentAuthorizer};
+use serde::Deserialize;
 use serde_json::{Value, json};
 use sqlx::PgPool;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
 pub enum Operation {
     Create,
     Update,
