@@ -1,5 +1,6 @@
 //! Agent transaction helpers. All SQL identifiers below are native constants.
 use super::{AgentCoreError, AgentCoreRequest};
+pub(super) use crate::js_trim;
 use rudder_auth_core::VerifiedActor;
 use serde_json::{Value, json};
 use sqlx::{Postgres, Transaction};
@@ -137,15 +138,8 @@ pub(super) async fn stored(tx: &mut Tx<'_>, id: &str) -> Result<Option<Value>> {
         .map(|v| decode(&v))
         .transpose()
 }
-pub(super) fn js_trim(value: &str) -> &str {
-    value.trim_matches(|c| matches!(c,'\u{0009}'..='\u{000d}'|'\u{0020}'|'\u{00a0}'|'\u{1680}'|'\u{2000}'..='\u{200a}'|'\u{2028}'|'\u{2029}'|'\u{202f}'|'\u{205f}'|'\u{3000}'|'\u{feff}'))
-}
 pub(super) fn uuid_like(value: &str) -> bool {
-    regex_lite::Regex::new(
-        r"(?i)^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
-    )
-    .expect("constant regex")
-    .is_match(js_trim(value))
+    crate::is_legacy_uuid(js_trim(value))
 }
 pub(super) fn slug(value: &str) -> String {
     let mut output = String::new();
@@ -385,15 +379,10 @@ pub(super) async fn activity_effects(
         tx,
         crate::activity::ActivityWrite {
             org: ctx.org,
-            audit: &crate::activity::ActivityActor {
-                actor_type: if ctx.agent().is_some() {
-                    "agent"
-                } else {
-                    "user"
-                },
-                actor_id: ctx.actor.actor().id.clone(),
-                run_id: ctx.request.actor_run_id.clone(),
-            },
+            audit: &crate::activity::ActivityActor::from_identity(
+                ctx.actor.actor(),
+                ctx.request.actor_run_id.as_deref(),
+            ),
             action,
             entity_type: "agent",
             entity_id: id,

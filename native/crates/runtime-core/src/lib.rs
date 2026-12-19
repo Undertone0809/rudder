@@ -345,60 +345,19 @@ impl RunAdmission {
         self.state
     }
 
-    fn set_queued(&mut self) -> Result<(), RuntimeError> {
-        match self.state {
-            AdmissionState::Requested | AdmissionState::Queued => {
-                self.state = AdmissionState::Queued;
-                Ok(())
-            }
-            _ => Err(RuntimeError::transition(
-                "run admission is no longer queueable",
-            )),
+    fn advance(&mut self, next: AdmissionState) -> Result<(), RuntimeError> {
+        if !matches!(
+            self.state,
+            AdmissionState::Requested | AdmissionState::Queued
+        ) {
+            return Err(RuntimeError::transition(match next {
+                AdmissionState::Queued => "run admission is no longer queueable",
+                AdmissionState::Admitted => "run admission is no longer admissible",
+                _ => "run admission is already decided",
+            }));
         }
-    }
-
-    fn set_admitted(&mut self) -> Result<(), RuntimeError> {
-        match self.state {
-            AdmissionState::Requested | AdmissionState::Queued => {
-                self.state = AdmissionState::Admitted;
-                Ok(())
-            }
-            _ => Err(RuntimeError::transition(
-                "run admission is no longer admissible",
-            )),
-        }
-    }
-
-    fn set_rejected(&mut self, failure: Failure) -> Result<(), RuntimeError> {
-        match self.state {
-            AdmissionState::Requested | AdmissionState::Queued => {
-                self.state = AdmissionState::Rejected;
-                self.failure = Some(failure);
-                Ok(())
-            }
-            _ => Err(RuntimeError::transition("run admission is already decided")),
-        }
-    }
-
-    fn set_coalesced(&mut self, run_id: String) -> Result<(), RuntimeError> {
-        match self.state {
-            AdmissionState::Requested | AdmissionState::Queued => {
-                self.state = AdmissionState::Coalesced;
-                self.coalesced_into_run_id = Some(run_id);
-                Ok(())
-            }
-            _ => Err(RuntimeError::transition("run admission is already decided")),
-        }
-    }
-
-    fn set_skipped(&mut self) -> Result<(), RuntimeError> {
-        match self.state {
-            AdmissionState::Requested | AdmissionState::Queued => {
-                self.state = AdmissionState::Skipped;
-                Ok(())
-            }
-            _ => Err(RuntimeError::transition("run admission is already decided")),
-        }
+        self.state = next;
+        Ok(())
     }
 }
 
@@ -467,6 +426,16 @@ impl Default for OutputLimits {
     }
 }
 
+macro_rules! copy_getters {
+    ($($field:ident: $ty:ty),+ $(,)?) => {
+        $(
+            pub fn $field(&self) -> $ty {
+                self.$field
+            }
+        )+
+    };
+}
+
 impl OutputLimits {
     pub fn new(
         max_stdout_bytes: usize,
@@ -491,20 +460,11 @@ impl OutputLimits {
         })
     }
 
-    pub fn max_stdout_bytes(&self) -> usize {
-        self.max_stdout_bytes
-    }
-
-    pub fn max_stderr_bytes(&self) -> usize {
-        self.max_stderr_bytes
-    }
-
-    pub fn max_result_bytes(&self) -> usize {
-        self.max_result_bytes
-    }
-
-    pub fn max_envelope_bytes(&self) -> usize {
-        self.max_envelope_bytes
+    copy_getters! {
+        max_stdout_bytes: usize,
+        max_stderr_bytes: usize,
+        max_result_bytes: usize,
+        max_envelope_bytes: usize,
     }
 }
 
@@ -543,16 +503,10 @@ impl BoundedOutput {
         &self.text
     }
 
-    pub fn original_bytes(&self) -> usize {
-        self.original_bytes
-    }
-
-    pub fn retained_bytes(&self) -> usize {
-        self.retained_bytes
-    }
-
-    pub fn truncated(&self) -> bool {
-        self.truncated
+    copy_getters! {
+        original_bytes: usize,
+        retained_bytes: usize,
+        truncated: bool,
     }
 
     pub fn append(&mut self, value: impl AsRef<str>, max_bytes: usize) -> Result<(), RuntimeError> {
@@ -944,12 +898,14 @@ impl RunMachine {
         })
     }
 
-    pub fn status(&self) -> RunStatus {
-        self.status
-    }
-
-    pub fn execution_phase(&self) -> Option<ExecutionPhase> {
-        self.execution_phase
+    copy_getters! {
+        status: RunStatus,
+        execution_phase: Option<ExecutionPhase>,
+        cancellation: CancellationState,
+        cancellation_reason: Option<CancellationReason>,
+        attempt: u32,
+        deadline_at_millis: Option<u64>,
+        created_at_millis: u64,
     }
 
     pub fn admission(&self) -> &RunAdmission {
@@ -960,22 +916,6 @@ impl RunMachine {
         self.lease.as_ref()
     }
 
-    pub fn cancellation(&self) -> CancellationState {
-        self.cancellation
-    }
-
-    pub fn cancellation_reason(&self) -> Option<CancellationReason> {
-        self.cancellation_reason
-    }
-
-    pub fn attempt(&self) -> u32 {
-        self.attempt
-    }
-
-    pub fn deadline_at_millis(&self) -> Option<u64> {
-        self.deadline_at_millis
-    }
-
     pub fn failure(&self) -> Option<&Failure> {
         self.failure.as_ref()
     }
@@ -984,81 +924,63 @@ impl RunMachine {
         self.result.as_ref()
     }
 
-    pub fn created_at_millis(&self) -> u64 {
-        self.created_at_millis
+    fn ensure_queued(&self, action: &str) -> Result<(), RuntimeError> {
+        if self.status != RunStatus::Queued {
+            return Err(RuntimeError::transition(format!(
+                "only a queued run can {action}"
+            )));
+        }
+        Ok(())
     }
 
     pub fn queue(&mut self) -> Result<(), RuntimeError> {
-        if self.status != RunStatus::Queued {
-            return Err(RuntimeError::transition("only a queued run can be queued"));
-        }
-        self.admission.set_queued()
+        self.ensure_queued("be queued")?;
+        self.admission.advance(AdmissionState::Queued)
     }
 
     pub fn reject(&mut self, failure: Failure) -> Result<(), RuntimeError> {
-        if self.status != RunStatus::Queued {
-            return Err(RuntimeError::transition(
-                "only a queued run can be rejected",
-            ));
-        }
-        self.admission.set_rejected(failure.clone())?;
+        self.ensure_queued("be rejected")?;
+        self.admission.advance(AdmissionState::Rejected)?;
+        self.admission.failure = Some(failure.clone());
         self.status = RunStatus::Failed;
         self.failure = Some(failure);
         Ok(())
     }
 
     pub fn coalesce_into(&mut self, run_id: impl Into<String>) -> Result<(), RuntimeError> {
-        if self.status != RunStatus::Queued {
-            return Err(RuntimeError::transition(
-                "only a queued run can be coalesced",
-            ));
-        }
-        self.admission.set_coalesced(bounded_string(
-            run_id,
-            "coalesced_into_run_id",
-            MAX_IDENTITY_PART_BYTES,
-        )?)?;
+        self.ensure_queued("be coalesced")?;
+        let run_id = bounded_string(run_id, "coalesced_into_run_id", MAX_IDENTITY_PART_BYTES)?;
+        self.admission.advance(AdmissionState::Coalesced)?;
+        self.admission.coalesced_into_run_id = Some(run_id);
         self.status = RunStatus::Succeeded;
         Ok(())
     }
 
     pub fn skip(&mut self) -> Result<(), RuntimeError> {
-        if self.status != RunStatus::Queued {
-            return Err(RuntimeError::transition("only a queued run can be skipped"));
-        }
-        self.admission.set_skipped()?;
+        self.ensure_queued("be skipped")?;
+        self.admission.advance(AdmissionState::Skipped)?;
         self.status = RunStatus::Succeeded;
         Ok(())
     }
 
     pub fn admit(&mut self, lease: Lease, now_millis: u64) -> Result<(), RuntimeError> {
-        if self.status != RunStatus::Queued {
-            return Err(RuntimeError::transition(
-                "only a queued run can be admitted",
-            ));
-        }
+        self.ensure_queued("be admitted")?;
         if !lease.valid_at(now_millis) {
             return Err(RuntimeError::lease_expired());
         }
-        self.admission.set_admitted()?;
+        self.admission.advance(AdmissionState::Admitted)?;
         self.lease = Some(lease);
         Ok(())
     }
 
-    fn assert_fence(&self, fence: &FenceToken, now_millis: u64) -> Result<(), RuntimeError> {
-        let lease = self
-            .lease
+    fn execution_lease(&self) -> Result<&Lease, RuntimeError> {
+        self.lease
             .as_ref()
-            .ok_or_else(|| RuntimeError::fence("run has no execution lease"))?;
-        lease.assert_matches(fence, now_millis)
+            .ok_or_else(|| RuntimeError::fence("run has no execution lease"))
     }
 
     fn assert_fence_token(&self, fence: &FenceToken) -> Result<(), RuntimeError> {
-        let lease = self
-            .lease
-            .as_ref()
-            .ok_or_else(|| RuntimeError::fence("run has no execution lease"))?;
-        if lease.fence != *fence {
+        if self.execution_lease()?.fence != *fence {
             return Err(RuntimeError::fence("fence token does not own the run"));
         }
         Ok(())
@@ -1079,12 +1001,7 @@ impl RunMachine {
             .deadline_at_millis
             .is_some_and(|deadline| now_millis >= deadline)
         {
-            self.status = RunStatus::TimedOut;
-            self.execution_phase = None;
-            let failure = Failure::timed_out();
-            self.failure = Some(failure.clone());
-            self.result =
-                ResultEnvelope::failure(failure, "", "", self.request.output_limits.clone()).ok();
+            self.finish_failure(RunStatus::TimedOut, Failure::timed_out());
             return Err(RuntimeError::new(
                 "timed_out",
                 FailureCategory::TimedOut,
@@ -1095,15 +1012,13 @@ impl RunMachine {
     }
 
     pub fn start(&mut self, fence: &FenceToken, now_millis: u64) -> Result<(), RuntimeError> {
-        if self.status != RunStatus::Queued {
-            return Err(RuntimeError::transition("only a queued run can start"));
-        }
+        self.ensure_queued("start")?;
         if self.admission.state() != AdmissionState::Admitted {
             return Err(RuntimeError::transition(
                 "run must be admitted before it starts",
             ));
         }
-        self.assert_fence(fence, now_millis)?;
+        self.execution_lease()?.assert_matches(fence, now_millis)?;
         self.check_deadline(now_millis)?;
         self.status = RunStatus::Running;
         self.execution_phase = Some(ExecutionPhase::Executing);
@@ -1115,11 +1030,7 @@ impl RunMachine {
         fence: &FenceToken,
         now_millis: u64,
     ) -> Result<(), RuntimeError> {
-        self.ensure_running()?;
-        self.assert_fence(fence, now_millis)?;
-        self.check_deadline(now_millis)?;
-        self.execution_phase = Some(ExecutionPhase::WaitingForNetwork);
-        Ok(())
+        self.set_phase(fence, now_millis, ExecutionPhase::WaitingForNetwork)
     }
 
     pub fn resume_network(
@@ -1127,10 +1038,19 @@ impl RunMachine {
         fence: &FenceToken,
         now_millis: u64,
     ) -> Result<(), RuntimeError> {
+        self.set_phase(fence, now_millis, ExecutionPhase::Executing)
+    }
+
+    fn set_phase(
+        &mut self,
+        fence: &FenceToken,
+        now_millis: u64,
+        phase: ExecutionPhase,
+    ) -> Result<(), RuntimeError> {
         self.ensure_running()?;
-        self.assert_fence(fence, now_millis)?;
+        self.execution_lease()?.assert_matches(fence, now_millis)?;
         self.check_deadline(now_millis)?;
-        self.execution_phase = Some(ExecutionPhase::Executing);
+        self.execution_phase = Some(phase);
         Ok(())
     }
 
@@ -1140,10 +1060,7 @@ impl RunMachine {
         now_millis: u64,
         ttl_millis: u64,
     ) -> Result<(), RuntimeError> {
-        let lease = self
-            .lease
-            .as_ref()
-            .ok_or_else(|| RuntimeError::fence("run has no execution lease"))?;
+        let lease = self.execution_lease()?;
         lease.assert_matches(fence, now_millis)?;
         self.lease = Some(lease.renew(now_millis, ttl_millis)?);
         Ok(())
@@ -1170,12 +1087,7 @@ impl RunMachine {
         let reason = self
             .cancellation_reason
             .unwrap_or(CancellationReason::ClientRequest);
-        let failure = Failure::cancelled(reason);
-        self.status = RunStatus::Cancelled;
-        self.execution_phase = None;
-        self.failure = Some(failure.clone());
-        self.result =
-            ResultEnvelope::failure(failure, "", "", self.request.output_limits.clone()).ok();
+        self.finish_failure(RunStatus::Cancelled, Failure::cancelled(reason));
         Ok(())
     }
 
@@ -1190,12 +1102,7 @@ impl RunMachine {
         {
             return Err(RuntimeError::invalid("run timeout is before its deadline"));
         }
-        let failure = Failure::timed_out();
-        self.status = RunStatus::TimedOut;
-        self.execution_phase = None;
-        self.failure = Some(failure.clone());
-        self.result =
-            ResultEnvelope::failure(failure, "", "", self.request.output_limits.clone()).ok();
+        self.finish_failure(RunStatus::TimedOut, Failure::timed_out());
         Ok(())
     }
 
@@ -1222,12 +1129,16 @@ impl RunMachine {
         self.ensure_running()?;
         self.assert_fence_token(fence)?;
         failure.attempt = Some(self.attempt);
-        self.status = RunStatus::Failed;
+        self.finish_failure(RunStatus::Failed, failure);
+        Ok(())
+    }
+
+    fn finish_failure(&mut self, status: RunStatus, failure: Failure) {
+        self.status = status;
         self.execution_phase = None;
         self.failure = Some(failure.clone());
         self.result =
             ResultEnvelope::failure(failure, "", "", self.request.output_limits.clone()).ok();
-        Ok(())
     }
 
     pub fn schedule_retry(&mut self, now_millis: u64) -> Result<RetrySchedule, RuntimeError> {
@@ -1539,60 +1450,64 @@ impl AutomationScheduler {
             .values()
             .find(|run| run.status.is_live())
             .map(|run| run.id.clone());
-        let mut run = AutomationRun {
-            id: run_id.clone(),
+        let dispatch = match (definition.concurrency_policy, active_run_id.as_ref()) {
+            (AutomationConcurrencyPolicy::CoalesceIfActive, Some(active)) => {
+                AutomationDispatch::Coalesced {
+                    run_id,
+                    coalesced_into_run_id: active.clone(),
+                }
+            }
+            (AutomationConcurrencyPolicy::SkipIfActive, Some(active)) => {
+                AutomationDispatch::Skipped {
+                    run_id,
+                    active_run_id: active.clone(),
+                }
+            }
+            _ => AutomationDispatch::Created {
+                run_id,
+                status: AutomationRunStatus::Received,
+            },
+        };
+        let status = dispatch.status();
+        let run = AutomationRun {
+            id: dispatch.run_id().to_owned(),
             org_id: definition.org_id,
             automation_id: definition.automation_id,
             trigger_id,
             source: request.source,
-            status: AutomationRunStatus::Received,
+            status,
             triggered_at_millis: request.triggered_at_millis,
             idempotency_key,
             trigger_payload: request.payload,
-            coalesced_into_run_id: None,
+            coalesced_into_run_id: active_run_id.filter(|_| status.is_terminal()),
             failure_reason: None,
-            completed_at_millis: None,
+            completed_at_millis: status.is_terminal().then_some(request.triggered_at_millis),
         };
-        if let Some(active_run_id) = active_run_id {
-            match definition.concurrency_policy {
-                AutomationConcurrencyPolicy::AlwaysEnqueue => {}
-                AutomationConcurrencyPolicy::CoalesceIfActive => {
-                    run.status = AutomationRunStatus::Coalesced;
-                    run.coalesced_into_run_id = Some(active_run_id.clone());
-                    run.completed_at_millis = Some(run.triggered_at_millis);
-                    self.runs.insert(run_id.clone(), run);
-                    return Ok(AutomationDispatch::Coalesced {
-                        run_id,
-                        coalesced_into_run_id: active_run_id,
-                    });
-                }
-                AutomationConcurrencyPolicy::SkipIfActive => {
-                    run.status = AutomationRunStatus::Skipped;
-                    run.coalesced_into_run_id = Some(active_run_id.clone());
-                    run.completed_at_millis = Some(run.triggered_at_millis);
-                    self.runs.insert(run_id.clone(), run);
-                    return Ok(AutomationDispatch::Skipped {
-                        run_id,
-                        active_run_id,
-                    });
-                }
-            }
-        }
-        let status = run.status;
-        self.runs.insert(run_id.clone(), run);
-        Ok(AutomationDispatch::Created { run_id, status })
+        self.runs.insert(run.id.clone(), run);
+        Ok(dispatch)
     }
 
     pub fn run(&self, run_id: &str) -> Option<&AutomationRun> {
         self.runs.get(run_id)
     }
 
+    fn run_mut(&mut self, run_id: &str) -> Result<&mut AutomationRun, RuntimeError> {
+        self.runs
+            .get_mut(run_id)
+            .ok_or_else(|| RuntimeError::invalid("automation run not found"))
+    }
+
+    fn live_run_mut(&mut self, run_id: &str) -> Result<&mut AutomationRun, RuntimeError> {
+        let run = self.run_mut(run_id)?;
+        if !run.status.is_live() {
+            return Err(RuntimeError::transition("automation run is not live"));
+        }
+        Ok(run)
+    }
+
     pub fn start(&mut self, run_id: &str) -> Result<AutomationRunStatus, RuntimeError> {
         let output_mode = self.definition()?.output_mode;
-        let run = self
-            .runs
-            .get_mut(run_id)
-            .ok_or_else(|| RuntimeError::invalid("automation run not found"))?;
+        let run = self.run_mut(run_id)?;
         if run.status != AutomationRunStatus::Received {
             return Err(RuntimeError::transition(
                 "only received automation runs can start",
@@ -1606,13 +1521,7 @@ impl AutomationScheduler {
     }
 
     pub fn complete(&mut self, run_id: &str, completed_at_millis: u64) -> Result<(), RuntimeError> {
-        let run = self
-            .runs
-            .get_mut(run_id)
-            .ok_or_else(|| RuntimeError::invalid("automation run not found"))?;
-        if !run.status.is_live() {
-            return Err(RuntimeError::transition("automation run is not live"));
-        }
+        let run = self.live_run_mut(run_id)?;
         run.status = AutomationRunStatus::Completed;
         run.completed_at_millis = Some(completed_at_millis);
         Ok(())
@@ -1624,13 +1533,7 @@ impl AutomationScheduler {
         failure_reason: impl Into<String>,
         completed_at_millis: u64,
     ) -> Result<(), RuntimeError> {
-        let run = self
-            .runs
-            .get_mut(run_id)
-            .ok_or_else(|| RuntimeError::invalid("automation run not found"))?;
-        if !run.status.is_live() {
-            return Err(RuntimeError::transition("automation run is not live"));
-        }
+        let run = self.live_run_mut(run_id)?;
         run.status = AutomationRunStatus::Failed;
         run.failure_reason = Some(bounded_string(
             failure_reason,
@@ -1764,30 +1667,34 @@ pub enum ChatSteerDecision {
     },
 }
 
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ChatGenerationRequest {
-    pub generation_id: String,
-    pub attempt_epoch: u64,
-    pub owner_lease: Lease,
-    pub started_at_millis: u64,
+// Text arguments are accepted as Into<String> and stored as owned fields.
+// Keep the constructor order identical to the serialized request field order.
+macro_rules! chat_request {
+    ($name:ident { text: [$($text:ident),+], $($field:ident: $ty:ty,)+ }) => {
+        #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+        #[serde(rename_all = "camelCase")]
+        pub struct $name {
+            $(pub $text: String,)+
+            $(pub $field: $ty,)+
+        }
+
+        impl $name {
+            pub fn new($($text: impl Into<String>,)+ $($field: $ty,)+) -> Self {
+                Self {
+                    $($text: $text.into(),)+
+                    $($field,)+
+                }
+            }
+        }
+    };
 }
 
-impl ChatGenerationRequest {
-    pub fn new(
-        generation_id: impl Into<String>,
-        attempt_epoch: u64,
-        owner_lease: Lease,
-        started_at_millis: u64,
-    ) -> Self {
-        Self {
-            generation_id: generation_id.into(),
-            attempt_epoch,
-            owner_lease,
-            started_at_millis,
-        }
-    }
-}
+chat_request!(ChatGenerationRequest {
+    text: [generation_id],
+    attempt_epoch: u64,
+    owner_lease: Lease,
+    started_at_millis: u64,
+});
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -1805,58 +1712,15 @@ pub struct ChatGeneration {
     pub completed_at_millis: Option<u64>,
 }
 
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ChatSteerRequest {
-    pub item_id: String,
-    pub client_mutation_id: String,
-    pub body: String,
-    pub expected_generation_id: String,
-    pub expected_attempt_epoch: u64,
-}
+chat_request!(ChatSteerRequest {
+    text: [item_id, client_mutation_id, body, expected_generation_id],
+    expected_attempt_epoch: u64,
+});
 
-impl ChatSteerRequest {
-    pub fn new(
-        item_id: impl Into<String>,
-        client_mutation_id: impl Into<String>,
-        body: impl Into<String>,
-        expected_generation_id: impl Into<String>,
-        expected_attempt_epoch: u64,
-    ) -> Self {
-        Self {
-            item_id: item_id.into(),
-            client_mutation_id: client_mutation_id.into(),
-            body: body.into(),
-            expected_generation_id: expected_generation_id.into(),
-            expected_attempt_epoch,
-        }
-    }
-}
-
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ChatQueueRequest {
-    pub item_id: String,
-    pub client_mutation_id: String,
-    pub body: String,
-    pub created_at_millis: u64,
-}
-
-impl ChatQueueRequest {
-    pub fn new(
-        item_id: impl Into<String>,
-        client_mutation_id: impl Into<String>,
-        body: impl Into<String>,
-        created_at_millis: u64,
-    ) -> Self {
-        Self {
-            item_id: item_id.into(),
-            client_mutation_id: client_mutation_id.into(),
-            body: body.into(),
-            created_at_millis,
-        }
-    }
-}
+chat_request!(ChatQueueRequest {
+    text: [item_id, client_mutation_id, body],
+    created_at_millis: u64,
+});
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -1928,12 +1792,29 @@ impl ChatScheduler {
         self.items.get(item_id)
     }
 
-    fn check_generation_fence(
-        generation: &ChatGeneration,
+    fn generation_mut(
+        &mut self,
         fence: &FenceToken,
         now_millis: u64,
-    ) -> Result<(), RuntimeError> {
-        generation.owner_lease.assert_matches(fence, now_millis)
+    ) -> Result<&mut ChatGeneration, RuntimeError> {
+        let generation = self
+            .active_generation
+            .as_mut()
+            .ok_or_else(|| RuntimeError::invalid("active generation not found"))?;
+        generation.owner_lease.assert_matches(fence, now_millis)?;
+        Ok(generation)
+    }
+
+    fn live_generation_mut(
+        &mut self,
+        fence: &FenceToken,
+        now_millis: u64,
+    ) -> Result<&mut ChatGeneration, RuntimeError> {
+        let generation = self.generation_mut(fence, now_millis)?;
+        if generation.status.is_terminal() {
+            return Err(RuntimeError::terminal());
+        }
+        Ok(generation)
     }
 
     pub fn register_generation(
@@ -1982,14 +1863,7 @@ impl ChatScheduler {
         fence: &FenceToken,
         now_millis: u64,
     ) -> Result<(), RuntimeError> {
-        let generation = self
-            .active_generation
-            .as_mut()
-            .ok_or_else(|| RuntimeError::invalid("active generation not found"))?;
-        Self::check_generation_fence(generation, fence, now_millis)?;
-        if generation.status.is_terminal() {
-            return Err(RuntimeError::terminal());
-        }
+        let generation = self.live_generation_mut(fence, now_millis)?;
         generation.control_state = ChatGenerationControlState::Ready;
         generation.control_version += 1;
         if generation.status == ChatGenerationStatus::Starting {
@@ -2003,14 +1877,7 @@ impl ChatScheduler {
         fence: &FenceToken,
         now_millis: u64,
     ) -> Result<(), RuntimeError> {
-        let generation = self
-            .active_generation
-            .as_mut()
-            .ok_or_else(|| RuntimeError::invalid("active generation not found"))?;
-        Self::check_generation_fence(generation, fence, now_millis)?;
-        if generation.status.is_terminal() {
-            return Err(RuntimeError::terminal());
-        }
+        let generation = self.live_generation_mut(fence, now_millis)?;
         if generation.control_state != ChatGenerationControlState::Ready {
             return Err(RuntimeError::transition("generation control is not ready"));
         }
@@ -2024,14 +1891,7 @@ impl ChatScheduler {
         fence: &FenceToken,
         now_millis: u64,
     ) -> Result<(), RuntimeError> {
-        let generation = self
-            .active_generation
-            .as_mut()
-            .ok_or_else(|| RuntimeError::invalid("active generation not found"))?;
-        Self::check_generation_fence(generation, fence, now_millis)?;
-        if generation.status.is_terminal() {
-            return Err(RuntimeError::terminal());
-        }
+        let generation = self.live_generation_mut(fence, now_millis)?;
         generation.status = ChatGenerationStatus::Stopping;
         generation.control_state = ChatGenerationControlState::Stopping;
         generation.control_version += 1;
@@ -2049,11 +1909,7 @@ impl ChatScheduler {
                 "chat generation status is not terminal",
             ));
         }
-        let generation = self
-            .active_generation
-            .as_mut()
-            .ok_or_else(|| RuntimeError::invalid("active generation not found"))?;
-        Self::check_generation_fence(generation, fence, now_millis)?;
+        let generation = self.generation_mut(fence, now_millis)?;
         generation.status = status;
         generation.control_state = if status == ChatGenerationStatus::ControlLost {
             ChatGenerationControlState::ControlLost
@@ -2084,12 +1940,6 @@ impl ChatScheduler {
                 "chat queue item id already exists",
             ));
         }
-        let item_id = bounded_string(item_id, "queue_item_id", MAX_IDENTITY_PART_BYTES)?;
-        let client_mutation_id = bounded_string(
-            client_mutation_id,
-            "client_mutation_id",
-            MAX_IDEMPOTENCY_KEY_BYTES,
-        )?;
         let body = bounded_string(body, "chat_body", 256 * 1024)?;
         self.items.insert(
             item_id.clone(),
@@ -2115,15 +1965,15 @@ impl ChatScheduler {
         Ok(())
     }
 
+    fn client_mutation_id(value: String) -> Result<String, RuntimeError> {
+        bounded_string(value, "client_mutation_id", MAX_IDEMPOTENCY_KEY_BYTES)
+    }
+
     pub fn enqueue(
         &mut self,
         request: ChatQueueRequest,
     ) -> Result<ChatEnqueueResult, RuntimeError> {
-        let client_mutation_id = bounded_string(
-            request.client_mutation_id,
-            "client_mutation_id",
-            MAX_IDEMPOTENCY_KEY_BYTES,
-        )?;
+        let client_mutation_id = Self::client_mutation_id(request.client_mutation_id)?;
         if let Some(existing) = self
             .items
             .values()
@@ -2156,91 +2006,83 @@ impl ChatScheduler {
         request: ChatSteerRequest,
     ) -> Result<ChatSteerDecision, RuntimeError> {
         let item_id = bounded_string(request.item_id, "queue_item_id", MAX_IDENTITY_PART_BYTES)?;
-        let client_mutation_id = bounded_string(
-            request.client_mutation_id,
-            "client_mutation_id",
-            MAX_IDEMPOTENCY_KEY_BYTES,
-        )?;
+        let client_mutation_id = Self::client_mutation_id(request.client_mutation_id)?;
         let body = bounded_string(request.body, "chat_body", 256 * 1024)?;
         if self.items.contains_key(&item_id) {
             return Ok(ChatSteerDecision::ProviderSendInFlight { item_id });
         }
-        let Some(generation) = self.active_generation.clone() else {
+        let Some(generation) = self.active_generation.as_ref() else {
             return Ok(ChatSteerDecision::StaleGeneration {
                 active_generation_id: None,
             });
         };
         if generation.generation_id != request.expected_generation_id {
             return Ok(ChatSteerDecision::StaleGeneration {
-                active_generation_id: Some(generation.generation_id),
+                active_generation_id: Some(generation.generation_id.clone()),
             });
         }
-        if generation.attempt_epoch != request.expected_attempt_epoch {
-            self.insert_item(
-                item_id.clone(),
-                client_mutation_id,
-                body,
-                ChatQueueStatus::ContinuationPending,
-                ChatDeliveryIntent::Steer,
-                Some(request.expected_generation_id),
-                Some(request.expected_attempt_epoch),
-                generation.started_at_millis,
-            )?;
-            return Ok(ChatSteerDecision::ContinuationRequired {
-                item_id,
-                reason: ChatContinuationReason::GenerationFenceChanged,
-            });
-        }
-        if matches!(
+        let continuation = if generation.attempt_epoch != request.expected_attempt_epoch {
+            Some(ChatContinuationReason::GenerationFenceChanged)
+        } else if matches!(
             generation.status,
             ChatGenerationStatus::Closing
                 | ChatGenerationStatus::StopRequested
                 | ChatGenerationStatus::Stopping
         ) {
-            self.insert_item(
-                item_id.clone(),
-                client_mutation_id,
-                body,
-                ChatQueueStatus::ContinuationPending,
-                ChatDeliveryIntent::Steer,
-                Some(request.expected_generation_id),
-                Some(request.expected_attempt_epoch),
-                generation.started_at_millis,
-            )?;
-            return Ok(ChatSteerDecision::ContinuationRequired {
-                item_id,
-                reason: ChatContinuationReason::Closing,
-            });
-        }
-        if generation.status != ChatGenerationStatus::Running
+            Some(ChatContinuationReason::Closing)
+        } else if generation.status != ChatGenerationStatus::Running
             || generation.control_state != ChatGenerationControlState::Ready
         {
-            self.insert_item(
-                item_id.clone(),
-                client_mutation_id,
-                body,
-                ChatQueueStatus::ContinuationPending,
-                ChatDeliveryIntent::Steer,
-                Some(request.expected_generation_id),
-                Some(request.expected_attempt_epoch),
-                generation.started_at_millis,
-            )?;
-            return Ok(ChatSteerDecision::ContinuationRequired {
-                item_id,
-                reason: ChatContinuationReason::RegistrationTimeout,
-            });
-        }
+            Some(ChatContinuationReason::RegistrationTimeout)
+        } else {
+            None
+        };
+        let status = if continuation.is_some() {
+            ChatQueueStatus::ContinuationPending
+        } else {
+            ChatQueueStatus::SteerPending
+        };
         self.insert_item(
             item_id.clone(),
             client_mutation_id,
             body,
-            ChatQueueStatus::SteerPending,
+            status,
             ChatDeliveryIntent::Steer,
             Some(request.expected_generation_id),
             Some(request.expected_attempt_epoch),
             generation.started_at_millis,
         )?;
-        Ok(ChatSteerDecision::ProviderDispatchRequired { item_id })
+        Ok(match continuation {
+            Some(reason) => ChatSteerDecision::ContinuationRequired { item_id, reason },
+            None => ChatSteerDecision::ProviderDispatchRequired { item_id },
+        })
+    }
+
+    fn item_mut(&mut self, item_id: &str) -> Result<&mut ChatQueueItem, RuntimeError> {
+        self.items
+            .get_mut(item_id)
+            .ok_or_else(|| RuntimeError::invalid("chat queue item not found"))
+    }
+
+    fn steer_item(
+        &mut self,
+        item_id: &str,
+        fence: &FenceToken,
+        acknowledged_at: Option<u64>,
+    ) -> Result<(&ChatGeneration, &mut ChatQueueItem), RuntimeError> {
+        let generation = self
+            .active_generation
+            .as_ref()
+            .ok_or_else(|| RuntimeError::fence("active generation is missing"))?;
+        generation.owner_lease.assert_matches(
+            fence,
+            acknowledged_at.unwrap_or(generation.started_at_millis),
+        )?;
+        let item = self
+            .items
+            .get_mut(item_id)
+            .ok_or_else(|| RuntimeError::invalid("chat queue item not found"))?;
+        Ok((generation, item))
     }
 
     pub fn record_steer_provider_sent(
@@ -2249,15 +2091,7 @@ impl ChatScheduler {
         fence: &FenceToken,
         provider_client_message_id: impl Into<String>,
     ) -> Result<(), RuntimeError> {
-        let generation = self
-            .active_generation
-            .as_ref()
-            .ok_or_else(|| RuntimeError::fence("active generation is missing"))?;
-        Self::check_generation_fence(generation, fence, generation.started_at_millis)?;
-        let item = self
-            .items
-            .get_mut(item_id)
-            .ok_or_else(|| RuntimeError::invalid("chat queue item not found"))?;
+        let (_, item) = self.steer_item(item_id, fence, None)?;
         if item.status != ChatQueueStatus::SteerPending {
             return Err(RuntimeError::transition("chat steer is not pending"));
         }
@@ -2277,15 +2111,7 @@ impl ChatScheduler {
         fence: &FenceToken,
         now_millis: u64,
     ) -> Result<ChatSteerResult, RuntimeError> {
-        let generation = self
-            .active_generation
-            .as_ref()
-            .ok_or_else(|| RuntimeError::fence("active generation is missing"))?;
-        Self::check_generation_fence(generation, fence, now_millis)?;
-        let item = self
-            .items
-            .get_mut(item_id)
-            .ok_or_else(|| RuntimeError::invalid("chat queue item not found"))?;
+        let (generation, item) = self.steer_item(item_id, fence, Some(now_millis))?;
         if item.status != ChatQueueStatus::AcceptedCurrent {
             return Err(RuntimeError::transition(
                 "chat steer has not been provider-accepted",
@@ -2310,10 +2136,7 @@ impl ChatScheduler {
         &mut self,
         item_id: &str,
     ) -> Result<ChatSteerResult, RuntimeError> {
-        let item = self
-            .items
-            .get_mut(item_id)
-            .ok_or_else(|| RuntimeError::invalid("chat queue item not found"))?;
+        let item = self.item_mut(item_id)?;
         if !matches!(
             item.status,
             ChatQueueStatus::SteerPending | ChatQueueStatus::AcceptedCurrent
@@ -2347,10 +2170,7 @@ impl ChatScheduler {
         let Some(item_id) = item_id else {
             return Ok(None);
         };
-        let item = self
-            .items
-            .get_mut(&item_id)
-            .ok_or_else(|| RuntimeError::invalid("chat queue item not found"))?;
+        let item = self.item_mut(&item_id)?;
         item.status = ChatQueueStatus::DequeueClaimed;
         item.delivery_lease = Some(delivery_lease.clone());
         item.delivery_attempts += 1;
@@ -2367,10 +2187,7 @@ impl ChatScheduler {
         fence: &FenceToken,
         now_millis: u64,
     ) -> Result<(), RuntimeError> {
-        let item = self
-            .items
-            .get_mut(item_id)
-            .ok_or_else(|| RuntimeError::invalid("chat queue item not found"))?;
+        let item = self.item_mut(item_id)?;
         let lease = item
             .delivery_lease
             .as_ref()

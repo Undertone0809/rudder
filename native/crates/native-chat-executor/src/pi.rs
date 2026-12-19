@@ -191,11 +191,11 @@ pub(super) fn run_claimed(
     ) {
         Ok(execution) => execution,
         Err(failure) => {
-            return Err(ExecutionFailure::after_claim_pi(
+            return Err(ExecutionFailure::after_claim(
                 Error::PiTransport(failure.error),
                 execution_principal,
                 fence,
-                failure.cleanup_receipt,
+                failure.cleanup_receipt.map(super::ClaimCleanup::Pi),
             ));
         }
     };
@@ -240,22 +240,22 @@ pub(super) fn run_claimed(
     let stop = match result {
         Ok(stop) => stop.or(cleanup_stop),
         Err(error) => {
-            return Err(ExecutionFailure::after_claim_pi(
+            return Err(ExecutionFailure::after_claim(
                 error,
                 execution_principal,
                 fence,
-                observation.cleanup_receipt,
+                observation.cleanup_receipt.map(super::ClaimCleanup::Pi),
             ));
         }
     };
     if (observation.turn_receipt.is_none() && stop.is_none())
         || observation.cleanup_receipt.is_none()
     {
-        return Err(ExecutionFailure::after_claim_pi(
+        return Err(ExecutionFailure::after_claim(
             Error::InvalidProviderObservation,
             execution_principal,
             fence,
-            observation.cleanup_receipt,
+            observation.cleanup_receipt.map(super::ClaimCleanup::Pi),
         ));
     }
     Ok(PiNativeExecutionObservation {
@@ -280,6 +280,20 @@ fn execute_pi_turn(
 ) -> ExecResult<Option<StopIntent>> {
     let connection = execution.connection_receipt();
     let mut stop_poll = PiStopPoll::new(handle, pool, actor, fence, connection);
+    let advance = |snapshot: &CheckpointSnapshot, transition| {
+        db(
+            handle,
+            deadline,
+            execution::advance_checkpoint(
+                pool,
+                actor,
+                fence,
+                snapshot.phase,
+                snapshot.revision,
+                transition,
+            ),
+        )
+    };
 
     // A Stop observed before any input is dispatched remains a no-submit
     // finalization. The worker validates the empty frozen prefix and exact
@@ -290,20 +304,8 @@ fn execute_pi_turn(
         return Ok(stop_poll.stop().cloned());
     }
     if snapshot.phase == NativeChatProtocolPhase::NoThreadRequest {
-        let prepared = db(
-            handle,
-            deadline,
-            execution::advance_checkpoint(
-                pool,
-                actor,
-                fence,
-                snapshot.phase,
-                snapshot.revision,
-                CheckpointTransition::PreparePiSessionStart,
-            ),
-        );
-        let Some(mut prepared) = resolve_preinput_stop_race(prepared, &mut stop_poll, deadline)?
-        else {
+        let prepared = advance(&snapshot, CheckpointTransition::PreparePiSessionStart);
+        let Some(mut prepared) = resolve_stop_race(prepared, &mut stop_poll, deadline)? else {
             return Ok(stop_poll.stop().cloned());
         };
         snapshot = prepared.snapshot().clone();
@@ -319,7 +321,7 @@ fn execute_pi_turn(
                 None,
             ),
         );
-        let Some(effect) = resolve_preinput_stop_race(effect, &mut stop_poll, deadline)? else {
+        let Some(effect) = resolve_stop_race(effect, &mut stop_poll, deadline)? else {
             return Ok(stop_poll.stop().cloned());
         };
         let timeout = remaining_timeout(deadline, RPC_TIMEOUT)?;
@@ -346,19 +348,11 @@ fn execute_pi_turn(
             session_file: state.session_file().to_string_lossy().into_owned(),
             leaf_id: None,
         };
-        let recorded = db(
-            handle,
-            deadline,
-            execution::advance_checkpoint(
-                pool,
-                actor,
-                fence,
-                snapshot.phase,
-                snapshot.revision,
-                CheckpointTransition::RecordPiSession { selector },
-            ),
+        let recorded = advance(
+            &snapshot,
+            CheckpointTransition::RecordPiSession { selector },
         );
-        let Some(recorded) = resolve_preinput_stop_race(recorded, &mut stop_poll, deadline)? else {
+        let Some(recorded) = resolve_stop_race(recorded, &mut stop_poll, deadline)? else {
             return Ok(stop_poll.stop().cloned());
         };
         snapshot = recorded.snapshot().clone();
@@ -412,19 +406,8 @@ fn execute_pi_turn(
             Error::Deadline
         });
     }
-    let prepared = db(
-        handle,
-        deadline,
-        execution::advance_checkpoint(
-            pool,
-            actor,
-            fence,
-            snapshot.phase,
-            snapshot.revision,
-            CheckpointTransition::PrepareInput,
-        ),
-    );
-    let Some(prepared) = resolve_preinput_stop_race(prepared, &mut stop_poll, deadline)? else {
+    let prepared = advance(&snapshot, CheckpointTransition::PrepareInput);
+    let Some(prepared) = resolve_stop_race(prepared, &mut stop_poll, deadline)? else {
         return Ok(stop_poll.stop().cloned());
     };
     snapshot = prepared.snapshot().clone();
@@ -433,23 +416,12 @@ fn execute_pi_turn(
         deadline,
         execution::load_submission(pool, actor, fence),
     );
-    let Some(input) = resolve_preinput_stop_race(input, &mut stop_poll, deadline)? else {
+    let Some(input) = resolve_stop_race(input, &mut stop_poll, deadline)? else {
         return Ok(stop_poll.stop().cloned());
     };
     let input_body = input.body().to_owned();
-    let marked = db(
-        handle,
-        deadline,
-        execution::advance_checkpoint(
-            pool,
-            actor,
-            fence,
-            snapshot.phase,
-            snapshot.revision,
-            CheckpointTransition::MarkPiInputIndeterminate,
-        ),
-    );
-    let Some(mut marked) = resolve_preinput_stop_race(marked, &mut stop_poll, deadline)? else {
+    let marked = advance(&snapshot, CheckpointTransition::MarkPiInputIndeterminate);
+    let Some(mut marked) = resolve_stop_race(marked, &mut stop_poll, deadline)? else {
         return Ok(stop_poll.stop().cloned());
     };
     snapshot = marked.snapshot().clone();
@@ -465,7 +437,7 @@ fn execute_pi_turn(
             Some(input),
         ),
     );
-    let Some(effect) = resolve_preinput_stop_race(effect, &mut stop_poll, deadline)? else {
+    let Some(effect) = resolve_stop_race(effect, &mut stop_poll, deadline)? else {
         return Ok(stop_poll.stop().cloned());
     };
     let session_id = snapshot
@@ -576,75 +548,35 @@ fn execute_pi_turn(
     if stop.is_some() {
         return Ok(stop);
     }
-    let recorded = db(
-        handle,
-        deadline,
-        execution::advance_checkpoint(
-            pool,
-            actor,
-            fence,
-            snapshot.phase,
-            snapshot.revision,
-            CheckpointTransition::RecordPiTurn {
-                session_id: receipt.session_id().to_owned(),
-                entry_id: receipt.input_entry_id().to_owned(),
-            },
-        ),
+    let recorded = advance(
+        &snapshot,
+        CheckpointTransition::RecordPiTurn {
+            session_id: receipt.session_id().to_owned(),
+            entry_id: receipt.input_entry_id().to_owned(),
+        },
     );
-    let Some(recorded) = resolve_terminal_stop_race(recorded, &mut stop_poll, deadline)? else {
+    let Some(recorded) = resolve_stop_race(recorded, &mut stop_poll, deadline)? else {
         return Ok(stop_poll.stop().cloned());
     };
     snapshot = recorded.snapshot().clone();
-    let terminal = db(
-        handle,
-        deadline,
-        execution::advance_checkpoint(
-            pool,
-            actor,
-            fence,
-            snapshot.phase,
-            snapshot.revision,
-            CheckpointTransition::ObservePiProviderTerminal {
-                session_id: receipt.session_id().to_owned(),
-                entry_id: receipt.input_entry_id().to_owned(),
-                next_leaf_id: receipt.leaf_id().to_owned(),
-            },
-        ),
+    let terminal = advance(
+        &snapshot,
+        CheckpointTransition::ObservePiProviderTerminal {
+            session_id: receipt.session_id().to_owned(),
+            entry_id: receipt.input_entry_id().to_owned(),
+            next_leaf_id: receipt.leaf_id().to_owned(),
+        },
     );
-    let Some(_) = resolve_terminal_stop_race(terminal, &mut stop_poll, deadline)? else {
+    let Some(_) = resolve_stop_race(terminal, &mut stop_poll, deadline)? else {
         return Ok(stop_poll.stop().cloned());
     };
     Ok(None)
 }
 
-/// A 409 during a pre-input transition can mean the operator committed Stop
-/// between the previous poll and this database write. Resolve that race by
-/// reading and binding the durable Stop; never infer it from an HTTP status
-/// alone.
-fn resolve_preinput_stop_race<T>(
-    result: ExecResult<T>,
-    stop_poll: &mut PiStopPoll<'_>,
-    deadline: Instant,
-) -> ExecResult<Option<T>> {
-    match result {
-        Ok(value) => Ok(Some(value)),
-        Err(error) if is_conflict(&error) => {
-            if stop_poll.poll(deadline, true) {
-                stop_poll.take_poll_error()?;
-                if stop_poll.stop().is_some() {
-                    return Ok(None);
-                }
-            }
-            Err(error)
-        }
-        Err(error) => Err(error),
-    }
-}
-
-/// Resolve Stop that races with a normal Pi terminal checkpoint. The exact
-/// provider receipt already exists, so a proven Stop routes it through the Pi
-/// stopped finalizer and skips any further normal checkpoint writes.
-fn resolve_terminal_stop_race<T>(
+/// A 409 before input or at a terminal checkpoint can mean Stop won the
+/// race. Only a bound durable Stop can redirect the caller to the stopped
+/// finalizer, which will consume any existing terminal receipt.
+fn resolve_stop_race<T>(
     result: ExecResult<T>,
     stop_poll: &mut PiStopPoll<'_>,
     deadline: Instant,
@@ -1010,32 +942,14 @@ pub struct PiStateSnapshot {
 }
 
 impl PiStateSnapshot {
-    pub fn session_id(&self) -> &str {
-        &self.session_id
-    }
-
-    pub fn session_file(&self) -> &Path {
-        &self.session_file
-    }
-
-    pub fn session_file_persisted(&self) -> bool {
-        self.session_file_persisted
-    }
-
-    pub fn is_streaming(&self) -> Option<bool> {
-        self.is_streaming
-    }
-
-    pub fn is_compacting(&self) -> Option<bool> {
-        self.is_compacting
-    }
-
-    pub fn pending_message_count(&self) -> Option<u64> {
-        self.pending_message_count
-    }
-
-    pub fn message_count(&self) -> Option<u64> {
-        self.message_count
+    rudder_native_process_transport::receipt_fields! {
+        session_id: &str => borrow,
+        session_file: &Path => borrow,
+        session_file_persisted: bool => copy,
+        is_streaming: Option<bool> => copy,
+        is_compacting: Option<bool> => copy,
+        pending_message_count: Option<u64> => copy,
+        message_count: Option<u64> => copy,
     }
 
     fn proves_idle_queue(&self) -> bool {
@@ -1185,24 +1099,12 @@ impl PiExecution {
         })
     }
 
-    pub fn phase(&self) -> PiExecutionPhase {
-        self.phase
-    }
-
-    pub fn unknown_reason(&self) -> Option<PiUnknownReason> {
-        self.unknown_reason
-    }
-
-    pub fn state(&self) -> Option<&PiStateSnapshot> {
-        self.state.as_ref()
-    }
-
-    pub fn input_request_id(&self) -> Option<&str> {
-        self.input_request_id.as_deref()
-    }
-
-    pub fn turn_receipt(&self) -> Option<&PiTurnReceipt> {
-        self.turn_receipt.as_ref()
+    rudder_native_process_transport::receipt_fields! {
+        phase: PiExecutionPhase => copy,
+        unknown_reason: Option<PiUnknownReason> => copy,
+        state: Option<&PiStateSnapshot> => as_ref,
+        input_request_id: Option<&str> => as_deref,
+        turn_receipt: Option<&PiTurnReceipt> => as_ref,
     }
 
     fn connection_receipt(&self) -> ConnectionReceipt {

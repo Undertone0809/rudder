@@ -37,9 +37,7 @@ impl RunWorkspaceReadInput {
                     || self.issue_id.is_some()
                     || self.statuses.is_some()
                     || self.reuse_eligible))
-            || self.legacy_date_timezone.as_ref().is_some_and(|zone| {
-                zone.is_empty() || zone.len() > 256 || zone.chars().any(char::is_control)
-            })
+            || crate::transaction::invalid_timezone(self.legacy_date_timezone.as_deref())
         {
             return Err(StoreError::InvalidInput);
         }
@@ -104,16 +102,8 @@ pub async fn read_run_workspaces(
     input: &RunWorkspaceReadInput,
 ) -> Result<String, StoreError> {
     input.validate()?;
-    let mut tx = pool.begin().await?;
-    sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
-        .execute(&mut *tx)
-        .await?;
-    if let Some(zone) = &input.legacy_date_timezone {
-        sqlx::query("SELECT set_config('TimeZone',$1,true)")
-            .bind(zone)
-            .execute(&mut *tx)
-            .await?;
-    }
+    let mut tx = crate::transaction::read_snapshot(pool).await?;
+    crate::transaction::set_legacy_timezone(&mut tx, input.legacy_date_timezone.as_deref()).await?;
     let rows = sqlx::query(&read_sql())
         .bind(org_id)
         .bind(&input.workspace_id)

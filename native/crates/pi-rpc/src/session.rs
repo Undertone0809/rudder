@@ -46,21 +46,12 @@ pub struct PiSessionEntry {
 }
 
 impl PiSessionEntry {
-    pub fn id(&self) -> &str {
-        &self.id
-    }
-
-    pub fn parent_id(&self) -> Option<&str> {
-        self.parent_id.as_deref()
-    }
-    pub fn role(&self) -> Option<&str> {
-        self.role.as_deref()
-    }
-    pub fn kind(&self) -> &str {
-        &self.kind
-    }
-    pub fn text(&self) -> Option<&str> {
-        self.text.as_deref()
+    rudder_native_process_transport::receipt_fields! {
+        id: &str => borrow,
+        parent_id: Option<&str> => as_deref,
+        role: Option<&str> => as_deref,
+        kind: &str => borrow,
+        text: Option<&str> => as_deref,
     }
 
     /// A text projection cannot represent these native details completely.

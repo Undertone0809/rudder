@@ -27,12 +27,7 @@ pub(super) fn run(
     let attempt = uuid::Uuid::new_v4().to_string();
     let token = uuid::Uuid::new_v4().to_string();
     let mut host = OwnedHost::launch_external(
-        HostConnection {
-            request_id: attempt.clone(),
-            attempt_id: attempt.clone(),
-            run_id: request.run_id.clone(),
-            owner_token: token.clone(),
-        },
+        HostConnection::for_attempt(request.run_id.clone(), attempt.clone(), token.clone()),
         &request.process_host,
         None,
     )
@@ -65,12 +60,8 @@ pub(super) fn run(
                 stop = Some(Error::Timeout);
             }
             if stop.is_some() {
-                host.send(Command::Stop {
-                    protocol_version: Some(ProtocolVersion::default()),
-                    request_id: Some(attempt.clone()),
-                    grace_ms: Some(grace.as_millis() as u64),
-                })
-                .map_err(|_| Error::Cleanup)?;
+                host.request_stop(grace.as_millis() as u64)
+                    .map_err(|_| Error::Cleanup)?;
                 stop_at = Some(Instant::now());
             }
         }
@@ -112,12 +103,8 @@ pub(super) fn run(
         };
         if target.len() + bytes.len() > 4 * 1024 * 1024 {
             stop = Some(Error::Failed("Title output exceeded its bound".into()));
-            host.send(Command::Stop {
-                protocol_version: Some(ProtocolVersion::default()),
-                request_id: Some(attempt.clone()),
-                grace_ms: Some(grace.as_millis() as u64),
-            })
-            .map_err(|_| Error::Cleanup)?;
+            host.request_stop(grace.as_millis() as u64)
+                .map_err(|_| Error::Cleanup)?;
             stop_at.get_or_insert_with(Instant::now);
         } else {
             target.extend_from_slice(&bytes);

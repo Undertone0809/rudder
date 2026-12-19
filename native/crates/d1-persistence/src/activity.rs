@@ -9,6 +9,59 @@ pub(crate) struct ActivityActor {
     pub run_id: Option<String>,
 }
 
+impl ActivityActor {
+    pub(crate) fn new(actor_type: &'static str, actor_id: &str, run_id: Option<&str>) -> Self {
+        Self {
+            actor_type,
+            actor_id: actor_id.to_owned(),
+            run_id: run_id.map(str::to_owned),
+        }
+    }
+
+    pub(crate) fn user_or_agent(kind: &str, id: &str, run_id: Option<&str>) -> Self {
+        Self::new(if kind == "agent" { "agent" } else { "user" }, id, run_id)
+    }
+
+    pub(crate) fn issue_actor(kind: &str, id: &str, run_id: Option<&str>) -> Self {
+        let actor_type = match kind {
+            "user" => "user",
+            "agent" => "agent",
+            _ => "system",
+        };
+        Self::new(actor_type, id, run_id)
+    }
+
+    pub(crate) fn from_identity(
+        actor: &rudder_auth_core::ActorIdentity,
+        run: Option<&str>,
+    ) -> Self {
+        Self::user_or_agent(&actor.kind, &actor.id, run)
+    }
+
+    pub(crate) fn agent_id(&self) -> Option<&str> {
+        (self.actor_type == "agent").then_some(self.actor_id.as_str())
+    }
+
+    pub(crate) fn event<'a>(
+        &'a self,
+        org: &'a str,
+        action: &'a str,
+        entity_type: &'a str,
+        entity_id: &'a str,
+        details: Option<&'a Value>,
+    ) -> ActivityWrite<'a> {
+        ActivityWrite {
+            org,
+            audit: self,
+            action,
+            entity_type,
+            entity_id,
+            details,
+            options: ActivityOptions::default(),
+        }
+    }
+}
+
 pub(crate) async fn write_activity(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     org: &str,
@@ -18,20 +71,11 @@ pub(crate) async fn write_activity(
     entity_id: &str,
     details: Option<&Value>,
 ) -> Result<(), sqlx::Error> {
-    write_activity_options(
-        tx,
-        ActivityWrite {
-            org,
-            audit,
-            action,
-            entity_type,
-            entity_id,
-            details,
-            options: ActivityOptions::default(),
-        },
-    )
-    .await
-    .map(|_| ())
+    audit
+        .event(org, action, entity_type, entity_id, details)
+        .write(tx)
+        .await?;
+    Ok(())
 }
 
 #[derive(Default)]
@@ -58,17 +102,37 @@ pub(crate) async fn write_activity_options(
         .ok_or(sqlx::Error::RowNotFound)
 }
 
-/// Write an activity and its outbox row once for an organization-scoped
-/// idempotency key. A duplicate does not emit another outbox event, matching
-/// the existing Node `logActivity` behavior.
-pub(crate) async fn write_activity_idempotent(
-    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
-    request: ActivityWrite<'_>,
-    idempotency_key: &str,
-) -> Result<bool, sqlx::Error> {
-    Ok(write_activity_inner(tx, request, Some(idempotency_key))
-        .await?
-        .is_some())
+impl<'a> ActivityWrite<'a> {
+    pub(crate) fn with_agent(mut self, agent_id: Option<&'a str>) -> Self {
+        self.options.agent_id = agent_id;
+        self
+    }
+
+    /// Revalidate the run link against the actor and organization.
+    pub(crate) fn bind_run(mut self) -> Self {
+        self.options.bind_run = true;
+        self
+    }
+
+    pub(crate) async fn write(
+        self,
+        tx: &mut crate::transaction::Tx<'_>,
+    ) -> Result<String, sqlx::Error> {
+        write_activity_options(tx, self).await
+    }
+
+    /// Write an activity and its outbox row once for an organization-scoped
+    /// idempotency key. A duplicate does not emit another outbox event, matching
+    /// the existing Node `logActivity` behavior.
+    pub(crate) async fn write_once(
+        self,
+        tx: &mut crate::transaction::Tx<'_>,
+        idempotency_key: &str,
+    ) -> Result<bool, sqlx::Error> {
+        Ok(write_activity_inner(tx, self, Some(idempotency_key))
+            .await?
+            .is_some())
+    }
 }
 
 async fn write_activity_inner(
@@ -138,24 +202,13 @@ async fn write_activity_inner(
 
 fn normalize_run_id(value: &str) -> Option<String> {
     let value = value.trim();
-    let bytes = value.as_bytes();
-    if bytes.len() != 36
-        || [8, 13, 18, 23]
-            .into_iter()
-            .any(|index| bytes[index] != b'-')
-        || !matches!(bytes[14], b'1'..=b'5')
-        || !matches!(bytes[19].to_ascii_lowercase(), b'8' | b'9' | b'a' | b'b')
-        || !bytes
-            .iter()
-            .enumerate()
-            .all(|(index, byte)| [8, 13, 18, 23].contains(&index) || byte.is_ascii_hexdigit())
-    {
+    if !crate::is_legacy_uuid(value) {
         return None;
     }
     Uuid::parse_str(value).ok().map(|id| id.to_string())
 }
 
-fn is_jwt(value: &str) -> bool {
+pub(crate) fn is_jwt(value: &str) -> bool {
     let parts = value.split('.').collect::<Vec<_>>();
     (parts.len() == 3 || parts.len() == 4)
         && parts.iter().all(|part| {
