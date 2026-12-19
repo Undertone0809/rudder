@@ -61,8 +61,6 @@ const mockAutomationService = vi.hoisted(() => ({
   list: vi.fn(),
   get: vi.fn(),
   getDetail: vi.fn(),
-  listRuns: vi.fn(),
-  getTrigger: vi.fn(),
   runAutomation: vi.fn(),
   firePublicTrigger: vi.fn(),
 }));
@@ -107,7 +105,6 @@ describe("automation routes", () => {
   beforeEach(() => {
     vi.resetAllMocks();
     mockAutomationService.get.mockResolvedValue(automation);
-    mockAutomationService.getTrigger.mockResolvedValue(trigger);
     mockAutomationService.runAutomation.mockResolvedValue({
       id: "run-1",
       source: "manual",
@@ -194,7 +191,7 @@ describe("automation routes", () => {
     const res = await request(app).patch(`/api/automation-triggers/${trigger.id}`).send({ enabled: true });
 
     expect(res.status).toBe(503);
-    expect(mockAutomationService.getTrigger).not.toHaveBeenCalled();
+    expect(mockAutomationService.get).not.toHaveBeenCalled();
     expect(mockLogActivity).not.toHaveBeenCalled();
   });
 
@@ -230,7 +227,6 @@ describe("automation routes", () => {
       ...target, credential: { kind: "session" }, runId: undefined,
     });
     expect(mockAutomationService.get).not.toHaveBeenCalled();
-    expect(mockAutomationService.getTrigger).not.toHaveBeenCalled();
     expect(mockLogActivity).not.toHaveBeenCalled();
   });
 

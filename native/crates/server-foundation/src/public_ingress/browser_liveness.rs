@@ -28,24 +28,8 @@ pub(super) async fn handle(
     if let Some(response) = agent_run_context_mismatch_response(&request, &identity) {
         return response;
     }
-    match tokio::time::timeout(
-        Duration::from_secs(120),
-        activity_create::parsed_body(&request, payload),
-    )
-    .await
-    {
-        Ok(Ok(_)) => {}
-        Ok(Err(())) => {
-            return crate::activity_create::error(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "Internal server error",
-            );
-        }
-        Err(_) => {
-            return state
-                .foundation
-                .json_error(StatusCode::GATEWAY_TIMEOUT, "upstream_timeout");
-        }
+    if let Err(response) = activity_create::parsed_body(&state, &request, payload).await {
+        return response;
     }
     if let Some(response) = agent_core::agent_cli_context_mismatch_response(&request, &identity) {
         return response;

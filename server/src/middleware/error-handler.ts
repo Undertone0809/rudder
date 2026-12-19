@@ -168,6 +168,11 @@ export function errorHandler(
     return;
   }
 
+  if (err instanceof Error && "type" in err && err.type === "entity.too.large") {
+    res.status(413).json({ error: "Request body too large" });
+    return;
+  }
+
   if (isZodErrorLike(err)) {
     res.status(400).json({ error: "Validation error", details: err.issues });
     return;

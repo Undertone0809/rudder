@@ -70,7 +70,6 @@ import {
   automationService,
   heartbeatService,
   logActivity,
-  reconcilePersistedRuntimeServicesOnStartup,
   reconcileWorkspaceBackupArtifactStorage,
   reconcileWorkspaceRestoreReceipts,
   WORKSPACE_BACKUP_OFFLINE_INTERVAL_MS,
@@ -82,8 +81,6 @@ import {
   isFeishuLongConnectionEnabled,
 } from "./services/integrations/feishu/runtime-registry.js";
 import { feishuIntegrationRuntimeService } from "./services/integrations/feishu/runtime.js";
-import { startManagedMcpOAuthSessionGc } from "./services/mcp/oauth-session-gc.js";
-import { managedMcpOAuthService } from "./services/mcp/oauth.js";
 import { NativeMigrationApplyError, runNativeMigrationStartup } from "./services/migration-apply.js";
 import { resolveNativeChatProviderHostFields } from "./services/rust-public-ingress-config.js";
 import { printStartupBanner } from "./startup-banner.js";
@@ -920,10 +917,11 @@ async function startServerRuntime(
     browserSessionAuth,
     publicBindHost,
   );
-  if (ingress.appOptions.rustPublicIngress) {
+  const publicIngress = ingress.appOptions.rustPublicIngress;
+  if (publicIngress) {
     const previewOrigin = config.workspacePreviewOrigin ?? `http://preview.localhost:${listenPort}`;
     const devServerStatusFile = process.env.RUDDER_DEV_SERVER_STATUS_FILE?.trim();
-    ingress.appOptions.rustPublicIngress.runtimeHealth = {
+    publicIngress.runtimeHealth = {
       ...resolveRuntimeHealthIdentity({ instanceId, localEnv, runtimeOwnerKind }),
       deploymentExposure: config.deploymentExposure,
       authReady,
@@ -932,11 +930,13 @@ async function startServerRuntime(
       ...(devServerStatusFile ? { devServerStatusFile: resolve(devServerStatusFile) } : {}),
     };
   }
+  if (config.heartbeatSchedulerEnabled && publicIngress?.identityAuth) {
+    publicIngress.issueScheduleIntervalMs = Math.trunc(config.heartbeatSchedulerIntervalMs);
+  }
   const uiMode = config.uiDevMiddleware ? "vite-dev" : config.serveUi ? "static" : "none";
   const storageService = createStorageServiceFromConfig(config);
   options.onEvent?.({ stage: "app", message: "Creating Rudder app" });
   const networkWaitingRunHandlers: Array<(run: any) => Promise<boolean>> = [];
-  let settleChatTerminal: import("./services/automation-chat-terminal-bridge.js").SettleAutomationChatTerminal | undefined;
   const appHandle = await createRudderApp(db as any, {
     uiMode,
     serverPort: listenPort,
@@ -951,6 +951,7 @@ async function startServerRuntime(
     workspacePreviewOrigin: config.workspacePreviewOrigin,
     ...createRudderAppStartupOptions(config, activeDatabaseConnectionString, authReady),
     ...ingress.appOptions,
+    reconcileStartupWorkspaceServices: true,
     mcpDeploymentAllowlists: config.mcpDeploymentAllowlists,
     instanceId,
     localEnv,
@@ -959,12 +960,12 @@ async function startServerRuntime(
     resolveSession,
     localAccountExchangePolicy,
     localAccountSessionRevocation,
-    registerAutomationChatTerminal: (settle) => { settleChatTerminal = settle; },
     registerNetworkWaitingRunHandler: (handler) => {
       networkWaitingRunHandlers.push(handler);
     },
   });
-  ownRudderAppAndOutbox(supervisor, db as any, appHandle);
+  const rustOwnsLiveEvents = Boolean(ingress.appOptions.rustPublicIngress?.identityAuth);
+  ownRudderAppAndOutbox(supervisor, db as any, appHandle, rustOwnsLiveEvents);
   supervisor.own("http-server-drain", beginHttpClose);
   
   if (listenPort !== config.port) {
@@ -975,50 +976,19 @@ async function startServerRuntime(
   process.env.RUDDER_LISTEN_PORT = String(listenPort);
   process.env.RUDDER_API_URL = ingress.publicApiUrl;
   
-  const liveEventsRuntime = setupLiveEventsWebSocketServer(server, db as any, {
-    deploymentMode: config.deploymentMode,
-    authRequirement: options.localAccountAuth ? "required" : undefined,
-    resolveSessionFromHeaders,
-    sessionRevocation: localAccountSessionRevocation,
-  });
-  supervisor.own("live-events-websocket", () => liveEventsRuntime.close());
-
-  void reconcilePersistedRuntimeServicesOnStartup(db as any)
-    .then((result) => {
-      if (result.reconciled > 0) {
-        logger.warn(
-          { reconciled: result.reconciled },
-          "reconciled persisted runtime services from a previous server process",
-        );
-      }
-    })
-    .catch((err) => {
-      logger.error({ err }, "startup reconciliation of persisted runtime services failed");
+  if (!rustOwnsLiveEvents) {
+    const liveEventsRuntime = setupLiveEventsWebSocketServer(server, db as any, {
+      deploymentMode: config.deploymentMode,
+      authRequirement: options.localAccountAuth ? "required" : undefined,
+      resolveSessionFromHeaders,
+      sessionRevocation: localAccountSessionRevocation,
     });
-  
+    supervisor.own("live-events-websocket", () => liveEventsRuntime.close());
+  }
+
   const ownInterval = (name: string, handle: ReturnType<typeof setInterval>) => {
     supervisor.own(name, () => clearInterval(handle));
   };
-  const managedMcpOAuthSessionGc = startManagedMcpOAuthSessionGc(
-    managedMcpOAuthService(db as any, {
-      deploymentMode: config.deploymentMode,
-      serverPort: listenPort,
-      authPublicBaseUrl: config.authPublicBaseUrl ?? null,
-      allowlists: config.mcpDeploymentAllowlists,
-    }),
-    {
-      onError: (error) => {
-        logger.warn(
-          { errorName: error instanceof Error ? error.name : "UnknownError" },
-          "Managed MCP OAuth session cleanup failed",
-        );
-      },
-    },
-  );
-  supervisor.own(
-    "managed-mcp-oauth-session-gc",
-    () => managedMcpOAuthSessionGc.stop(),
-  );
   const feishuRuntime = feishuIntegrationRuntimeService(db as any, { storage: storageService });
   networkWaitingRunHandlers.unshift((run) => feishuRuntime.recoverNetworkWaitingRun(run));
   supervisor.own("feishu-runtime", () => feishuRuntime.stop());
@@ -1069,7 +1039,10 @@ async function startServerRuntime(
   }, config.heartbeatSchedulerIntervalMs));
 
   if (config.heartbeatSchedulerEnabled) {
-    const automations = automationService(db as any, { settleChatTerminal });
+    const automations = automationService(db as any, {
+      settleChatTerminal: appHandle.settleAutomationChatTerminal,
+      nativeIssueDispatch: publicIngress?.issueScheduleIntervalMs !== undefined,
+    });
     ownInterval("heartbeat-scheduler-interval", setInterval(() => {
       void heartbeat
         .tickTimers(new Date())

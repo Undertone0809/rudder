@@ -206,3 +206,30 @@ This prevents lockout when a user migrates from long-running local trusted usage
 - implementation plan: `doc/plans/deployment-auth-mode-consolidation.md`
 - Historical V1 baseline: `doc/archive/SPEC-implementation.md`
 - operator workflows: `doc/engineering/DEVELOPING.md` and `doc/engineering/CLI.md`
+
+### Automation dispatch ownership
+
+When the heartbeat scheduler is enabled with Rust public ingress, Foundation
+claims due `track_issue` triggers. It waits one configured heartbeat interval
+before its first pass. The launcher verifies the interval in the startup
+receipt. A mismatched Foundation fails startup before Node yields ownership.
+The run, Issue, wake request, audit and next occurrence commit together.
+Database or schedule errors leave that trigger due without blocking later
+triggers in the same pass. A rejected Issue records a failed run and advances
+the schedule.
+
+With identity and the execution worker enabled, Foundation also dispatches
+manual, API and webhook requests for `track_issue` automations. The launcher
+requires this capability even when the heartbeat scheduler is disabled.
+Each delivery checks authorization before idempotency lookup. A missing
+explicit trigger returns 404 instead of creating an unassociated run.
+A manual run leaves the next scheduled occurrence intact. The public webhook
+POST uses the trigger credential, including when an account session is required
+for other requests. The request limit remains 10 MiB by default. An explicit
+smaller Rust request limit takes precedence. A failed Issue delivery stays
+with Rust. Only a stored `chat_output` definition routes to Node, which rechecks
+ownership under the definition lock.
+
+Node handles Chat dispatch. With public ingress explicitly off, Node handles
+both output modes. An identity-only listener has no execution worker and does
+not take over dispatch. Disabling the heartbeat scheduler stops both timers.

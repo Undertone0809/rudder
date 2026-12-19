@@ -65,18 +65,9 @@ pub(super) async fn handle(
 
     // The existing proxy checked identity before forwarding to express.json().
     // Do not retain database admission during the bounded client upload.
-    let body = match tokio::time::timeout(Duration::from_secs(120), parsed_body(&request, payload))
-        .await
-    {
-        Ok(Ok(body)) => body,
-        Ok(Err(())) => {
-            return contract::error(StatusCode::INTERNAL_SERVER_ERROR, "Internal server error");
-        }
-        Err(_) => {
-            return state
-                .foundation
-                .json_error(StatusCode::GATEWAY_TIMEOUT, "upstream_timeout");
-        }
+    let body = match parsed_body(&state, &request, payload).await {
+        Ok(body) => body,
+        Err(response) => return response,
     };
     if matches!(identity, NativeIngressIdentity::None) {
         return crate::local_account_ingress::session_required();
@@ -115,9 +106,11 @@ pub(super) async fn handle(
 }
 
 pub(super) async fn parsed_body(
+    state: &IngressState,
     request: &HttpRequest,
     payload: web::Payload,
-) -> Result<Option<Box<RawValue>>, ()> {
+) -> Result<Option<Box<RawValue>>, HttpResponse> {
+    let invalid = || contract::error(StatusCode::INTERNAL_SERVER_ERROR, "Internal server error");
     let mime = request.mime_type().ok().flatten();
     let Some(mime) =
         mime.filter(|mime| mime.essence_str().eq_ignore_ascii_case("application/json"))
@@ -129,7 +122,8 @@ pub(super) async fn parsed_body(
     {
         return Ok(None);
     }
-    let charset = JsonCharset::from_header(mime.get_param("charset").map(|value| value.as_str()))?;
+    let charset = JsonCharset::from_header(mime.get_param("charset").map(|value| value.as_str()))
+        .map_err(|_| invalid())?;
     let mut encodings = request.headers().get_all(header::CONTENT_ENCODING);
     let encoding = encodings.next();
     if encodings.next().is_some()
@@ -142,21 +136,29 @@ pub(super) async fn parsed_body(
             })
         })
     {
-        return Err(());
+        return Err(invalid());
     }
     let stream = actix_web::body::BodyStream::new(actix_web::dev::Decompress::from_headers(
         payload.into_inner(),
         request.headers(),
     ));
-    let body = actix_web::body::to_bytes_limited(stream, MAX_JSON_BYTES)
-        .await
-        .map_err(|_| ())?
-        .map_err(|_| ())?;
-    let body = charset.decode(&body)?;
+    let body = tokio::time::timeout(
+        Duration::from_secs(120),
+        actix_web::body::to_bytes_limited(stream, MAX_JSON_BYTES),
+    )
+    .await
+    .map_err(|_| {
+        state
+            .foundation
+            .json_error(StatusCode::GATEWAY_TIMEOUT, "upstream_timeout")
+    })?
+    .map_err(|_| contract::error(StatusCode::PAYLOAD_TOO_LARGE, "Request body too large"))?
+    .map_err(|_| invalid())?;
+    let body = charset.decode(&body).map_err(|_| invalid())?;
     let raw: Box<RawValue> =
-        serde_json::from_str(if body.is_empty() { "{}" } else { &body }).map_err(|_| ())?;
+        serde_json::from_str(if body.is_empty() { "{}" } else { &body }).map_err(|_| invalid())?;
     if !raw.get().starts_with(['{', '[']) {
-        return Err(());
+        return Err(invalid());
     }
     Ok(Some(raw))
 }

@@ -328,7 +328,7 @@ describe("chatAgentRunService", () => {
     });
   });
 
-  it("stores automation run target metadata on chat-backed agent runs", async () => {
+  it("keeps the Automation target and interrupts only the cancelled Chat run across ownership changes", async () => {
     const orgId = randomUUID();
     const agentId = randomUUID();
     const conversationId = randomUUID();
@@ -359,7 +359,7 @@ describe("chatAgentRunService", () => {
       planMode: false,
     });
 
-    const run = await svc.createRun({
+    const start = () => svc.createRun({
       conversation: {
         id: conversationId,
         orgId,
@@ -378,6 +378,7 @@ describe("chatAgentRunService", () => {
       },
     });
 
+    const run = await start();
     expect(run.contextSnapshot).toMatchObject({
       scene: "chat",
       targetType: "automation_run",
@@ -387,6 +388,46 @@ describe("chatAgentRunService", () => {
       messageId: userMessageId,
       userMessageId,
     });
+
+    const heartbeat = heartbeatService(db);
+    const initial = svc.bindExecution(run.id);
+    await initial.beforeAttempt();
+    await expect(heartbeat.cancelRun(run.id)).resolves.toMatchObject({ status: "cancelled" });
+    expect(initial.signal.aborted).toBe(true);
+
+    const next = await start();
+    const previousOwner = svc.bindExecution(next.id);
+    await svc.finalizeRun(run.id, {
+      status: "succeeded", expectedOwnerToken: initial.ownerToken,
+      resultJson: { outcome: "completed", body: "must not be persisted" },
+    });
+    await heartbeat.cancelRun(run.id);
+    expect(previousOwner.signal.aborted).toBe(false);
+    const [cancelled] = await db.select().from(heartbeatRuns).where(eq(heartbeatRuns.id, run.id));
+    expect(cancelled).toMatchObject({ status: "cancelled", resultJson: null, resultSummaryJson: null });
+
+    await db.update(heartbeatRuns).set({ executionLeaseExpiresAt: new Date(0) })
+      .where(eq(heartbeatRuns.id, next.id));
+    await expect(previousOwner.beforeAttempt()).rejects.toThrow("lease");
+    const token = randomUUID();
+    await db.update(heartbeatRuns).set({
+      executionOwnerToken: token, executionLeaseExpiresAt: new Date(Date.now() + 60_000),
+    }).where(eq(heartbeatRuns.id, next.id));
+    await svc.adoptRecoveredRun(next.id, token);
+    const owner = svc.bindExecution(next.id);
+    await expect(previousOwner.beforeAttempt()).rejects.toThrow("lease");
+    await expect(svc.finalizeRun(next.id, {
+      status: "succeeded", expectedOwnerToken: previousOwner.ownerToken,
+      resultJson: { outcome: "completed", body: "stale" },
+    })).resolves.toBeNull();
+    await owner.beforeAttempt();
+
+    // A different server can cancel without signalling this process.
+    await db.update(heartbeatRuns).set({ status: "cancelled", executionOwnerToken: null })
+      .where(eq(heartbeatRuns.id, next.id));
+    await expect(owner.beforeAttempt()).rejects.toMatchObject({ name: "AbortError" });
+    expect(owner.signal.aborted).toBe(true);
+    svc.releaseOwnedRun(next.id, token);
   });
 
   it("routes a persisted budget stop to the legacy Chat owner without terminalizing its run", async () => {

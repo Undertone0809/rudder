@@ -1386,7 +1386,8 @@ export function createAssistantTextAccumulator() {
         fullText = fragment;
         return delta;
       }
-      if (fullText.endsWith(fragment) || fullText.includes(fragment)) {
+      // A fragment repeated earlier can be a new entry, e.g. the common prefix of the two result lines.
+      if (fullText.endsWith(fragment)) {
         return "";
       }
       fullText += fragment;
@@ -1396,56 +1397,83 @@ export function createAssistantTextAccumulator() {
 }
 
 export function createSentinelStream(resultSentinel: string) {
-  let visibleText = "";
-  let resultPayloadText = "";
+  let progress = "";
+  let answer = "";
+  let phase: "progress" | "answer" | "done" = "progress";
+  let lineStart = true;
+  let pending = "";
   let carry = "";
-  let seenSentinel = false;
+  let carryBoundary = 0;
+
+  // OpenCode trims each event. Its standalone markers are still boundaries,
+  // while token deltas and ordinary text keep their original whitespace.
+  function append(text: string, entryStart = false) {
+    if (entryStart && !pending) lineStart = true;
+    if (entryStart && isMarker(pending.trim())) pending += "\n";
+    const chunk = pending + text;
+    pending = "";
+    let delta = "";
+    for (let start = 0; start < chunk.length && phase !== "done";) {
+      const newline = chunk.indexOf("\n", start);
+      const end = newline < 0 ? chunk.length : newline + 1;
+      const part = chunk.slice(start, end);
+      start = end;
+      if (lineStart) {
+        const line = part.trim();
+        if (newline < 0 && (CHAT_RESULT_TEXT_BLOCK_BEGIN.startsWith(line) || CHAT_RESULT_TEXT_BLOCK_END.startsWith(line))) {
+          pending = part;
+          break;
+        }
+        if (isMarker(line)) {
+          phase = line === CHAT_RESULT_TEXT_BLOCK_BEGIN ? "answer" : "done";
+          continue;
+        }
+      }
+      lineStart = newline >= 0;
+      if (phase === "progress") delta += part;
+      else answer += part;
+    }
+    progress += delta;
+    return delta;
+  }
+
+  function isMarker(line: string) {
+    return line === CHAT_RESULT_TEXT_BLOCK_BEGIN || line === CHAT_RESULT_TEXT_BLOCK_END;
+  }
+
+  // The peer may have committed cancellation before this provider finishes.
+  // Never flush a partial private sentinel to the terminal delta or reply.
+  const visibleTail = () => carry === "_" || carry === "__" ? carry : "";
 
   return {
     get visibleText() {
-      return visibleText;
+      return progress || answer;
     },
-    get resultPayloadText() {
-      return resultPayloadText;
+    get stoppedText() {
+      const tail = pending.trim().startsWith("RUDDER_RESULT") ? "" : pending + visibleTail();
+      return phase === "progress" ? (progress + tail).trim() : progress.trim() || (answer + tail).trim();
     },
-    get seenSentinel() {
-      return seenSentinel;
-    },
-    push(text: string) {
-      if (!text) return "";
-      if (seenSentinel) {
-        resultPayloadText += text;
-        return "";
-      }
-
-      const combined = `${carry}${text}`;
-      const sentinelIndex = combined.indexOf(resultSentinel);
-      if (sentinelIndex >= 0) {
-        const visibleDelta = combined.slice(0, sentinelIndex);
-        seenSentinel = true;
-        visibleText += visibleDelta;
-        resultPayloadText += combined.slice(sentinelIndex + resultSentinel.length);
-        carry = "";
-        return visibleDelta;
-      }
-
-      const holdLength = longestSentinelPrefixSuffix(combined, resultSentinel);
-      const visibleDelta = combined.slice(0, combined.length - holdLength);
-      carry = combined.slice(combined.length - holdLength);
-      visibleText += visibleDelta;
-      return visibleDelta;
+    push(text: string, entryStart = false) {
+      if (!text || phase === "done") return "";
+      // If a possible sentinel spans events, remember which underscores
+      // belong to the preceding entry until the prefix resolves.
+      if (entryStart && visibleTail()) carryBoundary = carry.length;
+      const combined = carry + text;
+      const index = combined.indexOf(resultSentinel);
+      const end = index >= 0 ? index : combined.length - longestSentinelPrefixSuffix(combined, resultSentinel);
+      carry = index >= 0 ? "" : combined.slice(end);
+      if (!end && index < 0) return "";
+      const split = Math.min(carryBoundary, end);
+      carryBoundary = 0;
+      const prior = split ? append(combined.slice(0, split)) : "";
+      const delta = append(combined.slice(split, end), entryStart || split > 0);
+      if (index >= 0) phase = "done";
+      return prior + delta;
     },
     finish() {
-      if (seenSentinel) {
-        if (carry) resultPayloadText += carry;
-        carry = "";
-        return "";
-      }
-
-      const visibleDelta = carry;
+      const tail = visibleTail();
       carry = "";
-      visibleText += visibleDelta;
-      return visibleDelta;
+      return append(tail);
     },
   };
 }
@@ -1559,14 +1587,6 @@ export function userVisiblePartialBodyFromError(error: unknown) {
     : error.userMessage ?? CHAT_ASSISTANT_RECOVERABLE_FAILURE_MESSAGE;
 }
 
-export async function maybeEmitAssistantState(
-  callback: StreamChatAssistantReplyInput["onAssistantState"],
-  state: "streaming" | "tool_busy" | "finalizing" | "stopped",
-) {
-  if (!callback) return;
-  await callback(state);
-}
-
 export async function maybeEmitAssistantDelta(
   callback: StreamChatAssistantReplyInput["onAssistantDelta"],
   delta: string,
@@ -1575,28 +1595,6 @@ export async function maybeEmitAssistantDelta(
   await callback(delta);
 }
 
-export async function maybeEmitTranscriptEntry(
-  callback: StreamChatAssistantReplyInput["onTranscriptEntry"],
-  entry: TranscriptEntry,
-) {
-  if (!callback) return;
-  await callback(entry);
-}
-
-export async function maybeEmitObservedTranscriptEntry(
-  callback: StreamChatAssistantReplyInput["onObservedTranscriptEntry"],
-  entry: TranscriptEntry,
-) {
-  if (!callback) return;
-  await callback(entry);
-}
-
 export function shouldSuppressChatTranscriptEntry(entry: TranscriptEntry, resultSentinel: string) {
-  if (entry.kind === "result") {
-    return true;
-  }
-  if (entry.kind === "stdout" && entry.text.includes(resultSentinel)) {
-    return true;
-  }
-  return false;
+  return entry.kind === "result" || (entry.kind === "stdout" && entry.text.includes(resultSentinel));
 }

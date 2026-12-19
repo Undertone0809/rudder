@@ -1,4 +1,5 @@
 import type { ChatAttachment, ChatContextLink, ChatConversation, ChatMessage } from "@rudderhq/shared";
+import { parseOpenCodeStdoutLine } from "@rudderhq/agent-runtime-opencode-local/ui";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -18,6 +19,7 @@ const mockAdapter = vi.hoisted(() => ({
       subtype?: unknown;
       is_error?: unknown;
     };
+    if (parsed.type === "text") return parseOpenCodeStdoutLine(line, ts);
     const item = parsed.item ?? {};
     if (parsed.type === "item.completed" && item.type === "agent_message" && typeof item.text === "string") {
       const phase = item.phase === "commentary" || item.phase === "final_answer"
@@ -101,6 +103,8 @@ const mockRunContextService = vi.hoisted(() => ({
 
 const mockChatAgentRuns = vi.hoisted(() => ({
   createRun: vi.fn(),
+  adoptRecoveredRun: vi.fn(),
+  bindExecution: vi.fn(),
   appendAdapterInvoke: vi.fn(),
   appendTranscriptEntry: vi.fn(),
   finalizeRun: vi.fn(),
@@ -451,7 +455,11 @@ describe("chatAssistantService operator profile prompt injection", () => {
     });
     mockChatAgentRuns.appendAdapterInvoke.mockResolvedValue(undefined);
     mockChatAgentRuns.appendTranscriptEntry.mockResolvedValue(undefined);
-    mockChatAgentRuns.finalizeRun.mockResolvedValue(undefined);
+    mockChatAgentRuns.bindExecution.mockImplementation((_, signal) => ({
+      signal: signal ?? new AbortController().signal,
+      beforeAttempt: vi.fn(),
+    }));
+    mockChatAgentRuns.finalizeRun.mockImplementation(async (_, input) => ({ status: input.status }));
     mockAdapter.execute.mockImplementation(async (ctx) => ({
       summary: assistantSummary(ctx, "Clarify the goal first."),
       resultJson: null,
@@ -2188,11 +2196,11 @@ describe("chatAssistantService operator profile prompt injection", () => {
         status: "running",
       };
     });
-    mockChatAgentRuns.finalizeRun.mockImplementation(async (runId) => {
+    mockChatAgentRuns.finalizeRun.mockImplementation(async (runId, input) => {
       if (activeRunId === runId) {
         activeRunId = null;
       }
-      return undefined;
+      return { status: input.status };
     });
 
     await expect(svc.generateChatAssistantReply({
@@ -3347,6 +3355,49 @@ describe("chatAssistantService operator profile prompt injection", () => {
     );
   });
 
+  it("does not start a new Agent Run when recovery no longer owns the requested run", async () => {
+    mockChatAgentRuns.adoptRecoveredRun.mockResolvedValueOnce(null);
+    await expect(chatAssistantService({} as any).streamChatAssistantReply({
+      conversation: makeConversation(), messages: makeMessages(), contextLinks: [],
+      resumeRunId: "cancelled-run", resumeRunOwnerToken: "previous-owner",
+    })).rejects.toThrow("could not be reattached");
+    expect(mockChatAgentRuns.createRun).not.toHaveBeenCalled();
+    expect(mockAdapter.execute).not.toHaveBeenCalled();
+  });
+
+  it("checks the durable cancellation before asking a second provider to repair partial output", async () => {
+    const controller = new AbortController();
+    let cancelled = false;
+    mockChatAgentRuns.bindExecution.mockReturnValueOnce({
+      signal: controller.signal,
+      beforeAttempt: async () => {
+        if (cancelled) controller.abort();
+        controller.signal.throwIfAborted();
+      },
+    });
+    mockAdapter.execute.mockImplementationOnce(async () => {
+      cancelled = true;
+      return { summary: "RUDDER_RESULT_BEGIN\npartial", exitCode: 0, timedOut: false };
+    });
+    const result = await chatAssistantService({} as any).streamChatAssistantReply({
+      conversation: makeConversation(), messages: makeMessages(), contextLinks: [],
+    });
+    expect(mockAdapter.execute).toHaveBeenCalledTimes(1);
+    expect(result.outcome).toBe("stopped");
+  });
+
+  it("honors cancellation that won while the final reply was being committed", async () => {
+    mockAdapter.execute.mockImplementationOnce(async (ctx) => ({
+      summary: assistantSummary(ctx, "late completed reply"), exitCode: 0, timedOut: false,
+    }));
+    mockChatAgentRuns.finalizeRun.mockResolvedValueOnce({ status: "cancelled" });
+    const result = await chatAssistantService({} as any).streamChatAssistantReply({
+      conversation: makeConversation(), messages: makeMessages(), contextLinks: [],
+    });
+    expect(result.outcome).toBe("stopped");
+    expect(mockChatAgentRuns.finalizeRun).toHaveBeenCalledTimes(1);
+  });
+
   it("repairs a completed chat reply internally when the adapter exits successfully without the result sentinel", async () => {
     const browserSkill = { key: "bundled:rudder/browser", runtimeName: "browser", source: "/tmp/browser" };
     mockRunContextService.prepareRuntimeConfig.mockResolvedValueOnce({
@@ -3955,6 +4006,75 @@ describe("chatAssistantService operator profile prompt injection", () => {
       expect.objectContaining({ kind: "assistant", text: "Partial streamed reply" }),
     ]);
     expect(mockChatAgentRuns.appendTranscriptEntry).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    ["Working\nRUDDER_RESULT_", "Working"],
+    ["Working\nRUDDER_RESULT_BE", "Working"],
+    ["Use __init__", "Use __init__"],
+    ["file_", "file_"],
+    ["Visible\n__RUDDER_RES", "Visible"],
+    ["RUDDER_RESULT_BEGIN\nAnswer\nRUDDER_RESULT_", "Answer"],
+    ["RUDDER_RESULT_BEGIN", ""],
+    ["RUDDER_RESULT_BEGIN\nPartial reply", "Partial reply"],
+    ["RUDDER_RESULT_BEGIN\r\nFinal reply\r\nRUDDER_RESULT_END", "Final reply"],
+    ["RUDDER_RESULT_BEGIN\nSome text\nRUDDER_RESULT_E", "Some text"],
+    ["Checking files\nRUDDER_RESULT_BEGIN\nFinal\nRUDDER_RESULT_END", "Checking files"],
+    ["The token RUDDER_RESULT_BEGIN is literal here", "The token RUDDER_RESULT_BEGIN is literal here"],
+  ])("keeps visible text without protocol framing when stopped after %j", async (text, expected) => {
+    const controller = new AbortController();
+    mockAdapter.execute.mockImplementationOnce(async (ctx) => {
+      await ctx.onLog("stdout", JSON.stringify({
+        type: "item.completed", item: { type: "agent_message", text },
+      }) + "\n");
+      controller.abort();
+      return { exitCode: null, signal: "SIGTERM", timedOut: false };
+    });
+    const result = await chatAssistantService({} as any).streamChatAssistantReply({
+      conversation: makeConversation(), messages: makeMessages(), contextLinks: [],
+      abortSignal: controller.signal,
+    });
+    expect(result).toMatchObject({ outcome: "stopped", partialBody: expected });
+    expect(mockChatAgentRuns.finalizeRun).toHaveBeenCalledWith("chat-run-1", expect.objectContaining({
+      resultJson: { outcome: "stopped", partialBody: expected },
+    }));
+  });
+
+  it.each([
+    [["Visible\n__RUDDER_RES"], "Visible", "Visible\n"],
+    [["Working\nRUDD", "ER_RESULT_BEGIN\nUnfinished"], "Working", "Working\n"],
+    [["RUDDER_RESULT_B", "EGIN\nPartial"], "Partial", ""],
+    [["RUDDER_RESULT_B", "OOK is literal"], "RUDDER_RESULT_BOOK is literal", "RUDDER_RESULT_BOOK is literal"],
+    [["Working\n", "RUDDER_RESULT_BEGIN\nAnswer\nRUDDER_RESULT_END"], "Working", "Working", "opencode"],
+    [["Working\n", "RUDDER_RES", "ULT_BEGIN\nAnswer"], "Working", "Working", "opencode"],
+    [["Working file_", "RUDDER_RESULT_BEGIN\nAnswer\nRUDDER_RESULT_END"], "Working file_", "Working file_", "opencode"],
+    [["Use __init__", "RUDDER_RES", "ULT_BEGIN\nAnswer"], "Use __init__", "Use __init__", "opencode"],
+    [["Before", "__", "PRIVATE_RESULT"], "Before", "Before", "opencode"],
+    [["RUDDER_RESULT_BEGIN", "Result: __init__", "RUDDER_RESULT_END"], "Result: __init__", "", "opencode"],
+    [["RUDDER_RESULT_BEGIN", "file_", "RUDDER_RES", "ULT_END"], "file_", "", "opencode"],
+    [["RUDDER_RESULT_BEGIN\n", "Answer\n", "RUDDER_RESULT_END"], "Answer", "", "opencode"],
+  ] as const)("keeps protocol fragments out of a late cross-process stop after %j", async (chunks, body, progress, adapter) => {
+    const transcript: string[] = [];
+    const deltas: string[] = [];
+    mockChatAgentRuns.finalizeRun.mockResolvedValueOnce({ status: "cancelled" });
+    mockAdapter.execute.mockImplementationOnce(async (ctx) => {
+      for (const chunk of chunks) {
+        const text = chunk === "PRIVATE_RESULT" ? assistantSummary(ctx, "private data").slice(2) : chunk;
+        const event = adapter === "opencode"
+          ? { type: "text", part: { text } }
+          : { type: "item.completed", item: { type: "agent_message", text } };
+        await ctx.onLog("stdout", JSON.stringify(event) + "\n");
+      }
+      return { summary: assistantSummary(ctx, "late completed reply"), exitCode: 0, timedOut: false };
+    });
+    const result = await chatAssistantService({} as any).streamChatAssistantReply({
+      conversation: makeConversation(), messages: makeMessages(), contextLinks: [],
+      onAssistantDelta: (delta) => { deltas.push(delta); },
+      onTranscriptEntry: (entry) => { if (entry.kind === "assistant") transcript.push(entry.text); },
+    });
+    expect(result).toMatchObject({ outcome: "stopped", partialBody: body });
+    expect(transcript.join("")).toBe(progress);
+    expect(deltas.join("")).not.toContain("__RUDDER_RES");
   });
 
   it("does not expose reasoning as a stopped partial reply", async () => {

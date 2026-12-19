@@ -1,6 +1,8 @@
 use super::*;
 use crate::native_chat_test_fixture::support::Database;
+use flate2::{Compression, write::GzEncoder};
 use rudder_auth_core::SigningKey;
+use std::io::Write;
 use std::{
     net::TcpListener,
     sync::atomic::{AtomicU16, AtomicUsize, Ordering},
@@ -335,6 +337,63 @@ async fn public_runtime_health_owns_payload_and_preserves_private_readiness() {
             .await
             .unwrap();
         assert_eq!(response.status(), StatusCode::OK);
+    }
+
+    let utf16 = client
+        .get(&health_url)
+        .insert_header((header::CONTENT_TYPE, "application/json; charset=utf-16le"))
+        .send_body(vec![b'{', 0, b'}', 0])
+        .await
+        .unwrap();
+    assert_eq!(utf16.status(), StatusCode::OK);
+    let limit = 10 * 1024 * 1024;
+    for (size, expected) in [
+        (limit, StatusCode::OK),
+        (limit + 1, StatusCode::PAYLOAD_TOO_LARGE),
+    ] {
+        let mut gzip = GzEncoder::new(Vec::new(), Compression::fast());
+        gzip.write_all(b"{}").unwrap();
+        gzip.write_all(&vec![b' '; size - 2]).unwrap();
+        let compressed = gzip.finish().unwrap();
+        let before = readiness_probes.load(Ordering::SeqCst);
+        for method in [Method::GET, Method::HEAD] {
+            let mut response = client
+                .request(method.clone(), &health_url)
+                .insert_header((header::CONTENT_TYPE, "application/json"))
+                .insert_header((header::CONTENT_ENCODING, "gzip"))
+                .send_body(compressed.clone())
+                .await
+                .unwrap();
+            assert_eq!(response.status(), expected);
+            if method == Method::HEAD {
+                assert!(response.body().await.unwrap().is_empty());
+            } else if size > limit {
+                assert_eq!(
+                    response.json::<Value>().await.unwrap(),
+                    json!({"error":"Request body too large"})
+                );
+            }
+        }
+        let denied = client
+            .get(&health_url)
+            .insert_header((header::HOST, "outside.invalid"))
+            .insert_header((header::CONTENT_TYPE, "application/json"))
+            .insert_header((header::CONTENT_ENCODING, "gzip"))
+            .send_body(compressed)
+            .await
+            .unwrap();
+        assert_eq!(
+            denied.status(),
+            if size > limit {
+                expected
+            } else {
+                StatusCode::FORBIDDEN
+            }
+        );
+        assert_eq!(
+            readiness_probes.load(Ordering::SeqCst) - before,
+            if size > limit { 0 } else { 2 }
+        );
     }
 
     let readiness_url = format!("{base}/readyz");

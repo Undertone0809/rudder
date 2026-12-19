@@ -696,7 +696,7 @@ describe("automation routes end-to-end", { timeout: 20_000 }, () => {
       .send({ source: "manual", idempotencyKey: "same-user-action" });
     const runRes = await dispatch();
 
-    const failFirstSettlement = completion === "completed";
+    const failures = completion === "completed" ? 2 : completion === "stopped" ? 1 : 0;
     try {
       expect(runRes.status).toBe(202);
       expect(runRes.body.status).toBe("running");
@@ -706,12 +706,15 @@ describe("automation routes end-to-end", { timeout: 20_000 }, () => {
       const replay = await dispatch();
       expect(replay.status).toBe(202);
       expect(replay.body).toMatchObject({ id: runRes.body.id, status: "running" });
-      if (failFirstSettlement) {
+      const events = await db.select().from(activityLog).where(eq(activityLog.entityId, runRes.body.id));
+      expect(events.filter((event) => event.action === "automation.run_triggered"))
+        .toMatchObject([{ actorType: "user", actorId: userId }]);
+      if (failures) {
         await db.$client.unsafe(`
           CREATE SEQUENCE test_automation_settlement_attempt;
           CREATE FUNCTION test_fail_first_settlement() RETURNS trigger LANGUAGE plpgsql AS $$
           BEGIN
-            IF NEXTVAL('test_automation_settlement_attempt') = 1 THEN
+            IF NEXTVAL('test_automation_settlement_attempt') <= ${failures} THEN
               RAISE EXCEPTION 'Synthetic transient settlement failure';
             END IF;
             RETURN NEW;
@@ -738,18 +741,27 @@ describe("automation routes end-to-end", { timeout: 20_000 }, () => {
       .where(eq(automations.id, createRes.body.id));
     expect(automationRow?.chatConversationId).toBeNull();
 
+    if (failures === 2) {
+      const { hasActiveChatGeneration } = await import("../services/chat-generation-locks.js");
+      await waitFor(async () => !hasActiveChatGeneration(runRes.body.linkedChatConversationId));
+      const recovered = await dispatch();
+      expect(recovered.status).toBe(202);
+      expect(recovered.body).toMatchObject({ id: runRes.body.id, status: runStatus });
+      const events = await db.select().from(activityLog).where(eq(activityLog.entityId, runRes.body.id));
+      expect(events.filter((event) => event.action === "automation.run_triggered")).toHaveLength(1);
+    }
     const settledRun = await waitFor(async () => {
       const [run] = await db.select().from(automationRuns).where(eq(automationRuns.id, runRes.body.id));
       return run?.status === runStatus ? run : null;
     }).finally(async () => {
-      if (failFirstSettlement) {
+      if (failures) {
         const [attempts] = await db.$client.unsafe("SELECT last_value::int AS count FROM test_automation_settlement_attempt");
         await db.$client.unsafe(`
           DROP TRIGGER test_fail_first_settlement ON automation_runs;
           DROP FUNCTION test_fail_first_settlement();
           DROP SEQUENCE test_automation_settlement_attempt;
         `);
-        expect(attempts?.count).toBe(2);
+        expect(attempts?.count).toBe(failures + 1);
       }
     });
     expect(onProvider).toHaveBeenCalledOnce();

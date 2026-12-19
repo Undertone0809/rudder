@@ -14,6 +14,7 @@ export interface RudderAppHandle {
   close(): Promise<void>;
   readonly publicIngressBaseUrl?: string | null;
   waitForPublicIngressReady?(): Promise<void>;
+  settleAutomationChatTerminal?: import("./services/automation-chat-terminal-bridge.js").SettleAutomationChatTerminal;
 }
 
 type RudderAppStartupOptions = Pick<
@@ -49,10 +50,13 @@ export function ownRudderAppAndOutbox(
   supervisor: RuntimeSupervisor,
   db: Db,
   appHandle: RudderAppHandle,
+  rustOwnsLiveEvents: boolean,
 ): void {
   supervisor.own("app", () => appHandle.close());
-  const publisher = startOrganizationMutationOutboxPublisher(db);
-  supervisor.own("organization-mutation-outbox", () => publisher.close());
+  if (!rustOwnsLiveEvents) {
+    const publisher = startOrganizationMutationOutboxPublisher(db);
+    supervisor.own("organization-mutation-outbox", () => publisher.close());
+  }
 }
 
 export async function createRudderApp(
@@ -72,6 +76,7 @@ export async function createRudderApp(
 
     return {
       app: httpApp.app,
+      settleAutomationChatTerminal: httpApp.settleAutomationChatTerminal,
       get publicIngressBaseUrl() { return httpApp.publicIngressBaseUrl; },
       waitForPublicIngressReady: httpApp.waitForPublicIngressReady,
       close: () => supervisor.dispose(),

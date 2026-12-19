@@ -237,8 +237,8 @@ describe.each(["off", "required"] as const)("Project reads through real public H
 
   async function databaseSnapshot() {
     // Authentication intentionally touches API-key lastUsedAt. Domain rows,
-    // ownership/fence state, receipts, audit, outbox and runtime provisioning
-    // must all remain byte-for-byte unchanged by Project reads.
+    // ownership/fence state, receipts, audit and runtime provisioning must
+    // remain unchanged. The outbox worker can update delivery metadata.
     const tables = [
       "projects", "project_goals", "project_workspaces", "workspace_runtime_services",
       "execution_workspaces", "organization_resources", "project_resource_attachments",
@@ -247,10 +247,13 @@ describe.each(["off", "required"] as const)("Project reads through real public H
     ];
     const snapshots: Record<string, unknown> = {};
     for (const table of tables) {
+      const row = table === "organization_mutation_outbox"
+        ? "to_jsonb(snapshot) - ARRAY['state', 'attempts', 'next_attempt_at', 'published_at', 'last_error']"
+        : "to_jsonb(snapshot)";
       const rows = await db!.execute(sql.raw(
         // Preserve PostgreSQL numeric text so a read-side rewrite cannot hide
         // behind JavaScript's own overflow/precision normalization.
-        `SELECT coalesce(jsonb_agg(to_jsonb(snapshot) ORDER BY to_jsonb(snapshot)::text), '[]'::jsonb)::text AS value FROM "${table}" AS snapshot`,
+        `SELECT coalesce(jsonb_agg(${row} ORDER BY (${row})::text), '[]'::jsonb)::text AS value FROM "${table}" AS snapshot`,
       ));
       snapshots[table] = rows[0]?.value;
     }

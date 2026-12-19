@@ -109,7 +109,7 @@ pub(super) async fn get(
     } else {
         false
     };
-    if let Some(response) = public_json_body_rejection(&request, payload).await {
+    if let Err(response) = activity_create::parsed_body(&state, &request, payload).await {
         return response;
     }
     if anonymous && health_path(request.path()) != "/api/health" {

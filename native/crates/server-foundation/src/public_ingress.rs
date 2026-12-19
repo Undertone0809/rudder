@@ -7,6 +7,7 @@ use crate::native_session_auth::{
     NativeIngressIdentity, NativeSessionIdentity, NativeSessionResolution, issue_assertion,
 };
 use crate::native_session_revocation::SessionRevocationUpgradeError;
+use crate::organization_mutation_outbox::OutboxWorker;
 use crate::private_host_gate::NativePrivateHostGate;
 use crate::public_ingress_config::{NativeSessionAuthKind, NativeWebSocketCookieFallback};
 use crate::public_ingress_proxy::{PRIVATE_LLM_REFLECTION_AUTH_ADAPTER_PATH, PublicIngressProxy};
@@ -19,8 +20,10 @@ use uuid::Uuid;
 
 mod activity_create;
 mod agent_core;
+mod agent_execution;
 mod agent_runs;
 mod approval_reads;
+mod approval_writes;
 mod asset_svg;
 mod assets;
 mod automation_reads;
@@ -30,12 +33,15 @@ mod browser_session;
 mod calendar_writes;
 mod cli_auth;
 mod cost_reads;
+mod desktop;
 mod email_auth;
 mod existing_reads;
 mod goal_singular_reads;
 mod goal_writes;
 mod issue_core;
 mod label_writes;
+mod live_events;
+mod managed_mcp;
 mod messenger_reads;
 mod messenger_writes;
 mod native_chat;
@@ -84,27 +90,6 @@ pub(crate) fn private_host_rejection(
         .and_then(|gate: &NativePrivateHostGate| gate.rejection(request))
 }
 
-fn has_public_json_media_type(request: &HttpRequest) -> bool {
-    request
-        .headers()
-        .get(header::CONTENT_TYPE)
-        .and_then(|value| value.to_str().ok())
-        .is_some_and(|value| {
-            value
-                .split(';')
-                .next()
-                .unwrap_or_default()
-                .trim()
-                .eq_ignore_ascii_case("application/json")
-        })
-}
-
-fn public_body_parse_error() -> HttpResponse {
-    HttpResponse::InternalServerError().json(serde_json::json!({
-        "error": "Internal server error"
-    }))
-}
-
 /// `express.json()` runs before Node's private-host middleware. Actix's direct
 /// handlers accept raw bytes, so retain parser-error precedence for native
 /// handlers that otherwise would reject bodies or authorize first.
@@ -112,45 +97,20 @@ pub(crate) fn malformed_public_json_response(
     request: &HttpRequest,
     body: &[u8],
 ) -> Option<HttpResponse> {
-    if !has_public_json_media_type(request) || body.is_empty() {
+    let content_type = request
+        .headers()
+        .get(header::CONTENT_TYPE)
+        .and_then(|value| value.to_str().ok())
+        .unwrap_or_default();
+    let media_type = content_type.split(';').next().unwrap_or_default().trim();
+    if !media_type.eq_ignore_ascii_case("application/json") || body.is_empty() {
         return None;
     }
     match serde_json::from_slice::<serde_json::Value>(body) {
         Ok(value) if value.is_object() || value.is_array() => None,
-        _ => Some(public_body_parse_error()),
-    }
-}
-
-/// Reject malformed JSON for direct handlers which do not use request data.
-/// Apply the same limit and wire encodings used by the private-host guard.
-async fn public_json_body_rejection(
-    request: &HttpRequest,
-    payload: web::Payload,
-) -> Option<HttpResponse> {
-    if !has_public_json_media_type(request) {
-        return None;
-    }
-    let mut encodings = request.headers().get_all(header::CONTENT_ENCODING);
-    let first = encodings.next();
-    if encodings.next().is_some()
-        || first.is_some_and(|value| {
-            !value.to_str().is_ok_and(|value| {
-                matches!(
-                    value.trim().to_ascii_lowercase().as_str(),
-                    "" | "identity" | "gzip" | "deflate" | "br"
-                )
-            })
-        })
-    {
-        return Some(public_body_parse_error());
-    }
-    let stream = actix_web::body::BodyStream::new(actix_web::dev::Decompress::from_headers(
-        payload.into_inner(),
-        request.headers(),
-    ));
-    match actix_web::body::to_bytes_limited(stream, 10 * 1024 * 1024).await {
-        Ok(Ok(body)) => malformed_public_json_response(request, &body),
-        _ => Some(public_body_parse_error()),
+        _ => Some(HttpResponse::InternalServerError().json(serde_json::json!({
+            "error": "Internal server error"
+        }))),
     }
 }
 
@@ -166,8 +126,9 @@ async fn enforce_private_host_gate(
     if !matches!(request.path(), "/healthz" | "/readyz")
         && let Some(rejection) = private_host_rejection(&state, request.request())
     {
-        let response = public_json_body_rejection(request.request(), payload)
+        let response = activity_create::parsed_body(&state, request.request(), payload)
             .await
+            .err()
             .unwrap_or(rejection);
         return Ok(request.into_response(response).map_into_right_body());
     }
@@ -180,6 +141,9 @@ pub struct PublicIngressRuntime {
     handle: actix_web::dev::ServerHandle,
     bound_addr: SocketAddr,
     goal_run_worker: Option<crate::goal_run_worker::GoalRunWorker>,
+    agent_run_worker: Option<crate::agent_run_worker::AgentRunWorker>,
+    organization_mutation_outbox: Option<OutboxWorker>,
+    issue_scheduler: Option<(u32, tokio::task::JoinSet<()>)>,
     session_auth_kind: Option<NativeSessionAuthKind>,
     native_identity_enabled: bool,
     local_implicit_enabled: bool,
@@ -191,9 +155,21 @@ pub struct PublicIngressRuntime {
 
 impl PublicIngressRuntime {
     pub(crate) fn bind(
-        config: PublicIngressConfig,
+        mut config: PublicIngressConfig,
         foundation: Arc<AppState>,
     ) -> Result<Self, ServerError> {
+        let agent_run_host = if config.identity_auth.is_some() {
+            match config.agent_run_host.clone() {
+                Some(host) => Some(host),
+                None => crate::native_chat_startup::agent_execution_host(
+                    &mut config,
+                    foundation.desktop_brokers.clone(),
+                )?,
+            }
+        } else {
+            None
+        };
+        config.agent_run_host = agent_run_host.clone();
         {
             let mut reader_runtime = foundation
                 .native_chat_public_runtime
@@ -299,11 +275,13 @@ impl PublicIngressRuntime {
         let workers = foundation.config.workers;
         let shutdown_grace = foundation.config.shutdown_grace.as_secs();
         let native_identity_enabled = config.identity_auth.is_some();
+        let issue_schedule_interval_ms = config.issue_schedule_interval_ms;
         let session_auth_kind = config.session_auth.as_ref().map(|settings| settings.kind);
         let local_account_lifecycle_enabled = config.local_account_auth.is_some();
         let runtime_health_enabled = config.runtime_health.is_some();
         let goal_run_runtime = config.native_chat_runtime.clone();
         let goal_run_identity = config.identity_auth.clone();
+        let config_identity = config.identity_auth.clone();
         let local_implicit_enabled = config
             .identity_auth
             .as_ref()
@@ -406,6 +384,32 @@ impl PublicIngressRuntime {
                 )
                 .route(
                     "/api/orgs/{org_id}/approvals",
+                    web::post().to(approval_writes::dispatch_alias),
+                )
+                .route(
+                    "/api/approvals/{approval_id}/approve",
+                    web::post().to(approval_writes::dispatch_alias),
+                )
+                .route(
+                    "/api/approvals/{approval_id}/reject",
+                    web::post().to(approval_writes::dispatch_alias),
+                )
+                .route(
+                    "/api/approvals/{approval_id}/request-revision",
+                    web::post().to(approval_writes::dispatch_alias),
+                )
+                .route(
+                    "/api/approvals/{approval_id}/resubmit",
+                    web::post().to(approval_writes::dispatch_alias),
+                )
+                .route(
+                    "/api/approvals/{approval_id}/comments",
+                    web::route()
+                        .guard(guard::Any(guard::Get()).or(guard::Head()).or(guard::Post()))
+                        .to(approval_writes::dispatch_alias),
+                )
+                .route(
+                    "/api/orgs/{org_id}/approvals",
                     web::route()
                         .guard(guard::Any(guard::Get()).or(guard::Head()))
                         .to(approval_reads::dispatch_alias),
@@ -490,11 +494,63 @@ impl PublicIngressRuntime {
             }
             _ => None,
         };
+        let agent_run_worker = match (&foundation.database, agent_run_host, config_identity) {
+            (DatabaseState::Configured(pool), Some(host), Some(identity)) => {
+                Some(crate::agent_run_worker::AgentRunWorker::start(
+                    pool.clone(),
+                    host,
+                    identity.agent_jwt,
+                    foundation.live_event_publisher.clone(),
+                ))
+            }
+            _ => None,
+        };
+        let issue_scheduler = match (&foundation.database, issue_schedule_interval_ms) {
+            (DatabaseState::Configured(pool), Some(ms)) if agent_run_worker.is_some() => {
+                let mut tasks = tokio::task::JoinSet::new();
+                let pool = pool.clone();
+                let mut shutdown = foundation.live_event_publisher.shutdown_receiver();
+                tasks.spawn(async move {
+                    let period = Duration::from_millis(u64::from(ms));
+                    // Preserve the launcher's delayed first tick and never overlap catch-up passes.
+                    let mut ticks =
+                        tokio::time::interval_at(tokio::time::Instant::now() + period, period);
+                    ticks.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+                    loop {
+                        let claim = async {
+                            ticks.tick().await;
+                            let now = (time::OffsetDateTime::now_utc().unix_timestamp_nanos() / 1_000_000) as i64;
+                            rudder_d1_persistence::automation_management::tick_scheduled_issues(&pool, now).await
+                        };
+                        tokio::select! {
+                            biased;
+                            _ = shutdown.wait_for(|closed| *closed) => break,
+                            result = claim => {
+                                if let Err(error) = result {
+                                    tracing::warn!(%error, "one or more scheduled Issue triggers failed");
+                                }
+                            }
+                        }
+                    }
+                });
+                Some((ms, tasks))
+            }
+            _ => None,
+        };
+        let organization_mutation_outbox = match &foundation.database {
+            DatabaseState::Configured(pool) if native_identity_enabled => Some(
+                OutboxWorker::start(pool.clone(), foundation.live_event_publisher.clone()),
+            ),
+            _ => None,
+        };
         Ok(Self {
             handle: server.handle(),
             server,
             bound_addr,
             goal_run_worker,
+            agent_run_worker,
+            issue_scheduler,
+            organization_mutation_outbox,
             session_auth_kind,
             native_identity_enabled,
             local_account_lifecycle_enabled,
@@ -533,6 +589,15 @@ impl PublicIngressRuntime {
                 ],
             });
         }
+        if self.agent_run_worker.is_some() {
+            receipt["automationIssueDispatch"] = serde_json::json!(true);
+        }
+        if let Some((ms, _)) = &self.issue_scheduler {
+            receipt["issueScheduleIntervalMs"] = serde_json::json!(ms);
+        }
+        if self.organization_mutation_outbox.is_some() {
+            receipt["organizationMutationOutbox"] = serde_json::json!(true);
+        }
         receipt
     }
     pub fn control(&self) -> actix_web::dev::ServerHandle {
@@ -542,9 +607,21 @@ impl PublicIngressRuntime {
         let Self {
             server,
             mut goal_run_worker,
+            mut agent_run_worker,
+            issue_scheduler,
+            mut organization_mutation_outbox,
             ..
         } = self;
         let result = server.await;
+        if let Some((_, mut tasks)) = issue_scheduler {
+            tasks.shutdown().await;
+        }
+        if let Some(worker) = organization_mutation_outbox.as_mut() {
+            worker.shutdown().await;
+        }
+        if let Some(worker) = agent_run_worker.as_mut() {
+            worker.shutdown().await;
+        }
         if let Some(worker) = goal_run_worker.as_mut() {
             worker.shutdown().await;
         }
@@ -600,6 +677,14 @@ fn public_ingress_startup_receipt(
             "/api/auth/sign-out",
         ]);
     }
+    let mut auth_migration_debt = if better_auth_email_auth_enabled {
+        vec!["remaining_auth_wildcard_routes"]
+    } else {
+        vec!["auth_lifecycle_routes"]
+    };
+    if !native_identity_enabled {
+        auth_migration_debt.push("websocket_session_resolution");
+    }
     let mut native_authentication = serde_json::json!({
         "authority": if native_identity_enabled { "native-managed-http-identity-resolver" } else { "native-pcp-bearer-resolver" },
         "recognizedBearerPrefix": if native_identity_enabled { serde_json::Value::Null } else { serde_json::json!("pcp_") },
@@ -610,7 +695,7 @@ fn public_ingress_startup_receipt(
         "localImplicitConstraint": if native_identity_enabled && local_implicit_enabled { "numeric_loopback_listener_and_actual_peer" } else { "disabled" },
         "identityAssertionTransport": if native_identity_enabled { "one_time_method_target_bound_loopback_hmac" } else { "disabled" },
         "nodeRechecksCurrentOrganizationRolesAndMemberships": true,
-        "unmigrated": if better_auth_email_auth_enabled { vec!["remaining_auth_wildcard_routes", "websocket_session_resolution"] } else { vec!["auth_lifecycle_routes", "websocket_session_resolution"] },
+        "unmigrated": auth_migration_debt,
     });
     if let Some(kind) = session_auth_kind {
         native_authentication["sessionCookieAuthority"] = serde_json::json!({
@@ -622,12 +707,13 @@ fn public_ingress_startup_receipt(
             "scope": "public_ingress_non_lifecycle_http_without_bearer",
             "assertionTransport": "one_time_method_target_bound_loopback_hmac",
             "nodeRechecksCurrentOrganizationRolesAndMemberships": true,
-            "unmigrated": if better_auth_email_auth_enabled { vec!["remaining_auth_wildcard_routes", "websocket_session_resolution"] } else { vec!["auth_lifecycle_routes", "websocket_session_resolution"] },
+            "unmigrated": auth_migration_debt,
         });
     }
     serde_json::json!({
         "boundAddr": bound_addr,
         "publicListener": true,
+        "approvalLifecycleWrites": native_identity_enabled,
         "directAuthorities": if native_identity_enabled {
             vec!["native_managed_http_identity_resolver", "native_session_cookie_resolver", "native_agent_jwt_resolver", "native_local_implicit_policy"]
         } else if session_auth_kind.is_some() {
@@ -680,8 +766,8 @@ fn public_ingress_startup_receipt(
         },
         "compatibilityAuthentication": {
             "authority": if native_identity_enabled { "none_for_managed_http_identity" } else { "private-node-adapter" },
-            "credentialForms": if native_identity_enabled { vec!["auth lifecycle routes", "websocket session resolution"] } else { vec!["local Agent JWTs", "local-trusted and local-implicit identities", "non-pcp_ bearer credentials", "Bearer-authenticated HTTP requests"] },
-            "nodeOwnedRoutes": if better_auth_email_auth_enabled { vec!["remaining_auth_wildcard_routes", "websocket_session_resolution"] } else { vec!["auth_lifecycle_routes", "websocket_session_resolution"] },
+            "credentialForms": if native_identity_enabled { vec!["auth lifecycle routes"] } else { vec!["local Agent JWTs", "local-trusted and local-implicit identities", "non-pcp_ bearer credentials", "Bearer-authenticated HTTP requests"] },
+            "nodeOwnedRoutes": auth_migration_debt,
         },
         "unmigratedHttpAuthority": "explicit-private-node-proxy",
     })
@@ -780,6 +866,16 @@ async fn proxy_request(
     if runtime_health::is_route(&state, &request) {
         return runtime_health::get(state, request, payload).await;
     }
+    if state.config.identity_auth.is_some()
+        && let Some(binding) = managed_mcp::binding_reference(&request)
+    {
+        let Some(host) = state.config.managed_mcp_host.clone() else {
+            return state
+                .foundation
+                .json_error(StatusCode::SERVICE_UNAVAILABLE, "managed_mcp_unavailable");
+        };
+        return managed_mcp::execute(state, request, payload, binding, host).await;
+    }
     if let Some(reference) = agent_runs::cancellation_reference(&request) {
         let target = match &state.foundation.database {
             DatabaseState::Configured(pool) => match agent_runs::resolve_native_goal_cancel_target(
@@ -809,9 +905,18 @@ async fn proxy_request(
         // The D1 preflight did not select a unique native Goal Run. Leave both
         // request and Payload untouched for the existing legacy route.
     }
+    if state.config.identity_auth.is_some()
+        && let Some(endpoint) =
+            agent_execution::endpoint_for_path(request.uri().path(), request.method())
+    {
+        match agent_execution::selects_native_run(&state, &request, &endpoint).await {
+            Ok(true) => return agent_execution::execute(state, request, payload, endpoint).await,
+            Ok(false) => {} // Registered historical legacy owner only; native failures never enter Node.
+            Err(response) => return response,
+        }
+    }
     // Express matches route literals case-insensitively and permits a trailing
-    // slash. Actix's explicit routes above retain the common spelling; route
-    // aliases are dispatched here so they remain native and never fall back.
+    // slash. Match liveness before the generic Desktop tool action namespace.
     if request.method() == Method::POST
         && request
             .path()
@@ -820,6 +925,16 @@ async fn proxy_request(
             .eq_ignore_ascii_case("/api/browser/liveness")
     {
         return browser_liveness::handle(state, request, payload).await;
+    }
+    if state.config.identity_auth.is_some() {
+        if let Some(endpoint) = desktop::endpoint(request.uri().path(), request.method()) {
+            return desktop::execute(state, request, payload, endpoint).await;
+        }
+        if is_native_desktop_namespace(request.uri().path()) {
+            return state
+                .foundation
+                .json_error(StatusCode::NOT_FOUND, "route_not_found");
+        }
     }
     if let Some(org) = activity_create::organization_path(request.uri().path(), request.method()) {
         return activity_create::handle(state, request, payload, org).await;
@@ -842,14 +957,21 @@ async fn proxy_request(
     if issue_core::is_reserved_path(request.uri().path(), request.method()) {
         return issue_core::dispatch_alias(state, proxy, request, payload).await;
     }
+    if approval_writes::is_reserved_path(request.uri().path(), request.method()) {
+        return approval_writes::dispatch_alias(state, request, payload).await;
+    }
     if approval_reads::is_reserved_path(request.uri().path(), request.method()) {
         return approval_reads::dispatch_alias(state, request, payload).await;
     }
     if cost_reads::is_reserved_path(request.uri().path(), request.method()) {
         return cost_reads::dispatch_alias(state, request, payload).await;
     }
-    if automation_writes::is_reserved_path(request.uri().path(), request.method()) {
-        return automation_writes::dispatch_alias(state, request, payload).await;
+    if let Some(endpoint) = automation_writes::endpoint_for_path(
+        request.uri().path(),
+        request.method(),
+        state.config.agent_run_host.is_some(),
+    ) {
+        return automation_writes::dispatch_alias(state, proxy, request, payload, endpoint).await;
     }
     if automation_reads::is_reserved_path(request.uri().path(), request.method()) {
         return automation_reads::dispatch_alias(state, request, payload).await;
@@ -981,6 +1103,9 @@ async fn proxy_request(
 
     if has_websocket_upgrade(request.headers()) {
         if is_supported_websocket_upgrade_route(&request) {
+            if state.config.identity_auth.is_some() {
+                return live_events::upgrade(state, request, payload).await;
+            }
             if let Some(response) = private_host_rejection(&state, &request) {
                 return response;
             }
@@ -1058,10 +1183,24 @@ async fn proxy_request(
             .foundation
             .json_error(StatusCode::NOT_FOUND, "route_not_found");
     }
+    if state.config.identity_auth.is_some() && live_events::reserved_path(request.uri().path()) {
+        return state
+            .foundation
+            .json_error(StatusCode::NOT_FOUND, "route_not_found");
+    }
+    forward_to_node(state, proxy, request, payload).await
+}
+
+async fn forward_to_node(
+    state: web::Data<IngressState>,
+    proxy: web::Data<PublicIngressProxy>,
+    request: HttpRequest,
+    payload: web::Payload,
+) -> HttpResponse {
     if is_node_owned_lifecycle_route(&request) {
         return proxy.forward(request, payload).await;
     }
-    if let Some(identity_auth) = state.config.identity_auth.as_ref() {
+    if state.config.identity_auth.is_some() {
         let identity = match resolve_public_http_identity(&state, &request).await {
             Ok(identity) => identity,
             Err((status, code)) => return state.foundation.json_error(status, code),
@@ -1069,83 +1208,50 @@ async fn proxy_request(
         if let Some(response) = agent_run_context_mismatch_response(&request, &identity) {
             return response;
         }
-        let Some(path_and_query) = request.uri().path_and_query() else {
-            return state
-                .foundation
-                .json_error(StatusCode::BAD_REQUEST, "invalid_request_target");
-        };
-        let proof = match issue_assertion(
-            &identity_auth.assertion_key,
-            request.method().as_str(),
-            path_and_query.as_str(),
-            &identity,
-        ) {
-            Ok(proof) => proof,
-            Err(_) => {
-                return state.foundation.json_error(
-                    StatusCode::SERVICE_UNAVAILABLE,
-                    "native_identity_assertion_unavailable",
-                );
-            }
-        };
-        return proxy
-            .forward_with_session_assertion(
-                request,
-                payload,
-                Some(&proof),
-                state.config.session_auth.as_ref(),
-            )
-            .await;
+        return forward_with_identity(state, proxy, request, payload, &identity).await;
     }
-    let Some(session_auth) = state.config.session_auth.as_ref() else {
-        return proxy.forward(request, payload).await;
-    };
-    if has_bearer_header(&request) || is_node_owned_lifecycle_route(&request) {
-        return proxy.forward(request, payload).await;
-    }
-    let identity = match state
-        .foundation
-        .resolve_public_session(session_auth, request.headers())
-        .await
-    {
-        NativeSessionResolution::Authenticated(identity) => Some(identity),
-        NativeSessionResolution::Anonymous => None,
-        NativeSessionResolution::DatabaseDisabled => {
-            return state
-                .foundation
-                .json_error(StatusCode::SERVICE_UNAVAILABLE, "database_disabled");
-        }
-        NativeSessionResolution::Unavailable => {
-            return state.foundation.json_error(
-                StatusCode::SERVICE_UNAVAILABLE,
-                "native_session_unavailable",
-            );
-        }
+    forward_compatibility(state, proxy, request, payload).await
+}
+
+async fn forward_with_identity(
+    state: web::Data<IngressState>,
+    proxy: web::Data<PublicIngressProxy>,
+    request: HttpRequest,
+    payload: web::Payload,
+    identity: &NativeIngressIdentity,
+) -> HttpResponse {
+    let Some(identity_auth) = state.config.identity_auth.as_ref() else {
+        return state.foundation.json_error(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "native_identity_unavailable",
+        );
     };
     let Some(path_and_query) = request.uri().path_and_query() else {
         return state
             .foundation
             .json_error(StatusCode::BAD_REQUEST, "invalid_request_target");
     };
-    let assertion_identity = identity
-        .map(NativeIngressIdentity::Session)
-        .unwrap_or(NativeIngressIdentity::None);
     let proof = match issue_assertion(
-        &session_auth.assertion_key,
+        &identity_auth.assertion_key,
         request.method().as_str(),
         path_and_query.as_str(),
-        &assertion_identity,
+        identity,
     ) {
         Ok(proof) => proof,
         Err(_) => {
             return state.foundation.json_error(
                 StatusCode::SERVICE_UNAVAILABLE,
-                "native_session_assertion_unavailable",
+                "native_identity_assertion_unavailable",
             );
         }
     };
     proxy
-        .forward_with_session_assertion(request, payload, Some(&proof), Some(session_auth))
+        .forward_with_session_assertion(
+            request,
+            payload,
+            Some(&proof),
+            state.config.session_auth.as_ref(),
+        )
         .await
 }
 
@@ -1410,6 +1516,23 @@ fn is_supported_websocket_upgrade_route(request: &HttpRequest) -> bool {
         (Some(""), Some("api"), Some("orgs"), Some(org_id), Some("events"), Some("ws"), None)
             if !org_id.is_empty()
     )
+}
+
+fn is_native_desktop_namespace(path: &str) -> bool {
+    let parts = path.trim_start_matches('/').split('/').collect::<Vec<_>>();
+    if parts
+        .first()
+        .is_none_or(|part| !part.eq_ignore_ascii_case("api"))
+    {
+        return false;
+    }
+    let capability =
+        |part: &str| part.eq_ignore_ascii_case("browser") || part.eq_ignore_ascii_case("computer");
+    parts.get(1).is_some_and(|part| capability(part))
+        || (parts
+            .get(1)
+            .is_some_and(|part| part.eq_ignore_ascii_case("instance"))
+            && parts.get(2).is_some_and(|part| capability(part)))
 }
 
 fn selected_local_account_websocket_session(
@@ -2509,6 +2632,8 @@ mod tests {
     use std::{env, str::FromStr, time::Instant};
     use uuid::Uuid;
 
+    #[path = "approval_write_http_tests.rs"]
+    mod approval_write_http_tests;
     #[path = "asset_http_tests.rs"]
     mod asset_http_tests;
     #[path = "automation_read_http_tests.rs"]
@@ -2669,6 +2794,7 @@ mod tests {
         let address = "127.0.0.1:3100".parse().unwrap();
         let bearer_only = public_ingress_startup_receipt(address, None, false, false, false, false);
         assert_eq!(bearer_only["publicListener"], true);
+        assert_eq!(bearer_only["approvalLifecycleWrites"], false);
         assert_eq!(
             bearer_only["nativeAuthentication"]["directRoutes"],
             serde_json::json!([
@@ -2691,8 +2817,13 @@ mod tests {
             ])
         );
         assert!(bearer_only["nativeAuthentication"]["sessionCookieAuthority"].is_null());
+        assert_eq!(
+            bearer_only["compatibilityAuthentication"]["nodeOwnedRoutes"],
+            serde_json::json!(["auth_lifecycle_routes", "websocket_session_resolution"])
+        );
 
         let managed_http = public_ingress_startup_receipt(address, None, true, true, false, false);
+        assert_eq!(managed_http["approvalLifecycleWrites"], true);
         assert_eq!(
             managed_http["nativeAuthentication"]["supportedCredentialStores"],
             serde_json::json!(["board_api_keys", "agent_api_keys", "agent_jwt"])
@@ -2749,17 +2880,11 @@ mod tests {
         );
         assert_eq!(
             with_better_auth["nativeAuthentication"]["sessionCookieAuthority"]["unmigrated"],
-            serde_json::json!([
-                "remaining_auth_wildcard_routes",
-                "websocket_session_resolution"
-            ])
+            serde_json::json!(["remaining_auth_wildcard_routes"])
         );
         assert_eq!(
             with_better_auth["compatibilityAuthentication"]["nodeOwnedRoutes"],
-            serde_json::json!([
-                "remaining_auth_wildcard_routes",
-                "websocket_session_resolution"
-            ])
+            serde_json::json!(["remaining_auth_wildcard_routes"])
         );
         assert_eq!(
             with_better_auth["nativeEmailPasswordLifecycle"],
@@ -3035,6 +3160,141 @@ mod tests {
                     assert!(response.body().await.unwrap().is_empty());
                 }
             }
+        }
+        assert_eq!(forwarded.load(Ordering::SeqCst), 0);
+        control.stop(true).await;
+        task.await.unwrap().unwrap();
+        node_control.stop(true).await;
+        node_task.await.unwrap().unwrap();
+    }
+
+    #[actix_web::test]
+    async fn native_desktop_namespace_reserves_only_capability_routes() {
+        for path in [
+            "/api/browser/click",
+            "/API/COMPUTER/click/extra",
+            "/api/instance/browser/broker",
+            "/api/instance/computer/readiness",
+        ] {
+            assert!(is_native_desktop_namespace(path), "{path}");
+        }
+        for path in [
+            "/api/instance/settings/browser",
+            "/api/instance/settings/general",
+            "/api/browserish/click",
+            "/api/orgs/org/browser",
+        ] {
+            assert!(!is_native_desktop_namespace(path), "{path}");
+        }
+    }
+
+    #[actix_web::test]
+    async fn native_desktop_and_live_routes_never_reach_compatibility_upstream() {
+        let forwarded = Arc::new(AtomicUsize::new(0));
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let upstream = format!("http://{}", listener.local_addr().unwrap());
+        let node = HttpServer::new({
+            let forwarded = forwarded.clone();
+            move || {
+                let forwarded = forwarded.clone();
+                App::new().default_service(web::to(move || {
+                    let forwarded = forwarded.clone();
+                    async move {
+                        forwarded.fetch_add(1, Ordering::SeqCst);
+                        HttpResponse::Ok().finish()
+                    }
+                }))
+            }
+        })
+        .workers(1)
+        .disable_signals()
+        .listen(listener)
+        .unwrap()
+        .run();
+        let node_control = node.handle();
+        let node_task = actix_web::rt::spawn(node);
+        let foundation = Arc::new(
+            AppState::new(ServerConfig {
+                actor_envelope_key: Some(SigningKey::new(SECRET.as_bytes()).unwrap()),
+                workers: 1,
+                ..ServerConfig::default()
+            })
+            .unwrap(),
+        );
+        let mut config =
+            PublicIngressConfig::new("127.0.0.1:0".parse().unwrap(), &upstream, INTERNAL).unwrap();
+        config.deployment_mode = "local_trusted".into();
+        config.identity_auth = Some(
+            crate::public_ingress_config::NativeIdentityAuthConfig::new(
+                SECRET,
+                "synthetic-distinct-agent-jwt-key",
+                "rudder",
+                "rudder-api",
+                true,
+            )
+            .unwrap(),
+        );
+        let runtime = PublicIngressRuntime::bind(config, foundation).unwrap();
+        let address = runtime.bound_addr();
+        let control = runtime.control();
+        let task = actix_web::rt::spawn(runtime.run());
+        let client = awc::Client::default();
+        for (method, path, expected) in [
+            (
+                Method::PUT,
+                "/api/instance/browser/broker",
+                StatusCode::SERVICE_UNAVAILABLE,
+            ),
+            (
+                Method::DELETE,
+                "/API/INSTANCE/COMPUTER/BROKER/",
+                StatusCode::SERVICE_UNAVAILABLE,
+            ),
+            (
+                Method::POST,
+                "/api/browser/click",
+                StatusCode::SERVICE_UNAVAILABLE,
+            ),
+            (
+                Method::POST,
+                "/api/computer/click",
+                StatusCode::SERVICE_UNAVAILABLE,
+            ),
+            (
+                Method::GET,
+                "/api/instance/computer/readiness",
+                StatusCode::SERVICE_UNAVAILABLE,
+            ),
+            (Method::GET, "/api/browser/click", StatusCode::NOT_FOUND),
+            (
+                Method::POST,
+                "/api/computer/click/extra",
+                StatusCode::NOT_FOUND,
+            ),
+            (
+                Method::GET,
+                "/api/orgs/10000000-0000-4000-8000-000000000001/events/ws",
+                StatusCode::NOT_FOUND,
+            ),
+        ] {
+            let response = client
+                .request(method, format!("http://{address}{path}"))
+                .send_json(&serde_json::json!({}))
+                .await
+                .unwrap();
+            assert_eq!(response.status(), expected, "{path}");
+        }
+        let handshake = client
+            .ws(format!(
+                "ws://{address}/api/orgs/10000000-0000-4000-8000-000000000001/events/ws"
+            ))
+            .connect()
+            .await;
+        match handshake {
+            Err(awc::error::WsClientError::InvalidResponseStatus(status)) => {
+                assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE)
+            }
+            _ => panic!("native WS must reject unavailable database without contacting Node"),
         }
         assert_eq!(forwarded.load(Ordering::SeqCst), 0);
         control.stop(true).await;

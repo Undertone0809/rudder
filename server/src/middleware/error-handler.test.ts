@@ -1,9 +1,18 @@
-import express from "express";
 import { DrizzleQueryError } from "drizzle-orm/errors";
+import express from "express";
 import postgres from "postgres";
 import request from "supertest";
 import { describe, expect, it } from "vitest";
 import { errorHandler } from "./error-handler.js";
+
+it("rejects oversized JSON before dispatch without echoing the body", async () => {
+  const app = express();
+  app.use(express.json({ limit: 16 }));
+  app.post("/run", (_req, res) => res.sendStatus(202));
+  app.use(errorHandler);
+  await request(app).post("/run").send({ payload: "private delivery" })
+    .expect(413, { error: "Request body too large" });
+});
 
 describe("HTTP error handling for unavailable database connections", () => {
   it("maps recognized PostgreSQL transport and server-unavailable errors to generic 503", async () => {
