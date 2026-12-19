@@ -18,10 +18,7 @@ const mockProjectService = vi.hoisted(() => ({
   getMutationOwner: vi.fn(),
   create: vi.fn(),
   update: vi.fn(),
-  listWorkspaces: vi.fn(),
   createWorkspace: vi.fn(),
-  updateWorkspace: vi.fn(),
-  removeWorkspace: vi.fn(),
   remove: vi.fn(),
   resolveByReference: vi.fn(),
 }));

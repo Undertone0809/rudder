@@ -1,9 +1,8 @@
 //! The four public Secret writes reuse D1 CRUD, encryption and atomic receipts.
 //! Native identity and organization authorization never depend on Node adapters.
+use super::api_error_response as error;
 use super::*;
-use crate::native_session_auth::NativeIngressIdentity;
 use actix_web::http::Method;
-use futures_util::StreamExt;
 use rudder_d1_persistence::secrets::{
     SecretsError, database_unavailable, execute_secrets_for_actor,
 };
@@ -40,38 +39,14 @@ pub(super) fn is_reserved_path(path: &str, method: &Method) -> bool {
     endpoint_for_path(path, method).is_some()
 }
 fn endpoint_for_path(path: &str, method: &Method) -> Option<Endpoint> {
-    let path = path.strip_prefix('/')?;
-    let parts: Vec<_> = path.strip_suffix('/').unwrap_or(path).split('/').collect();
-    if parts.iter().any(|p| p.is_empty()) || !parts.first()?.eq_ignore_ascii_case("api") {
-        return None;
-    }
-    let capture = |value: &str| {
-        percent_encoding::percent_decode_str(value)
-            .decode_utf8_lossy()
-            .into_owned()
-    };
-    match parts.as_slice() {
-        [_, orgs, org, secrets]
-            if orgs.eq_ignore_ascii_case("orgs")
-                && secrets.eq_ignore_ascii_case("secrets")
-                && *method == Method::POST =>
-        {
-            Some(Endpoint::Create(capture(org)))
-        }
-        [_, secrets, id, rotate]
-            if secrets.eq_ignore_ascii_case("secrets")
-                && rotate.eq_ignore_ascii_case("rotate")
-                && *method == Method::POST =>
-        {
-            Some(Endpoint::Rotate(capture(id)))
-        }
-        [_, secrets, id] if secrets.eq_ignore_ascii_case("secrets") => match *method {
-            Method::PATCH => Some(Endpoint::Update(capture(id))),
-            Method::DELETE => Some(Endpoint::Delete(capture(id))),
-            _ => None,
-        },
-        _ => None,
-    }
+    let path = ApiPath::parse(path)?;
+    Some(match (path.segments().as_slice(), method.as_str()) {
+        (["orgs", _, "secrets"], "POST") => Endpoint::Create(path.decode_lossy(1)?),
+        (["secrets", _, "rotate"], "POST") => Endpoint::Rotate(path.decode_lossy(1)?),
+        (["secrets", _], "PATCH") => Endpoint::Update(path.decode_lossy(1)?),
+        (["secrets", _], "DELETE") => Endpoint::Delete(path.decode_lossy(1)?),
+        _ => return None,
+    })
 }
 
 pub(super) async fn dispatch_alias(
@@ -82,26 +57,8 @@ pub(super) async fn dispatch_alias(
     let Some(endpoint) = endpoint_for_path(request.uri().path(), request.method()) else {
         return error(404, "Secret not found");
     };
-    let mut body = Vec::new();
-    while let Some(chunk) = payload.next().await {
-        let Ok(chunk) = chunk else {
-            return error(400, "Invalid request body");
-        };
-        if body.len().saturating_add(chunk.len())
-            > state
-                .foundation
-                .config
-                .max_request_bytes
-                .min(10 * 1024 * 1024)
-        {
-            return error(413, "Request body too large");
-        }
-        body.extend_from_slice(&chunk);
-    }
-    if let Some(response) = malformed_public_json_response(&request, &body) {
-        return response;
-    }
-    if let Some(response) = private_host_rejection(&state, &request) {
+    let body = try_response!(read_request::load_write_body(&state, &mut payload).await);
+    if let Some(response) = read_request::body_or_host_rejection(&state, &request, &body) {
         return response;
     }
     let json_body = if request
@@ -132,44 +89,18 @@ pub(super) async fn dispatch_alias(
                 .json(json!({"error":"Validation error","details":details}));
         }
     };
-    if state.config.forwarding_policy.identity(&request).is_err() {
-        return state
-            .foundation
-            .json_error(StatusCode::BAD_REQUEST, "invalid_forwarding_identity");
-    }
-    if state.config.identity_auth.is_none() {
-        return error(503, "Rust Secrets is unavailable");
-    }
-    let identity = match resolve_public_http_identity(&state, &request).await {
-        Ok(identity) => identity,
-        Err((status, code)) => return state.foundation.json_error(status, code),
-    };
-    if let Some(response) = agent_run_context_mismatch_response(&request, &identity) {
-        return response;
-    }
-    let Some((actor, session_id)) = agent_core::actor_and_session(&identity) else {
-        return error(403, "Board access required");
-    };
-    if actor.kind != "user" {
-        return error(403, "Board access required");
-    }
-    if matches!(&identity, NativeIngressIdentity::Session(_))
-        && !crate::local_account_ingress::has_trusted_board_origin(&request)
-    {
-        return error(403, crate::local_account_ingress::BOARD_ORIGIN_ERROR);
-    }
-    let Some(authorizer) = agent_core::native_authorizer(&identity, &actor, &session_id, &state)
-    else {
-        return error(401, "Unauthorized");
-    };
-    let _permit = match state.foundation.admission.acquire().await {
-        Ok(permit) => permit,
-        Err(_) => {
-            return state
-                .foundation
-                .json_error(StatusCode::SERVICE_UNAVAILABLE, "request_queue_full");
-        }
-    };
+    let access = try_response!(
+        WriteActor::resolve(
+            &state,
+            &request,
+            WriteScope::Board,
+            "Rust Secrets is unavailable"
+        )
+        .await
+    );
+    let authorizer = try_response!(access.authorizer(&state));
+    let actor = &access.actor;
+    let _permit = try_response!(state.foundation.admit().await);
     let DatabaseState::Configured(pool) = &state.foundation.database else {
         return error(503, "Rust Secrets is unavailable");
     };
@@ -212,10 +143,6 @@ pub(super) async fn dispatch_alias(
     }
 }
 
-fn error(status: u16, message: &str) -> HttpResponse {
-    HttpResponse::build(StatusCode::from_u16(status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR))
-        .json(json!({"error":message}))
-}
 fn received(value: Option<&Value>) -> &'static str {
     match value {
         None => "undefined",

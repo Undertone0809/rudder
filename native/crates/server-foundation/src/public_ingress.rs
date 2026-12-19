@@ -17,6 +17,156 @@ use actix_web::http::header::HeaderMap;
 use rudder_d1_persistence::goal_reads::{GoalReadRequest, GoalReadView};
 use uuid::Uuid;
 
+/// Match API literals without case sensitivity, but never fold or decode a
+/// captured identifier until the owning route selects its decoding policy.
+/// Segment indices start after the /api/ prefix.
+struct ApiPath<'a> {
+    raw: &'a str,
+    folded: std::borrow::Cow<'a, str>,
+}
+
+impl<'a> ApiPath<'a> {
+    fn parse(path: &'a str) -> Option<Self> {
+        let (api, rest) = path.strip_prefix('/')?.split_once('/')?;
+        if !api.eq_ignore_ascii_case("api") {
+            return None;
+        }
+        let raw = rest.strip_suffix('/').unwrap_or(rest);
+        if raw.split('/').any(str::is_empty) {
+            return None;
+        }
+        let folded = if raw.bytes().any(|byte| byte.is_ascii_uppercase()) {
+            std::borrow::Cow::Owned(raw.to_ascii_lowercase())
+        } else {
+            std::borrow::Cow::Borrowed(raw)
+        };
+        Some(Self { raw, folded })
+    }
+
+    fn segments(&self) -> Vec<&str> {
+        self.folded.split('/').collect()
+    }
+
+    fn raw(&self, index: usize) -> Option<&'a str> {
+        self.raw.split('/').nth(index)
+    }
+
+    fn decode(&self, index: usize) -> Option<String> {
+        percent_encoding::percent_decode_str(self.raw(index)?)
+            .decode_utf8()
+            .ok()
+            .map(|s| s.into_owned())
+    }
+
+    fn decode_lossy(&self, index: usize) -> Option<String> {
+        self.raw(index).map(|s| {
+            percent_encoding::percent_decode_str(s)
+                .decode_utf8_lossy()
+                .into_owned()
+        })
+    }
+}
+
+impl IngressState {
+    #[allow(clippy::result_large_err)]
+    fn check_forwarding(&self, request: &HttpRequest) -> Result<(), HttpResponse> {
+        if self.config.forwarding_policy.identity(request).is_err() {
+            return Err(self
+                .foundation
+                .json_error(StatusCode::BAD_REQUEST, "invalid_forwarding_identity"));
+        }
+        Ok(())
+    }
+
+    #[allow(clippy::result_large_err)]
+    async fn checked_identity(
+        &self,
+        request: &HttpRequest,
+    ) -> Result<NativeIngressIdentity, HttpResponse> {
+        let identity = resolve_public_http_identity(self, request)
+            .await
+            .map_err(|(status, code)| self.foundation.json_error(status, code))?;
+        if let Some(response) = agent_run_context_mismatch_response(request, &identity) {
+            return Err(response);
+        }
+        Ok(identity)
+    }
+}
+
+mod write_request;
+use write_request::{WriteActor, WriteScope};
+fn request_idempotency_key(request: &HttpRequest) -> String {
+    request
+        .headers()
+        .get("x-rudder-idempotency-key")
+        .and_then(|value| value.to_str().ok())
+        .map(str::trim)
+        .filter(|value| !value.is_empty() && value.len() <= 256)
+        .map(ToOwned::to_owned)
+        .unwrap_or_else(|| Uuid::new_v4().to_string())
+}
+
+fn decoded_path(path: &str) -> String {
+    let mut decoded = path.to_owned();
+    for _ in 0..4 {
+        let next = percent_encoding::percent_decode_str(&decoded)
+            .decode_utf8_lossy()
+            .into_owned();
+        if next == decoded {
+            break;
+        }
+        decoded = next;
+    }
+    decoded
+}
+
+fn trim_ecmascript_whitespace(value: &str) -> &str {
+    value.trim_matches(|ch| {
+        matches!(
+            ch,
+            '\u{0009}'..='\u{000d}'
+                | '\u{0020}'
+                | '\u{00a0}'
+                | '\u{1680}'
+                | '\u{2000}'..='\u{200a}'
+                | '\u{2028}'
+                | '\u{2029}'
+                | '\u{202f}'
+                | '\u{205f}'
+                | '\u{3000}'
+                | '\u{feff}'
+        )
+    })
+}
+
+fn identity_run_id(identity: &NativeIngressIdentity) -> Option<String> {
+    match identity {
+        NativeIngressIdentity::AgentJwt(identity) => Some(identity.run_id.clone()),
+        _ => None,
+    }
+}
+
+fn json_response(
+    request: &HttpRequest,
+    status: StatusCode,
+    body: serde_json::Value,
+) -> HttpResponse {
+    if request.method() == Method::HEAD {
+        let encoded = serde_json::to_vec(&body).unwrap_or_default();
+        HttpResponse::build(status)
+            .content_type("application/json")
+            .insert_header((header::CONTENT_LENGTH, encoded.len().to_string()))
+            .finish()
+    } else {
+        HttpResponse::build(status).json(body)
+    }
+}
+
+fn api_error_response(status: u16, message: &str) -> HttpResponse {
+    HttpResponse::build(StatusCode::from_u16(status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR))
+        .json(serde_json::json!({"error":message}))
+}
+
 mod activity_create;
 mod agent_core;
 mod agent_runs;
@@ -1033,13 +1183,7 @@ async fn proxy_request(
         return proxy.forward(request, payload).await;
     }
     if let Some(identity_auth) = state.config.identity_auth.as_ref() {
-        let identity = match resolve_public_http_identity(&state, &request).await {
-            Ok(identity) => identity,
-            Err((status, code)) => return state.foundation.json_error(status, code),
-        };
-        if let Some(response) = agent_run_context_mismatch_response(&request, &identity) {
-            return response;
-        }
+        let identity = try_response!(state.checked_identity(&request).await);
         let Some(path_and_query) = request.uri().path_and_query() else {
             return state
                 .foundation
@@ -1626,14 +1770,7 @@ async fn goal_collection_read(
     if let Some(response) = private_host_rejection(&state, &request) {
         return response;
     }
-    let _permit = match state.foundation.admission.acquire().await {
-        Ok(permit) => permit,
-        Err(AdmissionError::QueueFull) => {
-            return state
-                .foundation
-                .json_error(StatusCode::SERVICE_UNAVAILABLE, "request_queue_full");
-        }
-    };
+    let _permit = try_response!(state.foundation.admit().await);
     let identity = if state.config.identity_auth.is_some() {
         match resolve_public_http_identity(&state, &request).await {
             Ok(identity) => identity,
@@ -1871,22 +2008,9 @@ async fn member_directory(
                 .json_error(StatusCode::BAD_REQUEST, "invalid_forwarding_identity");
         }
     };
-    let _permit = match state.foundation.admission.acquire().await {
-        Ok(permit) => permit,
-        Err(AdmissionError::QueueFull) => {
-            return state
-                .foundation
-                .json_error(StatusCode::SERVICE_UNAVAILABLE, "request_queue_full");
-        }
-    };
+    let _permit = try_response!(state.foundation.admit().await);
     if state.config.identity_auth.is_some() {
-        let identity = match resolve_public_http_identity(&state, &request).await {
-            Ok(identity) => identity,
-            Err((status, code)) => return state.foundation.json_error(status, code),
-        };
-        if let Some(response) = agent_run_context_mismatch_response(&request, &identity) {
-            return response;
-        }
+        let identity = try_response!(state.checked_identity(&request).await);
         return match identity {
             NativeIngressIdentity::Session(identity) => {
                 state
@@ -2251,14 +2375,7 @@ async fn llm_reflection(
                 .json_error(StatusCode::BAD_REQUEST, "invalid_forwarding_identity");
         }
     };
-    let _permit = match state.foundation.admission.acquire().await {
-        Ok(permit) => permit,
-        Err(AdmissionError::QueueFull) => {
-            return state
-                .foundation
-                .json_error(StatusCode::SERVICE_UNAVAILABLE, "request_queue_full");
-        }
-    };
+    let _permit = try_response!(state.foundation.admit().await);
 
     let request_id = Uuid::new_v4().to_string();
     let nonce = Uuid::new_v4().to_string();
@@ -2267,13 +2384,7 @@ async fn llm_reflection(
     let mut session_proof = None;
     let mut strip_auth_cookies = None;
     if let Some(identity_auth) = state.config.identity_auth.as_ref() {
-        let identity = match resolve_public_http_identity(&state, &request).await {
-            Ok(identity) => identity,
-            Err((status, code)) => return state.foundation.json_error(status, code),
-        };
-        if let Some(response) = agent_run_context_mismatch_response(&request, &identity) {
-            return response;
-        }
+        let identity = try_response!(state.checked_identity(&request).await);
         session_proof = match issue_assertion(
             &identity_auth.assertion_key,
             Method::GET.as_str(),
@@ -2479,6 +2590,26 @@ mod tests {
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
     use std::{env, str::FromStr, time::Instant};
     use uuid::Uuid;
+
+    #[actix_web::test]
+    async fn api_path_separates_literal_matching_from_capture_decoding() {
+        let path = ApiPath::parse("/ApI/AgEnTs/Ab%2Fc/%FF/").unwrap();
+        assert_eq!(path.segments(), ["agents", "ab%2fc", "%ff"]);
+        assert_eq!(path.raw(1), Some("Ab%2Fc"));
+        assert_eq!(path.decode(1).as_deref(), Some("Ab/c"));
+        assert_eq!(path.decode(2), None);
+        assert_eq!(path.decode_lossy(2).as_deref(), Some("�"));
+        for invalid in [
+            "api/a",
+            "/%61pi/a",
+            "/api/",
+            "/api//a",
+            "/api/a//",
+            "/api/a//b",
+        ] {
+            assert!(ApiPath::parse(invalid).is_none(), "{invalid}");
+        }
+    }
 
     #[path = "asset_http_tests.rs"]
     mod asset_http_tests;
@@ -3741,6 +3872,60 @@ mod tests {
         // Authorized Rust path reached its own DB guard; no fallback to Node.
         assert!(String::from_utf8_lossy(&body).contains("database_disabled"));
         handle.stop(true).await;
+    }
+
+    #[actix_web::test]
+    async fn issue_and_label_bodies_preserve_limit_precedence_and_legacy_413_messages() {
+        let upstream = "http://127.0.0.1:1";
+        let state = IngressState {
+            foundation: Arc::new(
+                AppState::new(ServerConfig {
+                    max_request_bytes: 2,
+                    ..ServerConfig::default()
+                })
+                .unwrap(),
+            ),
+            config: PublicIngressConfig::new("127.0.0.1:0".parse().unwrap(), upstream, INTERNAL)
+                .unwrap(),
+            local_account: None,
+            cli_auth_browser_auth: None,
+        };
+        let app = test::init_service(
+            App::new()
+                .app_data(web::Data::new(state))
+                .app_data(web::Data::new(PublicIngressProxy::new(upstream).unwrap()))
+                .route(
+                    "/api/orgs/org/issues",
+                    web::post().to(issue_core::dispatch_alias),
+                )
+                .route("/api/orgs/org/labels", web::post().to(label_writes::handle)),
+        )
+        .await;
+        for (path, too_large) in [
+            ("/api/orgs/org/issues", "Request body is too large"),
+            ("/api/orgs/org/labels", "Request body too large"),
+        ] {
+            // At the limit the legacy JSON parser handles the malformed payload.
+            // One byte over the limit, collection must reject it before parsing.
+            for (body, status, message) in [
+                (
+                    "{{",
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "Internal server error",
+                ),
+                ("{{{", StatusCode::PAYLOAD_TOO_LARGE, too_large),
+            ] {
+                let request = test::TestRequest::post()
+                    .uri(path)
+                    .insert_header((header::CONTENT_TYPE, "application/json"))
+                    .set_payload(body)
+                    .to_request();
+                let response = test::call_service(&app, request).await;
+                assert_eq!(response.status(), status, "{path}");
+                let actual: serde_json::Value = test::read_body_json(response).await;
+                assert_eq!(actual, serde_json::json!({"error": message}), "{path}");
+            }
+        }
     }
 
     #[actix_web::test]

@@ -1,4 +1,5 @@
 //! Standalone Assets use the same native storage, auth, audit, and rows as Issues.
+use super::api_error_response as error;
 use super::*;
 use actix_multipart::Multipart;
 use actix_web::body::SizedStream;
@@ -19,40 +20,13 @@ enum Endpoint {
     Content(String),
 }
 fn endpoint(path: &str, method: &Method) -> Option<Endpoint> {
-    let path = path.strip_prefix('/')?;
-    let parts = path
-        .strip_suffix('/')
-        .unwrap_or(path)
-        .split('/')
-        .collect::<Vec<_>>();
-    if parts.iter().any(|p| p.is_empty()) || !parts.first()?.eq_ignore_ascii_case("api") {
-        return None;
-    }
-    match parts.as_slice() {
-        [_, orgs, org, assets, images]
-            if orgs.eq_ignore_ascii_case("orgs")
-                && assets.eq_ignore_ascii_case("assets")
-                && images.eq_ignore_ascii_case("images")
-                && *method == Method::POST =>
-        {
-            Some(Endpoint::Image((*org).into()))
-        }
-        [_, orgs, org, logo]
-            if orgs.eq_ignore_ascii_case("orgs")
-                && logo.eq_ignore_ascii_case("logo")
-                && *method == Method::POST =>
-        {
-            Some(Endpoint::Logo((*org).into()))
-        }
-        [_, assets, id, content]
-            if assets.eq_ignore_ascii_case("assets")
-                && content.eq_ignore_ascii_case("content")
-                && matches!(*method, Method::GET | Method::HEAD) =>
-        {
-            Some(Endpoint::Content((*id).into()))
-        }
-        _ => None,
-    }
+    let path = ApiPath::parse(path)?;
+    Some(match (path.segments().as_slice(), method.as_str()) {
+        (["orgs", _, "assets", "images"], "POST") => Endpoint::Image(path.raw(1)?.into()),
+        (["orgs", _, "logo"], "POST") => Endpoint::Logo(path.raw(1)?.into()),
+        (["assets", _, "content"], "GET" | "HEAD") => Endpoint::Content(path.raw(1)?.into()),
+        _ => return None,
+    })
 }
 pub(super) fn is_reserved_path(path: &str, method: &Method) -> bool {
     endpoint(path, method).is_some()
@@ -66,10 +40,7 @@ pub(super) async fn handle(
         return error(404, "Asset not found");
     };
     let (identity, actor, session_id, run_id) =
-        match issue_core::public_issue_actor(&state, &request).await {
-            Ok(actor) => actor,
-            Err(response) => return response,
-        };
+        try_response!(issue_core::public_issue_actor(&state, &request).await);
     if !matches!(endpoint, Endpoint::Content(_))
         && matches!(&identity, NativeIngressIdentity::Session(_))
         && !crate::local_account_ingress::has_trusted_board_origin(&request)
@@ -338,10 +309,6 @@ fn too_large(logo: bool) -> HttpResponse {
 }
 fn invalid_metadata(details: Vec<serde_json::Value>) -> HttpResponse {
     HttpResponse::BadRequest().json(json!({"error":"Invalid image metadata","details":details}))
-}
-fn error(status: u16, message: &str) -> HttpResponse {
-    HttpResponse::build(StatusCode::from_u16(status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR))
-        .json(json!({"error":message}))
 }
 fn domain_error(err: IssueAttachmentError) -> HttpResponse {
     match err {

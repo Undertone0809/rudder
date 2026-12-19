@@ -1,3 +1,4 @@
+import { Command } from "commander";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -5,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { writeContext } from "../client/context.js";
 import { ApiRequestError } from "../client/http.js";
 import {
+  addClientAction,
   formatCliAgentId,
   formatInlineRecord,
   handleCommandError,
@@ -33,6 +35,44 @@ describe("resolveCommandContext", () => {
   afterEach(() => {
     vi.restoreAllMocks();
     process.env = { ...ORIGINAL_ENV };
+  });
+
+  it("keeps variadic arguments separate from client options and awaits the handler", async () => {
+    const command = new Command().argument("<agent>").argument("<skills...>").option("--enable");
+    const received: unknown[] = [];
+    addClientAction(
+      command,
+      async (ctx, agent: string, skills: string[], opts: { enable?: boolean }) => {
+        await new Promise((resolve) => setImmediate(resolve));
+        received.push(ctx.orgId, ctx.json, agent, skills, opts.enable);
+      },
+      { includeCompany: true, requireCompany: true },
+    );
+
+    await command.parseAsync([
+      "agent-1", "one", "two", "--enable", "--org-id", "org-1", "--json",
+      "--api-base", "http://localhost:3100", "--api-key", "fixture", "--context", createTempPath("context.json"),
+    ], { from: "user" });
+    expect(received).toEqual(["org-1", true, "agent-1", ["one", "two"], true]);
+  });
+
+  it.each([true, false])("reports context and asynchronous errors once (requireCompany=%s)", async (requireCompany) => {
+    const command = new Command().argument("[agent]");
+    const action = vi.fn(async () => {
+      throw new Error("Rejected action");
+    });
+    const stderr = vi.spyOn(console, "error").mockImplementation(() => {});
+    const exit = vi.spyOn(process, "exit").mockImplementation(() => { throw new Error("exit"); });
+    addClientAction(command, action, { requireCompany });
+
+    await expect(command.parseAsync([
+      "--api-base", "http://localhost:3100", "--api-key", "fixture", "--context", createTempPath("context.json"),
+    ], { from: "user" })).rejects.toThrow("exit");
+    expect(action).toHaveBeenCalledTimes(requireCompany ? 0 : 1);
+    expect(stderr).toHaveBeenCalledTimes(1);
+    expect(stderr).toHaveBeenCalledWith(expect.stringContaining(requireCompany ? "Organization ID is required" : "Rejected action"));
+    expect(exit).toHaveBeenCalledTimes(1);
+    expect(exit).toHaveBeenCalledWith(1);
   });
 
   it("uses profile defaults when options/env are not provided", () => {

@@ -286,3 +286,83 @@ The three production files account for 1,298 net nonblank lines removed.
 The net across all eight files including test changes is 1,135 lines.
 The runtime count falls from 688,403 to 687,105, a cumulative reduction of
 11,536 lines (1.651%). Another 267,921 net lines would meet the target.
+
+# Sixth batch stage review
+
+Twenty organization operations now bind to the same bridge startup check.
+Eighteen of them use a common signed JSON request with a timeout and a
+buffered response. Runtime Binding retains its bounded decoder and Overview
+retains the single timestamp for month selection and signature issuance.
+The remaining writes and streaming paths keep their existing deadlines and
+idempotency rules.
+
+Rust shares authentication, input validation and pool selection for eleven
+private read endpoints. Actor and timestamp checks still precede pool use
+on the endpoints that require them. Nine public handlers also reuse bounded
+body collection, including both existing oversize response messages.
+
+Reviewer `/root/six_review` accepted the implementation and acceptance
+packet against `9223b185f`. The server diff SHA-256 is
+`9c223007db3c17d04ecc7fd3fbd96197dd931190c60320606c8e5093c9a6357c`.
+The native diff SHA-256 is
+`c4221765ec5931d8513acd16619eb4430d9276fc4ff9f65fd468216bd1c09823`.
+
+Two added tests passed on both implementations. They check exact signed
+request bodies and actions, distinct request IDs, signing failures, and
+response stream failures. A separate comparison of eleven adapters matched
+2,640 combinations of request bytes, headers, response bytes and failures,
+including 990 requests that reached the simulated transport. The acceptance
+packet also requires real PostgreSQL, both supported ingress paths, invalid
+credentials and payloads, replay handling and an unavailable backend.
+
+The runtime count falls from 687,105 to 686,436 lines. The 669-line net
+reduction comprises 472 server and 197 native lines, including the cost
+of the new Rust regression cases in the measured tree. The cumulative
+reduction is 12,205 lines (1.747%). Another 267,252 net lines would meet
+the original target.
+
+# Seventh batch stage review
+
+The existing Node and native ingress paths already forward all ten public
+Goal GETs to Rust. Nine local read methods had no production callers. The
+other 24 methods remain unchanged, including those used for activation,
+reference resolution, linked resources, lifecycle transitions and mutation
+fences. Named exports are unchanged.
+
+The migrated tests read mutation fixtures through authenticated HTTP and
+assert exact wire values against persisted records. The acceptance packet
+covers both ingress modes, visibility of private failed runs, tied history
+pages, evidence hydration, malformed cursors, terminal summaries, concurrent
+changes, revoked access and rollback on audit failure. The five focused
+suites passed 112 tests. Two native writes are skipped under explicit Node
+ingress and run under native ingress.
+
+Reviewer `/root/seventh_review` accepted the six-file server diff against
+`5ed6315b3` with SHA-256
+`62c418acab53131b0eed20a93258a3339a30fd77f94fc37145d9ea5ab675ea92`.
+The runtime count falls from 686,436 to 685,765 lines. The batch removes
+671 net nonblank runtime lines, or 481 including the test changes. The
+cumulative reduction is 12,876 runtime lines (1.843%). Another 266,581
+net lines would meet the original target.
+
+# Eighth batch stage review
+
+A common Commander action resolves client context and awaits the handler
+inside the existing error boundary. The 101 matching commands retain their
+option declarations, positional arguments, request construction and output
+formatting. Of those commands, 34 require an organization and five use the
+common organization flag. Commands with validation before context lookup
+keep their original order. The explicit native CLI and MCP remain unchanged.
+
+Reviewer `/root/eight_review` matched all 101 declarations and handler bodies
+against `7b80e424a`, including the string, template and regular expression
+literals. The CLI diff SHA-256 is
+`003424eb2cc6ec3c7382e17bd9ba4750605d83fc9f6caf47f5fc1fe5274ae993`.
+Acceptance compares the built CLI against its predecessor in isolated homes.
+It covers help, profiles, organization selection, optional and variadic
+arguments, request headers and bodies, stdout, stderr, exit codes and
+recovery after failed commands.
+
+The runtime count falls from 685,765 to 685,231 nonblank lines. The 534-line
+reduction brings the total to 13,410 (1.919%). Another 266,047 net lines
+would meet the original target.
