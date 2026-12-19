@@ -7,6 +7,7 @@ import {
 } from "../../client/board-auth.js";
 import {
   addClientAction,
+  addClientResult,
   printOutput,
   type BaseClientOptions,
 } from "./common.js";
@@ -74,12 +75,12 @@ export function registerClientAuthCommands(auth: Command): void {
     },
   );
 
-  addClientAction(
+  addClientResult(
     auth
       .command("whoami")
       .description("Show the current board-user identity for this API base"),
     async (ctx) => {
-      const me = await ctx.api.get<{
+      return ctx.api.get<{
         user: { id: string; name: string; email: string } | null;
         userId: string;
         isInstanceAdmin: boolean;
@@ -87,7 +88,6 @@ export function registerClientAuthCommands(auth: Command): void {
         source: string;
         keyId: string | null;
       }>("/api/cli-auth/me");
-      printOutput(me, { json: ctx.json });
     },
   );
 }

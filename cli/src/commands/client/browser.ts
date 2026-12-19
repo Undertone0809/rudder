@@ -1,5 +1,4 @@
 import { Command } from "commander";
-import { getAgentCliCapabilityById } from "../../agent-v1-registry.js";
 import {
   addCommonClientOptions,
   handleCommandError,
@@ -7,6 +6,7 @@ import {
   resolveCommandContext,
   type BaseClientOptions,
 } from "./common.js";
+import { describeCapability } from "./help.js";
 
 interface BrowserTypeOptions extends BaseClientOptions {
   text: string;
@@ -56,27 +56,23 @@ export function registerBrowserCommands(program: Command): void {
   const browser = program.command("browser").description("Control the run-owned Rudder Browser");
 
   addCommonClientOptions(
-    browser.command("tabs").description(getAgentCliCapabilityById("browser.tabs").description),
+    describeCapability(browser.command("tabs")),
     { includeCompany: true },
   ).action((options: BaseClientOptions) => runBrowserAction("tabs", {}, options));
 
   addCommonClientOptions(
-    browser.command("user-tabs").description(getAgentCliCapabilityById("browser.user-tabs").description),
+    describeCapability(browser.command("user-tabs")),
     { includeCompany: true },
   ).action((options: BaseClientOptions) => runBrowserAction("user_tabs", {}, options));
 
   addCommonClientOptions(
-    browser
-      .command("open")
-      .description(getAgentCliCapabilityById("browser.open").description)
+    describeCapability(browser.command("open"))
       .argument("<url>", "HTTP or HTTPS URL"),
     { includeCompany: true },
   ).action((url: string, options: BaseClientOptions) => runBrowserAction("open", { url }, options));
 
   addCommonClientOptions(
-    browser
-      .command("navigate")
-      .description(getAgentCliCapabilityById("browser.navigate").description)
+    describeCapability(browser.command("navigate"))
       .argument("<tab-id>", "Run-owned Browser tab id")
       .argument("<url>", "HTTP or HTTPS URL"),
     { includeCompany: true },
@@ -85,9 +81,7 @@ export function registerBrowserCommands(program: Command): void {
 
   for (const action of ["back", "forward", "reload"] as const) {
     addCommonClientOptions(
-      browser
-        .command(action)
-        .description(getAgentCliCapabilityById(`browser.${action}`).description)
+      describeCapability(browser.command(action))
         .argument("<tab-id>", "Run-owned Browser tab id"),
       { includeCompany: true },
     ).action((tabId: string, options: BaseClientOptions) =>
@@ -95,9 +89,7 @@ export function registerBrowserCommands(program: Command): void {
   }
 
   addCommonClientOptions(
-    browser
-      .command("viewport")
-      .description(getAgentCliCapabilityById("browser.viewport").description)
+    describeCapability(browser.command("viewport"))
       .requiredOption("--action <action>", "get, set, or reset")
       .option("--width <pixels>", "Viewport width", Number)
       .option("--height <pixels>", "Viewport height", Number),
@@ -109,9 +101,7 @@ export function registerBrowserCommands(program: Command): void {
   }, options));
 
   addCommonClientOptions(
-    browser
-      .command("visibility")
-      .description(getAgentCliCapabilityById("browser.visibility").description)
+    describeCapability(browser.command("visibility"))
       .option("--visible <boolean>", "Show or hide the selected Agent Browser tab"),
     { includeCompany: true },
   ).action((options: BrowserVisibilityOptions) => {
@@ -140,9 +130,7 @@ export function registerBrowserCommands(program: Command): void {
     "wait",
   ] as const) {
     addCommonClientOptions(
-      browser
-        .command(action)
-        .description(getAgentCliCapabilityById(`browser.${action}`).description)
+      describeCapability(browser.command(action))
         .argument("<tab-id>", "Run-owned Browser tab id")
         .option("--input <json>", "JSON object with bounded Browser action arguments"),
       { includeCompany: true },
@@ -154,9 +142,7 @@ export function registerBrowserCommands(program: Command): void {
   }
 
   addCommonClientOptions(
-    browser
-      .command("clipboard")
-      .description(getAgentCliCapabilityById("browser.clipboard").description)
+    describeCapability(browser.command("clipboard"))
       .requiredOption("--input <json>", "JSON object with virtual clipboard action arguments"),
     { includeCompany: true },
   ).action((options: BrowserJsonOptions) => runBrowserAction(
@@ -166,17 +152,13 @@ export function registerBrowserCommands(program: Command): void {
   ));
 
   addCommonClientOptions(
-    browser
-      .command("read")
-      .description(getAgentCliCapabilityById("browser.read").description)
+    describeCapability(browser.command("read"))
       .argument("<tab-id>", "Run-owned Browser tab id"),
     { includeCompany: true },
   ).action((tabId: string, options: BaseClientOptions) => runBrowserAction("read", { tabId }, options));
 
   addCommonClientOptions(
-    browser
-      .command("click")
-      .description(getAgentCliCapabilityById("browser.click").description)
+    describeCapability(browser.command("click"))
       .argument("<tab-id>", "Run-owned Browser tab id")
       .argument("<ref>", "Element reference returned by browser read"),
     { includeCompany: true },
@@ -184,9 +166,7 @@ export function registerBrowserCommands(program: Command): void {
     runBrowserAction("click", { tabId, ref }, options));
 
   addCommonClientOptions(
-    browser
-      .command("type")
-      .description(getAgentCliCapabilityById("browser.type").description)
+    describeCapability(browser.command("type"))
       .argument("<tab-id>", "Run-owned Browser tab id")
       .argument("<ref>", "Element reference returned by browser read")
       .requiredOption("--text <text>", "Text to enter")
@@ -201,9 +181,7 @@ export function registerBrowserCommands(program: Command): void {
     }, options));
 
   addCommonClientOptions(
-    browser
-      .command("screenshot")
-      .description(getAgentCliCapabilityById("browser.screenshot").description)
+    describeCapability(browser.command("screenshot"))
       .argument("<tab-id>", "Run-owned Browser tab id")
       .option("--input <json>", "JSON object with full-page, clip, locator, or format options"),
     { includeCompany: true },
@@ -211,9 +189,7 @@ export function registerBrowserCommands(program: Command): void {
     runBrowserAction("screenshot", { tabId, ...parseBrowserInput(options.input) }, options));
 
   addCommonClientOptions(
-    browser
-      .command("close")
-      .description(getAgentCliCapabilityById("browser.close").description)
+    describeCapability(browser.command("close"))
       .argument("<tab-id>", "Run-owned Browser tab id"),
     { includeCompany: true },
   ).action((tabId: string, options: BaseClientOptions) => runBrowserAction("close", { tabId }, options));

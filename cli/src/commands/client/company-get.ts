@@ -1,19 +1,15 @@
 import type { Organization } from "@rudderhq/shared";
 import type { Command } from "commander";
 import {
-  addClientAction,
-  printOutput,
+  addClientResult,
 } from "./common.js";
 
 export function registerOrganizationGetCommand(company: Command): void {
-  addClientAction(
+  addClientResult(
     company
       .command("get")
       .description("Get one organization")
       .argument("<orgId>", "Organization ID"),
-    async (ctx, orgId: string) => {
-      const row = await ctx.api.get<Organization>(`/api/orgs/${orgId}`);
-      printOutput(row, { json: ctx.json });
-    },
+    (ctx, orgId: string) => ctx.api.get<Organization>(`/api/orgs/${orgId}`),
   );
 }

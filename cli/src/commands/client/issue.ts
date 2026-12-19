@@ -13,16 +13,17 @@ import {
 import { Command } from "commander";
 import { readFile, stat } from "node:fs/promises";
 import path from "node:path";
-import { getAgentCliCapabilityById } from "../../agent-v1-registry.js";
 import {
   addClientAction,
-  formatInlineRecord,
+  addClientResult,
+  parseCsv,
+  printClientRows,
   printOutput,
   readTextInputFile,
   type BaseClientOptions,
   type ResolvedClientContext,
 } from "./common.js";
-import { formatExamplesAndCautions } from "./help.js";
+import { describeCapability, formatExamplesAndCautions } from "./help.js";
 
 interface IssueBaseOptions extends BaseClientOptions {
   status?: string;
@@ -173,9 +174,7 @@ export function registerIssueCommands(program: Command): void {
   );
 
   addClientAction(
-    issue
-      .command("search")
-      .description(getAgentCliCapabilityById("issue.search").description)
+    describeCapability(issue.command("search"))
       .argument("<query>", "Server-side issue search query")
       .option("-O, --org-id <id>", "Organization ID")
       .option("--status <csv>", "Comma-separated statuses")
@@ -188,31 +187,23 @@ export function registerIssueCommands(program: Command): void {
     { requireCompany: true },
   );
 
-  addClientAction(
-    issue
-      .command("get")
-      .description(getAgentCliCapabilityById("issue.get").description)
+  addClientResult(
+    describeCapability(issue.command("get"))
       .argument("<idOrIdentifier>", "Issue ID or identifier"),
-    async (ctx, idOrIdentifier: string) => {
-      const row = await ctx.api.get<Issue>(`/api/issues/${idOrIdentifier}`);
-      printOutput(row, { json: ctx.json });
-    },
+    (ctx, idOrIdentifier: string) => ctx.api.get<Issue>(`/api/issues/${idOrIdentifier}`),
   );
 
-  addClientAction(
-    issue
-      .command("context")
-      .description(getAgentCliCapabilityById("issue.context").description)
+  addClientResult(
+    describeCapability(issue.command("context"))
       .argument("<issueId>", "Issue ID or identifier")
       .option("--wake-comment-id <id>", "Fetch one wake comment in the heartbeat context response"),
     async (ctx, issueId: string, opts: IssueContextOptions) => {
       const params = new URLSearchParams();
       if (opts.wakeCommentId) params.set("wakeCommentId", opts.wakeCommentId);
       const query = params.toString();
-      const row = await ctx.api.get<IssueHeartbeatContext>(
+      return ctx.api.get<IssueHeartbeatContext>(
         `/api/issues/${issueId}/heartbeat-context${query ? `?${query}` : ""}`,
       );
-      printOutput(row, { json: ctx.json });
     },
   );
 
@@ -230,10 +221,8 @@ export function registerIssueCommands(program: Command): void {
     { requireCompany: true },
   );
 
-  addClientAction(
-    issue
-      .command("create")
-      .description(getAgentCliCapabilityById("issue.create").description)
+  addClientResult(
+    describeCapability(issue.command("create"))
       .option("-O, --org-id <id>", "Organization ID")
       .requiredOption("--title <title>", "Issue title")
       .option("--description <text>", "Issue description")
@@ -263,16 +252,13 @@ export function registerIssueCommands(program: Command): void {
         labelIds: labelIds.length > 0 ? labelIds : undefined,
       });
 
-      const created = await ctx.api.post<Issue>(`/api/orgs/${ctx.orgId}/issues`, payload);
-      printOutput(created, { json: ctx.json });
+      return ctx.api.post<Issue>(`/api/orgs/${ctx.orgId}/issues`, payload);
     },
     { requireCompany: true },
   );
 
-  addClientAction(
-    issue
-      .command("update")
-      .description(getAgentCliCapabilityById("issue.update").description)
+  addClientResult(
+    describeCapability(issue.command("update"))
       .argument("<issueId>", "Issue ID")
       .option("--title <title>", "Issue title")
       .option("--description <text>", "Issue description")
@@ -310,15 +296,12 @@ export function registerIssueCommands(program: Command): void {
         hiddenAt: parseHiddenAt(opts.hiddenAt),
       });
 
-      const updated = await ctx.api.patch<Issue & { comment?: IssueComment | null }>(`/api/issues/${issueId}`, payload);
-      printOutput(updated, { json: ctx.json });
+      return ctx.api.patch<Issue & { comment?: IssueComment | null }>(`/api/issues/${issueId}`, payload);
     },
   );
 
   addClientAction(
-    issue
-      .command("comment")
-      .description(getAgentCliCapabilityById("issue.comment").description)
+    describeCapability(issue.command("comment"))
       .argument("<issueId>", "Issue ID")
       .option("--body-file <path>", "Read comment body from a file, or '-' for stdin")
       .option("--image <path>", "Image file to upload and append to the comment; may be repeated", collectImagePath, [] as string[])
@@ -359,10 +342,8 @@ export function registerIssueCommands(program: Command): void {
     },
   );
 
-  addClientAction(
-    issue
-      .command("review")
-      .description(getAgentCliCapabilityById("issue.review").description)
+  addClientResult(
+    describeCapability(issue.command("review"))
       .argument("<issueId>", "Issue ID")
       .requiredOption(
         "--decision <decision>",
@@ -393,18 +374,15 @@ export function registerIssueCommands(program: Command): void {
         removedTextOption: "--comment",
         required: true,
       });
-      const updated = await ctx.api.patch<Issue & { comment?: IssueComment | null }>(`/api/issues/${issueId}`, {
+      return ctx.api.patch<Issue & { comment?: IssueComment | null }>(`/api/issues/${issueId}`, {
         reviewDecision: decision,
         comment,
       });
-      printOutput(updated, { json: ctx.json });
     },
   );
 
-  addClientAction(
-    issue
-      .command("commit")
-      .description(getAgentCliCapabilityById("issue.commit").description)
+  addClientResult(
+    describeCapability(issue.command("commit"))
       .argument("<issueId>", "Issue ID")
       .requiredOption("--sha <sha>", "Commit SHA")
       .requiredOption("--message <subject>", "Commit subject or message")
@@ -421,15 +399,12 @@ export function registerIssueCommands(program: Command): void {
         workspacePath: opts.workspacePath,
         commitCount: parseOptionalInt(opts.count),
       });
-      const reported = await ctx.api.post<IssueCommitReport>(`/api/issues/${issueId}/commit`, payload);
-      printOutput(reported, { json: ctx.json });
+      return ctx.api.post<IssueCommitReport>(`/api/issues/${issueId}/commit`, payload);
     },
   );
 
-  addClientAction(
-    issue
-      .command("done")
-      .description(getAgentCliCapabilityById("issue.done").description)
+  addClientResult(
+    describeCapability(issue.command("done"))
       .argument("<issueId>", "Issue ID")
       .option("--comment-file <path>", "Read required completion comment from a file, or '-' for stdin")
       .option("--image <path>", "Image file to upload and append to the completion comment; may be repeated", collectImagePath, [] as string[])
@@ -457,18 +432,15 @@ export function registerIssueCommands(program: Command): void {
         required: true,
       });
       const comment = await appendUploadedIssueImages(ctx, issueId, commentText, opts.image);
-      const updated = await ctx.api.patch<Issue>(`/api/issues/${issueId}`, {
+      return ctx.api.patch<Issue>(`/api/issues/${issueId}`, {
         status: "done",
         comment,
       });
-      printOutput(updated, { json: ctx.json });
     },
   );
 
-  addClientAction(
-    issue
-      .command("block")
-      .description(getAgentCliCapabilityById("issue.block").description)
+  addClientResult(
+    describeCapability(issue.command("block"))
       .argument("<issueId>", "Issue ID")
       .option("--comment-file <path>", "Read required blocker comment from a file, or '-' for stdin")
       .option("--image <path>", "Image file to upload and append to the blocker comment; may be repeated", collectImagePath, [] as string[]),
@@ -480,20 +452,17 @@ export function registerIssueCommands(program: Command): void {
         required: true,
       });
       const comment = await appendUploadedIssueImages(ctx, issueId, commentText, opts.image);
-      const updated = await ctx.api.patch<Issue>(`/api/issues/${issueId}`, {
+      return ctx.api.patch<Issue>(`/api/issues/${issueId}`, {
         status: "blocked",
         comment,
       });
-      printOutput(updated, { json: ctx.json });
     },
   );
 
   const comments = issue.command("comments").description("Issue comment operations");
 
   addClientAction(
-    comments
-      .command("list")
-      .description(getAgentCliCapabilityById("issue.comments.list").description)
+    describeCapability(comments.command("list"), "issue.comments")
       .argument("<issueId>", "Issue ID")
       .option("--after <commentId>", "Only return comments after this full comment ID or cmt_<uuid-prefix>")
       .option("--order <order>", "Comment ordering (asc or desc)", "desc"),
@@ -509,22 +478,15 @@ export function registerIssueCommands(program: Command): void {
     },
   );
 
-  addClientAction(
-    comments
-      .command("get")
-      .description(getAgentCliCapabilityById("issue.comments.get").description)
+  addClientResult(
+    describeCapability(comments.command("get"), "issue.comments")
       .argument("<issueId>", "Issue ID")
       .argument("<commentId>", "Full comment ID or cmt_<uuid-prefix>"),
-    async (ctx, issueId: string, commentId: string) => {
-      const row = await ctx.api.get<IssueComment>(`/api/issues/${issueId}/comments/${commentId}`);
-      printOutput(row, { json: ctx.json });
-    },
+    (ctx, issueId: string, commentId: string) => ctx.api.get<IssueComment>(`/api/issues/${issueId}/comments/${commentId}`),
   );
 
-  addClientAction(
-    issue
-      .command("checkout")
-      .description(getAgentCliCapabilityById("issue.checkout").description)
+  addClientResult(
+    describeCapability(issue.command("checkout"))
       .argument("<issueId>", "Issue ID")
       .option("--agent-id <id>", "Agent ID (defaults to RUDDER_AGENT_ID)")
       .option(
@@ -541,8 +503,7 @@ export function registerIssueCommands(program: Command): void {
         agentId,
         expectedStatuses: parseCsv(opts.expectedStatuses),
       });
-      const updated = await ctx.api.post<Issue>(`/api/issues/${issueId}/checkout`, payload);
-      printOutput(updated, { json: ctx.json });
+      return ctx.api.post<Issue>(`/api/issues/${issueId}/checkout`, payload);
     },
   );
 
@@ -704,11 +665,6 @@ function escapeMarkdownAltText(value: string): string {
   return value.replaceAll("\\", "\\\\").replaceAll("]", "\\]");
 }
 
-function parseCsv(value: string | undefined): string[] {
-  if (!value) return [];
-  return value.split(",").map((v) => v.trim()).filter(Boolean);
-}
-
 function parseOptionalInt(value: string | undefined): number | undefined {
   if (value === undefined) return undefined;
   const parsed = Number.parseInt(value, 10);
@@ -775,32 +731,18 @@ function buildIssueListPath(orgId: string, opts: IssueSearchOptions, searchQuery
 }
 
 function printIssueRows(rows: Issue[], json: boolean): void {
-  if (json) {
-    printOutput(rows, { json: true });
-    return;
-  }
-
-  if (rows.length === 0) {
-    printOutput([], { json: false });
-    return;
-  }
-
-  for (const item of rows) {
-    console.log(
-      formatInlineRecord({
-        identifier: item.identifier,
-        id: item.id,
-        status: item.status,
-        priority: item.priority,
-        assigneeAgentId: item.assigneeAgentId,
-        assigneeUserId: item.assigneeUserId,
-        title: item.title,
-        projectId: item.projectId,
-        updatedAt: item.updatedAt,
-        ...(item.searchMatch ? { match: formatIssueSearchMatch(item.searchMatch) } : {}),
-      }),
-    );
-  }
+  printClientRows(rows, json, (item) => ({
+    identifier: item.identifier,
+    id: item.id,
+    status: item.status,
+    priority: item.priority,
+    assigneeAgentId: item.assigneeAgentId,
+    assigneeUserId: item.assigneeUserId,
+    title: item.title,
+    projectId: item.projectId,
+    updatedAt: item.updatedAt,
+    ...(item.searchMatch ? { match: formatIssueSearchMatch(item.searchMatch) } : {}),
+  }));
 }
 
 function formatIssueSearchMatch(match: NonNullable<Issue["searchMatch"]>): string {

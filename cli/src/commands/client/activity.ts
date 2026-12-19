@@ -2,9 +2,8 @@ import type { ActivityEvent } from "@rudderhq/shared";
 import { Command } from "commander";
 import {
   addClientAction,
-  formatInlineRecord,
-  printOutput,
-  type BaseClientOptions,
+  printClientRows,
+  type BaseClientOptions
 } from "./common.js";
 
 interface ActivityListOptions extends BaseClientOptions {
@@ -35,29 +34,15 @@ export function registerActivityCommands(program: Command): void {
       const path = `/api/orgs/${ctx.orgId}/activity${query ? `?${query}` : ""}`;
       const rows = (await ctx.api.get<ActivityEvent[]>(path)) ?? [];
 
-      if (ctx.json) {
-        printOutput(rows, { json: true });
-        return;
-      }
-
-      if (rows.length === 0) {
-        printOutput([], { json: false });
-        return;
-      }
-
-      for (const row of rows) {
-        console.log(
-          formatInlineRecord({
-            id: row.id,
-            action: row.action,
-            actorType: row.actorType,
-            actorId: row.actorId,
-            entityType: row.entityType,
-            entityId: row.entityId,
-            createdAt: String(row.createdAt),
-          }),
-        );
-      }
+      printClientRows(rows, ctx.json, (row) => ({
+        id: row.id,
+        action: row.action,
+        actorType: row.actorType,
+        actorId: row.actorId,
+        entityType: row.entityType,
+        entityId: row.entityId,
+        createdAt: String(row.createdAt),
+      }));
     },
     { requireCompany: true },
   );

@@ -7,16 +7,18 @@ import {
   type ChatStreamTranscriptEntry,
 } from "@rudderhq/shared";
 import { Command } from "commander";
-import { getAgentCliCapabilityById } from "../../agent-v1-registry.js";
 import {
   addClientAction,
+  addClientResult,
+  definedRecord,
   formatCliRunId,
+  parseLimit,
   printOutput,
   readStdinText,
   type BaseClientOptions,
   type ResolvedClientContext,
 } from "./common.js";
-import { formatExamplesAndCautions } from "./help.js";
+import { describeCapability, formatExamplesAndCautions } from "./help.js";
 
 interface ChatListOptions extends BaseClientOptions {
   status?: string;
@@ -89,9 +91,7 @@ export function registerChatCommands(program: Command): void {
   const chat = program.command("chat").description("Chat operations");
 
   addClientAction(
-    chat
-      .command("list")
-      .description(getAgentCliCapabilityById("chat.list").description)
+    describeCapability(chat.command("list"))
       .option("-O, --org-id <id>", "Organization ID")
       .option("--status <status>", "active, resolved, archived, or all", "active")
       .option("--query <text>", "Server-side chat search query")
@@ -104,9 +104,7 @@ export function registerChatCommands(program: Command): void {
   );
 
   addClientAction(
-    chat
-      .command("search")
-      .description(getAgentCliCapabilityById("chat.search").description)
+    describeCapability(chat.command("search"))
       .argument("<query>", "Search query")
       .option("-O, --org-id <id>", "Organization ID")
       .option("--status <status>", "active, resolved, archived, or all", "all")
@@ -126,21 +124,14 @@ export function registerChatCommands(program: Command): void {
     { requireCompany: true },
   );
 
-  addClientAction(
-    chat
-      .command("get")
-      .description(getAgentCliCapabilityById("chat.get").description)
+  addClientResult(
+    describeCapability(chat.command("get"))
       .argument("<chatId>", "Chat conversation UUID or cht_<uuid-prefix> short ref"),
-    async (ctx, chatId: string) => {
-      const row = await ctx.api.get<ChatConversation>(`/api/chats/${encodeURIComponent(chatId)}`);
-      printOutput(row, { json: ctx.json });
-    },
+    (ctx, chatId: string) => ctx.api.get<ChatConversation>(`/api/chats/${encodeURIComponent(chatId)}`),
   );
 
   addClientAction(
-    chat
-      .command("messages")
-      .description(getAgentCliCapabilityById("chat.messages").description)
+    describeCapability(chat.command("messages"))
       .argument("<chatId>", "Chat conversation UUID or cht_<uuid-prefix> short ref")
       .option("--include-transcript", "Include assistant transcript entries")
       .option("--include-output", "Alias for --include-transcript")
@@ -162,9 +153,7 @@ export function registerChatCommands(program: Command): void {
   );
 
   addClientAction(
-    chat
-      .command("transcript")
-      .description(getAgentCliCapabilityById("chat.transcript").description)
+    describeCapability(chat.command("transcript"))
       .argument("<chatId>", "Chat conversation UUID or cht_<uuid-prefix> short ref")
       .option("--limit <n>", "Maximum messages to print")
       .option("--cursor <cursor>", "Stable message cursor returned in page.nextCursor")
@@ -185,9 +174,7 @@ export function registerChatCommands(program: Command): void {
   );
 
   addClientAction(
-    chat
-      .command("read")
-      .description(getAgentCliCapabilityById("chat.read").description)
+    describeCapability(chat.command("read"))
       .argument("<chatId>", "Chat conversation UUID or cht_<uuid-prefix> short ref")
       .option("--include-transcript", "Include assistant transcript entries")
       .option("--include-output", "Alias for --include-transcript")
@@ -233,10 +220,8 @@ export function registerChatCommands(program: Command): void {
     },
   );
 
-  addClientAction(
-    chat
-      .command("create")
-      .description(getAgentCliCapabilityById("chat.create").description)
+  addClientResult(
+    describeCapability(chat.command("create"))
       .option("-O, --org-id <id>", "Organization ID")
       .option("--payload <json>", "Raw chat create payload JSON")
       .option("--body <text>", "First message body (reads stdin when omitted)")
@@ -258,16 +243,13 @@ export function registerChatCommands(program: Command): void {
           planMode: opts.planMode,
         }),
       });
-      const created = await ctx.api.post<ChatConversation>(`/api/orgs/${ctx.orgId}/chats`, payload);
-      printOutput(created, { json: ctx.json });
+      return ctx.api.post<ChatConversation>(`/api/orgs/${ctx.orgId}/chats`, payload);
     },
     { requireCompany: true },
   );
 
-  addClientAction(
-    chat
-      .command("send")
-      .description(getAgentCliCapabilityById("chat.send").description)
+  addClientResult(
+    describeCapability(chat.command("send"))
       .argument("<chatId>", "Chat conversation UUID or cht_<uuid-prefix> short ref")
       .option("--body <text>", "Message body")
       .option("--edit-user-message-id <id>", "Regenerate/edit from a prior user message")
@@ -293,20 +275,16 @@ export function registerChatCommands(program: Command): void {
         body,
         editUserMessageId: opts.editUserMessageId,
       });
-      const result = await ctx.api.post(`/api/chats/${encodeURIComponent(chatId)}/messages`, payload);
-      printOutput(result, { json: ctx.json });
+      return ctx.api.post(`/api/chats/${encodeURIComponent(chatId)}/messages`, payload);
     },
   );
 
-  addClientAction(
-    chat
-      .command("archive")
-      .description(getAgentCliCapabilityById("chat.archive").description)
+  addClientResult(
+    describeCapability(chat.command("archive"))
       .argument("<chatId>", "Chat conversation UUID or cht_<uuid-prefix> short ref"),
     async (ctx, chatId: string) => {
       const payload = updateChatConversationSchema.parse({ status: "archived" });
-      const updated = await ctx.api.patch<ChatConversation>(`/api/chats/${encodeURIComponent(chatId)}`, payload);
-      printOutput(updated, { json: ctx.json });
+      return ctx.api.patch<ChatConversation>(`/api/chats/${encodeURIComponent(chatId)}`, payload);
     },
   );
 }
@@ -423,12 +401,6 @@ function formatTranscriptEntry(entry: ChatStreamTranscriptEntry, maxChars: numbe
   return `${entry.ts} ${entry.kind}`;
 }
 
-function parseLimit(value: string | undefined, fallback: number) {
-  const parsed = Number(value ?? fallback);
-  if (!Number.isFinite(parsed) || parsed <= 0) return fallback;
-  return Math.floor(parsed);
-}
-
 function includesChatTranscript(opts: { includeTranscript?: boolean; includeOutput?: boolean; includeOutputs?: boolean }) {
   return Boolean(opts.includeTranscript || opts.includeOutput || opts.includeOutputs);
 }
@@ -451,8 +423,4 @@ function parseJsonObjectOption(value: string | undefined, label: string): Record
     if (error instanceof Error && error.message.includes("JSON object")) throw error;
     throw new Error(`${label} must be valid JSON`);
   }
-}
-
-function definedRecord(record: Record<string, unknown>) {
-  return Object.fromEntries(Object.entries(record).filter(([, value]) => value !== undefined));
 }

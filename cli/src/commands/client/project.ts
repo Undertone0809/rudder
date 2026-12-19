@@ -5,13 +5,14 @@ import {
 } from "@rudderhq/shared";
 import { Command } from "commander";
 import { randomUUID } from "node:crypto";
-import { getAgentCliCapabilityById } from "../../agent-v1-registry.js";
 import {
   addClientAction,
+  addClientResult,
+  parseCsv,
   printOutput,
   type BaseClientOptions,
 } from "./common.js";
-import { formatExamplesAndCautions } from "./help.js";
+import { describeCapability, formatExamplesAndCautions } from "./help.js";
 
 interface ProjectCreateOptions extends BaseClientOptions {
   name: string;
@@ -41,9 +42,7 @@ export function registerProjectCommands(program: Command): void {
   const project = program.command("project").description("Project operations");
 
   addClientAction(
-    project
-      .command("list")
-      .description(getAgentCliCapabilityById("project.list").description)
+    describeCapability(project.command("list"))
       .option("-O, --org-id <id>", "Organization ID"),
     async (ctx) => {
       const rows = (await ctx.api.get<Project[]>(`/api/orgs/${ctx.orgId}/projects`)) ?? [];
@@ -52,22 +51,15 @@ export function registerProjectCommands(program: Command): void {
     { requireCompany: true },
   );
 
-  addClientAction(
-    project
-      .command("get")
-      .description(getAgentCliCapabilityById("project.get").description)
+  addClientResult(
+    describeCapability(project.command("get"))
       .argument("<projectIdOrShortname>", "Project ID or shortname")
       .option("-O, --org-id <id>", "Organization ID for shortname resolution"),
-    async (ctx, projectRef: string) => {
-      const row = await ctx.api.get<Project>(projectPath(projectRef, ctx.orgId));
-      printOutput(row, { json: ctx.json });
-    },
+    (ctx, projectRef: string) => ctx.api.get<Project>(projectPath(projectRef, ctx.orgId)),
   );
 
-  addClientAction(
-    project
-      .command("create")
-      .description(getAgentCliCapabilityById("project.create").description)
+  addClientResult(
+    describeCapability(project.command("create"))
       .option("-O, --org-id <id>", "Organization ID")
       .requiredOption("--name <name>", "Project name")
       .option("--description <text>", "Project description")
@@ -99,21 +91,18 @@ export function registerProjectCommands(program: Command): void {
         description: opts.description,
         status: opts.status,
         goalId: opts.goalId,
-        goalIds: parseCsv(opts.goalIds),
+        goalIds: opts.goalIds === undefined ? undefined : parseCsv(opts.goalIds),
         leadAgentId: opts.leadAgentId,
         targetDate: opts.targetDate,
         color: opts.color,
       });
-      const created = await ctx.api.post<Project>(`/api/orgs/${ctx.orgId}/projects`, payload);
-      printOutput(created, { json: ctx.json });
+      return ctx.api.post<Project>(`/api/orgs/${ctx.orgId}/projects`, payload);
     },
     { requireCompany: true },
   );
 
-  addClientAction(
-    project
-      .command("update")
-      .description(getAgentCliCapabilityById("project.update").description)
+  addClientResult(
+    describeCapability(project.command("update"))
       .argument("<projectIdOrShortname>", "Project ID or shortname")
       .option("-O, --org-id <id>", "Organization ID for shortname resolution")
       .option("--name <name>", "Project name")
@@ -148,7 +137,7 @@ export function registerProjectCommands(program: Command): void {
         description: opts.description,
         status: opts.status,
         goalId: opts.goalId,
-        goalIds: parseCsv(opts.goalIds),
+        goalIds: opts.goalIds === undefined ? undefined : parseCsv(opts.goalIds),
         leadAgentId: opts.leadAgentId,
         targetDate: opts.targetDate,
         color: opts.color,
@@ -163,19 +152,9 @@ export function registerProjectCommands(program: Command): void {
         "x-rudder-idempotency-key": providedIdempotencyKey ?? randomUUID(),
         ...(hasGoalMutation ? { "x-rudder-required-authority": "rust" } : {}),
       };
-      const updated = await ctx.api.patch<Project>(projectPath(projectRef, ctx.orgId), payload, { headers });
-      printOutput(updated, { json: ctx.json });
+      return ctx.api.patch<Project>(projectPath(projectRef, ctx.orgId), payload, { headers });
     },
   );
-}
-
-function parseCsv(value: string | undefined): string[] | undefined {
-  if (value === undefined) return undefined;
-  const items = value
-    .split(",")
-    .map((item) => item.trim())
-    .filter(Boolean);
-  return items;
 }
 
 function projectUpdateIdempotencyKey(value: string | undefined): string | undefined {

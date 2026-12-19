@@ -1,10 +1,11 @@
 import type { RudderInstalledPlugin, RudderPluginDirectory } from "@rudderhq/shared";
 import { Command } from "commander";
-import { getAgentCliCapabilityById } from "../../agent-v1-registry.js";
 import {
   addClientAction,
+  addClientResult,
   printOutput,
 } from "./common.js";
+import { describeCapability } from "./help.js";
 
 export interface PluginSearchResult {
   installed: RudderPluginDirectory["installed"];
@@ -54,9 +55,7 @@ export function registerPluginCommands(program: Command): void {
   const plugin = program.command("plugin").description("Rudder plugin discovery operations");
 
   addClientAction(
-    plugin
-      .command("search")
-      .description(getAgentCliCapabilityById("plugin.search").description)
+    describeCapability(plugin.command("search"))
       .argument("<query>", "Plugin name, description, publisher, source, or component")
       .option("-O, --org-id <id>", "Organization ID"),
     async (ctx, query: string) => {
@@ -67,16 +66,11 @@ export function registerPluginCommands(program: Command): void {
     { requireCompany: true },
   );
 
-  addClientAction(
-    plugin
-      .command("get")
-      .description(getAgentCliCapabilityById("plugin.get").description)
+  addClientResult(
+    describeCapability(plugin.command("get"))
       .argument("<pluginId>", "Installed plugin UUID from a plugin:// reference or search result")
       .option("-O, --org-id <id>", "Organization ID"),
-    async (ctx, pluginId: string) => {
-      const row = await ctx.api.get<RudderInstalledPlugin>(`/api/orgs/${ctx.orgId}/plugins/${pluginId}`);
-      printOutput(row, { json: ctx.json });
-    },
+    (ctx, pluginId: string) => ctx.api.get<RudderInstalledPlugin>(`/api/orgs/${ctx.orgId}/plugins/${pluginId}`),
     { requireCompany: true },
   );
 }

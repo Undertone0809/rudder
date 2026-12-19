@@ -3,9 +3,9 @@ import type {
   OrganizationWorkspaceFileList,
 } from "@rudderhq/shared";
 import { Command } from "commander";
-import { getAgentCliCapabilityById } from "../../agent-v1-registry.js";
 import {
   addClientAction,
+  addClientResult,
   addCommonClientOptions,
   handleCommandError,
   printOutput,
@@ -13,7 +13,7 @@ import {
   resolveCommandContext,
   type BaseClientOptions,
 } from "./common.js";
-import { formatExamplesAndCautions } from "./help.js";
+import { describeCapability, formatExamplesAndCautions } from "./help.js";
 
 interface LibraryFilePutOptions extends BaseClientOptions {
   bodyFile?: string;
@@ -50,44 +50,36 @@ export function registerLibraryCommands(program: Command): void {
   const library = program.command("library").description("Library file operations");
   const file = library.command("file").description("Library file operations");
 
-  addClientAction(
-    file
-      .command("list")
-      .description(getAgentCliCapabilityById("library.file.list").description)
+  addClientResult(
+    describeCapability(file.command("list"), "library.file")
       .argument("[directoryPath]", "Library directory path", "projects"),
     async (ctx, directoryPath: string) => {
       const search = new URLSearchParams();
       const normalizedPath = directoryPath.trim();
       if (normalizedPath) search.set("path", normalizedPath);
       const query = search.toString();
-      const result = await ctx.api.get<OrganizationWorkspaceFileList>(
+      return ctx.api.get<OrganizationWorkspaceFileList>(
         `/api/orgs/${ctx.orgId}/workspace/files${query ? `?${query}` : ""}`,
       );
-      printOutput(result, { json: ctx.json });
     },
     { includeCompany: true, requireCompany: true },
   );
 
-  addClientAction(
-    file
-      .command("get")
-      .description(getAgentCliCapabilityById("library.file.get").description)
+  addClientResult(
+    describeCapability(file.command("get"), "library.file")
       .argument("<filePath>", "Library file path"),
     async (ctx, filePath: string) => {
       const search = new URLSearchParams();
       search.set("path", filePath.trim());
-      const result = await ctx.api.get<OrganizationWorkspaceFileDetail>(
+      return ctx.api.get<OrganizationWorkspaceFileDetail>(
         `/api/orgs/${ctx.orgId}/workspace/file?${search.toString()}`,
       );
-      printOutput(result, { json: ctx.json });
     },
     { includeCompany: true, requireCompany: true },
   );
 
   addCommonClientOptions(
-    file
-      .command("link")
-      .description(getAgentCliCapabilityById("library.file.link").description)
+    describeCapability(file.command("link"), "library.file")
       .argument("<filePath>", "Library file path")
       .action(async (filePath: string, opts: BaseClientOptions) => {
         try {
@@ -100,9 +92,7 @@ export function registerLibraryCommands(program: Command): void {
   );
 
   addCommonClientOptions(
-    file
-      .command("ref")
-      .description(getAgentCliCapabilityById("library.file.ref").description)
+    describeCapability(file.command("ref"), "library.file")
       .argument("<filePath>", "Library file path")
       .addHelpText("after", formatExamplesAndCautions({
         examples: [
@@ -131,9 +121,7 @@ export function registerLibraryCommands(program: Command): void {
   );
 
   addClientAction(
-    file
-      .command("put")
-      .description(getAgentCliCapabilityById("library.file.put").description)
+    describeCapability(file.command("put"), "library.file")
       .argument("<filePath>", "Library file path")
       .option("--body-file <path>", "Read file content from a file, or '-' for stdin")
       .addHelpText("after", formatExamplesAndCautions({
