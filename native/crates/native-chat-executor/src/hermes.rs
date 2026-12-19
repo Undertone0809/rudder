@@ -5,7 +5,8 @@
 //! input-indeterminate checkpoint.
 
 use super::{
-    Error, ExecutionFailure, HermesExecutionObservation, HostPaths, Result, db, runtime_bindings,
+    ClaimDb, Error, ExecutionFailure, HermesExecutionObservation, HostPaths, Result,
+    remaining_timeout, runtime_bindings,
 };
 use rudder_d1_persistence::native_chat::{
     NativeChatExecutionPrincipal,
@@ -140,15 +141,17 @@ pub(super) fn run_claimed(
         }
     };
     let mut driver = Driver {
-        handle,
-        pool,
-        execution_principal: &execution_principal,
-        fence,
+        claim: ClaimDb {
+            handle,
+            pool,
+            actor: &execution_principal,
+            fence: &fence,
+            deadline,
+        },
         config,
         transport,
         snapshot,
         cancelled,
-        deadline,
         renewed: Instant::now(),
         stop_checked: Instant::now() - OWNER_POLL_INTERVAL,
         stop: None,
@@ -172,7 +175,7 @@ pub(super) fn run_claimed(
         None
     };
     let cleanup_receipt = driver.stop_and_observe_cleanup();
-    let fence = driver.fence.clone();
+    let fence = driver.claim.fence.clone();
     let stop = driver.stop.take();
     drop(driver);
     match result {
@@ -206,15 +209,11 @@ pub(super) fn run_claimed(
 }
 
 struct Driver<'a> {
-    handle: &'a Handle,
-    pool: &'a PgPool,
-    execution_principal: &'a NativeChatExecutionPrincipal,
-    fence: ExecutionFence,
+    claim: ClaimDb<'a>,
     config: ResolvedCodexConfig,
     transport: HermesAcpTransport,
     snapshot: CheckpointSnapshot,
     cancelled: &'a AtomicBool,
-    deadline: Instant,
     renewed: Instant,
     stop_checked: Instant,
     stop: Option<execution::StopIntent>,
@@ -273,25 +272,14 @@ impl Driver<'_> {
         }
 
         self.advance(CheckpointTransition::PrepareInput)?;
-        let input = db(
-            self.handle,
-            self.deadline,
-            execution::load_submission(self.pool, self.execution_principal, &self.fence),
-        )?;
+        let input = self.claim.input()?;
         let expected_source_message_id = input.message_id().to_owned();
         let expected_input_fingerprint = input.fingerprint().to_owned();
         let expected_request_id = self.transport.next_request_id();
         let mut marked = self.advance(CheckpointTransition::MarkHermesInputIndeterminate {
             request_id: expected_request_id,
         })?;
-        let permit = marked
-            .take_effect_permit()
-            .ok_or(Error::InvalidProviderObservation)?;
-        let effect = db(
-            self.handle,
-            self.deadline,
-            execution::authorize_effect(self.pool, self.execution_principal, permit, Some(input)),
-        )?;
+        let effect = self.claim.authorize(&mut marked, Some(input))?;
         self.validate_configuration()?;
         let expected_session = self
             .snapshot
@@ -301,13 +289,10 @@ impl Driver<'_> {
             .as_str()
             .to_owned();
         let transport = &mut self.transport;
-        let fence = &self.fence;
-        let execution_principal = self.execution_principal;
-        let handle = self.handle;
-        let pool = self.pool;
+        let claim = self.claim;
         let cancelled = HermesCancellation::default();
         let request_cancelled = self.cancelled;
-        let deadline = self.deadline;
+        let deadline = self.claim.deadline;
         let stop = &mut self.stop;
         let stop_checked = &mut self.stop_checked;
         let renewed = &mut self.renewed;
@@ -332,7 +317,7 @@ impl Driver<'_> {
                             source_message_id,
                             expected_request_id,
                             &cancelled,
-                            remaining_timeout_at(deadline, Duration::from_secs(3600))?,
+                            remaining_timeout(deadline, Duration::from_secs(3600))?,
                             |signal| {
                                 let now = Instant::now();
                                 if request_cancelled.load(Ordering::Acquire) {
@@ -340,11 +325,7 @@ impl Driver<'_> {
                                     return false;
                                 }
                                 if now.duration_since(*stop_checked) >= OWNER_POLL_INTERVAL {
-                                    match db(
-                                        handle,
-                                        deadline,
-                                        execution::observe_stop(pool, execution_principal, fence),
-                                    ) {
+                                    match claim.observe_stop() {
                                         Ok(observed) => {
                                             if stop.is_none() {
                                                 *stop = observed;
@@ -363,11 +344,7 @@ impl Driver<'_> {
                                     return false;
                                 }
                                 if now.duration_since(*renewed) >= LEASE_RENEW_INTERVAL {
-                                    if let Err(error) = db(
-                                        handle,
-                                        deadline,
-                                        execution::renew_lease(pool, execution_principal, fence),
-                                    ) {
+                                    if let Err(error) = claim.renew(None) {
                                         *poll_error = Some(error);
                                         signal.cancel();
                                         return false;
@@ -376,16 +353,12 @@ impl Driver<'_> {
                                 }
                                 now < deadline
                             },
-                            |progress| match db(
-                                handle,
-                                deadline,
-                                execution::record_hermes_progress(
-                                    pool,
-                                    execution_principal,
-                                    fence,
-                                    progress,
-                                ),
-                            ) {
+                            |progress| match claim.wait(execution::record_hermes_progress(
+                                claim.pool,
+                                claim.actor,
+                                claim.fence,
+                                progress,
+                            )) {
                                 Ok(_) => true,
                                 Err(error) => {
                                     *progress_error.borrow_mut() = Some(error);
@@ -431,19 +404,15 @@ impl Driver<'_> {
             }
         }
         if let Some(stop) = &self.stop {
-            let recorded = db(
-                self.handle,
-                self.deadline,
-                execution::advance_stopping_hermes_turn(
-                    self.pool,
-                    self.execution_principal,
-                    &self.fence,
-                    stop,
-                    self.snapshot.phase,
-                    self.snapshot.revision,
-                    &turn,
-                ),
-            )?;
+            let recorded = self.claim.wait(execution::advance_stopping_hermes_turn(
+                self.claim.pool,
+                self.claim.actor,
+                self.claim.fence,
+                stop,
+                self.snapshot.phase,
+                self.snapshot.revision,
+                &turn,
+            ))?;
             self.snapshot = recorded.snapshot().clone();
             return Ok(turn);
         }
@@ -461,18 +430,7 @@ impl Driver<'_> {
 
     fn start_fresh_session(&mut self) -> Result<()> {
         let mut prepared = self.advance(CheckpointTransition::PrepareHermesSessionStart)?;
-        let effect = db(
-            self.handle,
-            self.deadline,
-            execution::authorize_effect(
-                self.pool,
-                self.execution_principal,
-                prepared
-                    .take_effect_permit()
-                    .ok_or(Error::InvalidProviderObservation)?,
-                None,
-            ),
-        )?;
+        let effect = self.claim.authorize(&mut prepared, None)?;
         self.validate_configuration()?;
         let cwd = self.config.cwd.clone();
         let model = self.config.model.clone();
@@ -482,11 +440,13 @@ impl Driver<'_> {
                 EffectDispatch::StartHermesSession => {
                     let receipt = transport.new_session_with_receipt(
                         &cwd,
-                        remaining_timeout(self.deadline, SESSION_NEW_RPC_TIMEOUT)?,
+                        remaining_timeout(self.claim.deadline, SESSION_NEW_RPC_TIMEOUT)?,
                     )?;
                     if let Some(model) = model.as_deref() {
-                        transport
-                            .set_model(model, remaining_timeout(self.deadline, RPC_TIMEOUT)?)?;
+                        transport.set_model(
+                            model,
+                            remaining_timeout(self.claim.deadline, RPC_TIMEOUT)?,
+                        )?;
                     }
                     Ok(receipt)
                 }
@@ -503,30 +463,19 @@ impl Driver<'_> {
             };
             // A racing Stop can only replace the original error after a
             // successful read of the exact durable Stop fence.
-            self.stop = Some(
-                db(
-                    self.handle,
-                    self.deadline,
-                    execution::observe_stop(self.pool, self.execution_principal, &self.fence),
-                )?
-                .ok_or(error)?,
-            );
+            self.stop = Some(self.claim.observe_stop()?.ok_or(error)?);
         }
-        let recorded = db(
-            self.handle,
-            self.deadline,
-            execution::advance_stopping_hermes_session(
-                self.pool,
-                self.execution_principal,
-                &self.fence,
-                self.stop
-                    .as_ref()
-                    .expect("observed before or during the session checkpoint"),
-                self.snapshot.phase,
-                self.snapshot.revision,
-                &start,
-            ),
-        )?;
+        let recorded = self.claim.wait(execution::advance_stopping_hermes_session(
+            self.claim.pool,
+            self.claim.actor,
+            self.claim.fence,
+            self.stop
+                .as_ref()
+                .expect("observed before or during the session checkpoint"),
+            self.snapshot.phase,
+            self.snapshot.revision,
+            &start,
+        ))?;
         self.snapshot = recorded.snapshot().clone();
         Err(Error::Cancelled)
     }
@@ -535,20 +484,7 @@ impl Driver<'_> {
         &mut self,
         transition: CheckpointTransition,
     ) -> Result<execution::CheckpointReceipt> {
-        let receipt = db(
-            self.handle,
-            self.deadline,
-            execution::advance_checkpoint(
-                self.pool,
-                self.execution_principal,
-                &self.fence,
-                self.snapshot.phase,
-                self.snapshot.revision,
-                transition,
-            ),
-        )?;
-        self.snapshot = receipt.snapshot().clone();
-        Ok(receipt)
+        self.claim.advance(&mut self.snapshot, transition)
     }
 
     fn validate_configuration(&self) -> Result<()> {
@@ -564,7 +500,7 @@ impl Driver<'_> {
     }
 
     fn poll_owner(&mut self, force: bool) -> Result<()> {
-        if self.cancelled.load(Ordering::Acquire) || Instant::now() >= self.deadline {
+        if self.cancelled.load(Ordering::Acquire) || Instant::now() >= self.claim.deadline {
             return Err(if self.cancelled.load(Ordering::Acquire) {
                 Error::Cancelled
             } else {
@@ -573,37 +509,19 @@ impl Driver<'_> {
         }
         let now = Instant::now();
         if force || now.duration_since(self.stop_checked) >= OWNER_POLL_INTERVAL {
-            self.stop = db(
-                self.handle,
-                self.deadline,
-                execution::observe_stop(self.pool, self.execution_principal, &self.fence),
-            )?;
+            self.stop = self.claim.observe_stop()?;
             self.stop_checked = now;
         }
         if let Some(stop) = &self.stop {
             if !self.connection_registered {
                 let connection = self.transport.connection_receipt();
-                db(
-                    self.handle,
-                    self.deadline,
-                    execution::bind_stopping_connection(
-                        self.pool,
-                        self.execution_principal,
-                        &self.fence,
-                        stop,
-                        &connection,
-                    ),
-                )?;
+                self.claim.bind_stop(stop, &connection)?;
                 self.connection_registered = true;
             }
             return Ok(());
         }
         if now.duration_since(self.renewed) >= LEASE_RENEW_INTERVAL {
-            db(
-                self.handle,
-                self.deadline,
-                execution::renew_lease(self.pool, self.execution_principal, &self.fence),
-            )?;
+            self.claim.renew(None)?;
             self.renewed = now;
         }
         Ok(())
@@ -622,7 +540,7 @@ impl Driver<'_> {
     }
 
     fn remaining_timeout(&self, max: Duration) -> Result<Duration> {
-        remaining_timeout(self.deadline, max)
+        remaining_timeout(self.claim.deadline, max)
     }
 }
 
@@ -655,19 +573,6 @@ fn hermes_launch(
         executable_search_path: local.executable_search_path.clone(),
         env: local.env.clone(),
     })
-}
-
-fn remaining_timeout(deadline: Instant, max: Duration) -> Result<Duration> {
-    let remaining = deadline.saturating_duration_since(Instant::now()).min(max);
-    if remaining.is_zero() {
-        Err(Error::Deadline)
-    } else {
-        Ok(remaining)
-    }
-}
-
-fn remaining_timeout_at(deadline: Instant, max: Duration) -> Result<Duration> {
-    remaining_timeout(deadline, max)
 }
 
 fn is_stop_cutoff_conflict(
