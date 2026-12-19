@@ -8,6 +8,10 @@ or below 256 KiB, and one assistant message may contain at most three fragments.
 
 ## Output Envelope
 
+The code fence below is for documentation only. In a real Chat reply emit
+the marker lines and fragment directly. Code blocks and Markdown quotes
+are skipped by the renderer.
+
 Write a fragment with one top-level markup root, `<div id="widget">`. Bounded
 `<style>` elements may precede that root. Do not write a doctype or `html`,
 `head`, or `body`; Rudder extracts and sanitizes the CSS before it sanitizes the

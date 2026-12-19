@@ -100,9 +100,9 @@ the exact authority boundary (implementation, local integration, release, or
 publication). Assign one root owner and link predecessor/replacement roots;
 child agents are evidence contributors, not extra owners.
 
-### 2. Freeze the acceptance candidate
+### 2. Prepare the candidate for stage review
 
-Before review or verification, capture the candidate identity as a tuple:
+Before stage review, capture the candidate identity as a tuple:
 
 ```text
 source ref + commit SHA + scoped dirty/diff fingerprint + changed paths
@@ -118,9 +118,11 @@ review or verifier run.
 
 ### 3. Gate independent receipts
 
-Ask the reviewer for the stage or final verdict, and ask the verifier for
-`PASS`, `FAIL`, or `QUESTION` on the same frozen tuple. A final handoff also
-needs reviewer `accept`. Keep author-claimed checks separate from independent
+Obtain a stage verdict on the proposed work and acceptance plan. Resolve
+blockers, then freeze the exact candidate and record its tuple. A local
+checkpoint may establish identity. Have a distinct verifier test the frozen
+candidate. Only after `PASS`, obtain final reviewer `accept` on that candidate
+and the verifier evidence before publication. Keep author-claimed checks separate from independent
 receipts. Missing, conditional, stale, or mismatched evidence blocks the next
 transition; it never becomes a soft warning.
 
@@ -145,8 +147,7 @@ or replay unrelated product journeys. Recheck exact-source CI for releases.
 For an explicitly authorized local integration:
 
 1. Inspect current target `main`, remote ref/SHA, branch tips, and the dirty
-   path/index baseline. Record all six (or however many) candidate branch refs
-   rather than collapsing them into “the branches”.
+   path/index baseline. Record each source branch and SHA.
 2. Prepare integration on a working branch and open/update its PR targeting
    `main`. Never push commits directly to `main` or bypass protection, including
    for release preparation or version handoffs.

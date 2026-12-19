@@ -82,7 +82,7 @@ manifest.
 - `pnpm db:migrate`: apply committed migrations to the selected data mode.
 - `pnpm data:snapshot`: copy the selected SQLite database to `data/snapshots/`
   using SQLite's backup API.
-- `pnpm verify`: typecheck, tests, and build.
+- `pnpm verify`: UI preset validation, typecheck, unit tests and build. Run E2E separately.
 - `pnpm ui:check`: validate the maintained Rudder UI preset files and semantic
   token contract.
 

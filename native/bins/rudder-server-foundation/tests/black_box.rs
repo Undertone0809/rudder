@@ -2045,6 +2045,7 @@ fn health_readiness_capabilities_and_sigterm_are_observable() {
             "automation_trigger_delete",
             "automation_trigger_rotate_secret",
             "automation_trigger_update",
+            "label_writes",
             "secrets",
             "agent_core",
             "run_workspace_ordinary_update",

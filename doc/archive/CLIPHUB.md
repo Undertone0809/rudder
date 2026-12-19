@@ -1,3 +1,5 @@
+> Historical proposal. The ClipHub commands below are design examples. See [the CLI guide](../engineering/CLI.md) for supported commands.
+
 # ClipHub — The Organization Registry
 
 **Download a organization.**

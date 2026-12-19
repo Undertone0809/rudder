@@ -1,18 +1,9 @@
-## Thinking Path
+## User impact
 
-<!--
-  Required. Trace your reasoning from the top of the project down to this
-  specific change. Start with what Rudder is, then narrow through the
-  subsystem, the problem, and why this PR exists. Use blockquote style.
-  Aim for 5–8 steps. See CONTRIBUTING.md for full examples.
--->
+<!-- Describe the task, what currently goes wrong, and what changes for the
+     user or contributor. Give a concrete example when useful. -->
 
-> - Rudder helps humans and agents assign, run, review, and improve work together
-> - [Which subsystem or capability is involved]
-> - [What problem or gap exists]
-> - [Why it needs to be addressed]
-> - This pull request ...
-> - The benefit is ...
+-
 
 ## What Changed
 
@@ -43,13 +34,13 @@
 
 ## Checklist
 
-- [ ] I have included a thinking path that traces from project context to this change
+- [ ] I have explained the problem and the expected result
 - [ ] I have recorded actual verification results and omissions, without claiming unrun checks passed
 - [ ] I have added or updated tests where applicable
 - [ ] If this change affects the UI, I have included before/after screenshots
 - [ ] I have updated relevant documentation to reflect my changes
 - [ ] I have considered and documented any risks above
-- [ ] I will address all Greptile and reviewer comments before requesting merge
+- [ ] I will address automated and human review findings before requesting merge
 
 ## Maintenance Lessons
 

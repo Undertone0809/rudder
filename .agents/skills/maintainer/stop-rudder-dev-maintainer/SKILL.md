@@ -29,8 +29,8 @@ task:
   this skill is not the main workflow. Do not spend time inspecting broad
   process lists for those tasks.
 - If the user explicitly included this skill as a safety preflight for a
-  non-dev task, run only the bundled script once, report whether it found a
-  `pnpm dev` runtime, and move on.
+  non-dev task, use the preview command below once and report
+  matches. Omitting `--dry-run` sends termination signals.
 
 Packaged Desktop, `pnpm prod`, `pnpm rudder run`, and embedded Postgres owned by
 `/Applications/Rudder.app` are out of scope. Leave them running unless the user

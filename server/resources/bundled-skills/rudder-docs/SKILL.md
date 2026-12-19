@@ -74,7 +74,9 @@ Follow the checkout's `AGENTS.md`, then use `doc/README.md` to choose the
 documentation layer: `docs/` for public user guidance, `doc/plans/` for design
 proposals, `doc/engineering/` for contributor detail, and
 source and tests for exact implementation. Search the owning area narrowly and
-cite local paths and line numbers when supported.
+cite local paths and line numbers when supported. For backend behavior, trace
+the public entry through the Rust and transport layers. A listener alone does
+not establish where the decision is made.
 
 ### Official Remote Source And Releases
 

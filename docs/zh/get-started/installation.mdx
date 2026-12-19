@@ -12,8 +12,8 @@ hreflang_en: "https://docs.rudderhq.dev/get-started/installation"
 hreflang_zh: "https://docs.rudderhq.dev/zh/get-started/installation"
 ---
 
-Rudder 可以在 macOS、Windows 和 Linux 上本地运行。安装命令会下载适合你电脑
-的桌面应用，并安装 `rudder` 命令，方便以后再次启动。
+Rudder 支持 macOS、Windows 和 Linux。安装程序会设置好 `rudder` 命令，
+并在本机打开工作空间。
 
 ## 代码签名政策
 
@@ -37,12 +37,17 @@ Rudder 正在为 Windows Desktop 发布产物申请代码签名基金会项目�
 npx @rudderhq/cli@latest start
 ```
 
-第一次下载可能需要几分钟。完成后，Rudder Desktop 会自动打开。
+首次下载可能需要几分钟。
 
-## 2. 确认 Rudder 已经打开
+## 2. 打开本地工作空间
 
-当桌面窗口让你创建或选择组织时，安装就完成了。Rudder 把团队工作空间称为
-“组织”。你不需要另装 PostgreSQL，也不需要手动启动服务端。
+- 使用桌面安装包时，应用会自动打开。稳定版和预览版都需要先登录 Rudder
+  账号才能进入工作空间。Agent 使用的运行工具要单独登录。
+- 如果 Windows 开启了智能应用控制，默认会以浏览器应用模式打开工作空间，
+  并在开始菜单创建 Rudder 快捷方式。这个模式只监听本机，跳过桌面版登录页。
+
+看到创建或选择组织的页面，或进入已有组织，就可以开始了。组织就是团队的
+工作空间。安装程序会处理 PostgreSQL 和本地服务。
 
 以后直接运行：
 
@@ -82,14 +87,17 @@ rudder start
 
 ## 卸载 Rudder
 
-先退出 Rudder Desktop，并确认没有 Agent 运行正在执行。
+先等正在执行的任务结束，再退出应用。只关闭窗口时，应用可能仍在后台运行。
+备份实例数据（默认在 `~/.rudder`）和
+[组织文件](/zh/reference/workspace-boundaries)（桌面版默认在 `~/Documents/Rudder`）。
+如果改过存储位置，请按实际路径备份。
 
-1. 删除默认位置中的便携版桌面应用：
-   - macOS：将 `~/Applications/Rudder.app` 移到废纸篓。
-   - Windows：删除 `%LOCALAPPDATA%\\Programs\\Rudder`。
-   - Linux：删除 `~/.local/share/rudder/Rudder.AppImage`。
-2. 运行 `npm uninstall --global @rudderhq/cli` 删除持久化 CLI。
+按安装方式移除对应的应用或快捷方式。
 
-Rudder 默认将本地工作空间和运行时数据保存在 `~/.rudder`。删除桌面应用或 CLI
-不会删除这些数据。先备份需要保留的内容；只有在确实要清除全部本地 Rudder 状态
-时，才单独删除该目录。
+- macOS 用户可将 `~/Applications/Rudder.app` 移到废纸篓。
+- Windows 浏览器模式只需删除开始菜单里的 Rudder 快捷方式。使用原生安装包时，
+  移除 `%LOCALAPPDATA%\Programs\Rudder`。
+- Linux 用户可移除 `~/.local/share/rudder/Rudder.AppImage`。
+
+运行 `npm uninstall --global @rudderhq/cli` 卸载命令行工具。
+这些步骤会保留工作空间和实例数据。

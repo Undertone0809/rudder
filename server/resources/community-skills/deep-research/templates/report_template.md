@@ -1,56 +1,6 @@
 # Research Report: [Topic]
 
-<!-- =============================================================================
-PROGRESSIVE FILE ASSEMBLY STRATEGY (2025 - Unlimited Length):
-
-This report is generated section-by-section using progressive file assembly.
-Each section is generated to APPROPRIATE depth (however many words needed) and
-written to file immediately using Write/Edit tools.
-
-WHY: Manages output token limits while maintaining quality throughout
-RESULT: Large reports (up to 20,000 words per skill run) - sections sized naturally by content
-
-CLAUDE CODE LIMIT: 32,000 output tokens (≈20,000 words max per run)
-For reports >20,000 words: Run skill multiple times for different parts
-
-GENERATION WORKFLOW:
-1. Generate Executive Summary → Write to file
-   (As long as needed for comprehensive summary)
-
-2. Generate Introduction → Edit/append to file
-   (As long as needed to establish context)
-
-3. Generate Finding 1 → Edit/append to file
-   (As long as needed to fully present evidence and analysis)
-
-4. Generate Finding 2 → Edit/append to file
-   (Each finding sized appropriately - some may need 300 words, others 1,500)
-
-5. Continue for ALL findings (no limit on number OR length per finding!)
-
-6. Generate Synthesis → Edit/append to file
-   (As long as needed for deep synthesis)
-
-7. Generate Limitations → Edit/append to file
-8. Generate Recommendations → Edit/append to file
-9. Generate Bibliography (ALL citations) → Edit/append to file
-10. Generate Methodology → Edit/append to file
-
-SIZING PRINCIPLE:
-- Each section should be as long as IT NEEDS TO BE
-- Simple finding? Maybe 400 words is enough
-- Complex multi-faceted finding? Could be 1,200 words
-- Let evidence and analysis determine length, not arbitrary targets
-- Only constraint: Keep each INDIVIDUAL generation under ~2,000 words to avoid output limits
-- If a section needs >2,000 words, break it into subsections and generate progressively
-
-CITATION TRACKING (CRITICAL):
-- Maintain running list in working memory: citations_used = [1, 2, 3, ...]
-- After each section: Add new citations to list
-- In Bibliography: Generate entry for EVERY citation in final list
-- NO gaps, NO ranges, NO placeholders
-
-============================================================================= -->
+<!-- Adapt sections to the requested depth. Remove every example and authoring comment before delivery. Keep citation numbers stable across sections and reconcile the bibliography at the end. -->
 
 <!-- WRITING STANDARDS (Apply to EACH section): -->
 <!-- - PRECISION: Each word deliberately chosen, carries intention -->
@@ -81,7 +31,7 @@ CITATION TRACKING (CRITICAL):
 
 ## Executive Summary
 
-[Write 3-5 bullet points, 200-400 words total]
+[State the answer, the strongest evidence and the most important limitation.]
 - **Key Finding 1:** [Major discovery with specific data/metrics]
 - **Key Finding 2:** [Important insight with evidence]
 - **Key Finding 3:** [Critical conclusion with implications]
@@ -118,7 +68,7 @@ CITATION TRACKING (CRITICAL):
 
 ## Main Analysis
 
-<!-- CRITICAL: Write 4-8 detailed findings, each 600-2,000 words -->
+<!-- Include findings that affect the decision. Match depth to available evidence. -->
 <!-- Each finding should have multiple paragraphs with evidence -->
 <!-- Include specific data, quotes, statistics, not vague statements -->
 <!-- PRECISION: Use exact numbers, specific metrics, no fluff words -->
@@ -158,7 +108,6 @@ CITATION TRACKING (CRITICAL):
 ### Finding 2: [Descriptive Title]
 
 [Follow same detailed structure as Finding 1]
-[Minimum 300 words per finding]
 [Include multiple paragraphs with evidence]
 
 **Sources:** [5], [6], [7], [8]
@@ -175,7 +124,7 @@ CITATION TRACKING (CRITICAL):
 
 ### Finding 4: [Descriptive Title]
 
-[And so on... Include 4-8 major findings minimum]
+[Repeat for additional supported findings.]
 
 **Sources:** [12], [13], [14]
 
@@ -187,7 +136,6 @@ CITATION TRACKING (CRITICAL):
 
 ## Synthesis & Insights
 
-<!-- This section should be 500-1000 words -->
 <!-- Go beyond just summarizing - generate NEW insights -->
 
 ### Patterns Identified
@@ -327,27 +275,6 @@ CITATION TRACKING (CRITICAL):
 
 ---
 
-## Bibliography
-
-<!-- ============================================================================ -->
-<!-- CRITICAL: Generate COMPLETE bibliography with ALL sources cited in report   -->
-<!-- DO NOT use placeholders like "[8-75] Additional citations" or "etc."        -->
-<!-- DO NOT use "...continue..." or "[Continue with all sources...]"             -->
-<!-- EVERY citation [N] in report body MUST have corresponding entry here        -->
-<!-- If report cites [1]-[25], bibliography MUST contain all 25 complete entries -->
-<!-- Format: [N] Author/Organization (Year). "Title". Publication. URL           -->
-<!-- ============================================================================ -->
-
-[1] Author Name or Organization ([YEAR]). "Full Title of Article or Paper". Publication Name or Website. https://full-url.com (Retrieved: [CURRENT_DATE])
-
-[2] Second Author ([YEAR]). "Second Article Title". Journal Name, Volume(Issue), pages. https://doi-or-url.com (Retrieved: [CURRENT_DATE])
-
-<!-- Add ALL remaining citations [3] through [N] here -->
-<!-- Standard reports: 15-30 sources | Deep/UltraDeep: 30-50 sources -->
-<!-- Write each entry completely - NO ranges, NO "etc.", NO placeholders -->
-
----
-
 ## Appendix: Methodology
 
 ### Research Process
@@ -384,14 +311,13 @@ CITATION TRACKING (CRITICAL):
 
 **Triangulation:**
 - How claims were verified across multiple sources
-- Minimum sources required per major claim: 3
+- Which claims have independent corroboration and which rely on one source
 - How contradictions were handled
 
 **Credibility Assessment:**
 - How source quality was evaluated
-- Scoring system used (0-100)
-- Average credibility score: [Number]/100
-- Distribution: [High/medium/low source counts]
+- Relevant limitations or conflicts of interest
+- Any scoring method actually used and its limitations
 
 **Quality Control:**
 - Validation checks performed
@@ -423,11 +349,26 @@ CITATION TRACKING (CRITICAL):
 **Word Count:** [Approximate count]
 **Research Duration:** [Time taken]
 **Generated:** [Date and time]
-**Validation Status:** [Passed with X warnings / Passed without warnings]
+**Validation Status:** [Checks passed, failed or skipped, warnings and outstanding limitations]
 
 ---
 
-<!-- END OF TEMPLATE -->
-<!-- Remember: Write COMPREHENSIVE, DETAILED reports -->
-<!-- Target 2,000-5,000 words minimum, more for deep modes -->
-<!-- Include specific data, evidence, and analysis throughout -->
+---
+
+## Bibliography
+
+<!-- ============================================================================ -->
+<!-- CRITICAL: Generate COMPLETE bibliography with ALL sources cited in report   -->
+<!-- DO NOT use placeholders like "[8-75] Additional citations" or "etc."        -->
+<!-- DO NOT use "...continue..." or "[Continue with all sources...]"             -->
+<!-- EVERY citation [N] in report body MUST have corresponding entry here        -->
+<!-- If report cites [1]-[25], bibliography MUST contain all 25 complete entries -->
+<!-- Format: [N] Author/Organization (Year). "Title". Publication. URL           -->
+<!-- ============================================================================ -->
+
+[1] Author Name or Organization ([YEAR]). "Full Title of Article or Paper". Publication Name or Website. https://full-url.com (Retrieved: [CURRENT_DATE])
+
+[2] Second Author ([YEAR]). "Second Article Title". Journal Name, Volume(Issue), pages. https://doi-or-url.com (Retrieved: [CURRENT_DATE])
+
+<!-- Add ALL remaining citations [3] through [N] here -->
+<!-- Write each entry completely - NO ranges, NO "etc.", NO placeholders -->

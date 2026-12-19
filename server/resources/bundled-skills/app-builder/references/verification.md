@@ -1,11 +1,15 @@
 # Verification
 
-Use Rudder's run-scoped Browser integration for rendered verification. Do not
-substitute a shell HTTP response for UI acceptance.
+Use an isolated test session such as the project's Playwright suite for the
+attested preview. Rudder Browser shares signed-in website state. Use it only
+when the user explicitly selects it, and then use a run-owned tab. If that
+requested surface is unavailable, report the limitation. Never bypass its
+access controls. Without rendered evidence, withhold `verified_source_ready`.
+A health response alone cannot prove the workflow.
 
 ## Required Pass
 
-1. Open the attested App Builder preview in a run-owned Browser tab.
+1. Open the attested App Builder preview in the selected test session.
 2. Verify the health-ready primary route.
 3. Complete the main create/read/update workflow with development or snapshot
    data.
