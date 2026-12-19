@@ -25,8 +25,18 @@ export { prioritizeProjectWorkspaceCandidatesForRun, type ResolvedWorkspaceForRu
 
 import * as heartbeatCore from "./heartbeat.core.js";
 import * as heartbeatSessions from "./heartbeat.sessions.js";
-const { MAX_LIVE_LOG_CHUNK_BYTES, HEARTBEAT_MAX_CONCURRENT_RUNS_DEFAULT, HEARTBEAT_MAX_CONCURRENT_RUNS_MIN, HEARTBEAT_MAX_CONCURRENT_RUNS_MAX, DEFERRED_WAKE_CONTEXT_KEY, DETACHED_PROCESS_ERROR_CODE, ORPHANED_PROCESS_TERMINATION_GRACE_MS, ORPHANED_PROCESS_KILL_WAIT_MS, ORPHANED_PROCESS_POLL_INTERVAL_MS, startLocksByAgent, MAX_RECOVERY_CHAIN_DEPTH, ISSUE_PASSIVE_FOLLOWUP_REASON, ISSUE_PASSIVE_FOLLOWUP_WAKE_SOURCE, ISSUE_PASSIVE_FOLLOWUP_FAILURE_REASON, ISSUE_PASSIVE_FOLLOWUP_MAX_ATTEMPTS, ISSUE_REVIEW_CLOSEOUT_REASON, ISSUE_REVIEW_CLOSEOUT_FAILURE_REASON, ISSUE_REVIEW_CLOSEOUT_MAX_ATTEMPTS, ISSUE_PASSIVE_FOLLOWUP_COOLDOWN_MS_BY_ATTEMPT, ISSUE_PASSIVE_FOLLOWUP_TIMER_CONTINUITY_MAX_WINDOW_MS, SESSIONED_LOCAL_ADAPTERS, heartbeatRunListColumns, appendExcerpt, appendTranscriptEntriesFromChunk, normalizeMaxConcurrentRuns, withAgentStartLock, readNonEmptyString, isIssueCommentMentionWake, resolveHeartbeatObservabilitySurface, buildHeartbeatObservationName, compactTraceText, buildIssueRunTraceName, buildHeartbeatRuntimeTraceMetadata, buildHeartbeatAdapterInvokePayload, buildRecentDateKeys, buildDateKeysBetween, fallbackSkillLabel, normalizeLoadedSkill, normalizeLoadedSkillForPayload, emptySkillEvidenceCounts, incrementSkillEvidenceCount, strongestSkillEvidence, resolveSkillEvidence, readSkillEvidenceFromPayload, extractSkillSlugFromPath, collectSkillPathsFromText, collectStringValues, normalizeSkillUseFromPath, dedupeSkillUses, collectSkillUsesFromText, readToolCommandInput, isCommandTranscriptTool, isReadTranscriptTool, inferUsedSkillsFromTranscript, normalizeSkillCandidate, addSkillCandidate, readSkillReferenceSlug, collectSkillReferences, inferUsedSkillsFromPrompt, normalizeLedgerBillingType, resolveLedgerBiller, normalizeBilledCostCents, resolveLedgerScopeForRun } = heartbeatCore;
-const { buildExplicitResumeSessionOverride, normalizeUsageTotals, readRawUsageTotals, deriveNormalizedUsageDelta, formatCount, parseSessionCompactionPolicy, resolveRuntimeSessionParamsForWorkspace, parseIssueAssigneeAgentRuntimeOverrides, deriveTaskKey, shouldResetTaskSessionForWake, formatRuntimeWorkspaceWarningLog, describeSessionResetReason, deriveCommentId, enrichWakeContextSnapshot, mergeCoalescedContextSnapshot, issueCommentAuthorKind, issueCommentAuthorLabel, buildDeferredWakePayload, readDeferredWakeContext, readDeferredWakePayload, deriveDeferredWakeTaskKey, hydrateWakeContextSnapshot, firstNonEmptyLine, deriveRecoveryFailureKind, deriveRecoveryFailureSummary, mergeMissingRecoveryContextFields, hydrateRecoveryBaseContextSnapshot, buildRecoveryContextSnapshot, normalizePassiveFollowupContext, normalizeReviewCloseoutContext, passiveFollowupCooldownMs, issueHasReviewer, isAgentEligibleForTimerContinuation, hasCredibleTimerContinuation, buildPassiveFollowupContextSnapshot, runTaskKey, isSameTaskScope, isTrackedLocalChildProcessAdapter, isProcessAlive, waitForProcessExit, terminateOrphanedProcess, truncateDisplayId, normalizeAgentNameKey, defaultSessionCodec, getAgentRuntimeSessionCodec, normalizeSessionParams, resolveNextSessionState } = heartbeatSessions;
+const {
+  ISSUE_PASSIVE_FOLLOWUP_REASON, ISSUE_PASSIVE_FOLLOWUP_FAILURE_REASON,
+  ISSUE_PASSIVE_FOLLOWUP_MAX_ATTEMPTS, ISSUE_REVIEW_CLOSEOUT_REASON,
+  ISSUE_REVIEW_CLOSEOUT_FAILURE_REASON, ISSUE_REVIEW_CLOSEOUT_MAX_ATTEMPTS, normalizeMaxConcurrentRuns,
+  readNonEmptyString, isIssueCommentMentionWake,
+} = heartbeatCore;
+const {
+  deriveTaskKey, hydrateWakeContextSnapshot, hydrateRecoveryBaseContextSnapshot,
+  buildRecoveryContextSnapshot, normalizePassiveFollowupContext, normalizeReviewCloseoutContext,
+  passiveFollowupCooldownMs, issueHasReviewer, hasCredibleTimerContinuation,
+  buildPassiveFollowupContextSnapshot, normalizeAgentNameKey,
+} = heartbeatSessions;
 
 const HEARTBEAT_RUN_INACTIVITY_WARNING_MS = 24 * 60 * 60 * 1000;
 const HEARTBEAT_RUN_INACTIVITY_WARNING_KEY = "run-inactivity-warning:24h:v1";
@@ -55,7 +65,10 @@ export async function recordAssignmentRecoveryResult(input: any) {
 }
 
 export function createHeartbeatRecoveryHandlers(context: any) {
-  const { db, instanceSettings, getCurrentUserRedactionOptions, runLogStore, runContextSvc, issuesSvc, executionWorkspacesSvc, workspaceOperationsSvc, activeRunExecutions, budgetHooks, budgets, getAgent, getRun, getRuntimeState, getTaskSession, getLatestRunForSession, getOldestRunForSession, resolveNormalizedUsageForSession, evaluateSessionCompaction, resolveSessionBeforeForWakeup, resolveExplicitResumeSessionOverride, upsertTaskSession, clearTaskSessions, ensureRuntimeState, buildHeartbeatObservabilityContext, emitHeartbeatObservationEvent, emitHeartbeatLiveEval, setRunStatus, setWakeupStatus, updateWakeupRequestRecord, insertWakeupRequestRecord, appendRunEvent, persistRunProcessMetadata, clearDetachedRunWarning, countRunningRunsForAgent, claimQueuedRun, finalizeAgentStatus, reapOrphanedRuns, resumeQueuedRuns, updateRuntimeState, startNextQueuedRunForAgent, executeRun, releaseIssueExecutionAndPromote, enqueueWakeup, resumeDeferredWakeupsForAgent, listProjectScopedRunIds, listProjectScopedWakeupIds, cancelPendingWakeupsForBudgetScope, cancelRunInternal, cancelActiveForAgentInternal, cancelBudgetScopeWork, retryRunInternal, buildSkillAnalytics, withHeartbeatRecoveryLock, formatDurationMs } = context;
+  const {
+    db, issuesSvc, getRun, resolveSessionBeforeForWakeup, resolveExplicitResumeSessionOverride,
+    appendRunEvent, startNextQueuedRunForAgent, withHeartbeatRecoveryLock, formatDurationMs,
+  } = context;
 
   async function warnInactiveRunsLocked(opts?: { minInactivityMs?: number; now?: Date; recoveryCutoff?: Date }) {
     const minInactivityMs = opts?.minInactivityMs ?? HEARTBEAT_RUN_INACTIVITY_WARNING_MS;
@@ -75,10 +88,7 @@ export function createHeartbeatRecoveryHandlers(context: any) {
     const warned: string[] = [];
     for (const { run, lastEventAt } of activeRuns) {
       if (opts?.recoveryCutoff && new Date(run.createdAt).getTime() >= opts.recoveryCutoff.getTime()) continue;
-      const activityTimes = [run.updatedAt, lastEventAt, run.processStartedAt, run.startedAt, run.createdAt]
-        .map((value) => value ? new Date(value).getTime() : null)
-        .filter((value): value is number => typeof value === "number" && Number.isFinite(value));
-      const lastActivityMs = activityTimes.length > 0 ? Math.max(...activityTimes) : null;
+      const lastActivityMs = heartbeatCore.lastRunActivityMs(run, lastEventAt);
       if (!lastActivityMs || now.getTime() - lastActivityMs < minInactivityMs) continue;
 
       const existingWarning = await db
@@ -529,17 +539,7 @@ export function createHeartbeatRecoveryHandlers(context: any) {
       },
     });
 
-    publishLiveEvent({
-      orgId: recoveryRun.orgId,
-      type: "heartbeat.run.queued",
-      payload: {
-        runId: recoveryRun.id,
-        agentId: recoveryRun.agentId,
-        invocationSource: recoveryRun.invocationSource,
-        triggerDetail: recoveryRun.triggerDetail,
-        wakeupRequestId: recoveryRun.wakeupRequestId,
-      },
-    });
+    publishLiveEvent(heartbeatCore.queuedRunEvent(recoveryRun));
 
     if (opts.startImmediately !== false) {
       await startNextQueuedRunForAgent(agent.id);
@@ -660,64 +660,48 @@ export function createHeartbeatRecoveryHandlers(context: any) {
     return { shouldRun: false, skipReason: "heartbeat.preflight.no_actionable_work" };
   }
 
-  async function runHasIssueClosureComment(tx: any, run: typeof heartbeatRuns.$inferSelect, issueId: string) {
-    const commentActivity = await tx
+  type IssueRun = typeof heartbeatRuns.$inferSelect;
+
+  async function runHasIssueActivity(
+    tx: typeof db,
+    run: IssueRun,
+    issueId: string,
+    action: "issue.comment_added" | "issue.review_decision_recorded" | "issue.block_audit_attempted",
+  ) {
+    const pendingAudit = action === "issue.block_audit_attempted" ? [
+      sql`COALESCE(${activityLog.details} ->> 'blocked', 'false') = 'false'`,
+      sql`exists (
+        select 1 from ${requests}
+        where ${requests.id}::text = ${activityLog.details} ->> 'requestId'
+          and ${requests.status} = 'open'
+      )`,
+    ] : [];
+    const activity = await tx
       .select({ id: activityLog.id })
       .from(activityLog)
-      .where(
-        and(
-          eq(activityLog.orgId, run.orgId),
-          eq(activityLog.action, "issue.comment_added"),
-          eq(activityLog.entityType, "issue"),
-          eq(activityLog.entityId, issueId),
-          eq(activityLog.runId, run.id),
-        ),
-      )
+      .where(and(
+        eq(activityLog.orgId, run.orgId),
+        eq(activityLog.action, action),
+        eq(activityLog.entityType, "issue"),
+        eq(activityLog.entityId, issueId),
+        eq(activityLog.runId, run.id),
+        ...pendingAudit,
+      ))
       .limit(1)
       .then((rows: Array<{ id: string }>) => rows[0] ?? null);
-    return Boolean(commentActivity);
+    return Boolean(activity);
   }
 
-  async function runHasIssueReviewDecision(tx: any, run: typeof heartbeatRuns.$inferSelect, issueId: string) {
-    const decisionActivity = await tx
-      .select({ id: activityLog.id })
-      .from(activityLog)
-      .where(
-        and(
-          eq(activityLog.orgId, run.orgId),
-          eq(activityLog.action, "issue.review_decision_recorded"),
-          eq(activityLog.entityType, "issue"),
-          eq(activityLog.entityId, issueId),
-          eq(activityLog.runId, run.id),
-        ),
-      )
-      .limit(1)
-      .then((rows: Array<{ id: string }>) => rows[0] ?? null);
-    return Boolean(decisionActivity);
+  function runHasIssueClosureComment(tx: typeof db, run: IssueRun, issueId: string) {
+    return runHasIssueActivity(tx, run, issueId, "issue.comment_added");
   }
 
-  async function runHasPendingBlockAuditAttempt(tx: any, run: typeof heartbeatRuns.$inferSelect, issueId: string) {
-    const attemptActivity = await tx
-      .select({ id: activityLog.id })
-      .from(activityLog)
-      .where(
-        and(
-          eq(activityLog.orgId, run.orgId),
-          eq(activityLog.action, "issue.block_audit_attempted"),
-          eq(activityLog.entityType, "issue"),
-          eq(activityLog.entityId, issueId),
-          eq(activityLog.runId, run.id),
-          sql`COALESCE(${activityLog.details} ->> 'blocked', 'false') = 'false'`,
-          sql`exists (
-            select 1 from ${requests}
-            where ${requests.id}::text = ${activityLog.details} ->> 'requestId'
-              and ${requests.status} = 'open'
-          )`,
-        ),
-      )
-      .limit(1)
-      .then((rows: Array<{ id: string }>) => rows[0] ?? null);
-    return Boolean(attemptActivity);
+  function runHasIssueReviewDecision(tx: typeof db, run: IssueRun, issueId: string) {
+    return runHasIssueActivity(tx, run, issueId, "issue.review_decision_recorded");
+  }
+
+  function runHasPendingBlockAuditAttempt(tx: typeof db, run: IssueRun, issueId: string) {
+    return runHasIssueActivity(tx, run, issueId, "issue.block_audit_attempted");
   }
 
   async function issueHasDeferredWake(tx: any, orgId: string, issueId: string) {
@@ -736,12 +720,22 @@ export function createHeartbeatRecoveryHandlers(context: any) {
     return Boolean(deferred);
   }
 
-  async function passiveFollowupAlreadyRecorded(tx: any, runId: string) {
-    const idempotencyKey = `${ISSUE_PASSIVE_FOLLOWUP_REASON}:${runId}`;
+  async function followupAlreadyRecorded(
+    tx: typeof db,
+    runId: string,
+    reason: typeof ISSUE_PASSIVE_FOLLOWUP_REASON | typeof ISSUE_REVIEW_CLOSEOUT_REASON,
+  ) {
+    const reviewer = reason === ISSUE_REVIEW_CLOSEOUT_REASON;
+    const wakeKey = eq(agentWakeupRequests.idempotencyKey, `${reason}:${runId}`);
     const existingWake = await tx
       .select({ id: agentWakeupRequests.id })
       .from(agentWakeupRequests)
-      .where(eq(agentWakeupRequests.idempotencyKey, idempotencyKey))
+      .where(reviewer ? and(wakeKey, inArray(agentWakeupRequests.status, [
+        "queued",
+        "claimed",
+        "deferred_agent_paused",
+        "deferred_issue_execution",
+      ])) : wakeKey)
       .limit(1)
       .then((rows: Array<{ id: string }>) => rows[0] ?? null);
     if (existingWake) return true;
@@ -749,49 +743,23 @@ export function createHeartbeatRecoveryHandlers(context: any) {
     const existingReview = await tx
       .select({ id: activityLog.id })
       .from(activityLog)
-      .where(
-        and(
-          eq(activityLog.runId, runId),
-          inArray(activityLog.action, [
-            "issue.closure_needs_operator_review",
-            "issue.convergence_review_requested",
-          ]),
-        ),
-      )
+      .where(and(
+        eq(activityLog.runId, runId),
+        reviewer
+          ? eq(activityLog.action, "issue.review_closure_needs_operator_review")
+          : inArray(activityLog.action, ["issue.closure_needs_operator_review", "issue.convergence_review_requested"]),
+      ))
       .limit(1)
       .then((rows: Array<{ id: string }>) => rows[0] ?? null);
     return Boolean(existingReview);
   }
 
-  async function reviewerCloseoutAlreadyRecorded(tx: any, runId: string) {
-    const existingWake = await tx
-      .select({ id: agentWakeupRequests.id })
-      .from(agentWakeupRequests)
-      .where(and(
-        eq(agentWakeupRequests.idempotencyKey, `${ISSUE_REVIEW_CLOSEOUT_REASON}:${runId}`),
-        inArray(agentWakeupRequests.status, [
-          "queued",
-          "claimed",
-          "deferred_agent_paused",
-          "deferred_issue_execution",
-        ]),
-      ))
-      .limit(1)
-      .then((rows: Array<{ id: string }>) => rows[0] ?? null);
-    if (existingWake) return true;
+  function passiveFollowupAlreadyRecorded(tx: typeof db, runId: string) {
+    return followupAlreadyRecorded(tx, runId, ISSUE_PASSIVE_FOLLOWUP_REASON);
+  }
 
-    const existingReview = await tx
-      .select({ id: activityLog.id })
-      .from(activityLog)
-      .where(
-        and(
-          eq(activityLog.runId, runId),
-          eq(activityLog.action, "issue.review_closure_needs_operator_review"),
-        ),
-      )
-      .limit(1)
-      .then((rows: Array<{ id: string }>) => rows[0] ?? null);
-    return Boolean(existingReview);
+  function reviewerCloseoutAlreadyRecorded(tx: typeof db, runId: string) {
+    return followupAlreadyRecorded(tx, runId, ISSUE_REVIEW_CLOSEOUT_REASON);
   }
 
   async function issueHasRecordedBlockedReviewerDecision(tx: any, issue: PassiveFollowupIssueRow, reviewerAgentId: string) {
@@ -869,24 +837,13 @@ export function createHeartbeatRecoveryHandlers(context: any) {
       const currentAttempt = reviewCloseout?.attempt ?? 0;
       const maxAttempts = reviewCloseout?.maxAttempts ?? ISSUE_REVIEW_CLOSEOUT_MAX_ATTEMPTS;
       const originRunId = reviewCloseout?.originRunId ?? run.id;
-      if (currentAttempt >= maxAttempts) {
-        return {
-          kind: "reviewer_closeout_operator_review",
-          issue,
-          originRunId,
-          previousRunId: run.id,
-          attempts: currentAttempt,
-          maxAttempts,
-          reason: ISSUE_REVIEW_CLOSEOUT_FAILURE_REASON,
-        };
-      }
-
+      const exhausted = currentAttempt >= maxAttempts;
       return {
-        kind: "reviewer_closeout",
+        kind: exhausted ? "reviewer_closeout_operator_review" : "reviewer_closeout",
         issue,
         originRunId,
         previousRunId: run.id,
-        attempts: currentAttempt + 1,
+        attempts: exhausted ? currentAttempt : currentAttempt + 1,
         maxAttempts,
         reason: ISSUE_REVIEW_CLOSEOUT_FAILURE_REASON,
       };
@@ -927,18 +884,8 @@ export function createHeartbeatRecoveryHandlers(context: any) {
     const currentAttempt = passiveContext?.attempt ?? 0;
     const originRunId = passiveContext?.originRunId ?? run.id;
     if (currentAttempt >= ISSUE_PASSIVE_FOLLOWUP_MAX_ATTEMPTS) {
-      if (issueHasReviewer(issue)) {
-        return {
-          kind: "reviewer_convergence",
-          issue,
-          originRunId,
-          previousRunId: run.id,
-          attempts: currentAttempt,
-          reason: ISSUE_PASSIVE_FOLLOWUP_FAILURE_REASON,
-        };
-      }
       return {
-        kind: "operator_review",
+        kind: issueHasReviewer(issue) ? "reviewer_convergence" : "operator_review",
         issue,
         originRunId,
         previousRunId: run.id,

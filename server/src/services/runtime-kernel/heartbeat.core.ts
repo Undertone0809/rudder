@@ -66,6 +66,13 @@ export const NETWORK_WAIT_EXHAUSTED_ERROR_CODE = "network_retry_exhausted" as co
 export const NETWORK_WAIT_EXHAUSTED_ERROR = "Network recovery retry limit exhausted";
 export const NETWORK_WAIT_UNSAFE_ERROR_CODE = "network_resume_unsafe" as const;
 
+export function lastRunActivityMs(run: typeof heartbeatRuns.$inferSelect, lastEventAt: Date | null) {
+  const times = [run.updatedAt, lastEventAt, run.processStartedAt, run.startedAt, run.createdAt]
+    .map((value) => value ? new Date(value).getTime() : null)
+    .filter((value): value is number => typeof value === "number" && Number.isFinite(value));
+  return times.length > 0 ? Math.max(...times) : null;
+}
+
 export function formatDurationMs(ms: number) {
   const totalSeconds = Math.max(0, Math.round(ms / 1000));
   const hours = Math.floor(totalSeconds / 3600);
@@ -91,6 +98,20 @@ export const SESSIONED_LOCAL_ADAPTERS = new Set([
 export type TimerPreflightResult =
   | { shouldRun: true; reason: string }
   | { shouldRun: false; skipReason: string; diagnostics?: Record<string, unknown> };
+
+export function queuedRunEvent(run: typeof heartbeatRuns.$inferSelect) {
+  return {
+    orgId: run.orgId,
+    type: "heartbeat.run.queued" as const,
+    payload: {
+      runId: run.id,
+      agentId: run.agentId,
+      invocationSource: run.invocationSource,
+      triggerDetail: run.triggerDetail,
+      wakeupRequestId: run.wakeupRequestId,
+    },
+  };
+}
 
 export const heartbeatRunListColumns = {
   id: heartbeatRuns.id,
@@ -201,6 +222,37 @@ export function appendTranscriptEntriesFromChunk(input: {
   return input.finalize ? "" : trailing;
 }
 
+type TranscriptParser = Parameters<typeof appendTranscriptEntriesFromChunk>[0]["parser"];
+
+// Live execution and stored-log replay keep incomplete lines separate. Parser
+// switches during model fallback affect stdout only, including its pending tail.
+export function createRunTranscript(parser?: TranscriptParser) {
+  const entries: TranscriptEntry[] = [];
+  const buffers = { stdout: "", stderr: "" };
+  function append(kind: keyof typeof buffers, chunk: string, finalize = false) {
+    buffers[kind] = appendTranscriptEntriesFromChunk({
+      buffer: buffers[kind],
+      chunk,
+      transcript: entries,
+      parser: kind === "stdout" ? parser : undefined,
+      kind,
+      finalize,
+    });
+  }
+  return {
+    entries,
+    append,
+    setParser(next: TranscriptParser) {
+      parser = next;
+    },
+    flush() {
+      append("stdout", "", true);
+      append("stderr", "", true);
+      return entries;
+    },
+  };
+}
+
 export function normalizeMaxConcurrentRuns(value: unknown) {
   const parsed = Math.floor(asNumber(value, HEARTBEAT_MAX_CONCURRENT_RUNS_DEFAULT));
   if (!Number.isFinite(parsed)) return HEARTBEAT_MAX_CONCURRENT_RUNS_DEFAULT;
@@ -284,44 +336,17 @@ export function buildHeartbeatAdapterInvokePayload(input: {
     typeof input.meta.agentInstructionStack === "string" ? input.meta.agentInstructionStack : null,
     producerStartupContextSection,
   );
-  const explicitUsedSkills = Array.isArray(input.meta.usedSkills)
-    ? input.meta.usedSkills
-      .map((entry) => normalizeLoadedSkill(entry))
-      .filter((entry): entry is { key: string; label: string } => Boolean(entry))
-    : [];
+  const explicitUsedSkills = normalizedSkills(input.meta.usedSkills, normalizeLoadedSkill);
   const promptRequestedSkills = inferUsedSkillsFromPrompt(persistentPrompt, input.runtimeSkills);
-  const desiredSkills = input.runtimeSkills
-    .map((entry) => ({
-      key: entry.key,
-      runtimeName: entry.runtimeName ?? null,
-      name: entry.name ?? null,
-      description: entry.description ?? null,
-    }));
-  const realizedSkills = Array.isArray(input.meta.realizedSkills)
-    ? input.meta.realizedSkills
-      .map((entry) => normalizeLoadedSkillForPayload(entry))
-      .filter((entry): entry is { key: string; runtimeName: string | null; name: string | null; description: string | null } => Boolean(entry))
-    : [];
-  const nativeDiscoverableSkills = Array.isArray(input.meta.nativeDiscoverableSkills)
-    ? input.meta.nativeDiscoverableSkills
-      .map((entry) => normalizeLoadedSkillForPayload(entry))
-      .filter((entry): entry is { key: string; runtimeName: string | null; name: string | null; description: string | null } => Boolean(entry))
-    : [];
-  const promptInjectedSkills = Array.isArray(input.meta.promptInjectedSkills)
-    ? input.meta.promptInjectedSkills
-      .map((entry) => normalizeLoadedSkillForPayload(entry))
-      .filter((entry): entry is { key: string; runtimeName: string | null; name: string | null; description: string | null } => Boolean(entry))
-    : [];
+  const runtimeSummary = summarizeRuntimeSkillsForTrace(input.runtimeSkills);
+  const desiredSkills = runtimeSummary.loadedSkills;
+  const realizedSkills = normalizedSkills(input.meta.realizedSkills, normalizeLoadedSkillForPayload);
+  const nativeDiscoverableSkills = normalizedSkills(input.meta.nativeDiscoverableSkills, normalizeLoadedSkillForPayload);
+  const promptInjectedSkills = normalizedSkills(input.meta.promptInjectedSkills, normalizeLoadedSkillForPayload);
   const loadedSkills = Array.isArray(input.meta.loadedSkills) && input.meta.loadedSkills.length > 0
-    ? input.meta.loadedSkills
-      .map((entry) => normalizeLoadedSkillForPayload(entry))
-      .filter((entry): entry is { key: string; runtimeName: string | null; name: string | null; description: string | null } => Boolean(entry))
-    : realizedSkills.length > 0
-      ? realizedSkills
-      : desiredSkills;
-  const loadedSkillEvidence = loadedSkills
-    .map((entry) => normalizeLoadedSkill(entry))
-    .filter((entry): entry is { key: string; label: string } => Boolean(entry));
+    ? normalizedSkills(input.meta.loadedSkills, normalizeLoadedSkillForPayload)
+    : realizedSkills.length > 0 ? realizedSkills : desiredSkills;
+  const loadedSkillEvidence = normalizedSkills(loadedSkills, normalizeLoadedSkill);
   const skillEvidence = resolveSkillEvidence({
     usedSkills: explicitUsedSkills,
     requestedSkills: promptRequestedSkills,
@@ -343,7 +368,7 @@ export function buildHeartbeatAdapterInvokePayload(input: {
 
   return {
     ...persistentMeta,
-    ...summarizeRuntimeSkillsForTrace(input.runtimeSkills),
+    ...runtimeSummary,
     desiredSkillCount: desiredSkills.length,
     desiredSkillKeys: desiredSkills.map((entry) => entry.key),
     desiredSkills,
@@ -522,34 +547,52 @@ export function fallbackSkillLabel(key: string) {
   return colonSegments.at(-1) ?? trimmed;
 }
 
-export function normalizeLoadedSkill(value: unknown): { key: string; label: string } | null {
-  const skill = parseObject(value);
-  const rawKey = readNonEmptyString(skill.key);
-  const rawRuntimeName = readNonEmptyString(skill.runtimeName);
-  const rawName = readNonEmptyString(skill.name);
-  const key = rawKey ?? rawRuntimeName ?? rawName;
-  if (!key) return null;
-  const label = rawRuntimeName ?? rawName ?? fallbackSkillLabel(key);
-  return { key, label };
+export type SkillLabel = { key: string; label: string };
+
+function normalizedSkills<T>(value: unknown, normalize: (entry: unknown) => T | null): T[] {
+  return Array.isArray(value) ? value.map(normalize).filter((entry): entry is T => entry !== null) : [];
 }
 
-export function normalizeLoadedSkillForPayload(value: unknown): {
-  key: string;
-  runtimeName: string | null;
-  name: string | null;
-  description: string | null;
-} | null {
-  const skill = parseObject(value);
+function skillIdentity(skill: Record<string, unknown>) {
   const rawKey = readNonEmptyString(skill.key);
-  const rawRuntimeName = readNonEmptyString(skill.runtimeName);
-  const rawName = readNonEmptyString(skill.name);
-  const key = rawKey ?? rawRuntimeName ?? rawName;
-  if (!key) return null;
+  const runtimeName = readNonEmptyString(skill.runtimeName);
+  const name = readNonEmptyString(skill.name);
+  const key = rawKey ?? runtimeName ?? name;
+  return key ? { key, runtimeName, name } : null;
+}
+
+export function normalizeLoadedSkill(value: unknown): SkillLabel | null {
+  const identity = skillIdentity(parseObject(value));
+  if (!identity) return null;
+  const { key, runtimeName, name } = identity;
+  return { key, label: runtimeName ?? name ?? fallbackSkillLabel(key) };
+}
+
+export function normalizeLoadedSkillForPayload(value: unknown) {
+  const skill = parseObject(value);
+  const identity = skillIdentity(skill);
+  return identity ? { ...identity, description: readNonEmptyString(skill.description) } : null;
+}
+
+export function mergeSkillLabels(target: Map<string, SkillLabel>, skills: SkillLabel[]) {
+  for (const skill of skills) {
+    const existing = target.get(skill.key);
+    if (!existing) target.set(skill.key, skill);
+    else if (existing.label === fallbackSkillLabel(existing.key) && skill.label !== fallbackSkillLabel(skill.key)) {
+      existing.label = skill.label;
+    }
+  }
+}
+
+export function usedSkillSummary(skills: Array<{ key: string }>) {
   return {
-    key,
-    runtimeName: rawRuntimeName ?? null,
-    name: rawName ?? null,
-    description: readNonEmptyString(skill.description) ?? null,
+    usedSkillCount: skills.length,
+    usedSkillKeys: skills.map((skill) => skill.key),
+    usedSkills: skills,
+    skillEvidenceType: "used",
+    skillEvidenceCount: skills.length,
+    skillEvidenceKeys: skills.map((skill) => skill.key),
+    skillEvidenceSkills: skills,
   };
 }
 
@@ -577,10 +620,10 @@ export function strongestSkillEvidence(
 }
 
 export function resolveSkillEvidence(input: {
-  usedSkills: Array<{ key: string; label: string }>;
-  requestedSkills: Array<{ key: string; label: string }>;
-  loadedSkills: Array<{ key: string; label: string }>;
-}): { evidence: AgentSkillTelemetryEvidence; skills: Array<{ key: string; label: string }> } {
+  usedSkills: SkillLabel[];
+  requestedSkills: SkillLabel[];
+  loadedSkills: SkillLabel[];
+}): { evidence: AgentSkillTelemetryEvidence; skills: SkillLabel[] } {
   if (input.usedSkills.length > 0) return { evidence: "used", skills: input.usedSkills };
   if (input.requestedSkills.length > 0) return { evidence: "requested", skills: input.requestedSkills };
   return { evidence: "loaded", skills: [] };
@@ -588,22 +631,12 @@ export function resolveSkillEvidence(input: {
 
 export function readSkillEvidenceFromPayload(payload: Record<string, unknown>): {
   evidence: AgentSkillTelemetryEvidence;
-  skills: Array<{ key: string; label: string }>;
+  skills: SkillLabel[];
 } {
-  const loadedSkills = Array.isArray(payload.loadedSkills)
-    ? payload.loadedSkills
-      .map((entry) => normalizeLoadedSkill(entry))
-      .filter((entry): entry is { key: string; label: string } => Boolean(entry))
-    : [];
-  const usedSkills = Array.isArray(payload.usedSkills)
-    ? payload.usedSkills
-      .map((entry) => normalizeLoadedSkill(entry))
-      .filter((entry): entry is { key: string; label: string } => Boolean(entry))
-    : [];
+  const loadedSkills = normalizedSkills(payload.loadedSkills, normalizeLoadedSkill);
+  const usedSkills = normalizedSkills(payload.usedSkills, normalizeLoadedSkill);
   const requestedSkills = Array.isArray(payload.promptRequestedSkills)
-    ? payload.promptRequestedSkills
-      .map((entry) => normalizeLoadedSkill(entry))
-      .filter((entry): entry is { key: string; label: string } => Boolean(entry))
+    ? normalizedSkills(payload.promptRequestedSkills, normalizeLoadedSkill)
     : inferUsedSkillsFromPrompt(payload.prompt, loadedSkills);
 
   return resolveSkillEvidence({ usedSkills, requestedSkills, loadedSkills });
@@ -728,16 +761,13 @@ export function normalizeSkillUseFromPath(value: string): { key: string; label: 
   return { key: slug, label: slug };
 }
 
-export function dedupeSkillUses(skills: Array<{ key: string; label: string }>) {
-  const seen = new Set<string>();
-  const result: Array<{ key: string; label: string }> = [];
+export function dedupeSkillUses(skills: SkillLabel[]) {
+  const result = new Map<string, SkillLabel>();
   for (const skill of skills) {
     const normalized = normalizeLoadedSkill(skill);
-    if (!normalized || seen.has(normalized.key)) continue;
-    seen.add(normalized.key);
-    result.push(normalized);
+    if (normalized && !result.has(normalized.key)) result.set(normalized.key, normalized);
   }
-  return result;
+  return Array.from(result.values());
 }
 
 export function collectSkillUsesFromText(value: string) {
@@ -761,9 +791,7 @@ export function isCommandTranscriptTool(name: string) {
 
 export function isReadTranscriptTool(name: string) {
   const normalized = name.trim().toLowerCase();
-  if (isCommandTranscriptTool(normalized)) return true;
-  if (/(?:^|[_-])(read|fetch|open|cat)(?:$|[_-])/.test(normalized)) return true;
-  return false;
+  return isCommandTranscriptTool(normalized) || /(?:^|[_-])(read|fetch|open|cat)(?:$|[_-])/.test(normalized);
 }
 
 export function isSkillTranscriptTool(name: string) {
@@ -786,14 +814,11 @@ export function readSkillToolInput(input: unknown): { key: string; label: string
     readNonEmptyString(record.slug);
   if (rawValue) return { key: rawValue, label: fallbackSkillLabel(rawValue) };
 
-  const nestedSkill = normalizeLoadedSkill(record.skill);
-  if (nestedSkill) return nestedSkill;
-
-  return null;
+  return normalizeLoadedSkill(record.skill);
 }
 
 export function inferUsedSkillsFromTranscript(transcript: TranscriptEntry[]) {
-  const skills: Array<{ key: string; label: string }> = [];
+  const skills: SkillLabel[] = [];
   for (const entry of transcript) {
     if (entry.kind !== "tool_call") continue;
     if (isSkillTranscriptTool(entry.name)) {
@@ -804,12 +829,7 @@ export function inferUsedSkillsFromTranscript(transcript: TranscriptEntry[]) {
     if (!isReadTranscriptTool(entry.name)) continue;
 
     const command = readToolCommandInput(entry.input);
-    if (command) {
-      skills.push(...collectSkillUsesFromText(command));
-      continue;
-    }
-
-    for (const value of collectStringValues(entry.input)) {
+    for (const value of command ? [command] : collectStringValues(entry.input)) {
       skills.push(...collectSkillUsesFromText(value));
     }
   }
@@ -831,6 +851,12 @@ export function addSkillCandidate(candidates: Set<string>, value: string | null 
   candidates.add(normalized);
   const lastSegment = normalized.split(/[/:]/u).filter(Boolean).at(-1);
   if (lastSegment) candidates.add(lastSegment);
+}
+
+function skillCandidates(...values: Array<string | null>) {
+  const candidates = new Set<string>();
+  for (const value of values) addSkillCandidate(candidates, value);
+  return candidates;
 }
 
 export function readSkillReferenceSlug(href: string) {
@@ -861,10 +887,7 @@ export function collectSkillReferences(prompt: string) {
     const key = labelWithoutPrefix || slug;
     if (!key) continue;
     const label = slug ?? fallbackSkillLabel(key);
-    const candidates = new Set<string>();
-    addSkillCandidate(candidates, labelWithoutPrefix);
-    addSkillCandidate(candidates, slug);
-    addSkillCandidate(candidates, href);
+    const candidates = skillCandidates(labelWithoutPrefix, slug, href);
     references.push({ key, label, candidates });
   }
   return references;
@@ -873,31 +896,22 @@ export function collectSkillReferences(prompt: string) {
 export function inferUsedSkillsFromPrompt(
   prompt: unknown,
   loadedSkills: unknown[],
-): Array<{ key: string; label: string }> {
+): SkillLabel[] {
   const promptText = readNonEmptyString(prompt);
   if (!promptText) return [];
 
   const references = collectSkillReferences(promptText);
   if (references.length === 0) return [];
 
-  const loaded = loadedSkills
-    .map((entry) => normalizeLoadedSkill(entry))
-    .filter((entry): entry is { key: string; label: string } => Boolean(entry))
-    .map((entry) => {
-      const candidates = new Set<string>();
-      addSkillCandidate(candidates, entry.key);
-      addSkillCandidate(candidates, entry.label);
-      return { ...entry, candidates };
-    });
+  const loaded = normalizedSkills(loadedSkills, normalizeLoadedSkill).map((entry) => ({
+    ...entry,
+    candidates: skillCandidates(entry.key, entry.label),
+  }));
 
-  const used = new Map<string, { key: string; label: string }>();
+  const used = new Map<string, SkillLabel>();
   for (const reference of references) {
-    const matched = loaded.find((entry) => {
-      for (const candidate of reference.candidates) {
-        if (entry.candidates.has(candidate)) return true;
-      }
-      return false;
-    });
+    const candidates = Array.from(reference.candidates);
+    const matched = loaded.find((entry) => candidates.some((key) => entry.candidates.has(key)));
     const normalized = matched ?? { key: reference.key, label: reference.label };
     if (!used.has(normalized.key)) used.set(normalized.key, normalized);
   }

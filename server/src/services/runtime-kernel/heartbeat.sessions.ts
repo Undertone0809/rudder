@@ -2,7 +2,7 @@ import {
   resolveSessionCompactionPolicy,
   type SessionCompactionPolicy
 } from "@rudderhq/agent-runtime-utils";
-import type { Db } from "@rudderhq/db";
+import type { agentWakeupRequests, Db } from "@rudderhq/db";
 import {
   agents,
   authUsers,
@@ -35,7 +35,14 @@ export { prioritizeProjectWorkspaceCandidatesForRun, type ResolvedWorkspaceForRu
 
 import type { ParsedIssueAssigneeAgentRuntimeOverrides, UsageTotals, WakeupOptions } from "./heartbeat.core.js";
 import * as heartbeatCore from "./heartbeat.core.js";
-const { MAX_LIVE_LOG_CHUNK_BYTES, HEARTBEAT_MAX_CONCURRENT_RUNS_DEFAULT, HEARTBEAT_MAX_CONCURRENT_RUNS_MIN, HEARTBEAT_MAX_CONCURRENT_RUNS_MAX, DEFERRED_WAKE_CONTEXT_KEY, DETACHED_PROCESS_ERROR_CODE, ORPHANED_PROCESS_TERMINATION_GRACE_MS, ORPHANED_PROCESS_KILL_WAIT_MS, ORPHANED_PROCESS_POLL_INTERVAL_MS, startLocksByAgent, MAX_RECOVERY_CHAIN_DEPTH, ISSUE_PASSIVE_FOLLOWUP_REASON, ISSUE_PASSIVE_FOLLOWUP_WAKE_SOURCE, ISSUE_PASSIVE_FOLLOWUP_FAILURE_REASON, ISSUE_PASSIVE_FOLLOWUP_MAX_ATTEMPTS, ISSUE_REVIEW_CLOSEOUT_REASON, ISSUE_REVIEW_CLOSEOUT_FAILURE_REASON, ISSUE_REVIEW_CLOSEOUT_MAX_ATTEMPTS, ISSUE_PASSIVE_FOLLOWUP_COOLDOWN_MS_BY_ATTEMPT, ISSUE_PASSIVE_FOLLOWUP_TIMER_CONTINUITY_MAX_WINDOW_MS, SESSIONED_LOCAL_ADAPTERS, heartbeatRunListColumns, appendExcerpt, appendTranscriptEntriesFromChunk, normalizeMaxConcurrentRuns, withAgentStartLock, readNonEmptyString, buildHeartbeatAdapterInvokePayload, buildRecentDateKeys, buildDateKeysBetween, fallbackSkillLabel, normalizeLoadedSkill, normalizeLoadedSkillForPayload, emptySkillEvidenceCounts, incrementSkillEvidenceCount, strongestSkillEvidence, resolveSkillEvidence, readSkillEvidenceFromPayload, extractSkillSlugFromPath, collectSkillPathsFromText, collectStringValues, normalizeSkillUseFromPath, dedupeSkillUses, collectSkillUsesFromText, readToolCommandInput, isCommandTranscriptTool, isReadTranscriptTool, inferUsedSkillsFromTranscript, normalizeSkillCandidate, addSkillCandidate, readSkillReferenceSlug, collectSkillReferences, inferUsedSkillsFromPrompt, normalizeLedgerBillingType, resolveLedgerBiller, normalizeBilledCostCents, resolveLedgerScopeForRun } = heartbeatCore;
+const {
+  DEFERRED_WAKE_CONTEXT_KEY, ORPHANED_PROCESS_TERMINATION_GRACE_MS, ORPHANED_PROCESS_KILL_WAIT_MS,
+  ORPHANED_PROCESS_POLL_INTERVAL_MS, MAX_RECOVERY_CHAIN_DEPTH, ISSUE_PASSIVE_FOLLOWUP_REASON,
+  ISSUE_PASSIVE_FOLLOWUP_WAKE_SOURCE, ISSUE_PASSIVE_FOLLOWUP_FAILURE_REASON,
+  ISSUE_PASSIVE_FOLLOWUP_MAX_ATTEMPTS, ISSUE_REVIEW_CLOSEOUT_FAILURE_REASON,
+  ISSUE_REVIEW_CLOSEOUT_MAX_ATTEMPTS, ISSUE_PASSIVE_FOLLOWUP_COOLDOWN_MS_BY_ATTEMPT,
+  ISSUE_PASSIVE_FOLLOWUP_TIMER_CONTINUITY_MAX_WINDOW_MS, SESSIONED_LOCAL_ADAPTERS, readNonEmptyString,
+} = heartbeatCore;
 export type ResumeSessionRow = {
   sessionParamsJson: Record<string, unknown> | null;
   sessionDisplayId: string | null;
@@ -84,39 +91,35 @@ export function selectRunSessionLineage(input: {
   taskSessionParams: Record<string, unknown> | null;
   taskSessionDisplayId: string | null;
 }) {
-  if (input.forceFresh) {
-    return {
-      reuseScope: "none" as const,
-      sessionParams: null,
-      sessionDisplayId: null,
-    };
-  }
-
-  if (input.explicitSessionParams || input.explicitSessionDisplayId) {
+  const { explicitSessionParams, explicitSessionDisplayId, taskSessionParams, taskSessionDisplayId } = input;
+  if (!input.forceFresh && (explicitSessionParams || explicitSessionDisplayId)) {
     return {
       reuseScope: "explicit" as const,
-      sessionParams:
-        input.explicitSessionParams ??
-        (input.explicitSessionDisplayId ? { sessionId: input.explicitSessionDisplayId } : null),
-      sessionDisplayId: input.explicitSessionDisplayId,
+      sessionParams: explicitSessionParams ?? { sessionId: explicitSessionDisplayId },
+      sessionDisplayId: explicitSessionDisplayId,
     };
   }
-
-  if (input.taskSessionParams || input.taskSessionDisplayId) {
+  if (!input.forceFresh && (taskSessionParams || taskSessionDisplayId)) {
     return {
       reuseScope: "task" as const,
-      sessionParams:
-        input.taskSessionParams ??
-        (input.taskSessionDisplayId ? { sessionId: input.taskSessionDisplayId } : null),
-      sessionDisplayId: input.taskSessionDisplayId,
+      sessionParams: taskSessionParams ?? { sessionId: taskSessionDisplayId },
+      sessionDisplayId: taskSessionDisplayId,
     };
   }
+  return { reuseScope: "none" as const, sessionParams: null, sessionDisplayId: null };
+}
 
-  return {
-    reuseScope: "none" as const,
-    sessionParams: null,
-    sessionDisplayId: null,
-  };
+export function sessionDisplayId(
+  codec: AgentRuntimeSessionCodec,
+  params: Record<string, unknown> | null,
+  persisted: string | null | undefined,
+) {
+  return truncateDisplayId(persisted ?? codec.getDisplayId?.(params) ?? readNonEmptyString(params?.sessionId));
+}
+
+export function decodeSession(codec: AgentRuntimeSessionCodec, raw: unknown, persisted?: string | null) {
+  const params = normalizeSessionParams(codec.deserialize(raw ?? null));
+  return { params, displayId: sessionDisplayId(codec, params, persisted) };
 }
 
 export function buildExplicitResumeSessionOverride(input: {
@@ -132,34 +135,21 @@ export function buildExplicitResumeSessionOverride(input: {
   taskSession: ResumeSessionRow | null;
   sessionCodec: AgentRuntimeSessionCodec;
 }) {
-  if (input.resumeRunSessionCleared) {
+  const suppression = input.resumeRunSessionCleared
+    ? { kind: "source_session_cleared" as const, sourceRunId: input.resumeFromRunId }
+    : input.resumeRunSessionSuppression;
+  if (suppression) {
     return {
       sessionDisplayId: null,
       sessionParams: null,
-      sessionCleared: true as const,
-      sessionReuseSuppression: {
-        kind: "source_session_cleared" as const,
-        sourceRunId: input.resumeFromRunId,
-      },
+      sessionCleared: suppression.kind === "source_session_cleared",
+      sessionReuseSuppression: suppression,
     };
   }
-  if (input.resumeRunSessionSuppression) {
-    return {
-      sessionDisplayId: null,
-      sessionParams: null,
-      sessionCleared: input.resumeRunSessionSuppression.kind === "source_session_cleared",
-      sessionReuseSuppression: input.resumeRunSessionSuppression,
-    };
-  }
-  const afterSessionParams = normalizeSessionParams(
-    input.sessionCodec.deserialize(input.resumeRunSessionParamsAfter ?? null),
-  );
-  const beforeSessionParams = normalizeSessionParams(
-    input.sessionCodec.deserialize(input.resumeRunSessionParamsBefore ?? null),
-  );
-  const contextSessionParams = normalizeSessionParams(
-    input.sessionCodec.deserialize(input.resumeContextSessionParams ?? null),
-  );
+  const deserialize = (raw: unknown) => normalizeSessionParams(input.sessionCodec.deserialize(raw ?? null));
+  const afterSessionParams = deserialize(input.resumeRunSessionParamsAfter);
+  const beforeSessionParams = deserialize(input.resumeRunSessionParamsBefore);
+  const contextSessionParams = deserialize(input.resumeContextSessionParams);
   const sourceRunSessionParams = afterSessionParams ?? beforeSessionParams ?? contextSessionParams;
   const persistedDisplayId = afterSessionParams
     ? input.resumeRunSessionIdAfter
@@ -168,18 +158,11 @@ export function buildExplicitResumeSessionOverride(input: {
       : contextSessionParams
         ? input.resumeContextSessionDisplayId
         : input.resumeRunSessionIdAfter ?? input.resumeRunSessionIdBefore ?? input.resumeContextSessionDisplayId;
-  const desiredDisplayId = truncateDisplayId(
-    persistedDisplayId ??
-      (input.sessionCodec.getDisplayId ? input.sessionCodec.getDisplayId(sourceRunSessionParams) : null) ??
-      readNonEmptyString(sourceRunSessionParams?.sessionId),
-  );
-  const taskSessionParams = normalizeSessionParams(
-    input.sessionCodec.deserialize(input.taskSession?.sessionParamsJson ?? null),
-  );
-  const taskSessionDisplayId = truncateDisplayId(
-    input.taskSession?.sessionDisplayId ??
-      (input.sessionCodec.getDisplayId ? input.sessionCodec.getDisplayId(taskSessionParams) : null) ??
-      readNonEmptyString(taskSessionParams?.sessionId),
+  const desiredDisplayId = sessionDisplayId(input.sessionCodec, sourceRunSessionParams, persistedDisplayId);
+  const { params: taskSessionParams, displayId: taskSessionDisplayId } = decodeSession(
+    input.sessionCodec,
+    input.taskSession?.sessionParamsJson,
+    input.taskSession?.sessionDisplayId,
   );
   const canReuseTaskSessionParams =
     input.taskSession != null &&
@@ -194,13 +177,8 @@ export function buildExplicitResumeSessionOverride(input: {
       : desiredDisplayId
         ? { sessionId: desiredDisplayId }
         : null);
-  const sessionDisplayId = desiredDisplayId ?? (canReuseTaskSessionParams ? taskSessionDisplayId : null);
-
-  if (!sessionDisplayId && !sessionParams) return null;
-  return {
-    sessionDisplayId,
-    sessionParams,
-  };
+  const displayId = desiredDisplayId ?? (canReuseTaskSessionParams ? taskSessionDisplayId : null);
+  return displayId || sessionParams ? { sessionDisplayId: displayId, sessionParams } : null;
 }
 
 export function normalizeUsageTotals(usage: UsageSummary | null | undefined): UsageTotals | null {
@@ -216,48 +194,22 @@ export function readRawUsageTotals(usageJson: unknown): UsageTotals | null {
   const parsed = parseObject(usageJson);
   if (Object.keys(parsed).length === 0) return null;
 
-  const inputTokens = Math.max(
-    0,
-    Math.floor(asNumber(parsed.rawInputTokens, asNumber(parsed.inputTokens, 0))),
-  );
-  const cachedInputTokens = Math.max(
-    0,
-    Math.floor(asNumber(parsed.rawCachedInputTokens, asNumber(parsed.cachedInputTokens, 0))),
-  );
-  const outputTokens = Math.max(
-    0,
-    Math.floor(asNumber(parsed.rawOutputTokens, asNumber(parsed.outputTokens, 0))),
-  );
-
-  if (inputTokens <= 0 && cachedInputTokens <= 0 && outputTokens <= 0) {
-    return null;
-  }
-
-  return {
-    inputTokens,
-    cachedInputTokens,
-    outputTokens,
-  };
+  const tokens = (raw: unknown, fallback: unknown) => Math.max(0, Math.floor(asNumber(raw, asNumber(fallback, 0))));
+  const inputTokens = tokens(parsed.rawInputTokens, parsed.inputTokens);
+  const cachedInputTokens = tokens(parsed.rawCachedInputTokens, parsed.cachedInputTokens);
+  const outputTokens = tokens(parsed.rawOutputTokens, parsed.outputTokens);
+  if (inputTokens <= 0 && cachedInputTokens <= 0 && outputTokens <= 0) return null;
+  return { inputTokens, cachedInputTokens, outputTokens };
 }
 
 export function deriveNormalizedUsageDelta(current: UsageTotals | null, previous: UsageTotals | null): UsageTotals | null {
   if (!current) return null;
   if (!previous) return { ...current };
-
-  const inputTokens = current.inputTokens >= previous.inputTokens
-    ? current.inputTokens - previous.inputTokens
-    : current.inputTokens;
-  const cachedInputTokens = current.cachedInputTokens >= previous.cachedInputTokens
-    ? current.cachedInputTokens - previous.cachedInputTokens
-    : current.cachedInputTokens;
-  const outputTokens = current.outputTokens >= previous.outputTokens
-    ? current.outputTokens - previous.outputTokens
-    : current.outputTokens;
-
+  const delta = (next: number, prior: number) => Math.max(0, next >= prior ? next - prior : next);
   return {
-    inputTokens: Math.max(0, inputTokens),
-    cachedInputTokens: Math.max(0, cachedInputTokens),
-    outputTokens: Math.max(0, outputTokens),
+    inputTokens: delta(current.inputTokens, previous.inputTokens),
+    cachedInputTokens: delta(current.cachedInputTokens, previous.cachedInputTokens),
+    outputTokens: delta(current.outputTokens, previous.outputTokens),
   };
 }
 
@@ -281,27 +233,13 @@ export function resolveRuntimeSessionParamsForWorkspace(input: {
   resolvedWorkspace: ResolvedWorkspaceForRun;
 }) {
   const { orgId, agent, previousSessionParams, resolvedWorkspace } = input;
+  const unchanged = { sessionParams: previousSessionParams, warning: null };
   const previousSessionId = readNonEmptyString(previousSessionParams?.sessionId);
-  if (!previousSessionId) {
-    return {
-      sessionParams: previousSessionParams,
-      warning: null as string | null,
-    };
-  }
+  if (!previousSessionId) return unchanged;
   const canonicalAgentCwd = readNonEmptyString(resolvedWorkspace.cwd) ?? resolveDefaultAgentWorkspaceDir(orgId, agent);
-  if (!canonicalAgentCwd) {
-    return {
-      sessionParams: previousSessionParams,
-      warning: null as string | null,
-    };
-  }
+  if (!canonicalAgentCwd) return unchanged;
   const previousCwd = readNonEmptyString(previousSessionParams?.cwd);
-  if (previousCwd && path.resolve(previousCwd) === path.resolve(canonicalAgentCwd)) {
-    return {
-      sessionParams: previousSessionParams,
-      warning: null as string | null,
-    };
-  }
+  if (previousCwd && path.resolve(previousCwd) === path.resolve(canonicalAgentCwd)) return unchanged;
   const previousWorkspaceId = readNonEmptyString(previousSessionParams?.workspaceId);
 
   const migratedSessionParams: Record<string, unknown> = {
@@ -318,14 +256,13 @@ export function resolveRuntimeSessionParamsForWorkspace(input: {
     if (resolvedWorkspace.repoRef) migratedSessionParams.repoRef = resolvedWorkspace.repoRef;
   }
 
+  const origin = previousCwd
+    ? `that was previously saved in "${previousCwd}".`
+    : "with the canonical agent directory attached.";
   return {
     sessionParams: migratedSessionParams,
-    warning:
-      previousCwd
-        ? `Agent directory "${canonicalAgentCwd}" is now the canonical run directory. ` +
-          `Attempting to resume session "${previousSessionId}" that was previously saved in "${previousCwd}".`
-        : `Agent directory "${canonicalAgentCwd}" is now the canonical run directory. ` +
-          `Attempting to resume session "${previousSessionId}" with the canonical agent directory attached.`,
+    warning: `Agent directory "${canonicalAgentCwd}" is now the canonical run directory. ` +
+      `Attempting to resume session "${previousSessionId}" ${origin}`,
   };
 }
 
@@ -334,17 +271,9 @@ export function parseIssueAssigneeAgentRuntimeOverrides(
 ): ParsedIssueAssigneeAgentRuntimeOverrides | null {
   const parsed = parseObject(raw);
   const parsedAdapterConfig = parseObject(parsed.agentRuntimeConfig);
-  const agentRuntimeConfig =
-    Object.keys(parsedAdapterConfig).length > 0 ? parsedAdapterConfig : null;
-  const useProjectWorkspace =
-    typeof parsed.useProjectWorkspace === "boolean"
-      ? parsed.useProjectWorkspace
-      : null;
-  if (!agentRuntimeConfig && useProjectWorkspace === null) return null;
-  return {
-    agentRuntimeConfig,
-    useProjectWorkspace,
-  };
+  const agentRuntimeConfig = Object.keys(parsedAdapterConfig).length > 0 ? parsedAdapterConfig : null;
+  const useProjectWorkspace = typeof parsed.useProjectWorkspace === "boolean" ? parsed.useProjectWorkspace : null;
+  return agentRuntimeConfig || useProjectWorkspace !== null ? { agentRuntimeConfig, useProjectWorkspace } : null;
 }
 
 export function deriveTaskKey(
@@ -365,11 +294,7 @@ export function deriveTaskKey(
 export function shouldResetTaskSessionForWake(
   contextSnapshot: Record<string, unknown> | null | undefined,
 ) {
-  if (readSessionReuseSuppression(contextSnapshot)) return true;
-
-  const wakeReason = readNonEmptyString(contextSnapshot?.wakeReason);
-  if (wakeReason === "issue_assigned") return true;
-  return false;
+  return describeSessionResetReason(contextSnapshot) !== null;
 }
 
 export function formatRuntimeWorkspaceWarningLog(warning: string) {
@@ -416,29 +341,18 @@ export function enrichWakeContextSnapshot(input: {
   const taskKey = deriveTaskKey(contextSnapshot, payload);
   const wakeCommentId = deriveCommentId(contextSnapshot, payload);
 
-  if (!readNonEmptyString(contextSnapshot["wakeReason"]) && reason) {
-    contextSnapshot.wakeReason = reason;
-  }
-  if (!readNonEmptyString(contextSnapshot["issueId"]) && issueIdFromPayload) {
-    contextSnapshot.issueId = issueIdFromPayload;
-  }
-  if (!readNonEmptyString(contextSnapshot["taskId"]) && issueIdFromPayload) {
-    contextSnapshot.taskId = issueIdFromPayload;
-  }
-  if (!readNonEmptyString(contextSnapshot["taskKey"]) && taskKey) {
-    contextSnapshot.taskKey = taskKey;
-  }
-  if (!readNonEmptyString(contextSnapshot["commentId"]) && commentIdFromPayload) {
-    contextSnapshot.commentId = commentIdFromPayload;
-  }
-  if (!readNonEmptyString(contextSnapshot["wakeCommentId"]) && wakeCommentId) {
-    contextSnapshot.wakeCommentId = wakeCommentId;
-  }
-  if (!readNonEmptyString(contextSnapshot["wakeSource"]) && source) {
-    contextSnapshot.wakeSource = source;
-  }
-  if (!readNonEmptyString(contextSnapshot["wakeTriggerDetail"]) && triggerDetail) {
-    contextSnapshot.wakeTriggerDetail = triggerDetail;
+  const defaults = {
+    wakeReason: reason,
+    issueId: issueIdFromPayload,
+    taskId: issueIdFromPayload,
+    taskKey,
+    commentId: commentIdFromPayload,
+    wakeCommentId,
+    wakeSource: source,
+    wakeTriggerDetail: triggerDetail,
+  };
+  for (const [key, value] of Object.entries(defaults)) {
+    if (!readNonEmptyString(contextSnapshot[key]) && value) contextSnapshot[key] = value;
   }
 
   return {
@@ -551,6 +465,24 @@ export function readDeferredWakePayload(payloadRaw: unknown) {
   return payload;
 }
 
+export function deferredWakeOptions(
+  request: typeof agentWakeupRequests.$inferSelect,
+  payload: Record<string, unknown>,
+  contextSnapshot: Record<string, unknown>,
+) {
+  return {
+    source: readNonEmptyString(request.source) ?? "on_demand",
+    triggerDetail: readNonEmptyString(request.triggerDetail) ?? undefined,
+    reason: readNonEmptyString(request.reason),
+    payload,
+    idempotencyKey: request.idempotencyKey,
+    requestedByActorType: request.requestedByActorType ?? undefined,
+    requestedByActorId: request.requestedByActorId,
+    contextSnapshot,
+    existingWakeupRequestId: request.id,
+  };
+}
+
 export function deriveDeferredWakeTaskKey(payloadRaw: unknown) {
   const payload = readDeferredWakePayload(payloadRaw);
   const contextSnapshot = readDeferredWakeContext(payloadRaw);
@@ -627,30 +559,12 @@ export async function hydrateWakeContextSnapshot(
           .where(inArray(authUsers.id, userIds));
         for (const userRow of userRows) userNames.set(userRow.id, userRow.name);
       }
-      const assigneeLabel =
-        issuePrincipalLabel({
-          kind: "agent",
-          id: issueRow.assigneeAgentId,
-          name: issueRow.assigneeAgentId ? agentNames.get(issueRow.assigneeAgentId) : null,
-        }) ??
-        issuePrincipalLabel({
-          kind: "user",
-          id: issueRow.assigneeUserId,
-          name: issueRow.assigneeUserId ? userNames.get(issueRow.assigneeUserId) : null,
-        }) ??
-        "none";
-      const reviewerLabel =
-        issuePrincipalLabel({
-          kind: "agent",
-          id: issueRow.reviewerAgentId,
-          name: issueRow.reviewerAgentId ? agentNames.get(issueRow.reviewerAgentId) : null,
-        }) ??
-        issuePrincipalLabel({
-          kind: "user",
-          id: issueRow.reviewerUserId,
-          name: issueRow.reviewerUserId ? userNames.get(issueRow.reviewerUserId) : null,
-        }) ??
-        "none";
+      const principal = (agentId: string | null, userId: string | null) =>
+        issuePrincipalLabel({ kind: "agent", id: agentId, name: agentId ? agentNames.get(agentId) : null })
+        ?? issuePrincipalLabel({ kind: "user", id: userId, name: userId ? userNames.get(userId) : null })
+        ?? "none";
+      const assigneeLabel = principal(issueRow.assigneeAgentId, issueRow.assigneeUserId);
+      const reviewerLabel = principal(issueRow.reviewerAgentId, issueRow.reviewerUserId);
       contextSnapshot.issue = {
         ...issueContext,
         id: issueRow.id,
@@ -714,19 +628,11 @@ export async function hydrateWakeContextSnapshot(
 
 export function firstNonEmptyLine(value: unknown): string | null {
   if (typeof value !== "string") return null;
-  const line = value
-    .split("\n")
-    .map((chunk) => chunk.trim())
-    .find(Boolean);
-  return line ?? null;
+  return value.split("\n").map((chunk) => chunk.trim()).find(Boolean) ?? null;
 }
 
 export function deriveRecoveryFailureKind(run: typeof heartbeatRuns.$inferSelect): string {
-  return (
-    readNonEmptyString(run.errorCode) ??
-    (run.status === "timed_out" ? "timed_out" : null) ??
-    run.status
-  );
+  return readNonEmptyString(run.errorCode) ?? run.status;
 }
 
 export function deriveRecoveryFailureSummary(run: typeof heartbeatRuns.$inferSelect): string {
@@ -837,71 +743,53 @@ export type PassiveFollowupIssueRow = Pick<
   | "reviewerUserId"
 >;
 
-export type PassiveFollowupContext = {
+type FollowupContext = {
   originRunId: string;
   previousRunId: string | null;
   attempt: number;
   maxAttempts: number;
+};
+
+export type PassiveFollowupContext = FollowupContext & {
   reason: typeof ISSUE_PASSIVE_FOLLOWUP_FAILURE_REASON;
   queuedAt: string | null;
 };
 
-export type ReviewCloseoutContext = {
+export type ReviewCloseoutContext = FollowupContext & {
+  reason: typeof ISSUE_REVIEW_CLOSEOUT_FAILURE_REASON;
+};
+
+type ClosureSource = {
+  issue: PassiveFollowupIssueRow;
   originRunId: string;
-  previousRunId: string | null;
-  attempt: number;
+  previousRunId: string;
+};
+
+type PassiveEscalation = ClosureSource & {
+  attempts: number;
+  reason: typeof ISSUE_PASSIVE_FOLLOWUP_FAILURE_REASON;
+};
+
+type ReviewCloseout = ClosureSource & {
+  attempts: number;
   maxAttempts: number;
   reason: typeof ISSUE_REVIEW_CLOSEOUT_FAILURE_REASON;
 };
 
 export type PassiveIssueClosureOutcome =
   | { kind: "none"; reason: string }
-  | {
+  | (ClosureSource & {
       kind: "queued";
       run: typeof heartbeatRuns.$inferSelect;
-      issue: PassiveFollowupIssueRow;
-      originRunId: string;
-      previousRunId: string;
       attempt: number;
       requestedAt: Date;
-    }
-  | {
-      kind: "operator_review";
-      issue: PassiveFollowupIssueRow;
-      originRunId: string;
-      previousRunId: string;
-      attempts: number;
-      reason: typeof ISSUE_PASSIVE_FOLLOWUP_FAILURE_REASON;
-    }
-  | {
-      kind: "reviewer_convergence";
-      issue: PassiveFollowupIssueRow;
-      originRunId: string;
-      previousRunId: string;
-      attempts: number;
-      reason: typeof ISSUE_PASSIVE_FOLLOWUP_FAILURE_REASON;
-    }
-  | {
-      kind: "reviewer_closeout";
-      issue: PassiveFollowupIssueRow;
-      originRunId: string;
-      previousRunId: string;
-      attempts: number;
-      maxAttempts: number;
-      reason: typeof ISSUE_REVIEW_CLOSEOUT_FAILURE_REASON;
-    }
-  | {
-      kind: "reviewer_closeout_operator_review";
-      issue: PassiveFollowupIssueRow;
-      originRunId: string;
-      previousRunId: string;
-      attempts: number;
-      maxAttempts: number;
-      reason: typeof ISSUE_REVIEW_CLOSEOUT_FAILURE_REASON;
-    };
+    })
+  | (PassiveEscalation & { kind: "operator_review" })
+  | (PassiveEscalation & { kind: "reviewer_convergence" })
+  | (ReviewCloseout & { kind: "reviewer_closeout" })
+  | (ReviewCloseout & { kind: "reviewer_closeout_operator_review" });
 
-export function normalizePassiveFollowupContext(raw: unknown): PassiveFollowupContext | null {
-  const parsed = parseObject(raw);
+function followupContext(parsed: Record<string, unknown>, defaultMax: number): FollowupContext | null {
   const originRunId = readNonEmptyString(parsed.originRunId);
   if (!originRunId) return null;
   const attempt = Math.max(0, Math.floor(asNumber(parsed.attempt, 0)));
@@ -909,24 +797,23 @@ export function normalizePassiveFollowupContext(raw: unknown): PassiveFollowupCo
     originRunId,
     previousRunId: readNonEmptyString(parsed.previousRunId),
     attempt,
-    maxAttempts: Math.max(1, Math.floor(asNumber(parsed.maxAttempts, ISSUE_PASSIVE_FOLLOWUP_MAX_ATTEMPTS))),
+    maxAttempts: Math.max(1, Math.floor(asNumber(parsed.maxAttempts, defaultMax))),
+  };
+}
+
+export function normalizePassiveFollowupContext(raw: unknown): PassiveFollowupContext | null {
+  const parsed = parseObject(raw);
+  const context = followupContext(parsed, ISSUE_PASSIVE_FOLLOWUP_MAX_ATTEMPTS);
+  return context && {
+    ...context,
     reason: ISSUE_PASSIVE_FOLLOWUP_FAILURE_REASON,
     queuedAt: readNonEmptyString(parsed.queuedAt),
   };
 }
 
 export function normalizeReviewCloseoutContext(raw: unknown): ReviewCloseoutContext | null {
-  const parsed = parseObject(raw);
-  const originRunId = readNonEmptyString(parsed.originRunId);
-  if (!originRunId) return null;
-  const attempt = Math.max(0, Math.floor(asNumber(parsed.attempt, 0)));
-  return {
-    originRunId,
-    previousRunId: readNonEmptyString(parsed.previousRunId),
-    attempt,
-    maxAttempts: Math.max(1, Math.floor(asNumber(parsed.maxAttempts, ISSUE_REVIEW_CLOSEOUT_MAX_ATTEMPTS))),
-    reason: ISSUE_REVIEW_CLOSEOUT_FAILURE_REASON,
-  };
+  const context = followupContext(parseObject(raw), ISSUE_REVIEW_CLOSEOUT_MAX_ATTEMPTS);
+  return context && { ...context, reason: ISSUE_REVIEW_CLOSEOUT_FAILURE_REASON };
 }
 
 export function passiveFollowupCooldownMs(attempt: number) {
@@ -1042,9 +929,7 @@ export function isProcessAlive(pid: number | null | undefined) {
     return true;
   } catch (error) {
     const code = (error as NodeJS.ErrnoException | undefined)?.code;
-    if (code === "EPERM") return true;
-    if (code === "ESRCH") return false;
-    return false;
+    return code === "EPERM";
   }
 }
 
@@ -1062,67 +947,32 @@ export async function terminateOrphanedProcess(pid: number): Promise<{
   terminationSignal: NodeJS.Signals | null;
   error: string | null;
 }> {
-  if (!isProcessAlive(pid)) {
-    return {
-      stillAlive: false,
-      terminationSignal: null,
-      error: null,
-    };
-  }
-
   let terminationSignal: NodeJS.Signals | null = null;
+  const exited = () => ({ stillAlive: false, terminationSignal, error: null });
+  if (!isProcessAlive(pid)) return exited();
 
-  try {
-    process.kill(pid, "SIGTERM");
-    terminationSignal = "SIGTERM";
-  } catch (error) {
-    const code = (error as NodeJS.ErrnoException | undefined)?.code;
-    if (code === "ESRCH") {
+  const attempts = [
+    ["SIGTERM", ORPHANED_PROCESS_TERMINATION_GRACE_MS],
+    ["SIGKILL", ORPHANED_PROCESS_KILL_WAIT_MS],
+  ] as const;
+  for (const [signal, timeoutMs] of attempts) {
+    try {
+      process.kill(pid, signal);
+      terminationSignal = signal;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException | undefined)?.code === "ESRCH") return exited();
       return {
-        stillAlive: false,
-        terminationSignal: null,
-        error: null,
-      };
-    }
-    return {
-      stillAlive: isProcessAlive(pid),
-      terminationSignal,
-      error: `SIGTERM failed: ${error instanceof Error ? error.message : String(error)}`,
-    };
-  }
-
-  if (await waitForProcessExit(pid, ORPHANED_PROCESS_TERMINATION_GRACE_MS)) {
-    return {
-      stillAlive: false,
-      terminationSignal,
-      error: null,
-    };
-  }
-
-  try {
-    process.kill(pid, "SIGKILL");
-    terminationSignal = "SIGKILL";
-  } catch (error) {
-    const code = (error as NodeJS.ErrnoException | undefined)?.code;
-    if (code === "ESRCH") {
-      return {
-        stillAlive: false,
+        stillAlive: isProcessAlive(pid),
         terminationSignal,
-        error: null,
+        error: `${signal} failed: ${error instanceof Error ? error.message : String(error)}`,
       };
     }
-    return {
-      stillAlive: isProcessAlive(pid),
-      terminationSignal,
-      error: `SIGKILL failed: ${error instanceof Error ? error.message : String(error)}`,
-    };
+    if (await waitForProcessExit(pid, timeoutMs)) return exited();
   }
-
-  const exitedAfterKill = await waitForProcessExit(pid, ORPHANED_PROCESS_KILL_WAIT_MS);
   return {
-    stillAlive: !exitedAfterKill,
+    stillAlive: true,
     terminationSignal,
-    error: exitedAfterKill ? null : `Timed out waiting for child pid ${pid} to exit after ${terminationSignal}`,
+    error: `Timed out waiting for child pid ${pid} to exit after ${terminationSignal}`,
   };
 }
 

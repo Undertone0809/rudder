@@ -41,129 +41,71 @@ const SHARED_ATTEMPT_CONFIG_KEYS = [
   "rudderBrowserEnabled",
 ];
 
-type BrowserCapabilitySource = {
-  instanceEligible: boolean;
-  runtimeSkillEntries: unknown[];
-};
-
-function filterBrowserSkillList(value: unknown): unknown[] {
-  if (!Array.isArray(value)) return [];
-  return value.filter((entry) => {
-    if (typeof entry === "string") return !isBrowserSkillSelectionKey(entry);
-    if (!entry || typeof entry !== "object") return true;
-    return !isBrowserSkillSelectionKey((entry as { key?: unknown }).key);
-  });
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return Boolean(value) && typeof value === "object" && !Array.isArray(value);
 }
 
-function filterBrowserSkillSync(value: unknown) {
-  if (!value || typeof value !== "object" || Array.isArray(value)) return value;
-  const record = value as Record<string, unknown>;
-  return {
-    ...record,
-    desiredSkills: filterBrowserSkillList(record.desiredSkills),
-  };
+function asList(value: unknown): unknown[] {
+  return Array.isArray(value) ? value : [];
 }
 
-function selectBrowserSkillEntries(value: unknown) {
-  if (!Array.isArray(value)) return [];
-  return value.filter((entry) => (
-    Boolean(entry)
-    && typeof entry === "object"
-    && isBrowserSkillSelectionKey((entry as { key?: unknown }).key)
-  ));
+function isBrowserSkillEntry(value: unknown): value is { key: string } {
+  return value !== null && typeof value === "object" && "key" in value && isBrowserSkillSelectionKey(value.key);
 }
 
-function resolveBrowserCapabilitySource(
-  baseConfig: Record<string, unknown>,
-): BrowserCapabilitySource {
+function resolveBrowserCapabilitySource(baseConfig: Record<string, unknown>) {
   const configured = baseConfig.rudderBrowserCapability;
-  if (configured && typeof configured === "object" && !Array.isArray(configured)) {
-    const record = configured as Record<string, unknown>;
-    return {
-      instanceEligible: record.instanceEligible === true,
-      runtimeSkillEntries: selectBrowserSkillEntries(record.runtimeSkillEntries),
-    };
-  }
-
+  if (!isRecord(configured)) return { instanceEligible: false, runtimeSkillEntries: [] };
   return {
-    instanceEligible: false,
-    runtimeSkillEntries: [],
+    instanceEligible: configured.instanceEligible === true,
+    runtimeSkillEntries: asList(configured.runtimeSkillEntries).filter(isBrowserSkillEntry),
   };
 }
 
-function addBrowserSkillList(value: unknown, browserSkillEntries: unknown[]) {
-  return [
-    ...(Array.isArray(value) ? filterBrowserSkillList(value) : []),
-    ...browserSkillEntries,
-  ];
-}
-
-function addBrowserSkillSync(value: unknown, browserSkillKeys: string[]) {
-  const record = value && typeof value === "object" && !Array.isArray(value)
-    ? value as Record<string, unknown>
-    : {};
-  return {
-    ...record,
-    desiredSkills: [
-      ...(Array.isArray(record.desiredSkills)
-        ? filterBrowserSkillList(record.desiredSkills)
-        : []),
-      ...browserSkillKeys,
-    ],
-  };
-}
+type BrowserCapabilitySource = ReturnType<typeof resolveBrowserCapabilitySource>;
 
 function projectBrowserCapabilityForAttempt(
   config: Record<string, unknown>,
   source: BrowserCapabilitySource,
   agentRuntimeType: string,
 ) {
-  return projectBrowserCapability(
-    config,
-    source.instanceEligible && isSupportedBrowserRuntimeType(agentRuntimeType),
-    source.runtimeSkillEntries,
-  );
+  const enabled = source.instanceEligible && isSupportedBrowserRuntimeType(agentRuntimeType);
+  return projectBrowserCapability(config, enabled ? source.runtimeSkillEntries : null);
 }
 
+// Remove browser selections from both legacy and current settings. Only an
+// eligible attempt can restore entries from the trusted runtime capability.
 function projectBrowserCapability(
   config: Record<string, unknown>,
-  browserEnabled: boolean,
-  browserSkillEntries: unknown[],
+  entries: BrowserCapabilitySource["runtimeSkillEntries"] | null,
 ) {
-  const { rudderBrowserCapability: _rudderBrowserCapability, ...publicConfig } = config;
-  if (browserEnabled) {
-    const browserSkillKeys = browserSkillEntries
-      .map((entry) => (entry as { key?: unknown }).key)
-      .filter((key): key is string => typeof key === "string");
-    return {
-      ...publicConfig,
-      rudderBrowserEnabled: true,
-      rudderSkillSync: addBrowserSkillSync(publicConfig.rudderSkillSync, browserSkillKeys),
-      paperclipSkillSync: addBrowserSkillSync(publicConfig.paperclipSkillSync, browserSkillKeys),
-      rudderRuntimeSkills: addBrowserSkillList(
-        publicConfig.rudderRuntimeSkills,
-        browserSkillEntries,
-      ),
-      paperclipRuntimeSkills: addBrowserSkillList(
-        publicConfig.paperclipRuntimeSkills,
-        browserSkillEntries,
-      ),
-    };
+  const { rudderBrowserCapability: _private, ...publicConfig } = config;
+  const keys = entries?.map((entry) => entry.key).filter((key) => typeof key === "string") ?? [];
+  function projectList(value: unknown, additions: unknown[]) {
+    const retained = asList(value).filter((entry) =>
+      typeof entry === "string" ? !isBrowserSkillSelectionKey(entry) : !isBrowserSkillEntry(entry)
+    );
+    return [...retained, ...additions];
+  }
+  function projectSync(value: unknown) {
+    if (!isRecord(value) && !entries) return value;
+    const record = isRecord(value) ? value : {};
+    return { ...record, desiredSkills: projectList(record.desiredSkills, keys) };
   }
   return {
     ...publicConfig,
-    rudderBrowserEnabled: false,
-    rudderSkillSync: filterBrowserSkillSync(publicConfig.rudderSkillSync),
-    paperclipSkillSync: filterBrowserSkillSync(publicConfig.paperclipSkillSync),
-    rudderRuntimeSkills: filterBrowserSkillList(publicConfig.rudderRuntimeSkills),
-    paperclipRuntimeSkills: filterBrowserSkillList(publicConfig.paperclipRuntimeSkills),
+    rudderBrowserEnabled: entries !== null,
+    rudderSkillSync: projectSync(publicConfig.rudderSkillSync),
+    paperclipSkillSync: projectSync(publicConfig.paperclipSkillSync),
+    rudderRuntimeSkills: projectList(publicConfig.rudderRuntimeSkills, entries ?? []),
+    paperclipRuntimeSkills: projectList(publicConfig.paperclipRuntimeSkills, entries ?? []),
   };
 }
 
 export function sanitizeUntrustedRuntimeConfig(
   config: Record<string, unknown>,
 ): Record<string, unknown> {
-  return projectBrowserCapability(config, false, []);
+  return projectBrowserCapability(config, null);
 }
 
 export function projectPrimaryRuntimeConfig(
@@ -196,23 +138,14 @@ function describeFailure(failure: AgentRuntimeExecutionResult | Error | null): s
 }
 
 function isTerminalProviderAuthFailure(result: AgentRuntimeExecutionResult): boolean {
-  const providerFailure = result.resultJson?.providerFailure;
+  const failure = result.resultJson?.providerFailure;
   return result.errorCode === "codex_provider_auth_required"
-    || Boolean(
-      providerFailure
-      && typeof providerFailure === "object"
-      && !Array.isArray(providerFailure)
-      && (providerFailure as Record<string, unknown>).classification === "authentication"
-      && (providerFailure as Record<string, unknown>).retryable === false,
-    );
+    || (isRecord(failure) && failure.classification === "authentication" && failure.retryable === false);
 }
 
 function providerAuthFailureFingerprint(result: AgentRuntimeExecutionResult): string | null {
-  const providerFailure = result.resultJson?.providerFailure;
-  if (!providerFailure || typeof providerFailure !== "object" || Array.isArray(providerFailure)) {
-    return null;
-  }
-  const fingerprint = (providerFailure as Record<string, unknown>).readinessFingerprint;
+  const failure = result.resultJson?.providerFailure;
+  const fingerprint = isRecord(failure) ? failure.readinessFingerprint : null;
   return typeof fingerprint === "string" && fingerprint.length > 0 ? fingerprint : null;
 }
 
@@ -230,19 +163,17 @@ function buildAttemptConfig(
   if (!attempt.isFallback) {
     return projectPrimaryRuntimeConfig(baseConfig, attemptRuntimeType);
   }
+  let sharedConfig: Record<string, unknown>;
   if (attemptRuntimeType === primaryRuntimeType) {
     const { modelFallbacks: _modelFallbacks, ...baseWithoutFallbacks } = baseConfig;
-    return projectBrowserCapabilityForAttempt({
-      ...baseWithoutFallbacks,
-      ...(attempt.config ?? {}),
-      model: attempt.model,
-    }, browserCapabilitySource, attemptRuntimeType);
+    sharedConfig = baseWithoutFallbacks;
+  } else {
+    sharedConfig = Object.fromEntries(
+      SHARED_ATTEMPT_CONFIG_KEYS
+        .filter((key) => baseConfig[key] !== undefined)
+        .map((key) => [key, baseConfig[key]]),
+    );
   }
-  const sharedConfig = Object.fromEntries(
-    SHARED_ATTEMPT_CONFIG_KEYS
-      .filter((key) => baseConfig[key] !== undefined)
-      .map((key) => [key, baseConfig[key]]),
-  );
   return projectBrowserCapabilityForAttempt({
     ...sharedConfig,
     ...(attempt.config ?? {}),

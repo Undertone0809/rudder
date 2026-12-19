@@ -15,11 +15,20 @@ export { prioritizeProjectWorkspaceCandidatesForRun, type ResolvedWorkspaceForRu
 import * as heartbeatCore from "./heartbeat.core.js";
 import * as heartbeatSessions from "./heartbeat.sessions.js";
 import { writeTerminalIssueSemanticAudit } from "./heartbeat.terminal.js";
-const { MAX_LIVE_LOG_CHUNK_BYTES, HEARTBEAT_MAX_CONCURRENT_RUNS_DEFAULT, HEARTBEAT_MAX_CONCURRENT_RUNS_MIN, HEARTBEAT_MAX_CONCURRENT_RUNS_MAX, DEFERRED_WAKE_CONTEXT_KEY, DETACHED_PROCESS_ERROR_CODE, ORPHANED_PROCESS_TERMINATION_GRACE_MS, ORPHANED_PROCESS_KILL_WAIT_MS, ORPHANED_PROCESS_POLL_INTERVAL_MS, startLocksByAgent, MAX_RECOVERY_CHAIN_DEPTH, ISSUE_PASSIVE_FOLLOWUP_REASON, ISSUE_PASSIVE_FOLLOWUP_WAKE_SOURCE, ISSUE_PASSIVE_FOLLOWUP_FAILURE_REASON, ISSUE_PASSIVE_FOLLOWUP_MAX_ATTEMPTS, ISSUE_REVIEW_CLOSEOUT_REASON, ISSUE_REVIEW_CLOSEOUT_FAILURE_REASON, ISSUE_REVIEW_CLOSEOUT_MAX_ATTEMPTS, ISSUE_PASSIVE_FOLLOWUP_COOLDOWN_MS_BY_ATTEMPT, ISSUE_PASSIVE_FOLLOWUP_TIMER_CONTINUITY_MAX_WINDOW_MS, SESSIONED_LOCAL_ADAPTERS, heartbeatRunListColumns, appendExcerpt, appendTranscriptEntriesFromChunk, normalizeMaxConcurrentRuns, withAgentStartLock, readNonEmptyString, isIssueCommentMentionWake, resolveHeartbeatObservabilitySurface, buildHeartbeatObservationName, compactTraceText, buildIssueRunTraceName, buildHeartbeatRuntimeTraceMetadata, buildHeartbeatAdapterInvokePayload, buildRecentDateKeys, buildDateKeysBetween, fallbackSkillLabel, normalizeLoadedSkill, normalizeLoadedSkillForPayload, emptySkillEvidenceCounts, incrementSkillEvidenceCount, strongestSkillEvidence, resolveSkillEvidence, readSkillEvidenceFromPayload, extractSkillSlugFromPath, collectSkillPathsFromText, collectStringValues, normalizeSkillUseFromPath, dedupeSkillUses, collectSkillUsesFromText, readToolCommandInput, isCommandTranscriptTool, isReadTranscriptTool, inferUsedSkillsFromTranscript, normalizeSkillCandidate, addSkillCandidate, readSkillReferenceSlug, collectSkillReferences, inferUsedSkillsFromPrompt, normalizeLedgerBillingType, resolveLedgerBiller, normalizeBilledCostCents, resolveLedgerScopeForRun } = heartbeatCore;
-const { buildExplicitResumeSessionOverride, normalizeUsageTotals, readRawUsageTotals, deriveNormalizedUsageDelta, formatCount, parseSessionCompactionPolicy, resolveRuntimeSessionParamsForWorkspace, parseIssueAssigneeAgentRuntimeOverrides, deriveTaskKey, shouldResetTaskSessionForWake, formatRuntimeWorkspaceWarningLog, describeSessionResetReason, deriveCommentId, enrichWakeContextSnapshot, mergeCoalescedContextSnapshot, issueCommentAuthorKind, issueCommentAuthorLabel, buildDeferredWakePayload, readDeferredWakeContext, readDeferredWakePayload, deriveDeferredWakeTaskKey, hydrateWakeContextSnapshot, firstNonEmptyLine, deriveRecoveryFailureKind, deriveRecoveryFailureSummary, mergeMissingRecoveryContextFields, hydrateRecoveryBaseContextSnapshot, buildRecoveryContextSnapshot, normalizePassiveFollowupContext, normalizeReviewCloseoutContext, passiveFollowupCooldownMs, issueHasReviewer, isAgentEligibleForTimerContinuation, hasCredibleTimerContinuation, buildPassiveFollowupContextSnapshot, runTaskKey, isSameTaskScope, isTrackedLocalChildProcessAdapter, isProcessAlive, waitForProcessExit, terminateOrphanedProcess, truncateDisplayId, normalizeAgentNameKey, defaultSessionCodec, getAgentRuntimeSessionCodec, normalizeSessionParams, resolveNextSessionState } = heartbeatSessions;
+const { readNonEmptyString, isIssueCommentMentionWake } = heartbeatCore;
+const {
+  shouldResetTaskSessionForWake, enrichWakeContextSnapshot, mergeCoalescedContextSnapshot,
+  buildDeferredWakePayload, readDeferredWakeContext, readDeferredWakePayload, deriveDeferredWakeTaskKey,
+  hydrateWakeContextSnapshot, runTaskKey, isSameTaskScope, normalizeAgentNameKey,
+  getAgentRuntimeSessionCodec, normalizeSessionParams,
+} = heartbeatSessions;
 
 export function createHeartbeatWakeupHandlers(context: any) {
-  const { db, instanceSettings, getCurrentUserRedactionOptions, runLogStore, runContextSvc, issuesSvc, executionWorkspacesSvc, workspaceOperationsSvc, activeRunExecutions, budgetHooks, budgets, getAgent, getRun, getRuntimeState, getTaskSession, getLatestRunForSession, getOldestRunForSession, resolveNormalizedUsageForSession, evaluateSessionCompaction, resolveSessionBeforeForWakeup, resolveExplicitResumeSessionOverride, upsertTaskSession, clearTaskSessions, ensureRuntimeState, buildHeartbeatObservabilityContext, emitHeartbeatObservationEvent, emitHeartbeatLiveEval, setRunStatus, setWakeupStatus, updateWakeupRequestRecord, insertWakeupRequestRecord, appendRunEvent, persistRunProcessMetadata, clearDetachedRunWarning, enqueueRecoveryRun, enqueueProcessLossRetry, parseHeartbeatPolicy, markAgentHeartbeatChecked, evaluateTimerPreflight, runHasIssueClosureComment, runHasIssueReviewDecision, issueHasDeferredWake, passiveFollowupAlreadyRecorded, reviewerCloseoutAlreadyRecorded, issueHasRecordedBlockedReviewerDecision, evaluatePassiveIssueClosureForLockedIssue, countRunningRunsForAgent, claimQueuedRun, finalizeAgentStatus, reapOrphanedRuns, resumeQueuedRuns, updateRuntimeState, startNextQueuedRunForAgent, executeRun, releaseIssueExecutionAndPromote, resumeDeferredWakeupsForAgent, listProjectScopedRunIds, listProjectScopedWakeupIds, cancelPendingWakeupsForBudgetScope, cancelRunInternal, cancelActiveForAgentInternal, cancelBudgetScopeWork, retryRunInternal, buildSkillAnalytics } = context;
+  const {
+    db, budgets, getAgent, resolveSessionBeforeForWakeup, resolveExplicitResumeSessionOverride,
+    setWakeupStatus, updateWakeupRequestRecord, insertWakeupRequestRecord, parseHeartbeatPolicy,
+    markAgentHeartbeatChecked, evaluateTimerPreflight, startNextQueuedRunForAgent,
+  } = context;
 
   async function enqueueWakeup(agentId: string, opts: WakeupOptions = {}) {
     const source = opts.source ?? "on_demand";
@@ -102,14 +111,10 @@ export function createHeartbeatWakeupHandlers(context: any) {
         enrichedContextSnapshot.resumeSessionDisplayId = explicitResumeSession.sessionDisplayId;
         enrichedContextSnapshot.resumeSessionParams = explicitResumeSession.sessionParams;
       }
-      if (!readNonEmptyString(enrichedContextSnapshot.issueId) && explicitResumeSession.issueId) {
-        enrichedContextSnapshot.issueId = explicitResumeSession.issueId;
-      }
-      if (!readNonEmptyString(enrichedContextSnapshot.taskId) && explicitResumeSession.taskId) {
-        enrichedContextSnapshot.taskId = explicitResumeSession.taskId;
-      }
-      if (!readNonEmptyString(enrichedContextSnapshot.taskKey) && explicitResumeSession.taskKey) {
-        enrichedContextSnapshot.taskKey = explicitResumeSession.taskKey;
+      for (const key of ["issueId", "taskId", "taskKey"] as const) {
+        if (!readNonEmptyString(enrichedContextSnapshot[key]) && explicitResumeSession[key]) {
+          enrichedContextSnapshot[key] = explicitResumeSession[key];
+        }
       }
       issueId = readNonEmptyString(enrichedContextSnapshot.issueId) ?? issueId;
     }
@@ -176,30 +181,18 @@ export function createHeartbeatWakeupHandlers(context: any) {
       }
 
       const sessionCodec = getAgentRuntimeSessionCodec(agent.agentRuntimeType);
-      const explicitSessionParams = normalizeSessionParams(
-        sessionCodec.deserialize(mergedContextSnapshot.resumeSessionParams ?? null),
+      const explicit = heartbeatSessions.decodeSession(
+        sessionCodec, mergedContextSnapshot.resumeSessionParams, readNonEmptyString(mergedContextSnapshot.resumeSessionDisplayId),
       );
-      const explicitSessionDisplayId = truncateDisplayId(
-        readNonEmptyString(mergedContextSnapshot.resumeSessionDisplayId) ??
-          (sessionCodec.getDisplayId ? sessionCodec.getDisplayId(explicitSessionParams) : null) ??
-          readNonEmptyString(explicitSessionParams?.sessionId),
-      );
-      const taskSessionParams = targetRun.sessionReuseScope === "task"
-        ? normalizeSessionParams(sessionCodec.deserialize(targetRun.sessionParamsBeforeJson ?? null))
-        : null;
-      const taskSessionDisplayId = targetRun.sessionReuseScope === "task"
-        ? truncateDisplayId(
-            targetRun.sessionIdBefore ??
-              (sessionCodec.getDisplayId ? sessionCodec.getDisplayId(taskSessionParams) : null) ??
-              readNonEmptyString(taskSessionParams?.sessionId),
-          )
+      const task = targetRun.sessionReuseScope === "task"
+        ? heartbeatSessions.decodeSession(sessionCodec, targetRun.sessionParamsBeforeJson, targetRun.sessionIdBefore)
         : null;
       const sessionSelection = heartbeatSessions.selectRunSessionLineage({
         forceFresh: Boolean(heartbeatSessions.readSessionReuseSuppression(mergedContextSnapshot)),
-        explicitSessionParams,
-        explicitSessionDisplayId,
-        taskSessionParams,
-        taskSessionDisplayId,
+        explicitSessionParams: explicit.params,
+        explicitSessionDisplayId: explicit.displayId,
+        taskSessionParams: task?.params ?? null,
+        taskSessionDisplayId: task?.displayId ?? null,
       });
       return database
         .update(heartbeatRuns)
@@ -930,17 +923,7 @@ export function createHeartbeatWakeupHandlers(context: any) {
         if (opts.terminalIssueAudit) {
           await context.afterIssuePromotionCommitted?.({ promotedRun: newRun });
         }
-        publishLiveEvent({
-          orgId: newRun.orgId,
-          type: "heartbeat.run.queued",
-          payload: {
-            runId: newRun.id,
-            agentId: newRun.agentId,
-            invocationSource: newRun.invocationSource,
-            triggerDetail: newRun.triggerDetail,
-            wakeupRequestId: newRun.wakeupRequestId,
-          },
-        });
+        publishLiveEvent(heartbeatCore.queuedRunEvent(newRun));
 
         if (opts.startImmediately !== false) await startNextQueuedRunForAgent(agent.id);
         return newRun;
@@ -1100,19 +1083,7 @@ export function createHeartbeatWakeupHandlers(context: any) {
     });
     const newRun = queuedOutcome.run;
 
-    if (queuedOutcome.created) {
-      publishLiveEvent({
-        orgId: newRun.orgId,
-        type: "heartbeat.run.queued",
-        payload: {
-          runId: newRun.id,
-          agentId: newRun.agentId,
-          invocationSource: newRun.invocationSource,
-          triggerDetail: newRun.triggerDetail,
-          wakeupRequestId: newRun.wakeupRequestId,
-        },
-      });
-    }
+    if (queuedOutcome.created) publishLiveEvent(heartbeatCore.queuedRunEvent(newRun));
 
     if (opts.startImmediately !== false) await startNextQueuedRunForAgent(agent.id);
 
@@ -1187,24 +1158,14 @@ export function createHeartbeatWakeupHandlers(context: any) {
           .where(and(eq(issues.id, pendingIssueId), eq(issues.orgId, agent.orgId)))
           .then((rows) => rows[0] ?? null);
 
-        if (!issue) {
-          await setWakeupStatus(pendingWakeup.id, "skipped", {
-            reason: "issue_execution_issue_not_found",
-            finishedAt: new Date(),
-            runId: null,
-            claimedAt: null,
-            error: null,
-          });
-          continue;
-        }
-
-        if ((issue.status === "done" || issue.status === "cancelled") && !isIssueCommentMentionWake({
+        const closed = issue && (issue.status === "done" || issue.status === "cancelled");
+        if (!issue || (closed && !isIssueCommentMentionWake({
           reason: pendingWakeup.reason,
           contextSnapshot: pendingContext,
           payload: pendingPayload,
-        })) {
+        }))) {
           await setWakeupStatus(pendingWakeup.id, "skipped", {
-            reason: "issue_execution_issue_not_actionable",
+            reason: issue ? "issue_execution_issue_not_actionable" : "issue_execution_issue_not_found",
             finishedAt: new Date(),
             runId: null,
             claimedAt: null,
@@ -1231,19 +1192,10 @@ export function createHeartbeatWakeupHandlers(context: any) {
         if (liveExecutionRun) continue;
 
         try {
-          const recoveredRun = await enqueueWakeup(agent.id, {
-            source: (readNonEmptyString(pendingWakeup.source) as WakeupOptions["source"]) ?? "on_demand",
-            triggerDetail:
-              (readNonEmptyString(pendingWakeup.triggerDetail) as WakeupOptions["triggerDetail"]) ?? undefined,
-            reason: readNonEmptyString(pendingWakeup.reason) ?? null,
-            payload: pendingPayload,
-            idempotencyKey: pendingWakeup.idempotencyKey,
-            requestedByActorType:
-              (pendingWakeup.requestedByActorType as WakeupOptions["requestedByActorType"]) ?? undefined,
-            requestedByActorId: pendingWakeup.requestedByActorId,
-            contextSnapshot: pendingContext,
-            existingWakeupRequestId: pendingWakeup.id,
-          });
+          const recoveredRun = await enqueueWakeup(
+            agent.id,
+            heartbeatSessions.deferredWakeOptions(pendingWakeup, pendingPayload, pendingContext),
+          );
           if (recoveredRun) return recoveredRun;
         } catch (error) {
           const current = await db
@@ -1360,17 +1312,7 @@ export function createHeartbeatWakeupHandlers(context: any) {
       });
 
       if (recoveredRun) {
-        publishLiveEvent({
-          orgId: recoveredRun.orgId,
-          type: "heartbeat.run.queued",
-          payload: {
-            runId: recoveredRun.id,
-            agentId: recoveredRun.agentId,
-            invocationSource: recoveredRun.invocationSource,
-            triggerDetail: recoveredRun.triggerDetail,
-            wakeupRequestId: recoveredRun.wakeupRequestId,
-          },
-        });
+        publishLiveEvent(heartbeatCore.queuedRunEvent(recoveredRun));
         await startNextQueuedRunForAgent(agent.id);
         return recoveredRun;
       }

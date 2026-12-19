@@ -50,7 +50,6 @@ import { recordProductAnalyticsEvent } from "../product-analytics.js";
 import { appendHeartbeatRunEvent } from "../run-events.js";
 import { getRunLogStore } from "../run-log-store.js";
 import { workspaceOperationService } from "../workspace-operations.js";
-import { finishLatestHeartbeatRunAttempt } from "./heartbeat-attempt-ledger.js";
 
 export { prioritizeProjectWorkspaceCandidatesForRun, type ResolvedWorkspaceForRun } from "../agent-run-context.js";
 
@@ -58,15 +57,32 @@ import type { SessionCompactionDecision, UsageTotals, WakeupOptions } from "./he
 import * as heartbeatCore from "./heartbeat.core.js";
 import { recordAssignmentRecoveryResult } from "./heartbeat.recovery.js";
 import * as heartbeatSessions from "./heartbeat.sessions.js";
-const { MAX_LIVE_LOG_CHUNK_BYTES, HEARTBEAT_MAX_CONCURRENT_RUNS_DEFAULT, HEARTBEAT_MAX_CONCURRENT_RUNS_MIN, HEARTBEAT_MAX_CONCURRENT_RUNS_MAX, DEFERRED_WAKE_CONTEXT_KEY, DETACHED_PROCESS_ERROR_CODE, ORPHANED_PROCESS_TERMINATION_GRACE_MS, ORPHANED_PROCESS_KILL_WAIT_MS, ORPHANED_PROCESS_POLL_INTERVAL_MS, startLocksByAgent, MAX_RECOVERY_CHAIN_DEPTH, ISSUE_PASSIVE_FOLLOWUP_REASON, ISSUE_PASSIVE_FOLLOWUP_WAKE_SOURCE, ISSUE_PASSIVE_FOLLOWUP_FAILURE_REASON, ISSUE_PASSIVE_FOLLOWUP_MAX_ATTEMPTS, ISSUE_REVIEW_CLOSEOUT_REASON, ISSUE_REVIEW_CLOSEOUT_FAILURE_REASON, ISSUE_REVIEW_CLOSEOUT_MAX_ATTEMPTS, ISSUE_PASSIVE_FOLLOWUP_COOLDOWN_MS_BY_ATTEMPT, ISSUE_PASSIVE_FOLLOWUP_TIMER_CONTINUITY_MAX_WINDOW_MS, NETWORK_WAIT_MAX_ATTEMPTS, NETWORK_WAIT_EXHAUSTED_ERROR_CODE, NETWORK_WAIT_EXHAUSTED_ERROR, SESSIONED_LOCAL_ADAPTERS, heartbeatRunListColumns, appendExcerpt, appendTranscriptEntriesFromChunk, normalizeMaxConcurrentRuns, withAgentStartLock, readNonEmptyString, isIssueCommentMentionWake, buildHeartbeatAdapterInvokePayload, buildRecentDateKeys, buildDateKeysBetween, fallbackSkillLabel, normalizeLoadedSkill, normalizeLoadedSkillForPayload, emptySkillEvidenceCounts, incrementSkillEvidenceCount, strongestSkillEvidence, resolveSkillEvidence, readSkillEvidenceFromPayload, extractSkillSlugFromPath, collectSkillPathsFromText, collectStringValues, normalizeSkillUseFromPath, dedupeSkillUses, collectSkillUsesFromText, readToolCommandInput, isCommandTranscriptTool, isReadTranscriptTool, inferUsedSkillsFromTranscript, normalizeSkillCandidate, addSkillCandidate, readSkillReferenceSlug, collectSkillReferences, inferUsedSkillsFromPrompt, normalizeLedgerBillingType, resolveLedgerBiller, normalizeBilledCostCents, resolveLedgerScopeForRun, formatDurationMs } = heartbeatCore;
-const { buildExplicitResumeSessionOverride, normalizeUsageTotals, readRawUsageTotals, deriveNormalizedUsageDelta, formatCount, parseSessionCompactionPolicy, resolveRuntimeSessionParamsForWorkspace, parseIssueAssigneeAgentRuntimeOverrides, deriveTaskKey, shouldResetTaskSessionForWake, formatRuntimeWorkspaceWarningLog, describeSessionResetReason, deriveCommentId, enrichWakeContextSnapshot, mergeCoalescedContextSnapshot, issueCommentAuthorKind, issueCommentAuthorLabel, buildDeferredWakePayload, readDeferredWakeContext, readDeferredWakePayload, deriveDeferredWakeTaskKey, hydrateWakeContextSnapshot, firstNonEmptyLine, deriveRecoveryFailureKind, deriveRecoveryFailureSummary, mergeMissingRecoveryContextFields, hydrateRecoveryBaseContextSnapshot, buildRecoveryContextSnapshot, normalizePassiveFollowupContext, normalizeReviewCloseoutContext, passiveFollowupCooldownMs, issueHasReviewer, isAgentEligibleForTimerContinuation, hasCredibleTimerContinuation, buildPassiveFollowupContextSnapshot, runTaskKey, isSameTaskScope, isTrackedLocalChildProcessAdapter, isProcessAlive, waitForProcessExit, terminateOrphanedProcess, truncateDisplayId, normalizeAgentNameKey, defaultSessionCodec, getAgentRuntimeSessionCodec, normalizeSessionParams, resolveNextSessionState } = heartbeatSessions;
+const {
+  DETACHED_PROCESS_ERROR_CODE, ORPHANED_PROCESS_KILL_WAIT_MS, NETWORK_WAIT_MAX_ATTEMPTS,
+  NETWORK_WAIT_EXHAUSTED_ERROR_CODE, NETWORK_WAIT_EXHAUSTED_ERROR, heartbeatRunListColumns,
+  mergeSkillLabels, usedSkillSummary, withAgentStartLock, readNonEmptyString, isIssueCommentMentionWake,
+  readSkillEvidenceFromPayload, normalizeLedgerBillingType, resolveLedgerBiller,
+  normalizeBilledCostCents, resolveLedgerScopeForRun, formatDurationMs,
+} = heartbeatCore;
+const {
+  buildExplicitResumeSessionOverride, normalizeUsageTotals, readRawUsageTotals,
+  deriveNormalizedUsageDelta, formatCount, parseSessionCompactionPolicy, deriveTaskKey,
+  shouldResetTaskSessionForWake, readDeferredWakeContext, readDeferredWakePayload,
+  isTrackedLocalChildProcessAdapter, isProcessAlive, waitForProcessExit, terminateOrphanedProcess,
+  truncateDisplayId, getAgentRuntimeSessionCodec, normalizeSessionParams,
+} = heartbeatSessions;
 
 import { createHeartbeatExecuteHandlers } from "./heartbeat.execute.js";
-import { createHeartbeatIssueCancellationHandlers } from "./heartbeat.issue-cancellation.js";
+import {
+  createHeartbeatIssueCancellationHandlers,
+  finishTerminalAttempt,
+  resolveIssueCreationEffects,
+} from "./heartbeat.issue-cancellation.js";
 import {
   createHeartbeatMiscHandlers,
   hasActiveNativeGoalRun,
   queuedLegacyRunCancellationReason,
+  type SkillAnalyticsOptions,
 } from "./heartbeat.misc.js";
 import { claimAvailableQueuedRuns } from "./heartbeat.queue.js";
 import { createHeartbeatRecoveryHandlers } from "./heartbeat.recovery.js";
@@ -91,6 +107,7 @@ import {
   type RunActivityWatermark,
   type TerminalEffectIntent,
   type TerminalEffectName,
+  type TerminalRunTransition,
 } from "./heartbeat.terminal.js";
 import { createHeartbeatWakeupHandlers } from "./heartbeat.wakeup.js";
 
@@ -239,27 +256,6 @@ export function heartbeatService(
       .then((rows) => rows[0] ?? null);
   }
 
-  async function getLatestRunForSession(
-    agentId: string,
-    sessionId: string,
-    opts?: { excludeRunId?: string | null },
-  ) {
-    const conditions = [
-      eq(heartbeatRuns.agentId, agentId),
-      eq(heartbeatRuns.sessionIdAfter, sessionId),
-    ];
-    if (opts?.excludeRunId) {
-      conditions.push(sql`${heartbeatRuns.id} <> ${opts.excludeRunId}`);
-    }
-    return db
-      .select()
-      .from(heartbeatRuns)
-      .where(and(...conditions))
-      .orderBy(desc(heartbeatRuns.createdAt))
-      .limit(1)
-      .then((rows) => rows[0] ?? null);
-  }
-
   async function getOldestRunForSession(agentId: string, sessionId: string) {
     return db
       .select({
@@ -288,7 +284,17 @@ export function heartbeatService(
       };
     }
 
-    const previousRun = await getLatestRunForSession(agentId, sessionId, { excludeRunId: runId });
+    const previousRun = await db
+      .select()
+      .from(heartbeatRuns)
+      .where(and(
+        eq(heartbeatRuns.agentId, agentId),
+        eq(heartbeatRuns.sessionIdAfter, sessionId),
+        runId ? sql`${heartbeatRuns.id} <> ${runId}` : undefined,
+      ))
+      .orderBy(desc(heartbeatRuns.createdAt))
+      .limit(1)
+      .then((rows) => rows[0] ?? null);
     const previousRawUsage = readRawUsageTotals(previousRun?.usageJson);
     return {
       normalizedUsage: deriveNormalizedUsageDelta(rawUsage, previousRawUsage),
@@ -303,24 +309,15 @@ export function heartbeatService(
     issueId: string | null;
   }): Promise<SessionCompactionDecision> {
     const { agent, sessionId, issueId } = input;
-    if (!sessionId) {
-      return {
-        rotate: false,
-        reason: null,
-        handoffMarkdown: null,
-        previousRunId: null,
-      };
-    }
-
+    const keep: SessionCompactionDecision = {
+      rotate: false,
+      reason: null,
+      handoffMarkdown: null,
+      previousRunId: null,
+    };
+    if (!sessionId) return keep;
     const policy = parseSessionCompactionPolicy(agent);
-    if (!policy.enabled || !hasSessionCompactionThresholds(policy)) {
-      return {
-        rotate: false,
-        reason: null,
-        handoffMarkdown: null,
-        previousRunId: null,
-      };
-    }
+    if (!policy.enabled || !hasSessionCompactionThresholds(policy)) return keep;
 
     const fetchLimit = Math.max(policy.maxSessionRuns > 0 ? policy.maxSessionRuns + 1 : 0, 4);
     const runs = await db
@@ -336,14 +333,7 @@ export function heartbeatService(
       .orderBy(desc(heartbeatRuns.createdAt))
       .limit(fetchLimit);
 
-    if (runs.length === 0) {
-      return {
-        rotate: false,
-        reason: null,
-        handoffMarkdown: null,
-        previousRunId: null,
-      };
-    }
+    if (runs.length === 0) return keep;
 
     const latestRun = runs[0] ?? null;
     const oldestRun =
@@ -374,14 +364,7 @@ export function heartbeatService(
       reason = `session age reached ${Math.floor(sessionAgeHours)} hours`;
     }
 
-    if (!reason || !latestRun) {
-      return {
-        rotate: false,
-        reason: null,
-        handoffMarkdown: null,
-        previousRunId: latestRun?.id ?? null,
-      };
-    }
+    if (!reason || !latestRun) return { ...keep, previousRunId: latestRun?.id ?? null };
 
     const latestSummary = summarizeHeartbeatRunResultJson(latestRun.resultJson);
     const latestTextSummary =
@@ -413,25 +396,10 @@ export function heartbeatService(
     agent: typeof agents.$inferSelect,
     taskKey: string | null,
   ) {
-    if (taskKey) {
-      const codec = getAgentRuntimeSessionCodec(agent.agentRuntimeType);
-      const existingTaskSession = await getTaskSession(
-        agent.orgId,
-        agent.id,
-        agent.agentRuntimeType,
-        taskKey,
-      );
-      const parsedParams = normalizeSessionParams(
-        codec.deserialize(existingTaskSession?.sessionParamsJson ?? null),
-      );
-      return truncateDisplayId(
-        existingTaskSession?.sessionDisplayId ??
-          (codec.getDisplayId ? codec.getDisplayId(parsedParams) : null) ??
-          readNonEmptyString(parsedParams?.sessionId),
-      );
-    }
-
-    return null;
+    if (!taskKey) return null;
+    const codec = getAgentRuntimeSessionCodec(agent.agentRuntimeType);
+    const existing = await getTaskSession(agent.orgId, agent.id, agent.agentRuntimeType, taskKey);
+    return heartbeatSessions.decodeSession(codec, existing?.sessionParamsJson, existing?.sessionDisplayId).displayId;
   }
 
   async function resolveExplicitResumeSessionOverride(
@@ -691,55 +659,14 @@ export function heartbeatService(
 
   async function transitionRunToTerminal(
     runId: string,
-    status: "succeeded" | "failed" | "cancelled" | "timed_out",
-    patch: Partial<typeof heartbeatRuns.$inferInsert>,
-    opts?: {
-      expectedStatuses?: string[];
-      activityWatermark?: RunActivityWatermark;
-      terminalEffectsPending?: boolean;
-      terminalEffectsIntent?: TerminalEffectIntent | null;
-      processExitedAt?: Date | null;
-      expectedExecutionOwnerToken?: string | null;
-    },
+    status: TerminalRunTransition["status"],
+    patch: TerminalRunTransition["patch"],
+    opts?: Omit<TerminalRunTransition, "runId" | "status" | "patch">,
   ) {
     const runBeforeTerminal = await getRun(runId);
-    const agentIssueCreationSettlement = runBeforeTerminal
-      ? await (async () => {
-          const contextRequestId = getAgentIssueCreationRequestIdFromRunContext(runBeforeTerminal.contextSnapshot);
-          if (contextRequestId) {
-            return {
-              orgId: runBeforeTerminal.orgId,
-              agentId: runBeforeTerminal.agentId,
-              runId: runBeforeTerminal.id,
-              requestId: contextRequestId,
-            } satisfies NonNullable<TerminalEffectIntent["agentIssueCreationSettlement"]>;
-          }
-          return await agentIssueCreationSvc
-            .getSettlementIntentForRun(runBeforeTerminal.orgId, runBeforeTerminal.agentId, runBeforeTerminal.id)
-            .catch((error) => {
-              logger.warn({ err: error, runId }, "failed to resolve Agent Issue creation settlement terminal effect");
-              return null;
-            });
-        })()
-      : null;
-    const agentIssueCreationNotification = runBeforeTerminal
-      ? await agentIssueCreationSvc
-        .getNotificationIntentForRun(runBeforeTerminal.orgId, runBeforeTerminal.agentId, runId)
-        .catch((error) => {
-          logger.warn({ err: error, runId }, "failed to resolve Agent Issue creation notification terminal effect");
-          return null;
-        })
-      : null;
-    const terminalEffectsIntent: TerminalEffectIntent = {
-      version: 1,
-      ...(opts?.terminalEffectsIntent ?? {}),
-      ...(agentIssueCreationSettlement
-        ? { agentIssueCreationSettlement }
-        : {}),
-      ...(agentIssueCreationNotification
-        ? { agentIssueCreationNotification }
-        : {}),
-    };
+    const issueEffects = runBeforeTerminal
+      ? await resolveIssueCreationEffects(agentIssueCreationSvc, runBeforeTerminal, runId)
+      : {};
     const updated = await transitionHeartbeatRunToTerminal(db, {
       runId,
       status,
@@ -747,27 +674,15 @@ export function heartbeatService(
       expectedStatuses: opts?.expectedStatuses,
       activityWatermark: opts?.activityWatermark,
       terminalEffectsPending: opts?.terminalEffectsPending,
-      terminalEffectsIntent,
+      terminalEffectsIntent: { version: 1, ...opts?.terminalEffectsIntent, ...issueEffects },
       processExitedAt: opts?.processExitedAt,
       expectedExecutionOwnerToken: opts?.expectedExecutionOwnerToken,
     });
     if (updated) {
       publishRunStatus(updated);
-      await finishLatestHeartbeatRunAttempt(db, updated.id, {
-        status,
-        usageDeltaJson: updated.usageJson,
-        costUsd: updated.usageJson?.costUsd,
-        sessionDisplayId: updated.sessionIdAfter,
-        sessionParamsJson: updated.sessionParamsAfterJson,
-        errorCode: updated.errorCode,
-        error: updated.error,
-        finishedAt: updated.finishedAt ?? new Date(),
-      }).catch((error) => {
-        logger.warn({ err: error, runId: updated.id }, "failed to persist heartbeat attempt terminal state");
-        return null;
-      });
+      await finishTerminalAttempt(db, updated, status);
       const context = parseObject(updated.contextSnapshot);
-      const requestId = agentIssueCreationSettlement?.requestId
+      const requestId = issueEffects.agentIssueCreationSettlement?.requestId
         ?? getAgentIssueCreationRequestIdFromRunContext(context);
       if (requestId) {
         const settledRequest = await agentIssueCreationSvc.settleForRun({
@@ -1098,8 +1013,8 @@ export function heartbeatService(
     }
   }
 
-  async function countRunningRunsForAgent(agentId: string, excludeRunId?: string) {
-    const pendingExecutionIds = [...activeRunExecutions].filter((runId) => runId !== excludeRunId);
+  async function countRunningRunsForAgent(agentId: string) {
+    const pendingExecutionIds = [...activeRunExecutions];
     const [{ count }] = await db
       .select({ count: sql<number>`count(*)` })
       .from(heartbeatRuns)
@@ -1110,7 +1025,6 @@ export function heartbeatService(
           eq(heartbeatRuns.terminalEffectsPending, true),
           ...(pendingExecutionIds.length > 0 ? [inArray(heartbeatRuns.id, pendingExecutionIds)] : []),
         ),
-        ...(excludeRunId ? [sql`${heartbeatRuns.id} <> ${excludeRunId}`] : []),
       ));
     return Number(count ?? 0);
   }
@@ -1415,71 +1329,9 @@ export function heartbeatService(
       return null;
     }
 
-    publishLiveEvent({
-      orgId: claimed.orgId,
-      type: "heartbeat.run.status",
-      payload: {
-        runId: claimed.id,
-        agentId: claimed.agentId,
-        status: claimed.status,
-        invocationSource: claimed.invocationSource,
-        triggerDetail: claimed.triggerDetail,
-        error: claimed.error ?? null,
-        errorCode: claimed.errorCode ?? null,
-        startedAt: claimed.startedAt ? new Date(claimed.startedAt).toISOString() : null,
-        finishedAt: claimed.finishedAt ? new Date(claimed.finishedAt).toISOString() : null,
-      },
-    });
-
+    publishRunStatus(claimed);
     await setWakeupStatus(claimed.wakeupRequestId, "claimed", { claimedAt });
     return claimed;
-  }
-
-  async function finalizeAgentStatus(
-    agentId: string,
-    outcome: "succeeded" | "failed" | "cancelled" | "timed_out",
-    runId?: string,
-  ) {
-    const existing = await getAgent(agentId);
-    if (!existing) return;
-
-    if (existing.status === "paused" || existing.status === "terminated") {
-      return;
-    }
-
-    const runningCount = await countRunningRunsForAgent(agentId, runId);
-    const nextStatus =
-      runningCount > 0
-        ? "running"
-        : outcome === "succeeded" || outcome === "cancelled"
-          ? "idle"
-          : "error";
-
-    const updated = await db
-      .update(agents)
-      .set({
-        status: nextStatus,
-        lastHeartbeatAt: new Date(),
-        updatedAt: new Date(),
-      })
-      .where(eq(agents.id, agentId))
-      .returning()
-      .then((rows) => rows[0] ?? null);
-
-    if (updated) {
-      publishLiveEvent({
-        orgId: updated.orgId,
-        type: "agent.status",
-        payload: {
-          agentId: updated.id,
-          status: updated.status,
-          lastHeartbeatAt: updated.lastHeartbeatAt
-            ? new Date(updated.lastHeartbeatAt).toISOString()
-            : null,
-          outcome,
-        },
-      });
-    }
   }
 
   async function reapOrphanedRunsLocked(opts?: { staleThresholdMs?: number; now?: Date; recoveryCutoff?: Date }) {
@@ -1632,140 +1484,87 @@ export function heartbeatService(
     return { reaped: reaped.length, runIds: reaped };
   }
 
-  async function reapInactiveRunsLocked(opts?: { maxInactivityMs?: number; now?: Date; recoveryCutoff?: Date }) {
+  async function reapExpiredRunsLocked(
+    errorCode: "inactivity_timeout" | "timeout",
+    opts?: { now?: Date; recoveryCutoff?: Date; maxInactivityMs?: number; maxRuntimeMs?: number },
+  ) {
     pruneLocalExecutionLeaseStates();
-    const maxInactivityMs = opts?.maxInactivityMs ?? DEFAULT_HEARTBEAT_RUN_INACTIVITY_TIMEOUT_MS;
-    if (!Number.isFinite(maxInactivityMs) || maxInactivityMs <= 0) {
-      return { timedOut: 0, runIds: [] };
-    }
+    const inactivity = errorCode === "inactivity_timeout";
+    const limit = inactivity
+      ? opts?.maxInactivityMs ?? DEFAULT_HEARTBEAT_RUN_INACTIVITY_TIMEOUT_MS
+      : opts?.maxRuntimeMs ?? DEFAULT_HEARTBEAT_RUN_TIMEOUT_MS;
+    if (!Number.isFinite(limit) || limit <= 0) return { timedOut: 0, runIds: [] };
 
     const now = opts?.now ?? new Date();
-    const activeRuns = await db
-      .select({
-        run: heartbeatRuns,
-        agentRuntimeType: agents.agentRuntimeType,
-        lastEventAt: sql<Date | null>`max(${heartbeatRunEvents.createdAt})`,
-        eventCount: sql<number>`count(${heartbeatRunEvents.id})::int`,
-      })
-      .from(heartbeatRuns)
-      .innerJoin(agents, eq(heartbeatRuns.agentId, agents.id))
-      .leftJoin(heartbeatRunEvents, eq(heartbeatRunEvents.runId, heartbeatRuns.id))
-      .where(and(
-        eq(heartbeatRuns.executionAuthority, "legacy_ts"),
-        eq(heartbeatRuns.status, "running"),
-        or(isNull(heartbeatRuns.runningSubstate), ne(heartbeatRuns.runningSubstate, "waiting_for_network")),
-      ))
-      .groupBy(heartbeatRuns.id, agents.agentRuntimeType);
+    const activeRuns: Array<{
+      run: typeof heartbeatRuns.$inferSelect;
+      agentRuntimeType: string;
+      lastEventAt?: Date | null;
+      eventCount?: number;
+    }> = inactivity
+      ? await db
+          .select({
+            run: heartbeatRuns,
+            agentRuntimeType: agents.agentRuntimeType,
+            lastEventAt: sql<Date | null>`max(${heartbeatRunEvents.createdAt})`,
+            eventCount: sql<number>`count(${heartbeatRunEvents.id})::int`,
+          })
+          .from(heartbeatRuns)
+          .innerJoin(agents, eq(heartbeatRuns.agentId, agents.id))
+          .leftJoin(heartbeatRunEvents, eq(heartbeatRunEvents.runId, heartbeatRuns.id))
+          .where(and(
+            eq(heartbeatRuns.executionAuthority, "legacy_ts"),
+            eq(heartbeatRuns.status, "running"),
+            or(isNull(heartbeatRuns.runningSubstate), ne(heartbeatRuns.runningSubstate, "waiting_for_network")),
+          ))
+          .groupBy(heartbeatRuns.id, agents.agentRuntimeType)
+      : await db
+          .select({
+            run: heartbeatRuns,
+            agentRuntimeType: agents.agentRuntimeType,
+          })
+          .from(heartbeatRuns)
+          .innerJoin(agents, eq(heartbeatRuns.agentId, agents.id))
+          .where(and(
+            eq(heartbeatRuns.executionAuthority, "legacy_ts"),
+            eq(heartbeatRuns.status, "running"),
+            or(isNull(heartbeatRuns.runningSubstate), ne(heartbeatRuns.runningSubstate, "waiting_for_network")),
+          ));
 
     const timedOut: string[] = [];
-
-    for (const { run, agentRuntimeType, lastEventAt, eventCount } of activeRuns) {
+    for (const row of activeRuns) {
+      const { run, agentRuntimeType } = row;
       if (opts?.recoveryCutoff && new Date(run.createdAt).getTime() >= opts.recoveryCutoff.getTime()) continue;
       if (await preserveLiveExecutionAfterSleep(run, now)) continue;
-      const activityTimes = [
-        run.updatedAt,
-        lastEventAt,
-        run.processStartedAt,
-        run.startedAt,
-        run.createdAt,
-      ]
-        .map((value) => value ? new Date(value).getTime() : null)
-        .filter((value): value is number => typeof value === "number" && Number.isFinite(value));
-      const lastActivityMs = activityTimes.length > 0 ? Math.max(...activityTimes) : null;
-      if (!lastActivityMs) continue;
 
-      const inactiveMs = now.getTime() - lastActivityMs;
-      if (inactiveMs < maxInactivityMs) continue;
-
-      const message = `Run had no recorded activity for ${formatDurationMs(maxInactivityMs)}`;
-      const processExitPending =
-        activeRunExecutions.has(run.id)
-        || runningProcesses.has(run.id)
-        || (!run.processExitedAt && isTrackedLocalChildProcessAdapter(agentRuntimeType) && !!run.processPid && isProcessAlive(run.processPid));
-      const finalizedRun = await transitionRunToTerminal(run.id, "timed_out", {
-        finishedAt: now,
-        error: message,
-        errorCode: "inactivity_timeout",
-        terminalEffectsPending: true,
-      }, {
-        activityWatermark: {
-          updatedAt: run.updatedAt,
-          eventCount: Number(eventCount ?? 0),
-        },
-        processExitedAt: processExitPending ? null : now,
-        expectedExecutionOwnerToken: run.executionOwnerToken,
-      });
-      if (!finalizedRun) continue;
-      await setWakeupStatus(run.wakeupRequestId, "timed_out", {
-        finishedAt: now,
-        error: message,
-      });
-
-      await appendRunEvent(finalizedRun, {
-        eventType: "lifecycle",
-        stream: "system",
-        level: "error",
-        message,
-        payload: {
-          maxInactivityMs,
+      let activityWatermark: RunActivityWatermark | undefined;
+      let duration: () => Record<string, number | string | null>;
+      let message: string;
+      if (inactivity) {
+        const lastActivityMs = heartbeatCore.lastRunActivityMs(run, row.lastEventAt ?? null);
+        if (!lastActivityMs) continue;
+        const inactiveMs = now.getTime() - lastActivityMs;
+        if (inactiveMs < limit) continue;
+        message = `Run had no recorded activity for ${formatDurationMs(limit)}`;
+        activityWatermark = { updatedAt: run.updatedAt, eventCount: Number(row.eventCount ?? 0) };
+        duration = () => ({
+          maxInactivityMs: limit,
           inactiveMs,
           lastActivityAt: new Date(lastActivityMs).toISOString(),
-          timedOutAt: now.toISOString(),
-          ...(run.processPid ? { processPid: run.processPid } : {}),
-        },
-      });
-      const processExited = !processExitPending || await terminateRunProcessAndWait(finalizedRun, agentRuntimeType);
-      if (processExited && !activeRunExecutions.has(finalizedRun.id)) {
-        await acknowledgeRunProcessExit(finalizedRun.id);
-        await completeTerminalControlEffects(finalizedRun);
-        runningProcesses.delete(run.id);
+        });
+      } else {
+        const startedAt = run.startedAt ? new Date(run.startedAt).getTime() : null;
+        if (!startedAt || !Number.isFinite(startedAt)) continue;
+        const runtimeMs = Math.max(0, now.getTime() - startedAt - (run.networkWaitDurationMs ?? 0));
+        if (runtimeMs < limit) continue;
+        message = `Run exceeded maximum duration of ${formatDurationMs(limit)}`;
+        duration = () => ({
+          maxRuntimeMs: limit,
+          runtimeMs,
+          startedAt: run.startedAt ? new Date(run.startedAt).toISOString() : null,
+        });
       }
-      timedOut.push(run.id);
-    }
 
-    if (timedOut.length > 0) {
-      logger.warn(
-        { timedOutCount: timedOut.length, runIds: timedOut, maxInactivityMs },
-        "timed out inactive heartbeat runs",
-      );
-    }
-
-    return { timedOut: timedOut.length, runIds: timedOut };
-  }
-
-  async function reapTimedOutRunsLocked(opts?: { maxRuntimeMs?: number; now?: Date; recoveryCutoff?: Date }) {
-    pruneLocalExecutionLeaseStates();
-    const maxRuntimeMs = opts?.maxRuntimeMs ?? DEFAULT_HEARTBEAT_RUN_TIMEOUT_MS;
-    if (!Number.isFinite(maxRuntimeMs) || maxRuntimeMs <= 0) {
-      return { timedOut: 0, runIds: [] };
-    }
-
-    const now = opts?.now ?? new Date();
-    const activeRuns = await db
-      .select({
-        run: heartbeatRuns,
-        agentRuntimeType: agents.agentRuntimeType,
-      })
-      .from(heartbeatRuns)
-      .innerJoin(agents, eq(heartbeatRuns.agentId, agents.id))
-      .where(and(
-        eq(heartbeatRuns.executionAuthority, "legacy_ts"),
-        eq(heartbeatRuns.status, "running"),
-        or(isNull(heartbeatRuns.runningSubstate), ne(heartbeatRuns.runningSubstate, "waiting_for_network")),
-      ));
-
-    const timedOut: string[] = [];
-
-    for (const { run, agentRuntimeType } of activeRuns) {
-      if (opts?.recoveryCutoff && new Date(run.createdAt).getTime() >= opts.recoveryCutoff.getTime()) continue;
-      if (await preserveLiveExecutionAfterSleep(run, now)) continue;
-      const startedAt = run.startedAt ? new Date(run.startedAt).getTime() : null;
-      if (!startedAt || !Number.isFinite(startedAt)) continue;
-
-      const runtimeMs = Math.max(0, now.getTime() - startedAt - (run.networkWaitDurationMs ?? 0));
-      if (runtimeMs < maxRuntimeMs) continue;
-
-      const message = `Run exceeded maximum duration of ${formatDurationMs(maxRuntimeMs)}`;
       const processExitPending =
         activeRunExecutions.has(run.id)
         || runningProcesses.has(run.id)
@@ -1773,9 +1572,10 @@ export function heartbeatService(
       const finalizedRun = await transitionRunToTerminal(run.id, "timed_out", {
         finishedAt: now,
         error: message,
-        errorCode: "timeout",
+        errorCode,
         terminalEffectsPending: true,
       }, {
+        ...(activityWatermark ? { activityWatermark } : {}),
         processExitedAt: processExitPending ? null : now,
         expectedExecutionOwnerToken: run.executionOwnerToken,
       });
@@ -1791,9 +1591,7 @@ export function heartbeatService(
         level: "error",
         message,
         payload: {
-          maxRuntimeMs,
-          runtimeMs,
-          startedAt: run.startedAt ? new Date(run.startedAt).toISOString() : null,
+          ...duration(),
           timedOutAt: now.toISOString(),
           ...(run.processPid ? { processPid: run.processPid } : {}),
         },
@@ -1809,11 +1607,14 @@ export function heartbeatService(
 
     if (timedOut.length > 0) {
       logger.warn(
-        { timedOutCount: timedOut.length, runIds: timedOut, maxRuntimeMs },
-        "timed out long-running heartbeat runs",
+        {
+          timedOutCount: timedOut.length,
+          runIds: timedOut,
+          ...(inactivity ? { maxInactivityMs: limit } : { maxRuntimeMs: limit }),
+        },
+        inactivity ? "timed out inactive heartbeat runs" : "timed out long-running heartbeat runs",
       );
     }
-
     return { timedOut: timedOut.length, runIds: timedOut };
   }
 
@@ -1822,11 +1623,11 @@ export function heartbeatService(
   }
 
   async function reapInactiveRuns(opts?: { maxInactivityMs?: number; now?: Date; recoveryCutoff?: Date }) {
-    return withHeartbeatRecoveryLock(() => reapInactiveRunsLocked(opts));
+    return withHeartbeatRecoveryLock(() => reapExpiredRunsLocked("inactivity_timeout", opts));
   }
 
   async function reapTimedOutRuns(opts?: { maxRuntimeMs?: number; now?: Date; recoveryCutoff?: Date }) {
-    return withHeartbeatRecoveryLock(() => reapTimedOutRunsLocked(opts));
+    return withHeartbeatRecoveryLock(() => reapExpiredRunsLocked("timeout", opts));
   }
 
   let recoverPendingWakeups: (() => Promise<void>) | null = null;
@@ -2145,10 +1946,7 @@ export function heartbeatService(
   async function startNextQueuedRunForAgent(agentId: string) {
     return withAgentStartLock(agentId, async () => {
       const agent = await getAgent(agentId);
-      if (!agent) return [];
-      if (agent.status === "paused" || agent.status === "terminated" || agent.status === "pending_approval") {
-        return [];
-      }
+      if (!agent || !heartbeatSessions.isAgentEligibleForTimerContinuation(agent)) return [];
       const pendingTerminalEffects = await db
         .select({ id: heartbeatRuns.id })
         .from(heartbeatRuns)
@@ -2179,14 +1977,20 @@ export function heartbeatService(
     });
   }
   const baseContext = {
-    db, approvalsSvc, instanceSettings, getCurrentUserRedactionOptions, runLogStore, runContextSvc, issuesSvc, executionWorkspacesSvc, workspaceOperationsSvc, activeRunExecutions, runAbortControllers, budgetHooks, budgets,
-    getAgent, getRun, getRuntimeState, getTaskSession, getLatestRunForSession, getOldestRunForSession, resolveNormalizedUsageForSession, evaluateSessionCompaction, resolveSessionBeforeForWakeup, resolveExplicitResumeSessionOverride, upsertTaskSession, clearTaskSessions, ensureRuntimeState, setRunStatus, transitionRunToTerminal, reconcileRunEvidence, reconcileTerminalEffectsIntent, setWakeupStatus, updateWakeupRequestRecord, insertWakeupRequestRecord, appendRunEvent, persistRunProcessMetadata, clearDetachedRunWarning, terminateRunProcessAndWait, acknowledgeRunProcessExit, abortRunExecution, renewRunExecutionLease, countRunningRunsForAgent, claimQueuedRun, finalizeAgentStatus, completeTerminalControlEffects, reapOrphanedRuns, reapInactiveRuns, reapTimedOutRuns, resumeQueuedRuns, updateRuntimeState, startNextQueuedRunForAgent, withHeartbeatRecoveryLock, formatDurationMs,
-  } as any;
-  const recoveryHandlers = createHeartbeatRecoveryHandlers({ ...baseContext, startNextQueuedRunForAgent });
+    db, approvalsSvc, getCurrentUserRedactionOptions, runLogStore, runContextSvc, issuesSvc,
+    executionWorkspacesSvc, workspaceOperationsSvc, activeRunExecutions, runAbortControllers, budgets,
+    getAgent, getRun, getTaskSession, resolveNormalizedUsageForSession, evaluateSessionCompaction,
+    resolveSessionBeforeForWakeup, resolveExplicitResumeSessionOverride, ensureRuntimeState,
+    transitionRunToTerminal, reconcileRunEvidence, reconcileTerminalEffectsIntent, setWakeupStatus,
+    updateWakeupRequestRecord, insertWakeupRequestRecord, appendRunEvent, persistRunProcessMetadata,
+    terminateRunProcessAndWait, acknowledgeRunProcessExit, abortRunExecution, renewRunExecutionLease,
+    claimQueuedRun, completeTerminalControlEffects, resumeQueuedRuns, startNextQueuedRunForAgent,
+    withHeartbeatRecoveryLock, formatDurationMs,
+  };
+  const recoveryHandlers = createHeartbeatRecoveryHandlers(baseContext);
   const wakeupHandlers = createHeartbeatWakeupHandlers({
     ...baseContext,
     ...recoveryHandlers,
-    startNextQueuedRunForAgent,
     afterIssuePromotionCommitted: testHooks?.afterIssuePromotionCommitted,
   });
   recoverPendingWakeups = wakeupHandlers.recoverPendingWakeups;
@@ -2207,11 +2011,14 @@ export function heartbeatService(
   });
   const miscHandlers = createHeartbeatMiscHandlers({ ...baseContext, ...recoveryHandlers, ...releaseHandlers, ...wakeupHandlers, ...executeHandlers });
   cancelRunInternalForExecution = miscHandlers.cancelRunInternal;
-  const { enqueueRecoveryRun, enqueueProcessLossRetry, evaluatePassiveIssueClosureForLockedIssue, parseHeartbeatPolicy, warnInactiveRuns } = recoveryHandlers;
+  const { enqueueProcessLossRetry, parseHeartbeatPolicy, warnInactiveRuns } = recoveryHandlers;
   const { enqueueWakeup } = wakeupHandlers;
   const { releaseIssueExecutionAndPromote } = releaseHandlers;
   const { executeRun } = executeHandlers;
-  const { resumeDeferredWakeupsForAgent, listProjectScopedRunIds, listProjectScopedWakeupIds, cancelPendingWakeupsForBudgetScope, cancelRunInternal, cancelIssueRunsInternal, cancelActiveForAgentInternal, cancelBudgetScopeWork, retryRunInternal, buildSkillAnalytics } = miscHandlers;
+  const {
+    resumeDeferredWakeupsForAgent, cancelRunInternal, cancelIssueRunsInternal,
+    cancelActiveForAgentInternal, cancelBudgetScopeWork, retryRunInternal, buildSkillAnalytics,
+  } = miscHandlers;
 
   async function recoverNetworkWaitingRunsLocked(opts?: { now?: Date }) {
     const now = opts?.now ?? new Date();
@@ -2229,7 +2036,7 @@ export function heartbeatService(
     for (const candidate of candidates) {
       if (activeRunExecutions.has(candidate.id)) continue;
       const agent = await getAgent(candidate.agentId);
-      if (!agent || ["paused", "terminated", "pending_approval"].includes(agent.status)) continue;
+      if (!agent || !heartbeatSessions.isAgentEligibleForTimerContinuation(agent)) continue;
 
       const checkpoint = candidate.recoveryCheckpoint ?? {};
       const continuation = checkpoint.continuation;
@@ -2245,85 +2052,58 @@ export function heartbeatService(
           || Boolean(candidate.sessionIdBefore)
           || Boolean(candidate.sessionParamsBeforeJson)
         );
-      if (!pristineReplayAllowed && !sameSessionAllowed) {
-        const unsafeClaim = candidate.chatConversationId && testHooks?.onNetworkWaitingRun
+      const unsafe = !pristineReplayAllowed && !sameSessionAllowed;
+      if (unsafe || (candidate.networkWaitAttemptCount ?? 0) >= NETWORK_WAIT_MAX_ATTEMPTS) {
+        // An unsafe continuation fails closed even without a claim. Exhaustion
+        // is terminal only for the worker that successfully acquired the lease.
+        const claim = !unsafe || (candidate.chatConversationId && testHooks?.onNetworkWaitingRun)
           ? await claimExpiredHeartbeatRunExecution(db, candidate.id, { now })
           : null;
-        if (unsafeClaim && candidate.chatConversationId && testHooks?.onNetworkWaitingRun) {
-          await Promise.resolve(testHooks.onNetworkWaitingRun({
-            ...unsafeClaim.run,
-            networkRecoveryFailure: {
-              errorCode: "network_resume_unsafe",
+        if (!unsafe && !claim) continue;
+        const failure = unsafe
+          ? {
+              errorCode: heartbeatCore.NETWORK_WAIT_UNSAFE_ERROR_CODE,
               error: "Network recovery cannot safely resume this provider attempt",
-            },
-          })).catch((error: unknown) => {
-            logger.warn({ err: error, runId: candidate.id }, "network recovery failure handler failed");
-          });
-        }
-        const unsafe = await transitionRunToTerminal(candidate.id, "failed", {
-          finishedAt: now,
-          error: "Network recovery cannot safely resume this provider attempt",
-          errorCode: "network_resume_unsafe",
-        }, {
-          expectedStatuses: ["running"],
-          processExitedAt: now,
-          expectedExecutionOwnerToken: unsafeClaim?.ownerToken,
-        });
-        if (unsafe) {
-          await setWakeupStatus(candidate.wakeupRequestId, "failed", {
-            finishedAt: now,
-            error: "Network recovery cannot safely resume this provider attempt",
-          });
-          await appendRunEvent(unsafe, {
-            eventType: "network.resume_unsafe",
-            stream: "system",
-            level: "error",
-            message: "network recovery failed closed because continuation was unsafe",
-            payload: {
-              continuation: continuation ?? null,
-              submissionPhase: submissionPhase ?? null,
-            },
-          });
-        }
-        continue;
-      }
-      if ((candidate.networkWaitAttemptCount ?? 0) >= NETWORK_WAIT_MAX_ATTEMPTS) {
-        const claim = await claimExpiredHeartbeatRunExecution(db, candidate.id, { now });
-        if (!claim) continue;
-        if (candidate.chatConversationId && testHooks?.onNetworkWaitingRun) {
+            }
+          : { errorCode: NETWORK_WAIT_EXHAUSTED_ERROR_CODE, error: NETWORK_WAIT_EXHAUSTED_ERROR };
+        if (claim && candidate.chatConversationId && testHooks?.onNetworkWaitingRun) {
           await Promise.resolve(testHooks.onNetworkWaitingRun({
             ...claim.run,
-            networkRecoveryExhausted: true,
+            ...(unsafe ? { networkRecoveryFailure: { ...failure } } : { networkRecoveryExhausted: true }),
           })).catch((error: unknown) => {
-            logger.warn({ err: error, runId: candidate.id }, "network retry exhaustion handler failed");
+            logger.warn(
+              { err: error, runId: candidate.id },
+              unsafe ? "network recovery failure handler failed" : "network retry exhaustion handler failed",
+            );
           });
         }
-        const exhausted = await transitionRunToTerminal(candidate.id, "failed", {
+        const failed = await transitionRunToTerminal(candidate.id, "failed", {
           finishedAt: now,
-          error: NETWORK_WAIT_EXHAUSTED_ERROR,
-          errorCode: NETWORK_WAIT_EXHAUSTED_ERROR_CODE,
+          error: failure.error,
+          errorCode: failure.errorCode,
         }, {
           expectedStatuses: ["running"],
           processExitedAt: now,
-          expectedExecutionOwnerToken: claim.ownerToken,
+          expectedExecutionOwnerToken: claim?.ownerToken,
         });
-        if (exhausted) {
-          await setWakeupStatus(candidate.wakeupRequestId, "failed", {
-            finishedAt: now,
-            error: NETWORK_WAIT_EXHAUSTED_ERROR,
-          });
-          await appendRunEvent(exhausted, {
-            eventType: "network.retry_exhausted",
+        if (failed) {
+          await setWakeupStatus(candidate.wakeupRequestId, "failed", { finishedAt: now, error: failure.error });
+          await appendRunEvent(failed, {
+            eventType: unsafe ? "network.resume_unsafe" : "network.retry_exhausted",
             stream: "system",
             level: "error",
-            message: "network recovery retry policy exhausted",
-            payload: {
-              attempt: candidate.networkWaitAttemptCount,
-              maxAttempts: NETWORK_WAIT_MAX_ATTEMPTS,
-              transport: checkpoint.transport ?? null,
-              provider: checkpoint.provider ?? null,
-              model: checkpoint.model ?? null,
-            },
+            message: unsafe
+              ? "network recovery failed closed because continuation was unsafe"
+              : "network recovery retry policy exhausted",
+            payload: unsafe
+              ? { continuation: continuation ?? null, submissionPhase: submissionPhase ?? null }
+              : {
+                  attempt: candidate.networkWaitAttemptCount,
+                  maxAttempts: NETWORK_WAIT_MAX_ATTEMPTS,
+                  transport: checkpoint.transport ?? null,
+                  provider: checkpoint.provider ?? null,
+                  model: checkpoint.model ?? null,
+                },
           });
         }
         continue;
@@ -2518,16 +2298,7 @@ export function heartbeatService(
           const evidence = readSkillEvidenceFromPayload(parseObject(event.payload));
           if (evidence.evidence !== "used" || evidence.skills.length === 0) continue;
           const runSkills = usedSkillsByRun.get(event.runId) ?? new Map<string, { key: string; label: string }>();
-          for (const skill of evidence.skills) {
-            const existing = runSkills.get(skill.key);
-            if (existing) {
-              if (existing.label === fallbackSkillLabel(existing.key) && skill.label !== fallbackSkillLabel(skill.key)) {
-                existing.label = skill.label;
-              }
-            } else {
-              runSkills.set(skill.key, skill);
-            }
-          }
+          mergeSkillLabels(runSkills, evidence.skills);
           if (runSkills.size > 0) usedSkillsByRun.set(event.runId, runSkills);
         }
       }
@@ -2545,13 +2316,7 @@ export function heartbeatService(
           }));
           return {
             ...(summary ?? {}),
-            usedSkillCount: usedSkills.length,
-            usedSkillKeys: usedSkills.map((skill) => skill.key),
-            usedSkills: skillPayload,
-            skillEvidenceType: "used",
-            skillEvidenceCount: usedSkills.length,
-            skillEvidenceKeys: usedSkills.map((skill) => skill.key),
-            skillEvidenceSkills: skillPayload,
+            ...usedSkillSummary(skillPayload),
           };
         })(),
       } as HeartbeatRun));
@@ -2559,15 +2324,7 @@ export function heartbeatService(
 
     getAgentSkillAnalytics: async (
       agentId: string,
-      opts?: {
-        windowDays?: number;
-        now?: Date;
-        startDate?: string;
-        endDate?: string;
-        from?: string;
-        to?: string;
-        timezoneOffsetMinutes?: number;
-      },
+      opts?: SkillAnalyticsOptions,
     ): Promise<AgentSkillAnalytics> => {
       const agent = await getAgent(agentId);
       if (!agent) throw notFound("Agent not found");
