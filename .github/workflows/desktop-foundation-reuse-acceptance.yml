@@ -2,27 +2,11 @@ name: Desktop foundation reuse acceptance
 
 # Qualification only. This workflow cannot promote, publish, or dispatch a release.
 on:
-  pull_request:
-    paths:
-      - .github/workflows/desktop-foundation-reuse-acceptance.yml
-      - .github/workflows/release.yml
-      - desktop/package.json
-      - desktop/scripts/archive.mjs
-      - desktop/scripts/archive.test.mjs
-      - desktop/scripts/build.mjs
-      - desktop/scripts/dist.mjs
-      - desktop/scripts/stage-native.mjs
-      - desktop/scripts/stage-native.test.mjs
-      - scripts/desktop-foundation-reuse-acceptance.mjs
-      - scripts/desktop-foundation-reuse-acceptance.test.mjs
+  workflow_call:
 
 permissions:
   contents: read
   actions: read
-
-concurrency:
-  group: desktop-foundation-reuse-${{ github.event.pull_request.number }}
-  cancel-in-progress: true
 
 defaults:
   run:
@@ -32,16 +16,17 @@ env:
   ACCEPTANCE_EVIDENCE_DIR: ${{ github.workspace }}/dist/foundation-reuse-evidence
 
 jobs:
-  readiness:
-    name: Exact Test artifact readiness
-    if: github.repository == 'Undertone0809/rudder' && github.event.pull_request.head.repo.full_name == github.repository
-    runs-on: ubuntu-latest
-    timeout-minutes: 125
+  package:
+    name: macOS x64 package acceptance (25 minute ceiling)
     outputs:
-      run_id: ${{ steps.ready.outputs.run_id }}
-      pin: ${{ steps.ready.outputs.pin }}
-      source_sha: ${{ steps.ready.outputs.source_sha }}
-      version: ${{ steps.ready.outputs.version }}
+      pin: ${{ steps.qualify.outputs.pin }}
+    runs-on: macos-15-intel
+    timeout-minutes: 25
+    env:
+      PLAYWRIGHT_BROWSERS_PATH: ${{ github.workspace }}/.cache/ms-playwright
+      RUDDER_SERVER_FOUNDATION_ARTIFACT_DIR: ${{ github.workspace }}/dist/server-foundation-artifacts
+      RUDDER_DESKTOP_TARGET_ARCH: x64
+      RUDDER_NATIVE_TARGET: x86_64-apple-darwin
     steps:
       - uses: actions/checkout@v6
         with:
@@ -51,55 +36,25 @@ jobs:
       - uses: actions/setup-node@v6
         with:
           node-version: 24
-      - name: Test acceptance contracts without dependencies
-        run: node --test scripts/desktop-foundation-reuse-acceptance.test.mjs
-      - name: Wait for exact plan and six successful artifact producers
-        id: ready
+      - name: Check the exact plan and six completed producers from this attempt
+        id: qualify
         env:
           GH_TOKEN: ${{ github.token }}
-        run: node scripts/desktop-foundation-reuse-acceptance.mjs wait
-      - name: Upload bounded source receipt
-        if: always()
+        run: node scripts/desktop-foundation-reuse-acceptance.mjs qualify
+      - name: Preserve the validated source even if packaging times out
         uses: actions/upload-artifact@v7
         with:
           name: foundation-reuse-source-${{ github.run_id }}-${{ github.run_attempt }}
           path: ${{ env.ACCEPTANCE_EVIDENCE_DIR }}/foundation-source.json
-          if-no-files-found: warn
+          if-no-files-found: error
           retention-days: 7
-
-  package:
-    name: macOS x64 package acceptance (25 minute ceiling)
-    needs: readiness
-    runs-on: macos-15-intel
-    timeout-minutes: 25
-    env:
-      PLAYWRIGHT_BROWSERS_PATH: ${{ github.workspace }}/.cache/ms-playwright
-      RELEASE_VERSION: ${{ needs.readiness.outputs.version }}
-      RUDDER_SERVER_FOUNDATION_ARTIFACT_DIR: ${{ github.workspace }}/dist/server-foundation-artifacts
-      RUDDER_DESKTOP_TARGET_ARCH: x64
-      RUDDER_NATIVE_TARGET: x86_64-apple-darwin
-    steps:
-      - uses: actions/checkout@v6
-        with:
-          ref: ${{ needs.readiness.outputs.source_sha }}
-          fetch-depth: 0
-          persist-credentials: false
-      - uses: actions/setup-node@v6
-        with:
-          node-version: 24
-      - name: Recheck exact producer identity and expiry before use
-        id: recheck
-        env:
-          GH_TOKEN: ${{ github.token }}
-          FOUNDATION_PIN: ${{ needs.readiness.outputs.pin }}
-        run: node scripts/desktop-foundation-reuse-acceptance.mjs recheck
       - name: Download only the six validated foundation artifacts
         uses: actions/download-artifact@v8
         with:
-          artifact-ids: ${{ steps.recheck.outputs.artifact_ids }}
+          artifact-ids: ${{ steps.qualify.outputs.artifact_ids }}
           path: dist/server-foundation-artifacts
           merge-multiple: true
-          run-id: ${{ needs.readiness.outputs.run_id }}
+          run-id: ${{ github.run_id }}
           github-token: ${{ github.token }}
       - name: Stage server foundation artifacts before Desktop build
         run: node server/scripts/stage-native.mjs --artifact-dir "$RUDDER_SERVER_FOUNDATION_ARTIFACT_DIR"
@@ -224,10 +179,10 @@ jobs:
     # A separate runner can preserve the actual last phase even when macOS
     # reaches its hard timeout before its own always() upload can execute.
     name: Record terminal acceptance outcome
-    needs: [readiness, package]
-    if: always() && github.repository == 'Undertone0809/rudder' && github.event.pull_request.head.repo.full_name == github.repository
+    needs: package
+    if: always()
     runs-on: ubuntu-latest
-    timeout-minutes: 125
+    timeout-minutes: 5
     steps:
       - uses: actions/checkout@v6
         with:
@@ -237,11 +192,10 @@ jobs:
       - uses: actions/setup-node@v6
         with:
           node-version: 24
-      - name: Require the pinned Test success and record terminal outcomes
+      - name: Check pinned artifacts and record terminal package outcome
         env:
           GH_TOKEN: ${{ github.token }}
-          FOUNDATION_PIN: ${{ needs.readiness.outputs.pin }}
-          READINESS_RESULT: ${{ needs.readiness.result }}
+          FOUNDATION_PIN: ${{ needs.package.outputs.pin }}
           PACKAGE_RESULT: ${{ needs.package.result }}
         run: node scripts/desktop-foundation-reuse-acceptance.mjs terminal
       - name: Upload bounded terminal evidence

@@ -14,10 +14,8 @@ export const TARGETS = [
   "aarch64-pc-windows-msvc", "x86_64-pc-windows-msvc",
 ];
 const REPOSITORY = "Undertone0809/rudder";
-export const READINESS_MINUTES = 120;
-const POLL_MS = 30_000;
 const PLAN_JOB = "Plan qualification profile";
-const SUMMARY_JOB = "Qualification summary";
+const PACKAGE_JOB = "macOS x64 package acceptance (25 minute ceiling)";
 const sha256 = (bytes) => createHash("sha256").update(bytes).digest("hex");
 const json = (file) => JSON.parse(readFileSync(file, "utf8"));
 const command = (name, args) => execFileSync(name, args, { encoding: "utf8", timeout: 60_000, maxBuffer: 8 * 1024 * 1024 });
@@ -37,6 +35,7 @@ export function validateSource(context) {
   }
   assert(Number.isSafeInteger(context.pr) && context.pr > 0, "Invalid PR number");
   assert.equal(context.headRepository, REPOSITORY, "Forks are outside this acceptance workflow");
+  assert(Number.isSafeInteger(context.runId) && context.runId > 0, "Invalid Test run ID");
   assert(Number.isSafeInteger(context.attempt) && context.attempt > 0, "Invalid acceptance attempt");
 }
 
@@ -55,7 +54,8 @@ export function validateRun(run, workflow, context) {
   assert.equal(run.repository?.full_name, context.repository);
   assert.equal(run.head_repository?.full_name, context.repository);
   assert.equal(run.event, "pull_request", "Only the corresponding PR Test run is allowed");
-  assert(Number.isSafeInteger(run.run_attempt) && run.run_attempt > 0, "Invalid producer attempt");
+  assert.equal(run.id, context.runId, "Expected the current Test run");
+  assert.equal(run.run_attempt, context.attempt, "Expected the current Test attempt");
   assert([context.headSha, context.sourceSha].includes(run.head_sha), "Producer head is not this PR head/merge");
   assert(matchesPullRequest(run, context), "Producer PR/base identity differs");
 }
@@ -75,10 +75,9 @@ export function validatePlan(plan, context) {
 
 const artifactNames = (run) => [`ci-impact-plan-${run.id}`, ...TARGETS.map((target) => `server-foundation-${target}`)];
 
-export function validateArtifacts(artifacts, run, producers, { now = Date.now(), discovery = false } = {}) {
-  const qualified = artifactNames(run).map((name, index) => {
+export function validateArtifacts(artifacts, run, producers, { now = Date.now() } = {}) {
+  return artifactNames(run).map((name, index) => {
     const found = artifacts.filter((artifact) => artifact.name === name);
-    if (discovery && found.length === 0) return;
     assert.equal(found.length, 1, `Expected exactly one artifact ${name}`);
     const artifact = found[0];
     assert.equal(artifact.expired, false, `Expired ${name}`);
@@ -97,17 +96,15 @@ export function validateArtifacts(artifacts, run, producers, { now = Date.now(),
       `Artifact was not created during producer attempt ${run.run_attempt}: ${name}`);
     return { id: artifact.id, name, size: artifact.size_in_bytes, digest: artifact.digest, createdAt: artifact.created_at, expiresAt: artifact.expires_at };
   });
-  return qualified.every(Boolean) ? qualified : null;
 }
 
 function producerJob(jobs, run, name) {
   const matches = jobs.filter((job) => job.name === name);
-  assert(matches.length <= 1, `Duplicate producer job ${name}`);
+  assert.equal(matches.length, 1, `Expected one ${name} in this attempt. Rerun all jobs to rebuild the complete set.`);
   const job = matches[0];
-  if (!job) return;
   assert.equal(job.run_id, run.id);
   assert.equal(job.run_attempt, run.run_attempt);
-  if (job.status !== "completed") return;
+  assert.equal(job.status, "completed", `Incomplete producer: ${name}`);
   assert.equal(job.conclusion, "success", `Producer failed: ${name}`);
   return job;
 }
@@ -117,32 +114,14 @@ export function artifactProducers(jobs, run) {
     const mode = ["aarch64-unknown-linux-gnu", "aarch64-pc-windows-msvc"].includes(target) ? "cross-compile" : "native-build";
     return `Server foundation artifact ${target} (${mode})`;
   })];
-  const producers = names.map((name) => producerJob(jobs, run, name));
-  return producers.every(Boolean) ? producers : null;
+  return names.map((name) => producerJob(jobs, run, name));
 }
 
-export function validateProducers(jobs, run) {
-  assert.equal(run.status, "completed", "Test is not terminal");
-  assert.equal(run.conclusion, "success", "Test did not succeed");
-  assert(artifactProducers(jobs, run), "Missing completed artifact producers");
-  assert(producerJob(jobs, run, SUMMARY_JOB), "Missing completed Qualification summary");
-}
-
-export function terminalProducer(jobs, run, deadline) {
-  const producers = artifactProducers(jobs, run);
-  const summary = producerJob(jobs, run, SUMMARY_JOB);
-  if (!producers || !summary) return;
-  validateProducers(jobs, run);
-  assert(Date.parse(summary.completed_at) <= deadline, "Exact Test finished after the pinned readiness deadline");
-  return { producers, summary };
-}
-
-export function artifactPin(run, artifacts, deadline) {
+export function artifactPin(run, artifacts) {
   return {
     runId: run.id,
     attempt: run.run_attempt,
     digest: sha256(JSON.stringify(artifacts.map(({ id, digest }) => [id, digest]))),
-    deadline,
   };
 }
 
@@ -166,6 +145,7 @@ function sourceContext() {
     baseSha: event.pull_request?.base.sha,
     sourceSha: process.env.GITHUB_SHA,
     treeSha: command("git", ["rev-parse", "HEAD^{tree}"]).trim(),
+    runId: Number(process.env.GITHUB_RUN_ID),
     attempt: Number(process.env.GITHUB_RUN_ATTEMPT),
   };
   validateSource(context);
@@ -184,94 +164,31 @@ function readPlan(artifact) {
   return JSON.parse(plan);
 }
 
-function readPin() {
-  const pin = JSON.parse(process.env.FOUNDATION_PIN);
-  for (const value of [pin.runId, pin.attempt, pin.deadline]) {
-    assert(Number.isSafeInteger(value) && value > 0, "Invalid canonical Test pin");
-  }
-  assert.match(pin.digest, /^[a-f0-9]{64}$/);
-  return pin;
-}
-
-function producerJobs(run) {
-  return pages(`repos/${REPOSITORY}/actions/runs/${run.id}/attempts/${run.run_attempt}/jobs?per_page=100`, "jobs");
-}
-
-function qualifiedArtifacts(run, producers, deadline, pin) {
-  const artifacts = validateArtifacts(pages(`repos/${REPOSITORY}/actions/runs/${run.id}/artifacts?per_page=100`, "artifacts"), run, producers, { discovery: !pin });
-  if (!artifacts) return;
-  const observed = artifactPin(run, artifacts, deadline);
-  if (pin) assert.deepEqual(observed, pin, "Exact Test artifact IDs or digests changed");
-  return { artifacts, observed };
-}
-
-function validateTestStatus(run, pin) {
-  if (pin) assert.equal(run.run_attempt, pin.attempt, "Exact Test attempt changed");
-  if (run.status === "completed") {
-    assert.equal(run.conclusion, "success", `Exact Test run ${run.id} ended ${run.conclusion}`);
-  }
-}
-
-export function selectTestRun(runs, workflow, context, pin = null) {
-  // Only ignore unrelated PRs and bases. A broken current attempt must never revive an older one.
-  const run = pin ? runs[0] : runs.toSorted((a, b) => b.id - a.id).find((candidate) => matchesPullRequest(candidate, context));
-  if (!run) return null;
-  validateRun(run, workflow, context);
-  if (pin) assert.equal(run.id, pin.runId, "Exact Test run changed");
-  validateTestStatus(run, pin);
-  return run;
-}
-
-const poll = (deadline) => new Promise((resolve) => setTimeout(resolve, Math.max(0, Math.min(POLL_MS, deadline - Date.now()))));
-
-async function waitForArtifacts({ once = false } = {}) {
-  const context = sourceContext();
+// The caller waits for the producer matrix. The final Test summary in turn
+// depends on this workflow, so waiting on the whole run here would deadlock.
+function currentInputs(context) {
   const workflow = api(`repos/${REPOSITORY}/actions/workflows/ci.yml`);
-  const pin = once ? readPin() : null;
-  const deadline = pin?.deadline ?? Date.now() + READINESS_MINUTES * 60_000;
-  const startedAt = new Date().toISOString();
-  const ready = await pollForReadiness(async () => {
-    const runs = once
-      ? [api(`repos/${REPOSITORY}/actions/runs/${pin.runId}`)]
-      : pages(`repos/${REPOSITORY}/actions/workflows/ci.yml/runs?event=pull_request&head_sha=${context.headSha}&per_page=100`, "workflow_runs");
-    const run = selectTestRun(runs, workflow, context, pin);
-    const producers = run && artifactProducers(producerJobs(run), run);
-    const qualified = producers && qualifiedArtifacts(run, producers, deadline, pin);
-    if (once) assert(qualified, "Missing completed artifact producers");
-    if (qualified) {
-      const { artifacts, observed } = qualified;
-      const plan = readPlan(artifacts[0]);
-      validatePlan(plan, context);
-      const receipt = { context, pin: observed, producer: { id: run.id, attempt: run.run_attempt, workflowId: run.workflow_id, path: run.path, headSha: run.head_sha, status: run.status, conclusion: run.conclusion }, plan, artifacts, startedAt, completedAt: new Date().toISOString() };
-      writeEvidence("foundation-source", receipt);
-      const baseVersion = json("desktop/package.json").version;
-      assert.match(baseVersion, /^\d+\.\d+\.\d+$/);
-      const version = `${baseVersion}-canary.${process.env.GITHUB_RUN_ID}`;
-      assert.match(version, /^\d+\.\d+\.\d+-canary\.\d+$/);
-      if (process.env.GITHUB_OUTPUT) writeFileSync(process.env.GITHUB_OUTPUT, [
-        `run_id=${run.id}`, `pin=${JSON.stringify(observed)}`, `artifact_ids=${artifacts.slice(1).map((a) => a.id).join(",")}`,
-        `source_sha=${context.sourceSha}`, `tree_sha=${context.treeSha}`, `version=${version}`,
-      ].join("\n") + "\n", { flag: "a" });
-      console.log(`Exact Test ${run.id}, synthetic merge ${context.sourceSha}, tree ${context.treeSha}: all six artifacts qualified`);
-      return true;
-    }
-    return false;
-  }, once ? 0 : deadline);
-  if (!ready) {
-    throw new Error(once
-      ? "Exact-source Test run is not ready during package recheck"
-      : `Exact-source artifact readiness did not complete within its separate ${READINESS_MINUTES}-minute bound`);
-  }
+  const run = api(`repos/${REPOSITORY}/actions/runs/${context.runId}`);
+  validateRun(run, workflow, context);
+  const jobs = pages(`repos/${REPOSITORY}/actions/runs/${run.id}/attempts/${run.run_attempt}/jobs?per_page=100`, "jobs");
+  const producers = artifactProducers(jobs, run);
+  const artifacts = validateArtifacts(pages(`repos/${REPOSITORY}/actions/runs/${run.id}/artifacts?per_page=100`, "artifacts"), run, producers);
+  return { run, jobs, artifacts, pin: artifactPin(run, artifacts) };
 }
 
-export async function pollForReadiness(check, deadline, now = Date.now, sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms))) {
-  for (;;) {
-    if (await check()) return true;
-    const remaining = deadline - now();
-    if (remaining <= 0) return false;
-    console.log("Waiting for exact PR Test qualification and all six successful artifact producers");
-    await sleep(Math.min(POLL_MS, remaining));
-  }
+function qualify() {
+  const context = sourceContext();
+  const { run, artifacts, pin } = currentInputs(context);
+  const plan = readPlan(artifacts[0]);
+  validatePlan(plan, context);
+  writeEvidence("foundation-source", { context, pin, workflowId: run.workflow_id, plan, artifacts });
+  const baseVersion = json("desktop/package.json").version;
+  assert.match(baseVersion, /^\d+\.\d+\.\d+$/);
+  writeFileSync(process.env.GITHUB_ENV, `RELEASE_VERSION=${baseVersion}-canary.${run.id}\n`, { flag: "a" });
+  writeFileSync(process.env.GITHUB_OUTPUT, [
+    `pin=${JSON.stringify(pin)}`, `artifact_ids=${artifacts.slice(1).map((a) => a.id).join(",")}`,
+  ].join("\n") + "\n", { flag: "a" });
+  console.log(`Qualified six artifacts from Test ${run.id} attempt ${run.run_attempt} for ${context.sourceSha}`);
 }
 
 // The only diagnostic source transformation. Fail closed if the upstream
@@ -382,36 +299,27 @@ export function summarizeJobs(jobs) {
       seconds: step.completed_at && step.started_at ? (Date.parse(step.completed_at) - Date.parse(step.started_at)) / 1000 : null })),
   }));
 }
-async function waitForTest(context, pin) {
-  const workflow = api(`repos/${REPOSITORY}/actions/workflows/ci.yml`);
-  for (;;) {
-    const run = api(`repos/${REPOSITORY}/actions/runs/${pin.runId}`);
-    validateRun(run, workflow, context);
-    validateTestStatus(run, pin);
-    if (run.status === "completed") {
-      const qualification = terminalProducer(producerJobs(run), run, pin.deadline);
-      if (qualification) {
-        qualifiedArtifacts(run, qualification.producers, pin.deadline, pin);
-        return summarizeJobs([qualification.summary])[0];
-      }
-    }
-    assert(Date.now() < pin.deadline, "Exact Test did not finish within the pinned readiness deadline");
-    await poll(pin.deadline);
-  }
+export function packageOutcome(jobs, run) {
+  // Reusable jobs are displayed as "caller / job" in the Actions API.
+  const matches = jobs.filter((job) => job.name === PACKAGE_JOB || job.name === `Foundation reuse / ${PACKAGE_JOB}`);
+  assert.equal(matches.length, 1, "Expected exactly one package job in this Test attempt");
+  const [job] = matches;
+  assert.equal(job.run_id, run.id);
+  assert.equal(job.run_attempt, run.run_attempt);
+  assert.equal(job.status, "completed", "Package job is still running");
+  return summarizeJobs(matches)[0];
 }
 
-async function terminalEvidence() {
-  const summary = { runId: process.env.GITHUB_RUN_ID, result: "FAIL", scope: "Read-only macOS x64 package qualification; not release authorization or cross-platform acceptance" };
+function terminalEvidence() {
+  const summary = { result: "FAIL", scope: "macOS x64 package acceptance", packageResult: process.env.PACKAGE_RESULT };
   try {
     summary.source = sourceContext();
-    summary.readinessResult = process.env.READINESS_RESULT;
-    summary.packageResult = process.env.PACKAGE_RESULT;
-    const route = `repos/${REPOSITORY}/actions/runs/${process.env.GITHUB_RUN_ID}/attempts/${process.env.GITHUB_RUN_ATTEMPT}/jobs?per_page=100`;
-    const jobs = pages(route, "jobs").filter((job) => ["Exact Test artifact readiness", "macOS x64 package acceptance (25 minute ceiling)"].includes(job.name));
-    summary.jobs = summarizeJobs(jobs);
-    assert(summary.readinessResult === "success" && summary.packageResult === "success", "Artifact readiness or package acceptance did not succeed");
-    summary.pin = readPin();
-    summary.qualification = await waitForTest(summary.source, summary.pin);
+    const { run, jobs, pin } = currentInputs(summary.source);
+    summary.package = packageOutcome(jobs, run);
+    assert.equal(summary.packageResult, "success", "Package acceptance did not succeed");
+    assert.equal(summary.package.conclusion, "success", "Package job did not succeed");
+    summary.pin = JSON.parse(process.env.FOUNDATION_PIN);
+    assert.deepEqual(pin, summary.pin, "Exact Test artifact IDs or digests changed");
     summary.result = "PASS";
   } catch (error) {
     summary.error = error.message.slice(0, 1000);
@@ -422,7 +330,7 @@ async function terminalEvidence() {
 }
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
-  const commands = { wait: () => waitForArtifacts(), recheck: () => waitForArtifacts({ once: true }), prepare: prepareCandidate, mutations: recordMutations, inspect: inspectPackage, assets: collectAssets, terminal: terminalEvidence };
+  const commands = { qualify, prepare: prepareCandidate, mutations: recordMutations, inspect: inspectPackage, assets: collectAssets, terminal: terminalEvidence };
   try {
     assert(commands[process.argv[2]], "Unknown acceptance command");
     await commands[process.argv[2]]();
