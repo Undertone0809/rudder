@@ -556,11 +556,7 @@ impl PiRpcTransport {
         deadline: Instant,
         latch_disconnect: bool,
     ) -> Result<(), PiTransportError> {
-        let remaining = deadline.saturating_duration_since(Instant::now());
-        if remaining.is_zero() {
-            return Err(PiTransportError::Timeout);
-        }
-        match self.host.receive(remaining) {
+        match self.host.receive_before(deadline) {
             Ok(HostEvent::Lifecycle(value)) => {
                 self.observe_lifecycle(&value)?;
                 if self.terminal {
@@ -778,11 +774,7 @@ impl PiRpcTransport {
             .map_err(map_host_error)?;
         let deadline = Instant::now() + Duration::from_secs(5);
         loop {
-            let remaining = deadline.saturating_duration_since(Instant::now());
-            if remaining.is_zero() {
-                return Err(PiTransportError::WriteIndeterminate);
-            }
-            match self.host.receive(remaining) {
+            match self.host.receive_before(deadline) {
                 Ok(HostEvent::Lifecycle(value)) => {
                     if !self.host.matches_lifecycle(&value) {
                         return Err(PiTransportError::InvalidMessageAt(
