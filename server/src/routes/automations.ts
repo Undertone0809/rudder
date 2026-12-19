@@ -21,7 +21,7 @@ import { validate } from "../middleware/validate.js";
 import { sendAutomationRead } from "../services/automation-read-bridge.js";
 import type { RustAutomationWriteCredential } from "../services/automation-write-bridge.js";
 import { hashBearerToken } from "../services/board-auth.js";
-import { accessService, automationService, logActivity } from "../services/index.js";
+import { accessService, automationService } from "../services/index.js";
 import type { RustFoundationBridge, RustFoundationResponse } from "../services/rust-foundation-bridge.js";
 import { assertCompanyAccess, getActorInfo } from "./authz.js";
 
@@ -223,19 +223,7 @@ export function automationRoutes(db: Db, rustBridge?: RustFoundationBridge) {
       return;
     }
     await assertBoardCanAssignTasks(req, automation.orgId);
-    const run = await svc.runAutomation(automation.id, req.body);
-    const actor = getActorInfo(req);
-    await logActivity(db, {
-      orgId: automation.orgId,
-      actorType: actor.actorType,
-      actorId: actor.actorId,
-      agentId: actor.agentId,
-      runId: actor.runId,
-      action: "automation.run_triggered",
-      entityType: "automation_run",
-      entityId: run.id,
-      details: { automationId: automation.id, source: run.source, status: run.status },
-    });
+    const run = await svc.runAutomation(automation.id, req.body, getActorInfo(req));
     res.status(202).json(run);
   });
 

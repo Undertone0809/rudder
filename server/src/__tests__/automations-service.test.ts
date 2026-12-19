@@ -30,6 +30,7 @@ import net from "node:net";
 import os from "node:os";
 import path from "node:path";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
+import * as activity from "../services/activity-log.js";
 import { automationService } from "../services/automations.ts";
 import { ChatAssistantStreamError } from "../services/chat-assistant.ts";
 import { claimChatGeneration } from "../services/chat-generation-locks.ts";
@@ -1577,6 +1578,30 @@ describe("automation service live-execution coalescing", () => {
     expect(automationIssues).toHaveLength(0);
   });
 
+  it("starts a committed Chat run once even if its manual audit fails and the client retries", async () => {
+    const { automation } = await seedFixture({ outputMode: "chat_output" });
+    const chatAssistant = createChatAssistantStub();
+    const svc = automationService(db, { chatAssistant, autoStartChatOutputRuns: true });
+    const actor = { actorType: "user" as const, actorId: "test-board" };
+    const run = () => svc.runAutomation(automation.id, { source: "manual", idempotencyKey: "same" }, actor);
+    const original = activity.logActivity;
+    const audit = vi.spyOn(activity, "logActivity").mockImplementation(async (executor, input) => {
+      if (input.action === "automation.run_triggered") throw new Error("audit unavailable");
+      return original(executor, input);
+    });
+    try {
+      await expect(run()).rejects.toThrow("audit unavailable");
+      const replay = await run();
+      await vi.waitFor(async () => {
+        const [row] = await db.select().from(automationRuns).where(eq(automationRuns.id, replay.id));
+        expect(row.status).toBe("completed");
+      }, { timeout: 5000 });
+      expect(chatAssistant.streamChatAssistantReply).toHaveBeenCalledTimes(1);
+    } finally {
+      audit.mockRestore();
+    }
+  });
+
   it("accepts standard second-precision webhook timestamps for HMAC triggers", async () => {
     const { orgId, automation, svc } = await seedFixture();
     const value = randomUUID();
@@ -1597,7 +1622,7 @@ describe("automation service live-execution coalescing", () => {
       .update(rawBody)
       .digest("hex")}`;
 
-    const delivery = { signatureHeader: signature, timestampHeader: timestampSeconds, rawBody, payload };
+    const delivery = { signatureHeader: signature, timestampHeader: timestampSeconds, rawBody, payload, idempotencyKey: "retry" };
     const foreign = await seedFixture();
     const otherPublicId = randomUUID();
     await db.insert(automationTriggers).values({
@@ -1606,7 +1631,13 @@ describe("automation service live-execution coalescing", () => {
     });
     await expect(svc.firePublicTrigger(otherPublicId, delivery)).rejects.toThrow("Automation trigger not found");
     expect(await db.select().from(automationRuns)).toHaveLength(0);
-    const run = await svc.firePublicTrigger(publicId, delivery);
+    const [run, replay] = await Promise.all([
+      svc.firePublicTrigger(publicId, delivery),
+      svc.firePublicTrigger(publicId, delivery),
+    ]);
+    expect(replay.id).toBe(run.id);
+    const events = await db.select().from(activityLog).where(eq(activityLog.entityId, run.id));
+    expect(events.filter((event) => event.action === "automation.run_triggered")).toHaveLength(1);
 
     expect(run.source).toBe("webhook");
     expect(run.status).toBe("issue_created");

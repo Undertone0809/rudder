@@ -40,7 +40,7 @@ import { conflict, forbidden, notFound, unauthorized } from "../errors.js";
 import { logger } from "../middleware/logger.js";
 import { getStorageService } from "../storage/index.js";
 import type { StorageService } from "../storage/types.js";
-import { logActivity } from "./activity-log.js";
+import { logActivity, type LogActivityInput } from "./activity-log.js";
 import {
   LIVE_HEARTBEAT_RUN_STATUSES,
   MAX_CATCH_UP_RUNS,
@@ -61,6 +61,7 @@ import { isPostgresError } from "./postgres-errors.js";
 import { secretService } from "./secrets.js";
 
 type AutomationRow = typeof automations.$inferSelect;
+type RunActor = Pick<LogActivityInput, "actorType" | "actorId" | "agentId" | "runId">;
 type ChatAssistantService = ReturnType<typeof chatAssistantService>;
 type AutomationServiceDeps = {
   heartbeat?: IssueAssignmentWakeupDeps;
@@ -1162,6 +1163,7 @@ export function automationService(db: Db, deps: AutomationServiceDeps = {}) {
     source: "schedule" | "manual" | "api" | "webhook";
     payload?: Record<string, unknown> | null;
     idempotencyKey?: string | null;
+    actor?: RunActor;
   }) {
     const run = await db.transaction(async (tx) => {
       const txDb = tx as unknown as Db;
@@ -1189,7 +1191,7 @@ export function automationService(db: Db, deps: AutomationServiceDeps = {}) {
           .orderBy(desc(automationRuns.createdAt))
           .limit(1)
           .then((rows) => rows[0] ?? null);
-        if (existing) return existing;
+        if (existing) return { replay: existing };
       }
 
       const triggeredAt = new Date();
@@ -1394,35 +1396,35 @@ export function automationService(db: Db, deps: AutomationServiceDeps = {}) {
       }
     });
 
-    if (input.source === "schedule" || input.source === "webhook") {
-      const actorId = input.source === "schedule" ? "automation-scheduler" : "automation-webhook";
-      try {
-        await logActivity(db, {
-          orgId: input.automation.orgId,
-          actorType: "system",
-          actorId,
-          action: "automation.run_triggered",
-          entityType: "automation_run",
-          entityId: run.id,
-          details: {
-            automationId: input.automation.id,
-            triggerId: input.trigger?.id ?? null,
-            source: run.source,
-            status: run.status,
-            outputMode: input.automation.outputMode,
-          },
-        });
-      } catch (err) {
-        logger.warn({ err, automationId: input.automation.id, runId: run.id }, "failed to log automated run");
-      }
-    }
-
+    // Only the transaction that admitted a run owns its audit, notifications and worker.
+    if ("replay" in run) return run.replay;
     await notifyAutomationIssueCreated({ automation: input.automation, run });
 
     if (autoStartChatOutputRuns && input.automation.outputMode === "chat_output" && run.status === "running") {
       void executeChatOutputAutomationRun(run.id).catch((err) => {
         logger.warn({ err, automationId: input.automation.id, runId: run.id }, "automation chat output worker failed");
       });
+    }
+
+    const automated = input.source === "schedule" || input.source === "webhook";
+    if (automated || input.actor) {
+      try {
+        await logActivity(db, {
+          orgId: input.automation.orgId,
+          ...(input.actor ?? {
+            actorType: "system",
+            actorId: input.source === "schedule" ? "automation-scheduler" : "automation-webhook",
+          }),
+          action: "automation.run_triggered",
+          entityType: "automation_run",
+          entityId: run.id,
+          details: { automationId: input.automation.id, source: run.source, status: run.status,
+            ...(automated ? { triggerId: input.trigger?.id ?? null, outputMode: input.automation.outputMode } : {}) },
+        });
+      } catch (err) {
+        if (!automated) throw err;
+        logger.warn({ err, automationId: input.automation.id, runId: run.id }, "failed to log automated run");
+      }
     }
 
     return run;
@@ -1566,7 +1568,7 @@ export function automationService(db: Db, deps: AutomationServiceDeps = {}) {
       };
     },
 
-    runAutomation: async (id: string, input: RunAutomation) => {
+    runAutomation: async (id: string, input: RunAutomation, actor?: RunActor) => {
       const automation = await getAutomationById(id);
       if (!automation) throw notFound("Automation not found");
       if (automation.status !== "active") throw conflict("Automation is not active");
@@ -1579,6 +1581,7 @@ export function automationService(db: Db, deps: AutomationServiceDeps = {}) {
       return dispatchAutomationRun({
         automation,
         trigger,
+        actor,
         source: input.source,
         payload: input.payload as Record<string, unknown> | null | undefined,
         idempotencyKey: input.idempotencyKey,

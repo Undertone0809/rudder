@@ -677,9 +677,17 @@ describe("automation routes end-to-end", { timeout: 20_000 }, () => {
 
     const runRes = await request(app)
       .post(`/api/automations/${createRes.body.id}/run`)
-      .send({ source: "manual" });
+      .send({ source: "manual", idempotencyKey: "manual-retry" });
 
     expect(runRes.status).toBe(202);
+    const replay = await request(app)
+      .post(`/api/automations/${createRes.body.id}/run`)
+      .send({ source: "manual", idempotencyKey: "manual-retry" })
+      .expect(202);
+    expect(replay.body.id).toBe(runRes.body.id);
+    const events = await db.select().from(activityLog).where(eq(activityLog.entityId, runRes.body.id));
+    expect(events.filter((event) => event.action === "automation.run_triggered"))
+      .toMatchObject([{ actorType: "user", actorId: userId }]);
     expect(runRes.body.status).toBe("running");
     expect(runRes.body.linkedIssueId).toBeNull();
     expect(runRes.body.linkedChatConversationId).toBeTruthy();
