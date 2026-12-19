@@ -48,7 +48,10 @@ const mockAgentService = vi.hoisted(() => ({
   update: vi.fn(),
   updatePermissions: vi.fn(),
   resolveByReference: vi.fn(),
+  pause: vi.fn(),
   resume: vi.fn(),
+  terminate: vi.fn(),
+  remove: vi.fn(),
 }));
 
 const mockAccessService = vi.hoisted(() => ({
@@ -72,6 +75,7 @@ const mockBudgetService = vi.hoisted(() => ({
 const mockHeartbeatService = vi.hoisted(() => ({
   listTaskSessions: vi.fn(),
   resumeDeferredWakeupsForAgent: vi.fn(),
+  cancelActiveForAgent: vi.fn(),
   resetRuntimeSession: vi.fn(),
 }));
 
@@ -272,6 +276,40 @@ describe("agent permission routes", () => {
     mockSecretService.normalizeAdapterConfigForPersistence.mockImplementation(async (_companyId, config) => config);
     mockSecretService.resolveAdapterConfigForRuntime.mockImplementation(async (_companyId, config) => ({ config }));
     mockLogActivity.mockResolvedValue(undefined);
+  });
+
+  it.each([
+    ["pause", "agent.paused"],
+    ["terminate", "agent.terminated"],
+    ["remove", "agent.deleted"],
+  ] as const)("preserves cancellation and board attribution for %s", async (operation, action) => {
+    mockAgentService[operation].mockResolvedValue(baseAgent);
+    const app = await createApp({ type: "board", source: "local_implicit", userId: "board-user" });
+    const client = request(app);
+    const url = "/api/agents/" + agentId;
+    const response = await (operation === "remove" ? client.delete(url) : client.post(url + "/" + operation));
+    expect(response.status).toBe(200);
+    expect(mockAgentService[operation]).toHaveBeenCalledWith(agentId);
+    expect(mockHeartbeatService.resumeDeferredWakeupsForAgent).not.toHaveBeenCalled();
+    if (operation === "remove") {
+      expect(mockHeartbeatService.cancelActiveForAgent).not.toHaveBeenCalled();
+      expect(response.body).toEqual({ ok: true });
+    } else {
+      expect(mockHeartbeatService.cancelActiveForAgent).toHaveBeenCalledWith(agentId);
+      expect(mockHeartbeatService.cancelActiveForAgent).toHaveBeenCalledBefore(mockLogActivity);
+    }
+    expect(mockLogActivity).toHaveBeenCalledWith(expect.anything(), {
+      orgId, actorType: "user", actorId: "board-user", action, entityType: "agent", entityId: baseAgent.id,
+    });
+  });
+
+  it("does not cancel or log when the target disappears before pause", async () => {
+    mockAgentService.pause.mockResolvedValue(null);
+    const app = await createApp({ type: "board", source: "local_implicit" });
+    const response = await request(app).post("/api/agents/" + agentId + "/pause");
+    expect(response.status).toBe(404);
+    expect(mockHeartbeatService.cancelActiveForAgent).not.toHaveBeenCalled();
+    expect(mockLogActivity).not.toHaveBeenCalled();
   });
 
   it("replays deferred paused wakeups when an agent is resumed", async () => {
