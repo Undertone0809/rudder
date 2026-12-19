@@ -187,16 +187,9 @@ pub async fn claim_with_preflight(
         return Err(http(409, "Resolved Native Chat Agent changed"));
     }
     let runtime_type = config.identity.runtime_type.as_str();
-    if !matches!(
-        runtime_type,
-        "codex_local"
-            | "hermes_local"
-            | "pi_local"
-            | "claude_local"
-            | "cursor"
-            | "cursor_local"
-            | "opencode_local"
-    ) || (runtime_type == "hermes_local") != config.hermes.is_some()
+    let provider = super::runtime_provider(runtime_type)
+        .ok_or_else(|| http(409, "Resolved Native Chat runtime is unsupported"))?;
+    if (runtime_type == "hermes_local") != config.hermes.is_some()
         || (runtime_type == "pi_local") != config.pi.is_some()
         || (runtime_type == "claude_local") != config.claude.is_some()
         || matches!(runtime_type, "cursor" | "cursor_local") != config.cursor.is_some()
@@ -419,302 +412,50 @@ pub async fn claim_with_preflight(
         segment_id,
     )
     .await?;
-    let checkpoint_matches_binding = match (
-        runtime_type,
-        binding.state.as_str(),
-        binding.native_session_id.as_deref(),
-    ) {
-        ("codex_local", "pending", None) => {
-            checkpoint.provider() == NativeChatProvider::CodexLocal
-                && checkpoint.phase() == NativeChatProtocolPhase::NoThreadRequest
-                && checkpoint.thread_id().is_none()
-                && checkpoint.turn_id().is_none()
-                && phase.as_deref() == Some(checkpoint.phase().as_str())
+    let session = binding.native_session_id.as_deref();
+    let intent_matches = match (binding.state.as_str(), session) {
+        ("pending", None) => {
+            checkpoint.phase() == NativeChatProtocolPhase::NoThreadRequest
                 && session_reuse_scope == "none"
-                && session_id_before.is_none()
                 && session_intent
                     .get("kind")
                     .and_then(serde_json::Value::as_str)
                     == Some("fresh")
-                && session_intent
-                    .get("reuseScope")
-                    .and_then(serde_json::Value::as_str)
-                    == Some("none")
                 && session_intent.get("sessionId") == Some(&serde_json::Value::Null)
-                && session_intent.get("sourceRunId") == Some(&serde_json::Value::Null)
-                && session_intent.get("sessionParams") == Some(&serde_json::Value::Null)
-                && attempt_thread.is_none()
-                && attempt_turn.is_none()
         }
-        ("codex_local", "open", Some(thread_id)) => {
-            checkpoint.provider() == NativeChatProvider::CodexLocal
-                && checkpoint.phase() == NativeChatProtocolPhase::ThreadKnown
-                && checkpoint.thread_id() == Some(thread_id)
-                && checkpoint.turn_id().is_none()
-                && phase.as_deref() == Some(checkpoint.phase().as_str())
+        ("open", Some(id)) => {
+            checkpoint.phase() == NativeChatProtocolPhase::ThreadKnown
                 && session_reuse_scope == "explicit"
-                && session_id_before.is_none()
                 && session_intent
                     .get("kind")
                     .and_then(serde_json::Value::as_str)
                     == Some("resume")
                 && session_intent
-                    .get("reuseScope")
-                    .and_then(serde_json::Value::as_str)
-                    == Some("explicit")
-                && session_intent
                     .get("sessionId")
                     .and_then(serde_json::Value::as_str)
-                    == Some(thread_id)
-                && session_intent.get("sourceRunId") == Some(&serde_json::Value::Null)
-                && session_intent.get("sessionParams") == Some(&serde_json::Value::Null)
-                && attempt_thread.as_deref() == Some(thread_id)
-                && attempt_turn.is_none()
-        }
-        ("hermes_local", "pending", None) => {
-            checkpoint.provider() == NativeChatProvider::HermesLocal
-                && checkpoint.phase() == NativeChatProtocolPhase::NoThreadRequest
-                && checkpoint.hermes_session().is_none()
-                && checkpoint.hermes_prompt_request_id().is_none()
-                && phase.as_deref() == Some(checkpoint.phase().as_str())
-                && session_reuse_scope == "none"
-                && session_id_before.is_none()
-                && session_intent
-                    .get("kind")
-                    .and_then(serde_json::Value::as_str)
-                    == Some("fresh")
-                && session_intent
-                    .get("reuseScope")
-                    .and_then(serde_json::Value::as_str)
-                    == Some("none")
-                && session_intent.get("sessionId") == Some(&serde_json::Value::Null)
-                && session_intent.get("sourceRunId") == Some(&serde_json::Value::Null)
-                && session_intent.get("sessionParams") == Some(&serde_json::Value::Null)
-                && attempt_thread.is_none()
-                && attempt_turn.is_none()
-        }
-        ("hermes_local", "open", Some(session_id)) => {
-            let valid_session = HermesSessionSelector::from_persisted(session_id).is_ok();
-            valid_session
-                && checkpoint.provider() == NativeChatProvider::HermesLocal
-                && checkpoint.phase() == NativeChatProtocolPhase::ThreadKnown
-                && checkpoint
-                    .hermes_session()
-                    .map(HermesSessionSelector::as_str)
-                    == Some(session_id)
-                && checkpoint.hermes_prompt_request_id().is_none()
-                && phase.as_deref() == Some(checkpoint.phase().as_str())
-                && session_reuse_scope == "explicit"
-                && session_id_before.is_none()
-                && session_intent
-                    .get("kind")
-                    .and_then(serde_json::Value::as_str)
-                    == Some("resume")
-                && session_intent
-                    .get("reuseScope")
-                    .and_then(serde_json::Value::as_str)
-                    == Some("explicit")
-                && session_intent
-                    .get("sessionId")
-                    .and_then(serde_json::Value::as_str)
-                    == Some(session_id)
-                && session_intent.get("sourceRunId") == Some(&serde_json::Value::Null)
-                && session_intent.get("sessionParams") == Some(&serde_json::Value::Null)
-                && attempt_thread.is_none()
-                && attempt_turn.is_none()
-        }
-        ("pi_local", "pending", None) => {
-            checkpoint.provider() == NativeChatProvider::PiLocal
-                && checkpoint.phase() == NativeChatProtocolPhase::NoThreadRequest
-                && checkpoint.thread_id().is_none()
-                && checkpoint.turn_id().is_none()
-                && checkpoint.pi_session().is_none()
-                && checkpoint.pi_turn_entry_id().is_none()
-                && phase.as_deref() == Some(checkpoint.phase().as_str())
-                && session_reuse_scope == "none"
-                && session_id_before.is_none()
-                && session_intent
-                    .get("kind")
-                    .and_then(serde_json::Value::as_str)
-                    == Some("fresh")
-                && session_intent
-                    .get("reuseScope")
-                    .and_then(serde_json::Value::as_str)
-                    == Some("none")
-                && session_intent.get("sessionId") == Some(&serde_json::Value::Null)
-                && session_intent.get("sourceRunId") == Some(&serde_json::Value::Null)
-                && session_intent.get("sessionParams") == Some(&serde_json::Value::Null)
-                && attempt_thread.is_none()
-                && attempt_turn.is_none()
-        }
-        ("pi_local", "open", Some(session_id)) => {
-            let valid_session = checkpoint.pi_session().is_some_and(|selector| {
-                selector.session_id == session_id
-                    && selector.leaf_id.is_some()
-                    && selector.validate().is_ok()
-            });
-            valid_session
-                && checkpoint.provider() == NativeChatProvider::PiLocal
-                && checkpoint.phase() == NativeChatProtocolPhase::ThreadKnown
-                && checkpoint.thread_id().is_none()
-                && checkpoint.turn_id().is_none()
-                && checkpoint.pi_turn_entry_id().is_none()
-                && phase.as_deref() == Some(checkpoint.phase().as_str())
-                && session_reuse_scope == "explicit"
-                && session_id_before.is_none()
-                && session_intent
-                    .get("kind")
-                    .and_then(serde_json::Value::as_str)
-                    == Some("resume")
-                && session_intent
-                    .get("reuseScope")
-                    .and_then(serde_json::Value::as_str)
-                    == Some("explicit")
-                && session_intent
-                    .get("sessionId")
-                    .and_then(serde_json::Value::as_str)
-                    == Some(session_id)
-                && session_intent.get("sourceRunId") == Some(&serde_json::Value::Null)
-                && session_intent.get("sessionParams") == Some(&serde_json::Value::Null)
-                && attempt_thread.is_none()
-                && attempt_turn.is_none()
-        }
-        ("claude_local", "pending", None) => {
-            checkpoint.provider() == NativeChatProvider::ClaudeLocal
-                && checkpoint.phase() == NativeChatProtocolPhase::NoThreadRequest
-                && checkpoint.claude_session().is_none()
-                && checkpoint.claude_prompt_request_id().is_none()
-                && phase.as_deref() == Some(checkpoint.phase().as_str())
-                && session_reuse_scope == "none"
-                && session_id_before.is_none()
-                && session_intent
-                    .get("kind")
-                    .and_then(serde_json::Value::as_str)
-                    == Some("fresh")
-                && session_intent
-                    .get("reuseScope")
-                    .and_then(serde_json::Value::as_str)
-                    == Some("none")
-                && session_intent.get("sessionId") == Some(&serde_json::Value::Null)
-                && session_intent.get("sourceRunId") == Some(&serde_json::Value::Null)
-                && session_intent.get("sessionParams") == Some(&serde_json::Value::Null)
-                && attempt_thread.is_none()
-                && attempt_turn.is_none()
-        }
-        ("claude_local", "open", Some(session_id)) => {
-            ClaudeSessionSelector::from_persisted(session_id).is_ok()
-                && checkpoint.provider() == NativeChatProvider::ClaudeLocal
-                && checkpoint.phase() == NativeChatProtocolPhase::ThreadKnown
-                && checkpoint
-                    .claude_session()
-                    .map(ClaudeSessionSelector::as_str)
-                    == Some(session_id)
-                && checkpoint.claude_prompt_request_id().is_none()
-                && phase.as_deref() == Some(checkpoint.phase().as_str())
-                && session_reuse_scope == "explicit"
-                && session_id_before.is_none()
-                && session_intent
-                    .get("kind")
-                    .and_then(serde_json::Value::as_str)
-                    == Some("resume")
-                && session_intent
-                    .get("reuseScope")
-                    .and_then(serde_json::Value::as_str)
-                    == Some("explicit")
-                && session_intent
-                    .get("sessionId")
-                    .and_then(serde_json::Value::as_str)
-                    == Some(session_id)
-                && session_intent.get("sourceRunId") == Some(&serde_json::Value::Null)
-                && session_intent.get("sessionParams") == Some(&serde_json::Value::Null)
-                && attempt_thread.is_none()
-                && attempt_turn.is_none()
-        }
-        (runtime, "pending", None)
-            if matches!(runtime, "cursor" | "cursor_local" | "opencode_local") =>
-        {
-            let provider = match runtime {
-                "opencode_local" => NativeChatProvider::OpenCodeLocal,
-                _ => NativeChatProvider::CursorLocal,
-            };
-            checkpoint.provider() == provider
-                && checkpoint.phase() == NativeChatProtocolPhase::NoThreadRequest
-                && checkpoint.thread_id().is_none()
-                && checkpoint.turn_id().is_none()
-                && checkpoint.pi_session().is_none()
-                && checkpoint.hermes_session().is_none()
-                && checkpoint.claude_session().is_none()
-                && checkpoint.opencode_session().is_none()
-                && checkpoint.cursor_session().is_none()
-                && phase.as_deref() == Some(checkpoint.phase().as_str())
-                && session_reuse_scope == "none"
-                && session_id_before.is_none()
-                && session_intent
-                    .get("kind")
-                    .and_then(serde_json::Value::as_str)
-                    == Some("fresh")
-                && session_intent
-                    .get("reuseScope")
-                    .and_then(serde_json::Value::as_str)
-                    == Some("none")
-                && session_intent.get("sessionId") == Some(&serde_json::Value::Null)
-                && session_intent.get("sourceRunId") == Some(&serde_json::Value::Null)
-                && session_intent.get("sessionParams") == Some(&serde_json::Value::Null)
-                && attempt_thread.is_none()
-                && attempt_turn.is_none()
-        }
-        (runtime, "open", Some(session_id))
-            if matches!(runtime, "cursor" | "cursor_local" | "opencode_local") =>
-        {
-            let provider = match runtime {
-                "opencode_local" => NativeChatProvider::OpenCodeLocal,
-                _ => NativeChatProvider::CursorLocal,
-            };
-            let valid_session = match provider {
-                NativeChatProvider::OpenCodeLocal => {
-                    OpenCodeSessionSelector::from_persisted(session_id).is_ok()
-                        && checkpoint
-                            .opencode_session()
-                            .map(OpenCodeSessionSelector::as_str)
-                            == Some(session_id)
-                }
-                NativeChatProvider::CursorLocal => {
-                    CursorSessionSelector::from_persisted(session_id).is_ok()
-                        && checkpoint
-                            .cursor_session()
-                            .map(CursorSessionSelector::as_str)
-                            == Some(session_id)
-                }
-                _ => false,
-            };
-            valid_session
-                && checkpoint.provider() == provider
-                && checkpoint.phase() == NativeChatProtocolPhase::ThreadKnown
-                && checkpoint.thread_id().is_none()
-                && checkpoint.turn_id().is_none()
-                && phase.as_deref() == Some(checkpoint.phase().as_str())
-                && session_reuse_scope == "explicit"
-                && session_id_before.is_none()
-                && session_intent
-                    .get("kind")
-                    .and_then(serde_json::Value::as_str)
-                    == Some("resume")
-                && session_intent
-                    .get("reuseScope")
-                    .and_then(serde_json::Value::as_str)
-                    == Some("explicit")
-                && session_intent
-                    .get("sessionId")
-                    .and_then(serde_json::Value::as_str)
-                    == Some(session_id)
-                && session_intent.get("sourceRunId") == Some(&serde_json::Value::Null)
-                && session_intent.get("sessionParams") == Some(&serde_json::Value::Null)
-                && attempt_thread.is_none()
-                && attempt_turn.is_none()
+                    == Some(id)
         }
         _ => false,
     };
-    if checkpoint.revision() != 0 || !checkpoint_matches_binding {
+    if checkpoint.revision() != 0
+        || !intent_matches
+        || phase.as_deref() != Some(checkpoint.phase().as_str())
+        || session_id_before.is_some()
+        || session_intent
+            .get("reuseScope")
+            .and_then(serde_json::Value::as_str)
+            != Some(session_reuse_scope.as_str())
+        || session_intent.get("sourceRunId") != Some(&serde_json::Value::Null)
+        || session_intent.get("sessionParams") != Some(&serde_json::Value::Null)
+        || attempt_turn.is_some()
+        || attempt_thread.as_deref()
+            != if provider == NativeChatProvider::CodexLocal {
+                session
+            } else {
+                None
+            }
+        || !initial_session_matches(&checkpoint, provider, session)
+    {
         return Err(http(
             409,
             "Native Chat attempt no longer matches its binding and session intent",
@@ -909,15 +650,7 @@ pub async fn claim_with_preflight(
         "connectionEpoch": connection_epoch,
         "executionAuthority": "native_rust",
     });
-    let audit = ActivityActor {
-        actor_type: if actor.actor().kind == "agent" {
-            "agent"
-        } else {
-            "user"
-        },
-        actor_id: actor.actor().id.clone(),
-        run_id: Some(run_id.clone()),
-    };
+    let audit = ActivityActor::chat_run(actor.actor(), run_id.clone());
     write_activity_options(
         &mut tx,
         ActivityWrite {
@@ -927,11 +660,7 @@ pub async fn claim_with_preflight(
             entity_type: "chat_generation",
             entity_id: &generation_id,
             details: Some(&identity_details),
-            options: ActivityOptions {
-                agent_id: Some(&agent_id),
-                bind_run: true,
-                ..ActivityOptions::default()
-            },
+            options: ActivityOptions::chat_execution(&agent_id),
         },
     )
     .await?;
@@ -997,6 +726,55 @@ pub async fn claim_with_preflight(
         execution_principal,
         connection_launch_permit,
     })
+}
+
+// Only Codex stores a Thread on the attempt. Other providers keep opaque
+// selectors whose first-claim checks are stricter than a session ID comparison.
+fn initial_session_matches(
+    checkpoint: &NativeChatProtocolCheckpoint,
+    provider: NativeChatProvider,
+    session: Option<&str>,
+) -> bool {
+    use NativeChatProvider::*;
+    if checkpoint.provider() != provider || super::session_id(checkpoint, provider) != session {
+        return false;
+    }
+    match provider {
+        CodexLocal => checkpoint.turn_id().is_none(),
+        HermesLocal => {
+            checkpoint.hermes_prompt_request_id().is_none()
+                && session.is_none_or(|id| HermesSessionSelector::from_persisted(id).is_ok())
+        }
+        ClaudeLocal => {
+            checkpoint.claude_prompt_request_id().is_none()
+                && session.is_none_or(|id| ClaudeSessionSelector::from_persisted(id).is_ok())
+        }
+        PiLocal => {
+            checkpoint.thread_id().is_none()
+                && checkpoint.turn_id().is_none()
+                && checkpoint.pi_turn_entry_id().is_none()
+                && checkpoint
+                    .pi_session()
+                    .is_none_or(|s| s.leaf_id.is_some() && s.validate().is_ok())
+        }
+        CursorLocal | OpenCodeLocal => {
+            checkpoint.thread_id().is_none()
+                && checkpoint.turn_id().is_none()
+                && match session {
+                    None => {
+                        checkpoint.pi_session().is_none()
+                            && checkpoint.hermes_session().is_none()
+                            && checkpoint.claude_session().is_none()
+                            && checkpoint.opencode_session().is_none()
+                            && checkpoint.cursor_session().is_none()
+                    }
+                    Some(id) if provider == CursorLocal => {
+                        CursorSessionSelector::from_persisted(id).is_ok()
+                    }
+                    Some(id) => OpenCodeSessionSelector::from_persisted(id).is_ok(),
+                }
+        }
+    }
 }
 
 fn new_connection_claim_id() -> Result<String> {

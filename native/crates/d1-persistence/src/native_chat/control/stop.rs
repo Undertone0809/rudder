@@ -730,15 +730,7 @@ pub async fn request_stop(
         ).bind(org).bind(&request.conversation_id).bind(&request.generation_id).bind(receipt.applied_control_version)
             .bind(cutoff).bind(hash).execute(&mut *tx).await?;
     }
-    let audit = ActivityActor {
-        actor_type: if actor.actor().kind == "agent" {
-            "agent"
-        } else {
-            "user"
-        },
-        actor_id: actor.actor().id.clone(),
-        run_id: Some(hint.run_id),
-    };
+    let audit = ActivityActor::chat_run(actor.actor(), hint.run_id);
     write_activity(
         &mut tx,
         org,
