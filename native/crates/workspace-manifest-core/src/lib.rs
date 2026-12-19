@@ -139,10 +139,8 @@ impl ManifestError {
         source: impl std::error::Error + Send + Sync + 'static,
     ) -> Self {
         Self {
-            code,
-            accepted: false,
-            fallback_allowed: true,
             source: Some(Box::new(source)),
+            ..Self::safe(code)
         }
     }
 
@@ -160,10 +158,8 @@ impl ManifestError {
         source: impl std::error::Error + Send + Sync + 'static,
     ) -> Self {
         Self {
-            code,
-            accepted: false,
-            fallback_allowed: false,
             source: Some(Box::new(source)),
+            ..Self::fail_closed(code)
         }
     }
 
@@ -220,6 +216,19 @@ impl std::error::Error for ManifestError {
     }
 }
 
+impl ManifestLimits {
+    fn add_entry(self, path_bytes: u64, path: &str, count: usize) -> Result<u64, ManifestError> {
+        let total = path_bytes
+            .checked_add(path.len() as u64)
+            .filter(|total| *total <= self.max_path_bytes)
+            .ok_or_else(|| ManifestError::safe("manifest_path_limit"))?;
+        if count as u64 >= self.max_entries {
+            return Err(ManifestError::safe("manifest_entry_limit"));
+        }
+        Ok(total)
+    }
+}
+
 fn validate_limits(limits: ManifestLimits) -> Result<(), ManifestError> {
     if limits.max_entries == 0 || limits.max_path_bytes == 0 {
         return Err(ManifestError::safe("invalid_limit"));
@@ -261,13 +270,7 @@ struct FileSnapshot {
     len: u64,
     modified_millis: u64,
     #[cfg(unix)]
-    dev: u64,
-    #[cfg(unix)]
-    ino: u64,
-    #[cfg(unix)]
-    ctime: i64,
-    #[cfg(unix)]
-    ctime_nsec: i64,
+    identity: UnixFileIdentity,
     #[cfg(windows)]
     identity: WindowsFileIdentity,
 }
@@ -321,38 +324,14 @@ fn file_snapshot(file: &File) -> Result<FileSnapshot, ManifestError> {
         len: metadata.len(),
         modified_millis: modified_millis(&metadata),
         #[cfg(unix)]
-        dev: metadata.dev(),
-        #[cfg(unix)]
-        ino: metadata.ino(),
-        #[cfg(unix)]
-        ctime: metadata.ctime(),
-        #[cfg(unix)]
-        ctime_nsec: metadata.ctime_nsec(),
+        identity: unix_file_identity(&metadata),
         #[cfg(windows)]
         identity: windows_file_identity(file)?,
     })
 }
 
 fn same_file_snapshot(left: &FileSnapshot, right: &FileSnapshot) -> bool {
-    if left.is_file != right.is_file
-        || left.len != right.len
-        || left.modified_millis != right.modified_millis
-    {
-        return false;
-    }
-    #[cfg(unix)]
-    if left.dev != right.dev
-        || left.ino != right.ino
-        || left.ctime != right.ctime
-        || left.ctime_nsec != right.ctime_nsec
-    {
-        return false;
-    }
-    #[cfg(windows)]
-    if left.identity != right.identity {
-        return false;
-    }
-    true
+    left == right
 }
 
 #[cfg(windows)]
@@ -497,18 +476,11 @@ struct RootIdentity {
     is_directory: bool,
     is_symlink: bool,
     #[cfg(unix)]
-    dev: u64,
-    #[cfg(unix)]
-    ino: u64,
-    #[cfg(unix)]
-    ctime: i64,
-    #[cfg(unix)]
-    ctime_nsec: i64,
+    identity: UnixFileIdentity,
     #[cfg(windows)]
     identity: WindowsFileIdentity,
 }
 
-#[cfg(unix)]
 fn root_identity_from_handle(handle: &File) -> Result<RootIdentity, ManifestError> {
     let metadata = handle
         .metadata()
@@ -516,124 +488,145 @@ fn root_identity_from_handle(handle: &File) -> Result<RootIdentity, ManifestErro
     Ok(RootIdentity {
         is_directory: metadata.is_dir(),
         is_symlink: metadata.file_type().is_symlink(),
-        dev: metadata.dev(),
-        ino: metadata.ino(),
-        ctime: metadata.ctime(),
-        ctime_nsec: metadata.ctime_nsec(),
-    })
-}
-
-#[cfg(windows)]
-fn root_identity_from_handle(handle: &File) -> Result<RootIdentity, ManifestError> {
-    let metadata = handle
-        .metadata()
-        .map_err(ManifestError::file_identity_unavailable)?;
-    Ok(RootIdentity {
-        is_directory: metadata.is_dir(),
-        is_symlink: metadata.file_type().is_symlink(),
+        #[cfg(unix)]
+        identity: unix_file_identity(&metadata),
+        #[cfg(windows)]
         identity: windows_file_identity(handle)?,
     })
 }
 
+#[cfg(unix)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct RootPathIdentity {
-    #[cfg(unix)]
+struct UnixFileIdentity {
     dev: u64,
-    #[cfg(unix)]
     ino: u64,
-    #[cfg(unix)]
     ctime: i64,
-    #[cfg(unix)]
     ctime_nsec: i64,
-    #[cfg(windows)]
-    is_directory: bool,
-    #[cfg(windows)]
-    is_symlink: bool,
 }
 
 #[cfg(unix)]
-fn root_path_identity(metadata: &fs::Metadata) -> Result<RootPathIdentity, ManifestError> {
-    Ok(RootPathIdentity {
+fn unix_file_identity(metadata: &fs::Metadata) -> UnixFileIdentity {
+    UnixFileIdentity {
         dev: metadata.dev(),
         ino: metadata.ino(),
         ctime: metadata.ctime(),
         ctime_nsec: metadata.ctime_nsec(),
-    })
+    }
 }
 
-#[cfg(windows)]
-fn root_path_identity(metadata: &fs::Metadata) -> Result<RootPathIdentity, ManifestError> {
-    Ok(RootPathIdentity {
-        is_directory: metadata.is_dir(),
-        is_symlink: metadata.file_type().is_symlink(),
-    })
-}
-
-fn ensure_root_identity(
-    root: &Path,
-    expected_path: &RootPathIdentity,
-    _expected_handle: &RootIdentity,
-) -> Result<(), ManifestError> {
-    #[cfg(unix)]
-    {
-        let metadata = fs::symlink_metadata(root)
-            .map_err(|_| ManifestError::fail_closed("workspace_file_changed"))?;
-        if metadata.file_type().is_symlink() || !metadata.is_dir() {
-            return Err(ManifestError::fail_closed("workspace_file_changed"));
-        }
-        let actual = root_path_identity(&metadata)
-            .map_err(|_| ManifestError::fail_closed("workspace_file_changed"))?;
-        if actual != *expected_path {
-            return Err(ManifestError::fail_closed("workspace_file_changed"));
-        }
-        Ok(())
-    }
-
-    #[cfg(windows)]
-    {
-        let _ = expected_path;
-        let metadata = fs::symlink_metadata(root)
-            .map_err(|_| ManifestError::fail_closed("workspace_file_changed"))?;
-        if metadata.file_type().is_symlink() || !metadata.is_dir() {
-            return Err(ManifestError::fail_closed("workspace_file_changed"));
-        }
-        let handle = open_root_directory(root)
-            .map_err(|_| ManifestError::fail_closed("workspace_file_changed"))?;
-        let actual = root_identity_from_handle(&handle)
-            .map_err(|_| ManifestError::fail_closed("workspace_file_changed"))?;
-        if actual != *_expected_handle {
-            return Err(ManifestError::fail_closed("workspace_file_changed"));
-        }
-        Ok(())
-    }
+fn file_changed() -> ManifestError {
+    ManifestError::fail_closed("workspace_file_changed")
 }
 
 fn ensure_root_handle_identity(
     root_handle: &File,
     expected: &RootIdentity,
 ) -> Result<(), ManifestError> {
-    let metadata = root_handle
-        .metadata()
-        .map_err(|_| ManifestError::fail_closed("workspace_file_changed"))?;
+    let metadata = root_handle.metadata().map_err(|_| file_changed())?;
     if metadata.file_type().is_symlink() || !metadata.is_dir() {
-        return Err(ManifestError::fail_closed("workspace_file_changed"));
+        return Err(file_changed());
     }
-    let actual = root_identity_from_handle(root_handle)
-        .map_err(|_| ManifestError::fail_closed("workspace_file_changed"))?;
+    let actual = root_identity_from_handle(root_handle).map_err(|_| file_changed())?;
     if actual != *expected {
-        return Err(ManifestError::fail_closed("workspace_file_changed"));
+        return Err(file_changed());
     }
     Ok(())
 }
 
-fn ensure_root_state(
-    root: &Path,
-    root_handle: &File,
-    expected_path: &RootPathIdentity,
-    expected_handle: &RootIdentity,
-) -> Result<(), ManifestError> {
-    ensure_root_identity(root, expected_path, expected_handle)?;
-    ensure_root_handle_identity(root_handle, expected_handle)
+struct ReadRoot<'a> {
+    path: &'a Path,
+    handle: File,
+    canonical: PathBuf,
+    #[cfg(unix)]
+    path_identity: UnixFileIdentity,
+    identity: RootIdentity,
+}
+
+impl<'a> ReadRoot<'a> {
+    fn open(path: &'a Path) -> Result<Self, ManifestError> {
+        let _metadata = workspace_directory(path)?;
+        #[cfg(unix)]
+        let path_identity = unix_file_identity(&_metadata);
+        let handle = open_root_directory(path).map_err(|error| {
+            if error.kind() == io::ErrorKind::TooManyLinks {
+                file_changed()
+            } else {
+                ManifestError::safe_source("workspace_root_unavailable", error)
+            }
+        })?;
+        let identity = root_identity_from_handle(&handle)?;
+        ensure_root_handle_identity(&handle, &identity)?;
+        let canonical = canonical_workspace_root(path)?;
+        let root = Self {
+            path,
+            handle,
+            canonical,
+            #[cfg(unix)]
+            path_identity,
+            identity,
+        };
+        root.verify()?;
+        Ok(root)
+    }
+
+    fn verify(&self) -> Result<(), ManifestError> {
+        let metadata = fs::symlink_metadata(self.path).map_err(|_| file_changed())?;
+        if metadata.file_type().is_symlink() || !metadata.is_dir() {
+            return Err(file_changed());
+        }
+        #[cfg(unix)]
+        if unix_file_identity(&metadata) != self.path_identity {
+            return Err(file_changed());
+        }
+        #[cfg(windows)]
+        {
+            let handle = open_root_directory(self.path).map_err(|_| file_changed())?;
+            if root_identity_from_handle(&handle).map_err(|_| file_changed())? != self.identity {
+                return Err(file_changed());
+            }
+        }
+        ensure_root_handle_identity(&self.handle, &self.identity)
+    }
+
+    fn checked_snapshot(&self, file: &File) -> Result<FileSnapshot, ManifestError> {
+        self.verify()?;
+        ensure_opened_file_within_root(file, &self.handle, &self.canonical)?;
+        file_snapshot(file)
+    }
+
+    // The caller keeps each independent handle alive through the final check.
+    fn reopen(&self, requested: &Path) -> Result<(File, FileSnapshot), ManifestError> {
+        let path = fs::canonicalize(requested).map_err(|error| {
+            if error.kind() == io::ErrorKind::NotFound {
+                file_changed()
+            } else {
+                ManifestError::safe_source("workspace_file_read_failed", error)
+            }
+        })?;
+        if !path.starts_with(&self.canonical) {
+            return Err(ManifestError::fail_closed("workspace_path_escape"));
+        }
+        let file = open_target_file(&self.handle, &self.canonical, &path).map_err(|error| {
+            if error.kind() == io::ErrorKind::NotFound {
+                file_changed()
+            } else {
+                target_open_error(error)
+            }
+        })?;
+        let snapshot = self.checked_snapshot(&file)?;
+        Ok((file, snapshot))
+    }
+}
+
+fn target_open_error(error: io::Error) -> ManifestError {
+    if matches!(
+        error.kind(),
+        io::ErrorKind::InvalidInput | io::ErrorKind::TooManyLinks
+    ) {
+        ManifestError::fail_closed("workspace_path_escape")
+    } else {
+        ManifestError::safe_source("workspace_file_read_failed", error)
+    }
 }
 
 #[cfg(windows)]
@@ -671,6 +664,20 @@ fn ensure_opened_file_within_root(
     Ok(())
 }
 
+fn workspace_directory(root: &Path) -> Result<fs::Metadata, ManifestError> {
+    let root_metadata = fs::symlink_metadata(root)
+        .map_err(|error| ManifestError::safe_source("workspace_root_unavailable", error))?;
+    if root_metadata.file_type().is_symlink() || !root_metadata.is_dir() {
+        return Err(ManifestError::fail_closed("workspace_not_directory"));
+    }
+    Ok(root_metadata)
+}
+
+fn canonical_workspace_root(root: &Path) -> Result<PathBuf, ManifestError> {
+    fs::canonicalize(root)
+        .map_err(|error| ManifestError::safe_source("workspace_root_unavailable", error))
+}
+
 pub fn list_directory(
     root: &Path,
     requested_path: &Path,
@@ -685,13 +692,8 @@ pub fn list_directory(
         return Err(ManifestError::safe("unsafe_workspace_path"));
     }
 
-    let root_metadata = fs::symlink_metadata(root)
-        .map_err(|error| ManifestError::safe_source("workspace_root_unavailable", error))?;
-    if root_metadata.file_type().is_symlink() || !root_metadata.is_dir() {
-        return Err(ManifestError::fail_closed("workspace_not_directory"));
-    }
-    let canonical_root = fs::canonicalize(root)
-        .map_err(|error| ManifestError::safe_source("workspace_root_unavailable", error))?;
+    workspace_directory(root)?;
+    let canonical_root = canonical_workspace_root(root)?;
     let requested_target = root.join(requested_path);
     let canonical_target = fs::canonicalize(&requested_target).map_err(|error| {
         if error.kind() == io::ErrorKind::NotFound {
@@ -730,15 +732,7 @@ pub fn list_directory(
         } else {
             format!("{directory_path}/{name}")
         };
-        path_bytes = path_bytes
-            .checked_add(entry_path.len() as u64)
-            .ok_or_else(|| ManifestError::safe("manifest_path_limit"))?;
-        if path_bytes > limits.max_path_bytes {
-            return Err(ManifestError::safe("manifest_path_limit"));
-        }
-        if entries.len() as u64 >= limits.max_entries {
-            return Err(ManifestError::safe("manifest_entry_limit"));
-        }
+        path_bytes = limits.add_entry(path_bytes, &entry_path, entries.len())?;
         let metadata = fs::symlink_metadata(child.path())
             .map_err(|error| ManifestError::safe_source("workspace_metadata_failed", error))?;
         entries.push(DirectoryListEntry {
@@ -783,29 +777,7 @@ pub fn read_file(
         return Err(ManifestError::fail_closed("manifest_path_limit"));
     }
 
-    let root_metadata = fs::symlink_metadata(root)
-        .map_err(|error| ManifestError::safe_source("workspace_root_unavailable", error))?;
-    if root_metadata.file_type().is_symlink() || !root_metadata.is_dir() {
-        return Err(ManifestError::fail_closed("workspace_not_directory"));
-    }
-    let expected_root_path_identity = root_path_identity(&root_metadata)?;
-    let root_handle = open_root_directory(root).map_err(|error| {
-        if error.kind() == io::ErrorKind::TooManyLinks {
-            ManifestError::fail_closed("workspace_file_changed")
-        } else {
-            ManifestError::safe_source("workspace_root_unavailable", error)
-        }
-    })?;
-    let expected_root_identity = root_identity_from_handle(&root_handle)?;
-    ensure_root_handle_identity(&root_handle, &expected_root_identity)?;
-    let canonical_root = fs::canonicalize(root)
-        .map_err(|error| ManifestError::safe_source("workspace_root_unavailable", error))?;
-    ensure_root_state(
-        root,
-        &root_handle,
-        &expected_root_path_identity,
-        &expected_root_identity,
-    )?;
+    let workspace = ReadRoot::open(root)?;
     let requested_target = root.join(requested_path);
     let canonical_target = fs::canonicalize(&requested_target).map_err(|error| {
         if error.kind() == io::ErrorKind::NotFound {
@@ -814,7 +786,7 @@ pub fn read_file(
             ManifestError::safe_source("workspace_file_read_failed", error)
         }
     })?;
-    if !canonical_target.starts_with(&canonical_root) {
+    if !canonical_target.starts_with(&workspace.canonical) {
         return Err(ManifestError::fail_closed("workspace_path_escape"));
     }
 
@@ -832,75 +804,24 @@ pub fn read_file(
         return Err(ManifestError::fail_closed("workspace_file_size_limit"));
     }
 
-    ensure_root_state(
-        root,
-        &root_handle,
-        &expected_root_path_identity,
-        &expected_root_identity,
-    )?;
+    workspace.verify()?;
 
     // Read the canonical target so a final symlink cannot redirect the open.
     // Re-resolve the requested path before and after reading to reject changes
     // in symlink or parent-directory ownership while the handle is active.
-    let file = open_target_file(&root_handle, &canonical_root, &canonical_target);
-    let file = file.map_err(|error| {
-        if matches!(
-            error.kind(),
-            io::ErrorKind::InvalidInput | io::ErrorKind::TooManyLinks
-        ) {
-            ManifestError::fail_closed("workspace_path_escape")
-        } else {
-            ManifestError::safe_source("workspace_file_read_failed", error)
-        }
-    })?;
-    ensure_root_state(
-        root,
-        &root_handle,
-        &expected_root_path_identity,
-        &expected_root_identity,
-    )?;
-    ensure_opened_file_within_root(&file, &root_handle, &canonical_root)?;
-    let opened_snapshot = file_snapshot(&file)?;
+    let file = open_target_file(&workspace.handle, &workspace.canonical, &canonical_target)
+        .map_err(target_open_error)?;
+    let opened_snapshot = workspace.checked_snapshot(&file)?;
     if !opened_snapshot.is_file
         || metadata.len() != opened_snapshot.len
         || modified_millis(&metadata) != opened_snapshot.modified_millis
     {
-        return Err(ManifestError::fail_closed("workspace_file_changed"));
+        return Err(file_changed());
     }
 
-    let stable_target = fs::canonicalize(&requested_target).map_err(|error| {
-        if error.kind() == io::ErrorKind::NotFound {
-            ManifestError::fail_closed("workspace_file_changed")
-        } else {
-            ManifestError::safe_source("workspace_file_read_failed", error)
-        }
-    })?;
-    if !stable_target.starts_with(&canonical_root) {
-        return Err(ManifestError::fail_closed("workspace_path_escape"));
-    }
-    let stable_file =
-        open_target_file(&root_handle, &canonical_root, &stable_target).map_err(|error| {
-            if error.kind() == io::ErrorKind::NotFound {
-                ManifestError::fail_closed("workspace_file_changed")
-            } else if matches!(
-                error.kind(),
-                io::ErrorKind::InvalidInput | io::ErrorKind::TooManyLinks
-            ) {
-                ManifestError::fail_closed("workspace_path_escape")
-            } else {
-                ManifestError::safe_source("workspace_file_read_failed", error)
-            }
-        })?;
-    ensure_root_state(
-        root,
-        &root_handle,
-        &expected_root_path_identity,
-        &expected_root_identity,
-    )?;
-    ensure_opened_file_within_root(&stable_file, &root_handle, &canonical_root)?;
-    let stable_snapshot = file_snapshot(&stable_file)?;
+    let (_stable_file, stable_snapshot) = workspace.reopen(&requested_target)?;
     if !same_file_snapshot(&stable_snapshot, &opened_snapshot) {
-        return Err(ManifestError::fail_closed("workspace_file_changed"));
+        return Err(file_changed());
     }
 
     #[cfg(test)]
@@ -915,56 +836,16 @@ pub fn read_file(
         return Err(ManifestError::fail_closed("workspace_file_size_limit"));
     }
 
-    ensure_root_state(
-        root,
-        &root_handle,
-        &expected_root_path_identity,
-        &expected_root_identity,
-    )?;
+    workspace.verify()?;
     let stable_snapshot = file_snapshot(&file)?;
-    let final_target = fs::canonicalize(&requested_target).map_err(|error| {
-        if error.kind() == io::ErrorKind::NotFound {
-            ManifestError::fail_closed("workspace_file_changed")
-        } else {
-            ManifestError::safe_source("workspace_file_read_failed", error)
-        }
-    })?;
-    if !final_target.starts_with(&canonical_root) {
-        return Err(ManifestError::fail_closed("workspace_path_escape"));
-    }
-    let final_file =
-        open_target_file(&root_handle, &canonical_root, &final_target).map_err(|error| {
-            if error.kind() == io::ErrorKind::NotFound {
-                ManifestError::fail_closed("workspace_file_changed")
-            } else if matches!(
-                error.kind(),
-                io::ErrorKind::InvalidInput | io::ErrorKind::TooManyLinks
-            ) {
-                ManifestError::fail_closed("workspace_path_escape")
-            } else {
-                ManifestError::safe_source("workspace_file_read_failed", error)
-            }
-        })?;
-    ensure_root_state(
-        root,
-        &root_handle,
-        &expected_root_path_identity,
-        &expected_root_identity,
-    )?;
-    ensure_opened_file_within_root(&final_file, &root_handle, &canonical_root)?;
-    let final_snapshot = file_snapshot(&final_file)?;
+    let (_final_file, final_snapshot) = workspace.reopen(&requested_target)?;
     if !stable_snapshot.is_file
         || !same_file_snapshot(&stable_snapshot, &opened_snapshot)
         || !same_file_snapshot(&final_snapshot, &opened_snapshot)
     {
-        return Err(ManifestError::fail_closed("workspace_file_changed"));
+        return Err(file_changed());
     }
-    ensure_root_state(
-        root,
-        &root_handle,
-        &expected_root_path_identity,
-        &expected_root_identity,
-    )?;
+    workspace.verify()?;
 
     let content = String::from_utf8(bytes)
         .map_err(|_| ManifestError::fail_closed("non_utf8_workspace_file"))?;
@@ -1105,15 +986,7 @@ fn collect_entries(
                 .strip_prefix(root)
                 .map_err(|_| ManifestError::safe("workspace_path_escape"))?;
             let portable = portable_path(relative)?;
-            path_bytes = path_bytes
-                .checked_add(portable.len() as u64)
-                .ok_or_else(|| ManifestError::safe("manifest_path_limit"))?;
-            if path_bytes > limits.max_path_bytes {
-                return Err(ManifestError::safe("manifest_path_limit"));
-            }
-            if entries.len() as u64 >= limits.max_entries {
-                return Err(ManifestError::safe("manifest_entry_limit"));
-            }
+            path_bytes = limits.add_entry(path_bytes, &portable, entries.len())?;
             let kind = if metadata.file_type().is_symlink() {
                 EntryKind::Symlink
             } else if metadata.is_dir() {
