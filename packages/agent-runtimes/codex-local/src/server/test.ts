@@ -4,6 +4,7 @@ import type {
 } from "@rudderhq/agent-runtime-utils";
 import {
   asBoolean,
+  classifyLocalHelloProbe,
   commandLooksLike,
   configuredRuntimeArgs,
   ensurePathInEnv,
@@ -11,7 +12,6 @@ import {
   runChildProcess,
   runtimeEnvStrings,
   startRuntimeProbe,
-  summarizeProbeDetail,
 } from "@rudderhq/agent-runtime-utils/server-utils";
 import path from "node:path";
 import { resolveCodexLocalModel, resolveCodexLocalReasoningEffort } from "../defaults.js";
@@ -102,49 +102,23 @@ export async function testEnvironment(
         },
       );
       const parsed = parseCodexJsonl(probe.stdout);
-      const detail = summarizeProbeDetail(probe.stdout, probe.stderr, parsed.errorMessage);
-      const authEvidence = `${parsed.errorMessage ?? ""}\n${probe.stdout}\n${probe.stderr}`.trim();
-
-      if (probe.timedOut) {
-        checks.push({
-          code: "codex_hello_probe_timed_out",
-          level: "warn",
-          message: "Codex hello probe timed out.",
-          hint: "Retry the probe. If this persists, verify Codex can run `Respond with hello` from this directory manually.",
-        });
-      } else if ((probe.exitCode ?? 1) === 0) {
-        const summary = parsed.summary.trim();
-        const hasHello = /\bhello\b/i.test(summary);
-        checks.push({
-          code: hasHello ? "codex_hello_probe_passed" : "codex_hello_probe_unexpected_output",
-          level: hasHello ? "info" : "warn",
-          message: hasHello
-            ? "Codex hello probe succeeded."
-            : "Codex probe ran but did not return `hello` as expected.",
-          ...(summary ? { detail: summary.replace(/\s+/g, " ").trim().slice(0, 240) } : {}),
-          ...(hasHello
-            ? {}
-            : {
-                hint: "Try the probe manually (`codex exec --json -` then prompt: Respond with hello) to inspect full output.",
-              }),
-        });
-      } else if (CODEX_AUTH_REQUIRED_RE.test(authEvidence)) {
-        checks.push({
-          code: "codex_hello_probe_auth_required",
-          level: "warn",
-          message: "Codex CLI is installed, but authentication is not ready.",
-          ...(detail ? { detail } : {}),
-          hint: "Configure OPENAI_API_KEY in adapter env/shell or run `codex login`, then retry the probe.",
-        });
-      } else {
-        checks.push({
-          code: "codex_hello_probe_failed",
-          level: "error",
-          message: "Codex hello probe failed.",
-          ...(detail ? { detail } : {}),
-          hint: "Run `codex exec --json -` manually in this working directory and prompt `Respond with hello` to debug.",
-        });
-      }
+      checks.push(classifyLocalHelloProbe(probe, {
+        provider: "codex",
+        displayName: "Codex",
+        summary: parsed.summary,
+        parsedError: parsed.errorMessage,
+        timeoutHint: "Retry the probe. If this persists, verify Codex can run `Respond with hello` from this directory manually.",
+        unexpectedHint: "Try the probe manually (`codex exec --json -` then prompt: Respond with hello) to inspect full output.",
+        failureHint: "Run `codex exec --json -` manually in this working directory and prompt `Respond with hello` to debug.",
+        providerErrors: [
+          {
+            pattern: CODEX_AUTH_REQUIRED_RE,
+            code: "auth_required",
+            message: "Codex CLI is installed, but authentication is not ready.",
+            hint: "Configure OPENAI_API_KEY in adapter env/shell or run `codex login`, then retry the probe.",
+          },
+        ],
+      }));
     }
   }
 

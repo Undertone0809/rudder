@@ -4,13 +4,13 @@ import type {
 } from "@rudderhq/agent-runtime-utils";
 import {
   asString,
+  classifyLocalHelloProbe,
   configuredRuntimeArgs,
   ensurePathInEnv,
   parseObject,
   runChildProcess,
   runtimeEnvStrings,
   startRuntimeProbe,
-  summarizeProbeDetail,
 } from "@rudderhq/agent-runtime-utils/server-utils";
 import { discoverOpenCodeModels, validateOpenCodeModelConfig } from "./models.js";
 import { parseOpenCodeJsonl } from "./parse.js";
@@ -46,7 +46,7 @@ export async function testEnvironment(
   const configuredModel = asString(config.model, "").trim();
   let discoveredModels: Awaited<ReturnType<typeof discoverOpenCodeModels>> | null = null;
 
-  if (canRunProbe && configuredModel) {
+  if (canRunProbe) {
     try {
       const discovered = await discoverOpenCodeModels({ command, cwd, env: runtimeEnv });
       discoveredModels = discovered;
@@ -56,7 +56,7 @@ export async function testEnvironment(
           level: "info",
           message: `Discovered ${discovered.length} model(s) from OpenCode providers.`,
         });
-      } else {
+      } else if (configuredModel) {
         checks.push({
           code: "opencode_models_empty",
           level: "warn",
@@ -78,38 +78,12 @@ export async function testEnvironment(
         checks.push({
           code: "opencode_models_discovery_failed",
           level: "warn",
-          message: errMsg || "OpenCode model discovery failed.",
-          hint: "Rudder will still run the configured model probe. Run `opencode models` manually if the probe fails.",
-        });
-      }
-    }
-  } else if (canRunProbe && !configuredModel) {
-    try {
-      const discovered = await discoverOpenCodeModels({ command, cwd, env: runtimeEnv });
-      discoveredModels = discovered;
-      if (discovered.length > 0) {
-        checks.push({
-          code: "opencode_models_discovered",
-          level: "info",
-          message: `Discovered ${discovered.length} model(s) from OpenCode providers.`,
-        });
-      }
-    } catch (err) {
-      const errMsg = err instanceof Error ? err.message : String(err);
-      if (OPENCODE_MODEL_UNAVAILABLE_RE.test(errMsg)) {
-        checks.push({
-          code: "opencode_hello_probe_model_unavailable",
-          level: "warn",
-          message: "The configured model was not found by the provider.",
-          detail: errMsg,
-          hint: "Run `opencode models` and choose an available provider/model ID.",
-        });
-      } else {
-        checks.push({
-          code: "opencode_models_discovery_failed",
-          level: "warn",
-          message: errMsg || "OpenCode model discovery failed (best-effort, no model configured).",
-          hint: "Run `opencode models` manually to verify provider auth and config.",
+          message: errMsg || (configuredModel
+            ? "OpenCode model discovery failed."
+            : "OpenCode model discovery failed (best-effort, no model configured)."),
+          hint: configuredModel
+            ? "Rudder will still run the configured model probe. Run `opencode models` manually if the probe fails."
+            : "Run `opencode models` manually to verify provider auth and config.",
         });
       }
     }
@@ -176,57 +150,31 @@ export async function testEnvironment(
       );
 
       const parsed = parseOpenCodeJsonl(probe.stdout);
-      const detail = summarizeProbeDetail(probe.stdout, probe.stderr, parsed.errorMessage, "...");
-      const authEvidence = `${parsed.errorMessage ?? ""}\n${probe.stdout}\n${probe.stderr}`.trim();
-
-      if (probe.timedOut) {
-        checks.push({
-          code: "opencode_hello_probe_timed_out",
-          level: "warn",
-          message: "OpenCode hello probe timed out.",
-          hint: "Retry the probe. If this persists, run OpenCode manually in this working directory.",
-        });
-      } else if ((probe.exitCode ?? 1) === 0 && !parsed.errorMessage) {
-        const summary = parsed.summary.trim();
-        const hasHello = /\bhello\b/i.test(summary);
-        checks.push({
-          code: hasHello ? "opencode_hello_probe_passed" : "opencode_hello_probe_unexpected_output",
-          level: hasHello ? "info" : "warn",
-          message: hasHello
-            ? "OpenCode hello probe succeeded."
-            : "OpenCode probe ran but did not return `hello` as expected.",
-          ...(summary ? { detail: summary.replace(/\s+/g, " ").trim().slice(0, 240) } : {}),
-          ...(hasHello
-            ? {}
-            : {
-                hint: "Run `opencode run --format json` manually and prompt `Respond with hello` to inspect output.",
-              }),
-        });
-      } else if (OPENCODE_MODEL_UNAVAILABLE_RE.test(authEvidence)) {
-        checks.push({
-          code: "opencode_hello_probe_model_unavailable",
-          level: "warn",
-          message: "The configured model was not found by the provider.",
-          ...(detail ? { detail } : {}),
-          hint: "Run `opencode models` and choose an available provider/model ID.",
-        });
-      } else if (OPENCODE_AUTH_REQUIRED_RE.test(authEvidence)) {
-        checks.push({
-          code: "opencode_hello_probe_auth_required",
-          level: "warn",
-          message: "OpenCode is installed, but provider authentication is not ready.",
-          ...(detail ? { detail } : {}),
-          hint: "Run `opencode auth login` or set provider credentials, then retry the probe.",
-        });
-      } else {
-        checks.push({
-          code: "opencode_hello_probe_failed",
-          level: "error",
-          message: "OpenCode hello probe failed.",
-          ...(detail ? { detail } : {}),
-          hint: "Run `opencode run --format json` manually in this working directory to debug.",
-        });
-      }
+      checks.push(classifyLocalHelloProbe(probe, {
+        provider: "opencode",
+        displayName: "OpenCode",
+        summary: parsed.summary,
+        parsedError: parsed.errorMessage,
+        validResult: !parsed.errorMessage,
+        ellipsis: "...",
+        timeoutHint: "Retry the probe. If this persists, run OpenCode manually in this working directory.",
+        unexpectedHint: "Run `opencode run --format json` manually and prompt `Respond with hello` to inspect output.",
+        failureHint: "Run `opencode run --format json` manually in this working directory to debug.",
+        providerErrors: [
+          {
+            pattern: OPENCODE_MODEL_UNAVAILABLE_RE,
+            code: "model_unavailable",
+            message: "The configured model was not found by the provider.",
+            hint: "Run `opencode models` and choose an available provider/model ID.",
+          },
+          {
+            pattern: OPENCODE_AUTH_REQUIRED_RE,
+            code: "auth_required",
+            message: "OpenCode is installed, but provider authentication is not ready.",
+            hint: "Run `opencode auth login` or set provider credentials, then retry the probe.",
+          },
+        ],
+      }));
     } catch (err) {
       checks.push({
         code: "opencode_hello_probe_failed",

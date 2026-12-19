@@ -1,7 +1,8 @@
 import path from "node:path";
+import { preflightManagedExternalMcpBindings } from "./managed-external-mcp.js";
 import { preflightRudderBrowserMcpServer, preflightRudderMcpServer } from "./rudder-mcp-preflight.js";
 import { resolveRudderBrowserMcpCliCommand, resolveRudderMcpCliCommand } from "./rudder-mcp-server.js";
-import { pickRudderMcpManagedEnv, type RudderMcpCliCommand, type RudderMcpPreflightResult } from "./rudder-mcp.js";
+import { RUDDER_BROWSER_MCP_SERVER_NAME, RUDDER_MCP_SERVER_NAME, pickRudderMcpManagedEnv, type RudderMcpCliCommand, type RudderMcpManagedEnv, type RudderMcpPreflightResult } from "./rudder-mcp.js";
 import { ensureAbsoluteDirectory, ensureCommandResolvable } from "./server-utils.cli.js";
 import { asString, firstNonEmptyLine, parseObject } from "./server-utils.process.js";
 import type {
@@ -101,6 +102,55 @@ export function summarizeProbeDetail(
   return clean.length > 240 ? `${clean.slice(0, 239)}${ellipsis}` : clean;
 }
 
+/** The ordinary CLI hello checks share the same precedence: timeout, successful
+ * process, provider-specific failure, and generic failure. Claude's probe has
+ * different login/timeout precedence and uses its own classifier. */
+export function classifyLocalHelloProbe(
+  probe: { timedOut: boolean; exitCode: number | null; stdout: string; stderr: string },
+  options: {
+    provider: "codex" | "cursor" | "opencode" | "pi";
+    displayName: string;
+    summary: string;
+    parsedError?: string | null;
+    authEvidence?: string;
+    validResult?: boolean;
+    ellipsis?: "…" | "...";
+    timeoutHint: string;
+    unexpectedHint: string;
+    failureHint: string;
+    providerErrors: Array<{
+      pattern: RegExp;
+      code: string;
+      message: string;
+      hint: string;
+    }>;
+  },
+): AgentRuntimeEnvironmentCheck {
+  const { provider, displayName, timeoutHint, unexpectedHint, failureHint } = options;
+  const code = `${provider}_hello_probe_`;
+  if (probe.timedOut) {
+    return { code: code + "timed_out", level: "warn", message: `${displayName} hello probe timed out.`, hint: timeoutHint };
+  }
+  if ((probe.exitCode ?? 1) === 0 && options.validResult !== false) {
+    const summary = options.summary.trim();
+    const hasHello = /\bhello\b/i.test(summary);
+    return {
+      code: code + (hasHello ? "passed" : "unexpected_output"),
+      level: hasHello ? "info" : "warn",
+      message: hasHello ? `${displayName} hello probe succeeded.` : `${displayName} probe ran but did not return \`hello\` as expected.`,
+      ...(summary ? { detail: summary.replace(/\s+/g, " ").trim().slice(0, 240) } : {}),
+      ...(hasHello ? {} : { hint: unexpectedHint }),
+    };
+  }
+
+  const detail = summarizeProbeDetail(probe.stdout, probe.stderr, options.parsedError, options.ellipsis);
+  const evidence = `${options.authEvidence ?? options.parsedError ?? ""}\n${probe.stdout}\n${probe.stderr}`.trim();
+  const matched = options.providerErrors.find(({ pattern }) => pattern.test(evidence));
+  return matched
+    ? { code: code + matched.code, level: "warn", message: matched.message, ...(detail ? { detail } : {}), hint: matched.hint }
+    : { code: code + "failed", level: "error", message: `${displayName} hello probe failed.`, ...(detail ? { detail } : {}), hint: failureHint };
+}
+
 // Resolve each surface separately. OpenCode removes its desktop-only overrides
 // from runtimeEnv between the two handshakes.
 export async function prepareCoreMcp(moduleDir: string, env: NodeJS.ProcessEnv, runtimeEnv: NodeJS.ProcessEnv) {
@@ -146,4 +196,72 @@ export async function prepareBrowserMcp(
       }).catch(() => null)
     : null;
   return { browserMcpCommand, browserMcpPreflight };
+}
+
+type McpConfigs = Record<string, Record<string, unknown>>;
+type OnFailure = (serverName: string | null, error: Error) => void | Promise<void>;
+
+export function createLocalMcpConfigResolvers(moduleDir: string, provider: "claude" | "opencode") {
+  function renderLocal(command: RudderMcpCliCommand, env: Record<string, string>): Record<string, unknown> {
+    if (provider === "claude") {
+      return { type: "stdio", command: command.command, args: command.args, ...(Object.keys(env).length > 0 ? { env } : {}) };
+    }
+    return { type: "local", command: [command.command, ...command.args], enabled: true, ...(Object.keys(env).length > 0 ? { environment: env } : {}) };
+  }
+
+  async function resolveCore(
+    managedEnv: RudderMcpManagedEnv = {},
+    verifiedCommand?: RudderMcpCliCommand,
+  ): Promise<Record<string, unknown>> {
+    const command = verifiedCommand ?? await resolveRudderMcpCliCommand(moduleDir);
+    const env = { ...(command.env ?? {}), ...managedEnv };
+    delete env.RUDDER_BROWSER_ENABLED;
+    return renderLocal(command, env);
+  }
+
+  async function resolveExternal(
+    runtimeConfig: unknown,
+    env: NodeJS.ProcessEnv | Record<string, string | undefined>,
+    onFailure?: OnFailure,
+  ): Promise<McpConfigs> {
+    return Object.fromEntries(
+      (await preflightManagedExternalMcpBindings(runtimeConfig, env, { onFailure })).map((binding) => [
+        binding.serverName,
+        provider === "claude" ? {
+          type: "http",
+          url: binding.proxyUrl,
+          headers: { Authorization: `Bearer \${${binding.bearerTokenEnvVar}}` },
+          timeout: binding.toolTimeoutMs,
+        } : {
+          type: "remote",
+          url: binding.proxyUrl,
+          enabled: true,
+          oauth: false,
+          headers: { Authorization: `Bearer {env:${binding.bearerTokenEnvVar}}` },
+          timeout: binding.toolTimeoutMs,
+        },
+      ]),
+    );
+  }
+
+  async function resolveConfigs(
+    managedEnv: RudderMcpManagedEnv = {},
+    verifiedCommand?: RudderMcpCliCommand,
+    verifiedBrowserCommand?: RudderMcpCliCommand,
+    runtimeConfig: unknown = {},
+    options: { includeCore?: boolean; onFailure?: OnFailure } = {},
+  ): Promise<McpConfigs> {
+    const configs: McpConfigs = {};
+    if (options.includeCore !== false) {
+      configs[RUDDER_MCP_SERVER_NAME] = await resolveCore(managedEnv, verifiedCommand);
+    }
+    if (managedEnv.RUDDER_BROWSER_ENABLED === "true") {
+      const browser = verifiedBrowserCommand ?? await resolveRudderBrowserMcpCliCommand(moduleDir);
+      configs[RUDDER_BROWSER_MCP_SERVER_NAME] = renderLocal(browser, { ...(browser.env ?? {}), ...managedEnv });
+    }
+    Object.assign(configs, await resolveExternal(runtimeConfig, managedEnv, options.onFailure));
+    return configs;
+  }
+
+  return { resolveCore, resolveExternal, resolveConfigs };
 }

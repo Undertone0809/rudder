@@ -4,6 +4,7 @@ import type {
 } from "@rudderhq/agent-runtime-utils";
 import {
   asString,
+  classifyLocalHelloProbe,
   commandLooksLike,
   configuredRuntimeArgs,
   ensurePathInEnv,
@@ -11,7 +12,6 @@ import {
   runChildProcess,
   runtimeEnvStrings,
   startRuntimeProbe,
-  summarizeProbeDetail,
 } from "@rudderhq/agent-runtime-utils/server-utils";
 import { applyCursorModelEffort, DEFAULT_CURSOR_LOCAL_MODEL } from "../index.js";
 import { hasCursorTrustBypassArg } from "../shared/trust.js";
@@ -86,57 +86,29 @@ export async function testEnvironment(
         },
       );
       const parsed = parseCursorJsonl(probe.stdout);
-      const detail = summarizeProbeDetail(probe.stdout, probe.stderr, parsed.errorMessage);
-      const authEvidence = `${parsed.errorMessage ?? ""}\n${probe.stdout}\n${probe.stderr}`.trim();
-
-      if (probe.timedOut) {
-        checks.push({
-          code: "cursor_hello_probe_timed_out",
-          level: "warn",
-          message: "Cursor hello probe timed out.",
-          hint: "Retry the probe. If this persists, verify `cursor-agent -p --mode ask --output-format json \"Respond with hello.\"` manually.",
-        });
-      } else if ((probe.exitCode ?? 1) === 0) {
-        const summary = parsed.summary.trim();
-        const hasHello = /\bhello\b/i.test(summary);
-        checks.push({
-          code: hasHello ? "cursor_hello_probe_passed" : "cursor_hello_probe_unexpected_output",
-          level: hasHello ? "info" : "warn",
-          message: hasHello
-            ? "Cursor hello probe succeeded."
-            : "Cursor probe ran but did not return `hello` as expected.",
-          ...(summary ? { detail: summary.replace(/\s+/g, " ").trim().slice(0, 240) } : {}),
-          ...(hasHello
-            ? {}
-            : {
-                hint: "Try `cursor-agent -p --mode ask --output-format json \"Respond with hello.\"` manually to inspect full output.",
-              }),
-        });
-      } else if (CURSOR_AUTH_REQUIRED_RE.test(authEvidence)) {
-        checks.push({
-          code: "cursor_hello_probe_auth_required",
-          level: "warn",
-          message: "Cursor CLI is installed, but authentication is not ready.",
-          ...(detail ? { detail } : {}),
-          hint: "Run `cursor-agent login` or configure CURSOR_API_KEY in adapter env/shell, then retry the probe.",
-        });
-      } else if (CURSOR_QUOTA_EXHAUSTED_RE.test(authEvidence)) {
-        checks.push({
-          code: "cursor_hello_probe_quota_exhausted",
-          level: "warn",
-          message: "Cursor CLI authentication is configured, but the current account is over quota.",
-          ...(detail ? { detail } : {}),
-          hint: "Upgrade or wait for Cursor Agent quota to reset, then retry the probe.",
-        });
-      } else {
-        checks.push({
-          code: "cursor_hello_probe_failed",
-          level: "error",
-          message: "Cursor hello probe failed.",
-          ...(detail ? { detail } : {}),
-          hint: "Run `cursor-agent -p --mode ask --output-format json \"Respond with hello.\"` manually in this working directory to debug.",
-        });
-      }
+      checks.push(classifyLocalHelloProbe(probe, {
+        provider: "cursor",
+        displayName: "Cursor",
+        summary: parsed.summary,
+        parsedError: parsed.errorMessage,
+        timeoutHint: "Retry the probe. If this persists, verify `cursor-agent -p --mode ask --output-format json \"Respond with hello.\"` manually.",
+        unexpectedHint: "Try `cursor-agent -p --mode ask --output-format json \"Respond with hello.\"` manually to inspect full output.",
+        failureHint: "Run `cursor-agent -p --mode ask --output-format json \"Respond with hello.\"` manually in this working directory to debug.",
+        providerErrors: [
+          {
+            pattern: CURSOR_AUTH_REQUIRED_RE,
+            code: "auth_required",
+            message: "Cursor CLI is installed, but authentication is not ready.",
+            hint: "Run `cursor-agent login` or configure CURSOR_API_KEY in adapter env/shell, then retry the probe.",
+          },
+          {
+            pattern: CURSOR_QUOTA_EXHAUSTED_RE,
+            code: "quota_exhausted",
+            message: "Cursor CLI authentication is configured, but the current account is over quota.",
+            hint: "Upgrade or wait for Cursor Agent quota to reset, then retry the probe.",
+          },
+        ],
+      }));
     }
   }
 

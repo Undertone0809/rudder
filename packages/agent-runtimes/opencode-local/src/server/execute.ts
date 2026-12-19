@@ -3,10 +3,7 @@ import {
   classifyAgentRuntimeNetworkFailure,
   inferOpenAiCompatibleBiller,
   pickRudderMcpManagedEnv,
-  preflightManagedExternalMcpBindings,
-  RUDDER_BROWSER_MCP_SERVER_NAME,
   RUDDER_MCP_MANAGED_ENV_KEYS,
-  RUDDER_MCP_SERVER_NAME,
   rudderBrowserMcpRuntimeMetadata,
   rudderMcpRuntimeMetadata,
   type AgentRuntimeExecutionContext,
@@ -16,16 +13,13 @@ import {
 } from "@rudderhq/agent-runtime-utils";
 import { applyGitCredentialHelperPolicyEnv, applyGitIdentityPreparationEnv, ensureGitIdentityFileConfig } from "@rudderhq/agent-runtime-utils/git-identity";
 import {
-  resolveRudderBrowserMcpCliCommand,
-  resolveRudderMcpCliCommand,
-} from "@rudderhq/agent-runtime-utils/rudder-mcp-server";
-import {
   agentInstructionFrame,
   asBoolean,
   asNumber,
   asString,
   buildRudderEnv,
   configuredRuntimeArgs,
+  createLocalMcpConfigResolvers,
   ensureAbsoluteDirectory,
   ensureCommandResolvable,
   ensurePathInEnv,
@@ -203,22 +197,13 @@ async function readOpenCodeConfigFile(sourceHome: string): Promise<Record<string
   return sanitizeOpenCodeConfig({});
 }
 
+const mcpConfigResolvers = createLocalMcpConfigResolvers(__moduleDir, "opencode");
+
 export async function resolveRudderOpenCodeMcpConfig(
   managedEnv: RudderMcpManagedEnv = {},
   verifiedCommand?: RudderMcpCliCommand,
 ): Promise<Record<string, unknown>> {
-  const rudderMcp = verifiedCommand ?? await resolveRudderMcpCliCommand(__moduleDir);
-  const env = {
-    ...(rudderMcp.env ?? {}),
-    ...managedEnv,
-  };
-  delete env.RUDDER_BROWSER_ENABLED;
-  return {
-    type: "local",
-    command: [rudderMcp.command, ...rudderMcp.args],
-    enabled: true,
-    ...(Object.keys(env).length > 0 ? { environment: env } : {}),
-  };
+  return mcpConfigResolvers.resolveCore(managedEnv, verifiedCommand);
 }
 
 export async function resolveRudderOpenCodeMcpConfigs(
@@ -231,28 +216,7 @@ export async function resolveRudderOpenCodeMcpConfigs(
     onFailure?: (serverName: string | null, error: Error) => void | Promise<void>;
   } = {},
 ): Promise<Record<string, Record<string, unknown>>> {
-  const configs: Record<string, Record<string, unknown>> = {};
-  if (options.includeCore !== false) {
-    configs[RUDDER_MCP_SERVER_NAME] = await resolveRudderOpenCodeMcpConfig(
-      managedEnv,
-      verifiedCommand,
-    );
-  }
-  if (managedEnv.RUDDER_BROWSER_ENABLED === "true") {
-    const browserMcp = verifiedBrowserCommand ?? await resolveRudderBrowserMcpCliCommand(__moduleDir);
-    const env = { ...(browserMcp.env ?? {}), ...managedEnv };
-    configs[RUDDER_BROWSER_MCP_SERVER_NAME] = {
-      type: "local",
-      command: [browserMcp.command, ...browserMcp.args],
-      enabled: true,
-      ...(Object.keys(env).length > 0 ? { environment: env } : {}),
-    };
-  }
-  Object.assign(
-    configs,
-    await resolveManagedExternalOpenCodeMcpConfigs(runtimeConfig, managedEnv, options.onFailure),
-  );
-  return configs;
+  return mcpConfigResolvers.resolveConfigs(managedEnv, verifiedCommand, verifiedBrowserCommand, runtimeConfig, options);
 }
 
 export async function resolveManagedExternalOpenCodeMcpConfigs(
@@ -260,21 +224,7 @@ export async function resolveManagedExternalOpenCodeMcpConfigs(
   env: NodeJS.ProcessEnv | Record<string, string | undefined>,
   onFailure?: (serverName: string | null, error: Error) => void | Promise<void>,
 ): Promise<Record<string, Record<string, unknown>>> {
-  return Object.fromEntries(
-    (await preflightManagedExternalMcpBindings(runtimeConfig, env, { onFailure })).map((binding) => [
-      binding.serverName,
-      {
-        type: "remote",
-        url: binding.proxyUrl,
-        enabled: true,
-        oauth: false,
-        headers: {
-          Authorization: `Bearer {env:${binding.bearerTokenEnvVar}}`,
-        },
-        timeout: binding.toolTimeoutMs,
-      },
-    ]),
-  );
+  return mcpConfigResolvers.resolveExternal(runtimeConfig, env, onFailure);
 }
 
 async function ensureManagedOpenCodeConfig(input: {

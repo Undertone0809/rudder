@@ -2,11 +2,7 @@ import {
   applyRudderBrowserCapabilityEnv,
   classifyAgentRuntimeNetworkFailure,
   pickRudderMcpManagedEnv,
-  preflightManagedExternalMcpBindings,
-  resolveOrganizationStorageKey,
-  RUDDER_BROWSER_MCP_SERVER_NAME,
   RUDDER_MCP_MANAGED_ENV_KEYS,
-  RUDDER_MCP_SERVER_NAME,
   rudderBrowserMcpRuntimeMetadata,
   rudderMcpRuntimeMetadata,
   type AgentRuntimeExecutionContext,
@@ -16,10 +12,6 @@ import {
   type RudderMcpPreflightResult,
 } from "@rudderhq/agent-runtime-utils";
 import { applyGitCredentialHelperPolicyEnv, applyGitIdentityPreparationEnv, ensureGitIdentityFileConfig } from "@rudderhq/agent-runtime-utils/git-identity";
-import {
-  resolveRudderBrowserMcpCliCommand,
-  resolveRudderMcpCliCommand,
-} from "@rudderhq/agent-runtime-utils/rudder-mcp-server";
 import type { RunProcessResult } from "@rudderhq/agent-runtime-utils/server-utils";
 import {
   agentInstructionFrame,
@@ -27,6 +19,7 @@ import {
   asNumber,
   asString,
   buildRudderEnv,
+  createLocalMcpConfigResolvers,
   ensureAbsoluteDirectory,
   ensureCommandResolvable,
   ensurePathInEnv,
@@ -34,7 +27,6 @@ import {
   filterRudderDesiredSkillsForBrowserCapability,
   hasNonEmptyEnvValue,
   joinPromptSections,
-  linkRuntimeHomeEntries,
   loadedSkillMetadata,
   loadRuntimeInstructions,
   localSessionParams,
@@ -43,7 +35,6 @@ import {
   prepareBrowserMcp,
   prepareCoreMcp,
   prepareLocalRuntimeWorkspace,
-  pruneLegacyLocalCliCredentialHomeEntries,
   readLocalSession,
   readRudderRuntimeSkillEntries,
   redactEnvForLogs,
@@ -73,10 +64,9 @@ import {
   isClaudeUnknownSessionError,
   parseClaudeStreamJson,
 } from "./parse.js";
-import { resolveClaudeDesiredSkillNames } from "./skills.js";
+import { prepareClaudeHomeFiles, readClaudeAuthSettings, resolveClaudeDesiredSkillNames, resolveManagedClaudeHomeDir } from "./skills.js";
 
 const __moduleDir = path.dirname(fileURLToPath(import.meta.url));
-const DEFAULT_RUDDER_INSTANCE_ID = "default";
 const CLAUDE_PROTECTED_ENV_KEYS = new Set([
   "AGENT_HOME",
   "HOME",
@@ -86,12 +76,6 @@ const CLAUDE_PROTECTED_ENV_KEYS = new Set([
   "RUDDER_OPERATOR_HOME",
   "USERPROFILE",
 ]);
-const SHARED_CLAUDE_HOME_ENTRIES = [
-  ".config/claude",
-  ".config/anthropic",
-  ".anthropic",
-] as const;
-const CLAUDE_SETTINGS_AUTH_ENV_PREFIXES = ["ANTHROPIC_", "DEEPSEEK_"] as const;
 
 /**
  * Create a tmpdir with `.claude/skills/` containing symlinks to skills from
@@ -116,22 +100,6 @@ async function buildSkillsDir(
   return tmp;
 }
 
-function nonEmpty(value: string | undefined): string | null {
-  return typeof value === "string" && value.trim().length > 0 ? value.trim() : null;
-}
-
-async function readJsonObject(filePath: string): Promise<Record<string, unknown> | null> {
-  try {
-    const raw = await fs.readFile(filePath, "utf8");
-    const parsed = JSON.parse(raw);
-    return typeof parsed === "object" && parsed !== null && !Array.isArray(parsed)
-      ? parsed as Record<string, unknown>
-      : null;
-  } catch {
-    return null;
-  }
-}
-
 async function writePrivateJsonFile(filePath: string, value: unknown): Promise<void> {
   await fs.mkdir(path.dirname(filePath), { recursive: true });
   const tempPath = `${filePath}.${randomUUID()}.tmp`;
@@ -144,22 +112,13 @@ async function writePrivateJsonFile(filePath: string, value: unknown): Promise<v
   }
 }
 
+const mcpConfigResolvers = createLocalMcpConfigResolvers(__moduleDir, "claude");
+
 export async function resolveRudderMcpServerConfig(
   managedEnv: RudderMcpManagedEnv = {},
   verifiedCommand?: RudderMcpCliCommand,
 ): Promise<Record<string, unknown>> {
-  const rudderMcp = verifiedCommand ?? await resolveRudderMcpCliCommand(__moduleDir);
-  const env = {
-    ...(rudderMcp.env ?? {}),
-    ...managedEnv,
-  };
-  delete env.RUDDER_BROWSER_ENABLED;
-  return {
-    type: "stdio",
-    command: rudderMcp.command,
-    args: rudderMcp.args,
-    ...(Object.keys(env).length > 0 ? { env } : {}),
-  };
+  return mcpConfigResolvers.resolveCore(managedEnv, verifiedCommand);
 }
 
 export async function resolveRudderMcpServerConfigs(
@@ -172,28 +131,7 @@ export async function resolveRudderMcpServerConfigs(
     onFailure?: (serverName: string | null, error: Error) => void | Promise<void>;
   } = {},
 ): Promise<Record<string, Record<string, unknown>>> {
-  const configs: Record<string, Record<string, unknown>> = {};
-  if (options.includeCore !== false) {
-    configs[RUDDER_MCP_SERVER_NAME] = await resolveRudderMcpServerConfig(
-      managedEnv,
-      verifiedCommand,
-    );
-  }
-  if (managedEnv.RUDDER_BROWSER_ENABLED === "true") {
-    const browserMcp = verifiedBrowserCommand ?? await resolveRudderBrowserMcpCliCommand(__moduleDir);
-    const env = { ...(browserMcp.env ?? {}), ...managedEnv };
-    configs[RUDDER_BROWSER_MCP_SERVER_NAME] = {
-      type: "stdio",
-      command: browserMcp.command,
-      args: browserMcp.args,
-      ...(Object.keys(env).length > 0 ? { env } : {}),
-    };
-  }
-  Object.assign(
-    configs,
-    await resolveManagedExternalClaudeMcpConfigs(runtimeConfig, managedEnv, options.onFailure),
-  );
-  return configs;
+  return mcpConfigResolvers.resolveConfigs(managedEnv, verifiedCommand, verifiedBrowserCommand, runtimeConfig, options);
 }
 
 export async function resolveManagedExternalClaudeMcpConfigs(
@@ -201,34 +139,13 @@ export async function resolveManagedExternalClaudeMcpConfigs(
   env: NodeJS.ProcessEnv | Record<string, string | undefined>,
   onFailure?: (serverName: string | null, error: Error) => void | Promise<void>,
 ): Promise<Record<string, Record<string, unknown>>> {
-  return Object.fromEntries(
-    (await preflightManagedExternalMcpBindings(runtimeConfig, env, { onFailure })).map((binding) => [
-      binding.serverName,
-      {
-        type: "http",
-        url: binding.proxyUrl,
-        headers: {
-          Authorization: `Bearer \${${binding.bearerTokenEnvVar}}`,
-        },
-        timeout: binding.toolTimeoutMs,
-      },
-    ]),
-  );
+  return mcpConfigResolvers.resolveExternal(runtimeConfig, env, onFailure);
 }
 
 async function writeSanitizedClaudeSettings(sourceHome: string, targetHome: string): Promise<string> {
-  const sourceSettings = await readJsonObject(path.join(sourceHome, ".claude", "settings.json"));
   const targetSettingsPath = path.join(targetHome, ".claude", "settings.json");
-  const sourceEnv = parseObject(sourceSettings?.env);
-  const authEnv: Record<string, string> = {};
-
-  for (const [key, value] of Object.entries(sourceEnv)) {
-    if (!CLAUDE_SETTINGS_AUTH_ENV_PREFIXES.some((prefix) => key.startsWith(prefix))) continue;
-    if (typeof value === "string" && value.trim().length > 0) authEnv[key] = value;
-  }
-
   const sanitized = {
-    ...(Object.keys(authEnv).length > 0 ? { env: authEnv } : {}),
+    ...await readClaudeAuthSettings(sourceHome),
     mcpServers: await resolveRudderMcpServerConfigs(),
   };
   await writePrivateJsonFile(targetSettingsPath, sanitized);
@@ -279,16 +196,6 @@ async function resolveClaudeExtraArgs(
   return result.args;
 }
 
-function resolveSharedClaudeHomeDir(env: NodeJS.ProcessEnv): string {
-  return path.resolve(nonEmpty(env.HOME) ?? os.homedir());
-}
-
-function resolveManagedClaudeHomeDir(env: NodeJS.ProcessEnv, orgId: string): string {
-  const rudderHome = nonEmpty(env.RUDDER_HOME) ?? path.resolve(os.homedir(), ".rudder");
-  const instanceId = nonEmpty(env.RUDDER_INSTANCE_ID) ?? DEFAULT_RUDDER_INSTANCE_ID;
-  return path.resolve(rudderHome, "instances", instanceId, "organizations", resolveOrganizationStorageKey(orgId), "claude-home");
-}
-
 async function prepareManagedClaudeHome(
   env: NodeJS.ProcessEnv,
   operatorHome: string,
@@ -296,7 +203,7 @@ async function prepareManagedClaudeHome(
   orgId: string,
 ): Promise<{ home: string; configDir: string; settingsPath: string; mcpConfigPath: string }> {
   const sourceHome = path.resolve(operatorHome);
-  const targetHome = resolveManagedClaudeHomeDir(env, orgId);
+  const targetHome = resolveManagedClaudeHomeDir(env, orgId, () => os.homedir());
   const configDir = path.join(targetHome, ".claude");
   if (targetHome === sourceHome) {
     return {
@@ -307,22 +214,13 @@ async function prepareManagedClaudeHome(
     };
   }
 
-  await fs.mkdir(targetHome, { recursive: true });
-  await pruneLegacyLocalCliCredentialHomeEntries({ targetHome, onLog });
-  await fs.rm(path.join(configDir, "skills"), { recursive: true, force: true });
-  await fs.rm(path.join(configDir, "plugins"), { recursive: true, force: true });
-  await fs.rm(path.join(targetHome, ".claude.json"), { force: true });
-  await fs.mkdir(path.join(configDir, "skills"), { recursive: true });
-  const settingsPath = await writeSanitizedClaudeSettings(sourceHome, targetHome);
-  const mcpConfigPath = await writeManagedClaudeMcpConfig(targetHome);
-
-  await linkRuntimeHomeEntries(sourceHome, targetHome, SHARED_CLAUDE_HOME_ENTRIES);
+  const prepared = await prepareClaudeHomeFiles(sourceHome, targetHome, writeSanitizedClaudeSettings, writeManagedClaudeMcpConfig, onLog);
 
   await onLog(
     "stdout",
     `[rudder] Using adapter-managed Claude runtime state "${targetHome}" with operator HOME "${sourceHome}".\n`,
   );
-  return { home: targetHome, configDir, settingsPath, mcpConfigPath };
+  return prepared;
 }
 
 interface ClaudeExecutionInput {

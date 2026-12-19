@@ -1,5 +1,7 @@
 import { promises as fs } from "node:fs";
+import os from "node:os";
 import path from "node:path";
+import { resolveOrganizationStorageKey } from "./organization-storage.js";
 import {
   buildPersistentSkillSnapshot,
   cleanupRetiredRudderManagedEntries,
@@ -12,6 +14,7 @@ import {
 } from "./server-utils.cli.js";
 import { fileExists } from "./server-utils.instructions.js";
 import type { PersistentSkillSnapshotOptions, RudderSkillEntry } from "./server-utils.process.js";
+import { parseObject } from "./server-utils.process.js";
 import { RUDDER_PROMPT_SECTION_TAGS, wrapPromptSection } from "./server-utils.prompts.js";
 import type { AgentRuntimeExecutionContext, AgentRuntimeSkillContext, AgentRuntimeSkillSnapshot } from "./types.js";
 
@@ -281,4 +284,18 @@ export async function renderLocalSkillInstructions(
     "",
     sections.join("\n\n"),
   ].join("\n"));
+}
+
+
+export function resolveManagedLocalRuntimeHomeDir(
+  config: Record<string, unknown>,
+  orgId: string,
+  homeName: "cursor-home" | "opencode-home" | "pi-home",
+): string {
+  const env = parseObject(config.env);
+  const nonEmpty = (value: unknown): string | null =>
+    typeof value === "string" && value.trim().length > 0 ? value.trim() : null;
+  const rudderHome = nonEmpty(env.RUDDER_HOME) ?? process.env.RUDDER_HOME ?? path.join(os.homedir(), ".rudder");
+  const instanceId = nonEmpty(env.RUDDER_INSTANCE_ID) ?? process.env.RUDDER_INSTANCE_ID ?? "default";
+  return path.resolve(rudderHome, "instances", instanceId, "organizations", resolveOrganizationStorageKey(orgId), homeName);
 }

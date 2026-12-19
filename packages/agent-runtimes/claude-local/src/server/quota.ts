@@ -1,4 +1,5 @@
 import type { ProviderQuotaResult, QuotaWindow } from "@rudderhq/agent-runtime-utils";
+import { fetchWithTimeout, formatProviderError } from "@rudderhq/agent-runtime-utils";
 import { execFile } from "node:child_process";
 import fs from "node:fs/promises";
 import os from "node:os";
@@ -194,17 +195,6 @@ function formatExtraUsageLabel(extraUsage: AnthropicExtraUsage): string | null {
 export function toPercent(utilization: number | null | undefined): number | null {
   if (utilization == null) return null;
   return Math.min(100, Math.round(utilization * 100));
-}
-
-/** fetch with an abort-based timeout so a hanging provider api doesn't block the response indefinitely */
-export async function fetchWithTimeout(url: string, init: RequestInit, ms = 8000): Promise<Response> {
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), ms);
-  try {
-    return await fetch(url, { ...init, signal: controller.signal });
-  } finally {
-    clearTimeout(timer);
-  }
 }
 
 export async function fetchClaudeQuota(token: string): Promise<QuotaWindow[]> {
@@ -471,11 +461,6 @@ export async function fetchClaudeCliQuota(): Promise<QuotaWindow[]> {
   return parseClaudeCliUsageText(rawText);
 }
 
-function formatProviderError(source: string, error: unknown): string {
-  const message = error instanceof Error ? error.message : String(error);
-  return `${source}: ${message}`;
-}
-
 export async function getQuotaWindows(): Promise<ProviderQuotaResult> {
   const authStatus = await readClaudeAuthStatus();
   const authDescription = describeClaudeSubscriptionAuth(authStatus);
@@ -529,3 +514,5 @@ export async function getQuotaWindows(): Promise<ProviderQuotaResult> {
     windows: [],
   };
 }
+
+export { fetchWithTimeout };

@@ -5,7 +5,6 @@ import type {
 } from "@rudderhq/agent-runtime-utils";
 import {
   RUDDER_MCP_SERVER_NAME,
-  resolveOrganizationStorageKey,
 } from "@rudderhq/agent-runtime-utils";
 import { resolveRudderMcpCliCommand } from "@rudderhq/agent-runtime-utils/rudder-mcp-server";
 import {
@@ -15,9 +14,6 @@ import {
   commandLooksLike,
   ensurePathInEnv,
   isNonEmpty,
-  linkRuntimeHomeEntries,
-  parseObject,
-  pruneLegacyLocalCliCredentialHomeEntries,
   resolveLocalOperatorHome,
   runChildProcess,
   runtimeEnvStrings,
@@ -33,6 +29,7 @@ import {
   sanitizeClaudeExtraArgs,
 } from "./cli-args.js";
 import { detectClaudeLoginRequired, parseClaudeStreamJson } from "./parse.js";
+import { prepareClaudeHomeFiles, readClaudeAuthSettings, resolveManagedClaudeHomeDir } from "./skills.js";
 
 const __moduleDir = path.dirname(fileURLToPath(import.meta.url));
 
@@ -40,7 +37,6 @@ function isDeepSeekClaudeModel(model: string): boolean {
   return model.trim().toLowerCase().startsWith("deepseek");
 }
 
-const DEFAULT_RUDDER_INSTANCE_ID = "default";
 const CLAUDE_PROTECTED_ENV_KEYS = new Set([
   "AGENT_HOME",
   "HOME",
@@ -48,34 +44,6 @@ const CLAUDE_PROTECTED_ENV_KEYS = new Set([
   "RUDDER_OPERATOR_HOME",
   "USERPROFILE",
 ]);
-const CLAUDE_SETTINGS_AUTH_ENV_PREFIXES = ["ANTHROPIC_", "DEEPSEEK_"] as const;
-const SHARED_CLAUDE_HOME_ENTRIES = [
-  ".config/claude",
-  ".config/anthropic",
-  ".anthropic",
-] as const;
-
-function nonEmpty(value: string | undefined): string | null {
-  return typeof value === "string" && value.trim().length > 0 ? value.trim() : null;
-}
-
-function resolveManagedClaudeHomeDir(env: NodeJS.ProcessEnv, orgId: string): string {
-  const rudderHome = nonEmpty(env.RUDDER_HOME) ?? path.resolve(process.env.HOME ?? ".", ".rudder");
-  const instanceId = nonEmpty(env.RUDDER_INSTANCE_ID) ?? DEFAULT_RUDDER_INSTANCE_ID;
-  return path.resolve(rudderHome, "instances", instanceId, "organizations", resolveOrganizationStorageKey(orgId), "claude-home");
-}
-
-async function readJsonObject(filePath: string): Promise<Record<string, unknown> | null> {
-  try {
-    const raw = await fs.readFile(filePath, "utf8");
-    const parsed = JSON.parse(raw);
-    return typeof parsed === "object" && parsed !== null && !Array.isArray(parsed)
-      ? parsed as Record<string, unknown>
-      : null;
-  } catch {
-    return null;
-  }
-}
 
 async function writePrivateJsonFile(filePath: string, value: unknown): Promise<void> {
   await fs.mkdir(path.dirname(filePath), { recursive: true });
@@ -84,17 +52,8 @@ async function writePrivateJsonFile(filePath: string, value: unknown): Promise<v
 }
 
 async function writeSanitizedClaudeSettings(sourceHome: string, targetHome: string): Promise<string> {
-  const sourceSettings = await readJsonObject(path.join(sourceHome, ".claude", "settings.json"));
   const targetSettingsPath = path.join(targetHome, ".claude", "settings.json");
-  const sourceEnv = parseObject(sourceSettings?.env);
-  const authEnv: Record<string, string> = {};
-
-  for (const [key, value] of Object.entries(sourceEnv)) {
-    if (!CLAUDE_SETTINGS_AUTH_ENV_PREFIXES.some((prefix) => key.startsWith(prefix))) continue;
-    if (typeof value === "string" && value.trim().length > 0) authEnv[key] = value;
-  }
-
-  const sanitized = Object.keys(authEnv).length > 0 ? { env: authEnv } : {};
+  const sanitized = await readClaudeAuthSettings(sourceHome);
   await writePrivateJsonFile(targetSettingsPath, sanitized);
   return targetSettingsPath;
 }
@@ -121,18 +80,8 @@ async function prepareManagedClaudeProbeHome(
   orgId: string,
 ): Promise<{ home: string; configDir: string; settingsPath: string; mcpConfigPath: string; operatorHome: string }> {
   const operatorHome = resolveLocalOperatorHome(sourceEnv);
-  const home = resolveManagedClaudeHomeDir(sourceEnv, orgId);
-  const configDir = path.join(home, ".claude");
-  await fs.mkdir(home, { recursive: true });
-  await pruneLegacyLocalCliCredentialHomeEntries({ targetHome: home });
-  await fs.rm(path.join(configDir, "skills"), { recursive: true, force: true });
-  await fs.rm(path.join(configDir, "plugins"), { recursive: true, force: true });
-  await fs.rm(path.join(home, ".claude.json"), { force: true });
-  await fs.mkdir(path.join(configDir, "skills"), { recursive: true });
-  const settingsPath = await writeSanitizedClaudeSettings(operatorHome, home);
-  const mcpConfigPath = await writeManagedClaudeMcpConfig(home);
-  await linkRuntimeHomeEntries(operatorHome, home, SHARED_CLAUDE_HOME_ENTRIES);
-  return { home, configDir, settingsPath, mcpConfigPath, operatorHome };
+  const home = resolveManagedClaudeHomeDir(sourceEnv, orgId, () => process.env.HOME ?? ".");
+  return { ...await prepareClaudeHomeFiles(operatorHome, home, writeSanitizedClaudeSettings, writeManagedClaudeMcpConfig), operatorHome };
 }
 
 export function classifyClaudeHelloProbe(input: {

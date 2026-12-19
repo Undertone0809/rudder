@@ -1,4 +1,4 @@
-export { inferOpenAiCompatibleBiller } from "./billing.js";
+export { fetchWithTimeout, formatProviderError, inferOpenAiCompatibleBiller, runQuotaProbe } from "./billing.js";
 export {
   REDACTED_HOME_PATH_USER,
   redactHomePathUserSegments,
