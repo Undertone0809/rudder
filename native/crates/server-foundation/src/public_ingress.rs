@@ -35,7 +35,7 @@ mod existing_reads;
 mod goal_singular_reads;
 mod goal_writes;
 mod issue_core;
-mod label_writes;
+pub(crate) mod label_writes;
 mod messenger_reads;
 mod messenger_writes;
 mod native_chat;

@@ -110,6 +110,7 @@ mod run_workspace_reads;
 pub use public_ingress::PublicIngressRuntime;
 mod workspace_backup_files;
 mod workspace_backup_reads;
+use public_ingress::label_writes;
 pub use public_ingress_config::{
     NativeChatPublicRuntime, PublicIngressConfig, PublicIngressConfigError,
 };
@@ -165,6 +166,7 @@ const PRIVATE_MUTATION_AUTHORITIES: &[&str] = &[
     "automation_trigger_delete",
     "automation_trigger_rotate_secret",
     "automation_trigger_update",
+    "label_writes",
     "secrets",
     "agent_core",
     "run_workspace_ordinary_update",
@@ -2840,6 +2842,7 @@ async fn request_guard(
         | public_ingress::automation_writes::PRIVATE_TRIGGER_CREATE_HOST_PATH => {
             public_ingress::automation_writes::PRIVATE_TRIGGER_CREATE_BODY_LIMIT
         }
+        label_writes::PRIVATE_PATH => label_writes::PRIVATE_BODY_LIMIT,
         path if path
             .strip_prefix("/internal/orgs/")
             .and_then(|path| path.split_once('/'))
@@ -3056,6 +3059,11 @@ impl ServerRuntime {
                     web::resource("/internal/agent-core")
                         .app_data(web::PayloadConfig::new(20 * 1024 * 1024))
                         .route(web::post().to(agent_core::agent_core)),
+                )
+                .service(
+                    web::resource(label_writes::PRIVATE_PATH)
+                        .app_data(web::PayloadConfig::new(label_writes::PRIVATE_BODY_LIMIT))
+                        .route(web::post().to(label_writes::private_write)),
                 )
                 .route(
                     "/internal/orgs/{org_id}/calendar",
