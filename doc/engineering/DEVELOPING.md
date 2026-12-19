@@ -299,6 +299,11 @@ one required status check while recording which families actually ran.
 - Workflow, release, dependency, shared-contract, database, native, Desktop,
   or unbounded changes fail closed to `architecture`, `docs`, `verify`,
   `native`, and `desktop`.
+- For same-repository packaging pull requests selected by
+  `requiresFoundationReuse`, Test calls the read-only Intel Mac packaging check
+  after the six Server foundation builds succeed. It uses artifacts from the
+  current run and attempt. If a partial retry lacks the matching plan or
+  builds, rerun all jobs. The final summary requires the selected check to pass.
 - `merge_group`, trusted `workflow_dispatch`, and pushes to `main` use the full
   qualification profile. A manual run may provide `source_sha` to qualify an
   immutable source commit.
