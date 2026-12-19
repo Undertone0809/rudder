@@ -2,11 +2,8 @@
 
 use crate::{
     StoreError,
-    activity::{
-        ActivityActor, ActivityOptions, ActivityWrite, redact_current_user_text,
-        write_activity_options,
-    },
-    agent_core::{NativeAgentAccess, NativeAgentAuthorizer},
+    activity::{ActivityActor, redact_current_user_text},
+    agent_core::NativeAgentAuthorizer,
     goal_writes::lock_organization,
     issue_checkout::{IssueWakeupActor, IssueWakeupIntent, enqueue_issue_core_wakeup},
 };
@@ -87,10 +84,7 @@ pub async fn read_issue_comments_with_native_auth(
 ) -> Result<Value> {
     let org = canonical_uuid(org_id)?;
     let issue = canonical_uuid(issue_id)?;
-    let mut tx = pool.begin().await?;
-    sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
-        .execute(&mut *tx)
-        .await?;
+    let mut tx = crate::transaction::read_snapshot(pool).await?;
     revalidate(&mut tx, &org, authorizer).await?;
     ensure_issue(&mut tx, &org, &issue).await?;
 
@@ -185,10 +179,7 @@ pub async fn read_issue_comment_with_native_auth(
 ) -> Result<Value> {
     let org = canonical_uuid(org_id)?;
     let issue = canonical_uuid(issue_id)?;
-    let mut tx = pool.begin().await?;
-    sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
-        .execute(&mut *tx)
-        .await?;
+    let mut tx = crate::transaction::read_snapshot(pool).await?;
     revalidate(&mut tx, &org, authorizer).await?;
     ensure_issue(&mut tx, &org, &issue).await?;
     let id = resolve_comment_reference(&mut tx, &org, &issue, comment_ref)
@@ -336,7 +327,7 @@ pub async fn apply_issue_comment_write_with_native_auth(
                     .execute(&mut *tx)
                     .await?;
                 let comment = serialize_comment(&raw, censor_username)?;
-                let audit = activity_actor(actor);
+                let audit = ActivityActor::user_or_agent(actor.kind, actor.id, actor.run_id);
                 let details = json!({
                     "commentId": comment["id"],
                     "bodySnippet": body_snippet(comment["body"].as_str().unwrap_or_default()),
@@ -352,23 +343,12 @@ pub async fn apply_issue_comment_write_with_native_auth(
                     details["steerRunId"] = Value::String(run.id.clone());
                     details["steerDisposition"] = Value::String("interrupt_continue".to_owned());
                 }
-                write_activity_options(
-                    &mut tx,
-                    ActivityWrite {
-                        org: &org,
-                        audit: &audit,
-                        action: "issue.comment_added",
-                        entity_type: "issue",
-                        entity_id: &issue,
-                        details: Some(&details),
-                        options: ActivityOptions {
-                            agent_id: actor.agent_id,
-                            effects: None,
-                            bind_run: true,
-                        },
-                    },
-                )
-                .await?;
+                audit
+                    .event(&org, "issue.comment_added", "issue", &issue, Some(&details))
+                    .with_agent(actor.agent_id)
+                    .bind_run()
+                    .write(&mut tx)
+                    .await?;
                 let mentioned = mentioned_agent_ids(
                     &mut tx,
                     &org,
@@ -484,20 +464,12 @@ pub async fn apply_issue_comment_write_with_native_auth(
                         .bind(&org).bind(&issue).fetch_one(&mut *tx).await?,
                     "issueTitle": issue_row.try_get::<String,_>("title")?,
                 });
-                let audit = activity_actor(actor);
-                write_activity_options(
-                    &mut tx,
-                    ActivityWrite {
-                        org: &org,
-                        audit: &audit,
-                        action: "issue.comment_updated",
-                        entity_type: "issue",
-                        entity_id: &issue,
-                        details: Some(&details),
-                        options: ActivityOptions { agent_id: None, effects: None, bind_run: true },
-                    },
-                )
-                .await?;
+                let audit = ActivityActor::user_or_agent(actor.kind, actor.id, actor.run_id);
+                audit
+                    .event(&org, "issue.comment_updated", "issue", &issue, Some(&details))
+                    .bind_run()
+                    .write(&mut tx)
+                    .await?;
                 enqueue_comment_mentions(
                     &mut tx,
                     &org,
@@ -553,20 +525,12 @@ pub async fn apply_issue_comment_write_with_native_auth(
                         .bind(&org).bind(&issue).fetch_one(&mut *tx).await?,
                     "issueTitle": issue_row.try_get::<String,_>("title")?,
                 });
-                let audit = activity_actor(actor);
-                write_activity_options(
-                    &mut tx,
-                    ActivityWrite {
-                        org: &org,
-                        audit: &audit,
-                        action: "issue.comment_deleted",
-                        entity_type: "issue",
-                        entity_id: &issue,
-                        details: Some(&details),
-                        options: ActivityOptions { agent_id: None, effects: None, bind_run: true },
-                    },
-                )
-                .await?;
+                let audit = ActivityActor::user_or_agent(actor.kind, actor.id, actor.run_id);
+                audit
+                    .event(&org, "issue.comment_deleted", "issue", &issue, Some(&details))
+                    .bind_run()
+                    .write(&mut tx)
+                    .await?;
                 comment
             }
         };
@@ -772,24 +736,19 @@ async fn request_comment_run_cancellation(
     if let Some(comment_id) = comment_id {
         details["commentId"] = Value::String(comment_id.to_owned());
     }
-    let audit = activity_actor(actor);
-    write_activity_options(
-        tx,
-        ActivityWrite {
+    let audit = ActivityActor::user_or_agent(actor.kind, actor.id, actor.run_id);
+    audit
+        .event(
             org,
-            audit: &audit,
-            action: "heartbeat.cancelled",
-            entity_type: "heartbeat_run",
-            entity_id: &run.id,
-            details: Some(&details),
-            options: ActivityOptions {
-                agent_id: actor.agent_id,
-                effects: None,
-                bind_run: true,
-            },
-        },
-    )
-    .await?;
+            "heartbeat.cancelled",
+            "heartbeat_run",
+            &run.id,
+            Some(&details),
+        )
+        .with_agent(actor.agent_id)
+        .bind_run()
+        .write(tx)
+        .await?;
     Ok(true)
 }
 
@@ -920,29 +879,24 @@ async fn validate_agent_comment_access(
                 "checkout_owner_conflict".to_owned(),
             ));
         }
-        let audit = activity_actor(actor);
+        let audit = ActivityActor::user_or_agent(actor.kind, actor.id, actor.run_id);
         let details = json!({
             "previousCheckoutRunId":checkout_run_id,
             "checkoutRunId":run_id,
             "reason":"stale_checkout_run",
         });
-        write_activity_options(
-            tx,
-            ActivityWrite {
+        audit
+            .event(
                 org,
-                audit: &audit,
-                action: "issue.checkout_lock_adopted",
-                entity_type: "issue",
-                entity_id: issue,
-                details: Some(&details),
-                options: ActivityOptions {
-                    agent_id: Some(agent_id),
-                    effects: None,
-                    bind_run: true,
-                },
-            },
-        )
-        .await?;
+                "issue.checkout_lock_adopted",
+                "issue",
+                issue,
+                Some(&details),
+            )
+            .with_agent(Some(agent_id))
+            .bind_run()
+            .write(tx)
+            .await?;
     }
     Ok(())
 }
@@ -1017,11 +971,11 @@ async fn revalidate(
     org: &str,
     authorizer: &dyn NativeAgentAuthorizer,
 ) -> Result<()> {
-    match authorizer.revalidate(tx, org).await? {
-        NativeAgentAccess::Authorized => Ok(()),
-        NativeAgentAccess::Unauthorized => Err(StoreError::PublicIdentityUnauthorized.into()),
-        NativeAgentAccess::Forbidden => Err(StoreError::PublicIdentityForbidden.into()),
-    }
+    authorizer
+        .revalidate(tx, org)
+        .await?
+        .require_public_identity()
+        .map_err(Into::into)
 }
 
 async fn censor_username(tx: &mut Tx<'_>) -> Result<bool> {
@@ -1033,10 +987,7 @@ async fn censor_username(tx: &mut Tx<'_>) -> Result<bool> {
 }
 
 async fn query_censor_username(pool: &PgPool) -> Result<bool> {
-    let mut tx = pool.begin().await?;
-    sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
-        .execute(&mut *tx)
-        .await?;
+    let mut tx = crate::transaction::read_snapshot(pool).await?;
     let value = censor_username(&mut tx).await?;
     tx.commit().await?;
     Ok(value)
@@ -1771,18 +1722,6 @@ fn comment_context(comment: &Value) -> Value {
     })
 }
 
-fn activity_actor(actor: IssueCommentActor<'_>) -> ActivityActor {
-    ActivityActor {
-        actor_type: if actor.kind == "agent" {
-            "agent"
-        } else {
-            "user"
-        },
-        actor_id: actor.id.to_owned(),
-        run_id: actor.run_id.map(ToOwned::to_owned),
-    }
-}
-
 async fn record_comment_ownership_rejection(
     tx: &mut Tx<'_>,
     org: &str,
@@ -1812,24 +1751,19 @@ async fn record_comment_ownership_rejection(
         "actorAgentId":actor.agent_id,
         "actorRunId":actor.run_id,
     });
-    let audit = activity_actor(actor);
-    write_activity_options(
-        tx,
-        ActivityWrite {
+    let audit = ActivityActor::user_or_agent(actor.kind, actor.id, actor.run_id);
+    audit
+        .event(
             org,
-            audit: &audit,
-            action: "issue.run_ownership_rejected",
-            entity_type: "issue",
-            entity_id: issue,
-            details: Some(&details),
-            options: ActivityOptions {
-                agent_id: actor.agent_id,
-                effects: None,
-                bind_run: true,
-            },
-        },
-    )
-    .await?;
+            "issue.run_ownership_rejected",
+            "issue",
+            issue,
+            Some(&details),
+        )
+        .with_agent(actor.agent_id)
+        .bind_run()
+        .write(tx)
+        .await?;
     Ok(())
 }
 

@@ -131,7 +131,7 @@ pub(super) fn run_claimed(
     let transport = match HermesAcpTransport::launch(launch, permit) {
         Ok(transport) => transport,
         Err(error) => {
-            return Err(ExecutionFailure::after_claim_hermes(
+            return Err(ExecutionFailure::after_claim(
                 Error::HermesTransport(error),
                 execution_principal,
                 fence,
@@ -178,11 +178,11 @@ pub(super) fn run_claimed(
     match result {
         Ok(turn_receipt) => {
             if turn_receipt.stop_reason() == HermesStopReason::ApprovalRequired {
-                return Err(ExecutionFailure::after_claim_hermes(
+                return Err(ExecutionFailure::after_claim(
                     Error::ApprovalRequired,
                     execution_principal,
                     fence,
-                    cleanup_receipt,
+                    cleanup_receipt.map(super::ClaimCleanup::Hermes),
                 ));
             }
             Ok(HermesExecutionObservation {
@@ -272,19 +272,7 @@ impl Driver<'_> {
             return Err(Error::Cancelled);
         }
 
-        let prepared = db(
-            self.handle,
-            self.deadline,
-            execution::advance_checkpoint(
-                self.pool,
-                self.execution_principal,
-                &self.fence,
-                self.snapshot.phase,
-                self.snapshot.revision,
-                CheckpointTransition::PrepareInput,
-            ),
-        )?;
-        self.snapshot = prepared.snapshot().clone();
+        self.advance(CheckpointTransition::PrepareInput)?;
         let input = db(
             self.handle,
             self.deadline,
@@ -293,21 +281,9 @@ impl Driver<'_> {
         let expected_source_message_id = input.message_id().to_owned();
         let expected_input_fingerprint = input.fingerprint().to_owned();
         let expected_request_id = self.transport.next_request_id();
-        let mut marked = db(
-            self.handle,
-            self.deadline,
-            execution::advance_checkpoint(
-                self.pool,
-                self.execution_principal,
-                &self.fence,
-                self.snapshot.phase,
-                self.snapshot.revision,
-                CheckpointTransition::MarkHermesInputIndeterminate {
-                    request_id: expected_request_id,
-                },
-            ),
-        )?;
-        self.snapshot = marked.snapshot().clone();
+        let mut marked = self.advance(CheckpointTransition::MarkHermesInputIndeterminate {
+            request_id: expected_request_id,
+        })?;
         let permit = marked
             .take_effect_permit()
             .ok_or(Error::InvalidProviderObservation)?;
@@ -471,56 +447,20 @@ impl Driver<'_> {
             self.snapshot = recorded.snapshot().clone();
             return Ok(turn);
         }
-        let recorded = db(
-            self.handle,
-            self.deadline,
-            execution::advance_checkpoint(
-                self.pool,
-                self.execution_principal,
-                &self.fence,
-                self.snapshot.phase,
-                self.snapshot.revision,
-                CheckpointTransition::RecordHermesTurn,
-            ),
-        )?;
-        self.snapshot = recorded.snapshot().clone();
+        self.advance(CheckpointTransition::RecordHermesTurn)?;
         self.poll_owner(true)?;
         if self.stop.is_some() {
             return Ok(turn);
         }
-        let terminal = db(
-            self.handle,
-            self.deadline,
-            execution::advance_checkpoint(
-                self.pool,
-                self.execution_principal,
-                &self.fence,
-                self.snapshot.phase,
-                self.snapshot.revision,
-                CheckpointTransition::ObserveHermesProviderTerminal {
-                    session_id: expected_session,
-                    request_id: expected_request_id,
-                },
-            ),
-        )?;
-        self.snapshot = terminal.snapshot().clone();
+        self.advance(CheckpointTransition::ObserveHermesProviderTerminal {
+            session_id: expected_session,
+            request_id: expected_request_id,
+        })?;
         Ok(turn)
     }
 
     fn start_fresh_session(&mut self) -> Result<()> {
-        let mut prepared = db(
-            self.handle,
-            self.deadline,
-            execution::advance_checkpoint(
-                self.pool,
-                self.execution_principal,
-                &self.fence,
-                self.snapshot.phase,
-                self.snapshot.revision,
-                CheckpointTransition::PrepareHermesSessionStart,
-            ),
-        )?;
-        self.snapshot = prepared.snapshot().clone();
+        let mut prepared = self.advance(CheckpointTransition::PrepareHermesSessionStart)?;
         let effect = db(
             self.handle,
             self.deadline,
@@ -555,24 +495,47 @@ impl Driver<'_> {
             .map_err(Error::Persistence)?;
         let start = start_result?;
         self.poll_owner(true)?;
-        if let Some(stop) = &self.stop {
-            let recorded = db(
-                self.handle,
-                self.deadline,
-                execution::advance_stopping_hermes_session(
-                    self.pool,
-                    self.execution_principal,
-                    &self.fence,
-                    stop,
-                    self.snapshot.phase,
-                    self.snapshot.revision,
-                    &start,
-                ),
-            )?;
-            self.snapshot = recorded.snapshot().clone();
-            return Err(Error::Cancelled);
+        if self.stop.is_none() {
+            let Err(error) = self.advance(CheckpointTransition::RecordHermesSession {
+                session_id: start.session().as_str().to_owned(),
+            }) else {
+                return Ok(());
+            };
+            // A racing Stop can only replace the original error after a
+            // successful read of the exact durable Stop fence.
+            self.stop = Some(
+                db(
+                    self.handle,
+                    self.deadline,
+                    execution::observe_stop(self.pool, self.execution_principal, &self.fence),
+                )?
+                .ok_or(error)?,
+            );
         }
         let recorded = db(
+            self.handle,
+            self.deadline,
+            execution::advance_stopping_hermes_session(
+                self.pool,
+                self.execution_principal,
+                &self.fence,
+                self.stop
+                    .as_ref()
+                    .expect("observed before or during the session checkpoint"),
+                self.snapshot.phase,
+                self.snapshot.revision,
+                &start,
+            ),
+        )?;
+        self.snapshot = recorded.snapshot().clone();
+        Err(Error::Cancelled)
+    }
+
+    fn advance(
+        &mut self,
+        transition: CheckpointTransition,
+    ) -> Result<execution::CheckpointReceipt> {
+        let receipt = db(
             self.handle,
             self.deadline,
             execution::advance_checkpoint(
@@ -581,40 +544,11 @@ impl Driver<'_> {
                 &self.fence,
                 self.snapshot.phase,
                 self.snapshot.revision,
-                CheckpointTransition::RecordHermesSession {
-                    session_id: start.session().as_str().to_owned(),
-                },
+                transition,
             ),
-        );
-        match recorded {
-            Ok(receipt) => self.snapshot = receipt.snapshot().clone(),
-            Err(error) => {
-                if let Some(stop) = db(
-                    self.handle,
-                    self.deadline,
-                    execution::observe_stop(self.pool, self.execution_principal, &self.fence),
-                )? {
-                    self.stop = Some(stop);
-                    let recorded = db(
-                        self.handle,
-                        self.deadline,
-                        execution::advance_stopping_hermes_session(
-                            self.pool,
-                            self.execution_principal,
-                            &self.fence,
-                            self.stop.as_ref().expect("set above"),
-                            self.snapshot.phase,
-                            self.snapshot.revision,
-                            &start,
-                        ),
-                    )?;
-                    self.snapshot = recorded.snapshot().clone();
-                    return Err(Error::Cancelled);
-                }
-                return Err(error);
-            }
-        }
-        Ok(())
+        )?;
+        self.snapshot = receipt.snapshot().clone();
+        Ok(receipt)
     }
 
     fn validate_configuration(&self) -> Result<()> {

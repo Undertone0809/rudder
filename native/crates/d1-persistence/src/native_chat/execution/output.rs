@@ -316,15 +316,7 @@ pub async fn record_visible_output(
         .fetch_one(&mut *tx).await?;
     let details = json!({"generationId":id.generation_id,"generationSeq":generation_seq,
         "assistantMessageId":message_id,"bodyHash":body_hash});
-    let audit = ActivityActor {
-        actor_type: if actor.actor().kind == "agent" {
-            "agent"
-        } else {
-            "user"
-        },
-        actor_id: actor.actor().id.clone(),
-        run_id: Some(id.run_id.to_owned()),
-    };
+    let audit = ActivityActor::chat_run(actor.actor(), id.run_id.to_owned());
     write_activity_options(
         &mut tx,
         ActivityWrite {
@@ -334,11 +326,7 @@ pub async fn record_visible_output(
             entity_type: "heartbeat_run",
             entity_id: id.run_id,
             details: Some(&details),
-            options: ActivityOptions {
-                agent_id: Some(id.agent_id),
-                bind_run: true,
-                ..Default::default()
-            },
+            options: ActivityOptions::chat_execution(id.agent_id),
         },
     )
     .await?;

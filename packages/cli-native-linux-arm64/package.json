@@ -1,0 +1,32 @@
+{
+  "name": "@rudderhq/cli-native-linux-arm64",
+  "version": "0.7.25",
+  "description": "Native Rudder CLI for linux arm64",
+  "license": "SEE LICENSE IN dist/LICENSE",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/Undertone0809/rudder",
+    "directory": "packages/cli-native-linux-arm64"
+  },
+  "os": [
+    "linux"
+  ],
+  "cpu": [
+    "arm64"
+  ],
+  "files": [
+    "dist"
+  ],
+  "exports": {
+    "./executable": "./dist/rudder-cli"
+  },
+  "bin": {
+    "rudder-cli": "dist/rudder-cli"
+  },
+  "publishConfig": {
+    "access": "public"
+  },
+  "libc": [
+    "glibc"
+  ]
+}

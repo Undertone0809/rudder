@@ -80,6 +80,45 @@ function stripMarkdownCode(markdown: string): string {
     .replace(/`[^`\n]*`/g, "");
 }
 
+function parseMentionUrl(href: string, scheme: string): URL | null {
+  if (!href.startsWith(scheme)) return null;
+  let url: URL;
+  try {
+    url = new URL(href);
+  } catch {
+    return null;
+  }
+  return `${url.protocol}//` === scheme ? url : null;
+}
+
+function mentionId(url: URL): string {
+  return `${url.hostname}${url.pathname}`.replace(/^\/+/, "").trim();
+}
+
+function libraryPath(url: URL): string {
+  return (url.searchParams.get("p") ?? url.searchParams.get("path") ?? "").trim();
+}
+
+function extractMentions<T>(
+  markdown: string,
+  pattern: RegExp,
+  parse: (href: string) => T | null,
+  select: (mention: T) => string | null,
+): string[] {
+  if (!markdown) return [];
+  const values = new Set<string>();
+  const re = new RegExp(pattern);
+  const source = stripMarkdownCode(markdown);
+  let match: RegExpExecArray | null;
+  while ((match = re.exec(source)) !== null) {
+    const parsed = parse(match[1]);
+    if (!parsed) continue;
+    const value = select(parsed);
+    if (value !== null) values.add(value);
+  }
+  return [...values];
+}
+
 export function buildProjectMentionHref(projectId: string, color?: string | null, icon?: string | null): string {
   void color;
   void icon;
@@ -88,18 +127,10 @@ export function buildProjectMentionHref(projectId: string, color?: string | null
 }
 
 export function parseProjectMentionHref(href: string): ParsedProjectMention | null {
-  if (!href.startsWith(PROJECT_MENTION_SCHEME)) return null;
+  const url = parseMentionUrl(href, PROJECT_MENTION_SCHEME);
+  if (!url) return null;
 
-  let url: URL;
-  try {
-    url = new URL(href);
-  } catch {
-    return null;
-  }
-
-  if (url.protocol !== "project:") return null;
-
-  const projectId = `${url.hostname}${url.pathname}`.replace(/^\/+/, "").trim();
+  const projectId = mentionId(url);
   if (!projectId) return null;
 
   return {
@@ -125,31 +156,17 @@ export function buildPluginMentionHref(pluginId: string): string {
 }
 
 export function parsePluginMentionHref(href: string): ParsedPluginMention | null {
-  if (!href.startsWith(PLUGIN_MENTION_SCHEME)) return null;
-  let url: URL;
-  try {
-    url = new URL(href);
-  } catch {
-    return null;
-  }
-  if (url.protocol !== "plugin:") return null;
-  const pluginId = `${url.hostname}${url.pathname}`.replace(/^\/+/, "").trim();
+  const url = parseMentionUrl(href, PLUGIN_MENTION_SCHEME);
+  if (!url) return null;
+  const pluginId = mentionId(url);
   return pluginId ? { pluginId } : null;
 }
 
 export function parseAgentMentionHref(href: string): ParsedAgentMention | null {
-  if (!href.startsWith(AGENT_MENTION_SCHEME)) return null;
+  const url = parseMentionUrl(href, AGENT_MENTION_SCHEME);
+  if (!url) return null;
 
-  let url: URL;
-  try {
-    url = new URL(href);
-  } catch {
-    return null;
-  }
-
-  if (url.protocol !== "agent:") return null;
-
-  const agentId = `${url.hostname}${url.pathname}`.replace(/^\/+/, "").trim();
+  const agentId = mentionId(url);
   if (!agentId) return null;
 
   return {
@@ -168,18 +185,10 @@ export function buildAutomationMentionHref(automationId: string, title?: string 
 }
 
 export function parseAutomationMentionHref(href: string): ParsedAutomationMention | null {
-  if (!href.startsWith(AUTOMATION_MENTION_SCHEME)) return null;
+  const url = parseMentionUrl(href, AUTOMATION_MENTION_SCHEME);
+  if (!url) return null;
 
-  let url: URL;
-  try {
-    url = new URL(href);
-  } catch {
-    return null;
-  }
-
-  if (url.protocol !== "automation:") return null;
-
-  const automationId = `${url.hostname}${url.pathname}`.replace(/^\/+/, "").trim();
+  const automationId = mentionId(url);
   if (!automationId) return null;
 
   return {
@@ -201,18 +210,10 @@ export function buildIssueMentionHref(issueId: string, ref?: string | null, comm
 }
 
 export function parseIssueMentionHref(href: string): ParsedIssueMention | null {
-  if (!href.startsWith(ISSUE_MENTION_SCHEME)) return null;
+  const url = parseMentionUrl(href, ISSUE_MENTION_SCHEME);
+  if (!url) return null;
 
-  let url: URL;
-  try {
-    url = new URL(href);
-  } catch {
-    return null;
-  }
-
-  if (url.protocol !== "issue:") return null;
-
-  const issueId = `${url.hostname}${url.pathname}`.replace(/^\/+/, "").trim();
+  const issueId = mentionId(url);
   if (!issueId) return null;
 
   const commentId = (url.searchParams.get("c") ?? url.searchParams.get("commentId") ?? "").trim() || null;
@@ -233,18 +234,10 @@ export function buildChatMentionHref(conversationId: string, title?: string | nu
 }
 
 export function parseChatMentionHref(href: string): ParsedChatMention | null {
-  if (!href.startsWith(CHAT_MENTION_SCHEME)) return null;
+  const url = parseMentionUrl(href, CHAT_MENTION_SCHEME);
+  if (!url) return null;
 
-  let url: URL;
-  try {
-    url = new URL(href);
-  } catch {
-    return null;
-  }
-
-  if (url.protocol !== "chat:") return null;
-
-  const conversationId = `${url.hostname}${url.pathname}`.replace(/^\/+/, "").trim();
+  const conversationId = mentionId(url);
   if (!conversationId) return null;
 
   return {
@@ -260,18 +253,10 @@ export function buildLibraryDocMentionHref(documentId: string, title?: string | 
 }
 
 export function parseLibraryDocMentionHref(href: string): ParsedLibraryDocMention | null {
-  if (!href.startsWith(LIBRARY_DOC_MENTION_SCHEME)) return null;
+  const url = parseMentionUrl(href, LIBRARY_DOC_MENTION_SCHEME);
+  if (!url) return null;
 
-  let url: URL;
-  try {
-    url = new URL(href);
-  } catch {
-    return null;
-  }
-
-  if (url.protocol !== "library-doc:") return null;
-
-  const documentId = `${url.hostname}${url.pathname}`.replace(/^\/+/, "").trim();
+  const documentId = mentionId(url);
   if (!documentId) return null;
 
   return {
@@ -298,20 +283,12 @@ export function buildLibraryEntryMentionMarkdown(entryId: string, label: string,
 }
 
 export function parseLibraryEntryMentionHref(href: string): ParsedLibraryEntryMention | null {
-  if (!href.startsWith(LIBRARY_ENTRY_MENTION_SCHEME)) return null;
+  const url = parseMentionUrl(href, LIBRARY_ENTRY_MENTION_SCHEME);
+  if (!url) return null;
 
-  let url: URL;
-  try {
-    url = new URL(href);
-  } catch {
-    return null;
-  }
-
-  if (url.protocol !== "library-entry:") return null;
-
-  const entryId = `${url.hostname}${url.pathname}`.replace(/^\/+/, "").trim();
+  const entryId = mentionId(url);
   if (!entryId) return null;
-  const path = (url.searchParams.get("p") ?? url.searchParams.get("path") ?? "").trim();
+  const path = libraryPath(url);
 
   return {
     entryId,
@@ -332,18 +309,10 @@ export function buildLibraryFileMentionMarkdown(filePath: string, label: string)
 }
 
 export function parseLibraryFileMentionHref(href: string): ParsedLibraryFileMention | null {
-  if (!href.startsWith(LIBRARY_FILE_MENTION_SCHEME)) return null;
+  const url = parseMentionUrl(href, LIBRARY_FILE_MENTION_SCHEME);
+  if (!url) return null;
 
-  let url: URL;
-  try {
-    url = new URL(href);
-  } catch {
-    return null;
-  }
-
-  if (url.protocol !== "library-file:") return null;
-
-  const filePath = (url.searchParams.get("p") ?? url.searchParams.get("path") ?? "").trim();
+  const filePath = libraryPath(url);
   if (!filePath) return null;
 
   return {
@@ -360,18 +329,10 @@ export function buildLibraryDirectoryMentionHref(directoryPath: string, title?: 
 }
 
 export function parseLibraryDirectoryMentionHref(href: string): ParsedLibraryDirectoryMention | null {
-  if (!href.startsWith(LIBRARY_DIRECTORY_MENTION_SCHEME)) return null;
+  const url = parseMentionUrl(href, LIBRARY_DIRECTORY_MENTION_SCHEME);
+  if (!url) return null;
 
-  let url: URL;
-  try {
-    url = new URL(href);
-  } catch {
-    return null;
-  }
-
-  if (url.protocol !== "library-directory:") return null;
-
-  const directoryPath = (url.searchParams.get("p") ?? url.searchParams.get("path") ?? "").trim();
+  const directoryPath = libraryPath(url);
   if (!directoryPath) return null;
 
   return {
@@ -381,55 +342,21 @@ export function parseLibraryDirectoryMentionHref(href: string): ParsedLibraryDir
 }
 
 export function extractProjectMentionIds(markdown: string): string[] {
-  if (!markdown) return [];
-  const ids = new Set<string>();
-  const re = new RegExp(PROJECT_MENTION_LINK_RE);
-  const source = stripMarkdownCode(markdown);
-  let match: RegExpExecArray | null;
-  while ((match = re.exec(source)) !== null) {
-    const parsed = parseProjectMentionHref(match[1]);
-    if (parsed) ids.add(parsed.projectId);
-  }
-  return [...ids];
+  return extractMentions(markdown, PROJECT_MENTION_LINK_RE, parseProjectMentionHref, parsed => parsed.projectId);
 }
 
 export function extractPluginMentionIds(markdown: string): string[] {
-  if (!markdown) return [];
-  const ids = new Set<string>();
-  const re = new RegExp(PLUGIN_MENTION_LINK_RE);
-  const source = stripMarkdownCode(markdown);
-  let match: RegExpExecArray | null;
-  while ((match = re.exec(source)) !== null) {
-    const parsed = parsePluginMentionHref(match[1]);
-    if (parsed) ids.add(parsed.pluginId);
-  }
-  return [...ids];
+  return extractMentions(markdown, PLUGIN_MENTION_LINK_RE, parsePluginMentionHref, parsed => parsed.pluginId);
 }
 
 export function extractAgentMentionIds(markdown: string): string[] {
-  if (!markdown) return [];
-  const ids = new Set<string>();
-  const re = new RegExp(AGENT_MENTION_LINK_RE);
-  const source = stripMarkdownCode(markdown);
-  let match: RegExpExecArray | null;
-  while ((match = re.exec(source)) !== null) {
-    const parsed = parseAgentMentionHref(match[1]);
-    if (parsed) ids.add(parsed.agentId);
-  }
-  return [...ids];
+  return extractMentions(markdown, AGENT_MENTION_LINK_RE, parseAgentMentionHref, parsed => parsed.agentId);
 }
 
 export function extractAgentWakeMentionIds(markdown: string): string[] {
-  if (!markdown) return [];
-  const ids = new Set<string>();
-  const re = new RegExp(AGENT_MENTION_LINK_RE);
-  const source = stripMarkdownCode(markdown);
-  let match: RegExpExecArray | null;
-  while ((match = re.exec(source)) !== null) {
-    const parsed = parseAgentMentionHref(match[1]);
-    if (parsed?.intent === "wake") ids.add(parsed.agentId);
-  }
-  return [...ids];
+  return extractMentions(markdown, AGENT_MENTION_LINK_RE, parseAgentMentionHref, parsed =>
+    parsed.intent === "wake" ? parsed.agentId : null,
+  );
 }
 
 function replaceOutsideMarkdownCode(
@@ -478,92 +405,29 @@ export function setAgentMentionIntent(
 }
 
 export function extractAutomationMentionIds(markdown: string): string[] {
-  if (!markdown) return [];
-  const ids = new Set<string>();
-  const re = new RegExp(AUTOMATION_MENTION_LINK_RE);
-  const source = stripMarkdownCode(markdown);
-  let match: RegExpExecArray | null;
-  while ((match = re.exec(source)) !== null) {
-    const parsed = parseAutomationMentionHref(match[1]);
-    if (parsed) ids.add(parsed.automationId);
-  }
-  return [...ids];
+  return extractMentions(markdown, AUTOMATION_MENTION_LINK_RE, parseAutomationMentionHref, parsed => parsed.automationId);
 }
 
 export function extractIssueMentionIds(markdown: string): string[] {
-  if (!markdown) return [];
-  const ids = new Set<string>();
-  const re = new RegExp(ISSUE_MENTION_LINK_RE);
-  const source = stripMarkdownCode(markdown);
-  let match: RegExpExecArray | null;
-  while ((match = re.exec(source)) !== null) {
-    const parsed = parseIssueMentionHref(match[1]);
-    if (parsed) ids.add(parsed.issueId);
-  }
-  return [...ids];
+  return extractMentions(markdown, ISSUE_MENTION_LINK_RE, parseIssueMentionHref, parsed => parsed.issueId);
 }
 
 export function extractChatMentionIds(markdown: string): string[] {
-  if (!markdown) return [];
-  const ids = new Set<string>();
-  const re = new RegExp(CHAT_MENTION_LINK_RE);
-  const source = stripMarkdownCode(markdown);
-  let match: RegExpExecArray | null;
-  while ((match = re.exec(source)) !== null) {
-    const parsed = parseChatMentionHref(match[1]);
-    if (parsed) ids.add(parsed.conversationId);
-  }
-  return [...ids];
+  return extractMentions(markdown, CHAT_MENTION_LINK_RE, parseChatMentionHref, parsed => parsed.conversationId);
 }
 
 export function extractLibraryDocMentionIds(markdown: string): string[] {
-  if (!markdown) return [];
-  const ids = new Set<string>();
-  const re = new RegExp(LIBRARY_DOC_MENTION_LINK_RE);
-  const source = stripMarkdownCode(markdown);
-  let match: RegExpExecArray | null;
-  while ((match = re.exec(source)) !== null) {
-    const parsed = parseLibraryDocMentionHref(match[1]);
-    if (parsed) ids.add(parsed.documentId);
-  }
-  return [...ids];
+  return extractMentions(markdown, LIBRARY_DOC_MENTION_LINK_RE, parseLibraryDocMentionHref, parsed => parsed.documentId);
 }
 
 export function extractLibraryEntryMentionIds(markdown: string): string[] {
-  if (!markdown) return [];
-  const ids = new Set<string>();
-  const re = new RegExp(LIBRARY_ENTRY_MENTION_LINK_RE);
-  const source = stripMarkdownCode(markdown);
-  let match: RegExpExecArray | null;
-  while ((match = re.exec(source)) !== null) {
-    const parsed = parseLibraryEntryMentionHref(match[1]);
-    if (parsed) ids.add(parsed.entryId);
-  }
-  return [...ids];
+  return extractMentions(markdown, LIBRARY_ENTRY_MENTION_LINK_RE, parseLibraryEntryMentionHref, parsed => parsed.entryId);
 }
 
 export function extractLibraryFileMentionPaths(markdown: string): string[] {
-  if (!markdown) return [];
-  const paths = new Set<string>();
-  const re = new RegExp(LIBRARY_FILE_MENTION_LINK_RE);
-  const source = stripMarkdownCode(markdown);
-  let match: RegExpExecArray | null;
-  while ((match = re.exec(source)) !== null) {
-    const parsed = parseLibraryFileMentionHref(match[1]);
-    if (parsed) paths.add(parsed.filePath);
-  }
-  return [...paths];
+  return extractMentions(markdown, LIBRARY_FILE_MENTION_LINK_RE, parseLibraryFileMentionHref, parsed => parsed.filePath);
 }
 
 export function extractLibraryDirectoryMentionPaths(markdown: string): string[] {
-  if (!markdown) return [];
-  const paths = new Set<string>();
-  const re = new RegExp(LIBRARY_DIRECTORY_MENTION_LINK_RE);
-  const source = stripMarkdownCode(markdown);
-  let match: RegExpExecArray | null;
-  while ((match = re.exec(source)) !== null) {
-    const parsed = parseLibraryDirectoryMentionHref(match[1]);
-    if (parsed) paths.add(parsed.directoryPath);
-  }
-  return [...paths];
+  return extractMentions(markdown, LIBRARY_DIRECTORY_MENTION_LINK_RE, parseLibraryDirectoryMentionHref, parsed => parsed.directoryPath);
 }

@@ -10,7 +10,7 @@ mod projection;
 mod requests;
 mod signals;
 mod store;
-use crate::agent_core::{NativeAgentAccess, NativeAgentAuthorizer};
+use crate::agent_core::NativeAgentAuthorizer;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use sqlx::{PgPool, Postgres, Transaction};
@@ -86,13 +86,9 @@ pub async fn read(
     sqlx::query("SET LOCAL TIME ZONE 'UTC'")
         .execute(&mut *tx)
         .await?;
-    match auth.revalidate(&mut tx, org).await? {
-        NativeAgentAccess::Authorized => (),
-        NativeAgentAccess::Unauthorized => return Err(http(401, "Unauthorized")),
-        NativeAgentAccess::Forbidden => {
-            return Err(http(403, "User does not have access to this organization"));
-        }
-    }
+    auth.revalidate(&mut tx, org)
+        .await?
+        .require_org_access(http)?;
     let mut result = match input {
         Read::Groups => groups::read(&mut tx, &c).await?,
         Read::Chat { conversation_id } => chat::detail(&mut tx, &c, conversation_id).await?,

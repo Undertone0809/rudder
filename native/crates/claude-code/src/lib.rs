@@ -567,14 +567,10 @@ pub fn encode_interrupt_request(request_id: &str) -> Result<String, ClaudeError>
 }
 
 impl ClaudeControlRequest {
-    pub fn request_id(&self) -> &str {
-        &self.request_id
-    }
-    pub fn subtype(&self) -> &str {
-        &self.subtype
-    }
-    pub fn request(&self) -> &Value {
-        &self.request
+    rudder_native_process_transport::receipt_fields! {
+        request_id: &str => borrow,
+        subtype: &str => borrow,
+        request: &Value => borrow,
     }
 }
 
@@ -799,27 +795,16 @@ pub struct ClaudeTurnReceipt {
 }
 
 impl ClaudeTurnReceipt {
-    pub fn session_id(&self) -> &ClaudeSessionSelector {
-        &self.session_id
+    rudder_native_process_transport::receipt_fields! {
+        session_id: &ClaudeSessionSelector => borrow,
+        result_uuid: Option<&str> => as_deref,
+        subtype: &str => borrow,
+        status: ClaudeTurnStatus => copy,
+        is_error: bool => copy,
+        summary: Option<&str> => as_deref,
+        usage: Option<&Value> => as_ref,
     }
-    pub fn result_uuid(&self) -> Option<&str> {
-        self.result_uuid.as_deref()
-    }
-    pub fn subtype(&self) -> &str {
-        &self.subtype
-    }
-    pub fn status(&self) -> ClaudeTurnStatus {
-        self.status
-    }
-    pub fn is_error(&self) -> bool {
-        self.is_error
-    }
-    pub fn summary(&self) -> Option<&str> {
-        self.summary.as_deref()
-    }
-    pub fn usage(&self) -> Option<&Value> {
-        self.usage.as_ref()
-    }
+
     pub fn total_cost_usd_micros(&self) -> Option<u64> {
         self.total_cost_usd
     }
@@ -870,8 +855,6 @@ pub struct ClaudeTransport {
     events: VecDeque<ClaudeEvent>,
     pending_write: Option<PendingWrite>,
     next_write: u64,
-    request_id: String,
-    owner_token: String,
     session_id: Option<ClaudeSessionSelector>,
     process_id: Option<i32>,
     control_lease: ClaudeControlLease,
@@ -935,12 +918,8 @@ impl ClaudeTransport {
             grace_ms: Some(2_000),
         };
         start.validate().map_err(|_| ClaudeError::InvalidLaunch)?;
-        let connection = HostConnection {
-            request_id: request_id.clone(),
-            run_id: launch.run_id,
-            attempt_id: launch.attempt_id,
-            owner_token: owner_token.clone(),
-        };
+        let connection =
+            HostConnection::for_attempt(launch.run_id, launch.attempt_id, launch.owner_token);
         let host = OwnedHost::launch_external(connection, &launch.process_host, permit)
             .map_err(map_host_error)?;
         host.send(start).map_err(map_host_error)?;
@@ -950,8 +929,6 @@ impl ClaudeTransport {
             events: VecDeque::new(),
             pending_write: None,
             next_write: 0,
-            request_id,
-            owner_token,
             session_id: None,
             process_id: None,
             control_lease: ClaudeControlLease::default(),
@@ -1059,13 +1036,7 @@ impl ClaudeTransport {
         if grace_ms > 60_000 {
             return Err(ClaudeError::InvalidLaunch);
         }
-        self.host
-            .send(Command::Stop {
-                protocol_version: Some(ProtocolVersion::default()),
-                request_id: Some(self.request_id.clone()),
-                grace_ms: Some(grace_ms),
-            })
-            .map_err(map_host_error)
+        self.host.request_stop(grace_ms).map_err(map_host_error)
     }
 
     pub fn poll(&mut self, timeout: Duration) -> Result<Option<ClaudeTransportEvent>, ClaudeError> {
@@ -1246,14 +1217,12 @@ impl ClaudeTransport {
             .next_write
             .checked_add(1)
             .ok_or(ClaudeError::WriteIndeterminate)?;
-        let command = Command::WriteStdin {
-            protocol_version: Some(ProtocolVersion::default()),
-            request_id: Some(self.request_id.clone()),
-            owner_token: Some(self.owner_token.clone()),
-            write_id: Some(format!("claude-write-{}", self.next_write)),
-            data: frame.bytes[frame.offset..end].to_owned(),
-        };
-        self.host.send(command).map_err(map_host_error)?;
+        self.host
+            .write_stdin(
+                format!("claude-write-{}", self.next_write),
+                frame.bytes[frame.offset..end].to_owned(),
+            )
+            .map_err(map_host_error)?;
         frame.offset = end;
         if frame.offset == frame.bytes.len() {
             self.pending_write = None;

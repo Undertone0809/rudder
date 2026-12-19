@@ -2,20 +2,9 @@
 //! behavior. SQL commands repeat this validation at the authority boundary.
 use super::*;
 use serde_json::Map;
-fn received(v: Option<&Value>) -> &'static str {
-    match v {
-        None => "undefined",
-        Some(Value::Null) => "null",
-        Some(Value::Bool(_)) => "boolean",
-        Some(Value::Number(_)) => "number",
-        Some(Value::String(_)) => "string",
-        Some(Value::Array(_)) => "array",
-        Some(Value::Object(_)) => "object",
-    }
-}
+
 fn type_issue(errors: &mut Vec<Value>, path: Vec<Value>, expected: &str, v: Option<&Value>) {
-    let got = received(v);
-    errors.push(json!({"code":"invalid_type","expected":expected,"received":got,"path":path,"message":if v.is_none(){"Required".to_owned()}else{format!("Expected {expected}, received {got}")}}));
+    errors.push(crate::invalid_type(expected, v, Value::Array(path)));
 }
 #[allow(clippy::too_many_arguments)]
 fn string(
@@ -185,6 +174,14 @@ fn overrides(errors: &mut Vec<Value>, out: &mut Map<String, Value>, body: &Map<S
     out.insert("assigneeAgentRuntimeOverrides".into(), value.clone());
 }
 pub fn normalize_input(operation: Operation, input: Value) -> Result<Value> {
+    normalize(operation, input, false)
+}
+
+pub(super) fn normalize_import_definition(input: Value) -> Result<Value> {
+    normalize(Operation::Create, input, true)
+}
+
+fn normalize(operation: Operation, input: Value, preserve_title: bool) -> Result<Value> {
     if matches!(operation, Operation::Delete | Operation::TriggerDelete) {
         return Ok(json!({}));
     }
@@ -212,9 +209,9 @@ pub fn normalize_input(operation: Operation, input: Value) -> Result<Value> {
                 "title",
                 create,
                 false,
-                true,
+                !preserve_title,
                 Some(1),
-                Some(200),
+                (!preserve_title).then_some(200),
             );
             for key in ["instructions", "description"] {
                 string(

@@ -44,10 +44,7 @@ impl ActivityReadInput {
             .as_ref()
             .is_some_and(|v| !["agent", "user", "system"].contains(&v.as_str()))
             || self.limit.is_some_and(|v| !(1..=100).contains(&v))
-            || self
-                .legacy_date_timezone
-                .as_ref()
-                .is_some_and(|v| v.is_empty() || v.len() > 256 || v.chars().any(char::is_control))
+            || crate::transaction::invalid_timezone(self.legacy_date_timezone.as_deref())
             || (self.operation != ActivityReadOperation::ListPage
                 && (self.limit.is_some() || self.cursor.is_some()))
             || (self.operation == ActivityReadOperation::Issue) != self.issue_id.is_some()
@@ -472,16 +469,8 @@ pub async fn read_activity(
     input: &ActivityReadInput,
 ) -> Result<String, StoreError> {
     input.validate()?;
-    let mut tx = pool.begin().await?;
-    sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
-        .execute(&mut *tx)
-        .await?;
-    if let Some(zone) = &input.legacy_date_timezone {
-        sqlx::query("SELECT set_config('TimeZone',$1,true)")
-            .bind(zone)
-            .execute(&mut *tx)
-            .await?;
-    }
+    let mut tx = crate::transaction::read_snapshot(pool).await?;
+    crate::transaction::set_legacy_timezone(&mut tx, input.legacy_date_timezone.as_deref()).await?;
     if input.operation == ActivityReadOperation::Issue {
         let result = read_issue(
             &mut tx,

@@ -12,6 +12,7 @@ export default defineConfig({
     globalSetup: fileURLToPath(new URL("../scripts/vitest-postgres-global-setup.ts", import.meta.url)),
     exclude: [
       ...configDefaults.exclude,
+      "scripts/stage-native.test.mjs",
       "resources/bundled-skills/app-builder/assets/scaffold/**",
     ],
   },

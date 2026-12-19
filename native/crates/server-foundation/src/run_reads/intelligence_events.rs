@@ -6,6 +6,7 @@ use base64::{
     Engine,
     engine::general_purpose::{STANDARD, STANDARD_NO_PAD, URL_SAFE, URL_SAFE_NO_PAD},
 };
+use rudder_d1_persistence::legacy_read_json::arena::{stringify_event_preview, write_quoted_utf16};
 use rudder_d1_persistence::legacy_read_json::stringify_legacy_read_json;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -150,7 +151,7 @@ fn event_item(
     if *payload == "null" {
         preview.push_str("null}");
     } else {
-        let text = redaction::stringify_event_preview(payload)?;
+        let text = stringify_event_preview(payload)?;
         let original_length = text.encode_utf16().count();
         let clipped = original_length > limit;
         preview.push_str(r#"{"text":"#);
@@ -159,7 +160,7 @@ fn event_item(
                 .encode_utf16()
                 .take(limit - 1)
                 .chain("…".encode_utf16());
-            redaction::write_quoted_utf16(&mut preview, units);
+            write_quoted_utf16(&mut preview, units);
         } else {
             preview.push_str(&serde_json::to_string(&text)?);
         }
@@ -216,7 +217,7 @@ mod tests {
     #[test]
     fn preview_enumerates_array_indices_recursively() {
         let payload = r#"{"a":[{"z":1,"23":2,"2":3,"01":4,"4294967295":5}],"1234567890":"first"}"#;
-        let serialized = redaction::stringify_event_preview(payload).unwrap();
+        let serialized = stringify_event_preview(payload).unwrap();
         assert_eq!(
             serialized,
             r#"{"1234567890":"first","a":[{"2":3,"23":2,"z":1,"01":4,"4294967295":5}]}"#

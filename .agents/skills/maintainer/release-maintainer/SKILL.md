@@ -85,7 +85,8 @@ exposing secrets, or expanding to another product/environment.
 - A stable tag points at the reviewed source commit, not a generated handoff
   commit.
 - Partial publication is repaired from its first missing surface; immutable
-  npm versions are not republished.
+  npm versions are not republished. Stable recovery requires the original
+  verified candidate run. See `references/partial-recovery.md` before dispatch.
 - Public completion requires applicable npm, tag, GitHub Release, Desktop,
   changelog/docs, install smoke, and next-version handoff evidence. A Discord
   announcement URL is required only when announcement delivery is in scope.
@@ -99,9 +100,9 @@ exposing secrets, or expanding to another product/environment.
   canary work when safe, and let stable cleanup remove its Release/tag.
 - Keep public install smoke, including slow Windows runtime installation. A slow
   real install is product evidence to optimize, not a release gate to delete.
-- Once a stable campaign is active, candidate-repair commits use `[skip canary]`
-  unless a canary is explicitly needed. CI still validates the repair, while the
-  automatic canary path does not duplicate the manual stable candidate.
+- Qualify stable candidate repairs on the controlled maintenance branch before
+  merging. A successful push Test on `main` can start a canary regardless of the
+  commit message. Apply the stable priority rule for the same or an older base.
 - Do not dispatch a third run after the same stage fails twice on unchanged
   inputs. Diagnose and repair that stage, then rerun the new immutable SHA once.
 - Preserve unrelated dirty work. Prefer a clean temporary worktree/clone for

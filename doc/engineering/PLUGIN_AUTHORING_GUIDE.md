@@ -54,8 +54,8 @@ Open **Hub > Plugins** to browse Rudder's curated public catalog, or use
 **Import** to select a package folder, ZIP, marketplace, or public GitHub Skills
 source accepted by `skills add`. A team marketplace can use an ordered
 `marketplace.json` with local Plugin paths; Rudder also accepts an HTTPS GitHub
-marketplace pinned to a full commit SHA. Hub is a default Rudder capability and
-does not require an experimental flag.
+marketplace pinned to a full commit SHA. If Hub is hidden, check **Enable Plugins** in the instance
+experimental settings with the operator.
 
 For curated and `skills add` sources, Rudder resolves the latest stable semantic
 Release or default branch HEAD, locks the full commit SHA, and displays one
@@ -79,9 +79,8 @@ After installation:
   reads through the managed client and renders in a network-disabled sandbox;
 - Codex `.app.json` aliases remain visible but are not treated as Rudder Local
   Apps or endpoint discovery;
-- Rudder Local Apps continue to be built and run by App Builder/Desktop and
-  appear as app-only entries under **Hub > Plugins**. New App revisions wait
-  for an explicit update Preview while the current revision stays active.
+- Desktop lists registered Local Apps in **Hub > Apps**. The installed Plugin
+  list filters out Local App entries.
 
 ## Verification
 

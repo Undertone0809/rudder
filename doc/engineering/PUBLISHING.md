@@ -8,11 +8,11 @@ For the maintainer workflow, use [doc/engineering/RELEASING.md](RELEASING.md). T
 
 Use these scripts:
 
-- [`scripts/release.sh`](../scripts/release.sh) for canary and stable publish flows
-- [`scripts/create-github-release.sh`](../scripts/create-github-release.sh) after pushing a stable tag
-- [`scripts/rollback-latest.sh`](../scripts/rollback-latest.sh) to repoint `latest`
-- [`scripts/build-npm.sh`](../scripts/build-npm.sh) for the CLI packaging build
-- [`scripts/collect-desktop-release-assets.mjs`](../scripts/collect-desktop-release-assets.mjs) to normalize desktop portable asset names for GitHub Releases
+- [`scripts/release.sh`](../../scripts/release.sh) for canary and stable publish flows
+- [`scripts/create-github-release.sh`](../../scripts/create-github-release.sh) after pushing a stable tag
+- [`scripts/rollback-latest.sh`](../../scripts/rollback-latest.sh) to repoint `latest`
+- [`scripts/build-npm.sh`](../../scripts/build-npm.sh) for the CLI packaging build
+- [`scripts/collect-desktop-release-assets.mjs`](../../scripts/collect-desktop-release-assets.mjs) to normalize desktop portable asset names for GitHub Releases
 - [`scripts/publish-github-release-assets-immutable.mjs`](../../scripts/publish-github-release-assets-immutable.mjs) to publish byte-identical GitHub binaries and the checksum completion marker in separate phases
 - [`scripts/mirror-desktop-release-to-cos.mjs`](../../scripts/mirror-desktop-release-to-cos.mjs) to copy and verify frozen Desktop assets in Tencent COS with OIDC/STS credentials
 
@@ -30,6 +30,22 @@ The CLI package, `@rudderhq/cli`, imports code from workspace packages such as:
 Those workspace references are valid in development but not in a publishable npm package. The release flow builds a publishable CLI bundle from the committed semver metadata, and only rewrites versions temporarily for canary prereleases.
 
 ## Server Foundation Payload
+
+The CLI release consists of `@rudderhq/cli` and six native platform packages.
+The CLI pins the platform packages to its exact version through npm optional
+dependencies. npm selects the matching OS and CPU on macOS, Windows, or glibc
+Linux with glibc 2.35 or newer. CI loads both Linux architectures on the 2.35 baseline and checks their ELF version requirements. Each platform package exports its prebuilt binary at `./executable`.
+The qualification build produces `<artifact-root>/<target>/rudder-cli[.exe]`
+beside the server artifacts. Release packaging checks its machine type,
+stages it in the corresponding platform package, and tests a normal npm
+installation against the candidate tarballs before promotion. Set up npm
+publishing authorization for each new platform package before its first release.
+
+The npm package and the default `rudder --version` report the release version,
+including any canary suffix. The prebuilt `rudder-cli --version` and its MCP
+`initialize` response report the Cargo version from the qualified source.
+For example, npm `0.7.25-canary.0` can ship the qualified `0.7.25` executable.
+Promotion preserves those same executable bytes.
 
 The published `@rudderhq/server` package includes its generic Rust foundation
 payloads under `resources/native/<target>/`. This six-target npm set is
@@ -100,7 +116,7 @@ Public packages are discovered from:
 
 `ui/` is ignored because it is private.
 
-[`scripts/release-package-map.mjs`](../scripts/release-package-map.mjs) is used to discover public packages and, when needed for canary publishes or Desktop release builds, to rewrite release payload versions. It:
+[`scripts/release-package-map.mjs`](../../scripts/release-package-map.mjs) is used to discover public packages and, when needed for canary publishes or Desktop release builds, to rewrite release payload versions. It:
 
 - finds all public packages
 - sorts them topologically by internal dependencies
@@ -136,7 +152,7 @@ workflow, branch, source-locking, approval, and deployment mechanics belong in
 maintainer records rather than the public changelog.
 After both the stable and public changelog deploy succeed,
 `scripts/prepare-next-release.mjs` idempotently proposes the next patch base on
-`codex/release-vX.Y.Z` with one `[skip canary]` maintenance commit and a PR.
+`codex/release-vX.Y.Z` with one maintenance commit and a PR.
 That handoff also records the next version's migration compatibility declaration
 from the published stable tag, so the next automatic Canary is release-ready.
 Release explicitly dispatches Test for that exact SHA because `GITHUB_TOKEN`
@@ -256,8 +272,8 @@ This is the fastest way to restore the default install path if a stable release 
 
 ## Related Files
 
-- [`scripts/build-npm.sh`](../scripts/build-npm.sh)
-- [`scripts/generate-npm-package-json.mjs`](../scripts/generate-npm-package-json.mjs)
-- [`scripts/release-package-map.mjs`](../scripts/release-package-map.mjs)
-- [`cli/esbuild.config.mjs`](../cli/esbuild.config.mjs)
+- [`scripts/build-npm.sh`](../../scripts/build-npm.sh)
+- [`scripts/generate-npm-package-json.mjs`](../../scripts/generate-npm-package-json.mjs)
+- [`scripts/release-package-map.mjs`](../../scripts/release-package-map.mjs)
+- [`cli/esbuild.config.mjs`](../../cli/esbuild.config.mjs)
 - [`doc/engineering/RELEASING.md`](RELEASING.md)

@@ -5,7 +5,9 @@ landing proof shots, README images, and product demos.
 
 ## Script
 
-Canonical implementation:
+Both seed-only and capture runs recursively clear the fixed directory
+`/tmp/rudder-landing-proof-shots`. Verify it is unused and disposable before
+launching. Do not run two copies concurrently.
 
 ```bash
 LANDING_SHOTS_SKIP_CAPTURE=1 LANDING_SHOTS_HOLD_OPEN=1 \
@@ -23,12 +25,6 @@ Existing package command for seed-only local screenshot prep:
 
 ```bash
 pnpm mock:data:landing
-```
-
-Legacy direct wrapper:
-
-```bash
-node cli/node_modules/tsx/dist/cli.mjs scripts/capture-landing-proof-shots.ts
 ```
 
 The script boots an isolated Rudder instance under `/tmp/rudder-landing-proof-shots`,

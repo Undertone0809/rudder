@@ -109,15 +109,17 @@ rudder start --server-only
 
 ### Develop Rudder
 
-For contributors working on the repo itself:
+Install Node.js 20+, the repository's pinned pnpm and a Rust toolchain with
+2024 edition support. See the [development guide](doc/engineering/DEVELOPING.md#prerequisites).
 
 ```bash
 git clone https://github.com/Undertone0809/rudder
+cd rudder
 pnpm install
 pnpm dev
 ```
 
-This starts the API server and UI at [http://localhost:3100](http://localhost:3100).
+This opens Desktop against the development runtime. The API and UI normally share [http://localhost:3100](http://localhost:3100). For a second checkout, [isolate its instance](doc/engineering/DEVELOPING.md#concurrent-codex--worktree-development) first.
 
 Rudder defaults to embedded PostgreSQL in development. If `DATABASE_URL` is unset, you do not need to provision a separate database.
 
@@ -140,19 +142,8 @@ Every durable piece of work should still answer one question: why does this task
 
 Small, focused pull requests are easiest to review and merge. For larger changes, start with a discussion or clearly scoped issue before implementation.
 
-Before handing off work, contributors are expected to run the relevant validation for the area they touched. The standard repo-wide baseline is:
-
-```bash
-pnpm -r typecheck
-pnpm test:run
-pnpm build
-```
-
-If you touched desktop startup, packaging, migrations, or local profile routing, also run:
-
-```bash
-pnpm desktop:verify
-```
+See the [contributing guide](CONTRIBUTING.md) for checks by change type and
+the [internal index](doc/README.md) for engineering guides and skills.
 
 ## Community
 
@@ -162,7 +153,7 @@ You can also find Rudder on [LINUX DO](https://linux.do/).
 
 ## License
 
-Rudder is licensed at the project level under Apache-2.0. See [LICENSE](LICENSE), [NOTICE](NOTICE),
+Rudder is licensed at the project level under Apache-2.0. See [LICENSE](LICENSE), [NOTICE](NOTICE) and the [preserved MIT notice](LICENSES/MIT-PAPERCLIP).
 
 ## Code signing policy
 

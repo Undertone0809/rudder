@@ -484,7 +484,7 @@ async fn public_run_reads_revalidate_scope_owner_and_never_fall_back() {
         normal_detail.clone(),
         private_events.clone(),
         normal_events.clone(),
-        intelligence_events,
+        intelligence_events.clone(),
         private_operations.clone(),
         normal_operations.clone(),
         active_run.clone(),
@@ -606,6 +606,8 @@ async fn public_run_reads_revalidate_scope_owner_and_never_fall_back() {
         Some(&owner_token),
     )
     .await;
+    let (events_failure_status, events_failure) =
+        get_json(&client, &intelligence_events, Some(&owner_token)).await;
     let after_database_failure = node_requests.load(Ordering::SeqCst);
 
     control.stop(true).await;
@@ -825,6 +827,8 @@ async fn public_run_reads_revalidate_scope_owner_and_never_fall_back() {
             assert!(!body.to_string().contains("OWNER_PRIVATE_LOG"), "{path}");
         }
     }
+    assert!(events_failure_status.is_server_error());
+    assert!(events_failure.get("error").is_some());
     assert!(log_database_failure_status.is_server_error());
     assert!(database_failure_status.is_server_error());
     assert!(database_failure.get("error").is_some());

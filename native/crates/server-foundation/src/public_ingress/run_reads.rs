@@ -12,15 +12,12 @@ use crate::{
     run_reads::Surface,
 };
 use actix_web::http::Method;
-use futures_util::StreamExt;
 use serde_json::{Value, json};
 use sqlx::Row;
 use time::{
     Date, OffsetDateTime, PrimitiveDateTime, UtcOffset,
     format_description::well_known::{Rfc2822, Rfc3339},
 };
-
-const MAX_BODY_BYTES: usize = 10 * 1024 * 1024;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum RunOperation {
@@ -193,22 +190,10 @@ pub(super) async fn dispatch_alias(
     if paged_events {
         return execute(state, request, endpoint, Some(payload)).await;
     }
-    let max_bytes = state
-        .foundation
-        .config
-        .max_request_bytes
-        .min(MAX_BODY_BYTES);
-    let mut body = Vec::new();
-    while let Some(chunk) = payload.next().await {
-        let Ok(chunk) = chunk else {
-            return HttpResponse::BadRequest().json(json!({"error":"Invalid request body"}));
-        };
-        if body.len().saturating_add(chunk.len()) > max_bytes {
-            return HttpResponse::PayloadTooLarge()
-                .json(json!({"error":"Request body is too large"}));
-        }
-        body.extend_from_slice(&chunk);
-    }
+    let body = match read_request::load_body(&state, &mut payload).await {
+        Ok(body) => body,
+        Err(response) => return response,
+    };
     if let Some(response) = malformed_public_json_response(&request, &body) {
         return response;
     }
@@ -452,7 +437,7 @@ async fn events_body_error(
     // 10 MiB after decompression. The Foundation command-body limit is separate.
     tokio::time::timeout(
         timeout,
-        public_json_body_error(request, payload, MAX_BODY_BYTES),
+        public_json_body_error(request, payload, 10 * 1024 * 1024),
     )
     .await
     .unwrap_or_else(|_| Some(proxy_error(StatusCode::GATEWAY_TIMEOUT, "upstream_timeout")))

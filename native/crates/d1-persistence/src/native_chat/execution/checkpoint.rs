@@ -563,15 +563,7 @@ pub(super) async fn advance(
         "phase": next.phase().as_str(),
         "revision": next.revision(),
     });
-    let audit = ActivityActor {
-        actor_type: if actor.actor().kind == "agent" {
-            "agent"
-        } else {
-            "user"
-        },
-        actor_id: actor.actor().id.clone(),
-        run_id: Some(fence.run_id.clone()),
-    };
+    let audit = ActivityActor::chat_run(actor.actor(), fence.run_id.clone());
     write_activity_options(
         &mut tx,
         ActivityWrite {
@@ -581,11 +573,7 @@ pub(super) async fn advance(
             entity_type: "chat_generation",
             entity_id: &fence.generation_id,
             details: Some(&details),
-            options: ActivityOptions {
-                agent_id: Some(&locked.agent_id),
-                bind_run: true,
-                ..ActivityOptions::default()
-            },
+            options: ActivityOptions::chat_execution(&locked.agent_id),
         },
     )
     .await?;

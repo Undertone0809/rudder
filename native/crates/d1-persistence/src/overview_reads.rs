@@ -49,9 +49,7 @@ impl OverviewReadInput {
             .iter()
             .any(|ms| ms.unsigned_abs() > 8_640_000_000_000_000)
             || !(0..32 * 86_400_000).contains(&age)
-            || self.legacy_date_timezone.as_ref().is_some_and(|zone| {
-                zone.is_empty() || zone.len() > 256 || zone.chars().any(char::is_control)
-            })
+            || crate::transaction::invalid_timezone(self.legacy_date_timezone.as_deref())
         {
             return Err(StoreError::InvalidInput);
         }
@@ -317,16 +315,8 @@ pub async fn read_overview(
 ) -> Result<String, OverviewReadError> {
     input.validate()?;
     let [_, start, end] = utc_months(input.now_ms)?;
-    let mut tx = pool.begin().await?;
-    sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
-        .execute(&mut *tx)
-        .await?;
-    if let Some(zone) = &input.legacy_date_timezone {
-        sqlx::query("SELECT set_config('TimeZone',$1,true)")
-            .bind(zone)
-            .execute(&mut *tx)
-            .await?;
-    }
+    let mut tx = crate::transaction::read_snapshot(pool).await?;
+    crate::transaction::set_legacy_timezone(&mut tx, input.legacy_date_timezone.as_deref()).await?;
     let value = match input.operation {
         OverviewReadOperation::BudgetOverview => {
             budget_overview(&mut tx, org_id, start, end).await?
