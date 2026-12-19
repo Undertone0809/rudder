@@ -273,6 +273,22 @@ function MessengerThreadPreview({
   );
 }
 
+function renderUnreadBadge(unreadCount: number, needsAttention: boolean, testId?: string) {
+  return unreadCount > 0 ? (
+    <span
+      data-testid={testId}
+      className="absolute -right-1.5 -top-1.5 inline-flex h-[18px] min-w-[18px] items-center justify-center rounded-full border border-[color:var(--surface-elevated)] bg-red-500 px-1 text-[10px] font-semibold leading-none text-white shadow-[0_4px_12px_-6px_rgba(220,38,38,0.85)]"
+    >
+      {unreadCount > 99 ? "99+" : unreadCount}
+    </span>
+  ) : needsAttention ? (
+    <span
+      data-testid={testId}
+      className="absolute -right-0.5 -top-0.5 h-3.5 w-3.5 rounded-full border-2 border-[color:var(--surface-elevated)] bg-red-500"
+    />
+  ) : null;
+}
+
 function ThreadAvatar({
   icon: Icon,
   unreadCount,
@@ -298,19 +314,7 @@ function ThreadAvatar({
       )}
     >
       <Icon className={cn(compact ? "h-3.5 w-3.5" : "h-4.5 w-4.5")} />
-      {unreadCount > 0 ? (
-        <span
-          data-testid={testId}
-          className="absolute -right-1.5 -top-1.5 inline-flex h-[18px] min-w-[18px] items-center justify-center rounded-full border border-[color:var(--surface-elevated)] bg-red-500 px-1 text-[10px] font-semibold leading-none text-white shadow-[0_4px_12px_-6px_rgba(220,38,38,0.85)]"
-        >
-          {unreadCount > 99 ? "99+" : unreadCount}
-        </span>
-      ) : needsAttention ? (
-        <span
-          data-testid={testId}
-          className="absolute -right-0.5 -top-0.5 h-3.5 w-3.5 rounded-full border-2 border-[color:var(--surface-elevated)] bg-red-500"
-        />
-      ) : null}
+      {renderUnreadBadge(unreadCount, needsAttention, testId)}
     </span>
   );
 }
@@ -359,19 +363,7 @@ function ChatAgentThreadAvatar({
         fallbackSeed={agent?.id ?? agentId}
         className="h-full w-full rounded-full"
       />
-      {unreadCount > 0 ? (
-        <span
-          data-testid={`${testId}-unread-badge`}
-          className="absolute -right-1.5 -top-1.5 inline-flex h-[18px] min-w-[18px] items-center justify-center rounded-full border border-[color:var(--surface-elevated)] bg-red-500 px-1 text-[10px] font-semibold leading-none text-white shadow-[0_4px_12px_-6px_rgba(220,38,38,0.85)]"
-        >
-          {unreadCount > 99 ? "99+" : unreadCount}
-        </span>
-      ) : needsAttention ? (
-        <span
-          data-testid={`${testId}-unread-badge`}
-          className="absolute -right-0.5 -top-0.5 h-3.5 w-3.5 rounded-full border-2 border-[color:var(--surface-elevated)] bg-red-500"
-        />
-      ) : null}
+      {renderUnreadBadge(unreadCount, needsAttention, `${testId}-unread-badge`)}
     </span>
   );
 }
@@ -399,20 +391,128 @@ function IssueStatusThreadAvatar({
       )}
     >
       <StatusIcon status={status} className={cn(compact ? "h-3.5 w-3.5" : "h-4.5 w-4.5")} />
-      {unreadCount > 0 ? (
-        <span
-          data-testid={testId}
-          className="absolute -right-1.5 -top-1.5 inline-flex h-[18px] min-w-[18px] items-center justify-center rounded-full border border-[color:var(--surface-elevated)] bg-red-500 px-1 text-[10px] font-semibold leading-none text-white shadow-[0_4px_12px_-6px_rgba(220,38,38,0.85)]"
-        >
-          {unreadCount > 99 ? "99+" : unreadCount}
-        </span>
-      ) : needsAttention ? (
-        <span
-          data-testid={testId}
-          className="absolute -right-0.5 -top-0.5 h-3.5 w-3.5 rounded-full border-2 border-[color:var(--surface-elevated)] bg-red-500"
-        />
-      ) : null}
+      {renderUnreadBadge(unreadCount, needsAttention, testId)}
     </span>
+  );
+}
+
+type ThreadGroupActions = {
+  customGroups?: MessengerCustomGroupWithEntries[];
+  customGroupId?: string | null;
+  customGroupPending?: boolean;
+  onMoveToCustomGroup?: (groupId: string) => void;
+  onRemoveFromCustomGroup?: () => void;
+  onCreateCustomGroup?: (anchor: HTMLElement, invoker: HTMLButtonElement) => void;
+};
+
+function useThreadActions({
+  customGroups,
+  customGroupId,
+  customGroupPending,
+  onMoveToCustomGroup,
+  onRemoveFromCustomGroup,
+  onCreateCustomGroup,
+}: ThreadGroupActions, compact: boolean) {
+  const [actionsOpen, setActionsOpen] = useState(false);
+  const rowRef = useRef<HTMLDivElement | null>(null);
+  const actionsTriggerRef = useRef<HTMLButtonElement | null>(null);
+  const customGroupHandoffRef = useRef(false);
+  const moveToGroupOptions = customGroups ? getMessengerGroupMenuOptions(customGroups) : [];
+  const noRecentMoveToGroupOptions = Boolean(
+    customGroups
+      && customGroups.length > MESSENGER_GROUP_MENU_THRESHOLD
+      && moveToGroupOptions.every((group) => group.id === customGroupId),
+  );
+  const rightActionClass = compact ? "right-1.5" : "right-2";
+  const secondaryActionClass = compact ? "right-7" : "right-8";
+
+  function onCloseAutoFocus(event: Event) {
+    if (!customGroupHandoffRef.current) return;
+    event.preventDefault();
+    customGroupHandoffRef.current = false;
+  }
+
+  function renderTrigger(label: string, pinned: boolean, hidden = false) {
+    return (
+      <DropdownMenuTrigger asChild>
+        <button
+          ref={actionsTriggerRef}
+          type="button"
+          className={cn(
+            "absolute top-1/2 z-10 -translate-y-1/2 rounded-md p-1 text-muted-foreground transition-[opacity,background-color,color] duration-150 hover:bg-[color:var(--surface-page)] hover:text-foreground focus-visible:opacity-100 group-hover:opacity-100 group-focus-within:opacity-100",
+            pinned ? secondaryActionClass : rightActionClass,
+            actionsOpen ? "opacity-100" : "opacity-0",
+            hidden && "pointer-events-none opacity-0",
+          )}
+          aria-label={label}
+        >
+          <MoreHorizontal className="h-3.5 w-3.5" />
+        </button>
+      </DropdownMenuTrigger>
+    );
+  }
+
+  function renderGroupItems(withSeparator: boolean) {
+    if (!customGroups || customGroupPending) return null;
+    return (
+      <>
+        {withSeparator ? <DropdownMenuSeparator /> : null}
+        <DropdownMenuItem onClick={() => {
+          if (!rowRef.current || !actionsTriggerRef.current) return;
+          customGroupHandoffRef.current = true;
+          onCreateCustomGroup?.(rowRef.current, actionsTriggerRef.current);
+        }}>
+          <FolderPlus className="h-4 w-4" />
+          New group
+        </DropdownMenuItem>
+        <DropdownMenuSub>
+          <DropdownMenuSubTrigger>
+            <FolderInput className="h-4 w-4" />
+            Move to group
+          </DropdownMenuSubTrigger>
+          <DropdownMenuSubContent className="morph-popover morph-popover--from-left surface-overlay text-foreground">
+            {customGroupId ? (
+              <DropdownMenuItem onClick={onRemoveFromCustomGroup}>
+                Move out of group
+              </DropdownMenuItem>
+            ) : null}
+            {moveToGroupOptions.length > 0 ? (
+              <>
+                {moveToGroupOptions.map((group) => (
+                  <DropdownMenuItem
+                    key={group.id}
+                    disabled={group.id === customGroupId}
+                    onClick={() => onMoveToCustomGroup?.(group.id)}
+                  >
+                    <CustomGroupIcon icon={group.icon} />
+                    {group.name}
+                  </DropdownMenuItem>
+                ))}
+                {noRecentMoveToGroupOptions ? (
+                  <DropdownMenuItem disabled>No recent groups</DropdownMenuItem>
+                ) : null}
+              </>
+            ) : (
+              <DropdownMenuItem disabled>
+                {customGroups.length > 0 ? "No recent groups" : "No groups"}
+              </DropdownMenuItem>
+            )}
+          </DropdownMenuSubContent>
+        </DropdownMenuSub>
+      </>
+    );
+  }
+
+  return { actionsOpen, setActionsOpen, rowRef, rightActionClass, onCloseAutoFocus, renderTrigger, renderGroupItems };
+}
+
+function renderPinAction(pinned: boolean, onTogglePin: () => void) {
+  const Icon = pinned ? PinOff : Pin;
+  return (
+    <DropdownMenuItem onClick={onTogglePin}>
+      <Icon className="h-4 w-4" />
+      {pinned ? "Unpin" : "Pin"}
+    </DropdownMenuItem>
   );
 }
 
@@ -440,16 +540,11 @@ export function ChatThreadRow({
   onTogglePin,
   onToggleUnread,
   onCopyConversationLink,
-  customGroups,
-  customGroupId,
-  customGroupPending,
-  onMoveToCustomGroup,
-  onRemoveFromCustomGroup,
-  onCreateCustomGroup,
   dragHandleProps,
   dragging,
   onSelect,
-}: {
+  ...groupActions
+}: ThreadGroupActions & {
   conversation: ChatConversation;
   agent: Agent | null;
   agentId: string | null;
@@ -473,12 +568,6 @@ export function ChatThreadRow({
   onTogglePin: () => void;
   onToggleUnread: () => void;
   onCopyConversationLink: () => void;
-  customGroups?: MessengerCustomGroupWithEntries[];
-  customGroupId?: string | null;
-  customGroupPending?: boolean;
-  onMoveToCustomGroup?: (groupId: string) => void;
-  onRemoveFromCustomGroup?: () => void;
-  onCreateCustomGroup?: (anchor: HTMLElement, invoker: HTMLButtonElement) => void;
   dragHandleProps?: SortableDragHandleProps;
   dragging?: boolean;
   onSelect: (href: string) => void;
@@ -486,19 +575,10 @@ export function ChatThreadRow({
   const coordinatedGenerating = useChatGenerationActive(conversation.id);
   const generating = generatingOverride ?? coordinatedGenerating;
   const timeLabel = relativeTime(conversation.lastMessageAt ?? conversation.updatedAt, { compactDate: true });
-  const [actionsOpen, setActionsOpen] = useState(false);
-  const rowRef = useRef<HTMLDivElement | null>(null);
-  const actionsTriggerRef = useRef<HTMLButtonElement | null>(null);
-  const customGroupHandoffRef = useRef(false);
   const compact = density === "compact";
-  const moveToGroupOptions = customGroups ? getMessengerGroupMenuOptions(customGroups) : [];
-  const noRecentMoveToGroupOptions = Boolean(
-    customGroups
-      && customGroups.length > MESSENGER_GROUP_MENU_THRESHOLD
-      && moveToGroupOptions.every((group) => group.id === customGroupId),
-  );
-  const rightActionClass = compact ? "right-1.5" : "right-2";
-  const secondaryActionClass = compact ? "right-7" : "right-8";
+  const { customGroupId } = groupActions;
+  const { actionsOpen, setActionsOpen, rowRef, rightActionClass, onCloseAutoFocus, renderTrigger, renderGroupItems } =
+    useThreadActions(groupActions, compact);
 
   useEffect(() => {
     if (generating || titleGenerating) setActionsOpen(false);
@@ -673,29 +753,11 @@ export function ChatThreadRow({
           ) : null}
 
           <DropdownMenu open={actionsOpen} onOpenChange={setActionsOpen}>
-            <DropdownMenuTrigger asChild>
-              <button
-                ref={actionsTriggerRef}
-                type="button"
-                className={cn(
-                  "absolute top-1/2 z-10 -translate-y-1/2 rounded-md p-1 text-muted-foreground transition-[opacity,background-color,color] duration-150 hover:bg-[color:var(--surface-page)] hover:text-foreground focus-visible:opacity-100 group-hover:opacity-100 group-focus-within:opacity-100",
-                  conversation.isPinned ? secondaryActionClass : rightActionClass,
-                  actionsOpen ? "opacity-100" : "opacity-0",
-                  titleGenerating && "pointer-events-none opacity-0",
-                )}
-                aria-label="Chat actions"
-              >
-                <MoreHorizontal className="h-3.5 w-3.5" />
-              </button>
-            </DropdownMenuTrigger>
+            {renderTrigger("Chat actions", conversation.isPinned, titleGenerating)}
             <DropdownMenuContent
               align="end"
               className="messenger-thread-actions-menu morph-popover morph-popover--from-right surface-overlay text-foreground"
-              onCloseAutoFocus={(event) => {
-                if (!customGroupHandoffRef.current) return;
-                event.preventDefault();
-                customGroupHandoffRef.current = false;
-              }}
+              onCloseAutoFocus={onCloseAutoFocus}
             >
               {onStartRename ? (
                 <DropdownMenuItem onClick={onStartRename}>
@@ -713,19 +775,7 @@ export function ChatThreadRow({
                   Regenerate title
                 </DropdownMenuItem>
               ) : null}
-              <DropdownMenuItem onClick={onTogglePin}>
-                {conversation.isPinned ? (
-                  <>
-                    <PinOff className="h-4 w-4" />
-                    Unpin
-                  </>
-                ) : (
-                  <>
-                    <Pin className="h-4 w-4" />
-                    Pin
-                  </>
-                )}
-              </DropdownMenuItem>
+              {renderPinAction(conversation.isPinned, onTogglePin)}
               <DropdownMenuItem onClick={onToggleUnread}>
                 {conversation.isUnread ? (
                   <>
@@ -747,53 +797,7 @@ export function ChatThreadRow({
                 <GitFork className="h-4 w-4" />
                 Fork
               </DropdownMenuItem>
-              {customGroups && !customGroupPending ? (
-                <>
-                  <DropdownMenuSeparator />
-                  <DropdownMenuItem onClick={() => {
-                    if (!rowRef.current || !actionsTriggerRef.current) return;
-                    customGroupHandoffRef.current = true;
-                    onCreateCustomGroup?.(rowRef.current, actionsTriggerRef.current);
-                  }}>
-                    <FolderPlus className="h-4 w-4" />
-                    New group
-                  </DropdownMenuItem>
-                  <DropdownMenuSub>
-                    <DropdownMenuSubTrigger>
-                      <FolderInput className="h-4 w-4" />
-                      Move to group
-                    </DropdownMenuSubTrigger>
-                    <DropdownMenuSubContent className="morph-popover morph-popover--from-left surface-overlay text-foreground">
-                      {customGroupId ? (
-                        <DropdownMenuItem onClick={onRemoveFromCustomGroup}>
-                          Move out of group
-                        </DropdownMenuItem>
-                      ) : null}
-                      {moveToGroupOptions.length > 0 ? (
-                        <>
-                          {moveToGroupOptions.map((group) => (
-                            <DropdownMenuItem
-                              key={group.id}
-                              disabled={group.id === customGroupId}
-                              onClick={() => onMoveToCustomGroup?.(group.id)}
-                            >
-                              <CustomGroupIcon icon={group.icon} />
-                              {group.name}
-                            </DropdownMenuItem>
-                          ))}
-                          {noRecentMoveToGroupOptions ? (
-                            <DropdownMenuItem disabled>No recent groups</DropdownMenuItem>
-                          ) : null}
-                        </>
-                      ) : (
-                        <DropdownMenuItem disabled>
-                          {customGroups.length > 0 ? "No recent groups" : "No groups"}
-                        </DropdownMenuItem>
-                      )}
-                    </DropdownMenuSubContent>
-                  </DropdownMenuSub>
-                </>
-              ) : null}
+              {renderGroupItems(true)}
               {archiveDeleteAllowed ? (
                 <>
                   <DropdownMenuItem onClick={onArchive}>
@@ -826,28 +830,17 @@ export function ThreadRow({
   preserveUnreadEmphasis = false,
   onTogglePin,
   onHideIssue,
-  customGroups,
-  customGroupId,
-  customGroupPending,
-  onMoveToCustomGroup,
-  onRemoveFromCustomGroup,
-  onCreateCustomGroup,
   dragHandleProps,
   dragging,
   onSelect,
-}: {
+  ...groupActions
+}: ThreadGroupActions & {
   thread: MessengerThreadSummary;
   active: boolean;
   density: MessengerThreadDensity;
   preserveUnreadEmphasis?: boolean;
   onTogglePin: () => void;
   onHideIssue?: () => void;
-  customGroups?: MessengerCustomGroupWithEntries[];
-  customGroupId?: string | null;
-  customGroupPending?: boolean;
-  onMoveToCustomGroup?: (groupId: string) => void;
-  onRemoveFromCustomGroup?: () => void;
-  onCreateCustomGroup?: (anchor: HTMLElement, invoker: HTMLButtonElement) => void;
   dragHandleProps?: SortableDragHandleProps;
   dragging?: boolean;
   onSelect: (thread: MessengerThreadSummary) => void;
@@ -859,21 +852,12 @@ export function ThreadRow({
   const Icon = threadIcon(thread.kind);
   const preview = formatMessengerPreview(thread.preview) || formatMessengerPreview(thread.subtitle) || messengerThreadKindLabel(thread.kind);
   const compact = density === "compact";
-  const moveToGroupOptions = customGroups ? getMessengerGroupMenuOptions(customGroups) : [];
-  const noRecentMoveToGroupOptions = Boolean(
-    customGroups
-      && customGroups.length > MESSENGER_GROUP_MENU_THRESHOLD
-      && moveToGroupOptions.every((group) => group.id === customGroupId),
-  );
-  const [actionsOpen, setActionsOpen] = useState(false);
-  const rowRef = useRef<HTMLDivElement | null>(null);
-  const actionsTriggerRef = useRef<HTMLButtonElement | null>(null);
-  const customGroupHandoffRef = useRef(false);
-  const rightActionClass = compact ? "right-1.5" : "right-2";
-  const secondaryActionClass = compact ? "right-7" : "right-8";
+  const { customGroupId } = groupActions;
+  const { actionsOpen, setActionsOpen, rowRef, rightActionClass, onCloseAutoFocus, renderTrigger, renderGroupItems } =
+    useThreadActions(groupActions, compact);
   const canTogglePin = thread.metadata?.splitIssue === true;
   const canHideIssue = thread.metadata?.splitIssue === true && Boolean(onHideIssue);
-  const showActions = canTogglePin || canHideIssue || Boolean(customGroups);
+  const showActions = canTogglePin || canHideIssue || Boolean(groupActions.customGroups);
   const issueStatus =
     thread.metadata?.splitIssue === true && typeof thread.metadata.status === "string"
       ? liveSummary?.status ?? thread.metadata.status
@@ -1023,97 +1007,20 @@ export function ThreadRow({
 
       {showActions ? (
         <DropdownMenu open={actionsOpen} onOpenChange={setActionsOpen}>
-          <DropdownMenuTrigger asChild>
-            <button
-              ref={actionsTriggerRef}
-              type="button"
-              className={cn(
-                "absolute top-1/2 z-10 -translate-y-1/2 rounded-md p-1 text-muted-foreground transition-[opacity,background-color,color] duration-150 hover:bg-[color:var(--surface-page)] hover:text-foreground focus-visible:opacity-100 group-hover:opacity-100 group-focus-within:opacity-100",
-                canTogglePin && thread.isPinned ? secondaryActionClass : rightActionClass,
-                actionsOpen ? "opacity-100" : "opacity-0",
-              )}
-              aria-label="Thread actions"
-            >
-              <MoreHorizontal className="h-3.5 w-3.5" />
-            </button>
-          </DropdownMenuTrigger>
+          {renderTrigger("Thread actions", canTogglePin && thread.isPinned)}
           <DropdownMenuContent
             align="end"
             className="messenger-thread-actions-menu morph-popover morph-popover--from-right surface-overlay text-foreground"
-            onCloseAutoFocus={(event) => {
-              if (!customGroupHandoffRef.current) return;
-              event.preventDefault();
-              customGroupHandoffRef.current = false;
-            }}
+            onCloseAutoFocus={onCloseAutoFocus}
           >
-            {canTogglePin ? (
-              <DropdownMenuItem onClick={onTogglePin}>
-                {thread.isPinned ? (
-                  <>
-                    <PinOff className="h-4 w-4" />
-                    Unpin
-                  </>
-                ) : (
-                  <>
-                    <Pin className="h-4 w-4" />
-                    Pin
-                  </>
-                )}
-              </DropdownMenuItem>
-            ) : null}
+            {canTogglePin ? renderPinAction(thread.isPinned, onTogglePin) : null}
             {canHideIssue ? (
               <DropdownMenuItem onClick={onHideIssue}>
                 <EyeOff className="h-4 w-4" />
                 Hide
               </DropdownMenuItem>
             ) : null}
-            {customGroups && !customGroupPending ? (
-              <>
-                {(canTogglePin || canHideIssue) ? <DropdownMenuSeparator /> : null}
-                <DropdownMenuItem onClick={() => {
-                  if (!rowRef.current || !actionsTriggerRef.current) return;
-                  customGroupHandoffRef.current = true;
-                  onCreateCustomGroup?.(rowRef.current, actionsTriggerRef.current);
-                }}>
-                  <FolderPlus className="h-4 w-4" />
-                  New group
-                </DropdownMenuItem>
-                <DropdownMenuSub>
-                  <DropdownMenuSubTrigger>
-                    <FolderInput className="h-4 w-4" />
-                    Move to group
-                  </DropdownMenuSubTrigger>
-                  <DropdownMenuSubContent className="morph-popover morph-popover--from-left surface-overlay text-foreground">
-                    {customGroupId ? (
-                      <DropdownMenuItem onClick={onRemoveFromCustomGroup}>
-                        Move out of group
-                      </DropdownMenuItem>
-                    ) : null}
-                    {moveToGroupOptions.length > 0 ? (
-                      <>
-                        {moveToGroupOptions.map((group) => (
-                          <DropdownMenuItem
-                            key={group.id}
-                            disabled={group.id === customGroupId}
-                            onClick={() => onMoveToCustomGroup?.(group.id)}
-                          >
-                            <CustomGroupIcon icon={group.icon} />
-                            {group.name}
-                          </DropdownMenuItem>
-                        ))}
-                        {noRecentMoveToGroupOptions ? (
-                          <DropdownMenuItem disabled>No recent groups</DropdownMenuItem>
-                        ) : null}
-                      </>
-                    ) : (
-                      <DropdownMenuItem disabled>
-                        {customGroups.length > 0 ? "No recent groups" : "No groups"}
-                      </DropdownMenuItem>
-                    )}
-                  </DropdownMenuSubContent>
-                </DropdownMenuSub>
-              </>
-            ) : null}
+            {renderGroupItems(canTogglePin || canHideIssue)}
           </DropdownMenuContent>
         </DropdownMenu>
       ) : null}

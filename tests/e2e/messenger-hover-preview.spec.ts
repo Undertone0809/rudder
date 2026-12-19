@@ -24,6 +24,7 @@ test("shows delayed detail previews for Messenger chat and issue rows", async ({
   const chatSummary = "Full chat context remains readable in the delayed hover preview.";
   const chatRes = await page.request.post(`/api/orgs/${organization.id}/chats`, {
     data: {
+      initialMessage: { body: chatSummary },
       title: chatTitle,
       summary: chatSummary,
       issueCreationMode: "manual_approval",

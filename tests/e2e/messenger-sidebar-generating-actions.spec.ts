@@ -55,6 +55,7 @@ test("can stop and delete a Messenger sidebar chat while a reply is generating",
   const agent = await createStreamingAgent(page, organization.id, "Sidebar Operator");
   const chatRes = await page.request.post(`/api/orgs/${organization.id}/chats`, {
     data: {
+      initialMessage: { body: "Keep this conversation ready for a streaming follow-up." },
       title: "Generating sidebar actions",
       preferredAgentId: agent.id,
       issueCreationMode: "manual_approval",
