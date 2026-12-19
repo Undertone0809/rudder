@@ -1075,18 +1075,7 @@ fn camelize_issue(value: Value) -> Value {
     };
     let mut output = serde_json::Map::new();
     for (key, value) in object {
-        let mut camel = String::new();
-        let mut upper = false;
-        for character in key.chars() {
-            if character == '_' {
-                upper = true;
-            } else if upper {
-                camel.extend(character.to_uppercase());
-                upper = false;
-            } else {
-                camel.push(character);
-            }
-        }
+        let camel = crate::row_projection::camel(&key);
         let value = if camel.ends_with("At") {
             value
                 .as_str()

@@ -292,54 +292,22 @@ async fn validate_related_references(
     org: &str,
     fields: &BTreeMap<String, Value>,
 ) -> Result<()> {
-    for field in [
-        "projectId",
-        "executionWorkspaceId",
-        "runtimeServiceId",
-        "createdByRunId",
+    for (field, table) in [
+        ("projectId", "projects"),
+        ("executionWorkspaceId", "execution_workspaces"),
+        ("runtimeServiceId", "workspace_runtime_services"),
+        ("createdByRunId", "heartbeat_runs"),
     ] {
         let Some(id) = field_uuid(fields, field) else {
             continue;
         };
-        let belongs_to_org = match field {
-            "projectId" => {
-                sqlx::query_scalar::<_, bool>(
-                    "SELECT EXISTS(SELECT 1 FROM projects WHERE org_id=$1::uuid AND id=$2::uuid)",
-                )
-                .bind(org)
-                .bind(&id)
-                .fetch_one(&mut **tx)
-                .await?
-            }
-            "executionWorkspaceId" => {
-                sqlx::query_scalar::<_, bool>(
-                    "SELECT EXISTS(SELECT 1 FROM execution_workspaces WHERE org_id=$1::uuid AND id=$2::uuid)",
-                )
-                .bind(org)
-                .bind(&id)
-                .fetch_one(&mut **tx)
-                .await?
-            }
-            "runtimeServiceId" => {
-                sqlx::query_scalar::<_, bool>(
-                    "SELECT EXISTS(SELECT 1 FROM workspace_runtime_services WHERE org_id=$1::uuid AND id=$2::uuid)",
-                )
-                .bind(org)
-                .bind(&id)
-                .fetch_one(&mut **tx)
-                .await?
-            }
-            "createdByRunId" => {
-                sqlx::query_scalar::<_, bool>(
-                    "SELECT EXISTS(SELECT 1 FROM heartbeat_runs WHERE org_id=$1::uuid AND id=$2::uuid)",
-                )
-                .bind(org)
-                .bind(&id)
-                .fetch_one(&mut **tx)
-                .await?
-            }
-            _ => unreachable!("related reference fields are fixed above"),
-        };
+        let sql =
+            format!("SELECT EXISTS(SELECT 1 FROM {table} WHERE org_id=$1::uuid AND id=$2::uuid)");
+        let belongs_to_org: bool = sqlx::query_scalar(&sql)
+            .bind(org)
+            .bind(&id)
+            .fetch_one(&mut **tx)
+            .await?;
         if !belongs_to_org {
             return Err(IssueWorkProductWriteError::InvalidReference(field));
         }

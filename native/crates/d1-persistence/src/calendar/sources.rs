@@ -2,7 +2,7 @@ use super::audit::audit;
 use super::common::object;
 use super::common::{
     Audit, OWNER_TYPES, SOURCE_STATUSES, SOURCE_TYPES, VISIBILITIES, date_field, enum_field,
-    list_value, optional_text, source_json, string_field, uuid_optional,
+    list_value, optional_text, source_json, string_field, uuid_optional, validate_owner_agent,
 };
 use super::{Result, http, revalidate_actor};
 use serde_json::{Map, Value, json};
@@ -102,26 +102,12 @@ pub(super) async fn source_create(
     let mut tx = pool.begin().await?;
     revalidate_actor(&mut tx, org, authorizer).await?;
     let data = source_input(input, false)?;
-    if let Some(id) = data.get("ownerAgentId").and_then(Value::as_str) {
-        let row = sqlx::query("SELECT org_id::text,status FROM agents WHERE id=$1::uuid")
-            .bind(id)
-            .fetch_optional(&mut *tx)
-            .await?;
-        let Some(row) = row else {
-            return Err(http(404, "Agent not found"));
-        };
-        let agent_org: String = row.try_get("org_id")?;
-        let agent_status: String = row.try_get("status")?;
-        if agent_org != org {
-            return Err(http(422, "Agent must belong to same organization"));
-        }
-        if agent_status == "terminated" {
-            return Err(http(
-                409,
-                "Cannot create calendar blocks for terminated agents",
-            ));
-        }
-    }
+    validate_owner_agent(
+        &mut tx,
+        org,
+        data.get("ownerAgentId").and_then(Value::as_str),
+    )
+    .await?;
     let cursor = data
         .get("syncCursorJson")
         .filter(|value| !value.is_null())
@@ -136,20 +122,9 @@ pub(super) async fn source_create(
         .bind(data["visibilityDefault"].as_str()).bind(data["status"].as_str()).bind(cursor)
         .fetch_one(&mut *tx).await?;
     let id: String = row.try_get("id")?;
-    let source = {
-        let sql = format!(
-            "SELECT {} AS value FROM calendar_sources s WHERE s.id=$1::uuid AND s.org_id=$2::uuid",
-            source_json("s")
-        );
-        let row = sqlx::query(&sql)
-            .bind(&id)
-            .bind(org)
-            .fetch_optional(&mut *tx)
-            .await?;
-        row.map(list_value)
-            .transpose()?
-            .ok_or_else(|| http(500, "Internal server error"))?
-    };
+    let source = get_source(&mut tx, org, &id)
+        .await?
+        .ok_or_else(|| http(500, "Internal server error"))?;
     let details = json!({"name":source["name"],"type":source["type"],"visibilityDefault":source["visibilityDefault"]});
     audit(
         &mut tx,
@@ -179,26 +154,12 @@ pub(super) async fn source_update(
     let existing = get_source(&mut tx, org, id)
         .await?
         .ok_or_else(|| http(404, "Calendar source not found"))?;
-    if let Some(agent) = data.get("ownerAgentId").and_then(Value::as_str) {
-        let row = sqlx::query("SELECT org_id::text,status FROM agents WHERE id=$1::uuid")
-            .bind(agent)
-            .fetch_optional(&mut *tx)
-            .await?;
-        let Some(row) = row else {
-            return Err(http(404, "Agent not found"));
-        };
-        let agent_org: String = row.try_get("org_id")?;
-        let agent_status: String = row.try_get("status")?;
-        if agent_org != org {
-            return Err(http(422, "Agent must belong to same organization"));
-        }
-        if agent_status == "terminated" {
-            return Err(http(
-                409,
-                "Cannot create calendar blocks for terminated agents",
-            ));
-        }
-    }
+    validate_owner_agent(
+        &mut tx,
+        org,
+        data.get("ownerAgentId").and_then(Value::as_str),
+    )
+    .await?;
     let owner_user = data
         .get("ownerUserId")
         .and_then(Value::as_str)
@@ -207,20 +168,9 @@ pub(super) async fn source_update(
     // Preserve nullable fields exactly: null clears the external values/cursor, while null ownerUserId falls back to the stored owner.
     sqlx::query("UPDATE calendar_sources SET type=CASE WHEN $3::jsonb ? 'type' THEN ($3::jsonb)->>'type' ELSE type END,name=CASE WHEN $3::jsonb ? 'name' THEN ($3::jsonb)->>'name' ELSE name END,owner_type=CASE WHEN $3::jsonb ? 'ownerType' THEN ($3::jsonb)->>'ownerType' ELSE owner_type END,owner_user_id=$4,owner_agent_id=CASE WHEN $3::jsonb ? 'ownerAgentId' THEN NULLIF(($3::jsonb)->>'ownerAgentId','')::uuid ELSE owner_agent_id END,external_provider=CASE WHEN $3::jsonb ? 'externalProvider' THEN ($3::jsonb)->>'externalProvider' ELSE external_provider END,external_calendar_id=CASE WHEN $3::jsonb ? 'externalCalendarId' THEN ($3::jsonb)->>'externalCalendarId' ELSE external_calendar_id END,visibility_default=CASE WHEN $3::jsonb ? 'visibilityDefault' THEN ($3::jsonb)->>'visibilityDefault' ELSE visibility_default END,status=CASE WHEN $3::jsonb ? 'status' THEN ($3::jsonb)->>'status' ELSE status END,last_synced_at=CASE WHEN $3::jsonb ? 'lastSyncedAt' THEN NULLIF(($3::jsonb)->>'lastSyncedAt','')::timestamptz ELSE last_synced_at END,sync_cursor_json=CASE WHEN $3::jsonb ? 'syncCursorJson' THEN CASE WHEN ($3::jsonb)->'syncCursorJson' = 'null'::jsonb THEN NULL ELSE ($3::jsonb)->'syncCursorJson' END ELSE sync_cursor_json END,updated_at=now() WHERE id=$1::uuid AND org_id=$2::uuid")
         .bind(id).bind(org).bind(serde_json::to_string(&data).map_err(|_| http(400,"Validation error"))?).bind(owner_user).execute(&mut *tx).await?;
-    let updated = {
-        let sql = format!(
-            "SELECT {} AS value FROM calendar_sources s WHERE s.id=$1::uuid AND s.org_id=$2::uuid",
-            source_json("s")
-        );
-        let row = sqlx::query(&sql)
-            .bind(id)
-            .bind(org)
-            .fetch_optional(&mut *tx)
-            .await?;
-        row.map(list_value)
-            .transpose()?
-            .ok_or_else(|| http(404, "Calendar source not found"))?
-    };
+    let updated = get_source(&mut tx, org, id)
+        .await?
+        .ok_or_else(|| http(404, "Calendar source not found"))?;
     let details = json!({"name":updated["name"],"status":updated["status"],"visibilityDefault":updated["visibilityDefault"]});
     audit(
         &mut tx,

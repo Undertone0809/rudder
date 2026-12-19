@@ -80,10 +80,7 @@ pub(crate) async fn resolve_codex_config(
     conversation_id: &str,
     host: &LocalHostContext,
 ) -> std::result::Result<ResolvedCodexConfig, super::Error> {
-    let organization_id =
-        super::super::validation::canonical_uuid(organization_id, "organization id")?;
-    let conversation_id =
-        super::super::validation::canonical_uuid(conversation_id, "conversation id")?;
+    let (organization_id, conversation_id) = chat_ids(organization_id, conversation_id)?;
     if host.uses_native_codex_profile() && !host.has_trusted_executable_search_path() {
         return Err(invalid(
             "selected native Codex profile requires trusted executable paths",
@@ -440,6 +437,35 @@ fn ensure_regular_config_file(file: &File) -> io::Result<()> {
     Ok(())
 }
 
+pub(super) fn chat_ids(organization_id: &str, conversation_id: &str) -> Result<(String, String)> {
+    use super::super::validation::canonical_uuid;
+    Ok((
+        canonical_uuid(organization_id, "organization id")?,
+        canonical_uuid(conversation_id, "conversation id")?,
+    ))
+}
+
+pub(super) fn selected_agent(
+    row: &PgRow,
+    runtime: &str,
+    forbidden_statuses: &[&str],
+    unavailable: &'static str,
+) -> Result<String> {
+    let selected = row
+        .try_get::<Option<String>, _>("preferred_agent_id")?
+        .or(row.try_get::<Option<String>, _>("routed_agent_id")?);
+    let agent_id: String = row.try_get("agent_id")?;
+    if row.try_get::<String, _>("conversation_kind")? != "chat"
+        || row.try_get::<String, _>("conversation_status")? != "active"
+        || row.try_get::<String, _>("agent_runtime_type")? != runtime
+        || forbidden_statuses.contains(&row.try_get::<String, _>("agent_status")?.as_str())
+        || selected.as_deref() != Some(agent_id.as_str())
+    {
+        return Err(invalid(unavailable));
+    }
+    Ok(agent_id)
+}
+
 pub(super) async fn load_chat_agent(
     tx: &mut Transaction<'_, Postgres>,
     organization_id: &str,
@@ -480,6 +506,64 @@ pub(super) struct ChatWorkspace {
     pub(super) instructions: instructions::RuntimeInstructionRevision,
     pub(super) agent_home: PathBuf,
     pub(super) uses_agent_workspace: bool,
+}
+
+/// Provider fields in the historical Codex carrier are inert until the
+/// corresponding extension is set. The profile reference identifies the
+/// binding, while the local profile id may use a provider-specific namespace.
+pub(super) struct LocalBinding {
+    pub agent_id: String,
+    pub runtime_type: String,
+    pub profile_ref: String,
+    pub profile_id: String,
+    pub home: PathBuf,
+    pub capability_revision: String,
+    pub executable: PathBuf,
+    pub model: Option<String>,
+    pub reasoning_effort: Option<String>,
+}
+
+impl ChatWorkspace {
+    pub(super) fn into_local(
+        self,
+        host: &LocalHostContext,
+        binding: LocalBinding,
+    ) -> ResolvedCodexConfig {
+        ResolvedCodexConfig {
+            identity: RuntimeBindingIdentity {
+                agent_id: binding.agent_id,
+                runtime_type: binding.runtime_type,
+                host_id: host.host_id().to_owned(),
+                profile_id: binding.profile_ref,
+                workspace_binding_id: self.workspace_binding_id,
+                instructions_revision: self.instructions.revision,
+                capability_revision: binding.capability_revision,
+            },
+            executable: binding.executable,
+            cwd: self.cwd,
+            model: binding.model,
+            reasoning_effort: binding.reasoning_effort,
+            plan_mode: false,
+            search_enabled: false,
+            bypass_approvals_and_sandbox: false,
+            count_subscription_usage_as_cost: false,
+            profile: ManagedCodexProfile {
+                id: binding.profile_id,
+                home: binding.home,
+                native_managed: true,
+            },
+            operator_home: host.operator_home().to_path_buf(),
+            executable_search_path: host.executable_search_path().to_owned(),
+            instruction_source_path: self.instructions.source_path,
+            instruction_entry_file: self.instructions.entry_file,
+            instruction_content: self.instructions.entry_content,
+            hermes: None,
+            pi: None,
+            claude: None,
+            cursor: None,
+            opencode: None,
+        }
+    }
 }
 
 pub(super) async fn resolve_chat_workspace(

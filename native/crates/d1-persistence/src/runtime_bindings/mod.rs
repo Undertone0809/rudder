@@ -45,7 +45,12 @@ pub(crate) use native_chat::{
 /// Agent row. Native session IDs are returned unchanged as opaque provider
 /// identifiers, while the untyped provider-state JSON column is never exposed.
 #[derive(Clone, Debug, Deserialize)]
-#[serde(tag = "operation", rename_all = "snake_case", deny_unknown_fields)]
+#[serde(
+    tag = "operation",
+    rename_all = "snake_case",
+    rename_all_fields = "camelCase",
+    deny_unknown_fields
+)]
 pub enum Request {
     Ensure {
         target: Target,
@@ -58,21 +63,17 @@ pub enum Request {
         target: Target,
     },
     PublicRead {
-        #[serde(rename = "bindingId")]
         binding_id: String,
     },
     Read {
-        #[serde(rename = "bindingId")]
         binding_id: String,
     },
 }
 
 #[derive(Clone, Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Target {
-    #[serde(rename = "targetType")]
     pub target_type: TargetType,
-    #[serde(rename = "targetId")]
     pub target_id: String,
 }
 
@@ -193,45 +194,19 @@ pub async fn execute_public_read_in_transaction(
 
 /// Central D1 organization authorization used by Native Chat. Browser evidence
 /// is revalidated against the live credential row and user in this transaction.
-pub(crate) async fn authorize_native_chat_actor_org_tx(
-    tx: &mut Transaction<'_, Postgres>,
-    actor: &impl NativeChatActor,
-    organization_id: &str,
-) -> std::result::Result<(), Error> {
-    auth::authorize_org(tx, actor, organization_id).await
-}
+pub(crate) use auth::authorize_org as authorize_native_chat_actor_org_tx;
 
 /// Nonlocking authorization precheck used before Native Chat waits on its
 /// target advisory lock. Browser evidence is checked without retaining row
 /// locks, then fully locked and revalidated after target serialization.
-pub(crate) async fn preauthorize_native_chat_actor_org_tx(
-    tx: &mut Transaction<'_, Postgres>,
-    actor: &impl NativeChatActor,
-    organization_id: &str,
-) -> std::result::Result<(), Error> {
-    auth::preauthorize_org(tx, actor, organization_id).await
-}
+pub(crate) use auth::preauthorize_org as preauthorize_native_chat_actor_org_tx;
 
 /// Revalidate the original request identity for an already claimed worker.
 /// This is separate from request authorization: the execution principal is
 /// move-only and must match the exact owner fence before it is accepted.
-pub(crate) async fn authorize_native_chat_execution_actor_org_tx(
-    tx: &mut Transaction<'_, Postgres>,
-    actor: &impl NativeChatExecutionActor,
-    organization_id: &str,
-    fence: &ExecutionFence,
-) -> std::result::Result<(), Error> {
-    auth::authorize_execution_org(tx, actor, organization_id, fence).await
-}
+pub(crate) use auth::authorize_execution_org as authorize_native_chat_execution_actor_org_tx;
 
-pub(crate) async fn preauthorize_native_chat_execution_actor_org_tx(
-    tx: &mut Transaction<'_, Postgres>,
-    actor: &impl NativeChatExecutionActor,
-    organization_id: &str,
-    fence: &ExecutionFence,
-) -> std::result::Result<(), Error> {
-    auth::preauthorize_execution_org(tx, actor, organization_id, fence).await
-}
+pub(crate) use auth::preauthorize_execution_org as preauthorize_native_chat_execution_actor_org_tx;
 
 /// Nonlocking execution precheck before the target advisory lock. The caller
 /// must reauthorize after waiting, while holding target serialization, before
@@ -312,29 +287,7 @@ pub(crate) async fn authorize_chat_execution_target_run_mutation_tx(
         &conversation,
         Some(selected_agent_id),
     )?;
-    let admitted_before_expiry = if conversation.kind == "side_chat"
-        && conversation.side_chat_state.as_deref() == Some("active")
-        && conversation.side_chat_expired
-    {
-        sqlx::query_scalar::<_, bool>(
-            "SELECT EXISTS(
-               SELECT 1 FROM heartbeat_runs r
-               JOIN chat_conversations c
-                 ON c.org_id=r.org_id AND c.id=r.chat_conversation_id
-               WHERE r.org_id=$1::uuid AND r.id=$2::uuid AND c.id=$3::uuid
-                 AND r.started_at IS NOT NULL AND c.side_chat_expires_at IS NOT NULL
-                 AND r.started_at <= c.side_chat_expires_at
-             )",
-        )
-        .bind(organization_id)
-        .bind(run_id)
-        .bind(conversation_id)
-        .fetch_one(&mut **tx)
-        .await?
-    } else {
-        false
-    };
-    auth::ensure_conversation_mutable_for_run(&conversation, admitted_before_expiry)?;
+    ensure_run_mutable(tx, &conversation, organization_id, conversation_id, run_id).await?;
     Ok(principal_scope_ref)
 }
 
@@ -361,32 +314,10 @@ pub(crate) async fn preauthorize_chat_target_read_tx(
     Ok(principal)
 }
 
-/// Reauthorize an existing Chat target for a historical read in its caller's transaction.
-pub(crate) async fn authorize_chat_target_read_tx(
-    tx: &mut Transaction<'_, Postgres>,
-    actor: &impl NativeChatActor,
-    organization_id: &str,
-    conversation_id: &str,
-    selected_agent_id: &str,
-) -> std::result::Result<String, Error> {
-    // Historical readers run in a PostgreSQL READ ONLY transaction. Reuse the
-    // nonlocking authorization path so membership checks do not issue FOR
-    // SHARE, which PostgreSQL rejects in a read-only transaction. The
-    // repeatable-read snapshot still keeps this historical authorization
-    // decision consistent with the message rows below.
-    auth::preauthorize_org(tx, actor, organization_id).await?;
-    let conversation = auth::conversation(tx, organization_id, conversation_id, false)
-        .await?
-        .ok_or_else(|| http(404, "Chat conversation not found"))?;
-    let principal_scope_ref = auth::authorize_conversation(
-        actor,
-        organization_id,
-        &conversation,
-        Some(selected_agent_id),
-    )?;
-    auth::ensure_conversation_readable(&conversation)?;
-    Ok(principal_scope_ref)
-}
+/// Historical readers use the nonlocking path. PostgreSQL rejects FOR SHARE
+/// in READ ONLY transactions. The repeatable-read snapshot keeps the grant
+/// check consistent with the message rows.
+pub(crate) use preauthorize_chat_target_read_tx as authorize_chat_target_read_tx;
 
 /// Historical read authorization for conversations whose persisted target has
 /// no selected Agent. This is valid for user-owned Side Chats and preserves
@@ -457,7 +388,18 @@ pub(crate) async fn authorize_chat_target_run_mutation_tx(
         &conversation,
         Some(selected_agent_id),
     )?;
-    let run_admitted_before_expiry = if conversation.kind == "side_chat"
+    ensure_run_mutable(tx, &conversation, organization_id, conversation_id, run_id).await?;
+    Ok(principal_scope_ref)
+}
+
+async fn ensure_run_mutable(
+    tx: &mut Tx<'_>,
+    conversation: &Conversation,
+    organization_id: &str,
+    conversation_id: &str,
+    run_id: &str,
+) -> Result<()> {
+    let admitted_before_expiry = if conversation.kind == "side_chat"
         && conversation.side_chat_state.as_deref() == Some("active")
         && conversation.side_chat_expired
     {
@@ -479,8 +421,7 @@ pub(crate) async fn authorize_chat_target_run_mutation_tx(
     } else {
         false
     };
-    auth::ensure_conversation_mutable_for_run(&conversation, run_admitted_before_expiry)?;
-    Ok(principal_scope_ref)
+    auth::ensure_conversation_mutable_for_run(conversation, admitted_before_expiry)
 }
 
 #[cfg(test)]

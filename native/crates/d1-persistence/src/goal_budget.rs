@@ -130,11 +130,7 @@ pub(crate) async fn evaluate_cost_event(
             )
             .await?;
             pause_scope(tx, event.org_id, &policy).await?;
-            cancel_pending_native_goal_wakeups(tx, event.org_id, &policy).await?;
-            cancel_active_native_goal_runs(tx, event, &policy).await?;
-            cancel_pending_legacy_wakeups(tx, event.org_id, &policy).await?;
-            request_legacy_run_cancellation(tx, event.org_id, &policy).await?;
-            request_native_chat_stops(tx, event.org_id, &policy).await?;
+            policy.stop_work(tx, event.org_id).await?;
             if incident.created {
                 log_budget_activity(tx, event, &policy, &incident, "hard", observed).await?;
             }
@@ -402,142 +398,118 @@ async fn pause_scope(
     Ok(())
 }
 
-async fn cancel_pending_native_goal_wakeups(
-    tx: &mut Transaction<'_, Postgres>,
-    org_id: &str,
-    policy: &BudgetPolicy,
-) -> Result<(), GoalBudgetError> {
-    let agent_filter = if policy.scope_type == "agent" {
-        " AND agent_id=$2::uuid"
-    } else {
-        ""
-    };
-    let sql = format!(
-        "UPDATE agent_wakeup_requests SET status='cancelled',finished_at=statement_timestamp(),
-           error='Cancelled due to budget pause',updated_at=statement_timestamp()
-         WHERE org_id=$1::uuid AND execution_authority='native_rust' AND run_id IS NULL
-           AND status IN ('queued','deferred_issue_execution','deferred_agent_paused',
-                          'deferred_goal_focus','deferred_goal_blocked'){agent_filter}"
-    );
-    let mut query = sqlx::query(&sql).bind(org_id);
-    if policy.scope_type == "agent" {
-        query = query.bind(&policy.scope_id);
+impl BudgetPolicy {
+    fn agent_filter(&self) -> &'static str {
+        if self.scope_type == "agent" {
+            " AND agent_id=$2::uuid"
+        } else {
+            ""
+        }
     }
-    query.execute(&mut **tx).await?;
-    Ok(())
-}
 
-async fn cancel_active_native_goal_runs(
-    tx: &mut Transaction<'_, Postgres>,
-    event: &GoalCostEventRef<'_>,
-    policy: &BudgetPolicy,
-) -> Result<(), GoalBudgetError> {
-    let agent_filter = if policy.scope_type == "agent" {
-        " AND agent_id=$2::uuid"
-    } else {
-        ""
-    };
-    let sql = format!(
-        "SELECT id::text FROM heartbeat_runs WHERE org_id=$1::uuid
-           AND execution_authority='native_rust' AND goal_id IS NOT NULL
-           AND scene='heartbeat' AND target_type='wakeup_request' AND status='running'{agent_filter}
-         ORDER BY created_at,id"
-    );
-    let mut query = sqlx::query_scalar::<_, String>(&sql).bind(event.org_id);
-    if policy.scope_type == "agent" {
-        query = query.bind(&policy.scope_id);
+    async fn cancel_in_scope(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        org_id: &str,
+        statement: &'static str,
+    ) -> Result<(), GoalBudgetError> {
+        let sql = format!("{statement}{}", self.agent_filter());
+        let mut query = sqlx::query(&sql).bind(org_id);
+        if self.scope_type == "agent" {
+            query = query.bind(&self.scope_id);
+        }
+        query.execute(&mut **tx).await?;
+        Ok(())
     }
-    let run_ids = query.fetch_all(&mut **tx).await?;
-    for run_id in run_ids {
-        crate::goal_runs::request_cancel_in_transaction(
+
+    async fn active_runs(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        org_id: &str,
+        statement: &'static str,
+        order_by: &'static str,
+    ) -> Result<Vec<String>, GoalBudgetError> {
+        let sql = format!("{statement}{} ORDER BY {order_by}", self.agent_filter());
+        let mut query = sqlx::query_scalar(&sql).bind(org_id);
+        if self.scope_type == "agent" {
+            query = query.bind(&self.scope_id);
+        }
+        Ok(query.fetch_all(&mut **tx).await?)
+    }
+
+    async fn stop_work(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        org_id: &str,
+    ) -> Result<(), GoalBudgetError> {
+        self.cancel_in_scope(
             tx,
-            event.org_id,
-            &run_id,
-            "Cancelled due to budget pause",
+            org_id,
+            "UPDATE agent_wakeup_requests SET status='cancelled',finished_at=statement_timestamp(),
+               error='Cancelled due to budget pause',updated_at=statement_timestamp()
+             WHERE org_id=$1::uuid AND execution_authority='native_rust' AND run_id IS NULL
+               AND status IN ('queued','deferred_issue_execution','deferred_agent_paused',
+                              'deferred_goal_focus','deferred_goal_blocked')",
         )
         .await?;
-    }
-    Ok(())
-}
-
-async fn cancel_pending_legacy_wakeups(
-    tx: &mut Transaction<'_, Postgres>,
-    org_id: &str,
-    policy: &BudgetPolicy,
-) -> Result<(), GoalBudgetError> {
-    let agent_filter = if policy.scope_type == "agent" {
-        " AND agent_id=$2::uuid"
-    } else {
-        ""
-    };
-    let sql = format!(
-        "UPDATE agent_wakeup_requests SET status='cancelled',finished_at=statement_timestamp(),
-           error='Cancelled due to budget pause',updated_at=statement_timestamp()
-         WHERE org_id=$1::uuid AND execution_authority='legacy_ts' AND run_id IS NULL
-           AND status IN ('queued','deferred_issue_execution'){agent_filter}"
-    );
-    let mut query = sqlx::query(&sql).bind(org_id);
-    if policy.scope_type == "agent" {
-        query = query.bind(&policy.scope_id);
-    }
-    query.execute(&mut **tx).await?;
-    Ok(())
-}
-
-/// Persist a Rust-selected cancellation intent for legacy owners. Their
-/// existing renewal/cleanup path owns process termination and terminal state;
-/// this transaction never clears their lease or claims cleanup proof.
-async fn request_legacy_run_cancellation(
-    tx: &mut Transaction<'_, Postgres>,
-    org_id: &str,
-    policy: &BudgetPolicy,
-) -> Result<(), GoalBudgetError> {
-    let agent_filter = if policy.scope_type == "agent" {
-        " AND agent_id=$2::uuid"
-    } else {
-        ""
-    };
-    let sql = format!(
-        "UPDATE heartbeat_runs SET error='Cancelled due to budget pause',
-           error_code='cancel_requested',updated_at=statement_timestamp()
-         WHERE org_id=$1::uuid AND execution_authority='legacy_ts'
-           AND status IN ('queued','running') AND error_code IS DISTINCT FROM 'cancel_requested'
-           {agent_filter}"
-    );
-    let mut query = sqlx::query(&sql).bind(org_id);
-    if policy.scope_type == "agent" {
-        query = query.bind(&policy.scope_id);
-    }
-    query.execute(&mut **tx).await?;
-    Ok(())
-}
-
-async fn request_native_chat_stops(
-    tx: &mut Transaction<'_, Postgres>,
-    org_id: &str,
-    policy: &BudgetPolicy,
-) -> Result<(), GoalBudgetError> {
-    let agent_filter = if policy.scope_type == "agent" {
-        " AND agent_id=$2::uuid"
-    } else {
-        ""
-    };
-    let sql = format!(
-        "SELECT id::text FROM heartbeat_runs WHERE org_id=$1::uuid
-           AND execution_authority='native_rust' AND chat_generation_id IS NOT NULL
-           AND scene='chat' AND target_type='chat_conversation' AND status='running'{agent_filter}
-         ORDER BY chat_conversation_id,id"
-    );
-    let mut query = sqlx::query_scalar::<_, String>(&sql).bind(org_id);
-    if policy.scope_type == "agent" {
-        query = query.bind(&policy.scope_id);
-    }
-    let run_ids = query.fetch_all(&mut **tx).await?;
-    for run_id in run_ids {
-        crate::native_chat::control::request_budget_stop_in_transaction(tx, org_id, &run_id)
+        let goal_runs = self
+            .active_runs(
+                tx,
+                org_id,
+                "SELECT id::text FROM heartbeat_runs WHERE org_id=$1::uuid
+                   AND execution_authority='native_rust' AND goal_id IS NOT NULL
+                   AND scene='heartbeat' AND target_type='wakeup_request' AND status='running'",
+                "created_at,id",
+            )
             .await?;
+        for run_id in goal_runs {
+            crate::goal_runs::request_cancel_in_transaction(
+                tx,
+                org_id,
+                &run_id,
+                "Cancelled due to budget pause",
+            )
+            .await?;
+        }
+
+        self.cancel_in_scope(
+            tx,
+            org_id,
+            "UPDATE agent_wakeup_requests SET status='cancelled',finished_at=statement_timestamp(),
+               error='Cancelled due to budget pause',updated_at=statement_timestamp()
+             WHERE org_id=$1::uuid AND execution_authority='legacy_ts' AND run_id IS NULL
+               AND status IN ('queued','deferred_issue_execution')",
+        )
+        .await?;
+        // Persist a Rust-selected cancellation intent for legacy owners. Their
+        // existing renewal/cleanup path owns process termination and terminal state;
+        // this transaction never clears their lease or claims cleanup proof.
+        self.cancel_in_scope(
+            tx,
+            org_id,
+            "UPDATE heartbeat_runs SET error='Cancelled due to budget pause',
+               error_code='cancel_requested',updated_at=statement_timestamp()
+             WHERE org_id=$1::uuid AND execution_authority='legacy_ts'
+               AND status IN ('queued','running') AND error_code IS DISTINCT FROM 'cancel_requested'",
+        )
+        .await?;
+
+        let chat_runs = self
+            .active_runs(
+                tx,
+                org_id,
+                "SELECT id::text FROM heartbeat_runs WHERE org_id=$1::uuid
+                   AND execution_authority='native_rust' AND chat_generation_id IS NOT NULL
+                   AND scene='chat' AND target_type='chat_conversation' AND status='running'",
+                "chat_conversation_id,id",
+            )
+            .await?;
+        for run_id in chat_runs {
+            crate::native_chat::control::request_budget_stop_in_transaction(tx, org_id, &run_id)
+                .await?;
+        }
+        Ok(())
     }
-    Ok(())
 }
 
 async fn log_budget_activity(

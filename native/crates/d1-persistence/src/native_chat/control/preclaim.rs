@@ -47,24 +47,12 @@ pub async fn finalize_unclaimed_stop(
     validate_ids(actor, &request.conversation_id, &request.generation_id)?;
     canonical_id(&request.control_action_id, "control action id")?;
     let org = actor.organization_id();
-    let mut tx = pool.begin().await?;
-    sqlx::query("SET LOCAL statement_timeout = '5s'")
-        .execute(&mut *tx)
-        .await?;
-    let hint = target(
-        &mut tx,
-        actor,
-        &request.conversation_id,
-        &request.generation_id,
-    )
-    .await?;
-    runtime_bindings::lock_native_chat_target_tx(&mut tx, org, &request.conversation_id).await?;
-    let principal = runtime_bindings::authorize_chat_target_read_locked_tx(
-        &mut tx,
+    let (mut tx, hint, principal) = lock_stop_target(
+        pool,
         actor,
         org,
         &request.conversation_id,
-        &hint.agent_id,
+        &request.generation_id,
     )
     .await?;
     // Do not trust the pre-lock hint. Lock exact associations, then reauthorize.
@@ -179,15 +167,8 @@ pub async fn finalize_unclaimed_stop(
     if pin != current_pin || action.try_get::<String, _>("local_disposition")? != "stop_requested" {
         return Err(conflict());
     }
-    runtime_bindings::authorize_chat_target_run_mutation_tx(
-        &mut tx,
-        actor,
-        org,
-        &request.conversation_id,
-        &hint.agent_id,
-        &hint.run_id,
-    )
-    .await?;
+    hint.authorize_run_mutation(&mut tx, actor, org, &request.conversation_id)
+        .await?;
     let dispatch_proof =
         verify_dispatch_unavailable_marker(&mut tx, org, request, &receipt, None, false).await?;
     let dispatch_unavailable = dispatch_proof.is_some();

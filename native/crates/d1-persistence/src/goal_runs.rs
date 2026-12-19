@@ -722,31 +722,11 @@ pub async fn claim_wakeup(
     .bind(&goal_id)
     .fetch_one(&mut *tx)
     .await?;
-    if another_goal_focused {
-        defer_unclaimed_wakeup(
-            &mut tx,
-            &organization_id,
-            &wakeup_request_id,
-            "deferred_goal_focus",
-            Some("goal.focused_elsewhere"),
-        )
-        .await?;
-        tx.commit().await?;
-        return Ok(None);
-    }
-    if matches!(agent_status.as_str(), "terminated" | "pending_approval") {
-        defer_unclaimed_wakeup(
-            &mut tx,
-            &organization_id,
-            &wakeup_request_id,
-            "deferred_goal_blocked",
-            Some("agent.unavailable"),
-        )
-        .await?;
-        tx.commit().await?;
-        return Ok(None);
-    }
-    if goal_invocation_budget_blocked(
+    let deferred = if another_goal_focused {
+        Some(("deferred_goal_focus", Some("goal.focused_elsewhere")))
+    } else if matches!(agent_status.as_str(), "terminated" | "pending_approval") {
+        Some(("deferred_goal_blocked", Some("agent.unavailable")))
+    } else if goal_invocation_budget_blocked(
         &mut tx,
         &organization_id,
         &agent_id,
@@ -755,36 +735,24 @@ pub async fn claim_wakeup(
     )
     .await?
     {
-        defer_unclaimed_wakeup(
-            &mut tx,
-            &organization_id,
-            &wakeup_request_id,
-            "deferred_goal_blocked",
-            Some("budget.blocked"),
-        )
-        .await?;
-        tx.commit().await?;
-        return Ok(None);
-    }
-    if agent_status == "paused" {
-        defer_unclaimed_wakeup(
-            &mut tx,
-            &organization_id,
-            &wakeup_request_id,
-            "deferred_agent_paused",
-            None,
-        )
-        .await?;
-        tx.commit().await?;
-        return Ok(None);
-    }
-    if !wake_on_demand_enabled(&runtime_config) {
-        defer_unclaimed_wakeup(
-            &mut tx,
-            &organization_id,
-            &wakeup_request_id,
+        Some(("deferred_goal_blocked", Some("budget.blocked")))
+    } else if agent_status == "paused" {
+        Some(("deferred_agent_paused", None))
+    } else if !wake_on_demand_enabled(&runtime_config) {
+        Some((
             "deferred_goal_blocked",
             Some("heartbeat.wakeOnDemand.disabled"),
+        ))
+    } else {
+        None
+    };
+    if let Some((status, reason)) = deferred {
+        defer_unclaimed_wakeup(
+            &mut tx,
+            &organization_id,
+            &wakeup_request_id,
+            status,
+            reason,
         )
         .await?;
         tx.commit().await?;
@@ -1031,35 +999,7 @@ pub async fn renew_lease(
     claim: &GoalRunClaim,
     lease_for: Duration,
 ) -> Result<bool, GoalRunError> {
-    if lease_for.is_zero() || lease_for > Duration::from_secs(120) {
-        return Err(GoalRunError::InvalidWakeup);
-    }
-    let seconds = i64::try_from(lease_for.as_secs()).map_err(|_| GoalRunError::InvalidWakeup)?;
-    let mut tx = pool.begin().await?;
-    mark_native_goal_write(&mut tx).await?;
-    let result = sqlx::query(
-        "UPDATE heartbeat_runs r
-         SET execution_lease_expires_at=statement_timestamp()+($5::bigint * interval '1 second'),
-             updated_at=statement_timestamp()
-         WHERE r.org_id=$1::uuid AND r.id=$2::uuid AND r.execution_authority='native_rust'
-           AND r.status='running' AND r.error_code IS DISTINCT FROM 'cancel_requested'
-           AND COALESCE(r.execution_lease_expires_at > statement_timestamp(), false)
-           AND r.execution_owner_token=$3
-           AND EXISTS (SELECT 1 FROM heartbeat_run_attempts a
-             WHERE a.org_id=r.org_id AND a.run_id=r.id AND a.id=$4::uuid
-               AND a.owner_token=$3 AND a.attempt_epoch=$6 AND a.status='started')",
-    )
-    .bind(&claim.organization_id)
-    .bind(&claim.run_id)
-    .bind(&claim.owner_token)
-    .bind(&claim.attempt_id)
-    .bind(seconds)
-    .bind(claim.attempt_epoch)
-    .execute(&mut *tx)
-    .await?;
-    let renewed = result.rows_affected() == 1;
-    tx.commit().await?;
-    Ok(renewed)
+    renew_live_lease(pool, claim, lease_for, LeasePurpose::Execution).await
 }
 
 /// Record the provider process identity only while the same owner still has a
@@ -1154,32 +1094,51 @@ pub async fn renew_cleanup_lease(
     claim: &GoalRunClaim,
     lease_for: Duration,
 ) -> Result<bool, GoalRunError> {
+    renew_live_lease(pool, claim, lease_for, LeasePurpose::Cleanup).await
+}
+
+enum LeasePurpose {
+    Execution,
+    Cleanup,
+}
+
+async fn renew_live_lease(
+    pool: &PgPool,
+    claim: &GoalRunClaim,
+    lease_for: Duration,
+    purpose: LeasePurpose,
+) -> Result<bool, GoalRunError> {
     if lease_for.is_zero() || lease_for > Duration::from_secs(120) {
         return Err(GoalRunError::InvalidWakeup);
     }
     let seconds = i64::try_from(lease_for.as_secs()).map_err(|_| GoalRunError::InvalidWakeup)?;
     let mut tx = pool.begin().await?;
     mark_native_goal_write(&mut tx).await?;
-    let result = sqlx::query(
+    let cancellation_check = match purpose {
+        LeasePurpose::Execution => "r.error_code IS DISTINCT FROM 'cancel_requested'",
+        LeasePurpose::Cleanup => "r.error_code='cancel_requested'",
+    };
+    let sql = format!(
         "UPDATE heartbeat_runs r
          SET execution_lease_expires_at=statement_timestamp()+($5::bigint * interval '1 second'),
              updated_at=statement_timestamp()
          WHERE r.org_id=$1::uuid AND r.id=$2::uuid AND r.execution_authority='native_rust'
-           AND r.status='running' AND r.error_code='cancel_requested'
+           AND r.status='running' AND {cancellation_check}
            AND COALESCE(r.execution_lease_expires_at > statement_timestamp(), false)
            AND r.execution_owner_token=$3
            AND EXISTS (SELECT 1 FROM heartbeat_run_attempts a
              WHERE a.org_id=r.org_id AND a.run_id=r.id AND a.id=$4::uuid
                AND a.owner_token=$3 AND a.attempt_epoch=$6 AND a.status='started')",
-    )
-    .bind(&claim.organization_id)
-    .bind(&claim.run_id)
-    .bind(&claim.owner_token)
-    .bind(&claim.attempt_id)
-    .bind(seconds)
-    .bind(claim.attempt_epoch)
-    .execute(&mut *tx)
-    .await?;
+    );
+    let result = sqlx::query(&sql)
+        .bind(&claim.organization_id)
+        .bind(&claim.run_id)
+        .bind(&claim.owner_token)
+        .bind(&claim.attempt_id)
+        .bind(seconds)
+        .bind(claim.attempt_epoch)
+        .execute(&mut *tx)
+        .await?;
     let renewed = result.rows_affected() == 1;
     tx.commit().await?;
     Ok(renewed)
@@ -1287,23 +1246,7 @@ pub async fn finalize(
     .execute(&mut *tx)
     .await?;
     append_terminal_event(&mut tx, claim, &final_status).await?;
-    sqlx::query(
-        "UPDATE agent_wakeup_requests
-         SET status=$3, finished_at=statement_timestamp(), error=$4,
-             updated_at=statement_timestamp()
-         WHERE org_id=$1::uuid AND id=$2::uuid AND execution_authority='native_rust' AND run_id=$5::uuid",
-    )
-    .bind(&claim.organization_id)
-    .bind(&claim.wakeup_request_id)
-    .bind(match final_status.as_str() {
-        "succeeded" => "completed",
-        "cancelled" => "cancelled",
-        _ => "failed",
-    })
-    .bind(error)
-    .bind(&claim.run_id)
-    .execute(&mut *tx)
-    .await?;
+    finish_claimed_wakeup(&mut tx, claim, &final_status, error).await?;
     tx.commit().await?;
     Ok(true)
 }
@@ -1388,6 +1331,18 @@ pub async fn finalize_unlaunched(
     .bind(claim.attempt_epoch)
     .execute(&mut *tx)
     .await?;
+    finish_claimed_wakeup(&mut tx, claim, &final_status, error).await?;
+    append_terminal_event(&mut tx, claim, &final_status).await?;
+    tx.commit().await?;
+    Ok(true)
+}
+
+async fn finish_claimed_wakeup(
+    tx: &mut Transaction<'_, Postgres>,
+    claim: &GoalRunClaim,
+    final_status: &str,
+    error: Option<&str>,
+) -> Result<(), GoalRunError> {
     sqlx::query(
         "UPDATE agent_wakeup_requests
          SET status=$3, finished_at=statement_timestamp(), error=$4,
@@ -1396,18 +1351,16 @@ pub async fn finalize_unlaunched(
     )
     .bind(&claim.organization_id)
     .bind(&claim.wakeup_request_id)
-    .bind(match final_status.as_str() {
+    .bind(match final_status {
         "succeeded" => "completed",
         "cancelled" => "cancelled",
         _ => "failed",
     })
     .bind(error)
     .bind(&claim.run_id)
-    .execute(&mut *tx)
+    .execute(&mut **tx)
     .await?;
-    append_terminal_event(&mut tx, claim, &final_status).await?;
-    tx.commit().await?;
-    Ok(true)
+    Ok(())
 }
 
 fn summarize_result_json(result: &Value, usage: &Value) -> Option<Value> {

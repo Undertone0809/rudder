@@ -7,7 +7,7 @@ pub use detail::{browser_enabled, supports_browser};
 pub(crate) mod instructions;
 mod intelligence;
 mod intelligence_runtime;
-mod json_boundary;
+use crate::command_json as json_boundary;
 mod managed_mcp;
 mod reads;
 mod redaction;
@@ -773,15 +773,17 @@ async fn revalidate_native_auth(
     }
 }
 
+fn creation_flag_enabled(name: &str) -> bool {
+    std::env::var(name).ok().is_some_and(|value| {
+        matches!(
+            value.trim().to_ascii_lowercase().as_str(),
+            "1" | "true" | "yes"
+        )
+    })
+}
+
 fn agent_create_feature_enabled() -> bool {
-    std::env::var("RUDDER_AGENT_CREATE_RUST_ENABLED")
-        .ok()
-        .is_some_and(|value| {
-            matches!(
-                value.trim().to_ascii_lowercase().as_str(),
-                "1" | "true" | "yes"
-            )
-        })
+    creation_flag_enabled("RUDDER_AGENT_CREATE_RUST_ENABLED")
 }
 
 async fn resolve_id(

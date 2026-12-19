@@ -7,7 +7,7 @@ use sqlx::Row;
 
 use super::validation::canonical_uuid;
 
-pub(super) async fn authorize_org(
+pub(crate) async fn authorize_org(
     tx: &mut Tx<'_>,
     actor: &impl NativeChatActor,
     organization_id: &str,
@@ -25,7 +25,7 @@ pub(super) async fn authorize_org(
 /// Check authorization without retaining credential or membership locks. This
 /// is only a precheck before Native Chat's target advisory lock; callers must
 /// run `authorize_org` again after the wait and before committing a mutation.
-pub(super) async fn preauthorize_org(
+pub(crate) async fn preauthorize_org(
     tx: &mut Tx<'_>,
     actor: &impl NativeChatActor,
     organization_id: &str,
@@ -61,7 +61,7 @@ async fn authorize_nonbrowser_org(
     .await
 }
 
-pub(super) async fn preauthorize_execution_org(
+pub(crate) async fn preauthorize_execution_org(
     tx: &mut Tx<'_>,
     actor: &impl NativeChatExecutionActor,
     organization_id: &str,
@@ -70,7 +70,7 @@ pub(super) async fn preauthorize_execution_org(
     authorize_execution_identity(tx, actor, organization_id, fence, false).await
 }
 
-pub(super) async fn authorize_execution_org(
+pub(crate) async fn authorize_execution_org(
     tx: &mut Tx<'_>,
     actor: &impl NativeChatExecutionActor,
     organization_id: &str,

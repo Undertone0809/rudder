@@ -1,17 +1,6 @@
 //! Two domain tables only; typed PostgreSQL records retain their schema types.
 use super::*;
-fn snake(key: &str) -> String {
-    let mut s = String::new();
-    for c in key.chars() {
-        if c.is_ascii_uppercase() {
-            s.push('_');
-            s.push(c.to_ascii_lowercase());
-        } else {
-            s.push(c);
-        }
-    }
-    s
-}
+use crate::row_projection::column as snake;
 fn camel(key: &str) -> String {
     let mut out = String::new();
     let mut upper = false;

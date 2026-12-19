@@ -246,24 +246,12 @@ pub async fn request_stop(
     }
     let requested_hash = normalize_hash(&request.requested_body_hash)?;
     let org = actor.organization_id();
-    let mut tx = pool.begin().await?;
-    sqlx::query("SET LOCAL statement_timeout = '5s'")
-        .execute(&mut *tx)
-        .await?;
-    let hint = target(
-        &mut tx,
-        actor,
-        &request.conversation_id,
-        &request.generation_id,
-    )
-    .await?;
-    runtime_bindings::lock_native_chat_target_tx(&mut tx, org, &request.conversation_id).await?;
-    runtime_bindings::authorize_chat_target_read_locked_tx(
-        &mut tx,
+    let (mut tx, hint, _) = lock_stop_target(
+        pool,
         actor,
         org,
         &request.conversation_id,
-        &hint.agent_id,
+        &request.generation_id,
     )
     .await?;
     let generation = sqlx::query(
@@ -467,15 +455,8 @@ pub async fn request_stop(
                 "Only an authenticated operator can resolve lost Chat control",
             ));
         }
-        runtime_bindings::authorize_chat_target_run_mutation_tx(
-            &mut tx,
-            actor,
-            org,
-            &request.conversation_id,
-            &hint.agent_id,
-            &hint.run_id,
-        )
-        .await?;
+        hint.authorize_run_mutation(&mut tx, actor, org, &request.conversation_id)
+            .await?;
         auth::authorize_org(&mut tx, actor, org).await?;
         if current_version != request.expected_control_version {
             return Err(http(409, "Chat generation control version changed"));
@@ -593,15 +574,8 @@ pub async fn request_stop(
             Some("generation_runtime_already_terminal"),
         )
     } else {
-        runtime_bindings::authorize_chat_target_run_mutation_tx(
-            &mut tx,
-            actor,
-            org,
-            &request.conversation_id,
-            &hint.agent_id,
-            &hint.run_id,
-        )
-        .await?;
+        hint.authorize_run_mutation(&mut tx, actor, org, &request.conversation_id)
+            .await?;
         auth::authorize_org(&mut tx, actor, org).await?;
         if current_version != request.expected_control_version {
             return Err(http(409, "Chat generation control version changed"));
