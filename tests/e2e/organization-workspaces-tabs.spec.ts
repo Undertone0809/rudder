@@ -83,16 +83,9 @@ test("Library command-f searches the current editor tab content", async ({ page 
   await expect(page.getByTestId("org-workspaces-editor-tabs")).toContainText("current.md", { timeout: 15_000 });
   await expect(page.getByText(needle)).toBeVisible();
 
-  const editor = page
-    .getByTestId("org-workspaces-markdown-editor")
-    .locator('[data-editor-engine="codemirror-live-preview"] .cm-content');
-  await expect(editor).toBeVisible();
-  await editor.click();
-  await expect.poll(async () => page.evaluate(() => {
-    const active = document.activeElement;
-    return active instanceof HTMLElement && Boolean(active.closest("[data-testid='org-workspaces-markdown-editor']"));
-  })).toBe(true);
-
+  // With the tab focused, the Library shortcut searches the current document.
+  const activeTab = page.getByTestId("org-workspaces-editor-tabs").getByRole("tab", { selected: true });
+  await activeTab.focus();
   await page.keyboard.press(process.platform === "darwin" ? "Meta+F" : "Control+F");
 
   const findUi = page.getByRole("search", { name: "Find in Library" });
@@ -123,6 +116,28 @@ test("Library command-f searches the current editor tab content", async ({ page 
     }).highlights;
     return highlights?.get("rudder-issue-find-highlight")?.size ?? 0;
   })).toBe(0);
+
+  // CodeMirror handles the same shortcut inside the editor, including match navigation.
+  const editor = page
+    .getByTestId("org-workspaces-markdown-editor")
+    .locator('[data-editor-engine="codemirror-live-preview"] .cm-content');
+  await expect(editor).toBeVisible();
+  await editor.click();
+  await expect.poll(async () => page.evaluate(() => {
+    const active = document.activeElement;
+    return active instanceof HTMLElement && Boolean(active.closest("[data-testid='org-workspaces-markdown-editor']"));
+  })).toBe(true);
+
+  await page.keyboard.press("ControlOrMeta+f");
+  const editorFind = page.getByTestId("org-workspaces-markdown-editor").getByRole("textbox", { name: "Find", exact: true });
+  await expect(editorFind).toBeFocused();
+  await editorFind.pressSequentially(needle);
+  await expect(editor.locator(".cm-searchMatch")).toHaveText([needle]);
+  await editorFind.press("Enter");
+  await expect(editor.locator(".cm-searchMatch-selected")).toHaveText([needle]);
+  await editorFind.press("Escape");
+  await expect(editorFind).toHaveCount(0);
+  await expect(editor.locator(".cm-searchMatch")).toHaveCount(0);
 });
 
 test("Library imports a dropped local text file into the target folder", async ({ page }) => {
@@ -190,7 +205,10 @@ test("Library imports a dropped local text file into the target folder", async (
 
   await page.goto(`/${organization.issuePrefix}/library?path=${encodeURIComponent(importedPath)}`);
   await expect(page.getByTestId("org-workspaces-editor-tabs")).toContainText("README.md", { timeout: 15_000 });
-  await expect(page.getByRole("heading", { name: "Dropped README" })).toBeVisible();
+  const heading = page.getByTestId("org-workspaces-markdown-editor")
+    .locator('[data-markdown-source-heading-level="1"][data-markdown-preview-state="preview"]');
+  await expect(heading).toBeVisible();
+  await expect(heading).toHaveText("Dropped README");
 
   const rootCreateResponse = page.waitForResponse(
     (response) =>
@@ -322,7 +340,10 @@ test("Library markdown file links open as retained editor tabs", async ({ page }
   await page.goto(`/${organization.issuePrefix}/library?path=${encodeURIComponent(sourcePath)}`);
   await expect(tabStrip.locator("[role='tab'][aria-selected='true']")).toContainText("current.md");
 
-  await page.getByText("Linked doc", { exact: true }).click();
+  const editor = page.getByTestId("org-workspaces-markdown-editor");
+  await editor.getByRole("link", { name: "linked.md", exact: true }).click();
+  await expect(page).toHaveURL((url) => url.searchParams.get("path") === linkedPath);
+  await expect(editor).toContainText("This should open in a retained Library tab.");
 
   await expect(tabStrip).toContainText("current.md");
   await expect(tabStrip).toContainText("linked.md");
