@@ -4,7 +4,7 @@ use crate::native_agent_jwt::NativeAgentJwtIdentity;
 use crate::native_session_auth::NativeSessionIdentity;
 use crate::public_ingress_config::NativeSessionAuthKind;
 use crate::{ActorEnvelopeVerificationError, ActorIdentity, AppState, DatabaseState};
-use actix_web::{HttpRequest, HttpResponse, http::StatusCode, web};
+use actix_web::{HttpRequest, HttpResponse, http::StatusCode};
 use rudder_d1_persistence::{
     StoreError,
     goal_reads::{
@@ -31,18 +31,13 @@ fn goal_read_error(status: StatusCode, code: &str) -> HttpResponse {
     };
     HttpResponse::build(status).json(serde_json::json!({"error":error,"code":code}))
 }
-pub(super) async fn goal_reads(
-    state: web::Data<AppState>,
-    request: HttpRequest,
-    body: web::Bytes,
-    org_id: web::Path<String>,
-) -> HttpResponse {
-    state
-        .goal_read(&request, org_id.as_str(), body.as_ref())
-        .await
-}
 impl AppState {
-    async fn goal_read(&self, request: &HttpRequest, org_id: &str, body: &[u8]) -> HttpResponse {
+    pub(super) async fn goal_read(
+        &self,
+        request: &HttpRequest,
+        org_id: &str,
+        body: &[u8],
+    ) -> HttpResponse {
         let actor = match self.verify_actor_envelope(request, org_id, GOAL_READ_ACTION, None, body)
         {
             Ok(actor) => actor,

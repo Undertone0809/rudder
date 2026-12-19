@@ -19,7 +19,6 @@ use actix_web::{
     http::{Method, StatusCode, header},
     web,
 };
-use futures_util::StreamExt;
 use ring::rand::{SecureRandom, SystemRandom};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -27,7 +26,6 @@ use sqlx::{Postgres, Transaction};
 use std::fmt::Write as _;
 use url::Url;
 
-const MAX_BODY_BYTES: usize = 10 * 1024 * 1024;
 const NO_STORE: &str = "private, no-store, max-age=0";
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -176,7 +174,7 @@ pub(super) async fn handle(
             );
         }
     };
-    let body = match read_body(&mut payload).await {
+    let body = match super::read_request::load_auth_body(&mut payload).await {
         Ok(body) => body,
         Err(response) => return no_store(response),
     };
@@ -278,26 +276,6 @@ fn method_matches(endpoint: Endpoint, method: &Method) -> bool {
         }
         Endpoint::Poll | Endpoint::Me => matches!(*method, Method::GET | Method::HEAD),
     }
-}
-
-async fn read_body(payload: &mut web::Payload) -> Result<Vec<u8>, HttpResponse> {
-    let mut body = Vec::new();
-    while let Some(chunk) = payload.next().await {
-        let chunk = chunk.map_err(|_| {
-            HttpResponse::BadRequest().json(json!({
-                "message": "Invalid JSON in request body",
-                "code": "BAD_REQUEST"
-            }))
-        })?;
-        if body.len().saturating_add(chunk.len()) > MAX_BODY_BYTES {
-            return Err(HttpResponse::PayloadTooLarge().json(json!({
-                "message": "Payload too large",
-                "code": "PAYLOAD_TOO_LARGE"
-            })));
-        }
-        body.extend_from_slice(&chunk);
-    }
-    Ok(body)
 }
 
 enum ParseBodyError {

@@ -4,7 +4,7 @@ use crate::{
     AppState,
     signed_read::{SignedRead, internal_error, json_body},
 };
-use actix_web::{HttpRequest, HttpResponse, web};
+use actix_web::{HttpRequest, HttpResponse};
 use rudder_d1_persistence::{
     StoreError,
     run_workspace_reads::{RunWorkspaceReadInput, read_run_workspaces},
@@ -19,19 +19,8 @@ const READ: SignedRead<RunWorkspaceReadInput> = SignedRead {
     validate: RunWorkspaceReadInput::validate,
 };
 
-pub(super) async fn run_workspace_reads(
-    state: web::Data<AppState>,
-    request: HttpRequest,
-    body: web::Bytes,
-    org_id: web::Path<String>,
-) -> HttpResponse {
-    state
-        .run_workspace_read(&request, org_id.as_str(), body.as_ref())
-        .await
-}
-
 impl AppState {
-    async fn run_workspace_read(
+    pub(super) async fn run_workspace_read(
         &self,
         request: &HttpRequest,
         org_id: &str,

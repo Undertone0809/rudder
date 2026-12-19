@@ -9,12 +9,9 @@ use crate::{
     native_session_auth::{NativeIngressIdentity, NativeSessionAccess},
 };
 use actix_web::http::Method;
-use futures_util::StreamExt;
 use rudder_d1_persistence::{StoreError, organization_mutations};
 use serde_json::{Value, json};
 use std::{future::Future, pin::Pin};
-
-const MAX_BODY_BYTES: usize = 10 * 1024 * 1024;
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 enum Endpoint {
@@ -83,30 +80,9 @@ pub(super) async fn dispatch_alias(
             json!({"error":"Not found"}),
         );
     };
-    let mut body = Vec::new();
-    while let Some(chunk) = payload.next().await {
-        let Ok(chunk) = chunk else {
-            return json_response(
-                &request,
-                StatusCode::BAD_REQUEST,
-                json!({"error":"Invalid request body"}),
-            );
-        };
-        if body.len().saturating_add(chunk.len())
-            > state
-                .foundation
-                .config
-                .max_request_bytes
-                .min(MAX_BODY_BYTES)
-        {
-            return json_response(
-                &request,
-                StatusCode::PAYLOAD_TOO_LARGE,
-                json!({"error":"Request body is too large"}),
-            );
-        }
-        body.extend_from_slice(&chunk);
-    }
+    let body = try_response!(
+        super::read_request::load_organization_body(&state, &request, &mut payload).await
+    );
     execute(state, request, web::Bytes::from(body), endpoint).await
 }
 
@@ -116,10 +92,7 @@ async fn execute(
     body: web::Bytes,
     endpoint: Endpoint,
 ) -> HttpResponse {
-    if let Some(response) = malformed_public_json_response(&request, &body) {
-        return response;
-    }
-    if let Some(response) = private_host_rejection(&state, &request) {
+    if let Some(response) = super::read_request::body_or_host_rejection(&state, &request, &body) {
         return response;
     }
     if state.config.identity_auth.is_none() {

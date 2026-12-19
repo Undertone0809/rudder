@@ -287,7 +287,7 @@ async fn resolve_issue_reference(
         };
     }
 
-    if has_typed_reference_prefix(raw_reference) {
+    if has_short_reference_prefix(raw_reference) {
         return Err(IssueReferenceError::Invalid);
     }
 
@@ -355,19 +355,6 @@ fn issue_uuid_like(value: &str) -> bool {
         })
 }
 
-fn issue_identifier(value: &str) -> Option<(&str, &str)> {
-    let (prefix, number) = value.split_once('-')?;
-    let mut chars = prefix.bytes();
-    if !chars.next()?.is_ascii_alphabetic()
-        || !chars.all(|byte| byte.is_ascii_alphanumeric())
-        || number.is_empty()
-        || !number.bytes().all(|byte| byte.is_ascii_digit())
-    {
-        return None;
-    }
-    Some((prefix, number))
-}
-
 fn short_issue_reference(value: &str) -> Option<(String, String, String)> {
     let normalized = trim_ecmascript_whitespace(value);
     let (kind, prefix) = normalized.split_once('_')?;
@@ -380,15 +367,6 @@ fn short_issue_reference(value: &str) -> Option<(String, String, String)> {
     let kind = kind.to_ascii_lowercase();
     let prefix = prefix.to_ascii_lowercase();
     Some((kind.clone(), prefix.clone(), format!("{kind}_{prefix}")))
-}
-
-fn has_typed_reference_prefix(value: &str) -> bool {
-    value.as_bytes().get(0..4).is_some_and(|prefix| {
-        prefix[0].is_ascii_alphabetic()
-            && prefix[1].is_ascii_alphabetic()
-            && prefix[2].is_ascii_alphabetic()
-            && prefix[3] == b'_'
-    })
 }
 
 fn not_found(message: &str) -> HttpResponse {

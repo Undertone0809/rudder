@@ -3,7 +3,7 @@ use crate::{
     AppState,
     signed_read::{SignedRead, json_body},
 };
-use actix_web::{HttpRequest, HttpResponse, http::StatusCode, web};
+use actix_web::{HttpRequest, HttpResponse, http::StatusCode};
 use rudder_d1_persistence::{
     StoreError,
     issue_metadata_reads::{
@@ -20,18 +20,8 @@ const READ: SignedRead<IssueMetadataReadInput> = SignedRead {
     validate: IssueMetadataReadInput::validate,
 };
 
-pub(super) async fn issue_metadata_reads(
-    state: web::Data<AppState>,
-    request: HttpRequest,
-    body: web::Bytes,
-    org_id: web::Path<String>,
-) -> HttpResponse {
-    state
-        .issue_metadata_read(&request, org_id.as_str(), body.as_ref())
-        .await
-}
 impl AppState {
-    async fn issue_metadata_read(
+    pub(super) async fn issue_metadata_read(
         &self,
         request: &HttpRequest,
         org_id: &str,

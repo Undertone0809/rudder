@@ -1002,38 +1002,17 @@ pub(super) async fn resolve_issue_path_reference(
 }
 
 fn parse_issue_identifier(raw: &str) -> Option<(&str, i32)> {
-    let (prefix, number) = raw.rsplit_once('-')?;
-    let mut characters = prefix.chars();
-    if !characters.next()?.is_ascii_alphabetic()
-        || !characters.all(|character| character.is_ascii_alphanumeric())
-        || number.is_empty()
-        || !number.bytes().all(|byte| byte.is_ascii_digit())
-    {
-        return None;
-    }
+    let (prefix, number) = issue_identifier(raw)?;
     Some((prefix, number.parse().ok()?))
 }
 
-fn has_short_reference_prefix(raw: &str) -> bool {
-    let bytes = raw.as_bytes();
-    bytes.len() >= 4 && bytes[..3].iter().all(u8::is_ascii_alphabetic) && bytes[3] == b'_'
-}
-
 fn parse_typed_issue_reference(raw: &str) -> Option<(&str, &str)> {
-    let prefix = raw.get(..4)?;
-    if prefix.as_bytes()[3] != b'_' {
+    if !has_short_reference_prefix(raw) {
         return None;
     }
-    if !prefix.as_bytes()[..3].iter().all(u8::is_ascii_alphabetic) {
-        return None;
-    }
-    let kind = std::str::from_utf8(&prefix.as_bytes()[..3]).ok()?;
-    let id = raw.get(4..)?;
-    (8..=32)
-        .contains(&id.len())
-        .then_some(())
-        .filter(|_| id.bytes().all(|byte| byte.is_ascii_hexdigit()))?;
-    Some((kind, id))
+    let id = &raw[4..];
+    ((8..=32).contains(&id.len()) && id.bytes().all(|byte| byte.is_ascii_hexdigit()))
+        .then_some((&raw[..3], id))
 }
 
 fn checkout_run_id(request: &HttpRequest, identity: &NativeIngressIdentity) -> Option<String> {

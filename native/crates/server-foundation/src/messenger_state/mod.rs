@@ -16,23 +16,19 @@ mod tests;
 mod threads;
 
 use crate::{ActorEnvelopeVerificationError, AppState, DatabaseState};
-use actix_web::{HttpRequest, HttpResponse, http::StatusCode, web};
+use actix_web::{HttpRequest, HttpResponse, http::StatusCode};
 use protocol::{Command, Request};
 use store::{Error, Scope};
 
 pub const MESSENGER_STATE_ACTION: &str = "messenger.state";
 
-pub(super) async fn messenger_state(
-    state: web::Data<AppState>,
-    request: HttpRequest,
-    body: web::Bytes,
-    org_id: web::Path<String>,
-) -> HttpResponse {
-    state.messenger_state(&request, &org_id, &body).await
-}
-
 impl AppState {
-    async fn messenger_state(&self, request: &HttpRequest, org: &str, body: &[u8]) -> HttpResponse {
+    pub(super) async fn messenger_state(
+        &self,
+        request: &HttpRequest,
+        org: &str,
+        body: &[u8],
+    ) -> HttpResponse {
         let actor =
             match self.verify_actor_envelope(request, org, MESSENGER_STATE_ACTION, None, body) {
                 Ok(actor) if actor.actor().kind == "user" => actor,

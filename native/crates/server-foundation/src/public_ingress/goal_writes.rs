@@ -32,15 +32,6 @@ pub(super) fn is_reserved_path(path: &str, method: &Method) -> bool {
     endpoint_for_path(path, method).is_some()
 }
 
-pub(super) async fn create(
-    state: web::Data<IngressState>,
-    proxy: web::Data<PublicIngressProxy>,
-    request: HttpRequest,
-    payload: web::Payload,
-) -> HttpResponse {
-    dispatch_alias(state, proxy, request, payload).await
-}
-
 pub(super) async fn dispatch_alias(
     state: web::Data<IngressState>,
     proxy: web::Data<PublicIngressProxy>,

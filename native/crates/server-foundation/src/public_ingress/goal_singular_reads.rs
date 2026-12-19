@@ -3,7 +3,6 @@
 use super::*;
 use crate::goal_reads::NativeGoalReadTarget;
 use crate::member_directory_auth::MemberDirectoryNativeAuth;
-use futures_util::StreamExt;
 
 pub(super) fn classify(request: &HttpRequest) -> Option<(String, GoalReadView)> {
     if !matches!(*request.method(), Method::GET | Method::HEAD) {
@@ -54,24 +53,11 @@ pub(super) async fn dispatch(
     reference: String,
     view: GoalReadView,
 ) -> HttpResponse {
-    let mut body = Vec::new();
-    while let Some(chunk) = payload.next().await {
-        let Ok(chunk) = chunk else {
-            return state
-                .foundation
-                .json_error(StatusCode::BAD_REQUEST, "request_body_invalid");
-        };
-        if body.len().saturating_add(chunk.len()) > state.foundation.config.max_request_bytes {
-            return state
-                .foundation
-                .json_error(StatusCode::PAYLOAD_TOO_LARGE, "request_body_too_large");
-        }
-        body.extend_from_slice(&chunk);
-    }
-    if let Some(response) = malformed_public_json_response(&request, &body) {
-        return response;
-    }
-    if let Some(response) = private_host_rejection(&state, &request) {
+    let body = try_response!(
+        super::read_request::load_foundation_body(&state, &mut payload, "request_body_invalid")
+            .await
+    );
+    if let Some(response) = super::read_request::body_or_host_rejection(&state, &request, &body) {
         return response;
     }
     let identity = try_response!(state.checked_identity(&request).await);

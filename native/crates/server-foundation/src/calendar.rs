@@ -1,24 +1,18 @@
 //! Signed, fail-closed transport for public Calendar source/event operations.
 use crate::{ActorEnvelopeVerificationError, AppState, DatabaseState};
-use actix_web::{HttpRequest, HttpResponse, http::StatusCode, web};
+use actix_web::{HttpRequest, HttpResponse, http::StatusCode};
 use rudder_d1_persistence::calendar::{CalendarError, execute_calendar};
 use serde_json::Value;
 
 pub const CALENDAR_ACTION: &str = "calendar.mutate";
 
-pub(super) async fn calendar(
-    state: web::Data<AppState>,
-    request: HttpRequest,
-    body: web::Bytes,
-    org_id: web::Path<String>,
-) -> HttpResponse {
-    state
-        .calendar(&request, org_id.as_str(), body.as_ref())
-        .await
-}
-
 impl AppState {
-    async fn calendar(&self, request: &HttpRequest, org_id: &str, body: &[u8]) -> HttpResponse {
+    pub(super) async fn calendar(
+        &self,
+        request: &HttpRequest,
+        org_id: &str,
+        body: &[u8],
+    ) -> HttpResponse {
         let actor = match self.verify_actor_envelope(request, org_id, CALENDAR_ACTION, None, body) {
             Ok(actor) if actor.actor().kind == "user" => actor,
             Ok(_) => return calendar_error(StatusCode::FORBIDDEN, "Board access required"),
@@ -77,7 +71,7 @@ mod tests {
         ACTOR_ENVELOPE_AUDIENCE, ACTOR_ENVELOPE_HEADER, ACTOR_ENVELOPE_REQUEST_ID_HEADER,
         ActorEnvelope, ActorIdentity, ServerConfig, SigningKey,
     };
-    use actix_web::{App, test};
+    use actix_web::{App, test, web};
     use serde_json::{Value, json};
     use sqlx::{PgPool, postgres::PgPoolOptions};
     use std::{
@@ -318,11 +312,10 @@ mod tests {
             ..ServerConfig::default()
         })
         .unwrap();
-        let app = test::init_service(
-            App::new()
-                .app_data(web::Data::new(app_state))
-                .route("/internal/orgs/{org_id}/calendar", web::post().to(calendar)),
-        )
+        let app = test::init_service(App::new().app_data(web::Data::new(app_state)).route(
+            "/internal/orgs/{org_id}/calendar",
+            crate::organization_post(AppState::calendar),
+        ))
         .await;
 
         let create_source = test::call_service(

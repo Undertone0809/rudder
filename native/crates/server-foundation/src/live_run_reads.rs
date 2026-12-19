@@ -2,7 +2,7 @@
 //! Node retains the existing issue reference/access boundary; only its signed,
 //! authorized organization and resolved issue UUID enter this capability.
 use crate::{ActorEnvelopeVerificationError, AppState, DatabaseState};
-use actix_web::{HttpRequest, HttpResponse, http::StatusCode, web};
+use actix_web::{HttpRequest, HttpResponse, http::StatusCode};
 use rudder_d1_persistence::legacy_read_json::normalize_legacy_read_json;
 use serde::Deserialize;
 use sqlx::PgPool;
@@ -128,17 +128,8 @@ fn read_error(status: StatusCode, code: &str) -> HttpResponse {
         .json(serde_json::json!({"error":error}))
 }
 
-pub(super) async fn live_run_reads(
-    state: web::Data<AppState>,
-    request: HttpRequest,
-    body: web::Bytes,
-    org_id: web::Path<String>,
-) -> HttpResponse {
-    state.live_run_read(&request, org_id.as_str(), &body).await
-}
-
 impl AppState {
-    async fn live_run_read(
+    pub(super) async fn live_run_read(
         &self,
         request: &HttpRequest,
         org_id: &str,
