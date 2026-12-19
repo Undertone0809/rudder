@@ -25,10 +25,7 @@ pub(super) async fn activity_link_reads(
     body: web::Bytes,
     org: web::Path<String>,
 ) -> HttpResponse {
-    let (pool, actor, input) = match READ.prepare(&state, &request, org.as_str(), &body) {
-        Ok(value) => value,
-        Err(response) => return response,
-    };
+    let (pool, actor, input) = try_response!(READ.prepare(&state, &request, org.as_str(), &body));
     match read_activity_links(
         pool,
         org.as_str(),

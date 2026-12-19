@@ -51,10 +51,7 @@ pub(super) async fn project_reads(
 
 impl AppState {
     async fn project_read(&self, request: &HttpRequest, org_id: &str, body: &[u8]) -> HttpResponse {
-        let (pool, _, input) = match READ.prepare(self, request, org_id, body) {
-            Ok(value) => value,
-            Err(response) => return response,
-        };
+        let (pool, _, input) = try_response!(READ.prepare(self, request, org_id, body));
         match read_projects(
             pool,
             org_id,

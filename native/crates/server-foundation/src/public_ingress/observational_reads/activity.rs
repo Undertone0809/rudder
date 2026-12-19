@@ -25,19 +25,13 @@ pub(super) async fn read(
         &endpoint,
         Endpoint::Activity(_) | Endpoint::IssueActivity(_)
     ) {
-        let input = match activity_input(query, target) {
-            Ok(input) => input,
-            Err(response) => return response,
-        };
+        let input = try_response!(activity_input(query, target));
         return match read_activity(pool, org, &input).await {
             Ok(body) => success(body),
             Err(_) => internal_error(),
         };
     }
-    let owner = match crate::run_reads::native_run_owner(identity) {
-        Ok(owner) => owner,
-        Err(response) => return response,
-    };
+    let owner = try_response!(crate::run_reads::native_run_owner(identity));
     let mut input = ActivityLinkReadInput {
         operation: ActivityLinkReadOperation::IssueRuns,
         user_id: None,

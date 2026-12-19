@@ -4,11 +4,12 @@
 mod host_paths;
 
 use super::*;
+use crate::agent_core::response_error;
 use crate::{MemberDirectoryNativeAuth, native_session_auth::NativeIngressIdentity};
 use actix_web::http::header::CONTENT_TYPE;
 use futures_util::StreamExt;
 use rudder_d1_persistence::agent_core::{
-    AgentCoreError, AgentCoreRequest, admit_agent, execute_agent_with_native_auth,
+    AgentCoreRequest, admit_agent, execute_agent_with_native_auth,
     execute_public_agent_create_with_native_auth, normalize_public_agent_create_input,
     normalize_public_input, parse_public_json_value,
 };
@@ -155,176 +156,43 @@ fn is_agent_create_endpoint(endpoint: &Endpoint, request: &HttpRequest) -> bool 
 }
 
 fn endpoint_for_path(path: &str) -> Option<Endpoint> {
-    let path = path.strip_prefix('/')?;
-    let path = path.strip_suffix('/').unwrap_or(path);
-    let segments: Vec<_> = path.split('/').collect();
-    if segments.iter().any(|segment| segment.is_empty()) {
-        return None;
-    }
-    if segments.len() == 3
-        && segments[0].eq_ignore_ascii_case("api")
-        && segments[1].eq_ignore_ascii_case("instance")
-        && segments[2].eq_ignore_ascii_case("scheduler-heartbeats")
-    {
-        return Some(Endpoint::SchedulerHeartbeats);
-    }
-    if segments.len() == 5
-        && segments[0].eq_ignore_ascii_case("api")
-        && segments[1].eq_ignore_ascii_case("agents")
-        && segments[3].eq_ignore_ascii_case("runtime-state")
-        && segments[4].eq_ignore_ascii_case("reset-session")
-    {
-        return decode_capture(segments[2]).map(Endpoint::ResetSession);
-    }
-    if segments.len() == 4
-        && segments[0].eq_ignore_ascii_case("api")
-        && segments[1].eq_ignore_ascii_case("agents")
-        && segments[2].eq_ignore_ascii_case("me")
-        && segments[3].eq_ignore_ascii_case("inbox-lite")
-    {
-        return Some(Endpoint::Inbox);
-    }
-    if segments.len() == 4
-        && segments[0].eq_ignore_ascii_case("api")
-        && segments[1].eq_ignore_ascii_case("agents")
-        && segments[3].eq_ignore_ascii_case("runtime-state")
-    {
-        return decode_capture(segments[2]).map(Endpoint::RuntimeState);
-    }
-    if segments.len() == 4
-        && segments[0].eq_ignore_ascii_case("api")
-        && segments[1].eq_ignore_ascii_case("agents")
-        && segments[3].eq_ignore_ascii_case("task-sessions")
-    {
-        return decode_capture(segments[2]).map(Endpoint::TaskSessions);
-    }
-    if segments.len() == 3
-        && segments[0].eq_ignore_ascii_case("api")
-        && segments[1].eq_ignore_ascii_case("agents")
-    {
-        // Express matches the literal route before the parameter route. An
-        // encoded capture remains an Agent reference, just as in Express.
-        return if segments[2].eq_ignore_ascii_case("me") {
-            Some(Endpoint::Me)
-        } else {
-            decode_capture(segments[2]).map(Endpoint::Detail)
-        };
-    }
-    if segments.len() == 6
-        && segments[0].eq_ignore_ascii_case("api")
-        && segments[1].eq_ignore_ascii_case("orgs")
-        && segments[3].eq_ignore_ascii_case("agents")
-        && segments[5].eq_ignore_ascii_case("instructions-path")
-    {
-        return Some(Endpoint::InstructionsPath {
-            org_id: decode_capture(segments[2])?,
-            agent_id: decode_capture(segments[4])?,
-        });
-    }
-    if segments.len() == 5
-        && segments[0].eq_ignore_ascii_case("api")
-        && segments[1].eq_ignore_ascii_case("agents")
-        && segments[3].eq_ignore_ascii_case("keys")
-    {
-        return Some(Endpoint::KeyRevoke {
-            agent_id: decode_capture(segments[2])?,
-            key_id: decode_capture(segments[4])?,
-        });
-    }
-    if segments.len() == 5
-        && segments[0].eq_ignore_ascii_case("api")
-        && segments[1].eq_ignore_ascii_case("orgs")
-        && segments[3].eq_ignore_ascii_case("agents")
-        && segments[4].eq_ignore_ascii_case("name-suggestion")
-    {
-        return decode_capture(segments[2]).map(Endpoint::NameSuggestion);
-    }
-    if segments.len() == 4
-        && segments[0].eq_ignore_ascii_case("api")
-        && segments[1].eq_ignore_ascii_case("orgs")
-        && segments[3].eq_ignore_ascii_case("agent-configurations")
-    {
-        return decode_capture(segments[2]).map(Endpoint::Configurations);
-    }
-    if segments.len() == 6
-        && segments[0].eq_ignore_ascii_case("api")
-        && segments[1].eq_ignore_ascii_case("agents")
-        && segments[3].eq_ignore_ascii_case("config-revisions")
-        && segments[5].eq_ignore_ascii_case("rollback")
-    {
-        return Some(Endpoint::Rollback {
-            agent_id: decode_capture(segments[2])?,
-            revision_id: decode_capture(segments[4])?,
-        });
-    }
-    if segments.len() == 5
-        && segments[0].eq_ignore_ascii_case("api")
-        && segments[1].eq_ignore_ascii_case("agents")
-        && segments[3].eq_ignore_ascii_case("config-revisions")
-    {
-        return Some(Endpoint::Revision {
-            agent_id: decode_capture(segments[2])?,
-            revision_id: decode_capture(segments[4])?,
-        });
-    }
-    if segments.len() == 5
-        && segments[0].eq_ignore_ascii_case("api")
-        && segments[1].eq_ignore_ascii_case("agents")
-        && segments[3].eq_ignore_ascii_case("instructions-bundle")
-        && segments[4].eq_ignore_ascii_case("file")
-    {
-        return decode_capture(segments[2]).map(Endpoint::InstructionsFile);
-    }
-    if segments.len() == 4
-        && segments[0].eq_ignore_ascii_case("api")
-        && segments[1].eq_ignore_ascii_case("agents")
-        && segments[3].eq_ignore_ascii_case("instructions-bundle")
-    {
-        return decode_capture(segments[2]).map(Endpoint::InstructionsBundle);
-    }
-    if segments.len() != 4 {
-        return None;
-    }
-    if segments[0].eq_ignore_ascii_case("api")
-        && segments[1].eq_ignore_ascii_case("orgs")
-        && segments[3].eq_ignore_ascii_case("agents")
-    {
-        return decode_capture(segments[2]).map(Endpoint::Roster);
-    }
-    if segments[0].eq_ignore_ascii_case("api")
-        && segments[1].eq_ignore_ascii_case("agents")
-        && segments[3].eq_ignore_ascii_case("keys")
-    {
-        return decode_capture(segments[2]).map(Endpoint::Keys);
-    }
-    if segments[0].eq_ignore_ascii_case("api")
-        && segments[1].eq_ignore_ascii_case("agents")
-        && segments[3].eq_ignore_ascii_case("permissions")
-    {
-        return decode_capture(segments[2]).map(Endpoint::Permissions);
-    }
-    if segments.len() == 4
-        && segments[0].eq_ignore_ascii_case("api")
-        && segments[1].eq_ignore_ascii_case("agents")
-        && segments[3].eq_ignore_ascii_case("configuration")
-    {
-        return decode_capture(segments[2]).map(Endpoint::Configuration);
-    }
-    if segments.len() == 4
-        && segments[0].eq_ignore_ascii_case("api")
-        && segments[1].eq_ignore_ascii_case("agents")
-        && segments[3].eq_ignore_ascii_case("config-revisions")
-    {
-        return decode_capture(segments[2]).map(Endpoint::Revisions);
-    }
-    None
-}
-
-fn decode_capture(value: &str) -> Option<String> {
-    percent_encoding::percent_decode_str(value)
-        .decode_utf8()
-        .ok()
-        .map(|value| value.into_owned())
+    let path = ApiPath::parse(path)?;
+    Some(match path.segments().as_slice() {
+        ["instance", "scheduler-heartbeats"] => Endpoint::SchedulerHeartbeats,
+        ["agents", _, "runtime-state", "reset-session"] => Endpoint::ResetSession(path.decode(1)?),
+        ["agents", "me", "inbox-lite"] => Endpoint::Inbox,
+        ["agents", _, "runtime-state"] => Endpoint::RuntimeState(path.decode(1)?),
+        ["agents", _, "task-sessions"] => Endpoint::TaskSessions(path.decode(1)?),
+        // Express matches the literal first. Encoded "me" remains an Agent reference.
+        ["agents", "me"] => Endpoint::Me,
+        ["agents", _] => Endpoint::Detail(path.decode(1)?),
+        ["orgs", _, "agents", _, "instructions-path"] => Endpoint::InstructionsPath {
+            org_id: path.decode(1)?,
+            agent_id: path.decode(3)?,
+        },
+        ["agents", _, "keys", _] => Endpoint::KeyRevoke {
+            agent_id: path.decode(1)?,
+            key_id: path.decode(3)?,
+        },
+        ["orgs", _, "agents", "name-suggestion"] => Endpoint::NameSuggestion(path.decode(1)?),
+        ["orgs", _, "agent-configurations"] => Endpoint::Configurations(path.decode(1)?),
+        ["agents", _, "config-revisions", _, "rollback"] => Endpoint::Rollback {
+            agent_id: path.decode(1)?,
+            revision_id: path.decode(3)?,
+        },
+        ["agents", _, "config-revisions", _] => Endpoint::Revision {
+            agent_id: path.decode(1)?,
+            revision_id: path.decode(3)?,
+        },
+        ["agents", _, "instructions-bundle", "file"] => Endpoint::InstructionsFile(path.decode(1)?),
+        ["agents", _, "instructions-bundle"] => Endpoint::InstructionsBundle(path.decode(1)?),
+        ["orgs", _, "agents"] => Endpoint::Roster(path.decode(1)?),
+        ["agents", _, "keys"] => Endpoint::Keys(path.decode(1)?),
+        ["agents", _, "permissions"] => Endpoint::Permissions(path.decode(1)?),
+        ["agents", _, "configuration"] => Endpoint::Configuration(path.decode(1)?),
+        ["agents", _, "config-revisions"] => Endpoint::Revisions(path.decode(1)?),
+        _ => return None,
+    })
 }
 
 fn method_matches(request: &HttpRequest, endpoint: &Endpoint) -> bool {
@@ -402,11 +270,7 @@ async fn execute(
     if !method_matches(&request, &endpoint) {
         return not_found();
     }
-    if state.config.forwarding_policy.identity(&request).is_err() {
-        return state
-            .foundation
-            .json_error(StatusCode::BAD_REQUEST, "invalid_forwarding_identity");
-    }
+    try_response!(state.check_forwarding(&request));
     let public_agent_create = is_agent_create_endpoint(&endpoint, &request);
     let public_agent_update =
         matches!(&endpoint, Endpoint::Detail(_)) && *request.method() == Method::PATCH;
@@ -469,13 +333,7 @@ async fn execute(
             return response_error(error);
         }
     }
-    let identity = match resolve_public_http_identity(&state, &request).await {
-        Ok(identity) => identity,
-        Err((status, code)) => return state.foundation.json_error(status, code),
-    };
-    if let Some(response) = agent_run_context_mismatch_response(&request, &identity) {
-        return response;
-    }
+    let identity = try_response!(state.checked_identity(&request).await);
     if let Some(response) = agent_cli_context_mismatch_response(&request, &identity) {
         return response;
     }
@@ -511,14 +369,7 @@ async fn execute(
         return HttpResponse::Forbidden()
             .json(json!({"error":crate::local_account_ingress::BOARD_ORIGIN_ERROR}));
     }
-    let _permit = match state.foundation.admission.acquire().await {
-        Ok(permit) => permit,
-        Err(AdmissionError::QueueFull) => {
-            return state
-                .foundation
-                .json_error(StatusCode::SERVICE_UNAVAILABLE, "request_queue_full");
-        }
-    };
+    let _permit = try_response!(state.foundation.admit().await);
     let Some((actor, session_id)) = actor_and_session(&identity) else {
         return state
             .foundation
@@ -1111,25 +962,6 @@ pub(super) fn project_create_state_root(org_id: &str) -> Result<String, ()> {
     root.is_absolute()
         .then(|| root.to_string_lossy().into_owned())
         .ok_or(())
-}
-
-fn response_error(error: AgentCoreError) -> HttpResponse {
-    match error {
-        AgentCoreError::Http(status, message, details) => {
-            let mut value = json!({"error":message});
-            if let Some(details) = details {
-                value["details"] = details;
-            }
-            HttpResponse::build(
-                StatusCode::from_u16(status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR),
-            )
-            .json(value)
-        }
-        AgentCoreError::Database(error) => {
-            tracing::warn!(error=?error,"Agent authority database command failed");
-            HttpResponse::InternalServerError().json(json!({"error":"Internal server error"}))
-        }
-    }
 }
 
 #[cfg(test)]

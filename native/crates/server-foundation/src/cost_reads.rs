@@ -32,10 +32,7 @@ pub(super) async fn cost_reads(
 
 impl AppState {
     async fn cost_read(&self, request: &HttpRequest, org_id: &str, body: &[u8]) -> HttpResponse {
-        let (pool, _, input) = match READ.prepare(self, request, org_id, body) {
-            Ok(value) => value,
-            Err(response) => return response,
-        };
+        let (pool, _, input) = try_response!(READ.prepare(self, request, org_id, body));
         match read_costs(pool, org_id, &input).await {
             Ok(response) => json_body(response),
             Err(StoreError::NotFound) => {

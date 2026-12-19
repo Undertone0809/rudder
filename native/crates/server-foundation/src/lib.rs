@@ -45,6 +45,17 @@ use tokio::{
 use tokio_util::io::ReaderStream;
 use tracing::{info, warn};
 
+// Actix handlers return a complete response on either path. Propagate a
+// rejection as-is, including any route-specific headers and response body.
+macro_rules! try_response {
+    ($result:expr $(,)?) => {
+        match $result {
+            Ok(value) => value,
+            Err(response) => return response,
+        }
+    };
+}
+
 mod messenger_state;
 mod runtime_bindings;
 mod runtime_spans;
@@ -1037,6 +1048,23 @@ struct AppState {
     started_at: Instant,
 }
 
+#[derive(Clone, Copy)]
+enum BackupRead {
+    List,
+    File,
+    Download,
+}
+
+impl BackupRead {
+    fn failure(self) -> &'static str {
+        match self {
+            Self::List => "workspace_backup_files_list_failed",
+            Self::File => "workspace_backup_file_read_failed",
+            Self::Download => "workspace_backup_download_failed",
+        }
+    }
+}
+
 struct DownloadCancellation(Arc<AtomicBool>);
 
 impl Drop for DownloadCancellation {
@@ -1476,6 +1504,50 @@ impl AppState {
             .map_err(|_| ActorEnvelopeVerificationError::Invalid)
     }
 
+    #[allow(clippy::result_large_err)]
+    async fn admit(&self) -> Result<RequestPermit, HttpResponse> {
+        self.admission
+            .acquire()
+            .await
+            .map_err(|AdmissionError::QueueFull| {
+                self.json_error(StatusCode::SERVICE_UNAVAILABLE, "request_queue_full")
+            })
+    }
+
+    fn envelope_error(&self, error: ActorEnvelopeVerificationError) -> HttpResponse {
+        match error {
+            ActorEnvelopeVerificationError::Unconfigured => self.json_error(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "actor_envelope_unconfigured",
+            ),
+            ActorEnvelopeVerificationError::Invalid => {
+                self.json_error(StatusCode::UNAUTHORIZED, "actor_envelope_invalid")
+            }
+        }
+    }
+
+    // The trimmed key is both the signed value and the store's idempotency key.
+    #[allow(clippy::result_large_err)]
+    fn signed_mutation<'a>(
+        &self,
+        request: &'a HttpRequest,
+        org_id: &str,
+        action: &str,
+        body: &[u8],
+    ) -> Result<(&'a str, VerifiedActor), HttpResponse> {
+        let key = request
+            .headers()
+            .get(IDEMPOTENCY_KEY_HEADER)
+            .and_then(|value| value.to_str().ok())
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .ok_or_else(|| self.json_error(StatusCode::BAD_REQUEST, "idempotency_key_required"))?;
+        let actor = self
+            .verify_actor_envelope(request, org_id, action, Some(key), body)
+            .map_err(|error| self.envelope_error(error))?;
+        Ok((key, actor))
+    }
+
     fn verify_member_directory_actor(
         &self,
         request: &HttpRequest,
@@ -1493,18 +1565,10 @@ impl AppState {
         query: MemberDirectoryQuery,
         body: &[u8],
     ) -> HttpResponse {
-        match self.verify_member_directory_actor(request, org_id, body) {
-            Ok(()) => {}
-            Err(ActorEnvelopeVerificationError::Unconfigured) => {
-                return self.json_error(
-                    StatusCode::SERVICE_UNAVAILABLE,
-                    "actor_envelope_unconfigured",
-                );
-            }
-            Err(ActorEnvelopeVerificationError::Invalid) => {
-                return self.json_error(StatusCode::UNAUTHORIZED, "actor_envelope_invalid");
-            }
-        }
+        try_response!(
+            self.verify_member_directory_actor(request, org_id, body)
+                .map_err(|error| self.envelope_error(error))
+        );
         self.organization_member_directory_authorized(org_id, query)
             .await
     }
@@ -1755,33 +1819,12 @@ impl AppState {
         body: &[u8],
         activity_action: OrganizationBrandingActivityAction,
     ) -> HttpResponse {
-        let Some(idempotency_key) = request
-            .headers()
-            .get(IDEMPOTENCY_KEY_HEADER)
-            .and_then(|value| value.to_str().ok())
-            .map(str::trim)
-            .filter(|value| !value.is_empty())
-        else {
-            return self.json_error(StatusCode::BAD_REQUEST, "idempotency_key_required");
-        };
-        let actor = match self.verify_actor_envelope(
+        let (idempotency_key, actor) = try_response!(self.signed_mutation(
             request,
             org_id,
             ORGANIZATION_BRANDING_ACTION,
-            Some(idempotency_key),
-            body,
-        ) {
-            Ok(actor) => actor,
-            Err(ActorEnvelopeVerificationError::Unconfigured) => {
-                return self.json_error(
-                    StatusCode::SERVICE_UNAVAILABLE,
-                    "actor_envelope_unconfigured",
-                );
-            }
-            Err(ActorEnvelopeVerificationError::Invalid) => {
-                return self.json_error(StatusCode::UNAUTHORIZED, "actor_envelope_invalid");
-            }
-        };
+            body
+        ));
         let patch = match serde_json::from_slice::<OrganizationBrandingPatch>(body) {
             Ok(patch) => patch,
             Err(_) => return self.json_error(StatusCode::UNPROCESSABLE_ENTITY, "branding_invalid"),
@@ -1849,33 +1892,8 @@ impl AppState {
         project_id: &str,
         body: &[u8],
     ) -> HttpResponse {
-        let Some(idempotency_key) = request
-            .headers()
-            .get(IDEMPOTENCY_KEY_HEADER)
-            .and_then(|value| value.to_str().ok())
-            .map(str::trim)
-            .filter(|value| !value.is_empty())
-        else {
-            return self.json_error(StatusCode::BAD_REQUEST, "idempotency_key_required");
-        };
-        let actor = match self.verify_actor_envelope(
-            request,
-            org_id,
-            PROJECT_GOAL_SET_ACTION,
-            Some(idempotency_key),
-            body,
-        ) {
-            Ok(actor) => actor,
-            Err(ActorEnvelopeVerificationError::Unconfigured) => {
-                return self.json_error(
-                    StatusCode::SERVICE_UNAVAILABLE,
-                    "actor_envelope_unconfigured",
-                );
-            }
-            Err(ActorEnvelopeVerificationError::Invalid) => {
-                return self.json_error(StatusCode::UNAUTHORIZED, "actor_envelope_invalid");
-            }
-        };
+        let (idempotency_key, actor) =
+            try_response!(self.signed_mutation(request, org_id, PROJECT_GOAL_SET_ACTION, body));
         let input = match serde_json::from_slice::<ProjectGoalSetRequest>(body) {
             Ok(input) => input,
             Err(_) => {
@@ -2101,33 +2119,8 @@ impl AppState {
         project_id: &str,
         body: &[u8],
     ) -> HttpResponse {
-        let Some(idempotency_key) = request
-            .headers()
-            .get(IDEMPOTENCY_KEY_HEADER)
-            .and_then(|value| value.to_str().ok())
-            .map(str::trim)
-            .filter(|value| !value.is_empty())
-        else {
-            return self.json_error(StatusCode::BAD_REQUEST, "idempotency_key_required");
-        };
-        let actor = match self.verify_actor_envelope(
-            request,
-            org_id,
-            PROJECT_DELETE_ACTION,
-            Some(idempotency_key),
-            body,
-        ) {
-            Ok(actor) => actor,
-            Err(ActorEnvelopeVerificationError::Unconfigured) => {
-                return self.json_error(
-                    StatusCode::SERVICE_UNAVAILABLE,
-                    "actor_envelope_unconfigured",
-                );
-            }
-            Err(ActorEnvelopeVerificationError::Invalid) => {
-                return self.json_error(StatusCode::UNAUTHORIZED, "actor_envelope_invalid");
-            }
-        };
+        let (idempotency_key, actor) =
+            try_response!(self.signed_mutation(request, org_id, PROJECT_DELETE_ACTION, body));
         let input = match serde_json::from_slice::<ProjectDeleteRequest>(body) {
             Ok(input) => input,
             Err(_) => {
@@ -2191,33 +2184,12 @@ impl AppState {
             actix_web::http::Method::DELETE => OrganizationResourceOperation::Delete,
             _ => return self.json_error(StatusCode::METHOD_NOT_ALLOWED, "resource_method_invalid"),
         };
-        let Some(key) = request
-            .headers()
-            .get(IDEMPOTENCY_KEY_HEADER)
-            .and_then(|value| value.to_str().ok())
-            .map(str::trim)
-            .filter(|value| !value.is_empty())
-        else {
-            return self.json_error(StatusCode::BAD_REQUEST, "idempotency_key_required");
-        };
-        let actor = match self.verify_actor_envelope(
+        let (key, actor) = try_response!(self.signed_mutation(
             request,
             org_id,
             ORGANIZATION_RESOURCE_ACTION,
-            Some(key),
-            body,
-        ) {
-            Ok(actor) => actor,
-            Err(ActorEnvelopeVerificationError::Unconfigured) => {
-                return self.json_error(
-                    StatusCode::SERVICE_UNAVAILABLE,
-                    "actor_envelope_unconfigured",
-                );
-            }
-            Err(ActorEnvelopeVerificationError::Invalid) => {
-                return self.json_error(StatusCode::UNAUTHORIZED, "actor_envelope_invalid");
-            }
-        };
+            body
+        ));
         // The existing organization resource mutation API is Board-only.
         if actor.actor().kind != "user" {
             return self.json_error(StatusCode::FORBIDDEN, "Board access required");
@@ -2278,33 +2250,8 @@ impl AppState {
         org_id: &str,
         body: &[u8],
     ) -> HttpResponse {
-        let Some(idempotency_key) = request
-            .headers()
-            .get(IDEMPOTENCY_KEY_HEADER)
-            .and_then(|value| value.to_str().ok())
-            .map(str::trim)
-            .filter(|value| !value.is_empty())
-        else {
-            return self.json_error(StatusCode::BAD_REQUEST, "idempotency_key_required");
-        };
-        let actor = match self.verify_actor_envelope(
-            request,
-            org_id,
-            PROJECT_CREATE_ACTION,
-            Some(idempotency_key),
-            body,
-        ) {
-            Ok(actor) => actor,
-            Err(ActorEnvelopeVerificationError::Unconfigured) => {
-                return self.json_error(
-                    StatusCode::SERVICE_UNAVAILABLE,
-                    "actor_envelope_unconfigured",
-                );
-            }
-            Err(ActorEnvelopeVerificationError::Invalid) => {
-                return self.json_error(StatusCode::UNAUTHORIZED, "actor_envelope_invalid");
-            }
-        };
+        let (idempotency_key, actor) =
+            try_response!(self.signed_mutation(request, org_id, PROJECT_CREATE_ACTION, body));
         let input = match serde_json::from_slice::<ProjectCreateRequest>(body) {
             Ok(input) => input,
             Err(_) => {
@@ -2367,24 +2314,10 @@ impl AppState {
         org_id: &str,
         body: &[u8],
     ) -> HttpResponse {
-        let actor = match self.verify_actor_envelope(
-            request,
-            org_id,
-            WORKSPACE_BACKUP_LIST_ACTION,
-            None,
-            body,
-        ) {
-            Ok(actor) => actor,
-            Err(ActorEnvelopeVerificationError::Unconfigured) => {
-                return self.json_error(
-                    StatusCode::SERVICE_UNAVAILABLE,
-                    "actor_envelope_unconfigured",
-                );
-            }
-            Err(ActorEnvelopeVerificationError::Invalid) => {
-                return self.json_error(StatusCode::UNAUTHORIZED, "actor_envelope_invalid");
-            }
-        };
+        let actor = try_response!(
+            self.verify_actor_envelope(request, org_id, WORKSPACE_BACKUP_LIST_ACTION, None, body,)
+                .map_err(|error| self.envelope_error(error))
+        );
         if actor.actor().kind != "user" {
             return self.json_error(StatusCode::FORBIDDEN, "board_actor_required");
         }
@@ -2495,6 +2428,67 @@ impl AppState {
             .streaming(stream)
     }
 
+    #[allow(clippy::result_large_err)]
+    async fn backup_artifact(
+        &self,
+        pool: &sqlx::PgPool,
+        org_id: &str,
+        backup_id: &str,
+        operation: BackupRead,
+    ) -> Result<(PathBuf, Option<String>), HttpResponse> {
+        let (path, digest, status) =
+            sqlx::query_as::<_, (String, Option<String>, String)>(WORKSPACE_BACKUP_FILES_SQL)
+                .bind(org_id)
+                .bind(backup_id)
+                .fetch_optional(pool)
+                .await
+                .map_err(|_| {
+                    self.json_error(StatusCode::INTERNAL_SERVER_ERROR, operation.failure())
+                })?
+                .ok_or_else(|| {
+                    self.json_error(StatusCode::NOT_FOUND, "workspace_backup_not_found")
+                })?;
+        match status.as_str() {
+            "running" => Err(self.json_error(StatusCode::CONFLICT, "workspace_backup_running")),
+            "failed" => {
+                Err(self.json_error(StatusCode::UNPROCESSABLE_ENTITY, "workspace_backup_failed"))
+            }
+            _ => Ok((PathBuf::from(path), digest)),
+        }
+    }
+
+    #[allow(clippy::result_large_err)]
+    fn backup_result<T>(
+        &self,
+        operation: BackupRead,
+        result: Result<Result<T, BackupArtifactError>, tokio::task::JoinError>,
+    ) -> Result<T, HttpResponse> {
+        use BackupArtifactError::*;
+        let (status, reason) = match result {
+            Ok(Ok(value)) => return Ok(value),
+            Ok(Err(NotFound)) => (StatusCode::NOT_FOUND, "workspace_backup_artifact_not_found"),
+            Ok(Err(FileNotFound)) if matches!(operation, BackupRead::File) => {
+                (StatusCode::NOT_FOUND, "workspace_backup_file_not_found")
+            }
+            Ok(Err(Cancelled)) if matches!(operation, BackupRead::Download) => (
+                StatusCode::SERVICE_UNAVAILABLE,
+                "workspace_backup_download_cancelled",
+            ),
+            Ok(Err(Cancelled)) | Err(_) => (StatusCode::INTERNAL_SERVER_ERROR, operation.failure()),
+            Ok(Err(
+                FileNotFound
+                | Invalid
+                | ArchiveChecksumMismatch
+                | OrganizationMismatch
+                | FileChecksumMismatch,
+            )) => (
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "workspace_backup_artifact_invalid",
+            ),
+        };
+        Err(self.json_error(status, reason))
+    }
+
     async fn workspace_backup_files(
         &self,
         org_id: &str,
@@ -2509,72 +2503,16 @@ impl AppState {
             Ok(path) => path,
             Err(reason) => return self.json_error(StatusCode::UNPROCESSABLE_ENTITY, reason),
         };
-        let row = sqlx::query_as::<_, (String, Option<String>, String)>(WORKSPACE_BACKUP_FILES_SQL)
-            .bind(org_id)
-            .bind(backup_id)
-            .fetch_optional(pool)
-            .await;
-        let (artifact_ref, archive_sha256, status) = match row {
-            Ok(Some(row)) => row,
-            Ok(None) => {
-                return self.json_error(StatusCode::NOT_FOUND, "workspace_backup_not_found");
-            }
-            Err(_) => {
-                return self.json_error(
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    "workspace_backup_files_list_failed",
-                );
-            }
-        };
-        if status == "running" {
-            return self.json_error(StatusCode::CONFLICT, "workspace_backup_running");
-        }
-        if status == "failed" {
-            return self.json_error(StatusCode::UNPROCESSABLE_ENTITY, "workspace_backup_failed");
-        }
-
+        let (artifact_path, archive_sha256) = try_response!(
+            self.backup_artifact(pool, org_id, backup_id, BackupRead::List)
+                .await
+        );
         let org_id = org_id.to_owned();
-        let artifact_path = PathBuf::from(artifact_ref);
         let entries = tokio::task::spawn_blocking(move || {
             load_entries(&artifact_path, &org_id, archive_sha256.as_deref())
         })
         .await;
-        let entries = match entries {
-            Ok(Ok(entries)) => entries,
-            Ok(Err(BackupArtifactError::NotFound)) => {
-                return self
-                    .json_error(StatusCode::NOT_FOUND, "workspace_backup_artifact_not_found");
-            }
-            Ok(Err(BackupArtifactError::FileNotFound)) => {
-                return self.json_error(
-                    StatusCode::UNPROCESSABLE_ENTITY,
-                    "workspace_backup_artifact_invalid",
-                );
-            }
-            Ok(Err(
-                BackupArtifactError::Invalid
-                | BackupArtifactError::ArchiveChecksumMismatch
-                | BackupArtifactError::OrganizationMismatch
-                | BackupArtifactError::FileChecksumMismatch,
-            )) => {
-                return self.json_error(
-                    StatusCode::UNPROCESSABLE_ENTITY,
-                    "workspace_backup_artifact_invalid",
-                );
-            }
-            Ok(Err(BackupArtifactError::Cancelled)) => {
-                return self.json_error(
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    "workspace_backup_files_list_failed",
-                );
-            }
-            Err(_) => {
-                return self.json_error(
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    "workspace_backup_files_list_failed",
-                );
-            }
-        };
+        let entries = try_response!(self.backup_result(BackupRead::List, entries));
         let receipt = file_list_receipt(&entries, normalized_directory, backup_id);
         bounded_json(StatusCode::OK, &receipt, self.config.max_response_bytes)
     }
@@ -2593,33 +2531,12 @@ impl AppState {
             Ok(path) => path,
             Err(reason) => return self.json_error(StatusCode::UNPROCESSABLE_ENTITY, reason),
         };
-        let row = sqlx::query_as::<_, (String, Option<String>, String)>(WORKSPACE_BACKUP_FILES_SQL)
-            .bind(org_id)
-            .bind(backup_id)
-            .fetch_optional(pool)
-            .await;
-        let (artifact_ref, archive_sha256, status) = match row {
-            Ok(Some(row)) => row,
-            Ok(None) => {
-                return self.json_error(StatusCode::NOT_FOUND, "workspace_backup_not_found");
-            }
-            Err(_) => {
-                return self.json_error(
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    "workspace_backup_file_read_failed",
-                );
-            }
-        };
-        if status == "running" {
-            return self.json_error(StatusCode::CONFLICT, "workspace_backup_running");
-        }
-        if status == "failed" {
-            return self.json_error(StatusCode::UNPROCESSABLE_ENTITY, "workspace_backup_failed");
-        }
-
+        let (artifact_path, archive_sha256) = try_response!(
+            self.backup_artifact(pool, org_id, backup_id, BackupRead::File)
+                .await
+        );
         let org_id = org_id.to_owned();
         let backup_id = backup_id.to_owned();
-        let artifact_path = PathBuf::from(artifact_ref);
         let read_path = normalized_file_path.clone();
         let bytes = tokio::task::spawn_blocking(move || {
             read_backup_file(
@@ -2630,39 +2547,7 @@ impl AppState {
             )
         })
         .await;
-        let bytes = match bytes {
-            Ok(Ok(bytes)) => bytes,
-            Ok(Err(BackupArtifactError::NotFound)) => {
-                return self
-                    .json_error(StatusCode::NOT_FOUND, "workspace_backup_artifact_not_found");
-            }
-            Ok(Err(BackupArtifactError::FileNotFound)) => {
-                return self.json_error(StatusCode::NOT_FOUND, "workspace_backup_file_not_found");
-            }
-            Ok(Err(
-                BackupArtifactError::Invalid
-                | BackupArtifactError::ArchiveChecksumMismatch
-                | BackupArtifactError::OrganizationMismatch
-                | BackupArtifactError::FileChecksumMismatch,
-            )) => {
-                return self.json_error(
-                    StatusCode::UNPROCESSABLE_ENTITY,
-                    "workspace_backup_artifact_invalid",
-                );
-            }
-            Ok(Err(BackupArtifactError::Cancelled)) => {
-                return self.json_error(
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    "workspace_backup_file_read_failed",
-                );
-            }
-            Err(_) => {
-                return self.json_error(
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    "workspace_backup_file_read_failed",
-                );
-            }
-        };
+        let bytes = try_response!(self.backup_result(BackupRead::File, bytes));
         let receipt = file_read_receipt(&bytes, normalized_file_path, &backup_id);
         bounded_json(StatusCode::OK, &receipt, self.config.max_response_bytes)
     }
@@ -2671,31 +2556,10 @@ impl AppState {
         let DatabaseState::Configured(pool) = &self.database else {
             return self.json_error(StatusCode::SERVICE_UNAVAILABLE, "database_disabled");
         };
-        let row = sqlx::query_as::<_, (String, Option<String>, String)>(WORKSPACE_BACKUP_FILES_SQL)
-            .bind(org_id)
-            .bind(backup_id)
-            .fetch_optional(pool)
-            .await;
-        let (artifact_ref, archive_sha256, status) = match row {
-            Ok(Some(row)) => row,
-            Ok(None) => {
-                return self.json_error(StatusCode::NOT_FOUND, "workspace_backup_not_found");
-            }
-            Err(_) => {
-                return self.json_error(
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    "workspace_backup_download_failed",
-                );
-            }
-        };
-        if status == "running" {
-            return self.json_error(StatusCode::CONFLICT, "workspace_backup_running");
-        }
-        if status == "failed" {
-            return self.json_error(StatusCode::UNPROCESSABLE_ENTITY, "workspace_backup_failed");
-        }
-
-        let artifact_path = PathBuf::from(&artifact_ref);
+        let (artifact_path, archive_sha256) = try_response!(
+            self.backup_artifact(pool, org_id, backup_id, BackupRead::Download)
+                .await
+        );
         let path_for_validation = artifact_path.clone();
         let org_id = org_id.to_owned();
         let permit = match self.download_admission.clone().acquire_owned().await {
@@ -2720,37 +2584,7 @@ impl AppState {
         })
         .await;
         drop(cancellation);
-        let download = match download {
-            Ok(Ok(download)) => download,
-            Ok(Err(BackupArtifactError::NotFound)) => {
-                return self
-                    .json_error(StatusCode::NOT_FOUND, "workspace_backup_artifact_not_found");
-            }
-            Ok(Err(
-                BackupArtifactError::FileNotFound
-                | BackupArtifactError::Invalid
-                | BackupArtifactError::ArchiveChecksumMismatch
-                | BackupArtifactError::OrganizationMismatch
-                | BackupArtifactError::FileChecksumMismatch,
-            )) => {
-                return self.json_error(
-                    StatusCode::UNPROCESSABLE_ENTITY,
-                    "workspace_backup_artifact_invalid",
-                );
-            }
-            Ok(Err(BackupArtifactError::Cancelled)) => {
-                return self.json_error(
-                    StatusCode::SERVICE_UNAVAILABLE,
-                    "workspace_backup_download_cancelled",
-                );
-            }
-            Err(_) => {
-                return self.json_error(
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    "workspace_backup_download_failed",
-                );
-            }
-        };
+        let download = try_response!(self.backup_result(BackupRead::Download, download));
         let stem = artifact_path
             .file_stem()
             .and_then(|value| value.to_str())

@@ -37,20 +37,14 @@ impl AppState {
         org_id: &str,
         body: &[u8],
     ) -> HttpResponse {
-        let (actor, input) = match READ.authenticated_input(self, request, org_id, body) {
-            Ok(value) => value,
-            Err(response) => return response,
-        };
+        let (actor, input) = try_response!(READ.authenticated_input(self, request, org_id, body));
         if input.operation == OrganizationCatalogReadOperation::IntelligenceProfiles
             && actor.actor().kind != "user"
         {
             return HttpResponse::Forbidden()
                 .json(serde_json::json!({"error":"Board access required"}));
         }
-        let pool = match READ.pool(self) {
-            Ok(pool) => pool,
-            Err(response) => return response,
-        };
+        let pool = try_response!(READ.pool(self));
         match read_organization_catalog(pool, org_id, &input).await {
             Ok(response) => json_body(response),
             Err(OrganizationCatalogReadError::Store(StoreError::InvalidInput)) => READ.invalid(),

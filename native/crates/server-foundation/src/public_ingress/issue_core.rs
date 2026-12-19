@@ -1,5 +1,6 @@
 //! Public Issue row lifecycle, metadata reads, and transactional checkout.
 
+use super::project_reads::agent_organization_id as actor_org_id;
 use super::*;
 use crate::native_session_auth::NativeIngressIdentity;
 use actix_web::http::Method;
@@ -115,297 +116,109 @@ pub(super) fn is_reserved_path(path: &str, method: &Method) -> bool {
     endpoint_for_path(path, method).is_some()
 }
 
-pub(super) fn is_reserved_namespace(path: &str, method: &Method) -> bool {
-    endpoint_path_shape(path, method)
-}
-
-fn endpoint_path_shape(path: &str, _method: &Method) -> bool {
-    let Some(path) = path.strip_prefix('/') else {
-        return false;
-    };
-    let path = path.strip_suffix('/').unwrap_or(path);
-    let parts = path.split('/').collect::<Vec<_>>();
-    if parts.iter().any(|part| part.is_empty()) {
-        return false;
-    }
-    matches!(parts.as_slice(), [api, orgs, _org_id, issues]
-        if api.eq_ignore_ascii_case("api") && orgs.eq_ignore_ascii_case("orgs") && issues.eq_ignore_ascii_case("issues"))
-        || matches!(parts.as_slice(), [api, orgs, _org_id, issues, leaf]
-            if api.eq_ignore_ascii_case("api") && orgs.eq_ignore_ascii_case("orgs") && issues.eq_ignore_ascii_case("issues") && leaf.eq_ignore_ascii_case("reorder"))
-        || matches!(parts.as_slice(), [api, issues, _id]
-            if api.eq_ignore_ascii_case("api") && issues.eq_ignore_ascii_case("issues"))
-        || matches!(parts.as_slice(), [api, issues, _id, leaf]
-        if api.eq_ignore_ascii_case("api")
-            && issues.eq_ignore_ascii_case("issues")
-            && ["attachments", "work-products", "checkout"].iter().any(|candidate| leaf.eq_ignore_ascii_case(candidate)))
-        || matches!(parts.as_slice(), [api, issues, _id, comments]
-            if api.eq_ignore_ascii_case("api") && issues.eq_ignore_ascii_case("issues") && comments.eq_ignore_ascii_case("comments"))
-        || matches!(parts.as_slice(), [api, issues, _id, comments, _comment_id]
-            if api.eq_ignore_ascii_case("api") && issues.eq_ignore_ascii_case("issues") && comments.eq_ignore_ascii_case("comments"))
-        || matches!(parts.as_slice(), [api, work_products, _id]
-            if api.eq_ignore_ascii_case("api") && work_products.eq_ignore_ascii_case("work-products"))
-        || matches!(parts.as_slice(), [api, orgs, _org_id, issues, follows]
-            if api.eq_ignore_ascii_case("api")
-                && orgs.eq_ignore_ascii_case("orgs")
-                && issues.eq_ignore_ascii_case("issues")
-                && follows.eq_ignore_ascii_case("follows"))
-        || matches!(parts.as_slice(), [api, orgs, _org_id, issues, _issue_id, attachments]
-            if api.eq_ignore_ascii_case("api")
-                && orgs.eq_ignore_ascii_case("orgs")
-                && issues.eq_ignore_ascii_case("issues")
-                && attachments.eq_ignore_ascii_case("attachments"))
-        || matches!(parts.as_slice(), [api, orgs, _org_id, issues, _issue_id, attachments, workspace_file]
-            if api.eq_ignore_ascii_case("api")
-                && orgs.eq_ignore_ascii_case("orgs")
-                && issues.eq_ignore_ascii_case("issues")
-                && attachments.eq_ignore_ascii_case("attachments")
-                && workspace_file.eq_ignore_ascii_case("workspace-file"))
-        || matches!(parts.as_slice(), [api, attachments, _attachment_id]
-            if api.eq_ignore_ascii_case("api") && attachments.eq_ignore_ascii_case("attachments"))
-        || matches!(parts.as_slice(), [api, attachments, _attachment_id, content]
-            if api.eq_ignore_ascii_case("api")
-                && attachments.eq_ignore_ascii_case("attachments")
-                && content.eq_ignore_ascii_case("content"))
+pub(super) fn is_reserved_namespace(path: &str, _method: &Method) -> bool {
+    // Reserve all methods, including malformed UTF-8 captures, before proxy fallback.
+    ApiPath::parse(path).is_some_and(|path| {
+        matches!(
+            path.segments().as_slice(),
+            ["orgs", _, "issues"]
+                | ["orgs", _, "issues", "reorder" | "follows"]
+                | ["issues", _]
+                | [
+                    "issues",
+                    _,
+                    "attachments" | "work-products" | "checkout" | "comments"
+                ]
+                | ["issues", _, "comments", _]
+                | ["work-products", _]
+                | ["orgs", _, "issues", _, "attachments"]
+                | ["orgs", _, "issues", _, "attachments", "workspace-file"]
+                | ["attachments", _]
+                | ["attachments", _, "content"]
+        )
+    })
 }
 
 fn endpoint_for_path(path: &str, method: &Method) -> Option<Endpoint> {
-    let path = path.strip_prefix('/')?;
-    let path = path.strip_suffix('/').unwrap_or(path);
-    let parts = path.split('/').collect::<Vec<_>>();
-    if parts.iter().any(|part| part.is_empty()) {
-        return None;
-    }
-    match (parts.as_slice(), method) {
-        ([api, orgs, organization_id, issues], method)
-            if api.eq_ignore_ascii_case("api")
-                && orgs.eq_ignore_ascii_case("orgs")
-                && issues.eq_ignore_ascii_case("issues")
-                && matches!(*method, Method::GET | Method::HEAD) =>
-        {
-            Some(Endpoint::Collection {
-                organization_id: decode_capture(organization_id)?,
-            })
+    let path = ApiPath::parse(path)?;
+    Some(match (path.segments().as_slice(), method.as_str()) {
+        (["orgs", _, "issues"], "GET" | "HEAD") => Endpoint::Collection {
+            organization_id: path.decode(1)?,
+        },
+        (["orgs", _, "issues"], "POST") => Endpoint::Create {
+            organization_id: path.decode(1)?,
+        },
+        (["orgs", _, "issues", "reorder"], "POST") => Endpoint::Reorder {
+            organization_id: path.decode(1)?,
+        },
+        (["issues", _], "GET" | "HEAD") => Endpoint::Detail {
+            issue_id: path.decode(1)?,
+        },
+        (["issues", _], "PATCH") => Endpoint::Update {
+            issue_id: path.decode(1)?,
+        },
+        (["issues", _], "DELETE") => Endpoint::Delete {
+            issue_id: path.decode(1)?,
+        },
+        (["issues", _, "attachments"], "GET" | "HEAD") => Endpoint::IssueMetadata {
+            issue_id: path.decode(1)?,
+            operation: IssueMetadataReadOperation::Attachments,
+        },
+        (["orgs", _, "issues", _, "attachments"], "POST") => Endpoint::AttachmentUpload {
+            organization_id: path.decode(1)?,
+            issue_id: path.decode(3)?,
+        },
+        (["orgs", _, "issues", _, "attachments", "workspace-file"], "POST") => {
+            Endpoint::AttachmentWorkspaceImport {
+                organization_id: path.decode(1)?,
+                issue_id: path.decode(3)?,
+            }
         }
-        ([api, orgs, organization_id, issues], &Method::POST)
-            if api.eq_ignore_ascii_case("api")
-                && orgs.eq_ignore_ascii_case("orgs")
-                && issues.eq_ignore_ascii_case("issues") =>
-        {
-            Some(Endpoint::Create {
-                organization_id: decode_capture(organization_id)?,
-            })
-        }
-        ([api, orgs, organization_id, issues, reorder], &Method::POST)
-            if api.eq_ignore_ascii_case("api")
-                && orgs.eq_ignore_ascii_case("orgs")
-                && issues.eq_ignore_ascii_case("issues")
-                && reorder.eq_ignore_ascii_case("reorder") =>
-        {
-            Some(Endpoint::Reorder {
-                organization_id: decode_capture(organization_id)?,
-            })
-        }
-        ([api, issues, issue_id], method)
-            if api.eq_ignore_ascii_case("api")
-                && issues.eq_ignore_ascii_case("issues")
-                && matches!(*method, Method::GET | Method::HEAD) =>
-        {
-            Some(Endpoint::Detail {
-                issue_id: decode_capture(issue_id)?,
-            })
-        }
-        ([api, issues, issue_id], &Method::PATCH)
-            if api.eq_ignore_ascii_case("api") && issues.eq_ignore_ascii_case("issues") =>
-        {
-            Some(Endpoint::Update {
-                issue_id: decode_capture(issue_id)?,
-            })
-        }
-        ([api, issues, issue_id], &Method::DELETE)
-            if api.eq_ignore_ascii_case("api") && issues.eq_ignore_ascii_case("issues") =>
-        {
-            Some(Endpoint::Delete {
-                issue_id: decode_capture(issue_id)?,
-            })
-        }
-        ([api, issues, issue_id, resource], method)
-            if api.eq_ignore_ascii_case("api")
-                && issues.eq_ignore_ascii_case("issues")
-                && matches!(*method, Method::GET | Method::HEAD)
-                && resource.eq_ignore_ascii_case("attachments") =>
-        {
-            Some(Endpoint::IssueMetadata {
-                issue_id: decode_capture(issue_id)?,
-                operation: IssueMetadataReadOperation::Attachments,
-            })
-        }
-        ([api, orgs, organization_id, issues, issue_id, attachments], &Method::POST)
-            if api.eq_ignore_ascii_case("api")
-                && orgs.eq_ignore_ascii_case("orgs")
-                && issues.eq_ignore_ascii_case("issues")
-                && attachments.eq_ignore_ascii_case("attachments") =>
-        {
-            Some(Endpoint::AttachmentUpload {
-                organization_id: decode_capture(organization_id)?,
-                issue_id: decode_capture(issue_id)?,
-            })
-        }
-        (
-            [
-                api,
-                orgs,
-                organization_id,
-                issues,
-                issue_id,
-                attachments,
-                workspace_file,
-            ],
-            &Method::POST,
-        ) if api.eq_ignore_ascii_case("api")
-            && orgs.eq_ignore_ascii_case("orgs")
-            && issues.eq_ignore_ascii_case("issues")
-            && attachments.eq_ignore_ascii_case("attachments")
-            && workspace_file.eq_ignore_ascii_case("workspace-file") =>
-        {
-            Some(Endpoint::AttachmentWorkspaceImport {
-                organization_id: decode_capture(organization_id)?,
-                issue_id: decode_capture(issue_id)?,
-            })
-        }
-        ([api, attachments, attachment_id, content], method)
-            if api.eq_ignore_ascii_case("api")
-                && attachments.eq_ignore_ascii_case("attachments")
-                && content.eq_ignore_ascii_case("content")
-                && matches!(*method, Method::GET | Method::HEAD) =>
-        {
-            Some(Endpoint::AttachmentContent {
-                attachment_id: decode_capture(attachment_id)?,
-            })
-        }
-        ([api, attachments, attachment_id], &Method::DELETE)
-            if api.eq_ignore_ascii_case("api")
-                && attachments.eq_ignore_ascii_case("attachments") =>
-        {
-            Some(Endpoint::AttachmentDelete {
-                attachment_id: decode_capture(attachment_id)?,
-            })
-        }
-        ([api, issues, issue_id, resource], method)
-            if api.eq_ignore_ascii_case("api")
-                && issues.eq_ignore_ascii_case("issues")
-                && matches!(*method, Method::GET | Method::HEAD)
-                && resource.eq_ignore_ascii_case("work-products") =>
-        {
-            Some(Endpoint::IssueMetadata {
-                issue_id: decode_capture(issue_id)?,
-                operation: IssueMetadataReadOperation::WorkProducts,
-            })
-        }
-        ([api, issues, issue_id, resource], &Method::POST)
-            if api.eq_ignore_ascii_case("api")
-                && issues.eq_ignore_ascii_case("issues")
-                && resource.eq_ignore_ascii_case("work-products") =>
-        {
-            Some(Endpoint::WorkProductCreate {
-                issue_ref: decode_capture(issue_id)?,
-            })
-        }
-        ([api, work_products, work_product_id], &Method::PATCH)
-            if api.eq_ignore_ascii_case("api")
-                && work_products.eq_ignore_ascii_case("work-products") =>
-        {
-            Some(Endpoint::WorkProductUpdate {
-                work_product_id: decode_capture(work_product_id)?,
-            })
-        }
-        ([api, work_products, work_product_id], &Method::DELETE)
-            if api.eq_ignore_ascii_case("api")
-                && work_products.eq_ignore_ascii_case("work-products") =>
-        {
-            Some(Endpoint::WorkProductDelete {
-                work_product_id: decode_capture(work_product_id)?,
-            })
-        }
-        ([api, orgs, organization_id, issues, follows], method)
-            if api.eq_ignore_ascii_case("api")
-                && orgs.eq_ignore_ascii_case("orgs")
-                && issues.eq_ignore_ascii_case("issues")
-                && matches!(*method, Method::GET | Method::HEAD)
-                && follows.eq_ignore_ascii_case("follows") =>
-        {
-            Some(Endpoint::Follows {
-                organization_id: decode_capture(organization_id)?,
-            })
-        }
-        ([api, issues, issue_id, checkout], &Method::POST)
-            if api.eq_ignore_ascii_case("api")
-                && issues.eq_ignore_ascii_case("issues")
-                && checkout.eq_ignore_ascii_case("checkout") =>
-        {
-            Some(Endpoint::Checkout {
-                issue_id: decode_capture(issue_id)?,
-            })
-        }
-        ([api, issues, issue_id, comments], method)
-            if api.eq_ignore_ascii_case("api")
-                && issues.eq_ignore_ascii_case("issues")
-                && matches!(*method, Method::GET | Method::HEAD)
-                && comments.eq_ignore_ascii_case("comments") =>
-        {
-            Some(Endpoint::CommentList {
-                issue_id: decode_capture(issue_id)?,
-            })
-        }
-        ([api, issues, issue_id, comments], &Method::POST)
-            if api.eq_ignore_ascii_case("api")
-                && issues.eq_ignore_ascii_case("issues")
-                && comments.eq_ignore_ascii_case("comments") =>
-        {
-            Some(Endpoint::CommentCreate {
-                issue_id: decode_capture(issue_id)?,
-            })
-        }
-        ([api, issues, issue_id, comments, comment_id], method)
-            if api.eq_ignore_ascii_case("api")
-                && issues.eq_ignore_ascii_case("issues")
-                && matches!(*method, Method::GET | Method::HEAD)
-                && comments.eq_ignore_ascii_case("comments") =>
-        {
-            Some(Endpoint::CommentGet {
-                issue_id: decode_capture(issue_id)?,
-                comment_id: decode_capture(comment_id)?,
-            })
-        }
-        ([api, issues, issue_id, comments, comment_id], &Method::PATCH)
-            if api.eq_ignore_ascii_case("api")
-                && issues.eq_ignore_ascii_case("issues")
-                && comments.eq_ignore_ascii_case("comments") =>
-        {
-            Some(Endpoint::CommentUpdate {
-                issue_id: decode_capture(issue_id)?,
-                comment_id: decode_capture(comment_id)?,
-            })
-        }
-        ([api, issues, issue_id, comments, comment_id], &Method::DELETE)
-            if api.eq_ignore_ascii_case("api")
-                && issues.eq_ignore_ascii_case("issues")
-                && comments.eq_ignore_ascii_case("comments") =>
-        {
-            Some(Endpoint::CommentDelete {
-                issue_id: decode_capture(issue_id)?,
-                comment_id: decode_capture(comment_id)?,
-            })
-        }
-        _ => None,
-    }
-}
-
-fn decode_capture(value: &str) -> Option<String> {
-    percent_encoding::percent_decode_str(value)
-        .decode_utf8()
-        .ok()
-        .map(|value| value.into_owned())
-        .filter(|value| !value.is_empty())
+        (["attachments", _, "content"], "GET" | "HEAD") => Endpoint::AttachmentContent {
+            attachment_id: path.decode(1)?,
+        },
+        (["attachments", _], "DELETE") => Endpoint::AttachmentDelete {
+            attachment_id: path.decode(1)?,
+        },
+        (["issues", _, "work-products"], "GET" | "HEAD") => Endpoint::IssueMetadata {
+            issue_id: path.decode(1)?,
+            operation: IssueMetadataReadOperation::WorkProducts,
+        },
+        (["issues", _, "work-products"], "POST") => Endpoint::WorkProductCreate {
+            issue_ref: path.decode(1)?,
+        },
+        (["work-products", _], "PATCH") => Endpoint::WorkProductUpdate {
+            work_product_id: path.decode(1)?,
+        },
+        (["work-products", _], "DELETE") => Endpoint::WorkProductDelete {
+            work_product_id: path.decode(1)?,
+        },
+        (["orgs", _, "issues", "follows"], "GET" | "HEAD") => Endpoint::Follows {
+            organization_id: path.decode(1)?,
+        },
+        (["issues", _, "checkout"], "POST") => Endpoint::Checkout {
+            issue_id: path.decode(1)?,
+        },
+        (["issues", _, "comments"], "GET" | "HEAD") => Endpoint::CommentList {
+            issue_id: path.decode(1)?,
+        },
+        (["issues", _, "comments"], "POST") => Endpoint::CommentCreate {
+            issue_id: path.decode(1)?,
+        },
+        (["issues", _, "comments", _], "GET" | "HEAD") => Endpoint::CommentGet {
+            issue_id: path.decode(1)?,
+            comment_id: path.decode(3)?,
+        },
+        (["issues", _, "comments", _], "PATCH") => Endpoint::CommentUpdate {
+            issue_id: path.decode(1)?,
+            comment_id: path.decode(3)?,
+        },
+        (["issues", _, "comments", _], "DELETE") => Endpoint::CommentDelete {
+            issue_id: path.decode(1)?,
+            comment_id: path.decode(3)?,
+        },
+        _ => return None,
+    })
 }
 
 pub(super) async fn dispatch_alias(
@@ -540,10 +353,8 @@ async fn read_collection(
     let Some(org_id) = canonical_org_id(organization_id) else {
         return not_found("Organization not found");
     };
-    let (identity, actor, session_id, run_id) = match public_issue_actor(&state, &request).await {
-        Ok(actor) => actor,
-        Err(response) => return response,
-    };
+    let (identity, actor, session_id, run_id) =
+        try_response!(public_issue_actor(&state, &request).await);
     let Some(authorizer) = agent_core::native_authorizer(&identity, &actor, &session_id, &state)
     else {
         return HttpResponse::Unauthorized().json(json!({"error":"Unauthorized"}));
@@ -575,10 +386,8 @@ async fn read_issue(
     request: HttpRequest,
     issue_ref: &str,
 ) -> HttpResponse {
-    let (identity, actor, session_id, run_id) = match public_issue_actor(&state, &request).await {
-        Ok(actor) => actor,
-        Err(response) => return response,
-    };
+    let (identity, actor, session_id, run_id) =
+        try_response!(public_issue_actor(&state, &request).await);
     let Some(authorizer) = agent_core::native_authorizer(&identity, &actor, &session_id, &state)
     else {
         return HttpResponse::Unauthorized().json(json!({"error":"Unauthorized"}));
@@ -666,10 +475,8 @@ async fn execute_issue_write(
     issue_ref: Option<&str>,
     operation: IssueCoreWriteOperation,
 ) -> HttpResponse {
-    let (identity, actor, session_id, run_id) = match public_issue_actor(&state, &request).await {
-        Ok(actor) => actor,
-        Err(response) => return response,
-    };
+    let (identity, actor, session_id, run_id) =
+        try_response!(public_issue_actor(&state, &request).await);
     if operation == IssueCoreWriteOperation::Reorder && actor.kind != "user" {
         return HttpResponse::Forbidden().json(json!({"error":"Board authentication required"}));
     }
@@ -876,10 +683,7 @@ async fn read_metadata(
     issue_id: &str,
     operation: IssueMetadataReadOperation,
 ) -> HttpResponse {
-    let (identity, actor, _, _) = match public_issue_actor(&state, &request).await {
-        Ok(actor) => actor,
-        Err(response) => return response,
-    };
+    let (identity, actor, _, _) = try_response!(public_issue_actor(&state, &request).await);
     let Some(pool) = configured_pool(&state) else {
         return unavailable();
     };
@@ -950,24 +754,8 @@ async fn read_metadata_for_identity(
     org_id: &str,
     input: IssueMetadataReadInput,
 ) -> HttpResponse {
-    if state.config.forwarding_policy.identity(&request).is_err() {
-        return state
-            .foundation
-            .json_error(StatusCode::BAD_REQUEST, "invalid_forwarding_identity");
-    }
-    if state.config.identity_auth.is_none() {
-        return state.foundation.json_error(
-            StatusCode::SERVICE_UNAVAILABLE,
-            "native_identity_unavailable",
-        );
-    }
-    let identity = match resolve_public_http_identity(&state, &request).await {
-        Ok(identity) => identity,
-        Err((status, code)) => return state.foundation.json_error(status, code),
-    };
-    if let Some(response) = agent_run_context_mismatch_response(&request, &identity) {
-        return response;
-    }
+    try_response!(state.check_forwarding(&request));
+    let identity = try_response!(state.checked_identity(&request).await);
     if actor_org_id(&identity).is_some_and(|actor_org| actor_org != org_id) {
         return HttpResponse::Forbidden().json(json!({
             "error":"Agent key cannot access another organization"
@@ -1048,24 +836,8 @@ async fn checkout(
             .json(json!({"error":"Invalid issue checkout request"}));
     };
 
-    if state.config.forwarding_policy.identity(&request).is_err() {
-        return state
-            .foundation
-            .json_error(StatusCode::BAD_REQUEST, "invalid_forwarding_identity");
-    }
-    if state.config.identity_auth.is_none() {
-        return state.foundation.json_error(
-            StatusCode::SERVICE_UNAVAILABLE,
-            "native_identity_unavailable",
-        );
-    }
-    let identity = match resolve_public_http_identity(&state, &request).await {
-        Ok(identity) => identity,
-        Err((status, code)) => return state.foundation.json_error(status, code),
-    };
-    if let Some(response) = agent_run_context_mismatch_response(&request, &identity) {
-        return response;
-    }
+    try_response!(state.check_forwarding(&request));
+    let identity = try_response!(state.checked_identity(&request).await);
     if identity_agent_id(&identity).is_some()
         && matches!(&identity, NativeIngressIdentity::AgentJwt(_))
         && agent_run_id_header(&request).is_none()
@@ -1153,14 +925,6 @@ fn identity_agent_id(identity: &NativeIngressIdentity) -> Option<&str> {
     match identity {
         NativeIngressIdentity::AgentKey { agent_id, .. } => Some(agent_id),
         NativeIngressIdentity::AgentJwt(identity) => Some(&identity.agent_id),
-        _ => None,
-    }
-}
-
-fn actor_org_id(identity: &NativeIngressIdentity) -> Option<&str> {
-    match identity {
-        NativeIngressIdentity::AgentKey { org_id, .. } => Some(org_id),
-        NativeIngressIdentity::AgentJwt(identity) => Some(&identity.org_id),
         _ => None,
     }
 }

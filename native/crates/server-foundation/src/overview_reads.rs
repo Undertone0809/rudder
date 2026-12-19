@@ -37,10 +37,7 @@ impl AppState {
         org_id: &str,
         body: &[u8],
     ) -> HttpResponse {
-        let (_, input) = match READ.authenticated_input(self, request, org_id, body) {
-            Ok(value) => value,
-            Err(response) => return response,
-        };
+        let (_, input) = try_response!(READ.authenticated_input(self, request, org_id, body));
         // This header has already passed signature, request binding, expiry,
         // issuance and nonce verification. Compare the body's clock to its
         // issuance bucket without changing the shared authentication contract.
@@ -53,10 +50,7 @@ impl AppState {
         if !issued_at.is_some_and(|issued| input.matches_issuance(issued)) {
             return READ.invalid();
         }
-        let pool = match READ.pool(self) {
-            Ok(pool) => pool,
-            Err(response) => return response,
-        };
+        let pool = try_response!(READ.pool(self));
         match read_overview(pool, org_id, &input).await {
             Ok(response) => json_body(response),
             Err(OverviewReadError::MissingScope(scope)) => HttpResponse::NotFound()

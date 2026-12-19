@@ -4,8 +4,8 @@
 mod board;
 mod live;
 mod paths;
+use super::read_request::query;
 use super::*;
-use crate::member_directory_auth::MemberDirectoryNativeAccess;
 use paths::Endpoint;
 use serde_json::{Value, json};
 
@@ -21,22 +21,11 @@ pub(super) async fn dispatch(
     let Some(endpoint) = paths::endpoint(request.uri().path(), request.method()) else {
         return error(StatusCode::NOT_FOUND, "Not found");
     };
-    let body = match read_request::load_body(&state, &mut payload).await {
-        Ok(body) => body,
-        Err(response) => return response,
-    };
-    if let Some(response) = read_request::body_or_host_rejection(&state, &request, &body) {
-        return response;
-    }
-    let read_identity = match read_request::resolve_identity(&state, &request).await {
-        Ok(identity) => identity,
-        Err(response) => return response,
-    };
-    let auth = match read_identity.authorizer() {
-        Ok(auth) => auth,
-        Err(response) => return response,
-    };
-    let (pool, identity) = (read_identity.pool, &read_identity.identity);
+    let read_identity =
+        try_response!(read_request::resolve_identity(&state, &request, &mut payload).await);
+    let auth = try_response!(read_identity.authorizer());
+    let pool = read_identity.pool;
+    let identity = &read_identity.identity;
     let (org, issue) = match &endpoint {
         Endpoint::LiveIssue(reference) => match decode(reference) {
             Ok(reference) => match run_reads::resolve_issue_reference(pool, &reference).await {
@@ -51,34 +40,9 @@ pub(super) async fn dispatch(
             Err(response) => return response,
         },
     };
-    let mut tx = match pool.begin().await {
-        Ok(tx) => tx,
-        Err(_) => return internal_error(),
-    };
-    if sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
-        .execute(&mut *tx)
-        .await
-        .is_err()
-    {
-        return internal_error();
-    }
-    match auth.revalidate(&mut tx, &org).await {
-        Ok(MemberDirectoryNativeAccess::Authorized) => (),
-        Ok(MemberDirectoryNativeAccess::Unauthorized) => {
-            return error(StatusCode::UNAUTHORIZED, "Unauthorized");
-        }
-        Ok(MemberDirectoryNativeAccess::Forbidden) => {
-            return project_reads::forbidden_response(identity);
-        }
-        Err(_) => return internal_error(),
-    }
-    if tx.commit().await.is_err() {
-        return internal_error();
-    }
-    let owner = match crate::run_reads::native_run_owner(identity) {
-        Ok(owner) => owner,
-        Err(response) => return response,
-    };
+    let tx = try_response!(read_identity.snapshot().await);
+    try_response!(read_identity.authorize(auth, tx, &org).await);
+    let owner = try_response!(crate::run_reads::native_run_owner(identity));
     match endpoint {
         Endpoint::LiveOrg(_) | Endpoint::LiveIssue(_) => {
             live::read(pool, &org, issue, owner, &request).await
@@ -97,19 +61,6 @@ fn decode(raw: &str) -> Result<String, HttpResponse> {
         .decode_utf8()
         .map(|s| s.into_owned())
         .map_err(|_| error(StatusCode::BAD_REQUEST, "Invalid request path"))
-}
-fn query(request: &HttpRequest) -> std::collections::HashMap<String, Value> {
-    let mut query = std::collections::HashMap::new();
-    for (key, value) in url::form_urlencoded::parse(request.query_string().as_bytes()) {
-        query
-            .entry(key.into_owned())
-            .and_modify(|old| match old {
-                Value::Array(values) => values.push(json!(value)),
-                old => *old = json!([old.clone(), value]),
-            })
-            .or_insert_with(|| json!(value));
-    }
-    query
 }
 fn error(status: StatusCode, message: &str) -> HttpResponse {
     HttpResponse::build(status).json(json!({"error":message}))
