@@ -827,8 +827,8 @@ async fn public_run_reads_revalidate_scope_owner_and_never_fall_back() {
             assert!(!body.to_string().contains("OWNER_PRIVATE_LOG"), "{path}");
         }
     }
-    assert!(events_failure_status.is_server_error());
-    assert!(events_failure.get("error").is_some());
+    assert_eq!(events_failure_status, StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(events_failure["reason"], "native_identity_unavailable");
     assert!(log_database_failure_status.is_server_error());
     assert!(database_failure_status.is_server_error());
     assert!(database_failure.get("error").is_some());
