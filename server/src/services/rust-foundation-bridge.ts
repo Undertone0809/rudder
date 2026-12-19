@@ -34,7 +34,7 @@ import type { LiveRunReadInput } from "./live-run-read-bridge.js";
 import { messengerAuditContext, type MessengerStateInput } from "./messenger-state-bridge.js";
 import { requestNativeChatMessages, type NativeChatMessageReaderInput } from "./native-chat-message-reader-bridge.js";
 import { requestNativeChatTranscript, type NativeChatTranscriptInput } from "./native-chat-transcript-bridge.js";
-import { requestOrganizationCatalogRead, type OrganizationCatalogReadInput } from "./organization-catalog-read-bridge.js";
+import { requestOrganizationCatalogRead, requestOrganizationList, type OrganizationCatalogReadInput } from "./organization-catalog-read-bridge.js";
 import { requestOverviewRead, type OverviewReadInput } from "./overview-read-bridge.js";
 import { requestRequestRead, type RequestReadInput } from "./request-read-bridge.js";
 import type { RunReadInput } from "./run-read-bridge.js";
@@ -83,6 +83,7 @@ export interface RustFoundationBridge extends AutomationWriteBridge {
   activityLinkRead?(actor: RustFoundationActor, orgId: string, input: ActivityLinkReadInput): Promise<RustFoundationResponse>;
   issueMetadataRead?(actor: RustFoundationActor, orgId: string, input: IssueMetadataReadInput): Promise<RustFoundationResponse>;
   organizationCatalogRead?(actor: RustFoundationActor, orgId: string, input: OrganizationCatalogReadInput): Promise<RustFoundationResponse>;
+  organizationList?(actor: RustFoundationActor): Promise<RustFoundationResponse>;
   approvalRead?(actor: RustFoundationActor, orgId: string, input: ApprovalReadInput): Promise<RustFoundationResponse>;
   labelWrite?(actor: RustFoundationActor, input: LabelWriteInput): Promise<RustFoundationResponse>;
   requestRead?(actor: RustFoundationActor, orgId: string, input: RequestReadInput): Promise<RustFoundationResponse>;
@@ -774,6 +775,11 @@ export function createRustFoundationBridge(options: RustFoundationBridgeOptions)
       await ensureStarted();
       if (!baseUrl) throw new RustFoundationBridgeError("request_failed", "Rust foundation bridge is not running");
       return requestOrganizationCatalogRead(baseUrl, actorEnvelopeKey, requestTimeoutMs, actor, orgId, input);
+    },
+    async organizationList(actor) {
+      await ensureStarted();
+      if (!baseUrl) throw new RustFoundationBridgeError("request_failed", "Rust foundation bridge is not running");
+      return requestOrganizationList(baseUrl, actorEnvelopeKey, requestTimeoutMs, actor);
     },
     async approvalRead(actor, orgId, input) {
       await ensureStarted();

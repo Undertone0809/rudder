@@ -44,7 +44,7 @@ import {
   workspaceBackupService,
 } from "../services/index.js";
 import { libraryEntryService } from "../services/library-entries.js";
-import { sendOrganizationCatalogRead } from "../services/organization-catalog-read-bridge.js";
+import { sendOrganizationCatalogRead, sendOrganizationList } from "../services/organization-catalog-read-bridge.js";
 import { forwardRustOrganizationResourceMutation } from "../services/organization-resource-rust-authority.js";
 import { organizationWorkspaceBrowserService } from "../services/organization-workspace-browser.js";
 import { RustFoundationBridgeError, type RustFoundationBridge } from "../services/rust-foundation-bridge.js";
@@ -326,16 +326,12 @@ export function organizationRoutes(
     }
   }
 
-  router.get("/", async (req, res) => {
-    assertBoard(req);
-    const result = await svc.list();
-    if (req.actor.source === "local_implicit" || req.actor.isInstanceAdmin) {
-      res.json(result);
-      return;
-    }
-    const allowed = new Set(req.actor.orgIds ?? []);
-    res.json(result.filter((organization) => allowed.has(organization.id)));
-  });
+  if (!rustFoundationBridge?.publicIngressEnabled) {
+    router.get("/", async (req, res) => {
+      assertBoard(req);
+      await sendOrganizationList(res, rustFoundationBridge, req.actor);
+    });
+  }
 
   router.get("/stats", async (req, res) => {
     assertBoard(req);
