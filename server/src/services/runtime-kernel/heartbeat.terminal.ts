@@ -2,6 +2,7 @@ import type { Db } from "@rudderhq/db";
 import { activityLog, agents, agentWakeupRequests, heartbeatRunEvents, heartbeatRuns, issues } from "@rudderhq/db";
 import { and, desc, eq, inArray, isNotNull, isNull, lt, lte, notInArray, or, sql } from "drizzle-orm";
 import { randomUUID } from "node:crypto";
+import type { AgentIssueCreationNotificationIntent, AgentIssueCreationSettlementIntent } from "../agent-issue-creation.js";
 import { productAnalyticsRunTerminalEventName, recordProductAnalyticsEvent } from "../product-analytics.js";
 
 const TERMINAL_WAKEUP_STATUSES = ["completed", "failed", "cancelled", "timed_out", "skipped", "coalesced"];
@@ -66,19 +67,8 @@ export type TerminalEffectIntent = {
     lastRunId?: string | null;
     lastError?: string | null;
   };
-  agentIssueCreationSettlement?: {
-    orgId: string;
-    agentId: string;
-    runId: string;
-    requestId: string;
-  };
-  agentIssueCreationNotification?: {
-    orgId: string;
-    agentId: string;
-    runId: string;
-    requestId: string;
-    issueId: string;
-  };
+  agentIssueCreationSettlement?: AgentIssueCreationSettlementIntent;
+  agentIssueCreationNotification?: AgentIssueCreationNotificationIntent;
   processLossRetry?: boolean;
 };
 
@@ -188,29 +178,20 @@ function normalizeTaskSessionIntent(value: TerminalEffectIntent["taskSession"] |
   } satisfies NonNullable<TerminalEffectIntent["taskSession"]>;
 }
 
-function normalizeAgentIssueCreationNotificationIntent(
-  value: TerminalEffectIntent["agentIssueCreationNotification"] | undefined,
-) {
-  if (!value) return undefined;
-  const orgId = boundedString(value.orgId, 200);
-  const agentId = boundedString(value.agentId, 200);
-  const runId = boundedString(value.runId, 200);
-  const requestId = boundedString(value.requestId, 200);
-  const issueId = boundedString(value.issueId, 200);
-  if (!orgId || !agentId || !runId || !requestId || !issueId) return undefined;
-  return { orgId, agentId, runId, requestId, issueId } satisfies NonNullable<TerminalEffectIntent["agentIssueCreationNotification"]>;
+function normalizeAgentIssueCreationNotificationIntent(value?: AgentIssueCreationNotificationIntent) {
+  const settlement = normalizeAgentIssueCreationSettlementIntent(value);
+  const issueId = boundedString(value?.issueId, 200);
+  return settlement && issueId ? { ...settlement, issueId } : undefined;
 }
 
-function normalizeAgentIssueCreationSettlementIntent(
-  value: TerminalEffectIntent["agentIssueCreationSettlement"] | undefined,
-) {
+function normalizeAgentIssueCreationSettlementIntent(value?: AgentIssueCreationSettlementIntent) {
   if (!value) return undefined;
   const orgId = boundedString(value.orgId, 200);
   const agentId = boundedString(value.agentId, 200);
   const runId = boundedString(value.runId, 200);
   const requestId = boundedString(value.requestId, 200);
   if (!orgId || !agentId || !runId || !requestId) return undefined;
-  return { orgId, agentId, runId, requestId } satisfies NonNullable<TerminalEffectIntent["agentIssueCreationSettlement"]>;
+  return { orgId, agentId, runId, requestId };
 }
 
 function boundTerminalEffectIntent(intent: TerminalEffectIntent): TerminalEffectIntent {
@@ -313,19 +294,21 @@ export function terminalEffectNames(intent: TerminalEffectIntent): TerminalEffec
   ];
 }
 
+export type TerminalRunTransition = {
+  runId: string;
+  status: "succeeded" | "failed" | "cancelled" | "timed_out";
+  patch: Partial<typeof heartbeatRuns.$inferInsert>;
+  expectedStatuses?: string[];
+  activityWatermark?: RunActivityWatermark;
+  terminalEffectsPending?: boolean;
+  terminalEffectsIntent?: TerminalEffectIntent | null;
+  processExitedAt?: Date | null;
+  expectedExecutionOwnerToken?: string | null;
+};
+
 export async function transitionHeartbeatRunToTerminal(
   db: Db,
-  input: {
-    runId: string;
-    status: "succeeded" | "failed" | "cancelled" | "timed_out";
-    patch: Partial<typeof heartbeatRuns.$inferInsert>;
-    expectedStatuses?: string[];
-    activityWatermark?: RunActivityWatermark;
-    terminalEffectsPending?: boolean;
-    terminalEffectsIntent?: TerminalEffectIntent | null;
-    processExitedAt?: Date | null;
-    expectedExecutionOwnerToken?: string | null;
-  },
+  input: TerminalRunTransition,
 ) {
   return db.transaction(async (tx) =>
     transitionHeartbeatRunToTerminalInTransaction(tx as unknown as Db, input)
@@ -334,17 +317,7 @@ export async function transitionHeartbeatRunToTerminal(
 
 export async function transitionHeartbeatRunToTerminalInTransaction(
   tx: Db,
-  input: {
-    runId: string;
-    status: "succeeded" | "failed" | "cancelled" | "timed_out";
-    patch: Partial<typeof heartbeatRuns.$inferInsert>;
-    expectedStatuses?: string[];
-    activityWatermark?: RunActivityWatermark;
-    terminalEffectsPending?: boolean;
-    terminalEffectsIntent?: TerminalEffectIntent | null;
-    processExitedAt?: Date | null;
-    expectedExecutionOwnerToken?: string | null;
-  },
+  input: TerminalRunTransition,
 ) {
     // Event append and terminal CAS share this lock, establishing one total
     // order between the activity watermark and the terminal transition.

@@ -21,14 +21,103 @@ import { publishLiveEvent } from "../live-events.js";
 export { prioritizeProjectWorkspaceCandidatesForRun, type ResolvedWorkspaceForRun } from "../agent-run-context.js";
 
 import * as heartbeatCore from "./heartbeat.core.js";
+import type { PassiveIssueClosureOutcome } from "./heartbeat.sessions.js";
 import * as heartbeatSessions from "./heartbeat.sessions.js";
 import { writeTerminalIssueSemanticAudit } from "./heartbeat.terminal.js";
-const { MAX_LIVE_LOG_CHUNK_BYTES, HEARTBEAT_MAX_CONCURRENT_RUNS_DEFAULT, HEARTBEAT_MAX_CONCURRENT_RUNS_MIN, HEARTBEAT_MAX_CONCURRENT_RUNS_MAX, DEFERRED_WAKE_CONTEXT_KEY, DETACHED_PROCESS_ERROR_CODE, ORPHANED_PROCESS_TERMINATION_GRACE_MS, ORPHANED_PROCESS_KILL_WAIT_MS, ORPHANED_PROCESS_POLL_INTERVAL_MS, startLocksByAgent, MAX_RECOVERY_CHAIN_DEPTH, ISSUE_PASSIVE_FOLLOWUP_REASON, ISSUE_PASSIVE_FOLLOWUP_WAKE_SOURCE, ISSUE_PASSIVE_FOLLOWUP_FAILURE_REASON, ISSUE_PASSIVE_FOLLOWUP_MAX_ATTEMPTS, ISSUE_REVIEW_CLOSEOUT_REASON, ISSUE_REVIEW_CLOSEOUT_FAILURE_REASON, ISSUE_REVIEW_CLOSEOUT_MAX_ATTEMPTS, ISSUE_PASSIVE_FOLLOWUP_COOLDOWN_MS_BY_ATTEMPT, ISSUE_PASSIVE_FOLLOWUP_TIMER_CONTINUITY_MAX_WINDOW_MS, SESSIONED_LOCAL_ADAPTERS, heartbeatRunListColumns, appendExcerpt, appendTranscriptEntriesFromChunk, normalizeMaxConcurrentRuns, withAgentStartLock, readNonEmptyString, resolveHeartbeatObservabilitySurface, buildHeartbeatObservationName, compactTraceText, buildIssueRunTraceName, buildHeartbeatRuntimeTraceMetadata, buildHeartbeatAdapterInvokePayload, buildRecentDateKeys, buildDateKeysBetween, fallbackSkillLabel, normalizeLoadedSkill, normalizeLoadedSkillForPayload, emptySkillEvidenceCounts, incrementSkillEvidenceCount, strongestSkillEvidence, resolveSkillEvidence, readSkillEvidenceFromPayload, extractSkillSlugFromPath, collectSkillPathsFromText, collectStringValues, normalizeSkillUseFromPath, dedupeSkillUses, collectSkillUsesFromText, readToolCommandInput, isCommandTranscriptTool, isReadTranscriptTool, inferUsedSkillsFromTranscript, normalizeSkillCandidate, addSkillCandidate, readSkillReferenceSlug, collectSkillReferences, inferUsedSkillsFromPrompt, normalizeLedgerBillingType, resolveLedgerBiller, normalizeBilledCostCents, resolveLedgerScopeForRun } = heartbeatCore;
-const { buildExplicitResumeSessionOverride, normalizeUsageTotals, readRawUsageTotals, deriveNormalizedUsageDelta, formatCount, parseSessionCompactionPolicy, resolveRuntimeSessionParamsForWorkspace, parseIssueAssigneeAgentRuntimeOverrides, deriveTaskKey, shouldResetTaskSessionForWake, formatRuntimeWorkspaceWarningLog, describeSessionResetReason, deriveCommentId, enrichWakeContextSnapshot, mergeCoalescedContextSnapshot, issueCommentAuthorKind, issueCommentAuthorLabel, buildDeferredWakePayload, readDeferredWakeContext, readDeferredWakePayload, deriveDeferredWakeTaskKey, hydrateWakeContextSnapshot, firstNonEmptyLine, deriveRecoveryFailureKind, deriveRecoveryFailureSummary, mergeMissingRecoveryContextFields, hydrateRecoveryBaseContextSnapshot, buildRecoveryContextSnapshot, normalizePassiveFollowupContext, normalizeReviewCloseoutContext, passiveFollowupCooldownMs, issueHasReviewer, isAgentEligibleForTimerContinuation, hasCredibleTimerContinuation, buildPassiveFollowupContextSnapshot, runTaskKey, isSameTaskScope, isTrackedLocalChildProcessAdapter, isProcessAlive, waitForProcessExit, terminateOrphanedProcess, truncateDisplayId, normalizeAgentNameKey, defaultSessionCodec, getAgentRuntimeSessionCodec, normalizeSessionParams, resolveNextSessionState } = heartbeatSessions;
+const {
+  DEFERRED_WAKE_CONTEXT_KEY, ISSUE_PASSIVE_FOLLOWUP_FAILURE_REASON, ISSUE_PASSIVE_FOLLOWUP_MAX_ATTEMPTS,
+  ISSUE_REVIEW_CLOSEOUT_REASON, readNonEmptyString,
+} = heartbeatCore;
+const {
+  shouldResetTaskSessionForWake, enrichWakeContextSnapshot, normalizeAgentNameKey,
+  getAgentRuntimeSessionCodec, normalizeSessionParams,
+} = heartbeatSessions;
 const { isIssueCommentMentionWake } = heartbeatCore;
 
+// Run events omit the issue title. Only convergence events include the reviewer
+// pair, while review close-out keeps the reviewer agent in the activity alone.
+function describeIssueClosure(closure: Exclude<PassiveIssueClosureOutcome, { kind: "none" }>) {
+  const { issue, originRunId, previousRunId } = closure;
+  const describe = (
+    eventType: string,
+    actorId: string,
+    message: string,
+    fields: Record<string, unknown>,
+    activityFields = fields,
+  ): {
+    eventType: string;
+    actorId: string;
+    message: string;
+    payload: Record<string, unknown>;
+    details: Record<string, unknown>;
+  } => ({
+    eventType,
+    actorId,
+    message,
+    payload: { issueId: issue.id, ...fields },
+    details: { issueId: issue.id, issueTitle: issue.title, ...activityFields },
+  });
+
+  if (closure.kind === "queued") {
+    const fields = {
+      originRunId,
+      previousRunId,
+      attempt: closure.attempt,
+      maxAttempts: ISSUE_PASSIVE_FOLLOWUP_MAX_ATTEMPTS,
+      reason: ISSUE_PASSIVE_FOLLOWUP_FAILURE_REASON,
+      requestedAt: closure.requestedAt.toISOString(),
+    };
+    return describe(
+      "issue.passive_followup_queued",
+      "issue_closure_governance",
+      `Queued passive issue follow-up ${closure.run.id}`,
+      { followupRunId: closure.run.id, ...fields },
+    );
+  }
+
+  const fields = {
+    originRunId,
+    previousRunId,
+    attempts: closure.attempts,
+    maxAttempts: "maxAttempts" in closure ? closure.maxAttempts : ISSUE_PASSIVE_FOLLOWUP_MAX_ATTEMPTS,
+    reason: closure.reason,
+  };
+  switch (closure.kind) {
+    case "operator_review":
+      return describe(
+        "issue.closure_needs_operator_review",
+        "issue_closure_governance",
+        "Passive issue follow-up stopped and needs operator review",
+        fields,
+      );
+    case "reviewer_convergence":
+      return describe(
+        "issue.convergence_review_requested",
+        "issue_closure_governance",
+        "Passive issue follow-up stopped and needs reviewer convergence",
+        { reviewerAgentId: issue.reviewerAgentId, reviewerUserId: issue.reviewerUserId, ...fields },
+      );
+    case "reviewer_closeout":
+    case "reviewer_closeout_operator_review": {
+      const escalate = closure.kind === "reviewer_closeout_operator_review";
+      return describe(
+        escalate ? "issue.review_closure_needs_operator_review" : "issue.review_closeout_missing",
+        "issue_review_followup",
+        escalate
+          ? "Reviewer close-out attempts stopped and need operator review"
+          : "Reviewer run finished without a structured review decision",
+        fields,
+        { reviewerAgentId: issue.reviewerAgentId, ...fields },
+      );
+    }
+  }
+}
+
 export function createHeartbeatReleaseHandlers(context: any) {
-  const { db, instanceSettings, getCurrentUserRedactionOptions, runLogStore, runContextSvc, issuesSvc, executionWorkspacesSvc, workspaceOperationsSvc, activeRunExecutions, budgetHooks, budgets, getAgent, getRun, getRuntimeState, getTaskSession, getLatestRunForSession, getOldestRunForSession, resolveNormalizedUsageForSession, evaluateSessionCompaction, resolveSessionBeforeForWakeup, resolveExplicitResumeSessionOverride, upsertTaskSession, clearTaskSessions, ensureRuntimeState, buildHeartbeatObservabilityContext, emitHeartbeatObservationEvent, emitHeartbeatLiveEval, setRunStatus, setWakeupStatus, updateWakeupRequestRecord, insertWakeupRequestRecord, appendRunEvent, persistRunProcessMetadata, clearDetachedRunWarning, enqueueRecoveryRun, enqueueProcessLossRetry, parseHeartbeatPolicy, markAgentHeartbeatChecked, evaluateTimerPreflight, runHasIssueClosureComment, runHasIssueReviewDecision, issueHasDeferredWake, passiveFollowupAlreadyRecorded, reviewerCloseoutAlreadyRecorded, issueHasRecordedBlockedReviewerDecision, evaluatePassiveIssueClosureForLockedIssue, countRunningRunsForAgent, claimQueuedRun, finalizeAgentStatus, reapOrphanedRuns, resumeQueuedRuns, updateRuntimeState, startNextQueuedRunForAgent, executeRun, enqueueWakeup, resumeDeferredWakeupsForAgent, listProjectScopedRunIds, listProjectScopedWakeupIds, cancelPendingWakeupsForBudgetScope, cancelRunInternal, cancelActiveForAgentInternal, cancelBudgetScopeWork, retryRunInternal, buildSkillAnalytics } = context;
+  const {
+    db, resolveSessionBeforeForWakeup, appendRunEvent, evaluatePassiveIssueClosureForLockedIssue,
+    startNextQueuedRunForAgent, enqueueWakeup,
+  } = context;
 
   async function completeChatOutputAutomationIssueIfEligible(input: {
     tx: any;
@@ -489,296 +578,77 @@ export function createHeartbeatReleaseHandlers(context: any) {
         throw new Error("Reviewer follow-up could not be persisted as actionable work");
       }
     };
-    if (passiveClosure?.kind === "queued") {
-      await appendRunEvent(run, {
-        eventType: "issue.passive_followup_queued",
-        idempotencyKey: `terminal-issue-effect:${run.id}:issue.passive_followup_queued`,
-        stream: "system",
-        level: "warn",
-        message: `Queued passive issue follow-up ${passiveClosure.run.id}`,
-        payload: {
-          issueId: passiveClosure.issue.id,
-          followupRunId: passiveClosure.run.id,
-          originRunId: passiveClosure.originRunId,
-          previousRunId: passiveClosure.previousRunId,
-          attempt: passiveClosure.attempt,
-          maxAttempts: ISSUE_PASSIVE_FOLLOWUP_MAX_ATTEMPTS,
-          reason: ISSUE_PASSIVE_FOLLOWUP_FAILURE_REASON,
-          requestedAt: passiveClosure.requestedAt.toISOString(),
-        },
-      });
-      await appendRunEvent(passiveClosure.run, {
-        eventType: "issue.passive_followup_queued",
-        idempotencyKey: `terminal-issue-effect:${run.id}:issue.passive_followup_queued`,
-        stream: "system",
-        level: "warn",
-        message: `Passive follow-up queued because run ${run.id} ended without issue close-out`,
-        payload: {
-          issueId: passiveClosure.issue.id,
-          originRunId: passiveClosure.originRunId,
-          previousRunId: passiveClosure.previousRunId,
-          attempt: passiveClosure.attempt,
-          maxAttempts: ISSUE_PASSIVE_FOLLOWUP_MAX_ATTEMPTS,
-          reason: ISSUE_PASSIVE_FOLLOWUP_FAILURE_REASON,
-          requestedAt: passiveClosure.requestedAt.toISOString(),
-        },
-      });
-      await logActivity(db, {
-        orgId: passiveClosure.issue.orgId,
-        actorType: "system",
-        actorId: "issue_closure_governance",
-        action: "issue.passive_followup_queued",
-        entityType: "issue",
-        entityId: passiveClosure.issue.id,
-        agentId: run.agentId,
-        runId: run.id,
-        idempotencyKey: `${run.id}:issue.passive_followup_queued`,
-        details: {
-          issueId: passiveClosure.issue.id,
-          issueTitle: passiveClosure.issue.title,
-          followupRunId: passiveClosure.run.id,
-          originRunId: passiveClosure.originRunId,
-          previousRunId: passiveClosure.previousRunId,
-          attempt: passiveClosure.attempt,
-          maxAttempts: ISSUE_PASSIVE_FOLLOWUP_MAX_ATTEMPTS,
-          reason: ISSUE_PASSIVE_FOLLOWUP_FAILURE_REASON,
-          requestedAt: passiveClosure.requestedAt.toISOString(),
-        },
-      });
-    } else if (passiveClosure?.kind === "operator_review") {
-      await appendRunEvent(run, {
-        eventType: "issue.closure_needs_operator_review",
-        idempotencyKey: `terminal-issue-effect:${run.id}:issue.closure_needs_operator_review`,
-        stream: "system",
-        level: "warn",
-        message: "Passive issue follow-up stopped and needs operator review",
-        payload: {
-          issueId: passiveClosure.issue.id,
+    if (passiveClosure && passiveClosure.kind !== "none") {
+      const { issue, kind } = passiveClosure;
+      const { eventType, actorId, message, payload, details } = describeIssueClosure(passiveClosure);
+      if (issue.reviewerAgentId && (kind === "reviewer_convergence" || kind === "reviewer_closeout")) {
+        const reviewer = {
+          issue,
           originRunId: passiveClosure.originRunId,
           previousRunId: passiveClosure.previousRunId,
           attempts: passiveClosure.attempts,
-          maxAttempts: ISSUE_PASSIVE_FOLLOWUP_MAX_ATTEMPTS,
-          reason: passiveClosure.reason,
-        },
-      });
-      await logActivity(db, {
-        orgId: passiveClosure.issue.orgId,
-        actorType: "system",
-        actorId: "issue_closure_governance",
-        action: "issue.closure_needs_operator_review",
-        entityType: "issue",
-        entityId: passiveClosure.issue.id,
-        agentId: run.agentId,
-        runId: run.id,
-        idempotencyKey: `${run.id}:issue.closure_needs_operator_review`,
-        details: {
-          issueId: passiveClosure.issue.id,
-          issueTitle: passiveClosure.issue.title,
-          originRunId: passiveClosure.originRunId,
-          previousRunId: passiveClosure.previousRunId,
-          attempts: passiveClosure.attempts,
-          maxAttempts: ISSUE_PASSIVE_FOLLOWUP_MAX_ATTEMPTS,
-          reason: passiveClosure.reason,
-        },
-      });
-    } else if (passiveClosure?.kind === "reviewer_convergence") {
-      if (passiveClosure.issue.reviewerAgentId) {
-        const idempotencyKey = `issue_convergence_review_requested:${passiveClosure.originRunId}`;
-        const reviewerRun = await enqueueWakeup(passiveClosure.issue.reviewerAgentId, {
-          ...buildIssueConvergenceReviewWakeupOptions({
-            issue: passiveClosure.issue,
-            contextSource: "issue.passive_followup_exhausted",
-            originRunId: passiveClosure.originRunId,
-            previousRunId: passiveClosure.previousRunId,
-            attempts: passiveClosure.attempts,
-            maxAttempts: ISSUE_PASSIVE_FOLLOWUP_MAX_ATTEMPTS,
-            requestedByActorType: "system",
-            requestedByActorId: "issue_closure_governance",
-          }),
-          idempotencyKey,
-          originTerminalRunId: run.id,
-          terminalIssueAudit: {
-            sourceRun: run,
-            issue: passiveClosure.issue,
-            eventType: "issue.convergence_review_requested",
-            action: "issue.convergence_review_requested",
-            actorId: "issue_closure_governance",
-            level: "warn",
-            message: "Passive issue follow-up stopped and needs reviewer convergence",
-            details: {
-              issueId: passiveClosure.issue.id,
-              issueTitle: passiveClosure.issue.title,
-              reviewerAgentId: passiveClosure.issue.reviewerAgentId,
-              reviewerUserId: passiveClosure.issue.reviewerUserId,
-              originRunId: passiveClosure.originRunId,
-              previousRunId: passiveClosure.previousRunId,
-              attempts: passiveClosure.attempts,
+          requestedByActorType: "system" as const,
+          requestedByActorId: actorId,
+        };
+        const idempotencyKey = kind === "reviewer_convergence"
+          ? `issue_convergence_review_requested:${passiveClosure.originRunId}`
+          : `${ISSUE_REVIEW_CLOSEOUT_REASON}:${run.id}`;
+        const options = kind === "reviewer_convergence"
+          ? buildIssueConvergenceReviewWakeupOptions({
+              ...reviewer,
+              contextSource: "issue.passive_followup_exhausted",
               maxAttempts: ISSUE_PASSIVE_FOLLOWUP_MAX_ATTEMPTS,
-              reason: passiveClosure.reason,
-            },
-          },
-          startImmediately: false,
-        });
-        await assertDurableReviewerWake({
-          agentId: passiveClosure.issue.reviewerAgentId,
-          idempotencyKey,
-          run: reviewerRun,
-        });
-      }
-      await appendRunEvent(run, {
-        eventType: "issue.convergence_review_requested",
-        idempotencyKey: `terminal-issue-effect:${run.id}:issue.convergence_review_requested`,
-        stream: "system",
-        level: "warn",
-        message: "Passive issue follow-up stopped and needs reviewer convergence",
-        payload: {
-          issueId: passiveClosure.issue.id,
-          reviewerAgentId: passiveClosure.issue.reviewerAgentId,
-          reviewerUserId: passiveClosure.issue.reviewerUserId,
-          originRunId: passiveClosure.originRunId,
-          previousRunId: passiveClosure.previousRunId,
-          attempts: passiveClosure.attempts,
-          maxAttempts: ISSUE_PASSIVE_FOLLOWUP_MAX_ATTEMPTS,
-          reason: passiveClosure.reason,
-        },
-      });
-      await logActivity(db, {
-        orgId: passiveClosure.issue.orgId,
-        actorType: "system",
-        actorId: "issue_closure_governance",
-        action: "issue.convergence_review_requested",
-        entityType: "issue",
-        entityId: passiveClosure.issue.id,
-        agentId: run.agentId,
-        runId: run.id,
-        idempotencyKey: `${run.id}:issue.convergence_review_requested`,
-        details: {
-          issueId: passiveClosure.issue.id,
-          issueTitle: passiveClosure.issue.title,
-          reviewerAgentId: passiveClosure.issue.reviewerAgentId,
-          reviewerUserId: passiveClosure.issue.reviewerUserId,
-          originRunId: passiveClosure.originRunId,
-          previousRunId: passiveClosure.previousRunId,
-          attempts: passiveClosure.attempts,
-          maxAttempts: ISSUE_PASSIVE_FOLLOWUP_MAX_ATTEMPTS,
-          reason: passiveClosure.reason,
-        },
-      });
-    } else if (passiveClosure?.kind === "reviewer_closeout") {
-      if (passiveClosure.issue.reviewerAgentId) {
-        const idempotencyKey = `${ISSUE_REVIEW_CLOSEOUT_REASON}:${run.id}`;
-        const reviewerRun = await enqueueWakeup(passiveClosure.issue.reviewerAgentId, {
-          ...buildIssueReviewCloseoutWakeupOptions({
-            issue: passiveClosure.issue,
-            contextSource: "issue.review_closeout_missing",
-            originRunId: passiveClosure.originRunId,
-            previousRunId: passiveClosure.previousRunId,
-            attempts: passiveClosure.attempts,
-            maxAttempts: passiveClosure.maxAttempts,
-            requestedByActorType: "system",
-            requestedByActorId: "issue_review_followup",
-          }),
+            })
+          : buildIssueReviewCloseoutWakeupOptions({
+              ...reviewer,
+              contextSource: "issue.review_closeout_missing",
+              maxAttempts: passiveClosure.maxAttempts,
+            });
+        const reviewerRun = await enqueueWakeup(issue.reviewerAgentId, {
+          ...options,
           idempotencyKey,
           originTerminalRunId: run.id,
           terminalIssueAudit: {
             sourceRun: run,
-            issue: passiveClosure.issue,
-            eventType: "issue.review_closeout_missing",
-            action: "issue.review_closeout_missing",
-            actorId: "issue_review_followup",
+            issue,
+            eventType,
+            action: eventType,
+            actorId,
             level: "warn",
-            message: "Reviewer run finished without a structured review decision",
-            details: {
-              issueId: passiveClosure.issue.id,
-              issueTitle: passiveClosure.issue.title,
-              reviewerAgentId: passiveClosure.issue.reviewerAgentId,
-              originRunId: passiveClosure.originRunId,
-              previousRunId: passiveClosure.previousRunId,
-              attempts: passiveClosure.attempts,
-              maxAttempts: passiveClosure.maxAttempts,
-              reason: passiveClosure.reason,
-            },
+            message,
+            details: { ...details },
           },
           startImmediately: false,
         });
-        await assertDurableReviewerWake({
-          agentId: passiveClosure.issue.reviewerAgentId,
-          idempotencyKey,
-          run: reviewerRun,
+        await assertDurableReviewerWake({ agentId: issue.reviewerAgentId, idempotencyKey, run: reviewerRun });
+      }
+
+      const event = {
+        eventType,
+        idempotencyKey: `terminal-issue-effect:${run.id}:${eventType}`,
+        stream: "system",
+        level: "warn",
+      };
+      await appendRunEvent(run, { ...event, message, payload });
+      if (kind === "queued") {
+        const { followupRunId: _, ...mirrorPayload } = payload;
+        await appendRunEvent(passiveClosure.run, {
+          ...event,
+          message: `Passive follow-up queued because run ${run.id} ended without issue close-out`,
+          payload: mirrorPayload,
         });
       }
-      await appendRunEvent(run, {
-        eventType: "issue.review_closeout_missing",
-        idempotencyKey: `terminal-issue-effect:${run.id}:issue.review_closeout_missing`,
-        stream: "system",
-        level: "warn",
-        message: "Reviewer run finished without a structured review decision",
-        payload: {
-          issueId: passiveClosure.issue.id,
-          originRunId: passiveClosure.originRunId,
-          previousRunId: passiveClosure.previousRunId,
-          attempts: passiveClosure.attempts,
-          maxAttempts: passiveClosure.maxAttempts,
-          reason: passiveClosure.reason,
-        },
-      });
       await logActivity(db, {
-        orgId: passiveClosure.issue.orgId,
+        orgId: issue.orgId,
         actorType: "system",
-        actorId: "issue_review_followup",
-        action: "issue.review_closeout_missing",
+        actorId,
+        action: eventType,
         entityType: "issue",
-        entityId: passiveClosure.issue.id,
+        entityId: issue.id,
         agentId: run.agentId,
         runId: run.id,
-        idempotencyKey: `${run.id}:issue.review_closeout_missing`,
-        details: {
-          issueId: passiveClosure.issue.id,
-          issueTitle: passiveClosure.issue.title,
-          reviewerAgentId: passiveClosure.issue.reviewerAgentId,
-          originRunId: passiveClosure.originRunId,
-          previousRunId: passiveClosure.previousRunId,
-          attempts: passiveClosure.attempts,
-          maxAttempts: passiveClosure.maxAttempts,
-          reason: passiveClosure.reason,
-        },
-      });
-    } else if (passiveClosure?.kind === "reviewer_closeout_operator_review") {
-      await appendRunEvent(run, {
-        eventType: "issue.review_closure_needs_operator_review",
-        idempotencyKey: `terminal-issue-effect:${run.id}:issue.review_closure_needs_operator_review`,
-        stream: "system",
-        level: "warn",
-        message: "Reviewer close-out attempts stopped and need operator review",
-        payload: {
-          issueId: passiveClosure.issue.id,
-          originRunId: passiveClosure.originRunId,
-          previousRunId: passiveClosure.previousRunId,
-          attempts: passiveClosure.attempts,
-          maxAttempts: passiveClosure.maxAttempts,
-          reason: passiveClosure.reason,
-        },
-      });
-      await logActivity(db, {
-        orgId: passiveClosure.issue.orgId,
-        actorType: "system",
-        actorId: "issue_review_followup",
-        action: "issue.review_closure_needs_operator_review",
-        entityType: "issue",
-        entityId: passiveClosure.issue.id,
-        agentId: run.agentId,
-        runId: run.id,
-        idempotencyKey: `${run.id}:issue.review_closure_needs_operator_review`,
-        details: {
-          issueId: passiveClosure.issue.id,
-          issueTitle: passiveClosure.issue.title,
-          reviewerAgentId: passiveClosure.issue.reviewerAgentId,
-          originRunId: passiveClosure.originRunId,
-          previousRunId: passiveClosure.previousRunId,
-          attempts: passiveClosure.attempts,
-          maxAttempts: passiveClosure.maxAttempts,
-          reason: passiveClosure.reason,
-        },
+        idempotencyKey: `${run.id}:${eventType}`,
+        details,
       });
     }
 
@@ -811,17 +681,7 @@ export function createHeartbeatReleaseHandlers(context: any) {
     const promotedRun = outcome.promotedRun;
     if (!promotedRun) return;
 
-    publishLiveEvent({
-      orgId: promotedRun.orgId,
-      type: "heartbeat.run.queued",
-      payload: {
-        runId: promotedRun.id,
-        agentId: promotedRun.agentId,
-        invocationSource: promotedRun.invocationSource,
-        triggerDetail: promotedRun.triggerDetail,
-        wakeupRequestId: promotedRun.wakeupRequestId,
-      },
-    });
+    publishLiveEvent(heartbeatCore.queuedRunEvent(promotedRun));
 
     if (opts?.startNext !== false) await startNextQueuedRunForAgent(promotedRun.agentId);
   }

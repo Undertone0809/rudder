@@ -10,7 +10,6 @@
 import {
   buildModelAttemptSpecs,
   isAgentRuntimeNetworkSuspension,
-  type TranscriptEntry,
 } from "@rudderhq/agent-runtime-utils";
 import {
   goals,
@@ -24,10 +23,7 @@ import {
 } from "@rudderhq/shared";
 import { and, eq, sql } from "drizzle-orm";
 import { createLocalAgentJwt } from "../../agent-auth-jwt.js";
-import type {
-  AgentRuntimeInvocationMeta,
-  UsageSummary
-} from "../../agent-runtimes/index.js";
+import type { AgentRuntimeInvocationMeta } from "../../agent-runtimes/index.js";
 import { findServerAdapter, getServerAdapter } from "../../agent-runtimes/index.js";
 import { parseObject } from "../../agent-runtimes/utils.js";
 import {
@@ -56,7 +52,8 @@ import {
   ensureRuntimeServicesForRun,
   persistAdapterManagedRuntimeServices,
   realizeExecutionWorkspace,
-  releaseRuntimeServicesForRun
+  releaseRuntimeServicesForRun,
+  type RuntimeServiceRef,
 } from "../workspace-runtime.js";
 import {
   ASSIGNMENT_RUN_RECOVERY_BACKOFF_MS,
@@ -77,8 +74,18 @@ export { prioritizeProjectWorkspaceCandidatesForRun, type ResolvedWorkspaceForRu
 import * as heartbeatCore from "./heartbeat.core.js";
 import { cancelRunForPersistedIntent, startExecutionLeaseRenewal } from "./heartbeat.misc.js";
 import * as heartbeatSessions from "./heartbeat.sessions.js";
-const { MAX_LIVE_LOG_CHUNK_BYTES, HEARTBEAT_MAX_CONCURRENT_RUNS_DEFAULT, HEARTBEAT_MAX_CONCURRENT_RUNS_MIN, HEARTBEAT_MAX_CONCURRENT_RUNS_MAX, DEFERRED_WAKE_CONTEXT_KEY, DETACHED_PROCESS_ERROR_CODE, ORPHANED_PROCESS_TERMINATION_GRACE_MS, ORPHANED_PROCESS_KILL_WAIT_MS, ORPHANED_PROCESS_POLL_INTERVAL_MS, startLocksByAgent, MAX_RECOVERY_CHAIN_DEPTH, ISSUE_PASSIVE_FOLLOWUP_REASON, ISSUE_PASSIVE_FOLLOWUP_WAKE_SOURCE, ISSUE_PASSIVE_FOLLOWUP_FAILURE_REASON, ISSUE_PASSIVE_FOLLOWUP_MAX_ATTEMPTS, ISSUE_REVIEW_CLOSEOUT_REASON, ISSUE_REVIEW_CLOSEOUT_FAILURE_REASON, ISSUE_REVIEW_CLOSEOUT_MAX_ATTEMPTS, ISSUE_PASSIVE_FOLLOWUP_COOLDOWN_MS_BY_ATTEMPT, ISSUE_PASSIVE_FOLLOWUP_TIMER_CONTINUITY_MAX_WINDOW_MS, networkWaitBackoffMs, SESSIONED_LOCAL_ADAPTERS, heartbeatRunListColumns, appendExcerpt, appendTranscriptEntriesFromChunk, normalizeMaxConcurrentRuns, withAgentStartLock, readNonEmptyString, buildHeartbeatAdapterInvokePayload, sanitizeStartupContextContextForPersistence, sanitizeStartupContextPromptForPersistence, buildRecentDateKeys, buildDateKeysBetween, fallbackSkillLabel, normalizeLoadedSkill, normalizeLoadedSkillForPayload, emptySkillEvidenceCounts, incrementSkillEvidenceCount, strongestSkillEvidence, resolveSkillEvidence, readSkillEvidenceFromPayload, extractSkillSlugFromPath, collectSkillPathsFromText, collectStringValues, normalizeSkillUseFromPath, dedupeSkillUses, collectSkillUsesFromText, readToolCommandInput, isCommandTranscriptTool, isReadTranscriptTool, inferUsedSkillsFromTranscript, normalizeSkillCandidate, addSkillCandidate, readSkillReferenceSlug, collectSkillReferences, inferUsedSkillsFromPrompt, resolveForbiddenRuntimeSkillMarkers, detectForbiddenRuntimeSkillMarker, normalizeLedgerBillingType, resolveLedgerBiller, normalizeBilledCostCents, resolveLedgerScopeForRun } = heartbeatCore;
-const { buildExplicitResumeSessionOverride, selectRunSessionLineage, normalizeUsageTotals, readRawUsageTotals, deriveNormalizedUsageDelta, formatCount, parseSessionCompactionPolicy, resolveRuntimeSessionParamsForWorkspace, parseIssueAssigneeAgentRuntimeOverrides, deriveTaskKey, shouldResetTaskSessionForWake, formatRuntimeWorkspaceWarningLog, describeSessionResetReason, deriveCommentId, enrichWakeContextSnapshot, mergeCoalescedContextSnapshot, issueCommentAuthorKind, issueCommentAuthorLabel, buildDeferredWakePayload, readDeferredWakeContext, readDeferredWakePayload, deriveDeferredWakeTaskKey, hydrateWakeContextSnapshot, firstNonEmptyLine, deriveRecoveryFailureKind, deriveRecoveryFailureSummary, mergeMissingRecoveryContextFields, hydrateRecoveryBaseContextSnapshot, buildRecoveryContextSnapshot, normalizePassiveFollowupContext, normalizeReviewCloseoutContext, passiveFollowupCooldownMs, issueHasReviewer, isAgentEligibleForTimerContinuation, hasCredibleTimerContinuation, buildPassiveFollowupContextSnapshot, runTaskKey, isSameTaskScope, isTrackedLocalChildProcessAdapter, isProcessAlive, waitForProcessExit, terminateOrphanedProcess, truncateDisplayId, normalizeAgentNameKey, defaultSessionCodec, getAgentRuntimeSessionCodec, normalizeSessionParams, resolveNextSessionState } = heartbeatSessions;
+const {
+  MAX_LIVE_LOG_CHUNK_BYTES, networkWaitBackoffMs, appendExcerpt, createRunTranscript, usedSkillSummary,
+  readNonEmptyString, buildHeartbeatAdapterInvokePayload, sanitizeStartupContextContextForPersistence,
+  inferUsedSkillsFromTranscript, resolveForbiddenRuntimeSkillMarkers, detectForbiddenRuntimeSkillMarker,
+  normalizeLedgerBillingType, resolveLedgerBiller,
+} = heartbeatCore;
+const {
+  selectRunSessionLineage, normalizeUsageTotals, resolveRuntimeSessionParamsForWorkspace,
+  parseIssueAssigneeAgentRuntimeOverrides, deriveTaskKey,
+  formatRuntimeWorkspaceWarningLog, describeSessionResetReason, mergeCoalescedContextSnapshot,
+  getAgentRuntimeSessionCodec, resolveNextSessionState,
+} = heartbeatSessions;
 
 function buildPersistableHeartbeatContext(context: Record<string, unknown>) {
   return sanitizeStartupContextContextForPersistence(context) ?? {};
@@ -112,7 +119,16 @@ function resolveRuntimeSceneForRun(run: typeof heartbeatRuns.$inferSelect) {
 }
 
 export function createHeartbeatExecuteHandlers(context: any) {
-    const { db, approvalsSvc, instanceSettings, getCurrentUserRedactionOptions, runLogStore, runContextSvc, issuesSvc, executionWorkspacesSvc, workspaceOperationsSvc, activeRunExecutions, runAbortControllers, budgetHooks, budgets, getAgent, getRun, getRuntimeState, getTaskSession, getLatestRunForSession, getOldestRunForSession, resolveNormalizedUsageForSession, evaluateSessionCompaction, resolveSessionBeforeForWakeup, resolveExplicitResumeSessionOverride, upsertTaskSession, clearTaskSessions, ensureRuntimeState, setRunStatus, transitionRunToTerminal, reconcileRunEvidence, reconcileTerminalEffectsIntent, setWakeupStatus, updateWakeupRequestRecord, insertWakeupRequestRecord, appendRunEvent, persistRunProcessMetadata, clearDetachedRunWarning, acknowledgeRunProcessExit, abortRunExecution, renewRunExecutionLease, enqueueRecoveryRun, enqueueProcessLossRetry, parseHeartbeatPolicy, markAgentHeartbeatChecked, evaluateTimerPreflight, runHasIssueClosureComment, runHasIssueReviewDecision, issueHasDeferredWake, passiveFollowupAlreadyRecorded, reviewerCloseoutAlreadyRecorded, issueHasRecordedBlockedReviewerDecision, evaluatePassiveIssueClosureForLockedIssue, countRunningRunsForAgent, claimQueuedRun, finalizeAgentStatus, completeTerminalControlEffects, reapOrphanedRuns, resumeQueuedRuns, updateRuntimeState, startNextQueuedRunForAgent, releaseIssueExecutionAndPromote, enqueueWakeup, resumeDeferredWakeupsForAgent, listProjectScopedRunIds, listProjectScopedWakeupIds, cancelPendingWakeupsForBudgetScope, cancelRunInternal, cancelActiveForAgentInternal, cancelBudgetScopeWork, retryRunInternal, buildSkillAnalytics, beforeAssignmentRecoveryEnqueue } = context;
+  const {
+    db, approvalsSvc, getCurrentUserRedactionOptions, runLogStore, runContextSvc, issuesSvc,
+    executionWorkspacesSvc, workspaceOperationsSvc, activeRunExecutions, runAbortControllers, getAgent,
+    getRun, getTaskSession, resolveNormalizedUsageForSession, evaluateSessionCompaction,
+    ensureRuntimeState, transitionRunToTerminal, reconcileRunEvidence, reconcileTerminalEffectsIntent,
+    setWakeupStatus, appendRunEvent, persistRunProcessMetadata, acknowledgeRunProcessExit,
+    abortRunExecution, renewRunExecutionLease, enqueueRecoveryRun, claimQueuedRun,
+    completeTerminalControlEffects, startNextQueuedRunForAgent, cancelRunInternal,
+    beforeAssignmentRecoveryEnqueue,
+  } = context;
 
   async function persistRunningExecutionContext(
     runId: string,
@@ -202,10 +218,6 @@ export function createHeartbeatExecuteHandlers(context: any) {
         logger.warn({ err: error, runId: runId, attemptIndex: ref.attemptIndex }, "failed to persist heartbeat attempt terminal state");
       }
     };
-    let assignmentContinuationAttempt = Math.max(
-      0,
-      Math.floor(Number(parseObject(run.contextSnapshot).assignmentGuardrailContinuationAttempt) || 0),
-    );
 
     try {
     if (run.status === "queued") {
@@ -219,7 +231,7 @@ export function createHeartbeatExecuteHandlers(context: any) {
 
     executionOwnerToken = run.executionOwnerToken;
     if (executionOwnerToken) {
-      const renewed = await renewRunExecutionLease(run.id, executionOwnerToken);
+      await renewRunExecutionLease(run.id, executionOwnerToken);
       const lease = await startExecutionLeaseRenewal(
         run.id,
         executionOwnerToken,
@@ -252,49 +264,19 @@ export function createHeartbeatExecuteHandlers(context: any) {
       return;
     }
 
-    const executionTranscript: TranscriptEntry[] = [];
-    let stdoutTranscriptBuffer = "";
-    let stderrTranscriptBuffer = "";
-    let stdoutTranscriptParser: ((line: string, ts: string) => TranscriptEntry[]) | null = null;
-    let transcriptFallbackResult: {
-      ts?: string | null;
-      model?: string | null;
-      output?: string | null;
-      usage?: UsageSummary | null;
-      costUsd?: number | null;
-      subtype?: string | null;
-      isError?: boolean;
-      errors?: string[];
-    } | null = null;
+    const transcript = createRunTranscript();
+    const executionTranscript = transcript.entries;
     let latestAdapterMeta: AgentRuntimeInvocationMeta | null = null;
     let adapterForbiddenMarkerObserved = false;
     let finalRunOutput: string | null = null;
     let ownsTerminalState = false;
     let shouldCompleteTerminalEffects = false;
-    let assignmentRecoveryEligible = false;
     let assignmentRecoveryRequestedAt: Date | null = null;
     let activeAttemptSpec: { index: number; fallbackIndex: number | null } | null = null;
-    const finalizeExecutionTranscript = () => {
-      stdoutTranscriptBuffer = appendTranscriptEntriesFromChunk({
-        buffer: stdoutTranscriptBuffer,
-        chunk: "",
-        transcript: executionTranscript,
-        parser: stdoutTranscriptParser,
-        finalize: true,
-        kind: "stdout",
-      });
-      stderrTranscriptBuffer = appendTranscriptEntriesFromChunk({
-        buffer: stderrTranscriptBuffer,
-        chunk: "",
-        transcript: executionTranscript,
-        finalize: true,
-        kind: "stderr",
-      });
-    };
     await ensureRuntimeState(agent);
     const context = parseObject(run.contextSnapshot);
     delete context.rudderGitIdentity;
-    assignmentContinuationAttempt = Math.max(
+    const assignmentContinuationAttempt = Math.max(
       0,
       Math.floor(Number(context.assignmentGuardrailContinuationAttempt) || 0),
     );
@@ -362,47 +344,29 @@ export function createHeartbeatExecuteHandlers(context: any) {
     const taskSession = taskKey
       ? await getTaskSession(agent.orgId, agent.id, agent.agentRuntimeType, taskKey)
       : null;
-    const resetTaskSession = run.sessionReuseScope === "unknown"
-      ? shouldResetTaskSessionForWake(context)
-      : run.sessionReuseScope === "none" && shouldResetTaskSessionForWake(context);
     const sessionResetReason = describeSessionResetReason(context);
+    const resetTaskSession = sessionResetReason !== null
+      && (run.sessionReuseScope === "unknown" || run.sessionReuseScope === "none");
     const taskSessionForRun = resetTaskSession ? null : taskSession;
-    const explicitResumeSessionParams = normalizeSessionParams(
-      sessionCodec.deserialize(parseObject(context.resumeSessionParams)),
+    const explicit = heartbeatSessions.decodeSession(
+      sessionCodec, parseObject(context.resumeSessionParams), readNonEmptyString(context.resumeSessionDisplayId),
     );
-    const explicitResumeSessionDisplayId = truncateDisplayId(
-      readNonEmptyString(context.resumeSessionDisplayId) ??
-        (sessionCodec.getDisplayId ? sessionCodec.getDisplayId(explicitResumeSessionParams) : null) ??
-        readNonEmptyString(explicitResumeSessionParams?.sessionId),
+    const task = heartbeatSessions.decodeSession(
+      sessionCodec, taskSessionForRun?.sessionParamsJson, taskSessionForRun?.sessionDisplayId,
     );
-    const taskSessionParams = normalizeSessionParams(
-      sessionCodec.deserialize(taskSessionForRun?.sessionParamsJson ?? null),
-    );
-    const taskSessionDisplayId = truncateDisplayId(
-      taskSessionForRun?.sessionDisplayId ??
-        (sessionCodec.getDisplayId ? sessionCodec.getDisplayId(taskSessionParams) : null) ??
-        readNonEmptyString(taskSessionParams?.sessionId),
-    );
-    const frozenSessionParams = normalizeSessionParams(
-      sessionCodec.deserialize(run.sessionParamsBeforeJson ?? null),
-    );
-    const frozenSessionDisplayId = truncateDisplayId(
-      run.sessionIdBefore ??
-        (sessionCodec.getDisplayId ? sessionCodec.getDisplayId(frozenSessionParams) : null) ??
-        readNonEmptyString(frozenSessionParams?.sessionId),
-    );
+    const frozen = heartbeatSessions.decodeSession(sessionCodec, run.sessionParamsBeforeJson, run.sessionIdBefore);
     const sessionSelection = run.sessionReuseScope === "unknown"
       ? selectRunSessionLineage({
           forceFresh: Boolean(heartbeatSessions.readSessionReuseSuppression(context)),
-          explicitSessionParams: explicitResumeSessionParams,
-          explicitSessionDisplayId: explicitResumeSessionDisplayId,
-          taskSessionParams,
-          taskSessionDisplayId,
+          explicitSessionParams: explicit.params,
+          explicitSessionDisplayId: explicit.displayId,
+          taskSessionParams: task.params,
+          taskSessionDisplayId: task.displayId,
         })
       : {
           reuseScope: run.sessionReuseScope,
-          sessionParams: run.sessionReuseScope === "none" ? null : frozenSessionParams,
-          sessionDisplayId: run.sessionReuseScope === "none" ? null : frozenSessionDisplayId,
+          sessionParams: run.sessionReuseScope === "none" ? null : frozen.params,
+          sessionDisplayId: run.sessionReuseScope === "none" ? null : frozen.displayId,
         };
     const previousSessionParams = sessionSelection.sessionParams;
     const runtimeScene = resolveRuntimeSceneForRun(run);
@@ -410,11 +374,12 @@ export function createHeartbeatExecuteHandlers(context: any) {
       ...agent,
       agentRuntimeConfig: parseObject(agent.agentRuntimeConfig),
     });
-    const executionWorkspaceMode = resolveExecutionWorkspaceMode({
+    const workspacePolicy = {
       projectPolicy: projectExecutionWorkspacePolicy,
       issueSettings: issueExecutionWorkspaceSettings,
       legacyUseProjectWorkspace: runtimeOverrides?.useProjectWorkspace ?? null,
-    });
+    };
+    const executionWorkspaceMode = resolveExecutionWorkspaceMode(workspacePolicy);
     const resolvedWorkspace = await runContextSvc.resolveWorkspaceForRun(
       agent,
       context,
@@ -422,11 +387,9 @@ export function createHeartbeatExecuteHandlers(context: any) {
       { useProjectWorkspace: executionWorkspaceMode !== "agent_default" },
     );
     const workspaceManagedConfig = buildExecutionWorkspaceAdapterConfig({
+      ...workspacePolicy,
       agentConfig: config,
-      projectPolicy: projectExecutionWorkspacePolicy,
-      issueSettings: issueExecutionWorkspaceSettings,
       mode: executionWorkspaceMode,
-      legacyUseProjectWorkspace: runtimeOverrides?.useProjectWorkspace ?? null,
     });
     const mergedConfig = runtimeOverrides?.agentRuntimeConfig
       ? { ...workspaceManagedConfig, ...runtimeOverrides.agentRuntimeConfig }
@@ -456,6 +419,7 @@ export function createHeartbeatExecuteHandlers(context: any) {
       heartbeatRunId: run.id,
       executionWorkspaceId: existingExecutionWorkspace?.id ?? null,
     });
+    const workspaceAgent = () => ({ id: agent.id, name: agent.name, orgId: agent.orgId });
     const executionWorkspace = await realizeExecutionWorkspace({
       base: {
         baseCwd: resolvedWorkspace.cwd,
@@ -467,11 +431,7 @@ export function createHeartbeatExecuteHandlers(context: any) {
       },
       config: runtimeConfig,
       issue: issueRef,
-      agent: {
-        id: agent.id,
-        name: agent.name,
-        orgId: agent.orgId,
-      },
+      agent: workspaceAgent(),
       recorder: workspaceOperationRecorder,
     });
     const resolvedProjectId = executionWorkspace.projectId ?? issueRef?.projectId ?? executionProjectId ?? null;
@@ -480,16 +440,24 @@ export function createHeartbeatExecuteHandlers(context: any) {
       issueRef?.executionWorkspacePreference === "reuse_existing" &&
       existingExecutionWorkspace &&
       existingExecutionWorkspace.status !== "archived";
+    const workspaceLocation = () => ({
+      cwd: executionWorkspace.cwd,
+      repoUrl: executionWorkspace.repoUrl,
+      baseRef: executionWorkspace.repoRef,
+      branchName: executionWorkspace.branchName,
+      providerType: executionWorkspace.strategy === "git_worktree" ? "git_worktree" : "local_fs",
+      providerRef: executionWorkspace.worktreePath,
+    });
+    const workspaceOrigin = {
+      projectId: resolvedProjectId,
+      projectWorkspaceId: resolvedProjectWorkspaceId,
+      sourceIssueId: issueRef?.id ?? null,
+    };
     let persistedExecutionWorkspace = null;
     try {
       persistedExecutionWorkspace = shouldReuseExisting && existingExecutionWorkspace
         ? await executionWorkspacesSvc.update(existingExecutionWorkspace.id, {
-            cwd: executionWorkspace.cwd,
-            repoUrl: executionWorkspace.repoUrl,
-            baseRef: executionWorkspace.repoRef,
-            branchName: executionWorkspace.branchName,
-            providerType: executionWorkspace.strategy === "git_worktree" ? "git_worktree" : "local_fs",
-            providerRef: executionWorkspace.worktreePath,
+            ...workspaceLocation(),
             status: "active",
             lastUsedAt: new Date(),
             metadata: {
@@ -501,9 +469,7 @@ export function createHeartbeatExecuteHandlers(context: any) {
         : resolvedProjectId
           ? await executionWorkspacesSvc.create({
               orgId: agent.orgId,
-              projectId: resolvedProjectId,
-              projectWorkspaceId: resolvedProjectWorkspaceId,
-              sourceIssueId: issueRef?.id ?? null,
+              ...workspaceOrigin,
               mode:
                 executionWorkspaceMode === "isolated_workspace"
                   ? "isolated_workspace"
@@ -515,12 +481,7 @@ export function createHeartbeatExecuteHandlers(context: any) {
               strategyType: executionWorkspace.strategy === "git_worktree" ? "git_worktree" : "project_primary",
               name: executionWorkspace.branchName ?? issueRef?.identifier ?? `workspace-${agent.id.slice(0, 8)}`,
               status: "active",
-              cwd: executionWorkspace.cwd,
-              repoUrl: executionWorkspace.repoUrl,
-              baseRef: executionWorkspace.repoRef,
-              branchName: executionWorkspace.branchName,
-              providerType: executionWorkspace.strategy === "git_worktree" ? "git_worktree" : "local_fs",
-              providerRef: executionWorkspace.worktreePath,
+              ...workspaceLocation(),
               lastUsedAt: new Date(),
               openedAt: new Date(),
               metadata: {
@@ -535,15 +496,8 @@ export function createHeartbeatExecuteHandlers(context: any) {
           await cleanupExecutionWorkspaceArtifacts({
             workspace: {
               id: existingExecutionWorkspace?.id ?? `transient-${run.id}`,
-              cwd: executionWorkspace.cwd,
-              providerType: executionWorkspace.strategy === "git_worktree" ? "git_worktree" : "local_fs",
-              providerRef: executionWorkspace.worktreePath,
-              branchName: executionWorkspace.branchName,
-              repoUrl: executionWorkspace.repoUrl,
-              baseRef: executionWorkspace.repoRef,
-              projectId: resolvedProjectId,
-              projectWorkspaceId: resolvedProjectWorkspaceId,
-              sourceIssueId: issueRef?.id ?? null,
+              ...workspaceLocation(),
+              ...workspaceOrigin,
               metadata: {
                 createdByRuntime: true,
                 source: executionWorkspace.source,
@@ -666,10 +620,8 @@ export function createHeartbeatExecuteHandlers(context: any) {
     if (executionWorkspace.projectId && !readNonEmptyString(context.projectId)) {
       context.projectId = executionWorkspace.projectId;
     }
-    let previousSessionDisplayId = truncateDisplayId(
-      sessionSelection.sessionDisplayId ??
-        (sessionCodec.getDisplayId ? sessionCodec.getDisplayId(runtimeSessionParams) : null) ??
-        readNonEmptyString(runtimeSessionParams?.sessionId),
+    let previousSessionDisplayId = heartbeatSessions.sessionDisplayId(
+      sessionCodec, runtimeSessionParams, sessionSelection.sessionDisplayId,
     );
     let runtimeSessionIdForAdapter =
       readNonEmptyString(runtimeSessionParams?.sessionId);
@@ -727,6 +679,12 @@ export function createHeartbeatExecuteHandlers(context: any) {
       }
     };
 
+    const taskSessionKey = () => ({
+      orgId: agent.orgId,
+      agentId: agent.id,
+      agentRuntimeType: agent.agentRuntimeType,
+      taskKey,
+    });
     let handle: RunLogHandle | null = null;
     let stdoutExcerpt = "";
     let stderrExcerpt = "";
@@ -804,7 +762,7 @@ export function createHeartbeatExecuteHandlers(context: any) {
         .where(eq(heartbeatRuns.id, runId));
 
       const adapter = getServerAdapter(agent.agentRuntimeType);
-      stdoutTranscriptParser = adapter.parseStdoutLine ?? null;
+      transcript.setParser(adapter.parseStdoutLine);
       const currentUserRedactionOptions = await getCurrentUserRedactionOptions();
       const onLog = async (stream: "stdout" | "stderr", chunk: string) => {
         const sanitizedChunk = redactCurrentUserText(chunk, currentUserRedactionOptions);
@@ -828,10 +786,7 @@ export function createHeartbeatExecuteHandlers(context: any) {
             .where(and(eq(heartbeatRuns.id, run.id), eq(heartbeatRuns.status, "running")));
         }
 
-        const payloadChunk =
-          sanitizedChunk.length > MAX_LIVE_LOG_CHUNK_BYTES
-            ? sanitizedChunk.slice(sanitizedChunk.length - MAX_LIVE_LOG_CHUNK_BYTES)
-            : sanitizedChunk;
+        const payloadChunk = sanitizedChunk.slice(-MAX_LIVE_LOG_CHUNK_BYTES);
 
         publishLiveEvent({
           orgId: run.orgId,
@@ -846,14 +801,8 @@ export function createHeartbeatExecuteHandlers(context: any) {
           },
         });
 
+        transcript.append(stream === "stdout" ? "stdout" : "stderr", sanitizedChunk);
         if (stream === "stdout") {
-          stdoutTranscriptBuffer = appendTranscriptEntriesFromChunk({
-            buffer: stdoutTranscriptBuffer,
-            chunk: sanitizedChunk,
-            transcript: executionTranscript,
-            parser: stdoutTranscriptParser,
-            kind: "stdout",
-          });
           const checkpoint = assignmentFailureBudget?.observe(executionTranscript) ?? null;
           if (checkpoint && !assignmentGuardrailCheckpoint) {
             const completedWorkSummary = [...executionTranscript]
@@ -877,15 +826,7 @@ export function createHeartbeatExecuteHandlers(context: any) {
             });
             executionAbortController.abort("assignment_run_failure_budget");
           }
-          return;
         }
-
-        stderrTranscriptBuffer = appendTranscriptEntriesFromChunk({
-          buffer: stderrTranscriptBuffer,
-          chunk: sanitizedChunk,
-          transcript: executionTranscript,
-          kind: "stderr",
-        });
       };
       for (const warning of runtimeWorkspaceWarnings) {
         const logEntry = formatRuntimeWorkspaceWarningLog(warning);
@@ -896,43 +837,45 @@ export function createHeartbeatExecuteHandlers(context: any) {
           (entry): entry is [string, string] => typeof entry[0] === "string" && typeof entry[1] === "string",
         ),
       );
-      const runtimeServices = await ensureRuntimeServicesForRun({
+      const serviceContext = () => ({
         db,
         runId: run.id,
-        agent: {
-          id: agent.id,
-          name: agent.name,
-          orgId: agent.orgId,
-        },
+        agent: workspaceAgent(),
         issue: issueRef,
         workspace: executionWorkspace,
+      });
+      const runtimeServices = await ensureRuntimeServicesForRun({
+        ...serviceContext(),
         executionWorkspaceId: persistedExecutionWorkspace?.id ?? issueRef?.executionWorkspaceId ?? null,
         config: resolvedConfig,
         adapterEnv,
         onLog,
       });
-      if (runtimeServices.length > 0) {
-        context.rudderRuntimeServices = runtimeServices;
-        context.rudderRuntimePrimaryUrl =
-          runtimeServices.find((service) => readNonEmptyString(service.url))?.url ?? null;
-        await persistRunningExecutionContext(run.id, context);
-      }
-      if (issueId && (executionWorkspace.created || runtimeServices.some((service) => !service.reused))) {
+      const persistServices = (services: RuntimeServiceRef[]) => {
+        context.rudderRuntimeServices = services;
+        context.rudderRuntimePrimaryUrl = services.find((service) => readNonEmptyString(service.url))?.url ?? null;
+        return persistRunningExecutionContext(run.id, context);
+      };
+      const postWorkspaceComment = async (
+        services: RuntimeServiceRef[],
+        kind: "workspace-ready" | "adapter-managed runtime",
+      ) => {
         try {
           await issuesSvc.addComment(
             issueId,
-            buildWorkspaceReadyComment({
-              workspace: executionWorkspace,
-              runtimeServices,
-            }),
+            buildWorkspaceReadyComment({ workspace: executionWorkspace, runtimeServices: services }),
             { agentId: agent.id },
           );
         } catch (err) {
           await onLog(
             "stderr",
-            `[rudder] Failed to post workspace-ready comment: ${err instanceof Error ? err.message : String(err)}\n`,
+            `[rudder] Failed to post ${kind} comment: ${err instanceof Error ? err.message : String(err)}\n`,
           );
         }
+      };
+      if (runtimeServices.length > 0) await persistServices(runtimeServices);
+      if (issueId && (executionWorkspace.created || runtimeServices.some((service) => !service.reused))) {
+        await postWorkspaceComment(runtimeServices, "workspace-ready");
       }
       const onAdapterMeta = async (meta: AgentRuntimeInvocationMeta) => {
         latestAdapterMeta = meta;
@@ -1049,7 +992,7 @@ export function createHeartbeatExecuteHandlers(context: any) {
             isFallback: attempt.isFallback,
             resumeSource: attemptResumeSource,
           }));
-          stdoutTranscriptParser = attemptAdapter.parseStdoutLine ?? null;
+          transcript.setParser(attemptAdapter.parseStdoutLine);
         },
         onAttemptFailure: async (_attempt, failure) => {
           const failureRecord = failure && typeof failure === "object" ? failure as Record<string, unknown> : null;
@@ -1069,7 +1012,7 @@ export function createHeartbeatExecuteHandlers(context: any) {
         },
       });
       if (assignmentGuardrailCheckpoint) {
-        assignmentRecoveryEligible = assignmentContinuationAttempt < 1
+        const assignmentRecoveryEligible = assignmentContinuationAttempt < 1
           && assignmentGuardrailCheckpoint.automaticContinuationAllowed;
         adapterResult.errorMessage = formatAssignmentRunGuardrailError(
           assignmentGuardrailCheckpoint,
@@ -1084,45 +1027,14 @@ export function createHeartbeatExecuteHandlers(context: any) {
       }
       const adapterManagedRuntimeServices = adapterResult.runtimeServices
         ? await persistAdapterManagedRuntimeServices({
-            db,
+            ...serviceContext(),
             agentRuntimeType: agent.agentRuntimeType,
-            runId: run.id,
-            agent: {
-              id: agent.id,
-              name: agent.name,
-              orgId: agent.orgId,
-            },
-            issue: issueRef,
-            workspace: executionWorkspace,
             reports: adapterResult.runtimeServices,
           })
         : [];
       if (adapterManagedRuntimeServices.length > 0) {
-        const combinedRuntimeServices = [
-          ...runtimeServices,
-          ...adapterManagedRuntimeServices,
-        ];
-        context.rudderRuntimeServices = combinedRuntimeServices;
-        context.rudderRuntimePrimaryUrl =
-          combinedRuntimeServices.find((service) => readNonEmptyString(service.url))?.url ?? null;
-        await persistRunningExecutionContext(run.id, context);
-        if (issueId) {
-          try {
-            await issuesSvc.addComment(
-              issueId,
-              buildWorkspaceReadyComment({
-                workspace: executionWorkspace,
-                runtimeServices: adapterManagedRuntimeServices,
-              }),
-              { agentId: agent.id },
-            );
-          } catch (err) {
-            await onLog(
-              "stderr",
-              `[rudder] Failed to post adapter-managed runtime comment: ${err instanceof Error ? err.message : String(err)}\n`,
-            );
-          }
-        }
+        await persistServices([...runtimeServices, ...adapterManagedRuntimeServices]);
+        if (issueId) await postWorkspaceComment(adapterManagedRuntimeServices, "adapter-managed runtime");
       }
 
       const networkSuspension = isAgentRuntimeNetworkSuspension(adapterResult.networkSuspension)
@@ -1253,66 +1165,38 @@ export function createHeartbeatExecuteHandlers(context: any) {
         previousLegacySessionId: runtimeForAdapter.sessionId,
       });
       const rawUsage = normalizeUsageTotals(adapterResult.usage);
+      const sessionIdAfter = nextSessionState.displayId ?? nextSessionState.legacySessionId;
       const sessionUsageResolution = await resolveNormalizedUsageForSession({
         agentId: agent.id,
         runId: run.id,
-        sessionId: nextSessionState.displayId ?? nextSessionState.legacySessionId,
+        sessionId: sessionIdAfter,
         rawUsage,
       });
       const normalizedUsage = sessionUsageResolution.normalizedUsage;
       const forbiddenMarkerScan = buildForbiddenMarkerScan(adapterResult.resultJson ?? null);
 
-      let outcome: "succeeded" | "failed" | "cancelled" | "timed_out";
       const adapterWouldHaveSucceeded = (adapterResult.exitCode ?? 0) === 0 && !adapterResult.errorMessage;
       const latestRun = await getRun(run.id);
-      if (latestRun?.status === "cancelled") {
-        outcome = "cancelled";
-      } else if (latestRun?.status === "timed_out") {
-        outcome = "timed_out";
+      let status: "succeeded" | "failed" | "cancelled" | "timed_out";
+      if (latestRun?.status === "cancelled" || latestRun?.status === "timed_out") {
+        status = latestRun.status;
       } else if (adapterResult.timedOut) {
-        outcome = "timed_out";
-      } else if (forbiddenMarkerScan.observed && adapterWouldHaveSucceeded) {
-        outcome = "failed";
-      } else if (adapterWouldHaveSucceeded) {
-        outcome = "succeeded";
+        status = "timed_out";
       } else {
-        outcome = "failed";
+        status = adapterWouldHaveSucceeded && !forbiddenMarkerScan.observed ? "succeeded" : "failed";
       }
-      const failureCausedByForbiddenMarker = outcome === "failed" && forbiddenMarkerScan.observed && adapterWouldHaveSucceeded;
+      const failureCausedByForbiddenMarker = status === "failed" && forbiddenMarkerScan.observed && adapterWouldHaveSucceeded;
+      const logSummary = handle ? await runLogStore.finalize(handle) : null;
 
-      let logSummary: { bytes: number; sha256?: string; compressed: boolean } | null = null;
-      if (handle) {
-        logSummary = await runLogStore.finalize(handle);
-      }
-
-      const status =
-        outcome === "succeeded"
-          ? "succeeded"
-          : outcome === "cancelled"
-            ? "cancelled"
-            : outcome === "timed_out"
-            ? "timed_out"
-              : "failed";
       const adapterResultSummary = summarizeHeartbeatRunResultJson(adapterResult.resultJson);
       const persistedResultSummary = summarizeHeartbeatRunResultJson({
         ...(adapterResult.resultJson ?? {}),
         ...(readNonEmptyString(adapterResult.summary) ? { summary: adapterResult.summary } : {}),
       });
-      transcriptFallbackResult = {
-        ts: new Date().toISOString(),
-        model: readNonEmptyString(adapterResult.model),
-        output:
-          readNonEmptyString(adapterResult.summary)
-          ?? readNonEmptyString(adapterResultSummary?.result)
-          ?? readNonEmptyString(adapterResultSummary?.summary)
-          ?? readNonEmptyString(adapterResultSummary?.message)
-          ?? null,
-        usage: adapterResult.usage ?? null,
-        costUsd: typeof adapterResult.costUsd === "number" ? adapterResult.costUsd : null,
-        subtype: status,
-        isError: outcome !== "succeeded",
-        errors: adapterResult.errorMessage ? [adapterResult.errorMessage] : [],
-      };
+      finalRunOutput = readNonEmptyString(adapterResult.summary)
+        ?? readNonEmptyString(adapterResultSummary?.result)
+        ?? readNonEmptyString(adapterResultSummary?.summary)
+        ?? readNonEmptyString(adapterResultSummary?.message);
 
       const usageJson =
         normalizedUsage || adapterResult.costUsd != null
@@ -1324,9 +1208,7 @@ export function createHeartbeatExecuteHandlers(context: any) {
                 rawOutputTokens: rawUsage.outputTokens,
               } : {}),
               ...(sessionUsageResolution.derivedFromSessionTotals ? { usageSource: "session_delta" } : {}),
-              ...((nextSessionState.displayId ?? nextSessionState.legacySessionId)
-                ? { persistedSessionId: nextSessionState.displayId ?? nextSessionState.legacySessionId }
-                : {}),
+              ...(sessionIdAfter ? { persistedSessionId: sessionIdAfter } : {}),
               sessionReused: sessionReuseScope !== "none",
               taskSessionReused: sessionReuseScope === "task",
               freshSession: sessionReuseScope === "none",
@@ -1341,26 +1223,26 @@ export function createHeartbeatExecuteHandlers(context: any) {
             } as Record<string, unknown>)
           : null;
 
-      finalizeExecutionTranscript();
+      transcript.flush();
       const terminalEvidence = {
         finishedAt: new Date(),
         error:
-          outcome === "succeeded"
+          status === "succeeded"
             ? null
             : redactCurrentUserText(
                 failureCausedByForbiddenMarker
                   ? "Forbidden runtime skill marker observed"
-                  : adapterResult.errorMessage ?? (outcome === "timed_out" ? "Timed out" : "Adapter failed"),
+                  : adapterResult.errorMessage ?? (status === "timed_out" ? "Timed out" : "Adapter failed"),
                 currentUserRedactionOptions,
               ),
         errorCode:
           failureCausedByForbiddenMarker
             ? "runtime_skill_isolation_failed"
-            : outcome === "timed_out"
+            : status === "timed_out"
             ? "timeout"
-            : outcome === "cancelled"
+            : status === "cancelled"
               ? "cancelled"
-              : outcome === "failed"
+              : status === "failed"
                 ? (adapterResult.errorCode ?? "adapter_failed")
                 : null,
         exitCode: adapterResult.exitCode,
@@ -1368,7 +1250,7 @@ export function createHeartbeatExecuteHandlers(context: any) {
         usageJson,
         resultJson: adapterResult.resultJson ?? null,
         resultSummaryJson: persistedResultSummary,
-        sessionIdAfter: nextSessionState.displayId ?? nextSessionState.legacySessionId,
+        sessionIdAfter,
         sessionParamsAfterJson: adapterResult.clearSession ? {} : nextSessionState.params,
         stdoutExcerpt,
         stderrExcerpt,
@@ -1377,7 +1259,7 @@ export function createHeartbeatExecuteHandlers(context: any) {
         logCompressed: logSummary?.compressed ?? false,
       };
       const automationTerminalEffect = {
-        output: transcriptFallbackResult?.output ?? terminalEvidence.error,
+        output: finalRunOutput ?? terminalEvidence.error,
         transcript: executionTranscript,
       };
       const terminalEffectsIntent = {
@@ -1394,22 +1276,16 @@ export function createHeartbeatExecuteHandlers(context: any) {
               taskSession: adapterResult.clearSession || (!nextSessionState.params && !nextSessionState.displayId)
                 ? {
                     operation: "clear" as const,
-                    orgId: agent.orgId,
-                    agentId: agent.id,
-                    agentRuntimeType: agent.agentRuntimeType,
-                    taskKey,
+                    ...taskSessionKey(),
                     lastRunId: run.id,
                   }
                 : {
                     operation: "upsert" as const,
-                    orgId: agent.orgId,
-                    agentId: agent.id,
-                    agentRuntimeType: agent.agentRuntimeType,
-                    taskKey,
+                    ...taskSessionKey(),
                     sessionParamsJson: nextSessionState.params,
                     sessionDisplayId: nextSessionState.displayId,
                     lastRunId: run.id,
-                    lastError: outcome === "succeeded" ? null : (adapterResult.errorMessage ?? "run_failed"),
+                    lastError: status === "succeeded" ? null : (adapterResult.errorMessage ?? "run_failed"),
                   },
             }
           : {}),
@@ -1425,7 +1301,7 @@ export function createHeartbeatExecuteHandlers(context: any) {
         submissionPhase: adapterResult.submissionPhase,
         providerThreadId: adapterResult.providerThreadId,
         providerTurnId: adapterResult.providerTurnId,
-        sessionDisplayId: nextSessionState.displayId ?? nextSessionState.legacySessionId,
+        sessionDisplayId: sessionIdAfter,
         sessionParamsJson: adapterResult.clearSession ? {} : nextSessionState.params,
         usageDeltaJson: usageJson ?? adapterResult.usage,
         costUsd: adapterResult.costUsd,
@@ -1438,21 +1314,14 @@ export function createHeartbeatExecuteHandlers(context: any) {
         await reconcileTerminalEffectsIntent(run.id, {
           version: 1,
           automation: terminalEffectsIntent.automation,
-          runtime: {
-            adapterResult: adapterResult as unknown as Record<string, unknown>,
-            legacySessionId: null,
-            normalizedUsage: normalizedUsage as unknown as Record<string, number> | null,
-            ownsTerminal: false,
-          },
+          runtime: { ...terminalEffectsIntent.runtime, legacySessionId: null, ownsTerminal: false },
         });
       }
 
       const finalizedRun = claimedTerminalRun ?? await getRun(run.id);
       if (finalizedRun) {
-        transcriptFallbackResult.subtype = finalizedRun.status;
-        transcriptFallbackResult.isError = finalizedRun.status !== "succeeded";
         if (ownsTerminalState) {
-          await setWakeupStatus(run.wakeupRequestId, outcome === "succeeded" ? "completed" : status, {
+          await setWakeupStatus(run.wakeupRequestId, status === "succeeded" ? "completed" : status, {
             finishedAt: new Date(),
             error: failureCausedByForbiddenMarker
               ? "Forbidden runtime skill marker observed"
@@ -1469,13 +1338,7 @@ export function createHeartbeatExecuteHandlers(context: any) {
             message: "skill usage inferred from transcript",
             payload: {
               source: "transcript.skill_usage",
-              usedSkillCount: transcriptUsedSkills.length,
-              usedSkillKeys: transcriptUsedSkills.map((entry) => entry.key),
-              usedSkills: transcriptUsedSkills,
-              skillEvidenceType: "used",
-              skillEvidenceCount: transcriptUsedSkills.length,
-              skillEvidenceKeys: transcriptUsedSkills.map((entry) => entry.key),
-              skillEvidenceSkills: transcriptUsedSkills,
+              ...usedSkillSummary(transcriptUsedSkills),
             },
           });
         }
@@ -1483,20 +1346,15 @@ export function createHeartbeatExecuteHandlers(context: any) {
           await appendRunEvent(finalizedRun, {
             eventType: "lifecycle",
             stream: "system",
-            level: outcome === "succeeded" ? "info" : "error",
-            message: `run ${outcome}`,
+            level: status === "succeeded" ? "info" : "error",
+            message: `run ${status}`,
             payload: {
               status,
               exitCode: adapterResult.exitCode,
             },
           });
         }
-      }
-
-      if (finalizedRun) {
-        if (ownsTerminalState || finalizedRun.terminalEffectsPending) {
-          shouldCompleteTerminalEffects = true;
-        }
+        if (ownsTerminalState || finalizedRun.terminalEffectsPending) shouldCompleteTerminalEffects = true;
         if (ownsTerminalState && assignmentGuardrailCheckpoint) {
           const continuationRequired = assignmentContinuationAttempt < 1
             && assignmentGuardrailCheckpoint.automaticContinuationAllowed;
@@ -1519,6 +1377,12 @@ export function createHeartbeatExecuteHandlers(context: any) {
           });
           if (continuationRequired) {
             const recoveryRequestedAt = new Date(Date.now() + ASSIGNMENT_RUN_RECOVERY_BACKOFF_MS);
+            const recoveryPolicy = {
+              attempt: assignmentContinuationAttempt + 1,
+              maxAttempts: 1,
+              backoffMs: ASSIGNMENT_RUN_RECOVERY_BACKOFF_MS,
+              requestedAt: recoveryRequestedAt.toISOString(),
+            };
             let recoveryRun = null;
             try {
               await beforeAssignmentRecoveryEnqueue?.(finalizedRun);
@@ -1530,14 +1394,9 @@ export function createHeartbeatExecuteHandlers(context: any) {
                 requestedByActorType: "system",
                 requestedByActorId: null,
                 contextPatch: {
-                  assignmentGuardrailContinuationAttempt: assignmentContinuationAttempt + 1,
+                  assignmentGuardrailContinuationAttempt: recoveryPolicy.attempt,
                   assignmentGuardrailCheckpoint,
-                  assignmentGuardrailRecovery: {
-                    attempt: assignmentContinuationAttempt + 1,
-                    maxAttempts: 1,
-                    backoffMs: ASSIGNMENT_RUN_RECOVERY_BACKOFF_MS,
-                    requestedAt: recoveryRequestedAt.toISOString(),
-                  },
+                  assignmentGuardrailRecovery: { ...recoveryPolicy },
                 },
                 startImmediately: false,
                 notBefore: recoveryRequestedAt,
@@ -1554,8 +1413,8 @@ export function createHeartbeatExecuteHandlers(context: any) {
                 level: "error",
                 message: "bounded assignment recovery request failed",
                 payload: {
-                  attempt: assignmentContinuationAttempt + 1,
-                  maxAttempts: 1,
+                  attempt: recoveryPolicy.attempt,
+                  maxAttempts: recoveryPolicy.maxAttempts,
                   failureClass: assignmentGuardrailCheckpoint.failureClass,
                   error: recoveryErrorMessage,
                 },
@@ -1571,10 +1430,7 @@ export function createHeartbeatExecuteHandlers(context: any) {
                 message: "bounded assignment recovery requested",
                 payload: {
                   recoveryRunId: recoveryRun.id,
-                  attempt: assignmentContinuationAttempt + 1,
-                  maxAttempts: 1,
-                  backoffMs: ASSIGNMENT_RUN_RECOVERY_BACKOFF_MS,
-                  requestedAt: recoveryRequestedAt.toISOString(),
+                  ...recoveryPolicy,
                   failureClass: assignmentGuardrailCheckpoint.failureClass,
                 },
               }).catch((eventError) => {
@@ -1592,34 +1448,13 @@ export function createHeartbeatExecuteHandlers(context: any) {
         err instanceof Error ? err.message : "Unknown adapter failure",
         await getCurrentUserRedactionOptions(),
       );
-      transcriptFallbackResult = {
-        ts: new Date().toISOString(),
-        output: message,
-        subtype: "failed",
-        isError: true,
-        errors: [message],
-      };
+      finalRunOutput = message;
       logger.error({ err, runId }, "heartbeat execution failed");
 
       const latestRun = await getRun(run.id);
-      if (
-        latestRun?.status === "succeeded"
-        || latestRun?.status === "failed"
-        || latestRun?.status === "cancelled"
-        || latestRun?.status === "timed_out"
-      ) {
-        const terminalStatus = latestRun.status as "succeeded" | "failed" | "cancelled" | "timed_out";
-        transcriptFallbackResult = {
-          ts: new Date().toISOString(),
-          output: latestRun.error ?? message,
-          subtype: terminalStatus,
-          isError: terminalStatus !== "succeeded",
-          errors: latestRun.error ? [latestRun.error] : [],
-        };
-        let lateLogSummary: { bytes: number; sha256?: string; compressed: boolean } | null = null;
-        if (handle) {
-          lateLogSummary = await runLogStore.finalize(handle).catch(() => null);
-        }
+      if (latestRun && ["succeeded", "failed", "cancelled", "timed_out"].includes(latestRun.status)) {
+        finalRunOutput = latestRun.error ?? message;
+        const lateLogSummary = handle ? await runLogStore.finalize(handle).catch(() => null) : null;
         await reconcileRunEvidence(run.id, {
           stdoutExcerpt,
           stderrExcerpt,
@@ -1652,7 +1487,7 @@ export function createHeartbeatExecuteHandlers(context: any) {
         logSha256: logSummary?.sha256,
         logCompressed: logSummary?.compressed ?? false,
       };
-      finalizeExecutionTranscript();
+      transcript.flush();
       const failureIntent = {
         version: 1 as const,
         automation: { output: message, transcript: executionTranscript },
@@ -1673,10 +1508,7 @@ export function createHeartbeatExecuteHandlers(context: any) {
           ? {
               taskSession: {
                 operation: "upsert" as const,
-                orgId: agent.orgId,
-                agentId: agent.id,
-                agentRuntimeType: agent.agentRuntimeType,
-                taskKey,
+                ...taskSessionKey(),
                 sessionParamsJson: previousSessionParams,
                 sessionDisplayId: previousSessionDisplayId,
                 lastRunId: run.id,
@@ -1735,8 +1567,7 @@ export function createHeartbeatExecuteHandlers(context: any) {
       }
 
     } finally {
-      finalizeExecutionTranscript();
-      finalRunOutput = transcriptFallbackResult?.output ?? null;
+      transcript.flush();
       if (ownsTerminalState || shouldCompleteTerminalEffects) {
         const terminalRun = await getRun(run.id).catch(() => null);
         if (terminalRun?.terminalEffectsPending) {
@@ -1747,8 +1578,8 @@ export function createHeartbeatExecuteHandlers(context: any) {
                 automationTranscript: executionTranscript,
               }
             : undefined);
-          }
         }
+      }
       if (assignmentRecoveryRequestedAt) {
         const delayMs = Math.max(0, assignmentRecoveryRequestedAt.getTime() - Date.now());
         const recoveryTimer = setTimeout(() => {

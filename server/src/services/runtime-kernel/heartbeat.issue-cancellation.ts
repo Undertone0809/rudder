@@ -1,17 +1,59 @@
 // @ts-nocheck
-import { heartbeatRuns, issues } from "@rudderhq/db";
 import type { Db } from "@rudderhq/db";
+import { heartbeatRuns, issues } from "@rudderhq/db";
 import { and, eq, sql } from "drizzle-orm";
-import { getAgentIssueCreationRequestIdFromRunContext } from "../agent-issue-creation.js";
 import { logger } from "../../middleware/logger.js";
+import { getAgentIssueCreationRequestIdFromRunContext, type agentIssueCreationService } from "../agent-issue-creation.js";
 import { finishLatestHeartbeatRunAttempt } from "./heartbeat-attempt-ledger.js";
 import * as heartbeatCore from "./heartbeat.core.js";
 import {
   transitionHeartbeatRunToTerminalInTransaction,
-  type TerminalEffectIntent,
+  type TerminalRunTransition,
 } from "./heartbeat.terminal.js";
 
 const { isIssueCommentMentionWake } = heartbeatCore;
+
+export async function resolveIssueCreationEffects(
+  service: ReturnType<typeof agentIssueCreationService>,
+  run: typeof heartbeatRuns.$inferSelect,
+  runId: string,
+) {
+  const warn = (kind: "settlement" | "notification") => (error: unknown) => {
+    logger.warn({ err: error, runId }, `failed to resolve Agent Issue creation ${kind} terminal effect`);
+    return null;
+  };
+  const requestId = getAgentIssueCreationRequestIdFromRunContext(run.contextSnapshot);
+  const agentIssueCreationSettlement = requestId
+    ? { orgId: run.orgId, agentId: run.agentId, runId: run.id, requestId }
+    : await service.getSettlementIntentForRun(run.orgId, run.agentId, run.id).catch(warn("settlement"));
+  const agentIssueCreationNotification = await service
+    .getNotificationIntentForRun(run.orgId, run.agentId, runId)
+    .catch(warn("notification"));
+  return {
+    ...(agentIssueCreationSettlement ? { agentIssueCreationSettlement } : {}),
+    ...(agentIssueCreationNotification ? { agentIssueCreationNotification } : {}),
+  };
+}
+
+export function finishTerminalAttempt(
+  db: Db,
+  run: typeof heartbeatRuns.$inferSelect,
+  status: TerminalRunTransition["status"],
+) {
+  return finishLatestHeartbeatRunAttempt(db, run.id, {
+    status,
+    usageDeltaJson: run.usageJson,
+    costUsd: run.usageJson?.costUsd,
+    sessionDisplayId: run.sessionIdAfter,
+    sessionParamsJson: run.sessionParamsAfterJson,
+    errorCode: run.errorCode,
+    error: run.error,
+    finishedAt: run.finishedAt ?? new Date(),
+  }).catch((error: unknown) => {
+    logger.warn({ err: error, runId: run.id }, "failed to persist heartbeat attempt terminal state");
+    return null;
+  });
+}
 
 export function createHeartbeatIssueCancellationHandlers(context: any) {
   const {
@@ -27,33 +69,7 @@ export function createHeartbeatIssueCancellationHandlers(context: any) {
     currentRun: any,
     reason: string,
   ) {
-    const contextRequestId = getAgentIssueCreationRequestIdFromRunContext(currentRun.contextSnapshot);
-    const agentIssueCreationSettlement = contextRequestId
-      ? {
-          orgId: currentRun.orgId,
-          agentId: currentRun.agentId,
-          runId: currentRun.id,
-          requestId: contextRequestId,
-        } satisfies NonNullable<TerminalEffectIntent["agentIssueCreationSettlement"]>
-      : await agentIssueCreationSvc
-          .getSettlementIntentForRun(currentRun.orgId, currentRun.agentId, currentRun.id)
-          .catch((error: unknown) => {
-            logger.warn(
-              { err: error, runId: currentRun.id },
-              "failed to resolve Agent Issue creation settlement terminal effect",
-            );
-            return null;
-          });
-    const agentIssueCreationNotification = await agentIssueCreationSvc
-      .getNotificationIntentForRun(currentRun.orgId, currentRun.agentId, currentRun.id)
-      .catch((error: unknown) => {
-        logger.warn(
-          { err: error, runId: currentRun.id },
-          "failed to resolve Agent Issue creation notification terminal effect",
-        );
-        return null;
-      });
-
+    const effects = await resolveIssueCreationEffects(agentIssueCreationSvc, currentRun, currentRun.id);
     return transitionHeartbeatRunToTerminalInTransaction(tx as Db, {
       runId: currentRun.id,
       status: "cancelled",
@@ -64,11 +80,7 @@ export function createHeartbeatIssueCancellationHandlers(context: any) {
         processExitedAt: new Date(),
       },
       expectedStatuses: ["queued"],
-      terminalEffectsIntent: {
-        version: 1,
-        ...(agentIssueCreationSettlement ? { agentIssueCreationSettlement } : {}),
-        ...(agentIssueCreationNotification ? { agentIssueCreationNotification } : {}),
-      },
+      terminalEffectsIntent: { version: 1, ...effects },
     });
   }
 
@@ -116,19 +128,7 @@ export function createHeartbeatIssueCancellationHandlers(context: any) {
 
   async function finishClaimedRunCancellation(claimed: any) {
     publishRunStatus(claimed);
-    await finishLatestHeartbeatRunAttempt(db, claimed.id, {
-      status: "cancelled",
-      usageDeltaJson: claimed.usageJson,
-      costUsd: claimed.usageJson?.costUsd,
-      sessionDisplayId: claimed.sessionIdAfter,
-      sessionParamsJson: claimed.sessionParamsAfterJson,
-      errorCode: claimed.errorCode,
-      error: claimed.error,
-      finishedAt: claimed.finishedAt ?? new Date(),
-    }).catch((error: unknown) => {
-      logger.warn({ err: error, runId: claimed.id }, "failed to persist heartbeat attempt terminal state");
-      return null;
-    });
+    await finishTerminalAttempt(db, claimed, "cancelled");
     await appendRunEvent(claimed, {
       eventType: "lifecycle",
       stream: "system",

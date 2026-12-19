@@ -1,5 +1,4 @@
 // @ts-nocheck
-import type { TranscriptEntry } from "@rudderhq/agent-runtime-utils";
 import { parseRemovedGeminiLocalHistoryLine } from "@rudderhq/agent-runtime-utils/gemini-cli-history";
 import {
   agents,
@@ -8,11 +7,7 @@ import {
   heartbeatRuns,
   issues
 } from "@rudderhq/db";
-import type {
-  AgentSkillAnalytics,
-  AgentSkillTelemetryEvidence,
-  AgentSkillTelemetryEvidenceCounts
-} from "@rudderhq/shared";
+import type { AgentSkillAnalytics, AgentSkillAnalyticsSkillTotal } from "@rudderhq/shared";
 import { and, asc, eq, gte, inArray, isNotNull, lte, or, sql } from "drizzle-orm";
 import { getServerAdapter } from "../../agent-runtimes/index.js";
 import { parseObject } from "../../agent-runtimes/utils.js";
@@ -22,10 +17,25 @@ import { type BudgetEnforcementScope } from "../budgets.js";
 
 export { prioritizeProjectWorkspaceCandidatesForRun, type ResolvedWorkspaceForRun } from "../agent-run-context.js";
 
+import type { SkillLabel } from "./heartbeat.core.js";
 import * as heartbeatCore from "./heartbeat.core.js";
 import * as heartbeatSessions from "./heartbeat.sessions.js";
-const { MAX_LIVE_LOG_CHUNK_BYTES, HEARTBEAT_MAX_CONCURRENT_RUNS_DEFAULT, HEARTBEAT_MAX_CONCURRENT_RUNS_MIN, HEARTBEAT_MAX_CONCURRENT_RUNS_MAX, DEFERRED_WAKE_CONTEXT_KEY, DETACHED_PROCESS_ERROR_CODE, ORPHANED_PROCESS_TERMINATION_GRACE_MS, ORPHANED_PROCESS_KILL_WAIT_MS, ORPHANED_PROCESS_POLL_INTERVAL_MS, startLocksByAgent, MAX_RECOVERY_CHAIN_DEPTH, ISSUE_PASSIVE_FOLLOWUP_REASON, ISSUE_PASSIVE_FOLLOWUP_WAKE_SOURCE, ISSUE_PASSIVE_FOLLOWUP_FAILURE_REASON, ISSUE_PASSIVE_FOLLOWUP_MAX_ATTEMPTS, ISSUE_REVIEW_CLOSEOUT_REASON, ISSUE_REVIEW_CLOSEOUT_FAILURE_REASON, ISSUE_REVIEW_CLOSEOUT_MAX_ATTEMPTS, ISSUE_PASSIVE_FOLLOWUP_COOLDOWN_MS_BY_ATTEMPT, ISSUE_PASSIVE_FOLLOWUP_TIMER_CONTINUITY_MAX_WINDOW_MS, SESSIONED_LOCAL_ADAPTERS, heartbeatRunListColumns, appendExcerpt, appendTranscriptEntriesFromChunk, normalizeMaxConcurrentRuns, withAgentStartLock, readNonEmptyString, resolveHeartbeatObservabilitySurface, buildHeartbeatObservationName, compactTraceText, buildIssueRunTraceName, buildHeartbeatRuntimeTraceMetadata, buildHeartbeatAdapterInvokePayload, buildRecentDateKeys, buildDateKeysBetween, fallbackSkillLabel, normalizeLoadedSkill, normalizeLoadedSkillForPayload, emptySkillEvidenceCounts, incrementSkillEvidenceCount, strongestSkillEvidence, resolveSkillEvidence, readSkillEvidenceFromPayload, extractSkillSlugFromPath, collectSkillPathsFromText, collectStringValues, normalizeSkillUseFromPath, dedupeSkillUses, collectSkillUsesFromText, readToolCommandInput, isCommandTranscriptTool, isReadTranscriptTool, inferUsedSkillsFromTranscript, normalizeSkillCandidate, addSkillCandidate, readSkillReferenceSlug, collectSkillReferences, inferUsedSkillsFromPrompt, normalizeLedgerBillingType, resolveLedgerBiller, normalizeBilledCostCents, resolveLedgerScopeForRun } = heartbeatCore;
-const { buildExplicitResumeSessionOverride, normalizeUsageTotals, readRawUsageTotals, deriveNormalizedUsageDelta, formatCount, parseSessionCompactionPolicy, resolveRuntimeSessionParamsForWorkspace, parseIssueAssigneeAgentRuntimeOverrides, deriveTaskKey, shouldResetTaskSessionForWake, formatRuntimeWorkspaceWarningLog, describeSessionResetReason, deriveCommentId, enrichWakeContextSnapshot, mergeCoalescedContextSnapshot, issueCommentAuthorKind, issueCommentAuthorLabel, buildDeferredWakePayload, readDeferredWakeContext, readDeferredWakePayload, deriveDeferredWakeTaskKey, hydrateWakeContextSnapshot, firstNonEmptyLine, deriveRecoveryFailureKind, deriveRecoveryFailureSummary, mergeMissingRecoveryContextFields, hydrateRecoveryBaseContextSnapshot, buildRecoveryContextSnapshot, normalizePassiveFollowupContext, normalizeReviewCloseoutContext, passiveFollowupCooldownMs, issueHasReviewer, isAgentEligibleForTimerContinuation, hasCredibleTimerContinuation, buildPassiveFollowupContextSnapshot, runTaskKey, isSameTaskScope, isTrackedLocalChildProcessAdapter, isProcessAlive, waitForProcessExit, terminateOrphanedProcess, truncateDisplayId, normalizeAgentNameKey, defaultSessionCodec, getAgentRuntimeSessionCodec, normalizeSessionParams, resolveNextSessionState } = heartbeatSessions;
+const {
+  createRunTranscript, mergeSkillLabels, readNonEmptyString, buildRecentDateKeys, buildDateKeysBetween,
+  normalizeLoadedSkill, emptySkillEvidenceCounts, readSkillEvidenceFromPayload,
+  inferUsedSkillsFromTranscript,
+} = heartbeatCore;
+const { readDeferredWakeContext, readDeferredWakePayload } = heartbeatSessions;
+
+export type SkillAnalyticsOptions = {
+  windowDays?: number;
+  now?: Date;
+  startDate?: string;
+  endDate?: string;
+  from?: string;
+  to?: string;
+  timezoneOffsetMinutes?: number;
+};
 
 type CancellationIntent = { errorCode?: string | null; error?: string | null } | null | undefined;
 type CancelRun = (runId: string, reason: string, options: { startNext: false }) => Promise<unknown>;
@@ -118,7 +128,12 @@ export async function hasActiveNativeGoalRun(tx: any, agentId: string) {
 }
 
 export function createHeartbeatMiscHandlers(context: any) {
-  const { db, instanceSettings, getCurrentUserRedactionOptions, runLogStore, runContextSvc, issuesSvc, executionWorkspacesSvc, workspaceOperationsSvc, activeRunExecutions, budgetHooks, budgets, getAgent, getRun, getRuntimeState, getTaskSession, getLatestRunForSession, getOldestRunForSession, resolveNormalizedUsageForSession, evaluateSessionCompaction, resolveSessionBeforeForWakeup, resolveExplicitResumeSessionOverride, upsertTaskSession, clearTaskSessions, ensureRuntimeState, buildHeartbeatObservabilityContext, emitHeartbeatObservationEvent, emitHeartbeatLiveEval, setRunStatus, transitionRunToTerminal, setWakeupStatus, updateWakeupRequestRecord, insertWakeupRequestRecord, appendRunEvent, persistRunProcessMetadata, clearDetachedRunWarning, terminateRunProcessAndWait, acknowledgeRunProcessExit, enqueueRecoveryRun, enqueueProcessLossRetry, parseHeartbeatPolicy, markAgentHeartbeatChecked, evaluateTimerPreflight, runHasIssueClosureComment, runHasIssueReviewDecision, issueHasDeferredWake, passiveFollowupAlreadyRecorded, reviewerCloseoutAlreadyRecorded, issueHasRecordedBlockedReviewerDecision, evaluatePassiveIssueClosureForLockedIssue, countRunningRunsForAgent, claimQueuedRun, finalizeAgentStatus, completeTerminalControlEffects, reapOrphanedRuns, resumeQueuedRuns, updateRuntimeState, startNextQueuedRunForAgent, executeRun, releaseIssueExecutionAndPromote, enqueueWakeup } = context;
+  const {
+    db, runLogStore, activeRunExecutions, budgets, getAgent, getRun, transitionRunToTerminal,
+    setWakeupStatus, appendRunEvent, terminateRunProcessAndWait, acknowledgeRunProcessExit,
+    enqueueRecoveryRun, parseHeartbeatPolicy, completeTerminalControlEffects, resumeQueuedRuns,
+    enqueueWakeup,
+  } = context;
 
   function assertLegacyRunAuthority(run: any) {
     if (run?.executionAuthority === "native_rust") {
@@ -164,30 +179,18 @@ export function createHeartbeatMiscHandlers(context: any) {
 
       if (!deferred) break;
 
+      const stillPaused = () => db
+        .select({ status: agentWakeupRequests.status })
+        .from(agentWakeupRequests)
+        .where(eq(agentWakeupRequests.id, deferred.id))
+        .then((rows) => rows[0]?.status === "deferred_agent_paused");
       const replayPayload = readDeferredWakePayload(deferred.payload);
       const replayContextSnapshot = readDeferredWakeContext(deferred.payload);
 
       try {
-        await enqueueWakeup(agentId, {
-          source: (readNonEmptyString(deferred.source) as WakeupOptions["source"]) ?? "on_demand",
-          triggerDetail:
-            (readNonEmptyString(deferred.triggerDetail) as WakeupOptions["triggerDetail"]) ?? undefined,
-          reason: readNonEmptyString(deferred.reason) ?? null,
-          payload: replayPayload,
-          idempotencyKey: deferred.idempotencyKey,
-          requestedByActorType:
-            (deferred.requestedByActorType as WakeupOptions["requestedByActorType"]) ?? undefined,
-          requestedByActorId: deferred.requestedByActorId,
-          contextSnapshot: replayContextSnapshot,
-          existingWakeupRequestId: deferred.id,
-        });
+        await enqueueWakeup(agentId, heartbeatSessions.deferredWakeOptions(deferred, replayPayload, replayContextSnapshot));
       } catch (error) {
-        const current = await db
-          .select({ status: agentWakeupRequests.status })
-          .from(agentWakeupRequests)
-          .where(eq(agentWakeupRequests.id, deferred.id))
-          .then((rows) => rows[0] ?? null);
-        if (current?.status === "deferred_agent_paused") {
+        if (await stillPaused()) {
           await setWakeupStatus(deferred.id, "failed", {
             finishedAt: new Date(),
             error: error instanceof Error ? error.message : String(error),
@@ -197,13 +200,7 @@ export function createHeartbeatMiscHandlers(context: any) {
 
       replayedRequestIds.push(deferred.id);
 
-      const current = await db
-        .select({ status: agentWakeupRequests.status })
-        .from(agentWakeupRequests)
-        .where(eq(agentWakeupRequests.id, deferred.id))
-        .then((rows) => rows[0] ?? null);
-
-      if (current?.status === "deferred_agent_paused") break;
+      if (await stillPaused()) break;
     }
 
     return {
@@ -267,37 +264,18 @@ export function createHeartbeatMiscHandlers(context: any) {
 
   async function cancelPendingWakeupsForBudgetScope(scope: BudgetEnforcementScope) {
     const now = new Date();
-    let wakeupIds: string[] = [];
-
-    if (scope.scopeType === "organization") {
-      wakeupIds = await db
-        .select({ id: agentWakeupRequests.id })
-        .from(agentWakeupRequests)
-        .where(
-          and(
-            eq(agentWakeupRequests.orgId, scope.orgId),
-            eq(agentWakeupRequests.executionAuthority, "legacy_ts"),
-            inArray(agentWakeupRequests.status, ["queued", "deferred_issue_execution"]),
-            sql`${agentWakeupRequests.runId} is null`,
-          ),
-        )
-        .then((rows) => rows.map((row) => row.id));
-    } else if (scope.scopeType === "agent") {
-      wakeupIds = await db
-        .select({ id: agentWakeupRequests.id })
-        .from(agentWakeupRequests)
-        .where(
-          and(
-            eq(agentWakeupRequests.orgId, scope.orgId),
-            eq(agentWakeupRequests.agentId, scope.scopeId),
-            eq(agentWakeupRequests.executionAuthority, "legacy_ts"),
-            inArray(agentWakeupRequests.status, ["queued", "deferred_issue_execution"]),
-            sql`${agentWakeupRequests.runId} is null`,
-          ),
-        )
-        .then((rows) => rows.map((row) => row.id));
-    }
-
+    if (scope.scopeType !== "organization" && scope.scopeType !== "agent") return 0;
+    const wakeupIds = await db
+      .select({ id: agentWakeupRequests.id })
+      .from(agentWakeupRequests)
+      .where(and(
+        eq(agentWakeupRequests.orgId, scope.orgId),
+        scope.scopeType === "agent" ? eq(agentWakeupRequests.agentId, scope.scopeId) : undefined,
+        eq(agentWakeupRequests.executionAuthority, "legacy_ts"),
+        inArray(agentWakeupRequests.status, ["queued", "deferred_issue_execution"]),
+        sql`${agentWakeupRequests.runId} is null`,
+      ))
+      .then((rows) => rows.map((row) => row.id));
     if (wakeupIds.length === 0) return 0;
 
     await db
@@ -305,7 +283,7 @@ export function createHeartbeatMiscHandlers(context: any) {
       .set({
         status: "cancelled",
         finishedAt: now,
-        error: "Cancelled due to budget pause",
+        error: DEFAULT_BUDGET_CANCELLATION_REASON,
         updatedAt: now,
       })
       .where(and(
@@ -325,7 +303,14 @@ export function createHeartbeatMiscHandlers(context: any) {
     if (!run) throw notFound("Heartbeat run not found");
     assertLegacyRunAuthority(run);
     if (run.status !== "running" && run.status !== "queued") return run;
+    return cancelActiveRun(run, reason, { scope: "run", startNext: opts?.startNext });
+  }
 
+  async function cancelActiveRun(
+    run: typeof heartbeatRuns.$inferSelect,
+    reason: string,
+    request: { scope: "run"; startNext?: boolean } | { scope: "agent" },
+  ) {
     const cancelled = await transitionRunToTerminal(run.id, "cancelled", {
       finishedAt: new Date(),
       error: reason,
@@ -334,27 +319,28 @@ export function createHeartbeatMiscHandlers(context: any) {
       expectedStatuses: [run.status],
       processExitedAt: run.status === "queued" ? new Date() : null,
     });
-    if (!cancelled) return await getRun(run.id);
+    if (!cancelled) return request.scope === "run" ? await getRun(run.id) : null;
 
     await setWakeupStatus(run.wakeupRequestId, "cancelled", {
       finishedAt: new Date(),
       error: reason,
     });
 
-    if (cancelled) {
+    if (request.scope === "run") {
       await appendRunEvent(cancelled, {
         eventType: "lifecycle",
         stream: "system",
         level: "warn",
         message: "run cancelled",
       });
-      const agent = await getAgent(run.agentId);
-      const exited = run.status === "queued"
-        || await terminateRunProcessAndWait(cancelled, agent?.agentRuntimeType ?? "");
-      if (exited && !activeRunExecutions.has(cancelled.id)) {
-        await acknowledgeRunProcessExit(cancelled.id);
-        await completeTerminalControlEffects(cancelled, { startNext: opts?.startNext });
-      }
+    }
+    const agent = await getAgent(run.agentId);
+    const exited = run.status === "queued"
+      || await terminateRunProcessAndWait(cancelled, agent?.agentRuntimeType ?? "");
+    if (exited && !activeRunExecutions.has(cancelled.id)) {
+      await acknowledgeRunProcessExit(cancelled.id);
+      if (request.scope === "run") await completeTerminalControlEffects(cancelled, { startNext: request.startNext });
+      else await completeTerminalControlEffects(cancelled);
     }
 
     return cancelled;
@@ -442,36 +428,14 @@ export function createHeartbeatMiscHandlers(context: any) {
       ));
 
     for (const run of runs) {
-      const cancelled = await transitionRunToTerminal(run.id, "cancelled", {
-        finishedAt: new Date(),
-        error: reason,
-        errorCode: "cancelled",
-      }, {
-        expectedStatuses: [run.status],
-        processExitedAt: run.status === "queued" ? new Date() : null,
-      });
-      if (!cancelled) continue;
-
-      await setWakeupStatus(run.wakeupRequestId, "cancelled", {
-        finishedAt: new Date(),
-        error: reason,
-      });
-
-      const agent = await getAgent(run.agentId);
-      const exited = run.status === "queued"
-        || await terminateRunProcessAndWait(cancelled, agent?.agentRuntimeType ?? "");
-      if (exited && !activeRunExecutions.has(cancelled.id)) {
-        await acknowledgeRunProcessExit(cancelled.id);
-        await completeTerminalControlEffects(cancelled);
-      }
+      await cancelActiveRun(run, reason, { scope: "agent" });
     }
-
     return runs.length;
   }
 
   async function cancelBudgetScopeWork(scope: BudgetEnforcementScope) {
     if (scope.scopeType === "agent") {
-      await cancelActiveForAgentInternal(scope.scopeId, "Cancelled due to budget pause");
+      await cancelActiveForAgentInternal(scope.scopeId, DEFAULT_BUDGET_CANCELLATION_REASON);
       await cancelPendingWakeupsForBudgetScope(scope);
       return;
     }
@@ -489,7 +453,7 @@ export function createHeartbeatMiscHandlers(context: any) {
       .then((rows) => rows.map((row) => row.id));
 
     for (const runId of runIds) {
-      await cancelRunInternal(runId, "Cancelled due to budget pause");
+      await cancelRunInternal(runId, DEFAULT_BUDGET_CANCELLATION_REASON);
     }
 
     await cancelPendingWakeupsForBudgetScope(scope);
@@ -574,15 +538,7 @@ export function createHeartbeatMiscHandlers(context: any) {
 
   async function buildSkillAnalytics(
     scope: { orgId: string; agentId?: string },
-    opts?: {
-      windowDays?: number;
-      now?: Date;
-      startDate?: string;
-      endDate?: string;
-      from?: string;
-      to?: string;
-      timezoneOffsetMinutes?: number;
-    },
+    opts?: SkillAnalyticsOptions,
   ): Promise<AgentSkillAnalytics> {
     const now = opts?.now ?? new Date();
     const customDateKeys = opts?.startDate && opts?.endDate
@@ -630,65 +586,24 @@ export function createHeartbeatMiscHandlers(context: any) {
       )
       .orderBy(asc(heartbeatRunEvents.createdAt), asc(heartbeatRunEvents.id));
 
-    const days = new Map<string, {
-      totalCount: number;
-      runCount: number;
-      evidenceCounts: AgentSkillTelemetryEvidenceCounts;
-      skills: Map<string, {
-        key: string;
-        label: string;
-        count: number;
-        evidence: AgentSkillTelemetryEvidence;
-        evidenceCounts: AgentSkillTelemetryEvidenceCounts;
-      }>;
-    }>();
-    for (const date of dateKeys) {
-      days.set(date, { totalCount: 0, runCount: 0, evidenceCounts: emptySkillEvidenceCounts(), skills: new Map() });
-    }
+    const newBucket = () => ({
+      totalCount: 0,
+      runCount: 0,
+      evidenceCounts: emptySkillEvidenceCounts(),
+      skills: new Map<string, AgentSkillAnalyticsSkillTotal>(),
+    });
+    const days = new Map(dateKeys.map((date) => [date, newBucket()]));
+    const overall = newBucket();
+    const runEvidence = new Map<string, { date: string; skills: Map<string, SkillLabel> }>();
 
-    const overallSkills = new Map<string, {
-      key: string;
-      label: string;
-      count: number;
-      evidence: AgentSkillTelemetryEvidence;
-      evidenceCounts: AgentSkillTelemetryEvidenceCounts;
-    }>();
-    const runEvidence = new Map<string, {
-      date: string;
-      skills: Map<string, { key: string; label: string; evidence: AgentSkillTelemetryEvidence }>;
-    }>();
-    let totalCount = 0;
-    let totalRunsWithSkills = 0;
-    const evidenceCounts = emptySkillEvidenceCounts();
-
-    function addRunSkillEvidence(
-      runId: string,
-      date: string,
-      evidence: { evidence: AgentSkillTelemetryEvidence; skills: Array<{ key: string; label: string }> },
-    ) {
-      if (!days.has(date)) return;
-      if (evidence.evidence !== "used") return;
-      if (evidence.skills.length === 0) return;
-
-      const runBucket = runEvidence.get(runId) ?? { date, skills: new Map() };
-      for (const entry of evidence.skills) {
-        const normalized = normalizeLoadedSkill(entry);
-        if (!normalized) continue;
-        const existing = runBucket.skills.get(normalized.key);
-        if (existing) {
-          existing.evidence = strongestSkillEvidence(existing.evidence, evidence.evidence);
-          if (existing.label === fallbackSkillLabel(existing.key) && normalized.label !== fallbackSkillLabel(normalized.key)) {
-            existing.label = normalized.label;
-          }
-        } else {
-          runBucket.skills.set(normalized.key, {
-            key: normalized.key,
-            label: normalized.label,
-            evidence: evidence.evidence,
-          });
-        }
-      }
-      if (runBucket.skills.size > 0) runEvidence.set(runId, runBucket);
+    // Count each used skill once per run, on its first day of evidence.
+    // Requested and merely available skills are excluded from both totals.
+    function addRunSkills(runId: string, date: string, skills: SkillLabel[]) {
+      if (!days.has(date) || !skills.length) return;
+      const run = runEvidence.get(runId) ?? { date, skills: new Map<string, SkillLabel>() };
+      const labels = skills.map(normalizeLoadedSkill).filter((skill) => skill !== null);
+      mergeSkillLabels(run.skills, labels);
+      if (run.skills.size > 0) runEvidence.set(runId, run);
     }
 
     async function inferUsedSkillsFromStoredRunLog(row: {
@@ -720,9 +635,7 @@ export function createHeartbeatMiscHandlers(context: any) {
         .catch(() => null);
       if (!read?.content) return [];
 
-      const transcript: TranscriptEntry[] = [];
-      let stdoutBuffer = "";
-      let stderrBuffer = "";
+      const transcript = createRunTranscript(parser);
       for (const line of read.content.split("\n")) {
         if (!line.trim()) continue;
         let raw: unknown;
@@ -732,48 +645,18 @@ export function createHeartbeatMiscHandlers(context: any) {
           continue;
         }
         const parsed = parseObject(raw);
-        const stream = parsed.stream === "stderr" ? "stderr" : parsed.stream === "stdout" ? "stdout" : null;
-        const chunk = typeof parsed.chunk === "string" ? parsed.chunk : "";
-        if (!stream || !chunk) continue;
-        if (stream === "stdout") {
-          stdoutBuffer = appendTranscriptEntriesFromChunk({
-            buffer: stdoutBuffer,
-            chunk,
-            transcript,
-            parser,
-            kind: "stdout",
-          });
-        } else {
-          stderrBuffer = appendTranscriptEntriesFromChunk({
-            buffer: stderrBuffer,
-            chunk,
-            transcript,
-            kind: "stderr",
-          });
+        if ((parsed.stream === "stdout" || parsed.stream === "stderr")
+          && typeof parsed.chunk === "string" && parsed.chunk) {
+          transcript.append(parsed.stream, parsed.chunk);
         }
       }
-      appendTranscriptEntriesFromChunk({
-        buffer: stdoutBuffer,
-        chunk: "",
-        transcript,
-        parser,
-        kind: "stdout",
-        finalize: true,
-      });
-      appendTranscriptEntriesFromChunk({
-        buffer: stderrBuffer,
-        chunk: "",
-        transcript,
-        kind: "stderr",
-        finalize: true,
-      });
-      return inferUsedSkillsFromTranscript(transcript);
+      return inferUsedSkillsFromTranscript(transcript.flush());
     }
 
     for (const row of rows) {
       const date = dateKeyForTimestamp(row.createdAt);
-      const payload = parseObject(row.payload);
-      addRunSkillEvidence(row.runId, date, readSkillEvidenceFromPayload(payload));
+      const { evidence, skills } = readSkillEvidenceFromPayload(parseObject(row.payload));
+      if (evidence === "used") addRunSkills(row.runId, date, skills);
     }
 
     const runRows = await db
@@ -800,75 +683,51 @@ export function createHeartbeatMiscHandlers(context: any) {
     for (const row of runRows) {
       const usedSkills = await inferUsedSkillsFromStoredRunLog(row);
       if (usedSkills.length === 0) continue;
-      addRunSkillEvidence(row.id, dateKeyForTimestamp(row.createdAt), {
-        evidence: "used",
-        skills: usedSkills,
-      });
+      addRunSkills(row.id, dateKeyForTimestamp(row.createdAt), usedSkills);
     }
 
-    for (const runBucket of runEvidence.values()) {
-      const bucket = days.get(runBucket.date);
-      if (!bucket || runBucket.skills.size === 0) continue;
-
-      bucket.runCount += 1;
-      totalRunsWithSkills += 1;
-      for (const { key, label, evidence } of runBucket.skills.values()) {
-        bucket.totalCount += 1;
-        totalCount += 1;
-        incrementSkillEvidenceCount(bucket.evidenceCounts, evidence);
-        incrementSkillEvidenceCount(evidenceCounts, evidence);
-
-        const existingDaySkill = bucket.skills.get(key);
-        if (existingDaySkill) {
-          existingDaySkill.count += 1;
-          existingDaySkill.evidence = strongestSkillEvidence(existingDaySkill.evidence, evidence);
-          incrementSkillEvidenceCount(existingDaySkill.evidenceCounts, evidence);
-        } else {
-          const skillEvidenceCounts = emptySkillEvidenceCounts();
-          incrementSkillEvidenceCount(skillEvidenceCounts, evidence);
-          bucket.skills.set(key, { key, label, count: 1, evidence, evidenceCounts: skillEvidenceCounts });
-        }
-
-        const existingOverallSkill = overallSkills.get(key);
-        if (existingOverallSkill) {
-          existingOverallSkill.count += 1;
-          existingOverallSkill.evidence = strongestSkillEvidence(existingOverallSkill.evidence, evidence);
-          incrementSkillEvidenceCount(existingOverallSkill.evidenceCounts, evidence);
-        } else {
-          const skillEvidenceCounts = emptySkillEvidenceCounts();
-          incrementSkillEvidenceCount(skillEvidenceCounts, evidence);
-          overallSkills.set(key, { key, label, count: 1, evidence, evidenceCounts: skillEvidenceCounts });
+    for (const { date, skills } of runEvidence.values()) {
+      for (const bucket of [days.get(date)!, overall]) {
+        bucket.runCount += 1;
+        bucket.totalCount += skills.size;
+        bucket.evidenceCounts.used += skills.size;
+        for (const { key, label } of skills.values()) {
+          const current = bucket.skills.get(key);
+          if (current) {
+            current.count += 1;
+            current.evidenceCounts.used += 1;
+          } else {
+            bucket.skills.set(key, {
+              key,
+              label,
+              count: 1,
+              evidence: "used",
+              evidenceCounts: { ...emptySkillEvidenceCounts(), used: 1 },
+            });
+          }
         }
       }
     }
 
+    const ranked = (bucket: ReturnType<typeof newBucket>) =>
+      Array.from(bucket.skills.values()).sort((left, right) =>
+        right.count - left.count
+        || left.label.localeCompare(right.label)
+        || left.key.localeCompare(right.key)
+      );
     return {
       agentId: scope.agentId ?? "__all__",
       orgId: scope.orgId,
       windowDays,
       startDate,
       endDate,
-      totalCount,
-      totalRunsWithSkills,
-      evidenceCounts,
-      skills: Array.from(overallSkills.values()).sort((left, right) => (
-        right.count - left.count
-        || left.label.localeCompare(right.label)
-        || left.key.localeCompare(right.key)
-      )),
+      totalCount: overall.totalCount,
+      totalRunsWithSkills: overall.runCount,
+      evidenceCounts: overall.evidenceCounts,
+      skills: ranked(overall),
       days: dateKeys.map((date) => {
         const bucket = days.get(date)!;
-        return {
-          date,
-          totalCount: bucket.totalCount,
-          runCount: bucket.runCount,
-          evidenceCounts: bucket.evidenceCounts,
-          skills: Array.from(bucket.skills.values()).sort((left, right) => (
-            right.count - left.count
-            || left.label.localeCompare(right.label)
-            || left.key.localeCompare(right.key)
-          )),
-        };
+        return { date, ...bucket, skills: ranked(bucket) };
       }),
     };
   }
