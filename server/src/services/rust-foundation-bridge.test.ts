@@ -62,7 +62,7 @@ vi.mock("node:url", async (importOriginal) => {
 });
 
 type FixtureMode = "invalid" | "not-ready" | "ready" | "ignore-term" | "public-ready" | "public-local-account" | "delayed"
-  | "recovery-complete" | "recovery-failed"
+  | "recovery-complete" | "recovery-failed" | "old-oauth-expiry"
   | "old-private" | "old-public" | "old-browser-private" | "old-browser-public" | "old-automation-delete" | "old-trigger-update" | "old-trigger-delete" | "old-trigger-rotate" | "old-approval-public"
   | "stream-missing-terminal" | "stream-bad-checksum" | "stream-transport-error"
   | "stream-invalid-json" | "stream-invalid-frame" | "stream-invalid-utf8"
@@ -116,6 +116,16 @@ if (mode === "invalid") {
   process.stdout.write("not-json\\n");
 } else {
   server = http.createServer((req, res) => {
+    if (req.url?.endsWith("/mcp-oauth-expiry")) {
+      const chunks = [];
+      req.on("data", (chunk) => chunks.push(chunk));
+      req.on("end", () => {
+        fs.writeFileSync(${JSON.stringify(requestPath)}, JSON.stringify({ method: req.method, url: req.url, headers: req.headers, body: Buffer.concat(chunks).toString("utf8") }));
+        res.statusCode = 204;
+        res.end();
+      });
+      return;
+    }
     if (req.url === "/readyz") {
       res.statusCode = mode === "not-ready" ? 503 : 200;
       res.end(mode === "not-ready" ? "not ready" : "ready");
@@ -202,6 +212,7 @@ if (mode === "invalid") {
       ...(mode === "old-private" || mode === "old-public" ? {} : {
         privateMutationAuthorities: [
           "activity_create",
+          ...(mode === "old-oauth-expiry" ? [] : ["mcp_oauth_session_expiry"]),
           ...(mode === "old-automation-delete" ? [] : ["automation_delete"]),
           ...(mode === "old-trigger-update" ? [] : ["automation_trigger_update"]),
           ...(mode === "old-trigger-delete" ? [] : ["automation_trigger_delete"]),
@@ -722,7 +733,30 @@ describe("rust foundation bridge lifecycle", () => {
     await waitForProcessExit(await fixture.readPid());
   });
 
-  it("requests workspace service recovery at server boot and omits it after a Foundation crash", async () => {
+  it("rejects a Foundation without OAuth expiry authority on its ordinary launch path", async () => {
+    const fixture = await createFixture("old-oauth-expiry");
+    await expect(createBridge(fixture).start()).rejects.toMatchObject({
+      code: "startup_failed",
+      message: "Rust managed MCP OAuth session cleanup was not confirmed",
+    });
+    await waitForProcessExit(await fixture.readPid());
+  });
+
+  it("signs an organization-scoped OAuth expiry request with no credential payload", async () => {
+    const fixture = await createFixture("ready");
+    const bridge = createBridge(fixture);
+    const actor = { type: "board", userId: "local-board", source: "local_implicit" } as const;
+    await expect(bridge.expireMcpOAuthSessions!(actor, "org-1")).resolves.toBeUndefined();
+    const captured = await fixture.readRequest();
+    expect(captured.url).toBe("/internal/orgs/org-1/mcp-oauth-expiry");
+    expect(captured.body).toBe("");
+    expectEnvelopeSignedWith(captured, {
+      actor, organizationId: "org-1", method: "POST", path: captured.url,
+      action: "mcp_oauth.expire_sessions", body: Buffer.alloc(0),
+    }, "bridge-test-secret");
+  });
+
+  it("restores a crashed Foundation without API traffic or rerunning workspace recovery", async () => {
     const fixture = await createFixture("recovery-complete");
     const bridge = createBridge(fixture);
     await bridge.start(true);
@@ -731,6 +765,7 @@ describe("rust foundation bridge lifecycle", () => {
     const pid = await fixture.readPid();
     process.kill(pid, "SIGKILL");
     await waitForProcessExit(pid);
+    await vi.waitFor(async () => expect(await fixture.readPid()).not.toBe(pid), { timeout: 5_000 });
 
     const actor = { type: "agent", source: "agent_jwt", agentId: "fixture-agent", orgId: "fixture-org",
       runId: "fixture-run", adapterType: "codex_local", credentialExpiresAt: 2_000_000_000 } as const;
