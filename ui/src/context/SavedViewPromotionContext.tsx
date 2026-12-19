@@ -8,7 +8,7 @@ import {
 import { useMainWorkbench } from "@/context/MainWorkbenchContext";
 import { useOptionalOrganization } from "@/context/OrganizationContext";
 import { useSidePanel } from "@/context/SidePanelContext";
-import type { MainWorkbenchTarget } from "@/lib/main-workbench-state";
+import type { MainWorkbenchPromotion, MainWorkbenchTarget } from "@/lib/main-workbench-state";
 import {
   messengerSavedViewRoute,
   savedViewKeepInputFromSidePanelTarget,
@@ -50,15 +50,7 @@ export type SavedViewPromotionMoveState = {
   error: string | null;
   promotionId: string | null;
   retryable: boolean;
-  status:
-    | "idle"
-    | "pending"
-    | "reconciling"
-    | "server_failed"
-    | "commit_unknown"
-    | "claim_failed"
-    | "claiming"
-    | "detaching";
+  status: "idle" | MainWorkbenchPromotion["status"];
 };
 
 type SavedViewPromotionContextValue = {
@@ -105,23 +97,23 @@ function newId(prefix: string) {
 }
 
 function normalizedTarget(target: SidePanelTarget): MainWorkbenchTarget | null {
-  if (
-    !sidePanelTargetSupportsSavedView(target)
-    || (
-      target.kind !== "automation"
-      && target.kind !== "browser"
-      && target.kind !== "library_directory"
-      && target.kind !== "library_document"
-      && target.kind !== "library_entry"
-      && target.kind !== "library_file"
-      && target.kind !== "local_app"
-    )
-  ) return null;
+  if (!sidePanelTargetSupportsSavedView(target)) return null;
   const viewInstanceId = target.viewInstanceId
     ?? (target.kind === "browser" ? target.tabId : null);
   return viewInstanceId
-    ? { ...target, viewInstanceId } as MainWorkbenchTarget
+    ? { ...target, viewInstanceId }
     : null;
+}
+
+function matchesWorkbenchTarget(
+  target: LiveSurfaceTarget | null | undefined,
+  expected: MainWorkbenchTarget,
+): target is MainWorkbenchTarget {
+  return Boolean(
+    target
+    && target.kind === expected.kind
+    && target.viewInstanceId === expected.viewInstanceId,
+  );
 }
 
 function movingKey(
@@ -161,17 +153,14 @@ function cacheKeepResult(
     (current) => {
       const itemKey = `saved-view:${savedView.id}`;
       const groups = current?.groups ?? [];
-      if (!group) {
-        return {
-          groups: groups.map((candidate) => ({
-            ...candidate,
-            entries: candidate.entries.filter((entry) => (
-              entry.item.type !== "saved_view"
-              || entry.item.savedView.id !== savedView.id
-            )),
-          })),
-        };
-      }
+      const removePrevious = (candidate: MessengerCustomGroupsResponse["groups"][number]) => ({
+        ...candidate,
+        entries: candidate.entries.filter((entry) => (
+          entry.item.type !== "saved_view" || entry.item.savedView.id !== savedView.id
+        )),
+      });
+      if (!group) return { groups: groups.map(removePrevious) };
+
       const now = savedView.updatedAt ?? new Date();
       const optimisticEntry = {
         id: `optimistic:${itemKey}`,
@@ -189,57 +178,45 @@ function cacheKeepResult(
           savedView,
         },
       };
-      const existingGroup = groups.find((candidate) => candidate.id === group.id);
-      if (existingGroup) {
-        return {
-          groups: groups.map((candidate) => {
-            if (candidate.id !== group.id) return {
-              ...candidate,
-              entries: candidate.entries.filter((entry) => (
-                entry.item.type !== "saved_view"
-                || entry.item.savedView.id !== savedView.id
-              )),
-            };
-            const entries = candidate.entries.filter((entry) => (
-              entry.item.type !== "saved_view"
-              || entry.item.savedView.id !== savedView.id
-            ));
-            return {
-              ...candidate,
-              entries: [
-                ...entries,
-                { ...optimisticEntry, sortOrder: entries.length },
-              ],
-            };
-          }),
-        };
+      // Update only the copies. Both cached groups and their entry arrays can
+      // still be observed by subscribers until this cache write completes.
+      const updated = groups.map(removePrevious);
+      let found = false;
+      for (const candidate of updated) {
+        if (candidate.id !== group.id) continue;
+        found = true;
+        candidate.entries.push({ ...optimisticEntry, sortOrder: candidate.entries.length });
       }
-      return {
-        groups: [
-          ...groups.map((candidate) => ({
-            ...candidate,
-            entries: candidate.entries.filter((entry) => (
-              entry.item.type !== "saved_view"
-              || entry.item.savedView.id !== savedView.id
-            )),
-          })),
-          {
-            id: group.id,
-            orgId: savedView.orgId,
-            userId: savedView.userId,
-            name: group.name,
-            icon: null,
-            sortOrder: groups.length,
-            collapsed: false,
-            pinnedAt: null,
-            createdAt: now,
-            updatedAt: now,
-            entries: [optimisticEntry],
-          },
-        ],
-      };
+      if (!found) {
+        updated.push({
+          id: group.id,
+          orgId: savedView.orgId,
+          userId: savedView.userId,
+          name: group.name,
+          icon: null,
+          sortOrder: groups.length,
+          collapsed: false,
+          pinnedAt: null,
+          createdAt: now,
+          updatedAt: now,
+          entries: [optimisticEntry],
+        });
+      }
+      return { groups: updated };
     },
   );
+}
+
+const retryTransitions = {
+  server_failed: { type: "promotion/retry", status: "pending" },
+  commit_unknown: { type: "promotion/reconcile", status: "reconciling" },
+  claim_failed: { type: "promotion/claim-retry", status: "claiming" },
+} as const;
+
+function retryable(
+  promotion: MainWorkbenchPromotion | undefined,
+): promotion is Extract<MainWorkbenchPromotion, { status: keyof typeof retryTransitions }> {
+  return typeof promotion?.status === "string" && Object.hasOwn(retryTransitions, promotion.status);
 }
 
 function errorMessage(error: unknown) {
@@ -328,20 +305,22 @@ export function SavedViewPromotionProvider({
     result: MessengerSavedViewKeepResult,
   ): Promise<MessengerSavedViewKeepResult> => {
     const organizationId = attempt.request.organizationId.trim();
+    const claimFields = () => ({
+      organizationId,
+      promotionId: attempt.promotionId,
+      savedViewId: result.savedView.id,
+      expectedSourceRevision: attempt.sourceRevision,
+    });
+    const fail = (type: "promotion/claim-fail" | "promotion/detach-fail", error: string) => {
+      liveSurfaceRuntime.claimSurface(attempt.runtimeId, attempt.sideOwnerId);
+      workbench.dispatch({ type, ...claimFields(), error });
+      unlockAttempt(attempt);
+    };
     if (
       currentOrganizationIdRef.current !== undefined
       && currentOrganizationIdRef.current !== organizationId
     ) {
-      liveSurfaceRuntime.claimSurface(attempt.runtimeId, attempt.sideOwnerId);
-      workbench.dispatch({
-        type: "promotion/claim-fail",
-        organizationId,
-        promotionId: attempt.promotionId,
-        savedViewId: result.savedView.id,
-        expectedSourceRevision: attempt.sourceRevision,
-        error: "organization_changed",
-      });
-      unlockAttempt(attempt);
+      fail("promotion/claim-fail", "organization_changed");
       throw new Error(
         "Saved in Messenger. Return to the original organization to retry the move.",
       );
@@ -349,44 +328,26 @@ export function SavedViewPromotionProvider({
     const stopForSavedViewRemoval = () => {
       if (!savedViewRemovalStatesRef.current.has(
         savedViewRemovalKey(organizationId, result.savedView.id),
-      )) {
-        return false;
-      }
+      )) return;
+
       liveSurfaceRuntime.claimSurface(attempt.runtimeId, attempt.sideOwnerId);
       const promotion = workbench.getState().organizations[organizationId]
         ?.promotionsById[attempt.promotionId];
-      if (promotion?.status === "claiming") {
+      if (promotion?.status === "claiming" || promotion?.status === "detaching") {
         workbench.dispatch({
-          type: "promotion/claim-fail",
-          organizationId,
-          promotionId: attempt.promotionId,
-          savedViewId: result.savedView.id,
-          expectedSourceRevision: attempt.sourceRevision,
-          error: "saved_view_removal_pending",
-        });
-      } else if (promotion?.status === "detaching") {
-        workbench.dispatch({
-          type: "promotion/detach-fail",
-          organizationId,
-          promotionId: attempt.promotionId,
-          savedViewId: result.savedView.id,
-          expectedSourceRevision: attempt.sourceRevision,
+          type: promotion.status === "claiming" ? "promotion/claim-fail" : "promotion/detach-fail",
+          ...claimFields(),
           error: "saved_view_removal_pending",
         });
       }
       unlockAttempt(attempt);
-      return true;
-    };
-    if (stopForSavedViewRemoval()) {
       throw new Error("Saved View removal interrupted this move.");
-    }
+    };
+    stopForSavedViewRemoval();
     sidePanel.holdDisplayedContext(organizationId, attempt.request.contextKey);
     const claimedState = workbench.dispatch({
       type: "promotion/claim",
-      organizationId,
-      promotionId: attempt.promotionId,
-      savedViewId: result.savedView.id,
-      expectedSourceRevision: attempt.sourceRevision,
+      ...claimFields(),
     });
     if (
       claimedState.organizations[organizationId]
@@ -402,32 +363,19 @@ export function SavedViewPromotionProvider({
       attempt.mainOwnerId,
       claimTimeoutMs,
     );
-    if (stopForSavedViewRemoval()) {
-      throw new Error("Saved View removal interrupted this move.");
-    }
+    stopForSavedViewRemoval();
     const claimed = ownerReady
       && liveSurfaceRuntime.claimSurface(
         attempt.runtimeId,
         attempt.mainOwnerId,
       );
     if (!claimed) {
-      liveSurfaceRuntime.claimSurface(attempt.runtimeId, attempt.sideOwnerId);
-      workbench.dispatch({
-        type: "promotion/detach-fail",
-        organizationId,
-        promotionId: attempt.promotionId,
-        savedViewId: result.savedView.id,
-        expectedSourceRevision: attempt.sourceRevision,
-        error: "main_anchor_claim_failed",
-      });
-      unlockAttempt(attempt);
+      fail("promotion/detach-fail", "main_anchor_claim_failed");
       throw new Error(
         "Saved in Messenger, but Main is not ready. Retry the move.",
       );
     }
-    if (stopForSavedViewRemoval()) {
-      throw new Error("Saved View removal interrupted this move.");
-    }
+    stopForSavedViewRemoval();
 
     const detached = sidePanel.detachTargetForContext(
       attempt.request.contextKey,
@@ -435,16 +383,7 @@ export function SavedViewPromotionProvider({
       attempt.sourceRevision,
     );
     if (!detached.detached) {
-      liveSurfaceRuntime.claimSurface(attempt.runtimeId, attempt.sideOwnerId);
-      workbench.dispatch({
-        type: "promotion/detach-fail",
-        organizationId,
-        promotionId: attempt.promotionId,
-        savedViewId: result.savedView.id,
-        expectedSourceRevision: attempt.sourceRevision,
-        error: detached.reason,
-      });
-      unlockAttempt(attempt);
+      fail("promotion/detach-fail", detached.reason);
       throw new Error(
         "Saved in Messenger, but the Side Panel changed. Retry the move.",
       );
@@ -452,33 +391,20 @@ export function SavedViewPromotionProvider({
 
     workbench.dispatch({
       type: "promotion/detach-succeed",
-      organizationId,
-      promotionId: attempt.promotionId,
-      savedViewId: result.savedView.id,
-      expectedSourceRevision: attempt.sourceRevision,
+      ...claimFields(),
     });
     const latestRuntimeTarget = liveSurfaceRuntime.getRuntimeTarget(
       attempt.runtimeId,
     );
-    if (
-      latestRuntimeTarget
-      && latestRuntimeTarget.kind === attempt.target.kind
-      && latestRuntimeTarget.viewInstanceId === attempt.target.viewInstanceId
-    ) {
-      workbench.dispatch({
-        type: "runtime/update-target",
+    if (matchesWorkbenchTarget(latestRuntimeTarget, attempt.target)) {
+      const update = {
         organizationId,
         runtimeId: attempt.runtimeId,
         viewInstanceId: attempt.target.viewInstanceId,
-        target: latestRuntimeTarget as MainWorkbenchTarget,
-      });
-      workbench.dispatch({
-        type: "tab/update-target",
-        organizationId,
-        runtimeId: attempt.runtimeId,
-        viewInstanceId: attempt.target.viewInstanceId,
-        target: latestRuntimeTarget as MainWorkbenchTarget,
-      });
+        target: latestRuntimeTarget,
+      };
+      workbench.dispatch({ type: "runtime/update-target", ...update });
+      workbench.dispatch({ type: "tab/update-target", ...update });
     }
     attemptsRef.current.delete(attempt.key);
     unlockAttempt(attempt);
@@ -614,18 +540,11 @@ export function SavedViewPromotionProvider({
     if (sourceRevision === null) {
       throw new Error("This Side Panel view is no longer available.");
     }
-    const runtimeId = createLiveSurfaceRuntimeId(
-      organizationId,
-      requestedTarget as LiveSurfaceTarget,
-    );
+    const runtimeId = createLiveSurfaceRuntimeId(organizationId, requestedTarget);
     const liveTarget = normalizedTarget(
       liveSurfaceRuntime.getRuntimeTarget(runtimeId) ?? request.target,
     );
-    const target = liveTarget
-      && liveTarget.kind === requestedTarget.kind
-      && liveTarget.viewInstanceId === requestedTarget.viewInstanceId
-      ? liveTarget
-      : requestedTarget;
+    const target = matchesWorkbenchTarget(liveTarget, requestedTarget) ? liveTarget : requestedTarget;
     const input = savedViewKeepInputFromSidePanelTarget(target, {
       clientMutationId: request.input.clientMutationId,
       placement: request.input.placement,
@@ -714,14 +633,7 @@ export function SavedViewPromotionProvider({
     const organizationId = attempt.request.organizationId.trim();
     const promotion = workbench.getState().organizations[organizationId]
       ?.promotionsById[attempt.promotionId];
-    if (
-      !promotion
-      || (
-        promotion.status !== "server_failed"
-        && promotion.status !== "commit_unknown"
-        && promotion.status !== "claim_failed"
-      )
-    ) {
+    if (!retryable(promotion)) {
       return false;
     }
     const savedViewId = attempt.result?.savedView.id
@@ -786,10 +698,7 @@ export function SavedViewPromotionProvider({
     const promotion = workbench.getState().organizations[
       attempt.request.organizationId.trim()
     ]?.promotionsById[attempt.promotionId];
-    const terminal = promotion?.status === "server_failed"
-      || promotion?.status === "commit_unknown"
-      || promotion?.status === "claim_failed";
-    if (!terminal) return "preserve";
+    if (!retryable(promotion)) return "preserve";
     return discardAttempt(attempt) ? "remove" : "preserve";
   }), [
     discardAttempt,
@@ -813,14 +722,7 @@ export function SavedViewPromotionProvider({
     }
     const promotion = workbench.getState().organizations[organizationId]
       ?.promotionsById[attempt.promotionId];
-    if (
-      !promotion
-      || (
-        promotion.status !== "server_failed"
-        && promotion.status !== "commit_unknown"
-        && promotion.status !== "claim_failed"
-      )
-    ) {
+    if (!retryable(promotion)) {
       throw new Error("This move is not ready to retry.");
     }
     const currentRevision = sidePanel.getTargetRevisionForContext(
@@ -848,11 +750,7 @@ export function SavedViewPromotionProvider({
       throw new Error("This Side Panel view could not enter retry.");
     }
 
-    const retryType = promotion.status === "server_failed"
-      ? "promotion/retry"
-      : promotion.status === "commit_unknown"
-        ? "promotion/reconcile"
-        : "promotion/claim-retry";
+    const { type: retryType, status: expectedStatus } = retryTransitions[promotion.status];
     const nextState = workbench.dispatch({
       type: retryType,
       organizationId,
@@ -860,11 +758,6 @@ export function SavedViewPromotionProvider({
       expectedSourceRevision: attempt.sourceRevision,
       nextSourceRevision,
     });
-    const expectedStatus = retryType === "promotion/reconcile"
-      ? "reconciling"
-      : retryType === "promotion/claim-retry"
-        ? "claiming"
-        : "pending";
     if (
       nextState.organizations[organizationId]
         ?.promotionsById[attempt.promotionId]?.status !== expectedStatus
@@ -938,9 +831,7 @@ export function SavedViewPromotionProvider({
       clientMutationId: promotion.clientMutationId,
       error: "error" in promotion ? promotion.error : null,
       promotionId: promotion.id,
-      retryable: promotion.status === "server_failed"
-        || promotion.status === "commit_unknown"
-        || promotion.status === "claim_failed",
+      retryable: retryable(promotion),
       status: promotion.status,
     };
   }, [workbench.state]);
