@@ -35,6 +35,17 @@ type BindingRow = typeof agentCustomIntegrationBindings.$inferSelect;
 type ToolRow = typeof customIntegrationTools.$inferSelect;
 type ManagedMcpBindingWriter = Pick<Db, "insert" | "select">;
 
+export function lockManagedConnection(
+  tx: Parameters<Parameters<Db["transaction"]>[0]>[0],
+  orgId: string,
+  connectionId: string,
+) {
+  return tx.select().from(mcpConnections)
+    .where(and(eq(mcpConnections.orgId, orgId), eq(mcpConnections.id, connectionId)))
+    .for("update")
+    .then((rows) => rows[0] ?? null);
+}
+
 function isEligibleAutomaticMcpAgent(
   agent: Pick<typeof agents.$inferSelect, "status" | "metadata">,
 ): boolean {
@@ -608,13 +619,7 @@ export function managedMcpBindingService(db: Db) {
     const input = upsertMcpAgentBindingSchema.parse(rawInput);
     await assertAgentInOrg(orgId, agentId);
     const created = await db.transaction(async (tx) => {
-      const connection = await tx.select().from(mcpConnections)
-        .where(and(
-          eq(mcpConnections.orgId, orgId),
-          eq(mcpConnections.id, connectionId),
-        ))
-        .for("update")
-        .then((rows) => rows[0] ?? null);
+      const connection = await lockManagedConnection(tx, orgId, connectionId);
       if (!connection) throw notFound("MCP connection not found");
       if (connection.scope === "agent" && connection.ownerAgentId !== agentId) {
         throw notFound("MCP connection not found");
@@ -776,13 +781,7 @@ export function managedMcpBindingService(db: Db) {
   ): Promise<McpAgentConnectionSummary | null> {
     await assertAgentInOrg(orgId, agentId);
     const revoked = await db.transaction(async (tx) => {
-      const connection = await tx.select().from(mcpConnections)
-        .where(and(
-          eq(mcpConnections.orgId, orgId),
-          eq(mcpConnections.id, connectionId),
-        ))
-        .for("update")
-        .then((rows) => rows[0] ?? null);
+      const connection = await lockManagedConnection(tx, orgId, connectionId);
       if (!connection) throw notFound("MCP connection not found");
       if (connection.transport === "legacy_manual") {
         throw unprocessable("Legacy manual MCP connections cannot be bound to agents");

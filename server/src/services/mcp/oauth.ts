@@ -48,7 +48,7 @@ import {
 import { HttpError, notFound, unprocessable } from "../../errors.js";
 import { getSecretProvider } from "../../secrets/provider-registry.js";
 import { lockManagedMcpOAuthAuthorizer } from "./authorizer-lock.js";
-import { ensureDefaultManagedMcpBindingsForConnection, publicConnection } from "./managed-bindings.js";
+import { ensureDefaultManagedMcpBindingsForConnection, lockManagedConnection, publicConnection } from "./managed-bindings.js";
 import {
   accessToken,
   defaultDiscoverProviderScope,
@@ -339,6 +339,13 @@ export function managedMcpOAuthService(
     };
   }
 
+  function lockOAuthGrant(tx: McpDbTransaction, orgId: string, connectionId: string) {
+    return tx.select().from(mcpOAuthGrants)
+      .where(and(eq(mcpOAuthGrants.orgId, orgId), eq(mcpOAuthGrants.connectionId, connectionId)))
+      .for("update")
+      .then((rows) => rows[0] ?? null);
+  }
+
   async function findConnection(orgId: string, connectionId: string): Promise<McpConnectionRow> {
     const row = await db.select().from(mcpConnections)
       .where(and(eq(mcpConnections.orgId, orgId), eq(mcpConnections.id, connectionId)))
@@ -419,20 +426,8 @@ export function managedMcpOAuthService(
     executor?: McpDbTransaction,
   ): Promise<McpOAuthGrantRow> {
     const validate = async (tx: McpDbTransaction) => {
-      const connection = await tx.select().from(mcpConnections)
-        .where(and(
-          eq(mcpConnections.orgId, orgId),
-          eq(mcpConnections.id, connectionId),
-        ))
-        .for("update")
-        .then((rows) => rows[0] ?? null);
-      const grant = await tx.select().from(mcpOAuthGrants)
-        .where(and(
-          eq(mcpOAuthGrants.orgId, orgId),
-          eq(mcpOAuthGrants.connectionId, connectionId),
-        ))
-        .for("update")
-        .then((rows) => rows[0] ?? null);
+      const connection = await lockManagedConnection(tx, orgId, connectionId);
+      const grant = await lockOAuthGrant(tx, orgId, connectionId);
       if (
         !connection
         || !grant
@@ -637,13 +632,7 @@ export function managedMcpOAuthService(
           select clock_timestamp()::text as value
         `) as Array<{ value: string }>;
         const transactionNow = new Date(transactionClock[0]!.value);
-        const connection = await tx.select().from(mcpConnections)
-          .where(and(
-            eq(mcpConnections.orgId, key.orgId),
-            eq(mcpConnections.id, key.connectionId),
-          ))
-          .for("update")
-          .then((rows) => rows[0] ?? null);
+        const connection = await lockManagedConnection(tx, key.orgId, key.connectionId);
         if (!connection) return 0;
         const expired = await tx.select().from(mcpOAuthSessions)
           .where(and(
@@ -781,10 +770,7 @@ export function managedMcpOAuthService(
     const now = new Date();
     const expiresAt = new Date(now.getTime() + MCP_OAUTH_SESSION_TTL_MS);
     await db.transaction(async (tx) => {
-      const locked = await tx.select().from(mcpConnections)
-        .where(and(eq(mcpConnections.orgId, orgId), eq(mcpConnections.id, connectionId)))
-        .for("update")
-        .then((rows) => rows[0] ?? null);
+      const locked = await lockManagedConnection(tx, orgId, connectionId);
       if (!locked) throw notFound("MCP connection not found");
       assertCurated(locked);
       if (isSupabaseAccountUpgradeCandidate(locked)) {
@@ -811,13 +797,7 @@ export function managedMcpOAuthService(
       ) {
         throw unprocessable("Managed MCP access changed; start authorization again");
       }
-      const priorGrant = await tx.select().from(mcpOAuthGrants)
-        .where(and(
-          eq(mcpOAuthGrants.orgId, orgId),
-          eq(mcpOAuthGrants.connectionId, connectionId),
-        ))
-        .for("update")
-        .then((rows) => rows[0] ?? null);
+      const priorGrant = await lockOAuthGrant(tx, orgId, connectionId);
       const isCredentialReplacement = priorGrant?.status === "active"
         && Boolean(priorGrant.credentialSecretId)
         && locked.status === "active"
@@ -905,13 +885,7 @@ export function managedMcpOAuthService(
     }
     const consumed = await db.transaction(async (tx) => {
       const now = new Date();
-      const connection = await tx.select().from(mcpConnections)
-        .where(and(
-          eq(mcpConnections.orgId, session.orgId),
-          eq(mcpConnections.id, session.connectionId),
-        ))
-        .for("update")
-        .then((rows) => rows[0] ?? null);
+      const connection = await lockManagedConnection(tx, session.orgId, session.connectionId);
       if (!connection) return null;
       assertCurated(connection);
       if (
@@ -1001,13 +975,7 @@ export function managedMcpOAuthService(
       reason: string;
     }): Promise<void> {
       await db.transaction(async (tx) => {
-        const locked = await tx.select().from(mcpConnections)
-          .where(and(
-            eq(mcpConnections.orgId, callbackContext.session.orgId),
-            eq(mcpConnections.id, callbackContext.connection.id),
-          ))
-          .for("update")
-          .then((rows) => rows[0] ?? null);
+        const locked = await lockManagedConnection(tx, callbackContext.session.orgId, callbackContext.connection.id);
         const isCredentialReplacement =
           callbackContext.session.statusMetadata.reauthorization === true
           && locked?.status === "active"
@@ -1196,13 +1164,7 @@ export function managedMcpOAuthService(
             tx,
             consumed.session.authorizingUserId,
           );
-          const connection = await tx.select().from(mcpConnections)
-            .where(and(
-              eq(mcpConnections.orgId, consumed.session.orgId),
-              eq(mcpConnections.id, consumed.connection.id),
-            ))
-            .for("update")
-            .then((rows) => rows[0] ?? null);
+          const connection = await lockManagedConnection(tx, consumed.session.orgId, consumed.connection.id);
           if (
             !connection
             || (
@@ -1290,13 +1252,7 @@ export function managedMcpOAuthService(
             secret: grantSecret,
             actorUserId: consumed.session.authorizingUserId,
           });
-          const existingGrant = await tx.select().from(mcpOAuthGrants)
-            .where(and(
-              eq(mcpOAuthGrants.orgId, consumed.session.orgId),
-              eq(mcpOAuthGrants.connectionId, connection.id),
-            ))
-            .for("update")
-            .then((rows) => rows[0] ?? null);
+          const existingGrant = await lockOAuthGrant(tx, consumed.session.orgId, connection.id);
           const grantValues = {
             authorizingUserId: consumed.session.authorizingUserId,
             providerSubject: scope.providerSubject ?? selected?.id ?? null,
@@ -1330,13 +1286,7 @@ export function managedMcpOAuthService(
           }
           const status = "active" as const;
           if (legacyUpgradeConnection) {
-            const legacyGrant = await tx.select().from(mcpOAuthGrants)
-              .where(and(
-                eq(mcpOAuthGrants.orgId, connection.orgId),
-                eq(mcpOAuthGrants.connectionId, legacyUpgradeConnection.id),
-              ))
-              .for("update")
-              .then((rows) => rows[0] ?? null);
+            const legacyGrant = await lockOAuthGrant(tx, connection.orgId, legacyUpgradeConnection.id);
             await tx.update(mcpConnections).set({
               canonicalState: "superseded",
               supersededByConnectionId: connection.id,
@@ -1502,20 +1452,11 @@ export function managedMcpOAuthService(
     }
     const now = new Date();
     const result = await db.transaction(async (tx) => {
-      const connection = await tx.select().from(mcpConnections)
-        .where(and(eq(mcpConnections.orgId, orgId), eq(mcpConnections.id, connectionId)))
-        .for("update")
-        .then((rows) => rows[0] ?? null);
+      const connection = await lockManagedConnection(tx, orgId, connectionId);
       if (!connection || connection.provider !== "supabase" || connection.status !== "selecting_scope") {
         throw unprocessable("Managed MCP connection does not have pending scope selection");
       }
-      const grant = await tx.select().from(mcpOAuthGrants)
-        .where(and(
-          eq(mcpOAuthGrants.orgId, orgId),
-          eq(mcpOAuthGrants.connectionId, connectionId),
-        ))
-        .for("update")
-        .then((rows) => rows[0] ?? null);
+      const grant = await lockOAuthGrant(tx, orgId, connectionId);
       if (!grant || grant.status !== "active" || !grant.credentialSecretId) {
         throw unprocessable("Managed MCP OAuth authorization must be reconnected");
       }
@@ -1633,20 +1574,8 @@ export function managedMcpOAuthService(
 
     const outcome = await db.transaction(async (tx) => {
       const now = new Date();
-      const connection = await tx.select().from(mcpConnections)
-        .where(and(
-          eq(mcpConnections.orgId, orgId),
-          eq(mcpConnections.id, connectionId),
-        ))
-        .for("update")
-        .then((rows) => rows[0] ?? null);
-      const grant = await tx.select().from(mcpOAuthGrants)
-        .where(and(
-          eq(mcpOAuthGrants.orgId, orgId),
-          eq(mcpOAuthGrants.connectionId, connectionId),
-        ))
-        .for("update")
-        .then((rows) => rows[0] ?? null);
+      const connection = await lockManagedConnection(tx, orgId, connectionId);
+      const grant = await lockOAuthGrant(tx, orgId, connectionId);
       if (!connection) throw notFound("MCP connection not found");
       assertCurated(connection);
       const pendingSessions = await tx.select().from(mcpOAuthSessions)
@@ -1818,20 +1747,8 @@ export function managedMcpOAuthService(
           select clock_timestamp()::text as value
         `) as Array<{ value: string }>;
         const now = new Date(databaseClock[0]!.value);
-        const connection = await tx.select().from(mcpConnections)
-          .where(and(
-            eq(mcpConnections.orgId, orgId),
-            eq(mcpConnections.id, connectionId),
-          ))
-          .for("update")
-          .then((rows) => rows[0] ?? null);
-        const grant = await tx.select().from(mcpOAuthGrants)
-          .where(and(
-            eq(mcpOAuthGrants.orgId, orgId),
-            eq(mcpOAuthGrants.connectionId, connectionId),
-          ))
-          .for("update")
-          .then((rows) => rows[0] ?? null);
+        const connection = await lockManagedConnection(tx, orgId, connectionId);
+        const grant = await lockOAuthGrant(tx, orgId, connectionId);
         if (
           !connection
           || !grant
@@ -1976,20 +1893,8 @@ export function managedMcpOAuthService(
       : null;
 
     const outcome = await db.transaction(async (tx) => {
-      const connection = await tx.select().from(mcpConnections)
-        .where(and(
-          eq(mcpConnections.orgId, orgId),
-          eq(mcpConnections.id, connectionId),
-        ))
-        .for("update")
-        .then((rows) => rows[0] ?? null);
-      const grant = await tx.select().from(mcpOAuthGrants)
-        .where(and(
-          eq(mcpOAuthGrants.orgId, orgId),
-          eq(mcpOAuthGrants.connectionId, connectionId),
-        ))
-        .for("update")
-        .then((rows) => rows[0] ?? null);
+      const connection = await lockManagedConnection(tx, orgId, connectionId);
+      const grant = await lockOAuthGrant(tx, orgId, connectionId);
       if (
         !connection
         || !grant
