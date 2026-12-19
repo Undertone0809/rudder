@@ -69,7 +69,7 @@ import {
   parsePiModelProvider,
 } from "./opencode-anonymous-config.js";
 import { isPiUnknownSessionError, parsePiJsonl, parsePiJsonlLine } from "./parse.js";
-import { prepareManagedPiHome } from "./skills.js";
+import { prepareManagedPiHome, resolvePiRoot, resolvePiSessionsDir, resolvePiSkillsDir } from "./skills.js";
 
 const __moduleDir = path.dirname(fileURLToPath(import.meta.url));
 const MAX_PI_LOG_TEXT_CHARS = 4_000;
@@ -229,18 +229,6 @@ function sanitizePiStdout(stdout: string): string {
     .join("\n");
   if (Buffer.byteLength(sanitized, "utf8") <= MAX_PI_RESULT_STDOUT_BYTES) return sanitized;
   return `${sanitized.slice(0, MAX_PI_RESULT_STDOUT_BYTES)}\n[rudder] Pi stdout sanitized and truncated for persistence.`;
-}
-
-function resolvePiRoot(homeDir: string): string {
-  return path.join(homeDir, ".pi");
-}
-
-function resolvePiSessionsDir(homeDir: string): string {
-  return path.join(resolvePiRoot(homeDir), "paperclips");
-}
-
-function resolvePiSkillsDir(homeDir: string): string {
-  return path.join(resolvePiRoot(homeDir), "agent", "skills");
 }
 
 function resolvePiExtensionsDir(homeDir: string): string {

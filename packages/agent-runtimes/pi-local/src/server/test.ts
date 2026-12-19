@@ -5,13 +5,13 @@ import type {
 } from "@rudderhq/agent-runtime-utils";
 import {
   asString,
+  classifyLocalHelloProbe,
   configuredRuntimeArgs,
   ensurePathInEnv,
   resolveLocalOperatorHome,
   runChildProcess,
   runtimeEnvStrings,
   startRuntimeProbe,
-  summarizeProbeDetail,
 } from "@rudderhq/agent-runtime-utils/server-utils";
 import path from "node:path";
 import { PI_PROTECTED_ENV_KEYS } from "./config.js";
@@ -152,13 +152,7 @@ export async function testEnvironment(
       hint: "Use provider/model, for example `kimi-coding/kimi-for-coding`.",
     });
   } else if (canRunProbe) {
-    if (discoveredModels === null) {
-      checks.push({
-        code: "pi_model_configured",
-        level: "info",
-        message: `Configured model: ${configuredModel}`,
-      });
-    } else if (discoveredModels.some((m) => m.id === configuredModel)) {
+    if (discoveredModels === null || discoveredModels.some((m) => m.id === configuredModel)) {
       checks.push({
         code: "pi_model_configured",
         level: "info",
@@ -207,49 +201,26 @@ export async function testEnvironment(
       );
 
       const parsed = parsePiJsonl(probe.stdout);
-      const detail = summarizeProbeDetail(probe.stdout, probe.stderr, parsed.errors[0] ?? null, "...");
-      const authEvidence = `${parsed.errors.join("\n")}\n${probe.stdout}\n${probe.stderr}`.trim();
-
-      if (probe.timedOut) {
-        checks.push({
-          code: "pi_hello_probe_timed_out",
-          level: "warn",
-          message: "Pi hello probe timed out.",
-          hint: "Retry the probe. If this persists, run Pi manually in this working directory.",
-        });
-      } else if ((probe.exitCode ?? 1) === 0 && parsed.errors.length === 0) {
-        const summary = (parsed.finalMessage || parsed.messages.join(" ")).trim();
-        const hasHello = /\bhello\b/i.test(summary);
-        checks.push({
-          code: hasHello ? "pi_hello_probe_passed" : "pi_hello_probe_unexpected_output",
-          level: hasHello ? "info" : "warn",
-          message: hasHello
-            ? "Pi hello probe succeeded."
-            : "Pi probe ran but did not return `hello` as expected.",
-          ...(summary ? { detail: summary.replace(/\s+/g, " ").trim().slice(0, 240) } : {}),
-          ...(hasHello
-            ? {}
-            : {
-                hint: "Run `pi --mode json` manually and prompt `Respond with hello` to inspect output.",
-              }),
-        });
-      } else if (PI_AUTH_REQUIRED_RE.test(authEvidence)) {
-        checks.push({
-          code: "pi_hello_probe_auth_required",
-          level: "warn",
-          message: "Pi is installed, but provider authentication is not ready.",
-          ...(detail ? { detail } : {}),
-          hint: buildProviderAuthHint(provider),
-        });
-      } else {
-        checks.push({
-          code: "pi_hello_probe_failed",
-          level: "error",
-          message: "Pi hello probe failed.",
-          ...(detail ? { detail } : {}),
-          hint: "Run `pi --mode json` manually in this working directory to debug.",
-        });
-      }
+      checks.push(classifyLocalHelloProbe(probe, {
+        provider: "pi",
+        displayName: "Pi",
+        summary: parsed.finalMessage || parsed.messages.join(" "),
+        parsedError: parsed.errors[0] ?? null,
+        authEvidence: parsed.errors.join("\n"),
+        validResult: parsed.errors.length === 0,
+        ellipsis: "...",
+        timeoutHint: "Retry the probe. If this persists, run Pi manually in this working directory.",
+        unexpectedHint: "Run `pi --mode json` manually and prompt `Respond with hello` to inspect output.",
+        failureHint: "Run `pi --mode json` manually in this working directory to debug.",
+        providerErrors: [
+          {
+            pattern: PI_AUTH_REQUIRED_RE,
+            code: "auth_required",
+            message: "Pi is installed, but provider authentication is not ready.",
+            hint: buildProviderAuthHint(provider),
+          },
+        ],
+      }));
     } catch (err) {
       checks.push({
         code: "pi_hello_probe_failed",

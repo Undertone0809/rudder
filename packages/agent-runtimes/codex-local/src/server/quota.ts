@@ -1,4 +1,5 @@
 import type { ProviderQuotaResult, QuotaWindow } from "@rudderhq/agent-runtime-utils";
+import { fetchWithTimeout, formatProviderError } from "@rudderhq/agent-runtime-utils";
 import { resolveSpawnTarget } from "@rudderhq/agent-runtime-utils/server-utils";
 import { spawn } from "node:child_process";
 import fs from "node:fs/promises";
@@ -203,21 +204,6 @@ export function secondsToWindowLabel(
   if (hours <= 24) return "24h";
   if (hours <= 168) return "7d";
   return `${Math.round(hours / 24)}d`;
-}
-
-/** fetch with an abort-based timeout so a hanging provider api doesn't block the response indefinitely */
-export async function fetchWithTimeout(
-  url: string,
-  init: RequestInit,
-  ms = 8000,
-): Promise<Response> {
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), ms);
-  try {
-    return await fetch(url, { ...init, signal: controller.signal });
-  } finally {
-    clearTimeout(timer);
-  }
 }
 
 function normalizeCodexUsedPercent(rawPct: number | null | undefined): number | null {
@@ -521,11 +507,6 @@ export async function fetchCodexRpcQuota(): Promise<CodexRpcQuotaSnapshot> {
   }
 }
 
-function formatProviderError(source: string, error: unknown): string {
-  const message = error instanceof Error ? error.message : String(error);
-  return `${source}: ${message}`;
-}
-
 export async function getQuotaWindows(): Promise<ProviderQuotaResult> {
   const errors: string[] = [];
 
@@ -557,3 +538,5 @@ export async function getQuotaWindows(): Promise<ProviderQuotaResult> {
     windows: [],
   };
 }
+
+export { fetchWithTimeout };
