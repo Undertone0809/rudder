@@ -1,7 +1,7 @@
-import { randomUUID } from "node:crypto";
-import { createRustActorEnvelope, type RustFoundationActor } from "./rust-actor-envelope.js";
+import type { RustFoundationActor } from "./rust-actor-envelope.js";
 import { RustFoundationBridgeError } from "./rust-foundation-bridge-error.js";
 import type { RustFoundationResponse } from "./rust-foundation-bridge.js";
+import { bufferedFoundationRequest } from "./rust-organization-request.js";
 
 export type IssueCheckoutInput = {
   issueId: string;
@@ -32,35 +32,10 @@ export async function requestIssueCheckout(
     expectedStatuses: input.expectedStatuses,
     actorRunId: actor.type === "agent" ? actor.runId ?? null : null,
   }));
-  const requestId = randomUUID();
-  const envelope = createRustActorEnvelope({
-    actor,
-    organizationId: orgId,
-    method: "POST",
-    path: requestPath,
-    action: "issue.checkout",
-    body,
-    secret: context.actorEnvelopeKey,
-    requestId,
-  });
-  try {
-    const response = await fetch(`${baseUrl}${requestPath}`, {
-      method: "POST",
-      headers: {
-        "content-type": "application/json",
-        "x-rudder-actor-envelope": JSON.stringify(envelope),
-        "x-rudder-request-id": requestId,
-      },
-      body: body as unknown as BodyInit,
-      // Checkout commits issue state, activity, and the mutation outbox in one
-      // transaction. Do not abort after admission; a retry could duplicate activity.
-    });
-    return {
-      status: response.status,
-      contentType: response.headers.get("content-type") ?? "application/json",
-      body: Buffer.from(await response.arrayBuffer()),
-    } satisfies RustFoundationResponse;
-  } catch (error) {
-    throw new RustFoundationBridgeError("request_failed", "Rust Issue checkout request failed", { cause: error });
-  }
+  // Checkout commits issue state, activity, and the mutation outbox in one
+  // transaction. Do not abort after admission; a retry could duplicate activity.
+  return bufferedFoundationRequest(baseUrl, context.actorEnvelopeKey, {
+    actor, organizationId: orgId, method: "POST", path: requestPath,
+    action: "issue.checkout", body,
+  }, null, "Rust Issue checkout request failed");
 }

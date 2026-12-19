@@ -1,10 +1,7 @@
-import type { Db } from "@rudderhq/db";
-import { sql } from "drizzle-orm";
-import type { Response } from "express";
-import { badRequest, HttpError } from "../errors.js";
+import { badRequest } from "../errors.js";
 import type { ActivityFilters } from "./activity.js";
-import type { RustFoundationActor, RustFoundationBridge } from "./rust-foundation-bridge.js";
-import { signedOrganizationRequest } from "./rust-organization-request.js";
+import { organizationDateContext } from "./organization-catalog-read-bridge.js";
+import { organizationRead, signedOrganizationRequest } from "./rust-organization-request.js";
 
 type ActivityCursor = { createdAt: string; id: string };
 export type ActivityReadInput = Omit<ActivityFilters, "orgId"> & {
@@ -36,15 +33,7 @@ export const requestActivityRead = signedOrganizationRequest<ActivityReadInput>(
   action: "activity.read",
 });
 
-export async function sendActivityRead(db: Db, res: Response, bridge: RustFoundationBridge | undefined,
-  actor: RustFoundationActor, orgId: string, input: ActivityReadInput): Promise<void> {
-  if (!bridge?.activityRead) throw new HttpError(503, "Rust Activity reads are unavailable");
-  let response;
-  try {
-    // Connection metadata only. All activity rows and public JSON stay native.
-    const [context] = await db.execute(sql<{ timezone: string }>`SELECT current_setting('TimeZone') AS timezone`);
-    if (typeof context?.timezone !== "string") throw new Error("Missing database date context");
-    response = await bridge.activityRead(actor, orgId, { ...input, legacyDateTimezone: context.timezone });
-  } catch { throw new HttpError(503, "Rust Activity reads are unavailable"); }
-  res.status(response.status).type(response.contentType).send(response.body);
-}
+export const sendActivityRead = organizationRead<ActivityReadInput>(
+  (bridge) => bridge.activityRead,
+  "Rust Activity reads are unavailable",
+).withLeadingDb(organizationDateContext);
