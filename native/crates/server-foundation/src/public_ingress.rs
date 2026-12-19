@@ -139,6 +139,24 @@ fn trim_ecmascript_whitespace(value: &str) -> &str {
     })
 }
 
+fn issue_identifier(value: &str) -> Option<(&str, &str)> {
+    let (prefix, number) = value.split_once('-')?;
+    let mut chars = prefix.bytes();
+    if !chars.next()?.is_ascii_alphabetic()
+        || !chars.all(|byte| byte.is_ascii_alphanumeric())
+        || number.is_empty()
+        || !number.bytes().all(|byte| byte.is_ascii_digit())
+    {
+        return None;
+    }
+    Some((prefix, number))
+}
+
+fn has_short_reference_prefix(raw: &str) -> bool {
+    let bytes = raw.as_bytes();
+    bytes.len() >= 4 && bytes[..3].iter().all(u8::is_ascii_alphabetic) && bytes[3] == b'_'
+}
+
 fn identity_run_id(identity: &NativeIngressIdentity) -> Option<String> {
     match identity {
         NativeIngressIdentity::AgentJwt(identity) => Some(identity.run_id.clone()),
@@ -160,6 +178,10 @@ fn json_response(
     } else {
         HttpResponse::build(status).json(body)
     }
+}
+
+fn get_or_head() -> actix_web::Route {
+    web::route().guard(guard::Any(guard::Get()).or(guard::Head()))
 }
 
 fn api_error_response(status: u16, message: &str) -> HttpResponse {
@@ -196,6 +218,7 @@ mod organization_resources;
 mod project_reads;
 mod project_writes;
 mod read_request;
+pub(crate) use read_request::{BodyReadError, collect_body};
 mod request_reads;
 mod run_reads;
 mod runtime_bindings;
@@ -482,36 +505,12 @@ impl PublicIngressRuntime {
                         );
                     }
                     if better_auth_email_auth_enabled {
-                        routes
-                            .route(
-                                "/api/auth/sign-up/email",
-                                web::post().to(email_auth::sign_up),
-                            )
-                            .route(
-                                "/api/auth/sign-in/email",
-                                web::post().to(email_auth::sign_in),
-                            )
-                            .route("/api/auth/sign-out", web::post().to(email_auth::sign_out));
+                        email_auth::configure(routes);
                     }
                 })
                 .route("/healthz", web::get().to(ingress_health))
                 .route("/readyz", web::get().to(ingress_readiness))
-                .route(
-                    "/api/auth/local-exchange",
-                    web::route().to(crate::local_account_ingress::local_exchange),
-                )
-                .route(
-                    "/api/auth/local-offline",
-                    web::route().to(crate::local_account_ingress::local_offline),
-                )
-                .route(
-                    "/api/auth/local-claim",
-                    web::route().to(crate::local_account_ingress::local_claim),
-                )
-                .route(
-                    "/api/auth/local-signout-all",
-                    web::route().to(crate::local_account_ingress::local_signout_all),
-                )
+                .configure(crate::local_account_ingress::configure)
                 .route(
                     "/api/orgs/{org_id}/members/directory",
                     web::get().to(member_directory),
@@ -526,85 +525,49 @@ impl PublicIngressRuntime {
                 )
                 .service(
                     web::resource("/api/orgs/{org_id}/goals")
-                        .route(web::get().to(goal_collection))
-                        .route(web::post().to(goal_writes::create)),
+                        .route(goal_collection(GoalReadView::List))
+                        .route(web::post().to(goal_writes::dispatch_alias)),
                 )
                 .route(
                     "/api/orgs/{org_id}/goals/workspace",
-                    web::get().to(goal_workspace_collection),
+                    goal_collection(GoalReadView::WorkspaceCards),
                 )
                 .route(
                     "/api/orgs/{org_id}/goals/assigned",
-                    web::get().to(goal_assigned_collection),
+                    goal_collection(GoalReadView::Assigned),
                 )
                 .route(
                     "/api/orgs/{org_id}/projects",
-                    web::route()
-                        .guard(guard::Any(guard::Get()).or(guard::Head()))
-                        .to(project_reads::collection),
+                    get_or_head().to(project_reads::collection),
                 )
                 .route(
                     "/api/projects/{project_ref}",
-                    web::route()
-                        .guard(guard::Any(guard::Get()).or(guard::Head()))
-                        .to(project_reads::detail),
+                    get_or_head().to(project_reads::detail),
                 )
-                .route(
-                    "/api/orgs/{org_id}/approvals",
-                    web::route()
-                        .guard(guard::Any(guard::Get()).or(guard::Head()))
-                        .to(approval_reads::dispatch_alias),
-                )
-                .route(
-                    "/api/approvals/{approval_id}",
-                    web::route()
-                        .guard(guard::Any(guard::Get()).or(guard::Head()))
-                        .to(approval_reads::dispatch_alias),
-                )
-                .route(
-                    "/api/approvals/{approval_id}/issues",
-                    web::route()
-                        .guard(guard::Any(guard::Get()).or(guard::Head()))
-                        .to(approval_reads::dispatch_alias),
-                )
-                .route(
-                    "/api/issues/{issue_id}/approvals",
-                    web::route()
-                        .guard(guard::Any(guard::Get()).or(guard::Head()))
-                        .to(approval_reads::dispatch_alias),
-                )
-                .route(
-                    "/api/orgs/{org_id}/labels",
-                    web::route()
-                        .guard(guard::Any(guard::Get()).or(guard::Head()))
-                        .to(approval_reads::dispatch_alias),
-                )
+                .configure(|routes| {
+                    for path in [
+                        "/api/orgs/{org_id}/approvals",
+                        "/api/approvals/{approval_id}",
+                        "/api/approvals/{approval_id}/issues",
+                        "/api/issues/{issue_id}/approvals",
+                        "/api/orgs/{org_id}/labels",
+                    ] {
+                        routes.route(path, get_or_head().to(approval_reads::dispatch_alias));
+                    }
+                })
                 .route(
                     "/llms/agent-configuration.txt",
-                    web::route()
-                        .guard(guard::Any(guard::Get()).or(guard::Head()))
-                        .to(llm_configuration_index),
+                    get_or_head().to(llm_configuration_index),
                 )
-                .route(
-                    "/llms/agent-icons.txt",
-                    web::route()
-                        .guard(guard::Any(guard::Get()).or(guard::Head()))
-                        .to(llm_agent_icons),
-                )
+                .route("/llms/agent-icons.txt", get_or_head().to(llm_agent_icons))
                 .route(
                     "/llms/agent-configuration/{adapter_file:[^/]+\\.txt}",
-                    web::route()
-                        .guard(guard::Any(guard::Get()).or(guard::Head()))
-                        .to(llm_adapter_configuration),
+                    get_or_head().to(llm_adapter_configuration),
                 );
             let app = if config.identity_auth.is_some() {
                 app.service(
                     web::resource("/api/orgs/{org_id}/agents")
-                        .route(
-                            web::route()
-                                .guard(guard::Any(guard::Get()).or(guard::Head()))
-                                .to(agent_core::roster),
-                        )
+                        .route(get_or_head().to(agent_core::roster))
                         .route(web::post().to(agent_core::dispatch_alias)),
                 )
                 .route(
@@ -1053,8 +1016,8 @@ async fn proxy_request(
     if let Some((reference, view)) = goal_singular_reads::classify(&request) {
         return goal_singular_reads::dispatch(state, request, payload, reference, view).await;
     }
-    if let Some((org_id, view, assigned)) = public_goal_collection_route(&request) {
-        return goal_collection_proxy_alias(state, request, payload, org_id, view, assigned).await;
+    if let Some((org_id, view)) = public_goal_collection_route(&request) {
+        return goal_collection_proxy_alias(state, request, payload, org_id, view).await;
     }
     if is_goal_collection_namespace(&request)
         && matches!(*request.method(), Method::GET | Method::HEAD)
@@ -1613,34 +1576,6 @@ fn goal_query_value(request: &HttpRequest, key: &str) -> Option<String> {
     (!value.is_empty()).then_some(value)
 }
 
-fn goal_query_number(value: &str) -> Option<f64> {
-    if let Some(hex) = value
-        .strip_prefix("0x")
-        .or_else(|| value.strip_prefix("0X"))
-    {
-        return u64::from_str_radix(hex, 16)
-            .ok()
-            .map(|number| number as f64);
-    }
-    if let Some(binary) = value
-        .strip_prefix("0b")
-        .or_else(|| value.strip_prefix("0B"))
-    {
-        return u64::from_str_radix(binary, 2)
-            .ok()
-            .map(|number| number as f64);
-    }
-    if let Some(octal) = value
-        .strip_prefix("0o")
-        .or_else(|| value.strip_prefix("0O"))
-    {
-        return u64::from_str_radix(octal, 8)
-            .ok()
-            .map(|number| number as f64);
-    }
-    value.parse::<f64>().ok()
-}
-
 #[allow(clippy::result_large_err)]
 fn goal_assigned_input(
     request: &HttpRequest,
@@ -1680,7 +1615,7 @@ fn goal_assigned_input(
     }
     let limit = match goal_query_value(request, "limit") {
         None => 20,
-        Some(value) => match goal_query_number(&value) {
+        Some(value) => match parse_query_number(&value) {
             Some(value)
                 if value.is_finite() && value.fract() == 0.0 && (1.0..=100.0).contains(&value) =>
             {
@@ -1705,55 +1640,10 @@ fn goal_assigned_input(
     })
 }
 
-async fn goal_collection(
-    state: web::Data<IngressState>,
-    request: HttpRequest,
-    body: web::Bytes,
-    org_id: web::Path<String>,
-) -> HttpResponse {
-    goal_collection_read(
-        state,
-        request,
-        body,
-        org_id.into_inner(),
-        GoalReadView::List,
-        false,
-    )
-    .await
-}
-
-async fn goal_workspace_collection(
-    state: web::Data<IngressState>,
-    request: HttpRequest,
-    body: web::Bytes,
-    org_id: web::Path<String>,
-) -> HttpResponse {
-    goal_collection_read(
-        state,
-        request,
-        body,
-        org_id.into_inner(),
-        GoalReadView::WorkspaceCards,
-        false,
-    )
-    .await
-}
-
-async fn goal_assigned_collection(
-    state: web::Data<IngressState>,
-    request: HttpRequest,
-    body: web::Bytes,
-    org_id: web::Path<String>,
-) -> HttpResponse {
-    goal_collection_read(
-        state,
-        request,
-        body,
-        org_id.into_inner(),
-        GoalReadView::Assigned,
-        true,
-    )
-    .await
+fn goal_collection(view: GoalReadView) -> actix_web::Route {
+    web::get().to(move |state, request, body, org: web::Path<String>| {
+        goal_collection_read(state, request, body, org.into_inner(), view)
+    })
 }
 
 async fn goal_collection_read(
@@ -1762,42 +1652,22 @@ async fn goal_collection_read(
     body: web::Bytes,
     org_id: String,
     view: GoalReadView,
-    assigned: bool,
 ) -> HttpResponse {
-    if let Some(response) = malformed_public_json_response(&request, &body) {
-        return response;
-    }
-    if let Some(response) = private_host_rejection(&state, &request) {
+    if let Some(response) = read_request::body_or_host_rejection(&state, &request, &body) {
         return response;
     }
     let _permit = try_response!(state.foundation.admit().await);
-    let identity = if state.config.identity_auth.is_some() {
-        match resolve_public_http_identity(&state, &request).await {
-            Ok(identity) => identity,
-            Err((status, code)) => return state.foundation.json_error(status, code),
-        }
-    } else {
-        return state.foundation.json_error(
-            StatusCode::SERVICE_UNAVAILABLE,
-            "native_identity_unavailable",
-        );
-    };
-    if let Some(response) = agent_run_context_mismatch_response(&request, &identity) {
-        return response;
-    }
-    if assigned && matches!(identity, NativeIngressIdentity::None) {
+    let identity = try_response!(state.checked_identity(&request).await);
+    if view == GoalReadView::Assigned && matches!(identity, NativeIngressIdentity::None) {
         return state
             .foundation
             .json_error(StatusCode::UNAUTHORIZED, "unauthorized");
     }
-    let input = match (&view, identity_agent_id(&identity), assigned) {
-        (GoalReadView::Assigned, Some(agent_id), true) => {
-            match goal_assigned_input(&request, agent_id.to_owned()) {
-                Ok(input) => input,
-                Err(response) => return response,
-            }
+    let input = match (view, identity_agent_id(&identity)) {
+        (GoalReadView::Assigned, Some(agent_id)) => {
+            try_response!(goal_assigned_input(&request, agent_id.to_owned()))
         }
-        (GoalReadView::Assigned, _, true) => {
+        (GoalReadView::Assigned, _) => {
             return HttpResponse::Forbidden()
                 .json(serde_json::json!({"error":"Agent authentication required for Goal runtime context"}));
         }
@@ -1815,7 +1685,7 @@ async fn goal_collection_read(
     dispatch_goal_collection_read(&state, &org_id, &input, identity).await
 }
 
-fn public_goal_collection_route(request: &HttpRequest) -> Option<(String, GoalReadView, bool)> {
+fn public_goal_collection_route(request: &HttpRequest) -> Option<(String, GoalReadView)> {
     if !matches!(*request.method(), Method::GET | Method::HEAD) {
         return None;
     }
@@ -1834,12 +1704,12 @@ fn public_goal_collection_route(request: &HttpRequest) -> Option<(String, GoalRe
         return None;
     }
     match segments.as_slice() {
-        ["", _, _, org_id, _] => Some(((*org_id).to_owned(), GoalReadView::List, false)),
+        ["", _, _, org_id, _] => Some(((*org_id).to_owned(), GoalReadView::List)),
         ["", _, _, org_id, _, suffix] if suffix.eq_ignore_ascii_case("workspace") => {
-            Some(((*org_id).to_owned(), GoalReadView::WorkspaceCards, false))
+            Some(((*org_id).to_owned(), GoalReadView::WorkspaceCards))
         }
         ["", _, _, org_id, _, suffix] if suffix.eq_ignore_ascii_case("assigned") => {
-            Some(((*org_id).to_owned(), GoalReadView::Assigned, true))
+            Some(((*org_id).to_owned(), GoalReadView::Assigned))
         }
         _ => None,
     }
@@ -1851,7 +1721,6 @@ async fn goal_collection_proxy_alias(
     payload: web::Payload,
     org_id: String,
     view: GoalReadView,
-    assigned: bool,
 ) -> HttpResponse {
     let body =
         match actix_web::body::to_bytes(actix_web::body::BodyStream::new(payload.into_inner()))
@@ -1864,7 +1733,7 @@ async fn goal_collection_proxy_alias(
                     .json_error(StatusCode::INTERNAL_SERVER_ERROR, "request_body_invalid");
             }
         };
-    goal_collection_read(state, request, body, org_id, view, assigned).await
+    goal_collection_read(state, request, body, org_id, view).await
 }
 
 fn is_goal_collection_namespace(request: &HttpRequest) -> bool {
@@ -1989,10 +1858,7 @@ async fn member_directory(
     org_id: web::Path<String>,
     query: web::Query<MemberDirectoryQuery>,
 ) -> HttpResponse {
-    if let Some(response) = malformed_public_json_response(&request, &body) {
-        return response;
-    }
-    if let Some(response) = private_host_rejection(&state, &request) {
+    if let Some(response) = read_request::body_or_host_rejection(&state, &request, &body) {
         return response;
     }
     if !body.is_empty() {
@@ -2011,92 +1877,44 @@ async fn member_directory(
     let _permit = try_response!(state.foundation.admit().await);
     if state.config.identity_auth.is_some() {
         let identity = try_response!(state.checked_identity(&request).await);
-        return match identity {
-            NativeIngressIdentity::Session(identity) => {
-                state
-                    .foundation
-                    .organization_member_directory_with_native_session(
-                        org_id.as_str(),
-                        query.into_inner(),
-                        &identity,
-                        state
-                            .config
-                            .session_auth
-                            .as_ref()
-                            .map_or(NativeSessionAuthKind::BetterAuth, |config| config.kind),
-                    )
-                    .await
-            }
-            NativeIngressIdentity::BoardKey {
-                user_id,
-                key_id,
-                token_hash,
-            } => {
-                let actor = match ActorIdentity::new("user", &user_id) {
-                    Ok(actor) => actor,
-                    Err(_) => {
-                        return state
-                            .foundation
-                            .json_error(StatusCode::UNAUTHORIZED, "unauthorized");
-                    }
+        let key;
+        let auth = match &identity {
+            NativeIngressIdentity::Session(identity) => MemberDirectoryNativeAuth::Session {
+                identity,
+                kind: state
+                    .config
+                    .session_auth
+                    .as_ref()
+                    .map_or(NativeSessionAuthKind::BetterAuth, |config| config.kind),
+            },
+            NativeIngressIdentity::BoardKey { token_hash, .. }
+            | NativeIngressIdentity::AgentKey { token_hash, .. } => {
+                let Some(pair) = agent_core::actor_and_session(&identity) else {
+                    return state
+                        .foundation
+                        .json_error(StatusCode::UNAUTHORIZED, "unauthorized");
                 };
-                let session_id = format!("board-key:{key_id}");
-                state
-                    .foundation
-                    .organization_member_directory_with_native_auth(
-                        org_id.as_str(),
-                        query.into_inner(),
-                        Some((&actor, &session_id, &token_hash)),
-                    )
-                    .await
-            }
-            NativeIngressIdentity::AgentKey {
-                agent_id,
-                key_id,
-                token_hash,
-                ..
-            } => {
-                let actor = match ActorIdentity::new("agent", &agent_id) {
-                    Ok(actor) => actor,
-                    Err(_) => {
-                        return state
-                            .foundation
-                            .json_error(StatusCode::UNAUTHORIZED, "unauthorized");
-                    }
-                };
-                let session_id = format!("agent-key:{key_id}");
-                state
-                    .foundation
-                    .organization_member_directory_with_native_auth(
-                        org_id.as_str(),
-                        query.into_inner(),
-                        Some((&actor, &session_id, &token_hash)),
-                    )
-                    .await
+                key = pair;
+                MemberDirectoryNativeAuth::Bearer {
+                    actor: &key.0,
+                    session_id: &key.1,
+                    token_hash,
+                }
             }
             NativeIngressIdentity::AgentJwt(identity) => {
-                state
-                    .foundation
-                    .organization_member_directory_with_native_agent_jwt(
-                        org_id.as_str(),
-                        query.into_inner(),
-                        &identity,
-                    )
-                    .await
+                MemberDirectoryNativeAuth::AgentJwt { identity }
             }
-            NativeIngressIdentity::LocalImplicit => {
-                state
+            NativeIngressIdentity::LocalImplicit => MemberDirectoryNativeAuth::LocalImplicit,
+            NativeIngressIdentity::None => {
+                return state
                     .foundation
-                    .organization_member_directory_with_native_implicit_board(
-                        org_id.as_str(),
-                        query.into_inner(),
-                    )
-                    .await
+                    .json_error(StatusCode::UNAUTHORIZED, "unauthorized");
             }
-            NativeIngressIdentity::None => state
-                .foundation
-                .json_error(StatusCode::UNAUTHORIZED, "unauthorized"),
         };
+        return state
+            .foundation
+            .member_directory_response(&org_id, query.into_inner(), Some(auth))
+            .await;
     }
     if let Some(token) =
         bearer_token(&request).filter(|token| native_bearer_auth::is_native_bearer(token))
@@ -2114,10 +1932,14 @@ async fn member_directory(
             } => {
                 state
                     .foundation
-                    .organization_member_directory_with_native_auth(
-                        org_id.as_str(),
+                    .member_directory_response(
+                        &org_id,
                         query.into_inner(),
-                        Some((&actor, &session_id, &token_hash)),
+                        Some(MemberDirectoryNativeAuth::Bearer {
+                            actor: &actor,
+                            session_id: &session_id,
+                            token_hash: &token_hash,
+                        }),
                     )
                     .await
             }
@@ -2170,11 +1992,13 @@ async fn member_directory(
         };
         return state
             .foundation
-            .organization_member_directory_with_native_session(
-                org_id.as_str(),
+            .member_directory_response(
+                &org_id,
                 query.into_inner(),
-                &identity,
-                session_auth.kind,
+                Some(MemberDirectoryNativeAuth::Session {
+                    identity: &identity,
+                    kind: session_auth.kind,
+                }),
             )
             .await;
     }
@@ -2289,7 +2113,7 @@ async fn member_directory(
     }
     state
         .foundation
-        .organization_member_directory_authorized(org_id.as_str(), query.into_inner())
+        .member_directory_response(&org_id, query.into_inner(), None)
         .await
 }
 

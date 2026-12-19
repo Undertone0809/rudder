@@ -1,25 +1,19 @@
 //! Signed internal transport for Issue checkout mutations.
 
 use crate::{ActorEnvelopeVerificationError, AppState, DatabaseState};
-use actix_web::{HttpRequest, HttpResponse, http::StatusCode, web};
+use actix_web::{HttpRequest, HttpResponse, http::StatusCode};
 use rudder_d1_persistence::issue_checkout::{IssueCheckoutError, IssueCheckoutRequest, execute};
 use serde_json::json;
 
 pub const ISSUE_CHECKOUT_ACTION: &str = "issue.checkout";
 
-pub(super) async fn issue_checkout(
-    state: web::Data<AppState>,
-    request: HttpRequest,
-    body: web::Bytes,
-    org_id: web::Path<String>,
-) -> HttpResponse {
-    state
-        .issue_checkout(&request, org_id.as_str(), body.as_ref())
-        .await
-}
-
 impl AppState {
-    async fn issue_checkout(&self, request: &HttpRequest, org: &str, body: &[u8]) -> HttpResponse {
+    pub(super) async fn issue_checkout(
+        &self,
+        request: &HttpRequest,
+        org: &str,
+        body: &[u8],
+    ) -> HttpResponse {
         let actor =
             match self.verify_actor_envelope(request, org, ISSUE_CHECKOUT_ACTION, None, body) {
                 Ok(actor) if matches!(actor.actor().kind.as_str(), "agent" | "user") => actor,

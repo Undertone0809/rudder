@@ -4,7 +4,7 @@ use crate::{
     AppState,
     signed_read::{SignedRead, internal_error, json_body},
 };
-use actix_web::{HttpRequest, HttpResponse, web};
+use actix_web::{HttpRequest, HttpResponse};
 use rudder_d1_persistence::{
     StoreError,
     approval_reads::{ApprovalReadError, ApprovalReadInput, ApprovalReadOperation, read_approvals},
@@ -19,19 +19,8 @@ const READ: SignedRead<ApprovalReadInput> = SignedRead {
     validate: ApprovalReadInput::validate,
 };
 
-pub(super) async fn approval_reads(
-    state: web::Data<AppState>,
-    request: HttpRequest,
-    body: web::Bytes,
-    org_id: web::Path<String>,
-) -> HttpResponse {
-    state
-        .approval_read(&request, org_id.as_str(), body.as_ref())
-        .await
-}
-
 impl AppState {
-    async fn approval_read(
+    pub(super) async fn approval_read(
         &self,
         request: &HttpRequest,
         org_id: &str,

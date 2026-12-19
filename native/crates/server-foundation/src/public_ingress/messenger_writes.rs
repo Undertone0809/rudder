@@ -4,7 +4,6 @@
 use super::api_error_response as error;
 use super::*;
 use crate::native_session_auth::NativeIngressIdentity;
-use futures_util::StreamExt;
 use serde_json::json;
 #[cfg(test)]
 mod http_tests;
@@ -83,26 +82,8 @@ pub(super) async fn handle(
     let Some(mut route) = endpoint(request.uri().path(), request.method()) else {
         return error(404, "Not found");
     };
-    let mut body = Vec::new();
-    while let Some(chunk) = payload.next().await {
-        let Ok(chunk) = chunk else {
-            return error(400, "Invalid request body");
-        };
-        if body.len() + chunk.len()
-            > state
-                .foundation
-                .config
-                .max_request_bytes
-                .min(10 * 1024 * 1024)
-        {
-            return error(413, "Request body is too large");
-        }
-        body.extend_from_slice(&chunk);
-    }
-    if let Some(response) = malformed_public_json_response(&request, &body) {
-        return response;
-    }
-    if let Some(response) = private_host_rejection(&state, &request) {
+    let body = try_response!(super::read_request::load_body(&state, &mut payload).await);
+    if let Some(response) = super::read_request::body_or_host_rejection(&state, &request, &body) {
         return response;
     }
     let json_body = request

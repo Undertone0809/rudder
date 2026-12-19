@@ -3,7 +3,6 @@
 
 use super::*;
 use actix_web::{HttpRequest, HttpResponse, http::Method, web};
-use futures_util::StreamExt;
 use rudder_d1_persistence::project_reads::{
     ProjectReferenceResolution, is_project_uuid_like, project_organization_id_in_snapshot,
     read_projects_in_snapshot, resolve_project_reference_in_snapshot,
@@ -62,17 +61,14 @@ pub(super) async fn dispatch_alias(
     let Some(endpoint) = endpoint_for_path(request.uri().path()) else {
         return HttpResponse::BadRequest().json(json!({"error":"Invalid Project reference"}));
     };
-    let mut body = Vec::new();
-    while let Some(chunk) = payload.next().await {
-        let Ok(chunk) = chunk else {
-            return HttpResponse::BadRequest().json(json!({"error":"Invalid request body"}));
-        };
-        if body.len().saturating_add(chunk.len()) > state.foundation.config.max_request_bytes {
-            return HttpResponse::PayloadTooLarge()
-                .json(json!({"error":"Request body is too large"}));
-        }
-        body.extend_from_slice(&chunk);
-    }
+    let body = try_response!(
+        super::read_request::load_api_body(
+            &mut payload,
+            state.foundation.config.max_request_bytes,
+            "Request body is too large"
+        )
+        .await
+    );
     execute(state, request, web::Bytes::from(body), endpoint).await
 }
 
@@ -106,10 +102,7 @@ async fn execute(
     body: web::Bytes,
     endpoint: Endpoint,
 ) -> HttpResponse {
-    if let Some(response) = malformed_public_json_response(&request, &body) {
-        return response;
-    }
-    if let Some(response) = private_host_rejection(&state, &request) {
+    if let Some(response) = super::read_request::body_or_host_rejection(&state, &request, &body) {
         return response;
     }
     if !matches!(*request.method(), Method::GET | Method::HEAD) {

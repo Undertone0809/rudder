@@ -95,9 +95,7 @@ mod native_session_auth;
 mod native_session_revocation;
 use member_directory_auth::{MemberDirectoryNativeAccess, MemberDirectoryNativeAuth};
 use native_agent_jwt::NativeAgentJwtIdentity;
-use native_session_auth::NativeSessionIdentity;
 pub use native_session_revocation::NativeSessionRevocationRegistry;
-use public_ingress_config::NativeSessionAuthKind;
 mod goal_run_worker;
 pub mod native_chat_worker;
 
@@ -559,7 +557,7 @@ fn parse_member_directory_query(
     let limit = match query.limit.as_deref().map(str::trim) {
         None | Some("") => DEFAULT_MEMBER_DIRECTORY_LIMIT,
         Some(value) => {
-            let parsed = parse_member_directory_number(value)
+            let parsed = parse_query_number(value)
                 .filter(|parsed| parsed.is_finite() && parsed.fract() == 0.0)
                 .filter(|parsed| (1.0..=MAX_MEMBER_DIRECTORY_LIMIT as f64).contains(parsed))
                 .ok_or(MemberDirectoryQueryError::Limit)?;
@@ -588,28 +586,26 @@ fn parse_member_directory_query(
     })
 }
 
-fn parse_member_directory_number(value: &str) -> Option<f64> {
-    let (radix, digits) = if let Some(value) = value
-        .strip_prefix("0x")
-        .or_else(|| value.strip_prefix("0X"))
-    {
-        (16, value)
-    } else if let Some(value) = value
-        .strip_prefix("0b")
-        .or_else(|| value.strip_prefix("0B"))
-    {
-        (2, value)
-    } else if let Some(value) = value
-        .strip_prefix("0o")
-        .or_else(|| value.strip_prefix("0O"))
-    {
-        (8, value)
-    } else {
-        return value.parse::<f64>().ok();
+fn radix_digits(value: &str) -> Option<(&str, u32)> {
+    let rest = value.strip_prefix('0')?;
+    let radix = match rest.as_bytes().first()?.to_ascii_lowercase() {
+        b'x' => 16,
+        b'b' => 2,
+        b'o' => 8,
+        _ => return None,
     };
-    u64::from_str_radix(digits, radix)
-        .ok()
-        .map(|value| value as f64)
+    Some((&rest[1..], radix))
+}
+
+// These limits accept only radix-prefixed values representable by u64.
+// Run and Automation queries accumulate their digits directly into f64.
+fn parse_query_number(value: &str) -> Option<f64> {
+    match radix_digits(value) {
+        Some((digits, radix)) => u64::from_str_radix(digits, radix)
+            .ok()
+            .map(|value| value as f64),
+        None => value.parse().ok(),
+    }
 }
 
 fn decode_member_cursor(value: &str) -> Result<MemberCursor, MemberDirectoryQueryError> {
@@ -708,63 +704,49 @@ impl ServerConfig {
                 .parse()
                 .map_err(|_| ConfigError::invalid("RUDDER_NATIVE_LISTEN", "socket address"))?;
         }
-        config.max_request_bytes = bounded_usize(
+        config.max_request_bytes = bounded_integer(
             "RUDDER_NATIVE_MAX_REQUEST_BYTES",
-            optional_env("RUDDER_NATIVE_MAX_REQUEST_BYTES")?,
             DEFAULT_REQUEST_BYTES,
             1,
             MAX_REQUEST_BYTES,
         )?;
-        config.max_response_bytes = bounded_usize(
+        config.max_response_bytes = bounded_integer(
             "RUDDER_NATIVE_MAX_RESPONSE_BYTES",
-            optional_env("RUDDER_NATIVE_MAX_RESPONSE_BYTES")?,
             DEFAULT_RESPONSE_BYTES,
             1,
             MAX_RESPONSE_BYTES,
         )?;
-        config.max_websocket_message_bytes = bounded_usize(
+        config.max_websocket_message_bytes = bounded_integer(
             "RUDDER_NATIVE_MAX_WEBSOCKET_MESSAGE_BYTES",
-            optional_env("RUDDER_NATIVE_MAX_WEBSOCKET_MESSAGE_BYTES")?,
             DEFAULT_WEBSOCKET_MESSAGE_BYTES,
             1,
             MAX_WEBSOCKET_MESSAGE_BYTES,
         )?;
-        config.max_queue_depth = bounded_usize(
+        config.max_queue_depth = bounded_integer(
             "RUDDER_NATIVE_MAX_QUEUE_DEPTH",
-            optional_env("RUDDER_NATIVE_MAX_QUEUE_DEPTH")?,
             DEFAULT_QUEUE_DEPTH,
             1,
             MAX_QUEUE_DEPTH,
         )?;
-        config.max_database_connections = bounded_u32(
+        config.max_database_connections = bounded_integer(
             "RUDDER_NATIVE_MAX_DATABASE_CONNECTIONS",
-            optional_env("RUDDER_NATIVE_MAX_DATABASE_CONNECTIONS")?,
             DEFAULT_DATABASE_CONNECTIONS,
             1,
             MAX_DATABASE_CONNECTIONS,
         )?;
-        config.workers = bounded_usize(
-            "RUDDER_NATIVE_WORKERS",
-            optional_env("RUDDER_NATIVE_WORKERS")?,
-            DEFAULT_WORKERS,
-            1,
-            MAX_WORKERS,
-        )?;
+        config.workers = bounded_integer("RUDDER_NATIVE_WORKERS", DEFAULT_WORKERS, 1, MAX_WORKERS)?;
         config.database_acquire_timeout = duration_millis(
             "RUDDER_NATIVE_DATABASE_ACQUIRE_TIMEOUT_MS",
-            optional_env("RUDDER_NATIVE_DATABASE_ACQUIRE_TIMEOUT_MS")?,
             DEFAULT_DATABASE_ACQUIRE_TIMEOUT,
             MAX_DATABASE_ACQUIRE_TIMEOUT,
         )?;
         config.readiness_timeout = duration_millis(
             "RUDDER_NATIVE_READINESS_TIMEOUT_MS",
-            optional_env("RUDDER_NATIVE_READINESS_TIMEOUT_MS")?,
             DEFAULT_READINESS_TIMEOUT,
             MAX_READINESS_TIMEOUT,
         )?;
         config.shutdown_grace = duration_millis(
             "RUDDER_NATIVE_SHUTDOWN_GRACE_MS",
-            optional_env("RUDDER_NATIVE_SHUTDOWN_GRACE_MS")?,
             DEFAULT_SHUTDOWN_GRACE,
             MAX_SHUTDOWN_GRACE,
         )?;
@@ -853,40 +835,17 @@ fn optional_env(name: &str) -> Result<Option<String>, ConfigError> {
     })
 }
 
-fn bounded_usize(
+fn bounded_integer<T: std::str::FromStr + PartialOrd>(
     name: &str,
-    value: Option<String>,
-    default: usize,
-    minimum: usize,
-    maximum: usize,
-) -> Result<usize, ConfigError> {
-    let Some(value) = value else {
+    default: T,
+    minimum: T,
+    maximum: T,
+) -> Result<T, ConfigError> {
+    let Some(value) = optional_env(name)? else {
         return Ok(default);
     };
     let parsed = value
-        .parse::<usize>()
-        .map_err(|_| ConfigError::invalid(name, "positive integer"))?;
-    if !(minimum..=maximum).contains(&parsed) {
-        return Err(ConfigError::invalid(
-            name,
-            "value is outside the bounded range",
-        ));
-    }
-    Ok(parsed)
-}
-
-fn bounded_u32(
-    name: &str,
-    value: Option<String>,
-    default: u32,
-    minimum: u32,
-    maximum: u32,
-) -> Result<u32, ConfigError> {
-    let Some(value) = value else {
-        return Ok(default);
-    };
-    let parsed = value
-        .parse::<u32>()
+        .parse::<T>()
         .map_err(|_| ConfigError::invalid(name, "positive integer"))?;
     if !(minimum..=maximum).contains(&parsed) {
         return Err(ConfigError::invalid(
@@ -899,11 +858,10 @@ fn bounded_u32(
 
 fn duration_millis(
     name: &str,
-    value: Option<String>,
     default: Duration,
     maximum: Duration,
 ) -> Result<Duration, ConfigError> {
-    let Some(value) = value else {
+    let Some(value) = optional_env(name)? else {
         return Ok(default);
     };
     let millis = value
@@ -1569,79 +1527,10 @@ impl AppState {
             self.verify_member_directory_actor(request, org_id, body)
                 .map_err(|error| self.envelope_error(error))
         );
-        self.organization_member_directory_authorized(org_id, query)
-            .await
+        self.member_directory_response(org_id, query, None).await
     }
 
-    async fn organization_member_directory_authorized(
-        &self,
-        org_id: &str,
-        query: MemberDirectoryQuery,
-    ) -> HttpResponse {
-        self.organization_member_directory_with_native_auth(org_id, query, None)
-            .await
-    }
-
-    async fn organization_member_directory_with_native_auth(
-        &self,
-        org_id: &str,
-        query: MemberDirectoryQuery,
-        native_identity: Option<(&ActorIdentity, &str, &str)>,
-    ) -> HttpResponse {
-        let native_auth = native_identity.map(|(actor, session_id, token_hash)| {
-            MemberDirectoryNativeAuth::Bearer {
-                actor,
-                session_id,
-                token_hash,
-            }
-        });
-        self.organization_member_directory_with_native_identity(org_id, query, native_auth)
-            .await
-    }
-
-    async fn organization_member_directory_with_native_agent_jwt(
-        &self,
-        org_id: &str,
-        query: MemberDirectoryQuery,
-        identity: &NativeAgentJwtIdentity,
-    ) -> HttpResponse {
-        self.organization_member_directory_with_native_identity(
-            org_id,
-            query,
-            Some(MemberDirectoryNativeAuth::AgentJwt { identity }),
-        )
-        .await
-    }
-
-    async fn organization_member_directory_with_native_implicit_board(
-        &self,
-        org_id: &str,
-        query: MemberDirectoryQuery,
-    ) -> HttpResponse {
-        self.organization_member_directory_with_native_identity(
-            org_id,
-            query,
-            Some(MemberDirectoryNativeAuth::LocalImplicit),
-        )
-        .await
-    }
-
-    async fn organization_member_directory_with_native_session(
-        &self,
-        org_id: &str,
-        query: MemberDirectoryQuery,
-        identity: &NativeSessionIdentity,
-        kind: NativeSessionAuthKind,
-    ) -> HttpResponse {
-        self.organization_member_directory_with_native_identity(
-            org_id,
-            query,
-            Some(MemberDirectoryNativeAuth::Session { identity, kind }),
-        )
-        .await
-    }
-
-    async fn organization_member_directory_with_native_identity(
+    async fn member_directory_response(
         &self,
         org_id: &str,
         query: MemberDirectoryQuery,
@@ -2800,15 +2689,19 @@ async fn organization_resource_mutate(
         .await
 }
 
-async fn project_create(
-    state: web::Data<AppState>,
-    request: HttpRequest,
-    body: web::Bytes,
-    org_id: web::Path<String>,
-) -> HttpResponse {
-    state
-        .project_create(&request, org_id.as_str(), body.as_ref())
-        .await
+// Actix extraction order is part of the private transport. The handler still
+// owns signature verification over the original request and exact body bytes.
+fn organization_post(
+    handler: impl AsyncFn(&AppState, &HttpRequest, &str, &[u8]) -> HttpResponse + Copy + 'static,
+) -> actix_web::Route {
+    web::post().to(
+        move |state: web::Data<AppState>,
+              request: HttpRequest,
+              body: web::Bytes,
+              org: web::Path<String>| async move {
+            handler(&state, &request, &org, &body).await
+        },
+    )
 }
 
 async fn workspace_backups(
@@ -2902,15 +2795,15 @@ impl ServerRuntime {
                 )
                 .route(
                     "/internal/orgs/{org_id}/calendar",
-                    web::post().to(calendar::calendar),
+                    organization_post(AppState::calendar),
                 )
                 .route(
                     "/internal/orgs/{org_id}/secrets",
-                    web::post().to(secrets::secrets),
+                    organization_post(AppState::secrets),
                 )
                 .route(
                     "/internal/orgs/{org_id}/messenger-state",
-                    web::post().to(messenger_state::messenger_state),
+                    organization_post(AppState::messenger_state),
                 )
                 .route(
                     "/internal/orgs/{org_id}/runtime-bindings",
@@ -2922,23 +2815,23 @@ impl ServerRuntime {
                 )
                 .route(
                     "/internal/orgs/{org_id}/run-reads",
-                    web::post().to(run_reads::run_reads),
+                    organization_post(AppState::run_read),
                 )
                 .route(
                     "/internal/orgs/{org_id}/live-run-reads",
-                    web::post().to(live_run_reads::live_run_reads),
+                    organization_post(AppState::live_run_read),
                 )
                 .route(
                     "/internal/orgs/{org_id}/cost-reads",
-                    web::post().to(cost_reads::cost_reads),
+                    organization_post(AppState::cost_read),
                 )
                 .route(
                     "/internal/orgs/{org_id}/request-reads",
-                    web::post().to(request_reads::request_reads),
+                    organization_post(AppState::request_read),
                 )
                 .route(
                     "/internal/orgs/{org_id}/activity-reads",
-                    web::post().to(activity_reads::activity_reads),
+                    organization_post(AppState::activity_read),
                 )
                 .route(
                     browser_liveness::PRIVATE_PATH,
@@ -3021,27 +2914,27 @@ impl ServerRuntime {
                 )
                 .route(
                     "/internal/orgs/{org_id}/approval-reads",
-                    web::post().to(approval_reads::approval_reads),
+                    organization_post(AppState::approval_read),
                 )
                 .route(
                     "/internal/orgs/{org_id}/overview-reads",
-                    web::post().to(overview_reads::overview_reads),
+                    organization_post(AppState::overview_read),
                 )
                 .route(
                     "/internal/orgs/{org_id}/run-workspace-reads",
-                    web::post().to(run_workspace_reads::run_workspace_reads),
+                    organization_post(AppState::run_workspace_read),
                 )
                 .route(
                     "/internal/orgs/{org_id}/issue-metadata-reads",
-                    web::post().to(issue_metadata_reads::issue_metadata_reads),
+                    organization_post(AppState::issue_metadata_read),
                 )
                 .route(
                     "/internal/orgs/{org_id}/issue-checkout",
-                    web::post().to(issue_checkout::issue_checkout),
+                    organization_post(AppState::issue_checkout),
                 )
                 .route(
                     "/internal/orgs/{org_id}/organization-catalog-reads",
-                    web::post().to(organization_catalog_reads::organization_catalog_reads),
+                    organization_post(AppState::organization_catalog_read),
                 )
                 .route(
                     "/internal/orgs/{org_id}/automation-reads",
@@ -3053,11 +2946,11 @@ impl ServerRuntime {
                 )
                 .route(
                     "/internal/orgs/{org_id}/goal-reads",
-                    web::post().to(goal_reads::goal_reads),
+                    organization_post(AppState::goal_read),
                 )
                 .route(
                     "/internal/orgs/{org_id}/project-reads",
-                    web::post().to(project_reads::project_reads),
+                    organization_post(AppState::project_read),
                 )
                 .route(
                     "/internal/orgs/{org_id}/workspace/backup-reads",
@@ -3101,7 +2994,7 @@ impl ServerRuntime {
                 )
                 .route(
                     "/api/orgs/{org_id}/projects",
-                    web::post().to(project_create),
+                    organization_post(AppState::project_create),
                 )
                 .service(
                     web::resource("/api/orgs/{org_id}/resources/{resource_id}")

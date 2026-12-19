@@ -7,7 +7,6 @@ use super::*;
 use crate::agent_core::response_error;
 use crate::{MemberDirectoryNativeAuth, native_session_auth::NativeIngressIdentity};
 use actix_web::http::header::CONTENT_TYPE;
-use futures_util::StreamExt;
 use rudder_d1_persistence::agent_core::{
     AgentCoreRequest, admit_agent, execute_agent_with_native_auth,
     execute_public_agent_create_with_native_auth, normalize_public_agent_create_input,
@@ -76,38 +75,7 @@ pub(super) async fn permissions(
 }
 
 pub(super) fn is_reserved_path(path: &str, method: &Method) -> bool {
-    endpoint_for_path(path).is_some_and(|endpoint| match endpoint {
-        Endpoint::Roster(_) => matches!(*method, Method::GET | Method::HEAD | Method::POST),
-        Endpoint::Detail(_) => matches!(*method, Method::GET | Method::HEAD | Method::PATCH),
-        Endpoint::Me => matches!(*method, Method::GET | Method::HEAD),
-        Endpoint::Permissions(_) => *method == Method::PATCH,
-        Endpoint::Configurations(_) | Endpoint::NameSuggestion(_) => {
-            matches!(*method, Method::GET | Method::HEAD)
-        }
-        Endpoint::Configuration(_) | Endpoint::Revisions(_) | Endpoint::Revision { .. } => {
-            matches!(*method, Method::GET | Method::HEAD)
-        }
-        Endpoint::Rollback { .. } => *method == Method::POST,
-        Endpoint::Keys(_) => matches!(*method, Method::GET | Method::HEAD | Method::POST),
-        Endpoint::KeyRevoke { .. } => *method == Method::DELETE,
-        Endpoint::InstructionsPath { .. } => {
-            matches!(*method, Method::GET | Method::HEAD | Method::PATCH)
-        }
-        Endpoint::InstructionsBundle(_) => {
-            matches!(*method, Method::GET | Method::HEAD | Method::PATCH)
-        }
-        Endpoint::InstructionsFile(_) => {
-            matches!(
-                *method,
-                Method::GET | Method::HEAD | Method::PUT | Method::DELETE
-            )
-        }
-        Endpoint::Inbox
-        | Endpoint::RuntimeState(_)
-        | Endpoint::TaskSessions(_)
-        | Endpoint::SchedulerHeartbeats => matches!(*method, Method::GET | Method::HEAD),
-        Endpoint::ResetSession(_) => *method == Method::POST,
-    })
+    endpoint_for_path(path).is_some_and(|endpoint| method_matches(method, &endpoint))
 }
 
 pub(super) fn is_detail_path(path: &str, method: &Method) -> bool {
@@ -133,20 +101,10 @@ pub(super) async fn dispatch_alias(
     let Some(endpoint) = endpoint_for_path(request.uri().path()) else {
         return not_found();
     };
-    let mut body = Vec::new();
-    while let Some(chunk) = payload.next().await {
-        let Ok(chunk) = chunk else {
-            return state
-                .foundation
-                .json_error(StatusCode::BAD_REQUEST, "invalid_request_body");
-        };
-        if body.len().saturating_add(chunk.len()) > state.foundation.config.max_request_bytes {
-            return state
-                .foundation
-                .json_error(StatusCode::PAYLOAD_TOO_LARGE, "request_body_too_large");
-        }
-        body.extend_from_slice(&chunk);
-    }
+    let body = try_response!(
+        super::read_request::load_foundation_body(&state, &mut payload, "invalid_request_body")
+            .await
+    );
     let body = web::Bytes::from(body);
     execute(state, request, body, endpoint).await
 }
@@ -195,43 +153,33 @@ fn endpoint_for_path(path: &str) -> Option<Endpoint> {
     })
 }
 
-fn method_matches(request: &HttpRequest, endpoint: &Endpoint) -> bool {
+fn method_matches(method: &Method, endpoint: &Endpoint) -> bool {
     match endpoint {
-        Endpoint::Roster(_) => {
-            matches!(*request.method(), Method::GET | Method::HEAD | Method::POST)
+        Endpoint::Roster(_) | Endpoint::Keys(_) => {
+            matches!(*method, Method::GET | Method::HEAD | Method::POST)
         }
-        Endpoint::Detail(_) => matches!(
-            *request.method(),
-            Method::GET | Method::HEAD | Method::PATCH
-        ),
-        Endpoint::Me => matches!(*request.method(), Method::GET | Method::HEAD),
-        Endpoint::Permissions(_) => *request.method() == Method::PATCH,
-        Endpoint::Configurations(_) | Endpoint::NameSuggestion(_) => {
-            matches!(*request.method(), Method::GET | Method::HEAD)
+        Endpoint::Detail(_)
+        | Endpoint::InstructionsPath { .. }
+        | Endpoint::InstructionsBundle(_) => {
+            matches!(*method, Method::GET | Method::HEAD | Method::PATCH)
         }
-        Endpoint::Configuration(_) | Endpoint::Revisions(_) | Endpoint::Revision { .. } => {
-            matches!(*request.method(), Method::GET | Method::HEAD)
-        }
-        Endpoint::Rollback { .. } => *request.method() == Method::POST,
-        Endpoint::Keys(_) => matches!(*request.method(), Method::GET | Method::HEAD | Method::POST),
-        Endpoint::KeyRevoke { .. } => *request.method() == Method::DELETE,
-        Endpoint::InstructionsPath { .. } => matches!(
-            *request.method(),
-            Method::GET | Method::HEAD | Method::PATCH
-        ),
-        Endpoint::InstructionsBundle(_) => matches!(
-            *request.method(),
-            Method::GET | Method::HEAD | Method::PATCH
-        ),
+        Endpoint::Permissions(_) => *method == Method::PATCH,
+        Endpoint::Rollback { .. } | Endpoint::ResetSession(_) => *method == Method::POST,
+        Endpoint::KeyRevoke { .. } => *method == Method::DELETE,
         Endpoint::InstructionsFile(_) => matches!(
-            *request.method(),
+            *method,
             Method::GET | Method::HEAD | Method::PUT | Method::DELETE
         ),
-        Endpoint::Inbox
+        Endpoint::Me
+        | Endpoint::Configurations(_)
+        | Endpoint::NameSuggestion(_)
+        | Endpoint::Configuration(_)
+        | Endpoint::Revisions(_)
+        | Endpoint::Revision { .. }
+        | Endpoint::Inbox
         | Endpoint::RuntimeState(_)
         | Endpoint::TaskSessions(_)
-        | Endpoint::SchedulerHeartbeats => matches!(*request.method(), Method::GET | Method::HEAD),
-        Endpoint::ResetSession(_) => *request.method() == Method::POST,
+        | Endpoint::SchedulerHeartbeats => matches!(*method, Method::GET | Method::HEAD),
     }
 }
 
@@ -267,7 +215,7 @@ async fn execute(
     if let Some(response) = super::private_host_rejection(&state, &request) {
         return response;
     }
-    if !method_matches(&request, &endpoint) {
+    if !method_matches(request.method(), &endpoint) {
         return not_found();
     }
     try_response!(state.check_forwarding(&request));
@@ -967,11 +915,6 @@ pub(super) fn project_create_state_root(org_id: &str) -> Result<String, ()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use actix_web::test::TestRequest;
-
-    fn request(method: Method) -> HttpRequest {
-        TestRequest::default().method(method).to_http_request()
-    }
 
     #[test]
     fn detail_and_profile_update_routes_are_native_for_aliases_and_head() {
@@ -982,10 +925,7 @@ mod tests {
             );
             for method in [Method::GET, Method::HEAD, Method::PATCH] {
                 assert!(is_reserved_path(path, &method));
-                assert!(method_matches(
-                    &request(method.clone()),
-                    &Endpoint::Detail("agent-1".into())
-                ));
+                assert!(method_matches(&method, &Endpoint::Detail("agent-1".into())));
                 if matches!(method, Method::GET | Method::HEAD) {
                     assert!(is_detail_path(path, &method));
                 }
@@ -993,7 +933,7 @@ mod tests {
             for method in [Method::POST, Method::DELETE] {
                 assert!(!is_reserved_path(path, &method));
                 assert!(!method_matches(
-                    &request(method.clone()),
+                    &method,
                     &Endpoint::Detail("agent-1".into())
                 ));
             }
@@ -1065,7 +1005,7 @@ mod tests {
             ] {
                 let should_match = allowed_methods.contains(&method);
                 assert_eq!(
-                    method_matches(&request(method.clone()), &expected),
+                    method_matches(&method, &expected),
                     should_match,
                     "{path} {method}"
                 );
@@ -1111,7 +1051,7 @@ mod tests {
         for (path, expected, methods) in cases {
             assert_eq!(endpoint_for_path(path), Some(expected.clone()));
             for method in methods {
-                let accepted = method_matches(&request(method.clone()), &expected);
+                let accepted = method_matches(&method, &expected);
                 let should_accept = match &expected {
                     Endpoint::InstructionsPath { .. } => {
                         matches!(method, Method::GET | Method::HEAD | Method::PATCH)
@@ -1136,7 +1076,7 @@ mod tests {
     fn instructions_routes_reject_unsupported_methods_and_malformed_paths() {
         let path = "/api/agents/agent-1/instructions-bundle";
         let endpoint = endpoint_for_path(path).expect("bundle route");
-        assert!(!method_matches(&request(Method::POST), &endpoint));
+        assert!(!method_matches(&Method::POST, &endpoint));
         assert_eq!(
             endpoint_for_path("/api/agents/agent-1/instructions-bundle/file/extra"),
             None
@@ -1198,7 +1138,7 @@ mod tests {
             ] {
                 let should_match = allowed_methods.contains(&method);
                 assert_eq!(
-                    method_matches(&request(method.clone()), &expected),
+                    method_matches(&method, &expected),
                     should_match,
                     "{path} {method}"
                 );
@@ -1252,7 +1192,7 @@ mod tests {
             ] {
                 let should_match = allowed_methods.contains(&method);
                 assert_eq!(
-                    method_matches(&request(method.clone()), &expected),
+                    method_matches(&method, &expected),
                     should_match,
                     "{path} {method}"
                 );

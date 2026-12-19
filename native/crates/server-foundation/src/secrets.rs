@@ -1,24 +1,18 @@
 //! Signed, fail-closed transport for public organization Secret operations.
 use crate::{ActorEnvelopeVerificationError, AppState, DatabaseState};
-use actix_web::{HttpRequest, HttpResponse, http::StatusCode, web};
+use actix_web::{HttpRequest, HttpResponse, http::StatusCode};
 use rudder_d1_persistence::secrets::{SecretsError, database_unavailable, execute_secrets};
 use serde_json::Value;
 
 pub const SECRETS_ACTION: &str = "secrets.mutate";
 
-pub(super) async fn secrets(
-    state: web::Data<AppState>,
-    request: HttpRequest,
-    body: web::Bytes,
-    org_id: web::Path<String>,
-) -> HttpResponse {
-    state
-        .secrets(&request, org_id.as_str(), body.as_ref())
-        .await
-}
-
 impl AppState {
-    async fn secrets(&self, request: &HttpRequest, org_id: &str, body: &[u8]) -> HttpResponse {
+    pub(super) async fn secrets(
+        &self,
+        request: &HttpRequest,
+        org_id: &str,
+        body: &[u8],
+    ) -> HttpResponse {
         let actor = match self.verify_actor_envelope(request, org_id, SECRETS_ACTION, None, body) {
             Ok(actor) if actor.actor().kind == "user" => actor,
             Ok(_) => return secrets_error(StatusCode::FORBIDDEN, "Board access required"),

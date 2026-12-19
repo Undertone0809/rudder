@@ -8,7 +8,7 @@ use crate::{
     member_directory_auth::{MemberDirectoryNativeAccess, MemberDirectoryNativeAuth},
     native_session_auth::NativeIngressIdentity,
 };
-use actix_web::{HttpRequest, HttpResponse, http::StatusCode, web};
+use actix_web::{HttpRequest, HttpResponse, http::StatusCode};
 use redaction::{Redaction, redact_json};
 use serde::Deserialize;
 use sqlx::{PgPool, Row};
@@ -473,15 +473,6 @@ SELECT id::text, true AS pinned, NULL::text AS issue_id FROM pinned UNION ALL SE
     }
 }
 
-pub(super) async fn run_reads(
-    state: web::Data<AppState>,
-    request: HttpRequest,
-    body: web::Bytes,
-    org: web::Path<String>,
-) -> HttpResponse {
-    state.run_read(&request, org.as_str(), &body).await
-}
-
 /// Execute the existing Run projection after native public identity has been
 /// revalidated for the target organization. Ownership is derived here from
 /// that verified identity; callers cannot supply an owner string.
@@ -556,7 +547,12 @@ fn native_run_forbidden_message(identity: &NativeIngressIdentity) -> &'static st
 }
 
 impl AppState {
-    async fn run_read(&self, request: &HttpRequest, org: &str, body: &[u8]) -> HttpResponse {
+    pub(super) async fn run_read(
+        &self,
+        request: &HttpRequest,
+        org: &str,
+        body: &[u8],
+    ) -> HttpResponse {
         let actor = match self.verify_actor_envelope(request, org, RUN_READ_ACTION, None, body) {
             Ok(actor) => actor,
             Err(ActorEnvelopeVerificationError::Unconfigured) => {

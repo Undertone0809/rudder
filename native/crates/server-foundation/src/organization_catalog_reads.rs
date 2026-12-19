@@ -3,7 +3,7 @@ use crate::{
     AppState,
     signed_read::{SignedRead, json_body},
 };
-use actix_web::{HttpRequest, HttpResponse, http::StatusCode, web};
+use actix_web::{HttpRequest, HttpResponse, http::StatusCode};
 use rudder_d1_persistence::{
     StoreError,
     organization_catalog_reads::{
@@ -20,18 +20,8 @@ const READ: SignedRead<OrganizationCatalogReadInput> = SignedRead {
     validate: OrganizationCatalogReadInput::validate,
 };
 
-pub(super) async fn organization_catalog_reads(
-    state: web::Data<AppState>,
-    request: HttpRequest,
-    body: web::Bytes,
-    org_id: web::Path<String>,
-) -> HttpResponse {
-    state
-        .organization_catalog_read(&request, org_id.as_str(), body.as_ref())
-        .await
-}
 impl AppState {
-    async fn organization_catalog_read(
+    pub(super) async fn organization_catalog_read(
         &self,
         request: &HttpRequest,
         org_id: &str,

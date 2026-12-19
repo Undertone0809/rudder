@@ -1,7 +1,7 @@
 //! Authenticated private transport for the Project read capability. Kept apart
 //! from mutation endpoints so legacy ownership flags cannot gate public reads.
 use crate::{AppState, signed_read::SignedRead, trusted_absolute_path};
-use actix_web::{HttpRequest, HttpResponse, http::StatusCode, web};
+use actix_web::{HttpRequest, HttpResponse, http::StatusCode};
 use rudder_d1_persistence::{StoreError, project_reads::read_projects};
 use serde::Deserialize;
 
@@ -38,19 +38,13 @@ where
     Option::<String>::deserialize(deserializer)
 }
 
-pub(super) async fn project_reads(
-    state: web::Data<AppState>,
-    request: HttpRequest,
-    body: web::Bytes,
-    org_id: web::Path<String>,
-) -> HttpResponse {
-    state
-        .project_read(&request, org_id.as_str(), body.as_ref())
-        .await
-}
-
 impl AppState {
-    async fn project_read(&self, request: &HttpRequest, org_id: &str, body: &[u8]) -> HttpResponse {
+    pub(super) async fn project_read(
+        &self,
+        request: &HttpRequest,
+        org_id: &str,
+        body: &[u8],
+    ) -> HttpResponse {
         let (pool, _, input) = try_response!(READ.prepare(self, request, org_id, body));
         match read_projects(
             pool,

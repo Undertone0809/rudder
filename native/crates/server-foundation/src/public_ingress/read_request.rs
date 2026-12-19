@@ -5,46 +5,142 @@ use futures_util::StreamExt;
 use serde_json::{Value, json};
 use sqlx::{PgPool, Postgres, Transaction};
 
-#[allow(clippy::result_large_err)]
-pub(super) async fn load_body(
-    state: &IngressState,
-    payload: &mut web::Payload,
-) -> Result<Vec<u8>, HttpResponse> {
-    collect_body(state, payload, "Request body is too large").await
+const MAX_BODY_BYTES: usize = 10 * 1024 * 1024;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum BodyReadError {
+    Invalid,
+    TooLarge,
 }
 
-// Preserve the shorter 413 message used by these legacy write endpoints.
-// Other operations (including Issue writes) use load_body above.
-#[allow(clippy::result_large_err)]
-pub(super) async fn load_write_body(
-    state: &IngressState,
-    payload: &mut web::Payload,
-) -> Result<Vec<u8>, HttpResponse> {
-    collect_body(state, payload, "Request body too large").await
+impl BodyReadError {
+    fn status(self) -> StatusCode {
+        match self {
+            Self::Invalid => StatusCode::BAD_REQUEST,
+            Self::TooLarge => StatusCode::PAYLOAD_TOO_LARGE,
+        }
+    }
+
+    fn message(self, too_large: &str) -> &str {
+        match self {
+            Self::Invalid => "Invalid request body",
+            Self::TooLarge => too_large,
+        }
+    }
 }
 
-#[allow(clippy::result_large_err)]
-async fn collect_body(
-    state: &IngressState,
+pub(crate) async fn collect_body(
     payload: &mut web::Payload,
-    too_large: &'static str,
-) -> Result<Vec<u8>, HttpResponse> {
-    let max_bytes = state
-        .foundation
-        .config
-        .max_request_bytes
-        .min(10 * 1024 * 1024);
+    limit: usize,
+) -> Result<Vec<u8>, BodyReadError> {
     let mut body = Vec::new();
     while let Some(chunk) = payload.next().await {
-        let chunk = chunk.map_err(|_| {
-            HttpResponse::BadRequest().json(json!({"error":"Invalid request body"}))
-        })?;
-        if body.len().saturating_add(chunk.len()) > max_bytes {
-            return Err(HttpResponse::PayloadTooLarge().json(json!({"error":too_large})));
+        let chunk = chunk.map_err(|_| BodyReadError::Invalid)?;
+        if body.len().saturating_add(chunk.len()) > limit {
+            return Err(BodyReadError::TooLarge);
         }
         body.extend_from_slice(&chunk);
     }
     Ok(body)
+}
+
+fn limit(state: &IngressState) -> usize {
+    state
+        .foundation
+        .config
+        .max_request_bytes
+        .min(MAX_BODY_BYTES)
+}
+
+#[expect(
+    clippy::result_large_err,
+    reason = "Pass the Actix response straight to the handler"
+)]
+pub(super) async fn load_body(
+    state: &IngressState,
+    payload: &mut web::Payload,
+) -> Result<Vec<u8>, HttpResponse> {
+    load_api_body(payload, limit(state), "Request body is too large").await
+}
+
+// Preserve the shorter 413 message used by these legacy write endpoints.
+#[expect(
+    clippy::result_large_err,
+    reason = "Pass the Actix response straight to the handler"
+)]
+pub(super) async fn load_write_body(
+    state: &IngressState,
+    payload: &mut web::Payload,
+) -> Result<Vec<u8>, HttpResponse> {
+    load_api_body(payload, limit(state), "Request body too large").await
+}
+
+#[expect(
+    clippy::result_large_err,
+    reason = "Pass the Actix response straight to the handler"
+)]
+pub(super) async fn load_api_body(
+    payload: &mut web::Payload,
+    max_bytes: usize,
+    too_large: &str,
+) -> Result<Vec<u8>, HttpResponse> {
+    collect_body(payload, max_bytes).await.map_err(|error| {
+        HttpResponse::build(error.status()).json(json!({"error":error.message(too_large)}))
+    })
+}
+
+#[expect(
+    clippy::result_large_err,
+    reason = "Pass the Actix response straight to the handler"
+)]
+pub(super) async fn load_organization_body(
+    state: &IngressState,
+    request: &HttpRequest,
+    payload: &mut web::Payload,
+) -> Result<Vec<u8>, HttpResponse> {
+    collect_body(payload, limit(state)).await.map_err(|error| {
+        json_response(
+            request,
+            error.status(),
+            json!({"error":error.message("Request body is too large")}),
+        )
+    })
+}
+
+#[expect(
+    clippy::result_large_err,
+    reason = "Pass the Actix response straight to the handler"
+)]
+pub(super) async fn load_foundation_body(
+    state: &IngressState,
+    payload: &mut web::Payload,
+    invalid: &'static str,
+) -> Result<Vec<u8>, HttpResponse> {
+    collect_body(payload, state.foundation.config.max_request_bytes)
+        .await
+        .map_err(|error| {
+            let reason = match error {
+                BodyReadError::Invalid => invalid,
+                BodyReadError::TooLarge => "request_body_too_large",
+            };
+            state.foundation.json_error(error.status(), reason)
+        })
+}
+
+#[expect(
+    clippy::result_large_err,
+    reason = "Pass the Actix response straight to the handler"
+)]
+pub(super) async fn load_auth_body(payload: &mut web::Payload) -> Result<Vec<u8>, HttpResponse> {
+    collect_body(payload, MAX_BODY_BYTES)
+        .await
+        .map_err(|error| {
+            let (message, code) = match error {
+                BodyReadError::Invalid => ("Invalid JSON in request body", "BAD_REQUEST"),
+                BodyReadError::TooLarge => ("Payload too large", "PAYLOAD_TOO_LARGE"),
+            };
+            HttpResponse::build(error.status()).json(json!({ "message": message, "code": code }))
+        })
 }
 
 pub(super) fn body_or_host_rejection(

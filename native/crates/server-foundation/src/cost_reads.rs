@@ -4,7 +4,7 @@ use crate::{
     AppState,
     signed_read::{SignedRead, json_body},
 };
-use actix_web::{HttpRequest, HttpResponse, http::StatusCode, web};
+use actix_web::{HttpRequest, HttpResponse, http::StatusCode};
 use rudder_d1_persistence::{
     StoreError,
     cost_reads::{CostReadInput, read_costs},
@@ -19,19 +19,13 @@ const READ: SignedRead<CostReadInput> = SignedRead {
     validate: CostReadInput::validate,
 };
 
-pub(super) async fn cost_reads(
-    state: web::Data<AppState>,
-    request: HttpRequest,
-    body: web::Bytes,
-    org_id: web::Path<String>,
-) -> HttpResponse {
-    state
-        .cost_read(&request, org_id.as_str(), body.as_ref())
-        .await
-}
-
 impl AppState {
-    async fn cost_read(&self, request: &HttpRequest, org_id: &str, body: &[u8]) -> HttpResponse {
+    pub(super) async fn cost_read(
+        &self,
+        request: &HttpRequest,
+        org_id: &str,
+        body: &[u8],
+    ) -> HttpResponse {
         let (pool, _, input) = try_response!(READ.prepare(self, request, org_id, body));
         match read_costs(pool, org_id, &input).await {
             Ok(response) => json_body(response),
