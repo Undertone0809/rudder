@@ -2,7 +2,7 @@
 
 use flate2::read::GzDecoder;
 use sha2::{Digest, Sha256};
-use std::collections::HashSet;
+use std::collections::HashMap;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read};
 use std::path::{Component, Path, PathBuf};
@@ -224,11 +224,7 @@ fn normalized_relative(path: &Path, strip: usize) -> Result<Option<PathBuf>, Pay
     if components.len() <= strip {
         return Ok(None);
     }
-    let mut output = PathBuf::new();
-    for component in &components[strip..] {
-        output.push(component);
-    }
-    Ok(Some(output))
+    Ok(Some(components[strip..].iter().collect()))
 }
 
 #[derive(Clone, Debug)]
@@ -240,67 +236,52 @@ struct PlannedEntry {
     mode: u32,
 }
 
-fn register_entry(
-    entries: &mut Vec<PlannedEntry>,
-    names: &mut HashSet<String>,
-    entry: PlannedEntry,
-    limits: ExtractLimits,
-    total: &mut u64,
-) -> Result<(), PayloadError> {
-    if entries.len() >= MAX_ENTRIES {
-        return Err(PayloadError::safe("entry_count_limit"));
-    }
-    if entry.size > limits.max_entry_bytes {
-        return Err(PayloadError::safe("entry_size_limit"));
-    }
-    *total = total
-        .checked_add(entry.size)
-        .ok_or_else(|| PayloadError::safe("total_size_limit"))?;
-    if *total > limits.max_total_bytes {
-        return Err(PayloadError::safe("total_size_limit"));
-    }
-    let portable = entry
-        .path
-        .iter()
-        .map(|value| value.to_string_lossy())
-        .collect::<Vec<_>>()
-        .join("/");
-    if !names.insert(portable.to_ascii_lowercase()) {
-        return Err(PayloadError::safe("duplicate_entry_name"));
-    }
-    entries.push(entry);
-    Ok(())
+#[derive(Default)]
+struct ArchivePlan {
+    entries: Vec<PlannedEntry>,
+    directories: HashMap<String, bool>,
+    total: u64,
 }
 
-fn validate_entry_tree(entries: &[PlannedEntry]) -> Result<(), PayloadError> {
-    let kinds = entries
-        .iter()
-        .map(|entry| {
-            (
-                entry
-                    .path
-                    .iter()
-                    .map(|value| value.to_string_lossy().to_ascii_lowercase())
-                    .collect::<Vec<_>>()
-                    .join("/"),
-                entry.directory,
-            )
-        })
-        .collect::<std::collections::HashMap<_, _>>();
-    for entry in entries {
-        let components = entry
+impl ArchivePlan {
+    fn register(&mut self, limits: ExtractLimits, entry: PlannedEntry) -> Result<(), PayloadError> {
+        if self.entries.len() >= MAX_ENTRIES {
+            return Err(PayloadError::safe("entry_count_limit"));
+        }
+        if entry.size > limits.max_entry_bytes {
+            return Err(PayloadError::safe("entry_size_limit"));
+        }
+        self.total = self
+            .total
+            .checked_add(entry.size)
+            .filter(|total| *total <= limits.max_total_bytes)
+            .ok_or_else(|| PayloadError::safe("total_size_limit"))?;
+        let portable = entry
             .path
             .iter()
-            .map(|value| value.to_string_lossy().to_ascii_lowercase())
-            .collect::<Vec<_>>();
-        for length in 1..components.len() {
-            let parent = components[..length].join("/");
-            if kinds.get(&parent) == Some(&false) {
-                return Err(PayloadError::safe("entry_path_conflict"));
+            .map(|value| value.to_string_lossy())
+            .collect::<Vec<_>>()
+            .join("/")
+            .to_ascii_lowercase();
+        if self.directories.insert(portable, entry.directory).is_some() {
+            return Err(PayloadError::safe("duplicate_entry_name"));
+        }
+        self.entries.push(entry);
+        Ok(())
+    }
+
+    fn finish(self) -> Result<(Vec<PlannedEntry>, u64), PayloadError> {
+        // Check parents after registering every entry. An archive can list a
+        // child before its parent and entry errors take priority over conflicts.
+        for name in self.directories.keys() {
+            for (end, _) in name.match_indices('/') {
+                if self.directories.get(&name[..end]) == Some(&false) {
+                    return Err(PayloadError::safe("entry_path_conflict"));
+                }
             }
         }
+        Ok((self.entries, self.total))
     }
-    Ok(())
 }
 
 fn preflight_zip(
@@ -313,9 +294,10 @@ fn preflight_zip(
     if zip.len() > MAX_ENTRIES {
         return Err(PayloadError::safe("entry_count_limit"));
     }
-    let mut entries = Vec::with_capacity(zip.len());
-    let mut names = HashSet::new();
-    let mut total = 0_u64;
+    let mut plan = ArchivePlan {
+        entries: Vec::with_capacity(zip.len()),
+        ..ArchivePlan::default()
+    };
     for index in 0..zip.len() {
         let file = zip
             .by_index(index)
@@ -340,9 +322,8 @@ fn preflight_zip(
             continue;
         };
         let directory = file.is_dir() || kind == 0o040000;
-        register_entry(
-            &mut entries,
-            &mut names,
+        plan.register(
+            limits,
             PlannedEntry {
                 source_index: index,
                 path,
@@ -350,12 +331,9 @@ fn preflight_zip(
                 size: if directory { 0 } else { file.size() },
                 mode,
             },
-            limits,
-            &mut total,
         )?;
     }
-    validate_entry_tree(&entries)?;
-    Ok((entries, total))
+    plan.finish()
 }
 
 fn preflight_tar(
@@ -369,9 +347,7 @@ fn preflight_tar(
     let source_entries = tar
         .entries()
         .map_err(|error| PayloadError::safe_io("invalid_tar_gz", error))?;
-    let mut entries = Vec::new();
-    let mut names = HashSet::new();
-    let mut total = 0_u64;
+    let mut plan = ArchivePlan::default();
     for (index, candidate) in source_entries.enumerate() {
         let candidate =
             candidate.map_err(|error| PayloadError::safe_io("invalid_tar_gz", error))?;
@@ -397,9 +373,8 @@ fn preflight_tar(
             .header()
             .mode()
             .map_err(|error| PayloadError::safe_io("invalid_tar_gz", error))?;
-        register_entry(
-            &mut entries,
-            &mut names,
+        plan.register(
+            limits,
             PlannedEntry {
                 source_index: index,
                 path,
@@ -407,12 +382,9 @@ fn preflight_tar(
                 size,
                 mode,
             },
-            limits,
-            &mut total,
         )?;
     }
-    validate_entry_tree(&entries)?;
-    Ok((entries, total))
+    plan.finish()
 }
 
 fn create_staging(staging: &Path) -> Result<(), PayloadError> {
@@ -472,6 +444,22 @@ fn apply_mode(_path: &Path, _mode: u32) -> Result<(), PayloadError> {
     Ok(())
 }
 
+fn extract_entry(
+    staging: &Path,
+    entry: &PlannedEntry,
+    source: &mut impl Read,
+) -> Result<(), PayloadError> {
+    if entry.directory {
+        fs::create_dir_all(staging.join(&entry.path))
+            .map_err(|error| PayloadError::accepted_io("entry_directory_create_failed", error))?;
+    } else {
+        let mut output = open_output(staging, &entry.path)?;
+        copy_bounded(source, &mut output, entry.size)?;
+        apply_mode(&staging.join(&entry.path), entry.mode)?;
+    }
+    Ok(())
+}
+
 fn extract_zip(
     archive: &Path,
     staging: &Path,
@@ -484,15 +472,7 @@ fn extract_zip(
         let mut source = zip
             .by_index(entry.source_index)
             .map_err(|_| PayloadError::accepted("invalid_zip"))?;
-        if entry.directory {
-            fs::create_dir_all(staging.join(&entry.path)).map_err(|error| {
-                PayloadError::accepted_io("entry_directory_create_failed", error)
-            })?;
-        } else {
-            let mut output = open_output(staging, &entry.path)?;
-            copy_bounded(&mut source, &mut output, entry.size)?;
-            apply_mode(&staging.join(&entry.path), entry.mode)?;
-        }
+        extract_entry(staging, entry, &mut source)?;
     }
     Ok(())
 }
@@ -520,15 +500,7 @@ fn extract_tar(
         if entry.source_index != index {
             continue;
         }
-        if entry.directory {
-            fs::create_dir_all(staging.join(&entry.path)).map_err(|error| {
-                PayloadError::accepted_io("entry_directory_create_failed", error)
-            })?;
-        } else {
-            let mut output = open_output(staging, &entry.path)?;
-            copy_bounded(&mut candidate, &mut output, entry.size)?;
-            apply_mode(&staging.join(&entry.path), entry.mode)?;
-        }
+        extract_entry(staging, entry, &mut candidate)?;
         planned.next();
     }
     if planned.next().is_some() {
