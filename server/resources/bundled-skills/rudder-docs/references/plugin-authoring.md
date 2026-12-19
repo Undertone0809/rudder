@@ -30,10 +30,10 @@ provide a Plugin worker SDK or extension runtime.
 
 ## Rudder Verification
 
-Import only when the user requested that Organization mutation. Use Plugins >
+Import only when the user requested that Organization mutation. Use Hub > Plugins >
 Import and review the compatibility report. Verify inspection executes nothing.
 After installation, verify the public workflow relevant to the
-package: Agent Skill assignment, Managed MCP setup, Local App launch,
+package: Agent Skill assignment, Managed MCP setup,
 disable/re-enable, and non-destructive uninstall.
 
 Package creation is not evidence of installation. Installation is not evidence

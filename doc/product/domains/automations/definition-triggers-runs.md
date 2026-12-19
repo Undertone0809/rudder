@@ -116,6 +116,15 @@ Invariants:
 
 Evidence:
 
+- The Automation definition PATCH uses the same Rust writer in both public
+  ingress modes. It commits the definition and `automation.updated` activity
+  together. `server/src/__tests__/automation-definition-update-real-entry.test.ts`
+  covers permissions, rollback, and concurrent edits through the public API.
+- Public definition creation uses the Rust writer in both ingress modes. Chat
+  and organization import commit each definition and its initial triggers in a
+  single transaction. An import can retain other work committed before that
+  Automation. Definition creation and trigger creation are separate operations
+  on the public management API.
 - `server/src/__tests__/automations-service.test.ts` and
   `server/src/__tests__/automations-routes.test.ts` are the primary regression
   evidence for definition validation and permission boundaries.
@@ -165,8 +174,13 @@ Invariants:
 
 Evidence:
 
-- `server/src/services/automations.scheduler.ts` owns schedule dispatch and
-  next-run behavior.
+- `native/crates/d1-persistence/src/automation_management/triggers.rs` creates
+  triggers for the Automation API, Chat, and organization imports. It stores
+  the initial schedule or encrypted webhook secret in the same transaction
+  as the trigger. `server/src/services/automations.scheduler.ts` calculates
+  later schedule ticks for dispatch.
+- `server/src/__tests__/automation-trigger-create-real-entry.test.ts` covers
+  creation, attribution, and rollback against PostgreSQL in both ingress modes.
 - `server/src/__tests__/automations-service.test.ts` covers trigger and
   dispatch behavior at service level.
 - `ui/src/pages/Automations.test.tsx` and

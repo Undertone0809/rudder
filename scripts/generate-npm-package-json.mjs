@@ -63,7 +63,7 @@ for (const pkgPath of workspacePaths) {
   }
 
   for (const [name, version] of Object.entries(optDeps)) {
-    allOptionalDeps[name] = version;
+    allOptionalDeps[name] = name.startsWith("@rudderhq/cli-native-") ? pkg.version : version;
   }
 }
 

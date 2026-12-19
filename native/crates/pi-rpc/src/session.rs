@@ -1,4 +1,4 @@
-use crate::strict_json::StrictValue;
+use rudder_native_process_transport::decode_unique_fields;
 use serde_json::Value;
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -46,21 +46,12 @@ pub struct PiSessionEntry {
 }
 
 impl PiSessionEntry {
-    pub fn id(&self) -> &str {
-        &self.id
-    }
-
-    pub fn parent_id(&self) -> Option<&str> {
-        self.parent_id.as_deref()
-    }
-    pub fn role(&self) -> Option<&str> {
-        self.role.as_deref()
-    }
-    pub fn kind(&self) -> &str {
-        &self.kind
-    }
-    pub fn text(&self) -> Option<&str> {
-        self.text.as_deref()
+    rudder_native_process_transport::receipt_fields! {
+        id: &str => borrow,
+        parent_id: Option<&str> => as_deref,
+        role: Option<&str> => as_deref,
+        kind: &str => borrow,
+        text: Option<&str> => as_deref,
     }
 
     /// A text projection cannot represent these native details completely.
@@ -129,8 +120,7 @@ impl PiSessionTree {
         if header.is_empty() || header.len() > MAX_SESSION_LINE_BYTES {
             return Err(PiSessionTreeError::InvalidTree);
         }
-        let StrictValue(header) =
-            serde_json::from_slice(header).map_err(|_| PiSessionTreeError::InvalidTree)?;
+        let header = decode_unique_fields(header).map_err(|_| PiSessionTreeError::InvalidTree)?;
         let header = header.as_object().ok_or(PiSessionTreeError::InvalidTree)?;
         if header.get("type").and_then(Value::as_str) != Some("session") {
             return Err(PiSessionTreeError::InvalidTree);
@@ -167,8 +157,7 @@ impl PiSessionTree {
             if entries.len() >= MAX_SESSION_ENTRIES {
                 return Err(PiSessionTreeError::LimitExceeded);
             }
-            let StrictValue(value) =
-                serde_json::from_slice(line).map_err(|_| PiSessionTreeError::InvalidTree)?;
+            let value = decode_unique_fields(line).map_err(|_| PiSessionTreeError::InvalidTree)?;
             let object = value.as_object().ok_or(PiSessionTreeError::InvalidTree)?;
             let id = object
                 .get("id")

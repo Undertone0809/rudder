@@ -1,4 +1,4 @@
-use crate::activity::{ActivityActor, ActivityOptions, ActivityWrite, write_activity_options};
+use crate::activity::ActivityActor;
 use rudder_auth_core::VerifiedActor;
 use serde_json::{Value, json};
 use sqlx::{PgPool, Row};
@@ -400,31 +400,17 @@ async fn write_span_activity(
     span_id: &str,
     details: Value,
 ) -> Result<()> {
-    let audit = ActivityActor {
-        actor_type: if actor.actor().kind == "agent" {
-            "agent"
-        } else {
-            "user"
-        },
-        actor_id: actor.actor().id.clone(),
-        run_id: Some(run_id.to_owned()),
-    };
-    write_activity_options(
-        tx,
-        ActivityWrite {
-            org: organization_id,
-            audit: &audit,
+    let audit = ActivityActor::from_identity(actor.actor(), Some(run_id));
+    audit
+        .event(
+            organization_id,
             action,
-            entity_type: "run_runtime_span",
-            entity_id: span_id,
-            details: Some(&details),
-            options: ActivityOptions {
-                agent_id: (actor.actor().kind == "agent").then_some(actor.actor().id.as_str()),
-                bind_run: false,
-                ..Default::default()
-            },
-        },
-    )
-    .await?;
+            "run_runtime_span",
+            span_id,
+            Some(&details),
+        )
+        .with_agent(audit.agent_id())
+        .write(tx)
+        .await?;
     Ok(())
 }

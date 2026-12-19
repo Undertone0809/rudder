@@ -67,7 +67,8 @@ loopback attestation, and embedded opening.
    and process start. Do not invent a public URL, tunnel, cloud deployment, or
    unreviewed launch command.
 9. Read [references/verification.md](references/verification.md), then verify
-   the rendered app with Rudder Browser. Exercise the main workflow plus at
+   the rendered app in an isolated preview. Use Rudder Browser only when
+   explicitly selected by the user. Exercise the main workflow plus at
    least one production-shaped edge case and inspect console errors.
 10. Materialize final screenshots and validation evidence in the originating
     Chat or Run. A localhost URL or tool-only screenshot is not durable output.
@@ -126,7 +127,7 @@ Do not call the app complete until:
 - typecheck, unit tests, and build pass;
 - blocking code and product review findings are resolved;
 - the reviewed readiness path is ready on an attested loopback process;
-- Browser verification covers the primary workflow and a relevant edge case;
+- Rendered verification covers the primary workflow and a relevant edge case;
 - the versioned Rudder UI preset check passes for a new maintained App;
 - persistence behavior is verified against development or snapshot data;
 - current screenshot evidence is attached to the work;

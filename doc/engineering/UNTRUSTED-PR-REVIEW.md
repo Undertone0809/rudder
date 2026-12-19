@@ -55,8 +55,8 @@ OPENAI_API_KEY=... ANTHROPIC_API_KEY=... docker compose -f docker/docker-compose
 Inside the container:
 
 ```sh
-review-checkout-pr rudder/rudder 432
-cd /work/checkouts/rudder-rudder/pr-432
+review-checkout-pr Undertone0809/rudder 432
+cd /work/checkouts/Undertone0809-rudder/pr-432
 ```
 
 What this does:

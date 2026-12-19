@@ -53,7 +53,17 @@ test.describe("Organization workspaces entry copy", () => {
 
     await expect(page).toHaveURL(new RegExp(`path=${encodeURIComponent(copied.path).replace(/%20/g, "(?:%20|\\+)")}`));
     await expect(page.getByTestId("org-workspaces-editor-tabs")).toContainText("rudder-mcp-tools-report copy 2.md");
-    await expect(page.getByTestId("org-workspaces-editor-textarea")).toHaveValue(sourceContent);
+    const editor = page.getByTestId("org-workspaces-markdown-editor").locator(".cm-content");
+    await expect(editor).toContainText("Copy this report without losing content.");
+    // The preview hides Markdown delimiters. Read the selected source without touching the system clipboard.
+    await editor.click();
+    await page.keyboard.press("ControlOrMeta+a");
+    const selectedSource = await editor.evaluate((element) => {
+      const clipboardData = new DataTransfer();
+      element.dispatchEvent(new ClipboardEvent("copy", { bubbles: true, cancelable: true, clipboardData }));
+      return clipboardData.getData("text/plain");
+    });
+    expect(selectedSource).toBe(sourceContent);
 
     const copiedFileRes = await request.get(
       `/api/orgs/${organization.id}/workspace/file?path=${encodeURIComponent(copied.path)}`,

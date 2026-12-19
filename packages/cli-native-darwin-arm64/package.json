@@ -1,0 +1,29 @@
+{
+  "name": "@rudderhq/cli-native-darwin-arm64",
+  "version": "0.7.25",
+  "description": "Native Rudder CLI for darwin arm64",
+  "license": "SEE LICENSE IN dist/LICENSE",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/Undertone0809/rudder",
+    "directory": "packages/cli-native-darwin-arm64"
+  },
+  "os": [
+    "darwin"
+  ],
+  "cpu": [
+    "arm64"
+  ],
+  "files": [
+    "dist"
+  ],
+  "exports": {
+    "./executable": "./dist/rudder-cli"
+  },
+  "bin": {
+    "rudder-cli": "dist/rudder-cli"
+  },
+  "publishConfig": {
+    "access": "public"
+  }
+}

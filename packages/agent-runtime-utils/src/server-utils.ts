@@ -1,3 +1,4 @@
+export { configureBundledNativeProcessHost } from "./native-process-runner.js";
 export * from "./server-utils.cli.js";
 export * from "./server-utils.instructions.js";
 export * from "./server-utils.process.js";

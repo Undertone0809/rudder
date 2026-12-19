@@ -181,32 +181,20 @@ async fn execute_inner(pool: &PgPool, actor: &VerifiedActor, req: &Request) -> R
     )
     .await?;
     let details = json!({"changedKeys":patch.as_object().expect("validated patch").keys().collect::<Vec<_>>()});
-    let audit = crate::activity::ActivityActor {
-        actor_type: if actor.actor().kind == "agent" {
-            "agent"
-        } else {
-            "user"
-        },
-        actor_id: actor.actor().id.clone(),
-        run_id: req.actor_run_id.clone(),
-    };
-    crate::activity::write_activity_options(
-        &mut tx,
-        crate::activity::ActivityWrite {
+    let audit =
+        crate::activity::ActivityActor::from_identity(actor.actor(), req.actor_run_id.as_deref());
+    audit
+        .event(
             org,
-            audit: &audit,
-            action: "run_workspace.updated",
-            entity_type: "run_workspace",
-            entity_id: &req.id,
-            details: Some(&details),
-            options: crate::activity::ActivityOptions {
-                agent_id: (actor.actor().kind == "agent").then_some(actor.actor().id.as_str()),
-                bind_run: true,
-                ..Default::default()
-            },
-        },
-    )
-    .await?;
+            "run_workspace.updated",
+            "run_workspace",
+            &req.id,
+            Some(&details),
+        )
+        .with_agent(audit.agent_id())
+        .bind_run()
+        .write(&mut tx)
+        .await?;
     // Activity/outbox foreign-key locks can also wait. Expiry/revocation during
     // that wait rolls back both the patch and its audit.
     authorize(&mut tx, actor, req, org).await?;

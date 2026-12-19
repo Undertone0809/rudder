@@ -7,7 +7,7 @@
 
 use crate::{
     activity::{ActivityActor, write_activity},
-    agent_core::{NativeAgentAccess, NativeAgentAuthorizer},
+    agent_core::NativeAgentAuthorizer,
 };
 use base64::{Engine as _, engine::general_purpose};
 use ring::aead::{AES_256_GCM, Aad, LessSafeKey, Nonce, UnboundKey};
@@ -125,11 +125,7 @@ async fn write_secret_activity(
     write_activity(
         tx,
         org,
-        &ActivityActor {
-            actor_type: "user",
-            actor_id: actor_id.to_owned(),
-            run_id: None,
-        },
+        &ActivityActor::new("user", actor_id, None),
         action,
         "secret",
         secret_id,
@@ -152,13 +148,15 @@ fn decode_master_key(value: &str) -> Option<[u8; 32]> {
         }
         return Some(key);
     }
+    // Keep line-wrapped keys compatible with the Node secret provider.
+    let base64 = value.split_ascii_whitespace().collect::<String>();
     for engine in [
         &general_purpose::STANDARD,
         &general_purpose::STANDARD_NO_PAD,
         &general_purpose::URL_SAFE,
         &general_purpose::URL_SAFE_NO_PAD,
     ] {
-        if let Ok(decoded) = engine.decode(value)
+        if let Ok(decoded) = engine.decode(&base64)
             && let Ok(key) = <[u8; 32]>::try_from(decoded.as_slice())
         {
             return Some(key);
@@ -793,13 +791,10 @@ async fn revalidate_actor(
     authorizer: Option<&dyn NativeAgentAuthorizer>,
 ) -> Result<(), SecretsError> {
     if let Some(authorizer) = authorizer {
-        match authorizer.revalidate(tx, organization_id).await? {
-            NativeAgentAccess::Authorized => {}
-            NativeAgentAccess::Unauthorized => return Err(http(401, "Unauthorized")),
-            NativeAgentAccess::Forbidden => {
-                return Err(http(403, "User does not have access to this organization"));
-            }
-        }
+        authorizer
+            .revalidate(tx, organization_id)
+            .await?
+            .require_org_access(http)?;
     }
     Ok(())
 }
@@ -881,6 +876,21 @@ mod tests {
     use super::*;
 
     const TEST_KEY: &str = "01234567890123456789012345678901";
+
+    #[test]
+    fn decodes_wrapped_base64_and_keeps_whitespace_in_a_raw_key() {
+        let key = [9; 32];
+        let encoded = general_purpose::STANDARD.encode(key);
+        let wrapped = format!("{}\n\t{}", &encoded[..22], &encoded[22..]);
+        assert_eq!(decode_master_key(&wrapped), Some(key));
+
+        let mut raw = *b"01234567890123456789012345678901";
+        raw[16] = b' ';
+        assert_eq!(
+            decode_master_key(std::str::from_utf8(&raw).unwrap()),
+            Some(raw)
+        );
+    }
 
     #[test]
     fn local_material_matches_the_existing_node_provider_contract() {

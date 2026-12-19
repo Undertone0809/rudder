@@ -2,7 +2,7 @@
 //! public credential check and any legacy fence adoption happen in the same
 //! transaction as the command receipt and its effects.
 
-use crate::agent_core::{NativeAgentAccess, NativeAgentAuthorizer};
+use crate::agent_core::NativeAgentAuthorizer;
 use crate::{
     CommittedMutation, ProjectCreateCommand, ProjectCreateProvisioner, ProjectDeleteCommand,
     ProjectPatchCommand, StoreError, project_creations, project_deletions, project_patches,
@@ -22,7 +22,7 @@ pub(crate) async fn create(
     let mut tx = transaction::begin(pool).await?;
     let result = async {
         transaction::lock_organization_boundary(&mut tx, &metadata).await?;
-        authorize_public(&mut tx, &metadata.org, authorizer).await?;
+        crate::agent_core::revalidate_public_identity(&mut tx, &metadata.org, authorizer).await?;
         project_creations::apply(&mut tx, command, input, &metadata, provisioner).await
     }
     .await;
@@ -44,7 +44,8 @@ pub(crate) async fn patch(
     let mut tx = transaction::begin(pool).await?;
     let result = async {
         transaction::lock_organization_boundary(&mut tx, &initial_metadata).await?;
-        authorize_public(&mut tx, &initial_metadata.org, authorizer).await?;
+        crate::agent_core::revalidate_public_identity(&mut tx, &initial_metadata.org, authorizer)
+            .await?;
         if let Some(receipt) = transaction::replay(&mut tx, &initial_metadata).await? {
             return Ok(receipt);
         }
@@ -75,7 +76,8 @@ pub(crate) async fn delete(
     let mut tx = transaction::begin(pool).await?;
     let result = async {
         transaction::lock_organization_boundary(&mut tx, &initial_metadata).await?;
-        authorize_public(&mut tx, &initial_metadata.org, authorizer).await?;
+        crate::agent_core::revalidate_public_identity(&mut tx, &initial_metadata.org, authorizer)
+            .await?;
         // A completed delete removes its component row, but the durable
         // receipt remains. Check it before attempting current-row adoption.
         if let Some(receipt) = transaction::replay(&mut tx, &initial_metadata).await? {
@@ -126,18 +128,6 @@ pub(crate) async fn attachment_response(
     .fetch_optional(pool)
     .await?;
     Ok(response.flatten())
-}
-
-async fn authorize_public(
-    tx: &mut transaction::Tx<'_>,
-    organization_id: &str,
-    authorizer: &dyn NativeAgentAuthorizer,
-) -> Result<(), StoreError> {
-    match authorizer.revalidate(tx, organization_id).await? {
-        NativeAgentAccess::Authorized => Ok(()),
-        NativeAgentAccess::Unauthorized => Err(StoreError::PublicIdentityUnauthorized),
-        NativeAgentAccess::Forbidden => Err(StoreError::PublicIdentityForbidden),
-    }
 }
 
 /// Adopt one legacy Project under the organization lock already held by the

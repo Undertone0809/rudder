@@ -6,10 +6,7 @@
 //! callers receive a receipt only after a matching completed assistant message
 //! is read back from the same Session.
 
-use crate::{
-    HostExecutionFailure, HostPaths,
-    native_turn::{NativeTurnAuthority, cleanup_tick_budget_is_safe},
-};
+use crate::{HostExecutionFailure, HostPaths, native_turn::NativeTurnAuthority};
 use rudder_d1_persistence::{
     native_chat::{
         config::OpenCodeLocalConfig,
@@ -41,7 +38,6 @@ use uuid::Uuid;
 
 const POLL_INTERVAL: Duration = Duration::from_millis(200);
 const MAX_TURN_TIMEOUT: Duration = Duration::from_secs(3600);
-const CLEANUP_TICK_INTERVAL: Duration = Duration::from_secs(4);
 const CLEANUP_OPERATION_TIMEOUT: Duration = Duration::from_secs(5);
 const CLEANUP_RECEIVE_QUANTUM: Duration = Duration::from_millis(100);
 const MAX_FINAL_HOST_DRAIN_EVENTS: usize = 128;
@@ -173,17 +169,12 @@ pub(crate) fn execute_turn(
     let connection = server.host.connection_identity().connection_receipt();
     let connection_id = connection.connection_receipt_id().to_owned();
     if let Err(error) = authority.register_connection(connection) {
-        let mut next_cleanup_tick = Instant::now();
-        let cleanup_result = server.stop_with_tick(config.cleanup_grace, |remaining| {
-            let now = Instant::now();
-            if now >= next_cleanup_tick {
-                if cleanup_tick_budget_is_safe(remaining, CLEANUP_RECEIVE_QUANTUM) {
-                    let _ = authority.cleanup_tick(now + CLEANUP_OPERATION_TIMEOUT);
-                }
-                next_cleanup_tick = Instant::now() + CLEANUP_TICK_INTERVAL;
-            }
-        });
-        let cleanup = cleanup_result.ok();
+        let cleanup = server
+            .stop_with_tick(
+                config.cleanup_grace,
+                authority.cleanup_poller(CLEANUP_RECEIVE_QUANTUM),
+            )
+            .ok();
         let _ = authority.cleanup_tick(Instant::now() + CLEANUP_OPERATION_TIMEOUT);
         return Err(HostExecutionFailure {
             error: OpenCodeExecutionError::Persistence(error),
@@ -220,18 +211,10 @@ pub(crate) fn execute_turn(
                         .await
                 })
             })??;
-            let session = OpenCodeSessionSelector::from_persisted(&created.id)
-                .map_err(|_| OpenCodeExecutionError::InvalidSession)?;
-            authority
-                .record_session(session.as_str())
-                .map_err(OpenCodeExecutionError::from)?;
-            session
+            OpenCodeSessionSelector::from_persisted(&created.id)
+                .map_err(|_| OpenCodeExecutionError::InvalidSession)?
         };
-        if existing_session.is_some() {
-            authority
-                .record_session(session.as_str())
-                .map_err(OpenCodeExecutionError::from)?;
-        }
+        authority.record_session(session.as_str())?;
         ensure_not_stopped(authority)?;
         let directory = configured_directory(config);
         let known_assistant_ids = block_on_local(
@@ -267,9 +250,11 @@ pub(crate) fn execute_turn(
                 client
                     .prompt_async(
                         session.as_str(),
-                        &PromptRequestBuilder {
-                            directory: configured_directory(config),
-                            workspace: config.workspace.clone(),
+                        &rudder_opencode_native::PromptRequest {
+                            query: PromptQuery {
+                                directory: Some(directory),
+                                workspace: config.workspace.clone(),
+                            },
                             prompt: Prompt {
                                 system: config.system_instructions().map(str::to_owned),
                                 message_id: Some(request_id.clone()),
@@ -287,8 +272,7 @@ pub(crate) fn execute_turn(
                                 }],
                                 ..Prompt::default()
                             },
-                        }
-                        .build(),
+                        },
                     )
                     .await
             })
@@ -318,36 +302,19 @@ pub(crate) fn execute_turn(
         )?;
         Ok::<_, OpenCodeExecutionError>((session, request_id, terminal, cancel_acknowledged))
     })();
-    let mut next_cleanup_tick = Instant::now();
-    let cleanup_result = server.stop_with_tick(config.cleanup_grace, |remaining| {
-        let now = Instant::now();
-        if now >= next_cleanup_tick {
-            if cleanup_tick_budget_is_safe(remaining, CLEANUP_RECEIVE_QUANTUM) {
-                let _ = authority.cleanup_tick(now + CLEANUP_OPERATION_TIMEOUT);
-            }
-            next_cleanup_tick = Instant::now() + CLEANUP_TICK_INTERVAL;
-        }
-    });
+    let cleanup_result = server.stop_with_tick(
+        config.cleanup_grace,
+        authority.cleanup_poller(CLEANUP_RECEIVE_QUANTUM),
+    );
     // This final bounded probe captures a Stop which raced the last lifecycle
     // event. A DB tick failure must not discard the already-observed terminal
     // message or the host cleanup proof; the fenced finalizer decides whether
     // authority is still valid.
     let _ = authority.cleanup_tick(Instant::now() + CLEANUP_OPERATION_TIMEOUT);
-    let cleanup = match cleanup_result {
-        Ok(cleanup) if cleanup.connection_receipt_id() == connection_id => cleanup,
-        Ok(_) => {
-            return Err(HostExecutionFailure {
-                error: OpenCodeExecutionError::CleanupUnavailable,
-                cleanup: None,
-            });
-        }
-        Err(error) => {
-            return Err(HostExecutionFailure {
-                error,
-                cleanup: None,
-            });
-        }
-    };
+    let cleanup = cleanup_result?;
+    if cleanup.connection_receipt_id() != connection_id {
+        return Err(OpenCodeExecutionError::CleanupUnavailable.into());
+    }
     let (session, request_id, terminal, cancel_acknowledged) = match result {
         Ok(result) => result,
         Err(error) => {
@@ -544,12 +511,11 @@ impl OpenCodeServerHost {
 
         let request_id = attempt_id.to_owned();
         let host = OwnedHost::launch_external(
-            HostConnection {
-                request_id: request_id.clone(),
-                run_id: run_id.to_owned(),
-                attempt_id: attempt_id.to_owned(),
-                owner_token: owner_token.to_owned(),
-            },
+            HostConnection::for_attempt(
+                run_id.to_owned(),
+                attempt_id.to_owned(),
+                owner_token.to_owned(),
+            ),
             &paths.process_host,
             Some(permit),
         )?;
@@ -666,7 +632,17 @@ impl OpenCodeServerHost {
         })?;
         let deadline = Instant::now() + timeout + Duration::from_secs(2);
         cleanup_tick(deadline.saturating_duration_since(Instant::now()));
-        while Instant::now() < deadline {
+        // A bounded authority callback may overrun the deadline. Recover a
+        // queued terminal event with a final bounded, nonblocking drain.
+        let mut drain_remaining = MAX_FINAL_HOST_DRAIN_EVENTS;
+        loop {
+            let draining = Instant::now() >= deadline;
+            if draining {
+                if drain_remaining == 0 {
+                    break;
+                }
+                drain_remaining -= 1;
+            }
             let remaining = deadline.saturating_duration_since(Instant::now());
             match self.host.receive(remaining.min(CLEANUP_RECEIVE_QUANTUM)) {
                 Ok(HostEvent::Lifecycle(value))
@@ -677,38 +653,15 @@ impl OpenCodeServerHost {
                         .take_cleanup_proof()
                         .ok_or(OpenCodeExecutionError::CleanupUnavailable);
                 }
-                Ok(HostEvent::Lifecycle(_))
-                | Ok(HostEvent::Stdout(_))
-                | Ok(HostEvent::Stderr(_)) => {}
-                Ok(HostEvent::Failure) => {
-                    return Err(OpenCodeExecutionError::CleanupUnavailable);
-                }
+                Err(HostError::Timeout) if draining => break,
                 Err(HostError::Timeout) => {}
-                Err(_) => return Err(OpenCodeExecutionError::CleanupUnavailable),
-            }
-            cleanup_tick(deadline.saturating_duration_since(Instant::now()));
-        }
-        // A bounded authority callback may still overrun. Recover a terminal
-        // lifecycle already queued while it was blocked before reporting a
-        // missing cleanup receipt.
-        for _ in 0..MAX_FINAL_HOST_DRAIN_EVENTS {
-            match self.host.receive(Duration::ZERO) {
-                Ok(HostEvent::Lifecycle(value))
-                    if value.get("type").and_then(Value::as_str) == Some("terminal") =>
-                {
-                    return self
-                        .host
-                        .take_cleanup_proof()
-                        .ok_or(OpenCodeExecutionError::CleanupUnavailable);
-                }
-                Ok(HostEvent::Lifecycle(_))
-                | Ok(HostEvent::Stdout(_))
-                | Ok(HostEvent::Stderr(_)) => {}
-                Ok(HostEvent::Failure) => {
+                Ok(HostEvent::Failure) | Err(_) => {
                     return Err(OpenCodeExecutionError::CleanupUnavailable);
                 }
-                Err(HostError::Timeout) => break,
-                Err(_) => return Err(OpenCodeExecutionError::CleanupUnavailable),
+                Ok(_) => {}
+            }
+            if !draining {
+                cleanup_tick(deadline.saturating_duration_since(Instant::now()));
             }
         }
         Err(OpenCodeExecutionError::CleanupUnavailable)
@@ -745,24 +698,6 @@ fn parse_model(value: &str) -> Result<SessionModel, OpenCodeExecutionError> {
         provider_id: provider_id.to_owned(),
         variant: None,
     })
-}
-
-struct PromptRequestBuilder {
-    directory: String,
-    workspace: Option<String>,
-    prompt: Prompt,
-}
-
-impl PromptRequestBuilder {
-    fn build(self) -> rudder_opencode_native::PromptRequest {
-        rudder_opencode_native::PromptRequest {
-            query: PromptQuery {
-                directory: Some(self.directory),
-                workspace: self.workspace,
-            },
-            prompt: self.prompt,
-        }
-    }
 }
 
 #[cfg(test)]

@@ -28,44 +28,15 @@ pub struct CleanupReceipt {
 }
 
 impl CleanupReceipt {
+    rudder_native_process_transport::receipt_checks! {
+        proof: matches_execution, connection_receipt_id, connection_epoch, matches_connection_claim
+    }
     pub(crate) fn from_host_proof(proof: HostCleanupProof) -> Self {
         Self { proof }
     }
 
-    pub fn matches_execution(&self, run_id: &str, attempt_id: &str, owner_token: &str) -> bool {
-        self.proof
-            .matches_execution(run_id, attempt_id, owner_token)
-    }
-
     pub fn proves_quiescence_for(&self, turn: &TurnReceipt) -> bool {
         self.proof.matches_identity(&turn.identity)
-    }
-
-    pub fn connection_receipt_id(&self) -> &str {
-        self.proof.connection_receipt_id()
-    }
-
-    pub fn connection_epoch(&self) -> Option<i32> {
-        self.proof.connection_epoch()
-    }
-
-    /// Match the one-use launch claim issued with the D1 execution fence. An
-    /// epoch alone does not distinguish parallel transports under one owner.
-    pub fn matches_connection_claim(
-        &self,
-        run_id: &str,
-        attempt_id: &str,
-        owner_token: &str,
-        connection_epoch: i32,
-        claim_id: &str,
-    ) -> bool {
-        self.proof.matches_connection_claim(
-            run_id,
-            attempt_id,
-            owner_token,
-            connection_epoch,
-            claim_id,
-        )
     }
 
     /// Reify only the cleanup's opaque connection identity for a narrow
@@ -101,20 +72,12 @@ pub struct TurnUsage {
 }
 
 impl TurnUsage {
-    pub fn input_tokens(&self) -> u64 {
-        self.input_tokens
-    }
-    pub fn cached_input_tokens(&self) -> u64 {
-        self.cached_input_tokens
-    }
-    pub fn output_tokens(&self) -> u64 {
-        self.output_tokens
-    }
-    pub fn reasoning_output_tokens(&self) -> u64 {
-        self.reasoning_output_tokens
-    }
-    pub fn total_tokens(&self) -> u64 {
-        self.total_tokens
+    rudder_native_process_transport::receipt_fields! {
+        input_tokens: u64 => copy,
+        cached_input_tokens: u64 => copy,
+        output_tokens: u64 => copy,
+        reasoning_output_tokens: u64 => copy,
+        total_tokens: u64 => copy,
     }
 }
 
@@ -128,23 +91,13 @@ pub struct TurnReceipt {
 }
 
 impl TurnReceipt {
-    pub fn thread_id(&self) -> &str {
-        &self.thread_id
-    }
-    pub fn turn_id(&self) -> &str {
-        &self.turn_id
-    }
-    pub fn status(&self) -> TurnStatus {
-        self.status
-    }
-    pub fn final_text(&self) -> Option<&str> {
-        self.final_text.as_deref()
-    }
-    pub fn usage(&self) -> Option<&TurnUsage> {
-        self.usage.as_ref()
-    }
-    pub fn matches_execution(&self, run_id: &str, attempt_id: &str, owner_token: &str) -> bool {
-        self.identity.matches(run_id, attempt_id, owner_token)
+    rudder_native_process_transport::receipt_checks!(identity: matches_execution);
+    rudder_native_process_transport::receipt_fields! {
+        thread_id: &str => borrow,
+        turn_id: &str => borrow,
+        status: TurnStatus => copy,
+        final_text: Option<&str> => as_deref,
+        usage: Option<&TurnUsage> => as_ref,
     }
 }
 
@@ -169,59 +122,22 @@ pub struct VisibleOutputReceipt {
 }
 
 impl VisibleOutputReceipt {
-    pub fn connection_receipt_id(&self) -> &str {
-        self.identity.connection_receipt_id()
-    }
-
-    pub fn connection_epoch(&self) -> Option<i32> {
-        self.identity.connection_epoch()
-    }
-
-    pub fn matches_execution(&self, run_id: &str, attempt_id: &str, owner_token: &str) -> bool {
-        self.identity.matches(run_id, attempt_id, owner_token)
-    }
-
-    pub fn matches_connection_claim(
-        &self,
-        run_id: &str,
-        attempt_id: &str,
-        owner_token: &str,
-        connection_epoch: i32,
-        claim_id: &str,
-    ) -> bool {
-        self.identity.matches_connection_claim(
-            run_id,
-            attempt_id,
-            owner_token,
+    rudder_native_process_transport::receipt_checks! {
+        identity:
+            connection_receipt_id,
             connection_epoch,
-            claim_id,
-        )
+            matches_execution,
+            matches_connection_claim,
     }
-
-    pub fn thread_id(&self) -> &str {
-        &self.thread_id
-    }
-
-    pub fn turn_id(&self) -> &str {
-        &self.turn_id
-    }
-
-    pub fn item_id(&self) -> &str {
-        &self.item_id
-    }
-
-    /// One-based and contiguous over emitted visible-output receipts on this
-    /// connection. Equal delta text is still a separate provider observation.
-    pub fn ordinal(&self) -> u64 {
-        self.ordinal
-    }
-
-    pub fn kind(&self) -> VisibleOutputKind {
-        self.kind
-    }
-
-    pub fn text(&self) -> &str {
-        &self.text
+    rudder_native_process_transport::receipt_fields! {
+        thread_id: &str => borrow,
+        turn_id: &str => borrow,
+        item_id: &str => borrow,
+        /// One-based and contiguous over emitted visible-output receipts on this
+        /// connection. Equal delta text is still a separate provider observation.
+        ordinal: u64 => copy,
+        kind: VisibleOutputKind => copy,
+        text: &str => borrow,
     }
 }
 

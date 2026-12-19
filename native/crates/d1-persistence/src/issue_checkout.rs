@@ -1,6 +1,6 @@
 //! Transactional Agent and Board Issue checkout authority.
 
-use crate::activity::{ActivityActor, ActivityOptions, ActivityWrite, write_activity_options};
+use crate::activity::ActivityActor;
 use crate::agent_core::{NativeAgentAccess, NativeAgentAuthorizer};
 use rudder_auth_core::VerifiedActor;
 use serde::{Deserialize, Serialize};
@@ -370,32 +370,19 @@ async fn execute_inner(
     };
 
     let details = json!({"agentId": agent_id});
-    let audit = ActivityActor {
-        actor_type: if actor_kind == "agent" {
-            "agent"
-        } else {
-            "user"
-        },
-        actor_id: actor_id.to_owned(),
-        run_id: actor_run_id.map(ToOwned::to_owned),
-    };
-    write_activity_options(
-        &mut tx,
-        ActivityWrite {
-            org: &request.org_id,
-            audit: &audit,
-            action: "issue.checked_out",
-            entity_type: "issue",
-            entity_id: &request.issue_id,
-            details: Some(&details),
-            options: ActivityOptions {
-                agent_id: (actor_kind == "agent").then_some(agent_id.as_str()),
-                effects: None,
-                bind_run: true,
-            },
-        },
-    )
-    .await?;
+    let audit = ActivityActor::user_or_agent(actor_kind, actor_id, actor_run_id);
+    audit
+        .event(
+            &request.org_id,
+            "issue.checked_out",
+            "issue",
+            &request.issue_id,
+            Some(&details),
+        )
+        .with_agent((actor_kind == "agent").then_some(agent_id.as_str()))
+        .bind_run()
+        .write(&mut tx)
+        .await?;
 
     let issue = project_issue(&mut tx, &issue_json).await?;
     tx.commit().await?;

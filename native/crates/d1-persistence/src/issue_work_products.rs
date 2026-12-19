@@ -3,8 +3,8 @@
 
 use crate::{
     StoreError,
-    activity::{ActivityActor, ActivityOptions, ActivityWrite, write_activity_options},
-    agent_core::{NativeAgentAccess, NativeAgentAuthorizer},
+    activity::ActivityActor,
+    agent_core::NativeAgentAuthorizer,
     goal_writes::lock_organization,
     issue_metadata_reads::{IssueMetadataReadError, project_work_product_for_write},
 };
@@ -159,7 +159,7 @@ pub async fn create_with_native_auth(
         Ok(body)
     }
     .await;
-    finish_transaction(tx, result).await
+    crate::transaction::finish_checked(tx, result).await
 }
 
 /// Patch a Work Product under the existing organization mutex and native actor.
@@ -220,7 +220,7 @@ pub async fn update_with_native_auth(
         Ok(body)
     }
     .await;
-    finish_transaction(tx, result).await
+    crate::transaction::finish_checked(tx, result).await
 }
 
 /// Delete a Work Product and return its pre-delete public projection.
@@ -267,7 +267,7 @@ pub async fn delete_with_native_auth(
         Ok(body)
     }
     .await;
-    finish_transaction(tx, result).await
+    crate::transaction::finish_checked(tx, result).await
 }
 
 async fn authorize_org(
@@ -279,11 +279,12 @@ async fn authorize_org(
         return Err(StoreError::PublicIdentityForbidden.into());
     }
     lock_organization(tx, org).await?;
-    match actor.authorizer.revalidate(tx, org).await? {
-        NativeAgentAccess::Authorized => Ok(()),
-        NativeAgentAccess::Unauthorized => Err(StoreError::PublicIdentityUnauthorized.into()),
-        NativeAgentAccess::Forbidden => Err(StoreError::PublicIdentityForbidden.into()),
-    }
+    actor
+        .authorizer
+        .revalidate(tx, org)
+        .await?
+        .require_public_identity()
+        .map_err(Into::into)
 }
 
 async fn validate_related_references(
@@ -355,32 +356,13 @@ async fn write_activity(
     entity_id: &str,
     details: Value,
 ) -> Result<()> {
-    let audit = ActivityActor {
-        actor_type: if actor.kind == "agent" {
-            "agent"
-        } else {
-            "user"
-        },
-        actor_id: actor.id.to_owned(),
-        run_id: actor.run_id.map(str::to_owned),
-    };
-    write_activity_options(
-        tx,
-        ActivityWrite {
-            org,
-            audit: &audit,
-            action,
-            entity_type,
-            entity_id,
-            details: Some(&details),
-            options: ActivityOptions {
-                agent_id: actor.agent_id,
-                effects: None,
-                bind_run: true,
-            },
-        },
-    )
-    .await?;
+    let audit = ActivityActor::user_or_agent(actor.kind, actor.id, actor.run_id);
+    audit
+        .event(org, action, entity_type, entity_id, Some(&details))
+        .with_agent(actor.agent_id)
+        .bind_run()
+        .write(tx)
+        .await?;
     Ok(())
 }
 
@@ -435,19 +417,6 @@ async fn update_fields(
     .execute(&mut **tx)
     .await?;
     Ok(())
-}
-
-async fn finish_transaction<T>(tx: Tx<'_>, result: Result<T>) -> Result<T> {
-    match result {
-        Ok(value) => {
-            tx.commit().await?;
-            Ok(value)
-        }
-        Err(error) => {
-            tx.rollback().await?;
-            Err(error)
-        }
-    }
 }
 
 fn validate_actor(actor: &IssueWorkProductWriteActor<'_>) -> Result<()> {
@@ -662,30 +631,7 @@ fn validation_error(message: &str) -> IssueWorkProductWriteError {
 }
 
 fn invalid_type_issue(field: &str, expected: &str, value: Option<&Value>) -> Value {
-    let Some(value) = value else {
-        return json!({
-            "code":"invalid_type",
-            "expected":expected,
-            "received":"undefined",
-            "path":[field],
-            "message":"Required"
-        });
-    };
-    let received = match value {
-        Value::Null => "null",
-        Value::Bool(_) => "boolean",
-        Value::Number(_) => "number",
-        Value::String(_) => "string",
-        Value::Array(_) => "array",
-        Value::Object(_) => "object",
-    };
-    json!({
-        "code":"invalid_type",
-        "expected":expected,
-        "received":received,
-        "path":[field],
-        "message":format!("Expected {expected}, received {received}")
-    })
+    crate::invalid_type(expected, value, json!([field]))
 }
 
 fn invalid_string_issue(field: &str, validation: &str, message: &str) -> Value {

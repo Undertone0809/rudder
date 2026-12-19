@@ -1,7 +1,7 @@
 //! Standalone Asset persistence shares the Issue attachment storage and native authorizer.
 use crate::{
-    activity::{ActivityActor, ActivityOptions, ActivityWrite, write_activity_options},
-    agent_core::{NativeAgentAccess, NativeAgentAuthorizer},
+    activity::ActivityActor,
+    agent_core::NativeAgentAuthorizer,
     goal_writes::lock_organization,
     issue_attachments::{IssueAttachmentActor, IssueAttachmentError},
     issue_core_writes::IssueAssetStorage,
@@ -36,14 +36,10 @@ async fn authorize(
     org: &str,
     authorizer: &dyn NativeAgentAuthorizer,
 ) -> Result<(), Error> {
-    match authorizer.revalidate(tx, org).await? {
-        NativeAgentAccess::Authorized => Ok(()),
-        NativeAgentAccess::Unauthorized => Err(Error::Http(401, "Unauthorized".into())),
-        NativeAgentAccess::Forbidden => Err(Error::Http(
-            403,
-            "User does not have access to this organization".into(),
-        )),
-    }
+    authorizer
+        .revalidate(tx, org)
+        .await?
+        .require_org_access(|status, message| Error::Http(status, message.into()))
 }
 
 pub async fn validate_access(
@@ -99,12 +95,12 @@ pub async fn create(
             .bind(actor.agent_id).bind((actor.kind=="user").then_some(actor.id)).fetch_one(&mut *tx).await?;
         let mut details = json!({"originalFilename":input.filename,"contentType":input.content_type,"byteSize":size});
         if input.logo { details["namespace"] = json!("assets/orgs"); }
-        write_activity_options(&mut tx,ActivityWrite {
-            org:input.org_id,
-            audit:&ActivityActor {actor_type:if actor.kind=="agent" {"agent"} else {"user"},actor_id:actor.id.into(),run_id:actor.run_id.map(str::to_owned)},
-            action:"asset.created",entity_type:"asset",entity_id:&asset_id,details:Some(&details),
-            options:ActivityOptions{agent_id:actor.agent_id,effects:None,bind_run:true},
-        }).await?;
+        ActivityActor::user_or_agent(actor.kind, actor.id, actor.run_id)
+            .event(input.org_id, "asset.created", "asset", &asset_id, Some(&details))
+            .with_agent(actor.agent_id)
+            .bind_run()
+            .write(&mut tx)
+            .await?;
         let projection = format!("SELECT json_build_object('assetId',id,'orgId',org_id,'provider',provider,'objectKey',object_key,'contentType',content_type,'byteSize',byte_size,'sha256',sha256,'originalFilename',original_filename,'createdByAgentId',created_by_agent_id,'createdByUserId',created_by_user_id,'createdAt',{},'updatedAt',{},'contentPath','/api/assets/'||id||'/content')::text FROM assets WHERE id=$1::uuid", crate::issue_metadata_reads::timestamp("created_at"),crate::issue_metadata_reads::timestamp("updated_at"));
         let raw: String = sqlx::query_scalar(&projection)
             .bind(&asset_id).fetch_one(&mut *tx).await?;
