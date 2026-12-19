@@ -149,7 +149,7 @@ struct IssueCreateContext<'a> {
     input: &'a Value,
     asset_storage: Option<&'a dyn IssueAssetStorage>,
     staged_asset_objects: &'a mut Vec<String>,
-    scheduled: Option<&'a crate::automation_management::ScheduledIssue<'a>>,
+    automation: Option<&'a crate::automation_management::AutomationIssue<'a>>,
     approved_chat: Option<&'a crate::approval_writes::LockedApproval>,
     approved_chat_creator: Option<&'a str>,
 }
@@ -249,7 +249,7 @@ pub async fn apply_issue_core_write(
                             input,
                             asset_storage,
                             staged_asset_objects: &mut staged_asset_objects,
-                            scheduled: None,
+                            automation: None,
                             approved_chat: None,
                             approved_chat_creator: None,
                         },
@@ -431,7 +431,7 @@ pub(crate) async fn create_approved_chat_issue(
             input,
             asset_storage: context.asset_storage,
             staged_asset_objects,
-            scheduled: None,
+            automation: None,
             approved_chat: Some(approval),
             approved_chat_creator: creator,
         },
@@ -465,9 +465,9 @@ pub(crate) async fn reactivate_approved_issue(
     Ok(result)
 }
 
-pub(crate) async fn create_scheduled_issue(
+pub(crate) async fn create_automation_issue(
     tx: &mut Tx<'_>,
-    dispatch: &crate::automation_management::ScheduledIssue<'_>,
+    dispatch: &crate::automation_management::AutomationIssue<'_>,
 ) -> Result<Value> {
     let automation = dispatch.definition();
     let input = json!({
@@ -488,7 +488,7 @@ pub(crate) async fn create_scheduled_issue(
             input: &input,
             asset_storage: None,
             staged_asset_objects: &mut Vec::new(),
-            scheduled: Some(dispatch),
+            automation: Some(dispatch),
             approved_chat: None,
             approved_chat_creator: None,
         },
@@ -506,7 +506,7 @@ async fn create_issue(tx: &mut Tx<'_>, context: IssueCreateContext<'_>) -> Resul
         input,
         asset_storage,
         staged_asset_objects,
-        scheduled,
+        automation,
         approved_chat,
         approved_chat_creator,
     } = context;
@@ -638,7 +638,7 @@ async fn create_issue(tx: &mut Tx<'_>, context: IssueCreateContext<'_>) -> Resul
             Some(request_id.to_owned()),
             run_id.map(ToOwned::to_owned),
         )
-    } else if let Some(dispatch) = scheduled {
+    } else if let Some(dispatch) = automation {
         (
             "automation_execution",
             Some(required_text(dispatch.definition(), "id")?),
@@ -955,7 +955,7 @@ async fn create_issue(tx: &mut Tx<'_>, context: IssueCreateContext<'_>) -> Resul
             "assignment",
             "issue_assigned",
             "create",
-            if scheduled.is_some() {
+            if automation.is_some() {
                 "automation.dispatch"
             } else {
                 "issue.create"

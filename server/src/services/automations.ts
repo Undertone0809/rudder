@@ -67,7 +67,7 @@ type AutomationServiceDeps = {
   chatAssistant?: Pick<ChatAssistantService, "enrichConversation" | "streamChatAssistantReply">;
   storage?: StorageService;
   autoStartChatOutputRuns?: boolean;
-  nativeIssueScheduler?: boolean;
+  nativeIssueDispatch?: boolean;
 };
 
 const CHAT_OUTPUT_STALE_RUN_MS = 30 * 60 * 1000;
@@ -950,7 +950,6 @@ export function automationService(db: Db, deps: AutomationServiceDeps = {}) {
     triggeredAt: Date;
     status: string;
     issueId?: string | null;
-    nextRunAt?: Date | null;
   }, executor: Db = db) {
     await executor
       .update(automations)
@@ -967,7 +966,6 @@ export function automationService(db: Db, deps: AutomationServiceDeps = {}) {
         .set({
           lastFiredAt: input.triggeredAt,
           lastResult: nextResultText(input.status, input.issueId),
-          nextRunAt: input.nextRunAt === undefined ? undefined : input.nextRunAt,
           updatedAt: new Date(),
         })
         .where(eq(automationTriggers.id, input.triggerId));
@@ -1167,9 +1165,13 @@ export function automationService(db: Db, deps: AutomationServiceDeps = {}) {
   }) {
     const run = await db.transaction(async (tx) => {
       const txDb = tx as unknown as Db;
-      await tx.execute(
-        sql`select id from ${automations} where ${automations.id} = ${input.automation.id} and ${automations.orgId} = ${input.automation.orgId} for update`,
+      const [locked] = await tx.execute<{ output_mode: string; status: string }>(
+        sql`select output_mode, status from ${automations} where ${automations.id} = ${input.automation.id} and ${automations.orgId} = ${input.automation.orgId} for update`,
       );
+      if (deps.nativeIssueDispatch && (input.automation.outputMode !== "chat_output" ||
+        locked?.output_mode !== "chat_output" || locked.status !== "active")) {
+        throw conflict("Automation dispatch owner changed");
+      }
 
       if (input.idempotencyKey) {
         const existing = await txDb
@@ -1206,10 +1208,6 @@ export function automationService(db: Db, deps: AutomationServiceDeps = {}) {
         })
         .returning();
 
-      const nextRunAt = input.trigger?.kind === "schedule" && input.trigger.cronExpression && input.trigger.timezone
-        ? nextCronTickInTimeZone(input.trigger.cronExpression, input.trigger.timezone, triggeredAt)
-        : undefined;
-
       let createdIssue: Awaited<ReturnType<typeof issueSvc.create>> | null = null;
       try {
         if (input.automation.outputMode === "chat_output") {
@@ -1227,7 +1225,6 @@ export function automationService(db: Db, deps: AutomationServiceDeps = {}) {
               triggerId: input.trigger?.id ?? null,
               triggeredAt,
               status,
-              nextRunAt,
             }, txDb);
             return await getAutomationRunById(createdRun.id, txDb) ?? updated ?? createdRun;
           }
@@ -1249,7 +1246,6 @@ export function automationService(db: Db, deps: AutomationServiceDeps = {}) {
             triggerId: input.trigger?.id ?? null,
             triggeredAt,
             status: "running",
-            nextRunAt,
           }, txDb);
           return await getAutomationRunById(createdRun.id, txDb) ?? updated ?? createdRun;
         }
@@ -1269,7 +1265,6 @@ export function automationService(db: Db, deps: AutomationServiceDeps = {}) {
             triggeredAt,
             status,
             issueId: activeIssue.id,
-            nextRunAt,
           }, txDb);
           await postAutomationRunChatEvent({
             automation: input.automation,
@@ -1324,7 +1319,6 @@ export function automationService(db: Db, deps: AutomationServiceDeps = {}) {
             triggeredAt,
             status,
             issueId: existingIssue.id,
-            nextRunAt,
           }, txDb);
           await postAutomationRunChatEvent({
             automation: input.automation,
@@ -1359,7 +1353,6 @@ export function automationService(db: Db, deps: AutomationServiceDeps = {}) {
           triggeredAt,
           status: "issue_created",
           issueId: createdIssue.id,
-          nextRunAt,
         }, txDb);
         await postAutomationRunChatEvent({
           automation: input.automation,
@@ -1386,7 +1379,6 @@ export function automationService(db: Db, deps: AutomationServiceDeps = {}) {
           triggerId: input.trigger?.id ?? null,
           triggeredAt,
           status: "failed",
-          nextRunAt,
         }, txDb);
         await postAutomationRunChatEvent({
           automation: input.automation,
@@ -1579,7 +1571,10 @@ export function automationService(db: Db, deps: AutomationServiceDeps = {}) {
       if (!automation) throw notFound("Automation not found");
       if (automation.status !== "active") throw conflict("Automation is not active");
       const trigger = input.triggerId ? await getTriggerById(input.triggerId) : null;
-      if (trigger && trigger.automationId !== automation.id) throw forbidden("Trigger does not belong to automation");
+      if (input.triggerId && !trigger) throw notFound("Automation trigger not found");
+      if (trigger && (trigger.automationId !== automation.id || trigger.orgId !== automation.orgId)) {
+        throw forbidden("Trigger does not belong to automation");
+      }
       if (trigger && !trigger.enabled) throw conflict("Automation trigger is not active");
       return dispatchAutomationRun({
         automation,
@@ -1605,7 +1600,7 @@ export function automationService(db: Db, deps: AutomationServiceDeps = {}) {
         .then((rows) => rows[0] ?? null);
       if (!trigger) throw notFound("Automation trigger not found");
       const automation = await getAutomationById(trigger.automationId);
-      if (!automation) throw notFound("Automation not found");
+      if (!automation || trigger.orgId !== automation.orgId) throw notFound("Automation trigger not found");
       if (!trigger.enabled || automation.status !== "active") throw conflict("Automation trigger is not active");
 
       const secretValue = await resolveTriggerSecret(trigger, automation.orgId);
@@ -1749,7 +1744,7 @@ export function automationService(db: Db, deps: AutomationServiceDeps = {}) {
           and(
             eq(automationTriggers.kind, "schedule"),
             eq(automations.orgId, automationTriggers.orgId),
-            deps.nativeIssueScheduler ? eq(automations.outputMode, "chat_output") : undefined,
+            deps.nativeIssueDispatch ? eq(automations.outputMode, "chat_output") : undefined,
             eq(automationTriggers.enabled, true),
             eq(automations.status, "active"),
             lte(automationTriggers.nextRunAt, now),

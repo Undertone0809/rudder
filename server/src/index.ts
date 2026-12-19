@@ -1027,7 +1027,7 @@ async function startServerRuntime(
 
   if (config.heartbeatSchedulerEnabled) {
     const automations = automationService(db as any, {
-      nativeIssueScheduler: publicIngress?.issueScheduleIntervalMs !== undefined,
+      nativeIssueDispatch: publicIngress?.issueScheduleIntervalMs !== undefined,
     });
     ownInterval("heartbeat-scheduler-interval", setInterval(() => {
       void heartbeat

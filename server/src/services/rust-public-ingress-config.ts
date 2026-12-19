@@ -188,6 +188,7 @@ export type RustPublicIngressReceipt = {
   boundAddr?: unknown;
   publicListener?: unknown;
   approvalLifecycleWrites?: unknown;
+  automationIssueDispatch?: unknown;
   localAccountLifecycle?: { authority?: unknown; protocolVersion?: unknown; routes?: unknown };
   organizationMutationOutbox?: unknown;
   issueScheduleIntervalMs?: unknown;
@@ -224,6 +225,9 @@ export function verifiedPublicIngressAddress(
 
   if (options.identityAuth && receipt.approvalLifecycleWrites !== true) {
     throw new RustFoundationBridgeError("startup_failed", "Rust public Approval lifecycle authority was not confirmed");
+  }
+  if (options.identityAuth && options.nativeChatHost && receipt.automationIssueDispatch !== true) {
+    throw new RustFoundationBridgeError("startup_failed", "Rust Automation Issue dispatch was not confirmed");
   }
   if (options.issueScheduleIntervalMs !== receipt.issueScheduleIntervalMs) {
     throw new RustFoundationBridgeError("startup_failed", "Rust Issue scheduler ownership was not confirmed");

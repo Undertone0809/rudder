@@ -8,6 +8,7 @@ import {
   type RustIssueAssetStorage,
   type RustNativeChatHost,
   type RustNativeSessionAuthOptions,
+  verifiedPublicIngressAddress,
 } from "./rust-public-ingress-config.js";
 
 afterEach(() => vi.unstubAllEnvs());
@@ -33,6 +34,18 @@ describe("native execution startup transport", () => {
     authRequirement: "required", trustedOrigins: [ingress.publicApiUrl],
   };
   const startup = { databaseUrl: "postgres://test", actorEnvelopeKey: "test-actor", secretsMasterKeyFile: "/tmp/test-master.key" };
+
+  it("requires Issue dispatch with a worker even when timers are disabled", () => {
+    const receipt = {
+      boundAddr: ingress.listenAddr, publicListener: true, approvalLifecycleWrites: true, organizationMutationOutbox: true,
+    };
+    const privateAddr = "127.0.0.1:3101";
+    const worker = { ...ingress, nativeChatHost };
+    expect(verifiedPublicIngressAddress(ingress, receipt, privateAddr)).toBe(ingress.listenAddr);
+    expect(() => verifiedPublicIngressAddress(worker, receipt, privateAddr)).toThrow("Automation Issue dispatch");
+    expect(verifiedPublicIngressAddress(worker, { ...receipt, automationIssueDispatch: true }, privateAddr))
+      .toBe(ingress.listenAddr);
+  });
 
   it("keeps auth-only ingress from activating execution without installation facts", () => {
     const environment = createFoundationChildEnvironment({ ...startup, publicIngress: ingress });

@@ -622,6 +622,9 @@ impl PublicIngressRuntime {
                 ],
             });
         }
+        if self.agent_run_worker.is_some() {
+            receipt["automationIssueDispatch"] = serde_json::json!(true);
+        }
         if let Some((ms, _)) = &self.issue_scheduler {
             receipt["issueScheduleIntervalMs"] = serde_json::json!(ms);
         }
@@ -979,8 +982,12 @@ async fn proxy_request(
     if cost_reads::is_reserved_path(request.uri().path(), request.method()) {
         return cost_reads::dispatch_alias(state, request, payload).await;
     }
-    if automation_writes::is_reserved_path(request.uri().path(), request.method()) {
-        return automation_writes::dispatch_alias(state, request, payload).await;
+    if let Some(endpoint) = automation_writes::endpoint_for_path(
+        request.uri().path(),
+        request.method(),
+        state.config.agent_run_host.is_some(),
+    ) {
+        return automation_writes::dispatch_alias(state, proxy, request, payload, endpoint).await;
     }
     if automation_reads::is_reserved_path(request.uri().path(), request.method()) {
         return automation_reads::dispatch_alias(state, request, payload).await;
@@ -1197,10 +1204,19 @@ async fn proxy_request(
             .foundation
             .json_error(StatusCode::NOT_FOUND, "route_not_found");
     }
+    forward_to_node(state, proxy, request, payload).await
+}
+
+async fn forward_to_node(
+    state: web::Data<IngressState>,
+    proxy: web::Data<PublicIngressProxy>,
+    request: HttpRequest,
+    payload: web::Payload,
+) -> HttpResponse {
     if is_node_owned_lifecycle_route(&request) {
         return proxy.forward(request, payload).await;
     }
-    if let Some(identity_auth) = state.config.identity_auth.as_ref() {
+    if state.config.identity_auth.is_some() {
         let identity = match resolve_public_http_identity(&state, &request).await {
             Ok(identity) => identity,
             Err((status, code)) => return state.foundation.json_error(status, code),
@@ -1208,83 +1224,50 @@ async fn proxy_request(
         if let Some(response) = agent_run_context_mismatch_response(&request, &identity) {
             return response;
         }
-        let Some(path_and_query) = request.uri().path_and_query() else {
-            return state
-                .foundation
-                .json_error(StatusCode::BAD_REQUEST, "invalid_request_target");
-        };
-        let proof = match issue_assertion(
-            &identity_auth.assertion_key,
-            request.method().as_str(),
-            path_and_query.as_str(),
-            &identity,
-        ) {
-            Ok(proof) => proof,
-            Err(_) => {
-                return state.foundation.json_error(
-                    StatusCode::SERVICE_UNAVAILABLE,
-                    "native_identity_assertion_unavailable",
-                );
-            }
-        };
-        return proxy
-            .forward_with_session_assertion(
-                request,
-                payload,
-                Some(&proof),
-                state.config.session_auth.as_ref(),
-            )
-            .await;
+        return forward_with_identity(state, proxy, request, payload, &identity).await;
     }
-    let Some(session_auth) = state.config.session_auth.as_ref() else {
-        return proxy.forward(request, payload).await;
-    };
-    if has_bearer_header(&request) || is_node_owned_lifecycle_route(&request) {
-        return proxy.forward(request, payload).await;
-    }
-    let identity = match state
-        .foundation
-        .resolve_public_session(session_auth, request.headers())
-        .await
-    {
-        NativeSessionResolution::Authenticated(identity) => Some(identity),
-        NativeSessionResolution::Anonymous => None,
-        NativeSessionResolution::DatabaseDisabled => {
-            return state
-                .foundation
-                .json_error(StatusCode::SERVICE_UNAVAILABLE, "database_disabled");
-        }
-        NativeSessionResolution::Unavailable => {
-            return state.foundation.json_error(
-                StatusCode::SERVICE_UNAVAILABLE,
-                "native_session_unavailable",
-            );
-        }
+    forward_compatibility(state, proxy, request, payload).await
+}
+
+async fn forward_with_identity(
+    state: web::Data<IngressState>,
+    proxy: web::Data<PublicIngressProxy>,
+    request: HttpRequest,
+    payload: web::Payload,
+    identity: &NativeIngressIdentity,
+) -> HttpResponse {
+    let Some(identity_auth) = state.config.identity_auth.as_ref() else {
+        return state.foundation.json_error(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "native_identity_unavailable",
+        );
     };
     let Some(path_and_query) = request.uri().path_and_query() else {
         return state
             .foundation
             .json_error(StatusCode::BAD_REQUEST, "invalid_request_target");
     };
-    let assertion_identity = identity
-        .map(NativeIngressIdentity::Session)
-        .unwrap_or(NativeIngressIdentity::None);
     let proof = match issue_assertion(
-        &session_auth.assertion_key,
+        &identity_auth.assertion_key,
         request.method().as_str(),
         path_and_query.as_str(),
-        &assertion_identity,
+        identity,
     ) {
         Ok(proof) => proof,
         Err(_) => {
             return state.foundation.json_error(
                 StatusCode::SERVICE_UNAVAILABLE,
-                "native_session_assertion_unavailable",
+                "native_identity_assertion_unavailable",
             );
         }
     };
     proxy
-        .forward_with_session_assertion(request, payload, Some(&proof), Some(session_auth))
+        .forward_with_session_assertion(
+            request,
+            payload,
+            Some(&proof),
+            state.config.session_auth.as_ref(),
+        )
         .await
 }
 

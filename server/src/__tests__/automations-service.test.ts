@@ -347,11 +347,18 @@ describe("automation service live-execution coalescing", () => {
       orgId, automationId: id, kind: "schedule", enabled: true,
       cronExpression: "* * * * *", timezone: "UTC", nextRunAt: now,
     })));
-    const split = automationService(db, { nativeIssueScheduler: true, autoStartChatOutputRuns: false });
+    const split = automationService(db, { nativeIssueDispatch: true, autoStartChatOutputRuns: false });
+    await expect(svc.runAutomation(automation.id, { source: "api", triggerId: randomUUID() }))
+      .rejects.toThrow("Automation trigger not found");
+    await expect(split.runAutomation(automation.id, { source: "manual" })).rejects.toThrow("dispatch owner changed");
+    expect(await db.select().from(automationRuns)).toHaveLength(0);
+    expect(wakeups).toHaveLength(0);
     expect(await split.tickScheduledTriggers(now)).toEqual({ triggered: 1 });
     const [run] = await db.select().from(automationRuns);
     expect(run).toMatchObject({ automationId: chat.id, source: "schedule", status: "running" });
     expect(await split.tickScheduledTriggers(now)).toEqual({ triggered: 0 });
+    const [chatTrigger] = await db.select().from(automationTriggers).where(eq(automationTriggers.automationId, chat.id));
+    expect(chatTrigger.nextRunAt).toEqual(new Date(now.getTime() + 60_000));
     expect(await svc.tickScheduledTriggers(now)).toEqual({ triggered: 1 });
     expect(wakeups).toHaveLength(1);
     expect(await db.select().from(automationRuns).where(eq(automationRuns.automationId, automation.id)))
@@ -1590,12 +1597,16 @@ describe("automation service live-execution coalescing", () => {
       .update(rawBody)
       .digest("hex")}`;
 
-    const run = await svc.firePublicTrigger(publicId, {
-      signatureHeader: signature,
-      timestampHeader: timestampSeconds,
-      rawBody,
-      payload,
+    const delivery = { signatureHeader: signature, timestampHeader: timestampSeconds, rawBody, payload };
+    const foreign = await seedFixture();
+    const otherPublicId = randomUUID();
+    await db.insert(automationTriggers).values({
+      orgId: foreign.orgId, automationId: automation.id, publicId: otherPublicId, secretId: secret.id,
+      kind: "webhook", signingMode: "hmac_sha256",
     });
+    await expect(svc.firePublicTrigger(otherPublicId, delivery)).rejects.toThrow("Automation trigger not found");
+    expect(await db.select().from(automationRuns)).toHaveLength(0);
+    const run = await svc.firePublicTrigger(publicId, delivery);
 
     expect(run.source).toBe("webhook");
     expect(run.status).toBe("issue_created");
