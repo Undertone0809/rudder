@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import test from "node:test";
-import { READINESS_MINUTES, TARGETS, artifactPin, artifactProducers, disablePublishing, pollForReadiness, summarizeJobs, terminalProducer, validateArtifacts, validatePlan, validateProducers, validateRun, validateSource, verifyCopiedBytes } from "./desktop-foundation-reuse-acceptance.mjs";
+import { READINESS_MINUTES, TARGETS, artifactPin, artifactProducers, disablePublishing, pollForReadiness, selectTestRun, summarizeJobs, terminalProducer, validateArtifacts, validatePlan, validateProducers, validateRun, validateSource, verifyCopiedBytes } from "./desktop-foundation-reuse-acceptance.mjs";
 
 const sha = (c) => c.repeat(40);
 const context = { repository: "Undertone0809/rudder", headRepository: "Undertone0809/rudder", pr: 123, headSha: sha("a"), sourceSha: sha("b"), treeSha: sha("c"), baseSha: sha("d"), attempt: 1 };
@@ -52,6 +52,28 @@ test("rejects fork, malformed SHA, invalid attempt and invalid PR context", () =
   const { run } = fixture();
   assert.throws(() => validateRun({ ...run, run_attempt: 0 }, workflow, context));
   validateRun({ ...run, run_attempt: 2 }, workflow, { ...context, attempt: 2 });
+});
+test("uses only the newest matching Test while its artifact jobs are pending", () => {
+  const { run } = fixture();
+  const otherBase = { ...run, id: 1237, pull_requests: [{ ...run.pull_requests[0], base: { sha: sha("e") } }] };
+  const current = { ...run, id: 1236, status: "in_progress", conclusion: null };
+  for (const conclusion of ["cancelled", "success"]) {
+    assert.equal(selectTestRun([{ ...run, conclusion }, otherBase, current], workflow, context), current);
+  }
+  assert.equal(selectTestRun([otherBase], workflow, context), null);
+});
+test("does not fall back to an old success when the current Test fails validation", () => {
+  const { run } = fixture();
+  const current = { ...run, id: 1235 };
+  assert.throws(() => selectTestRun([run, { ...current, run_attempt: 0 }], workflow, context), /Invalid producer attempt/);
+  assert.throws(() => selectTestRun([run, { ...current, conclusion: "cancelled" }], workflow, context), /ended cancelled/);
+});
+test("rechecks only the pinned run and attempt", () => {
+  const { run } = fixture();
+  const pin = { runId: run.id, attempt: run.run_attempt };
+  assert.equal(selectTestRun([run], workflow, context, pin), run);
+  assert.throws(() => selectTestRun([{ ...run, id: 1235 }], workflow, context, pin), /run changed/);
+  assert.throws(() => selectTestRun([{ ...run, run_attempt: 2 }], workflow, context, pin), /attempt changed/);
 });
 test("requires every one of the six target artifacts", () => {
   const { run, artifacts, jobs } = fixture();

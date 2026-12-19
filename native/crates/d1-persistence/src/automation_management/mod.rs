@@ -9,7 +9,7 @@ mod triggers;
 mod validation;
 
 use crate::{
-    activity::{ActivityActor, ActivityOptions, ActivityWrite, write_activity_options},
+    activity::ActivityActor,
     agent_core::{NativeAgentAccess, NativeAgentAuthorizer},
 };
 pub use host::{HostCreate, HostTriggerCreate, execute_host_create, execute_host_trigger_create};
@@ -306,31 +306,12 @@ async fn audit(
     id: &str,
     details: Value,
 ) -> Result<()> {
-    write_activity_options(
-        tx,
-        ActivityWrite {
-            org,
-            audit: &ActivityActor {
-                actor_type: if actor.kind == "agent" {
-                    "agent"
-                } else {
-                    "user"
-                },
-                actor_id: actor.id.to_owned(),
-                run_id: actor.run_id.map(str::to_owned),
-            },
-            action,
-            entity_type: entity,
-            entity_id: id,
-            details: Some(&details),
-            options: ActivityOptions {
-                agent_id: (actor.kind == "agent").then_some(actor.id),
-                bind_run: true,
-                ..ActivityOptions::default()
-            },
-        },
-    )
-    .await?;
+    ActivityActor::user_or_agent(actor.kind, actor.id, actor.run_id)
+        .event(org, action, entity, id, Some(&details))
+        .with_agent((actor.kind == "agent").then_some(actor.id))
+        .bind_run()
+        .write(tx)
+        .await?;
     Ok(())
 }
 fn actor_fields(actor: &Actor<'_>) -> Value {

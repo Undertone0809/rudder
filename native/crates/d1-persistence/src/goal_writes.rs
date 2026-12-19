@@ -6,7 +6,7 @@
 
 use crate::{
     StoreError, activity,
-    agent_core::{NativeAgentAccess, NativeAgentAuthorizer},
+    agent_core::NativeAgentAuthorizer,
     goal_reads::{GoalReadRequest, GoalReadView, read_goals_for_actor_in_transaction},
 };
 use serde_json::{Map, Value, json};
@@ -52,11 +52,7 @@ pub async fn apply_goal_write(
     let mut tx = pool.begin().await?;
     let result = async {
         lock_organization(&mut tx, &organization_id).await?;
-        match authorizer.revalidate(&mut tx, &organization_id).await? {
-            NativeAgentAccess::Authorized => {}
-            NativeAgentAccess::Unauthorized => return Err(StoreError::PublicIdentityUnauthorized),
-            NativeAgentAccess::Forbidden => return Err(StoreError::PublicIdentityForbidden),
-        }
+        authorizer.revalidate(&mut tx, &organization_id).await?.require_public_identity()?;
         let resolved_goal_id = match goal_reference.as_deref() {
             Some(reference) => Some(
                 resolve_goal_reference(
@@ -139,16 +135,7 @@ pub async fn apply_goal_write(
             }
         }
     }.await;
-    match result {
-        Ok(value) => {
-            tx.commit().await?;
-            Ok(value)
-        }
-        Err(error) => {
-            tx.rollback().await?;
-            Err(error)
-        }
-    }
+    crate::transaction::finish_checked(tx, result).await
 }
 
 pub(crate) async fn lock_organization_mutation_state(
@@ -913,11 +900,7 @@ async fn log_goal_activity(
     activity::write_activity(
         tx,
         org,
-        &activity::ActivityActor {
-            actor_type,
-            actor_id: context.actor_id.to_owned(),
-            run_id: context.run_id.map(str::to_owned),
-        },
+        &activity::ActivityActor::new(actor_type, context.actor_id, context.run_id),
         action,
         "goal",
         id,

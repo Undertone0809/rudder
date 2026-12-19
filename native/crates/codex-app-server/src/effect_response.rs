@@ -10,25 +10,14 @@ pub struct EffectResponseReceipt {
     turn: Option<String>,
 }
 impl EffectResponseReceipt {
+    rudder_native_process_transport::receipt_checks! {
+        identity: matches_execution, matches_connection_claim, connection_receipt_id
+    }
     pub fn thread_id(&self) -> &str {
         &self.thread
     }
     pub fn turn_id(&self) -> Option<&str> {
         self.turn.as_deref()
-    }
-    pub fn matches_execution(&self, run: &str, attempt: &str, owner: &str) -> bool {
-        self.identity.matches(run, attempt, owner)
-    }
-    pub fn matches_connection_claim(
-        &self,
-        run: &str,
-        attempt: &str,
-        owner: &str,
-        connection_epoch: i32,
-        claim_id: &str,
-    ) -> bool {
-        self.identity
-            .matches_connection_claim(run, attempt, owner, connection_epoch, claim_id)
     }
     pub fn correlation(&self) -> String {
         format!(
@@ -36,9 +25,6 @@ impl EffectResponseReceipt {
             self.identity.connection_receipt_id(),
             self.request_id
         )
-    }
-    pub fn connection_receipt_id(&self) -> &str {
-        self.identity.connection_receipt_id()
     }
 }
 

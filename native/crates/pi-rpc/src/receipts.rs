@@ -36,6 +36,9 @@ pub struct PiTurnReceipt {
 }
 
 impl PiTurnReceipt {
+    rudder_native_process_transport::receipt_checks! {
+        identity: matches_execution, matches_connection_claim
+    }
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn new(
         identity: ConnectionIdentity,
@@ -63,67 +66,21 @@ impl PiTurnReceipt {
         }
     }
 
-    pub fn session_id(&self) -> &str {
-        &self.session_id
-    }
-
-    pub fn session_file(&self) -> &str {
-        &self.session_file
-    }
-
-    pub fn input_entry_id(&self) -> &str {
-        &self.input_entry_id
-    }
-
-    /// Exact leaf that was current before this prompt. It remains private to
-    /// trusted execution and lets D1 reject a valid receipt from a sibling
-    /// session-tree branch.
-    pub fn prior_leaf_id(&self) -> Option<&str> {
-        self.prior_leaf_id.as_deref()
-    }
-
-    /// SHA-256 of the exact submitted prompt using the D1 source fingerprint
-    /// format. The prompt itself is never retained in the receipt.
-    pub fn input_fingerprint(&self) -> &str {
-        &self.input_fingerprint
-    }
-
-    pub fn assistant_entry_id(&self) -> &str {
-        &self.assistant_entry_id
-    }
-
-    pub fn leaf_id(&self) -> &str {
-        &self.leaf_id
-    }
-
-    pub fn status(&self) -> PiTurnStatus {
-        self.status
-    }
-
-    pub fn final_text(&self) -> Option<&str> {
-        self.final_text.as_deref()
-    }
-
-    pub fn matches_execution(&self, run_id: &str, attempt_id: &str, owner_token: &str) -> bool {
-        self.identity
-            .matches_execution(run_id, attempt_id, owner_token)
-    }
-
-    pub fn matches_connection_claim(
-        &self,
-        run_id: &str,
-        attempt_id: &str,
-        owner_token: &str,
-        connection_epoch: i32,
-        claim_id: &str,
-    ) -> bool {
-        self.identity.matches_connection_claim(
-            run_id,
-            attempt_id,
-            owner_token,
-            connection_epoch,
-            claim_id,
-        )
+    rudder_native_process_transport::receipt_fields! {
+        session_id: &str => borrow,
+        session_file: &str => borrow,
+        input_entry_id: &str => borrow,
+        /// Exact leaf that was current before this prompt. It remains private to
+        /// trusted execution and lets D1 reject a valid receipt from a sibling
+        /// session-tree branch.
+        prior_leaf_id: Option<&str> => as_deref,
+        /// SHA-256 of the exact submitted prompt using the D1 source fingerprint
+        /// format. The prompt itself is never retained in the receipt.
+        input_fingerprint: &str => borrow,
+        assistant_entry_id: &str => borrow,
+        leaf_id: &str => borrow,
+        status: PiTurnStatus => copy,
+        final_text: Option<&str> => as_deref,
     }
 }
 
@@ -151,33 +108,15 @@ pub struct PiCleanupReceipt {
 }
 
 impl PiCleanupReceipt {
+    rudder_native_process_transport::receipt_checks! {
+        proof: matches_connection_claim, connection_receipt_id
+    }
     pub(crate) fn new(proof: HostCleanupProof) -> Self {
         Self { proof }
     }
 
-    pub fn matches_connection_claim(
-        &self,
-        run_id: &str,
-        attempt_id: &str,
-        owner_token: &str,
-        connection_epoch: i32,
-        claim_id: &str,
-    ) -> bool {
-        self.proof.matches_connection_claim(
-            run_id,
-            attempt_id,
-            owner_token,
-            connection_epoch,
-            claim_id,
-        )
-    }
-
     pub fn proves_quiescence_for(&self, turn: &PiTurnReceipt) -> bool {
         self.proof.matches_identity(&turn.identity)
-    }
-
-    pub fn connection_receipt_id(&self) -> &str {
-        self.proof.connection_receipt_id()
     }
 
     /// Return the opaque connection identity proven by this owned cleanup.

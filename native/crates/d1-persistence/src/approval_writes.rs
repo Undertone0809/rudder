@@ -531,9 +531,9 @@ pub(super) async fn audit(
         },
     };
     if let Some(key) = key {
-        activity::write_activity_idempotent(tx, write, key).await?;
+        write.write_once(tx, key).await?;
     } else {
-        activity::write_activity_options(tx, write).await?;
+        write.write(tx).await?;
     }
     Ok(())
 }

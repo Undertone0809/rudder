@@ -34,9 +34,7 @@ impl ApprovalReadInput {
         );
         if list == self.target_id.is_some()
             || (self.operation != ApprovalReadOperation::List && self.status.is_some())
-            || self.legacy_date_timezone.as_ref().is_some_and(|zone| {
-                zone.is_empty() || zone.len() > 256 || zone.chars().any(char::is_control)
-            })
+            || crate::transaction::invalid_timezone(self.legacy_date_timezone.as_deref())
         {
             return Err(StoreError::InvalidInput);
         }
@@ -128,16 +126,8 @@ pub async fn read_approvals(
     input: &ApprovalReadInput,
 ) -> Result<String, ApprovalReadError> {
     input.validate()?;
-    let mut tx = pool.begin().await?;
-    sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
-        .execute(&mut *tx)
-        .await?;
-    if let Some(zone) = &input.legacy_date_timezone {
-        sqlx::query("SELECT set_config('TimeZone',$1,true)")
-            .bind(zone)
-            .execute(&mut *tx)
-            .await?;
-    }
+    let mut tx = crate::transaction::read_snapshot(pool).await?;
+    crate::transaction::set_legacy_timezone(&mut tx, input.legacy_date_timezone.as_deref()).await?;
     let target = input.target_id.as_deref();
     if let Some(id) = target {
         let table = if input.operation == ApprovalReadOperation::IssueApprovals {

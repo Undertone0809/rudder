@@ -6,6 +6,7 @@
 //! invoke this helper. No identity here grants ownership of a shared directory.
 //! SQL rollback does not undo filesystem writes; even a partial README is kept.
 
+use crate::js_trim;
 use std::fmt;
 use std::fs::{self, OpenOptions};
 use std::io::{self, Write};
@@ -466,17 +467,6 @@ fn friendly_key(value: &str) -> String {
         }
     }
     result.trim_matches('-').to_owned()
-}
-
-// ECMAScript trim differs from Rust str::trim for BOM and U+0085.
-fn js_trim(value: &str) -> &str {
-    value.trim_matches(|c| {
-        matches!(c,
-            '\u{0009}'..='\u{000d}' | '\u{0020}' | '\u{00a0}' | '\u{1680}' |
-            '\u{2000}'..='\u{200a}' | '\u{2028}' | '\u{2029}' | '\u{202f}' |
-            '\u{205f}' | '\u{3000}' | '\u{feff}'
-        )
-    })
 }
 
 fn readme(project_name: &str) -> String {

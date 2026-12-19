@@ -1,16 +1,14 @@
-use crate::agent_core::{NativeAgentAccess, NativeAgentAuthorizer};
+use crate::agent_core::NativeAgentAuthorizer;
 use crate::{
     COMMAND_KIND_ORGANIZATION_RESOURCE, CommittedMutation, OrganizationResourceCommand,
     OrganizationResourceCreateCommand, OrganizationResourceOperation, Outcome,
     PublicOrganizationResourceError, Receipt, ResultState, StoreError, transaction,
 };
 use serde_json::{Map, Value, json};
-use sha2::{Digest, Sha256};
 use sqlx::{PgPool, Row};
 use uuid::Uuid;
 
 const RECEIPT_FORMAT: i32 = 1;
-const MAX_COMMAND_BYTES: usize = transaction::MAX_RESULT_BYTES / 2;
 
 /// A new inline resource belongs to the same Rust creation transaction.
 /// Provision after the canonical insert so the scope guard can validate it.
@@ -106,23 +104,8 @@ async fn mutate_with_authorizer(
     if command.actor_kind != "board" || command.actor_id.is_empty() {
         return Err(StoreError::Unauthorized);
     }
-    if command.actor_id.len() > 256
-        || command
-            .actor_id
-            .bytes()
-            .any(|byte| byte == 0 || byte.is_ascii_control())
-    {
-        return Err(StoreError::InvalidInput);
-    }
-    if command.idempotency_key.is_empty()
-        || command.idempotency_key.len() > 256
-        || command
-            .idempotency_key
-            .bytes()
-            .any(|byte| byte == 0 || byte.is_ascii_control())
-    {
-        return Err(StoreError::InvalidInput);
-    }
+    validate_bounded_text(&command.actor_id, 256)?;
+    validate_bounded_text(&command.idempotency_key, 256)?;
     let run_id = command.run_id.as_deref().map(canonical_uuid).transpose()?;
     let patch = match command.operation {
         OrganizationResourceOperation::Update => Some(ResourcePatch::parse(&command.data)?),
@@ -203,10 +186,16 @@ async fn create_public_in_transaction(
     authorizer: &dyn NativeAgentAuthorizer,
 ) -> Result<CommittedMutation, StoreError> {
     lock_organization(tx, organization_id).await?;
-    authorize_public(tx, organization_id, authorizer).await?;
-    if let Some(receipt) =
-        replay_create(tx, organization_id, &command.idempotency_key, fingerprint).await?
-    {
+    crate::agent_core::revalidate_public_identity(tx, organization_id, authorizer).await?;
+    let mutation = ResourceMutation {
+        organization_id,
+        actor_id: &command.actor_id,
+        idempotency_key: &command.idempotency_key,
+        run_id: None,
+        fingerprint,
+        operation: None,
+    };
+    if let Some(receipt) = mutation.replay(tx, None).await? {
         return Ok(receipt);
     }
 
@@ -270,101 +259,17 @@ async fn create_public_in_transaction(
     let current = load_resource(tx, organization_id, &resource_id)
         .await?
         .ok_or(StoreError::NotFound)?;
-    let next_version = authority
-        .version
-        .checked_add(1)
-        .ok_or(StoreError::VersionRange)?;
-    let next_epoch = if authority.owner == "rust" {
-        authority.fence_epoch
-    } else {
-        authority
-            .fence_epoch
-            .checked_add(1)
-            .ok_or(StoreError::VersionRange)?
-    };
-    let updated = sqlx::query(
-        "UPDATE organization_resource_mutation_state
-         SET owner='rust', mutation_version=$4, fence_epoch=$5,
-             fence_token=CASE WHEN owner <> 'rust' THEN gen_random_uuid() ELSE fence_token END,
-             updated_at=now()
-         WHERE resource_id=$1::uuid AND org_id=$2::uuid AND owner=$3
-           AND mutation_version=$6 AND fence_epoch=$7 AND fence_token=$8::uuid",
-    )
-    .bind(&resource_id)
-    .bind(organization_id)
-    .bind(&authority.owner)
-    .bind(transaction::signed(next_version)?)
-    .bind(transaction::signed(next_epoch)?)
-    .bind(transaction::signed(authority.version)?)
-    .bind(transaction::signed(authority.fence_epoch)?)
-    .bind(&authority.fence_token)
-    .execute(&mut **tx)
-    .await?;
-    if updated.rows_affected() != 1 {
-        return Err(StoreError::StaleFence);
-    }
-
-    let response = resource_response(&current);
     let details = json!({"name": current.name, "kind": current.kind, "locator": current.locator});
-    let activity_id = insert_activity(
-        tx,
-        organization_id,
-        &command.actor_id,
-        "organization.resource.created",
-        &resource_id,
-        None,
-        &details,
-        &command.idempotency_key,
-    )
-    .await?;
-    let receipt = Receipt {
-        organization_id: organization_id.to_owned(),
-        version: next_version,
-        fence_epoch: next_epoch,
-        fingerprint: fingerprint.to_owned(),
-        activity_id: Some(activity_id.clone()),
-        outcome: Outcome::Applied,
-        result: ResultState::OrganizationResourceCreated {
-            resource_id: resource_id.clone(),
-            response,
-        },
-    };
-    validate_create_receipt(&receipt, organization_id, &resource_id, fingerprint)?;
-    persist_receipt(
-        tx,
-        organization_id,
-        &command.idempotency_key,
-        fingerprint,
-        &receipt,
-    )
-    .await?;
-    insert_activity_outbox(
-        tx,
-        organization_id,
-        &activity_id,
-        &command.actor_id,
-        "organization.resource.created",
-        &resource_id,
-        None,
-        &details,
-    )
-    .await?;
-    Ok(CommittedMutation {
-        replayed: false,
-        receipt,
-    })
-}
-
-async fn authorize_public(
-    tx: &mut transaction::Tx<'_>,
-    organization_id: &str,
-    authorizer: &dyn NativeAgentAuthorizer,
-) -> Result<(), StoreError> {
-    match authorizer.revalidate(tx, organization_id).await? {
-        NativeAgentAccess::Authorized => Ok(()),
-        NativeAgentAccess::Unauthorized => Err(StoreError::PublicIdentityUnauthorized),
-        NativeAgentAccess::Forbidden => Err(StoreError::PublicIdentityForbidden),
-    }
+    mutation
+        .persist(
+            tx,
+            &resource_id,
+            authority,
+            resource_response(&current),
+            "organization.resource.created",
+            &details,
+        )
+        .await
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -380,18 +285,17 @@ async fn apply(
 ) -> Result<CommittedMutation, StoreError> {
     lock_organization(tx, organization_id).await?;
     if let Some(authorizer) = authorizer {
-        authorize_public(tx, organization_id, authorizer).await?;
+        crate::agent_core::revalidate_public_identity(tx, organization_id, authorizer).await?;
     }
-    if let Some(receipt) = replay(
-        tx,
+    let mutation = ResourceMutation {
         organization_id,
-        resource_id,
-        &command.idempotency_key,
-        command.operation,
+        actor_id: &command.actor_id,
+        idempotency_key: &command.idempotency_key,
+        run_id,
         fingerprint,
-    )
-    .await?
-    {
+        operation: Some(command.operation),
+    };
+    if let Some(receipt) = mutation.replay(tx, Some(resource_id)).await? {
         return Ok(receipt);
     }
 
@@ -446,135 +350,124 @@ async fn apply(
         }
     };
 
-    let next_version = authority
-        .version
-        .checked_add(1)
-        .ok_or(StoreError::VersionRange)?;
-    let next_fence_epoch = if authority.owner == "rust" {
-        authority.fence_epoch
-    } else {
-        authority
-            .fence_epoch
+    mutation
+        .persist(tx, resource_id, authority, response, action, &details)
+        .await
+}
+
+struct ResourceMutation<'a> {
+    organization_id: &'a str,
+    actor_id: &'a str,
+    idempotency_key: &'a str,
+    run_id: Option<&'a str>,
+    fingerprint: &'a str,
+    /// Creation chooses its ID inside this transaction. A replay recovers it
+    /// from the original receipt even when a matching Library entry was reused.
+    operation: Option<OrganizationResourceOperation>,
+}
+
+impl ResourceMutation<'_> {
+    async fn persist(
+        &self,
+        tx: &mut transaction::Tx<'_>,
+        resource_id: &str,
+        authority: ResourceAuthority,
+        response: Value,
+        action: &str,
+        details: &Value,
+    ) -> Result<CommittedMutation, StoreError> {
+        let organization_id = self.organization_id;
+        let version = authority
+            .version
             .checked_add(1)
-            .ok_or(StoreError::VersionRange)?
-    };
-    transaction::signed(next_version)?;
-    transaction::signed(next_fence_epoch)?;
-    let fenced = sqlx::query(
-        "UPDATE organization_resource_mutation_state
-         SET owner='rust',
-             mutation_version=$4,
-             fence_epoch=$5,
-             fence_token=CASE WHEN owner <> 'rust' THEN gen_random_uuid() ELSE fence_token END,
-             updated_at=now()
-         WHERE resource_id=$1::uuid
-           AND org_id=$2::uuid
-           AND owner=$3
-           AND mutation_version=$6
-           AND fence_epoch=$7
-           AND fence_token=$8::uuid",
-    )
-    .bind(resource_id)
-    .bind(organization_id)
-    .bind(&authority.owner)
-    .bind(transaction::signed(next_version)?)
-    .bind(transaction::signed(next_fence_epoch)?)
-    .bind(transaction::signed(authority.version)?)
-    .bind(transaction::signed(authority.fence_epoch)?)
-    .bind(&authority.fence_token)
-    .execute(&mut **tx)
-    .await?;
-    if fenced.rows_affected() != 1 {
-        return Err(StoreError::StaleFence);
+            .ok_or(StoreError::VersionRange)?;
+        let fence_epoch = if authority.owner == "rust" {
+            authority.fence_epoch
+        } else {
+            authority
+                .fence_epoch
+                .checked_add(1)
+                .ok_or(StoreError::VersionRange)?
+        };
+        let fenced = sqlx::query(
+            "UPDATE organization_resource_mutation_state
+             SET owner='rust', mutation_version=$4, fence_epoch=$5,
+                 fence_token=CASE WHEN owner <> 'rust' THEN gen_random_uuid() ELSE fence_token END,
+                 updated_at=now()
+             WHERE resource_id=$1::uuid AND org_id=$2::uuid AND owner=$3
+               AND mutation_version=$6 AND fence_epoch=$7 AND fence_token=$8::uuid",
+        )
+        .bind(resource_id)
+        .bind(organization_id)
+        .bind(&authority.owner)
+        .bind(transaction::signed(version)?)
+        .bind(transaction::signed(fence_epoch)?)
+        .bind(transaction::signed(authority.version)?)
+        .bind(transaction::signed(authority.fence_epoch)?)
+        .bind(&authority.fence_token)
+        .execute(&mut **tx)
+        .await?;
+        if fenced.rows_affected() != 1 {
+            return Err(StoreError::StaleFence);
+        }
+
+        if self.operation.is_none() {
+            ensure_json_size(details)?;
+        }
+        let activity = transaction::MutationActivity {
+            org: organization_id,
+            actor_type: "user",
+            actor_id: self.actor_id,
+            action,
+            entity_type: "organization_resource",
+            entity_id: resource_id,
+            agent_id: None,
+            run_id: self.run_id,
+            details,
+        };
+        let activity_id = activity.insert(tx, self.idempotency_key).await?;
+        let resource_id_owned = resource_id.to_owned();
+        let receipt = Receipt {
+            organization_id: organization_id.to_owned(),
+            version,
+            fence_epoch,
+            fingerprint: self.fingerprint.to_owned(),
+            activity_id: Some(activity_id.clone()),
+            outcome: Outcome::Applied,
+            result: match self.operation {
+                Some(operation) => ResultState::OrganizationResourceMutated {
+                    resource_id: resource_id_owned,
+                    response,
+                    operation,
+                },
+                None => ResultState::OrganizationResourceCreated {
+                    resource_id: resource_id_owned,
+                    response,
+                },
+            },
+        };
+        self.validate_receipt(&receipt, Some(resource_id))?;
+        let serialized = serde_json::to_string(&receipt).map_err(|_| StoreError::InvalidReceipt)?;
+        if serialized.len() > transaction::MAX_RESULT_BYTES {
+            return Err(StoreError::InvalidInput);
+        }
+        transaction::insert_receipt(
+            tx,
+            self.idempotency_key,
+            COMMAND_KIND_ORGANIZATION_RESOURCE,
+            RECEIPT_FORMAT,
+            &receipt,
+            &serialized,
+        )
+        .await?;
+        activity
+            .publish(tx, &activity_id, Some(transaction::MAX_RESULT_BYTES))
+            .await?;
+        Ok(CommittedMutation {
+            replayed: false,
+            receipt,
+        })
     }
-
-    let activity_id: String = sqlx::query_scalar(
-        "INSERT INTO activity_log
-          (org_id, actor_type, actor_id, action, entity_type, entity_id,
-           agent_id, run_id, details, idempotency_key)
-         VALUES ($1::uuid, 'user', $2, $3, 'organization_resource', $4,
-                 NULL, $5::uuid, $6::jsonb, $7)
-         RETURNING id::text",
-    )
-    .bind(organization_id)
-    .bind(&command.actor_id)
-    .bind(action)
-    .bind(resource_id)
-    .bind(run_id)
-    .bind(serde_json::to_string(&details).map_err(|_| StoreError::InvalidReceipt)?)
-    .bind(activity_idempotency_key(&command.idempotency_key))
-    .fetch_one(&mut **tx)
-    .await?;
-
-    let receipt = Receipt {
-        organization_id: organization_id.to_owned(),
-        version: next_version,
-        fence_epoch: next_fence_epoch,
-        fingerprint: fingerprint.to_owned(),
-        activity_id: Some(activity_id.clone()),
-        outcome: Outcome::Applied,
-        result: ResultState::OrganizationResourceMutated {
-            resource_id: resource_id.to_owned(),
-            response,
-            operation: command.operation,
-        },
-    };
-    validate_receipt(
-        &receipt,
-        organization_id,
-        resource_id,
-        command.operation,
-        fingerprint,
-    )?;
-    let receipt_json = serde_json::to_string(&receipt).map_err(|_| StoreError::InvalidReceipt)?;
-    if receipt_json.len() > transaction::MAX_RESULT_BYTES {
-        return Err(StoreError::InvalidInput);
-    }
-    sqlx::query(
-        "INSERT INTO organization_mutation_receipts
-          (org_id, idempotency_key, command_kind, command_fingerprint,
-           receipt_format, outcome, resulting_version, fence_epoch,
-           activity_id, result)
-         VALUES ($1::uuid, $2, $3, $4, $5, 'applied', $6, $7, $8::uuid, $9::jsonb)",
-    )
-    .bind(organization_id)
-    .bind(&command.idempotency_key)
-    .bind(COMMAND_KIND_ORGANIZATION_RESOURCE)
-    .bind(fingerprint)
-    .bind(RECEIPT_FORMAT)
-    .bind(transaction::signed(next_version)?)
-    .bind(transaction::signed(next_fence_epoch)?)
-    .bind(&activity_id)
-    .bind(&receipt_json)
-    .execute(&mut **tx)
-    .await?;
-
-    let event_payload = json!({
-        "actorType": "user",
-        "actorId": command.actor_id,
-        "action": action,
-        "entityType": "organization_resource",
-        "entityId": resource_id,
-        "agentId": null,
-        "runId": run_id,
-        "details": details,
-    });
-    ensure_json_size(&event_payload)?;
-    sqlx::query(
-        "INSERT INTO organization_mutation_outbox
-          (org_id, activity_id, event_type, payload)
-         VALUES ($1::uuid, $2::uuid, 'activity.logged', $3::jsonb)",
-    )
-    .bind(organization_id)
-    .bind(activity_id)
-    .bind(serde_json::to_string(&event_payload).map_err(|_| StoreError::InvalidReceipt)?)
-    .execute(&mut **tx)
-    .await?;
-
-    Ok(CommittedMutation {
-        replayed: false,
-        receipt,
-    })
 }
 
 impl ResourcePatch {
@@ -999,183 +892,79 @@ fn validate_library_resource(
     Ok(())
 }
 
-async fn replay(
-    tx: &mut transaction::Tx<'_>,
-    organization_id: &str,
-    resource_id: &str,
-    idempotency_key: &str,
-    operation: OrganizationResourceOperation,
-    fingerprint: &str,
-) -> Result<Option<CommittedMutation>, StoreError> {
-    let row = sqlx::query(
-        "SELECT command_kind, command_fingerprint, receipt_format, outcome,
-                resulting_version, fence_epoch, activity_id::text AS activity_id,
-                CASE WHEN octet_length(result::text) <= $3 THEN result::text ELSE NULL END AS result_text
-         FROM organization_mutation_receipts
-         WHERE org_id=$1::uuid AND idempotency_key=$2",
-    )
-    .bind(organization_id)
-    .bind(idempotency_key)
-    .bind(i64::try_from(transaction::MAX_RESULT_BYTES).expect("receipt bound fits BIGINT"))
-    .fetch_optional(&mut **tx)
-    .await?;
-    let Some(row) = row else {
-        return Ok(None);
-    };
-    if row.try_get::<String, _>("command_kind")? != COMMAND_KIND_ORGANIZATION_RESOURCE
-        || row.try_get::<String, _>("command_fingerprint")? != fingerprint
-    {
-        return Err(StoreError::IdempotencyConflict);
-    }
-    if row.try_get::<i32, _>("receipt_format")? != RECEIPT_FORMAT {
-        return Err(StoreError::InvalidReceipt);
-    }
-    let result_text: Option<String> = row.try_get("result_text")?;
-    let stored: Value = serde_json::from_str(&result_text.ok_or(StoreError::InvalidReceipt)?)
-        .map_err(|_| StoreError::InvalidReceipt)?;
-    let receipt: Receipt =
-        serde_json::from_value(stored.clone()).map_err(|_| StoreError::InvalidReceipt)?;
-    if serde_json::to_value(&receipt).map_err(|_| StoreError::InvalidReceipt)? != stored {
-        return Err(StoreError::InvalidReceipt);
-    }
-    if receipt.activity_id.as_deref() != row.try_get::<Option<String>, _>("activity_id")?.as_deref()
-        || receipt.version != transaction::unsigned(row.try_get("resulting_version")?)?
-        || receipt.fence_epoch != transaction::unsigned(row.try_get("fence_epoch")?)?
-        || receipt.outcome != Outcome::Applied
-    {
-        return Err(StoreError::InvalidReceipt);
-    }
-    validate_receipt(
-        &receipt,
-        organization_id,
-        resource_id,
-        operation,
-        fingerprint,
-    )?;
-    Ok(Some(CommittedMutation {
-        replayed: true,
-        receipt,
-    }))
-}
-
-fn validate_receipt(
-    receipt: &Receipt,
-    organization_id: &str,
-    resource_id: &str,
-    operation: OrganizationResourceOperation,
-    fingerprint: &str,
-) -> Result<(), StoreError> {
-    let ResultState::OrganizationResourceMutated {
-        resource_id: result_resource_id,
-        response,
-        operation: result_operation,
-    } = &receipt.result
-    else {
-        return Err(StoreError::InvalidReceipt);
-    };
-    if receipt.organization_id != organization_id
-        || receipt.fingerprint != fingerprint
-        || receipt.activity_id.as_deref().is_none_or(str::is_empty)
-        || *result_resource_id != resource_id
-        || *result_operation != operation
-        || response.get("id").and_then(Value::as_str) != Some(resource_id)
-        || response.get("orgId").and_then(Value::as_str) != Some(organization_id)
-        || receipt.version == 0
-        || receipt.fence_epoch == 0
-    {
-        return Err(StoreError::InvalidReceipt);
-    }
-    ensure_json_size(response)?;
-    Ok(())
-}
-
-async fn replay_create(
-    tx: &mut transaction::Tx<'_>,
-    organization_id: &str,
-    idempotency_key: &str,
-    fingerprint: &str,
-) -> Result<Option<CommittedMutation>, StoreError> {
-    let row = sqlx::query(
-        "SELECT command_kind,command_fingerprint,receipt_format,outcome,
-                resulting_version,fence_epoch,activity_id::text AS activity_id,
-                CASE WHEN octet_length(result::text) <= $3 THEN result::text ELSE NULL END AS result_text
-         FROM organization_mutation_receipts
-         WHERE org_id=$1::uuid AND idempotency_key=$2",
-    )
-    .bind(organization_id)
-    .bind(idempotency_key)
-    .bind(i64::try_from(transaction::MAX_RESULT_BYTES).expect("receipt bound fits BIGINT"))
-    .fetch_optional(&mut **tx)
-    .await?;
-    let Some(row) = row else {
-        return Ok(None);
-    };
-    if row.try_get::<String, _>("command_kind")? != COMMAND_KIND_ORGANIZATION_RESOURCE
-        || row.try_get::<String, _>("command_fingerprint")? != fingerprint
-    {
-        return Err(StoreError::IdempotencyConflict);
-    }
-    if row.try_get::<i32, _>("receipt_format")? != RECEIPT_FORMAT {
-        return Err(StoreError::InvalidReceipt);
-    }
-    let result_text: Option<String> = row.try_get("result_text")?;
-    let stored: Value = serde_json::from_str(&result_text.ok_or(StoreError::InvalidReceipt)?)
-        .map_err(|_| StoreError::InvalidReceipt)?;
-    let receipt: Receipt =
-        serde_json::from_value(stored.clone()).map_err(|_| StoreError::InvalidReceipt)?;
-    if serde_json::to_value(&receipt).map_err(|_| StoreError::InvalidReceipt)? != stored
-        || receipt.activity_id.as_deref()
-            != row.try_get::<Option<String>, _>("activity_id")?.as_deref()
-        || receipt.version != transaction::unsigned(row.try_get("resulting_version")?)?
-        || receipt.fence_epoch != transaction::unsigned(row.try_get("fence_epoch")?)?
-        || receipt.outcome != Outcome::Applied
-    {
-        return Err(StoreError::InvalidReceipt);
-    }
-    let result_resource_id = match &receipt.result {
-        ResultState::OrganizationResourceCreated {
-            resource_id,
-            response,
-        } if response.get("id").and_then(Value::as_str) == Some(resource_id)
-            && response.get("orgId").and_then(Value::as_str) == Some(organization_id) =>
+impl ResourceMutation<'_> {
+    async fn replay(
+        &self,
+        tx: &mut transaction::Tx<'_>,
+        resource_id: Option<&str>,
+    ) -> Result<Option<CommittedMutation>, StoreError> {
+        let row = sqlx::query(
+            "SELECT command_kind, command_fingerprint, receipt_format, outcome,
+                    resulting_version, fence_epoch, activity_id::text AS activity_id,
+                    CASE WHEN octet_length(result::text) <= $3 THEN result::text ELSE NULL END AS result_text
+             FROM organization_mutation_receipts
+             WHERE org_id=$1::uuid AND idempotency_key=$2",
+        )
+        .bind(self.organization_id)
+        .bind(self.idempotency_key)
+        .bind(i64::try_from(transaction::MAX_RESULT_BYTES).expect("receipt bound fits BIGINT"))
+        .fetch_optional(&mut **tx)
+        .await?;
+        let Some(row) = row else {
+            return Ok(None);
+        };
+        if row.try_get::<String, _>("command_kind")? != COMMAND_KIND_ORGANIZATION_RESOURCE
+            || row.try_get::<String, _>("command_fingerprint")? != self.fingerprint
         {
-            resource_id
+            return Err(StoreError::IdempotencyConflict);
         }
-        _ => return Err(StoreError::InvalidReceipt),
-    };
-    validate_create_receipt(&receipt, organization_id, result_resource_id, fingerprint)?;
-    Ok(Some(CommittedMutation {
-        replayed: true,
-        receipt,
-    }))
-}
-
-fn validate_create_receipt(
-    receipt: &Receipt,
-    organization_id: &str,
-    resource_id: &str,
-    fingerprint: &str,
-) -> Result<(), StoreError> {
-    let ResultState::OrganizationResourceCreated {
-        resource_id: result_id,
-        response,
-    } = &receipt.result
-    else {
-        return Err(StoreError::InvalidReceipt);
-    };
-    if receipt.organization_id != organization_id
-        || receipt.fingerprint != fingerprint
-        || receipt.activity_id.as_deref().is_none_or(str::is_empty)
-        || result_id != resource_id
-        || response.get("id").and_then(Value::as_str) != Some(resource_id)
-        || response.get("orgId").and_then(Value::as_str) != Some(organization_id)
-        || receipt.version == 0
-        || receipt.fence_epoch == 0
-    {
-        return Err(StoreError::InvalidReceipt);
+        let (receipt, _) = transaction::decode_receipt(&row, RECEIPT_FORMAT, false)?;
+        if receipt.activity_id != row.try_get::<Option<String>, _>("activity_id")?
+            || receipt.version != transaction::unsigned(row.try_get("resulting_version")?)?
+            || receipt.fence_epoch != transaction::unsigned(row.try_get("fence_epoch")?)?
+            || receipt.outcome != Outcome::Applied
+        {
+            return Err(StoreError::InvalidReceipt);
+        }
+        self.validate_receipt(&receipt, resource_id)?;
+        Ok(Some(CommittedMutation {
+            replayed: true,
+            receipt,
+        }))
     }
-    ensure_json_size(response)?;
-    Ok(())
+
+    fn validate_receipt(
+        &self,
+        receipt: &Receipt,
+        expected_id: Option<&str>,
+    ) -> Result<(), StoreError> {
+        let (resource_id, response) = match &receipt.result {
+            ResultState::OrganizationResourceCreated {
+                resource_id,
+                response,
+            } if self.operation.is_none() => (resource_id, response),
+            ResultState::OrganizationResourceMutated {
+                resource_id,
+                response,
+                operation,
+            } if Some(*operation) == self.operation && expected_id.is_some() => {
+                (resource_id, response)
+            }
+            _ => return Err(StoreError::InvalidReceipt),
+        };
+        if receipt.organization_id != self.organization_id
+            || receipt.fingerprint != self.fingerprint
+            || receipt.activity_id.as_deref().is_none_or(str::is_empty)
+            || expected_id.is_some_and(|id| id != resource_id)
+            || response.get("id").and_then(Value::as_str) != Some(resource_id)
+            || response.get("orgId").and_then(Value::as_str) != Some(self.organization_id)
+            || receipt.version == 0
+            || receipt.fence_epoch == 0
+        {
+            return Err(StoreError::InvalidReceipt);
+        }
+        ensure_json_size(response)
+    }
 }
 
 fn create_command_fingerprint(
@@ -1201,10 +990,8 @@ fn create_command_fingerprint(
             "metadata": input.metadata,
         },
     });
-    ensure_command_size(&identity)?;
-    Ok(hex_digest(Sha256::digest(
-        serde_json::to_vec(&identity).map_err(|_| StoreError::InvalidInput)?,
-    )))
+    transaction::ensure_json_size(&identity, transaction::MAX_COMMAND_BYTES)?;
+    transaction::command_hash(&identity)
 }
 
 fn validate_bounded_text(value: &str, max_bytes: usize) -> Result<(), StoreError> {
@@ -1216,105 +1003,6 @@ fn validate_bounded_text(value: &str, max_bytes: usize) -> Result<(), StoreError
     {
         return Err(StoreError::InvalidInput);
     }
-    Ok(())
-}
-
-#[allow(clippy::too_many_arguments)]
-async fn insert_activity(
-    tx: &mut transaction::Tx<'_>,
-    organization_id: &str,
-    actor_id: &str,
-    action: &str,
-    resource_id: &str,
-    run_id: Option<&str>,
-    details: &Value,
-    idempotency_key: &str,
-) -> Result<String, StoreError> {
-    ensure_json_size(details)?;
-    Ok(sqlx::query_scalar(
-        "INSERT INTO activity_log
-          (org_id,actor_type,actor_id,action,entity_type,entity_id,agent_id,run_id,details,idempotency_key)
-         VALUES ($1::uuid,'user',$2,$3,'organization_resource',$4,NULL,$5::uuid,$6::jsonb,$7)
-         RETURNING id::text",
-    )
-    .bind(organization_id)
-    .bind(actor_id)
-    .bind(action)
-    .bind(resource_id)
-    .bind(run_id)
-    .bind(serde_json::to_string(details).map_err(|_| StoreError::InvalidReceipt)?)
-    .bind(activity_idempotency_key(idempotency_key))
-    .fetch_one(&mut **tx)
-    .await?)
-}
-
-async fn persist_receipt(
-    tx: &mut transaction::Tx<'_>,
-    organization_id: &str,
-    idempotency_key: &str,
-    fingerprint: &str,
-    receipt: &Receipt,
-) -> Result<(), StoreError> {
-    let serialized = serde_json::to_string(receipt).map_err(|_| StoreError::InvalidReceipt)?;
-    if serialized.len() > transaction::MAX_RESULT_BYTES {
-        return Err(StoreError::InvalidInput);
-    }
-    sqlx::query(
-        "INSERT INTO organization_mutation_receipts
-          (org_id,idempotency_key,command_kind,command_fingerprint,receipt_format,outcome,
-           resulting_version,fence_epoch,activity_id,result)
-         VALUES ($1::uuid,$2,$3,$4,$5,'applied',$6,$7,$8::uuid,$9::jsonb)",
-    )
-    .bind(organization_id)
-    .bind(idempotency_key)
-    .bind(COMMAND_KIND_ORGANIZATION_RESOURCE)
-    .bind(fingerprint)
-    .bind(RECEIPT_FORMAT)
-    .bind(transaction::signed(receipt.version)?)
-    .bind(transaction::signed(receipt.fence_epoch)?)
-    .bind(
-        receipt
-            .activity_id
-            .as_deref()
-            .ok_or(StoreError::InvalidReceipt)?,
-    )
-    .bind(serialized)
-    .execute(&mut **tx)
-    .await?;
-    Ok(())
-}
-
-#[allow(clippy::too_many_arguments)]
-async fn insert_activity_outbox(
-    tx: &mut transaction::Tx<'_>,
-    organization_id: &str,
-    activity_id: &str,
-    actor_id: &str,
-    action: &str,
-    resource_id: &str,
-    run_id: Option<&str>,
-    details: &Value,
-) -> Result<(), StoreError> {
-    let event_payload = json!({
-        "actorType": "user",
-        "actorId": actor_id,
-        "action": action,
-        "entityType": "organization_resource",
-        "entityId": resource_id,
-        "agentId": null,
-        "runId": run_id,
-        "details": details,
-    });
-    ensure_json_size(&event_payload)?;
-    sqlx::query(
-        "INSERT INTO organization_mutation_outbox (org_id,activity_id,event_type,payload)
-         VALUES ($1::uuid,$2::uuid,'activity.logged',$3::jsonb)",
-    )
-    .bind(organization_id)
-    .bind(activity_id)
-    .bind(serde_json::to_string(&event_payload).map_err(|_| StoreError::InvalidReceipt)?)
-    .execute(&mut **tx)
-    .await?;
     Ok(())
 }
 
@@ -1342,10 +1030,8 @@ fn command_fingerprint(
         },
         "data": data,
     });
-    ensure_command_size(&identity)?;
-    Ok(hex_digest(Sha256::digest(
-        serde_json::to_vec(&identity).map_err(|_| StoreError::InvalidInput)?,
-    )))
+    transaction::ensure_json_size(&identity, transaction::MAX_COMMAND_BYTES)?;
+    transaction::command_hash(&identity)
 }
 
 fn canonical_uuid(value: &str) -> Result<String, StoreError> {
@@ -1359,32 +1045,12 @@ fn normalize_nullable_text(value: &str) -> Option<String> {
     (!trimmed.is_empty()).then(|| trimmed.to_owned())
 }
 
-fn ensure_command_size(value: &Value) -> Result<(), StoreError> {
-    let bytes = serde_json::to_vec(value).map_err(|_| StoreError::InvalidInput)?;
-    if bytes.len() > MAX_COMMAND_BYTES {
-        return Err(StoreError::InvalidInput);
-    }
-    Ok(())
-}
-
 fn ensure_json_size(value: &Value) -> Result<(), StoreError> {
     let bytes = serde_json::to_vec(value).map_err(|_| StoreError::InvalidReceipt)?;
     if bytes.len() > transaction::MAX_RESULT_BYTES {
         return Err(StoreError::InvalidInput);
     }
     Ok(())
-}
-
-fn hex_digest(bytes: impl AsRef<[u8]>) -> String {
-    bytes
-        .as_ref()
-        .iter()
-        .map(|byte| format!("{byte:02x}"))
-        .collect()
-}
-
-fn activity_idempotency_key(key: &str) -> String {
-    format!("rust-d1:{}", hex_digest(Sha256::digest(key.as_bytes())))
 }
 
 #[cfg(test)]

@@ -197,27 +197,11 @@ pub(super) async fn audit(
     let key = format!("{action}:{}", run.id);
     sqlx::query("INSERT INTO heartbeat_run_events(org_id,run_id,agent_id,seq,event_type,stream,level,message,payload,idempotency_key) SELECT $1::uuid,$2::uuid,$3::uuid,COALESCE((SELECT max(seq) FROM heartbeat_run_events WHERE run_id=$2::uuid),0)+1,$4,'system',$5,$6,$7::jsonb,$8 ON CONFLICT(run_id,idempotency_key) WHERE idempotency_key IS NOT NULL DO NOTHING")
         .bind(&run.org).bind(&run.id).bind(&run.agent_id).bind(action).bind(level).bind(message).bind(&details).bind(&key).execute(&mut **tx).await?;
-    activity::write_activity_idempotent(
-        tx,
-        ActivityWrite {
-            org: &run.org,
-            audit: &ActivityActor {
-                actor_type: "system",
-                actor_id: actor_id.into(),
-                run_id: Some(run.id.clone()),
-            },
-            action,
-            entity_type: "issue",
-            entity_id: &issue.id,
-            details: Some(&details),
-            options: ActivityOptions {
-                agent_id: Some(&run.agent_id),
-                ..ActivityOptions::default()
-            },
-        },
-        &format!("{}:{key}", run.id),
-    )
-    .await?;
+    ActivityActor::new("system", actor_id, Some(&run.id))
+        .event(&run.org, action, "issue", &issue.id, Some(&details))
+        .with_agent(Some(&run.agent_id))
+        .write_once(tx, &format!("{}:{key}", run.id))
+        .await?;
     Ok(())
 }
 

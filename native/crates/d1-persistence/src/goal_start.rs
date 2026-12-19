@@ -6,7 +6,7 @@
 
 use crate::{
     StoreError, activity,
-    agent_core::{NativeAgentAccess, NativeAgentAuthorizer},
+    agent_core::NativeAgentAuthorizer,
     goal_writes::{
         GoalWriteContext, activate_goal_start, canonical_uuid, create, lock_goal,
         lock_organization, public_goal, require_board,
@@ -149,15 +149,10 @@ pub async fn compile_goal_start_preview_for_actor(
     let normalized = normalize_preview_input(input)?;
     let mut tx = pool.begin().await?;
     let result = async {
-        match authorizer.revalidate(&mut tx, &org).await? {
-            NativeAgentAccess::Authorized => {}
-            NativeAgentAccess::Unauthorized => {
-                return Err(StoreError::PublicIdentityUnauthorized.into());
-            }
-            NativeAgentAccess::Forbidden => {
-                return Err(StoreError::PublicIdentityForbidden.into());
-            }
-        }
+        authorizer
+            .revalidate(&mut tx, &org)
+            .await?
+            .require_public_identity()?;
         require_board(&context)?;
         let owner = if has_concrete_goal_outcome(&normalized) {
             if let Some(owner_id) = normalized.owner_agent_id.as_deref() {
@@ -171,16 +166,7 @@ pub async fn compile_goal_start_preview_for_actor(
         compile_preview(&normalized, owner.as_ref())
     }
     .await;
-    match result {
-        Ok(value) => {
-            tx.commit().await?;
-            Ok(value)
-        }
-        Err(error) => {
-            tx.rollback().await?;
-            Err(error)
-        }
-    }
+    crate::transaction::finish_checked(tx, result).await
 }
 
 fn normalize_preview_input(
@@ -236,11 +222,7 @@ pub async fn apply_goal_start(
     let mut tx = pool.begin().await?;
     let result = async {
         lock_organization(&mut tx, &org).await?;
-        match authorizer.revalidate(&mut tx, &org).await? {
-            NativeAgentAccess::Authorized => {}
-            NativeAgentAccess::Unauthorized => return Err(StoreError::PublicIdentityUnauthorized.into()),
-            NativeAgentAccess::Forbidden => return Err(StoreError::PublicIdentityForbidden.into()),
-        }
+        authorizer.revalidate(&mut tx, &org).await?.require_public_identity()?;
         require_board(&context)?;
 
         if let Some(replay) = read_start_request(&mut tx, &org, request_key).await? {
@@ -373,16 +355,7 @@ pub async fn apply_goal_start(
         })
     }
     .await;
-    match result {
-        Ok(value) => {
-            tx.commit().await?;
-            Ok(value)
-        }
-        Err(error) => {
-            tx.rollback().await?;
-            Err(error)
-        }
-    }
+    crate::transaction::finish_checked(tx, result).await
 }
 
 #[derive(Clone, Debug)]
@@ -894,28 +867,11 @@ async fn log_started_activity(
         _ => return Err(StoreError::Unauthorized.into()),
     };
     let details = json!({"ownerAgentId": owner_agent_id, "packetHash": packet_hash});
-    activity::write_activity_idempotent(
-        tx,
-        activity::ActivityWrite {
-            org,
-            audit: &activity::ActivityActor {
-                actor_type,
-                actor_id: context.actor_id.to_owned(),
-                run_id: context.run_id.map(str::to_owned),
-            },
-            action: "goal.started",
-            entity_type: "goal",
-            entity_id: goal_id,
-            details: Some(&details),
-            options: activity::ActivityOptions {
-                agent_id: context.actor_agent_id,
-                bind_run: false,
-                ..Default::default()
-            },
-        },
-        &format!("goal-start:{request_key}"),
-    )
-    .await?;
+    activity::ActivityActor::new(actor_type, context.actor_id, context.run_id)
+        .event(org, "goal.started", "goal", goal_id, Some(&details))
+        .with_agent(context.actor_agent_id)
+        .write_once(tx, &format!("goal-start:{request_key}"))
+        .await?;
     Ok(())
 }
 

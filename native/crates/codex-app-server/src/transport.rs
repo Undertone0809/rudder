@@ -78,7 +78,6 @@ pub struct OwnedTransport {
     messages: VecDeque<Message>,
     in_flight: Option<InFlight>,
     next_write: u64,
-    request_id: String,
     owner_token: String,
     receipts: TurnReceiptTracker,
     effect_response: Option<crate::effect_response::PendingEffectResponse>,
@@ -86,6 +85,14 @@ pub struct OwnedTransport {
     spawned: bool,
     stopped: bool,
     terminal_received: bool,
+}
+
+fn map_active_host_error(error: HostError) -> TransportError {
+    match error {
+        HostError::InvalidLaunch | HostError::Closed => TransportError::Closed,
+        HostError::Timeout => TransportError::Timeout,
+        HostError::OutputOverflow => TransportError::OutputOverflow,
+    }
 }
 
 impl OwnedTransport {
@@ -101,16 +108,7 @@ impl OwnedTransport {
         launch: ProcessLaunch,
         host_executable: &std::path::Path,
     ) -> Result<Self, TransportError> {
-        if !host_executable.is_absolute() {
-            return Err(TransportError::InvalidLaunch);
-        }
-        let host = host_executable
-            .canonicalize()
-            .map_err(|_| TransportError::InvalidLaunch)?;
-        if !host.is_file() {
-            return Err(TransportError::InvalidLaunch);
-        }
-        Self::launch_with_host(launch, Some(host), None)
+        Self::launch_with_host(launch, Some(host_executable), None)
     }
 
     /// Launch the only transport authorized by a successful Native Chat D1
@@ -122,23 +120,28 @@ impl OwnedTransport {
         host_executable: &std::path::Path,
         permit: ConnectionLaunchPermit,
     ) -> Result<Self, TransportError> {
-        if !host_executable.is_absolute() {
-            return Err(TransportError::InvalidLaunch);
-        }
-        let host = host_executable
-            .canonicalize()
-            .map_err(|_| TransportError::InvalidLaunch)?;
-        if !host.is_file() {
-            return Err(TransportError::InvalidLaunch);
-        }
-        Self::launch_with_host(launch, Some(host), Some(permit))
+        Self::launch_with_host(launch, Some(host_executable), Some(permit))
     }
 
     fn launch_with_host(
         launch: ProcessLaunch,
-        external_host: Option<std::path::PathBuf>,
+        external_host: Option<&std::path::Path>,
         permit: Option<ConnectionLaunchPermit>,
     ) -> Result<Self, TransportError> {
+        let external_host = external_host
+            .map(|path| {
+                if !path.is_absolute() {
+                    return Err(TransportError::InvalidLaunch);
+                }
+                let host = path
+                    .canonicalize()
+                    .map_err(|_| TransportError::InvalidLaunch)?;
+                if !host.is_file() {
+                    return Err(TransportError::InvalidLaunch);
+                }
+                Ok(host)
+            })
+            .transpose()?;
         let request_id = launch.request_id.clone();
         if launch.run_id.is_empty()
             || launch.attempt_id.is_empty()
@@ -190,7 +193,6 @@ impl OwnedTransport {
             messages: VecDeque::new(),
             in_flight: None,
             next_write: 0,
-            request_id,
             owner_token,
             receipts,
             effect_response: None,
@@ -199,7 +201,7 @@ impl OwnedTransport {
             stopped: false,
             terminal_received: false,
         };
-        transport.command(start)?;
+        transport.host.send(start).map_err(map_active_host_error)?;
         Ok(transport)
     }
 
@@ -302,14 +304,12 @@ impl OwnedTransport {
             .ok_or(TransportError::Closed)?;
         frame.write_id = format!("rpc-chunk-{}", self.next_write);
         frame.chunk_end = end;
-        let command = Command::WriteStdin {
-            protocol_version: Some(ProtocolVersion::default()),
-            request_id: Some(self.request_id.clone()),
-            owner_token: Some(self.owner_token.clone()),
-            write_id: Some(frame.write_id.clone()),
-            data: frame.bytes[frame.offset..end].to_owned(),
-        };
-        self.command(command)
+        self.host
+            .write_stdin(
+                frame.write_id.clone(),
+                frame.bytes[frame.offset..end].to_owned(),
+            )
+            .map_err(map_active_host_error)
     }
 
     /// Wait for an observation within a fatal operation deadline. Expiry closes
@@ -376,11 +376,10 @@ impl OwnedTransport {
                 return Ok(TransportEvent::Rpc(observation));
             }
             let remaining = deadline.saturating_duration_since(Instant::now());
-            let event = self.host.receive(remaining).map_err(|error| match error {
-                HostError::InvalidLaunch | HostError::Closed => TransportError::Closed,
-                HostError::Timeout => TransportError::Timeout,
-                HostError::OutputOverflow => TransportError::OutputOverflow,
-            })?;
+            let event = self
+                .host
+                .receive(remaining)
+                .map_err(map_active_host_error)?;
             match event {
                 HostEvent::Stderr(_) => {}
                 HostEvent::Failure => return Err(TransportError::Closed),
@@ -405,8 +404,7 @@ impl OwnedTransport {
                                 .in_flight
                                 .as_mut()
                                 .ok_or(TransportError::IdentityMismatch)?;
-                            if value["requestId"] != self.request_id
-                                || value["ownerToken"] != self.owner_token
+                            if !self.host.matches_lifecycle(&value)
                                 || value["writeId"] != frame.write_id
                                 || value["replayed"] != false
                                 || value["bytesWritten"].as_u64()
@@ -435,9 +433,7 @@ impl OwnedTransport {
                             self.stopped = true;
                         }
                         "terminal" => {
-                            if value["requestId"] != self.request_id
-                                || value["ownerToken"] != self.owner_token
-                            {
+                            if !self.host.matches_lifecycle(&value) {
                                 return Err(TransportError::IdentityMismatch);
                             }
                             self.stopped = true;
@@ -467,11 +463,7 @@ impl OwnedTransport {
     /// Keep receiving until the terminal receipt and verify cleanup separately.
     pub fn stop(&mut self) -> Result<(), TransportError> {
         self.stopped = true;
-        self.command(Command::Stop {
-            protocol_version: Some(ProtocolVersion::default()),
-            request_id: Some(self.request_id.clone()),
-            grace_ms: Some(500),
-        })
+        self.host.request_stop(500).map_err(map_active_host_error)
     }
 
     /// Begin collecting an exact turn after its opaque ID is returned. Bounded
@@ -554,14 +546,6 @@ impl OwnedTransport {
         } else {
             None
         }
-    }
-
-    fn command(&self, command: Command) -> Result<(), TransportError> {
-        self.host.send(command).map_err(|error| match error {
-            HostError::InvalidLaunch | HostError::Closed => TransportError::Closed,
-            HostError::Timeout => TransportError::Timeout,
-            HostError::OutputOverflow => TransportError::OutputOverflow,
-        })
     }
 
     fn fail_closed(&mut self) {

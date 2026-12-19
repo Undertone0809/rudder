@@ -15,7 +15,7 @@ pub use connection::{
 };
 pub use strict_json::decode_unique_fields;
 
-use rudder_native_protocol::Command;
+use rudder_native_protocol::{Command, ProtocolVersion};
 use rudder_process_host::{HostInput, LifecycleEvent, LifecycleSink, run_host};
 use std::io::{self, Write};
 use std::path::Path;
@@ -53,6 +53,18 @@ pub struct HostConnection {
     pub owner_token: String,
 }
 
+impl HostConnection {
+    /// The host request ID is the attempt ID for local provider launches.
+    pub fn for_attempt(run_id: String, attempt_id: String, owner_token: String) -> Self {
+        Self {
+            request_id: attempt_id.clone(),
+            run_id,
+            attempt_id,
+            owner_token,
+        }
+    }
+}
+
 pub enum HostEvent {
     Lifecycle(serde_json::Value),
     Stdout(Vec<u8>),
@@ -60,21 +72,37 @@ pub enum HostEvent {
     Failure,
 }
 
-enum InputEvent {
-    Lifecycle(serde_json::Value),
-    Stdout(Vec<u8>),
-    Stderr(Vec<u8>),
-    Failure,
+/// Interpret a write response only after the adapter has verified its
+/// lifecycle identity and ordering. Unrelated or short writes do not confirm
+/// dispatch. The caller retains its provider-specific rejection diagnostics.
+pub fn write_acknowledged<E>(
+    value: &serde_json::Value,
+    write_id: &str,
+    expected_bytes: usize,
+    rejected: E,
+    indeterminate: E,
+) -> Result<bool, E> {
+    if value["writeId"] != write_id {
+        return Ok(false);
+    }
+    match value["type"].as_str() {
+        Some("stdin-write-complete") => {
+            Ok(value["bytesWritten"].as_u64() == Some(expected_bytes as u64))
+        }
+        Some("stdin-write-rejected") => Err(rejected),
+        Some("stdin-write-failed") => Err(indeterminate),
+        _ => Ok(false),
+    }
 }
 
 struct EventQueue {
-    sender: mpsc::SyncSender<InputEvent>,
+    sender: mpsc::SyncSender<HostEvent>,
     open: AtomicBool,
     overflow: AtomicBool,
 }
 
 impl EventQueue {
-    fn emit(&self, event: InputEvent) -> io::Result<()> {
+    fn emit(&self, event: HostEvent) -> io::Result<()> {
         let deadline = std::time::Instant::now() + EVENT_SEND_TIMEOUT;
         let mut event = event;
         loop {
@@ -124,7 +152,7 @@ fn consumer_closed() -> io::Error {
 struct HostEvents(Arc<EventQueue>);
 impl LifecycleSink for HostEvents {
     fn emit(&self, event: LifecycleEvent) -> io::Result<()> {
-        self.0.emit(InputEvent::Lifecycle(event.into_value()))
+        self.0.emit(HostEvent::Lifecycle(event.into_value()))
     }
     fn is_closed(&self) -> bool {
         !self.0.open.load(Ordering::Acquire)
@@ -142,9 +170,9 @@ impl Write for HostOutput {
         }
         for chunk in bytes.chunks(self.1) {
             self.0.emit(if self.2 {
-                InputEvent::Stderr(chunk.to_vec())
+                HostEvent::Stderr(chunk.to_vec())
             } else {
-                InputEvent::Stdout(chunk.to_vec())
+                HostEvent::Stdout(chunk.to_vec())
             })?;
         }
         Ok(bytes.len())
@@ -159,7 +187,7 @@ impl Write for HostOutput {
 /// monitor; host loss never fabricates a cleanup proof.
 pub struct OwnedHost {
     commands: Option<mpsc::SyncSender<HostInput>>,
-    events: mpsc::Receiver<InputEvent>,
+    events: mpsc::Receiver<HostEvent>,
     queue: Arc<EventQueue>,
     host: Option<JoinHandle<i32>>,
     identity: ConnectionIdentity,
@@ -253,6 +281,53 @@ impl OwnedHost {
         })
     }
 
+    /// Validate an interactive child before sending its start command. The
+    /// installed host already owns this exact request and owner identity.
+    pub fn start_interactive(
+        &self,
+        executable: String,
+        argv: Vec<String>,
+        cwd: &Path,
+        env: std::collections::BTreeMap<String, String>,
+        runtime_root: &Path,
+        grace_ms: u64,
+    ) -> Result<(), HostError> {
+        let start = Command::StartProcess {
+            protocol_version: Some(ProtocolVersion::default()),
+            request_id: Some(self.request_id.clone()),
+            executable,
+            argv,
+            cwd: cwd.to_string_lossy().into_owned(),
+            env,
+            owner_token: Some(self.owner_token.clone()),
+            runtime_root: Some(runtime_root.to_string_lossy().into_owned()),
+            stdin: None,
+            interactive_stdin: true,
+            grace_ms: Some(grace_ms),
+        };
+        start.validate().map_err(|_| HostError::InvalidLaunch)?;
+        self.send(start)
+    }
+
+    /// Queue only. Each protocol keeps its own write acknowledgment rules.
+    pub fn write_stdin(&self, write_id: String, data: String) -> Result<(), HostError> {
+        self.send(Command::WriteStdin {
+            protocol_version: Some(ProtocolVersion::default()),
+            request_id: Some(self.request_id.clone()),
+            owner_token: Some(self.owner_token.clone()),
+            write_id: Some(write_id),
+            data,
+        })
+    }
+
+    pub fn request_stop(&self, grace_ms: u64) -> Result<(), HostError> {
+        self.send(Command::Stop {
+            protocol_version: Some(ProtocolVersion::default()),
+            request_id: Some(self.request_id.clone()),
+            grace_ms: Some(grace_ms),
+        })
+    }
+
     pub fn send(&self, command: Command) -> Result<(), HostError> {
         self.commands
             .as_ref()
@@ -272,26 +347,24 @@ impl OwnedHost {
                 mpsc::RecvTimeoutError::Timeout => HostError::Timeout,
                 mpsc::RecvTimeoutError::Disconnected => HostError::Closed,
             })?;
-        match event {
-            InputEvent::Lifecycle(value) => {
-                if value["type"] == "terminal" {
-                    self.terminal_received = true;
-                    if value["requestId"] == self.request_id
-                        && value["ownerToken"] == self.owner_token
-                        && value["cleanupProven"] == true
-                        && value["receiptWritten"] == true
-                    {
-                        self.cleanup_proof = Some(HostCleanupProof::from_owned_host(
-                            self.identity.duplicate_identity(),
-                        ));
-                    }
-                }
-                Ok(HostEvent::Lifecycle(value))
+        if let HostEvent::Lifecycle(value) = &event
+            && value["type"] == "terminal"
+        {
+            self.terminal_received = true;
+            if self.matches_lifecycle(value)
+                && value["cleanupProven"] == true
+                && value["receiptWritten"] == true
+            {
+                self.cleanup_proof = Some(HostCleanupProof::from_owned_host(
+                    self.identity.duplicate_identity(),
+                ));
             }
-            InputEvent::Stdout(bytes) => Ok(HostEvent::Stdout(bytes)),
-            InputEvent::Stderr(bytes) => Ok(HostEvent::Stderr(bytes)),
-            InputEvent::Failure => Ok(HostEvent::Failure),
         }
+        Ok(event)
+    }
+
+    pub fn matches_lifecycle(&self, value: &serde_json::Value) -> bool {
+        value["requestId"] == self.request_id && value["ownerToken"] == self.owner_token
     }
 
     pub fn connection_identity(&self) -> ConnectionIdentity {
@@ -361,7 +434,7 @@ mod tests {
         }
     }
 
-    fn event_queue() -> (Arc<EventQueue>, mpsc::Receiver<InputEvent>) {
+    fn event_queue() -> (Arc<EventQueue>, mpsc::Receiver<HostEvent>) {
         let (sender, receiver) = mpsc::sync_channel(EVENT_CAPACITY);
         (
             Arc::new(EventQueue {
@@ -373,8 +446,8 @@ mod tests {
         )
     }
 
-    fn numbered_event(index: usize) -> InputEvent {
-        InputEvent::Lifecycle(serde_json::json!({"index": index}))
+    fn numbered_event(index: usize) -> HostEvent {
+        HostEvent::Lifecycle(serde_json::json!({"index": index}))
     }
 
     #[test]
@@ -390,7 +463,7 @@ mod tests {
 
         for expected in 0..count {
             match receiver.recv_timeout(Duration::from_secs(2)).unwrap() {
-                InputEvent::Lifecycle(value) => assert_eq!(value["index"], expected),
+                HostEvent::Lifecycle(value) => assert_eq!(value["index"], expected),
                 _ => panic!("unexpected event in ordered burst"),
             }
             thread::sleep(Duration::from_millis(1));

@@ -1,7 +1,7 @@
 //! Agent Issue-creation request settlement and idempotent existing notification.
 use super::TerminalRun;
 use crate::{
-    activity::{self, ActivityActor, ActivityOptions, ActivityWrite},
+    activity::ActivityActor,
     agent_execution::{AgentExecutionError, http},
 };
 use serde_json::json;
@@ -87,7 +87,25 @@ pub(super) async fn settle(
         .bind(&run.org).bind(&request_id).bind(&run.id).bind(next).bind(&error).execute(&mut **tx).await?.rows_affected()==1;
     if changed {
         let user: String = request.try_get("requested_by_user_id")?;
-        activity::write_activity_idempotent(tx,ActivityWrite{org:&run.org,audit:&ActivityActor{actor_type:"agent",actor_id:run.agent_id.clone(),run_id:Some(run.id.clone())},action:"agent.issue_creation_failed",entity_type:"agent_issue_creation_request",entity_id:&request_id,details:Some(&json!({"requestId":request_id,"requestedByUserId":user,"userId":user,"agentId":run.agent_id,"runId":run.id,"status":next,"error":error,"source":"agent.issue_creation_failed"})),options:ActivityOptions{agent_id:Some(&run.agent_id),..ActivityOptions::default()}},&format!("agent-issue-creation-failed:{request_id}:{}",run.id)).await?;
+        let details = json!({
+            "requestId": request_id, "requestedByUserId": user, "userId": user,
+            "agentId": run.agent_id, "runId": run.id, "status": next, "error": error,
+            "source": "agent.issue_creation_failed",
+        });
+        ActivityActor::new("agent", &run.agent_id, Some(&run.id))
+            .event(
+                &run.org,
+                "agent.issue_creation_failed",
+                "agent_issue_creation_request",
+                &request_id,
+                Some(&details),
+            )
+            .with_agent(Some(&run.agent_id))
+            .write_once(
+                tx,
+                &format!("agent-issue-creation-failed:{request_id}:{}", run.id),
+            )
+            .await?;
     }
     Ok(())
 }

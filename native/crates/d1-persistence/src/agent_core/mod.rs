@@ -177,6 +177,38 @@ pub enum NativeAgentAccess {
     Forbidden,
 }
 
+impl NativeAgentAccess {
+    pub(crate) fn require_public_identity(self) -> std::result::Result<(), crate::StoreError> {
+        match self {
+            Self::Authorized => Ok(()),
+            Self::Unauthorized => Err(crate::StoreError::PublicIdentityUnauthorized),
+            Self::Forbidden => Err(crate::StoreError::PublicIdentityForbidden),
+        }
+    }
+
+    pub(crate) fn require_org_access<E>(
+        self,
+        http: impl FnOnce(u16, &'static str) -> E,
+    ) -> std::result::Result<(), E> {
+        match self {
+            Self::Authorized => Ok(()),
+            Self::Unauthorized => Err(http(401, "Unauthorized")),
+            Self::Forbidden => Err(http(403, "User does not have access to this organization")),
+        }
+    }
+}
+
+pub(crate) async fn revalidate_public_identity(
+    tx: &mut PgConnection,
+    org: &str,
+    authorizer: &dyn NativeAgentAuthorizer,
+) -> std::result::Result<(), crate::StoreError> {
+    authorizer
+        .revalidate(tx, org)
+        .await?
+        .require_public_identity()
+}
+
 pub trait NativeAgentAuthorizer: Send + Sync {
     fn revalidate<'a>(
         &'a self,

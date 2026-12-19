@@ -270,10 +270,7 @@ pub async fn read_costs(
     let org = organization_id.to_ascii_lowercase();
     transaction::uuid(&org)?;
     input.validate()?;
-    let mut tx = pool.begin().await?;
-    sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
-        .execute(&mut *tx)
-        .await?;
+    let mut tx = crate::transaction::read_snapshot(pool).await?;
     let rows: Vec<String> = sqlx::query_scalar(&query(input))
         .bind(&org)
         .bind(input.from_ms)

@@ -145,35 +145,21 @@ impl CursorAcpTransport {
         let request_id = launch.attempt_id.clone();
         let owner_token = launch.owner_token.clone();
         let host = OwnedHost::launch_external(
-            HostConnection {
-                request_id: request_id.clone(),
-                run_id: launch.run_id.clone(),
-                attempt_id: launch.attempt_id.clone(),
-                owner_token: owner_token.clone(),
-            },
+            HostConnection::for_attempt(launch.run_id, launch.attempt_id, launch.owner_token),
             &launch.process_host,
             Some(permit),
         )
         .map_err(map_host_error)?;
 
-        let start = Command::StartProcess {
-            protocol_version: Some(ProtocolVersion::default()),
-            request_id: Some(request_id.clone()),
-            executable: launch.executable.to_string_lossy().into_owned(),
+        host.start_interactive(
+            launch.executable.to_string_lossy().into_owned(),
             argv,
-            cwd: launch.cwd.to_string_lossy().into_owned(),
+            &launch.cwd,
             env,
-            owner_token: Some(owner_token.clone()),
-            runtime_root: Some(launch.runtime_root.to_string_lossy().into_owned()),
-            stdin: None,
-            interactive_stdin: true,
-            grace_ms: Some(500),
-        };
-        start
-            .validate()
-            .map_err(|_| CursorAcpTransportError::InvalidLaunch)?;
-        host.send(start).map_err(map_host_error)?;
-
+            &launch.runtime_root,
+            500,
+        )
+        .map_err(map_host_error)?;
         Ok(Self {
             host,
             decoder: LineDecoder::default(),
@@ -567,20 +553,23 @@ impl CursorAcpTransport {
     fn receive_host(&mut self, timeout: Duration) -> Result<(), CursorAcpTransportError> {
         let mut observe_nothing = |_: &CursorAcpMessage| Ok(false);
         self.drain_pending_stdout_with_observer(&mut observe_nothing, 0)?;
+        self.receive_host_with_observer(timeout, &mut observe_nothing, 0)
+    }
+
+    fn handle_host_event(
+        &mut self,
+        timeout: Duration,
+        stdout: impl FnOnce(&mut Self, &[u8]) -> Result<(), CursorAcpTransportError>,
+    ) -> Result<(), CursorAcpTransportError> {
         match self.host.receive(timeout) {
             Ok(HostEvent::Lifecycle(value)) => self.observe_lifecycle(&value),
-            Ok(HostEvent::Stdout(bytes)) => self.decode_stdout(&bytes),
+            Ok(HostEvent::Stdout(bytes)) => stdout(self, &bytes),
             Ok(HostEvent::Stderr(_)) => Ok(()),
-            Ok(HostEvent::Failure) => {
+            Ok(HostEvent::Failure) | Err(HostError::Closed | HostError::InvalidLaunch) => {
                 self.host_failure = true;
                 Err(CursorAcpTransportError::Closed)
             }
-            Err(HostError::Timeout) => Err(CursorAcpTransportError::Timeout),
-            Err(HostError::OutputOverflow) => Err(CursorAcpTransportError::OutputOverflow),
-            Err(HostError::Closed | HostError::InvalidLaunch) => {
-                self.host_failure = true;
-                Err(CursorAcpTransportError::Closed)
-            }
+            Err(error) => Err(map_host_error(error)),
         }
     }
 
@@ -589,20 +578,7 @@ impl CursorAcpTransport {
     /// a retained ACP tail must not prevent observing the host terminal proof,
     /// and cleanup must not project or answer more provider messages.
     fn receive_cleanup_host(&mut self, timeout: Duration) -> Result<(), CursorAcpTransportError> {
-        match self.host.receive(timeout) {
-            Ok(HostEvent::Lifecycle(value)) => self.observe_lifecycle(&value),
-            Ok(HostEvent::Stdout(_)) | Ok(HostEvent::Stderr(_)) => Ok(()),
-            Ok(HostEvent::Failure) => {
-                self.host_failure = true;
-                Err(CursorAcpTransportError::Closed)
-            }
-            Err(HostError::Timeout) => Err(CursorAcpTransportError::Timeout),
-            Err(HostError::OutputOverflow) => Err(CursorAcpTransportError::OutputOverflow),
-            Err(HostError::Closed | HostError::InvalidLaunch) => {
-                self.host_failure = true;
-                Err(CursorAcpTransportError::Closed)
-            }
-        }
+        self.handle_host_event(timeout, |_, _| Ok(()))
     }
 
     fn receive_with_observer(
@@ -646,23 +622,9 @@ impl CursorAcpTransport {
         observe: &mut impl FnMut(&CursorAcpMessage) -> Result<bool, CursorAcpTransportError>,
         retained_outside: usize,
     ) -> Result<(), CursorAcpTransportError> {
-        match self.host.receive(timeout) {
-            Ok(HostEvent::Lifecycle(value)) => self.observe_lifecycle(&value),
-            Ok(HostEvent::Stdout(bytes)) => {
-                self.decode_stdout_with_observer(&bytes, observe, retained_outside)
-            }
-            Ok(HostEvent::Stderr(_)) => Ok(()),
-            Ok(HostEvent::Failure) => {
-                self.host_failure = true;
-                Err(CursorAcpTransportError::Closed)
-            }
-            Err(HostError::Timeout) => Err(CursorAcpTransportError::Timeout),
-            Err(HostError::OutputOverflow) => Err(CursorAcpTransportError::OutputOverflow),
-            Err(HostError::Closed | HostError::InvalidLaunch) => {
-                self.host_failure = true;
-                Err(CursorAcpTransportError::Closed)
-            }
-        }
+        self.handle_host_event(timeout, |transport, bytes| {
+            transport.decode_stdout_with_observer(bytes, observe, retained_outside)
+        })
     }
 
     fn observe_nonresponse(
@@ -674,11 +636,6 @@ impl CursorAcpTransport {
             return Ok(false);
         }
         observe(message)
-    }
-
-    fn decode_stdout(&mut self, bytes: &[u8]) -> Result<(), CursorAcpTransportError> {
-        let mut observe_nothing = |_: &CursorAcpMessage| Ok(false);
-        self.decode_stdout_with_observer(bytes, &mut observe_nothing, 0)
     }
 
     fn decode_stdout_with_observer(
@@ -702,16 +659,17 @@ impl CursorAcpTransport {
         observe: &mut impl FnMut(&CursorAcpMessage) -> Result<bool, CursorAcpTransportError>,
         retained_outside: usize,
     ) -> Result<(), CursorAcpTransportError> {
+        let decode = |frame: &[u8]| {
+            if frame.len() > MAX_EVENT_JSON_BYTES {
+                return Err(CursorAcpTransportError::InvalidMessage);
+            }
+            parse_message(frame).map_err(|_| CursorAcpTransportError::InvalidMessage)
+        };
         loop {
             let Some(line_end) = self.pending_stdout.iter().position(|byte| *byte == b'\n') else {
                 let partial = self.pending_stdout.drain(..).collect::<Vec<_>>();
                 self.decoder
-                    .push(&partial, |frame| {
-                        if frame.len() > MAX_EVENT_JSON_BYTES {
-                            return Err(CursorAcpTransportError::InvalidMessage);
-                        }
-                        parse_message(frame).map_err(|_| CursorAcpTransportError::InvalidMessage)
-                    })
+                    .push(&partial, decode)
                     .map_err(|_| CursorAcpTransportError::InvalidMessage)?;
                 return Ok(());
             };
@@ -729,12 +687,7 @@ impl CursorAcpTransport {
             let line = self.pending_stdout.drain(..=line_end).collect::<Vec<_>>();
             let parsed = self
                 .decoder
-                .push(&line, |frame| {
-                    if frame.len() > MAX_EVENT_JSON_BYTES {
-                        return Err(CursorAcpTransportError::InvalidMessage);
-                    }
-                    parse_message(frame).map_err(|_| CursorAcpTransportError::InvalidMessage)
-                })
+                .push(&line, decode)
                 .map_err(|_| CursorAcpTransportError::InvalidMessage)?;
             for message in parsed {
                 if let CursorAcpMessage::Response(response) = &message {
@@ -803,15 +756,12 @@ impl CursorAcpTransport {
             .checked_add(1)
             .ok_or(CursorAcpTransportError::InvalidMessage)?;
         let write_id = format!("cursor-write-{}", self.next_write_id);
+        let expected_bytes = frame.len();
         self.host
-            .send(Command::WriteStdin {
-                protocol_version: Some(ProtocolVersion::default()),
-                request_id: Some(self.request_id.clone()),
-                owner_token: Some(self.owner_token.clone()),
-                write_id: Some(write_id.clone()),
-                data: String::from_utf8(frame.clone())
-                    .map_err(|_| CursorAcpTransportError::InvalidMessage)?,
-            })
+            .write_stdin(
+                write_id.clone(),
+                String::from_utf8(frame).map_err(|_| CursorAcpTransportError::InvalidMessage)?,
+            )
             .map_err(map_host_error)?;
         let deadline = Instant::now() + Duration::from_secs(5);
         loop {
@@ -821,7 +771,7 @@ impl CursorAcpTransport {
             }
             match self.host.receive(remaining) {
                 Ok(event) => {
-                    if self.observe_write_ack_event(event, &write_id, frame.len(), observe)? {
+                    if self.observe_write_ack_event(event, &write_id, expected_bytes, observe)? {
                         return Ok(());
                     }
                 }
@@ -847,28 +797,17 @@ impl CursorAcpTransport {
     ) -> Result<bool, CursorAcpTransportError> {
         match event {
             HostEvent::Lifecycle(value) => {
-                let kind = value.get("type").and_then(Value::as_str).unwrap_or("");
-                if value.get("requestId").and_then(Value::as_str) != Some(&self.request_id)
-                    || value.get("ownerToken").and_then(Value::as_str) != Some(&self.owner_token)
-                {
+                if !self.host.matches_lifecycle(&value) {
                     return Err(CursorAcpTransportError::InvalidMessage);
                 }
-                if kind == "stdin-write-complete"
-                    && value.get("writeId").and_then(Value::as_str) == Some(write_id)
-                    && value.get("bytesWritten").and_then(Value::as_u64)
-                        == Some(expected_bytes as u64)
-                {
+                if rudder_native_process_transport::write_acknowledged(
+                    &value,
+                    write_id,
+                    expected_bytes,
+                    CursorAcpTransportError::Rejected,
+                    CursorAcpTransportError::WriteIndeterminate,
+                )? {
                     return Ok(true);
-                }
-                if kind == "stdin-write-rejected"
-                    && value.get("writeId").and_then(Value::as_str) == Some(write_id)
-                {
-                    return Err(CursorAcpTransportError::Rejected);
-                }
-                if kind == "stdin-write-failed"
-                    && value.get("writeId").and_then(Value::as_str) == Some(write_id)
-                {
-                    return Err(CursorAcpTransportError::WriteIndeterminate);
                 }
                 self.observe_lifecycle(&value)?;
                 Ok(false)

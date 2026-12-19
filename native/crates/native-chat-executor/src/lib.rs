@@ -351,11 +351,17 @@ struct ExecutionFailureEvidence {
     process: ProcessDisposition,
     fence: Option<ExecutionFence>,
     execution_principal: Option<NativeChatExecutionPrincipal>,
-    cleanup_receipt: Option<CleanupReceipt>,
-    hermes_cleanup_receipt: Option<HermesCleanupReceipt>,
+    cleanup: Option<ClaimCleanup>,
     hermes_prompt_error_after_cancel_receipt: Option<HermesPromptErrorAfterCancel>,
-    pi_cleanup_receipt: Option<rudder_pi_rpc::PiCleanupReceipt>,
-    host_cleanup_proof: Option<rudder_native_process_transport::HostCleanupProof>,
+}
+
+/// Only one provider owns the process for a claim. Its cleanup evidence must
+/// pass that provider's exact connection check before reaching a finalizer.
+enum ClaimCleanup {
+    Codex(CleanupReceipt),
+    Hermes(HermesCleanupReceipt),
+    Pi(rudder_pi_rpc::PiCleanupReceipt),
+    Host(rudder_native_process_transport::HostCleanupProof),
 }
 
 impl fmt::Debug for ExecutionFailure {
@@ -369,16 +375,16 @@ impl fmt::Debug for ExecutionFailure {
                 "hasExecutionPrincipal",
                 &self.0.execution_principal.is_some(),
             )
-            .field("hasCleanupReceipt", &self.0.cleanup_receipt.is_some())
+            .field("hasCleanupReceipt", &self.cleanup_receipt().is_some())
             .field(
                 "hasHermesCleanupReceipt",
-                &self.0.hermes_cleanup_receipt.is_some(),
+                &self.hermes_cleanup_receipt().is_some(),
             )
             .field(
                 "hasHermesPromptErrorAfterCancelReceipt",
                 &self.0.hermes_prompt_error_after_cancel_receipt.is_some(),
             )
-            .field("hasPiCleanupReceipt", &self.0.pi_cleanup_receipt.is_some())
+            .field("hasPiCleanupReceipt", &self.pi_cleanup_receipt().is_some())
             .finish()
     }
 }
@@ -445,10 +451,16 @@ impl ExecutionFailure {
     }
     /// Actual owned-transport cleanup proof, never inferred from the enum above.
     pub fn cleanup_receipt(&self) -> Option<&CleanupReceipt> {
-        self.0.cleanup_receipt.as_ref()
+        match &self.0.cleanup {
+            Some(ClaimCleanup::Codex(proof)) => Some(proof),
+            _ => None,
+        }
     }
     pub fn hermes_cleanup_receipt(&self) -> Option<&HermesCleanupReceipt> {
-        self.0.hermes_cleanup_receipt.as_ref()
+        match &self.0.cleanup {
+            Some(ClaimCleanup::Hermes(proof)) => Some(proof),
+            _ => None,
+        }
     }
     pub fn hermes_prompt_error_after_cancel_receipt(
         &self,
@@ -456,10 +468,16 @@ impl ExecutionFailure {
         self.0.hermes_prompt_error_after_cancel_receipt.as_ref()
     }
     pub fn pi_cleanup_receipt(&self) -> Option<&rudder_pi_rpc::PiCleanupReceipt> {
-        self.0.pi_cleanup_receipt.as_ref()
+        match &self.0.cleanup {
+            Some(ClaimCleanup::Pi(proof)) => Some(proof),
+            _ => None,
+        }
     }
     pub fn host_cleanup_proof(&self) -> Option<&rudder_native_process_transport::HostCleanupProof> {
-        self.0.host_cleanup_proof.as_ref()
+        match &self.0.cleanup {
+            Some(ClaimCleanup::Host(proof)) => Some(proof),
+            _ => None,
+        }
     }
     pub fn into_error(self) -> Error {
         self.0.error
@@ -490,7 +508,7 @@ impl ExecutionFailure {
         matches!(&self.0.error, Error::VisibleOutputLimitExceeded)
             && self.0.process == ProcessDisposition::CleanupProven
             && self.0.fence.is_some()
-            && self.0.cleanup_receipt.is_some()
+            && self.cleanup_receipt().is_some()
     }
 
     fn not_launched(error: Error) -> Self {
@@ -499,11 +517,8 @@ impl ExecutionFailure {
             process: ProcessDisposition::NotLaunched,
             fence: None,
             execution_principal: None,
-            cleanup_receipt: None,
-            hermes_cleanup_receipt: None,
+            cleanup: None,
             hermes_prompt_error_after_cancel_receipt: None,
-            pi_cleanup_receipt: None,
-            host_cleanup_proof: None,
         }))
     }
 
@@ -512,69 +527,43 @@ impl ExecutionFailure {
         execution_principal: NativeChatExecutionPrincipal,
         fence: ExecutionFence,
     ) -> Self {
-        Self(Box::new(ExecutionFailureEvidence {
-            error,
-            process: ProcessDisposition::NotLaunched,
-            fence: Some(fence),
-            execution_principal: Some(execution_principal),
-            cleanup_receipt: None,
-            hermes_cleanup_receipt: None,
-            hermes_prompt_error_after_cancel_receipt: None,
-            pi_cleanup_receipt: None,
-            host_cleanup_proof: None,
-        }))
+        let mut failure = Self::not_launched(error);
+        failure.0.fence = Some(fence);
+        failure.0.execution_principal = Some(execution_principal);
+        failure
     }
 
     fn after_claim(
         error: Error,
         execution_principal: NativeChatExecutionPrincipal,
         fence: ExecutionFence,
-        cleanup_receipt: Option<CleanupReceipt>,
+        cleanup: Option<ClaimCleanup>,
     ) -> Self {
-        let cleanup_receipt =
-            cleanup_receipt.filter(|cleanup| cleanup_proves_owned_execution(&fence, cleanup));
-        let process = if cleanup_receipt.is_some() {
-            ProcessDisposition::CleanupProven
-        } else {
-            ProcessDisposition::Unresolved
-        };
-        Self(Box::new(ExecutionFailureEvidence {
-            error,
-            process,
-            fence: Some(fence),
-            execution_principal: Some(execution_principal),
-            cleanup_receipt,
-            hermes_cleanup_receipt: None,
-            hermes_prompt_error_after_cancel_receipt: None,
-            pi_cleanup_receipt: None,
-            host_cleanup_proof: None,
-        }))
+        let mut failure = Self::with_launch_evidence(error, fence, cleanup);
+        failure.0.execution_principal = Some(execution_principal);
+        failure
     }
 
-    fn after_claim_hermes(
+    fn with_launch_evidence(
         error: Error,
-        execution_principal: NativeChatExecutionPrincipal,
         fence: ExecutionFence,
-        cleanup_receipt: Option<HermesCleanupReceipt>,
+        cleanup: Option<ClaimCleanup>,
     ) -> Self {
-        let cleanup_receipt =
-            cleanup_receipt.filter(|cleanup| fence.matches_hermes_cleanup_receipt(cleanup));
-        let process = if cleanup_receipt.is_some() {
+        let cleanup = cleanup.filter(|proof| match proof {
+            ClaimCleanup::Codex(proof) => cleanup_proves_owned_execution(&fence, proof),
+            ClaimCleanup::Hermes(proof) => fence.matches_hermes_cleanup_receipt(proof),
+            ClaimCleanup::Pi(proof) => fence.matches_pi_cleanup_receipt(proof),
+            ClaimCleanup::Host(proof) => fence.matches_host_cleanup_proof(proof),
+        });
+        let mut failure = Self::not_launched(error);
+        failure.0.process = if cleanup.is_some() {
             ProcessDisposition::CleanupProven
         } else {
             ProcessDisposition::Unresolved
         };
-        Self(Box::new(ExecutionFailureEvidence {
-            error,
-            process,
-            fence: Some(fence),
-            execution_principal: Some(execution_principal),
-            cleanup_receipt: None,
-            hermes_cleanup_receipt: cleanup_receipt,
-            hermes_prompt_error_after_cancel_receipt: None,
-            pi_cleanup_receipt: None,
-            host_cleanup_proof: None,
-        }))
+        failure.0.cleanup = cleanup;
+        failure.0.fence = Some(fence);
+        failure
     }
 
     fn after_claim_hermes_prompt_error_after_cancel(
@@ -584,8 +573,12 @@ impl ExecutionFailure {
         cleanup_receipt: Option<HermesCleanupReceipt>,
         prompt_error_receipt: Option<HermesPromptErrorAfterCancel>,
     ) -> Self {
-        let mut failure =
-            Self::after_claim_hermes(error, execution_principal, fence, cleanup_receipt);
+        let mut failure = Self::after_claim(
+            error,
+            execution_principal,
+            fence,
+            cleanup_receipt.map(ClaimCleanup::Hermes),
+        );
         if matches!(
             &failure.0.error,
             Error::HermesTransport(HermesTransportError::Rejected)
@@ -603,73 +596,13 @@ impl ExecutionFailure {
         failure
     }
 
-    fn after_claim_pi(
-        error: Error,
-        execution_principal: NativeChatExecutionPrincipal,
-        fence: ExecutionFence,
-        cleanup_receipt: Option<rudder_pi_rpc::PiCleanupReceipt>,
-    ) -> Self {
-        let cleanup_receipt =
-            cleanup_receipt.filter(|cleanup| fence.matches_pi_cleanup_receipt(cleanup));
-        let process = if cleanup_receipt.is_some() {
-            ProcessDisposition::CleanupProven
-        } else {
-            ProcessDisposition::Unresolved
-        };
-        Self(Box::new(ExecutionFailureEvidence {
-            error,
-            process,
-            fence: Some(fence),
-            execution_principal: Some(execution_principal),
-            cleanup_receipt: None,
-            hermes_cleanup_receipt: None,
-            hermes_prompt_error_after_cancel_receipt: None,
-            pi_cleanup_receipt: cleanup_receipt,
-            host_cleanup_proof: None,
-        }))
-    }
-
-    fn after_claim_host(
-        error: Error,
-        principal: NativeChatExecutionPrincipal,
-        fence: ExecutionFence,
-        cleanup: Option<Box<rudder_native_process_transport::HostCleanupProof>>,
-    ) -> Self {
-        let cleanup = cleanup
-            .map(|proof| *proof)
-            .filter(|proof| fence.matches_host_cleanup_proof(proof));
-        let mut failure = Self::after_claim(error, principal, fence, None);
-        if cleanup.is_some() {
-            failure.0.process = ProcessDisposition::CleanupProven;
-        }
-        failure.0.host_cleanup_proof = cleanup;
-        failure
-    }
-
     #[cfg(all(test, unix))]
     fn after_launch(
         error: Error,
         fence: ExecutionFence,
         cleanup_receipt: Option<CleanupReceipt>,
     ) -> Self {
-        let cleanup_receipt =
-            cleanup_receipt.filter(|cleanup| cleanup_proves_owned_execution(&fence, cleanup));
-        let process = if cleanup_receipt.is_some() {
-            ProcessDisposition::CleanupProven
-        } else {
-            ProcessDisposition::Unresolved
-        };
-        Self(Box::new(ExecutionFailureEvidence {
-            error,
-            process,
-            fence: Some(fence),
-            execution_principal: None,
-            cleanup_receipt,
-            hermes_cleanup_receipt: None,
-            hermes_prompt_error_after_cancel_receipt: None,
-            pi_cleanup_receipt: None,
-            host_cleanup_proof: None,
-        }))
+        Self::with_launch_evidence(error, fence, cleanup_receipt.map(ClaimCleanup::Codex))
     }
 }
 
@@ -923,24 +856,16 @@ where
                     false,
                     |_| Ok(()),
                     |transport| {
-                        let effect = handle.block_on(async {
-                            tokio::time::timeout(
-                                Duration::from_secs(5)
-                                    .min(deadline.saturating_duration_since(Instant::now())),
-                                execution::prepare_claude_combined_input(
-                                    pool,
-                                    &execution_principal,
-                                    &claimed_fence,
-                                ),
-                            )
-                            .await
-                            .map_err(|_| {
-                                runtime_bindings::Error::Http(
-                                    409,
-                                    "Claude input authorization deadline expired".into(),
-                                )
-                            })?
-                        })?;
+                        let effect = native_turn::wait_for_authority(
+                            handle,
+                            deadline,
+                            "Claude input authorization deadline expired",
+                            execution::prepare_claude_combined_input(
+                                pool,
+                                &execution_principal,
+                                &claimed_fence,
+                            ),
+                        )?;
                         effect.dispatch(|payload| match payload {
                             EffectDispatch::SubmitClaudeCombinedInput {
                                 session_id, body, ..
@@ -959,97 +884,27 @@ where
                             last_renew.elapsed() >= Duration::from_secs(10)
                         };
                         cleanup_started |= cleanup_deadline.is_some();
-                        let (stop, permit) = handle.block_on(async {
-                            tokio::time::timeout(
-                                Duration::from_secs(5)
-                                    .min(auth_deadline.saturating_duration_since(Instant::now())),
-                                async {
-                                    let mut stop = execution::observe_stop(
-                                        pool,
-                                        &execution_principal,
-                                        &claimed_fence,
-                                    )
-                                    .await?;
-                                    if stop.is_none() && renew_due {
-                                        match execution::renew_lease(
-                                            pool,
-                                            &execution_principal,
-                                            &claimed_fence,
-                                        )
-                                        .await
-                                        {
-                                            Ok(_) => {}
-                                            Err(error @ runtime_bindings::Error::Http(409, _)) => {
-                                                stop = execution::observe_stop(
-                                                    pool,
-                                                    &execution_principal,
-                                                    &claimed_fence,
-                                                )
-                                                .await?;
-                                                if stop.is_none() {
-                                                    return Err(error);
-                                                }
-                                            }
-                                            Err(error) => return Err(error),
-                                        }
-                                    }
-                                    if let Some(stop) = stop {
-                                        execution::bind_stopping_connection(
-                                            pool,
-                                            &execution_principal,
-                                            &claimed_fence,
-                                            &stop,
-                                            &connection,
-                                        )
-                                        .await?;
-                                        if renew_due {
-                                            execution::renew_stopping_lease(
-                                                pool,
-                                                &execution_principal,
-                                                &claimed_fence,
-                                                &stop,
-                                            )
-                                            .await?;
-                                        }
-                                        let permit = if terminal_observed {
-                                            None
-                                        } else {
-                                            execution::reserve_native_interrupt(
-                                                pool,
-                                                &execution_principal,
-                                                &claimed_fence,
-                                                &stop,
-                                                &connection,
-                                                &execution::NativeInterruptTarget::Claude {
-                                                    session_id: existing.map(str::to_owned),
-                                                },
-                                            )
-                                            .await?
-                                        };
-                                        Ok::<_, runtime_bindings::Error>((Some(stop), permit))
-                                    } else {
-                                        Ok((None, None))
-                                    }
-                                },
-                            )
-                            .await
-                            .map_err(|_| {
-                                runtime_bindings::Error::Http(
-                                    409,
-                                    "Claude control authorization deadline expired".into(),
-                                )
-                            })?
-                        })?;
+                        let (stop, interrupt) = native_turn::wait_for_authority(
+                            handle,
+                            auth_deadline,
+                            "Claude control authorization deadline expired",
+                            authorize_claude_control(
+                                pool,
+                                &execution_principal,
+                                &claimed_fence,
+                                &connection,
+                                renew_due,
+                                terminal_observed,
+                                existing,
+                            ),
+                        )?;
                         if renew_due {
                             last_renew = Instant::now();
                         }
                         if stop.is_some() {
                             observed_stop = stop;
                         }
-                        if let Some(permit) = permit {
-                            let target = execution::NativeInterruptTarget::Claude {
-                                session_id: existing.map(str::to_owned),
-                            };
+                        if let Some((permit, target)) = interrupt {
                             permit
                                 .dispatch(&connection, &target, || transport.send_interrupt())?
                                 .map_err(ClaudeExecutionError::from)?;
@@ -1069,7 +924,7 @@ where
                         cleanup: failure.cleanup,
                     })
             }
-            "cursor" | "cursor_local" => {
+            "cursor" | "cursor_local" | "opencode_local" => {
                 let mut authority = match native_turn::NativeTurnAuthority::new(
                     handle,
                     pool,
@@ -1086,67 +941,48 @@ where
                         ));
                     }
                 };
-                let local = claimed_config
-                    .cursor
-                    .as_ref()
-                    .expect("claim validated Cursor config");
-                let result = cursor::execute_turn(
-                    &claimed_config,
-                    local,
-                    paths,
-                    connection_launch_permit,
-                    &run_id,
-                    &attempt_id,
-                    &owner_token,
-                    &mut authority,
-                    deadline.saturating_duration_since(Instant::now()),
-                );
-                drop(authority);
-                result
-                    .map(ProviderObservation::Cursor)
-                    .map_err(|failure| HostExecutionFailure {
-                        error: Error::CursorTransport(failure.error),
-                        cleanup: failure.cleanup,
-                    })
-            }
-            "opencode_local" => {
-                let mut authority = match native_turn::NativeTurnAuthority::new(
-                    handle,
-                    pool,
-                    &execution_principal,
-                    &claimed_fence,
-                    deadline,
-                ) {
-                    Ok(authority) => authority,
-                    Err(error) => {
-                        return Err(ExecutionFailure::before_launch(
-                            Error::Persistence(error),
-                            execution_principal,
-                            claimed_fence,
-                        ));
-                    }
-                };
-                let local = claimed_config
-                    .opencode
-                    .as_ref()
-                    .expect("claim validated OpenCode config");
-                let result = opencode::execute_turn(
-                    local,
-                    paths,
-                    connection_launch_permit,
-                    &run_id,
-                    &attempt_id,
-                    &owner_token,
-                    &mut authority,
-                    deadline.saturating_duration_since(Instant::now()),
-                );
-                drop(authority);
-                result
+                if runtime == "opencode_local" {
+                    let local = claimed_config
+                        .opencode
+                        .as_ref()
+                        .expect("claim validated OpenCode config");
+                    opencode::execute_turn(
+                        local,
+                        paths,
+                        connection_launch_permit,
+                        &run_id,
+                        &attempt_id,
+                        &owner_token,
+                        &mut authority,
+                        deadline.saturating_duration_since(Instant::now()),
+                    )
                     .map(ProviderObservation::OpenCode)
                     .map_err(|failure| HostExecutionFailure {
                         error: Error::OpenCodeExecution(failure.error.diagnostic_code()),
                         cleanup: failure.cleanup,
                     })
+                } else {
+                    let local = claimed_config
+                        .cursor
+                        .as_ref()
+                        .expect("claim validated Cursor config");
+                    cursor::execute_turn(
+                        &claimed_config,
+                        local,
+                        paths,
+                        connection_launch_permit,
+                        &run_id,
+                        &attempt_id,
+                        &owner_token,
+                        &mut authority,
+                        deadline.saturating_duration_since(Instant::now()),
+                    )
+                    .map(ProviderObservation::Cursor)
+                    .map_err(|failure| HostExecutionFailure {
+                        error: Error::CursorTransport(failure.error),
+                        cleanup: failure.cleanup,
+                    })
+                }
             }
             _ => unreachable!("matched admitted native provider"),
         };
@@ -1175,11 +1011,11 @@ where
                     observation,
                 }),
             ),
-            Err(failure) => Err(ExecutionFailure::after_claim_host(
+            Err(failure) => Err(ExecutionFailure::after_claim(
                 failure.error,
                 execution_principal,
                 claimed_fence,
-                failure.cleanup,
+                failure.cleanup.map(|proof| ClaimCleanup::Host(*proof)),
             )),
         };
     }
@@ -1195,6 +1031,60 @@ where
         deadline,
         paths,
     )
+}
+
+/// Keep the whole Claude control check under one deadline. Renewal can lose
+/// a race with Stop. A conflict without the corresponding Stop still fails.
+async fn authorize_claude_control(
+    pool: &PgPool,
+    actor: &NativeChatExecutionPrincipal,
+    fence: &ExecutionFence,
+    connection: &rudder_native_process_transport::ConnectionReceipt,
+    renew: bool,
+    terminal_observed: bool,
+    session: Option<&str>,
+) -> std::result::Result<
+    (
+        Option<execution::StopIntent>,
+        Option<(
+            execution::NativeInterruptPermit,
+            execution::NativeInterruptTarget,
+        )>,
+    ),
+    runtime_bindings::Error,
+> {
+    let mut stop = execution::observe_stop(pool, actor, fence).await?;
+    if stop.is_none()
+        && renew
+        && let Err(error) = execution::renew_lease(pool, actor, fence).await
+    {
+        if !matches!(&error, runtime_bindings::Error::Http(409, _)) {
+            return Err(error);
+        }
+        stop = Some(
+            execution::observe_stop(pool, actor, fence)
+                .await?
+                .ok_or(error)?,
+        );
+    }
+    let Some(stop) = stop else {
+        return Ok((None, None));
+    };
+    execution::bind_stopping_connection(pool, actor, fence, &stop, connection).await?;
+    if renew {
+        execution::renew_stopping_lease(pool, actor, fence, &stop).await?;
+    }
+    let interrupt = if terminal_observed {
+        None
+    } else {
+        let target = execution::NativeInterruptTarget::Claude {
+            session_id: session.map(str::to_owned),
+        };
+        execution::reserve_native_interrupt(pool, actor, fence, &stop, connection, &target)
+            .await?
+            .map(|permit| (permit, target))
+    };
+    Ok((Some(stop), interrupt))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1275,8 +1165,19 @@ fn run_codex_claimed(
     // returned cleanup receipt remains opaque evidence for a narrow Stop-only
     // finalizer; the disposition enum is never sufficient authority.
     let cleanup_receipt = driver.stop_and_observe_cleanup();
-    let provider_terminal = match result {
-        Ok(terminal) => terminal,
+    let receipt = result.and_then(|terminal| {
+        driver
+            .transport
+            .take_turn_receipt()
+            .filter(|receipt| {
+                terminal.thread_id == receipt.thread_id()
+                    && terminal.turn_id == receipt.turn_id()
+                    && terminal.status == receipt.status()
+            })
+            .ok_or(Error::InvalidProviderObservation)
+    });
+    let turn_receipt = match receipt {
+        Ok(receipt) => receipt,
         Err(error) => {
             let fence = driver.fence.clone();
             drop(driver);
@@ -1284,33 +1185,10 @@ fn run_codex_claimed(
                 error,
                 execution_principal,
                 fence,
-                cleanup_receipt,
+                cleanup_receipt.map(ClaimCleanup::Codex),
             ));
         }
     };
-    let Some(turn_receipt) = driver.transport.take_turn_receipt() else {
-        let fence = driver.fence.clone();
-        drop(driver);
-        return Err(ExecutionFailure::after_claim(
-            Error::InvalidProviderObservation,
-            execution_principal,
-            fence,
-            cleanup_receipt,
-        ));
-    };
-    if provider_terminal.thread_id != turn_receipt.thread_id()
-        || provider_terminal.turn_id != turn_receipt.turn_id()
-        || provider_terminal.status != turn_receipt.status()
-    {
-        let fence = driver.fence.clone();
-        drop(driver);
-        return Err(ExecutionFailure::after_claim(
-            Error::InvalidProviderObservation,
-            execution_principal,
-            fence,
-            cleanup_receipt,
-        ));
-    }
     let cleanup_proven = cleanup_receipt
         .as_ref()
         .is_some_and(|cleanup| cleanup_proves_owned_execution(&driver.fence, cleanup));

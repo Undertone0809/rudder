@@ -1,5 +1,5 @@
 //! External ownership host bridge. No PID-based adoption or cleanup is allowed.
-use crate::{EventQueue, InputEvent};
+use crate::{EventQueue, HostEvent};
 use rudder_native_protocol::{PROTOCOL_MAJOR, PROTOCOL_MINOR};
 use rudder_process_host::{HostInput, MUX_MAX_FRAME_BYTES, MUX_MAX_RAW_BYTES, MUX_VERSION};
 use serde_json::Value;
@@ -27,7 +27,7 @@ pub(super) fn run(
     let result = bridge(executable, input, &queue, request_id, owner_token);
     // Queue this after all observed envelopes. A terminal receipt, if present,
     // is consumed first. EOF alone is not a fabricated terminal/cleanup event.
-    let _ = queue.emit(InputEvent::Failure);
+    let _ = queue.emit(HostEvent::Failure);
     result.unwrap_or(1)
 }
 
@@ -176,17 +176,17 @@ fn read_envelopes(
         }
         match decode(&frame, request_id, owner_token)? {
             Envelope::Handshake(value) if !handshake.load(Ordering::Acquire) => {
-                queue.emit(InputEvent::Lifecycle(value))?;
+                queue.emit(HostEvent::Lifecycle(value))?;
                 handshake.store(true, Ordering::Release);
             }
             Envelope::Lifecycle(value) if handshake.load(Ordering::Acquire) => {
-                queue.emit(InputEvent::Lifecycle(value))?
+                queue.emit(HostEvent::Lifecycle(value))?
             }
             Envelope::Stdout(bytes) if handshake.load(Ordering::Acquire) => {
-                queue.emit(InputEvent::Stdout(bytes))?
+                queue.emit(HostEvent::Stdout(bytes))?
             }
             Envelope::Stderr(bytes) if handshake.load(Ordering::Acquire) => {
-                queue.emit(InputEvent::Stderr(bytes))?
+                queue.emit(HostEvent::Stderr(bytes))?
             }
             _ => return Err(invalid()),
         }

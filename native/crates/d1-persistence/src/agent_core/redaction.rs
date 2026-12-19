@@ -9,15 +9,6 @@ fn reference(value: &Value) -> bool {
 fn plain(value: &Value) -> bool {
     value.is_object() && value["type"] == "plain" && value.get("value").is_some()
 }
-fn jwt(value: &str) -> bool {
-    let p = value.split('.').collect::<Vec<_>>();
-    matches!(p.len(), 3 | 4)
-        && p.iter().all(|p| {
-            !p.is_empty()
-                && p.bytes()
-                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
-        })
-}
 fn sanitize_value(value: &Value) -> Value {
     if reference(value) {
         return value.clone();
@@ -47,7 +38,7 @@ pub(super) fn sanitize(value: &Value) -> Value {
                     } else {
                         json!(MARKER)
                     }
-                } else if value.as_str().is_some_and(jwt) {
+                } else if value.as_str().is_some_and(crate::activity::is_jwt) {
                     json!(MARKER)
                 } else {
                     sanitize_value(value)
