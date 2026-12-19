@@ -269,13 +269,7 @@ fn cursor_cli_model(model: Option<&str>, effort: Option<&str>) -> Result<Option<
         }
         return Ok(None);
     };
-    if model.is_empty()
-        || model.trim() != model
-        || model.len() > 512
-        || model.chars().any(char::is_control)
-    {
-        return Err(invalid("Cursor model selection is invalid"));
-    }
+    validate_model(model)?;
 
     let (base, raw_parameters) = match model.find('[') {
         None if model.contains(']') => return Err(invalid("Cursor model selection is invalid")),
@@ -300,11 +294,8 @@ fn cursor_cli_model(model: Option<&str>, effort: Option<&str>) -> Result<Option<
     }
 
     let selected_effort = effort.map(str::to_ascii_lowercase);
-    if selected_effort
-        .as_deref()
-        .is_some_and(|value| !["low", "medium", "high", "xhigh", "max", "auto"].contains(&value))
-    {
-        return Err(invalid("Cursor effort is invalid"));
+    if let Some(effort) = selected_effort.as_deref() {
+        validate_effort(effort)?;
     }
 
     let mut parameters = Vec::<(String, String)>::new();
@@ -330,11 +321,8 @@ fn cursor_cli_model(model: Option<&str>, effort: Option<&str>) -> Result<Option<
                 return Err(invalid("Cursor model parameter is invalid"));
             }
             let normalized_value = value.to_ascii_lowercase();
-            if key.eq_ignore_ascii_case("effort")
-                && !["low", "medium", "high", "xhigh", "max", "auto"]
-                    .contains(&normalized_value.as_str())
-            {
-                return Err(invalid("Cursor effort is invalid"));
+            if key.eq_ignore_ascii_case("effort") {
+                validate_effort(&normalized_value)?;
             }
             parameters.push((key.to_owned(), value.to_owned()));
         }

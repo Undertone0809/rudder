@@ -349,23 +349,9 @@ fn valid_public_secret_version(value: &Value) -> bool {
 
 fn valid_public_env(value: &Value) -> bool {
     value.as_object().is_some_and(|values| {
-        values.values().all(|binding| match binding {
-            Value::String(_) => true,
-            Value::Object(binding) => match binding.get("type").and_then(Value::as_str) {
-                Some("plain") => binding.get("value").is_some_and(Value::is_string),
-                Some("secret_ref") => {
-                    binding
-                        .get("secretId")
-                        .and_then(Value::as_str)
-                        .is_some_and(|id| id == js_trim(id) && uuid_like(id))
-                        && binding
-                            .get("version")
-                            .is_none_or(valid_public_secret_version)
-                }
-                _ => false,
-            },
-            _ => false,
-        })
+        values
+            .values()
+            .all(|binding| EnvBinding::parse(binding, EnvBindingMode::Public).is_some())
     })
 }
 
@@ -423,6 +409,12 @@ fn validate_public_adapter_config_schema(
     }
 }
 
+pub(super) fn provider_model_format(model: &str) -> bool {
+    model
+        .split_once('/')
+        .is_some_and(|(provider, model)| !provider.trim().is_empty() && !model.trim().is_empty())
+}
+
 fn validate_create_model_format(agent_runtime_type: &str, config: &Value) -> Result<()> {
     let adapter = match agent_runtime_type {
         "opencode_local" => "OpenCode",
@@ -435,10 +427,7 @@ fn validate_create_model_format(agent_runtime_type: &str, config: &Value) -> Res
         .and_then(Value::as_str)
         .map(str::trim)
         .unwrap_or_default();
-    let mut parts = model.splitn(2, '/');
-    let provider = parts.next().unwrap_or_default().trim();
-    let model_id = parts.next().unwrap_or_default().trim();
-    if provider.is_empty() || model_id.is_empty() {
+    if !provider_model_format(model) {
         return Err(http(
             422,
             format!(
@@ -756,66 +745,98 @@ fn instruction_relative_path(value: &str) -> Option<String> {
     super::instructions::bundle_path(value).ok()
 }
 
-fn normalized_env_binding(value: &Value, path: &str) -> Result<Value> {
-    match value {
-        Value::String(value) => Ok(json!({"type":"plain","value":value})),
-        Value::Object(object) => {
-            let kind = object.get("type").and_then(Value::as_str);
-            match kind {
-                Some("plain") => {
-                    if object
+#[derive(Clone, Copy, Eq, PartialEq)]
+enum EnvBindingMode {
+    Public,
+    Create,
+    Update,
+}
+
+/// The public schema and the private create/write contracts agree on the
+/// binding shape but deliberately differ in UUID whitespace, extra keys, and
+/// numeric version admission. Keep those differences explicit at this parser.
+enum EnvBinding<'a> {
+    Plain(&'a str),
+    SecretRef {
+        secret_id: &'a str,
+        version: Option<&'a Value>,
+    },
+}
+
+impl<'a> EnvBinding<'a> {
+    fn parse(value: &'a Value, mode: EnvBindingMode) -> Option<Self> {
+        if let Some(value) = value.as_str() {
+            return Some(Self::Plain(value));
+        }
+        let object = value.as_object()?;
+        let strict_keys = mode == EnvBindingMode::Create;
+        match object.get("type").and_then(Value::as_str)? {
+            "plain" => {
+                if strict_keys
+                    && object
                         .keys()
                         .any(|key| !matches!(key.as_str(), "type" | "value"))
-                        || !object.get("value").is_some_and(Value::is_string)
-                    {
-                        return Err(unsupported_field(path));
-                    }
-                    Ok(json!({"type":"plain","value":object["value"]}))
+                {
+                    return None;
                 }
-                Some("secret_ref") => {
-                    if object
+                Some(Self::Plain(object.get("value")?.as_str()?))
+            }
+            "secret_ref" => {
+                if strict_keys
+                    && object
                         .keys()
                         .any(|key| !matches!(key.as_str(), "type" | "secretId" | "version"))
-                        || !object
-                            .get("secretId")
-                            .is_some_and(|value| value.as_str().is_some_and(uuid_like))
-                    {
-                        return Err(unsupported_field(path));
-                    }
-                    let version = match object.get("version") {
-                        None => json!("latest"),
-                        Some(Value::String(value)) if value == "latest" => json!("latest"),
-                        Some(Value::Number(value))
-                            if value.as_u64().is_some_and(|value| value > 0) =>
-                        {
-                            Value::Number(value.clone())
-                        }
-                        _ => return Err(unsupported_field(path)),
-                    };
-                    Ok(json!({"type":"secret_ref","secretId":object["secretId"],"version":version}))
+                {
+                    return None;
                 }
-                _ => Err(unsupported_field(path)),
+                let secret_id = object.get("secretId")?.as_str()?;
+                if !uuid_like(secret_id)
+                    || (mode == EnvBindingMode::Public && secret_id != js_trim(secret_id))
+                {
+                    return None;
+                }
+                let version = object.get("version");
+                if version.is_some_and(|value| {
+                    if strict_keys {
+                        value.as_str() != Some("latest")
+                            && !value.as_u64().is_some_and(|value| value > 0)
+                    } else {
+                        !valid_public_secret_version(value)
+                    }
+                }) {
+                    return None;
+                }
+                Some(Self::SecretRef { secret_id, version })
             }
+            _ => None,
         }
-        _ => Err(unsupported_field(path)),
+    }
+
+    fn normalized(&self) -> Value {
+        match self {
+            Self::Plain(value) => json!({"type":"plain","value":value}),
+            Self::SecretRef { secret_id, version } => json!({
+                "type":"secret_ref", "secretId":secret_id,
+                "version":version.cloned().unwrap_or_else(|| json!("latest")),
+            }),
+        }
     }
 }
 
-fn validate_env(value: &Value, path: &str) -> Result<Value> {
+fn validate_env<'a>(value: &'a Value, path: &str) -> Result<Vec<(&'a str, EnvBinding<'a>)>> {
     let Some(object) = value.as_object() else {
         return Err(unsupported_field(path));
     };
-    let mut output = serde_json::Map::new();
+    let mut output = Vec::with_capacity(object.len());
     for (key, value) in object {
+        let invalid = || unsupported_field(&format!("{path}.{key}"));
         if !env_key(key) {
-            return Err(unsupported_field(&format!("{path}.{key}")));
+            return Err(invalid());
         }
-        output.insert(
-            key.clone(),
-            normalized_env_binding(value, &format!("{path}.{key}"))?,
-        );
+        let binding = EnvBinding::parse(value, EnvBindingMode::Create).ok_or_else(invalid)?;
+        output.push((key.as_str(), binding));
     }
-    Ok(Value::Object(output))
+    Ok(output)
 }
 
 fn valid_runtime_type(value: &str) -> bool {
@@ -1448,37 +1469,65 @@ fn validate_plain_env(key: &str, value: &str, strict: bool) -> Result<()> {
 }
 
 async fn normalize_env(tx: &mut Tx<'_>, org: &str, value: &Value) -> Result<Value> {
-    let validated = validate_env(value, "agentRuntimeConfig.env")?;
-    let Some(object) = validated.as_object() else {
-        return Err(unsupported_field("agentRuntimeConfig.env"));
-    };
+    // Validate the entire create map before any persistence checks; update
+    // keeps its historical per-entry validation and lookup order below.
+    let bindings = validate_env(value, "agentRuntimeConfig.env")?;
     let strict = strict_secrets_enabled();
-    for (key, binding) in object {
-        match binding.get("type").and_then(Value::as_str) {
-            Some("plain") => {
-                let value = binding["value"].as_str().unwrap_or_default();
-                validate_plain_env(key, value, strict)?;
-            }
-            Some("secret_ref") => {
-                let secret_id = binding["secretId"].as_str().unwrap_or_default();
-                let exists = sqlx::query_scalar::<_, bool>(
-                    "SELECT EXISTS(SELECT 1 FROM organization_secrets WHERE id=$1::uuid AND org_id=$2::uuid AND purpose='user_managed')",
-                )
-                .bind(secret_id)
-                .bind(org)
-                .fetch_one(&mut **tx)
-                .await?;
-                if !exists {
-                    return Err(http(
-                        422,
-                        format!("Secret must belong to same organization: {secret_id}"),
-                    ));
+    let mut normalized = Map::new();
+    for (key, binding) in bindings {
+        check_env_binding(tx, org, key, &binding, ConfigWrite::Create, strict).await?;
+        normalized.insert(key.to_owned(), binding.normalized());
+    }
+    Ok(Value::Object(normalized))
+}
+
+async fn check_env_binding(
+    tx: &mut Tx<'_>,
+    org: &str,
+    key: &str,
+    binding: &EnvBinding<'_>,
+    mode: ConfigWrite,
+    strict: bool,
+) -> Result<()> {
+    match binding {
+        EnvBinding::Plain(value) => validate_plain_env(key, value, strict),
+        EnvBinding::SecretRef { secret_id, .. } => {
+            match mode {
+                ConfigWrite::Create => {
+                    let exists = sqlx::query_scalar::<_, bool>(
+                        "SELECT EXISTS(SELECT 1 FROM organization_secrets WHERE id=$1::uuid AND org_id=$2::uuid AND purpose='user_managed')",
+                    )
+                    .bind(*secret_id)
+                    .bind(org)
+                    .fetch_one(&mut **tx)
+                    .await?;
+                    if !exists {
+                        return Err(http(
+                            422,
+                            format!("Secret must belong to same organization: {secret_id}"),
+                        ));
+                    }
+                }
+                ConfigWrite::Update => {
+                    let secret = sqlx::query_as::<_, (String, String)>(
+                        "SELECT org_id::text,purpose FROM organization_secrets WHERE id=$1::uuid",
+                    )
+                    .bind(*secret_id)
+                    .fetch_optional(&mut **tx)
+                    .await?;
+                    let Some((secret_org, _purpose)) =
+                        secret.filter(|(_, purpose)| purpose == "user_managed")
+                    else {
+                        return Err(http(404, "Secret not found"));
+                    };
+                    if secret_org != org {
+                        return Err(http(422, "Secret must belong to same organization"));
+                    }
                 }
             }
-            _ => return Err(unsupported_field(&format!("agentRuntimeConfig.env.{key}"))),
+            Ok(())
         }
     }
-    Ok(validated)
 }
 
 #[derive(Clone, Copy)]
@@ -1557,56 +1606,10 @@ async fn normalize_update_env(tx: &mut Tx<'_>, org: &str, value: &Value) -> Resu
                 format!("Invalid environment variable name: {key}"),
             ));
         }
-        let invalid = || http(422, format!("Invalid environment binding for key: {key}"));
-        let plain = match binding {
-            Value::String(value) => Some(value.as_str()),
-            Value::Object(object)
-                if object.get("type").and_then(Value::as_str) == Some("plain") =>
-            {
-                Some(
-                    object
-                        .get("value")
-                        .and_then(Value::as_str)
-                        .ok_or_else(invalid)?,
-                )
-            }
-            _ => None,
-        };
-        if let Some(value) = plain {
-            validate_plain_env(key, value, strict)?;
-            normalized.insert(key.clone(), json!({"type":"plain","value":value}));
-            continue;
-        }
-        if binding.get("type").and_then(Value::as_str) != Some("secret_ref") {
-            return Err(invalid());
-        }
-        let secret_id = binding
-            .get("secretId")
-            .and_then(Value::as_str)
-            .filter(|value| uuid_like(value))
-            .ok_or_else(invalid)?;
-        let version = match binding.get("version") {
-            None => json!("latest"),
-            Some(value) if valid_public_secret_version(value) => value.clone(),
-            _ => return Err(invalid()),
-        };
-        let secret = sqlx::query_as::<_, (String, String)>(
-            "SELECT org_id::text,purpose FROM organization_secrets WHERE id=$1::uuid",
-        )
-        .bind(secret_id)
-        .fetch_optional(&mut **tx)
-        .await?;
-        let Some((secret_org, _purpose)) = secret.filter(|(_, purpose)| purpose == "user_managed")
-        else {
-            return Err(http(404, "Secret not found"));
-        };
-        if secret_org != org {
-            return Err(http(422, "Secret must belong to same organization"));
-        }
-        normalized.insert(
-            key.clone(),
-            json!({"type":"secret_ref","secretId":secret_id,"version":version}),
-        );
+        let binding = EnvBinding::parse(binding, EnvBindingMode::Update)
+            .ok_or_else(|| http(422, format!("Invalid environment binding for key: {key}")))?;
+        check_env_binding(tx, org, key, &binding, ConfigWrite::Update, strict).await?;
+        normalized.insert(key.clone(), binding.normalized());
     }
     Ok(Value::Object(normalized))
 }
