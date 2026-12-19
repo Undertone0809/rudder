@@ -14,7 +14,7 @@ export const TARGETS = [
   "aarch64-pc-windows-msvc", "x86_64-pc-windows-msvc",
 ];
 const REPOSITORY = "Undertone0809/rudder";
-const READINESS_MS = 65 * 60_000;
+export const READINESS_MINUTES = 120;
 const POLL_MS = 30_000;
 const PLAN_JOB = "Plan qualification profile";
 const SUMMARY_JOB = "Qualification summary";
@@ -129,7 +129,7 @@ export function terminalProducer(jobs, run, deadline) {
   const summary = producerJob(jobs, run, SUMMARY_JOB);
   if (!producers || !summary) return;
   validateProducers(jobs, run);
-  assert(Date.parse(summary.completed_at) <= deadline, "Exact Test finished after the 65-minute readiness bound");
+  assert(Date.parse(summary.completed_at) <= deadline, "Exact Test finished after the pinned readiness deadline");
   return { producers, summary };
 }
 
@@ -214,9 +214,9 @@ async function waitForArtifacts({ once = false } = {}) {
   const context = sourceContext();
   const workflow = api(`repos/${REPOSITORY}/actions/workflows/ci.yml`);
   const pin = once ? readPin() : null;
-  const deadline = pin?.deadline ?? Date.now() + READINESS_MS;
+  const deadline = pin?.deadline ?? Date.now() + READINESS_MINUTES * 60_000;
   const startedAt = new Date().toISOString();
-  do {
+  const ready = await pollForReadiness(async () => {
     const runs = once
       ? [api(`repos/${REPOSITORY}/actions/runs/${pin.runId}`)]
       : pages(`repos/${REPOSITORY}/actions/workflows/ci.yml/runs?event=pull_request&head_sha=${context.headSha}&per_page=100`, "workflow_runs");
@@ -245,13 +245,25 @@ async function waitForArtifacts({ once = false } = {}) {
         `source_sha=${context.sourceSha}`, `tree_sha=${context.treeSha}`, `version=${version}`,
       ].join("\n") + "\n", { flag: "a" });
       console.log(`Exact Test ${run.id}, synthetic merge ${context.sourceSha}, tree ${context.treeSha}: all six artifacts qualified`);
-      return;
+      return true;
     }
-    if (once || Date.now() >= deadline) break;
-    console.log("Waiting for the exact PR plan and all six successful artifact producers");
-    await poll(deadline);
-  } while (Date.now() < deadline);
-  throw new Error("Exact-source artifact readiness did not complete within its separate 65-minute bound");
+    return false;
+  }, once ? 0 : deadline);
+  if (!ready) {
+    throw new Error(once
+      ? "Exact-source Test run is not ready during package recheck"
+      : `Exact-source artifact readiness did not complete within its separate ${READINESS_MINUTES}-minute bound`);
+  }
+}
+
+export async function pollForReadiness(check, deadline, now = Date.now, sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms))) {
+  for (;;) {
+    if (await check()) return true;
+    const remaining = deadline - now();
+    if (remaining <= 0) return false;
+    console.log("Waiting for exact PR Test qualification and all six successful artifact producers");
+    await sleep(Math.min(POLL_MS, remaining));
+  }
 }
 
 // The only diagnostic source transformation. Fail closed if the upstream
@@ -375,7 +387,7 @@ async function waitForTest(context, pin) {
         return summarizeJobs([qualification.summary])[0];
       }
     }
-    assert(Date.now() < pin.deadline, "Exact Test did not finish within the 65-minute readiness bound");
+    assert(Date.now() < pin.deadline, "Exact Test did not finish within the pinned readiness deadline");
     await poll(pin.deadline);
   }
 }
