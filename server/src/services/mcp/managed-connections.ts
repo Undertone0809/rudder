@@ -31,7 +31,7 @@ import { randomUUID } from "node:crypto";
 import { conflict, HttpError, notFound, unprocessable } from "../../errors.js";
 import { getSecretProvider } from "../../secrets/provider-registry.js";
 import { secretService } from "../secrets.js";
-import { ensureDefaultManagedMcpBindingsForConnection, publicConnection, publicTool } from "./managed-bindings.js";
+import { ensureDefaultManagedMcpBindingsForConnection, lockManagedConnection, publicConnection, publicTool } from "./managed-bindings.js";
 import {
   createManagedMcpClient,
   resolveMcpHttpCredentials,
@@ -848,13 +848,7 @@ export function managedMcpConnectionService(
             hashtextextended(${`managed-mcp-supabase-upgrade:${orgId}`}, 0)
           )
         `);
-        const legacy = await tx.select().from(mcpConnections)
-          .where(and(
-            eq(mcpConnections.orgId, orgId),
-            eq(mcpConnections.id, legacyConnectionId),
-          ))
-          .for("update")
-          .then((rows) => rows[0] ?? null);
+        const legacy = await lockManagedConnection(tx, orgId, legacyConnectionId);
         if (!legacy) throw notFound("MCP connection not found");
         if (
           legacy.provider !== "supabase"
@@ -1127,12 +1121,7 @@ export function managedMcpConnectionService(
       }
 
       const row = await db.transaction(async (tx) => {
-        const locked = await tx
-          .select()
-          .from(mcpConnections)
-          .where(and(eq(mcpConnections.orgId, orgId), eq(mcpConnections.id, connectionId)))
-          .for("update")
-          .then((rows) => rows[0] ?? null);
+        const locked = await lockManagedConnection(tx, orgId, connectionId);
         if (!locked) throw notFound("MCP connection not found");
         if (locked.credentialSecretId !== existing.credentialSecretId) {
           throw conflict("Managed MCP credentials changed; retry the connection update");
@@ -1245,12 +1234,7 @@ export function managedMcpConnectionService(
             hashtextextended(${`managed-mcp-connection:${orgId}:${connectionId}`}, 0)
           )
         `);
-        const locked = await tx
-          .select()
-          .from(mcpConnections)
-          .where(and(eq(mcpConnections.orgId, orgId), eq(mcpConnections.id, connectionId)))
-          .for("update")
-          .then((rows) => rows[0] ?? null);
+        const locked = await lockManagedConnection(tx, orgId, connectionId);
         if (!locked) throw notFound("MCP connection not found");
         assertLegacyMutable(locked);
         if (locked.provider === "github" && !reconnectOptions.githubPat) {
@@ -1365,12 +1349,7 @@ export function managedMcpConnectionService(
             hashtextextended(${`managed-mcp-connection:${orgId}:${connectionId}`}, 0)
           )
         `);
-        const locked = await tx
-          .select()
-          .from(mcpConnections)
-          .where(and(eq(mcpConnections.orgId, orgId), eq(mcpConnections.id, connectionId)))
-          .for("update")
-          .then((rows) => rows[0] ?? null);
+        const locked = await lockManagedConnection(tx, orgId, connectionId);
         if (!locked) throw notFound("MCP connection not found");
         assertLegacyMutable(locked);
         const now = nextConnectionMutationTime(locked);
@@ -1434,12 +1413,7 @@ export function managedMcpConnectionService(
         );
         const normalizedByName = new Map(normalized.map((tool) => [tool.externalToolName, tool]));
         await db.transaction(async (tx) => {
-          const locked = await tx
-            .select()
-            .from(mcpConnections)
-            .where(and(eq(mcpConnections.orgId, orgId), eq(mcpConnections.id, connectionId)))
-            .for("update")
-            .then((rows) => rows[0] ?? null);
+          const locked = await lockManagedConnection(tx, orgId, connectionId);
           if (!locked) throw notFound("MCP connection not found");
           assertDiscoverySnapshot(locked, snapshot);
           const now = nextConnectionMutationTime(locked);
@@ -1570,12 +1544,7 @@ export function managedMcpConnectionService(
           throw error;
         }
         await db.transaction(async (tx) => {
-          const locked = await tx
-            .select()
-            .from(mcpConnections)
-            .where(and(eq(mcpConnections.orgId, orgId), eq(mcpConnections.id, connectionId)))
-            .for("update")
-            .then((rows) => rows[0] ?? null);
+          const locked = await lockManagedConnection(tx, orgId, connectionId);
           if (!locked) throw notFound("MCP connection not found");
           assertDiscoverySnapshot(locked, snapshot);
           const now = nextConnectionMutationTime(locked);

@@ -42,13 +42,15 @@ function normalizeShortcutSettings(raw: unknown): KeyboardShortcutSettings {
 }
 
 export function operatorProfileService(db: Db) {
+  function findProfile(userId: string) {
+    return db.select().from(operatorProfiles)
+      .where(eq(operatorProfiles.userId, userId))
+      .then((rows) => rows[0] ?? null);
+  }
+
   return {
     get: async (userId: string): Promise<OperatorProfileSettings> => {
-      const row = await db
-        .select()
-        .from(operatorProfiles)
-        .where(eq(operatorProfiles.userId, userId))
-        .then((rows) => rows[0] ?? null);
+      const row = await findProfile(userId);
 
       return normalizeProfile({
         nickname: row?.nickname ?? "",
@@ -57,11 +59,7 @@ export function operatorProfileService(db: Db) {
     },
 
     update: async (userId: string, patch: PatchOperatorProfileSettings): Promise<OperatorProfileSettings> => {
-      const current = await db
-        .select()
-        .from(operatorProfiles)
-        .where(eq(operatorProfiles.userId, userId))
-        .then((rows) => rows[0] ?? null);
+      const current = await findProfile(userId);
 
       const next = normalizeProfile({
         nickname: patch.nickname ?? current?.nickname ?? "",
@@ -91,11 +89,7 @@ export function operatorProfileService(db: Db) {
     },
 
     getShortcuts: async (userId: string): Promise<KeyboardShortcutSettings> => {
-      const row = await db
-        .select()
-        .from(operatorProfiles)
-        .where(eq(operatorProfiles.userId, userId))
-        .then((rows) => rows[0] ?? null);
+      const row = await findProfile(userId);
 
       const preferences = normalizePreferences(row?.preferences);
       return normalizeShortcutSettings(preferences.keyboardShortcuts);
@@ -105,11 +99,7 @@ export function operatorProfileService(db: Db) {
       userId: string,
       patch: PatchKeyboardShortcutSettings,
     ): Promise<KeyboardShortcutSettings> => {
-      const current = await db
-        .select()
-        .from(operatorProfiles)
-        .where(eq(operatorProfiles.userId, userId))
-        .then((rows) => rows[0] ?? null);
+      const current = await findProfile(userId);
 
       const currentPreferences = normalizePreferences(current?.preferences);
       const nextShortcuts = normalizeShortcutSettings(patch);

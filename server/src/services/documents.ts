@@ -3,7 +3,7 @@ import { documentRevisions, documents, issueDocuments, issues } from "@rudderhq/
 import { and, desc, eq, inArray } from "drizzle-orm";
 import { conflict } from "../errors.js";
 
-function libraryDocuments(db: Db) {
+function libraryDocuments(db: Pick<Db, "select">) {
   return db.select({
     id: documents.id,
     orgId: documents.orgId,
@@ -74,6 +74,36 @@ async function listIssueLinksByDocumentId(db: Db, orgId: string, documentIds?: s
     issueLinksByDocumentId.set(documentId, current);
   }
   return issueLinksByDocumentId;
+}
+
+async function createRevision(
+  tx: Parameters<Parameters<Db["transaction"]>[0]>[0],
+  existing: Awaited<ReturnType<typeof libraryDocuments>>[number],
+  input: { orgId: string; createdByAgentId?: string | null; createdByUserId?: string | null },
+  body: string,
+  changeSummary: string | null,
+) {
+  const now = new Date();
+  const revisionNumber = existing.latestRevisionNumber + 1;
+  const [revision] = await tx.insert(documentRevisions).values({
+    orgId: input.orgId,
+    documentId: existing.id,
+    revisionNumber,
+    body,
+    changeSummary,
+    createdByAgentId: input.createdByAgentId ?? null,
+    createdByUserId: input.createdByUserId ?? null,
+    createdAt: now,
+  }).returning();
+
+  return {
+    latestBody: body,
+    latestRevisionId: revision.id,
+    latestRevisionNumber: revisionNumber,
+    updatedByAgentId: input.createdByAgentId ?? null,
+    updatedByUserId: input.createdByUserId ?? null,
+    updatedAt: now,
+  };
 }
 
 export function documentService(db: Db) {
@@ -177,23 +207,7 @@ export function documentService(db: Db) {
       createdByUserId?: string | null;
     }) => {
       return db.transaction(async (tx) => {
-        const existing = await tx
-          .select({
-            id: documents.id,
-            orgId: documents.orgId,
-            title: documents.title,
-            format: documents.format,
-            latestBody: documents.latestBody,
-            latestRevisionId: documents.latestRevisionId,
-            latestRevisionNumber: documents.latestRevisionNumber,
-            createdByAgentId: documents.createdByAgentId,
-            createdByUserId: documents.createdByUserId,
-            updatedByAgentId: documents.updatedByAgentId,
-            updatedByUserId: documents.updatedByUserId,
-            createdAt: documents.createdAt,
-            updatedAt: documents.updatedAt,
-          })
-          .from(documents)
+        const existing = await libraryDocuments(tx)
           .where(and(eq(documents.orgId, input.orgId), eq(documents.id, input.documentId)))
           .then((rows) => rows[0] ?? null);
         if (!existing) return null;
@@ -220,50 +234,10 @@ export function documentService(db: Db) {
           };
         }
 
-        const now = new Date();
-        const nextRevisionNumber = existing.latestRevisionNumber + 1;
-        const [revision] = await tx
-          .insert(documentRevisions)
-          .values({
-            orgId: input.orgId,
-            documentId: existing.id,
-            revisionNumber: nextRevisionNumber,
-            body: input.body,
-            changeSummary: input.changeSummary ?? null,
-            createdByAgentId: input.createdByAgentId ?? null,
-            createdByUserId: input.createdByUserId ?? null,
-            createdAt: now,
-          })
-          .returning();
-
-        await tx
-          .update(documents)
-          .set({
-            title: nextTitle,
-            format: input.format,
-            latestBody: input.body,
-            latestRevisionId: revision.id,
-            latestRevisionNumber: nextRevisionNumber,
-            updatedByAgentId: input.createdByAgentId ?? null,
-            updatedByUserId: input.createdByUserId ?? null,
-            updatedAt: now,
-          })
-          .where(eq(documents.id, existing.id));
-
-        return {
-          ...mapLibraryDocumentRow({
-            ...existing,
-            title: nextTitle,
-            format: input.format,
-            latestBody: input.body,
-            latestRevisionId: revision.id,
-            latestRevisionNumber: nextRevisionNumber,
-            updatedByAgentId: input.createdByAgentId ?? null,
-            updatedByUserId: input.createdByUserId ?? null,
-            updatedAt: now,
-          }, true),
-          issueLinks: [],
-        };
+        const changes = await createRevision(tx, existing, input, input.body, input.changeSummary ?? null);
+        const update = { title: nextTitle, format: input.format, ...changes };
+        await tx.update(documents).set(update).where(eq(documents.id, existing.id));
+        return { ...mapLibraryDocumentRow({ ...existing, ...update }, true), issueLinks: [] };
       });
     },
 
@@ -294,23 +268,7 @@ export function documentService(db: Db) {
       createdByUserId?: string | null;
     }) => {
       return db.transaction(async (tx) => {
-        const existing = await tx
-          .select({
-            id: documents.id,
-            orgId: documents.orgId,
-            title: documents.title,
-            format: documents.format,
-            latestBody: documents.latestBody,
-            latestRevisionId: documents.latestRevisionId,
-            latestRevisionNumber: documents.latestRevisionNumber,
-            createdByAgentId: documents.createdByAgentId,
-            createdByUserId: documents.createdByUserId,
-            updatedByAgentId: documents.updatedByAgentId,
-            updatedByUserId: documents.updatedByUserId,
-            createdAt: documents.createdAt,
-            updatedAt: documents.updatedAt,
-          })
-          .from(documents)
+        const existing = await libraryDocuments(tx)
           .where(and(eq(documents.orgId, input.orgId), eq(documents.id, input.documentId)))
           .then((rows) => rows[0] ?? null);
         const restoreRevision = await tx
@@ -327,46 +285,15 @@ export function documentService(db: Db) {
           .then((rows) => rows[0] ?? null);
         if (!existing || !restoreRevision) return null;
 
-        const now = new Date();
-        const nextRevisionNumber = existing.latestRevisionNumber + 1;
-        const [revision] = await tx
-          .insert(documentRevisions)
-          .values({
-            orgId: input.orgId,
-            documentId: existing.id,
-            revisionNumber: nextRevisionNumber,
-            body: restoreRevision.body,
-            changeSummary: input.changeSummary ?? `Restored revision ${restoreRevision.revisionNumber}`,
-            createdByAgentId: input.createdByAgentId ?? null,
-            createdByUserId: input.createdByUserId ?? null,
-            createdAt: now,
-          })
-          .returning();
-
-        await tx
-          .update(documents)
-          .set({
-            latestBody: restoreRevision.body,
-            latestRevisionId: revision.id,
-            latestRevisionNumber: nextRevisionNumber,
-            updatedByAgentId: input.createdByAgentId ?? null,
-            updatedByUserId: input.createdByUserId ?? null,
-            updatedAt: now,
-          })
-          .where(eq(documents.id, existing.id));
-
-        return {
-          ...mapLibraryDocumentRow({
-            ...existing,
-            latestBody: restoreRevision.body,
-            latestRevisionId: revision.id,
-            latestRevisionNumber: nextRevisionNumber,
-            updatedByAgentId: input.createdByAgentId ?? null,
-            updatedByUserId: input.createdByUserId ?? null,
-            updatedAt: now,
-          }, true),
-          issueLinks: [],
-        };
+        const changes = await createRevision(
+          tx,
+          existing,
+          input,
+          restoreRevision.body,
+          input.changeSummary ?? `Restored revision ${restoreRevision.revisionNumber}`,
+        );
+        await tx.update(documents).set(changes).where(eq(documents.id, existing.id));
+        return { ...mapLibraryDocumentRow({ ...existing, ...changes }, true), issueLinks: [] };
       });
     },
 
