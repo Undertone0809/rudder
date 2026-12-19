@@ -16,7 +16,7 @@ import {
   updateIssueWorkProductSchema,
   type IssueSearchField
 } from "@rudderhq/shared";
-import { Router, type Request, type Response } from "express";
+import { Router, type NextFunction, type Request, type Response } from "express";
 import multer from "multer";
 import { MAX_ATTACHMENT_BYTES } from "../attachment-types.js";
 import { forbidden, HttpError, unauthorized, unprocessable } from "../errors.js";
@@ -50,7 +50,7 @@ import type { StorageService } from "../storage/types.js";
 import { registerAgentIssueCreationRoutes } from "./agent-issue-creation.js";
 import { assertBoard, assertCompanyAccess, getActorInfo, getAuthorizedOrgScope } from "./authz.js";
 import { registerIssueCommentAttachmentRoutes } from "./issues.comments-attachments.js";
-import { registerIssueMutationRoutes } from "./issues.mutations.js";
+import { normalizeIssueRunWorkspaceFields, registerIssueMutationRoutes } from "./issues.mutations.js";
 
 const MAX_ISSUE_COMMENT_LIMIT = 500;
 const MAX_ISSUE_LIST_LIMIT = 500;
@@ -81,6 +81,38 @@ function issueSortDirQuery(value: unknown): IssueSortDir | undefined {
   return value === "asc" || value === "desc" ? value : undefined;
 }
 
+function createIssueRouteHelpers(db: Db, svc: ReturnType<typeof issueService>) {
+  async function issueForRequest(req: Request, res: Response, id: string) {
+    const issue = await svc.getById(id);
+    if (!issue) {
+      res.status(404).json({ error: "Issue not found" });
+      return null;
+    }
+    assertCompanyAccess(req, issue.orgId);
+    return issue;
+  }
+
+  function logIssueActivity(
+    issue: { orgId: string; id: string },
+    actor: ReturnType<typeof getActorInfo>,
+    action: string,
+    details?: Record<string, unknown>,
+  ) {
+    return logActivity(db, {
+      orgId: issue.orgId,
+      ...actor,
+      action,
+      entityType: "issue",
+      entityId: issue.id,
+      ...(details === undefined ? {} : { details }),
+    });
+  }
+
+  return { issueForRequest, logIssueActivity };
+}
+
+export type IssueRouteHelpers = ReturnType<typeof createIssueRouteHelpers>;
+
 export interface IssueRouteOptions {
   /**
    * Compatibility bit for Rust public ingress. The production router passes this
@@ -99,6 +131,8 @@ export function issueRoutes(
   const router = Router();
   const nativePublicIssueIngress = options.nativeApprovalReads === true;
   const svc = issueService(db, storage);
+  const issueHelpers = createIssueRouteHelpers(db, svc);
+  const { issueForRequest, logIssueActivity } = issueHelpers;
   const messengerSvc = messengerService(db);
   const access = accessService(db);
   const heartbeat = heartbeatService(db);
@@ -123,24 +157,6 @@ export function issueRoutes(
     };
   }
 
-  function normalizeWorkProductRunWorkspaceFields<T extends Record<string, unknown>>(body: T): T {
-    const hasCanonical = Object.prototype.hasOwnProperty.call(body, "runWorkspaceId");
-    const hasLegacy = Object.prototype.hasOwnProperty.call(body, "executionWorkspaceId");
-    if (
-      hasCanonical &&
-      hasLegacy &&
-      JSON.stringify(body.runWorkspaceId ?? null) !== JSON.stringify(body.executionWorkspaceId ?? null)
-    ) {
-      throw unprocessable("runWorkspaceId conflicts with deprecated executionWorkspaceId");
-    }
-    const normalized: Record<string, unknown> = { ...body };
-    if (hasCanonical && !hasLegacy) {
-      normalized.executionWorkspaceId = body.runWorkspaceId;
-    }
-    delete normalized.runWorkspaceId;
-    return normalized as T;
-  }
-
   async function runSingleFileUpload(req: Request, res: Response) {
     await new Promise<void>((resolve, reject) => {
       upload.single("file")(req, res, (err: unknown) => {
@@ -148,6 +164,15 @@ export function issueRoutes(
         else resolve();
       });
     });
+  }
+
+  async function issueForApprovalLink(req: Request, res: Response, id: string) {
+    const issue = await svc.getById(id);
+    if (!issue) {
+      res.status(404).json({ error: "Issue not found" });
+      return null;
+    }
+    return await assertCanManageIssueApprovalLinks(req, res, issue.orgId) ? issue : null;
   }
 
   async function assertCanManageIssueApprovalLinks(req: Request, res: Response, orgId: string) {
@@ -222,23 +247,13 @@ export function issueRoutes(
     }
     async function logOwnershipRejected(reason: string, details?: Record<string, unknown>) {
       const actor = getActorInfo(req);
-      await logActivity(db, {
-        orgId: issue.orgId,
-        actorType: actor.actorType,
-        actorId: actor.actorId,
-        agentId: actor.agentId,
-        runId: actor.runId,
-        action: "issue.run_ownership_rejected",
-        entityType: "issue",
-        entityId: issue.id,
-        details: {
-          reason,
-          status: issue.status,
-          assigneeAgentId: issue.assigneeAgentId,
-          actorAgentId,
-          actorRunId: actor.runId,
-          ...details,
-        },
+      await logIssueActivity(issue, actor, "issue.run_ownership_rejected", {
+        reason,
+        status: issue.status,
+        assigneeAgentId: issue.assigneeAgentId,
+        actorAgentId,
+        actorRunId: actor.runId,
+        ...details,
       });
     }
     const isAssignee = issue.assigneeAgentId === actorAgentId;
@@ -283,20 +298,10 @@ export function issueRoutes(
     }
     if (ownership.adoptedFromRunId) {
       const actor = getActorInfo(req);
-      await logActivity(db, {
-        orgId: issue.orgId,
-        actorType: actor.actorType,
-        actorId: actor.actorId,
-        agentId: actor.agentId,
-        runId: actor.runId,
-        action: "issue.checkout_lock_adopted",
-        entityType: "issue",
-        entityId: issue.id,
-        details: {
-          previousCheckoutRunId: ownership.adoptedFromRunId,
-          checkoutRunId: runId,
-          reason: "stale_checkout_run",
-        },
+      await logIssueActivity(issue, actor, "issue.checkout_lock_adopted", {
+        previousCheckoutRunId: ownership.adoptedFromRunId,
+        checkoutRunId: runId,
+        reason: "stale_checkout_run",
       });
     }
     return true;
@@ -372,9 +377,16 @@ export function issueRoutes(
     return rawId;
   }
 
-  function boardUserId(req: Request) {
-    assertBoard(req);
-    return req.actor.userId ?? "local-board";
+  function requireIssueBoardUser(req: Request, res: Response) {
+    if (req.actor.type !== "board") {
+      res.status(403).json({ error: "Board authentication required" });
+      return null;
+    }
+    if (!req.actor.userId) {
+      res.status(403).json({ error: "Board user context required" });
+      return null;
+    }
+    return req.actor.userId;
   }
 
   function parseIssueSearchFields(raw: unknown): IssueSearchField[] | undefined {
@@ -428,25 +440,18 @@ export function issueRoutes(
     return message.split(/\r?\n/, 1)[0]?.trim() || message.trim();
   }
 
-  // Resolve issue identifiers (e.g. "PAP-39") to UUIDs for all /issues/:id routes
-  router.param("id", async (req, res, next, rawId) => {
-    try {
-      req.params.id = await normalizeIssueIdentifier(req, rawId);
-      next();
-    } catch (err) {
-      next(err);
-    }
-  });
-
-  // Resolve issue identifiers (e.g. "PAP-39") to UUIDs for organization-scoped attachment routes.
-  router.param("issueId", async (req, res, next, rawId) => {
-    try {
-      req.params.issueId = await normalizeIssueIdentifier(req, rawId);
-      next();
-    } catch (err) {
-      next(err);
-    }
-  });
+  // Resolve both direct issue URLs and scoped attachment references.
+  const issueParam = (key: "id" | "issueId") =>
+    async (req: Request, _res: Response, next: NextFunction, rawId: string) => {
+      try {
+        req.params[key] = await normalizeIssueIdentifier(req, rawId);
+        next();
+      } catch (error) {
+        next(error);
+      }
+    };
+  router.param("id", issueParam("id"));
+  router.param("issueId", issueParam("issueId"));
 
   // Common malformed path when orgId is empty in "/api/orgs/{orgId}/issues".
   router.get("/issues", (_req, res) => {
@@ -458,73 +463,30 @@ export function issueRoutes(
   if (!nativePublicIssueIngress) router.get("/orgs/:orgId/issues", async (req, res) => {
     const orgId = req.params.orgId as string;
     assertCompanyAccess(req, orgId);
-    const assigneeUserFilterRaw = req.query.assigneeUserId as string | undefined;
-    const reviewerUserFilterRaw = req.query.reviewerUserId as string | undefined;
-    const touchedByUserFilterRaw = req.query.touchedByUserId as string | undefined;
-    const unreadForUserFilterRaw = req.query.unreadForUserId as string | undefined;
-    const followedByUserFilterRaw = req.query.followedByUserId as string | undefined;
-    const involvedUserFilterRaw = req.query.involvedUserId as string | undefined;
-    const assigneeUserId =
-      assigneeUserFilterRaw === "me" && req.actor.type === "board"
-        ? req.actor.userId
-        : assigneeUserFilterRaw;
-    const reviewerUserId =
-      reviewerUserFilterRaw === "me" && req.actor.type === "board"
-        ? req.actor.userId
-        : reviewerUserFilterRaw;
-    const touchedByUserId =
-      touchedByUserFilterRaw === "me" && req.actor.type === "board"
-        ? req.actor.userId
-        : touchedByUserFilterRaw;
-    const unreadForUserId =
-      unreadForUserFilterRaw === "me" && req.actor.type === "board"
-        ? req.actor.userId
-        : unreadForUserFilterRaw;
-    const followedByUserId =
-      followedByUserFilterRaw === "me" && req.actor.type === "board"
-        ? req.actor.userId
-        : followedByUserFilterRaw;
-    const involvedUserId =
-      involvedUserFilterRaw === "me" && req.actor.type === "board"
-        ? req.actor.userId
-        : involvedUserFilterRaw;
-
-    if (assigneeUserFilterRaw === "me" && (!assigneeUserId || req.actor.type !== "board")) {
-      res.status(403).json({ error: "assigneeUserId=me requires board authentication" });
-      return;
-    }
-    if (reviewerUserFilterRaw === "me" && (!reviewerUserId || req.actor.type !== "board")) {
-      res.status(403).json({ error: "reviewerUserId=me requires board authentication" });
-      return;
-    }
-    if (touchedByUserFilterRaw === "me" && (!touchedByUserId || req.actor.type !== "board")) {
-      res.status(403).json({ error: "touchedByUserId=me requires board authentication" });
-      return;
-    }
-    if (unreadForUserFilterRaw === "me" && (!unreadForUserId || req.actor.type !== "board")) {
-      res.status(403).json({ error: "unreadForUserId=me requires board authentication" });
-      return;
-    }
-    if (followedByUserFilterRaw === "me" && (!followedByUserId || req.actor.type !== "board")) {
-      res.status(403).json({ error: "followedByUserId=me requires board authentication" });
-      return;
-    }
-    if (involvedUserFilterRaw === "me" && (!involvedUserId || req.actor.type !== "board")) {
-      res.status(403).json({ error: "involvedUserId=me requires board authentication" });
-      return;
+    const userFilterKeys = [
+      "assigneeUserId",
+      "reviewerUserId",
+      "touchedByUserId",
+      "unreadForUserId",
+      "followedByUserId",
+      "involvedUserId",
+    ] as const;
+    const userFilters: Partial<Record<typeof userFilterKeys[number], string>> = {};
+    for (const key of userFilterKeys) {
+      const value = req.query[key] as string | undefined;
+      if (value === "me" && (req.actor.type !== "board" || !req.actor.userId)) {
+        res.status(403).json({ error: `${key}=me requires board authentication` });
+        return;
+      }
+      userFilters[key] = value === "me" ? req.actor.userId : value;
     }
 
     const result = await svc.list(orgId, {
       status: req.query.status as string | undefined,
       assigneeAgentId: req.query.assigneeAgentId as string | undefined,
       participantAgentId: req.query.participantAgentId as string | undefined,
-      assigneeUserId,
       reviewerAgentId: req.query.reviewerAgentId as string | undefined,
-      reviewerUserId,
-      touchedByUserId,
-      unreadForUserId,
-      followedByUserId,
-      involvedUserId,
+      ...userFilters,
       projectId: req.query.projectId as string | undefined,
       parentId: req.query.parentId as string | undefined,
       labelId: req.query.labelId as string | undefined,
@@ -562,26 +524,16 @@ export function issueRoutes(
       }
     }
     const actor = getActorInfo(req);
-    await logActivity(db, {
-      orgId: result.issue.orgId,
-      actorType: actor.actorType,
-      actorId: actor.actorId,
-      agentId: actor.agentId,
-      runId: actor.runId,
-      action: "issue.reordered",
-      entityType: "issue",
-      entityId: result.issue.id,
-      details: {
-        identifier: result.issue.identifier,
-        status: result.issue.status,
-        boardOrder: result.issue.boardOrder,
-        previousIssueId: req.body.previousIssueId ?? null,
-        nextIssueId: req.body.nextIssueId ?? null,
-        position: req.body.position ?? null,
-        _previous: {
-          status: result.previousStatus,
-          boardOrder: result.previousBoardOrder,
-        },
+    await logIssueActivity(result.issue, actor, "issue.reordered", {
+      identifier: result.issue.identifier,
+      status: result.issue.status,
+      boardOrder: result.issue.boardOrder,
+      previousIssueId: req.body.previousIssueId ?? null,
+      nextIssueId: req.body.nextIssueId ?? null,
+      position: req.body.position ?? null,
+      _previous: {
+        status: result.previousStatus,
+        boardOrder: result.previousBoardOrder,
       },
     });
     res.json(result.issue);
@@ -590,15 +542,8 @@ export function issueRoutes(
   router.get("/orgs/:orgId/issues/follows", async (req, res) => {
     const orgId = req.params.orgId as string;
     assertCompanyAccess(req, orgId);
-    if (req.actor.type !== "board") {
-      res.status(403).json({ error: "Board authentication required" });
-      return;
-    }
-    const userId = req.actor.userId;
-    if (!userId) {
-      res.status(403).json({ error: "Board user context required" });
-      return;
-    }
+    const userId = requireIssueBoardUser(req, res);
+    if (!userId) return;
     await sendIssueMetadataRead(res, rustFoundationBridge, req.actor, orgId, {
       operation: "follows", boardUserContext: Boolean(userId),
     }, db);
@@ -632,12 +577,8 @@ export function issueRoutes(
 
   if (!nativePublicIssueIngress) router.get("/issues/:id", async (req, res) => {
     const id = req.params.id as string;
-    const issue = await svc.getById(id);
-    if (!issue) {
-      res.status(404).json({ error: "Issue not found" });
-      return;
-    }
-    assertCompanyAccess(req, issue.orgId);
+    const issue = await issueForRequest(req, res, id);
+    if (!issue) return;
     const [ancestors, project, goal, mentionedProjectIds] = await Promise.all([
       svc.getAncestors(issue.id),
       issue.projectId ? projectsSvc.getById(issue.projectId) : null,
@@ -666,12 +607,8 @@ export function issueRoutes(
 
   router.get("/issues/:id/heartbeat-context", async (req, res) => {
     const id = req.params.id as string;
-    const issue = await svc.getById(id);
-    if (!issue) {
-      res.status(404).json({ error: "Issue not found" });
-      return;
-    }
-    assertCompanyAccess(req, issue.orgId);
+    const issue = await issueForRequest(req, res, id);
+    if (!issue) return;
 
     const wakeCommentId =
       typeof req.query.wakeCommentId === "string" && req.query.wakeCommentId.trim().length > 0
@@ -750,41 +687,27 @@ export function issueRoutes(
     }, db);
   });
 
-  function sendRetiredIssueDocumentsResponse(res: Response) {
+  function sendRetiredIssueDocumentsResponse(_req: Request, res: Response) {
     res.status(410).json({
       error: "Issue documents have been retired. Use Project Library files and cite them from issue descriptions or comments.",
     });
   }
 
-  router.get("/issues/:id/documents", async (_req, res) => {
-    sendRetiredIssueDocumentsResponse(res);
-  });
+  router.get("/issues/:id/documents", sendRetiredIssueDocumentsResponse);
 
-  router.get("/issues/:id/documents/:key", async (_req, res) => {
-    sendRetiredIssueDocumentsResponse(res);
-  });
+  router.get("/issues/:id/documents/:key", sendRetiredIssueDocumentsResponse);
 
-  router.put("/issues/:id/documents/:key", async (_req, res) => {
-    sendRetiredIssueDocumentsResponse(res);
-  });
+  router.put("/issues/:id/documents/:key", sendRetiredIssueDocumentsResponse);
 
-  router.get("/issues/:id/documents/:key/revisions", async (_req, res) => {
-    sendRetiredIssueDocumentsResponse(res);
-  });
+  router.get("/issues/:id/documents/:key/revisions", sendRetiredIssueDocumentsResponse);
 
-  router.delete("/issues/:id/documents/:key", async (_req, res) => {
-    sendRetiredIssueDocumentsResponse(res);
-  });
+  router.delete("/issues/:id/documents/:key", sendRetiredIssueDocumentsResponse);
 
   if (!nativePublicIssueIngress) router.post("/issues/:id/work-products", validate(createIssueWorkProductSchema), async (req, res) => {
     const id = req.params.id as string;
-    const issue = await svc.getById(id);
-    if (!issue) {
-      res.status(404).json({ error: "Issue not found" });
-      return;
-    }
-    assertCompanyAccess(req, issue.orgId);
-    const body = normalizeWorkProductRunWorkspaceFields(req.body);
+    const issue = await issueForRequest(req, res, id);
+    if (!issue) return;
+    const body = normalizeIssueRunWorkspaceFields(req.body, "workProduct");
     const product = await workProductsSvc.createForIssue(issue.id, issue.orgId, {
       ...body,
       projectId: body.projectId ?? issue.projectId ?? null,
@@ -794,146 +717,86 @@ export function issueRoutes(
       return;
     }
     const actor = getActorInfo(req);
-    await logActivity(db, {
-      orgId: issue.orgId,
-      actorType: actor.actorType,
-      actorId: actor.actorId,
-      agentId: actor.agentId,
-      runId: actor.runId,
-      action: "issue.work_product_created",
-      entityType: "issue",
-      entityId: issue.id,
-      details: { workProductId: product.id, type: product.type, provider: product.provider },
+    await logIssueActivity(issue, actor, "issue.work_product_created", {
+      workProductId: product.id,
+      type: product.type,
+      provider: product.provider,
     });
     res.status(201).json(product);
   });
 
+  async function workProductForRequest(req: Request, res: Response, id: string) {
+    const product = await workProductsSvc.getById(id);
+    if (!product) {
+      res.status(404).json({ error: "Work product not found" });
+      return null;
+    }
+    assertCompanyAccess(req, product.orgId);
+    return product;
+  }
+
   if (!nativePublicIssueIngress) router.patch("/work-products/:id", validate(updateIssueWorkProductSchema), async (req, res) => {
     const id = req.params.id as string;
-    const existing = await workProductsSvc.getById(id);
-    if (!existing) {
-      res.status(404).json({ error: "Work product not found" });
-      return;
-    }
-    assertCompanyAccess(req, existing.orgId);
-    const body = normalizeWorkProductRunWorkspaceFields(req.body);
+    const existing = await workProductForRequest(req, res, id);
+    if (!existing) return;
+    const body = normalizeIssueRunWorkspaceFields(req.body, "workProduct");
     const product = await workProductsSvc.update(id, body);
     if (!product) {
       res.status(404).json({ error: "Work product not found" });
       return;
     }
     const actor = getActorInfo(req);
-    await logActivity(db, {
-      orgId: existing.orgId,
-      actorType: actor.actorType,
-      actorId: actor.actorId,
-      agentId: actor.agentId,
-      runId: actor.runId,
-      action: "issue.work_product_updated",
-      entityType: "issue",
-      entityId: existing.issueId,
-      details: { workProductId: product.id, changedKeys: Object.keys(body).sort() },
+    await logIssueActivity({ orgId: existing.orgId, id: existing.issueId }, actor, "issue.work_product_updated", {
+      workProductId: product.id,
+      changedKeys: Object.keys(body).sort(),
     });
     res.json(product);
   });
 
   if (!nativePublicIssueIngress) router.delete("/work-products/:id", async (req, res) => {
     const id = req.params.id as string;
-    const existing = await workProductsSvc.getById(id);
-    if (!existing) {
-      res.status(404).json({ error: "Work product not found" });
-      return;
-    }
-    assertCompanyAccess(req, existing.orgId);
+    const existing = await workProductForRequest(req, res, id);
+    if (!existing) return;
     const removed = await workProductsSvc.remove(id);
     if (!removed) {
       res.status(404).json({ error: "Work product not found" });
       return;
     }
     const actor = getActorInfo(req);
-    await logActivity(db, {
-      orgId: existing.orgId,
-      actorType: actor.actorType,
-      actorId: actor.actorId,
-      agentId: actor.agentId,
-      runId: actor.runId,
-      action: "issue.work_product_deleted",
-      entityType: "issue",
-      entityId: existing.issueId,
-      details: { workProductId: removed.id, type: removed.type },
+    await logIssueActivity({ orgId: existing.orgId, id: existing.issueId }, actor, "issue.work_product_deleted", {
+      workProductId: removed.id,
+      type: removed.type,
     });
     res.json(removed);
   });
 
   if (!nativePublicIssueIngress) router.post("/issues/:id/read", async (req, res) => {
     const id = req.params.id as string;
-    const issue = await svc.getById(id);
-    if (!issue) {
-      res.status(404).json({ error: "Issue not found" });
-      return;
-    }
-    assertCompanyAccess(req, issue.orgId);
-    if (req.actor.type !== "board") {
-      res.status(403).json({ error: "Board authentication required" });
-      return;
-    }
-    if (!req.actor.userId) {
-      res.status(403).json({ error: "Board user context required" });
-      return;
-    }
+    const issue = await issueForRequest(req, res, id);
+    if (!issue) return;
+    const userId = requireIssueBoardUser(req, res);
+    if (!userId) return;
     const readAt = new Date();
-    const readState = await svc.markRead(issue.orgId, issue.id, req.actor.userId, readAt);
-    await messengerSvc.setThreadRead(issue.orgId, req.actor.userId, `issue:${issue.id}`, readAt);
+    const readState = await svc.markRead(issue.orgId, issue.id, userId, readAt);
+    await messengerSvc.setThreadRead(issue.orgId, userId, `issue:${issue.id}`, readAt);
     res.json(readState);
   });
 
-  if (!nativePublicIssueIngress) router.post("/issues/:id/follow", async (req, res) => {
-    const id = req.params.id as string;
-    const issue = await svc.getById(id);
-    if (!issue) {
-      res.status(404).json({ error: "Issue not found" });
-      return;
-    }
-    assertCompanyAccess(req, issue.orgId);
-    if (req.actor.type !== "board") {
-      res.status(403).json({ error: "Board authentication required" });
-      return;
-    }
-    const userId = req.actor.userId;
-    if (!userId) {
-      res.status(403).json({ error: "Board user context required" });
-      return;
-    }
+  function issueFollow(operation: "issueFollow" | "issueUnfollow") {
+    return async (req: Request, res: Response) => {
+      const issue = await issueForRequest(req, res, req.params.id as string);
+      if (!issue || !requireIssueBoardUser(req, res)) return;
+      await sendMessengerState(res, rustFoundationBridge, req.actor, issue.orgId, {
+        operation,
+        issueId: issue.id,
+      });
+    };
+  }
 
-    await sendMessengerState(res, rustFoundationBridge, req.actor, issue.orgId, {
-      operation: "issueFollow",
-      issueId: issue.id,
-    });
-  });
-
-  if (!nativePublicIssueIngress) router.delete("/issues/:id/follow", async (req, res) => {
-    const id = req.params.id as string;
-    const issue = await svc.getById(id);
-    if (!issue) {
-      res.status(404).json({ error: "Issue not found" });
-      return;
-    }
-    assertCompanyAccess(req, issue.orgId);
-    if (req.actor.type !== "board") {
-      res.status(403).json({ error: "Board authentication required" });
-      return;
-    }
-    const userId = req.actor.userId;
-    if (!userId) {
-      res.status(403).json({ error: "Board user context required" });
-      return;
-    }
-
-    await sendMessengerState(res, rustFoundationBridge, req.actor, issue.orgId, {
-      operation: "issueUnfollow",
-      issueId: issue.id,
-    });
-  });
+  if (!nativePublicIssueIngress) {
+    router.post("/issues/:id/follow", issueFollow("issueFollow"));
+    router.delete("/issues/:id/follow", issueFollow("issueUnfollow"));
+  }
 
   if (!options.nativeApprovalReads) {
     router.get("/issues/:id/approvals", async (req, res) => {
@@ -950,12 +813,8 @@ export function issueRoutes(
 
   router.post("/issues/:id/approvals", validate(linkIssueApprovalSchema), async (req, res) => {
     const id = req.params.id as string;
-    const issue = await svc.getById(id);
-    if (!issue) {
-      res.status(404).json({ error: "Issue not found" });
-      return;
-    }
-    if (!(await assertCanManageIssueApprovalLinks(req, res, issue.orgId))) return;
+    const issue = await issueForApprovalLink(req, res, id);
+    if (!issue) return;
 
     const actor = getActorInfo(req);
     const link = await issueApprovalsSvc.link(id, req.body.approvalId, {
@@ -963,19 +822,9 @@ export function issueRoutes(
       userId: actor.actorType === "user" ? actor.actorId : null,
     });
 
-    await logActivity(db, {
-      orgId: issue.orgId,
-      actorType: actor.actorType,
-      actorId: actor.actorId,
-      agentId: actor.agentId,
-      runId: actor.runId,
-      action: "issue.approval_linked",
-      entityType: "issue",
-      entityId: issue.id,
-      details: {
-        approvalId: req.body.approvalId,
-        ...(link?.createdAt ? { linkCreatedAt: link.createdAt.toISOString() } : {}),
-      },
+    await logIssueActivity(issue, actor, "issue.approval_linked", {
+      approvalId: req.body.approvalId,
+      ...(link?.createdAt ? { linkCreatedAt: link.createdAt.toISOString() } : {}),
     });
 
     const approvals = await issueApprovalsSvc.listApprovalsForIssue(id);
@@ -985,27 +834,13 @@ export function issueRoutes(
   router.delete("/issues/:id/approvals/:approvalId", async (req, res) => {
     const id = req.params.id as string;
     const approvalId = req.params.approvalId as string;
-    const issue = await svc.getById(id);
-    if (!issue) {
-      res.status(404).json({ error: "Issue not found" });
-      return;
-    }
-    if (!(await assertCanManageIssueApprovalLinks(req, res, issue.orgId))) return;
+    const issue = await issueForApprovalLink(req, res, id);
+    if (!issue) return;
 
     await issueApprovalsSvc.unlink(id, approvalId);
 
     const actor = getActorInfo(req);
-    await logActivity(db, {
-      orgId: issue.orgId,
-      actorType: actor.actorType,
-      actorId: actor.actorId,
-      agentId: actor.agentId,
-      runId: actor.runId,
-      action: "issue.approval_unlinked",
-      entityType: "issue",
-      entityId: issue.id,
-      details: { approvalId },
-    });
+    await logIssueActivity(issue, actor, "issue.approval_unlinked", { approvalId });
 
     res.json({ ok: true });
   });
@@ -1016,17 +851,13 @@ export function issueRoutes(
     storage,
     rustFoundationBridge,
     svc,
-    access,
     agentsSvc,
     projectsSvc,
-    goalsSvc,
     heartbeat,
-    issueApprovalsSvc,
     automationsSvc,
-    executionWorkspacesSvc,
+    ...issueHelpers,
     nativeIssueCore: nativePublicIssueIngress,
     assertCanAssignTasks,
-    boardUserId,
     assertAgentRunCheckoutOwnership,
     resolveAgentIssueRunId,
     requireAgentRunId,
@@ -1061,6 +892,7 @@ export function issueRoutes(
     workspaceBrowser,
     assertAgentRunCheckoutOwnership,
     resolveAgentIssueRunId,
+    ...issueHelpers,
     nativeIssueCore: nativePublicIssueIngress,
   });
   return router;

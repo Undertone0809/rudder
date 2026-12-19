@@ -7,7 +7,7 @@ import {
   organizationSkillProjectScanRequestSchema,
   organizationSkillUploadSchema,
 } from "@rudderhq/shared";
-import { Router, type Request } from "express";
+import { Router, type Request, type Response } from "express";
 import { forbidden } from "../errors.js";
 import { validate } from "../middleware/validate.js";
 import { accessService, agentService, logActivity, organizationSkillService } from "../services/index.js";
@@ -63,42 +63,43 @@ export function organizationSkillRoutes(db: Db) {
     res.json(result);
   });
 
-  router.get("/orgs/:orgId/skills/:skillId", async (req, res) => {
-    const orgId = req.params.orgId as string;
-    const skillId = req.params.skillId as string;
-    assertCompanyAccess(req, orgId);
-    const result = await svc.detail(orgId, skillId);
-    if (!result) {
-      res.status(404).json({ error: "Skill not found" });
-      return;
-    }
-    res.json(result);
-  });
+  function readSkill(view: "detail" | "update-status" | "files") {
+    return async (req: Request, res: Response) => {
+      const orgId = req.params.orgId as string;
+      const skillId = req.params.skillId as string;
+      const path = view === "files" ? String(req.query.path ?? "SKILL.md") : "";
+      assertCompanyAccess(req, orgId);
+      const result = view === "files" ? await svc.readFile(orgId, skillId, path)
+        : view === "update-status" ? await svc.updateStatus(orgId, skillId)
+        : await svc.detail(orgId, skillId);
+      if (!result) {
+        res.status(404).json({ error: "Skill not found" });
+        return;
+      }
+      res.json(result);
+    };
+  }
 
-  router.get("/orgs/:orgId/skills/:skillId/update-status", async (req, res) => {
-    const orgId = req.params.orgId as string;
-    const skillId = req.params.skillId as string;
-    assertCompanyAccess(req, orgId);
-    const result = await svc.updateStatus(orgId, skillId);
-    if (!result) {
-      res.status(404).json({ error: "Skill not found" });
-      return;
-    }
-    res.json(result);
-  });
+  router.get("/orgs/:orgId/skills/:skillId", readSkill("detail"));
+  router.get("/orgs/:orgId/skills/:skillId/update-status", readSkill("update-status"));
+  router.get("/orgs/:orgId/skills/:skillId/files", readSkill("files"));
 
-  router.get("/orgs/:orgId/skills/:skillId/files", async (req, res) => {
-    const orgId = req.params.orgId as string;
-    const skillId = req.params.skillId as string;
-    const relativePath = String(req.query.path ?? "SKILL.md");
-    assertCompanyAccess(req, orgId);
-    const result = await svc.readFile(orgId, skillId, relativePath);
-    if (!result) {
-      res.status(404).json({ error: "Skill not found" });
-      return;
-    }
-    res.json(result);
-  });
+  function logSkillChange(
+    req: Request,
+    orgId: string,
+    action: string,
+    details: Record<string, unknown>,
+    skillId?: string,
+  ) {
+    return logActivity(db, {
+      orgId,
+      ...getActorInfo(req),
+      action,
+      entityType: skillId === undefined ? "organization" : "organization_skill",
+      entityId: skillId ?? orgId,
+      details,
+    });
+  }
 
   router.post(
     "/orgs/:orgId/skills",
@@ -108,21 +109,10 @@ export function organizationSkillRoutes(db: Db) {
       await assertCanMutateOrganizationSkills(req, orgId);
       const result = await svc.createLocalSkill(orgId, req.body);
 
-      const actor = getActorInfo(req);
-      await logActivity(db, {
-        orgId,
-        actorType: actor.actorType,
-        actorId: actor.actorId,
-        agentId: actor.agentId,
-        runId: actor.runId,
-        action: "organization.skill_created",
-        entityType: "organization_skill",
-        entityId: result.id,
-        details: {
-          slug: result.slug,
-          name: result.name,
-        },
-      });
+      await logSkillChange(req, orgId, "organization.skill_created", {
+        slug: result.slug,
+        name: result.name,
+      }, result.id);
 
       res.status(201).json(result);
     },
@@ -142,150 +132,63 @@ export function organizationSkillRoutes(db: Db) {
         String(req.body.content ?? ""),
       );
 
-      const actor = getActorInfo(req);
-      await logActivity(db, {
-        orgId,
-        actorType: actor.actorType,
-        actorId: actor.actorId,
-        agentId: actor.agentId,
-        runId: actor.runId,
-        action: "organization.skill_file_updated",
-        entityType: "organization_skill",
-        entityId: skillId,
-        details: {
-          path: result.path,
-          markdown: result.markdown,
-        },
-      });
+      await logSkillChange(req, orgId, "organization.skill_file_updated", {
+        path: result.path,
+        markdown: result.markdown,
+      }, skillId);
 
       res.json(result);
     },
   );
 
-  router.post(
-    "/orgs/:orgId/skills/import",
-    validate(organizationSkillImportSchema),
-    async (req, res) => {
+  function importSkills(method: "import" | "upload") {
+    return async (req: Request, res: Response) => {
       const orgId = req.params.orgId as string;
       await assertCanMutateOrganizationSkills(req, orgId);
-      const source = String(req.body.source ?? "");
-      const result = await svc.importFromSource(orgId, source);
-
-      const actor = getActorInfo(req);
-      await logActivity(db, {
-        orgId,
-        actorType: actor.actorType,
-        actorId: actor.actorId,
-        agentId: actor.agentId,
-        runId: actor.runId,
-        action: "organization.skills_imported",
-        entityType: "organization",
-        entityId: orgId,
-        details: {
-          source,
-          importedCount: result.imported.length,
-          importedSlugs: result.imported.map((skill) => skill.slug),
-          warningCount: result.warnings.length,
-        },
+      const source = method === "import" ? String(req.body.source ?? "") : null;
+      const result = source === null
+        ? await svc.importUploadedSkill(orgId, req.body)
+        : await svc.importFromSource(orgId, source);
+      const action = source === null ? "organization.skills_uploaded" : "organization.skills_imported";
+      await logSkillChange(req, orgId, action, {
+        ...(source === null ? {} : { source }),
+        importedCount: result.imported.length,
+        importedSlugs: result.imported.map((skill) => skill.slug),
+        warningCount: result.warnings.length,
       });
-
       res.status(201).json(result);
-    },
-  );
+    };
+  }
 
-  router.post(
-    "/orgs/:orgId/skills/upload",
-    validate(organizationSkillUploadSchema),
-    async (req, res) => {
+  function scanSkills(scope: "projects" | "local") {
+    return async (req: Request, res: Response) => {
       const orgId = req.params.orgId as string;
       await assertCanMutateOrganizationSkills(req, orgId);
-      const result = await svc.importUploadedSkill(orgId, req.body);
-
-      const actor = getActorInfo(req);
-      await logActivity(db, {
-        orgId,
-        actorType: actor.actorType,
-        actorId: actor.actorId,
-        agentId: actor.agentId,
-        runId: actor.runId,
-        action: "organization.skills_uploaded",
-        entityType: "organization",
-        entityId: orgId,
-        details: {
-          importedCount: result.imported.length,
-          importedSlugs: result.imported.map((skill) => skill.slug),
-          warningCount: result.warnings.length,
-        },
+      const result = scope === "projects"
+        ? await svc.scanProjectWorkspaces(orgId, req.body)
+        : await svc.scanLocalSkillRoots(orgId, req.body);
+      await logSkillChange(req, orgId, "organization.skills_scanned", {
+        ...("scannedProjects" in result
+          ? { scannedProjects: result.scannedProjects, scannedWorkspaces: result.scannedWorkspaces }
+          : { scannedRoots: result.scannedRoots }),
+        discovered: result.discovered,
+        importedCount: result.imported.length,
+        updatedCount: result.updated.length,
+        conflictCount: result.conflicts.length,
+        warningCount: result.warnings.length,
       });
+      res.json(result);
+    };
+  }
 
-      res.status(201).json(result);
-    },
-  );
-
+  router.post("/orgs/:orgId/skills/import", validate(organizationSkillImportSchema), importSkills("import"));
+  router.post("/orgs/:orgId/skills/upload", validate(organizationSkillUploadSchema), importSkills("upload"));
   router.post(
     "/orgs/:orgId/skills/scan-projects",
     validate(organizationSkillProjectScanRequestSchema),
-    async (req, res) => {
-      const orgId = req.params.orgId as string;
-      await assertCanMutateOrganizationSkills(req, orgId);
-      const result = await svc.scanProjectWorkspaces(orgId, req.body);
-
-      const actor = getActorInfo(req);
-      await logActivity(db, {
-        orgId,
-        actorType: actor.actorType,
-        actorId: actor.actorId,
-        agentId: actor.agentId,
-        runId: actor.runId,
-        action: "organization.skills_scanned",
-        entityType: "organization",
-        entityId: orgId,
-        details: {
-          scannedProjects: result.scannedProjects,
-          scannedWorkspaces: result.scannedWorkspaces,
-          discovered: result.discovered,
-          importedCount: result.imported.length,
-          updatedCount: result.updated.length,
-          conflictCount: result.conflicts.length,
-          warningCount: result.warnings.length,
-        },
-      });
-
-      res.json(result);
-    },
+    scanSkills("projects"),
   );
-
-  router.post(
-    "/orgs/:orgId/skills/scan-local",
-    validate(organizationSkillLocalScanRequestSchema),
-    async (req, res) => {
-      const orgId = req.params.orgId as string;
-      await assertCanMutateOrganizationSkills(req, orgId);
-      const result = await svc.scanLocalSkillRoots(orgId, req.body);
-
-      const actor = getActorInfo(req);
-      await logActivity(db, {
-        orgId,
-        actorType: actor.actorType,
-        actorId: actor.actorId,
-        agentId: actor.agentId,
-        runId: actor.runId,
-        action: "organization.skills_scanned",
-        entityType: "organization",
-        entityId: orgId,
-        details: {
-          scannedRoots: result.scannedRoots,
-          discovered: result.discovered,
-          importedCount: result.imported.length,
-          updatedCount: result.updated.length,
-          conflictCount: result.conflicts.length,
-          warningCount: result.warnings.length,
-        },
-      });
-
-      res.json(result);
-    },
-  );
+  router.post("/orgs/:orgId/skills/scan-local", validate(organizationSkillLocalScanRequestSchema), scanSkills("local"));
 
   router.delete("/orgs/:orgId/skills/:skillId", async (req, res) => {
     const orgId = req.params.orgId as string;
@@ -297,21 +200,10 @@ export function organizationSkillRoutes(db: Db) {
       return;
     }
 
-    const actor = getActorInfo(req);
-    await logActivity(db, {
-      orgId,
-      actorType: actor.actorType,
-      actorId: actor.actorId,
-      agentId: actor.agentId,
-      runId: actor.runId,
-      action: "organization.skill_deleted",
-      entityType: "organization_skill",
-      entityId: result.id,
-      details: {
-        slug: result.slug,
-        name: result.name,
-      },
-    });
+    await logSkillChange(req, orgId, "organization.skill_deleted", {
+      slug: result.slug,
+      name: result.name,
+    }, result.id);
 
     res.json(result);
   });
@@ -326,21 +218,10 @@ export function organizationSkillRoutes(db: Db) {
       return;
     }
 
-    const actor = getActorInfo(req);
-    await logActivity(db, {
-      orgId,
-      actorType: actor.actorType,
-      actorId: actor.actorId,
-      agentId: actor.agentId,
-      runId: actor.runId,
-      action: "organization.skill_update_installed",
-      entityType: "organization_skill",
-      entityId: result.id,
-      details: {
-        slug: result.slug,
-        sourceRef: result.sourceRef,
-      },
-    });
+    await logSkillChange(req, orgId, "organization.skill_update_installed", {
+      slug: result.slug,
+      sourceRef: result.sourceRef,
+    }, result.id);
 
     res.json(result);
   });

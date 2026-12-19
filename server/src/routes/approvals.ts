@@ -7,7 +7,7 @@ import {
   resubmitApprovalSchema,
 } from "@rudderhq/shared";
 import { and, eq, inArray, sql } from "drizzle-orm";
-import { Router, type Request } from "express";
+import { Router, type Request, type Response } from "express";
 import { forbidden, unprocessable } from "../errors.js";
 import { logger } from "../middleware/logger.js";
 import { validate } from "../middleware/validate.js";
@@ -83,41 +83,28 @@ export function approvalRoutes(
   const secretsSvc = secretService(db);
   const strictSecretsMode = process.env.RUDDER_SECRETS_STRICT_MODE === "true";
 
-  function proposalAssignsOrReviewsIssue(proposal: Record<string, unknown> | null | undefined) {
-    if (!proposal) return false;
-    return Boolean(
-      (typeof proposal.assigneeAgentId === "string" && proposal.assigneeAgentId.trim().length > 0)
-      || (typeof proposal.assigneeUserId === "string" && proposal.assigneeUserId.trim().length > 0)
-      || (typeof proposal.reviewerAgentId === "string" && proposal.reviewerAgentId.trim().length > 0)
-      || (typeof proposal.reviewerUserId === "string" && proposal.reviewerUserId.trim().length > 0),
-    );
+  type Approval = NonNullable<Awaited<ReturnType<typeof svc.getById>>>;
+
+  function proposedIssueFrom(payload: Record<string, unknown>) {
+    const issue = payload?.proposedIssue;
+    return issue && typeof issue === "object" && !Array.isArray(issue) ? issue as Record<string, unknown> : null;
   }
 
-  function assertChatIssueProposalOwnerDecision(proposal: Record<string, unknown> | null | undefined) {
-    const hasAssignee = Boolean(
-      (typeof proposal?.assigneeAgentId === "string" && proposal.assigneeAgentId.trim().length > 0)
-      || (typeof proposal?.assigneeUserId === "string" && proposal.assigneeUserId.trim().length > 0),
-    );
-    const hasUnassignedReason =
-      typeof proposal?.assigneeUnassignedReason === "string"
-      && proposal.assigneeUnassignedReason.trim().length > 0;
+  function hasValue(value: unknown) {
+    return typeof value === "string" && value.trim().length > 0;
+  }
+
+  async function assertCanApproveChatIssueConversion(req: Request, approval: Pick<Approval, "orgId" | "payload">) {
+    const issue = proposedIssueFrom(approval.payload);
+    const hasAssignee = hasValue(issue?.assigneeAgentId) || hasValue(issue?.assigneeUserId);
+    const hasUnassignedReason = hasValue(issue?.assigneeUnassignedReason);
     if (hasAssignee && hasUnassignedReason) {
       throw unprocessable("Issue proposals with an owner must not also include assigneeUnassignedReason");
     }
     if (!hasAssignee && !hasUnassignedReason) {
       throw unprocessable("Issue proposals without an owner must include assigneeUnassignedReason");
     }
-  }
-
-  async function assertCanApproveChatIssueConversion(req: Request, approval: { orgId: string; payload: Record<string, unknown> }) {
-    const proposedIssue =
-      approval.payload?.proposedIssue
-      && typeof approval.payload.proposedIssue === "object"
-      && !Array.isArray(approval.payload.proposedIssue)
-        ? (approval.payload.proposedIssue as Record<string, unknown>)
-        : null;
-    assertChatIssueProposalOwnerDecision(proposedIssue);
-    if (!proposalAssignsOrReviewsIssue(proposedIssue)) return;
+    if (!hasAssignee && !hasValue(issue?.reviewerAgentId) && !hasValue(issue?.reviewerUserId)) return;
     assertCompanyAccess(req, approval.orgId);
     if (req.actor.type === "board" && (req.actor.source === "local_implicit" || req.actor.isInstanceAdmin)) return;
     const allowed = await access.canUser(approval.orgId, req.actor.userId, "tasks:assign");
@@ -130,12 +117,7 @@ export function approvalRoutes(
       : "";
     if (!proposedByAgentId) return;
 
-    const proposedIssue =
-      approval.payload?.proposedIssue
-      && typeof approval.payload.proposedIssue === "object"
-      && !Array.isArray(approval.payload.proposedIssue)
-        ? (approval.payload.proposedIssue as Record<string, unknown>)
-        : null;
+    const proposedIssue = proposedIssueFrom(approval.payload);
     const labelIds = Array.isArray(proposedIssue?.labelIds)
       ? proposedIssue.labelIds.filter((value): value is string => typeof value === "string" && value.trim().length > 0)
       : [];
@@ -178,25 +160,165 @@ export function approvalRoutes(
     );
   }
 
-  if (!options.nativeApprovalReads) {
-    router.get("/orgs/:orgId/approvals", async (req, res) => {
-      const orgId = req.params.orgId as string;
-      assertCompanyAccess(req, orgId);
-      await sendApprovalRead(res, rustFoundationBridge, req.actor, orgId, { operation: "list", status: approvalStatusQuery(req.query.status) }, db);
-    });
-  }
-
-  if (!options.nativeApprovalReads) {
-    router.get("/approvals/:id", async (req, res) => {
-      const id = req.params.id as string;
-      const approval = await approvalReadIdentity(db, "approval", id);
+  function readApproval(operation: "detail" | "issues") {
+    return async (req: Request, res: Response) => {
+      const approval = await approvalReadIdentity(db, "approval", req.params.id as string);
       if (!approval) {
         res.status(404).json({ error: "Approval not found" });
         return;
       }
       assertCompanyAccess(req, approval.orgId);
-      await sendApprovalRead(res, rustFoundationBridge, req.actor, approval.orgId, { operation: "detail", targetId: approval.id }, db);
+      await sendApprovalRead(res, rustFoundationBridge, req.actor, approval.orgId, {
+        operation,
+        targetId: approval.id,
+      }, db);
+    };
+  }
+
+  async function approvalForRequest(req: Request, res: Response) {
+    const approval = await svc.getById(req.params.id as string);
+    if (!approval) {
+      res.status(404).json({ error: "Approval not found" });
+      return null;
+    }
+    assertCompanyAccess(req, approval.orgId);
+    return approval;
+  }
+
+  function logBoardApproval(
+    approval: Pick<Approval, "orgId" | "id">,
+    actorId: string,
+    action: string,
+    details: Record<string, unknown>,
+    idempotencyKey?: string,
+  ) {
+    return logActivity(db, {
+      orgId: approval.orgId,
+      actorType: "user",
+      actorId,
+      action,
+      entityType: "approval",
+      entityId: approval.id,
+      details,
+      ...(idempotencyKey === undefined ? {} : { idempotencyKey }),
     });
+  }
+
+  async function decideGoalChange(req: Request, res: Response, pending: Approval, decision: "approve" | "reject") {
+    const id = req.params.id as string;
+    const proposalId = pending.payload?.proposalId;
+    if (typeof proposalId !== "string" || !proposalId) {
+      throw unprocessable("Goal change approval is missing its proposal reference");
+    }
+    const actorId = req.actor.userId ?? "board";
+    const { proposal, dispatch } = await goalsSvc.decideChangeProposal(proposalId, {
+      decision,
+      note: req.body.decisionNote,
+    }, actorId);
+    await heartbeat.wakeup(dispatch.ownerAgentId, {
+      existingWakeupRequestId: dispatch.wakeupRequestId,
+      source: dispatch.source,
+      triggerDetail: dispatch.triggerDetail,
+      reason: dispatch.reason,
+      payload: dispatch.payload,
+      contextSnapshot: dispatch.contextSnapshot,
+      requestedByActorType: dispatch.requestedByActorType,
+      requestedByActorId: dispatch.requestedByActorId,
+      idempotencyKey: dispatch.idempotencyKey,
+    });
+    const approval = await svc.getById(id);
+    if (!approval) throw unprocessable("Goal change approval disappeared after its decision");
+    const approved = decision === "approve";
+    await logActivity(db, {
+      orgId: approval.orgId,
+      actorType: "user",
+      actorId,
+      action: approved ? "goal.change_approved" : "goal.change_rejected",
+      entityType: "goal",
+      entityId: proposal.goalId,
+      details: {
+        approvalId: id,
+        proposalId,
+        status: proposal.status,
+        ...(approved ? { appliedRevision: proposal.appliedRevision } : {}),
+      },
+      idempotencyKey: `goal-change-decision:${proposalId}:${decision}`,
+    });
+    await logBoardApproval(approval, actorId, approved ? "approval.approved" : "approval.rejected", {
+      type: approval.type,
+      requestedByAgentId: approval.requestedByAgentId,
+    }, `goal-change-approval:${proposalId}:${decision}`);
+    res.json(redactApprovalPayload(approval));
+  }
+
+  type LinkedIssue = NonNullable<Awaited<ReturnType<typeof issuesSvc.update>>>;
+
+  async function wakeAfterApproval(
+    req: Request,
+    approval: Pick<Approval, "orgId" | "id" | "status">,
+    target: { agentId: string; issue: LinkedIssue } | { agentId: string; issueIds: string[] },
+  ) {
+    const { agentId } = target;
+    const issue = "issue" in target ? target.issue : null;
+    const issueIds = "issueIds" in target ? target.issueIds : undefined;
+    const issueId = issue ? issue.id : issueIds?.[0] ?? null;
+    const common = { approvalId: approval.id, approvalStatus: approval.status, issueId };
+    const details = issue
+      ? { issueId, assigneeAgentId: agentId }
+      : { requesterAgentId: agentId, linkedIssueIds: issueIds };
+    try {
+      const wakeRun = await heartbeat.wakeup(agentId, {
+        source: issue ? "assignment" : "automation",
+        triggerDetail: "system",
+        reason: "approval_approved",
+        payload: { ...common, ...(issue ? { mutation: "approval_approved" } : { issueIds }) },
+        requestedByActorType: "user",
+        requestedByActorId: req.actor.userId ?? "board",
+        contextSnapshot: {
+          source: "approval.approved",
+          ...common,
+          taskId: issueId,
+          wakeReason: "approval_approved",
+          ...(issue ? {
+            wakeSource: "assignment",
+            issue: {
+              id: issue.id,
+              title: issue.title,
+              description: issue.description,
+              status: issue.status,
+              priority: issue.priority,
+            },
+          } : { issueIds }),
+        },
+      });
+      const action = issue ? "approval.linked_issue_assignee_wakeup_queued" : "approval.requester_wakeup_queued";
+      await logBoardApproval(approval, req.actor.userId ?? "board", action, {
+        ...details,
+        wakeRunId: wakeRun?.id ?? null,
+      });
+    } catch (err) {
+      logger.warn(
+        { err, approvalId: approval.id, ...(issue ? details : { requestedByAgentId: agentId }) },
+        issue ? "failed to queue linked issue assignee wakeup after approval" : "failed to queue requester wakeup after approval",
+      );
+      const action = issue ? "approval.linked_issue_assignee_wakeup_failed" : "approval.requester_wakeup_failed";
+      await logBoardApproval(approval, req.actor.userId ?? "board", action, {
+        ...details,
+        error: err instanceof Error ? err.message : String(err),
+      });
+    }
+  }
+
+  if (!options.nativeApprovalReads) {
+    router.get("/orgs/:orgId/approvals", async (req, res) => {
+      const orgId = req.params.orgId as string;
+      assertCompanyAccess(req, orgId);
+      await sendApprovalRead(res, rustFoundationBridge, req.actor, orgId, {
+        operation: "list",
+        status: approvalStatusQuery(req.query.status),
+      }, db);
+    });
+    router.get("/approvals/:id", readApproval("detail"));
   }
 
   router.post("/orgs/:orgId/approvals", validate(createApprovalSchema), async (req, res) => {
@@ -239,10 +361,7 @@ export function approvalRoutes(
       for (const link of links) {
         await logActivity(db, {
           orgId,
-          actorType: actor.actorType,
-          actorId: actor.actorId,
-          agentId: actor.agentId,
-          runId: actor.runId,
+          ...actor,
           action: "issue.approval_linked",
           entityType: "issue",
           entityId: link.issueId,
@@ -269,16 +388,7 @@ export function approvalRoutes(
   });
 
   if (!options.nativeApprovalReads) {
-    router.get("/approvals/:id/issues", async (req, res) => {
-      const id = req.params.id as string;
-      const approval = await approvalReadIdentity(db, "approval", id);
-      if (!approval) {
-        res.status(404).json({ error: "Approval not found" });
-        return;
-      }
-      assertCompanyAccess(req, approval.orgId);
-      await sendApprovalRead(res, rustFoundationBridge, req.actor, approval.orgId, { operation: "issues", targetId: approval.id }, db);
-    });
+    router.get("/approvals/:id/issues", readApproval("issues"));
   }
 
   router.post("/approvals/:id/approve", validate(resolveApprovalSchema), async (req, res) => {
@@ -296,19 +406,10 @@ export function approvalRoutes(
       }
       const recovered = await chatsSvc.applyApprovedApproval(pendingApproval, actorId, req.actor, { recoveryOnly: true });
       if (recovered) {
-        await logActivity(db, {
-          orgId: pendingApproval.orgId,
-          actorType: "user",
-          actorId,
-          action: "approval.approved",
-          entityType: "approval",
-          entityId: pendingApproval.id,
-          details: {
-            type: pendingApproval.type,
-            requestedByAgentId: pendingApproval.requestedByAgentId,
-          },
-          idempotencyKey: `approval-approved:${pendingApproval.id}`,
-        });
+        await logBoardApproval(pendingApproval, actorId, "approval.approved", {
+          type: pendingApproval.type,
+          requestedByAgentId: pendingApproval.requestedByAgentId,
+        }, `approval-approved:${pendingApproval.id}`);
       }
       res.json(redactApprovalPayload(pendingApproval));
       return;
@@ -324,50 +425,7 @@ export function approvalRoutes(
       ? { ...pendingApproval, payload: payloadOverride }
       : pendingApproval;
     if (pendingApproval?.type === "goal_change") {
-      const proposalId = typeof pendingApproval.payload?.proposalId === "string"
-        ? pendingApproval.payload.proposalId
-        : null;
-      if (!proposalId) throw unprocessable("Goal change approval is missing its proposal reference");
-      const actorId = req.actor.userId ?? "board";
-      const { proposal, dispatch } = await goalsSvc.decideChangeProposal(proposalId, {
-        decision: "approve",
-        note: req.body.decisionNote,
-      }, actorId);
-      await heartbeat.wakeup(dispatch.ownerAgentId, {
-        existingWakeupRequestId: dispatch.wakeupRequestId,
-        source: dispatch.source,
-        triggerDetail: dispatch.triggerDetail,
-        reason: dispatch.reason,
-        payload: dispatch.payload,
-        contextSnapshot: dispatch.contextSnapshot,
-        requestedByActorType: dispatch.requestedByActorType,
-        requestedByActorId: dispatch.requestedByActorId,
-        idempotencyKey: dispatch.idempotencyKey,
-      });
-      const approval = await svc.getById(id);
-      if (!approval) throw unprocessable("Goal change approval disappeared after its decision");
-      await logActivity(db, {
-        orgId: approval.orgId,
-        actorType: "user",
-        actorId,
-        action: "goal.change_approved",
-        entityType: "goal",
-        entityId: proposal.goalId,
-        details: { approvalId: id, proposalId, status: proposal.status, appliedRevision: proposal.appliedRevision },
-        idempotencyKey: `goal-change-decision:${proposalId}:approve`,
-      });
-      await logActivity(db, {
-        orgId: approval.orgId,
-        actorType: "user",
-        actorId,
-        action: "approval.approved",
-        entityType: "approval",
-        entityId: approval.id,
-        details: { type: approval.type, requestedByAgentId: approval.requestedByAgentId },
-        idempotencyKey: `goal-change-approval:${proposalId}:approve`,
-      });
-      res.json(redactApprovalPayload(approval));
-      return;
+      return decideGoalChange(req, res, pendingApproval, "approve");
     }
     if (approvalForValidation?.type === "chat_issue_creation") {
       await assertCanApproveChatIssueConversion(req, approvalForValidation);
@@ -389,8 +447,7 @@ export function approvalRoutes(
     );
 
     if (applied) {
-      let chatAppliedIssue: Awaited<ReturnType<typeof chatsSvc.applyApprovedApproval>> = null;
-      chatAppliedIssue = await chatsSvc.applyApprovedApproval(approval, req.actor.userId ?? "board", req.actor);
+      const chatAppliedIssue = await chatsSvc.applyApprovedApproval(approval, req.actor.userId ?? "board", req.actor);
 
       if (approval.type === "chat_issue_creation" && isChatConvertedIssue(chatAppliedIssue)) {
         await wakeIssueAssigneeAfterChatConversion({
@@ -415,7 +472,6 @@ export function approvalRoutes(
       }
       const linkedIssues = await issueApprovalsSvc.listIssuesForApproval(approval.id);
       const linkedIssueIds = linkedIssues.map((issue) => issue.id);
-      const primaryIssueId = linkedIssueIds[0] ?? null;
       const reactivatedLinkedIssueIds: string[] = [];
 
       for (const linkedIssue of linkedIssues) {
@@ -443,154 +499,19 @@ export function approvalRoutes(
         });
 
         if (updatedIssue.assigneeAgentId && updatedIssue.assigneeAgentId !== approval.requestedByAgentId) {
-          try {
-            const wakeRun = await heartbeat.wakeup(updatedIssue.assigneeAgentId, {
-              source: "assignment",
-              triggerDetail: "system",
-              reason: "approval_approved",
-              payload: {
-                approvalId: approval.id,
-                approvalStatus: approval.status,
-                issueId: updatedIssue.id,
-                mutation: "approval_approved",
-              },
-              requestedByActorType: "user",
-              requestedByActorId: req.actor.userId ?? "board",
-              contextSnapshot: {
-                source: "approval.approved",
-                approvalId: approval.id,
-                approvalStatus: approval.status,
-                issueId: updatedIssue.id,
-                taskId: updatedIssue.id,
-                wakeSource: "assignment",
-                wakeReason: "approval_approved",
-                issue: {
-                  id: updatedIssue.id,
-                  title: updatedIssue.title,
-                  description: updatedIssue.description,
-                  status: updatedIssue.status,
-                  priority: updatedIssue.priority,
-                },
-              },
-            });
-
-            await logActivity(db, {
-              orgId: approval.orgId,
-              actorType: "user",
-              actorId: req.actor.userId ?? "board",
-              action: "approval.linked_issue_assignee_wakeup_queued",
-              entityType: "approval",
-              entityId: approval.id,
-              details: {
-                issueId: updatedIssue.id,
-                assigneeAgentId: updatedIssue.assigneeAgentId,
-                wakeRunId: wakeRun?.id ?? null,
-              },
-            });
-          } catch (err) {
-            logger.warn(
-              {
-                err,
-                approvalId: approval.id,
-                issueId: updatedIssue.id,
-                assigneeAgentId: updatedIssue.assigneeAgentId,
-              },
-              "failed to queue linked issue assignee wakeup after approval",
-            );
-            await logActivity(db, {
-              orgId: approval.orgId,
-              actorType: "user",
-              actorId: req.actor.userId ?? "board",
-              action: "approval.linked_issue_assignee_wakeup_failed",
-              entityType: "approval",
-              entityId: approval.id,
-              details: {
-                issueId: updatedIssue.id,
-                assigneeAgentId: updatedIssue.assigneeAgentId,
-                error: err instanceof Error ? err.message : String(err),
-              },
-            });
-          }
+          await wakeAfterApproval(req, approval, { agentId: updatedIssue.assigneeAgentId, issue: updatedIssue });
         }
       }
 
-      await logActivity(db, {
-        orgId: approval.orgId,
-        actorType: "user",
-        actorId: req.actor.userId ?? "board",
-        action: "approval.approved",
-        entityType: "approval",
-        entityId: approval.id,
-        details: {
-          type: approval.type,
-          requestedByAgentId: approval.requestedByAgentId,
-          linkedIssueIds,
-          reactivatedLinkedIssueIds,
-        },
-        idempotencyKey: `approval-approved:${approval.id}`,
-      });
+      await logBoardApproval(approval, req.actor.userId ?? "board", "approval.approved", {
+        type: approval.type,
+        requestedByAgentId: approval.requestedByAgentId,
+        linkedIssueIds,
+        reactivatedLinkedIssueIds,
+      }, `approval-approved:${approval.id}`);
 
       if (approval.requestedByAgentId) {
-        try {
-          const wakeRun = await heartbeat.wakeup(approval.requestedByAgentId, {
-            source: "automation",
-            triggerDetail: "system",
-            reason: "approval_approved",
-            payload: {
-              approvalId: approval.id,
-              approvalStatus: approval.status,
-              issueId: primaryIssueId,
-              issueIds: linkedIssueIds,
-            },
-            requestedByActorType: "user",
-            requestedByActorId: req.actor.userId ?? "board",
-            contextSnapshot: {
-              source: "approval.approved",
-              approvalId: approval.id,
-              approvalStatus: approval.status,
-              issueId: primaryIssueId,
-              issueIds: linkedIssueIds,
-              taskId: primaryIssueId,
-              wakeReason: "approval_approved",
-            },
-          });
-
-          await logActivity(db, {
-            orgId: approval.orgId,
-            actorType: "user",
-            actorId: req.actor.userId ?? "board",
-            action: "approval.requester_wakeup_queued",
-            entityType: "approval",
-            entityId: approval.id,
-            details: {
-              requesterAgentId: approval.requestedByAgentId,
-              wakeRunId: wakeRun?.id ?? null,
-              linkedIssueIds,
-            },
-          });
-        } catch (err) {
-          logger.warn(
-            {
-              err,
-              approvalId: approval.id,
-              requestedByAgentId: approval.requestedByAgentId,
-            },
-            "failed to queue requester wakeup after approval",
-          );
-          await logActivity(db, {
-            orgId: approval.orgId,
-            actorType: "user",
-            actorId: req.actor.userId ?? "board",
-            action: "approval.requester_wakeup_failed",
-            entityType: "approval",
-            entityId: approval.id,
-            details: {
-              requesterAgentId: approval.requestedByAgentId,
-              linkedIssueIds,
-              error: err instanceof Error ? err.message : String(err),
-            },
-          });
-        }
+        await wakeAfterApproval(req, approval, { agentId: approval.requestedByAgentId, issueIds: linkedIssueIds });
       }
     }
 
@@ -603,50 +524,7 @@ export function approvalRoutes(
     const pendingApproval = await svc.getById(id);
     if (pendingApproval) assertCompanyAccess(req, pendingApproval.orgId);
     if (pendingApproval?.type === "goal_change") {
-      const proposalId = typeof pendingApproval.payload?.proposalId === "string"
-        ? pendingApproval.payload.proposalId
-        : null;
-      if (!proposalId) throw unprocessable("Goal change approval is missing its proposal reference");
-      const actorId = req.actor.userId ?? "board";
-      const { proposal, dispatch } = await goalsSvc.decideChangeProposal(proposalId, {
-        decision: "reject",
-        note: req.body.decisionNote,
-      }, actorId);
-      await heartbeat.wakeup(dispatch.ownerAgentId, {
-        existingWakeupRequestId: dispatch.wakeupRequestId,
-        source: dispatch.source,
-        triggerDetail: dispatch.triggerDetail,
-        reason: dispatch.reason,
-        payload: dispatch.payload,
-        contextSnapshot: dispatch.contextSnapshot,
-        requestedByActorType: dispatch.requestedByActorType,
-        requestedByActorId: dispatch.requestedByActorId,
-        idempotencyKey: dispatch.idempotencyKey,
-      });
-      const approval = await svc.getById(id);
-      if (!approval) throw unprocessable("Goal change approval disappeared after its decision");
-      await logActivity(db, {
-        orgId: approval.orgId,
-        actorType: "user",
-        actorId,
-        action: "goal.change_rejected",
-        entityType: "goal",
-        entityId: proposal.goalId,
-        details: { approvalId: id, proposalId, status: proposal.status },
-        idempotencyKey: `goal-change-decision:${proposalId}:reject`,
-      });
-      await logActivity(db, {
-        orgId: approval.orgId,
-        actorType: "user",
-        actorId,
-        action: "approval.rejected",
-        entityType: "approval",
-        entityId: approval.id,
-        details: { type: approval.type, requestedByAgentId: approval.requestedByAgentId },
-        idempotencyKey: `goal-change-approval:${proposalId}:reject`,
-      });
-      res.json(redactApprovalPayload(approval));
-      return;
+      return decideGoalChange(req, res, pendingApproval, "reject");
     }
     const { approval, applied } = await svc.reject(
       id,
@@ -655,15 +533,7 @@ export function approvalRoutes(
     );
 
     if (applied) {
-      await logActivity(db, {
-        orgId: approval.orgId,
-        actorType: "user",
-        actorId: req.actor.userId ?? "board",
-        action: "approval.rejected",
-        entityType: "approval",
-        entityId: approval.id,
-        details: { type: approval.type },
-      });
+      await logBoardApproval(approval, req.actor.userId ?? "board", "approval.rejected", { type: approval.type });
     }
 
     res.json(redactApprovalPayload(approval));
@@ -685,15 +555,7 @@ export function approvalRoutes(
         req.body.decisionNote,
       );
 
-      await logActivity(db, {
-        orgId: approval.orgId,
-        actorType: "user",
-        actorId: req.actor.userId ?? "board",
-        action: "approval.revision_requested",
-        entityType: "approval",
-        entityId: approval.id,
-        details: { type: approval.type },
-      });
+      await logBoardApproval(approval, req.actor.userId ?? "board", "approval.revision_requested", { type: approval.type });
 
       res.json(redactApprovalPayload(approval));
     },
@@ -701,12 +563,8 @@ export function approvalRoutes(
 
   router.post("/approvals/:id/resubmit", validate(resubmitApprovalSchema), async (req, res) => {
     const id = req.params.id as string;
-    const existing = await svc.getById(id);
-    if (!existing) {
-      res.status(404).json({ error: "Approval not found" });
-      return;
-    }
-    assertCompanyAccess(req, existing.orgId);
+    const existing = await approvalForRequest(req, res);
+    if (!existing) return;
     if (existing.type === "goal_change") {
       throw unprocessable("A rejected Goal update requires a new proposal and approval");
     }
@@ -742,24 +600,16 @@ export function approvalRoutes(
 
   router.get("/approvals/:id/comments", async (req, res) => {
     const id = req.params.id as string;
-    const approval = await svc.getById(id);
-    if (!approval) {
-      res.status(404).json({ error: "Approval not found" });
-      return;
-    }
-    assertCompanyAccess(req, approval.orgId);
+    const approval = await approvalForRequest(req, res);
+    if (!approval) return;
     const comments = await svc.listComments(id);
     res.json(comments);
   });
 
   router.post("/approvals/:id/comments", validate(addApprovalCommentSchema), async (req, res) => {
     const id = req.params.id as string;
-    const approval = await svc.getById(id);
-    if (!approval) {
-      res.status(404).json({ error: "Approval not found" });
-      return;
-    }
-    assertCompanyAccess(req, approval.orgId);
+    const approval = await approvalForRequest(req, res);
+    if (!approval) return;
     const actor = getActorInfo(req);
     const comment = await svc.addComment(id, req.body.body, {
       agentId: actor.agentId ?? undefined,

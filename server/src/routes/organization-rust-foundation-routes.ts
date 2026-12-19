@@ -353,163 +353,103 @@ export function registerOrganizationRustFoundationRoutes(
   });
 
   if (!options.nativeOrganizationWrites) {
-  router.patch("/:orgId", async (req, res) => {
-    const orgId = req.params.orgId as string;
-    assertCompanyAccess(req, orgId);
-
-    const actor = getActorInfo(req);
-    let body: Record<string, unknown>;
-
-    if (req.actor.type === "agent") {
-      // Only CEO agents may update organization branding fields
-      const agentSvc = agentService(db);
-      const actorAgent = req.actor.agentId ? await agentSvc.getById(req.actor.agentId) : null;
-      if (!actorAgent || actorAgent.role !== "ceo") {
-        throw forbidden("Only CEO agents or board users may update organization settings");
-      }
-      if (actorAgent.orgId !== orgId) {
-        throw forbidden("Agent key cannot access another organization");
-      }
-      body = updateOrganizationBrandingSchema.parse(req.body);
-    } else {
-      assertBoard(req);
-      body = updateOrganizationSchema.parse(req.body);
-    }
-
-    const touchesRustOwnedBranding = hasRustOwnedBrandingField(body);
-    const rustBrandingRequired = touchesRustOwnedBranding
-      ? await rustBrandingRequiredForRequest(req, bridge, orgId, organizations)
-      : false;
-    if (rustBrandingRequired && touchesRustOwnedBranding) {
-      if (!rustBrandingPatchOnly(body)) {
-        throw conflict("Organization branding and non-branding updates must use separate requests while Rust branding authority is enabled");
-      }
-      if (bridge?.organizationBrandingMode !== "required") {
-        res.status(503).json({
-          error: "Rust organization branding is not enabled",
-          code: "rust_foundation_organization_branding_disabled",
-        });
+    async function updateOrganization(
+      req: Request,
+      res: Response,
+      orgId: string,
+      body: Record<string, unknown>,
+      endpoint: { kind: "organization"; actor: ReturnType<typeof getActorInfo> } | { kind: "branding" },
+    ) {
+      const fullPatch = endpoint.kind === "organization";
+      const requiresRust = hasRustOwnedBrandingField(body)
+        && await rustBrandingRequiredForRequest(req, bridge, orgId, organizations);
+      if (requiresRust) {
+        if (!rustBrandingPatchOnly(body)) {
+          throw conflict(fullPatch
+            ? "Organization branding and non-branding updates must use separate requests while Rust branding authority is enabled"
+            : "Rust organization branding currently supports brandColor and logoAssetId; update other organization settings separately");
+        }
+        if (bridge?.organizationBrandingMode !== "required") {
+          res.status(503).json({
+            error: "Rust organization branding is not enabled",
+            code: "rust_foundation_organization_branding_disabled",
+          });
+          return;
+        }
+        requireBrandingIdempotencyKey(req);
+        const requestPath = fullPatch ? `/api/orgs/${encodeURIComponent(orgId)}` : req.originalUrl;
+        const result = await applyRustBranding(db, organizations, bridge, req, orgId, options, requestPath);
+        if (result.kind === "organization") {
+          res.json(result.organization);
+        } else if (result.kind === "response") {
+          res.status(result.response.status).json(nodeErrorFromRustResponse(result.response, "organization branding"));
+        } else {
+          res.status(503).json({
+            error: "Rust organization branding is unavailable",
+            code: `rust_foundation_organization_branding_${result.code}`,
+          });
+        }
         return;
       }
-      requireBrandingIdempotencyKey(req);
-      const result = await applyRustBranding(
-        db,
-        organizations,
-        bridge,
-        req,
-        orgId,
-        options,
-        `/api/orgs/${encodeURIComponent(orgId)}`,
-      );
-      if (result.kind === "organization") {
-        res.json(result.organization);
-      } else if (result.kind === "response") {
-        res.status(result.response.status).json(nodeErrorFromRustResponse(result.response, "organization branding"));
-      } else {
-        res.status(503).json({
-          error: "Rust organization branding is unavailable",
-          code: `rust_foundation_organization_branding_${result.code}`,
-        });
-      }
-      return;
-    }
 
-    const organization = await organizations.update(orgId, body);
-    if (!organization) {
-      res.status(404).json({ error: "Organization not found" });
-      return;
-    }
-    await logActivity(db, {
-      orgId,
-      actorType: actor.actorType,
-      actorId: actor.actorId,
-      agentId: actor.agentId,
-      runId: actor.runId,
-      action: "organization.updated",
-      entityType: "organization",
-      entityId: orgId,
-      details: body,
-    });
-    if (bridge?.organizationBrandingMode === "required"
-      && (Object.prototype.hasOwnProperty.call(body, "brandColor")
-        || Object.prototype.hasOwnProperty.call(body, "logoAssetId"))) {
-      emitRustFoundationProbeReceipt({
-        orgId,
-        probeMode: "required",
-        rustInvoked: false,
-        responseAuthority: "node",
-        fallbackReason: "organization_outside_rollout_allowlist",
-        oldAuthority: "node",
-        oldAuthorityInvoked: true,
-        status: 200,
-      }, req, options, "organization branding");
-    }
-    res.json(organization);
-  });
-
-  router.patch("/:orgId/branding", validate(updateOrganizationBrandingSchema), async (req, res) => {
-    const orgId = req.params.orgId as string;
-    await assertCanUpdateBranding(req, orgId, agents);
-    const rustBrandingRequired = hasRustOwnedBrandingField(req.body)
-      ? await rustBrandingRequiredForRequest(req, bridge, orgId, organizations)
-      : false;
-    if (rustBrandingRequired) {
-      if (!rustBrandingPatchOnly(req.body)) {
-        throw conflict("Rust organization branding currently supports brandColor and logoAssetId; update other organization settings separately");
-      }
-      if (bridge?.organizationBrandingMode !== "required") {
-        res.status(503).json({
-          error: "Rust organization branding is not enabled",
-          code: "rust_foundation_organization_branding_disabled",
-        });
+      const organization = await organizations.update(orgId, body);
+      if (!organization) {
+        res.status(404).json({ error: "Organization not found" });
         return;
       }
-      requireBrandingIdempotencyKey(req);
-      const result = await applyRustBranding(db, organizations, bridge, req, orgId, options);
-      if (result.kind === "organization") {
-        res.json(result.organization);
-      } else if (result.kind === "response") {
-        res.status(result.response.status).json(nodeErrorFromRustResponse(result.response, "organization branding"));
-      } else {
-        res.status(503).json({
-          error: "Rust organization branding is unavailable",
-          code: `rust_foundation_organization_branding_${result.code}`,
-        });
-      }
-      return;
-    }
-    const organization = await organizations.update(orgId, req.body);
-    if (!organization) {
-      res.status(404).json({ error: "Organization not found" });
-      return;
-    }
-    const actor = getActorInfo(req);
-    await logActivity(db, {
-      orgId,
-      actorType: actor.actorType,
-      actorId: actor.actorId,
-      agentId: actor.agentId,
-      runId: actor.runId,
-      action: "organization.branding_updated",
-      entityType: "organization",
-      entityId: orgId,
-      details: req.body,
-    });
-    if (bridge?.organizationBrandingMode === "required"
-      && (Object.prototype.hasOwnProperty.call(req.body, "brandColor")
-        || Object.prototype.hasOwnProperty.call(req.body, "logoAssetId"))) {
-      emitRustFoundationProbeReceipt({
+      const actor = fullPatch ? endpoint.actor : getActorInfo(req);
+      await logActivity(db, {
         orgId,
-        probeMode: "required",
-        rustInvoked: false,
-        responseAuthority: "node",
-        fallbackReason: "organization_outside_rollout_allowlist",
-        oldAuthority: "node",
-        oldAuthorityInvoked: true,
-        status: 200,
-      }, req, options, "organization branding");
+        ...actor,
+        action: fullPatch ? "organization.updated" : "organization.branding_updated",
+        entityType: "organization",
+        entityId: orgId,
+        details: body,
+      });
+      if (bridge?.organizationBrandingMode === "required" && hasRustOwnedBrandingField(body)) {
+        emitRustFoundationProbeReceipt({
+          orgId,
+          probeMode: "required",
+          rustInvoked: false,
+          responseAuthority: "node",
+          fallbackReason: "organization_outside_rollout_allowlist",
+          oldAuthority: "node",
+          oldAuthorityInvoked: true,
+          status: 200,
+        }, req, options, "organization branding");
+      }
+      res.json(organization);
     }
-    res.json(organization);
-  });
+
+    router.patch("/:orgId", async (req, res) => {
+      const orgId = req.params.orgId as string;
+      assertCompanyAccess(req, orgId);
+
+      const actor = getActorInfo(req);
+      let body: Record<string, unknown>;
+
+      if (req.actor.type === "agent") {
+        // Only CEO agents may update organization branding fields
+        const agentSvc = agentService(db);
+        const actorAgent = req.actor.agentId ? await agentSvc.getById(req.actor.agentId) : null;
+        if (!actorAgent || actorAgent.role !== "ceo") {
+          throw forbidden("Only CEO agents or board users may update organization settings");
+        }
+        if (actorAgent.orgId !== orgId) {
+          throw forbidden("Agent key cannot access another organization");
+        }
+        body = updateOrganizationBrandingSchema.parse(req.body);
+      } else {
+        assertBoard(req);
+        body = updateOrganizationSchema.parse(req.body);
+      }
+      await updateOrganization(req, res, orgId, body, { kind: "organization", actor });
+    });
+
+    router.patch("/:orgId/branding", validate(updateOrganizationBrandingSchema), async (req, res) => {
+      const orgId = req.params.orgId as string;
+      await assertCanUpdateBranding(req, orgId, agents);
+      await updateOrganization(req, res, orgId, req.body, { kind: "branding" });
+    });
   }
 }

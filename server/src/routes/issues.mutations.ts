@@ -38,8 +38,9 @@ import type { RustFoundationBridge } from "../services/rust-foundation-bridge.js
 import type { StorageService } from "../storage/types.js";
 import { assertCompanyAccess, getActorInfo } from "./authz.js";
 import { shouldWakeAssigneeOnCheckout } from "./issues-checkout-wakeup.js";
+import type { IssueRouteHelpers } from "./issues.js";
 
-type IssueMutationRouteContext = {
+type IssueMutationRouteContext = IssueRouteHelpers & {
   router: Router;
   db: Db;
   storage: StorageService;
@@ -72,9 +73,13 @@ function mutationValueEquals(a: unknown, b: unknown) {
   return JSON.stringify(a ?? null) === JSON.stringify(b ?? null);
 }
 
-function normalizeIssueRunWorkspaceFields<T extends Record<string, unknown>>(body: T): T {
+export function normalizeIssueRunWorkspaceFields<T extends Record<string, unknown>>(
+  body: T,
+  scope: "issue" | "workProduct" = "issue",
+): T {
   const normalized: Record<string, unknown> = { ...body };
   for (const [canonicalKey, legacyKey] of RUN_WORKSPACE_FIELD_ALIASES) {
+    if (scope === "workProduct" && canonicalKey !== "runWorkspaceId") continue;
     const hasCanonical = Object.prototype.hasOwnProperty.call(body, canonicalKey);
     const hasLegacy = Object.prototype.hasOwnProperty.call(body, legacyKey);
     if (hasCanonical && hasLegacy && !mutationValueEquals(body[canonicalKey], body[legacyKey])) {
@@ -209,17 +214,14 @@ export function registerIssueMutationRoutes(ctx: IssueMutationRouteContext) {
     storage,
     rustFoundationBridge,
     svc,
-    access,
     agentsSvc,
     projectsSvc,
-    goalsSvc,
     heartbeat,
-    issueApprovalsSvc,
     automationsSvc,
-    executionWorkspacesSvc,
+    issueForRequest,
+    logIssueActivity,
     nativeIssueCore,
     assertCanAssignTasks,
-    boardUserId,
     assertAgentRunCheckoutOwnership,
     resolveAgentIssueRunId,
     requireAgentRunId,
@@ -305,21 +307,11 @@ export function registerIssueMutationRoutes(ctx: IssueMutationRouteContext) {
       const issue = createResult.issue;
 
       if (createResult.created) {
-        await logActivity(db, {
-          orgId,
-          actorType: actor.actorType,
-          actorId: actor.actorId,
-          agentId: actor.agentId,
-          runId: actor.runId,
-          action: "issue.created",
-          entityType: "issue",
-          entityId: issue.id,
-          details: {
-            title: issue.title,
-            identifier: issue.identifier,
-            sourceRunId: run.id,
-            creationPath: "run_debug",
-          },
+        await logIssueActivity({ orgId, id: issue.id }, actor, "issue.created", {
+          title: issue.title,
+          identifier: issue.identifier,
+          sourceRunId: run.id,
+          creationPath: "run_debug",
         });
         void queueIssueAssignmentWakeup({
           heartbeat,
@@ -400,16 +392,9 @@ export function registerIssueMutationRoutes(ctx: IssueMutationRouteContext) {
     const issue = createResult.issue;
 
     if (createResult.created) {
-      await logActivity(db, {
-        orgId,
-        actorType: actor.actorType,
-        actorId: actor.actorId,
-        agentId: actor.agentId,
-        runId: actor.runId,
-        action: "issue.created",
-        entityType: "issue",
-        entityId: issue.id,
-        details: { title: issue.title, identifier: issue.identifier },
+      await logIssueActivity({ orgId, id: issue.id }, actor, "issue.created", {
+        title: issue.title,
+        identifier: issue.identifier,
       });
 
       void queueIssueAssignmentWakeup({
@@ -463,12 +448,8 @@ export function registerIssueMutationRoutes(ctx: IssueMutationRouteContext) {
   if (!nativeIssueCore) router.patch("/issues/:id", validate(updateIssueSchema), async (req, res) => {
     const id = req.params.id as string;
     const normalizedBody = normalizeIssueRunWorkspaceFields(req.body);
-    const existing = await svc.getById(id);
-    if (!existing) {
-      res.status(404).json({ error: "Issue not found" });
-      return;
-    }
-    assertCompanyAccess(req, existing.orgId);
+    const existing = await issueForRequest(req, res, id);
+    if (!existing) return;
     const body = await resolveIssueReferenceInputs(
       db,
       existing.orgId,
@@ -490,10 +471,8 @@ export function registerIssueMutationRoutes(ctx: IssueMutationRouteContext) {
       !!existing.createdByUserId &&
       body.assigneeUserId === existing.createdByUserId;
 
-    if (assigneeWillChange) {
-      if (!isAgentReturningIssueToCreator) {
-        await assertCanAssignTasks(req, existing.orgId);
-      }
+    if (assigneeWillChange && !isAgentReturningIssueToCreator) {
+      await assertCanAssignTasks(req, existing.orgId);
     }
     if (reviewerWillChange) {
       await assertCanAssignTasks(req, existing.orgId);
@@ -755,20 +734,10 @@ export function registerIssueMutationRoutes(ctx: IssueMutationRouteContext) {
         issue.orgId,
         issueUpdateActivity.details,
       );
-      await logActivity(db, {
-        orgId: issue.orgId,
-        actorType: actor.actorType,
-        actorId: actor.actorId,
-        agentId: actor.agentId,
-        runId: actor.runId,
-        action: "issue.updated",
-        entityType: "issue",
-        entityId: issue.id,
-        details: {
-          ...issueUpdateActivity.details,
-          ...relationshipReferences,
-          ...(reopened ? { reopened: true, reopenedFrom: reopenFromStatus } : {}),
-        },
+      await logIssueActivity(issue, actor, "issue.updated", {
+        ...issueUpdateActivity.details,
+        ...relationshipReferences,
+        ...(reopened ? { reopened: true, reopenedFrom: reopenFromStatus } : {}),
       });
     } else if (hasFieldChanges) {
       publishLiveEvent({
@@ -777,10 +746,7 @@ export function registerIssueMutationRoutes(ctx: IssueMutationRouteContext) {
         payload: {
           entityType: "issue",
           entityId: issue.id,
-          actorType: actor.actorType,
-          actorId: actor.actorId,
-          agentId: actor.agentId,
-          runId: actor.runId,
+          ...actor,
           details: issueUpdateActivity.details,
         },
       });
@@ -794,42 +760,22 @@ export function registerIssueMutationRoutes(ctx: IssueMutationRouteContext) {
     }
 
     if (commentBody && comment && !blockMutationPersisted) {
-      await logActivity(db, {
-        orgId: issue.orgId,
-        actorType: actor.actorType,
-        actorId: actor.actorId,
-        agentId: actor.agentId,
-        runId: actor.runId,
-        action: "issue.comment_added",
-        entityType: "issue",
-        entityId: issue.id,
-        details: {
-          commentId: comment.id,
-          bodySnippet: comment.body.slice(0, 120),
-          identifier: issue.identifier,
-          issueTitle: issue.title,
-          ...(reopened ? { reopened: true, reopenedFrom: reopenFromStatus, source: "comment" } : {}),
-          ...(hasFieldChanges ? { updated: true } : {}),
-        },
+      await logIssueActivity(issue, actor, "issue.comment_added", {
+        commentId: comment.id,
+        bodySnippet: comment.body.slice(0, 120),
+        identifier: issue.identifier,
+        issueTitle: issue.title,
+        ...(reopened ? { reopened: true, reopenedFrom: reopenFromStatus, source: "comment" } : {}),
+        ...(hasFieldChanges ? { updated: true } : {}),
       });
     }
     if (reviewDecision !== undefined) {
-      const reviewActivity = await logActivity(db, {
-        orgId: issue.orgId,
-        actorType: actor.actorType,
-        actorId: actor.actorId,
-        agentId: actor.agentId,
-        runId: actor.runId,
-        action: "issue.review_decision_recorded",
-        entityType: "issue",
-        entityId: issue.id,
-        details: {
-          decision: reviewDecision,
-          outcome: "review_closed",
-          status: issue.status,
-          identifier: issue.identifier,
-          commentId: comment?.id ?? null,
-        },
+      const reviewActivity = await logIssueActivity(issue, actor, "issue.review_decision_recorded", {
+        decision: reviewDecision,
+        outcome: "review_closed",
+        status: issue.status,
+        identifier: issue.identifier,
+        commentId: comment?.id ?? null,
       });
       // Review status, comment, and audit activity currently commit in separate transactions;
       // keep this fact explicitly derived and non-blocking until they share one transition transaction.
@@ -902,8 +848,6 @@ export function registerIssueMutationRoutes(ctx: IssueMutationRouteContext) {
       }
     }
 
-    const assigneeChanged = assigneeWillChange;
-    const reviewerChanged = reviewerWillChange;
     const statusChangedFromBacklogToAssigneeQueue =
       existing.status === "backlog" &&
       isIssueAssignmentWakeupStatus(issue.status) &&
@@ -921,7 +865,7 @@ export function registerIssueMutationRoutes(ctx: IssueMutationRouteContext) {
       (issue.status === "in_progress" || issue.status === "todo") &&
       updateFields.status !== undefined;
     const reviewerChangedInReviewableStatus =
-      reviewerChanged &&
+      reviewerWillChange &&
       statusAcceptsReviewerDecision(existing.status) &&
       statusAcceptsReviewerDecision(issue.status);
 
@@ -929,94 +873,50 @@ export function registerIssueMutationRoutes(ctx: IssueMutationRouteContext) {
     void (async () => {
       const wakeups = new Map<string, Parameters<typeof heartbeat.wakeup>[1]>();
 
-      if (assigneeChanged && issue.assigneeAgentId && isIssueAssignmentWakeupStatus(issue.status)) {
-        wakeups.set(issue.assigneeAgentId, {
-          source: "assignment",
-          triggerDetail: "system",
-          reason: "issue_assigned",
-          payload: { issueId: issue.id, mutation: "update" },
-          requestedByActorType: actor.actorType,
-          requestedByActorId: actor.actorId,
-          contextSnapshot: {
-            issueId: issue.id,
-            source: "issue.update",
-            wakeSource: "assignment",
-            wakeReason: "issue_assigned",
-            issue: {
-              id: issue.id,
-              title: issue.title,
-              description: issue.description,
-              status: issue.status,
-              priority: issue.priority,
+      if (issue.assigneeAgentId) {
+        const assigned = assigneeWillChange && isIssueAssignmentWakeupStatus(issue.status);
+        const fromBacklog = !assigneeWillChange && statusChangedFromBacklogToAssigneeQueue;
+        const fromReview = !assigneeWillChange && statusReturnedFromReviewToAssignee;
+        if (assigned || fromBacklog || fromReview) {
+          const source = fromBacklog ? "automation" : "assignment";
+          const reason = assigned ? "issue_assigned" : fromBacklog ? "issue_status_changed" : "issue_changes_requested";
+          wakeups.set(issue.assigneeAgentId, {
+            source,
+            triggerDetail: "system",
+            reason,
+            payload: {
+              issueId: issue.id,
+              mutation: fromReview ? "review_changes_requested" : "update",
+              ...(fromReview && comment ? { commentId: comment.id } : {}),
             },
-          },
-        });
-      }
-
-      if (!assigneeChanged && statusChangedFromBacklogToAssigneeQueue && issue.assigneeAgentId) {
-        wakeups.set(issue.assigneeAgentId, {
-          source: "automation",
-          triggerDetail: "system",
-          reason: "issue_status_changed",
-          payload: { issueId: issue.id, mutation: "update" },
-          requestedByActorType: actor.actorType,
-          requestedByActorId: actor.actorId,
-          contextSnapshot: {
-            issueId: issue.id,
-            source: "issue.status_change",
-            wakeSource: "automation",
-            wakeReason: "issue_status_changed",
-            issue: {
-              id: issue.id,
-              title: issue.title,
-              description: issue.description,
-              status: issue.status,
-              priority: issue.priority,
-            },
-          },
-        });
-      }
-
-      if (!assigneeChanged && statusReturnedFromReviewToAssignee && issue.assigneeAgentId) {
-        const commentContext = comment
-          ? {
-              commentId: comment.id,
-              wakeCommentId: comment.id,
-              comment: {
-                id: comment.id,
-                body: comment.body,
-                authorAgentId: comment.authorAgentId,
-                authorUserId: comment.authorUserId,
+            requestedByActorType: actor.actorType,
+            requestedByActorId: actor.actorId,
+            contextSnapshot: {
+              issueId: issue.id,
+              source: assigned ? "issue.update" : fromBacklog ? "issue.status_change" : "issue.review_changes_requested",
+              wakeSource: source,
+              wakeReason: reason,
+              issue: {
+                id: issue.id,
+                title: issue.title,
+                description: issue.description,
+                status: issue.status,
+                priority: issue.priority,
               },
-            }
-          : {};
-        wakeups.set(issue.assigneeAgentId, {
-          source: "assignment",
-          triggerDetail: "system",
-          reason: "issue_changes_requested",
-          payload: {
-            issueId: issue.id,
-            mutation: "review_changes_requested",
-            ...(comment ? { commentId: comment.id } : {}),
-          },
-          requestedByActorType: actor.actorType,
-          requestedByActorId: actor.actorId,
-          contextSnapshot: {
-            issueId: issue.id,
-            taskId: issue.id,
-            source: "issue.review_changes_requested",
-            wakeSource: "assignment",
-            wakeReason: "issue_changes_requested",
-            issue: {
-              id: issue.id,
-              title: issue.title,
-              description: issue.description,
-              status: issue.status,
-              priority: issue.priority,
+              ...(fromReview ? { taskId: issue.id } : {}),
+              ...(fromReview && comment ? {
+                commentId: comment.id,
+                wakeCommentId: comment.id,
+                comment: {
+                  id: comment.id,
+                  body: comment.body,
+                  authorAgentId: comment.authorAgentId,
+                  authorUserId: comment.authorUserId,
+                },
+              } : {}),
             },
-            ...commentContext,
-          },
-        });
+          });
+        }
       }
 
       if ((statusChangedToInReview || (statusChangedToBlocked && !blockAudit) || reviewerChangedInReviewableStatus) && issue.reviewerAgentId) {
@@ -1073,12 +973,8 @@ export function registerIssueMutationRoutes(ctx: IssueMutationRouteContext) {
 
   if (!nativeIssueCore) router.delete("/issues/:id", async (req, res) => {
     const id = req.params.id as string;
-    const existing = await svc.getById(id);
-    if (!existing) {
-      res.status(404).json({ error: "Issue not found" });
-      return;
-    }
-    assertCompanyAccess(req, existing.orgId);
+    const existing = await issueForRequest(req, res, id);
+    if (!existing) return;
     const attachments = await svc.listAttachments(id);
 
     const issue = await svc.remove(id);
@@ -1096,16 +992,7 @@ export function registerIssueMutationRoutes(ctx: IssueMutationRouteContext) {
     }
 
     const actor = getActorInfo(req);
-    await logActivity(db, {
-      orgId: issue.orgId,
-      actorType: actor.actorType,
-      actorId: actor.actorId,
-      agentId: actor.agentId,
-      runId: actor.runId,
-      action: "issue.deleted",
-      entityType: "issue",
-      entityId: issue.id,
-    });
+    await logIssueActivity(issue, actor, "issue.deleted");
 
     res.json(issue);
   });
@@ -1133,12 +1020,8 @@ export function registerIssueMutationRoutes(ctx: IssueMutationRouteContext) {
       return;
     }
     const id = req.params.id as string;
-    const issue = await svc.getById(id);
-    if (!issue) {
-      res.status(404).json({ error: "Issue not found" });
-      return;
-    }
-    assertCompanyAccess(req, issue.orgId);
+    const issue = await issueForRequest(req, res, id);
+    if (!issue) return;
     const checkoutInput = await resolveIssueReferenceInputs(
       db,
       issue.orgId,
@@ -1164,17 +1047,7 @@ export function registerIssueMutationRoutes(ctx: IssueMutationRouteContext) {
     const updated = await svc.checkout(id, agentId, checkoutInput.expectedStatuses as string[], checkoutRunId);
     const actor = getActorInfo(req);
 
-    await logActivity(db, {
-      orgId: issue.orgId,
-      actorType: actor.actorType,
-      actorId: actor.actorId,
-      agentId: actor.agentId,
-      runId: actor.runId,
-      action: "issue.checked_out",
-      entityType: "issue",
-      entityId: issue.id,
-      details: { agentId },
-    });
+    await logIssueActivity(issue, actor, "issue.checked_out", { agentId });
 
     if (
       shouldWakeAssigneeOnCheckout({
@@ -1202,12 +1075,8 @@ export function registerIssueMutationRoutes(ctx: IssueMutationRouteContext) {
 
   router.post("/issues/:id/commit", validate(reportIssueCommitSchema), async (req, res) => {
     const id = req.params.id as string;
-    const issue = await svc.getById(id);
-    if (!issue) {
-      res.status(404).json({ error: "Issue not found" });
-      return;
-    }
-    assertCompanyAccess(req, issue.orgId);
+    const issue = await issueForRequest(req, res, id);
+    if (!issue) return;
     if (req.actor.type !== "agent") {
       res.status(403).json({ error: "Agent authentication required" });
       return;
@@ -1225,27 +1094,17 @@ export function registerIssueMutationRoutes(ctx: IssueMutationRouteContext) {
         logger.warn({ err, runId: commitRun.runId }, "failed to clear detached run warning after issue commit activity"));
     }
 
-    await logActivity(db, {
-      orgId: issue.orgId,
-      actorType: actor.actorType,
-      actorId: actor.actorId,
-      agentId: actor.agentId,
-      runId: commitRun.runId,
-      action: "issue.code_committed",
-      entityType: "issue",
-      entityId: issue.id,
-      details: {
-        sha,
-        shortSha,
-        message: req.body.message,
-        subject,
-        identifier: issue.identifier,
-        issueTitle: issue.title,
-        branch: req.body.branch ?? null,
-        repoPath: req.body.repoPath ?? null,
-        workspacePath: req.body.workspacePath ?? null,
-        commitCount: req.body.commitCount ?? 1,
-      },
+    await logIssueActivity(issue, { ...actor, runId: commitRun.runId }, "issue.code_committed", {
+      sha,
+      shortSha,
+      message: req.body.message,
+      subject,
+      identifier: issue.identifier,
+      issueTitle: issue.title,
+      branch: req.body.branch ?? null,
+      repoPath: req.body.repoPath ?? null,
+      workspacePath: req.body.workspacePath ?? null,
+      commitCount: req.body.commitCount ?? 1,
     });
 
     res.status(201).json({
