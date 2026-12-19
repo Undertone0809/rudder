@@ -8,7 +8,7 @@ import { requestRoutes } from "../routes/requests.js";
 import { requestRequestRead } from "../services/request-read-bridge.js";
 import { createRustActorEnvelope, type RustFoundationBridge } from "../services/rust-foundation-bridge.js";
 
-const { svc } = vi.hoisted(() => ({ svc: { readIdentity: vi.fn(), getById: vi.fn(), list: vi.fn(), attemptsForRequest: vi.fn() } }));
+const { svc } = vi.hoisted(() => ({ svc: { readIdentity: vi.fn() } }));
 vi.mock("../services/index.js", () => ({ requestService: () => svc, heartbeatService: () => ({}) }));
 const ORG = "10000000-0000-4000-8000-000000000001";
 const OTHER = "10000000-0000-4000-8000-000000000002";
@@ -27,7 +27,7 @@ function app(actor: Request["actor"] = BOARD, bridge?: RustFoundationBridge) {
   result.use(errorHandler);
   return result;
 }
-beforeEach(() => { vi.clearAllMocks(); svc.readIdentity.mockResolvedValue({ id: ID, orgId: ORG }); svc.list.mockResolvedValue([]); });
+beforeEach(() => { vi.clearAllMocks(); svc.readIdentity.mockResolvedValue({ id: ID, orgId: ORG }); });
 afterEach(() => { vi.restoreAllMocks(); });
 describe("Request GET authority boundary", () => {
   it.each(cases)("forwards complete native bytes for $path with mutation pilots disabled", async ({ path, input }) => {
@@ -37,9 +37,6 @@ describe("Request GET authority boundary", () => {
     expect(response.status).toBe(200);
     expect(response.text).toBe(body.toString());
     expect(requestRead).toHaveBeenCalledWith(BOARD, ORG, input);
-    expect(svc.list).not.toHaveBeenCalled();
-    expect(svc.getById).not.toHaveBeenCalled();
-    expect(svc.attemptsForRequest).not.toHaveBeenCalled();
   });
   it.each(cases)("fails closed when unavailable for $path", async ({ path }) => {
     for (const bridge of [undefined, { requestRead: vi.fn().mockRejectedValue(new Error("offline")) } as unknown as RustFoundationBridge]) {
@@ -47,9 +44,6 @@ describe("Request GET authority boundary", () => {
       expect(response.status).toBe(503);
       expect(response.body.error).toBe("Rust Request reads are unavailable");
     }
-    expect(svc.list).not.toHaveBeenCalled();
-    expect(svc.getById).not.toHaveBeenCalled();
-    expect(svc.attemptsForRequest).not.toHaveBeenCalled();
   });
   it.each(cases)("preserves organization access before native dispatch for $path", async ({ path }) => {
     const requestRead = vi.fn();
@@ -73,7 +67,6 @@ describe("Request GET authority boundary", () => {
     expect(requestRead).not.toHaveBeenCalled();
     expect((await request(target).get(`/api/orgs/${ORG}/requests?status=resolved&kind=approval&ignored=value`)).status).toBe(200);
     expect(requestRead).toHaveBeenCalledWith(BOARD, ORG, { operation: "list", status: "resolved", kind: "approval" });
-    expect(svc.list).not.toHaveBeenCalled();
     const unauthorized = await request(app({ type: "none" }, { requestRead } as unknown as RustFoundationBridge)).get(`/api/orgs/${ORG}/requests?status=bogus`);
     expect(unauthorized.status).toBe(401);
   });
@@ -119,7 +112,6 @@ describe("Request GET authority boundary", () => {
     }
     expect(requestRead).not.toHaveBeenCalled();
     expect(svc.readIdentity).not.toHaveBeenCalled();
-    expect(svc.list).not.toHaveBeenCalled();
   });
   it("signs the exact Requests transport body and action without mutation state", async () => {
     const fetch = vi.spyOn(globalThis, "fetch").mockResolvedValue(new globalThis.Response('{"native":true}', { status: 200, headers: { "content-type": "application/json" } }));
