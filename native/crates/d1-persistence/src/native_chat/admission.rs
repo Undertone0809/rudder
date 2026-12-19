@@ -14,6 +14,65 @@ use sqlx::{PgPool, Row};
 const NATIVE_WRITE_MARKER: &str = "native_chat:admission";
 const ACTIVE_GENERATION_STATUSES: &str = "'starting', 'active', 'running', 'waiting_for_network', 'tool_busy', 'closing', 'stop_requested', 'stopping'";
 
+async fn authorize_agent_read(
+    tx: &mut auth::Tx<'_>,
+    actor: &impl NativeChatActor,
+    organization_id: &str,
+    conversation_id: &str,
+    agent_id: &str,
+) -> Result<()> {
+    auth::authorize_agent_actor(actor, agent_id)?;
+    runtime_bindings::authorize_chat_target_read_tx(
+        tx,
+        actor,
+        organization_id,
+        conversation_id,
+        agent_id,
+    )
+    .await?;
+    Ok(())
+}
+
+async fn authorize_hint(
+    tx: &mut auth::Tx<'_>,
+    actor: &impl NativeChatActor,
+    organization_id: &str,
+    conversation_id: &str,
+    hint: &sqlx::postgres::PgRow,
+) -> Result<String> {
+    let agent = hint
+        .try_get::<Option<String>, _>("preferred_agent_id")?
+        .or(hint.try_get::<Option<String>, _>("routed_agent_id")?)
+        .ok_or_else(|| http(409, "Chat conversation has no selected Agent"))?;
+    authorize_agent_read(tx, actor, organization_id, conversation_id, &agent).await?;
+    Ok(agent)
+}
+
+fn selected_agent(conversation: &auth::Conversation) -> Result<&str> {
+    conversation
+        .preferred_agent_id
+        .as_deref()
+        .or(conversation.routed_agent_id.as_deref())
+        .ok_or_else(|| http(409, "Chat conversation has no selected Agent"))
+}
+
+// Even an exact replay must lock Chat after the optimistic receipt lookup and
+// re-derive its current Agent and owner. Deliberately skip issue/config/budget
+// resolution so later settings changes cannot invalidate a retry.
+async fn authorize_replay(
+    tx: &mut auth::Tx<'_>,
+    actor: &impl NativeChatActor,
+    organization_id: &str,
+    conversation_id: &str,
+) -> Result<()> {
+    let conversation = auth::lock_conversation(tx, organization_id, conversation_id).await?;
+    if conversation.kind != "chat" {
+        return Err(http(404, "Ordinary Chat conversation not found"));
+    }
+    let agent = selected_agent(&conversation)?;
+    authorize_agent_read(tx, actor, organization_id, conversation_id, agent).await
+}
+
 /// Read an exact, already committed browser retry before reserving worker
 /// capacity. A miss is only a hint: `submit` repeats the idempotency lookup
 /// under the same target lock, so concurrent first sends cannot double-admit.
@@ -52,17 +111,12 @@ pub async fn lookup_submission(
     if target_hint.try_get::<String, _>("conversation_kind")? != "chat" {
         return Err(http(404, "Ordinary Chat conversation not found"));
     }
-    let hinted_agent = target_hint
-        .try_get::<Option<String>, _>("preferred_agent_id")?
-        .or(target_hint.try_get::<Option<String>, _>("routed_agent_id")?)
-        .ok_or_else(|| http(409, "Chat conversation has no selected Agent"))?;
-    auth::authorize_agent_actor(actor, &hinted_agent)?;
-    runtime_bindings::authorize_chat_target_read_tx(
+    authorize_hint(
         &mut tx,
         actor,
         &organization_id,
         &conversation_id,
-        &hinted_agent,
+        &target_hint,
     )
     .await?;
 
@@ -75,27 +129,7 @@ pub async fn lookup_submission(
     )
     .await?;
     if receipt.is_some() {
-        // Like submit's replay path, authenticate after the Conversation lock
-        // and recheck the selected Agent before disclosing a saved receipt.
-        let conversation =
-            auth::lock_conversation(&mut tx, &organization_id, &conversation_id).await?;
-        if conversation.kind != "chat" {
-            return Err(http(404, "Ordinary Chat conversation not found"));
-        }
-        let selected_agent = conversation
-            .preferred_agent_id
-            .as_deref()
-            .or(conversation.routed_agent_id.as_deref())
-            .ok_or_else(|| http(409, "Chat conversation has no selected Agent"))?;
-        auth::authorize_agent_actor(actor, selected_agent)?;
-        runtime_bindings::authorize_chat_target_read_tx(
-            &mut tx,
-            actor,
-            &organization_id,
-            &conversation_id,
-            selected_agent,
-        )
-        .await?;
+        authorize_replay(&mut tx, actor, &organization_id, &conversation_id).await?;
     }
     auth::authorize_org(&mut tx, actor, &organization_id).await?;
     tx.commit().await?;
@@ -139,19 +173,7 @@ pub async fn record_dispatch_unavailable(
     .fetch_optional(&mut *tx)
     .await?
     .ok_or_else(|| http(404, "Chat conversation not found"))?;
-    let hinted_agent = hint
-        .try_get::<Option<String>, _>("preferred_agent_id")?
-        .or(hint.try_get::<Option<String>, _>("routed_agent_id")?)
-        .ok_or_else(|| http(409, "Chat conversation has no selected Agent"))?;
-    auth::authorize_agent_actor(actor, &hinted_agent)?;
-    runtime_bindings::authorize_chat_target_read_tx(
-        &mut tx,
-        actor,
-        &org,
-        &conversation,
-        &hinted_agent,
-    )
-    .await?;
+    let hinted_agent = authorize_hint(&mut tx, actor, &org, &conversation, &hint).await?;
     let hinted_issue: Option<String> = hint.try_get("primary_issue_id")?;
     locks::verify_selected_agent_hint(&mut tx, &org, &conversation, &hinted_agent).await?;
     let locked_issue =
@@ -160,23 +182,11 @@ pub async fn record_dispatch_unavailable(
         return Err(http(409, "Chat primary Issue changed"));
     }
     let locked_chat = auth::lock_conversation(&mut tx, &org, &conversation).await?;
-    let selected_agent = locked_chat
-        .preferred_agent_id
-        .as_deref()
-        .or(locked_chat.routed_agent_id.as_deref())
-        .ok_or_else(|| http(409, "Chat conversation has no selected Agent"))?;
+    let selected_agent = selected_agent(&locked_chat)?;
     if locked_chat.kind != "chat" || selected_agent != hinted_agent {
         return Err(http(409, "Native Chat target changed"));
     }
-    auth::authorize_agent_actor(actor, selected_agent)?;
-    runtime_bindings::authorize_chat_target_read_tx(
-        &mut tx,
-        actor,
-        &org,
-        &conversation,
-        selected_agent,
-    )
-    .await?;
+    authorize_agent_read(&mut tx, actor, &org, &conversation, selected_agent).await?;
 
     let generation = sqlx::query(
         "SELECT status,execution_authority,native_admission_hold,attempt_epoch,
@@ -511,17 +521,12 @@ pub(super) async fn submit_in_transaction<'a>(
     if target_kind != "chat" {
         return Err(http(404, "Ordinary Chat conversation not found"));
     }
-    let selected_agent_hint = target_hint
-        .try_get::<Option<String>, _>("preferred_agent_id")?
-        .or(target_hint.try_get::<Option<String>, _>("routed_agent_id")?)
-        .ok_or_else(|| http(409, "Chat conversation has no selected Agent"))?;
-    auth::authorize_agent_actor(actor, &selected_agent_hint)?;
-    runtime_bindings::authorize_chat_target_read_tx(
+    let selected_agent_hint = authorize_hint(
         &mut tx,
         actor,
         organization_id,
         conversation_id,
-        &selected_agent_hint,
+        &target_hint,
     )
     .await?;
 
@@ -534,30 +539,7 @@ pub(super) async fn submit_in_transaction<'a>(
     )
     .await?
     {
-        // Exact mutation replay is still an authorized read. Lock Chat after
-        // the optimistic lookup and re-derive its current Agent/owner scope
-        // before returning the durable receipt. This path deliberately skips
-        // Issue/config/budget work so a retry remains valid after config
-        // changes while a reassigned Agent cannot read its old receipt.
-        let conversation =
-            auth::lock_conversation(&mut tx, organization_id, conversation_id).await?;
-        if conversation.kind != "chat" {
-            return Err(http(404, "Ordinary Chat conversation not found"));
-        }
-        let selected_agent_id = conversation
-            .preferred_agent_id
-            .as_deref()
-            .or(conversation.routed_agent_id.as_deref())
-            .ok_or_else(|| http(409, "Chat conversation has no selected Agent"))?;
-        auth::authorize_agent_actor(actor, selected_agent_id)?;
-        runtime_bindings::authorize_chat_target_read_tx(
-            &mut tx,
-            actor,
-            organization_id,
-            conversation_id,
-            selected_agent_id,
-        )
-        .await?;
+        authorize_replay(&mut tx, actor, organization_id, conversation_id).await?;
         auth::authorize_org(&mut tx, actor, organization_id).await?;
         return Ok((tx, receipt.json()));
     }
@@ -584,19 +566,14 @@ pub(super) async fn submit_in_transaction<'a>(
     // row order. The mutation lookup is repeated after the Conversation lock
     // before configuration or any write in case another writer raced us.
     let conversation = auth::lock_conversation(&mut tx, organization_id, conversation_id).await?;
-    let selected_agent_id = conversation
-        .preferred_agent_id
-        .as_deref()
-        .or(conversation.routed_agent_id.as_deref())
-        .ok_or_else(|| http(409, "Chat conversation has no selected Agent"))?;
+    let selected_agent_id = selected_agent(&conversation)?;
     if conversation.kind != "chat"
         || selected_agent_id != selected_agent_hint
         || conversation.primary_issue_id != hinted_issue_id
     {
         return Err(http(409, "Native Chat target changed during admission"));
     }
-    auth::authorize_agent_actor(actor, selected_agent_id)?;
-    runtime_bindings::authorize_chat_target_read_tx(
+    authorize_agent_read(
         &mut tx,
         actor,
         organization_id,

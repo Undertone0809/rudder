@@ -337,6 +337,34 @@ pub(super) async fn assert_org_reference(
     Ok(())
 }
 
+pub(super) async fn validate_owner_agent(
+    connection: &mut PgConnection,
+    org: &str,
+    owner: Option<&str>,
+) -> Result<()> {
+    if let Some(id) = owner {
+        let row = sqlx::query("SELECT org_id::text,status FROM agents WHERE id=$1::uuid")
+            .bind(id)
+            .fetch_optional(&mut *connection)
+            .await?;
+        let Some(row) = row else {
+            return Err(http(404, "Agent not found"));
+        };
+        let owner_org: String = row.try_get("org_id")?;
+        let status: String = row.try_get("status")?;
+        if owner_org != org {
+            return Err(http(422, "Agent must belong to same organization"));
+        }
+        if status == "terminated" {
+            return Err(http(
+                409,
+                "Cannot create calendar blocks for terminated agents",
+            ));
+        }
+    }
+    Ok(())
+}
+
 pub(super) async fn validate_event_shape(
     connection: &mut PgConnection,
     org: &str,
@@ -372,26 +400,7 @@ pub(super) async fn validate_event_shape(
     {
         return Err(http(404, "Calendar source not found"));
     }
-    if let Some(id) = text(input, "ownerAgentId") {
-        let row = sqlx::query("SELECT org_id::text,status FROM agents WHERE id=$1::uuid")
-            .bind(id)
-            .fetch_optional(&mut *connection)
-            .await?;
-        let Some(row) = row else {
-            return Err(http(404, "Agent not found"));
-        };
-        let owner_org: String = row.try_get("org_id")?;
-        let status: String = row.try_get("status")?;
-        if owner_org != org {
-            return Err(http(422, "Agent must belong to same organization"));
-        }
-        if status == "terminated" {
-            return Err(http(
-                409,
-                "Cannot create calendar blocks for terminated agents",
-            ));
-        }
-    }
+    validate_owner_agent(connection, org, text(input, "ownerAgentId")).await?;
     for (key, table, label) in [
         ("issueId", "issues", "Issue"),
         ("projectId", "projects", "Project"),

@@ -19,6 +19,7 @@ pub mod automation_management;
 pub mod automation_reads;
 mod branding;
 pub mod calendar;
+mod command_json;
 pub mod cost_reads;
 pub mod goal_budget;
 pub mod goal_costs;
@@ -57,6 +58,7 @@ mod project_patches;
 mod project_public_writes;
 pub mod project_reads;
 pub mod request_reads;
+mod row_projection;
 pub mod run_visibility;
 pub mod run_workspace_reads;
 pub mod run_workspace_updates;
@@ -332,6 +334,18 @@ pub struct MutationScope {
     pub fence_token: String,
 }
 
+impl MutationScope {
+    fn from_row(organization_id: String, row: sqlx::postgres::PgRow) -> Result<Self, StoreError> {
+        Ok(Self {
+            organization_id,
+            owner: row.try_get("owner")?,
+            version: transaction::unsigned(row.try_get("mutation_version")?)?,
+            fence_epoch: transaction::unsigned(row.try_get("fence_epoch")?)?,
+            fence_token: transaction::uuid(&row.try_get::<String, _>("fence_token")?)?.to_owned(),
+        })
+    }
+}
+
 #[derive(Debug, Error)]
 pub enum StoreError {
     #[error("organization or scoped entity was not found")]
@@ -430,38 +444,32 @@ impl MutationStore {
         &self,
         organization_id: &str,
     ) -> Result<MutationScope, StoreError> {
-        let organization_id = transaction::uuid(organization_id)?.to_owned();
-        let exists = sqlx::query_scalar::<_, bool>(
-            "SELECT EXISTS(SELECT 1 FROM organizations WHERE id=$1::uuid)",
-        )
-        .bind(&organization_id)
-        .fetch_one(&self.pool)
-        .await?;
-        if !exists {
-            return Err(StoreError::NotFound);
-        }
-
-        let row = sqlx::query(
+        self.read_organization_scope(
+            organization_id,
             "SELECT owner, mutation_version, fence_epoch, fence_token::text AS fence_token
              FROM organization_mutation_state
              WHERE org_id=$1::uuid",
         )
-        .bind(&organization_id)
-        .fetch_optional(&self.pool)
-        .await?
-        .ok_or(StoreError::NotOwned)?;
-        Ok(MutationScope {
-            organization_id,
-            owner: row.try_get("owner")?,
-            version: transaction::unsigned(row.try_get("mutation_version")?)?,
-            fence_epoch: transaction::unsigned(row.try_get("fence_epoch")?)?,
-            fence_token: transaction::uuid(&row.try_get::<String, _>("fence_token")?)?.to_owned(),
-        })
+        .await
     }
 
     pub async fn organization_branding_scope(
         &self,
         organization_id: &str,
+    ) -> Result<MutationScope, StoreError> {
+        self.read_organization_scope(
+            organization_id,
+            "SELECT owner, mutation_version, fence_epoch, fence_token::text AS fence_token
+             FROM organization_branding_mutation_state
+             WHERE org_id=$1::uuid",
+        )
+        .await
+    }
+
+    async fn read_organization_scope(
+        &self,
+        organization_id: &str,
+        statement: &'static str,
     ) -> Result<MutationScope, StoreError> {
         let organization_id = transaction::uuid(organization_id)?.to_owned();
         let exists = sqlx::query_scalar::<_, bool>(
@@ -474,22 +482,12 @@ impl MutationStore {
             return Err(StoreError::NotFound);
         }
 
-        let row = sqlx::query(
-            "SELECT owner, mutation_version, fence_epoch, fence_token::text AS fence_token
-             FROM organization_branding_mutation_state
-             WHERE org_id=$1::uuid",
-        )
-        .bind(&organization_id)
-        .fetch_optional(&self.pool)
-        .await?
-        .ok_or(StoreError::NotOwned)?;
-        Ok(MutationScope {
-            organization_id,
-            owner: row.try_get("owner")?,
-            version: transaction::unsigned(row.try_get("mutation_version")?)?,
-            fence_epoch: transaction::unsigned(row.try_get("fence_epoch")?)?,
-            fence_token: transaction::uuid(&row.try_get::<String, _>("fence_token")?)?.to_owned(),
-        })
+        let row = sqlx::query(statement)
+            .bind(&organization_id)
+            .fetch_optional(&self.pool)
+            .await?
+            .ok_or(StoreError::NotOwned)?;
+        MutationScope::from_row(organization_id, row)
     }
 
     /// Return the server-owned optimistic context for one mutation key.
@@ -503,24 +501,14 @@ impl MutationStore {
         organization_id: &str,
         idempotency_key: &str,
     ) -> Result<MutationScope, StoreError> {
-        let mut scope = self.organization_scope(organization_id).await?;
-        let row = sqlx::query(
+        self.scope_from_receipt(
+            self.organization_scope(organization_id).await?,
+            idempotency_key,
             "SELECT resulting_version, fence_epoch
              FROM organization_mutation_receipts
              WHERE org_id=$1::uuid AND idempotency_key=$2",
         )
-        .bind(&scope.organization_id)
-        .bind(idempotency_key)
-        .fetch_optional(&self.pool)
-        .await?;
-        if let Some(row) = row {
-            let resulting_version: i64 = row.try_get("resulting_version")?;
-            scope.version = transaction::unsigned(resulting_version)?
-                .checked_sub(1)
-                .ok_or(StoreError::InvalidReceipt)?;
-            scope.fence_epoch = transaction::unsigned(row.try_get("fence_epoch")?)?;
-        }
-        Ok(scope)
+        .await
     }
 
     pub async fn organization_branding_scope_for_idempotency(
@@ -528,24 +516,14 @@ impl MutationStore {
         organization_id: &str,
         idempotency_key: &str,
     ) -> Result<MutationScope, StoreError> {
-        let mut scope = self.organization_branding_scope(organization_id).await?;
-        let row = sqlx::query(
+        self.scope_from_receipt(
+            self.organization_branding_scope(organization_id).await?,
+            idempotency_key,
             "SELECT resulting_version, fence_epoch
              FROM organization_branding_mutation_receipts
              WHERE org_id=$1::uuid AND idempotency_key=$2",
         )
-        .bind(&scope.organization_id)
-        .bind(idempotency_key)
-        .fetch_optional(&self.pool)
-        .await?;
-        if let Some(row) = row {
-            let resulting_version: i64 = row.try_get("resulting_version")?;
-            scope.version = transaction::unsigned(resulting_version)?
-                .checked_sub(1)
-                .ok_or(StoreError::InvalidReceipt)?;
-            scope.fence_epoch = transaction::unsigned(row.try_get("fence_epoch")?)?;
-        }
-        Ok(scope)
+        .await
     }
 
     pub async fn project_scope(&self, project_id: &str) -> Result<MutationScope, StoreError> {
@@ -566,13 +544,7 @@ impl MutationStore {
         .fetch_optional(&self.pool)
         .await?
         .ok_or(StoreError::NotOwned)?;
-        Ok(MutationScope {
-            organization_id,
-            owner: row.try_get("owner")?,
-            version: transaction::unsigned(row.try_get("mutation_version")?)?,
-            fence_epoch: transaction::unsigned(row.try_get("fence_epoch")?)?,
-            fence_token: transaction::uuid(&row.try_get::<String, _>("fence_token")?)?.to_owned(),
-        })
+        MutationScope::from_row(organization_id, row)
     }
 
     /// Return the server-owned optimistic context for a Project mutation key.
@@ -585,19 +557,29 @@ impl MutationStore {
         project_id: &str,
         idempotency_key: &str,
     ) -> Result<MutationScope, StoreError> {
-        let project_id = transaction::uuid(project_id)?.to_owned();
-        let mut scope = self.project_scope(&project_id).await?;
-        let row = sqlx::query(
+        self.scope_from_receipt(
+            self.project_scope(project_id).await?,
+            idempotency_key,
             "SELECT resulting_version, fence_epoch
              FROM organization_mutation_receipts
              WHERE org_id=$1::uuid
                AND idempotency_key=$2
                AND command_kind IN ('project_goal_link', 'project_goal_set_replacement')",
         )
-        .bind(&scope.organization_id)
-        .bind(idempotency_key)
-        .fetch_optional(&self.pool)
-        .await?;
+        .await
+    }
+
+    async fn scope_from_receipt(
+        &self,
+        mut scope: MutationScope,
+        idempotency_key: &str,
+        statement: &'static str,
+    ) -> Result<MutationScope, StoreError> {
+        let row = sqlx::query(statement)
+            .bind(&scope.organization_id)
+            .bind(idempotency_key)
+            .fetch_optional(&self.pool)
+            .await?;
         if let Some(row) = row {
             let resulting_version: i64 = row.try_get("resulting_version")?;
             scope.version = transaction::unsigned(resulting_version)?

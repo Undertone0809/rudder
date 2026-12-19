@@ -5,8 +5,8 @@
 use crate::js_trim as trim_ecmascript_whitespace;
 use crate::{
     StoreError,
-    legacy_read_json::parse_legacy_read_json,
     project_creations::{normalize_key, normalize_policy},
+    row_projection::read_row,
     transaction,
 };
 use serde_json::{Value, json};
@@ -320,48 +320,13 @@ fn project_short_ref_prefix(value: &str) -> Option<String> {
 }
 
 fn normalize_project_url_key(value: &str) -> Option<String> {
-    let mut key = String::new();
-    let mut separator = false;
-    for ch in trim_ecmascript_whitespace(value).to_lowercase().chars() {
-        if ch.is_ascii_alphanumeric() {
-            if separator && !key.is_empty() {
-                key.push('-');
-            }
-            key.push(ch);
-            separator = false;
-        } else {
-            separator = true;
-        }
-    }
-    (!key.is_empty()).then_some(key)
+    crate::project_creations::url_key_from_lowercase(
+        trim_ecmascript_whitespace(value).to_lowercase().chars(),
+    )
 }
 
 fn derive_project_url_key(name: &str, id: &str) -> Option<String> {
     normalize_project_url_key(name).or_else(|| normalize_project_url_key(id))
-}
-
-// Legacy PostgreSQL JSON decoding used JavaScript numbers before Express
-// serialized the response. Keep that wire behavior for read-only metadata;
-// do not change mutation receipt parsing or persisted PostgreSQL values.
-fn read_row(raw: &str) -> Result<Value, StoreError> {
-    let source = parse_legacy_read_json(raw).map_err(|_| StoreError::InvalidReceipt)?;
-    let Value::Object(source) = source else {
-        return Err(StoreError::InvalidReceipt);
-    };
-    let mut result = serde_json::Map::new();
-    for (key, value) in source {
-        let mut parts = key.split('_');
-        let mut camel = parts.next().unwrap_or_default().to_owned();
-        for part in parts {
-            let mut chars = part.chars();
-            if let Some(first) = chars.next() {
-                camel.extend(first.to_uppercase());
-            }
-            camel.extend(chars);
-        }
-        result.insert(camel, value);
-    }
-    Ok(Value::Object(result))
 }
 
 fn required_text<'a>(value: &'a Value, key: &str) -> Result<&'a str, StoreError> {

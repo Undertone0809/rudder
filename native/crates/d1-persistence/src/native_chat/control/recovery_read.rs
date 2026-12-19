@@ -33,13 +33,7 @@ pub async fn read_recovery_state(
     let org = actor.organization_id();
     canonical_id(org, "organization id")?;
     canonical_id(conversation_id, "conversation id")?;
-    let mut tx = pool.begin().await?;
-    sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
-        .execute(&mut *tx)
-        .await?;
-    sqlx::query("SET LOCAL statement_timeout = '5s'")
-        .execute(&mut *tx)
-        .await?;
+    let mut tx = crate::transaction::chat_read_snapshot(pool).await?;
     auth::preauthorize_org(&mut tx, actor, org).await?;
 
     let row = sqlx::query(

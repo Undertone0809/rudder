@@ -6,7 +6,7 @@
 //! in-process executor; it never accepts a URL, token, plugin, or command from
 //! an HTTP request.
 
-use super::resolve::{ChatWorkspace, load_chat_agent, resolve_chat_workspace};
+use super::resolve::{LocalBinding, load_chat_agent, resolve_chat_workspace};
 use super::{LocalHostContext, Result, fingerprint, invalid, runtime, unsupported};
 use rudder_opencode_native::OpenCodeClient;
 use serde_json::{Value, json};
@@ -78,10 +78,8 @@ pub(crate) async fn resolve_opencode_config(
     conversation_id: &str,
     host: &LocalHostContext,
 ) -> std::result::Result<super::ResolvedCodexConfig, super::Error> {
-    let organization_id =
-        super::super::validation::canonical_uuid(organization_id, "organization id")?;
-    let conversation_id =
-        super::super::validation::canonical_uuid(conversation_id, "conversation id")?;
+    let (organization_id, conversation_id) =
+        super::resolve::chat_ids(organization_id, conversation_id)?;
     let (server_url, bearer_token) = host.opencode_runtime().ok_or_else(|| {
         unsupported("the trusted local OpenCode Server installation is unavailable")
     })?;
@@ -116,31 +114,12 @@ pub(crate) async fn resolve_opencode_config(
     let raw_config: String = row.try_get("agent_runtime_config")?;
     let config: Value = serde_json::from_str(&raw_config)
         .map_err(|_| invalid("Agent runtime configuration is malformed"))?;
-    let object = config
-        .as_object()
-        .ok_or_else(|| invalid("OpenCode Agent configuration must be an object"))?;
-    const ALLOWED: &[&str] = &[
-        "profileId",
-        "command",
-        "timeoutSec",
-        "graceSec",
-        "cwd",
-        "variant",
-        "model",
-        "agent",
-        "workspace",
-        "directory",
-        "instructionsBundleMode",
-        "instructionsRootPath",
-        "instructionsEntryFile",
-        "instructionsFilePath",
-        "heartbeat",
-    ];
-    if object.keys().any(|key| !ALLOWED.contains(&key.as_str())) {
-        return Err(unsupported(
-            "an unrecognized OpenCode Agent runtime setting is present",
-        ));
-    }
+    let object = runtime::local_settings(
+        &config,
+        &["cwd", "variant", "agent", "workspace", "directory"],
+        "OpenCode Agent configuration must be an object",
+        "an unrecognized OpenCode Agent runtime setting is present",
+    )?;
     if object
         .get("heartbeat")
         .is_some_and(|value| !value.is_null() && !value.is_object())
@@ -247,12 +226,7 @@ pub(crate) async fn resolve_opencode_config(
         validate_provider_id(workspace, "OpenCode workspace")?;
     }
 
-    let ChatWorkspace {
-        cwd,
-        workspace_binding_id,
-        instructions,
-        ..
-    } = resolve_chat_workspace(
+    let resolved_workspace = resolve_chat_workspace(
         tx,
         &organization_id,
         &row,
@@ -262,6 +236,9 @@ pub(crate) async fn resolve_opencode_config(
         configured_directory.as_deref().map(Path::new),
     )
     .await?;
+    let cwd = &resolved_workspace.cwd;
+    let workspace_binding_id = &resolved_workspace.workspace_binding_id;
+    let instructions = &resolved_workspace.instructions;
     let mut revision_input = json!({
         "runtimeType": "opencode_local",
         "profileId": profile_id,
@@ -308,42 +285,24 @@ pub(crate) async fn resolve_opencode_config(
         workspace,
         profile_config_revision: capability_revision.clone(),
     };
-    Ok(super::ResolvedCodexConfig {
-        identity: super::RuntimeBindingIdentity {
+    let mut resolved = resolved_workspace.into_local(
+        host,
+        LocalBinding {
             agent_id,
             runtime_type,
-            host_id: host.host_id().to_owned(),
-            profile_id: profile_ref.clone(),
-            workspace_binding_id,
-            instructions_revision: instructions.revision,
             capability_revision,
-        },
-        // The historical carrier remains populated for source compatibility;
-        // OpenCode execution must read only the provider extension below.
-        executable: host.codex_executable().to_path_buf(),
-        cwd,
-        model,
-        reasoning_effort: variant,
-        plan_mode: false,
-        search_enabled: false,
-        bypass_approvals_and_sandbox: false,
-        count_subscription_usage_as_cost: false,
-        profile: super::ManagedCodexProfile {
-            id: profile_ref,
+            // The historical carrier remains populated for source compatibility;
+            // OpenCode execution must read only the provider extension below.
+            profile_ref: profile_ref.clone(),
+            executable: host.codex_executable().to_path_buf(),
+            model,
+            reasoning_effort: variant,
+            profile_id: profile_ref,
             home: selected_home,
-            native_managed: true,
         },
-        operator_home: host.operator_home().to_path_buf(),
-        executable_search_path: host.executable_search_path().to_owned(),
-        instruction_source_path: instructions.source_path,
-        instruction_entry_file: instructions.entry_file,
-        instruction_content: instructions.entry_content,
-        hermes: None,
-        pi: None,
-        claude: None,
-        cursor: None,
-        opencode: Some(opencode),
-    })
+    );
+    resolved.opencode = Some(opencode);
+    Ok(resolved)
 }
 
 fn owned_endpoint_is_valid(url: &Url) -> bool {

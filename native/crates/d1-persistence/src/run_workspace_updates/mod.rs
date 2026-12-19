@@ -1,6 +1,6 @@
 //! Ordinary Run workspace PATCH mutations only. Requests with status=archived
 //! remain on the explicitly selected Node archive authority.
-mod boundary;
+use crate::command_json as boundary;
 mod store;
 mod validation;
 use base64::Engine as _;

@@ -128,25 +128,10 @@ fn project_response(row: ProjectDeleteSnapshot) -> Value {
 }
 
 fn derive_project_url_key(name: &str, fallback: &str) -> String {
-    fn normalize(value: &str) -> Option<String> {
-        let mut normalized = String::new();
-        let mut pending_delimiter = false;
-        for character in value.trim().to_lowercase().chars() {
-            if character.is_ascii_lowercase() || character.is_ascii_digit() {
-                if pending_delimiter && !normalized.is_empty() {
-                    normalized.push('-');
-                }
-                pending_delimiter = false;
-                normalized.push(character);
-            } else {
-                pending_delimiter = true;
-            }
-        }
-        (!normalized.is_empty()).then_some(normalized)
-    }
+    use crate::project_creations::normalize_key;
 
-    normalize(name)
-        .or_else(|| normalize(fallback))
+    normalize_key(name)
+        .or_else(|| normalize_key(fallback))
         .unwrap_or_else(|| "project".to_owned())
 }
 

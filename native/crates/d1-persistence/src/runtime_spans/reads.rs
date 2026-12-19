@@ -551,10 +551,7 @@ pub(super) async fn read_conversation_messages(
         .transpose()?;
     let conversation_id = canonical_uuid(raw_conversation_id, "conversation id")?;
     let limit = (*limit).clamp(1, MAX_MESSAGE_LIMIT);
-    let mut tx = crate::transaction::read_snapshot(pool).await?;
-    sqlx::query("SET LOCAL statement_timeout = '5s'")
-        .execute(&mut *tx)
-        .await?;
+    let mut tx = crate::transaction::chat_read_snapshot(pool).await?;
 
     let target = sqlx::query(
         "SELECT COALESCE(preferred_agent_id, routed_agent_id)::text AS agent_id,

@@ -219,7 +219,7 @@ pub(crate) fn is_jwt(value: &str) -> bool {
         })
 }
 
-fn secret_payload_key(key: &str) -> bool {
+pub(crate) fn secret_payload_key(key: &str) -> bool {
     let normalized = key.to_ascii_lowercase().replace(['-', '_'], "");
     [
         "apikey",
