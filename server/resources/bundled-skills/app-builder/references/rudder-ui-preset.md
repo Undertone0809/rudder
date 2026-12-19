@@ -68,6 +68,6 @@ explicit approval and a reviewed diff.
 ## Verification
 
 Run `pnpm ui:check`, typecheck, tests, build, and the App's Playwright suite.
-In Browser, inspect the primary workflow, loading or empty state, inline error,
+In the [verification session](verification.md), inspect the primary workflow, loading or empty state, inline error,
 destructive action, desktop layout, 390px layout, and light/dark contrast.
 Capture the useful populated state rather than a decorative empty dashboard.

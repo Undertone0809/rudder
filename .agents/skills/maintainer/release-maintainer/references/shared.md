@@ -57,9 +57,8 @@ early.
 - On an explicit stable release request, resolve and freeze the immutable SHA
   before drafting notes or waiting on unrelated `main` work. Later commits are
   next-release candidates unless the user explicitly retargets the release.
-- Manual stable dispatch accepts the full 40-character commit SHA only. This
-  gives automatic canary and manual stable runs the same concurrency identity;
-  a real stable dispatch replaces duplicate automatic work for that source.
+- Manual stable dispatch pins the full 40-character commit SHA. This selects
+  source only. It cannot replace an active release.
 - Canary and stable share the non-cancelling `release-publish` concurrency
   group. Test events ineligible for publication cannot occupy that group.
 - Do not let an in-flight canary for the same or an older base hold a ready
@@ -102,7 +101,7 @@ or docs mutation.
 - Do not dispatch stable while exact-source CI is still running. One candidate
   SHA gets one exact-source CI and one production stable execution.
 - Do not run manual stable and automatic canary gates concurrently for the same
-  SHA. Use the full SHA so workflow concurrency can replace the duplicate path.
+  SHA. Check active and pending runs before dispatch.
 - The three-fixture historical migration runtime emits its current phase every
   ten seconds. Each `desktop-candidate` platform job has a 25-minute workflow
   timeout, including the migration runtime and that target's applicable

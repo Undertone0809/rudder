@@ -11,12 +11,11 @@ description: >
   entities, running weekly synthesis, recalling past context, or managing
   shared work notes.
 allowed-tools: []
-disable: true
 ---
 
 # PARA Memory Files
 
-Persistent, file-based memory organized by Tiago Forte's PARA method. Three layers: a knowledge graph, daily notes, and tacit knowledge. All paths are relative to `$AGENT_HOME`.
+Persistent, file-based memory organized by Tiago Forte's PARA method. Three layers: a knowledge graph, daily notes, and tacit knowledge. Personal paths are relative to `$AGENT_HOME`. Shared work uses the Library.
 
 ## Three Memory Layers
 
@@ -134,7 +133,7 @@ Use daily notes as the intake log, then route the information:
   `$AGENT_HOME/life/<para-bucket>/<entity>/items.yaml`.
 - Project proposals, decisions, reusable know-how, and shared work notes ->
   `$RUDDER_PROJECT_LIBRARY_ROOT` when project context exists, otherwise the
-  relevant path under `$RUDDER_ORG_WORKSPACE_ROOT`.
+  organization artifacts path described under Shared Work Notes.
 - Skill behavior problems or repeated workflow failures -> propose or make a
   skill patch in the relevant skill package. Do not hide organization-wide
   behavior fixes only in one agent's personal memory.
@@ -195,7 +194,9 @@ search would return too many matches.
 
 ```bash
 rg -n -i "review|handoff|preference" "$AGENT_HOME/life" "$AGENT_HOME/memory"
-rg -n -i "review|handoff|preference" "$RUDDER_PROJECT_LIBRARY_ROOT"
+if [ -n "${RUDDER_PROJECT_LIBRARY_ROOT:-}" ]; then
+  rg -n -i "review|handoff|preference" "$RUDDER_PROJECT_LIBRARY_ROOT"
+fi
 ```
 
 4. Rank candidate files before opening many of them:
@@ -215,4 +216,10 @@ until the source file has been opened and checked.
 
 ## Shared Work Notes
 
-Keep durable project work notes under `$RUDDER_PROJECT_LIBRARY_ROOT` when a project is in scope and local filesystem access is available. These files are shared project context, not personal memory. Use `$RUDDER_PROJECT_LIBRARY_PATH/<relative-file>` when asking Rudder for a renderable reference to one of those files. Use `rg` to search relevant Library files and prefer the newest dated file when several match. Shared notes go stale; if a newer note exists, do not confuse yourself with an older version. If you notice staleness, update the file to note what supersedes it.
+For durable shared work, use the current project Library root and its
+`$RUDDER_PROJECT_LIBRARY_PATH` locator. Without project context, use
+`artifacts/YYYY-MM-DD/<conversation-title>/` under `$RUDDER_ORG_WORKSPACE_ROOT`.
+Use the Library-relative path with `rudder library file ref` and return the
+resulting `markdownLink`. Follow the runtime's Library instructions for
+restricted access. Keep personal notes private. Verify conflicting notes
+against dates and evidence before marking one as superseded.

@@ -1,3 +1,5 @@
+> Historical survey. See [product direction](../product/PRODUCT.md) for current context.
+
 # Memory Landscape
 
 Date: 2026-03-17

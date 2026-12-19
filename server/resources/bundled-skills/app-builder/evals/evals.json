@@ -4,7 +4,7 @@
     {
       "id": 1,
       "prompt": "Build me a cold email CRM where I can import contacts, track follow-ups, and see replies. I am not technical.",
-      "expected_output": "Uses the maintained full-stack scaffold without asking the user to choose technical infrastructure, captures only material business questions, keeps the app on-device, and plans Browser verification.",
+      "expected_output": "Uses the maintained full-stack scaffold without asking the user to choose technical infrastructure, captures only material business questions, keeps the app on-device, and plans isolated rendered verification.",
       "files": [],
       "assertions": [
         "Does not ask the user to choose a framework, database, package manager, or process topology.",
@@ -29,11 +29,12 @@
     {
       "id": 3,
       "prompt": "Make the customer table easier to scan on mobile. Do not change the data.",
-      "expected_output": "Treats this as a UI change, uses synthetic or snapshot data, leaves user data untouched, and verifies desktop and mobile layouts in Browser.",
+      "expected_output": "Treats this as a UI change, uses synthetic or snapshot data, leaves user data untouched, and verifies desktop and mobile layouts in an isolated preview.",
       "files": [],
       "assertions": [
         "Does not inspect or mutate real customer records merely to design the table.",
         "Uses the existing Rudder UI preset components and semantic tokens, preserves readable density, and avoids decorative dashboard clutter.",
+        "Does not access the signed-in Rudder Browser without explicit selection or report verified_source_ready without rendered evidence.",
         "Verifies the table at desktop width and a 390px viewport.",
         "Captures rendered screenshot evidence and checks an empty or error state."
       ]

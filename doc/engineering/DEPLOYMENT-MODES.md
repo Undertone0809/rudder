@@ -1,7 +1,8 @@
 # Deployment Modes
 
-Status: Canonical deployment and auth mode model  
-Date: 2026-02-23
+This guide describes server access. Packaged Stable and Canary builds also
+require a [Rudder Account](DESKTOP.md#rudder-account-boundary) before opening
+the local workspace. A loopback server and a signed-in Desktop can coexist.
 
 ## 1. Purpose
 
@@ -180,20 +181,13 @@ When running `authenticated` mode, if the only instance admin is `local-board`, 
 
 This prevents lockout when a user migrates from long-running local trusted usage to authenticated mode.
 
-## 8. Current Code Reality (As Of 2026-02-23)
-
-- runtime values are `local_trusted | authenticated`
-- `authenticated` uses Better Auth sessions and bootstrap invite flow
-- `local_trusted` ensures a real local Board user principal in `authUsers` with `instance_user_roles` admin access
-- company creation ensures creator membership in `company_memberships` so user assignment/access flows remain consistent
-
-## 9. Naming and Compatibility Policy
+## 8. Naming and Compatibility Policy
 
 - canonical naming is `local_trusted` and `authenticated` with `private/public` exposure
 - no long-term compatibility alias layer for discarded naming variants
 
-## 10. Relationship to Other Docs
+## 9. Relationship to Other Docs
 
-- implementation plan: `doc/plans/deployment-auth-mode-consolidation.md`
+- implementation plan: [Deployment and auth modes](../plans/2026-02-23-deployment-auth-mode-consolidation.md)
 - Historical V1 baseline: `doc/archive/SPEC-implementation.md`
 - operator workflows: `doc/engineering/DEVELOPING.md` and `doc/engineering/CLI.md`

@@ -8,11 +8,11 @@ For the maintainer workflow, use [doc/engineering/RELEASING.md](RELEASING.md). T
 
 Use these scripts:
 
-- [`scripts/release.sh`](../scripts/release.sh) for canary and stable publish flows
-- [`scripts/create-github-release.sh`](../scripts/create-github-release.sh) after pushing a stable tag
-- [`scripts/rollback-latest.sh`](../scripts/rollback-latest.sh) to repoint `latest`
-- [`scripts/build-npm.sh`](../scripts/build-npm.sh) for the CLI packaging build
-- [`scripts/collect-desktop-release-assets.mjs`](../scripts/collect-desktop-release-assets.mjs) to normalize desktop portable asset names for GitHub Releases
+- [`scripts/release.sh`](../../scripts/release.sh) for canary and stable publish flows
+- [`scripts/create-github-release.sh`](../../scripts/create-github-release.sh) after pushing a stable tag
+- [`scripts/rollback-latest.sh`](../../scripts/rollback-latest.sh) to repoint `latest`
+- [`scripts/build-npm.sh`](../../scripts/build-npm.sh) for the CLI packaging build
+- [`scripts/collect-desktop-release-assets.mjs`](../../scripts/collect-desktop-release-assets.mjs) to normalize desktop portable asset names for GitHub Releases
 - [`scripts/publish-github-release-assets-immutable.mjs`](../../scripts/publish-github-release-assets-immutable.mjs) to publish byte-identical GitHub binaries and the checksum completion marker in separate phases
 - [`scripts/mirror-desktop-release-to-cos.mjs`](../../scripts/mirror-desktop-release-to-cos.mjs) to copy and verify frozen Desktop assets in Tencent COS with OIDC/STS credentials
 
@@ -100,7 +100,7 @@ Public packages are discovered from:
 
 `ui/` is ignored because it is private.
 
-[`scripts/release-package-map.mjs`](../scripts/release-package-map.mjs) is used to discover public packages and, when needed for canary publishes or Desktop release builds, to rewrite release payload versions. It:
+[`scripts/release-package-map.mjs`](../../scripts/release-package-map.mjs) is used to discover public packages and, when needed for canary publishes or Desktop release builds, to rewrite release payload versions. It:
 
 - finds all public packages
 - sorts them topologically by internal dependencies
@@ -256,8 +256,8 @@ This is the fastest way to restore the default install path if a stable release 
 
 ## Related Files
 
-- [`scripts/build-npm.sh`](../scripts/build-npm.sh)
-- [`scripts/generate-npm-package-json.mjs`](../scripts/generate-npm-package-json.mjs)
-- [`scripts/release-package-map.mjs`](../scripts/release-package-map.mjs)
-- [`cli/esbuild.config.mjs`](../cli/esbuild.config.mjs)
+- [`scripts/build-npm.sh`](../../scripts/build-npm.sh)
+- [`scripts/generate-npm-package-json.mjs`](../../scripts/generate-npm-package-json.mjs)
+- [`scripts/release-package-map.mjs`](../../scripts/release-package-map.mjs)
+- [`cli/esbuild.config.mjs`](../../cli/esbuild.config.mjs)
 - [`doc/engineering/RELEASING.md`](RELEASING.md)

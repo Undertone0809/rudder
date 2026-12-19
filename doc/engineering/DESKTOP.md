@@ -14,8 +14,8 @@ Current desktop scope is intentionally narrow:
 
 - bundled local instance only
 - packaged Canary and Stable require a Rudder Account before Local Board entry
-- development uses hosted Auth when fully configured and the complete local
-  Auth Fixture otherwise; the fixture is not an auth bypass
+- development skips sign-in by default. With the bypass disabled, it uses
+  hosted Auth when configured and the local Auth Fixture otherwise
 - packaged app uses a resident shell lifecycle
 - update detection, Rudder-managed portable replacement, and layered shell
   updates are available; binary-delta patch updates are not implemented yet
@@ -34,7 +34,6 @@ From the repo root:
 ```sh
 pnpm dev
 pnpm dev:watch
-pnpm dev:reset
 pnpm desktop:verify
 pnpm prod
 pnpm desktop:build
@@ -49,8 +48,8 @@ Recommended defaults:
 
 - `pnpm dev` starts the non-watch local `dev` runtime first, then opens the development Desktop shell against that same shared instance
 - `pnpm dev:watch` starts the watched local `dev` runtime first, then opens the development Desktop shell against that same shared instance
-- Development Desktop opens the Local Workspace without an Account Gate by default. Use `RUDDER_DESKTOP_AUTH_BYPASS=0 pnpm dev` to exercise the complete fixture authentication flow.
-- `pnpm desktop:verify` is the default contributor validation flow for Desktop work: dev-shell smoke, packaged build, then packaged-app smoke
+- Development Desktop opens the Local Workspace without an Account Gate by default. Use `RUDDER_DESKTOP_AUTH_BYPASS=0 pnpm dev` to exercise sign-in. Check the selected identity provider first.
+- `pnpm desktop:verify` is the default contributor validation flow for Desktop work: development smoke, packaging, Computer Use payload verification and packaged Desktop and App Builder smoke
 - `pnpm prod` builds the packaged portable Desktop artifact for the current platform, verifies the packaged app boots successfully, and then opens the local app artifact
 - `npx @rudderhq/cli@latest start` is the public first-run form; after the
   persistent CLI exists, `rudder start` is the equivalent direct form. Both
@@ -244,7 +243,7 @@ folder when `RUDDER_HOME` is not explicitly set:
   `RUDDER_ORGANIZATION_WORKSPACE_HOME=/path/to/rudder-workspaces`
 - compatibility mode:
   setting `RUDDER_HOME` keeps organization workspaces under
-  `~/.rudder/instances/<instance>/organizations/<org-storage-key>/workspaces`
+  `$RUDDER_HOME/instances/<instance>/organizations/<org-storage-key>/workspaces`
   unless `RUDDER_ORGANIZATION_WORKSPACE_HOME` is also set
 
 On startup or first workspace access, Rudder attempts to migrate the legacy
@@ -447,15 +446,17 @@ The contributor workflow should validate first, then open artifacts only after t
 
 ## Reset
 
-To reset desktop-backed Rudder data for a profile, quit the app and remove that shared instance directory, for example:
+For startup failures, expand the technical details to identify the active
+instance. Check the owner, profile, logs and recovery points using the
+[Desktop recovery skill](../../.agents/skills/maintainer/rudder-desktop-dev-recovery-maintainer/SKILL.md).
+Preserve the existing database, workspace files and browser profile. Reproduce
+on a separate disposable instance when a clean start is needed.
 
-```sh
-rm -rf ~/.rudder/instances/dev
-rm -rf ~/.rudder/instances/default
-```
-
-The startup failure screen exposes the active instance path for the current run
-inside its collapsed technical details.
+Only for an explicitly authorized reset of disposable development data, stop
+its runtime, back up anything needed and run `pnpm dev:reset`. Check the
+printed root before confirming. The script targets the entire `dev` instance
+under the resolved home, even when this checkout normally starts a different
+worktree instance. Cancel on any mismatch. Never use it for packaged data.
 
 ## Packaging
 

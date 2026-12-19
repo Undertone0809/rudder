@@ -7,7 +7,7 @@ bundled `rudder-docs` package. Use the typed Rudder tool when exposed and the
 documented CLI as its compatibility fallback. General work ownership,
 authentication, and workspace rules remain in `operating-practices.md`.
 
-For a skill that belongs only to the running agent, do not use organization import or scan commands. Use:
+For a private skill, skip organization import and scan. When creation and enablement are both authorized, use:
 
 ```bash
 rudder agent skills create "$RUDDER_AGENT_ID" --name "<name>" --description "<description>" --enable --json
@@ -59,7 +59,7 @@ Use these sources in priority order:
 | `skills.sh` URL | `https://skills.sh/google-labs-code/stitch-skills/design-md` | Preferred when the user gives a managed registry URL |
 | key-style source | `google-labs-code/stitch-skills/design-md` | Shorthand for the same managed skill |
 | GitHub URL | `https://github.com/vercel-labs/agent-browser` | When the skill is on GitHub but not on `skills.sh` |
-| local path | `/abs/path/to/skill-dir` | Local dev or testing only |
+| local path | `/abs/path/to/skill-dir` | Authorized local package, including an organization-owned skill directory |
 
 If the user gives a `skills.sh` URL, keep it as `skills.sh` or key-style. Do not rewrite it to a GitHub URL.
 
@@ -112,8 +112,9 @@ rudder skill scan-projects \
 
 Notes:
 
-- Rudder now uses one fixed org workspace root at `~/.rudder/instances/<instance>/organizations/<org-storage-key>/workspaces`.
-- `<org-storage-key>` is the filesystem storage key. For UUID-backed organizations, use the short ID form: the first 12 lowercase hex characters of the UUID with dashes removed. API calls still use the full organization id.
+- Use the current run's `$RUDDER_ORG_WORKSPACE_ROOT` and `$RUDDER_ORG_SKILLS_DIR`.
+  Desktop and customized profiles can store files outside the instance directory.
+  API calls use the full organization ID.
 - `scan-projects` should be treated as a compatibility command that scans the shared org workspace plus any legacy project workspace records that still exist.
 - The org `Resources` catalog is the canonical place to register shared repos, docs, URLs, and connector objects for agents.
 - Workspaces remains the disk-backed shared file surface. In local trusted runs, durable project work should be written directly under `$RUDDER_PROJECT_LIBRARY_ROOT`; use `$RUDDER_PROJECT_LIBRARY_PATH/<relative-file>` when asking Rudder for a renderable reference. When a run creates or updates a durable Library file, its final chat reply or issue comment should include a user-visible Markdown link to that file.
@@ -175,7 +176,7 @@ the full optional enabled-skill set intentionally.
 
 ## Notes
 
-- Built-in Rudder skills live in the organization library and are always loaded for agent runs.
+- Check the active bundled set, feature settings and current runtime. Presence in the library alone does not prove a skill loaded or ran.
 - New organizations also seed optional community preset skills into the organization library. They stay organization-managed and default-off for agents.
 - If a skill reference is missing or ambiguous, Rudder returns `422`.
 - Prefer linking back to the relevant issue, approval, and agent when commenting about skill changes.

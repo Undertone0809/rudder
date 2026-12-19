@@ -1,7 +1,8 @@
 # Developing
 
 This guide is the entrypoint for local development.
-It keeps the shortest path here and routes deep operational details to focused docs.
+Check the [prerequisites](#prerequisites), then [start development](#start-dev).
+For a second checkout, [isolate the instance](#concurrent-codex--worktree-development) first.
 
 ## Protected Main Workflow
 
@@ -437,19 +438,20 @@ This starts:
 
 - local `dev` runtime without file watching
 - Desktop dev shell attached to that runtime
-- API server at `http://localhost:3100`
+- API server at the selected origin (default `http://localhost:3100`)
 - UI served by API server in dev middleware mode (same origin)
 
-Default disposable profile used by `pnpm dev`:
+Default shared profile used by `pnpm dev`:
 
 - `RUDDER_LOCAL_ENV=dev`
 - `RUDDER_INSTANCE_ID=dev`
 - embedded PostgreSQL on `54329`
 - data under `~/.rudder/instances/dev/`
-- agent runs start from the per-agent canonical workspace at `~/.rudder/instances/dev/organizations/<org-storage-key>/workspaces/agents/<workspaceKey>`
-- managed organization Library files live under `~/.rudder/instances/dev/organizations/<org-storage-key>/workspaces/`
 
-`<org-storage-key>` is the filesystem storage key. For UUID-backed organizations it is the first 12 lowercase hex characters of the UUID with dashes removed; API and database records continue to use the full organization id.
+Check the resolved workspace before writing shared files. The default Desktop
+workspace home is `~/Documents/Rudder`. Explicit home settings can put files
+under the instance or a separate workspace root. See [Desktop paths](DESKTOP.md)
+and use the run's `$RUDDER_ORG_WORKSPACE_ROOT` when available.
 
 Repo `doc/plans/` remains contributor planning documentation. Rudder-generated project work files should use the relevant project Library folder. In local trusted agent runs, that folder is exposed as `$RUDDER_PROJECT_LIBRARY_ROOT`; `$RUDDER_PROJECT_LIBRARY_PATH` is the Library-relative locator to use when requesting a renderable Rudder reference.
 
@@ -509,10 +511,12 @@ allowlist/disable surface.
 Before asking an agent to commit in a new local workspace, set a safe repo-local identity when possible:
 
 ```sh
-git config user.name "Undertone0809"
-git config user.email "72488598+Undertone0809@users.noreply.github.com"
+git config --local user.name "Your Name"
+git config --local user.email "your-author-address@example.org"
 git config user.useConfigOnly true
 ```
+
+### UI and end-to-end tests
 
 For a standalone Vite UI process, `pnpm dev:ui` reads the same worktree-local Rudder config and proxies
 `/api` to the running runtime descriptor when one exists, otherwise to the configured server port.
@@ -540,9 +544,8 @@ exercise the actual public entry, persistence, and native-failure path.
 Useful variants:
 
 ```sh
-pnpm dev:reset   # wipe only dev profile data
 pnpm dev:watch   # Desktop shell + watched dev runtime
-RUDDER_DESKTOP_AUTH_BYPASS=0 pnpm dev  # exercise the fixture login flow
+RUDDER_DESKTOP_AUTH_BYPASS=0 pnpm dev  # exercise sign-in
 pnpm dev:ui      # standalone Vite UI; worktree-aware API proxy
 pnpm rudder run  # persistent local prod_local instance
 ```
@@ -552,95 +555,34 @@ When stale, board UI shows a `Restart required` banner.
 
 ### Browser Verification
 
-When a task requires browser-based verification, prefer `@browser-use` as the
-first testing path for local Rudder URLs. Use it for navigation, interaction
-checks, console-aware inspection, and screenshots before falling back to other
-browser automation tools.
-
-This preference applies to visible UI checks, workflow smoke tests that need a
-browser, and layout-sensitive validation. Keep temporary screenshots and other
-ad-hoc verification artifacts outside the repository tree.
+For visible UI checks, follow [AGENTS.md](../../AGENTS.md#7-verification-before-hand-off).
+Prefer `$ego-browser` and explain any fallback. Keep screenshots outside the
+checkout and identify the build, instance and data source.
 
 ### Staging Worktree Sandbox
 
-If you keep a dedicated `staging` branch in a separate git worktree, do not add a new global local env profile for it.
-Use a worktree-local isolated instance instead:
-
-```sh
-git worktree add ../rudder-staging staging
-cd ../rudder-staging
-pnpm rudder worktree init
-pnpm dev
-```
-
-This keeps the staging worktree isolated from the main checkout:
-
-- separate `RUDDER_HOME`
-- separate `RUDDER_INSTANCE_ID`
-- separate API and embedded PostgreSQL ports
-- separate runtime descriptor and local data
+Use the [same isolation steps](#concurrent-codex--worktree-development) for
+a staging branch. Verify the instance ID and API origin before seeding data.
 
 ## Desktop Dev
 
-Primary desktop commands:
-
-```sh
-pnpm dev
-pnpm dev:watch
-pnpm dev:reset
-```
-
-Related commands:
-
-```sh
-pnpm prod
-pnpm desktop:build
-pnpm desktop:dist
-pnpm rudder run
-pnpm --filter @rudderhq/desktop smoke
-```
-
-Notes:
-
-- `pnpm dev` and `pnpm dev:watch` both open the Desktop shell against the same shared `dev` instance.
-- Dev Desktop bypasses the Account Gate by default so a local workspace is immediately usable. Set `RUDDER_DESKTOP_AUTH_BYPASS=0` to test Email OTP, account creation, password, or configured OAuth login.
-- The only workflow difference is whether the runtime watches code and auto-restarts.
-- Dev desktop is quit-on-close; tray/menu resident lifecycle applies to packaged builds.
-- For low-frequency resident-shell debugging, use `RUDDER_DESKTOP_RESIDENT_SHELL=1 pnpm dev:watch`.
-- For low-frequency desktop-only debugging, use `pnpm --filter @rudderhq/desktop dev`.
-- Use `pnpm rudder ...` for CLI work in development.
-- `pnpm prod` builds the portable packaged app, runs packaged smoke boot, then opens the local artifact. If a PostgreSQL 18.4 runtime payload is not already configured, Desktop packaging downloads and caches one automatically. It does not replace the persistent local `prod_local` runtime from `pnpm rudder run`.
+See [Desktop commands](DESKTOP.md#commands) for shell-only debugging, resident
+mode, packaging and smoke checks. Use `pnpm desktop:verify` for changes to
+packaged boot, profiles, migrations or distribution. Keep concurrent Desktop
+and server checks in separate short, canonical `TMPDIR` directories so test
+cleanup cannot stop the other check's PostgreSQL instance.
 
 Tailscale/private-auth dev mode:
 
 ```sh
 pnpm dev --tailscale-auth
-pnpm rudder allowed-hostname dotta-macbook-pro
+pnpm rudder allowed-hostname <private-hostname>
 ```
 
 ## Docker
 
-Quickstart:
-
-```sh
-docker build -t rudder-local -f docker/Dockerfile .
-docker run --name rudder \
-  -p 3100:3100 \
-  -e HOST=0.0.0.0 \
-  -e RUDDER_HOME=/rudder \
-  -v "$(pwd)/data/docker-rudder:/rudder" \
-  rudder-local
-```
-
-Compose:
-
-```sh
-docker compose -f docker/docker-compose.quickstart.yml up --build
-```
-
-Detailed Docker guidance (providers, persistence, auth): `doc/engineering/DOCKER.md`.
-
-For isolated untrusted PR review container workflow: `doc/engineering/UNTRUSTED-PR-REVIEW.md`.
+See the [Docker quickstart](DOCKER.md) for builds, Compose and persistence.
+Use the [isolated review container](UNTRUSTED-PR-REVIEW.md) for untrusted PRs.
 
 ## Progressive Deep Dives
 
