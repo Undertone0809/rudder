@@ -20,6 +20,7 @@ use std::{
     future::Future,
     path::Path,
     pin::Pin,
+    sync::LazyLock,
 };
 use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 use unicode_normalization::UnicodeNormalization;
@@ -2676,17 +2677,17 @@ async fn request_json(tx: &mut Tx<'_>, org: &str, request_id: &str) -> Result<Op
     .transpose()
 }
 
-struct IssueRunEvent<'a> {
-    run_id: &'a str,
-    agent_id: &'a str,
-    event_type: &'a str,
-    level: &'a str,
-    message: &'a str,
-    idempotency_key: &'a str,
-    payload: &'a Value,
+pub(crate) struct IssueRunEvent<'a> {
+    pub(crate) run_id: &'a str,
+    pub(crate) agent_id: &'a str,
+    pub(crate) event_type: &'a str,
+    pub(crate) level: &'a str,
+    pub(crate) message: &'a str,
+    pub(crate) idempotency_key: &'a str,
+    pub(crate) payload: &'a Value,
 }
 
-async fn append_issue_run_event(
+pub(crate) async fn append_issue_run_event(
     tx: &mut Tx<'_>,
     org: &str,
     event: IssueRunEvent<'_>,
@@ -2766,35 +2767,46 @@ fn normalize_blocker_text(value: &str) -> String {
         .to_owned()
 }
 
-fn redact_sensitive_text(value: &str) -> String {
-    let private_key = Regex::new(
-        r"-----BEGIN [^-\r\n]*PRIVATE KEY-----[\s\S]*?-----END [^-\r\n]*PRIVATE KEY-----",
-    )
-    .expect("private key redaction pattern is valid");
-    let mut redacted = private_key
-        .replace_all(value, "[REDACTED_PRIVATE_KEY]")
-        .into_owned();
-    let otp = Regex::new(r"\b\d{6}\b").expect("OTP redaction pattern is valid");
-    redacted = otp.replace_all(&redacted, "[REDACTED_OTP]").into_owned();
-    let bearer = Regex::new(r"(?i)(bearer\s+)[^\s,;]+").expect("bearer redaction pattern is valid");
-    redacted = bearer.replace_all(&redacted, "$1[REDACTED]").into_owned();
-    let credentials = Regex::new(
-        r"(?i)((?:^|[?&\s])(?:api[-_]?key|access[-_]?token|token|code|secret|password|credential)\s*[=:]\s*)[^&\s,;\[]+",
-    )
-    .expect("credential redaction pattern is valid");
-    redacted = credentials
-        .replace_all(&redacted, "$1[REDACTED]")
-        .into_owned();
-    let known_tokens = Regex::new(
-        r"\b(?:gh[pousr]_[A-Za-z0-9_]{16,}|github_pat_[A-Za-z0-9_]{16,}|sk-[A-Za-z0-9_-]{16,})\b",
-    )
-    .expect("known token redaction pattern is valid");
-    redacted = known_tokens
-        .replace_all(&redacted, "[REDACTED_SECRET]")
-        .into_owned();
-    let jwt = Regex::new(r"\b[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b")
-        .expect("JWT redaction pattern is valid");
-    jwt.replace_all(&redacted, "[REDACTED_JWT]").into_owned()
+pub(crate) fn redact_sensitive_text(value: &str) -> String {
+    // regex-lite's Perl whitespace is ASCII only. Match ECMAScript WhiteSpace and
+    // LineTerminator on both sides of a credential and keep separators intact.
+    const SPACE: &str = "\u{9}-\u{d} \u{a0}\u{1680}\u{2000}-\u{200a}\u{2028}\u{2029}\u{202f}\u{205f}\u{3000}\u{feff}";
+    static PRIVATE_KEY: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(
+            r"(?i)-----BEGIN [^-\r\n]*PRIVATE KEY-----[\s\S]*?-----END [^-\r\n]*PRIVATE KEY-----",
+        )
+        .unwrap()
+    });
+    static OTP: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\b\d{6}\b").unwrap());
+    static BEARER: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(&format!(r"(?i)(bearer[{SPACE}]+)[^{SPACE},;]+")).unwrap());
+    static CREDENTIAL: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(&format!(
+            r"(?i)((?:^|[?&{SPACE}])(?:api[-_]?key|access[-_]?token|token|code|secret|password|credential)[{SPACE}]*[=:][{SPACE}]*)([^&{SPACE},;]+)",
+        )).unwrap()
+    });
+    static TOKEN: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"\b(?:gh[pousr]_[A-Za-z0-9_]{16,}|github_pat_[A-Za-z0-9_]{16,}|sk-[A-Za-z0-9_-]{16,})\b").unwrap()
+    });
+    static JWT: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"\b[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b").unwrap()
+    });
+
+    let redacted = PRIVATE_KEY.replace_all(value, "[REDACTED_PRIVATE_KEY]");
+    let redacted = OTP.replace_all(&redacted, "[REDACTED_OTP]");
+    let redacted = BEARER.replace_all(&redacted, "$1[REDACTED]");
+    let redacted = CREDENTIAL.replace_all(&redacted, |captures: &regex_lite::Captures<'_>| {
+        if captures[2]
+            .get(.."[REDACTED_".len())
+            .is_some_and(|prefix| prefix.eq_ignore_ascii_case("[REDACTED_"))
+        {
+            captures[0].to_owned()
+        } else {
+            format!("{}[REDACTED]", &captures[1])
+        }
+    });
+    let redacted = TOKEN.replace_all(&redacted, "[REDACTED_SECRET]");
+    JWT.replace_all(&redacted, "[REDACTED_JWT]").into_owned()
 }
 
 async fn supersede_open_assistance(
@@ -3900,6 +3912,32 @@ mod tests {
                 "Auth failed",
                 "Provide a replacement credential"
             )
+        );
+    }
+
+    #[test]
+    fn request_redaction_matches_node_private_keys_and_bracket_credentials() {
+        for space in ['\u{00a0}', '\u{2009}', '\u{2028}', '\u{3000}', '\u{feff}'] {
+            assert_eq!(
+                redact_sensitive_text(&format!(
+                    "说明{space}password{space}={space}sample{space}Bearer{space}sample{space}尾"
+                )),
+                format!(
+                    "说明{space}password{space}={space}[REDACTED]{space}Bearer{space}[REDACTED]{space}尾"
+                )
+            );
+        }
+        assert_eq!(
+            redact_sensitive_text(
+                "-----begin rsa private key-----\nsynthetic-secret\n-----end rsa private key-----"
+            ),
+            "[REDACTED_PRIVATE_KEY]"
+        );
+        assert_eq!(
+            redact_sensitive_text(
+                "password=[private-value] token=[REDACTED_OTP] code=123456 bearer synthetic"
+            ),
+            "password=[REDACTED] token=[REDACTED_OTP] code=[REDACTED_OTP] bearer [REDACTED]"
         );
     }
 

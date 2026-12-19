@@ -9,6 +9,7 @@ import { assertCompanyAccess, getActorInfo } from "./authz.js";
 
 export function requestRoutes(db: Db, rustFoundationBridge?: RustFoundationBridge) {
   const router = Router();
+  if (rustFoundationBridge?.nativeChatHostEnabled) return router;
   const svc = requestService(db);
   const heartbeat = heartbeatService(db);
   const nativeRequestReads = rustFoundationBridge?.publicIngressEnabled === true;
@@ -46,12 +47,12 @@ export function requestRoutes(db: Db, rustFoundationBridge?: RustFoundationBridg
     "/requests/:id/resolve",
     validate(resolveAssistanceRequestSchema),
     async (req, res) => {
-      const existing = await svc.getById(req.params.id as string);
+      const existing = await svc.readIdentity(req.params.id as string);
       if (!existing) {
         res.status(404).json({ error: "Request not found" });
         return;
       }
-      assertCompanyAccess(req, existing.orgId as string);
+      assertCompanyAccess(req, existing.orgId);
       const actor = getActorInfo(req);
       if (actor.actorType !== "user") {
         res.status(403).json({ error: "Only a human operator can resolve an Assistance Request" });
@@ -59,7 +60,7 @@ export function requestRoutes(db: Db, rustFoundationBridge?: RustFoundationBridg
       }
 
       const result = await svc.resolveAssistance({
-        id: existing.id as string,
+        id: existing.id,
         resolution: req.body.resolution,
         response: req.body.response,
         resolvedByUserId: actor.actorId,
@@ -109,19 +110,19 @@ export function requestRoutes(db: Db, rustFoundationBridge?: RustFoundationBridg
     "/requests/:id/cancel",
     validate(cancelAssistanceRequestSchema),
     async (req, res) => {
-      const existing = await svc.getById(req.params.id as string);
+      const existing = await svc.readIdentity(req.params.id as string);
       if (!existing) {
         res.status(404).json({ error: "Request not found" });
         return;
       }
-      assertCompanyAccess(req, existing.orgId as string);
+      assertCompanyAccess(req, existing.orgId);
       const actor = getActorInfo(req);
       if (actor.actorType !== "user") {
         res.status(403).json({ error: "Only a human operator can cancel an Assistance Request" });
         return;
       }
       const result = await svc.cancelAssistance({
-        id: existing.id as string,
+        id: existing.id,
         reason: req.body.reason,
         cancelledByUserId: actor.actorId,
       });
