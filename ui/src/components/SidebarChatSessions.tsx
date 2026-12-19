@@ -249,6 +249,45 @@ export function SidebarChatSessions() {
   const pinnedConversations = conversations.filter((conversation) => conversation.isPinned);
   const recentConversations = conversations.filter((conversation) => !conversation.isPinned);
 
+  const renderConversation = (conversation: ChatConversation) => (
+    <ConversationRow
+      key={conversation.id}
+      conversation={conversation}
+      active={conversation.id === activeConversationId}
+      renaming={renamingConversationId === conversation.id}
+      renameDraft={renameDraft}
+      onRenameDraftChange={setRenameDraft}
+      onSelect={() => {
+        void prefetchChatConversation(queryClient, selectedOrganizationId, conversation.id);
+        navigate(`/messenger/chat/${conversation.id}`);
+        if (isMobile) setSidebarOpen(false);
+      }}
+      onPrefetch={() => {
+        if (conversation.id !== activeConversationId) {
+          void prefetchChatConversation(queryClient, selectedOrganizationId, conversation.id);
+        }
+      }}
+      onStartRename={() => {
+        setRenamingConversationId(conversation.id);
+        setRenameDraft(conversation.title);
+      }}
+      onCommitRename={submitRename}
+      onTogglePin={() => {
+        updateUserStateMutation.mutate({
+          chatId: conversation.id,
+          pinned: !conversation.isPinned,
+        });
+      }}
+      onArchive={() => {
+        updateConversationMutation.mutate({
+          chatId: conversation.id,
+          data: { status: "archived" },
+        });
+      }}
+      archiveAllowed={!isFeishuBackedConversation(conversation)}
+    />
+  );
+
   return (
     <Collapsible open={open} onOpenChange={setOpen}>
       <SidebarSectionHeader
@@ -283,87 +322,13 @@ export function SidebarChatSessions() {
                   Pinned
                 </div>
               ) : null}
-              {pinnedConversations.map((conversation) => (
-                <ConversationRow
-                  key={conversation.id}
-                  conversation={conversation}
-                  active={conversation.id === activeConversationId}
-                  renaming={renamingConversationId === conversation.id}
-                  renameDraft={renameDraft}
-                  onRenameDraftChange={setRenameDraft}
-                  onSelect={() => {
-                    void prefetchChatConversation(queryClient, selectedOrganizationId, conversation.id);
-                    navigate(`/messenger/chat/${conversation.id}`);
-                    if (isMobile) setSidebarOpen(false);
-                  }}
-                  onPrefetch={() => {
-                    if (conversation.id !== activeConversationId) {
-                      void prefetchChatConversation(queryClient, selectedOrganizationId, conversation.id);
-                    }
-                  }}
-                  onStartRename={() => {
-                    setRenamingConversationId(conversation.id);
-                    setRenameDraft(conversation.title);
-                  }}
-                  onCommitRename={submitRename}
-                  onTogglePin={() => {
-                    updateUserStateMutation.mutate({
-                      chatId: conversation.id,
-                      pinned: !conversation.isPinned,
-                    });
-                  }}
-                  onArchive={() => {
-                    updateConversationMutation.mutate({
-                      chatId: conversation.id,
-                      data: { status: "archived" },
-                    });
-                  }}
-                  archiveAllowed={!isFeishuBackedConversation(conversation)}
-                />
-              ))}
+              {pinnedConversations.map(renderConversation)}
               {recentConversations.length > 0 ? (
                 <div className="px-2 pb-1 pt-2 text-[10px] font-semibold uppercase tracking-[0.18em] text-muted-foreground/70">
                   Recent
                 </div>
               ) : null}
-              {recentConversations.map((conversation) => (
-                <ConversationRow
-                  key={conversation.id}
-                  conversation={conversation}
-                  active={conversation.id === activeConversationId}
-                  renaming={renamingConversationId === conversation.id}
-                  renameDraft={renameDraft}
-                  onRenameDraftChange={setRenameDraft}
-                  onSelect={() => {
-                    void prefetchChatConversation(queryClient, selectedOrganizationId, conversation.id);
-                    navigate(`/messenger/chat/${conversation.id}`);
-                    if (isMobile) setSidebarOpen(false);
-                  }}
-                  onPrefetch={() => {
-                    if (conversation.id !== activeConversationId) {
-                      void prefetchChatConversation(queryClient, selectedOrganizationId, conversation.id);
-                    }
-                  }}
-                  onStartRename={() => {
-                    setRenamingConversationId(conversation.id);
-                    setRenameDraft(conversation.title);
-                  }}
-                  onCommitRename={submitRename}
-                  onTogglePin={() => {
-                    updateUserStateMutation.mutate({
-                      chatId: conversation.id,
-                      pinned: !conversation.isPinned,
-                    });
-                  }}
-                  onArchive={() => {
-                    updateConversationMutation.mutate({
-                      chatId: conversation.id,
-                      data: { status: "archived" },
-                    });
-                  }}
-                  archiveAllowed={!isFeishuBackedConversation(conversation)}
-                />
-              ))}
+              {recentConversations.map(renderConversation)}
             </>
           )}
         </div>
