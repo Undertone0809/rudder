@@ -287,9 +287,9 @@ pub(crate) fn validate_selected_layers(
     }
     // Do not replace selected profile permissions with fixture defaults. Accept
     // the currently supported App Server policy schema and let Codex inherit
-    // the user's effective values. Unknown values fail closed. If Codex emits
-    // a permission request the executor returns ApprovalRequired; it never
-    // fabricates an approval response.
+    // the user's effective values. Unknown values fail closed. The executor
+    // can decline supported approvals for the active turn without expanding
+    // the selected permissions.
     if !known_approval_policy(&value["config"]["approval_policy"])
         || !known_sandbox_mode(&value["config"]["sandbox_mode"])
     {

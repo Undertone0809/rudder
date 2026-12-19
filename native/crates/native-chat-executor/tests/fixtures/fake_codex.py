@@ -45,6 +45,9 @@ def wait_for_thread_start_release():
 
 def terminal():
     answer = final_answer_item()
+    items = [] if answer is None else [answer]
+    if mode == "large-tool-output":
+        items.insert(0, large_tool_item())
     return {
         "method": "turn/completed",
         "params": {
@@ -53,9 +56,17 @@ def terminal():
                 "id": turn_id,
                 "status": "interrupted" if mode in ("interrupted", "live-stop-cutoff") else "completed",
                 "itemsView": "full",
-                "items": [] if answer is None else [answer],
+                "items": items,
             },
         },
+    }
+
+
+def large_tool_item():
+    return {
+        "id": "tool-1",
+        "type": "commandExecution",
+        "aggregatedOutput": "x" * (300 * 1024),
     }
 
 
@@ -247,6 +258,12 @@ for raw in sys.stdin:
     frame = json.loads(raw)
     record({"received": frame})
     if "method" not in frame:
+        if mode == "large-tool-output" and frame.get("id") in ("matched-approval-1", "matched-approval-2"):
+            assert frame["result"] == {"decision": "decline"}
+            if frame["id"] == "matched-approval-2":
+                emit(final_item())
+                emit(usage_update())
+                emit(terminal())
         continue
     method = frame["method"]
     request_id = frame.get("id")
@@ -510,6 +527,31 @@ for raw in sys.stdin:
                         time.sleep(0.005)
                     if final_item() is not None:
                         emit(final_item())
+            elif mode == "large-tool-output":
+                emit({
+                    "method": "item/completed",
+                    "params": {
+                        "threadId": thread_id,
+                        "turnId": turn_id,
+                        "item": large_tool_item(),
+                    },
+                })
+                approvals = [
+                    {
+                        "id": f"matched-approval-{index}",
+                        "method": "item/commandExecution/requestApproval",
+                        "params": {
+                            "threadId": thread_id,
+                            "turnId": turn_id,
+                            "itemId": f"tool-approval-{index}",
+                            "availableDecisions": ["accept", "decline", "cancel"],
+                        },
+                    }
+                    for index in (1, 2)
+                ]
+                sys.stdout.write("".join(json.dumps(approval) + "\n" for approval in approvals))
+                sys.stdout.flush()
+                continue
             elif final_item() is not None:
                 emit(final_item())
             emit(usage_update())

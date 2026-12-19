@@ -1668,9 +1668,9 @@ async fn public_send_stream_is_durable_and_exact_retry_never_dispatches_twice() 
 
 #[actix_web::test]
 #[ignore = "requires RUDDER_TEST_PROCESS_HOST, PostgreSQL binaries and a synthetic provider"]
-async fn public_first_send_creates_and_dispatches_one_exact_native_chat_turn() {
+async fn public_first_send_completes_one_native_chat_turn_with_large_tool_output() {
     let database = fixture::Database::start().await;
-    let host = fixture::FixtureHost::new("complete");
+    let host = fixture::FixtureHost::new("large-tool-output");
     let (actor, _existing_run, _existing_attempt) = fixture::admitted(&database, &host).await;
     let user_id = actor.actor().id.clone();
     let token = format!("native-public-first-send-session-{}", uuid::Uuid::new_v4());
@@ -1854,6 +1854,35 @@ async fn public_first_send_creates_and_dispatches_one_exact_native_chat_turn() {
         .filter(|event| event["received"]["method"] == "thread/start")
         .count();
     assert_eq!(thread_starts, 1);
+    let decisions: Vec<_> = host
+        .events()
+        .into_iter()
+        .filter(|event| {
+            matches!(
+                event["received"]["id"].as_str(),
+                Some("matched-approval-1" | "matched-approval-2")
+            )
+        })
+        .map(|event| {
+            (
+                event["received"]["id"].clone(),
+                event["received"]["result"].clone(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        decisions,
+        vec![
+            (
+                serde_json::json!("matched-approval-1"),
+                serde_json::json!({"decision": "decline"})
+            ),
+            (
+                serde_json::json!("matched-approval-2"),
+                serde_json::json!({"decision": "decline"})
+            ),
+        ]
+    );
     let turn_start = host
         .events()
         .into_iter()
