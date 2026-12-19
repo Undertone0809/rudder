@@ -1587,36 +1587,12 @@ export function userVisiblePartialBodyFromError(error: unknown) {
     : error.userMessage ?? CHAT_ASSISTANT_RECOVERABLE_FAILURE_MESSAGE;
 }
 
-export async function maybeEmitAssistantState(
-  callback: StreamChatAssistantReplyInput["onAssistantState"],
-  state: "streaming" | "tool_busy" | "finalizing" | "stopped",
-) {
-  if (!callback) return;
-  await callback(state);
-}
-
 export async function maybeEmitAssistantDelta(
   callback: StreamChatAssistantReplyInput["onAssistantDelta"],
   delta: string,
 ) {
   if (!callback || !delta) return;
   await callback(delta);
-}
-
-export async function maybeEmitTranscriptEntry(
-  callback: StreamChatAssistantReplyInput["onTranscriptEntry"],
-  entry: TranscriptEntry,
-) {
-  if (!callback) return;
-  await callback(entry);
-}
-
-export async function maybeEmitObservedTranscriptEntry(
-  callback: StreamChatAssistantReplyInput["onObservedTranscriptEntry"],
-  entry: TranscriptEntry,
-) {
-  if (!callback) return;
-  await callback(entry);
 }
 
 export function shouldSuppressChatTranscriptEntry(entry: TranscriptEntry, resultSentinel: string) {
