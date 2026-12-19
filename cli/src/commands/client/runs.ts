@@ -1,17 +1,18 @@
 import type { HeartbeatRun, HeartbeatRunEvent, RunInspectionHeader, RunSummary, RunSummaryPage } from "@rudderhq/shared";
 import { Command } from "commander";
-import { getAgentCliCapabilityById } from "../../agent-v1-registry.js";
 import {
   addClientAction,
+  addClientResult,
   addCommonClientOptions,
   formatCliAgentId,
   formatCliRunId,
   handleCommandError,
+  parseLimit,
   printOutput,
   resolveCommandContext,
   type BaseClientOptions,
 } from "./common.js";
-import { formatExamplesAndCautions } from "./help.js";
+import { describeCapability, formatExamplesAndCautions } from "./help.js";
 
 interface RunsCreateOptions extends BaseClientOptions {
   task: string;
@@ -211,27 +212,22 @@ interface RunErrorsResponse {
 export function registerRunsCommands(program: Command): void {
   const runs = program.command("runs").description("Run debugging operations");
 
-  addClientAction(
-    runs
-      .command("create")
-      .description(getAgentCliCapabilityById("runs.create").description)
+  addClientResult(
+    describeCapability(runs.command("create"))
       .requiredOption("--task <text>", "Delegation task text")
       .option("--target-agent-id <id>", "Same-organization target Agent; defaults to the current Agent")
       .requiredOption("--idempotency-key <key>", "Stable key for safe replay"),
     async (ctx, opts: RunsCreateOptions) => {
-      const row = await ctx.api.post("/api/agent-runs/delegation", {
+      return ctx.api.post("/api/agent-runs/delegation", {
         task: opts.task,
         ...(opts.targetAgentId ? { targetAgentId: opts.targetAgentId } : {}),
         idempotencyKey: opts.idempotencyKey,
       });
-      printOutput(row, { json: ctx.json });
     },
   );
 
   addCommonClientOptions(
-    runs
-      .command("list")
-      .description(getAgentCliCapabilityById("runs.list").description)
+    describeCapability(runs.command("list"))
       .option("-O, --org-id <id>", "Organization ID")
       .option("--updated-after <iso>", "Only runs updated after this timestamp")
       .option("--run-id-prefix <prefix>", "Filter by run ID prefix")
@@ -280,9 +276,7 @@ export function registerRunsCommands(program: Command): void {
   );
 
   addCommonClientOptions(
-    runs
-      .command("by-skill")
-      .description(getAgentCliCapabilityById("runs.by-skill").description)
+    describeCapability(runs.command("by-skill"))
       .argument("<skill>", "Skill key or display name")
       .option("-O, --org-id <id>", "Organization ID")
       .option("--evidence <used|loaded>", "Evidence type to match; defaults to used", "used")
@@ -315,25 +309,20 @@ export function registerRunsCommands(program: Command): void {
     { includeCompany: false },
   );
 
-  addClientAction(
-    runs
-      .command("get")
-      .description(getAgentCliCapabilityById("runs.get").description)
+  addClientResult(
+    describeCapability(runs.command("get"))
       .argument("<runId>", "Run ID or short run ID")
       .option("--full", "Include raw run result, context, excerpts, and session fields"),
     async (ctx, runId: string, opts: RunGetOptions) => {
       const projection = opts.full ? "full" : "summary";
-      const row = await ctx.api.get<RunExportRow | RunSummary>(
+      return ctx.api.get<RunExportRow | RunSummary>(
         `/api/run-intelligence/runs/${encodeURIComponent(runId)}?projection=${projection}`,
       );
-      printOutput(row, { json: ctx.json });
     },
   );
 
   addClientAction(
-    runs
-      .command("events")
-      .description(getAgentCliCapabilityById("runs.events").description)
+    describeCapability(runs.command("events"))
       .argument("<runId>", "Run ID or short run ID")
       .option("--cursor <cursor>", "Opaque total-order cursor returned in page.nextCursor")
       .option("--after-seq <n>", "Legacy sequence-only cursor; prefer --cursor", "0")
@@ -356,9 +345,7 @@ export function registerRunsCommands(program: Command): void {
   );
 
   addClientAction(
-    runs
-      .command("log")
-      .description(getAgentCliCapabilityById("runs.log").description)
+    describeCapability(runs.command("log"))
       .argument("<runId>", "Run ID or short run ID")
       .option("--max-chars <n>", "Maximum log characters for human output", "12000")
       .option("--offset <n>", "Start reading at this byte offset", "0")
@@ -380,9 +367,7 @@ export function registerRunsCommands(program: Command): void {
   );
 
   addClientAction(
-    runs
-      .command("transcript")
-      .description(getAgentCliCapabilityById("runs.transcript").description)
+    describeCapability(runs.command("transcript"))
       .argument("<runId>", "Run ID or short run ID")
       .option("--errors-only", "Show only error transcript rows")
       .option("--around-error <id>", "Show context around a run error id such as step-12")
@@ -428,9 +413,7 @@ export function registerRunsCommands(program: Command): void {
   );
 
   addClientAction(
-    runs
-      .command("errors")
-      .description(getAgentCliCapabilityById("runs.errors").description)
+    describeCapability(runs.command("errors"))
       .argument("<runId>", "Run ID or short run ID")
       .option("--max-chars <n>", "Maximum output characters per error", "1200")
       .option("--cursor <cursor>", "Cursor returned in page.nextCursor")
@@ -461,26 +444,16 @@ export function registerRunsCommands(program: Command): void {
     },
   );
 
-  addClientAction(
-    runs
-      .command("cancel")
-      .description(getAgentCliCapabilityById("runs.cancel").description)
+  addClientResult(
+    describeCapability(runs.command("cancel"))
       .argument("<runId>", "Run ID or short run ID"),
-    async (ctx, runId: string) => {
-      const row = await ctx.api.post<HeartbeatRun>(`/api/heartbeat-runs/${encodeURIComponent(runId)}/cancel`, {});
-      printOutput(row, { json: ctx.json });
-    },
+    (ctx, runId: string) => ctx.api.post<HeartbeatRun>(`/api/heartbeat-runs/${encodeURIComponent(runId)}/cancel`, {}),
   );
 
-  addClientAction(
-    runs
-      .command("retry")
-      .description(getAgentCliCapabilityById("runs.retry").description)
+  addClientResult(
+    describeCapability(runs.command("retry"))
       .argument("<runId>", "Run ID or short run ID"),
-    async (ctx, runId: string) => {
-      const row = await ctx.api.post<HeartbeatRun>(`/api/heartbeat-runs/${encodeURIComponent(runId)}/retry`, {});
-      printOutput(row, { json: ctx.json });
-    },
+    (ctx, runId: string) => ctx.api.post<HeartbeatRun>(`/api/heartbeat-runs/${encodeURIComponent(runId)}/retry`, {}),
   );
 }
 
@@ -752,12 +725,6 @@ function formatRunError(row: RunErrorRow) {
     output: row.output.text,
     context: row.transcriptContext?.command ?? "-",
   };
-}
-
-function parseLimit(value: string | undefined, fallback: number) {
-  const parsed = Number(value ?? fallback);
-  if (!Number.isFinite(parsed) || parsed <= 0) return fallback;
-  return Math.floor(parsed);
 }
 
 function parseNonNegativeInteger(value: string | undefined, fallback: number) {

@@ -5,12 +5,11 @@ import {
   createGoalResultProposalSchema,
 } from "@rudderhq/shared";
 import { Command } from "commander";
-import { getAgentCliCapabilityById } from "../../agent-v1-registry.js";
 import {
-  addClientAction,
-  printOutput,
+  addClientResult,
   type BaseClientOptions,
 } from "./common.js";
+import { describeCapability } from "./help.js";
 
 interface GoalProgressOptions extends BaseClientOptions {
   summary: string;
@@ -57,10 +56,8 @@ interface GoalChangeOptions extends BaseClientOptions {
 export function registerGoalCommands(program: Command): void {
   const goal = program.command("goal").description("Goal Owner runtime operations");
 
-  addClientAction(
-    goal
-      .command("list")
-      .description(getAgentCliCapabilityById("goal.list").description)
+  addClientResult(
+    describeCapability(goal.command("list"))
       .option("--lifecycle <state>", "draft, active, closed, or all", "active")
       .option("--focus <true|false>", "Filter by organization Focus state")
       .option("--facet <facet>", "Filter by current workspace attention facet")
@@ -73,28 +70,22 @@ export function registerGoalCommands(program: Command): void {
       });
       if (opts.focus !== undefined) params.set("focus", opts.focus);
       if (opts.facet) params.set("facet", opts.facet);
-      const response = await ctx.api.get(`/api/orgs/${ctx.orgId}/goals/assigned?${params}`);
-      printOutput(response, { json: ctx.json });
+      return ctx.api.get(`/api/orgs/${ctx.orgId}/goals/assigned?${params}`);
     },
     { includeCompany: true, requireCompany: true },
   );
 
-  addClientAction(
-    goal
-      .command("context")
-      .description(getAgentCliCapabilityById("goal.context").description)
+  addClientResult(
+    describeCapability(goal.command("context"))
       .argument("<goalId>", "Goal ID returned by goal list"),
     async (ctx, goalId: string) => {
       if (!ctx.agentId) throw new Error("Agent ID is required. Set RUDDER_AGENT_ID.");
-      const response = await ctx.api.get(`/api/goals/${goalId}/agent-context`);
-      printOutput(response, { json: ctx.json });
+      return ctx.api.get(`/api/goals/${goalId}/agent-context`);
     },
   );
 
-  addClientAction(
-    goal
-      .command("progress")
-      .description(getAgentCliCapabilityById("goal.progress").description)
+  addClientResult(
+    describeCapability(goal.command("progress"))
       .argument("<goalId>", "Goal ID from the current Goal Runtime Context")
       .requiredOption("--summary <text>", "Plain-language progress summary")
       .option("--activity-kind <kind>", "progress, evidence, or bottleneck", "progress")
@@ -107,15 +98,12 @@ export function registerGoalCommands(program: Command): void {
         evidenceRefs: parseJsonArray(opts.evidenceRefs, "evidence refs"),
         idempotencyKey: opts.idempotencyKey,
       });
-      const activity = await ctx.api.post(`/api/goals/${goalId}/activities`, payload);
-      printOutput(activity, { json: ctx.json });
+      return ctx.api.post(`/api/goals/${goalId}/activities`, payload);
     },
   );
 
-  addClientAction(
-    goal
-      .command("checkpoint")
-      .description(getAgentCliCapabilityById("goal.checkpoint").description)
+  addClientResult(
+    describeCapability(goal.command("checkpoint"))
       .argument("<goalId>", "Goal ID from the current Goal Runtime Context")
       .requiredOption("--summary <text>", "Checkpoint summary")
       .requiredOption("--evidence-refs <json>", "JSON array of URI-like evidence references")
@@ -132,16 +120,13 @@ export function registerGoalCommands(program: Command): void {
         continuation: parseJsonObject(opts.continuation, "continuation"),
         idempotencyKey: opts.idempotencyKey,
       });
-      const checkpoint = await ctx.api.post(`/api/goals/${goalId}/checkpoint`, payload);
-      printOutput(checkpoint, { json: ctx.json });
+      return ctx.api.post(`/api/goals/${goalId}/checkpoint`, payload);
     },
   );
 
   const change = goal.command("change").description("Goal contract change operations");
-  addClientAction(
-    change
-      .command("propose")
-      .description(getAgentCliCapabilityById("goal.change.propose").description)
+  addClientResult(
+    describeCapability(change.command("propose"), "goal.change")
       .argument("<goalId>", "Goal ID from the current Goal Runtime Context")
       .requiredOption("--contract-revision <n>", "Current Goal contract revision")
       .requiredOption("--after-contract <json>", "JSON object containing only proposed contract field changes")
@@ -156,16 +141,13 @@ export function registerGoalCommands(program: Command): void {
         evidenceRefs: parseJsonArray(opts.evidenceRefs ?? "[]", "evidence refs"),
         idempotencyKey: opts.idempotencyKey,
       });
-      const proposal = await ctx.api.post(`/api/goals/${goalId}/change-proposals`, payload);
-      printOutput(proposal, { json: ctx.json });
+      return ctx.api.post(`/api/goals/${goalId}/change-proposals`, payload);
     },
   );
 
   const result = goal.command("result").description("Goal result operations");
-  addClientAction(
-    result
-      .command("propose")
-      .description(getAgentCliCapabilityById("goal.result.propose").description)
+  addClientResult(
+    describeCapability(result.command("propose"), "goal.result")
       .argument("<goalId>", "Goal ID from the current Goal Runtime Context")
       .requiredOption("--contract-revision <n>", "Current Goal contract revision")
       .requiredOption("--criteria <json>", "JSON array of criterion id/status objects")
@@ -188,8 +170,7 @@ export function registerGoalCommands(program: Command): void {
         riskSummary: opts.riskSummary,
         idempotencyKey: opts.idempotencyKey,
       });
-      const proposal = await ctx.api.post(`/api/goals/${goalId}/result-proposals`, payload);
-      printOutput(proposal, { json: ctx.json });
+      return ctx.api.post(`/api/goals/${goalId}/result-proposals`, payload);
     },
   );
 }

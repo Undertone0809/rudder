@@ -7,9 +7,13 @@ import { writeContext } from "../client/context.js";
 import { ApiRequestError } from "../client/http.js";
 import {
   addClientAction,
+  addClientResult,
   formatCliAgentId,
   formatInlineRecord,
   handleCommandError,
+  parseCsv,
+  parseOptionalCsv,
+  printClientRows,
   printOutput,
   resolveCommandContext,
   toCliShortIdOutput,
@@ -73,6 +77,44 @@ describe("resolveCommandContext", () => {
     expect(stderr).toHaveBeenCalledWith(expect.stringContaining(requireCompany ? "Organization ID is required" : "Rejected action"));
     expect(exit).toHaveBeenCalledTimes(1);
     expect(exit).toHaveBeenCalledWith(1);
+  });
+
+  it("awaits a client result before printing a single JSON response", async () => {
+    const command = new Command().argument("<ref>");
+    const stdout = vi.spyOn(process.stdout, "write").mockImplementation(() => true);
+    addClientResult(command, async (ctx, ref: string) => {
+      await new Promise((resolve) => setImmediate(resolve));
+      return { orgId: ctx.orgId, ref, values: [null, false, 0] };
+    }, { includeCompany: true, requireCompany: true });
+    await command.parseAsync([
+      "demo", "--org-id", "org-1", "--json",
+      "--api-base", "http://localhost:3100", "--api-key", "fixture", "--context", createTempPath("context.json"),
+    ], { from: "user" });
+    expect(stdout).toHaveBeenCalledTimes(1);
+    expect(JSON.parse(String(stdout.mock.calls[0][0]))).toEqual({ orgId: "org-1", ref: "demo", values: [null, false, 0] });
+  });
+
+  it("only selects display columns for populated human-readable lists", () => {
+    const stdout = vi.spyOn(process.stdout, "write").mockImplementation(() => true);
+    const log = vi.spyOn(console, "log").mockImplementation(() => {});
+    const rows = [{ name: "A", extra: true }];
+    const columns = vi.fn((row: typeof rows[number]) => ({ name: row.name }));
+    printClientRows(rows, true, columns);
+    expect(JSON.parse(String(stdout.mock.calls[0][0]))).toEqual(rows);
+    printClientRows([], false, columns);
+    expect(log).toHaveBeenCalledWith(expect.stringContaining("(empty)"));
+    expect(columns).not.toHaveBeenCalled();
+    printClientRows(rows, false, columns);
+    expect(columns).toHaveBeenCalledTimes(1);
+    expect(log).toHaveBeenLastCalledWith("name=A");
+  });
+
+  it("preserves empty lists separately from omitted CSV options", () => {
+    for (const input of [undefined, "", " , "]) {
+      expect(parseCsv(input)).toEqual([]);
+      expect(parseOptionalCsv(input)).toBeUndefined();
+    }
+    expect(parseOptionalCsv("one, two, ,one")).toEqual(["one", "two", "one"]);
   });
 
   it("uses profile defaults when options/env are not provided", () => {

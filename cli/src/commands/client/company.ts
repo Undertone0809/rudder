@@ -83,41 +83,24 @@ const DEFAULT_IMPORT_INCLUDE: OrganizationPortabilityInclude = {
   skills: true,
 };
 
-const IMPORT_INCLUDE_OPTIONS: Array<{
-  value: keyof OrganizationPortabilityInclude;
-  label: string;
-  hint: string;
-}> = [
-  { value: "organization", label: "Organization", hint: "name, branding, and organization settings" },
-  { value: "projects", label: "Projects", hint: "projects and workspace metadata" },
-  { value: "issues", label: "Tasks", hint: "tasks and recurring automations" },
-  { value: "agents", label: "Agents", hint: "agent records and configuration" },
-  { value: "skills", label: "Skills", hint: "organization skill packages and references" },
-];
-
+const IMPORT_GROUPS = [
+  { value: "projects", label: "Projects" },
+  { value: "issues", label: "Tasks" },
+  { value: "agents", label: "Agents" },
+  { value: "skills", label: "Skills" },
+] as const;
+const IMPORT_INCLUDE_OPTIONS = [{ value: "organization", label: "Organization" }, ...IMPORT_GROUPS] as const;
 const IMPORT_PREVIEW_SAMPLE_LIMIT = 6;
 
-type ImportSelectableGroup = "projects" | "issues" | "agents" | "skills";
+type ImportSelectableGroup = typeof IMPORT_GROUPS[number]["value"];
+type ImportItem = { key: string; label: string; hint?: string; files: string[] };
 
-type ImportSelectionCatalog = {
-  organization: {
-    includedByDefault: boolean;
-    files: string[];
-  };
-  projects: Array<{ key: string; label: string; hint?: string; files: string[] }>;
-  issues: Array<{ key: string; label: string; hint?: string; files: string[] }>;
-  agents: Array<{ key: string; label: string; hint?: string; files: string[] }>;
-  skills: Array<{ key: string; label: string; hint?: string; files: string[] }>;
+type ImportSelectionCatalog = Record<ImportSelectableGroup, ImportItem[]> & {
+  organization: { includedByDefault: boolean; files: string[] };
   extensionPath: string | null;
 };
 
-type ImportSelectionState = {
-  organization: boolean;
-  projects: Set<string>;
-  issues: Set<string>;
-  agents: Set<string>;
-  skills: Set<string>;
-};
+type ImportSelectionState = Record<ImportSelectableGroup, Set<string>> & { organization: boolean };
 
 function readPortableFileEntry(filePath: string, contents: Buffer): OrganizationPortabilityFileEntry {
   const contentType = binaryContentTypeByExtension[path.extname(filePath).toLowerCase()];
@@ -308,31 +291,6 @@ export function buildDefaultImportSelectionState(catalog: ImportSelectionCatalog
   };
 }
 
-function countSelected(state: ImportSelectionState, group: ImportSelectableGroup): number {
-  return state[group].size;
-}
-
-function countTotal(catalog: ImportSelectionCatalog, group: ImportSelectableGroup): number {
-  return catalog[group].length;
-}
-
-function summarizeGroupSelection(catalog: ImportSelectionCatalog, state: ImportSelectionState, group: ImportSelectableGroup): string {
-  return `${countSelected(state, group)}/${countTotal(catalog, group)} selected`;
-}
-
-function getGroupLabel(group: ImportSelectableGroup): string {
-  switch (group) {
-    case "projects":
-      return "Projects";
-    case "issues":
-      return "Tasks";
-    case "agents":
-      return "Agents";
-    case "skills":
-      return "Skills";
-  }
-}
-
 export function buildSelectedFilesFromImportSelection(
   catalog: ImportSelectionCatalog,
   state: ImportSelectionState,
@@ -345,7 +303,7 @@ export function buildSelectedFilesFromImportSelection(
     }
   }
 
-  for (const group of ["projects", "issues", "agents", "skills"] as const) {
+  for (const { value: group } of IMPORT_GROUPS) {
     const selectedKeys = state[group];
     for (const item of catalog[group]) {
       if (!selectedKeys.has(item.key)) continue;
@@ -408,26 +366,11 @@ async function promptForImportSelection(preview: OrganizationPortabilityPreviewR
             ? "toggle organization metadata"
             : "no organization metadata in package",
         },
-        {
-          value: "projects",
-          label: "Select Projects",
-          hint: summarizeGroupSelection(catalog, state, "projects"),
-        },
-        {
-          value: "issues",
-          label: "Select Tasks",
-          hint: summarizeGroupSelection(catalog, state, "issues"),
-        },
-        {
-          value: "agents",
-          label: "Select Agents",
-          hint: summarizeGroupSelection(catalog, state, "agents"),
-        },
-        {
-          value: "skills",
-          label: "Select Skills",
-          hint: summarizeGroupSelection(catalog, state, "skills"),
-        },
+        ...IMPORT_GROUPS.map(({ value, label }) => ({
+          value,
+          label: `Select ${label}`,
+          hint: `${state[value].size}/${catalog[value].length} selected`,
+        })),
         {
           value: "confirm",
           label: "Confirm",
@@ -462,13 +405,14 @@ async function promptForImportSelection(preview: OrganizationPortabilityPreviewR
 
     const group = choice;
     const groupItems = catalog[group];
+    const { label } = IMPORT_GROUPS.find(({ value }) => value === group)!;
     if (groupItems.length === 0) {
-      p.note(`This package does not include any ${getGroupLabel(group).toLowerCase()}.`, `No ${getGroupLabel(group)}`);
+      p.note(`This package does not include any ${label.toLowerCase()}.`, `No ${label}`);
       continue;
     }
 
     const selection = await p.multiselect<string>({
-      message: `${getGroupLabel(group)} to import. Space toggles, enter returns to the main menu.`,
+      message: `${label} to import. Space toggles, enter returns to the main menu.`,
       options: groupItems.map((item) => ({
         value: item.key,
         label: item.label,
@@ -516,43 +460,15 @@ function pluralize(count: number, singular: string, plural = `${singular}s`): st
   return count === 1 ? singular : plural;
 }
 
-function summarizePlanCounts(
-  plans: Array<{ action: "create" | "update" | "skip" }>,
-  noun: string,
-): string {
-  if (plans.length === 0) return `0 ${pluralize(0, noun)} selected`;
-  const createCount = plans.filter((plan) => plan.action === "create").length;
-  const updateCount = plans.filter((plan) => plan.action === "update").length;
-  const skipCount = plans.filter((plan) => plan.action === "skip").length;
+function summarizeActions(rows: Array<{ action: string }>, noun: string, stage: "plan" | "result"): string {
+  if (rows.length === 0) return `0 ${pluralize(0, noun)} ${stage === "plan" ? "selected" : "changed"}`;
+  const actions = stage === "plan" ? ["create", "update", "skip"] : ["created", "updated", "skipped"];
   const parts: string[] = [];
-  if (createCount > 0) parts.push(`${createCount} create`);
-  if (updateCount > 0) parts.push(`${updateCount} update`);
-  if (skipCount > 0) parts.push(`${skipCount} skip`);
-  return `${plans.length} ${pluralize(plans.length, noun)} total (${parts.join(", ")})`;
-}
-
-function summarizeImportAgentResults(agents: OrganizationPortabilityImportResult["agents"]): string {
-  if (agents.length === 0) return "0 agents changed";
-  const created = agents.filter((agent) => agent.action === "created").length;
-  const updated = agents.filter((agent) => agent.action === "updated").length;
-  const skipped = agents.filter((agent) => agent.action === "skipped").length;
-  const parts: string[] = [];
-  if (created > 0) parts.push(`${created} created`);
-  if (updated > 0) parts.push(`${updated} updated`);
-  if (skipped > 0) parts.push(`${skipped} skipped`);
-  return `${agents.length} ${pluralize(agents.length, "agent")} total (${parts.join(", ")})`;
-}
-
-function summarizeImportProjectResults(projects: OrganizationPortabilityImportResult["projects"]): string {
-  if (projects.length === 0) return "0 projects changed";
-  const created = projects.filter((project) => project.action === "created").length;
-  const updated = projects.filter((project) => project.action === "updated").length;
-  const skipped = projects.filter((project) => project.action === "skipped").length;
-  const parts: string[] = [];
-  if (created > 0) parts.push(`${created} created`);
-  if (updated > 0) parts.push(`${updated} updated`);
-  if (skipped > 0) parts.push(`${skipped} skipped`);
-  return `${projects.length} ${pluralize(projects.length, "project")} total (${parts.join(", ")})`;
+  for (const action of actions) {
+    const count = rows.filter((row) => row.action === action).length;
+    if (count > 0) parts.push(`${count} ${action}`);
+  }
+  return `${rows.length} ${pluralize(rows.length, noun)} total (${parts.join(", ")})`;
 }
 
 function actionChip(action: string): string {
@@ -573,10 +489,11 @@ function actionChip(action: string): string {
   }
 }
 
-function appendPreviewExamples(
+function appendPreviewExamples<T extends { action: string; slug: string; reason?: string | null }>(
   lines: string[],
   title: string,
-  entries: Array<{ action: string; label: string; reason?: string | null }>,
+  entries: T[],
+  name: (entry: T) => string,
 ): void {
   if (entries.length === 0) return;
   lines.push("");
@@ -584,7 +501,7 @@ function appendPreviewExamples(
   const shown = entries.slice(0, IMPORT_PREVIEW_SAMPLE_LIMIT);
   for (const entry of shown) {
     const reason = entry.reason?.trim() ? pc.dim(` (${entry.reason.trim()})`) : "";
-    lines.push(`- ${actionChip(entry.action)} ${entry.label}${reason}`);
+    lines.push(`- ${actionChip(entry.action)} ${entry.slug} -> ${name(entry)}${reason}`);
   }
   if (entries.length > shown.length) {
     lines.push(pc.dim(`- +${entries.length - shown.length} more`));
@@ -634,40 +551,16 @@ export function renderCompanyImportPreview(
       preview.plan.organizationAction === "none" ? "unchanged" : preview.plan.organizationAction,
     )}`,
   );
-  lines.push(`- agents: ${summarizePlanCounts(preview.plan.agentPlans, "agent")}`);
-  lines.push(`- projects: ${summarizePlanCounts(preview.plan.projectPlans, "project")}`);
-  lines.push(`- tasks: ${summarizePlanCounts(preview.plan.issuePlans, "task")}`);
+  lines.push(`- agents: ${summarizeActions(preview.plan.agentPlans, "agent", "plan")}`);
+  lines.push(`- projects: ${summarizeActions(preview.plan.projectPlans, "project", "plan")}`);
+  lines.push(`- tasks: ${summarizeActions(preview.plan.issuePlans, "task", "plan")}`);
   if (preview.include.skills) {
     lines.push(`- skills: ${preview.manifest.skills.length} ${pluralize(preview.manifest.skills.length, "skill")} packaged`);
   }
 
-  appendPreviewExamples(
-    lines,
-    "Agent examples",
-    preview.plan.agentPlans.map((plan) => ({
-      action: plan.action,
-      label: `${plan.slug} -> ${plan.plannedName}`,
-      reason: plan.reason,
-    })),
-  );
-  appendPreviewExamples(
-    lines,
-    "Project examples",
-    preview.plan.projectPlans.map((plan) => ({
-      action: plan.action,
-      label: `${plan.slug} -> ${plan.plannedName}`,
-      reason: plan.reason,
-    })),
-  );
-  appendPreviewExamples(
-    lines,
-    "Task examples",
-    preview.plan.issuePlans.map((plan) => ({
-      action: plan.action,
-      label: `${plan.slug} -> ${plan.plannedTitle}`,
-      reason: plan.reason,
-    })),
-  );
+  appendPreviewExamples(lines, "Agent examples", preview.plan.agentPlans, (plan) => plan.plannedName);
+  appendPreviewExamples(lines, "Project examples", preview.plan.projectPlans, (plan) => plan.plannedName);
+  appendPreviewExamples(lines, "Task examples", preview.plan.issuePlans, (plan) => plan.plannedTitle);
 
   appendMessageBlock(lines, pc.cyan("Info"), meta.infoMessages ?? []);
   appendMessageBlock(lines, pc.yellow("Warnings"), preview.warnings);
@@ -683,32 +576,16 @@ export function renderCompanyImportResult(
   const lines: string[] = [
     `${pc.bold("Target")}  ${meta.targetLabel}`,
     `${pc.bold("Organization")} ${result.organization.name} (${actionChip(result.organization.action)})`,
-    `${pc.bold("Agents")}  ${summarizeImportAgentResults(result.agents)}`,
-    `${pc.bold("Projects")} ${summarizeImportProjectResults(result.projects)}`,
+    `${pc.bold("Agents")}  ${summarizeActions(result.agents, "agent", "result")}`,
+    `${pc.bold("Projects")} ${summarizeActions(result.projects, "project", "result")}`,
   ];
 
   if (meta.organizationUrl) {
     lines.splice(1, 0, `${pc.bold("URL")}     ${meta.organizationUrl}`);
   }
 
-  appendPreviewExamples(
-    lines,
-    "Agent results",
-    result.agents.map((agent) => ({
-      action: agent.action,
-      label: `${agent.slug} -> ${agent.name}`,
-      reason: agent.reason,
-    })),
-  );
-  appendPreviewExamples(
-    lines,
-    "Project results",
-    result.projects.map((project) => ({
-      action: project.action,
-      label: `${project.slug} -> ${project.name}`,
-      reason: project.reason,
-    })),
-  );
+  appendPreviewExamples(lines, "Agent results", result.agents, (agent) => agent.name);
+  appendPreviewExamples(lines, "Project results", result.projects, (project) => project.name);
 
   if (result.envInputs.length > 0) {
     lines.push("");

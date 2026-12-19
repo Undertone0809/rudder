@@ -22,18 +22,21 @@ import {
   buildAgentV1McpToolsManifest,
   formatAgentCliCapabilitiesHumanReadable,
   getAgentCliCapabilities,
-  getAgentCliCapabilityById,
 } from "../../agent-v1-registry.js";
 import {
   addClientAction,
+  addClientResult,
   addCommonClientOptions,
   formatCliAgentId,
   formatInlineRecord,
   handleCommandError,
+  parseCsv,
+  parseJsonObject,
+  printClientRows,
   printOutput,
   type BaseClientOptions,
 } from "./common.js";
-import { formatExamplesAndCautions } from "./help.js";
+import { describeCapability, formatExamplesAndCautions } from "./help.js";
 
 interface AgentInboxItem {
   id: string;
@@ -243,56 +246,33 @@ export function registerAgentCommands(program: Command): void {
   const agent = program.command("agent").description("Agent operations");
   const config = agent.command("config").description("Agent configuration discovery and redacted snapshots");
 
-  addClientAction(
-    agent
-      .command("me")
-      .description(getAgentCliCapabilityById("agent.me").description),
-    async (ctx) => {
-      const row = await ctx.api.get<AgentDetail>("/api/agents/me");
-      printOutput(row, { json: ctx.json });
-    },
+  addClientResult(
+    describeCapability(agent.command("me")),
+    (ctx) => ctx.api.get<AgentDetail>("/api/agents/me"),
   );
 
   addClientAction(
-    agent
-      .command("inbox")
-      .description(getAgentCliCapabilityById("agent.inbox").description),
+    describeCapability(agent.command("inbox")),
     async (ctx) => {
       const rows = (await ctx.api.get<AgentInboxItem[]>("/api/agents/me/inbox-lite")) ?? [];
 
-      if (ctx.json) {
-        printOutput(rows, { json: true });
-        return;
-      }
-
-      if (rows.length === 0) {
-        printOutput([], { json: false });
-        return;
-      }
-
-      for (const row of rows) {
-        console.log(
-          formatInlineRecord({
-            identifier: row.identifier,
-            id: row.id,
-            relationship: row.relationship ?? "assignee",
-            status: row.status,
-            priority: row.priority,
-            title: row.title,
-            projectId: row.projectId,
-            goalId: row.goalId,
-            parentId: row.parentId,
-            updatedAt: row.updatedAt,
-          }),
-        );
-      }
+      printClientRows(rows, ctx.json, (row) => ({
+        identifier: row.identifier,
+        id: row.id,
+        relationship: row.relationship ?? "assignee",
+        status: row.status,
+        priority: row.priority,
+        title: row.title,
+        projectId: row.projectId,
+        goalId: row.goalId,
+        parentId: row.parentId,
+        updatedAt: row.updatedAt,
+      }));
     },
   );
 
   addCommonClientOptions(
-    agent
-      .command("capabilities")
-      .description(getAgentCliCapabilityById("agent.capabilities").description)
+    describeCapability(agent.command("capabilities"))
       .option("--contract <name>", "Capability subset to show (agent-v1 or all)", "agent-v1")
       .action(async (opts: AgentCapabilitiesOptions) => {
         try {
@@ -316,44 +296,26 @@ export function registerAgentCommands(program: Command): void {
   );
 
   addClientAction(
-    agent
-      .command("list")
-      .description(getAgentCliCapabilityById("agent.list").description)
+    describeCapability(agent.command("list"))
       .option("-O, --org-id <id>", "Organization ID"),
     async (ctx) => {
       const rows = (await ctx.api.get<Agent[]>(`/api/orgs/${ctx.orgId}/agents`)) ?? [];
 
-      if (ctx.json) {
-        printOutput(rows, { json: true });
-        return;
-      }
-
-      if (rows.length === 0) {
-        printOutput([], { json: false });
-        return;
-      }
-
-      for (const row of rows) {
-        console.log(
-          formatInlineRecord({
-            shortRef: row.shortRef,
-            id: row.id,
-            name: row.name,
-            role: row.role,
-            status: row.status,
-            budgetMonthlyCents: row.budgetMonthlyCents,
-            spentMonthlyCents: row.spentMonthlyCents,
-          }),
-        );
-      }
+      printClientRows(rows, ctx.json, (row) => ({
+        shortRef: row.shortRef,
+        id: row.id,
+        name: row.name,
+        role: row.role,
+        status: row.status,
+        budgetMonthlyCents: row.budgetMonthlyCents,
+        spentMonthlyCents: row.spentMonthlyCents,
+      }));
     },
     { requireCompany: true },
   );
 
   addClientAction(
-    config
-      .command("index")
-      .description(getAgentCliCapabilityById("agent.config.index").description),
+    describeCapability(config.command("index"), "agent.config"),
     async (ctx) => {
       const doc = await ctx.api.get<string>("/llms/agent-configuration.txt");
       printOutput(doc ?? "", { json: ctx.json });
@@ -361,9 +323,7 @@ export function registerAgentCommands(program: Command): void {
   );
 
   addClientAction(
-    config
-      .command("doc")
-      .description(getAgentCliCapabilityById("agent.config.doc").description)
+    describeCapability(config.command("doc"), "agent.config")
       .argument("<agentRuntimeType>", "Agent runtime type"),
     async (ctx, agentRuntimeType: string) => {
       const doc = await ctx.api.get<string>(
@@ -374,60 +334,39 @@ export function registerAgentCommands(program: Command): void {
   );
 
   addClientAction(
-    config
-      .command("list")
-      .description(getAgentCliCapabilityById("agent.config.list").description)
+    describeCapability(config.command("list"), "agent.config")
       .option("-O, --org-id <id>", "Organization ID"),
     async (ctx) => {
       const rows =
         (await ctx.api.get<AgentConfigurationRow[]>(`/api/orgs/${ctx.orgId}/agent-configurations`)) ?? [];
 
-      if (ctx.json) {
-        printOutput(rows, { json: true });
-        return;
-      }
-
-      if (rows.length === 0) {
-        printOutput([], { json: false });
-        return;
-      }
-
-      for (const row of rows) {
-        console.log(
-          formatInlineRecord({
-            id: row.id,
-            name: row.name,
-            role: row.role,
-            status: row.status,
-            agentRuntimeType: row.agentRuntimeType,
-            updatedAt: row.updatedAt,
-          }),
-        );
-      }
+      printClientRows(rows, ctx.json, (row) => ({
+        id: row.id,
+        name: row.name,
+        role: row.role,
+        status: row.status,
+        agentRuntimeType: row.agentRuntimeType,
+        updatedAt: row.updatedAt,
+      }));
     },
     { requireCompany: true },
   );
 
-  addClientAction(
-    config
-      .command("get")
-      .description(getAgentCliCapabilityById("agent.config.get").description)
+  addClientResult(
+    describeCapability(config.command("get"), "agent.config")
       .argument("<agentId>", "Agent ID or shortname/url-key")
       .option("-O, --org-id <id>", "Organization ID"),
     async (ctx, agentId: string) => {
       const query = new URLSearchParams();
       if (ctx.orgId) query.set("orgId", ctx.orgId);
-      const row = await ctx.api.get<AgentConfigurationRow>(
+      return ctx.api.get<AgentConfigurationRow>(
         `/api/agents/${encodeURIComponent(agentId)}/configuration${query.size > 0 ? `?${query.toString()}` : ""}`,
       );
-      printOutput(row, { json: ctx.json });
     },
   );
 
   addClientAction(
-    agent
-      .command("icons")
-      .description(getAgentCliCapabilityById("agent.icons").description),
+    describeCapability(agent.command("icons")),
     async (ctx) => {
       const doc = await ctx.api.get<string>("/llms/agent-icons.txt");
       printOutput(doc ?? "", { json: ctx.json });
@@ -437,9 +376,7 @@ export function registerAgentCommands(program: Command): void {
   const skills = agent.command("skills").description("Agent skill selection operations");
 
   addClientAction(
-    skills
-      .command("create")
-      .description(getAgentCliCapabilityById("agent.skills.create").description)
+    describeCapability(skills.command("create"), "agent.skills")
       .argument("[agent-id]", "Agent ID; defaults to RUDDER_AGENT_ID")
       .requiredOption("--name <name>", "Skill display name")
       .option("--slug <slug>", "Skill short name")
@@ -501,10 +438,8 @@ export function registerAgentCommands(program: Command): void {
     },
   );
 
-  addClientAction(
-    skills
-      .command("enable")
-      .description(getAgentCliCapabilityById("agent.skills.enable").description)
+  addClientResult(
+    describeCapability(skills.command("enable"), "agent.skills")
       .argument("<agentId>", "Agent ID")
       .argument("<selectionRefs...>", "Skill selection refs to enable")
       .addHelpText("after", formatExamplesAndCautions({
@@ -524,17 +459,14 @@ export function registerAgentCommands(program: Command): void {
         ],
       })),
     async (ctx, agentId: string, selectionRefs: string[]) => {
-      const snapshot = await ctx.api.post<AgentSkillSnapshot>(`/api/agents/${agentId}/skills/enable`, {
+      return ctx.api.post<AgentSkillSnapshot>(`/api/agents/${agentId}/skills/enable`, {
         skills: selectionRefs,
       });
-      printOutput(snapshot, { json: ctx.json });
     },
   );
 
-  addClientAction(
-    skills
-      .command("sync")
-      .description(getAgentCliCapabilityById("agent.skills.sync").description)
+  addClientResult(
+    describeCapability(skills.command("sync"), "agent.skills")
       .argument("<agentId>", "Agent ID")
       .requiredOption(
         "--desired-skills <csv>",
@@ -557,33 +489,27 @@ export function registerAgentCommands(program: Command): void {
         ],
       })),
     async (ctx, agentId: string, opts: AgentSkillSyncOptions) => {
-      const snapshot = await ctx.api.post<AgentSkillSnapshot>(`/api/agents/${agentId}/skills/sync`, {
+      return ctx.api.post<AgentSkillSnapshot>(`/api/agents/${agentId}/skills/sync`, {
         desiredSkills: parseCsv(opts.desiredSkills),
       });
-      printOutput(snapshot, { json: ctx.json });
     },
   );
 
-  addClientAction(
-    agent
-      .command("get")
-      .description(getAgentCliCapabilityById("agent.get").description)
+  addClientResult(
+    describeCapability(agent.command("get"))
       .argument("<agentId>", "Agent ID or shortname/url-key")
       .option("-O, --org-id <id>", "Organization ID"),
     async (ctx, agentId: string) => {
       const query = new URLSearchParams();
       if (ctx.orgId) query.set("orgId", ctx.orgId);
-      const row = await ctx.api.get<Agent>(
+      return ctx.api.get<Agent>(
         `/api/agents/${encodeURIComponent(agentId)}${query.size > 0 ? `?${query.toString()}` : ""}`,
       );
-      printOutput(row, { json: ctx.json });
     },
   );
 
-  addClientAction(
-    agent
-      .command("update")
-      .description(getAgentCliCapabilityById("agent.update").description)
+  addClientResult(
+    describeCapability(agent.command("update"))
       .argument("[agentId]", "Agent ID or shortname/url-key; defaults to RUDDER_AGENT_ID")
       .option("-O, --org-id <id>", "Organization ID")
       .option("--name <name>", "Agent display name")
@@ -611,25 +537,21 @@ export function registerAgentCommands(program: Command): void {
 
       const query = new URLSearchParams();
       if (ctx.orgId) query.set("orgId", ctx.orgId);
-      const updated = await ctx.api.patch<Agent>(
+      return ctx.api.patch<Agent>(
         `/api/agents/${encodeURIComponent(agentId)}${query.size > 0 ? `?${query.toString()}` : ""}`,
         patch,
       );
-      printOutput(updated, { json: ctx.json });
     },
   );
 
-  addClientAction(
-    agent
-      .command("hire")
-      .description(getAgentCliCapabilityById("agent.hire").description)
+  addClientResult(
+    describeCapability(agent.command("hire"))
       .option("-O, --org-id <id>", "Organization ID")
       .requiredOption("--payload <json>", "Hire payload as JSON object"),
     async (ctx, opts: AgentHireOptions) => {
       const payloadJson = parseJsonObject(opts.payload, "payload");
       const payload = createAgentHireSchema.parse(payloadJson);
-      const created = await ctx.api.post<AgentHireResult>(`/api/orgs/${ctx.orgId}/agent-hires`, payload);
-      printOutput(created, { json: ctx.json });
+      return ctx.api.post<AgentHireResult>(`/api/orgs/${ctx.orgId}/agent-hires`, payload);
     },
     { requireCompany: true },
   );
@@ -766,21 +688,4 @@ async function buildAgentUpdatePatch(opts: AgentUpdateOptions) {
   if (clearCapabilities) rawPatch.capabilities = null;
 
   return updateAgentSchema.parse(rawPatch);
-}
-
-function parseCsv(value: string | undefined): string[] {
-  if (!value) return [];
-  return value.split(",").map((entry) => entry.trim()).filter(Boolean);
-}
-
-function parseJsonObject(value: string, name: string): Record<string, unknown> {
-  try {
-    const parsed = JSON.parse(value) as unknown;
-    if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
-      throw new Error(`${name} must be a JSON object`);
-    }
-    return parsed as Record<string, unknown>;
-  } catch (err) {
-    throw new Error(`Invalid ${name} JSON: ${err instanceof Error ? err.message : String(err)}`);
-  }
 }

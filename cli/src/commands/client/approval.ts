@@ -8,15 +8,17 @@ import {
   type Issue,
 } from "@rudderhq/shared";
 import { Command } from "commander";
-import { getAgentCliCapabilityById } from "../../agent-v1-registry.js";
 import {
   addClientAction,
-  formatInlineRecord,
+  addClientResult,
+  parseJsonObject,
+  parseOptionalCsv,
+  printClientRows,
   printOutput,
   readTextInputFile,
   type BaseClientOptions,
 } from "./common.js";
-import { formatExamplesAndCautions } from "./help.js";
+import { describeCapability, formatExamplesAndCautions } from "./help.js";
 
 interface ApprovalListOptions extends BaseClientOptions {
   orgId?: string;
@@ -60,46 +62,25 @@ export function registerApprovalCommands(program: Command): void {
       const rows =
         (await ctx.api.get<Approval[]>(`/api/orgs/${ctx.orgId}/approvals${query ? `?${query}` : ""}`)) ?? [];
 
-      if (ctx.json) {
-        printOutput(rows, { json: true });
-        return;
-      }
-
-      if (rows.length === 0) {
-        printOutput([], { json: false });
-        return;
-      }
-
-      for (const row of rows) {
-        console.log(
-          formatInlineRecord({
-            id: row.id,
-            type: row.type,
-            status: row.status,
-            requestedByAgentId: row.requestedByAgentId,
-            requestedByUserId: row.requestedByUserId,
-          }),
-        );
-      }
+      printClientRows(rows, ctx.json, (row) => ({
+        id: row.id,
+        type: row.type,
+        status: row.status,
+        requestedByAgentId: row.requestedByAgentId,
+        requestedByUserId: row.requestedByUserId,
+      }));
     },
     { requireCompany: true },
   );
 
-  addClientAction(
-    approval
-      .command("get")
-      .description(getAgentCliCapabilityById("approval.get").description)
+  addClientResult(
+    describeCapability(approval.command("get"))
       .argument("<approvalId>", "Approval ID"),
-    async (ctx, approvalId: string) => {
-      const row = await ctx.api.get<Approval>(`/api/approvals/${approvalId}`);
-      printOutput(row, { json: ctx.json });
-    },
+    (ctx, approvalId: string) => ctx.api.get<Approval>(`/api/approvals/${approvalId}`),
   );
 
   addClientAction(
-    approval
-      .command("issues")
-      .description(getAgentCliCapabilityById("approval.issues").description)
+    describeCapability(approval.command("issues"))
       .argument("<approvalId>", "Approval ID"),
     async (ctx, approvalId: string) => {
       const rows = (await ctx.api.get<Issue[]>(`/api/approvals/${approvalId}/issues`)) ?? [];
@@ -107,10 +88,8 @@ export function registerApprovalCommands(program: Command): void {
     },
   );
 
-  addClientAction(
-    approval
-      .command("create")
-      .description(getAgentCliCapabilityById("approval.create").description)
+  addClientResult(
+    describeCapability(approval.command("create"))
       .option("-O, --org-id <id>", "Organization ID")
       .requiredOption("--type <type>", "Approval type (hire_agent|approve_ceo_strategy)")
       .requiredOption("--payload <json>", "Approval payload as JSON object")
@@ -122,15 +101,14 @@ export function registerApprovalCommands(program: Command): void {
         type: opts.type,
         payload: payloadJson,
         requestedByAgentId: opts.requestedByAgentId,
-        issueIds: parseCsv(opts.issueIds),
+        issueIds: parseOptionalCsv(opts.issueIds),
       });
-      const created = await ctx.api.post<Approval>(`/api/orgs/${ctx.orgId}/approvals`, payload);
-      printOutput(created, { json: ctx.json });
+      return ctx.api.post<Approval>(`/api/orgs/${ctx.orgId}/approvals`, payload);
     },
     { requireCompany: true },
   );
 
-  addClientAction(
+  addClientResult(
     approval
       .command("approve")
       .description("Approve an approval request")
@@ -158,12 +136,11 @@ export function registerApprovalCommands(program: Command): void {
         decisionNote: opts.decisionNote,
         decidedByUserId: opts.decidedByUserId,
       });
-      const updated = await ctx.api.post<Approval>(`/api/approvals/${approvalId}/approve`, payload);
-      printOutput(updated, { json: ctx.json });
+      return ctx.api.post<Approval>(`/api/approvals/${approvalId}/approve`, payload);
     },
   );
 
-  addClientAction(
+  addClientResult(
     approval
       .command("reject")
       .description("Reject an approval request")
@@ -175,12 +152,11 @@ export function registerApprovalCommands(program: Command): void {
         decisionNote: opts.decisionNote,
         decidedByUserId: opts.decidedByUserId,
       });
-      const updated = await ctx.api.post<Approval>(`/api/approvals/${approvalId}/reject`, payload);
-      printOutput(updated, { json: ctx.json });
+      return ctx.api.post<Approval>(`/api/approvals/${approvalId}/reject`, payload);
     },
   );
 
-  addClientAction(
+  addClientResult(
     approval
       .command("request-revision")
       .description("Request revision for an approval")
@@ -192,30 +168,24 @@ export function registerApprovalCommands(program: Command): void {
         decisionNote: opts.decisionNote,
         decidedByUserId: opts.decidedByUserId,
       });
-      const updated = await ctx.api.post<Approval>(`/api/approvals/${approvalId}/request-revision`, payload);
-      printOutput(updated, { json: ctx.json });
+      return ctx.api.post<Approval>(`/api/approvals/${approvalId}/request-revision`, payload);
     },
   );
 
-  addClientAction(
-    approval
-      .command("resubmit")
-      .description(getAgentCliCapabilityById("approval.resubmit").description)
+  addClientResult(
+    describeCapability(approval.command("resubmit"))
       .argument("<approvalId>", "Approval ID")
       .option("--payload <json>", "Payload JSON object"),
     async (ctx, approvalId: string, opts: ApprovalResubmitOptions) => {
       const payload = resubmitApprovalSchema.parse({
         payload: opts.payload ? parseJsonObject(opts.payload, "payload") : undefined,
       });
-      const updated = await ctx.api.post<Approval>(`/api/approvals/${approvalId}/resubmit`, payload);
-      printOutput(updated, { json: ctx.json });
+      return ctx.api.post<Approval>(`/api/approvals/${approvalId}/resubmit`, payload);
     },
   );
 
-  addClientAction(
-    approval
-      .command("comment")
-      .description(getAgentCliCapabilityById("approval.comment").description)
+  addClientResult(
+    describeCapability(approval.command("comment"))
       .argument("<approvalId>", "Approval ID")
       .option("--body-file <path>", "Read comment body from a file, or '-' for stdin")
       .addHelpText("after", formatExamplesAndCautions({
@@ -236,10 +206,9 @@ export function registerApprovalCommands(program: Command): void {
       })),
     async (ctx, approvalId: string, opts: ApprovalCommentOptions) => {
       const body = await resolveBodyFile(opts.bodyFile);
-      const created = await ctx.api.post<ApprovalComment>(`/api/approvals/${approvalId}/comments`, {
+      return ctx.api.post<ApprovalComment>(`/api/approvals/${approvalId}/comments`, {
         body,
       });
-      printOutput(created, { json: ctx.json });
     },
   );
 }
@@ -249,22 +218,4 @@ async function resolveBodyFile(inputPath: string | undefined): Promise<string> {
     throw new Error("Provide --body-file <path>; use --body-file - for stdin");
   }
   return readTextInputFile(inputPath, "--body-file");
-}
-
-function parseCsv(value: string | undefined): string[] | undefined {
-  if (!value) return undefined;
-  const rows = value.split(",").map((v) => v.trim()).filter(Boolean);
-  return rows.length > 0 ? rows : undefined;
-}
-
-function parseJsonObject(value: string, name: string): Record<string, unknown> {
-  try {
-    const parsed = JSON.parse(value) as unknown;
-    if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
-      throw new Error(`${name} must be a JSON object`);
-    }
-    return parsed as Record<string, unknown>;
-  } catch (err) {
-    throw new Error(`Invalid ${name} JSON: ${err instanceof Error ? err.message : String(err)}`);
-  }
 }

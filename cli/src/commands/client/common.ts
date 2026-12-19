@@ -57,10 +57,15 @@ export function addCommonClientOptions(command: Command, opts?: { includeCompany
   return command;
 }
 
+interface ClientActionOptions {
+  includeCompany?: boolean;
+  requireCompany?: boolean;
+}
+
 export function addClientAction<Args extends unknown[]>(
   command: Command,
   action: (ctx: ResolvedClientContext, ...args: Args) => Promise<void>,
-  options?: { includeCompany?: boolean; requireCompany?: boolean },
+  options?: ClientActionOptions,
 ): Command {
   command.action(async (...args: Args) => {
     try {
@@ -72,6 +77,17 @@ export function addClientAction<Args extends unknown[]>(
     }
   });
   return addCommonClientOptions(command, options);
+}
+
+export function addClientResult<Args extends unknown[]>(
+  command: Command,
+  request: (ctx: ResolvedClientContext, ...args: Args) => Promise<unknown>,
+  options?: ClientActionOptions,
+): Command {
+  return addClientAction(command, async (ctx, ...args: Args) => {
+    const row = await request(ctx, ...args);
+    printOutput(row, { json: ctx.json });
+  }, options);
 }
 
 export function resolveCommandContext(
@@ -156,6 +172,37 @@ function canAttemptInteractiveBoardAuth(): boolean {
   return Boolean(process.stdin.isTTY && process.stdout.isTTY);
 }
 
+export function parseCsv(value: string | undefined): string[] {
+  return value ? value.split(",").map((item) => item.trim()).filter(Boolean) : [];
+}
+
+export function parseOptionalCsv(value: string | undefined): string[] | undefined {
+  const items = parseCsv(value);
+  return items.length > 0 ? items : undefined;
+}
+
+export function parseLimit(value: string | undefined, fallback: number) {
+  const parsed = Number(value ?? fallback);
+  if (!Number.isFinite(parsed) || parsed <= 0) return fallback;
+  return Math.floor(parsed);
+}
+
+export function parseJsonObject(value: string, name: string): Record<string, unknown> {
+  try {
+    const parsed = JSON.parse(value) as unknown;
+    if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
+      throw new Error(`${name} must be a JSON object`);
+    }
+    return parsed as Record<string, unknown>;
+  } catch (err) {
+    throw new Error(`Invalid ${name} JSON: ${err instanceof Error ? err.message : String(err)}`);
+  }
+}
+
+export function definedRecord(record: Record<string, unknown>) {
+  return Object.fromEntries(Object.entries(record).filter(([, value]) => value !== undefined));
+}
+
 export function printOutput(
   data: unknown,
   opts: { json?: boolean; label?: string; fullIds?: boolean } = {},
@@ -198,6 +245,16 @@ export function printOutput(
   }
 
   console.log(String(outputData));
+}
+
+export function printClientRows<T>(
+  rows: T[],
+  json: boolean,
+  columns: (row: T) => Record<string, unknown>,
+): void {
+  if (json) return printOutput(rows, { json: true });
+  if (rows.length === 0) return printOutput([], { json: false });
+  for (const row of rows) console.log(formatInlineRecord(columns(row)));
 }
 
 export function formatInlineRecord(

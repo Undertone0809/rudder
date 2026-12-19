@@ -1,3 +1,12 @@
+import type { Command } from "commander";
+import { getAgentCliCapabilityById } from "../../agent-v1-registry.js";
+
+// Nested groups can use a registry prefix different from the immediate parent name.
+export function describeCapability(command: Command, group = command.parent?.name()): Command {
+  const capability = getAgentCliCapabilityById(`${group}.${command.name()}`);
+  return command.description(capability.description);
+}
+
 export interface HelpNotes {
   examples?: Array<string | HelpExample>;
   cautions?: string[];

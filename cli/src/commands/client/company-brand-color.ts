@@ -1,6 +1,5 @@
 import type { Organization } from "@rudderhq/shared";
 import type { Command } from "commander";
-import { getAgentCliCapabilityById } from "../../agent-v1-registry.js";
 import {
   addCommonClientOptions,
   handleCommandError,
@@ -8,6 +7,7 @@ import {
   resolveCommandContext,
   type BaseClientOptions,
 } from "./common.js";
+import { describeCapability } from "./help.js";
 
 interface OrganizationBrandColorUpdateOptions extends BaseClientOptions {
   brandColor?: string;
@@ -20,9 +20,7 @@ interface OrganizationBrandColorUpdateOptions extends BaseClientOptions {
 export function registerOrganizationBrandColorCommand(company: Command): void {
   const brandColor = company.command("brand-color").description("Organization branding operations");
   addCommonClientOptions(
-    brandColor
-      .command("update")
-      .description(getAgentCliCapabilityById("organization.brand_color.update").description)
+    describeCapability(brandColor.command("update"), "organization.brand_color")
       .option("--brand-color <hex>", "Hex brand color (for example #123456)")
       .option("--clear-brand-color", "Clear the current brand color")
       .option("--logo-asset-id <uuid>", "Link an existing asset from this organization as its logo")
