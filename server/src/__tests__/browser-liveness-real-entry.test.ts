@@ -157,6 +157,8 @@ describe.skipIf(!realEntry)("Browser liveness through both public ingress modes 
       expect(viaAlias.text).toBe("");
       const malformed = await probe().type("application/json").send('{"missing":');
       expect(malformed).toMatchObject({ status: 500, body: { error: "Internal server error" } });
+      const oversized = await probe().send({ text: "x".repeat(10 * 1024 * 1024) });
+      expect(oversized).toMatchObject({ status: 413, body: { error: "Request body too large" } });
       expect(pathsSeenInNode.includes(alias)).toBe(mode === "off");
 
       for (const invalid of [{ enabled: false, openLinksIn: "external" }, { enabled: false, obsolete: true }, { enabled: "false" }]) {
