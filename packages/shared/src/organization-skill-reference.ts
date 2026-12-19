@@ -103,11 +103,7 @@ export function getBundledRudderSkillSlug(value: string | null | undefined) {
     return RUDDER_DOCS_SKILL_SLUG;
   }
 
-  const segments = selectionReference
-    .split("/")
-    .map((segment) => normalizeSkillSlug(segment))
-    .filter((segment): segment is string => Boolean(segment));
-
+  const segments = normalizeSegmentList(selectionReference);
   if (segments.length === 2 && segments[0] === "rudder") {
     return segments[1] ?? null;
   }
@@ -131,12 +127,7 @@ export function isCanonicalBundledRudderSkillKey(value: string | null | undefine
 
 export function normalizeOrganizationSkillKey(value: string | null | undefined) {
   if (!value) return null;
-  const normalized = value
-    .trim()
-    .split("/")
-    .map((segment) => normalizeSkillSlug(segment))
-    .filter((segment): segment is string => Boolean(segment))
-    .join("/");
+  const normalized = normalizeSegmentList(value).join("/");
   return normalized.length > 0 ? normalized : null;
 }
 
@@ -168,40 +159,25 @@ export function isRetiredRudderCreationSkillReference(value: string | null | und
     : normalizedReference;
   const segments = normalizeSegmentList(selectionReference);
 
-  if (segments.length === 1) {
-    return RETIRED_RUDDER_CREATION_SKILL_SLUG_SET.has(segments[0]!);
-  }
-  if (segments.length === 2 && segments[0] === "rudder") {
-    return RETIRED_RUDDER_CREATION_SKILL_SLUG_SET.has(segments[1]!);
-  }
-  if (segments.length === 3 && segments[0] === "rudder" && segments[1] === "rudder") {
-    return RETIRED_RUDDER_CREATION_SKILL_SLUG_SET.has(segments[2]!);
-  }
-  return false;
+  if (segments.length < 1 || segments.length > 3) return false;
+  return segments.slice(0, -1).every(segment => segment === "rudder")
+    && RETIRED_RUDDER_CREATION_SKILL_SLUG_SET.has(segments.at(-1)!);
 }
 
 function parseRepositoryLocator(sourceLocator: string | null | undefined, sourceLabel: string | null | undefined) {
   const tryParse = (value: string | null | undefined) => {
     if (!value) return null;
+    let parts: string[];
     try {
-      const url = new URL(value);
-      const parts = url.pathname.split("/").filter(Boolean);
-      if (parts.length >= 2) {
-        return {
-          owner: normalizeSkillSlug(parts[0]) ?? parts[0]!,
-          repo: normalizeSkillSlug(parts[1]) ?? parts[1]!,
-        };
-      }
+      parts = new URL(value).pathname.split("/").filter(Boolean);
     } catch {
-      const parts = value.split("/").map((part) => part.trim()).filter(Boolean);
-      if (parts.length >= 2) {
-        return {
-          owner: normalizeSkillSlug(parts[0]) ?? parts[0]!,
-          repo: normalizeSkillSlug(parts[1]) ?? parts[1]!,
-        };
-      }
+      parts = value.split("/").map(part => part.trim()).filter(Boolean);
     }
-    return null;
+    if (parts.length < 2) return null;
+    return {
+      owner: normalizeSkillSlug(parts[0]) ?? parts[0]!,
+      repo: normalizeSkillSlug(parts[1]) ?? parts[1]!,
+    };
   };
 
   return tryParse(sourceLocator) ?? tryParse(sourceLabel);
@@ -234,10 +210,6 @@ export function formatOrganizationSkillPublicRef(
     }
   }
 
-  if (normalizedKey.startsWith("url/")) {
-    return normalizedKey;
-  }
-
   return normalizedKey;
 }
 
@@ -257,68 +229,31 @@ export function buildOrganizationSkillSearchText(
     .toLowerCase();
 }
 
+function skillReferenceKind(segments: string[]): ParsedOrganizationSkillReferenceKind {
+  const [prefix] = segments;
+  if (!prefix) return "other";
+  if (prefix === "org" || prefix === "organization") return "organization";
+  if (prefix === "rudder") return "rudder";
+  if (prefix === "url" && segments.length >= 4) return "url";
+  if (segments.length < 3) return "raw_slug";
+  return prefix === "local" ? "other" : "github";
+}
+
 export function parseOrganizationSkillReference(reference: string): ParsedOrganizationSkillReference {
-  const normalized = reference.trim();
-  const segments = normalizeSegmentList(normalized);
-  if (segments.length === 0) {
-    return {
-      kind: "other",
-      normalized: "",
-      slug: null,
-      segments: [],
-    };
-  }
-
-  if (segments[0] === "org" || segments[0] === "organization") {
-    return {
-      kind: "organization",
-      normalized: segments.join("/"),
-      slug: segments.at(-1) ?? null,
-      segments,
-    };
-  }
-
-  if (segments[0] === "rudder") {
-    return {
-      kind: "rudder",
-      normalized: segments.join("/"),
-      slug: segments.at(-1) ?? null,
-      segments,
-    };
-  }
-
-  if (segments[0] === "url" && segments.length >= 4) {
-    return {
-      kind: "url",
-      normalized: segments.join("/"),
-      slug: segments.at(-1) ?? null,
-      segments,
-    };
-  }
-
-  if (segments[0] === "local" && segments.length >= 3) {
-    return {
-      kind: "other",
-      normalized: segments.join("/"),
-      slug: segments.at(-1) ?? null,
-      segments,
-    };
-  }
-
-  if (segments.length >= 3) {
-    return {
-      kind: "github",
-      normalized: segments.join("/"),
-      slug: segments.at(-1) ?? null,
-      segments,
-    };
-  }
-
+  const segments = normalizeSegmentList(reference);
+  const kind = skillReferenceKind(segments);
   return {
-    kind: "raw_slug",
+    kind,
     normalized: segments.join("/"),
-    slug: segments[0] ?? null,
+    slug: (kind === "raw_slug" ? segments[0] : segments.at(-1)) ?? null,
     segments,
+  };
+}
+
+function resolveMatches<T>(matches: T[]): ResolveOrganizationSkillReferenceResult<T> {
+  return {
+    skill: matches.length === 1 ? matches[0] ?? null : null,
+    ambiguous: matches.length > 1,
   };
 }
 
@@ -328,10 +263,7 @@ export function resolveOrganizationSkillReference<TSkill extends SkillReferenceS
   context: ResolveOrganizationSkillReferenceContext,
 ): ResolveOrganizationSkillReferenceResult<TSkill> {
   const trimmed = reference.trim();
-  if (!trimmed) {
-    return { skill: null, ambiguous: false };
-  }
-  if (isRetiredRudderCreationSkillReference(trimmed)) {
+  if (!trimmed || isRetiredRudderCreationSkillReference(trimmed)) {
     return { skill: null, ambiguous: false };
   }
 
@@ -343,10 +275,9 @@ export function resolveOrganizationSkillReference<TSkill extends SkillReferenceS
     }
   }
 
-  const parsed = parseOrganizationSkillReference(trimmed);
-  if (parsed.kind === "organization") {
-    const slug = parsed.slug;
-    if (!slug) return { skill: null, ambiguous: false };
+  const { kind, slug } = parseOrganizationSkillReference(trimmed);
+  if (!slug) return { skill: null, ambiguous: false };
+  if (kind === "organization") {
     const exactKey = `organization/${context.orgId}/${slug}`;
     const byExactOrgKey = skills.find((skill) => skill.key === exactKey);
     if (byExactOrgKey) {
@@ -354,26 +285,10 @@ export function resolveOrganizationSkillReference<TSkill extends SkillReferenceS
     }
 
     const orgScoped = skills.filter((skill) => isOrganizationScopedSkill(skill) && skill.slug === slug);
-    if (orgScoped.length === 1) {
-      return { skill: orgScoped[0] ?? null, ambiguous: false };
-    }
-    if (orgScoped.length > 1) {
-      return { skill: null, ambiguous: true };
-    }
-
-    const bySlug = skills.filter((skill) => skill.slug === slug);
-    if (bySlug.length === 1) {
-      return { skill: bySlug[0] ?? null, ambiguous: false };
-    }
-    if (bySlug.length > 1) {
-      return { skill: null, ambiguous: true };
-    }
-    return { skill: null, ambiguous: false };
+    if (orgScoped.length > 0) return resolveMatches(orgScoped);
   }
 
-  if (parsed.kind === "rudder") {
-    const slug = parsed.slug;
-    if (!slug) return { skill: null, ambiguous: false };
+  if (kind === "rudder") {
     const canonicalSlug = getBundledRudderSkillSlug(trimmed) ?? slug;
     const canonicalKey = toBundledRudderSkillKey(canonicalSlug);
     const legacyKey = canonicalKey ? `rudder/${canonicalKey}` : null;
@@ -388,29 +303,13 @@ export function resolveOrganizationSkillReference<TSkill extends SkillReferenceS
       }
     }
 
-    const rudderSkills = skills.filter(
-      (skill) => isLegacyRudderReferenceCandidate(skill) && skill.slug === slug,
-    );
-    if (rudderSkills.length === 1) {
-      return { skill: rudderSkills[0] ?? null, ambiguous: false };
-    }
-    if (rudderSkills.length > 1) {
-      return { skill: null, ambiguous: true };
-    }
-    return { skill: null, ambiguous: false };
+    return resolveMatches(skills.filter(
+      skill => isLegacyRudderReferenceCandidate(skill) && skill.slug === slug,
+    ));
   }
 
-  if (parsed.kind === "raw_slug") {
-    const slug = parsed.slug;
-    if (!slug) return { skill: null, ambiguous: false };
-    const bySlug = skills.filter((skill) => skill.slug === slug);
-    if (bySlug.length === 1) {
-      return { skill: bySlug[0] ?? null, ambiguous: false };
-    }
-    if (bySlug.length > 1) {
-      return { skill: null, ambiguous: true };
-    }
+  if (kind === "raw_slug" || kind === "organization") {
+    return resolveMatches(skills.filter(skill => skill.slug === slug));
   }
-
   return { skill: null, ambiguous: false };
 }

@@ -1,20 +1,21 @@
-export interface OrganizationPortabilityInclude {
-  organization: boolean;
-  agents: boolean;
-  projects: boolean;
-  issues: boolean;
-  skills: boolean;
-}
+import type { z } from "zod";
+import type { portabilityManifestSchema } from "../validators/organization-portability.js";
 
-export interface OrganizationPortabilityEnvInput {
-  key: string;
-  description: string | null;
-  agentSlug: string | null;
-  kind: "secret" | "plain";
-  requirement: "required" | "optional";
-  defaultValue: string | null;
-  portability: "portable" | "system_dependent";
-}
+// Use the parsed manifest (including defaults) for persisted fields. Keep named
+// interfaces at nested boundaries and the extra fields supplied by exporters.
+type Manifest = z.output<typeof portabilityManifestSchema>;
+type IncludedEntities = Manifest["includes"];
+type EnvInput = Manifest["envInputs"][number];
+type SkillEntry = Manifest["skills"][number];
+type ProjectEntry = Manifest["projects"][number];
+type IssueEntry = Manifest["issues"][number];
+type AutomationEntry = NonNullable<IssueEntry["automation"]>;
+type WorkspaceEntry = ProjectEntry["workspaces"][number];
+type TriggerEntry = AutomationEntry["triggers"][number];
+
+export interface OrganizationPortabilityInclude extends IncludedEntities {}
+
+export interface OrganizationPortabilityEnvInput extends EnvInput {}
 
 export type OrganizationPortabilityFileEntry =
   | string
@@ -24,135 +25,40 @@ export type OrganizationPortabilityFileEntry =
       contentType?: string | null;
     };
 
-export interface OrganizationPortabilityOrganizationManifestEntry {
-  path: string;
-  name: string;
-  description: string | null;
-  brandColor: string | null;
-  logoPath: string | null;
-  requireBoardApprovalForNewAgents: boolean;
-}
+export interface OrganizationPortabilityOrganizationManifestEntry
+  extends NonNullable<Manifest["organization"]> {}
 
-export interface OrganizationPortabilitySidebarOrder {
-  agents: string[];
-  projects: string[];
-}
+export interface OrganizationPortabilitySidebarOrder extends NonNullable<Manifest["sidebar"]> {}
 
-export interface OrganizationPortabilityProjectManifestEntry {
-  slug: string;
-  name: string;
-  path: string;
-  description: string | null;
-  ownerAgentSlug: string | null;
-  leadAgentSlug: string | null;
-  targetDate: string | null;
-  color: string | null;
+export interface OrganizationPortabilityProjectManifestEntry extends Omit<ProjectEntry, "workspaces"> {
   icon: string | null;
-  status: string | null;
-  executionWorkspacePolicy: Record<string, unknown> | null;
   workspaces: OrganizationPortabilityProjectWorkspaceManifestEntry[];
-  metadata: Record<string, unknown> | null;
 }
 
-export interface OrganizationPortabilityProjectWorkspaceManifestEntry {
-  key: string;
-  name: string;
-  sourceType: string | null;
-  repoUrl: string | null;
-  repoRef: string | null;
-  defaultRef: string | null;
-  visibility: string | null;
-  setupCommand: string | null;
-  cleanupCommand: string | null;
-  metadata: Record<string, unknown> | null;
-  isPrimary: boolean;
-}
+export interface OrganizationPortabilityProjectWorkspaceManifestEntry extends WorkspaceEntry {}
 
-export interface OrganizationPortabilityIssueAutomationTriggerManifestEntry {
-  kind: string;
-  label: string | null;
-  enabled: boolean;
-  cronExpression: string | null;
-  timezone: string | null;
-  signingMode: string | null;
-  replayWindowSec: number | null;
-}
+export interface OrganizationPortabilityIssueAutomationTriggerManifestEntry extends TriggerEntry {}
 
-export interface OrganizationPortabilityIssueAutomationManifestEntry {
-  concurrencyPolicy: string | null;
-  catchUpPolicy: string | null;
+export interface OrganizationPortabilityIssueAutomationManifestEntry extends Omit<AutomationEntry, "triggers"> {
   triggers: OrganizationPortabilityIssueAutomationTriggerManifestEntry[];
 }
 
-export interface OrganizationPortabilityIssueManifestEntry {
-  slug: string;
-  identifier: string | null;
-  title: string;
-  path: string;
-  projectSlug: string | null;
-  projectWorkspaceKey: string | null;
-  assigneeAgentSlug: string | null;
+export interface OrganizationPortabilityIssueManifestEntry extends Omit<IssueEntry, "automation"> {
   parentIssueSlug: string | null;
-  description: string | null;
-  recurring: boolean;
   automation: OrganizationPortabilityIssueAutomationManifestEntry | null;
-  legacyRecurrence: Record<string, unknown> | null;
-  status: string | null;
-  priority: string | null;
-  labelIds: string[];
-  billingCode: string | null;
-  executionWorkspaceSettings: Record<string, unknown> | null;
-  assigneeAgentRuntimeOverrides: Record<string, unknown> | null;
-  metadata: Record<string, unknown> | null;
 }
 
-export interface OrganizationPortabilityAgentManifestEntry {
-  slug: string;
-  name: string;
-  path: string;
-  skills: string[];
-  role: string;
-  title: string | null;
-  icon: string | null;
-  capabilities: string | null;
+export interface OrganizationPortabilityAgentManifestEntry extends Omit<Manifest["agents"][number], "reportsToSlug"> {
   /**
    * Deprecated v4 compatibility field. New exports always write null and
    * imports ignore historical relationships.
    */
   reportsToSlug?: string | null;
-  agentRuntimeType: string;
-  agentRuntimeConfig: Record<string, unknown>;
-  runtimeConfig: Record<string, unknown>;
-  permissions: Record<string, unknown>;
-  budgetMonthlyCents: number;
-  metadata: Record<string, unknown> | null;
 }
 
-export interface OrganizationPortabilitySkillManifestEntry {
-  key: string;
-  slug: string;
-  name: string;
-  path: string;
-  description: string | null;
-  sourceType: string;
-  sourceLocator: string | null;
-  sourceRef: string | null;
-  trustLevel: string | null;
-  compatibility: string | null;
-  metadata: Record<string, unknown> | null;
-  fileInventory: Array<{
-    path: string;
-    kind: string;
-  }>;
-}
+export interface OrganizationPortabilitySkillManifestEntry extends SkillEntry {}
 
-export interface OrganizationPortabilityManifest {
-  schemaVersion: number;
-  generatedAt: string;
-  source: {
-    orgId: string;
-    organizationName: string;
-  } | null;
+export interface OrganizationPortabilityManifest extends Pick<Manifest, "schemaVersion" | "generatedAt" | "source"> {
   includes: OrganizationPortabilityInclude;
   organization: OrganizationPortabilityOrganizationManifestEntry | null;
   sidebar: OrganizationPortabilitySidebarOrder | null;
@@ -163,7 +69,7 @@ export interface OrganizationPortabilityManifest {
   envInputs: OrganizationPortabilityEnvInput[];
 }
 
-export interface OrganizationPortabilityExportResult {
+interface ExportFiles {
   rootPath: string;
   manifest: OrganizationPortabilityManifest;
   files: Record<string, OrganizationPortabilityFileEntry>;
@@ -171,15 +77,14 @@ export interface OrganizationPortabilityExportResult {
   rudderExtensionPath: string;
 }
 
+export interface OrganizationPortabilityExportResult extends ExportFiles {}
+
 export interface OrganizationPortabilityExportPreviewFile {
   path: string;
   kind: "organization" | "agent" | "skill" | "project" | "issue" | "extension" | "readme" | "other";
 }
 
-export interface OrganizationPortabilityExportPreviewResult {
-  rootPath: string;
-  manifest: OrganizationPortabilityManifest;
-  files: Record<string, OrganizationPortabilityFileEntry>;
+export interface OrganizationPortabilityExportPreviewResult extends ExportFiles {
   fileInventory: OrganizationPortabilityExportPreviewFile[];
   counts: {
     files: number;
@@ -188,8 +93,6 @@ export interface OrganizationPortabilityExportPreviewResult {
     projects: number;
     issues: number;
   };
-  warnings: string[];
-  rudderExtensionPath: string;
 }
 
 export type OrganizationExportJobStatus = "queued" | "running" | "succeeded" | "failed" | "canceled";
@@ -268,20 +171,19 @@ export interface OrganizationPortabilityPreviewRequest {
   selectedFiles?: string[];
 }
 
-export interface OrganizationPortabilityPreviewAgentPlan {
+interface NamedItemPlan {
   slug: string;
   action: "create" | "update" | "skip";
   plannedName: string;
-  existingAgentId: string | null;
   reason: string | null;
 }
 
-export interface OrganizationPortabilityPreviewProjectPlan {
-  slug: string;
-  action: "create" | "update" | "skip";
-  plannedName: string;
+export interface OrganizationPortabilityPreviewAgentPlan extends NamedItemPlan {
+  existingAgentId: string | null;
+}
+
+export interface OrganizationPortabilityPreviewProjectPlan extends NamedItemPlan {
   existingProjectId: string | null;
-  reason: string | null;
 }
 
 export interface OrganizationPortabilityPreviewIssuePlan {
@@ -319,26 +221,22 @@ export interface OrganizationPortabilityImportRequest extends OrganizationPortab
   agentRuntimeOverrides?: Record<string, OrganizationPortabilityAgentRuntimeOverride>;
 }
 
+type ImportedItem = {
+  slug: string;
+  id: string | null;
+  action: "created" | "updated" | "skipped";
+  name: string;
+  reason: string | null;
+};
+
 export interface OrganizationPortabilityImportResult {
   organization: {
     id: string;
     name: string;
     action: "created" | "updated" | "unchanged";
   };
-  agents: {
-    slug: string;
-    id: string | null;
-    action: "created" | "updated" | "skipped";
-    name: string;
-    reason: string | null;
-  }[];
-  projects: {
-    slug: string;
-    id: string | null;
-    action: "created" | "updated" | "skipped";
-    name: string;
-    reason: string | null;
-  }[];
+  agents: ImportedItem[];
+  projects: ImportedItem[];
   envInputs: OrganizationPortabilityEnvInput[];
   warnings: string[];
 }

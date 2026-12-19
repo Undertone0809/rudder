@@ -1,10 +1,20 @@
 import type { ChatWorkManifestCategory } from "../chat-work-manifest.js";
-import type { ChatConversationMutability } from "../constants.js";
+import type {
+  ChatContextEntityType,
+  ChatConversationKind,
+  ChatConversationMutability,
+  ChatConversationStatus,
+  ChatIssueCreationMode,
+  ChatMessageKind,
+  ChatMessageRole,
+  ChatMessageStatus,
+  SideChatState,
+} from "../constants.js";
 import type { Approval } from "./approval.js";
 import type { NativeChatExecutionAuthority } from "./heartbeat.js";
 
 export interface ChatLinkedEntity {
-  type: "issue" | "project" | "agent" | "goal";
+  type: ChatContextEntityType;
   id: string;
   label: string;
   subtitle: string | null;
@@ -15,22 +25,25 @@ export interface ChatLinkedEntity {
   href: string;
 }
 
-export interface ChatContextLink {
+interface ChatRecord {
   id: string;
   orgId: string;
-  conversationId: string;
-  entityType: "issue" | "project" | "agent" | "goal";
-  entityId: string;
-  metadata: Record<string, unknown> | null;
-  entity: ChatLinkedEntity | null;
   createdAt: Date;
   updatedAt: Date;
 }
 
-export interface ChatAttachment {
-  id: string;
-  orgId: string;
+interface ConversationRecord extends ChatRecord {
   conversationId: string;
+}
+
+export interface ChatContextLink extends ConversationRecord {
+  entityType: ChatContextEntityType;
+  entityId: string;
+  metadata: Record<string, unknown> | null;
+  entity: ChatLinkedEntity | null;
+}
+
+export interface ChatAttachment extends ConversationRecord {
   messageId: string;
   assetId: string;
   provider?: string;
@@ -41,8 +54,6 @@ export interface ChatAttachment {
   originalFilename: string | null;
   createdByAgentId: string | null;
   createdByUserId: string | null;
-  createdAt: Date;
-  updatedAt: Date;
   contentPath: string;
 }
 
@@ -60,102 +71,71 @@ interface ChatInlineAnnotationBase {
   id: string;
   selectedText: string;
   comment?: string | null;
-  sourceConversationId: string;
   sourceHash: string;
+}
+
+interface AnnotationRange extends ChatInlineAnnotationBase {
+  sourceConversationId: string;
   start: number;
   end: number;
   prefix: string;
   suffix: string;
 }
 
-interface ChatInlineAnnotationAgentRunBase {
-  id: string;
-  selectedText: string;
-  comment?: string | null;
-  sourceHash: string;
-}
+type ProcessSource = {
+  transcriptKind: ChatInlineAnnotationTranscriptKind;
+  generationId: string;
+  generationSeqStart: number;
+  generationSeqEnd: number;
+};
+
+type NoProcessSource = { [Key in keyof ProcessSource]?: never };
+
+type MessageSource = AnnotationRange & {
+  sourceMessageId: string;
+  sourceFilePath?: never;
+  sourceLibraryEntryId?: never;
+};
+
+type FileSource = AnnotationRange & NoProcessSource & {
+  sourceMessageId?: never;
+  sourceFilePath: string;
+  sourceRenderMode: "markdown" | "text";
+};
+
+type AgentRunSource = ChatInlineAnnotationBase & NoProcessSource & {
+  surface: "agent_run_transcript";
+  sourceRunId: string;
+  sourceAgentId: string;
+  anchorKind: ChatInlineAnnotationAgentRunAnchorKind;
+  sourceEntryId: ChatInlineAnnotationSourceEntryId;
+  sourceMemberIds: ChatInlineAnnotationSourceEntryId[];
+  sourceConversationId?: never;
+  sourceMessageId?: never;
+  sourceFilePath?: never;
+  sourceLibraryEntryId?: never;
+  sourceRenderMode?: never;
+  start?: never;
+  end?: never;
+  prefix?: never;
+  suffix?: never;
+};
 
 type ChatInlineAnnotationProvenance =
-  | {
-    surface: "assistant_body";
-    sourceMessageId: string;
-    sourceFilePath?: never;
-    sourceLibraryEntryId?: never;
-    transcriptKind?: never;
-    generationId?: never;
-    generationSeqStart?: never;
-    generationSeqEnd?: never;
-  }
-  | {
-    surface: "process_transcript";
-    sourceMessageId: string;
-    sourceFilePath?: never;
-    sourceLibraryEntryId?: never;
-    transcriptKind: ChatInlineAnnotationTranscriptKind;
-    generationId: string;
-    generationSeqStart: number;
-    generationSeqEnd: number;
-  }
-  | {
-    surface: "agent_run_transcript";
-    sourceRunId: string;
-    sourceAgentId: string;
-    anchorKind: ChatInlineAnnotationAgentRunAnchorKind;
-    sourceEntryId: ChatInlineAnnotationSourceEntryId;
-    sourceMemberIds: ChatInlineAnnotationSourceEntryId[];
-    sourceConversationId?: never;
-    sourceMessageId?: never;
-    sourceFilePath?: never;
-    sourceLibraryEntryId?: never;
-    sourceRenderMode?: never;
-    transcriptKind?: never;
-    generationId?: never;
-    generationSeqStart?: never;
-    generationSeqEnd?: never;
-    start?: never;
-    end?: never;
-    prefix?: never;
-    suffix?: never;
-  }
-  | {
-    surface: "workspace_file";
-    sourceMessageId?: never;
-    sourceFilePath: string;
-    sourceLibraryEntryId: string | null;
-    sourceRenderMode: "markdown" | "text";
-    transcriptKind?: never;
-    generationId?: never;
-    generationSeqStart?: never;
-    generationSeqEnd?: never;
-  }
-  | {
-    surface: "local_file";
-    sourceMessageId?: never;
-    sourceFilePath: string;
-    sourceRenderMode: "markdown" | "text";
-    sourceLibraryEntryId?: never;
-    transcriptKind?: never;
-    generationId?: never;
-    generationSeqStart?: never;
-    generationSeqEnd?: never;
-  };
+  | (MessageSource & NoProcessSource & { surface: "assistant_body" })
+  | (MessageSource & ProcessSource & { surface: "process_transcript" })
+  | AgentRunSource
+  | (FileSource & { surface: "workspace_file"; sourceLibraryEntryId: string | null })
+  | (FileSource & { surface: "local_file"; sourceLibraryEntryId?: never });
 
-type ChatInlineAnnotationAttachment = {
+export type ChatInlineAnnotation = ChatInlineAnnotationProvenance & {
   attachmentIds: string[];
 };
 
-type ChatInlineAnnotationInputAttachment = {
+export type ChatInlineAnnotationInput = ChatInlineAnnotationProvenance & {
   attachmentIds?: string[];
   attachmentFileIndexes?: number[];
 };
-
-export type ChatInlineAnnotation =
-  | (ChatInlineAnnotationBase & Exclude<ChatInlineAnnotationProvenance, { surface: "agent_run_transcript" }> & ChatInlineAnnotationAttachment)
-  | (ChatInlineAnnotationAgentRunBase & Extract<ChatInlineAnnotationProvenance, { surface: "agent_run_transcript" }> & ChatInlineAnnotationAttachment);
-
-export type ChatInlineAnnotationInput =
-  | (ChatInlineAnnotationBase & Exclude<ChatInlineAnnotationProvenance, { surface: "agent_run_transcript" }> & ChatInlineAnnotationInputAttachment)
-  | (ChatInlineAnnotationAgentRunBase & Extract<ChatInlineAnnotationProvenance, { surface: "agent_run_transcript" }> & ChatInlineAnnotationInputAttachment);
 
 export interface ChatPrimaryIssueSummary {
   id: string;
@@ -331,10 +311,14 @@ export interface ChatQueuedMessagePayload {
   metadata?: Record<string, unknown> | null;
 }
 
-export interface ChatQueuedMessage {
-  id: string;
-  orgId: string;
-  conversationId: string;
+interface ProviderMessage {
+  providerClientMessageId: string | null;
+  providerThreadId: string | null;
+  providerTurnId: string | null;
+  providerEvidence: Record<string, unknown> | null;
+}
+
+export interface ChatQueuedMessage extends ConversationRecord, ProviderMessage {
   position: number;
   status: ChatQueuedMessageStatus;
   version: number;
@@ -349,10 +333,6 @@ export interface ChatQueuedMessage {
   expectedGenerationId: string | null;
   activeGenerationId: string | null;
   attemptEpoch: number | null;
-  providerClientMessageId: string | null;
-  providerThreadId: string | null;
-  providerTurnId: string | null;
-  providerEvidence: Record<string, unknown> | null;
   continuationGenerationId: string | null;
   continuationMessageId: string | null;
   deliveryLeaseToken: string | null;
@@ -368,8 +348,6 @@ export interface ChatQueuedMessage {
   cancelledAt: Date | null;
   steeredAt: Date | null;
   dequeuedAt: Date | null;
-  createdAt: Date;
-  updatedAt: Date;
 }
 
 export interface ChatQueueSnapshot {
@@ -394,10 +372,7 @@ export interface ChatSteerResponse {
   transcriptEventId: string | null;
 }
 
-export interface ChatGeneration {
-  id: string;
-  orgId: string;
-  conversationId: string;
+export interface ChatGeneration extends ConversationRecord {
   status: ChatGenerationStatus;
   executionAuthority?: NativeChatExecutionAuthority;
   sourceMessageId?: string | null;
@@ -422,8 +397,6 @@ export interface ChatGeneration {
   lateBytes: number;
   startedAt: Date;
   completedAt: Date | null;
-  createdAt: Date;
-  updatedAt: Date;
 }
 
 /** Private Rust admission DTO for a new ordinary Chat text turn. */
@@ -447,9 +420,7 @@ export interface NativeChatTurnAdmissionReceipt {
   idempotentReplay: boolean;
 }
 
-export interface ChatControlAction {
-  id: string;
-  orgId: string;
+export interface ChatControlAction extends ChatRecord, ProviderMessage {
   expectedGenerationId: string | null;
   expectedAttemptEpoch: number | null;
   expectedControlVersion: number | null;
@@ -458,10 +429,6 @@ export interface ChatControlAction {
   localDisposition: ChatControlDisposition;
   providerDisposition: ChatProviderControlDisposition | null;
   controlOwnerToken: string | null;
-  providerClientMessageId: string | null;
-  providerThreadId: string | null;
-  providerTurnId: string | null;
-  providerEvidence: Record<string, unknown> | null;
   requestedRenderSeq: number | null;
   requestedBodyHash: string | null;
   acceptedThroughSeq: number | null;
@@ -471,8 +438,6 @@ export interface ChatControlAction {
   providerSentAt: Date | null;
   providerAcknowledgedAt: Date | null;
   resolvedAt: Date | null;
-  createdAt: Date;
-  updatedAt: Date;
 }
 
 export interface ChatGenerationEvent {
@@ -493,9 +458,7 @@ export interface ChatGenerationEvent {
   emittedAt: Date | null;
 }
 
-export interface ChatGenerationTerminalOutboxEntry {
-  id: string;
-  orgId: string;
+export interface ChatGenerationTerminalOutboxEntry extends ChatRecord {
   generationId: string;
   sourceEventId: string;
   projectionVersion: number;
@@ -513,18 +476,14 @@ export interface ChatGenerationTerminalOutboxEntry {
   lastAttemptAt: Date | null;
   lastError: string | null;
   projectedAt: Date | null;
-  createdAt: Date;
-  updatedAt: Date;
 }
 
-export interface ChatConversation {
-  id: string;
+export interface ChatConversation extends ChatRecord {
   shortRef?: string;
-  orgId: string;
-  status: "active" | "resolved" | "archived";
-  conversationKind?: "chat" | "side_chat";
+  status: ChatConversationStatus;
+  conversationKind?: ChatConversationKind;
   messengerVisible?: boolean;
-  sideChatState?: "active" | "completed" | "expired" | "kept" | null;
+  sideChatState?: SideChatState | null;
   sideChatExpiresAt?: Date | null;
   sideChatCompletedAt?: Date | null;
   sideChatKeptAt?: Date | null;
@@ -546,7 +505,7 @@ export interface ChatConversation {
   forkedFromMessageId: string | null;
   forkRootConversationId: string | null;
   primaryIssue: ChatPrimaryIssueSummary | null;
-  issueCreationMode: "manual_approval" | "auto_create";
+  issueCreationMode: ChatIssueCreationMode;
   planMode: boolean;
   createdByUserId: string | null;
   lastMessageAt: Date | null;
@@ -559,24 +518,14 @@ export interface ChatConversation {
   contextLinks: ChatContextLink[];
   sourceMetadata?: Record<string, unknown> | null;
   chatRuntime: ChatRuntimeDescriptor;
-  createdAt: Date;
-  updatedAt: Date;
 }
 
-export interface ChatMessage {
-  id: string;
+export interface ChatMessage extends ConversationRecord {
   /** Organization-scoped human reference; the durable UUID remains in `id`. */
   shortRef?: string;
-  orgId: string;
-  conversationId: string;
-  role: "user" | "assistant" | "system";
-  kind:
-    | "message"
-    | "ask_user"
-    | "issue_proposal"
-    | "operation_proposal"
-    | "system_event";
-  status: "streaming" | "completed" | "stopped" | "failed" | "interrupted";
+  role: ChatMessageRole;
+  kind: ChatMessageKind;
+  status: ChatMessageStatus;
   body: string;
   structuredPayload: Record<string, unknown> | null;
   approvalId: string | null;
@@ -596,8 +545,6 @@ export interface ChatMessage {
   chatTurnId: string | null;
   turnVariant: number;
   supersededAt: Date | null;
-  createdAt: Date;
-  updatedAt: Date;
 }
 
 export type ChatWorkManifestTargetType =
@@ -611,10 +558,7 @@ export type ChatWorkManifestTargetType =
   | "library_file"
   | "project_resource";
 
-export interface ChatWorkManifestItem {
-  id: string;
-  orgId: string;
-  conversationId: string;
+export interface ChatWorkManifestItem extends ConversationRecord {
   projectId: string | null;
   messageId: string | null;
   runId: string | null;
@@ -628,8 +572,6 @@ export interface ChatWorkManifestItem {
   createdByAgentId: string | null;
   createdByUserId: string | null;
   metadata: Record<string, unknown> | null;
-  createdAt: Date;
-  updatedAt: Date;
 }
 
 export type ChatWorkManifestSubagentState = "active" | "done";
@@ -710,20 +652,14 @@ export interface ChatAskUserRequest {
   questions: ChatAskUserQuestion[];
 }
 
-export type ChatRichReference =
-  | {
-    type: "issue";
-    issueId?: string;
-    identifier?: string;
-    display?: ChatRichReferenceDisplay;
-  }
-  | {
-    type: "issue_comment";
-    issueId?: string;
-    identifier?: string;
-    commentId: string;
-    display?: ChatRichReferenceDisplay;
-  };
+export type ChatRichReference = {
+  issueId?: string;
+  identifier?: string;
+  display?: ChatRichReferenceDisplay;
+} & (
+  | { type: "issue" }
+  | { type: "issue_comment"; commentId: string }
+);
 
 export type ChatOperationProposalDecisionAction = "approve" | "reject" | "requestRevision";
 
@@ -774,24 +710,23 @@ export interface ChatStreamTranscriptTodoItem {
   status: ChatStreamTranscriptTodoItemStatus;
 }
 
-export interface ChatStreamAckEvent {
-  type: "ack";
-  userMessage: ChatMessage;
-  /** Present only when this acknowledgement atomically accepted a draft's first turn. */
-  conversation?: ChatConversation;
+interface StreamProgress {
   generationId?: string;
   attemptEpoch?: number;
   generationSeq?: number;
   bodyHash?: string;
 }
 
-export interface ChatStreamAssistantDeltaEvent {
+export interface ChatStreamAckEvent extends StreamProgress {
+  type: "ack";
+  userMessage: ChatMessage;
+  /** Present only when this acknowledgement atomically accepted a draft's first turn. */
+  conversation?: ChatConversation;
+}
+
+export interface ChatStreamAssistantDeltaEvent extends StreamProgress {
   type: "assistant_delta";
   delta: string;
-  generationId?: string;
-  attemptEpoch?: number;
-  generationSeq?: number;
-  bodyHash?: string;
 }
 
 /**
@@ -809,32 +744,20 @@ export interface ChatStreamAssistantSnapshotEvent {
   bodyHash: string;
 }
 
-export interface ChatStreamAssistantStateEvent {
+export interface ChatStreamAssistantStateEvent extends StreamProgress {
   type: "assistant_state";
   state: "streaming" | "tool_busy" | "finalizing" | "waiting_for_network" | "stopped";
-  generationId?: string;
-  attemptEpoch?: number;
-  generationSeq?: number;
-  bodyHash?: string;
 }
 
-export interface ChatStreamWaitingForNetworkEvent {
+export interface ChatStreamWaitingForNetworkEvent extends StreamProgress {
   type: "waiting_for_network";
-  generationId?: string;
-  attemptEpoch?: number;
-  generationSeq?: number;
-  bodyHash?: string;
   retryCount?: number;
   nextRetryAt?: string | null;
 }
 
-export interface ChatStreamTranscriptEntryEvent {
+export interface ChatStreamTranscriptEntryEvent extends StreamProgress {
   type: "transcript_entry";
   entry: ChatStreamTranscriptEntry;
-  generationId?: string;
-  attemptEpoch?: number;
-  generationSeq?: number;
-  bodyHash?: string;
 }
 
 export interface ChatStreamFinalEvent {

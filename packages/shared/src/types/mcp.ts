@@ -1,17 +1,22 @@
+import type { z } from "zod";
 import type {
   McpAgentAccessMode,
-  McpAgentBindingStatus,
-  McpConnectionAccessMode,
   McpConnectionProvider,
-  McpConnectionScope,
   McpConnectionStatus,
-  McpConnectionTransport,
-  McpOAuthGrantStatus,
-  McpProviderCredentialMode,
   McpProviderOrganizationState,
   McpProviderScopeMode,
-  McpToolCapabilityClass,
 } from "../constants.js";
+import type {
+  managedExternalMcpBindingSchema,
+  mcpAgentBindingSchema,
+  mcpConnectionSummarySchema,
+  mcpCuratedSafeConfigSchema,
+  mcpDiscoveredToolSchema,
+  mcpExternalScopeOptionSchema,
+  mcpGitHubSafeConfigSchema,
+  mcpOAuthGrantSummarySchema,
+  mcpProviderCatalogEntrySchema,
+} from "../validators/mcp.js";
 
 export interface McpStdioSafeConfig {
   command: string;
@@ -45,17 +50,9 @@ export interface McpLegacyManualSafeConfig {
   legacyConfigRetained: true;
 }
 
-export interface McpCuratedSafeConfig {
-  featureGroups: {
-    mode: "provider_default";
-    excluded: string[];
-  };
-}
+export interface McpCuratedSafeConfig extends z.output<typeof mcpCuratedSafeConfigSchema> {}
 
-export interface McpGitHubSafeConfig {
-  endpoint: "https://api.githubcopilot.com/mcp/";
-  scopeMode: "account";
-}
+export interface McpGitHubSafeConfig extends z.output<typeof mcpGitHubSafeConfigSchema> {}
 
 export type McpConnectionSafeConfig =
   | McpStdioSafeConfig
@@ -64,24 +61,13 @@ export type McpConnectionSafeConfig =
   | McpGitHubSafeConfig
   | McpCuratedSafeConfig;
 
-export interface McpConnectionSummary {
-  id: string;
-  orgId: string;
-  scope: McpConnectionScope;
-  ownerAgentId: string | null;
-  name: string;
-  displayName: string;
-  provider: McpConnectionProvider;
-  transport: McpConnectionTransport;
-  externalScope: string | null;
-  accessMode: McpConnectionAccessMode;
-  status: McpConnectionStatus;
+// Server summaries use Dates for the timestamp fields serialized on the wire.
+type ConnectionSummary = z.output<typeof mcpConnectionSummarySchema>;
+export interface McpConnectionSummary extends Omit<
+  ConnectionSummary,
+  "safeConfig" | "lastDiscoveredAt" | "activatedAt" | "disabledAt" | "revokedAt" | "createdAt" | "updatedAt"
+> {
   safeConfig: McpConnectionSafeConfig | Record<string, never>;
-  startupTimeoutMs: number;
-  toolTimeoutMs: number;
-  enabled: boolean;
-  required: boolean;
-  hasCredentials: boolean;
   lastDiscoveredAt: Date | null;
   activatedAt: Date | null;
   disabledAt: Date | null;
@@ -90,27 +76,12 @@ export interface McpConnectionSummary {
   updatedAt: Date;
 }
 
-export interface McpProviderCatalogEntry {
-  id: McpConnectionProvider;
-  label: string;
-  curated: boolean;
-  requiresOAuth: boolean;
-  credentialMode: McpProviderCredentialMode;
-  requiresScopeSelection: boolean;
-  scopeLabel: string;
-  transports: McpConnectionTransport[];
-  accessModes: McpConnectionAccessMode[];
-  defaultAccessMode: McpConnectionAccessMode;
-}
+export interface McpProviderCatalogEntry extends z.output<typeof mcpProviderCatalogEntrySchema> {}
 
-export interface McpOAuthGrantSummary {
-  id: string;
-  connectionId: string;
-  providerSubject: string | null;
-  providerScopes: string[];
-  externalScopeMetadata: Record<string, unknown>;
-  status: McpOAuthGrantStatus;
-  hasCredentials: boolean;
+export interface McpOAuthGrantSummary extends Omit<
+  z.output<typeof mcpOAuthGrantSummarySchema>,
+  "expiresAt" | "lastRefreshedAt" | "revokedAt" | "createdAt" | "updatedAt"
+> {
   expiresAt: Date | null;
   lastRefreshedAt: Date | null;
   revokedAt: Date | null;
@@ -129,38 +100,17 @@ export interface McpOAuthCallbackResult {
   status: Extract<McpConnectionStatus, "selecting_scope" | "active" | "needs_reauth" | "error">;
 }
 
-export interface McpExternalScopeOption {
-  id: string;
-  displayName: string;
-  metadata: Record<string, unknown>;
-}
+export interface McpExternalScopeOption extends z.output<typeof mcpExternalScopeOptionSchema> {}
 
 export interface McpExternalScopeSelectionResponse {
   connection: McpConnectionSummary;
 }
 
-export interface McpDiscoveredTool {
-  id: string;
-  connectionId: string;
-  externalToolName: string;
-  rudderToolName: string;
-  description: string | null;
-  inputSchema: Record<string, unknown>;
-  outputSchema: Record<string, unknown> | null;
-  capabilityClass: McpToolCapabilityClass;
-  policyRevision: number;
-  catalogRevision: number;
-  enabled: boolean;
+export interface McpDiscoveredTool extends Omit<z.output<typeof mcpDiscoveredToolSchema>, "removedAt"> {
   removedAt: Date | null;
 }
 
-export interface McpAgentBinding {
-  id: string;
-  connectionId: string;
-  agentId: string;
-  status: McpAgentBindingStatus;
-  accessMode: McpAgentAccessMode;
-  policyRevision: number;
+export interface McpAgentBinding extends z.output<typeof mcpAgentBindingSchema> {
   /**
    * Compatibility-only exact tool filter. It may further restrict the
    * coarse access mode but must never grant a capability denied by it.
@@ -219,14 +169,8 @@ export interface ManagedExternalMcpToolPolicy {
   allowedToolNames: string[];
 }
 
-export interface ManagedExternalMcpBinding {
-  bindingId: string;
-  serverName: string;
-  accessMode: McpAgentAccessMode;
+export interface ManagedExternalMcpBinding extends Omit<z.output<typeof managedExternalMcpBindingSchema>, "toolPolicy"> {
   toolPolicy: ManagedExternalMcpToolPolicy;
-  required: boolean;
-  startupTimeoutMs: number;
-  toolTimeoutMs: number;
 }
 
 export type ManagedExternalMcpBindings = ManagedExternalMcpBinding[];

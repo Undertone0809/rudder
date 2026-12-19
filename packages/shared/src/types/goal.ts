@@ -13,7 +13,7 @@ import type {
   GoalStatus,
   GoalWorkspaceFacet,
 } from "../constants.js";
-import type { ActivateGoalInput, EvaluateGoal } from "../validators/goal.js";
+import type { ActivateGoalInput, EvaluateGoal, UpdateGoalPlan } from "../validators/goal.js";
 import type { AgentRun } from "./heartbeat.js";
 import type { IssueAssigneeAgentRuntimeOverrides } from "./issue.js";
 
@@ -31,25 +31,19 @@ export interface GoalContinuation {
 }
 
 /** The Plan payload accepted when a bounded Goal run advances its Plan. */
-export interface GoalPlanPayload {
-  summary: string;
-  hypotheses: unknown[];
-  selectedPaths: unknown[];
-  rejectedPaths: unknown[];
-  sequencing: unknown[];
-  budgetAllocations: Record<string, unknown>;
-  invalidationConditions: unknown[];
-}
+export interface GoalPlanPayload extends UpdateGoalPlan {}
 
-export interface GoalCheckpointContinuation extends GoalContinuation {
-  kind: GoalContinuationKind;
-}
+export interface GoalCheckpointContinuation extends GoalContinuation {}
 
-/** Durable append-only handoff facts for one bounded Goal run. */
-export interface GoalCheckpoint {
+interface GoalRecord<TDate = Date> {
   id: string;
   orgId: string;
   goalId: string;
+  createdAt: TDate;
+}
+
+/** Durable append-only handoff facts for one bounded Goal run. */
+export interface GoalCheckpoint extends GoalRecord {
   runId: string;
   ownerAgentId: string;
   submittedByAgentId: string;
@@ -62,7 +56,6 @@ export interface GoalCheckpoint {
   planRevisionAfter: number;
   continuation: GoalCheckpointContinuation;
   continuationWakeupRequestId: string | null;
-  createdAt: Date;
 }
 
 /** Wire payload for rudder_goal_checkpoint. */
@@ -76,27 +69,13 @@ export interface GoalCheckpointInput {
   idempotencyKey: string;
 }
 
-export interface GoalPlan {
-  id: string;
-  orgId: string;
-  goalId: string;
+export interface GoalPlan extends UpdateGoalPlan, GoalRecord {
   revision: number;
-  summary: string;
-  hypotheses: unknown[];
-  selectedPaths: unknown[];
-  rejectedPaths: unknown[];
-  sequencing: unknown[];
-  budgetAllocations: Record<string, unknown>;
-  invalidationConditions: unknown[];
   createdByAgentId: string | null;
-  createdAt: Date;
   updatedAt: Date;
 }
 
-export interface GoalActivity {
-  id: string;
-  orgId: string;
-  goalId: string;
+export interface GoalActivity extends GoalRecord {
   contractRevision: number;
   submittedByAgentId: string | null;
   agentOwnerRefAtTime: string | null;
@@ -107,33 +86,31 @@ export interface GoalActivity {
   evidenceRefs: unknown[];
   idempotencyKey: string | null;
   occurredAt: Date;
-  createdAt: Date;
 }
 
-export interface GoalOwnerAssignment {
-  id: string;
-  orgId: string;
-  goalId: string;
+export interface GoalOwnerAssignment extends GoalRecord {
   agentId: string;
   assignmentRevision: number;
   assignedByAuthorityRef: string | null;
   startsAt: Date;
   endsAt: Date | null;
-  createdAt: Date;
 }
 
-export interface Goal {
+interface GoalIdentity {
   id: string;
   shortRef?: string;
   orgId: string;
   title: string;
   description: string | null;
-  alignmentQuestion?: string | null;
-  level: GoalLevel;
   status: GoalStatus;
-  parentId: string | null;
   ownerAgentId: string | null;
   ownerAgentRuntimeOverrides?: IssueAssigneeAgentRuntimeOverrides | null;
+}
+
+export interface Goal extends GoalIdentity {
+  alignmentQuestion?: string | null;
+  level: GoalLevel;
+  parentId: string | null;
   /** Optional on legacy API records until the Goal contract migration runs. */
   outcomeStatement?: string | null;
   objectiveMode?: GoalObjectiveMode;
@@ -163,18 +140,10 @@ export interface PublicGoalCriterion {
   label: string;
 }
 
-export interface PublicGoal {
-  id: string;
-  shortRef?: string;
-  orgId: string;
-  title: string;
-  description: string | null;
+export interface PublicGoal extends GoalIdentity {
   lifecycle: GoalLifecycle;
-  status: GoalStatus;
   outcomeStatement: string | null;
   criteria: PublicGoalCriterion[];
-  ownerAgentId: string | null;
-  ownerAgentRuntimeOverrides?: IssueAssigneeAgentRuntimeOverrides | null;
   focus: boolean;
   evaluationResult: { outcome: string } | null;
   evaluationDeadline: Date | string | null;
@@ -187,37 +156,25 @@ export interface PublicGoal {
   updatedAt: Date | string;
 }
 
-export interface PublicGoalActivity {
-  id: string;
-  orgId: string;
-  goalId: string;
+export interface PublicGoalActivity extends GoalRecord<Date | string> {
   activityKind: GoalActivityKind | null;
   summary: string;
   evidence: GoalEvidenceItem[];
   occurredAt: Date | string;
-  createdAt: Date | string;
   runId?: string | null;
 }
 
-export interface PublicGoalPlan {
-  id: string;
-  orgId: string;
-  goalId: string;
+export interface PublicGoalPlan extends GoalRecord<Date | string> {
   revision: number;
   summary: string;
-  createdAt: Date | string;
   updatedAt: Date | string;
 }
 
-export interface PublicGoalOwnerAssignment {
-  id: string;
-  orgId: string;
-  goalId: string;
+export interface PublicGoalOwnerAssignment extends GoalRecord<Date | string> {
   agentId: string;
   assignmentRevision: number;
   startsAt: Date | string;
   endsAt: Date | string | null;
-  createdAt: Date | string;
 }
 
 export interface GoalStartPacket {
@@ -271,10 +228,7 @@ export interface GoalFeedbackAttachment {
   size?: number;
 }
 
-export interface GoalFeedbackEntry {
-  id: string;
-  orgId: string;
-  goalId: string;
+export interface GoalFeedbackEntry extends GoalRecord {
   actorType: "user";
   actorId: string;
   body: string;
@@ -283,7 +237,6 @@ export interface GoalFeedbackEntry {
   feedbackKind: GoalFeedbackKind;
   idempotencyKey: string;
   routedWakeupRequestId: string | null;
-  createdAt: Date;
   updatedAt: Date;
 }
 
@@ -356,8 +309,7 @@ export interface GoalActivityTimelinePage {
   hasLiveRuns: boolean;
 }
 
-export interface GoalContractSnapshot {
-  contractRevision: number;
+type GoalContractFields = {
   outcomeStatement: string;
   objectiveMode: GoalObjectiveMode;
   criteria: GoalCriterion[];
@@ -366,37 +318,31 @@ export interface GoalContractSnapshot {
   evaluationPolicy: Record<string, unknown>;
   actionDeadline: Date | string | null;
   evaluationDeadline: Date | string | null;
+};
+
+export interface GoalContractSnapshot extends GoalContractFields {
+  contractRevision: number;
 }
 
-export interface GoalContractPatch {
-  outcomeStatement?: string;
-  objectiveMode?: GoalObjectiveMode;
-  criteria?: GoalCriterion[];
-  autonomyEnvelope?: Record<string, unknown>;
-  humanAuthorities?: Record<string, unknown>;
-  evaluationPolicy?: Record<string, unknown>;
-  actionDeadline?: Date | string | null;
-  evaluationDeadline?: Date | string | null;
+export interface GoalContractPatch extends Partial<GoalContractFields> {}
+
+interface GoalProposal extends GoalRecord {
+  evidence?: GoalEvidenceItem[];
+  idempotencyKey: string;
+  proposedByAgentId: string;
+  updatedAt: Date;
 }
 
-export interface GoalChangeProposal {
-  id: string;
-  orgId: string;
-  goalId: string;
+export interface GoalChangeProposal extends GoalProposal {
   expectedContractRevision: number;
   beforeContract: GoalContractSnapshot;
   afterContract: GoalContractPatch;
   rationale: string;
   evidenceRefs: string[];
-  evidence?: GoalEvidenceItem[];
   approvalId: string;
   status: GoalChangeProposalStatus;
-  idempotencyKey: string;
-  proposedByAgentId: string;
   appliedRevision: number | null;
   appliedAt: Date | null;
-  createdAt: Date;
-  updatedAt: Date;
 }
 
 export type GoalEvaluationCandidate = Omit<EvaluateGoal, "resultProposalId">;
@@ -417,19 +363,13 @@ export interface GoalResultReducerPreflight {
   evaluatedAt: string;
 }
 
-export interface GoalResultProposal {
-  id: string;
-  orgId: string;
-  goalId: string;
+export interface GoalResultProposal extends GoalProposal {
   contractRevision: number;
   candidate: GoalEvaluationCandidate;
-  evidence?: GoalEvidenceItem[];
   candidateHash: string;
   preflight: GoalResultReducerPreflight;
   riskSummary: string;
   status: GoalResultProposalStatus;
-  idempotencyKey: string;
-  proposedByAgentId: string;
   acceptedByActorType: "user" | null;
   acceptedByActorId: string | null;
   acceptanceIdempotencyKey: string | null;
@@ -439,8 +379,6 @@ export interface GoalResultProposal {
   rejectedAt: Date | null;
   rejectionFeedback: string | null;
   consumedAt: Date | null;
-  createdAt: Date;
-  updatedAt: Date;
 }
 
 export interface GoalWorkspaceCard {
@@ -520,18 +458,11 @@ export interface GoalAgentContext {
     | "createdAt"
     | "updatedAt"
   >;
-  contract: {
+  contract: Omit<GoalContractFields, "outcomeStatement"> & {
     revision: number;
     outcomeStatement: string | null;
-    objectiveMode: GoalObjectiveMode;
-    criteria: GoalCriterion[];
-    autonomyEnvelope: Record<string, unknown>;
-    humanAuthorities: Record<string, unknown>;
-    evaluationPolicy: Record<string, unknown>;
-    actionDeadline: Date | string | null;
-    evaluationDeadline: Date | string | null;
   };
-  plan: Pick<GoalPlan, "revision" | "summary" | "hypotheses" | "selectedPaths" | "rejectedPaths" | "sequencing" | "budgetAllocations" | "invalidationConditions"> | null;
+  plan: Pick<GoalPlan, keyof UpdateGoalPlan | "revision"> | null;
   continuation: GoalContinuation | null;
   latestCheckpoint: GoalCheckpoint | null;
   recentCheckpoints: GoalCheckpoint[];
@@ -566,26 +497,14 @@ export interface GoalDependencyPreview {
   subtitle?: string | null;
 }
 
+type GoalDependencyKind = "childGoals" | "linkedProjects" | "linkedIssues" | "automations" | "calendarEvents";
+
 export interface GoalDependencies {
   goalId: string;
   orgId: string;
   canDelete: boolean;
   blockers: string[];
   isLastRootOrganizationGoal: boolean;
-  counts: {
-    childGoals: number;
-    linkedProjects: number;
-    linkedIssues: number;
-    automations: number;
-    calendarEvents: number;
-    costEvents: number;
-    financeEvents: number;
-  };
-  previews: {
-    childGoals: GoalDependencyPreview[];
-    linkedProjects: GoalDependencyPreview[];
-    linkedIssues: GoalDependencyPreview[];
-    automations: GoalDependencyPreview[];
-    calendarEvents: GoalDependencyPreview[];
-  };
+  counts: Record<GoalDependencyKind | "costEvents" | "financeEvents", number>;
+  previews: Record<GoalDependencyKind, GoalDependencyPreview[]>;
 }
