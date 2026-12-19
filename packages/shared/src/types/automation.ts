@@ -34,9 +34,18 @@ export interface AutomationChatConversationSummary {
   lastMessageAt: Date | null;
 }
 
-export interface Automation {
+interface AutomationRecord {
   id: string;
   orgId: string;
+  createdByAgentId: string | null;
+  createdByUserId: string | null;
+  updatedByAgentId: string | null;
+  updatedByUserId: string | null;
+  createdAt: Date;
+  updatedAt: Date;
+}
+
+export interface Automation extends AutomationRecord {
   projectId: string | null;
   goalId: string | null;
   parentIssueId: string | null;
@@ -52,19 +61,11 @@ export interface Automation {
   status: string;
   concurrencyPolicy: string;
   catchUpPolicy: string;
-  createdByAgentId: string | null;
-  createdByUserId: string | null;
-  updatedByAgentId: string | null;
-  updatedByUserId: string | null;
   lastTriggeredAt: Date | null;
   lastEnqueuedAt: Date | null;
-  createdAt: Date;
-  updatedAt: Date;
 }
 
-export interface AutomationTrigger {
-  id: string;
-  orgId: string;
+export interface AutomationTrigger extends AutomationRecord {
   automationId: string;
   kind: string;
   label: string | null;
@@ -79,12 +80,6 @@ export interface AutomationTrigger {
   replayWindowSec: number | null;
   lastRotatedAt: Date | null;
   lastResult: string | null;
-  createdByAgentId: string | null;
-  createdByUserId: string | null;
-  updatedByAgentId: string | null;
-  updatedByUserId: string | null;
-  createdAt: Date;
-  updatedAt: Date;
 }
 
 export interface AutomationRun {

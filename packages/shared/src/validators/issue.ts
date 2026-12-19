@@ -21,9 +21,18 @@ const runWorkspaceStrategySchema = z
   })
   .strict();
 
+const runWorkspaceModeSchema = z.enum([
+  "inherit",
+  "shared_workspace",
+  "isolated_workspace",
+  "operator_branch",
+  "reuse_existing",
+  "agent_default",
+]);
+
 export const issueRunWorkspaceSettingsSchema = z
   .object({
-    mode: z.enum(["inherit", "shared_workspace", "isolated_workspace", "operator_branch", "reuse_existing", "agent_default"]).optional(),
+    mode: runWorkspaceModeSchema.optional(),
     workspaceStrategy: runWorkspaceStrategySchema.optional().nullable(),
     workspaceRuntime: z.record(z.unknown()).optional().nullable(),
   })
@@ -56,26 +65,12 @@ export const createIssueSchema = z.object({
   billingCode: z.string().optional().nullable(),
   assigneeAgentRuntimeOverrides: issueAssigneeAdapterOverridesSchema.optional().nullable(),
   runWorkspaceId: z.string().uuid().optional().nullable(),
-  runWorkspacePreference: z.enum([
-    "inherit",
-    "shared_workspace",
-    "isolated_workspace",
-    "operator_branch",
-    "reuse_existing",
-    "agent_default",
-  ]).optional().nullable(),
+  runWorkspacePreference: runWorkspaceModeSchema.optional().nullable(),
   runWorkspaceSettings: issueRunWorkspaceSettingsSchema.optional().nullable(),
   /** @deprecated Use runWorkspaceId. */
   executionWorkspaceId: z.string().uuid().optional().nullable(),
   /** @deprecated Use runWorkspacePreference. */
-  executionWorkspacePreference: z.enum([
-    "inherit",
-    "shared_workspace",
-    "isolated_workspace",
-    "operator_branch",
-    "reuse_existing",
-    "agent_default",
-  ]).optional().nullable(),
+  executionWorkspacePreference: runWorkspaceModeSchema.optional().nullable(),
   /** @deprecated Use runWorkspaceSettings. */
   executionWorkspaceSettings: issueRunWorkspaceSettingsSchema.optional().nullable(),
   labelIds: z.array(z.string().uuid()).optional(),

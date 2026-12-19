@@ -1,97 +1,38 @@
-export type OrganizationSkillSourceType = "local_path" | "github" | "url" | "catalog" | "skills_sh";
+import type { z } from "zod";
+import type * as validators from "../validators/organization-skill.js";
 
-export type OrganizationSkillTrustLevel = "markdown_only" | "assets" | "scripts_executables";
+type Skill = z.output<typeof validators.organizationSkillSchema>;
+type SkillDisplay = Omit<z.output<typeof validators.organizationSkillListItemSchema>, keyof Skill>;
 
-export type OrganizationSkillCompatibility = "compatible" | "unknown" | "invalid";
+export type OrganizationSkillSourceType = Skill["sourceType"];
+export type OrganizationSkillTrustLevel = Skill["trustLevel"];
+export type OrganizationSkillCompatibility = Skill["compatibility"];
+export type OrganizationSkillSourceBadge = SkillDisplay["sourceBadge"];
+export type OrganizationSkillWorkspaceEditPath = SkillDisplay["workspaceEditPath"];
 
-export type OrganizationSkillSourceBadge =
-  | "rudder"
-  | "community"
-  | "github"
-  | "local"
-  | "url"
-  | "catalog"
-  | "skills_sh";
+export interface OrganizationSkillFileInventoryEntry
+  extends z.output<typeof validators.organizationSkillFileInventoryEntrySchema> {}
 
-export type OrganizationSkillWorkspaceEditPath = string | null;
-
-export interface OrganizationSkillFileInventoryEntry {
-  path: string;
-  kind: "skill" | "markdown" | "reference" | "script" | "asset" | "other";
+interface SkillSummary extends Omit<Skill, "markdown" | "metadata" | "fileInventory"> {
+  fileInventory: OrganizationSkillFileInventoryEntry[];
 }
 
-export interface OrganizationSkill {
-  id: string;
-  orgId: string;
-  key: string;
-  slug: string;
-  name: string;
-  description: string | null;
+export interface OrganizationSkill extends SkillSummary {
   markdown: string;
-  sourceType: OrganizationSkillSourceType;
-  sourceLocator: string | null;
-  sourceRef: string | null;
-  trustLevel: OrganizationSkillTrustLevel;
-  compatibility: OrganizationSkillCompatibility;
-  fileInventory: OrganizationSkillFileInventoryEntry[];
   metadata: Record<string, unknown> | null;
-  createdAt: Date;
-  updatedAt: Date;
 }
 
-export interface OrganizationSkillListItem {
-  id: string;
-  orgId: string;
-  key: string;
-  slug: string;
-  name: string;
-  description: string | null;
-  sourceType: OrganizationSkillSourceType;
-  sourceLocator: string | null;
-  sourceRef: string | null;
-  trustLevel: OrganizationSkillTrustLevel;
-  compatibility: OrganizationSkillCompatibility;
-  fileInventory: OrganizationSkillFileInventoryEntry[];
-  createdAt: Date;
-  updatedAt: Date;
-  attachedAgentCount: number;
-  editable: boolean;
-  editableReason: string | null;
-  sourceLabel: string | null;
-  sourceBadge: OrganizationSkillSourceBadge;
-  sourcePath: string | null;
-  workspaceEditPath: OrganizationSkillWorkspaceEditPath;
+export interface OrganizationSkillListItem extends SkillSummary, SkillDisplay {
   installedPluginId?: string | null;
 }
 
-export interface OrganizationSkillUsageAgent {
-  id: string;
-  name: string;
-  urlKey: string;
-  agentRuntimeType: string;
-  desired: boolean;
-  actualState: string | null;
-}
+export interface OrganizationSkillUsageAgent extends z.output<typeof validators.organizationSkillUsageAgentSchema> {}
 
-export interface OrganizationSkillDetail extends OrganizationSkill {
-  attachedAgentCount: number;
+export interface OrganizationSkillDetail extends OrganizationSkill, SkillDisplay {
   usedByAgents: OrganizationSkillUsageAgent[];
-  editable: boolean;
-  editableReason: string | null;
-  sourceLabel: string | null;
-  sourceBadge: OrganizationSkillSourceBadge;
-  sourcePath: string | null;
-  workspaceEditPath: OrganizationSkillWorkspaceEditPath;
 }
 
-export interface OrganizationSkillUpdateStatus {
-  supported: boolean;
-  reason: string | null;
-  trackingRef: string | null;
-  currentRef: string | null;
-  latestRef: string | null;
-  hasUpdate: boolean;
-}
+export interface OrganizationSkillUpdateStatus extends z.output<typeof validators.organizationSkillUpdateStatusSchema> {}
 
 export interface OrganizationSkillImportRequest {
   source: string;
@@ -116,69 +57,40 @@ export interface OrganizationSkillProjectScanRequest {
   workspaceIds?: string[];
 }
 
-export interface OrganizationSkillProjectScanSkipped {
-  projectId: string;
-  projectName: string;
-  workspaceId: string | null;
-  workspaceName: string | null;
-  path: string | null;
-  reason: string;
-}
+export interface OrganizationSkillProjectScanSkipped
+  extends z.output<typeof validators.organizationSkillProjectScanSkippedSchema> {}
 
-export interface OrganizationSkillProjectScanConflict {
-  slug: string;
-  key: string;
-  projectId: string;
-  projectName: string;
-  workspaceId: string;
-  workspaceName: string;
-  path: string;
-  existingSkillId: string;
-  existingSkillKey: string;
-  existingSourceLocator: string | null;
-  reason: string;
-}
+export interface OrganizationSkillProjectScanConflict
+  extends z.output<typeof validators.organizationSkillProjectScanConflictSchema> {}
 
-export interface OrganizationSkillProjectScanResult {
-  scannedProjects: number;
-  scannedWorkspaces: number;
+interface ScanResult<Skipped, Conflict> {
   discovered: number;
   imported: OrganizationSkill[];
   updated: OrganizationSkill[];
-  skipped: OrganizationSkillProjectScanSkipped[];
-  conflicts: OrganizationSkillProjectScanConflict[];
+  skipped: Skipped[];
+  conflicts: Conflict[];
   warnings: string[];
+}
+
+export interface OrganizationSkillProjectScanResult
+  extends ScanResult<OrganizationSkillProjectScanSkipped, OrganizationSkillProjectScanConflict> {
+  scannedProjects: number;
+  scannedWorkspaces: number;
 }
 
 export interface OrganizationSkillLocalScanRequest {
   roots?: string[];
 }
 
-export interface OrganizationSkillLocalScanSkipped {
-  root: string;
-  path: string | null;
-  reason: string;
-}
+export interface OrganizationSkillLocalScanSkipped
+  extends z.output<typeof validators.organizationSkillLocalScanSkippedSchema> {}
 
-export interface OrganizationSkillLocalScanConflict {
-  root: string;
-  path: string;
-  slug: string;
-  key: string;
-  existingSkillId: string;
-  existingSkillKey: string;
-  existingSourceLocator: string | null;
-  reason: string;
-}
+export interface OrganizationSkillLocalScanConflict
+  extends z.output<typeof validators.organizationSkillLocalScanConflictSchema> {}
 
-export interface OrganizationSkillLocalScanResult {
+export interface OrganizationSkillLocalScanResult
+  extends ScanResult<OrganizationSkillLocalScanSkipped, OrganizationSkillLocalScanConflict> {
   scannedRoots: number;
-  discovered: number;
-  imported: OrganizationSkill[];
-  updated: OrganizationSkill[];
-  skipped: OrganizationSkillLocalScanSkipped[];
-  conflicts: OrganizationSkillLocalScanConflict[];
-  warnings: string[];
 }
 
 export interface OrganizationSkillCreateRequest {
@@ -188,15 +100,7 @@ export interface OrganizationSkillCreateRequest {
   markdown?: string | null;
 }
 
-export interface OrganizationSkillFileDetail {
-  skillId: string;
-  path: string;
-  kind: OrganizationSkillFileInventoryEntry["kind"];
-  content: string;
-  language: string | null;
-  markdown: boolean;
-  editable: boolean;
-}
+export interface OrganizationSkillFileDetail extends z.output<typeof validators.organizationSkillFileDetailSchema> {}
 
 export interface OrganizationSkillFileUpdateRequest {
   path: string;

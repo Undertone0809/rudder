@@ -18,8 +18,7 @@ import {
   AGENT_RUNTIME_TYPES,
   AGENT_STATUSES,
 } from "../constants.js";
-import { validateModelFallbacksConfig } from "./model-fallbacks.js";
-import { envConfigSchema } from "./secret.js";
+import { organizationIntelligenceProfileConfigSchema as agentRuntimeConfigSchema } from "./organization-intelligence-profile.js";
 
 export const agentPermissionsSchema = z.object({
   canCreateAgents: z.boolean().optional().default(true),
@@ -45,22 +44,6 @@ export const upsertAgentInstructionsFileSchema = z.object({
 
 export type UpsertAgentInstructionsFile = z.infer<typeof upsertAgentInstructionsFileSchema>;
 
-const agentRuntimeConfigSchema = z.record(z.unknown()).superRefine((value, ctx) => {
-  const envValue = value.env;
-  if (envValue !== undefined) {
-    const parsed = envConfigSchema.safeParse(envValue);
-    if (!parsed.success) {
-      ctx.addIssue({
-        code: z.ZodIssueCode.custom,
-        message: "agentRuntimeConfig.env must be a map of valid env bindings",
-        path: ["env"],
-      });
-    }
-  }
-
-  validateModelFallbacksConfig(value, ctx, []);
-});
-
 const optionalAgentNameSchema = z.preprocess(
   (value) => {
     if (typeof value !== "string") return value;
@@ -70,22 +53,16 @@ const optionalAgentNameSchema = z.preprocess(
   z.string().trim().min(1).optional(),
 );
 
-export const uploadedAgentIconSchema = z.string().regex(
-  new RegExp(
-    "^asset:[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}"
-      + `(?:\\?bg=(?:${AGENT_AVATAR_BACKGROUND_PRESET_IDS.join("|")}))?$`,
-    "i",
-  ),
-  "Invalid uploaded avatar reference",
-);
+const avatarId = "[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}";
 
-export const diceBearNotionistsAgentIconSchema = z.string().regex(
-  new RegExp(
-    `^${AGENT_DICEBEAR_NOTIONISTS_ICON_PREFIX}`
-      + "[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}"
-      + `(?:\\?bg=(?:${AGENT_AVATAR_BACKGROUND_PRESET_IDS.join("|")}))?$`,
-    "i",
-  ),
+function avatarReference(prefix: string, message: string) {
+  const background = `(?:\\?bg=(?:${AGENT_AVATAR_BACKGROUND_PRESET_IDS.join("|")}))?`;
+  return z.string().regex(new RegExp(`^${prefix}${avatarId}${background}$`, "i"), message);
+}
+
+export const uploadedAgentIconSchema = avatarReference("asset:", "Invalid uploaded avatar reference");
+export const diceBearNotionistsAgentIconSchema = avatarReference(
+  AGENT_DICEBEAR_NOTIONISTS_ICON_PREFIX,
   "Invalid DiceBear avatar reference",
 );
 
@@ -94,7 +71,7 @@ export const oreoAgentIconSchema = z.string().regex(
     `^${AGENT_OREO_ICON_PREFIX}`
       + `(?:${AGENT_OREO_SHAPE_IDS.join("|")}):`
       + `(?:${AGENT_OREO_PALETTE_IDS.join("|")}):`
-      + "[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+      + `${avatarId}$`,
     "i",
   ),
   "Invalid Oreo avatar reference",

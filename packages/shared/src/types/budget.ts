@@ -8,40 +8,36 @@ import type {
   PauseReason,
 } from "../constants.js";
 
-export interface BudgetPolicy {
-  id: string;
+interface BudgetScope {
   orgId: string;
   scopeType: BudgetScopeType;
   scopeId: string;
   metric: BudgetMetric;
   windowKind: BudgetWindowKind;
+}
+
+interface BudgetLimits {
   amount: number;
   warnPercent: number;
   hardStopEnabled: boolean;
   notifyEnabled: boolean;
   isActive: boolean;
+}
+
+export interface BudgetPolicy extends BudgetScope, BudgetLimits {
+  id: string;
   createdByUserId: string | null;
   updatedByUserId: string | null;
   createdAt: Date;
   updatedAt: Date;
 }
 
-export interface BudgetPolicySummary {
+export interface BudgetPolicySummary extends BudgetScope, BudgetLimits {
   policyId: string;
-  orgId: string;
-  scopeType: BudgetScopeType;
-  scopeId: string;
   scopeName: string;
-  metric: BudgetMetric;
-  windowKind: BudgetWindowKind;
-  amount: number;
   observedAmount: number;
   remainingAmount: number;
   utilizationPercent: number;
-  warnPercent: number;
-  hardStopEnabled: boolean;
-  notifyEnabled: boolean;
-  isActive: boolean;
   status: "ok" | "warning" | "hard_stop";
   paused: boolean;
   pauseReason: PauseReason | null;
@@ -49,15 +45,10 @@ export interface BudgetPolicySummary {
   windowEnd: Date;
 }
 
-export interface BudgetIncident {
+export interface BudgetIncident extends BudgetScope {
   id: string;
-  orgId: string;
   policyId: string;
-  scopeType: BudgetScopeType;
-  scopeId: string;
   scopeName: string;
-  metric: BudgetMetric;
-  windowKind: BudgetWindowKind;
   windowStart: Date;
   windowEnd: Date;
   thresholdType: BudgetThresholdType;

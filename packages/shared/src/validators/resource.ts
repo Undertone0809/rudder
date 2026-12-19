@@ -75,30 +75,27 @@ export const updateOrganizationResourceSchema = z.object({
 
 export type UpdateOrganizationResource = z.infer<typeof updateOrganizationResourceSchema>;
 
-export const projectResourceAttachmentInputSchema = z.object({
-  resourceId: z.string().uuid(),
+const attachmentFields = {
   role: projectResourceAttachmentRoleSchema.optional(),
   note: z.string().optional().nullable(),
   sortOrder: z.number().int().nonnegative().optional(),
   isPrimary: z.boolean().optional(),
+};
+
+export const projectResourceAttachmentInputSchema = z.object({
+  resourceId: z.string().uuid(),
+  ...attachmentFields,
 }).strict();
 
 export type ProjectResourceAttachmentInputPayload = z.infer<typeof projectResourceAttachmentInputSchema>;
 
-export const updateProjectResourceAttachmentSchema = z.object({
-  role: projectResourceAttachmentRoleSchema.optional(),
-  note: z.string().optional().nullable(),
-  sortOrder: z.number().int().nonnegative().optional(),
-  isPrimary: z.boolean().optional(),
-}).strict();
+export const updateProjectResourceAttachmentSchema = z.object(attachmentFields).strict();
 
 export type UpdateProjectResourceAttachment = z.infer<typeof updateProjectResourceAttachmentSchema>;
 
-export const createProjectInlineResourceSchema = createOrganizationResourceBaseSchema.extend({
-  role: projectResourceAttachmentRoleSchema.optional(),
-  note: z.string().optional().nullable(),
-  sortOrder: z.number().int().nonnegative().optional(),
-  isPrimary: z.boolean().optional(),
-}).strict().superRefine(validateLibraryResourceContract);
+export const createProjectInlineResourceSchema = createOrganizationResourceBaseSchema
+  .extend(attachmentFields)
+  .strict()
+  .superRefine(validateLibraryResourceContract);
 
 export type CreateProjectInlineResource = z.infer<typeof createProjectInlineResourceSchema>;

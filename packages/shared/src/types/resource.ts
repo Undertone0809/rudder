@@ -17,7 +17,7 @@ export interface OrganizationResource {
   updatedAt: Date;
 }
 
-export interface CreateOrganizationResourceRequest {
+interface OrganizationResourceInput {
   name: string;
   kind: OrganizationResourceKind;
   sourceType?: OrganizationResourceSourceType;
@@ -26,14 +26,9 @@ export interface CreateOrganizationResourceRequest {
   metadata?: Record<string, unknown> | null;
 }
 
-export interface UpdateOrganizationResourceRequest {
-  name?: string;
-  kind?: OrganizationResourceKind;
-  sourceType?: OrganizationResourceSourceType;
-  locator?: string;
-  description?: string | null;
-  metadata?: Record<string, unknown> | null;
-}
+export interface CreateOrganizationResourceRequest extends OrganizationResourceInput {}
+
+export interface UpdateOrganizationResourceRequest extends Partial<OrganizationResourceInput> {}
 
 export interface ProjectResourceAttachment {
   id: string;
@@ -49,24 +44,17 @@ export interface ProjectResourceAttachment {
   updatedAt: Date;
 }
 
-export interface ProjectResourceAttachmentInput {
+interface AttachmentOptions {
+  role?: ProjectResourceAttachmentRole;
+  note?: string | null;
+  sortOrder?: number;
+  isPrimary?: boolean;
+}
+
+export interface ProjectResourceAttachmentInput extends AttachmentOptions {
   resourceId: string;
-  role?: ProjectResourceAttachmentRole;
-  note?: string | null;
-  sortOrder?: number;
-  isPrimary?: boolean;
 }
 
-export interface UpdateProjectResourceAttachmentRequest {
-  role?: ProjectResourceAttachmentRole;
-  note?: string | null;
-  sortOrder?: number;
-  isPrimary?: boolean;
-}
+export interface UpdateProjectResourceAttachmentRequest extends AttachmentOptions {}
 
-export interface CreateProjectInlineResourceInput extends CreateOrganizationResourceRequest {
-  role?: ProjectResourceAttachmentRole;
-  note?: string | null;
-  sortOrder?: number;
-  isPrimary?: boolean;
-}
+export interface CreateProjectInlineResourceInput extends CreateOrganizationResourceRequest, AttachmentOptions {}

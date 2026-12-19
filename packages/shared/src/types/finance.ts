@@ -30,8 +30,7 @@ export interface FinanceEvent {
   createdAt: Date;
 }
 
-export interface FinanceSummary {
-  orgId: string;
+interface FinanceTotals {
   debitCents: number;
   creditCents: number;
   netCents: number;
@@ -39,22 +38,16 @@ export interface FinanceSummary {
   eventCount: number;
 }
 
-export interface FinanceByBiller {
+export interface FinanceSummary extends FinanceTotals {
+  orgId: string;
+}
+
+export interface FinanceByBiller extends FinanceTotals {
   biller: string;
-  debitCents: number;
-  creditCents: number;
-  netCents: number;
-  estimatedDebitCents: number;
-  eventCount: number;
   kindCount: number;
 }
 
-export interface FinanceByKind {
+export interface FinanceByKind extends FinanceTotals {
   eventKind: FinanceEventKind;
-  debitCents: number;
-  creditCents: number;
-  netCents: number;
-  estimatedDebitCents: number;
-  eventCount: number;
   billerCount: number;
 }

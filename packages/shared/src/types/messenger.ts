@@ -12,42 +12,35 @@ import type { HeartbeatRun } from "./heartbeat.js";
 import type { Issue } from "./issue.js";
 import type { AssistanceRequest } from "./request.js";
 
-export interface MessengerThreadUserState {
+interface MessengerUserRecord {
   id: string;
   orgId: string;
   userId: string;
-  threadKey: string;
-  lastReadAt: Date;
-  pinnedAt: Date | null;
   createdAt: Date;
   updatedAt: Date;
 }
 
-export interface MessengerCustomGroup {
-  id: string;
-  orgId: string;
-  userId: string;
+export interface MessengerThreadUserState extends MessengerUserRecord {
+  threadKey: string;
+  lastReadAt: Date;
+  pinnedAt: Date | null;
+}
+
+export interface MessengerCustomGroup extends MessengerUserRecord {
   name: string;
   icon: string | null;
   sortOrder: number;
   collapsed: boolean;
   pinnedAt: Date | null;
-  createdAt: Date;
-  updatedAt: Date;
 }
 
-export interface MessengerCustomGroupEntry {
-  id: string;
-  orgId: string;
-  userId: string;
+export interface MessengerCustomGroupEntry extends MessengerUserRecord {
   groupId: string;
   /** Canonical opaque directory key. Persisted in the legacy `thread_key` column. */
   itemKey: string;
   /** Compatibility alias for thread-backed entries; Saved View JSON omits it. */
   threadKey?: string;
   sortOrder: number;
-  createdAt: Date;
-  updatedAt: Date;
 }
 
 export type MessengerSavedViewTarget =
@@ -67,10 +60,7 @@ export type MessengerSavedViewTarget =
 
 export type MessengerSavedViewTargetKind = MessengerSavedViewTarget["kind"];
 
-export interface MessengerSavedView {
-  id: string;
-  orgId: string;
-  userId: string;
+export interface MessengerSavedView extends MessengerUserRecord {
   targetKind: MessengerSavedViewTargetKind;
   targetPayload: MessengerSavedViewTarget;
   resourceKey: string;
@@ -84,8 +74,6 @@ export interface MessengerSavedView {
   /** Non-null only for legacy rows; current mutations may restore but never hide. */
   hiddenAt: Date | null;
   primaryRailPinnedAt?: Date | null;
-  createdAt: Date;
-  updatedAt: Date;
 }
 
 export type MessengerSavedViewPlacement =

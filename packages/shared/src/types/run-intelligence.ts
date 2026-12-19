@@ -31,30 +31,33 @@ export interface RunSummarySkillEvidence {
   sourceEventCreatedAt: string | null;
 }
 
-export interface RunSummary {
+interface RunHeader {
   id: string;
   shortRef?: string;
   orgId: string;
-  orgName: string | null;
   agentId: string;
-  agentName: string | null;
-  runtime: string;
   invocationSource: HeartbeatInvocationSource;
   triggerDetail: WakeupTriggerDetail | null;
   status: HeartbeatRunStatus;
-  sessionReuseScope: HeartbeatSessionReuseScope;
   sourceRunId?: string | null;
   scene?: AgentRunScene;
-  issue: RunSummaryIssue | null;
-  target: RunSummaryTarget | null;
   chatConversationId: string | null;
   startedAt: Date | null;
   finishedAt: Date | null;
-  durationMs: number | null;
   createdAt: Date;
   updatedAt: Date;
-  outcome: string | null;
   error: string | null;
+}
+
+export interface RunSummary extends RunHeader {
+  orgName: string | null;
+  agentName: string | null;
+  runtime: string;
+  sessionReuseScope: HeartbeatSessionReuseScope;
+  issue: RunSummaryIssue | null;
+  target: RunSummaryTarget | null;
+  durationMs: number | null;
+  outcome: string | null;
   usage: RunSummaryUsage | null;
   skillEvidence: RunSummarySkillEvidence | null;
   hasLog: boolean;
@@ -70,26 +73,11 @@ export interface RunSummaryPage {
   };
 }
 
-export interface RunInspectionHeader {
-  id: string;
-  shortRef?: string;
-  orgId: string;
-  agentId: string;
-  invocationSource: HeartbeatInvocationSource;
-  triggerDetail: WakeupTriggerDetail | null;
-  status: HeartbeatRunStatus;
-  startedAt: Date | null;
-  finishedAt: Date | null;
-  error: string | null;
+export interface RunInspectionHeader extends RunHeader {
   errorCode: string | null;
   exitCode: number | null;
   signal: string | null;
-  chatConversationId: string | null;
-  sourceRunId?: string | null;
-  scene?: AgentRunScene;
   logBytes: number | null;
-  createdAt: Date;
-  updatedAt: Date;
 }
 
 export interface RunEventCursorPage {

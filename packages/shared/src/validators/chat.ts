@@ -161,85 +161,12 @@ const chatInlineAnnotationShape = {
   attachmentIds: z.array(z.string().uuid()).default([]),
 };
 
-function refineChatInlineAnnotation(
-  annotation: {
-    surface: "assistant_body" | "process_transcript" | "agent_run_transcript" | "workspace_file" | "local_file";
-    transcriptKind?: "thinking" | "assistant";
-    generationId?: string;
-    generationSeqStart?: number;
-    generationSeqEnd?: number;
-    sourceEntryId?: string | number;
-    sourceMemberIds?: Array<string | number>;
-    start?: number;
-    end?: number;
-    attachmentIds: string[];
-    attachmentFileIndexes?: number[];
-  },
-  ctx: z.RefinementCtx,
-) {
-  if (
-    annotation.start !== undefined
-    && annotation.end !== undefined
-    && annotation.end <= annotation.start
-  ) {
-    ctx.addIssue({
-      code: z.ZodIssueCode.custom,
-      message: "Annotation end must be greater than start",
-      path: ["end"],
-    });
-  }
-
-  const attachmentIds = new Set<string>();
-  annotation.attachmentIds.forEach((attachmentId, index) => {
-    if (attachmentIds.has(attachmentId)) {
-      ctx.addIssue({
-        code: z.ZodIssueCode.custom,
-        message: "Annotation attachment ids must be unique",
-        path: ["attachmentIds", index],
-      });
-    }
-    attachmentIds.add(attachmentId);
-  });
-  const attachmentFileIndexes = new Set<number>();
-  annotation.attachmentFileIndexes?.forEach((fileIndex, index) => {
-    if (attachmentFileIndexes.has(fileIndex)) {
-      ctx.addIssue({
-        code: z.ZodIssueCode.custom,
-        message: "Annotation attachment file indexes must be unique",
-        path: ["attachmentFileIndexes", index],
-      });
-    }
-    attachmentFileIndexes.add(fileIndex);
-  });
-
-  if (annotation.surface === "agent_run_transcript") {
-    const memberIds = annotation.sourceMemberIds ?? [];
-    const sourceMemberIds = new Set<string>();
-    memberIds.forEach((memberId, index) => {
-      const key = String(memberId);
-      if (sourceMemberIds.has(key)) {
-        ctx.addIssue({
-          code: z.ZodIssueCode.custom,
-          message: "Agent run annotation source member ids must be unique",
-          path: ["sourceMemberIds", index],
-        });
-      }
-      sourceMemberIds.add(key);
-    });
-  }
-
-  if (
-    annotation.surface === "process_transcript"
-    && annotation.generationSeqStart !== undefined
-    && annotation.generationSeqEnd !== undefined
-    && annotation.generationSeqEnd < annotation.generationSeqStart
-  ) {
-    ctx.addIssue({
-      code: z.ZodIssueCode.custom,
-      message: "Generation sequence end must be greater than or equal to start",
-      path: ["generationSeqEnd"],
-    });
-  }
+function uniqueValues<T>(ctx: z.RefinementCtx, message: string) {
+  const seen = new Set<T>();
+  return (value: T, ...path: (string | number)[]) => {
+    if (seen.has(value)) ctx.addIssue({ code: z.ZodIssueCode.custom, message, path });
+    seen.add(value);
+  };
 }
 
 const chatAssistantInlineAnnotationSchema = z.object({
@@ -285,112 +212,102 @@ const chatLocalFileInlineAnnotationSchema = z.object({
   sourceRenderMode: z.enum(["markdown", "text"]),
 }).strict();
 
-export const chatInlineAnnotationSchema = z.discriminatedUnion("surface", [
+const annotationVariants = z.discriminatedUnion("surface", [
   chatAssistantInlineAnnotationSchema,
   chatProcessInlineAnnotationSchema,
   chatAgentRunInlineAnnotationSchema,
   chatWorkspaceFileInlineAnnotationSchema,
   chatLocalFileInlineAnnotationSchema,
-])
-  .superRefine(refineChatInlineAnnotation);
+]);
 
-const chatAssistantInlineAnnotationInputSchema = chatAssistantInlineAnnotationSchema.extend({
+type ParsedAnnotation = z.output<typeof annotationVariants> & { attachmentFileIndexes?: number[] | undefined };
+
+function refineChatInlineAnnotation(annotation: ParsedAnnotation, ctx: z.RefinementCtx) {
+  if (annotation.surface !== "agent_run_transcript" && annotation.end <= annotation.start) {
+    ctx.addIssue({
+      code: z.ZodIssueCode.custom,
+      message: "Annotation end must be greater than start",
+      path: ["end"],
+    });
+  }
+
+  const checkAttachment = uniqueValues<string>(ctx, "Annotation attachment ids must be unique");
+  const checkFile = uniqueValues<number>(ctx, "Annotation attachment file indexes must be unique");
+  annotation.attachmentIds.forEach((id, index) => checkAttachment(id, "attachmentIds", index));
+  annotation.attachmentFileIndexes?.forEach((file, index) => checkFile(file, "attachmentFileIndexes", index));
+
+  if (annotation.surface === "agent_run_transcript") {
+    const checkMember = uniqueValues<string>(ctx, "Agent run annotation source member ids must be unique");
+    annotation.sourceMemberIds.forEach((id, index) => checkMember(String(id), "sourceMemberIds", index));
+  }
+  if (annotation.surface === "process_transcript" && annotation.generationSeqEnd < annotation.generationSeqStart) {
+    ctx.addIssue({
+      code: z.ZodIssueCode.custom,
+      message: "Generation sequence end must be greater than or equal to start",
+      path: ["generationSeqEnd"],
+    });
+  }
+}
+
+export const chatInlineAnnotationSchema = annotationVariants.superRefine(refineChatInlineAnnotation);
+
+const annotationUploadFields = {
   attachmentFileIndexes: z.array(z.number().int().nonnegative()).optional(),
-}).strict();
-const chatProcessInlineAnnotationInputSchema = chatProcessInlineAnnotationSchema.extend({
-  attachmentFileIndexes: z.array(z.number().int().nonnegative()).optional(),
-}).strict();
-const chatAgentRunInlineAnnotationInputSchema = chatAgentRunInlineAnnotationSchema.extend({
-  attachmentFileIndexes: z.array(z.number().int().nonnegative()).optional(),
-}).strict();
-const chatWorkspaceFileInlineAnnotationInputSchema = chatWorkspaceFileInlineAnnotationSchema.extend({
-  attachmentFileIndexes: z.array(z.number().int().nonnegative()).optional(),
-}).strict();
-const chatLocalFileInlineAnnotationInputSchema = chatLocalFileInlineAnnotationSchema.extend({
-  attachmentFileIndexes: z.array(z.number().int().nonnegative()).optional(),
-}).strict();
+};
 
 export const chatInlineAnnotationInputSchema = z.discriminatedUnion("surface", [
-  chatAssistantInlineAnnotationInputSchema,
-  chatProcessInlineAnnotationInputSchema,
-  chatAgentRunInlineAnnotationInputSchema,
-  chatWorkspaceFileInlineAnnotationInputSchema,
-  chatLocalFileInlineAnnotationInputSchema,
-])
-  .superRefine(refineChatInlineAnnotation);
+  chatAssistantInlineAnnotationSchema.extend(annotationUploadFields),
+  chatProcessInlineAnnotationSchema.extend(annotationUploadFields),
+  chatAgentRunInlineAnnotationSchema.extend(annotationUploadFields),
+  chatWorkspaceFileInlineAnnotationSchema.extend(annotationUploadFields),
+  chatLocalFileInlineAnnotationSchema.extend(annotationUploadFields),
+]).superRefine(refineChatInlineAnnotation);
 
-function createChatInlineAnnotationsSchema<T extends z.ZodTypeAny>(annotationSchema: T) {
-  return z.array(annotationSchema)
+function annotationSourceKey(annotation: ParsedAnnotation) {
+  if (annotation.surface === "agent_run_transcript") {
+    return JSON.stringify([
+      annotation.surface,
+      annotation.sourceRunId,
+      annotation.sourceAgentId,
+      annotation.anchorKind,
+      annotation.sourceEntryId,
+      annotation.sourceMemberIds,
+    ]);
+  }
+  const transcript = annotation.surface === "process_transcript" ? annotation : null;
+  return JSON.stringify([
+    annotation.sourceConversationId,
+    "sourceMessageId" in annotation ? annotation.sourceMessageId : null,
+    "sourceFilePath" in annotation ? annotation.sourceFilePath : null,
+    annotation.surface,
+    transcript?.transcriptKind,
+    transcript?.generationId,
+    transcript?.generationSeqStart,
+    transcript?.generationSeqEnd,
+    annotation.start,
+    annotation.end,
+  ]);
+}
+
+function createChatInlineAnnotationsSchema<T extends z.ZodType<ParsedAnnotation, z.ZodTypeDef, unknown>>(schema: T) {
+  return z.array(schema)
     .max(MAX_CHAT_INLINE_ANNOTATIONS)
     .superRefine((annotations, ctx) => {
       let totalTextLength = 0;
       let attachmentReferenceCount = 0;
-      const annotationIds = new Set<string>();
-      const sourceRanges = new Set<string>();
-      const attachmentIds = new Set<string>();
-      const attachmentFileIndexes = new Set<number>();
+      const checkId = uniqueValues<string>(ctx, "Annotation ids must be unique across the message");
+      const checkRange = uniqueValues<string>(ctx, "Annotation source ranges must be unique across the message");
+      const checkAttachment = uniqueValues<string>(ctx, "Annotation attachment ids must be unique across the message");
+      const checkFile = uniqueValues<number>(ctx, "Annotation attachment file indexes must be unique across the message");
 
-      annotations.forEach((annotation, annotationIndex) => {
+      annotations.forEach((annotation, index) => {
         totalTextLength += annotation.selectedText.length + (annotation.comment?.length ?? 0);
-        attachmentReferenceCount += annotation.attachmentIds.length
-          + (annotation.attachmentFileIndexes?.length ?? 0);
-        if (annotationIds.has(annotation.id)) {
-          ctx.addIssue({
-            code: z.ZodIssueCode.custom,
-            message: "Annotation ids must be unique across the message",
-            path: [annotationIndex, "id"],
-          });
-        }
-        annotationIds.add(annotation.id);
-        const sourceRangeKey = annotation.surface === "agent_run_transcript"
-          ? JSON.stringify([
-            annotation.surface,
-            annotation.sourceRunId,
-            annotation.sourceAgentId,
-            annotation.anchorKind,
-            annotation.sourceEntryId,
-            annotation.sourceMemberIds,
-          ])
-          : JSON.stringify([
-            annotation.sourceConversationId,
-            annotation.sourceMessageId,
-            annotation.sourceFilePath,
-            annotation.surface,
-            annotation.surface === "process_transcript" ? annotation.transcriptKind : null,
-            annotation.surface === "process_transcript" ? annotation.generationId : null,
-            annotation.surface === "process_transcript" ? annotation.generationSeqStart : null,
-            annotation.surface === "process_transcript" ? annotation.generationSeqEnd : null,
-            annotation.start,
-            annotation.end,
-          ]);
-        if (sourceRanges.has(sourceRangeKey)) {
-          ctx.addIssue({
-            code: z.ZodIssueCode.custom,
-            message: "Annotation source ranges must be unique across the message",
-            path: [annotationIndex, annotation.surface === "agent_run_transcript" ? "sourceEntryId" : "start"],
-          });
-        }
-        sourceRanges.add(sourceRangeKey);
-        annotation.attachmentIds.forEach((attachmentId: string, attachmentIndex: number) => {
-          if (attachmentIds.has(attachmentId)) {
-            ctx.addIssue({
-              code: z.ZodIssueCode.custom,
-              message: "Annotation attachment ids must be unique across the message",
-              path: [annotationIndex, "attachmentIds", attachmentIndex],
-            });
-          }
-          attachmentIds.add(attachmentId);
-        });
-        annotation.attachmentFileIndexes?.forEach((fileIndex: number, attachmentIndex: number) => {
-          if (attachmentFileIndexes.has(fileIndex)) {
-            ctx.addIssue({
-              code: z.ZodIssueCode.custom,
-              message: "Annotation attachment file indexes must be unique across the message",
-              path: [annotationIndex, "attachmentFileIndexes", attachmentIndex],
-            });
-          }
-          attachmentFileIndexes.add(fileIndex);
-        });
+        attachmentReferenceCount += annotation.attachmentIds.length + (annotation.attachmentFileIndexes?.length ?? 0);
+        checkId(annotation.id, index, "id");
+        const rangeField = annotation.surface === "agent_run_transcript" ? "sourceEntryId" : "start";
+        checkRange(annotationSourceKey(annotation), index, rangeField);
+        annotation.attachmentIds.forEach((id, i) => checkAttachment(id, index, "attachmentIds", i));
+        annotation.attachmentFileIndexes?.forEach((file, i) => checkFile(file, index, "attachmentFileIndexes", i));
       });
 
       if (totalTextLength > MAX_CHAT_INLINE_ANNOTATION_TOTAL_TEXT_LENGTH) {
@@ -445,20 +362,29 @@ export const createChatConversationSchema = chatDraftSchema.extend({
   }),
 });
 
-export const createChatFirstTurnSchema = chatDraftSchema.extend({
-  groupId: z.string().uuid().optional(),
+const chatMessageFields = {
   body: z.string().trim().max(20000).default(""),
   clientMutationId: z.string().trim().min(1).max(120).optional(),
-  inlineAnnotations: chatInlineAnnotationsInputSchema.optional().default([]),
-}).superRefine((value, ctx) => {
-  if (value.body.length === 0 && value.inlineAnnotations.length === 0) {
+  inlineAnnotations: chatInlineAnnotationsInputSchema.optional(),
+};
+
+type MessageContent = { body: string; inlineAnnotations?: unknown[] | undefined };
+
+function requireChatContent(value: MessageContent, ctx: z.RefinementCtx) {
+  if (value.body.length === 0 && !value.inlineAnnotations?.length) {
     ctx.addIssue({
       code: z.ZodIssueCode.custom,
       message: "Chat message body or at least one inline annotation is required",
       path: ["body"],
     });
   }
-});
+}
+
+export const createChatFirstTurnSchema = chatDraftSchema.extend({
+  groupId: z.string().uuid().optional(),
+  ...chatMessageFields,
+  inlineAnnotations: chatMessageFields.inlineAnnotations.default([]),
+}).superRefine(requireChatContent);
 
 export const setChatProjectContextSchema = z.object({
   projectId: z.string().uuid().optional().nullable(),
@@ -485,27 +411,17 @@ export const createSideChatSchema = z.object({
 }).strict();
 
 export const addChatMessageSchema = z.object({
-  body: z.string().trim().max(20000).default(""),
-  clientMutationId: z.string().trim().min(1).max(120).optional(),
-  inlineAnnotations: chatInlineAnnotationsInputSchema.optional(),
+  ...chatMessageFields,
   editUserMessageId: z.string().uuid().optional().nullable(),
   queuedMessageId: z.string().uuid().optional().nullable(),
   modelOverride: chatModelOverrideSchema.optional().nullable(),
   effortOverride: chatEffortOverrideSchema.optional().nullable(),
-}).superRefine((value, ctx) => {
-  if (value.body.length === 0 && (value.inlineAnnotations?.length ?? 0) === 0) {
-    ctx.addIssue({
-      code: z.ZodIssueCode.custom,
-      message: "Chat message body or at least one inline annotation is required",
-      path: ["body"],
-    });
-  }
-});
+}).superRefine(requireChatContent);
 
-export const chatQueuedMessagePayloadSchema = z.object({
-  body: z.string().trim().max(20000).default(""),
+const queuedMessageFields = {
+  body: chatMessageFields.body,
   attachmentIds: z.array(z.string().uuid()).optional().default([]),
-  inlineAnnotations: chatInlineAnnotationsInputSchema.optional().default([]),
+  inlineAnnotations: chatMessageFields.inlineAnnotations,
   projectId: z.string().uuid().optional().nullable(),
   skillRefs: z.array(z.string().trim().min(1).max(240)).optional().default([]),
   accessMode: z.string().trim().min(1).max(120).optional().nullable(),
@@ -513,15 +429,24 @@ export const chatQueuedMessagePayloadSchema = z.object({
   model: z.string().trim().min(1).max(120).optional().nullable(),
   effort: z.string().trim().min(1).max(120).optional().nullable(),
   metadata: z.record(z.unknown()).optional().nullable(),
-}).superRefine((value, ctx) => {
-  if (value.body.length === 0 && value.inlineAnnotations.length === 0) {
+};
+
+// On update an omitted annotation list preserves existing annotations.
+// Creation defaults it to an empty list, so an empty body still needs content.
+function requireQueuedContent(value: MessageContent, ctx: z.RefinementCtx) {
+  if (value.body.length === 0 && value.inlineAnnotations?.length === 0) {
     ctx.addIssue({
       code: z.ZodIssueCode.custom,
       message: "Queued message body or at least one inline annotation is required",
       path: ["body"],
     });
   }
-});
+}
+
+export const chatQueuedMessagePayloadSchema = z.object({
+  ...queuedMessageFields,
+  inlineAnnotations: queuedMessageFields.inlineAnnotations.default([]),
+}).superRefine(requireQueuedContent);
 
 export const createChatQueuedMessageSchema = z.object({
   clientMutationId: z.string().trim().min(1).max(120),
@@ -529,30 +454,7 @@ export const createChatQueuedMessageSchema = z.object({
   payload: chatQueuedMessagePayloadSchema,
 });
 
-const chatQueuedMessageUpdatePayloadSchema = z.object({
-  body: z.string().trim().max(20000).default(""),
-  attachmentIds: z.array(z.string().uuid()).optional().default([]),
-  inlineAnnotations: chatInlineAnnotationsInputSchema.optional(),
-  projectId: z.string().uuid().optional().nullable(),
-  skillRefs: z.array(z.string().trim().min(1).max(240)).optional().default([]),
-  accessMode: z.string().trim().min(1).max(120).optional().nullable(),
-  agentId: z.string().uuid().optional().nullable(),
-  model: z.string().trim().min(1).max(120).optional().nullable(),
-  effort: z.string().trim().min(1).max(120).optional().nullable(),
-  metadata: z.record(z.unknown()).optional().nullable(),
-}).superRefine((value, ctx) => {
-  if (
-    value.body.length === 0
-    && value.inlineAnnotations !== undefined
-    && value.inlineAnnotations.length === 0
-  ) {
-    ctx.addIssue({
-      code: z.ZodIssueCode.custom,
-      message: "Queued message body or at least one inline annotation is required",
-      path: ["body"],
-    });
-  }
-});
+const chatQueuedMessageUpdatePayloadSchema = z.object(queuedMessageFields).superRefine(requireQueuedContent);
 
 export const updateChatQueuedMessageSchema = z.object({
   version: z.number().int().positive(),
@@ -563,13 +465,17 @@ export const cancelChatQueuedMessageSchema = z.object({
   version: z.number().int().positive().optional(),
 });
 
-export const steerChatQueuedMessageSchema = z.object({
-  expectedActiveGenerationId: z.string().uuid().optional().nullable(),
-  controlActionId: chatControlActionIdSchema.optional(),
+const controlFenceFields = {
   expectedAttemptEpoch: z.number().int().nonnegative().optional(),
   expectedControlVersion: z.number().int().nonnegative().optional(),
   lastCommittedRenderSeq: z.number().int().nonnegative().optional(),
   renderedBodyHash: chatBodyHashSchema.optional(),
+};
+
+export const steerChatQueuedMessageSchema = z.object({
+  expectedActiveGenerationId: z.string().uuid().optional().nullable(),
+  controlActionId: chatControlActionIdSchema.optional(),
+  ...controlFenceFields,
 }).superRefine((value, ctx) => {
   const hasGenerationTarget = Boolean(value.expectedActiveGenerationId);
   const hasFenceVersion = value.expectedAttemptEpoch !== undefined
@@ -595,10 +501,7 @@ export const steerChatQueuedMessageSchema = z.object({
 export const stopChatGenerationSchema = z.object({
   controlActionId: chatControlActionIdSchema.optional(),
   expectedGenerationId: z.string().uuid().optional(),
-  expectedAttemptEpoch: z.number().int().nonnegative().optional(),
-  expectedControlVersion: z.number().int().nonnegative().optional(),
-  lastCommittedRenderSeq: z.number().int().nonnegative().optional(),
-  renderedBodyHash: chatBodyHashSchema.optional(),
+  ...controlFenceFields,
 }).superRefine((value, ctx) => {
   const generationFenceStarted = value.expectedGenerationId !== undefined
     || value.expectedAttemptEpoch !== undefined
@@ -659,35 +562,15 @@ export const chatAskUserQuestionSchema = z.object({
   selectionMode: z.enum(["single", "multiple"]).optional(),
   allowFreeform: z.boolean().optional(),
 }).superRefine((question, ctx) => {
-  const optionIds = new Set<string>();
-  question.options.forEach((option, index) => {
-    if (optionIds.has(option.id)) {
-      ctx.addIssue({
-        code: z.ZodIssueCode.custom,
-        message: "Option ids must be unique within each question",
-        path: ["options", index, "id"],
-      });
-      return;
-    }
-    optionIds.add(option.id);
-  });
+  const checkId = uniqueValues<string>(ctx, "Option ids must be unique within each question");
+  question.options.forEach((option, index) => checkId(option.id, "options", index, "id"));
 });
 
 export const chatAskUserRequestSchema = z.object({
   questions: z.array(chatAskUserQuestionSchema).min(1).max(3),
 }).superRefine((request, ctx) => {
-  const questionIds = new Set<string>();
-  request.questions.forEach((question, index) => {
-    if (questionIds.has(question.id)) {
-      ctx.addIssue({
-        code: z.ZodIssueCode.custom,
-        message: "Question ids must be unique within requestUserInput",
-        path: ["questions", index, "id"],
-      });
-      return;
-    }
-    questionIds.add(question.id);
-  });
+  const checkId = uniqueValues<string>(ctx, "Question ids must be unique within requestUserInput");
+  request.questions.forEach((question, index) => checkId(question.id, "questions", index, "id"));
 });
 
 const chatIssueRichReferenceSchema = z.object({
@@ -716,9 +599,19 @@ export const chatRichReferenceSchema = z.union([
 
 export const chatRichReferencesSchema = z.array(chatRichReferenceSchema).max(5);
 
+function isStructuredPayload(payload: unknown): payload is Record<string, unknown> {
+  return !!payload && typeof payload === "object" && !Array.isArray(payload);
+}
+
+function parsePayloadField<T>(payload: unknown, key: string, schema: z.ZodType<T, z.ZodTypeDef, unknown>) {
+  if (!isStructuredPayload(payload)) return null;
+  const parsed = schema.safeParse(payload[key]);
+  return parsed.success ? parsed.data : null;
+}
+
 export function chatRichReferencesFromStructuredPayload(payload: unknown) {
-  if (!payload || typeof payload !== "object" || Array.isArray(payload)) return [];
-  const rawReferences = (payload as Record<string, unknown>).richReferences;
+  if (!isStructuredPayload(payload)) return [];
+  const rawReferences = payload.richReferences;
   if (!Array.isArray(rawReferences)) return [];
 
   return rawReferences
@@ -729,17 +622,11 @@ export function chatRichReferencesFromStructuredPayload(payload: unknown) {
 }
 
 export function chatInlineAnnotationsFromStructuredPayload(payload: unknown): ChatInlineAnnotation[] {
-  if (!payload || typeof payload !== "object" || Array.isArray(payload)) return [];
-  const rawAnnotations = (payload as Record<string, unknown>).inlineAnnotations;
-  const parsed = chatInlineAnnotationsSchema.safeParse(rawAnnotations);
-  return parsed.success && parsed.data.length > 0 ? parsed.data : [];
+  return parsePayloadField(payload, "inlineAnnotations", chatInlineAnnotationsSchema) ?? [];
 }
 
 export function chatAskUserRequestFromStructuredPayload(payload: unknown) {
-  if (!payload || typeof payload !== "object" || Array.isArray(payload)) return null;
-  const rawRequest = (payload as Record<string, unknown>).requestUserInput;
-  const parsed = chatAskUserRequestSchema.safeParse(rawRequest);
-  return parsed.success ? parsed.data : null;
+  return parsePayloadField(payload, "requestUserInput", chatAskUserRequestSchema);
 }
 
 export const chatAutomationCreateSchema = z.object({
@@ -766,14 +653,11 @@ export const chatAutomationCreateSchema = z.object({
 }));
 
 export function chatAutomationCreateFromStructuredPayload(payload: unknown) {
-  if (!payload || typeof payload !== "object" || Array.isArray(payload)) return null;
-  const rawRequest = (payload as Record<string, unknown>).automationCreate;
-  const parsed = chatAutomationCreateSchema.safeParse(rawRequest);
-  return parsed.success ? parsed.data : null;
+  return parsePayloadField(payload, "automationCreate", chatAutomationCreateSchema);
 }
 
 export function sanitizeChatStructuredPayload(payload: Record<string, unknown> | null | undefined) {
-  if (!payload || typeof payload !== "object" || Array.isArray(payload)) return null;
+  if (!isStructuredPayload(payload)) return null;
   const next = { ...payload };
   delete next.inlineVisuals;
   delete next.inlineVisualsV1;
@@ -782,24 +666,14 @@ export function sanitizeChatStructuredPayload(payload: Record<string, unknown> |
   if (inlineAnnotations.length > 0) {
     next.inlineAnnotations = inlineAnnotations;
   }
-  const requestUserInput = chatAskUserRequestFromStructuredPayload(payload);
-  if (requestUserInput) {
-    next.requestUserInput = requestUserInput;
-  } else {
-    delete next.requestUserInput;
+  function setParsedField(key: string, value: unknown) {
+    if (value) next[key] = value;
+    else delete next[key];
   }
+  setParsedField("requestUserInput", chatAskUserRequestFromStructuredPayload(payload));
   const richReferences = chatRichReferencesFromStructuredPayload(payload);
-  if (richReferences.length > 0) {
-    next.richReferences = richReferences;
-  } else {
-    delete next.richReferences;
-  }
-  const automationCreate = chatAutomationCreateFromStructuredPayload(payload);
-  if (automationCreate) {
-    next.automationCreate = automationCreate;
-  } else {
-    delete next.automationCreate;
-  }
+  setParsedField("richReferences", richReferences.length ? richReferences : null);
+  setParsedField("automationCreate", chatAutomationCreateFromStructuredPayload(payload));
   return Object.keys(next).length > 0 ? next : null;
 }
 
@@ -846,12 +720,8 @@ export const convertChatToIssueSchema = z.object({
 });
 
 export function chatIssueProposalFromStructuredPayload(payload: unknown) {
-  if (!payload || typeof payload !== "object" || Array.isArray(payload)) return null;
-  const root = payload as Record<string, unknown>;
-  const rawProposal =
-    root.issueProposal && typeof root.issueProposal === "object" && !Array.isArray(root.issueProposal)
-      ? root.issueProposal
-      : root;
+  if (!isStructuredPayload(payload)) return null;
+  const rawProposal = isStructuredPayload(payload.issueProposal) ? payload.issueProposal : payload;
   const parsed = chatIssueProposalSchema.safeParse(rawProposal);
   return parsed.success ? parsed.data : null;
 }
@@ -888,18 +758,25 @@ const messengerItemKeySchema = z.string().trim().min(1).max(240).refine((itemKey
 }, "Saved View item keys must contain a valid UUID");
 const messengerItemKeysSchema = z.array(messengerItemKeySchema).min(1).max(50);
 
+function validateMessengerKeys(
+  value: { itemKeys?: string[] | undefined; threadKeys?: string[] | undefined },
+  ctx: z.RefinementCtx,
+) {
+  if (!value.itemKeys && !value.threadKeys) {
+    ctx.addIssue({ code: "custom", message: "itemKeys or threadKeys is required", path: ["itemKeys"] });
+  } else if (value.itemKeys && value.threadKeys && JSON.stringify(value.itemKeys) !== JSON.stringify(value.threadKeys)) {
+    ctx.addIssue({ code: "custom", message: "itemKeys and threadKeys must match", path: ["itemKeys"] });
+  }
+  return value.itemKeys ?? value.threadKeys;
+}
+
 export const createMessengerCustomGroupWithEntriesSchema = createMessengerCustomGroupSchema.extend({
   itemKeys: messengerItemKeysSchema.optional(),
   threadKeys: messengerItemKeysSchema.optional(),
   anchorItemKey: messengerItemKeySchema.optional(),
   autoGenerateName: z.boolean().optional(),
 }).superRefine((value, ctx) => {
-  if (!value.itemKeys && !value.threadKeys) {
-    ctx.addIssue({ code: "custom", message: "itemKeys or threadKeys is required", path: ["itemKeys"] });
-  } else if (value.itemKeys && value.threadKeys && JSON.stringify(value.itemKeys) !== JSON.stringify(value.threadKeys)) {
-    ctx.addIssue({ code: "custom", message: "itemKeys and threadKeys must match", path: ["itemKeys"] });
-  }
-  const itemKeys = value.itemKeys ?? value.threadKeys;
+  const itemKeys = validateMessengerKeys(value, ctx);
   if (value.anchorItemKey && itemKeys && !itemKeys.includes(value.anchorItemKey)) {
     ctx.addIssue({
       code: "custom",
@@ -936,12 +813,7 @@ export const reorderMessengerCustomGroupEntriesSchema = z.object({
   itemKeys: z.array(messengerItemKeySchema).max(500).optional(),
   threadKeys: z.array(messengerItemKeySchema).max(500).optional(),
 }).superRefine((value, ctx) => {
-  if (!value.itemKeys && !value.threadKeys) {
-    ctx.addIssue({ code: "custom", message: "itemKeys or threadKeys is required", path: ["itemKeys"] });
-  } else if (value.itemKeys && value.threadKeys && JSON.stringify(value.itemKeys) !== JSON.stringify(value.threadKeys)) {
-    ctx.addIssue({ code: "custom", message: "itemKeys and threadKeys must match", path: ["itemKeys"] });
-  }
-  const resolvedKeys = value.itemKeys ?? value.threadKeys;
+  const resolvedKeys = validateMessengerKeys(value, ctx);
   if (resolvedKeys && new Set(resolvedKeys).size !== resolvedKeys.length) {
     ctx.addIssue({
       code: "custom",

@@ -48,15 +48,15 @@ export const mcpConnectionStatusSchema = z.enum(MCP_CONNECTION_STATUSES);
 export const mcpOAuthGrantStatusSchema = z.enum(MCP_OAUTH_GRANT_STATUSES);
 export const mcpAgentBindingStatusSchema = z.enum(MCP_AGENT_BINDING_STATUSES);
 
+function addConfigIssue(ctx: z.RefinementCtx, path: string[], message: string) {
+  ctx.addIssue({ code: z.ZodIssueCode.custom, path, message });
+}
+
 const stringMapSchema = z.record(z.string().max(8_192));
 const environmentValueMapSchema = stringMapSchema.superRefine((values, ctx) => {
   for (const name of Object.keys(values)) {
     if (!environmentNameSchema.safeParse(name).success) {
-      ctx.addIssue({
-        code: z.ZodIssueCode.custom,
-        path: [name],
-        message: `${name} must be a valid environment variable name`,
-      });
+      addConfigIssue(ctx, [name], `${name} must be a valid environment variable name`);
     }
   }
 });
@@ -64,11 +64,7 @@ const safeHeaderSchema = stringMapSchema.superRefine((headers, ctx) => {
   const forbidden = new Set(["authorization", "cookie", "proxy-authorization", "x-api-key"]);
   for (const name of Object.keys(headers)) {
     if (forbidden.has(name.toLowerCase())) {
-      ctx.addIssue({
-        code: z.ZodIssueCode.custom,
-        path: [name],
-        message: `${name} must be stored as encrypted credential material`,
-      });
+      addConfigIssue(ctx, [name], `${name} must be stored as encrypted credential material`);
     }
   }
 });
@@ -86,11 +82,7 @@ export const mcpStdioSafeConfigSchema = z.object({
   const staticNames = new Set(Object.keys(value.staticEnv ?? {}));
   for (const name of value.secretEnvNames ?? []) {
     if (staticNames.has(name)) {
-      ctx.addIssue({
-        code: z.ZodIssueCode.custom,
-        path: ["staticEnv", name],
-        message: `${name} is marked secret and cannot remain in safe config`,
-      });
+      addConfigIssue(ctx, ["staticEnv", name], `${name} is marked secret and cannot remain in safe config`);
     }
   }
 });
@@ -110,20 +102,13 @@ export const mcpStreamableHttpSafeConfigSchema = z.object({
 
   for (const name of value.secretHeaderNames ?? []) {
     if (staticNames.has(name.toLowerCase())) {
-      ctx.addIssue({
-        code: z.ZodIssueCode.custom,
-        path: ["staticHeaders", name],
-        message: `${name} is marked secret and cannot remain in safe config`,
-      });
+      addConfigIssue(ctx, ["staticHeaders", name], `${name} is marked secret and cannot remain in safe config`);
     }
   }
   for (const name of mappedNames) {
     if (staticNames.has(name)) {
-      ctx.addIssue({
-        code: z.ZodIssueCode.custom,
-        path: ["headersFromEnv", name],
-        message: `${name} cannot have both a static value and an environment mapping`,
-      });
+      addConfigIssue(ctx, ["headersFromEnv", name],
+        `${name} cannot have both a static value and an environment mapping`);
     }
   }
 });
@@ -200,8 +185,7 @@ const providerAccessModes = {
 } as const;
 
 function defaultAccessMode(provider: string | undefined) {
-  if (provider === "supabase") return "read_write";
-  if (provider === "linear") return "read_write";
+  if (provider === "supabase" || provider === "linear") return "read_write";
   if (provider === "github") return "read_only";
   return "provider_default";
 }
@@ -214,15 +198,17 @@ function sameNames(left: string[], right: string[], caseInsensitive = false) {
     && [...leftNames].every((name) => rightNames.has(name));
 }
 
+type ConnectionConfig = {
+  provider?: string;
+  transport?: string;
+  accessMode?: string;
+  safeConfig?: unknown;
+  enabled?: boolean;
+  secrets?: z.infer<typeof mcpConnectionSecretsMutationSchema>;
+};
+
 function validateSafeConnectionConfig(
-  value: {
-    provider?: string;
-    transport?: string;
-    accessMode?: string;
-    safeConfig?: unknown;
-    enabled?: boolean;
-    secrets?: z.infer<typeof mcpConnectionSecretsMutationSchema>;
-  },
+  value: ConnectionConfig,
   ctx: z.RefinementCtx,
   options: { allowManagedCuratedSafeConfig?: boolean } = {},
 ) {
@@ -231,38 +217,22 @@ function validateSafeConnectionConfig(
     ? providerAccessModes[value.provider as keyof typeof providerAccessModes]
     : undefined;
   if (!allowedAccessModes?.some((allowed) => allowed === accessMode)) {
-    ctx.addIssue({
-      code: z.ZodIssueCode.custom,
-      path: ["accessMode"],
-      message: `${value.provider ?? "Unknown"} does not support ${accessMode}`,
-    });
+    addConfigIssue(ctx, ["accessMode"], `${value.provider ?? "Unknown"} does not support ${accessMode}`);
   }
 
   if (value.provider === "github") {
     if (value.transport !== "streamable_http") {
-      ctx.addIssue({
-        code: z.ZodIssueCode.custom,
-        path: ["transport"],
-        message: "GitHub MCP uses Rudder-managed Streamable HTTP",
-      });
+      addConfigIssue(ctx, ["transport"], "GitHub MCP uses Rudder-managed Streamable HTTP");
     }
     if (!mcpGitHubSafeConfigSchema.safeParse(value.safeConfig).success) {
-      ctx.addIssue({
-        code: z.ZodIssueCode.custom,
-        path: ["safeConfig"],
-        message: "GitHub connections require the managed GitHub account configuration",
-      });
+      addConfigIssue(ctx, ["safeConfig"], "GitHub connections require the managed GitHub account configuration");
     }
     return;
   }
 
   if (value.provider !== "custom") {
     if (value.transport !== "streamable_http") {
-      ctx.addIssue({
-        code: z.ZodIssueCode.custom,
-        path: ["transport"],
-        message: "Curated providers use Rudder-managed Streamable HTTP",
-      });
+      addConfigIssue(ctx, ["transport"], "Curated providers use Rudder-managed Streamable HTTP");
     }
     const hasManagedCuratedConfig = (
       options.allowManagedCuratedSafeConfig === true
@@ -274,161 +244,85 @@ function validateSafeConnectionConfig(
       || Array.isArray(value.safeConfig)
       || (Object.keys(value.safeConfig).length > 0 && !hasManagedCuratedConfig)
     ) {
-      ctx.addIssue({
-        code: z.ZodIssueCode.custom,
-        path: ["safeConfig"],
-        message: "Curated provider URL, headers, and transport config are Rudder-managed",
-      });
+      addConfigIssue(ctx, ["safeConfig"],
+        "Curated provider URL, headers, and transport config are Rudder-managed");
     }
     if (value.secrets) {
-      ctx.addIssue({
-        code: z.ZodIssueCode.custom,
-        path: ["secrets"],
-        message: "Curated provider credentials must come from its OAuth grant",
-      });
+      addConfigIssue(ctx, ["secrets"], "Curated provider credentials must come from its OAuth grant");
     }
     return;
   }
 
-  if (value.transport === "stdio") {
-    const parsed = mcpStdioSafeConfigSchema.safeParse(value.safeConfig);
-    if (!parsed.success) {
-      ctx.addIssue({
-        code: z.ZodIssueCode.custom,
-        path: ["safeConfig"],
-        message: "STDIO connections require command-based safe config",
-      });
-    }
-  }
-
-  if (value.transport === "streamable_http") {
-    const parsed = mcpStreamableHttpSafeConfigSchema.safeParse(value.safeConfig);
-    if (!parsed.success || (value.provider === "custom" && !parsed.data.url)) {
-      ctx.addIssue({
-        code: z.ZodIssueCode.custom,
-        path: ["safeConfig", "url"],
-        message: "Custom Streamable HTTP connections require a URL",
-      });
-    }
+  if (value.transport === "stdio" && !mcpStdioSafeConfigSchema.safeParse(value.safeConfig).success) {
+    addConfigIssue(ctx, ["safeConfig"], "STDIO connections require command-based safe config");
   }
 
   if (value.transport === "legacy_manual") {
     if (!mcpLegacyManualSafeConfigSchema.safeParse(value.safeConfig).success) {
-      ctx.addIssue({
-        code: z.ZodIssueCode.custom,
-        path: ["safeConfig"],
-        message: "Legacy manual connections require compatibility config",
-      });
+      addConfigIssue(ctx, ["safeConfig"], "Legacy manual connections require compatibility config");
     }
     if (value.enabled !== false) {
-      ctx.addIssue({
-        code: z.ZodIssueCode.custom,
-        path: ["enabled"],
-        message: "Legacy manual connections cannot be executable",
-      });
+      addConfigIssue(ctx, ["enabled"], "Legacy manual connections cannot be executable");
     }
   }
 
-  if (value.transport === "streamable_http") {
-    const parsed = mcpStreamableHttpSafeConfigSchema.safeParse(value.safeConfig);
-    if (parsed.success) {
-      const declaredHeaderNames = parsed.data.secretHeaderNames ?? [];
-      const suppliedHeaderNames = Object.keys(value.secrets?.headers ?? {});
-      const declaredBearer = parsed.data.hasBearerToken === true;
-      const suppliedBearer = Boolean(value.secrets?.bearerToken);
+  if (value.transport !== "streamable_http") return;
+  const parsed = mcpStreamableHttpSafeConfigSchema.safeParse(value.safeConfig);
+  if (!parsed.success || !parsed.data.url) {
+    addConfigIssue(ctx, ["safeConfig", "url"], "Custom Streamable HTTP connections require a URL");
+  }
+  if (!parsed.success) return;
 
-      const authorizationFromEnv = Object.keys(parsed.data.headersFromEnv ?? {})
-        .some((name) => name.toLowerCase() === "authorization");
-      const encryptedAuthorizationHeader = (
-        declaredHeaderNames.some((name) => name.toLowerCase() === "authorization")
-        || suppliedHeaderNames.some((name) => name.toLowerCase() === "authorization")
-      );
-      const bearerEnvironment = Boolean(parsed.data.bearerTokenEnvVar);
-      const directBearer = declaredBearer || suppliedBearer;
-      if ([
-        authorizationFromEnv,
-        encryptedAuthorizationHeader,
-        bearerEnvironment,
-        directBearer,
-      ].filter(Boolean).length > 1) {
-        ctx.addIssue({
-          code: z.ZodIssueCode.custom,
-          path: ["safeConfig"],
-          message: "Configure only one manual Authorization or Bearer source",
-        });
-      }
-    }
+  const config = parsed.data;
+  const isAuthorization = (name: string) => name.toLowerCase() === "authorization";
+  const sources = [
+    Object.keys(config.headersFromEnv ?? {}).some(isAuthorization),
+    config.secretHeaderNames?.some(isAuthorization) || Object.keys(value.secrets?.headers ?? {}).some(isAuthorization),
+    Boolean(config.bearerTokenEnvVar),
+    config.hasBearerToken === true || Boolean(value.secrets?.bearerToken),
+  ];
+  if (sources.filter(Boolean).length > 1) {
+    addConfigIssue(ctx, ["safeConfig"], "Configure only one manual Authorization or Bearer source");
   }
 }
 
-function validateConnectionSecretMutation(
-  value: {
-    provider?: string;
-    transport?: string;
-    safeConfig?: unknown;
-    secrets?: z.infer<typeof mcpConnectionSecretsMutationSchema>;
-  },
-  ctx: z.RefinementCtx,
-) {
+function validateConnectionSecretMutation(value: ConnectionConfig, ctx: z.RefinementCtx) {
   if (value.provider === "github") {
     if (value.secrets && !mcpGitHubSecretsMutationSchema.safeParse(value.secrets).success) {
-      ctx.addIssue({
-        code: z.ZodIssueCode.custom,
-        path: ["secrets"],
-        message: "GitHub connections accept only a fine-grained or legacy PAT",
-      });
+      addConfigIssue(ctx, ["secrets"], "GitHub connections accept only a fine-grained or legacy PAT");
     }
     return;
   }
 
   if (value.provider !== "custom") return;
 
-  if (value.transport === "stdio") {
-    const parsed = mcpStdioSafeConfigSchema.safeParse(value.safeConfig);
-    if (parsed.success) {
-      const declaredEnvNames = parsed.data.secretEnvNames ?? [];
-      const suppliedEnvNames = Object.keys(value.secrets?.env ?? {});
-      if (
-        !sameNames(declaredEnvNames, suppliedEnvNames)
-        || Object.keys(value.secrets?.headers ?? {}).length > 0
-        || Boolean(value.secrets?.bearerToken)
-      ) {
-        ctx.addIssue({
-          code: z.ZodIssueCode.custom,
-          path: ["secrets"],
-          message: "STDIO secret values must exactly match declared secret environment names",
-        });
-      }
+  const { secrets, transport, safeConfig } = value;
+  if (transport === "legacy_manual" && secrets) {
+    addConfigIssue(ctx, ["secrets"], "Legacy manual connections cannot accept new secret values");
+  }
+
+  if (transport === "stdio") {
+    const parsed = mcpStdioSafeConfigSchema.safeParse(safeConfig);
+    if (!parsed.success) return;
+    if (
+      !sameNames(parsed.data.secretEnvNames ?? [], Object.keys(secrets?.env ?? {}))
+      || Object.keys(secrets?.headers ?? {}).length > 0
+      || secrets?.bearerToken
+    ) {
+      addConfigIssue(ctx, ["secrets"], "STDIO secret values must exactly match declared secret environment names");
     }
   }
 
-  if (value.transport === "legacy_manual" && value.secrets) {
-    ctx.addIssue({
-      code: z.ZodIssueCode.custom,
-      path: ["secrets"],
-      message: "Legacy manual connections cannot accept new secret values",
-    });
-  }
-
-  if (value.transport === "streamable_http") {
-    const parsed = mcpStreamableHttpSafeConfigSchema.safeParse(value.safeConfig);
-    if (parsed.success) {
-      const suppliedEnvNames = Object.keys(value.secrets?.env ?? {});
-      const declaredHeaderNames = parsed.data.secretHeaderNames ?? [];
-      const suppliedHeaderNames = Object.keys(value.secrets?.headers ?? {});
-      const declaredBearer = parsed.data.hasBearerToken === true;
-      const suppliedBearer = Boolean(value.secrets?.bearerToken);
-      if (
-        suppliedEnvNames.length > 0
-        || !sameNames(declaredHeaderNames, suppliedHeaderNames, true)
-        || declaredBearer !== suppliedBearer
-      ) {
-        ctx.addIssue({
-          code: z.ZodIssueCode.custom,
-          path: ["secrets"],
-          message: "HTTP mutations accept only exactly declared encrypted headers and direct Bearer values",
-        });
-      }
+  if (transport === "streamable_http") {
+    const parsed = mcpStreamableHttpSafeConfigSchema.safeParse(safeConfig);
+    if (!parsed.success) return;
+    if (
+      Object.keys(secrets?.env ?? {}).length > 0
+      || !sameNames(parsed.data.secretHeaderNames ?? [], Object.keys(secrets?.headers ?? {}), true)
+      || (parsed.data.hasBearerToken === true) !== Boolean(secrets?.bearerToken)
+    ) {
+      addConfigIssue(ctx, ["secrets"],
+        "HTTP mutations accept only exactly declared encrypted headers and direct Bearer values");
     }
   }
 }
@@ -443,27 +337,15 @@ export const createMcpConnectionSchema = z.object({
   .strict()
   .superRefine((value, ctx) => {
     if (value.scope === "organization" && value.ownerAgentId) {
-      ctx.addIssue({
-        code: z.ZodIssueCode.custom,
-        path: ["ownerAgentId"],
-        message: "Organization MCP connections cannot have an owner agent",
-      });
+      addConfigIssue(ctx, ["ownerAgentId"], "Organization MCP connections cannot have an owner agent");
     }
     if (value.scope === "agent" && !value.ownerAgentId) {
-      ctx.addIssue({
-        code: z.ZodIssueCode.custom,
-        path: ["ownerAgentId"],
-        message: "Agent MCP connections require an owner agent",
-      });
+      addConfigIssue(ctx, ["ownerAgentId"], "Agent MCP connections require an owner agent");
     }
   })
   .superRefine((value, ctx) => {
     if (reservedMcpConnectionNames.has(value.name)) {
-      ctx.addIssue({
-        code: z.ZodIssueCode.custom,
-        path: ["name"],
-        message: `${value.name} is reserved for an internal Rudder runtime`,
-      });
+      addConfigIssue(ctx, ["name"], `${value.name} is reserved for an internal Rudder runtime`);
     }
   })
   .superRefine(validateSafeConnectionConfig)
@@ -558,11 +440,7 @@ export const mcpProviderCatalogEntrySchema = z.object({
   defaultAccessMode: mcpConnectionAccessModeSchema,
 }).strict().superRefine((value, ctx) => {
   if (!value.accessModes.includes(value.defaultAccessMode)) {
-    ctx.addIssue({
-      code: z.ZodIssueCode.custom,
-      path: ["defaultAccessMode"],
-      message: "Default access mode must be included in accessModes",
-    });
+    addConfigIssue(ctx, ["defaultAccessMode"], "Default access mode must be included in accessModes");
   }
 });
 
@@ -658,12 +536,7 @@ export const upsertMcpAgentBindingSchema = z.object({
   enabledToolIds: z.array(uuidSchema).max(500).optional(),
 }).strict();
 
-export const updateMcpAgentBindingSchema = z.object({
-  status: mcpAgentBindingStatusSchema.optional(),
-  accessMode: mcpAgentAccessModeSchema.optional(),
-  expectedRevision: z.number().int().positive().optional(),
-  enabledToolIds: z.array(uuidSchema).max(500).optional(),
-}).strict().refine((value) => Object.keys(value).length > 0, {
+export const updateMcpAgentBindingSchema = upsertMcpAgentBindingSchema.refine((value) => Object.keys(value).length > 0, {
   message: "At least one binding field is required",
 });
 
@@ -708,76 +581,35 @@ export const mcpProviderAvailabilitySchema = z.object({
     explicitlyDisabled: z.boolean().default(false),
   }).strict().optional(),
 }).strict().superRefine((value, ctx) => {
-  const connectedState = value.organization.state === "connected";
-  if (connectedState && (
-    value.organization.connectionId === null
-    || value.organization.maxAccess === null
-    || value.organization.scopeMode === null
-    || value.organization.revision === null
-  )) {
-    ctx.addIssue({
-      code: z.ZodIssueCode.custom,
-      path: ["organization"],
-      message: "Connected providers require a connection, access, scope, and revision",
-    });
+  const { provider, organization, agent } = value;
+  const { connectionId, maxAccess, scopeMode, revision } = organization;
+  if (organization.state === "connected" && [connectionId, maxAccess, scopeMode, revision].includes(null)) {
+    addConfigIssue(ctx, ["organization"], "Connected providers require a connection, access, scope, and revision");
   }
 
-  const maxAccess = value.organization.maxAccess;
-  if (
-    value.provider === "notion"
-    && maxAccess !== null
-    && maxAccess !== "provider_granted"
-  ) {
-    ctx.addIssue({
-      code: z.ZodIssueCode.custom,
-      path: ["organization", "maxAccess"],
-      message: "Notion exposes provider-granted access",
-    });
-  }
-  if (
-    value.provider !== "notion"
-    && maxAccess !== null
-    && maxAccess === "provider_granted"
-  ) {
-    ctx.addIssue({
-      code: z.ZodIssueCode.custom,
-      path: ["organization", "maxAccess"],
-      message: `${value.provider} requires explicit read-only or read-write access`,
-    });
-  }
-
-  const scopeMode = value.organization.scopeMode;
-  const validScope = scopeMode === null
-    || (value.provider === "supabase"
-      ? scopeMode === "account" || scopeMode === "legacy_project"
-      : value.provider === "github"
-        ? scopeMode === "account"
-      : scopeMode === "workspace");
-  if (!validScope) {
-    ctx.addIssue({
-      code: z.ZodIssueCode.custom,
-      path: ["organization", "scopeMode"],
-      message: `${value.provider} does not support ${scopeMode}`,
-    });
-  }
-
-  const agentAccess = value.agent?.access;
-  if (agentAccess !== undefined) {
-    const validAgentAccess = agentAccess === "none"
-      || (value.provider === "notion"
-        ? agentAccess === "provider_granted"
-        : agentAccess === "read_only"
-          || (
-            agentAccess === "read_write"
-            && value.organization.maxAccess === "read_write"
-          ));
-    if (!validAgentAccess) {
-      ctx.addIssue({
-        code: z.ZodIssueCode.custom,
-        path: ["agent", "access"],
-        message: `${value.provider} agent access exceeds or conflicts with organization access`,
-      });
+  if (maxAccess !== null) {
+    const path = ["organization", "maxAccess"];
+    if (provider === "notion" && maxAccess !== "provider_granted") {
+      addConfigIssue(ctx, path, "Notion exposes provider-granted access");
+    } else if (provider !== "notion" && maxAccess === "provider_granted") {
+      addConfigIssue(ctx, path, `${provider} requires explicit read-only or read-write access`);
     }
+  }
+
+  const validScope = scopeMode === null
+    || (provider === "supabase"
+      ? scopeMode === "account" || scopeMode === "legacy_project"
+      : scopeMode === (provider === "github" ? "account" : "workspace"));
+  if (!validScope) {
+    addConfigIssue(ctx, ["organization", "scopeMode"], `${provider} does not support ${scopeMode}`);
+  }
+
+  if (!agent || agent.access === "none") return;
+  const validAgentAccess = provider === "notion"
+    ? agent.access === "provider_granted"
+    : agent.access === "read_only" || (agent.access === "read_write" && maxAccess === "read_write");
+  if (!validAgentAccess) {
+    addConfigIssue(ctx, ["agent", "access"], `${provider} agent access exceeds or conflicts with organization access`);
   }
 });
 

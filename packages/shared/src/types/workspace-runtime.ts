@@ -59,33 +59,36 @@ export interface IssueRunWorkspaceSettings {
   workspaceRuntime?: Record<string, unknown> | null;
 }
 
-export interface RunWorkspace {
+interface WorkspaceLocation {
   id: string;
   orgId: string;
-  projectId: string;
   projectWorkspaceId: string | null;
+  cwd: string | null;
+  providerRef: string | null;
+  lastUsedAt: Date;
+  createdAt: Date;
+  updatedAt: Date;
+}
+
+export interface RunWorkspace extends WorkspaceLocation {
+  projectId: string;
   sourceIssueId: string | null;
   mode: Exclude<RunWorkspaceMode, "inherit" | "reuse_existing" | "agent_default"> | "adapter_managed" | "cloud_sandbox";
   strategyType: RunWorkspaceStrategyType;
   name: string;
   status: RunWorkspaceStatus;
-  cwd: string | null;
   repoUrl: string | null;
   baseRef: string | null;
   branchName: string | null;
   providerType: RunWorkspaceProviderType;
-  providerRef: string | null;
   derivedFromRunWorkspaceId: string | null;
   /** @deprecated Use derivedFromRunWorkspaceId. */
   derivedFromExecutionWorkspaceId: string | null;
-  lastUsedAt: Date;
   openedAt: Date;
   closedAt: Date | null;
   cleanupEligibleAt: Date | null;
   cleanupReason: string | null;
   metadata: Record<string, unknown> | null;
-  createdAt: Date;
-  updatedAt: Date;
 }
 
 /** @deprecated Use RunWorkspaceStrategyType. */
@@ -107,11 +110,8 @@ export type IssueExecutionWorkspaceSettings = IssueRunWorkspaceSettings;
 /** @deprecated Use RunWorkspace. */
 export type ExecutionWorkspace = RunWorkspace;
 
-export interface WorkspaceRuntimeService {
-  id: string;
-  orgId: string;
+export interface WorkspaceRuntimeService extends WorkspaceLocation {
   projectId: string | null;
-  projectWorkspaceId: string | null;
   executionWorkspaceId: string | null;
   issueId: string | null;
   scopeType: "project_workspace" | "execution_workspace" | "run" | "agent";
@@ -121,18 +121,13 @@ export interface WorkspaceRuntimeService {
   lifecycle: "shared" | "ephemeral";
   reuseKey: string | null;
   command: string | null;
-  cwd: string | null;
   port: number | null;
   url: string | null;
   provider: "local_process" | "adapter_managed";
-  providerRef: string | null;
   ownerAgentId: string | null;
   startedByRunId: string | null;
-  lastUsedAt: Date;
   startedAt: Date;
   stoppedAt: Date | null;
   stopPolicy: Record<string, unknown> | null;
   healthStatus: "unknown" | "healthy" | "unhealthy";
-  createdAt: Date;
-  updatedAt: Date;
 }

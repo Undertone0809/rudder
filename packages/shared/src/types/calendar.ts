@@ -8,22 +8,25 @@ import type {
   CalendarVisibility,
 } from "../constants.js";
 
-export interface CalendarSource {
+interface CalendarRecord {
   id: string;
   orgId: string;
-  type: CalendarSourceType;
-  name: string;
   ownerType: CalendarOwnerType;
   ownerUserId: string | null;
   ownerAgentId: string | null;
   externalProvider: string | null;
   externalCalendarId: string | null;
+  createdAt: Date;
+  updatedAt: Date;
+}
+
+export interface CalendarSource extends CalendarRecord {
+  type: CalendarSourceType;
+  name: string;
   visibilityDefault: CalendarVisibility;
   status: CalendarSourceStatus;
   lastSyncedAt: Date | null;
   syncCursorJson: Record<string, unknown> | null;
-  createdAt: Date;
-  updatedAt: Date;
 }
 
 export interface CalendarEventLinkedAgent {
@@ -47,15 +50,10 @@ export interface CalendarEventLinkedAutomation {
   title: string;
 }
 
-export interface CalendarEvent {
-  id: string;
-  orgId: string;
+export interface CalendarEvent extends CalendarRecord {
   sourceId: string | null;
   eventKind: CalendarEventKind;
   eventStatus: CalendarEventStatus;
-  ownerType: CalendarOwnerType;
-  ownerUserId: string | null;
-  ownerAgentId: string | null;
   title: string;
   description: string | null;
   startAt: Date;
@@ -70,15 +68,11 @@ export interface CalendarEvent {
   heartbeatRunId: string | null;
   activityId: string | null;
   sourceMode: CalendarSourceMode;
-  externalProvider: string | null;
-  externalCalendarId: string | null;
   externalEventId: string | null;
   externalEtag: string | null;
   externalUpdatedAt: Date | null;
   createdByUserId: string | null;
   updatedByUserId: string | null;
-  createdAt: Date;
-  updatedAt: Date;
   deletedAt: Date | null;
   source?: Pick<CalendarSource, "id" | "type" | "name" | "visibilityDefault" | "externalProvider"> | null;
   agent?: CalendarEventLinkedAgent | null;
