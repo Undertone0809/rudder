@@ -1,23 +1,26 @@
 //! Authenticated private transport for the Project read capability. Kept apart
 //! from mutation endpoints so legacy ownership flags cannot gate public reads.
-use crate::{ActorEnvelopeVerificationError, AppState, DatabaseState, trusted_absolute_path};
+use crate::{AppState, signed_read::SignedRead, trusted_absolute_path};
 use actix_web::{HttpRequest, HttpResponse, http::StatusCode, web};
 use rudder_d1_persistence::{StoreError, project_reads::read_projects};
 use serde::Deserialize;
 
 pub const PROJECT_READ_ACTION: &str = "project.read";
 
-fn project_read_error(status: StatusCode, code: &str) -> HttpResponse {
-    // These bytes cross the public API unchanged. Preserve the Node error
-    // contract consumed by HTTP/CLI clients instead of a private receipt shape.
-    let error = match status {
-        StatusCode::UNAUTHORIZED => "Unauthorized",
-        StatusCode::UNPROCESSABLE_ENTITY => "Invalid Project read request",
-        StatusCode::SERVICE_UNAVAILABLE => "Rust Project reads are unavailable",
-        _ => "Internal server error",
-    };
-    HttpResponse::build(status).json(serde_json::json!({ "error": error, "code": code }))
-}
+const READ: SignedRead<ProjectReadRequest> = SignedRead {
+    action: PROJECT_READ_ACTION,
+    label: "Project",
+    invalid_code: "project_read_invalid",
+    validate: |input| {
+        if trusted_absolute_path(&input.organization_workspace_root)
+            && !(input.resources_only && input.project_id.is_none())
+        {
+            Ok(())
+        } else {
+            Err(StoreError::InvalidInput)
+        }
+    },
+};
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
@@ -48,36 +51,9 @@ pub(super) async fn project_reads(
 
 impl AppState {
     async fn project_read(&self, request: &HttpRequest, org_id: &str, body: &[u8]) -> HttpResponse {
-        // Authenticate before using the host-derived root. The existing verifier
-        // binds actor/org/method/path/action/body and consumes the signed nonce.
-        match self.verify_actor_envelope(request, org_id, PROJECT_READ_ACTION, None, body) {
-            Ok(_) => (),
-            Err(ActorEnvelopeVerificationError::Unconfigured) => {
-                return project_read_error(
-                    StatusCode::SERVICE_UNAVAILABLE,
-                    "actor_envelope_unconfigured",
-                );
-            }
-            Err(ActorEnvelopeVerificationError::Invalid) => {
-                return project_read_error(StatusCode::UNAUTHORIZED, "actor_envelope_invalid");
-            }
-        }
-        let input = match serde_json::from_slice::<ProjectReadRequest>(body) {
-            Ok(input)
-                if trusted_absolute_path(&input.organization_workspace_root)
-                    && !(input.resources_only && input.project_id.is_none()) =>
-            {
-                input
-            }
-            _ => {
-                return project_read_error(
-                    StatusCode::UNPROCESSABLE_ENTITY,
-                    "project_read_invalid",
-                );
-            }
-        };
-        let DatabaseState::Configured(pool) = &self.database else {
-            return project_read_error(StatusCode::SERVICE_UNAVAILABLE, "database_disabled");
+        let (pool, _, input) = match READ.prepare(self, request, org_id, body) {
+            Ok(value) => value,
+            Err(response) => return response,
         };
         match read_projects(
             pool,
@@ -88,16 +64,12 @@ impl AppState {
         )
         .await
         {
-            // The legacy public list is complete and may exceed generic receipt
-            // caps. Do not truncate it as part of this compatibility cutover.
             Ok(response) => HttpResponse::Ok().json(response),
             Err(StoreError::NotFound) => {
                 HttpResponse::NotFound().json(serde_json::json!({"error":"Project not found"}))
             }
-            Err(StoreError::InvalidInput) => {
-                project_read_error(StatusCode::UNPROCESSABLE_ENTITY, "project_read_invalid")
-            }
-            Err(_) => project_read_error(StatusCode::INTERNAL_SERVER_ERROR, "project_read_failed"),
+            Err(StoreError::InvalidInput) => READ.invalid(),
+            Err(_) => READ.error(StatusCode::INTERNAL_SERVER_ERROR, "project_read_failed"),
         }
     }
 }
@@ -176,7 +148,7 @@ mod tests {
             ),
             (StatusCode::UNAUTHORIZED, "Unauthorized"),
         ] {
-            let response = project_read_error(status, "project_read_failed");
+            let response = READ.error(status, "project_read_failed");
             assert_eq!(response.status(), status);
             let bytes = actix_web::body::to_bytes(response.into_body())
                 .await

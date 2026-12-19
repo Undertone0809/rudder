@@ -3744,6 +3744,60 @@ mod tests {
     }
 
     #[actix_web::test]
+    async fn issue_and_label_bodies_preserve_limit_precedence_and_legacy_413_messages() {
+        let upstream = "http://127.0.0.1:1";
+        let state = IngressState {
+            foundation: Arc::new(
+                AppState::new(ServerConfig {
+                    max_request_bytes: 2,
+                    ..ServerConfig::default()
+                })
+                .unwrap(),
+            ),
+            config: PublicIngressConfig::new("127.0.0.1:0".parse().unwrap(), upstream, INTERNAL)
+                .unwrap(),
+            local_account: None,
+            cli_auth_browser_auth: None,
+        };
+        let app = test::init_service(
+            App::new()
+                .app_data(web::Data::new(state))
+                .app_data(web::Data::new(PublicIngressProxy::new(upstream).unwrap()))
+                .route(
+                    "/api/orgs/org/issues",
+                    web::post().to(issue_core::dispatch_alias),
+                )
+                .route("/api/orgs/org/labels", web::post().to(label_writes::handle)),
+        )
+        .await;
+        for (path, too_large) in [
+            ("/api/orgs/org/issues", "Request body is too large"),
+            ("/api/orgs/org/labels", "Request body too large"),
+        ] {
+            // At the limit the legacy JSON parser handles the malformed payload.
+            // One byte over the limit, collection must reject it before parsing.
+            for (body, status, message) in [
+                (
+                    "{{",
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "Internal server error",
+                ),
+                ("{{{", StatusCode::PAYLOAD_TOO_LARGE, too_large),
+            ] {
+                let request = test::TestRequest::post()
+                    .uri(path)
+                    .insert_header((header::CONTENT_TYPE, "application/json"))
+                    .set_payload(body)
+                    .to_request();
+                let response = test::call_service(&app, request).await;
+                assert_eq!(response.status(), status, "{path}");
+                let actual: serde_json::Value = test::read_body_json(response).await;
+                assert_eq!(actual, serde_json::json!({"error": message}), "{path}");
+            }
+        }
+    }
+
+    #[actix_web::test]
     async fn public_member_read_rejects_body_before_calling_unavailable_adapter() {
         let state = web::Data::new(IngressState {
             foundation: Arc::new(AppState::new(ServerConfig::default()).unwrap()),

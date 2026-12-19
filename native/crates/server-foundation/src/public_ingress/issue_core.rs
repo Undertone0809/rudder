@@ -3,7 +3,6 @@
 use super::*;
 use crate::native_session_auth::NativeIngressIdentity;
 use actix_web::http::Method;
-use futures_util::StreamExt;
 use rudder_d1_persistence::{
     StoreError,
     issue_checkout::{IssueCheckoutError, IssueCheckoutRequest, execute_with_native_auth},
@@ -24,8 +23,6 @@ use uuid::Uuid;
 pub(super) mod attachments;
 mod comments;
 mod work_products;
-
-const MAX_BODY_BYTES: usize = 10 * 1024 * 1024;
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 enum Endpoint {
@@ -430,14 +427,11 @@ pub(super) async fn dispatch_alias(
         }
         return attachments::upload(state, request, payload, organization_id, issue_id).await;
     }
-    let body = match read_body(&state, &mut payload).await {
-        Ok(body) => body,
+    let body = match read_request::load_body(&state, &mut payload).await {
+        Ok(body) => web::Bytes::from(body),
         Err(response) => return response,
     };
-    if let Some(response) = malformed_public_json_response(&request, &body) {
-        return response;
-    }
-    if let Some(response) = private_host_rejection(&state, &request) {
+    if let Some(response) = read_request::body_or_host_rejection(&state, &request, &body) {
         return response;
     }
 
@@ -536,31 +530,6 @@ pub(super) async fn dispatch_alias(
             attachments::delete(state, request, &attachment_id).await
         }
     }
-}
-
-#[allow(clippy::result_large_err)]
-async fn read_body(
-    state: &IngressState,
-    payload: &mut web::Payload,
-) -> Result<web::Bytes, HttpResponse> {
-    let max_bytes = state
-        .foundation
-        .config
-        .max_request_bytes
-        .min(MAX_BODY_BYTES);
-    let mut body = Vec::new();
-    while let Some(chunk) = payload.next().await {
-        let Ok(chunk) = chunk else {
-            return Err(HttpResponse::BadRequest().json(json!({"error":"Invalid request body"})));
-        };
-        if body.len().saturating_add(chunk.len()) > max_bytes {
-            return Err(
-                HttpResponse::PayloadTooLarge().json(json!({"error":"Request body is too large"}))
-            );
-        }
-        body.extend_from_slice(&chunk);
-    }
-    Ok(web::Bytes::from(body))
 }
 
 async fn read_collection(

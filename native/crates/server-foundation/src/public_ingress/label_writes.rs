@@ -1,7 +1,6 @@
 //! Public label mutations, including Agent keys and transactional native auth.
 use super::*;
 use crate::native_session_auth::NativeIngressIdentity;
-use futures_util::StreamExt;
 use rudder_d1_persistence::label_writes::{self as domain, Operation};
 use serde_json::{Value, json};
 
@@ -51,26 +50,11 @@ pub(super) async fn handle(
     let Some(endpoint) = endpoint(request.uri().path(), request.method()) else {
         return response(404, "Label route not found");
     };
-    let mut bytes = Vec::new();
-    while let Some(chunk) = payload.next().await {
-        let Ok(chunk) = chunk else {
-            return response(400, "Invalid request body");
-        };
-        if bytes.len().saturating_add(chunk.len())
-            > state
-                .foundation
-                .config
-                .max_request_bytes
-                .min(10 * 1024 * 1024)
-        {
-            return response(413, "Request body too large");
-        }
-        bytes.extend_from_slice(&chunk);
-    }
-    if let Some(response) = malformed_public_json_response(&request, &bytes) {
-        return response;
-    }
-    if let Some(response) = private_host_rejection(&state, &request) {
+    let bytes = match read_request::load_write_body(&state, &mut payload).await {
+        Ok(body) => body,
+        Err(response) => return response,
+    };
+    if let Some(response) = read_request::body_or_host_rejection(&state, &request, &bytes) {
         return response;
     }
     let input = if !bytes.is_empty()

@@ -1,7 +1,10 @@
 //! Signed Overview reads use the existing actor envelope, independently of
 //! mutation pilots. Successful responses are public JSON, never receipts.
-use crate::{ActorEnvelopeVerificationError, AppState, DatabaseState};
-use actix_web::{HttpRequest, HttpResponse, http::StatusCode, web};
+use crate::{
+    AppState,
+    signed_read::{SignedRead, internal_error, json_body},
+};
+use actix_web::{HttpRequest, HttpResponse, web};
 use rudder_d1_persistence::{
     StoreError,
     overview_reads::{OverviewReadError, OverviewReadInput, read_overview},
@@ -9,19 +12,12 @@ use rudder_d1_persistence::{
 
 pub const OVERVIEW_READ_ACTION: &str = "overview.read";
 
-fn error(status: StatusCode, code: &str) -> HttpResponse {
-    let message = match status {
-        StatusCode::UNAUTHORIZED => "Unauthorized",
-        StatusCode::UNPROCESSABLE_ENTITY => "Invalid Overview read request",
-        StatusCode::SERVICE_UNAVAILABLE => "Rust Overview reads are unavailable",
-        _ => "Internal server error",
-    };
-    if status == StatusCode::INTERNAL_SERVER_ERROR {
-        HttpResponse::build(status).json(serde_json::json!({"error":message}))
-    } else {
-        HttpResponse::build(status).json(serde_json::json!({"error":message,"code":code}))
-    }
-}
+const READ: SignedRead<OverviewReadInput> = SignedRead {
+    action: OVERVIEW_READ_ACTION,
+    label: "Overview",
+    invalid_code: "overview_read_invalid",
+    validate: OverviewReadInput::validate,
+};
 
 pub(super) async fn overview_reads(
     state: web::Data<AppState>,
@@ -41,18 +37,10 @@ impl AppState {
         org_id: &str,
         body: &[u8],
     ) -> HttpResponse {
-        match self.verify_actor_envelope(request, org_id, OVERVIEW_READ_ACTION, None, body) {
-            Ok(_) => (),
-            Err(ActorEnvelopeVerificationError::Unconfigured) => {
-                return error(
-                    StatusCode::SERVICE_UNAVAILABLE,
-                    "actor_envelope_unconfigured",
-                );
-            }
-            Err(ActorEnvelopeVerificationError::Invalid) => {
-                return error(StatusCode::UNAUTHORIZED, "actor_envelope_invalid");
-            }
-        }
+        let (_, input) = match READ.authenticated_input(self, request, org_id, body) {
+            Ok(value) => value,
+            Err(response) => return response,
+        };
         // This header has already passed signature, request binding, expiry,
         // issuance and nonce verification. Compare the body's clock to its
         // issuance bucket without changing the shared authentication contract.
@@ -62,28 +50,19 @@ impl AppState {
             .and_then(|header| header.to_str().ok())
             .and_then(|header| serde_json::from_str::<crate::ActorEnvelope>(header).ok())
             .map(|envelope| envelope.issued_at);
-        let input = match serde_json::from_slice::<OverviewReadInput>(body) {
-            Ok(input)
-                if input.validate().is_ok()
-                    && issued_at.is_some_and(|issued| input.matches_issuance(issued)) =>
-            {
-                input
-            }
-            _ => return error(StatusCode::UNPROCESSABLE_ENTITY, "overview_read_invalid"),
-        };
-        let DatabaseState::Configured(pool) = &self.database else {
-            return error(StatusCode::SERVICE_UNAVAILABLE, "database_disabled");
+        if !issued_at.is_some_and(|issued| input.matches_issuance(issued)) {
+            return READ.invalid();
+        }
+        let pool = match READ.pool(self) {
+            Ok(pool) => pool,
+            Err(response) => return response,
         };
         match read_overview(pool, org_id, &input).await {
-            Ok(response) => HttpResponse::Ok()
-                .content_type("application/json")
-                .body(response),
+            Ok(response) => json_body(response),
             Err(OverviewReadError::MissingScope(scope)) => HttpResponse::NotFound()
                 .json(serde_json::json!({"error":format!("{scope} not found")})),
-            Err(OverviewReadError::Store(StoreError::InvalidInput)) => {
-                error(StatusCode::UNPROCESSABLE_ENTITY, "overview_read_invalid")
-            }
-            Err(_) => error(StatusCode::INTERNAL_SERVER_ERROR, "overview_read_failed"),
+            Err(OverviewReadError::Store(StoreError::InvalidInput)) => READ.invalid(),
+            Err(_) => internal_error(),
         }
     }
 }
@@ -94,7 +73,7 @@ mod tests {
         ACTOR_ENVELOPE_AUDIENCE, ACTOR_ENVELOPE_HEADER, ACTOR_ENVELOPE_REQUEST_ID_HEADER,
         ActorEnvelope, ActorIdentity, ServerConfig, SigningKey, unix_time_seconds,
     };
-    use actix_web::test::TestRequest;
+    use actix_web::{http::StatusCode, test::TestRequest};
     const ORG: &str = "10000000-0000-4000-8000-000000000001";
     const PATH: &str = "/internal/orgs/10000000-0000-4000-8000-000000000001/overview-reads";
     const KEY: &[u8] = b"synthetic-overview-read-test-key";

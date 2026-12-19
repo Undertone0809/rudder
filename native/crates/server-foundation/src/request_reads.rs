@@ -1,6 +1,9 @@
 //! Authenticated transport for Request lists, detail and Block Audit attempts. Kept apart
 //! from mutation endpoints so legacy ownership flags cannot gate public reads.
-use crate::{ActorEnvelopeVerificationError, AppState, DatabaseState};
+use crate::{
+    AppState,
+    signed_read::{SignedRead, json_body},
+};
 use actix_web::{HttpRequest, HttpResponse, http::StatusCode, web};
 use rudder_d1_persistence::{
     StoreError,
@@ -9,17 +12,12 @@ use rudder_d1_persistence::{
 
 pub const REQUEST_READ_ACTION: &str = "request.read";
 
-fn request_read_error(status: StatusCode, code: &str) -> HttpResponse {
-    // These bytes cross the public API unchanged. Preserve the Node error
-    // contract consumed by HTTP/CLI clients instead of a private receipt shape.
-    let error = match status {
-        StatusCode::UNAUTHORIZED => "Unauthorized",
-        StatusCode::UNPROCESSABLE_ENTITY => "Invalid Request read request",
-        StatusCode::SERVICE_UNAVAILABLE => "Rust Request reads are unavailable",
-        _ => "Internal server error",
-    };
-    HttpResponse::build(status).json(serde_json::json!({ "error": error, "code": code }))
-}
+const READ: SignedRead<RequestReadInput> = SignedRead {
+    action: REQUEST_READ_ACTION,
+    label: "Request",
+    invalid_code: "request_read_invalid",
+    validate: RequestReadInput::validate,
+};
 
 pub(super) async fn request_reads(
     state: web::Data<AppState>,
@@ -34,48 +32,20 @@ pub(super) async fn request_reads(
 
 impl AppState {
     async fn request_read(&self, request: &HttpRequest, org_id: &str, body: &[u8]) -> HttpResponse {
-        // Authenticate before accepting any filters. The existing verifier
-        // binds actor/org/method/path/action/body and consumes the signed nonce.
-        match self.verify_actor_envelope(request, org_id, REQUEST_READ_ACTION, None, body) {
-            Ok(_) => (),
-            Err(ActorEnvelopeVerificationError::Unconfigured) => {
-                return request_read_error(
-                    StatusCode::SERVICE_UNAVAILABLE,
-                    "actor_envelope_unconfigured",
-                );
-            }
-            Err(ActorEnvelopeVerificationError::Invalid) => {
-                return request_read_error(StatusCode::UNAUTHORIZED, "actor_envelope_invalid");
-            }
-        }
-        let input = match serde_json::from_slice::<RequestReadInput>(body) {
-            Ok(input) if input.validate().is_ok() => input,
-            _ => {
-                return request_read_error(
-                    StatusCode::UNPROCESSABLE_ENTITY,
-                    "request_read_invalid",
-                );
-            }
-        };
-        let DatabaseState::Configured(pool) = &self.database else {
-            return request_read_error(StatusCode::SERVICE_UNAVAILABLE, "database_disabled");
+        let (pool, _, input) = match READ.prepare(self, request, org_id, body) {
+            Ok(value) => value,
+            Err(response) => return response,
         };
         match read_requests(pool, org_id, &input).await {
-            // Legacy detail payloads and complete attempt arrays may exceed generic
-            // receipt caps. Do not truncate them during this compatibility cutover.
-            Ok(response) => HttpResponse::Ok()
-                .content_type("application/json")
-                .body(response),
+            Ok(response) => json_body(response),
             Err(RequestReadError::Store(StoreError::NotFound)) => {
                 HttpResponse::NotFound().json(serde_json::json!({"error":"Request not found"}))
             }
-            Err(RequestReadError::Store(StoreError::InvalidInput)) => {
-                request_read_error(StatusCode::UNPROCESSABLE_ENTITY, "request_read_invalid")
-            }
+            Err(RequestReadError::Store(StoreError::InvalidInput)) => READ.invalid(),
             Err(RequestReadError::NotAssistance) => HttpResponse::UnprocessableEntity().json(
                 serde_json::json!({"error":"Only Assistance Requests have Block Audit attempts"}),
             ),
-            Err(_) => request_read_error(StatusCode::INTERNAL_SERVER_ERROR, "request_read_failed"),
+            Err(_) => READ.error(StatusCode::INTERNAL_SERVER_ERROR, "request_read_failed"),
         }
     }
 }
@@ -167,7 +137,7 @@ mod tests {
             ),
             (StatusCode::UNAUTHORIZED, "Unauthorized"),
         ] {
-            let response = request_read_error(status, "request_read_failed");
+            let response = READ.error(status, "request_read_failed");
             assert_eq!(response.status(), status);
             let bytes = actix_web::body::to_bytes(response.into_body())
                 .await

@@ -107,6 +107,7 @@ pub mod public_ingress_proxy;
 pub mod public_ingress_websocket;
 mod request_reads;
 mod run_workspace_reads;
+mod signed_read;
 pub use public_ingress::PublicIngressRuntime;
 mod workspace_backup_files;
 mod workspace_backup_reads;
