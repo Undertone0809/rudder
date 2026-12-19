@@ -122,6 +122,7 @@ test.describe("Chat skill picker", () => {
     const chatRes = await page.request.post(`/api/orgs/${organization.id}/chats`, {
       data: {
         title: "Skill picker insertion",
+        initialMessage: { body: "Editor setup." },
         preferredAgentId: agent.id,
         issueCreationMode: "manual_approval",
         planMode: false,
@@ -194,7 +195,7 @@ test.describe("Chat skill picker", () => {
     const messagesRes = await page.request.get(`/api/chats/${chat.id}/messages`);
     expect(messagesRes.ok()).toBe(true);
     const messages = await messagesRes.json();
-    const userMessage = messages.find((message: { role: string; kind: string }) => message.role === "user" && message.kind === "message");
+    const userMessage = [...messages].reverse().find((message: { role: string; kind: string }) => message.role === "user" && message.kind === "message");
     expect(userMessage).toBeTruthy();
     expect(userMessage.body).toContain(userMessageAlphaRef);
     expect(userMessage.body).toContain(userMessageBetaRef);
@@ -258,6 +259,7 @@ test.describe("Chat skill picker", () => {
     const chatRes = await page.request.post(`/api/orgs/${organization.id}/chats`, {
       data: {
         title: "Skill picker badges",
+        initialMessage: { body: "Editor setup." },
         preferredAgentId: agent.id,
       },
     });
@@ -320,6 +322,7 @@ test.describe("Chat skill picker", () => {
     const chatRes = await page.request.post(`/api/orgs/${organization.id}/chats`, {
       data: {
         title: "Mention skill insertion",
+        initialMessage: { body: "Editor setup." },
         preferredAgentId: agent.id,
         issueCreationMode: "manual_approval",
         planMode: false,
@@ -359,7 +362,7 @@ test.describe("Chat skill picker", () => {
       const messagesRes = await page.request.get(`/api/chats/${chat.id}/messages`);
       expect(messagesRes.ok()).toBe(true);
       const messages = await messagesRes.json();
-      const userMessage = messages.find((message: { role: string; kind: string }) => message.role === "user" && message.kind === "message");
+      const userMessage = [...messages].reverse().find((message: { role: string; kind: string }) => message.role === "user" && message.kind === "message");
       return userMessage?.body ?? "";
     }).toContain(`[${insertedSkillLabel}](${skillTarget})`);
   });
@@ -392,6 +395,7 @@ test.describe("Chat skill picker", () => {
     const chatRes = await page.request.post(`/api/orgs/${organization.id}/chats`, {
       data: {
         title: "Mention visibility",
+        initialMessage: { body: "Editor setup." },
         preferredAgentId: agent.id,
         issueCreationMode: "manual_approval",
         planMode: false,
