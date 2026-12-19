@@ -21,6 +21,7 @@ import {
   loadAgentInstructionsPrefix,
   parseObject,
   prepareAgentInstructionRuntimeContext,
+  prepareLocalRuntimeWorkspace,
   pruneLegacyLocalCliCredentialHomeEntries,
   readRudderRuntimeSkillEntries,
   redactEnvForLogs,
@@ -268,29 +269,8 @@ export async function execute(ctx: AgentRuntimeExecutionContext): Promise<AgentR
   );
   const mode = normalizeMode(asString(config.mode, ""));
 
-  const workspaceContext = parseObject(context.rudderWorkspace);
-  const workspaceCwd = asString(workspaceContext.cwd, "");
-  const workspaceSource = asString(workspaceContext.source, "");
-  const workspaceId = asString(workspaceContext.workspaceId, "");
-  const workspaceRepoUrl = asString(workspaceContext.repoUrl, "");
-  const workspaceRepoRef = asString(workspaceContext.repoRef, "");
-  const agentHome = asString(workspaceContext.agentHome, "");
-  const agentInstructionsDir = asString(workspaceContext.instructionsDir, "");
-  const agentMemoryDir = asString(workspaceContext.memoryDir, "");
-  const agentSkillsDir = asString(workspaceContext.agentSkillsDir, "");
-  const orgWorkspaceRoot = asString(workspaceContext.orgWorkspaceRoot, "");
-  const orgSkillsDir = asString(workspaceContext.orgSkillsDir, "");
-  const projectLibraryRoot = asString(workspaceContext.projectLibraryRoot, "");
-  const projectLibraryPath = asString(workspaceContext.projectLibraryRelativePath, "");
-  const workspaceHints = Array.isArray(context.rudderWorkspaces)
-    ? context.rudderWorkspaces.filter(
-        (value): value is Record<string, unknown> => typeof value === "object" && value !== null,
-      )
-    : [];
-  const configuredCwd = asString(config.cwd, "");
-  const useConfiguredInsteadOfAgentHome = workspaceSource === "agent_home" && configuredCwd.length > 0;
-  const effectiveWorkspaceCwd = useConfiguredInsteadOfAgentHome ? "" : workspaceCwd;
-  const cwd = effectiveWorkspaceCwd || configuredCwd || process.cwd();
+  const { cwd, applyContextEnv, workspaceId, workspaceRepoUrl, workspaceRepoRef } =
+    prepareLocalRuntimeWorkspace(context, config, "cursor");
   await ensureAbsoluteDirectory(cwd, { createIfMissing: true });
   const envConfig = parseObject(config.env);
   const envConfigStrings = Object.fromEntries(
@@ -331,76 +311,7 @@ export async function execute(ctx: AgentRuntimeExecutionContext): Promise<AgentR
   env.HOME = operatorHome;
   env.USERPROFILE = operatorHome;
   env.RUDDER_RUN_ID = runId;
-  const wakeTaskId =
-    (typeof context.taskId === "string" && context.taskId.trim().length > 0 && context.taskId.trim()) ||
-    (typeof context.issueId === "string" && context.issueId.trim().length > 0 && context.issueId.trim()) ||
-    null;
-  const wakeReason =
-    typeof context.wakeReason === "string" && context.wakeReason.trim().length > 0
-      ? context.wakeReason.trim()
-      : null;
-  const wakeCommentId =
-    (typeof context.wakeCommentId === "string" && context.wakeCommentId.trim().length > 0 && context.wakeCommentId.trim()) ||
-    (typeof context.commentId === "string" && context.commentId.trim().length > 0 && context.commentId.trim()) ||
-    null;
-  const approvalId =
-    typeof context.approvalId === "string" && context.approvalId.trim().length > 0
-      ? context.approvalId.trim()
-      : null;
-  const approvalStatus =
-    typeof context.approvalStatus === "string" && context.approvalStatus.trim().length > 0
-      ? context.approvalStatus.trim()
-      : null;
-  const linkedIssueIds = Array.isArray(context.issueIds)
-    ? context.issueIds.filter((value): value is string => typeof value === "string" && value.trim().length > 0)
-    : [];
-  if (wakeTaskId) {
-    env.RUDDER_TASK_ID = wakeTaskId;
-  }
-  if (wakeReason) {
-    env.RUDDER_WAKE_REASON = wakeReason;
-  }
-  if (wakeCommentId) {
-    env.RUDDER_WAKE_COMMENT_ID = wakeCommentId;
-  }
-  if (approvalId) {
-    env.RUDDER_APPROVAL_ID = approvalId;
-  }
-  if (approvalStatus) {
-    env.RUDDER_APPROVAL_STATUS = approvalStatus;
-  }
-  if (linkedIssueIds.length > 0) {
-    env.RUDDER_LINKED_ISSUE_IDS = linkedIssueIds.join(",");
-  }
-  if (effectiveWorkspaceCwd) {
-    env.RUDDER_WORKSPACE_CWD = effectiveWorkspaceCwd;
-  }
-  if (workspaceSource) {
-    env.RUDDER_WORKSPACE_SOURCE = workspaceSource;
-  }
-  if (workspaceId) {
-    env.RUDDER_WORKSPACE_ID = workspaceId;
-  }
-  if (workspaceRepoUrl) {
-    env.RUDDER_WORKSPACE_REPO_URL = workspaceRepoUrl;
-  }
-  if (workspaceRepoRef) {
-    env.RUDDER_WORKSPACE_REPO_REF = workspaceRepoRef;
-  }
-  if (agentHome) {
-    env.AGENT_HOME = agentHome;
-    env.RUDDER_AGENT_ROOT = agentHome;
-  }
-  if (agentInstructionsDir) env.RUDDER_AGENT_INSTRUCTIONS_DIR = agentInstructionsDir;
-  if (agentMemoryDir) env.RUDDER_AGENT_MEMORY_DIR = agentMemoryDir;
-  if (agentSkillsDir) env.RUDDER_AGENT_SKILLS_DIR = agentSkillsDir;
-  if (orgWorkspaceRoot) env.RUDDER_ORG_WORKSPACE_ROOT = orgWorkspaceRoot;
-  if (orgSkillsDir) env.RUDDER_ORG_SKILLS_DIR = orgSkillsDir;
-  if (projectLibraryRoot) env.RUDDER_PROJECT_LIBRARY_ROOT = projectLibraryRoot;
-  if (projectLibraryPath) env.RUDDER_PROJECT_LIBRARY_PATH = projectLibraryPath;
-  if (workspaceHints.length > 0) {
-    env.RUDDER_WORKSPACES_JSON = JSON.stringify(workspaceHints);
-  }
+  applyContextEnv(env);
   for (const [k, v] of Object.entries(envConfig)) {
     if (CURSOR_PROTECTED_ENV_KEYS.has(k)) continue;
     if (typeof v === "string") env[k] = v;

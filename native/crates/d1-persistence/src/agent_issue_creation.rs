@@ -1,7 +1,7 @@
 //! Agent-created Issue request lineage, settlement, and the existing notification.
 //! Request scheduling remains a separate owner; public Issue creation calls these
 //! operations inside its already-authorized transaction.
-use crate::activity::{ActivityActor, ActivityOptions, ActivityWrite, write_activity_idempotent};
+use crate::activity::ActivityActor;
 use serde_json::{Value, json};
 use sqlx::{Postgres, Row, Transaction};
 
@@ -178,11 +178,7 @@ pub async fn complete_for_created_issue(
     else {
         return Ok(());
     };
-    let audit = ActivityActor {
-        actor_type: "agent",
-        actor_id: agent_id.to_owned(),
-        run_id: Some(run_id.to_owned()),
-    };
+    let audit = ActivityActor::new("agent", agent_id, Some(run_id));
     let details = json!({
         "issueId":issue_id,
         "identifier":row.try_get::<Option<String>, _>("identifier")?,
@@ -193,23 +189,20 @@ pub async fn complete_for_created_issue(
         "userId":row.try_get::<String, _>("requested_by_user_id")?,
         "source":"agent.issue_created_notification"
     });
-    write_activity_idempotent(
-        tx,
-        ActivityWrite {
-            org: org_id,
-            audit: &audit,
-            action: "agent.issue_created_notification",
-            entity_type: "issue",
-            entity_id: issue_id,
-            details: Some(&details),
-            options: ActivityOptions {
-                agent_id: Some(agent_id),
-                ..Default::default()
-            },
-        },
-        &format!("agent-issue-created-notification:{request_id}"),
-    )
-    .await?;
+    audit
+        .event(
+            org_id,
+            "agent.issue_created_notification",
+            "issue",
+            issue_id,
+            Some(&details),
+        )
+        .with_agent(Some(agent_id))
+        .write_once(
+            tx,
+            &format!("agent-issue-created-notification:{request_id}"),
+        )
+        .await?;
     Ok(())
 }
 

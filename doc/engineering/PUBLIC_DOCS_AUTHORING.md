@@ -48,7 +48,7 @@ long procedure instead of hiding a tutorial inside a state table.
 
 ## Bilingual authoring
 
-English and Chinese pages share a fact brief, contract ownership, stable
+English and Chinese pages share a fact brief, implementation sources, stable
 anchors, and examples. They are authored independently. Do not translate
 sentences line by line or preserve English syntax in Chinese.
 
@@ -94,7 +94,9 @@ Never describe an Issue with the public phrase `structured task` or `结构化�
 Every canonical bilingual page declares `canonical`, `hreflang_en`, and
 `hreflang_zh` frontmatter. The private content map at
 `scripts/docs-content-map.yml` owns page identity, pairing, stable anchors,
-aliases, examples, and contract ownership.
+aliases, examples and source paths. Point `source_docs` at the implementation,
+tests or current engineering guide that a reviewer can check. Preserve historical
+contract mappings for the checker. Product registry maintenance is retired.
 
 Run these checks before hand-off:
 

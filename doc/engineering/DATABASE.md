@@ -21,7 +21,7 @@ Node only sends the typed owner protocol and holds the returned connection
 details. Missing Rust owner or migration binaries stop startup; no Node database
 creation or migration fallback is available.
 
-Data persists across restarts in the current instance database directory. To reset local dev data, delete that instance's `db/` directory.
+Data persists across restarts in the current instance database directory. Preserve the whole instance during diagnosis. For a clean test, use [an isolated worktree](DEVELOPING.md#concurrent-codex--worktree-development). See [Desktop recovery and reset](DESKTOP.md#reset) before any destructive action.
 
 With the current local environment presets:
 

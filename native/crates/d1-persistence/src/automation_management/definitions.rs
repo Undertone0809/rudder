@@ -44,7 +44,7 @@ pub(super) async fn references(tx: &mut Tx<'_>, org: &str, input: &Value) -> Res
     }
     Ok(())
 }
-fn notification(value: &mut Value, old: Option<&Value>, actor: &Actor<'_>, patch: &Value) {
+fn notification(value: &mut Value, old: Option<&Value>, user_id: Option<&str>, patch: &Value) {
     if value["outputMode"] != "track_issue" {
         value["notifyOnIssueCreated"] = json!(false);
         value["notifyOnIssueCreatedUserId"] = Value::Null;
@@ -52,9 +52,7 @@ fn notification(value: &mut Value, old: Option<&Value>, actor: &Actor<'_>, patch
     }
     let enabled = value["notifyOnIssueCreated"] == true;
     let user = if patch["notifyOnIssueCreated"] == true {
-        (actor.kind == "user")
-            .then_some(actor.id)
-            .or_else(|| old.and_then(|v| text(v, "notifyOnIssueCreatedUserId")))
+        user_id.or_else(|| old.and_then(|v| text(v, "notifyOnIssueCreatedUserId")))
     } else {
         old.and_then(|v| text(v, "notifyOnIssueCreatedUserId"))
     };
@@ -64,31 +62,48 @@ fn notification(value: &mut Value, old: Option<&Value>, actor: &Actor<'_>, patch
 pub(super) async fn create(
     tx: &mut Tx<'_>,
     org: &str,
-    actor: &Actor<'_>,
+    creator: Creator<'_>,
     input: &Value,
 ) -> Result<Value> {
     references(tx, org, input).await?;
     let mut value = input.clone();
-    notification(&mut value, None, actor, input);
+    let (agent_id, user_id) = creator.attribution();
+    notification(&mut value, None, user_id, input);
     value["chatConversationId"] = Value::Null;
-    value
-        .as_object_mut()
-        .unwrap()
-        .extend(actor_fields(actor, true).as_object().unwrap().clone());
+    value["createdByAgentId"] = json!(agent_id);
+    value["createdByUserId"] = json!(user_id);
+    value["updatedByAgentId"] = json!(agent_id);
+    value["updatedByUserId"] = json!(user_id);
     let id = projection::write(tx, org, None, false, &value).await?;
     let row = projection::automation(tx, &id, false)
         .await?
         .ok_or_else(|| http(500, "Internal server error"))?;
-    audit(
-        tx,
-        org,
-        actor,
-        "automation.created",
-        "automation",
-        &id,
-        json!({"title":row["title"],"assigneeAgentId":row["assigneeAgentId"]}),
-    )
-    .await?;
+    let mut details = json!({"title":row["title"],"assigneeAgentId":row["assigneeAgentId"]});
+    let actor = match creator {
+        Creator::Request(actor) => Some(actor),
+        Creator::Chat {
+            actor,
+            conversation_id,
+            ..
+        } => {
+            details["source"] = json!("chat_automation_create");
+            details["chatConversationId"] = json!(conversation_id);
+            Some(actor)
+        }
+        Creator::Import { .. } => None,
+    };
+    if let Some(actor) = actor {
+        audit(
+            tx,
+            org,
+            &actor,
+            "automation.created",
+            "automation",
+            &id,
+            details,
+        )
+        .await?;
+    }
     Ok(row)
 }
 pub(super) async fn update(
@@ -118,7 +133,7 @@ pub(super) async fn update(
         value["assigneeAgentRuntimeOverrides"] = Value::Null;
     }
     value["chatConversationId"] = Value::Null;
-    notification(&mut value, Some(old), actor, input);
+    notification(&mut value, Some(old), actor.attribution().1, input);
     // Only definition fields are writable; scheduler-owned touched state is not
     // copied back from the pre-lock projection.
     let keys = [
@@ -146,7 +161,7 @@ pub(super) async fn update(
     patch
         .as_object_mut()
         .unwrap()
-        .extend(actor_fields(actor, false).as_object().unwrap().clone());
+        .extend(actor_fields(actor).as_object().unwrap().clone());
     patch["updatedAt"] = json!(schedule::stamp(now_ms())?);
     let id = text(old, "id").unwrap();
     projection::write(tx, org, Some(id), false, &patch).await?;

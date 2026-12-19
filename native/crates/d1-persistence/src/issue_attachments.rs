@@ -1,13 +1,9 @@
 //! Public Issue attachment persistence and scoped storage effects.
 
 use crate::{
-    StoreError,
-    activity::{ActivityActor, ActivityOptions, ActivityWrite, write_activity_options},
-    agent_core::{NativeAgentAccess, NativeAgentAuthorizer},
-    goal_writes::lock_organization,
-    issue_core_writes::IssueAssetStorage,
-    issue_metadata_reads::attachment_projection,
-    legacy_read_json::normalize_legacy_read_json,
+    StoreError, activity::ActivityActor, agent_core::NativeAgentAuthorizer,
+    goal_writes::lock_organization, issue_core_writes::IssueAssetStorage,
+    issue_metadata_reads::attachment_projection, legacy_read_json::normalize_legacy_read_json,
 };
 use serde_json::json;
 use sha2::{Digest, Sha256};
@@ -165,11 +161,7 @@ pub async fn create_with_native_auth(
         .await?;
 
         if input.usage == "issue" {
-            let audit = ActivityActor {
-                actor_type: activity_actor_type(actor.kind),
-                actor_id: actor.id.to_owned(),
-                run_id: actor.run_id.map(ToOwned::to_owned),
-            };
+            let audit = ActivityActor::issue_actor(actor.kind, actor.id, actor.run_id);
             let details = json!({
                 "attachmentId": attachment_id,
                 "usage": input.usage,
@@ -185,23 +177,12 @@ pub async fn create_with_native_auth(
                 details.as_object_mut().expect("attachment activity object").remove("workspacePath");
                 details
             };
-            write_activity_options(
-                &mut tx,
-                ActivityWrite {
-                    org: &org,
-                    audit: &audit,
-                    action: "issue.attachment_added",
-                    entity_type: "issue",
-                    entity_id: &issue,
-                    details: Some(&details),
-                    options: ActivityOptions {
-                        agent_id: actor.agent_id,
-                        effects: None,
-                        bind_run: true,
-                    },
-                },
-            )
-            .await?;
+            audit
+                .event(&org, "issue.attachment_added", "issue", &issue, Some(&details))
+                .with_agent(actor.agent_id)
+                .bind_run()
+                .write(&mut tx)
+                .await?;
         }
 
         let query = format!(
@@ -329,28 +310,19 @@ pub async fn delete_with_native_auth(
         .bind(&asset_id)
         .execute(&mut *tx)
         .await?;
-    let audit = ActivityActor {
-        actor_type: activity_actor_type(actor.kind),
-        actor_id: actor.id.to_owned(),
-        run_id: actor.run_id.map(ToOwned::to_owned),
-    };
-    write_activity_options(
-        &mut tx,
-        ActivityWrite {
-            org: &org,
-            audit: &audit,
-            action: "issue.attachment_removed",
-            entity_type: "issue",
-            entity_id: &issue_id,
-            details: Some(&json!({"attachmentId": id})),
-            options: ActivityOptions {
-                agent_id: actor.agent_id,
-                effects: None,
-                bind_run: true,
-            },
-        },
-    )
-    .await?;
+    let audit = ActivityActor::issue_actor(actor.kind, actor.id, actor.run_id);
+    audit
+        .event(
+            &org,
+            "issue.attachment_removed",
+            "issue",
+            &issue_id,
+            Some(&json!({"attachmentId": id})),
+        )
+        .with_agent(actor.agent_id)
+        .bind_run()
+        .write(&mut tx)
+        .await?;
     tx.commit().await?;
     if let Some(storage) = storage {
         if let Err(error) = storage.delete_object(&org, &object_key).await {
@@ -413,13 +385,10 @@ async fn revalidate(
     org: &str,
     authorizer: &dyn NativeAgentAuthorizer,
 ) -> Result<(), IssueAttachmentError> {
-    match authorizer.revalidate(tx, org).await? {
-        NativeAgentAccess::Authorized => Ok(()),
-        NativeAgentAccess::Unauthorized => Err(http(401, "Unauthorized")),
-        NativeAgentAccess::Forbidden => {
-            Err(http(403, "User does not have access to this organization"))
-        }
-    }
+    authorizer
+        .revalidate(tx, org)
+        .await?
+        .require_org_access(http)
 }
 
 fn issue_attachment_object_key(org: &str, issue: &str, filename: Option<&str>) -> String {
@@ -482,14 +451,6 @@ fn canonical_uuid(value: &str) -> Result<String, IssueAttachmentError> {
 
 fn canonical_uuid_or_none(value: &str) -> Option<String> {
     Uuid::parse_str(value).ok().map(|value| value.to_string())
-}
-
-fn activity_actor_type(kind: &str) -> &'static str {
-    match kind {
-        "user" => "user",
-        "agent" => "agent",
-        _ => "system",
-    }
 }
 
 fn http(status: u16, message: &str) -> IssueAttachmentError {

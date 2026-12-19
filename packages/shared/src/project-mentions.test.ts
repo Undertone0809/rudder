@@ -36,6 +36,22 @@ import {
 } from "./project-mentions.js";
 
 describe("project-mentions", () => {
+  it("skips malformed or mismatched links and preserves first occurrence order per intent", () => {
+    const source = [
+      "[bad](agent://[)", "[case](AGENT://other)", "[ref](agent://b)", "[other](issue://a)",
+      "[wake](agent://a?intent=wake)", "[wake](agent://b?intent=wake)", "[repeat](agent://a?intent=wake)",
+    ].join(" ");
+    expect(extractAgentMentionIds(source)).toEqual(["b", "a"]);
+    expect(extractAgentWakeMentionIds(source)).toEqual(["a", "b"]);
+    expect(extractIssueMentionIds(source)).toEqual(["a"]);
+  });
+
+  it("keeps empty short paths ahead of legacy paths and decodes file paths once", () => {
+    expect(parseLibraryFileMentionHref("library-file://file?p=&path=old")).toBeNull();
+    expect(parseLibraryEntryMentionHref("library-entry://doc?p=&path=old")?.path).toBeNull();
+    expect(extractLibraryFileMentionPaths("[a](library-file://file?path=a%252Fb)")).toEqual(["a%2Fb"]);
+  });
+
   it("builds and extracts Plugin mentions without reading code spans", () => {
     const href = buildPluginMentionHref("plugin-123");
     expect(href).toBe("plugin://plugin-123");

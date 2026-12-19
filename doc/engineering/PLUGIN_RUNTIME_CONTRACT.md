@@ -72,9 +72,10 @@ described in `doc/engineering/PLUGIN_AUTHORING_GUIDE.md`.
 - Uninstall removes package-owned Skill projections and the active installation
   identity. It does not delete external MCP connections, Local App source/data,
   or user-owned Rudder records.
-- Hub is always available in the Primary Rail. Legacy `experimentalPluginsEnabled`
-  and `experimentalSitesEnabled` fields are accepted for compatibility but no
-  longer gate Plugin, Skill, or App behavior.
+- The Primary Rail checks `experimentalPluginsEnabled` and falls back to
+  `experimentalSitesEnabled` when the newer field is absent. Hub separates
+  installed Plugins, Skills and registered Apps. Check the current instance
+  settings and App registry before diagnosing a missing entry.
 - Plugin disablement excludes linked MCP connections and Plugin-managed Skills
   from new Agent runtime context without deleting the Managed MCP connection or
   immutable package.

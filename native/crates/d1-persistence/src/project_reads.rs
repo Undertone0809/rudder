@@ -2,6 +2,7 @@
 //! not consult mutation ownership or provision Library directories. The public
 //! adapter authenticates the actor before calling this private capability.
 
+use crate::js_trim as trim_ecmascript_whitespace;
 use crate::{
     StoreError,
     legacy_read_json::parse_legacy_read_json,
@@ -73,10 +74,7 @@ pub async fn read_projects(
     resources_only: bool,
     organization_workspace_root: &str,
 ) -> Result<Value, StoreError> {
-    let mut tx = pool.begin().await?;
-    sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
-        .execute(&mut *tx)
-        .await?;
+    let mut tx = crate::transaction::read_snapshot(pool).await?;
     let response = read_projects_in_snapshot(
         &mut tx,
         organization_id,
@@ -371,18 +369,6 @@ fn required_text<'a>(value: &'a Value, key: &str) -> Result<&'a str, StoreError>
         .get(key)
         .and_then(Value::as_str)
         .ok_or(StoreError::InvalidReceipt)
-}
-
-// String.trim() compatibility matters for persisted legacy paths: Rust also
-// trims U+0085 while JavaScript does not, and JavaScript additionally trims BOM.
-fn trim_ecmascript_whitespace(value: &str) -> &str {
-    value.trim_matches(|ch| {
-        matches!(ch,
-            '\u{0009}'..='\u{000d}' | '\u{0020}' | '\u{00a0}' | '\u{1680}' |
-            '\u{2000}'..='\u{200a}' | '\u{2028}' | '\u{2029}' | '\u{202f}' |
-            '\u{205f}' | '\u{3000}' | '\u{feff}'
-        )
-    })
 }
 
 fn normalize_workspace(workspace: &mut Value, services: Vec<Value>) {

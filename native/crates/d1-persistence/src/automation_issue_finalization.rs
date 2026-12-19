@@ -5,10 +5,7 @@
 //! automation run, chat event, activity, and local analytics record move
 //! together.
 
-use crate::{
-    StoreError,
-    activity::{ActivityActor, ActivityOptions, ActivityWrite, write_activity_options},
-};
+use crate::{StoreError, activity::ActivityActor};
 use serde_json::{Value, json};
 use sqlx::{Postgres, Row, Transaction};
 use uuid::Uuid;
@@ -294,11 +291,7 @@ async fn create_automation_run_chat(
     .await?;
 
     write_product_analytics_chat_created(tx, org_id, &conversation_id, &now).await?;
-    let activity_actor = ActivityActor {
-        actor_type: "system",
-        actor_id: "automation-chat-output".to_owned(),
-        run_id: None,
-    };
+    let activity_actor = ActivityActor::new("system", "automation-chat-output", None);
     let model_value = model.map(str::to_owned);
     let context_link_count = if project_id.is_some() { 1 } else { 0 };
     let created_details = json!({
@@ -307,22 +300,17 @@ async fn create_automation_run_chat(
         "modelOverride": model_value,
         "effortOverride": effort,
     });
-    write_activity_options(
-        tx,
-        ActivityWrite {
-            org: org_id,
-            audit: &activity_actor,
-            action: "chat.created",
-            entity_type: "chat",
-            entity_id: &conversation_id,
-            details: Some(&created_details),
-            options: ActivityOptions {
-                agent_id: Some(assignee_agent_id),
-                ..ActivityOptions::default()
-            },
-        },
-    )
-    .await?;
+    activity_actor
+        .event(
+            org_id,
+            "chat.created",
+            "chat",
+            &conversation_id,
+            Some(&created_details),
+        )
+        .with_agent(Some(assignee_agent_id))
+        .write(tx)
+        .await?;
     let message_added_details = json!({
         "messageId": message_id,
         "role": "user",
@@ -330,22 +318,17 @@ async fn create_automation_run_chat(
         "status": "completed",
         "preview": js_slice(&prompt, 280),
     });
-    write_activity_options(
-        tx,
-        ActivityWrite {
-            org: org_id,
-            audit: &activity_actor,
-            action: "chat.message_added",
-            entity_type: "chat",
-            entity_id: &conversation_id,
-            details: Some(&message_added_details),
-            options: ActivityOptions {
-                agent_id: Some(assignee_agent_id),
-                ..ActivityOptions::default()
-            },
-        },
-    )
-    .await?;
+    activity_actor
+        .event(
+            org_id,
+            "chat.message_added",
+            "chat",
+            &conversation_id,
+            Some(&message_added_details),
+        )
+        .with_agent(Some(assignee_agent_id))
+        .write(tx)
+        .await?;
     sqlx::query(
         "UPDATE automation_runs
          SET linked_chat_conversation_id=$3::uuid,started_chat_message_id=$4::uuid,

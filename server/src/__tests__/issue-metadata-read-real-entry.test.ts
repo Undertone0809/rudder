@@ -225,18 +225,28 @@ describe.each(modes)("Issue metadata and organization catalog public contracts (
         logoUrl: `/api/assets/${logo}/content`, issuePrefixAliases: ["METAOLD"], spentMonthlyCents: 19,
       });
       expect((await pair(pathname)).body).toEqual(board.body);
-      const head = await request(target).head(`/API/ORGS/${org}/`).set("authorization", `Bearer ${boardToken}`);
-      expect(head.status).toBe(200);
-      expect(head.headers["content-type"]).toContain("application/json");
-      expect(head.headers["content-length"]).toBe(board.headers["content-length"]);
-      expect(head.text ?? "").toBe("");
-      expect((await pair(pathname, foreignToken)).status).toBe(403);
-      expect((await request(target).get(`/api${pathname}`)).status).toBe(401);
-      const missing = await pair(`/orgs/${randomUUID()}`, adminToken);
+      const outside = await pair(pathname, foreignToken);
+      expect(outside.status).toBe(403);
+      const anonymous = await request(target).get(`/api${pathname}`);
+      expect(anonymous.status).toBe(401);
+      const missingId = randomUUID();
+      const missing = await pair(`/orgs/${missingId}`, adminToken);
       expect(missing.status).toBe(404);
       expect(missing.body).toEqual({ error: "Organization not found" });
+      for (const [orgId, token, getResponse] of [
+        [org, boardToken, board], [org, foreignToken, outside],
+        [org, null, anonymous], [missingId, adminToken, missing],
+      ] as const) {
+        const req = request(target).head(`/API/ORGS/${orgId}/`);
+        if (token) req.set("authorization", `Bearer ${token}`);
+        const head = await req;
+        expect(head.status).toBe(getResponse.status);
+        expect(head.headers["content-type"]).toContain("application/json");
+        expect(head.headers["content-length"]).toBe(getResponse.headers["content-length"]);
+        expect(head.text ?? "").toBe("");
+      }
       if (mode === "off") {
-        expect(catalog).toHaveBeenCalledTimes(4);
+        expect(catalog).toHaveBeenCalledTimes(5);
         expect(catalog).toHaveBeenCalledWith(expect.anything(), org, { operation: "detail" });
       } else if (mode === "required") {
         expect(catalog).not.toHaveBeenCalled();

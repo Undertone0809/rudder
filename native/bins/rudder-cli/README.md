@@ -6,6 +6,13 @@ Build or run it with `cargo run -p rudder-cli -- org members ...`.
 It does not replace or select the existing `rudder` CLI, does not launch Node,
 and has no fallback implementation.
 
+For npm distribution, the release pipeline packs the executable into the matching
+`@rudderhq/cli-native-<platform>-<arch>` optional dependency of `@rudderhq/cli`.
+A local install exposes that package's `./executable` export for explicit native
+invocations. The default `rudder org members` entry still uses Commander. Its
+cutover must preserve the global and client options, including `--data-dir` and
+existing credential selection, before retiring the Node action.
+
 The server owns `/api/cli-auth/*` in Rust when
 `RUDDER_RUST_PUBLIC_INGRESS_MODE=required`. The supported standalone `off`
 mode temporarily retains its existing Node handlers; they are not registered

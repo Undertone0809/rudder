@@ -102,10 +102,7 @@ pub async fn load_goal_started_resources(
     transaction::uuid(&org)?;
     transaction::uuid(&agent)?;
 
-    let mut tx = pool.begin().await?;
-    sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
-        .execute(&mut *tx)
-        .await?;
+    let mut tx = crate::transaction::read_snapshot(pool).await?;
     let exists: bool = sqlx::query_scalar(
         "SELECT EXISTS(SELECT 1 FROM agents WHERE org_id=$1::uuid AND id=$2::uuid)",
     )

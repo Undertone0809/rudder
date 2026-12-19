@@ -196,10 +196,7 @@ pub async fn read_requests(
     // A transaction keeps the global winner and its scoped projection coherent.
     // Repeatable-read prevents an intervening same-ID assistance insertion from
     // changing which row was authorized inside this native read.
-    let mut tx = pool.begin().await?;
-    sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
-        .execute(&mut *tx)
-        .await?;
+    let mut tx = crate::transaction::read_snapshot(pool).await?;
     if input.operation == RequestReadOperation::List {
         let output = list_requests(&mut tx, org, input).await?;
         tx.commit().await?;

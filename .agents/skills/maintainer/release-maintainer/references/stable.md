@@ -40,14 +40,14 @@ The standard sequence is:
 1. publish every public package once under `latest`;
 2. create `vX.Y.Z` at the locked source;
 3. create/update the GitHub Release from user-facing notes;
-4. build and attach all Desktop assets plus checksums;
+4. attach the verified Desktop candidate assets and publish checksums according to mirror policy;
 5. promote committed English/Chinese changelog entries from the immutable tag
    through the production-docs workflow;
 6. run public install verification for both the first-run
    `npx @rudderhq/cli@latest start --no-open` path and the resulting persistent
    `rudder start --no-open` command;
 7. remove obsolete canary GitHub Releases/tags at or below the stable base;
-8. open or reuse the next-patch `[skip canary]` PR and dispatch CI for its
+8. open or reuse the next-patch PR and dispatch CI for its
    immutable handoff SHA; merge through the protected PR flow after checks pass,
    then verify the merged `main` CI. A proposed PR is pending integration.
 

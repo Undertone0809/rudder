@@ -1,6 +1,6 @@
 ---
 name: rudder-real-runtime-verifier-maintainer
-description: "Use when verifying Rudder agent runtime behavior in a real local environment, especially MCP/native Rudder tools across Codex, Claude, OpenCode, Pi, or user-named runtimes. Trigger for requests like 真是/真实环境跑过吗, 排查所有 rudder tools, transcript/fallback verification, runtime MCP availability, provider matrix proof, or checking whether agents used Rudder tools instead of rudder CLI/Bash/curl fallback."
+description: "Use when verifying Rudder agent runtime behavior in a real local environment, especially MCP/native Rudder tools across Codex, Claude, OpenCode, Pi, or user-named runtimes. Trigger for requests like 真实环境跑过吗, 排查所有 rudder tools, transcript/fallback verification, runtime MCP availability, provider matrix proof, or checking whether agents used Rudder tools instead of rudder CLI/Bash/curl fallback."
 ---
 
 # Rudder Real Runtime Verifier Maintainer
@@ -104,6 +104,9 @@ representative read/mutate/file/image/pagination/error cases. Mark unexecuted
 tools as not covered.
 
 ## Default Probe Ladder
+
+Read `references/probe-workflow.md` before invoking any live probe. Verify
+the target, mutation authority and runtime permissions first.
 
 Use the smallest probe that answers the question, then escalate only as needed:
 

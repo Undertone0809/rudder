@@ -59,6 +59,42 @@ impl AttemptError {
         Self::new("invalid_input", ErrorKind::InvalidInput, message)
     }
 
+    fn conflict(message: impl Into<String>) -> Self {
+        Self::new(
+            "idempotency_conflict",
+            ErrorKind::IdempotencyConflict,
+            message,
+        )
+    }
+
+    fn transition(message: impl Into<String>) -> Self {
+        Self::new("invalid_transition", ErrorKind::InvalidTransition, message)
+    }
+
+    fn unsafe_recovery(message: impl Into<String>) -> Self {
+        Self::new(
+            "network_resume_unsafe",
+            ErrorKind::NetworkResumeUnsafe,
+            message,
+        )
+    }
+
+    fn mismatch(message: impl Into<String>) -> Self {
+        Self::new(
+            "recovery_choice_mismatch",
+            ErrorKind::RecoveryChoiceMismatch,
+            message,
+        )
+    }
+
+    fn terminal() -> Self {
+        Self::new(
+            "already_terminal",
+            ErrorKind::AlreadyTerminal,
+            "attempt machine is already terminal",
+        )
+    }
+
     pub fn code(&self) -> &'static str {
         self.code
     }
@@ -86,6 +122,11 @@ fn bounded_string(
     max_bytes: usize,
 ) -> Result<String, AttemptError> {
     let value = value.into();
+    check_string(&value, field, max_bytes)?;
+    Ok(value)
+}
+
+fn check_string(value: &str, field: &'static str, max_bytes: usize) -> Result<(), AttemptError> {
     if value.trim().is_empty() {
         return Err(AttemptError::invalid(format!("{field} must not be empty")));
     }
@@ -94,15 +135,74 @@ fn bounded_string(
             "{field} exceeds {max_bytes} bytes"
         )));
     }
-    Ok(value)
+    Ok(())
 }
 
-#[derive(Clone, Debug, Eq, Hash, PartialEq, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct HeartbeatIdentity {
-    pub organization_id: String,
-    pub run_id: String,
-    pub agent_id: String,
+fn check_identity(org: &str, run: &str, agent: &str) -> Result<(), AttemptError> {
+    check_string(org, "organization_id", MAX_ID_BYTES)?;
+    check_string(run, "run_id", MAX_ID_BYTES)?;
+    check_string(agent, "agent_id", MAX_ID_BYTES)
+}
+
+fn check_fingerprint(fingerprint: &str) -> Result<(), AttemptError> {
+    check_string(
+        fingerprint,
+        "request_fingerprint",
+        MAX_REQUEST_FINGERPRINT_BYTES,
+    )
+}
+
+// Strict decoding needs the same fields and variants as serialization, plus
+// validation. Keep the wire names for diagnostics. RecoveryPlan and Checkpoint
+// have distinct v1 wire representations and handle their migration explicitly.
+macro_rules! validated_wire {
+    ($wire:ident, $check:ident;
+        #[derive($($derive:ident),+)]
+        #[serde($($options:tt)*)]
+        pub $kind:ident $name:ident { $($fields:tt)* }
+    ) => {
+        #[derive($($derive),+)]
+        #[serde($($options)*)]
+        pub $kind $name { $($fields)* }
+
+        impl<'de> Deserialize<'de> for $name {
+            fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+            where
+                D: Deserializer<'de>,
+            {
+                #[derive(Deserialize)]
+                #[serde(deny_unknown_fields, $($options)*)]
+                $kind $wire { $($fields)* }
+
+                let raw = $wire::deserialize(deserializer)?;
+                let value = validated_wire!(@convert $kind $wire raw { $($fields)* });
+                value.$check().map_err(de::Error::custom)?;
+                Ok(value)
+            }
+        }
+    };
+    (@convert struct $wire:ident $raw:ident {
+        $($(#[$attr:meta])* $vis:vis $field:ident: $ty:ty,)*
+    }) => {
+        Self { $($field: $raw.$field,)* }
+    };
+    (@convert enum $wire:ident $raw:ident {
+        $($variant:ident { $($field:ident: $ty:ty,)* },)*
+    }) => {
+        match $raw {
+            $($wire::$variant { $($field),* } => Self::$variant { $($field),* },)*
+        }
+    };
+}
+
+validated_wire! { HeartbeatIdentityWire, validate;
+    #[derive(Clone, Debug, Eq, Hash, PartialEq, Serialize)]
+    #[serde(rename_all = "camelCase")]
+    pub struct HeartbeatIdentity {
+        pub organization_id: String,
+        pub run_id: String,
+        pub agent_id: String,
+    }
 }
 
 impl HeartbeatIdentity {
@@ -128,42 +228,50 @@ impl HeartbeatIdentity {
     }
 
     fn validate(&self) -> Result<(), AttemptError> {
-        bounded_string(
-            self.organization_id.clone(),
-            "organization_id",
-            MAX_ID_BYTES,
-        )?;
-        bounded_string(self.run_id.clone(), "run_id", MAX_ID_BYTES)?;
-        bounded_string(self.agent_id.clone(), "agent_id", MAX_ID_BYTES)?;
-        Ok(())
+        check_identity(&self.organization_id, &self.run_id, &self.agent_id)
     }
 }
 
-#[derive(Clone, Debug, Eq, Hash, PartialEq, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct AttemptIdentity {
-    pub organization_id: String,
-    pub run_id: String,
-    pub agent_id: String,
-    pub attempt: u8,
+validated_wire! { AttemptIdentityWire, validate_wire;
+    #[derive(Clone, Debug, Eq, Hash, PartialEq, Serialize)]
+    #[serde(rename_all = "camelCase")]
+    pub struct AttemptIdentity {
+        pub organization_id: String,
+        pub run_id: String,
+        pub agent_id: String,
+        pub attempt: u8,
+    }
 }
 
 impl AttemptIdentity {
+    // Deserialization and new() check the attempt number before the identity.
+    // Existing checkpoint validation reports identity errors first.
+    fn validate_wire(&self) -> Result<(), AttemptError> {
+        Self::check_number(self.attempt)?;
+        check_identity(&self.organization_id, &self.run_id, &self.agent_id)
+    }
+
+    fn check_number(attempt: u8) -> Result<(), AttemptError> {
+        if !(1..=MAX_ATTEMPTS).contains(&attempt) {
+            return Err(AttemptError::invalid(format!(
+                "attempt must be between 1 and {MAX_ATTEMPTS}"
+            )));
+        }
+        Ok(())
+    }
+
     pub fn new(
         organization_id: impl Into<String>,
         run_id: impl Into<String>,
         agent_id: impl Into<String>,
         attempt: u8,
     ) -> Result<Self, AttemptError> {
-        if !(1..=MAX_ATTEMPTS).contains(&attempt) {
-            return Err(AttemptError::invalid(format!(
-                "attempt must be between 1 and {MAX_ATTEMPTS}"
-            )));
-        }
+        Self::check_number(attempt)?;
+        let identity = HeartbeatIdentity::new(organization_id, run_id, agent_id)?;
         Ok(Self {
-            organization_id: bounded_string(organization_id, "organization_id", MAX_ID_BYTES)?,
-            run_id: bounded_string(run_id, "run_id", MAX_ID_BYTES)?,
-            agent_id: bounded_string(agent_id, "agent_id", MAX_ID_BYTES)?,
+            organization_id: identity.organization_id,
+            run_id: identity.run_id,
+            agent_id: identity.agent_id,
             attempt,
         })
     }
@@ -177,23 +285,20 @@ impl AttemptIdentity {
     }
 
     fn validate(&self) -> Result<(), AttemptError> {
-        self.heartbeat_identity().validate()?;
-        if !(1..=MAX_ATTEMPTS).contains(&self.attempt) {
-            return Err(AttemptError::invalid(format!(
-                "attempt must be between 1 and {MAX_ATTEMPTS}"
-            )));
-        }
-        Ok(())
+        check_identity(&self.organization_id, &self.run_id, &self.agent_id)?;
+        Self::check_number(self.attempt)
     }
 }
 
-#[derive(Clone, Debug, Eq, Hash, PartialEq, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct LeaseFence {
-    pub owner_id: String,
-    pub epoch: u64,
-    pub issued_at_millis: u64,
-    pub expires_at_millis: u64,
+validated_wire! { LeaseFenceWire, validate;
+    #[derive(Clone, Debug, Eq, Hash, PartialEq, Serialize)]
+    #[serde(rename_all = "camelCase")]
+    pub struct LeaseFence {
+        pub owner_id: String,
+        pub epoch: u64,
+        pub issued_at_millis: u64,
+        pub expires_at_millis: u64,
+    }
 }
 
 impl LeaseFence {
@@ -203,16 +308,7 @@ impl LeaseFence {
         issued_at_millis: u64,
         expires_at_millis: u64,
     ) -> Result<Self, AttemptError> {
-        if epoch == 0 {
-            return Err(AttemptError::invalid(
-                "lease epoch must be greater than zero",
-            ));
-        }
-        if expires_at_millis <= issued_at_millis {
-            return Err(AttemptError::invalid(
-                "lease expiry must be after its issue time",
-            ));
-        }
+        Self::check_times(epoch, issued_at_millis, expires_at_millis)?;
         Ok(Self {
             owner_id: bounded_string(owner_id, "lease owner", MAX_ID_BYTES)?,
             epoch,
@@ -231,16 +327,25 @@ impl LeaseFence {
     }
 
     fn validate(&self) -> Result<(), AttemptError> {
-        Self::new(
-            self.owner_id.clone(),
-            self.epoch,
-            self.issued_at_millis,
-            self.expires_at_millis,
-        )
-        .map(|_| ())
+        Self::check_times(self.epoch, self.issued_at_millis, self.expires_at_millis)?;
+        check_string(&self.owner_id, "lease owner", MAX_ID_BYTES)
     }
 
-    fn assert_presented(&self, presented: &Self, now_millis: u64) -> Result<(), AttemptError> {
+    fn check_times(epoch: u64, issued_at: u64, expires_at: u64) -> Result<(), AttemptError> {
+        if epoch == 0 {
+            return Err(AttemptError::invalid(
+                "lease epoch must be greater than zero",
+            ));
+        }
+        if expires_at <= issued_at {
+            return Err(AttemptError::invalid(
+                "lease expiry must be after its issue time",
+            ));
+        }
+        Ok(())
+    }
+
+    fn assert_owner(&self, presented: &Self) -> Result<(), AttemptError> {
         if self != presented {
             return Err(AttemptError::new(
                 "stale_lease_fence",
@@ -248,6 +353,11 @@ impl LeaseFence {
                 "presented lease fence does not own this attempt",
             ));
         }
+        Ok(())
+    }
+
+    fn assert_presented(&self, presented: &Self, now_millis: u64) -> Result<(), AttemptError> {
+        self.assert_owner(presented)?;
         if !self.valid_at(now_millis) {
             return Err(AttemptError::new(
                 "lease_expired",
@@ -256,74 +366,6 @@ impl LeaseFence {
             ));
         }
         Ok(())
-    }
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct HeartbeatIdentityWire {
-    organization_id: String,
-    run_id: String,
-    agent_id: String,
-}
-
-impl<'de> Deserialize<'de> for HeartbeatIdentity {
-    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
-    where
-        D: Deserializer<'de>,
-    {
-        let wire = HeartbeatIdentityWire::deserialize(deserializer)?;
-        Self::new(wire.organization_id, wire.run_id, wire.agent_id).map_err(de::Error::custom)
-    }
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct AttemptIdentityWire {
-    organization_id: String,
-    run_id: String,
-    agent_id: String,
-    attempt: u8,
-}
-
-impl<'de> Deserialize<'de> for AttemptIdentity {
-    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
-    where
-        D: Deserializer<'de>,
-    {
-        let wire = AttemptIdentityWire::deserialize(deserializer)?;
-        Self::new(
-            wire.organization_id,
-            wire.run_id,
-            wire.agent_id,
-            wire.attempt,
-        )
-        .map_err(de::Error::custom)
-    }
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct LeaseFenceWire {
-    owner_id: String,
-    epoch: u64,
-    issued_at_millis: u64,
-    expires_at_millis: u64,
-}
-
-impl<'de> Deserialize<'de> for LeaseFence {
-    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
-    where
-        D: Deserializer<'de>,
-    {
-        let wire = LeaseFenceWire::deserialize(deserializer)?;
-        Self::new(
-            wire.owner_id,
-            wire.epoch,
-            wire.issued_at_millis,
-            wire.expires_at_millis,
-        )
-        .map_err(de::Error::custom)
     }
 }
 
@@ -338,13 +380,15 @@ pub enum Phase {
     Terminal,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct BackoffDelay {
-    pub retry_number: u8,
-    pub base_seconds: u64,
-    pub jitter_millis: u64,
-    pub delay_millis: u64,
+validated_wire! { BackoffDelayWire, validate;
+    #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
+    #[serde(rename_all = "camelCase")]
+    pub struct BackoffDelay {
+        pub retry_number: u8,
+        pub base_seconds: u64,
+        pub jitter_millis: u64,
+        pub delay_millis: u64,
+    }
 }
 
 pub fn network_backoff_seconds(retry_number: u8) -> Option<u64> {
@@ -413,31 +457,6 @@ impl BackoffDelay {
     }
 }
 
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct BackoffDelayWire {
-    retry_number: u8,
-    base_seconds: u64,
-    jitter_millis: u64,
-    delay_millis: u64,
-}
-
-impl<'de> Deserialize<'de> for BackoffDelay {
-    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
-    where
-        D: Deserializer<'de>,
-    {
-        let wire = BackoffDelayWire::deserialize(deserializer)?;
-        let delay = Self {
-            retry_number: wire.retry_number,
-            base_seconds: wire.base_seconds,
-            jitter_millis: wire.jitter_millis,
-            delay_millis: wire.delay_millis,
-        };
-        delay.validate().map(|_| delay).map_err(de::Error::custom)
-    }
-}
-
 fn splitmix64(mut value: u64) -> u64 {
     value = value.wrapping_add(0x9e37_79b9_7f4a_7c15);
     value = (value ^ (value >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
@@ -490,38 +509,59 @@ impl FailureClassification {
     }
 }
 
-#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
-#[serde(tag = "kind", rename_all = "camelCase")]
-pub enum Failure {
-    Transport {
-        reason: TransportFailure,
-        code: String,
-        summary: String,
-    },
-    Credential {
-        code: String,
-        summary: String,
-    },
-    Quota {
-        code: String,
-        summary: String,
-    },
-    Server5xx {
-        status: u16,
-        code: String,
-        summary: String,
-    },
-    Ambiguous {
-        code: String,
-        summary: String,
-    },
-    NonRetryable {
-        code: String,
-        summary: String,
-    },
+validated_wire! { FailureWire, validate;
+    #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+    #[serde(tag = "kind", rename_all = "camelCase")]
+    pub enum Failure {
+        Transport {
+            reason: TransportFailure,
+            code: String,
+            summary: String,
+        },
+        Credential {
+            code: String,
+            summary: String,
+        },
+        Quota {
+            code: String,
+            summary: String,
+        },
+        Server5xx {
+            status: u16,
+            code: String,
+            summary: String,
+        },
+        Ambiguous {
+            code: String,
+            summary: String,
+        },
+        NonRetryable {
+            code: String,
+            summary: String,
+        },
+    }
+}
+
+macro_rules! coded_failure {
+    ($constructor:ident, $variant:ident) => {
+        pub fn $constructor(
+            code: impl Into<String>,
+            summary: impl Into<String>,
+        ) -> Result<Self, AttemptError> {
+            Ok(Self::$variant {
+                code: bounded_string(code, "failure_code", MAX_FAILURE_CODE_BYTES)?,
+                summary: bounded_string(summary, "failure_summary", MAX_FAILURE_SUMMARY_BYTES)?,
+            })
+        }
+    };
 }
 
 impl Failure {
+    coded_failure!(credential, Credential);
+    coded_failure!(quota, Quota);
+    coded_failure!(ambiguous, Ambiguous);
+    coded_failure!(non_retryable, NonRetryable);
+
     pub fn transport(
         reason: TransportFailure,
         summary: impl Into<String>,
@@ -529,26 +569,6 @@ impl Failure {
         Ok(Self::Transport {
             reason,
             code: reason.code().to_owned(),
-            summary: bounded_string(summary, "failure_summary", MAX_FAILURE_SUMMARY_BYTES)?,
-        })
-    }
-
-    pub fn credential(
-        code: impl Into<String>,
-        summary: impl Into<String>,
-    ) -> Result<Self, AttemptError> {
-        Ok(Self::Credential {
-            code: bounded_string(code, "failure_code", MAX_FAILURE_CODE_BYTES)?,
-            summary: bounded_string(summary, "failure_summary", MAX_FAILURE_SUMMARY_BYTES)?,
-        })
-    }
-
-    pub fn quota(
-        code: impl Into<String>,
-        summary: impl Into<String>,
-    ) -> Result<Self, AttemptError> {
-        Ok(Self::Quota {
-            code: bounded_string(code, "failure_code", MAX_FAILURE_CODE_BYTES)?,
             summary: bounded_string(summary, "failure_summary", MAX_FAILURE_SUMMARY_BYTES)?,
         })
     }
@@ -562,26 +582,6 @@ impl Failure {
         Ok(Self::Server5xx {
             status,
             code: "http_5xx".to_owned(),
-            summary: bounded_string(summary, "failure_summary", MAX_FAILURE_SUMMARY_BYTES)?,
-        })
-    }
-
-    pub fn ambiguous(
-        code: impl Into<String>,
-        summary: impl Into<String>,
-    ) -> Result<Self, AttemptError> {
-        Ok(Self::Ambiguous {
-            code: bounded_string(code, "failure_code", MAX_FAILURE_CODE_BYTES)?,
-            summary: bounded_string(summary, "failure_summary", MAX_FAILURE_SUMMARY_BYTES)?,
-        })
-    }
-
-    pub fn non_retryable(
-        code: impl Into<String>,
-        summary: impl Into<String>,
-    ) -> Result<Self, AttemptError> {
-        Ok(Self::NonRetryable {
-            code: bounded_string(code, "failure_code", MAX_FAILURE_CODE_BYTES)?,
             summary: bounded_string(summary, "failure_summary", MAX_FAILURE_SUMMARY_BYTES)?,
         })
     }
@@ -614,51 +614,28 @@ impl Failure {
 
     fn validate(&self) -> Result<(), AttemptError> {
         match self {
-            Self::Transport {
-                reason,
-                code,
-                summary,
-            } => {
+            Self::Transport { reason, code, .. } => {
                 if code != reason.code() {
                     return Err(AttemptError::invalid(
                         "transport failure code does not match its reason",
                     ));
                 }
-                bounded_string(
-                    summary.clone(),
-                    "failure_summary",
-                    MAX_FAILURE_SUMMARY_BYTES,
-                )?;
             }
-            Self::Credential { code, summary }
-            | Self::Quota { code, summary }
-            | Self::Ambiguous { code, summary }
-            | Self::NonRetryable { code, summary } => {
-                bounded_string(code.clone(), "failure_code", MAX_FAILURE_CODE_BYTES)?;
-                bounded_string(
-                    summary.clone(),
-                    "failure_summary",
-                    MAX_FAILURE_SUMMARY_BYTES,
-                )?;
-            }
-            Self::Server5xx {
-                status,
-                code,
-                summary,
-            } => {
+            Self::Server5xx { status, code, .. } => {
                 if !(500..=599).contains(status) || code != "http_5xx" {
                     return Err(AttemptError::invalid(
                         "server failure has an invalid status or code",
                     ));
                 }
-                bounded_string(
-                    summary.clone(),
-                    "failure_summary",
-                    MAX_FAILURE_SUMMARY_BYTES,
-                )?;
+            }
+            Self::Credential { .. }
+            | Self::Quota { .. }
+            | Self::Ambiguous { .. }
+            | Self::NonRetryable { .. } => {
+                check_string(self.code(), "failure_code", MAX_FAILURE_CODE_BYTES)?;
             }
         }
-        Ok(())
+        check_string(self.summary(), "failure_summary", MAX_FAILURE_SUMMARY_BYTES)
     }
 
     pub fn code(&self) -> &str {
@@ -681,73 +658,6 @@ impl Failure {
             | Self::Ambiguous { summary, .. }
             | Self::NonRetryable { summary, .. } => summary,
         }
-    }
-}
-
-#[derive(Deserialize)]
-#[serde(tag = "kind", rename_all = "camelCase", deny_unknown_fields)]
-enum FailureWire {
-    Transport {
-        reason: TransportFailure,
-        code: String,
-        summary: String,
-    },
-    Credential {
-        code: String,
-        summary: String,
-    },
-    Quota {
-        code: String,
-        summary: String,
-    },
-    Server5xx {
-        status: u16,
-        code: String,
-        summary: String,
-    },
-    Ambiguous {
-        code: String,
-        summary: String,
-    },
-    NonRetryable {
-        code: String,
-        summary: String,
-    },
-}
-
-impl<'de> Deserialize<'de> for Failure {
-    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
-    where
-        D: Deserializer<'de>,
-    {
-        let failure = match FailureWire::deserialize(deserializer)? {
-            FailureWire::Transport {
-                reason,
-                code,
-                summary,
-            } => Self::Transport {
-                reason,
-                code,
-                summary,
-            },
-            FailureWire::Credential { code, summary } => Self::Credential { code, summary },
-            FailureWire::Quota { code, summary } => Self::Quota { code, summary },
-            FailureWire::Server5xx {
-                status,
-                code,
-                summary,
-            } => Self::Server5xx {
-                status,
-                code,
-                summary,
-            },
-            FailureWire::Ambiguous { code, summary } => Self::Ambiguous { code, summary },
-            FailureWire::NonRetryable { code, summary } => Self::NonRetryable { code, summary },
-        };
-        failure
-            .validate()
-            .map(|_| failure)
-            .map_err(de::Error::custom)
     }
 }
 
@@ -785,14 +695,16 @@ pub enum SideEffectRisk {
     Confirmed,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct RecoveryEvidence {
-    pub submission_phase: SubmissionPhase,
-    pub side_effect_risk: SideEffectRisk,
-    pub model_output_observed: bool,
-    pub tool_activity_observed: bool,
-    pub terminal_event_observed: bool,
+validated_wire! { RecoveryEvidenceWire, validate;
+    #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
+    #[serde(rename_all = "camelCase")]
+    pub struct RecoveryEvidence {
+        pub submission_phase: SubmissionPhase,
+        pub side_effect_risk: SideEffectRisk,
+        pub model_output_observed: bool,
+        pub tool_activity_observed: bool,
+        pub terminal_event_observed: bool,
+    }
 }
 
 impl RecoveryEvidence {
@@ -840,44 +752,27 @@ impl RecoveryEvidence {
             ));
         }
         match self.side_effect_risk {
-            SideEffectRisk::None => {
-                if self.submission_phase != SubmissionPhase::PreSubmission
-                    || self.model_output_observed
-                    || self.tool_activity_observed
-                    || self.terminal_event_observed
-                {
-                    return Err(AttemptError::invalid(
-                        "none side-effect risk requires an untouched submission",
-                    ));
-                }
+            SideEffectRisk::None if self != &Self::pre_submission() => Err(AttemptError::invalid(
+                "none side-effect risk requires an untouched submission",
+            )),
+            SideEffectRisk::Possible if self.submission_phase == SubmissionPhase::PreSubmission => {
+                Err(AttemptError::invalid(
+                    "pre-submission evidence cannot have possible side effects",
+                ))
             }
-            SideEffectRisk::Possible => {
-                if self.submission_phase == SubmissionPhase::PreSubmission {
-                    return Err(AttemptError::invalid(
-                        "pre-submission evidence cannot have possible side effects",
-                    ));
-                }
-            }
-            SideEffectRisk::Confirmed => {
-                if !self.tool_activity_observed {
-                    return Err(AttemptError::invalid(
-                        "confirmed side effects require tool activity evidence",
-                    ));
-                }
-            }
+            SideEffectRisk::Confirmed if !self.tool_activity_observed => Err(
+                AttemptError::invalid("confirmed side effects require tool activity evidence"),
+            ),
+            _ => Ok(()),
         }
-        if self.submission_phase == SubmissionPhase::Accepted
-            && self.side_effect_risk == SideEffectRisk::None
-        {
-            return Err(AttemptError::invalid(
-                "accepted submission requires side-effect risk evidence",
-            ));
-        }
-        Ok(())
     }
 
-    fn decision(self, session_pristine: bool, has_session: bool) -> RecoveryDecision {
-        if !has_session || self.terminal_event_observed {
+    fn unsafe_to_resume(self) -> bool {
+        self.submission_phase == SubmissionPhase::Indeterminate || self.terminal_event_observed
+    }
+
+    fn decision(self, session_pristine: bool) -> RecoveryDecision {
+        if self.terminal_event_observed {
             return RecoveryDecision::FailClosed;
         }
         match self.submission_phase {
@@ -929,33 +824,6 @@ impl RecoveryEvidence {
     }
 }
 
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct RecoveryEvidenceWire {
-    submission_phase: SubmissionPhase,
-    side_effect_risk: SideEffectRisk,
-    model_output_observed: bool,
-    tool_activity_observed: bool,
-    terminal_event_observed: bool,
-}
-
-impl<'de> Deserialize<'de> for RecoveryEvidence {
-    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
-    where
-        D: Deserializer<'de>,
-    {
-        let wire = RecoveryEvidenceWire::deserialize(deserializer)?;
-        Self::new(
-            wire.submission_phase,
-            wire.side_effect_risk,
-            wire.model_output_observed,
-            wire.tool_activity_observed,
-            wire.terminal_event_observed,
-        )
-        .map_err(de::Error::custom)
-    }
-}
-
 #[derive(Clone, Copy, Debug, Deserialize, Eq, Hash, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum CancellationReason {
@@ -972,28 +840,30 @@ pub enum CancellationState {
     Requested(CancellationReason),
 }
 
-#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub enum TerminalOutcome {
-    Succeeded {
-        attempt: AttemptIdentity,
-    },
-    Cancelled {
-        attempt: AttemptIdentity,
-        reason: CancellationReason,
-    },
-    Failed {
-        attempt: AttemptIdentity,
-        failure: Failure,
-    },
-    NetworkRetryExhausted {
-        attempt: AttemptIdentity,
-        failure: Failure,
-    },
-    NetworkResumeUnsafe {
-        attempt: AttemptIdentity,
-        failure: Failure,
-    },
+validated_wire! { TerminalOutcomeWire, validate;
+    #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+    #[serde(rename_all = "camelCase")]
+    pub enum TerminalOutcome {
+        Succeeded {
+            attempt: AttemptIdentity,
+        },
+        Cancelled {
+            attempt: AttemptIdentity,
+            reason: CancellationReason,
+        },
+        Failed {
+            attempt: AttemptIdentity,
+            failure: Failure,
+        },
+        NetworkRetryExhausted {
+            attempt: AttemptIdentity,
+            failure: Failure,
+        },
+        NetworkResumeUnsafe {
+            attempt: AttemptIdentity,
+            failure: Failure,
+        },
+    }
 }
 
 impl TerminalOutcome {
@@ -1027,90 +897,30 @@ impl TerminalOutcome {
     }
 
     fn validate(&self) -> Result<(), AttemptError> {
-        match self {
-            Self::Succeeded { attempt } | Self::Cancelled { attempt, .. } => attempt.validate()?,
-            Self::Failed { attempt, failure } => {
-                attempt.validate()?;
-                failure.validate()?;
-                if failure.retryable()
-                    || failure.classification() == FailureClassification::Ambiguous
-                {
-                    return Err(AttemptError::invalid(
-                        "retryable or ambiguous failures require a network-safe terminal outcome",
-                    ));
-                }
-            }
-            Self::NetworkRetryExhausted { attempt, failure } => {
-                attempt.validate()?;
-                failure.validate()?;
-                if attempt.attempt != MAX_ATTEMPTS || !failure.retryable() {
-                    return Err(AttemptError::invalid(
-                        "network exhaustion must be the final retryable attempt",
-                    ));
-                }
-            }
-            Self::NetworkResumeUnsafe { attempt, failure } => {
-                attempt.validate()?;
-                failure.validate()?;
-                if !failure.retryable()
-                    && failure.classification() != FailureClassification::Ambiguous
-                {
-                    return Err(AttemptError::invalid(
-                        "unsafe network recovery requires a retryable or ambiguous failure",
-                    ));
-                }
-            }
-        }
-        Ok(())
-    }
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-enum TerminalOutcomeWire {
-    Succeeded {
-        attempt: AttemptIdentity,
-    },
-    Cancelled {
-        attempt: AttemptIdentity,
-        reason: CancellationReason,
-    },
-    Failed {
-        attempt: AttemptIdentity,
-        failure: Failure,
-    },
-    NetworkRetryExhausted {
-        attempt: AttemptIdentity,
-        failure: Failure,
-    },
-    NetworkResumeUnsafe {
-        attempt: AttemptIdentity,
-        failure: Failure,
-    },
-}
-
-impl<'de> Deserialize<'de> for TerminalOutcome {
-    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
-    where
-        D: Deserializer<'de>,
-    {
-        let outcome = match TerminalOutcomeWire::deserialize(deserializer)? {
-            TerminalOutcomeWire::Succeeded { attempt } => Self::Succeeded { attempt },
-            TerminalOutcomeWire::Cancelled { attempt, reason } => {
-                Self::Cancelled { attempt, reason }
-            }
-            TerminalOutcomeWire::Failed { attempt, failure } => Self::Failed { attempt, failure },
-            TerminalOutcomeWire::NetworkRetryExhausted { attempt, failure } => {
-                Self::NetworkRetryExhausted { attempt, failure }
-            }
-            TerminalOutcomeWire::NetworkResumeUnsafe { attempt, failure } => {
-                Self::NetworkResumeUnsafe { attempt, failure }
-            }
+        let attempt = self.attempt_identity();
+        attempt.validate()?;
+        let Some(failure) = self.failure() else {
+            return Ok(());
         };
-        outcome
-            .validate()
-            .map(|_| outcome)
-            .map_err(de::Error::custom)
+        failure.validate()?;
+        let requires_recovery =
+            failure.retryable() || failure.classification() == FailureClassification::Ambiguous;
+        match self {
+            Self::Failed { .. } if requires_recovery => Err(AttemptError::invalid(
+                "retryable or ambiguous failures require a network-safe terminal outcome",
+            )),
+            Self::NetworkRetryExhausted { .. }
+                if attempt.attempt != MAX_ATTEMPTS || !failure.retryable() =>
+            {
+                Err(AttemptError::invalid(
+                    "network exhaustion must be the final retryable attempt",
+                ))
+            }
+            Self::NetworkResumeUnsafe { .. } if !requires_recovery => Err(AttemptError::invalid(
+                "unsafe network recovery requires a retryable or ambiguous failure",
+            )),
+            _ => Ok(()),
+        }
     }
 }
 
@@ -1169,14 +979,10 @@ impl RecoveryPlan {
                 "recovery plan retry timestamp is earlier than its backoff delay",
             ));
         }
-        bounded_string(
-            self.source_session_id.clone(),
-            "source_session_id",
-            MAX_ID_BYTES,
-        )?;
+        check_string(&self.source_session_id, "source_session_id", MAX_ID_BYTES)?;
         if let Some(replacement_session_id) = &self.replacement_session_id {
-            bounded_string(
-                replacement_session_id.clone(),
+            check_string(
+                replacement_session_id,
                 "replacement_session_id",
                 MAX_ID_BYTES,
             )?;
@@ -1309,40 +1115,18 @@ pub enum RecoveryResult {
     Terminal(TerminalOutcome),
 }
 
-#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct SessionCheckpoint {
-    pub session_id: String,
-    pub pristine: bool,
+validated_wire! { SessionCheckpointWire, validate;
+    #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+    #[serde(rename_all = "camelCase")]
+    pub struct SessionCheckpoint {
+        pub session_id: String,
+        pub pristine: bool,
+    }
 }
 
 impl SessionCheckpoint {
     fn validate(&self) -> Result<(), AttemptError> {
-        bounded_string(self.session_id.clone(), "session_id", MAX_ID_BYTES).map(|_| ())
-    }
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct SessionCheckpointWire {
-    session_id: String,
-    pristine: bool,
-}
-
-impl<'de> Deserialize<'de> for SessionCheckpoint {
-    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
-    where
-        D: Deserializer<'de>,
-    {
-        let wire = SessionCheckpointWire::deserialize(deserializer)?;
-        let session = Self {
-            session_id: wire.session_id,
-            pristine: wire.pristine,
-        };
-        session
-            .validate()
-            .map(|_| session)
-            .map_err(de::Error::custom)
+        check_string(&self.session_id, "session_id", MAX_ID_BYTES)
     }
 }
 
@@ -1386,17 +1170,18 @@ impl Checkpoint {
     }
 
     fn validate(&self) -> Result<(), AttemptError> {
+        self.validate_fields()
+            .map_err(|error| checkpoint_invalid(error.message))
+    }
+
+    fn validate_fields(&self) -> Result<(), AttemptError> {
         if self.protocol_version != ATTEMPT_PROTOCOL_VERSION {
             return Err(checkpoint_invalid(
                 "unsupported checkpoint protocol version",
             ));
         }
-        self.identity
-            .validate()
-            .map_err(|error| checkpoint_invalid(error.message()))?;
-        self.attempt
-            .validate()
-            .map_err(|error| checkpoint_invalid(error.message()))?;
+        self.identity.validate()?;
+        self.attempt.validate()?;
         if self.identity != self.attempt.heartbeat_identity() {
             return Err(checkpoint_invalid(
                 "checkpoint identity and attempt do not agree",
@@ -1407,25 +1192,12 @@ impl Checkpoint {
                 "checkpoint network wait count exceeds its bound",
             ));
         }
-        self.session
-            .validate()
-            .map_err(|error| checkpoint_invalid(error.message()))?;
-        self.lease
-            .validate()
-            .map_err(|error| checkpoint_invalid(error.message()))?;
-        self.idempotency_key
-            .validate()
-            .map_err(|error| checkpoint_invalid(error.message()))?;
-        bounded_string(
-            self.request_fingerprint.clone(),
-            "request_fingerprint",
-            MAX_REQUEST_FINGERPRINT_BYTES,
-        )
-        .map_err(|error| checkpoint_invalid(error.message()))?;
+        self.session.validate()?;
+        self.lease.validate()?;
+        self.idempotency_key.validate()?;
+        check_fingerprint(&self.request_fingerprint)?;
         let evidence = self.evidence();
-        evidence
-            .validate()
-            .map_err(|error| checkpoint_invalid(error.message()))?;
+        evidence.validate()?;
         if self.terminal_event_observed
             && !matches!(
                 self.terminal_outcome,
@@ -1442,13 +1214,10 @@ impl Checkpoint {
             ));
         }
         if let Some(failure) = &self.last_failure {
-            failure
-                .validate()
-                .map_err(|error| checkpoint_invalid(error.message()))?;
+            failure.validate()?;
         }
         if let Some(plan) = &self.recovery {
-            plan.validate()
-                .map_err(|error| checkpoint_invalid(error.message()))?;
+            plan.validate()?;
             if plan.failed_attempt.heartbeat_identity() != self.identity
                 || plan.next_attempt.heartbeat_identity() != self.identity
             {
@@ -1505,17 +1274,8 @@ impl Checkpoint {
             }
         }
         if let Some(outcome) = &self.terminal_outcome {
-            outcome
-                .validate()
-                .map_err(|error| checkpoint_invalid(error.message()))?;
-            let outcome_attempt = match outcome {
-                TerminalOutcome::Succeeded { attempt }
-                | TerminalOutcome::Cancelled { attempt, .. }
-                | TerminalOutcome::Failed { attempt, .. }
-                | TerminalOutcome::NetworkRetryExhausted { attempt, .. }
-                | TerminalOutcome::NetworkResumeUnsafe { attempt, .. } => attempt,
-            };
-            if outcome_attempt != &self.attempt {
+            outcome.validate()?;
+            if outcome.attempt_identity() != &self.attempt {
                 return Err(checkpoint_invalid(
                     "terminal outcome attempt is not bound to the checkpoint",
                 ));
@@ -1553,8 +1313,7 @@ impl Checkpoint {
                     let evidence_preserves_plan = plan
                         .evidence()
                         .merge(evidence)
-                        .map(|merged| merged == evidence)
-                        .map_err(|error| checkpoint_invalid(error.message()))?;
+                        .map(|merged| merged == evidence)?;
                     if plan.next_attempt != self.attempt
                         || self.last_failure.as_ref() != Some(&plan.failure)
                         || !evidence_preserves_plan
@@ -1719,7 +1478,7 @@ impl<'de> Deserialize<'de> for Checkpoint {
         D: Deserializer<'de>,
     {
         let wire = CheckpointWire::deserialize(deserializer)?;
-        let session_id = wire.session.session_id.clone();
+        let session_id = wire.session.session_id.as_str();
         // v1 did not persist recovery session bindings. A missing binding is
         // safe to derive only for same-session recovery; fresh recovery must
         // retain its source binding and therefore fails closed.
@@ -1727,8 +1486,7 @@ impl<'de> Deserialize<'de> for Checkpoint {
             .recovery
             .map(|recovery| {
                 recovery.into_plan(
-                    (wire.protocol_version == ATTEMPT_PROTOCOL_VERSION)
-                        .then_some(session_id.as_str()),
+                    (wire.protocol_version == ATTEMPT_PROTOCOL_VERSION).then_some(session_id),
                 )
             })
             .transpose()
@@ -1790,7 +1548,7 @@ impl<'de> Deserialize<'de> for IdempotencyKey {
 
 impl IdempotencyKey {
     fn validate(&self) -> Result<(), AttemptError> {
-        bounded_string(self.0.clone(), "idempotency_key", MAX_ID_BYTES).map(|_| ())
+        check_string(&self.0, "idempotency_key", MAX_ID_BYTES)
     }
 }
 
@@ -1800,69 +1558,31 @@ impl From<IdempotencyKey> for String {
     }
 }
 
-#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct IdempotencyRecord {
-    pub identity: HeartbeatIdentity,
-    pub key: IdempotencyKey,
-    pub fingerprint: String,
-    pub outcome: Option<TerminalOutcome>,
+validated_wire! { IdempotencyRecordWire, validate;
+    #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+    #[serde(rename_all = "camelCase")]
+    pub struct IdempotencyRecord {
+        pub identity: HeartbeatIdentity,
+        pub key: IdempotencyKey,
+        pub fingerprint: String,
+        pub outcome: Option<TerminalOutcome>,
+    }
 }
 
 impl IdempotencyRecord {
     fn validate(&self) -> Result<(), AttemptError> {
         self.identity.validate()?;
         self.key.validate()?;
-        bounded_string(
-            self.fingerprint.clone(),
-            "request_fingerprint",
-            MAX_REQUEST_FINGERPRINT_BYTES,
-        )?;
+        check_fingerprint(&self.fingerprint)?;
         if let Some(outcome) = &self.outcome {
             outcome.validate()?;
-            let outcome_identity = match outcome {
-                TerminalOutcome::Succeeded { attempt }
-                | TerminalOutcome::Cancelled { attempt, .. }
-                | TerminalOutcome::Failed { attempt, .. }
-                | TerminalOutcome::NetworkRetryExhausted { attempt, .. }
-                | TerminalOutcome::NetworkResumeUnsafe { attempt, .. } => {
-                    attempt.heartbeat_identity()
-                }
-            };
-            if outcome_identity != self.identity {
-                return Err(AttemptError::new(
-                    "idempotency_conflict",
-                    ErrorKind::IdempotencyConflict,
+            if outcome.attempt_identity().heartbeat_identity() != self.identity {
+                return Err(AttemptError::conflict(
                     "terminal outcome identity does not match its idempotency record",
                 ));
             }
         }
         Ok(())
-    }
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct IdempotencyRecordWire {
-    identity: HeartbeatIdentity,
-    key: IdempotencyKey,
-    fingerprint: String,
-    outcome: Option<TerminalOutcome>,
-}
-
-impl<'de> Deserialize<'de> for IdempotencyRecord {
-    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
-    where
-        D: Deserializer<'de>,
-    {
-        let wire = IdempotencyRecordWire::deserialize(deserializer)?;
-        let record = Self {
-            identity: wire.identity,
-            key: wire.key,
-            fingerprint: wire.fingerprint,
-            outcome: wire.outcome,
-        };
-        record.validate().map(|_| record).map_err(de::Error::custom)
     }
 }
 
@@ -1906,29 +1626,12 @@ where
     deserializer.deserialize_seq(RecordsVisitor)
 }
 
-#[derive(Clone, Debug, Default, Eq, PartialEq, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct IdempotencyLedger {
-    records: Vec<IdempotencyRecord>,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct IdempotencyLedgerWire {
-    #[serde(deserialize_with = "deserialize_bounded_records")]
-    records: Vec<IdempotencyRecord>,
-}
-
-impl<'de> Deserialize<'de> for IdempotencyLedger {
-    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
-    where
-        D: Deserializer<'de>,
-    {
-        let wire = IdempotencyLedgerWire::deserialize(deserializer)?;
-        let ledger = Self {
-            records: wire.records,
-        };
-        ledger.validate().map(|_| ledger).map_err(de::Error::custom)
+validated_wire! { IdempotencyLedgerWire, validate;
+    #[derive(Clone, Debug, Default, Eq, PartialEq, Serialize)]
+    #[serde(rename_all = "camelCase")]
+    pub struct IdempotencyLedger {
+        #[serde(deserialize_with = "deserialize_bounded_records")]
+        records: Vec<IdempotencyRecord>,
     }
 }
 
@@ -1945,9 +1648,7 @@ impl IdempotencyLedger {
                 .iter()
                 .any(|existing| existing.identity == record.identity && existing.key == record.key)
             {
-                return Err(AttemptError::new(
-                    "idempotency_conflict",
-                    ErrorKind::IdempotencyConflict,
+                return Err(AttemptError::conflict(
                     "idempotency ledger contains a duplicate identity and key",
                 ));
             }
@@ -1980,9 +1681,7 @@ impl IdempotencyLedger {
                     run_id: existing.identity.run_id.clone(),
                 });
             }
-            return Err(AttemptError::new(
-                "idempotency_conflict",
-                ErrorKind::IdempotencyConflict,
+            return Err(AttemptError::conflict(
                 "idempotency key was reused with a different fingerprint",
             ));
         }
@@ -2009,23 +1708,11 @@ impl IdempotencyLedger {
     ) -> Result<(), AttemptError> {
         identity.validate()?;
         key.validate()?;
-        let fingerprint = bounded_string(
-            fingerprint.as_ref().to_owned(),
-            "request_fingerprint",
-            MAX_REQUEST_FINGERPRINT_BYTES,
-        )?;
+        let fingerprint = fingerprint.as_ref();
+        check_fingerprint(fingerprint)?;
         outcome.validate()?;
-        let outcome_identity = match &outcome {
-            TerminalOutcome::Succeeded { attempt }
-            | TerminalOutcome::Cancelled { attempt, .. }
-            | TerminalOutcome::Failed { attempt, .. }
-            | TerminalOutcome::NetworkRetryExhausted { attempt, .. }
-            | TerminalOutcome::NetworkResumeUnsafe { attempt, .. } => attempt.heartbeat_identity(),
-        };
-        if outcome_identity != *identity {
-            return Err(AttemptError::new(
-                "idempotency_conflict",
-                ErrorKind::IdempotencyConflict,
+        if outcome.attempt_identity().heartbeat_identity() != *identity {
+            return Err(AttemptError::conflict(
                 "terminal outcome identity does not match the trusted identity",
             ));
         }
@@ -2035,9 +1722,7 @@ impl IdempotencyLedger {
             .find(|record| record.identity == *identity && record.key == *key);
         let Some(record) = record else {
             if self.records.iter().any(|record| record.key == *key) {
-                return Err(AttemptError::new(
-                    "idempotency_conflict",
-                    ErrorKind::IdempotencyConflict,
+                return Err(AttemptError::conflict(
                     "idempotency key belongs to a different trusted identity",
                 ));
             }
@@ -2048,17 +1733,13 @@ impl IdempotencyLedger {
             ));
         };
         if record.fingerprint != fingerprint {
-            return Err(AttemptError::new(
-                "idempotency_conflict",
-                ErrorKind::IdempotencyConflict,
+            return Err(AttemptError::conflict(
                 "terminal outcome fingerprint does not match its reservation",
             ));
         }
         if let Some(existing) = &record.outcome {
             if existing != &outcome {
-                return Err(AttemptError::new(
-                    "idempotency_conflict",
-                    ErrorKind::IdempotencyConflict,
+                return Err(AttemptError::conflict(
                     "idempotency key already has a different terminal outcome",
                 ));
             }
@@ -2085,88 +1766,37 @@ impl IdempotencyLedger {
     }
 }
 
-#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct AttemptMachine {
-    identity: HeartbeatIdentity,
-    attempt: u8,
-    phase: Phase,
-    network_wait_count: u8,
-    session: SessionCheckpoint,
-    lease: LeaseFence,
-    idempotency_key: IdempotencyKey,
-    request_fingerprint: String,
-    submission_phase: SubmissionPhase,
-    side_effect_risk: SideEffectRisk,
-    model_output_observed: bool,
-    tool_activity_observed: bool,
-    terminal_event_observed: bool,
-    revision: u64,
-    cancellation: CancellationState,
-    last_failure: Option<Failure>,
-    recovery: Option<RecoveryPlan>,
-    terminal_outcome: Option<TerminalOutcome>,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct AttemptMachineWire {
-    identity: HeartbeatIdentity,
-    attempt: u8,
-    phase: Phase,
-    network_wait_count: u8,
-    session: SessionCheckpoint,
-    lease: LeaseFence,
-    idempotency_key: IdempotencyKey,
-    request_fingerprint: String,
-    submission_phase: SubmissionPhase,
-    side_effect_risk: SideEffectRisk,
-    model_output_observed: bool,
-    tool_activity_observed: bool,
-    terminal_event_observed: bool,
-    revision: u64,
-    cancellation: CancellationState,
-    last_failure: Option<Failure>,
-    recovery: Option<RecoveryPlan>,
-    terminal_outcome: Option<TerminalOutcome>,
-}
-
-impl<'de> Deserialize<'de> for AttemptMachine {
-    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
-    where
-        D: Deserializer<'de>,
-    {
-        let wire = AttemptMachineWire::deserialize(deserializer)?;
-        let attempt = wire
-            .identity
-            .attempt(wire.attempt)
-            .map_err(de::Error::custom)?;
-        let checkpoint = Checkpoint {
-            protocol_version: ATTEMPT_PROTOCOL_VERSION,
-            identity: wire.identity,
-            attempt,
-            phase: wire.phase,
-            network_wait_count: wire.network_wait_count,
-            session: wire.session,
-            lease: wire.lease,
-            idempotency_key: wire.idempotency_key,
-            request_fingerprint: wire.request_fingerprint,
-            submission_phase: wire.submission_phase,
-            side_effect_risk: wire.side_effect_risk,
-            model_output_observed: wire.model_output_observed,
-            tool_activity_observed: wire.tool_activity_observed,
-            terminal_event_observed: wire.terminal_event_observed,
-            revision: wire.revision,
-            cancellation: wire.cancellation,
-            last_failure: wire.last_failure,
-            recovery: wire.recovery,
-            terminal_outcome: wire.terminal_outcome,
-        };
-        Self::from_checkpoint(checkpoint).map_err(de::Error::custom)
+validated_wire! { AttemptMachineWire, validate;
+    #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+    #[serde(rename_all = "camelCase")]
+    pub struct AttemptMachine {
+        identity: HeartbeatIdentity,
+        attempt: u8,
+        phase: Phase,
+        network_wait_count: u8,
+        session: SessionCheckpoint,
+        lease: LeaseFence,
+        idempotency_key: IdempotencyKey,
+        request_fingerprint: String,
+        submission_phase: SubmissionPhase,
+        side_effect_risk: SideEffectRisk,
+        model_output_observed: bool,
+        tool_activity_observed: bool,
+        terminal_event_observed: bool,
+        revision: u64,
+        cancellation: CancellationState,
+        last_failure: Option<Failure>,
+        recovery: Option<RecoveryPlan>,
+        terminal_outcome: Option<TerminalOutcome>,
     }
 }
 
 impl AttemptMachine {
+    fn validate(&self) -> Result<(), AttemptError> {
+        AttemptIdentity::check_number(self.attempt)?;
+        self.checkpoint().validate()
+    }
+
     pub fn new(
         identity: HeartbeatIdentity,
         session_id: impl Into<String>,
@@ -2206,9 +1836,7 @@ impl AttemptMachine {
     }
 
     pub fn from_checkpoint(checkpoint: Checkpoint) -> Result<Self, AttemptError> {
-        checkpoint
-            .validate()
-            .map_err(|error| checkpoint_invalid(error.message()))?;
+        checkpoint.validate()?;
         Ok(Self {
             identity: checkpoint.identity,
             attempt: checkpoint.attempt.attempt,
@@ -2335,14 +1963,14 @@ impl AttemptMachine {
         self.revision
     }
 
-    fn next_revision(&self) -> Result<u64, AttemptError> {
-        self.revision
+    fn next_revision(revision: u64) -> Result<u64, AttemptError> {
+        revision
             .checked_add(1)
             .ok_or_else(|| AttemptError::invalid("checkpoint revision overflow"))
     }
 
     fn bump_revision(&mut self) -> Result<(), AttemptError> {
-        self.revision = self.next_revision()?;
+        self.revision = Self::next_revision(self.revision)?;
         Ok(())
     }
 
@@ -2355,13 +1983,7 @@ impl AttemptMachine {
         new_lease: LeaseFence,
         now_millis: u64,
     ) -> Result<Checkpoint, AttemptError> {
-        if &self.lease != current_fence {
-            return Err(AttemptError::new(
-                "stale_lease_fence",
-                ErrorKind::StaleLeaseFence,
-                "presented lease fence does not own this attempt",
-            ));
-        }
+        self.lease.assert_owner(current_fence)?;
         if matches!(self.phase, Phase::Succeeded | Phase::Terminal) {
             return Err(AttemptError::new(
                 "already_terminal",
@@ -2398,6 +2020,15 @@ impl AttemptMachine {
         self.rebind_lease(current_fence, new_lease, now_millis)
     }
 
+    fn check_fence_and_cancellation(
+        &self,
+        fence: &LeaseFence,
+        now_millis: u64,
+    ) -> Result<(), AttemptError> {
+        self.lease.assert_presented(fence, now_millis)?;
+        self.ensure_not_cancelled()
+    }
+
     fn ensure_not_cancelled(&self) -> Result<(), AttemptError> {
         if let CancellationState::Requested(reason) = self.cancellation {
             return Err(AttemptError::new(
@@ -2415,7 +2046,7 @@ impl AttemptMachine {
         if merged == current {
             return Ok(());
         }
-        let next_revision = self.next_revision()?;
+        let next_revision = Self::next_revision(self.revision)?;
         self.submission_phase = merged.submission_phase;
         self.side_effect_risk = merged.side_effect_risk;
         self.model_output_observed = merged.model_output_observed;
@@ -2434,46 +2065,36 @@ impl AttemptMachine {
         fence: &LeaseFence,
         now_millis: u64,
     ) -> Result<Checkpoint, AttemptError> {
-        self.lease.assert_presented(fence, now_millis)?;
-        self.ensure_not_cancelled()?;
+        self.check_fence_and_cancellation(fence, now_millis)?;
         match self.phase {
-            Phase::Pristine => {
-                if evidence != RecoveryEvidence::pre_submission() {
-                    return Err(AttemptError::new(
-                        "invalid_transition",
-                        ErrorKind::InvalidTransition,
-                        "submission evidence requires an executing attempt",
-                    ));
-                }
-                Ok(self.checkpoint())
+            Phase::Pristine if evidence != RecoveryEvidence::pre_submission() => {
+                return Err(AttemptError::transition(
+                    "submission evidence requires an executing attempt",
+                ));
             }
+            Phase::WaitingForRetry if self.recovery_evidence() != evidence => {
+                return Err(AttemptError::conflict(
+                    "retry evidence cannot change after it is scheduled",
+                ));
+            }
+            Phase::Pristine | Phase::WaitingForRetry => {}
             Phase::Executing | Phase::WaitingForNetwork => {
                 if evidence.terminal_event_observed {
-                    return Err(AttemptError::new(
-                        "network_resume_unsafe",
-                        ErrorKind::NetworkResumeUnsafe,
+                    return Err(AttemptError::unsafe_recovery(
                         "a terminal event requires a network-unsafe terminal outcome",
                     ));
                 }
                 self.install_evidence(evidence)?;
-                Ok(self.checkpoint())
             }
-            Phase::WaitingForRetry => {
-                if self.recovery_evidence() != evidence {
-                    return Err(AttemptError::new(
-                        "idempotency_conflict",
-                        ErrorKind::IdempotencyConflict,
-                        "retry evidence cannot change after it is scheduled",
-                    ));
-                }
-                Ok(self.checkpoint())
+            Phase::Succeeded | Phase::Terminal => {
+                return Err(AttemptError::new(
+                    "already_terminal",
+                    ErrorKind::AlreadyTerminal,
+                    "attempt evidence cannot change after completion",
+                ));
             }
-            Phase::Succeeded | Phase::Terminal => Err(AttemptError::new(
-                "already_terminal",
-                ErrorKind::AlreadyTerminal,
-                "attempt evidence cannot change after completion",
-            )),
         }
+        Ok(self.checkpoint())
     }
 
     pub fn start(
@@ -2481,8 +2102,7 @@ impl AttemptMachine {
         fence: &LeaseFence,
         now_millis: u64,
     ) -> Result<AttemptIdentity, AttemptError> {
-        self.lease.assert_presented(fence, now_millis)?;
-        self.ensure_not_cancelled()?;
+        self.check_fence_and_cancellation(fence, now_millis)?;
         match self.phase {
             Phase::Pristine => {
                 self.bump_revision()?;
@@ -2490,14 +2110,8 @@ impl AttemptMachine {
                 Ok(self.attempt_identity())
             }
             Phase::Executing => Ok(self.attempt_identity()),
-            Phase::Terminal | Phase::Succeeded => Err(AttemptError::new(
-                "already_terminal",
-                ErrorKind::AlreadyTerminal,
-                "attempt machine is already terminal",
-            )),
-            _ => Err(AttemptError::new(
-                "invalid_transition",
-                ErrorKind::InvalidTransition,
+            Phase::Terminal | Phase::Succeeded => Err(AttemptError::terminal()),
+            _ => Err(AttemptError::transition(
                 "attempt cannot start from its current phase",
             )),
         }
@@ -2509,8 +2123,7 @@ impl AttemptMachine {
         fence: &LeaseFence,
         now_millis: u64,
     ) -> Result<Checkpoint, AttemptError> {
-        self.lease.assert_presented(fence, now_millis)?;
-        self.ensure_not_cancelled()?;
+        self.check_fence_and_cancellation(fence, now_millis)?;
         match self.phase {
             Phase::Executing => {
                 self.bump_revision()?;
@@ -2518,9 +2131,7 @@ impl AttemptMachine {
                 Ok(self.checkpoint())
             }
             Phase::WaitingForNetwork => Ok(self.checkpoint()),
-            _ => Err(AttemptError::new(
-                "invalid_transition",
-                ErrorKind::InvalidTransition,
+            _ => Err(AttemptError::transition(
                 "network wait can only begin while executing",
             )),
         }
@@ -2533,8 +2144,7 @@ impl AttemptMachine {
         fence: &LeaseFence,
         now_millis: u64,
     ) -> Result<Checkpoint, AttemptError> {
-        self.lease.assert_presented(fence, now_millis)?;
-        self.ensure_not_cancelled()?;
+        self.check_fence_and_cancellation(fence, now_millis)?;
         match self.phase {
             Phase::Executing | Phase::WaitingForNetwork if self.session.pristine => {
                 self.bump_revision()?;
@@ -2542,9 +2152,7 @@ impl AttemptMachine {
                 Ok(self.checkpoint())
             }
             Phase::Executing | Phase::WaitingForNetwork => Ok(self.checkpoint()),
-            _ => Err(AttemptError::new(
-                "invalid_transition",
-                ErrorKind::InvalidTransition,
+            _ => Err(AttemptError::transition(
                 "progress can only be checkpointed while executing",
             )),
         }
@@ -2553,30 +2161,20 @@ impl AttemptMachine {
     fn install_terminal(
         &mut self,
         outcome: TerminalOutcome,
-        failure: Option<Failure>,
-    ) -> Result<RecoveryResult, AttemptError> {
+    ) -> Result<TerminalOutcome, AttemptError> {
         outcome.validate()?;
-        if outcome.failure() != failure.as_ref() {
-            return Err(AttemptError::invalid(
-                "terminal outcome and last failure do not match",
-            ));
-        }
         self.bump_revision()?;
-        self.phase = Phase::Terminal;
-        self.last_failure = failure;
-        self.recovery = None;
-        self.terminal_outcome = Some(outcome.clone());
-        Ok(RecoveryResult::Terminal(outcome))
-    }
-
-    fn install_success(&mut self) -> Result<TerminalOutcome, AttemptError> {
-        self.bump_revision()?;
-        self.phase = Phase::Succeeded;
-        self.last_failure = None;
-        self.recovery = None;
-        let outcome = TerminalOutcome::Succeeded {
-            attempt: self.attempt_identity(),
+        self.phase = match &outcome {
+            TerminalOutcome::Succeeded { .. } => Phase::Succeeded,
+            _ => Phase::Terminal,
         };
+        // A cancellation preserves a prior failure for replay and audit.
+        if let TerminalOutcome::Cancelled { reason, .. } = &outcome {
+            self.cancellation = CancellationState::Requested(*reason);
+        } else {
+            self.last_failure = outcome.failure().cloned();
+        }
+        self.recovery = None;
         self.terminal_outcome = Some(outcome.clone());
         Ok(outcome)
     }
@@ -2587,38 +2185,26 @@ impl AttemptMachine {
         now_millis: u64,
     ) -> Result<TerminalOutcome, AttemptError> {
         self.lease.assert_presented(fence, now_millis)?;
-        if let Some(TerminalOutcome::Succeeded { .. }) = &self.terminal_outcome {
-            return self.terminal_outcome.clone().ok_or_else(|| {
-                AttemptError::new(
-                    "checkpoint_invalid",
-                    ErrorKind::CheckpointInvalid,
-                    "successful phase has no outcome",
-                )
-            });
+        if let Some(outcome @ TerminalOutcome::Succeeded { .. }) = &self.terminal_outcome {
+            return Ok(outcome.clone());
         }
         self.ensure_not_cancelled()?;
         if self.phase == Phase::Terminal || self.phase == Phase::Succeeded {
-            return Err(AttemptError::new(
-                "already_terminal",
-                ErrorKind::AlreadyTerminal,
-                "attempt machine is already terminal",
-            ));
+            return Err(AttemptError::terminal());
         }
         if !matches!(self.phase, Phase::Executing | Phase::WaitingForNetwork) {
-            return Err(AttemptError::new(
-                "invalid_transition",
-                ErrorKind::InvalidTransition,
+            return Err(AttemptError::transition(
                 "success can only be recorded for an executing attempt",
             ));
         }
-        if self.submission_phase == SubmissionPhase::Indeterminate || self.terminal_event_observed {
-            return Err(AttemptError::new(
-                "network_resume_unsafe",
-                ErrorKind::NetworkResumeUnsafe,
+        if self.recovery_evidence().unsafe_to_resume() {
+            return Err(AttemptError::unsafe_recovery(
                 "an indeterminate or terminal event cannot be recorded as success",
             ));
         }
-        self.install_success()
+        self.install_terminal(TerminalOutcome::Succeeded {
+            attempt: self.attempt_identity(),
+        })
     }
 
     /// Classify a transport/provider result and return a side-effect-free recovery plan.
@@ -2670,23 +2256,15 @@ impl AttemptMachine {
         now_millis: u64,
         jitter_seed: Option<u64>,
     ) -> Result<RecoveryResult, AttemptError> {
-        self.lease.assert_presented(fence, now_millis)?;
-        self.ensure_not_cancelled()?;
+        self.check_fence_and_cancellation(fence, now_millis)?;
         failure.validate()?;
 
         let current_evidence = self.recovery_evidence();
-        let incoming_unsafe = evidence.is_some_and(|evidence| {
-            evidence.submission_phase == SubmissionPhase::Indeterminate
-                || evidence.terminal_event_observed
-        });
-        let incoming_terminal_event =
-            evidence.is_some_and(|evidence| evidence.terminal_event_observed);
+        let incoming_unsafe = evidence.is_some_and(RecoveryEvidence::unsafe_to_resume);
         let effective_evidence = match evidence {
             Some(evidence) if matches!(self.phase, Phase::WaitingForRetry | Phase::Terminal) => {
                 if evidence != current_evidence {
-                    return Err(AttemptError::new(
-                        "idempotency_conflict",
-                        ErrorKind::IdempotencyConflict,
+                    return Err(AttemptError::conflict(
                         "recovery evidence cannot change after the result is recorded",
                     ));
                 }
@@ -2698,7 +2276,7 @@ impl AttemptMachine {
                     Ok(merged) => merged,
                     Err(_error) if incoming_unsafe => {
                         let mut fallback = current_evidence;
-                        if incoming_terminal_event {
+                        if evidence.terminal_event_observed {
                             if fallback.submission_phase == SubmissionPhase::PreSubmission {
                                 fallback.submission_phase = SubmissionPhase::Indeterminate;
                                 fallback.side_effect_risk = SideEffectRisk::Possible;
@@ -2720,49 +2298,22 @@ impl AttemptMachine {
                     .recovery
                     .clone()
                     .map(RecoveryResult::RetryScheduled)
-                    .ok_or_else(|| {
-                        AttemptError::new(
-                            "checkpoint_invalid",
-                            ErrorKind::CheckpointInvalid,
-                            "retry phase has no recovery plan",
-                        )
-                    });
+                    .ok_or_else(|| checkpoint_invalid("retry phase has no recovery plan"));
             }
-            return Err(AttemptError::new(
-                "idempotency_conflict",
-                ErrorKind::IdempotencyConflict,
+            return Err(AttemptError::conflict(
                 "a different failure was replayed for the same attempt",
             ));
         }
         if self.phase == Phase::Terminal {
-            if self
-                .terminal_outcome
-                .as_ref()
-                .and_then(TerminalOutcome::failure)
-                == Some(&failure)
+            if let Some(outcome) = &self.terminal_outcome
+                && outcome.failure() == Some(&failure)
             {
-                return self
-                    .terminal_outcome
-                    .clone()
-                    .map(RecoveryResult::Terminal)
-                    .ok_or_else(|| {
-                        AttemptError::new(
-                            "checkpoint_invalid",
-                            ErrorKind::CheckpointInvalid,
-                            "terminal phase has no outcome",
-                        )
-                    });
+                return Ok(RecoveryResult::Terminal(outcome.clone()));
             }
-            return Err(AttemptError::new(
-                "already_terminal",
-                ErrorKind::AlreadyTerminal,
-                "attempt machine is already terminal",
-            ));
+            return Err(AttemptError::terminal());
         }
         if !matches!(self.phase, Phase::Executing | Phase::WaitingForNetwork) {
-            return Err(AttemptError::new(
-                "invalid_transition",
-                ErrorKind::InvalidTransition,
+            return Err(AttemptError::transition(
                 "failure can only be recorded for an executing attempt",
             ));
         }
@@ -2771,74 +2322,35 @@ impl AttemptMachine {
         if effective_evidence != current_evidence {
             self.install_evidence(effective_evidence)?;
         }
-        let unsafe_evidence = incoming_unsafe
-            || effective_evidence.submission_phase == SubmissionPhase::Indeterminate
-            || effective_evidence.terminal_event_observed;
-        if unsafe_evidence {
-            let retry_number = if failure.retryable() {
-                Some(
-                    self.network_wait_count
-                        .checked_add(1)
-                        .ok_or_else(|| AttemptError::invalid("network wait count overflow"))?,
-                )
+        let retryable = failure.retryable();
+        let retry_number = if retryable {
+            self.network_wait_count
+                .checked_add(1)
+                .ok_or_else(|| AttemptError::invalid("network wait count overflow"))?
+        } else {
+            self.network_wait_count
+        };
+        let decision = effective_evidence.decision(self.session.pristine);
+        let unsafe_to_resume = incoming_unsafe
+            || decision == RecoveryDecision::FailClosed
+            || failure.classification() == FailureClassification::Ambiguous;
+        let exhausted = retryable && retry_number >= MAX_ATTEMPTS;
+        if unsafe_to_resume || exhausted || !retryable {
+            // Unsafe evidence takes precedence even on the final retry. The
+            // terminal validator rejects contradictory non-network failures.
+            let attempt = current_attempt;
+            let outcome = if unsafe_to_resume {
+                TerminalOutcome::NetworkResumeUnsafe { attempt, failure }
+            } else if exhausted {
+                TerminalOutcome::NetworkRetryExhausted { attempt, failure }
             } else {
-                None
+                TerminalOutcome::Failed { attempt, failure }
             };
-            let outcome = TerminalOutcome::NetworkResumeUnsafe {
-                attempt: current_attempt,
-                failure: failure.clone(),
-            };
-            let result = self.install_terminal(outcome, Some(failure));
-            match retry_number {
-                Some(number) if number >= MAX_ATTEMPTS && result.is_ok() => {
-                    self.network_wait_count = number;
-                }
-                _ => {}
-            }
-            return result;
-        }
-        if failure.classification() == FailureClassification::Ambiguous {
-            let outcome = TerminalOutcome::NetworkResumeUnsafe {
-                attempt: current_attempt,
-                failure: failure.clone(),
-            };
-            return self.install_terminal(outcome, Some(failure));
-        }
-        if !failure.retryable() {
-            let outcome = TerminalOutcome::Failed {
-                attempt: current_attempt,
-                failure: failure.clone(),
-            };
-            return self.install_terminal(outcome, Some(failure));
-        }
-
-        let retry_number = self
-            .network_wait_count
-            .checked_add(1)
-            .ok_or_else(|| AttemptError::invalid("network wait count overflow"))?;
-        let decision = effective_evidence.decision(self.session.pristine, true);
-        let exhausted = retry_number >= MAX_ATTEMPTS;
-        if decision == RecoveryDecision::FailClosed {
-            let outcome = TerminalOutcome::NetworkResumeUnsafe {
-                attempt: current_attempt,
-                failure: failure.clone(),
-            };
-            let result = self.install_terminal(outcome, Some(failure));
-            if exhausted && result.is_ok() {
+            let result = self.install_terminal(outcome)?;
+            if exhausted {
                 self.network_wait_count = retry_number;
             }
-            return result;
-        }
-        if exhausted {
-            let outcome = TerminalOutcome::NetworkRetryExhausted {
-                attempt: current_attempt,
-                failure: failure.clone(),
-            };
-            let result = self.install_terminal(outcome, Some(failure));
-            if result.is_ok() {
-                self.network_wait_count = retry_number;
-            }
-            return result;
+            return Ok(RecoveryResult::Terminal(result));
         }
         let backoff = BackoffDelay::for_retry(retry_number, jitter_seed)?;
         let next_attempt_number = self
@@ -2881,142 +2393,96 @@ impl AttemptMachine {
         now_millis: u64,
         fresh_session_id: Option<String>,
     ) -> Result<AttemptIdentity, AttemptError> {
-        self.lease.assert_presented(fence, now_millis)?;
-        self.ensure_not_cancelled()?;
-        if self.phase == Phase::Executing
+        self.check_fence_and_cancellation(fence, now_millis)?;
+        let replay = self.phase == Phase::Executing
             && self
                 .recovery
                 .as_ref()
-                .is_some_and(|plan| plan.decision == decision)
-        {
-            let plan = self
-                .recovery
-                .as_ref()
-                .ok_or_else(|| checkpoint_invalid("active recovery choice has no recovery plan"))?;
-            match decision {
-                RecoveryDecision::FreshIfPristine => {
-                    let session_id = fresh_session_id.ok_or_else(|| {
-                        AttemptError::invalid("fresh_if_pristine requires a new session id")
-                    })?;
-                    let session_id = bounded_string(session_id, "session_id", MAX_ID_BYTES)?;
-                    if plan.replacement_session_id.as_deref() != Some(session_id.as_str())
-                        || plan.source_session_id == self.session.session_id
-                    {
-                        return Err(AttemptError::new(
-                            "recovery_choice_mismatch",
-                            ErrorKind::RecoveryChoiceMismatch,
-                            "fresh recovery replay must use its persisted replacement session",
-                        ));
-                    }
-                }
-                RecoveryDecision::ResumeSameSession => {
-                    if fresh_session_id.is_some()
-                        || plan.replacement_session_id.is_some()
-                        || plan.source_session_id != self.session.session_id
-                    {
-                        return Err(AttemptError::new(
-                            "recovery_choice_mismatch",
-                            ErrorKind::RecoveryChoiceMismatch,
-                            "resume_same_session cannot accept a replacement session",
-                        ));
-                    }
-                }
-                RecoveryDecision::FailClosed => {
-                    return Err(AttemptError::new(
-                        "network_resume_unsafe",
-                        ErrorKind::NetworkResumeUnsafe,
-                        "an unsafe recovery plan must be failed closed",
-                    ));
-                }
-            }
-            return Ok(self.attempt_identity());
-        }
-        if self.phase != Phase::WaitingForRetry {
-            return Err(AttemptError::new(
-                "invalid_transition",
-                ErrorKind::InvalidTransition,
+                .is_some_and(|plan| plan.decision == decision);
+        if !replay && self.phase != Phase::WaitingForRetry {
+            return Err(AttemptError::transition(
                 "recovery requires a scheduled retry",
             ));
         }
-        let mut plan = self.recovery.clone().ok_or_else(|| {
-            AttemptError::new(
-                "checkpoint_invalid",
-                ErrorKind::CheckpointInvalid,
-                "retry phase has no recovery plan",
-            )
-        })?;
-        if plan.source_session_id != self.session.session_id {
-            return Err(checkpoint_invalid(
-                "recovery plan is not bound to its source session",
-            ));
-        }
-        if now_millis < plan.next_attempt_at_millis {
-            return Err(AttemptError::new(
-                "retry_not_due",
-                ErrorKind::RetryNotDue,
-                "retry cannot resume before its scheduled time",
-            ));
-        }
-        if plan.decision != decision {
-            return Err(AttemptError::new(
-                "recovery_choice_mismatch",
-                ErrorKind::RecoveryChoiceMismatch,
-                format!("recovery requires {}", plan.decision.code()),
-            ));
-        }
-        if decision == RecoveryDecision::FailClosed {
-            return Err(AttemptError::new(
-                "network_resume_unsafe",
-                ErrorKind::NetworkResumeUnsafe,
-                "an unsafe recovery plan must be failed closed",
-            ));
-        }
-        let replacement_session_id = if decision == RecoveryDecision::FreshIfPristine {
-            if !self.session.pristine {
-                return Err(AttemptError::new(
-                    "recovery_choice_mismatch",
-                    ErrorKind::RecoveryChoiceMismatch,
-                    "a non-pristine session cannot be replaced",
+        let plan = self
+            .recovery
+            .as_mut()
+            .ok_or_else(|| checkpoint_invalid("retry phase has no recovery plan"))?;
+        if !replay {
+            if plan.source_session_id != self.session.session_id {
+                return Err(checkpoint_invalid(
+                    "recovery plan is not bound to its source session",
                 ));
             }
-            if plan.replacement_session_id.is_some() {
+            if now_millis < plan.next_attempt_at_millis {
                 return Err(AttemptError::new(
-                    "recovery_choice_mismatch",
-                    ErrorKind::RecoveryChoiceMismatch,
-                    "fresh recovery already has a replacement session",
+                    "retry_not_due",
+                    ErrorKind::RetryNotDue,
+                    "retry cannot resume before its scheduled time",
                 ));
             }
-            let session_id = fresh_session_id.ok_or_else(|| {
-                AttemptError::invalid("fresh_if_pristine requires a new session id")
-            })?;
-            let session_id = bounded_string(session_id, "session_id", MAX_ID_BYTES)?;
-            if session_id == self.session.session_id {
-                return Err(AttemptError::new(
-                    "recovery_choice_mismatch",
-                    ErrorKind::RecoveryChoiceMismatch,
-                    "fresh_if_pristine requires a different session id",
-                ));
+            if plan.decision != decision {
+                return Err(AttemptError::mismatch(format!(
+                    "recovery requires {}",
+                    plan.decision.code()
+                )));
             }
-            Some(session_id)
-        } else {
-            if plan.replacement_session_id.is_some() || fresh_session_id.is_some() {
-                return Err(AttemptError::new(
-                    "recovery_choice_mismatch",
-                    ErrorKind::RecoveryChoiceMismatch,
-                    "resume_same_session cannot accept a replacement session",
-                ));
-            }
-            None
-        };
-        let next_revision = self.next_revision()?;
-        if let Some(session_id) = replacement_session_id {
-            self.session.session_id = session_id.clone();
-            plan.replacement_session_id = Some(session_id);
-            self.recovery = Some(plan.clone());
         }
-        self.revision = next_revision;
-        self.attempt = plan.next_attempt.attempt;
-        self.phase = Phase::Executing;
+        match decision {
+            RecoveryDecision::FailClosed => {
+                return Err(AttemptError::unsafe_recovery(
+                    "an unsafe recovery plan must be failed closed",
+                ));
+            }
+            RecoveryDecision::FreshIfPristine => {
+                if !replay && !self.session.pristine {
+                    return Err(AttemptError::mismatch(
+                        "a non-pristine session cannot be replaced",
+                    ));
+                }
+                if !replay && plan.replacement_session_id.is_some() {
+                    return Err(AttemptError::mismatch(
+                        "fresh recovery already has a replacement session",
+                    ));
+                }
+                let session_id = fresh_session_id.as_deref().ok_or_else(|| {
+                    AttemptError::invalid("fresh_if_pristine requires a new session id")
+                })?;
+                check_string(session_id, "session_id", MAX_ID_BYTES)?;
+                if replay {
+                    if plan.replacement_session_id.as_deref() != Some(session_id)
+                        || plan.source_session_id == self.session.session_id
+                    {
+                        return Err(AttemptError::mismatch(
+                            "fresh recovery replay must use its persisted replacement session",
+                        ));
+                    }
+                } else if session_id == self.session.session_id {
+                    return Err(AttemptError::mismatch(
+                        "fresh_if_pristine requires a different session id",
+                    ));
+                }
+            }
+            RecoveryDecision::ResumeSameSession => {
+                if fresh_session_id.is_some()
+                    || plan.replacement_session_id.is_some()
+                    || plan.source_session_id != self.session.session_id
+                {
+                    return Err(AttemptError::mismatch(
+                        "resume_same_session cannot accept a replacement session",
+                    ));
+                }
+            }
+        }
+        if !replay {
+            self.revision = Self::next_revision(self.revision)?;
+            if let Some(session_id) = fresh_session_id {
+                self.session.session_id = session_id.clone();
+                plan.replacement_session_id = Some(session_id);
+            }
+            self.attempt = plan.next_attempt.attempt;
+            self.phase = Phase::Executing;
+        }
         Ok(self.attempt_identity())
     }
 
@@ -3034,14 +2500,9 @@ impl AttemptMachine {
         now_millis: u64,
     ) -> Result<TerminalOutcome, AttemptError> {
         self.lease.assert_presented(fence, now_millis)?;
-        if let Some(TerminalOutcome::NetworkResumeUnsafe { .. }) = &self.terminal_outcome {
-            return self.terminal_outcome.clone().ok_or_else(|| {
-                AttemptError::new(
-                    "checkpoint_invalid",
-                    ErrorKind::CheckpointInvalid,
-                    "unsafe terminal phase has no outcome",
-                )
-            });
+        if let Some(outcome @ TerminalOutcome::NetworkResumeUnsafe { .. }) = &self.terminal_outcome
+        {
+            return Ok(outcome.clone());
         }
         self.ensure_not_cancelled()?;
         let failure = match self.phase {
@@ -3055,22 +2516,12 @@ impl AttemptMachine {
             Phase::Pristine => None,
         }
         .ok_or_else(|| {
-            AttemptError::new(
-                "invalid_transition",
-                ErrorKind::InvalidTransition,
-                "fail_closed requires a recorded network failure",
-            )
+            AttemptError::transition("fail_closed requires a recorded network failure")
         })?;
-        let outcome = TerminalOutcome::NetworkResumeUnsafe {
+        self.install_terminal(TerminalOutcome::NetworkResumeUnsafe {
             attempt: self.attempt_identity(),
-            failure: failure.clone(),
-        };
-        match self.install_terminal(outcome, Some(failure))? {
-            RecoveryResult::Terminal(outcome) => Ok(outcome),
-            RecoveryResult::RetryScheduled(_) => Err(AttemptError::invalid(
-                "fail_closed unexpectedly scheduled a retry",
-            )),
-        }
+            failure,
+        })
     }
 
     pub fn cancel(
@@ -3080,39 +2531,22 @@ impl AttemptMachine {
         now_millis: u64,
     ) -> Result<TerminalOutcome, AttemptError> {
         self.lease.assert_presented(fence, now_millis)?;
-        let already_cancelled = matches!(
-            &self.terminal_outcome,
-            Some(TerminalOutcome::Cancelled {
-                reason: existing_reason,
-                ..
-            }) if *existing_reason == reason
-        );
-        if already_cancelled {
-            return self.terminal_outcome.clone().ok_or_else(|| {
-                AttemptError::new(
-                    "checkpoint_invalid",
-                    ErrorKind::CheckpointInvalid,
-                    "cancelled phase has no outcome",
-                )
-            });
+        if let Some(
+            outcome @ TerminalOutcome::Cancelled {
+                reason: existing, ..
+            },
+        ) = &self.terminal_outcome
+            && *existing == reason
+        {
+            return Ok(outcome.clone());
         }
         if self.phase == Phase::Terminal || self.phase == Phase::Succeeded {
-            return Err(AttemptError::new(
-                "already_terminal",
-                ErrorKind::AlreadyTerminal,
-                "attempt machine is already terminal",
-            ));
+            return Err(AttemptError::terminal());
         }
-        self.bump_revision()?;
-        self.cancellation = CancellationState::Requested(reason);
-        let outcome = TerminalOutcome::Cancelled {
+        self.install_terminal(TerminalOutcome::Cancelled {
             attempt: self.attempt_identity(),
             reason,
-        };
-        self.phase = Phase::Terminal;
-        self.recovery = None;
-        self.terminal_outcome = Some(outcome.clone());
-        Ok(outcome)
+        })
     }
 
     pub fn fresh_if_pristine(

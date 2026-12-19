@@ -1,11 +1,10 @@
 use crate::session::PiSessionEntry;
-use crate::strict_json::StrictValue;
 use crate::{PiCleanupReceipt, PiSessionTree, PiTurnReceipt, PiTurnStatus};
 use rudder_native_process_transport::{
     ConnectionIdentity, ConnectionLaunchPermit, ConnectionReceipt, HostCleanupProof,
-    HostConnection, HostError, HostEvent, OwnedHost,
+    HostConnection, HostError, HostEvent, OwnedHost, decode_unique_fields,
 };
-use rudder_native_protocol::{Command, ProtocolVersion, lines::LineDecoder};
+use rudder_native_protocol::lines::LineDecoder;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{
@@ -224,17 +223,11 @@ pub struct PiResponse {
 }
 
 impl PiResponse {
-    pub fn id(&self) -> &str {
-        &self.id
-    }
-    pub fn command(&self) -> &str {
-        &self.command
-    }
-    pub fn success(&self) -> bool {
-        self.success
-    }
-    pub fn data(&self) -> Option<&Value> {
-        self.data.as_ref()
+    rudder_native_process_transport::receipt_fields! {
+        id: &str => borrow,
+        command: &str => borrow,
+        success: bool => copy,
+        data: Option<&Value> => as_ref,
     }
 }
 
@@ -300,12 +293,7 @@ impl PiRpcTransport {
         let request_id = launch.attempt_id.clone();
         let owner_token = launch.owner_token.clone();
         let host = OwnedHost::launch_external(
-            HostConnection {
-                request_id: request_id.clone(),
-                run_id: launch.run_id.clone(),
-                attempt_id: launch.attempt_id.clone(),
-                owner_token: owner_token.clone(),
-            },
+            HostConnection::for_attempt(launch.run_id, launch.attempt_id, launch.owner_token),
             &launch.process_host,
             Some(permit),
         )
@@ -364,23 +352,15 @@ impl PiRpcTransport {
         if let Some(thinking) = launch.thinking {
             argv.extend(["--thinking".into(), thinking]);
         }
-        let start = Command::StartProcess {
-            protocol_version: Some(ProtocolVersion::default()),
-            request_id: Some(request_id.clone()),
-            executable: launch.node_executable.to_string_lossy().into_owned(),
+        host.start_interactive(
+            launch.node_executable.to_string_lossy().into_owned(),
             argv,
-            cwd: launch.cwd.to_string_lossy().into_owned(),
+            &launch.cwd,
             env,
-            owner_token: Some(owner_token.clone()),
-            runtime_root: Some(launch.runtime_root.to_string_lossy().into_owned()),
-            stdin: None,
-            interactive_stdin: true,
-            grace_ms: Some(500),
-        };
-        start
-            .validate()
-            .map_err(|_| PiTransportError::InvalidLaunch)?;
-        host.send(start).map_err(map_host_error)?;
+            &launch.runtime_root,
+            500,
+        )
+        .map_err(map_host_error)?;
         Ok(Self {
             host,
             decoder: LineDecoder::default(),
@@ -493,26 +473,7 @@ impl PiRpcTransport {
         }
         let deadline = Instant::now() + timeout;
         while !self.spawned {
-            let remaining = deadline.saturating_duration_since(Instant::now());
-            if remaining.is_zero() {
-                return Err(PiTransportError::Timeout);
-            }
-            match self.host.receive(remaining) {
-                Ok(HostEvent::Lifecycle(value)) => {
-                    self.observe_lifecycle(&value)?;
-                    if self.terminal {
-                        return Err(self.terminal_error());
-                    }
-                }
-                Ok(HostEvent::Stdout(bytes)) => self.decode_stdout(&bytes)?,
-                Ok(HostEvent::Stderr(_)) => {}
-                Ok(HostEvent::Failure) => return Err(PiTransportError::Closed),
-                Err(HostError::Timeout) => return Err(PiTransportError::Timeout),
-                Err(HostError::OutputOverflow) => return Err(PiTransportError::OutputOverflow),
-                Err(HostError::Closed) | Err(HostError::InvalidLaunch) => {
-                    return Err(PiTransportError::Closed);
-                }
-            }
+            self.receive_one(deadline, false)?;
         }
         Ok(())
     }
@@ -588,6 +549,35 @@ impl PiRpcTransport {
         Ok(id)
     }
 
+    // Only the normal RPC stream latches disconnects. The initial spawn
+    // probe reports the same error without changing the later cleanup path.
+    fn receive_one(
+        &mut self,
+        deadline: Instant,
+        latch_disconnect: bool,
+    ) -> Result<(), PiTransportError> {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            return Err(PiTransportError::Timeout);
+        }
+        match self.host.receive(remaining) {
+            Ok(HostEvent::Lifecycle(value)) => {
+                self.observe_lifecycle(&value)?;
+                if self.terminal {
+                    return Err(self.terminal_error());
+                }
+                Ok(())
+            }
+            Ok(HostEvent::Stdout(bytes)) => self.decode_stdout(&bytes),
+            Ok(HostEvent::Stderr(_)) => Ok(()),
+            Ok(HostEvent::Failure) | Err(HostError::Closed | HostError::InvalidLaunch) => {
+                self.host_failure |= latch_disconnect;
+                Err(PiTransportError::Closed)
+            }
+            Err(error) => Err(map_host_error(error)),
+        }
+    }
+
     pub fn receive(&mut self, timeout: Duration) -> Result<PiRpcMessage, PiTransportError> {
         if let Some(message) = self.messages.pop_front() {
             return Ok(message);
@@ -597,30 +587,7 @@ impl PiRpcTransport {
         }
         let deadline = Instant::now() + timeout;
         loop {
-            let remaining = deadline.saturating_duration_since(Instant::now());
-            if remaining.is_zero() {
-                return Err(PiTransportError::Timeout);
-            }
-            match self.host.receive(remaining) {
-                Ok(HostEvent::Lifecycle(value)) => {
-                    self.observe_lifecycle(&value)?;
-                    if self.terminal {
-                        return Err(self.terminal_error());
-                    }
-                }
-                Ok(HostEvent::Stdout(bytes)) => self.decode_stdout(&bytes)?,
-                Ok(HostEvent::Stderr(_)) => {}
-                Ok(HostEvent::Failure) => {
-                    self.host_failure = true;
-                    return Err(PiTransportError::Closed);
-                }
-                Err(HostError::Timeout) => return Err(PiTransportError::Timeout),
-                Err(HostError::OutputOverflow) => return Err(PiTransportError::OutputOverflow),
-                Err(HostError::Closed) | Err(HostError::InvalidLaunch) => {
-                    self.host_failure = true;
-                    return Err(PiTransportError::Closed);
-                }
-            }
+            self.receive_one(deadline, true)?;
             if let Some(message) = self.messages.pop_front() {
                 return Ok(message);
             }
@@ -747,11 +714,7 @@ impl PiRpcTransport {
                 .ok_or(PiTransportError::Closed);
         }
         self.host
-            .send(Command::Stop {
-                protocol_version: Some(ProtocolVersion::default()),
-                request_id: Some(self.request_id.clone()),
-                grace_ms: Some(grace.as_millis() as u64),
-            })
+            .request_stop(grace.as_millis() as u64)
             .map_err(map_host_error)?;
         let deadline = Instant::now() + timeout;
         let mut next_hook = Instant::now();
@@ -784,13 +747,11 @@ impl PiRpcTransport {
                 Ok(HostEvent::Lifecycle(value)) => self.observe_lifecycle(&value)?,
                 Ok(HostEvent::Stdout(bytes)) => self.decode_stdout(&bytes)?,
                 Ok(HostEvent::Stderr(_)) => {}
-                Ok(HostEvent::Failure) => return Err(PiTransportError::Closed),
-                Err(HostError::Timeout) if Instant::now() < deadline => continue,
-                Err(HostError::Timeout) => return Err(PiTransportError::Timeout),
-                Err(HostError::OutputOverflow) => return Err(PiTransportError::OutputOverflow),
-                Err(HostError::Closed) | Err(HostError::InvalidLaunch) => {
+                Ok(HostEvent::Failure) | Err(HostError::InvalidLaunch) => {
                     return Err(PiTransportError::Closed);
                 }
+                Err(HostError::Timeout) if Instant::now() < deadline => continue,
+                Err(error) => return Err(map_host_error(error)),
             }
         }
         self.cleanup_proof = self.host.take_cleanup_proof();
@@ -813,13 +774,7 @@ impl PiRpcTransport {
                 ))?;
         let write_id = format!("pi-write-{}", self.next_write_id);
         self.host
-            .send(Command::WriteStdin {
-                protocol_version: Some(ProtocolVersion::default()),
-                request_id: Some(self.request_id.clone()),
-                owner_token: Some(self.owner_token.clone()),
-                write_id: Some(write_id.clone()),
-                data: frame.to_owned(),
-            })
+            .write_stdin(write_id.clone(), frame.to_owned())
             .map_err(map_host_error)?;
         let deadline = Instant::now() + Duration::from_secs(5);
         loop {
@@ -829,11 +784,7 @@ impl PiRpcTransport {
             }
             match self.host.receive(remaining) {
                 Ok(HostEvent::Lifecycle(value)) => {
-                    let kind = value.get("type").and_then(Value::as_str).unwrap_or("");
-                    if value.get("requestId").and_then(Value::as_str) != Some(&self.request_id)
-                        || value.get("ownerToken").and_then(Value::as_str)
-                            != Some(&self.owner_token)
-                    {
+                    if !self.host.matches_lifecycle(&value) {
                         return Err(PiTransportError::InvalidMessageAt(
                             PiInvalidMessageStage::HostIdentity,
                         ));
@@ -841,22 +792,14 @@ impl PiRpcTransport {
                     // A correlated host error permanently closes normal RPC.
                     // Validate lifecycle order before any write-ACK fast path.
                     self.observe_lifecycle(&value)?;
-                    if kind == "stdin-write-complete"
-                        && value.get("writeId").and_then(Value::as_str) == Some(&write_id)
-                        && value.get("bytesWritten").and_then(Value::as_u64)
-                            == Some(frame.len() as u64)
-                    {
+                    if rudder_native_process_transport::write_acknowledged(
+                        &value,
+                        &write_id,
+                        frame.len(),
+                        PiTransportError::Rejected,
+                        PiTransportError::WriteIndeterminate,
+                    )? {
                         return Ok(());
-                    }
-                    if kind == "stdin-write-rejected"
-                        && value.get("writeId").and_then(Value::as_str) == Some(&write_id)
-                    {
-                        return Err(PiTransportError::Rejected);
-                    }
-                    if kind == "stdin-write-failed"
-                        && value.get("writeId").and_then(Value::as_str) == Some(&write_id)
-                    {
-                        return Err(PiTransportError::WriteIndeterminate);
                     }
                     if self.terminal {
                         return Err(self.terminal_error());
@@ -864,12 +807,11 @@ impl PiRpcTransport {
                 }
                 Ok(HostEvent::Stdout(bytes)) => self.decode_stdout(&bytes)?,
                 Ok(HostEvent::Stderr(_)) => {}
-                Ok(HostEvent::Failure) => return Err(PiTransportError::Closed),
-                Err(HostError::Timeout) => return Err(PiTransportError::WriteIndeterminate),
-                Err(HostError::OutputOverflow) => return Err(PiTransportError::OutputOverflow),
-                Err(HostError::Closed) | Err(HostError::InvalidLaunch) => {
+                Ok(HostEvent::Failure) | Err(HostError::InvalidLaunch) => {
                     return Err(PiTransportError::Closed);
                 }
+                Err(HostError::Timeout) => return Err(PiTransportError::WriteIndeterminate),
+                Err(error) => return Err(map_host_error(error)),
             }
         }
     }
@@ -923,7 +865,7 @@ impl PiRpcTransport {
 }
 
 fn parse_stdout_frame(frame: &[u8]) -> Result<PiRpcMessage, PiTransportError> {
-    let StrictValue(value) = serde_json::from_slice(frame)
+    let value = decode_unique_fields(frame)
         .map_err(|_| PiTransportError::InvalidMessageAt(PiInvalidMessageStage::StdoutJson))?;
     parse_message(value)
 }

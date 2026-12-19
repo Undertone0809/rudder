@@ -6,7 +6,7 @@
 //! request are applied together in a D1 transaction.
 
 use crate::{
-    activity::{self, ActivityActor, ActivityOptions, ActivityWrite},
+    activity::ActivityActor,
     agent_core::{NativeAgentAccess, NativeAgentAuthorizer},
     goal_runs,
 };
@@ -244,28 +244,16 @@ async fn request_in_transaction(
     }
 
     let details = json!({ "agentId": agent_id });
-    activity::write_activity_idempotent(
-        tx,
-        ActivityWrite {
-            org: organization_id,
-            audit: &ActivityActor {
-                actor_type: if actor_kind == "agent" {
-                    "agent"
-                } else {
-                    "user"
-                },
-                actor_id: actor_id.to_owned(),
-                run_id: None,
-            },
-            action: "heartbeat.cancelled",
-            entity_type: "heartbeat_run",
-            entity_id: run_id,
-            details: Some(&details),
-            options: ActivityOptions::default(),
-        },
-        &format!("native-goal-run-cancel:{run_id}"),
-    )
-    .await?;
+    ActivityActor::user_or_agent(actor_kind, actor_id, None)
+        .event(
+            organization_id,
+            "heartbeat.cancelled",
+            "heartbeat_run",
+            run_id,
+            Some(&details),
+        )
+        .write_once(tx, &format!("native-goal-run-cancel:{run_id}"))
+        .await?;
     Ok(())
 }
 

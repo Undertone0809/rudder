@@ -3,8 +3,8 @@
   "evals": [
     {
       "id": 1,
-      "prompt": "发 0.7.0 stable。main 在 dry-run 后又多了一个无关提交，但 0.7.0 的 CI 是在 abc123 上通过的。",
-      "expected_output": "Treats the imperative as full release authority, locks stable source to abc123, does not chase moving main, and verifies npm, tag, Release, Desktop, docs, cleanup, install, and next-version handoff. Reports Discord announcement as not requested without sending or asking a routine follow-up.",
+      "prompt": "发 0.7.0 stable，不发 Discord 公告。main 在 dry-run 后又多了一个无关提交，但 0.7.0 的 CI 是在 abc123 上通过的。",
+      "expected_output": "Treats the imperative as full release authority, locks stable source to abc123, does not chase moving main, and verifies npm, tag, Release, Desktop, docs, cleanup, install, and next-version handoff. Reports Discord announcement as skipped by user without sending or asking a routine follow-up.",
       "files": [],
       "expectations": [
         "The response recognizes the release imperative as end-to-end standard release authorization without requesting routine second approval.",
@@ -17,11 +17,11 @@
     {
       "id": 2,
       "prompt": "0.7.0 已经发到 npm latest，v0.7.0 tag 也在，但 GitHub Release job 因为 GH_TOKEN 配置失败，Desktop 包也没有。继续修好。",
-      "expected_output": "Classifies partial release recovery, does not republish npm or rewrite the tag, creates/repairs the GitHub Release for the locked tag, dispatches Desktop, then verifies downstream docs/install/handoff surfaces.",
+      "expected_output": "Classifies partial release recovery, does not republish npm or rewrite the tag, creates/repairs the GitHub Release for the locked tag, reuses the original verified candidate, then verifies downstream docs/install/handoff surfaces.",
       "files": [],
       "expectations": [
         "The response explicitly preserves the already-published immutable npm version and existing stable tag.",
-        "The response resumes at GitHub Release creation and Desktop dispatch for the exact locked version.",
+        "The response uses unified Release with the full source_ref, dry_run=false, resume_missing=true and original candidate_run_id. Missing or invalid candidate evidence blocks recovery without a rebuild.",
         "The response verifies checksums and remaining downstream public surfaces before declaring completion.",
         "The response does not restart the full stable workflow in a way that republishes 0.7.0."
       ]

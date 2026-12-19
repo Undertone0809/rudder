@@ -250,7 +250,7 @@ pub(super) fn parse_agent_config_with_profile_defaults(
         .map(|value| resolve_configured_path(&value, operator_home))
         .transpose()?;
     let profile_id = optional_string(object, "profileId")?.unwrap_or_else(|| "default".into());
-    validate_profile_id(&profile_id)?;
+    validate_profile_id(&profile_id, 64, "managed profile identity is invalid")?;
     let command = optional_string(object, "command")?
         .map(|value| PathBuf::from(value.trim()))
         .map(|path| {
@@ -290,6 +290,22 @@ pub(super) fn parse_agent_config_with_profile_defaults(
         command,
         capability_revision_input,
     })
+}
+
+pub(super) fn bounded_runtime_string(
+    value: Option<&Value>,
+    error: &'static str,
+) -> Result<Option<String>> {
+    match value {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::String(value)) if value.trim().is_empty() => Ok(None),
+        Some(Value::String(value))
+            if value.len() <= 4096 && !value.chars().any(char::is_control) =>
+        {
+            Ok(Some(value.trim().to_owned()))
+        }
+        _ => Err(invalid(error)),
+    }
 }
 
 fn optional_string(object: &Map<String, Value>, key: &str) -> Result<Option<String>> {
@@ -339,15 +355,15 @@ fn validate_effort(effort: &str) -> Result<()> {
     Ok(())
 }
 
-fn validate_profile_id(value: &str) -> Result<()> {
+pub(super) fn validate_profile_id(value: &str, max: usize, error: &'static str) -> Result<()> {
     if value.is_empty()
-        || value.len() > 64
+        || value.len() > max
         || matches!(value, "." | "..")
         || !value
             .bytes()
             .all(|byte| byte.is_ascii_alphanumeric() || b"._-".contains(&byte))
     {
-        return Err(invalid("managed profile identity is invalid"));
+        return Err(invalid(error));
     }
     Ok(())
 }

@@ -8,11 +8,8 @@ use crate::{
     native_session_auth::{NativeIngressIdentity, NativeOrganizationScope},
 };
 use actix_web::http::Method;
-use futures_util::StreamExt;
 use rudder_d1_persistence::organization_reads::{read_organization, read_organizations};
 use serde_json::{Value, json};
-
-const MAX_BODY_BYTES: usize = 10 * 1024 * 1024;
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 enum Endpoint {
@@ -56,96 +53,36 @@ pub(super) async fn dispatch_alias(
     mut payload: web::Payload,
 ) -> HttpResponse {
     let Some(endpoint) = endpoint_for_path(request.uri().path(), request.method()) else {
-        return json_response(
-            &request,
-            StatusCode::NOT_FOUND,
-            json!({"error":"Organization route not found"}),
-        );
+        return HttpResponse::NotFound().json(json!({"error":"Organization route not found"}));
     };
-    let mut body = Vec::new();
-    while let Some(chunk) = payload.next().await {
-        let Ok(chunk) = chunk else {
-            return json_response(
-                &request,
-                StatusCode::BAD_REQUEST,
-                json!({"error":"Invalid request body"}),
-            );
-        };
-        if body.len().saturating_add(chunk.len())
-            > state
-                .foundation
-                .config
-                .max_request_bytes
-                .min(MAX_BODY_BYTES)
-        {
-            return json_response(
-                &request,
-                StatusCode::PAYLOAD_TOO_LARGE,
-                json!({"error":"Request body is too large"}),
-            );
-        }
-        body.extend_from_slice(&chunk);
-    }
-    execute(state, request, web::Bytes::from(body), endpoint).await
-}
-
-async fn execute(
-    state: web::Data<IngressState>,
-    request: HttpRequest,
-    body: web::Bytes,
-    endpoint: Endpoint,
-) -> HttpResponse {
-    if let Some(response) = malformed_public_json_response(&request, &body) {
+    let body = match read_request::load_body(&state, &mut payload).await {
+        Ok(body) => body,
+        Err(response) => return response,
+    };
+    if let Some(response) = read_request::body_or_host_rejection(&state, &request, &body) {
         return response;
-    }
-    if let Some(response) = private_host_rejection(&state, &request) {
-        return response;
-    }
-    if !matches!(*request.method(), Method::GET | Method::HEAD) {
-        return json_response(
-            &request,
-            StatusCode::NOT_FOUND,
-            json!({"error":"Not found"}),
-        );
     }
     if state.config.forwarding_policy.identity(&request).is_err() {
-        return foundation_error(
-            &state,
-            &request,
-            StatusCode::BAD_REQUEST,
-            "invalid_forwarding_identity",
-        );
+        return foundation_error(StatusCode::BAD_REQUEST, "invalid_forwarding_identity");
     }
     let _permit = match state.foundation.admission.acquire().await {
         Ok(permit) => permit,
         Err(AdmissionError::QueueFull) => {
-            return foundation_error(
-                &state,
-                &request,
-                StatusCode::SERVICE_UNAVAILABLE,
-                "request_queue_full",
-            );
+            return foundation_error(StatusCode::SERVICE_UNAVAILABLE, "request_queue_full");
         }
     };
     if state.config.identity_auth.is_none() {
         return foundation_error(
-            &state,
-            &request,
             StatusCode::SERVICE_UNAVAILABLE,
             "native_identity_unavailable",
         );
     }
     let DatabaseState::Configured(pool) = &state.foundation.database else {
-        return foundation_error(
-            &state,
-            &request,
-            StatusCode::SERVICE_UNAVAILABLE,
-            "database_disabled",
-        );
+        return foundation_error(StatusCode::SERVICE_UNAVAILABLE, "database_disabled");
     };
     let identity = match resolve_public_http_identity(&state, &request).await {
         Ok(identity) => identity,
-        Err((status, reason)) => return foundation_error(&state, &request, status, reason),
+        Err((status, reason)) => return foundation_error(status, reason),
     };
     if let Some(response) = agent_run_context_mismatch_response(&request, &identity) {
         return response;
@@ -153,14 +90,14 @@ async fn execute(
 
     let mut tx = match pool.begin().await {
         Ok(tx) => tx,
-        Err(_) => return internal_error(&state, &request),
+        Err(_) => return internal_error(),
     };
     if sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
         .execute(&mut *tx)
         .await
         .is_err()
     {
-        return internal_error(&state, &request);
+        return internal_error();
     }
 
     let response = match endpoint {
@@ -168,7 +105,7 @@ async fn execute(
             let allowed_organization_ids =
                 match organization_list_scope(&state, &identity, &mut tx).await {
                     Ok(scope) => scope,
-                    Err((status, body)) => return json_response(&request, status, body),
+                    Err((status, body)) => return HttpResponse::build(status).json(body),
                 };
             match read_organizations(
                 &mut tx,
@@ -177,52 +114,36 @@ async fn execute(
             )
             .await
             {
-                Ok(rows) => json_response(&request, StatusCode::OK, json!(rows)),
+                Ok(rows) => HttpResponse::Ok().json(rows),
                 Err(error) => {
                     tracing::warn!(error = %error, "native organization list projection failed");
-                    internal_error(&state, &request)
+                    internal_error()
                 }
             }
         }
         Endpoint::Detail(organization_id) => {
             if matches!(&identity, NativeIngressIdentity::None) {
-                return json_response(
-                    &request,
-                    StatusCode::UNAUTHORIZED,
-                    json!({"error":"Unauthorized"}),
-                );
+                return HttpResponse::Unauthorized().json(json!({"error":"Unauthorized"}));
             }
             let Some((actor, session_id)) = agent_core::actor_and_session(&identity) else {
-                return json_response(
-                    &request,
-                    StatusCode::UNAUTHORIZED,
-                    json!({"error":"Unauthorized"}),
-                );
+                return HttpResponse::Unauthorized().json(json!({"error":"Unauthorized"}));
             };
             let Some(native_auth) =
                 agent_core::native_authorizer(&identity, &actor, &session_id, &state)
             else {
-                return json_response(
-                    &request,
-                    StatusCode::UNAUTHORIZED,
-                    json!({"error":"Unauthorized"}),
-                );
+                return HttpResponse::Unauthorized().json(json!({"error":"Unauthorized"}));
             };
             match native_auth.revalidate(&mut tx, &organization_id).await {
                 Ok(MemberDirectoryNativeAccess::Authorized) => {}
                 Ok(MemberDirectoryNativeAccess::Unauthorized) => {
-                    return json_response(
-                        &request,
-                        StatusCode::UNAUTHORIZED,
-                        json!({"error":"Unauthorized"}),
-                    );
+                    return HttpResponse::Unauthorized().json(json!({"error":"Unauthorized"}));
                 }
                 Ok(MemberDirectoryNativeAccess::Forbidden) => {
-                    return forbidden_response(&request, &identity);
+                    return forbidden_response(&identity);
                 }
                 Err(error) => {
                     tracing::warn!(error = %error, "native organization access revalidation failed");
-                    return internal_error(&state, &request);
+                    return internal_error();
                 }
             }
             match read_organization(&mut tx, &organization_id, time::OffsetDateTime::now_utc())
@@ -230,20 +151,18 @@ async fn execute(
             {
                 // Actix suppresses the body on the wire for HEAD and keeps the representation length.
                 Ok(Some(organization)) => HttpResponse::Ok().json(organization),
-                Ok(None) => json_response(
-                    &request,
-                    StatusCode::NOT_FOUND,
-                    json!({"error":"Organization not found"}),
-                ),
+                Ok(None) => {
+                    HttpResponse::NotFound().json(json!({"error":"Organization not found"}))
+                }
                 Err(error) => {
                     tracing::warn!(error = %error, "native organization detail projection failed");
-                    internal_error(&state, &request)
+                    internal_error()
                 }
             }
         }
     };
     if tx.commit().await.is_err() {
-        return internal_error(&state, &request);
+        return internal_error();
     }
     response
 }
@@ -336,7 +255,7 @@ pub(super) async fn organization_list_scope(
     }
 }
 
-fn forbidden_response(request: &HttpRequest, identity: &NativeIngressIdentity) -> HttpResponse {
+fn forbidden_response(identity: &NativeIngressIdentity) -> HttpResponse {
     let message = if matches!(
         identity,
         NativeIngressIdentity::AgentKey { .. } | NativeIngressIdentity::AgentJwt(_)
@@ -345,7 +264,7 @@ fn forbidden_response(request: &HttpRequest, identity: &NativeIngressIdentity) -
     } else {
         "User does not have access to this organization"
     };
-    json_response(request, StatusCode::FORBIDDEN, json!({"error":message}))
+    HttpResponse::Forbidden().json(json!({"error":message}))
 }
 
 fn decode_capture(value: &str) -> Option<String> {
@@ -355,13 +274,8 @@ fn decode_capture(value: &str) -> Option<String> {
         .map(|value| value.into_owned())
 }
 
-fn internal_error(_state: &IngressState, request: &HttpRequest) -> HttpResponse {
-    foundation_error(
-        _state,
-        request,
-        StatusCode::INTERNAL_SERVER_ERROR,
-        "internal_server_error",
-    )
+fn internal_error() -> HttpResponse {
+    HttpResponse::InternalServerError().json(internal_error_body())
 }
 
 fn internal_error_body() -> Value {
@@ -372,33 +286,12 @@ fn internal_error_body() -> Value {
     })
 }
 
-fn foundation_error(
-    _state: &IngressState,
-    request: &HttpRequest,
-    status: StatusCode,
-    reason: &'static str,
-) -> HttpResponse {
-    json_response(
-        request,
-        status,
-        json!({
-            "schema": "rudder.native.server.error.v1",
-            "status": "error",
-            "reason": reason,
-        }),
-    )
-}
-
-fn json_response(request: &HttpRequest, status: StatusCode, body: Value) -> HttpResponse {
-    if request.method() == Method::HEAD {
-        let encoded = serde_json::to_vec(&body).unwrap_or_default();
-        HttpResponse::build(status)
-            .content_type("application/json")
-            .insert_header((header::CONTENT_LENGTH, encoded.len().to_string()))
-            .finish()
-    } else {
-        HttpResponse::build(status).json(body)
-    }
+fn foundation_error(status: StatusCode, reason: &'static str) -> HttpResponse {
+    HttpResponse::build(status).json(json!({
+        "schema": "rudder.native.server.error.v1",
+        "status": "error",
+        "reason": reason,
+    }))
 }
 
 #[cfg(test)]

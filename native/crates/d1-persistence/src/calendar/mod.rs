@@ -11,7 +11,7 @@ mod events;
 mod projections;
 mod sources;
 
-use crate::agent_core::{NativeAgentAccess, NativeAgentAuthorizer};
+use crate::agent_core::NativeAgentAuthorizer;
 use common::Audit;
 use serde_json::{Value, json};
 use sqlx::PgPool;
@@ -75,13 +75,10 @@ async fn revalidate_actor(
     authorizer: Option<&dyn NativeAgentAuthorizer>,
 ) -> Result<()> {
     if let Some(authorizer) = authorizer {
-        match authorizer.revalidate(tx, org).await? {
-            NativeAgentAccess::Authorized => {}
-            NativeAgentAccess::Unauthorized => return Err(http(401, "Unauthorized")),
-            NativeAgentAccess::Forbidden => {
-                return Err(http(403, "User does not have access to this organization"));
-            }
-        }
+        authorizer
+            .revalidate(tx, org)
+            .await?
+            .require_org_access(http)?;
     }
     Uuid::parse_str(org).map_err(|_| http(422, "Invalid organization id"))?;
     Ok(())

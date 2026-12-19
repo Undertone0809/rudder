@@ -313,16 +313,7 @@ fn organization_storage_key(org_id: &str) -> Result<String, String> {
     {
         return Err("Invalid organization identity for runtime home".to_owned());
     }
-    let bytes = value.as_bytes();
-    let is_uuid = bytes.len() == 36
-        && [8, 13, 18, 23].iter().all(|index| bytes[*index] == b'-')
-        && bytes
-            .iter()
-            .enumerate()
-            .all(|(index, byte)| [8, 13, 18, 23].contains(&index) || byte.is_ascii_hexdigit())
-        && matches!(bytes[14].to_ascii_lowercase(), b'1'..=b'5')
-        && matches!(bytes[19].to_ascii_lowercase(), b'8' | b'9' | b'a' | b'b');
-    if is_uuid {
+    if crate::is_legacy_uuid(value) {
         Ok(value
             .bytes()
             .filter(|byte| *byte != b'-')

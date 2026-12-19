@@ -5,7 +5,7 @@ Rudder is used to build, operate, and grow Rudder itself.
 
 This is the canonical whole-org scenario for user-scenario mock data. It is not
 a Calendar fixture, Dashboard fixture, or Marketing fixture. Those surfaces are
-views over the same month of real work.
+views over the same month of synthetic work history.
 
 ## Scenario Spine
 
@@ -47,7 +47,7 @@ Maintain the scenario from causal work records, not screen states:
 
 Do not create a special Calendar-only story unless the user explicitly asks for
 Calendar component testing. In a realistic Rudder Studio month, Calendar should
-already be dense because agents were actually running.
+already be dense from the generated heartbeat records.
 
 ## Fixture Files
 
@@ -69,29 +69,18 @@ new UUIDs each run so the same scenario can be reused without ID collisions.
 
 ## Seed Command
 
-Run from the Rudder repo root while a dev instance is running:
-
-```sh
-node cli/node_modules/tsx/dist/cli.mjs .agents/skills/maintainer/mock-data-maintainer/scripts/seed-rudder-studio.ts
-```
-
-Dry-run validation:
+From the repository root, validate the synthetic scenario first.
 
 ```sh
 node cli/node_modules/tsx/dist/cli.mjs .agents/skills/maintainer/mock-data-maintainer/scripts/seed-rudder-studio.ts --dry-run
 ```
 
-By default the script reads the dev embedded database at:
-
-```sh
-postgres://rudder:rudder@127.0.0.1:54329/rudder
-```
-
-Override when needed:
-
-```sh
-RUDDER_STUDIO_DATABASE_URL=postgres://... node cli/node_modules/tsx/dist/cli.mjs .agents/skills/maintainer/mock-data-maintainer/scripts/seed-rudder-studio.ts
-```
+Dry-run skips the database. Before removing `--dry-run`, check the effective
+target privately. The script prefers `RUDDER_STUDIO_DATABASE_URL`, then
+`DATABASE_URL`, then the local database on port 54329. A displayed board
+address does not identify the database. Verify the intended instance and
+write authorization. Never print connection credentials. Read back the
+synthetic records through the same instance.
 
 The script creates a new org by default. It uses `rudder-studio`, `rudder-studio-2`,
 and so on for `urlKey` when earlier seeded orgs exist. Set

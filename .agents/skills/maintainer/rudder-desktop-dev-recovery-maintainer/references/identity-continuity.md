@@ -3,6 +3,10 @@
 Use this reference only when a Desktop recovery request crosses the account,
 device, local-session, or credential-storage boundary.
 
+For a development sign-in check use `RUDDER_DESKTOP_AUTH_BYPASS=0 pnpm dev`
+on an isolated instance. Identify hosted authentication versus the local
+fixture. Neither a bypass nor fixture evidence proves a packaged account flow.
+
 ## State ledger
 
 Capture a small non-secret ledger. Values may be statuses, timestamps, process

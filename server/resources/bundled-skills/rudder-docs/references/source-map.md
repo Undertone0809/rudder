@@ -62,6 +62,7 @@ maps are historical reference only. They require no synchronization or approval.
 
 - Route selector: `doc/README.md`
 - Development: `doc/engineering/DEVELOPING.md`
+- Backend ownership and migration: `doc/engineering/BACKEND_ARCHITECTURE.md`
 - CLI: `doc/engineering/CLI.md`
 - Database: `doc/engineering/DATABASE.md`
 - Deployment modes: `doc/engineering/DEPLOYMENT-MODES.md`
@@ -84,7 +85,8 @@ Use source and tests for exact implementation evidence:
 
 | Area | Owning source | Tests |
 | --- | --- | --- |
-| REST routes and orchestration services | `server/src/routes/`, `server/src/services/` | `server/src/__tests__/` |
+| Rust backend and persistence | `native/crates/` | crate tests and real-entry integration tests |
+| Node transport and legacy services | `server/src/routes/`, `server/src/services/` | `server/src/__tests__/` |
 | Shared API types, validators, and constants | `packages/shared/src/` | colocated `*.test.ts` plus server/UI consumers |
 | Database schema and migrations | `packages/db/src/schema/`, `packages/db/src/migrations/` | package tests and server integration tests |
 | CLI commands and capability registry | `cli/src/` | `cli/src/__tests__/` |
@@ -126,11 +128,11 @@ evidence, not a substitute for live installed help when the two disagree.
 
 Prefer `rg -n` in the smallest owning directory. Useful query shapes include:
 
-- contract or registry ID: `rg -n "CONTRACT.ID|domain term" doc/product`
-- route or status: `rg -n "route-fragment|409|422" server/src packages/shared/src`
-- CLI command or capability: `rg -n "capability.id|command-name" cli/src server/src`
-- environment or configuration key: `rg -n "RUDDER_[A-Z_]+|configKey" server packages cli desktop`
-- schema field or table: `rg -n "fieldName|table_name" packages/db/src server/src`
+- public page and its sources: `rg -n "page-slug|domain term" scripts/docs-content-map.yml`
+- route or status: `rg -n "route-fragment|409|422" native/crates server/src packages/shared/src`
+- CLI command or capability: `rg -n "capability.id|command-name" native/crates cli/src server/src`
+- environment or configuration key: `rg -n "RUDDER_[A-Z_]+|configKey" native/crates server packages cli desktop`
+- schema field or table: `rg -n "fieldName|table_name" native/crates packages/db/src server/src`
 - UI label or test id: `rg -n "visible copy|data-testid" ui/src tests/e2e`
 - a bundled-skill fact: `rg -n "phrase|command" server/resources/bundled-skills`
 - related regression coverage: `rg -n "identifier|error text|behavior phrase" --glob '*test*' --glob '*.spec.ts'`

@@ -29,7 +29,10 @@ import {
   statPath
 } from "./organization-skills.catalog.js";
 
-export function prepareYamlLines(raw: string) {
+type DocumentKind = "package" | "skill";
+type FrontmatterLine = { indent: number; content: string };
+
+function prepareYamlLines(raw: string) {
   return raw
     .split("\n")
     .map((line) => ({
@@ -39,7 +42,7 @@ export function prepareYamlLines(raw: string) {
     .filter((line) => line.content.length > 0 && !line.content.startsWith("#"));
 }
 
-export function parseYamlScalar(rawValue: string): unknown {
+function parseYamlScalar(rawValue: string): unknown {
   const trimmed = rawValue.trim();
   if (trimmed === "") return "";
   if (trimmed === "null" || trimmed === "~") return null;
@@ -58,8 +61,8 @@ export function parseYamlScalar(rawValue: string): unknown {
   return trimmed;
 }
 
-export function parseYamlBlockScalar(
-  lines: Array<{ indent: number; content: string }>,
+function parseYamlBlockScalar(
+  lines: FrontmatterLine[],
   startIndex: number,
   indentLevel: number,
   style: "|" | ">",
@@ -81,10 +84,11 @@ export function parseYamlBlockScalar(
   return { value: parts.join("\n"), nextIndex: index };
 }
 
-export function parseYamlBlock(
-  lines: Array<{ indent: number; content: string }>,
+function parseYamlBlock(
+  lines: FrontmatterLine[],
   startIndex: number,
   indentLevel: number,
+  kind: DocumentKind,
 ): { value: unknown; nextIndex: number } {
   let index = startIndex;
   while (index < lines.length && lines[index]!.content.length === 0) index += 1;
@@ -102,7 +106,7 @@ export function parseYamlBlock(
       const remainder = line.content.slice(1).trim();
       index += 1;
       if (!remainder) {
-        const nested = parseYamlBlock(lines, index, indentLevel + 2);
+        const nested = parseYamlBlock(lines, index, indentLevel + 2, kind);
         values.push(nested.value);
         index = nested.nextIndex;
         continue;
@@ -120,7 +124,7 @@ export function parseYamlBlock(
           [key]: parseYamlScalar(rawValue),
         };
         if (index < lines.length && lines[index]!.indent > indentLevel) {
-          const nested = parseYamlBlock(lines, index, indentLevel + 2);
+          const nested = parseYamlBlock(lines, index, indentLevel + 2, kind);
           if (isPlainRecord(nested.value)) {
             Object.assign(nextObject, nested.value);
           }
@@ -150,7 +154,7 @@ export function parseYamlBlock(
     const key = line.content.slice(0, separatorIndex).trim();
     const remainder = line.content.slice(separatorIndex + 1).trim();
     index += 1;
-    if (/^[>|][+-]?$/.test(remainder)) {
+    if (kind === "skill" && /^[>|][+-]?$/.test(remainder)) {
       const blockScalar = parseYamlBlockScalar(
         lines,
         index,
@@ -162,7 +166,7 @@ export function parseYamlBlock(
       continue;
     }
     if (!remainder) {
-      const nested = parseYamlBlock(lines, index, indentLevel + 2);
+      const nested = parseYamlBlock(lines, index, indentLevel + 2, kind);
       record[key] = nested.value;
       index = nested.nextIndex;
       continue;
@@ -172,28 +176,32 @@ export function parseYamlBlock(
   return { value: record, nextIndex: index };
 }
 
-export function parseYamlFrontmatter(raw: string): Record<string, unknown> {
+export function parseYamlFrontmatter(raw: string, kind: DocumentKind): Record<string, unknown> {
   const prepared = prepareYamlLines(raw);
   if (prepared.length === 0) return {};
-  const parsed = parseYamlBlock(prepared, 0, prepared[0]!.indent);
+  const parsed = parseYamlBlock(prepared, 0, prepared[0]!.indent, kind);
   return isPlainRecord(parsed.value) ? parsed.value : {};
 }
 
-export function parseFrontmatterMarkdown(raw: string): { frontmatter: Record<string, unknown>; body: string } {
+export function parseMarkdownFrontmatter(raw: string, kind: DocumentKind) {
   const normalized = raw.replace(/\r\n/g, "\n");
-  if (!normalized.startsWith("---\n")) {
-    return { frontmatter: {}, body: normalized.trim() };
-  }
-  const closing = normalized.indexOf("\n---\n", 4);
+  const closing = normalized.startsWith("---\n") ? normalized.indexOf("\n---\n", 4) : -1;
   if (closing < 0) {
-    return { frontmatter: {}, body: normalized.trim() };
+    return {
+      frontmatter: {},
+      body: kind === "skill" ? normalized.trim() : normalized.replace(/\n$/, ""),
+    };
   }
-  const frontmatterRaw = normalized.slice(4, closing).trim();
-  const body = normalized.slice(closing + 5).trim();
+
+  const body = normalized.slice(closing + 5);
   return {
-    frontmatter: parseYamlFrontmatter(frontmatterRaw),
-    body,
+    frontmatter: parseYamlFrontmatter(normalized.slice(4, closing).trim(), kind),
+    body: kind === "skill" ? body.trim() : body.replace(/^\n/, "").replace(/\n$/, ""),
   };
+}
+
+export function parseFrontmatterMarkdown(raw: string): { frontmatter: Record<string, unknown>; body: string } {
+  return parseMarkdownFrontmatter(raw, "skill");
 }
 
 export async function fetchText(url: string) {

@@ -24,6 +24,10 @@ access, so design for a useful first render with declarative HTML, SVG, and CSS.
 
 ## Message Envelope
 
+The code fence below is for documentation only. In a real Chat reply emit
+the marker lines and fragment directly. Code blocks and Markdown quotes
+are skipped by the renderer.
+
 - Write only an HTML fragment. Do not include a doctype or `html`, `head`, or
   `body` elements.
 - Keep every fragment at or below 64 KiB UTF-8, all fragments together at or

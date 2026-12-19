@@ -551,10 +551,7 @@ pub(super) async fn read_conversation_messages(
         .transpose()?;
     let conversation_id = canonical_uuid(raw_conversation_id, "conversation id")?;
     let limit = (*limit).clamp(1, MAX_MESSAGE_LIMIT);
-    let mut tx = pool.begin().await?;
-    sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
-        .execute(&mut *tx)
-        .await?;
+    let mut tx = crate::transaction::read_snapshot(pool).await?;
     sqlx::query("SET LOCAL statement_timeout = '5s'")
         .execute(&mut *tx)
         .await?;

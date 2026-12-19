@@ -10,7 +10,7 @@ that Rudder has promoted a formal release.
 1. Create a SQLite backup through `pnpm data:snapshot`.
 2. Copy the snapshot into the run's development data location.
 3. Apply committed migrations to that copy.
-4. Run integrity checks, row-count checks, tests, build, and Browser workflows.
+4. Run integrity checks, row-count checks, tests, build, and rendered workflows.
 5. Preserve the migration result and rollback point in the Run evidence.
 
 ## Promote

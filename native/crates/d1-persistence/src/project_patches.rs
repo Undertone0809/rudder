@@ -4,7 +4,6 @@ use crate::{
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Map, Value, json};
-use sha2::{Digest, Sha256};
 use sqlx::Row;
 use std::collections::HashSet;
 
@@ -280,9 +279,7 @@ impl Patch {
             resource_attachments,
             new_resources,
             resource_attachment_operation,
-            fingerprint: hex_digest(Sha256::digest(
-                serde_json::to_vec(value).map_err(|_| StoreError::InvalidInput)?,
-            )),
+            fingerprint: transaction::command_hash(value)?,
         })
     }
 
@@ -1376,13 +1373,6 @@ fn normalize_nullable_text(value: Option<&str>) -> Option<String> {
         let trimmed = value.trim();
         (!trimmed.is_empty()).then(|| trimmed.to_owned())
     })
-}
-
-fn hex_digest(digest: impl IntoIterator<Item = u8>) -> String {
-    digest
-        .into_iter()
-        .map(|byte| format!("{byte:02x}"))
-        .collect()
 }
 
 #[cfg(test)]

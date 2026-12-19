@@ -2,7 +2,7 @@
 //! mutation activity has separate outbox, idempotency and effect contracts.
 use crate::{
     activity_reads::{activity_row_json, utc_stamp},
-    agent_core::{NativeAgentAccess, NativeAgentAuthorizer},
+    agent_core::NativeAgentAuthorizer,
     request_reads::redaction::sanitize_record,
 };
 use serde::{Deserialize, Deserializer, Serialize, de::MapAccess};
@@ -111,18 +111,10 @@ pub async fn create_activity(
     sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
         .execute(&mut *tx)
         .await?;
-    match board_authorizer.revalidate(&mut tx, org_id).await? {
-        NativeAgentAccess::Authorized => {}
-        NativeAgentAccess::Unauthorized => {
-            return Err(ActivityCreateError::Http(401, "Unauthorized".into()));
-        }
-        NativeAgentAccess::Forbidden => {
-            return Err(ActivityCreateError::Http(
-                403,
-                "User does not have access to this organization".into(),
-            ));
-        }
-    }
+    board_authorizer
+        .revalidate(&mut tx, org_id)
+        .await?
+        .require_org_access(|status, message| ActivityCreateError::Http(status, message.into()))?;
 
     // A supplied agent is an optional relational reference. Lock its current
     // organization through commit. Missing/inaccessible references have the
