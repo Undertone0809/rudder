@@ -53,6 +53,7 @@ test("inserts a skill immediately, keeps it stable on click, and allows continue
   const chatRes = await page.request.post(`/api/orgs/${organization.id}/chats`, {
     data: {
       title: "Skill insert",
+      initialMessage: { body: "Editor setup." },
       preferredAgentId: agent.id,
     },
   });
@@ -101,7 +102,7 @@ test("inserts a skill immediately, keeps it stable on click, and allows continue
   const messagesRes = await page.request.get(`/api/chats/${chat.id}/messages`);
   expect(messagesRes.ok()).toBe(true);
   const messages = await messagesRes.json();
-  const userMessage = messages.find((message: { role: string }) => message.role === "user");
+  const userMessage = [...messages].reverse().find((message: { role: string }) => message.role === "user");
   expect(userMessage?.body).toContain("Please review this UI.");
   expect(userMessage?.body).toContain("and keep going.");
   expect(userMessage?.body).toContain(`[${insertedLabel}](`);
@@ -131,6 +132,7 @@ test("backspace removes the full inserted skill token from the composer", async 
   const chatRes = await page.request.post(`/api/orgs/${organization.id}/chats`, {
     data: {
       title: "Skill delete",
+      initialMessage: { body: "Editor setup." },
       preferredAgentId: agent.id,
     },
   });
@@ -173,6 +175,6 @@ test("backspace removes the full inserted skill token from the composer", async 
   const messagesRes = await page.request.get(`/api/chats/${chat.id}/messages`);
   expect(messagesRes.ok()).toBe(true);
   const messages = await messagesRes.json();
-  const userMessage = messages.find((message: { role: string }) => message.role === "user");
+  const userMessage = [...messages].reverse().find((message: { role: string }) => message.role === "user");
   expect(userMessage?.body).toBe("Use this only.");
 });
