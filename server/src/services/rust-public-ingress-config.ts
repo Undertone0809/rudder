@@ -4,6 +4,7 @@ import { homedir, hostname, userInfo } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { LocalAccountAuthOptions } from "../bootstrap/auth-runtime.js";
+import { RustFoundationBridgeError } from "./rust-foundation-bridge-error.js";
 
 function candidateBinaryPaths(configured: string | undefined, moduleUrl: string) {
   const explicit = configured?.trim();
@@ -155,11 +156,15 @@ export function resolveNativeChatProviderHostFields(): Readonly<Record<string, s
 
 export type RustPublicIngressOptions = {
   browserSessionAuth?: RustBrowserSessionAuth;
+  /** Trusted launcher facts consumed by Rust execution and OAuth policy. */
+  publicApiUrl?: string;
+  authPublicBaseUrl?: string;
   nativeChatHost?: RustNativeChatHost;
   listenAddr: string;
   nodeUpstream: string;
   authorizationKey: string;
   runtimeReadinessId?: string;
+  issueScheduleIntervalMs?: number;
   /** Runtime mode used by Rust-owned Agent capability projection. */
   deploymentMode?: "local_trusted" | "authenticated";
   /** Effective Express private-host gate, copied to direct Rust public handlers. */
@@ -178,6 +183,70 @@ export type RustPublicIngressOptions = {
   /** Object I/O configuration for Rust-owned Issue description attachment writes. */
   issueAssetStorage?: RustIssueAssetStorage;
 };
+
+export type RustPublicIngressReceipt = {
+  boundAddr?: unknown;
+  publicListener?: unknown;
+  approvalLifecycleWrites?: unknown;
+  automationIssueDispatch?: unknown;
+  localAccountLifecycle?: { authority?: unknown; protocolVersion?: unknown; routes?: unknown };
+  organizationMutationOutbox?: unknown;
+  issueScheduleIntervalMs?: unknown;
+};
+
+export function verifiedPublicIngressAddress(
+  options: RustPublicIngressOptions | undefined,
+  receipt: RustPublicIngressReceipt | undefined,
+  privateAddr: string,
+): string | null {
+  if (!options) {
+    if (receipt !== undefined) {
+      throw new RustFoundationBridgeError("startup_failed", "Unexpected Rust public ingress listener");
+    }
+    return null;
+  }
+
+  const { listenAddr } = options;
+  const expectedPortStart = listenAddr.lastIndexOf(":") + 1;
+  const expectedPort = listenAddr.slice(expectedPortStart);
+  const expectedHost = listenAddr.slice(0, expectedPortStart);
+  const publicAddr = receipt?.boundAddr;
+  const publicPort = typeof publicAddr === "string" ? publicAddr.slice(publicAddr.lastIndexOf(":") + 1) : "";
+  if (typeof publicAddr !== "string"
+    || receipt?.publicListener !== true
+    || !publicAddr.startsWith(expectedHost)
+    || (expectedPort !== "0" && publicAddr !== listenAddr)
+    || !/^\d+$/.test(publicPort)
+    || Number(publicPort) < 1
+    || Number(publicPort) > 65535
+    || publicAddr === privateAddr) {
+    throw new RustFoundationBridgeError("startup_failed", "Rust public ingress binding did not match the requested listener");
+  }
+
+  if (options.identityAuth && receipt.approvalLifecycleWrites !== true) {
+    throw new RustFoundationBridgeError("startup_failed", "Rust public Approval lifecycle authority was not confirmed");
+  }
+  if (options.identityAuth && options.nativeChatHost && receipt.automationIssueDispatch !== true) {
+    throw new RustFoundationBridgeError("startup_failed", "Rust Automation Issue dispatch was not confirmed");
+  }
+  if (options.issueScheduleIntervalMs !== receipt.issueScheduleIntervalMs) {
+    throw new RustFoundationBridgeError("startup_failed", "Rust Issue scheduler ownership was not confirmed");
+  }
+  if (options.identityAuth && receipt.organizationMutationOutbox !== true) {
+    throw new RustFoundationBridgeError("startup_failed", "Rust organization mutation outbox authority was not confirmed");
+  }
+  if (options.localAccountLifecycle) {
+    const lifecycle = receipt?.localAccountLifecycle;
+    const routes = lifecycle?.routes;
+    const requiredRoutes = ["/api/auth/local-exchange", "/api/auth/local-offline", "/api/auth/local-claim", "/api/auth/local-signout-all"];
+    if (lifecycle?.authority !== "rust" || lifecycle.protocolVersion !== 1
+      || !Array.isArray(routes)
+      || !requiredRoutes.every((route) => routes.includes(route))) {
+      throw new RustFoundationBridgeError("startup_failed", "Rust local-account lifecycle authority was not confirmed");
+    }
+  }
+  return publicAddr;
+}
 
 const AWS_ISSUE_STORAGE_ENVIRONMENT_KEYS = [
   "AWS_ACCESS_KEY_ID",
@@ -279,6 +348,7 @@ export function nativeLocalAccountLifecycleEnvironment(
 export function createFoundationChildEnvironment(input: {
   databaseUrl: string;
   actorEnvelopeKey: string;
+  reconcileStartupWorkspaceServices?: boolean;
   publicIngress?: RustPublicIngressOptions;
   secretsMasterKey?: string;
   secretsMasterKeyFile: string;
@@ -292,6 +362,9 @@ export function createFoundationChildEnvironment(input: {
     RUDDER_NATIVE_LISTEN: "127.0.0.1:0",
     RUDDER_NATIVE_DATABASE_URL: input.databaseUrl,
     RUDDER_NATIVE_DATABASE_REQUIRED: "true",
+    ...(input.reconcileStartupWorkspaceServices
+      ? { RUDDER_NATIVE_RECONCILE_STARTUP_WORKSPACE_SERVICES: "true" }
+      : {}),
     RUDDER_NATIVE_ACTOR_ENVELOPE_KEY: input.actorEnvelopeKey,
     // These existing feature gates must reach the native authority as well as
     // the public transport. Do not inherit the rest of the ambient environment.
@@ -319,6 +392,27 @@ export function createFoundationChildEnvironment(input: {
     RUDDER_NATIVE_HOST_HOME_DIRECTORY: homedir(),
     RUDDER_NATIVE_HOST_PROCESS_WORKING_DIRECTORY: process.cwd(),
     RUDDER_NATIVE_HOST_HOSTNAME: hostname(),
+    // Existing generic Agent runtimes inherit operator variables. Transport the
+    // raw facts separately; Rust selects/filters child environments. Activate
+    // execution only when the launcher also supplied its installation facts.
+    // Chat's narrower LocalHostContext environment contract is unchanged.
+    ...(input.publicIngress?.identityAuth ? {
+      ...(input.publicIngress.nativeChatHost ? {
+        RUDDER_NATIVE_HOST_BUNDLED_SKILL_ROOTS: JSON.stringify([
+          resolve(dirname(fileURLToPath(import.meta.url)), "../../resources/bundled-skills"),
+          resolve(process.cwd(), "server/resources/bundled-skills"),
+        ]),
+        RUDDER_NATIVE_HOST_RUNTIME_ENVIRONMENT: JSON.stringify(Object.fromEntries(
+          Object.entries(process.env).filter((entry): entry is [string, string] => entry[1] !== undefined),
+        )),
+      } : {}),
+      ...(input.publicIngress.publicApiUrl ? {
+        RUDDER_NATIVE_HOST_API_URL: input.publicIngress.publicApiUrl,
+      } : {}),
+      ...(input.publicIngress.authPublicBaseUrl ? {
+        RUDDER_NATIVE_HOST_AUTH_PUBLIC_BASE_URL: input.publicIngress.authPublicBaseUrl,
+      } : {}),
+    } : {}),
     ...(process.env.RUDDER_HOME !== undefined
       ? { RUDDER_NATIVE_HOST_RUDDER_HOME: process.env.RUDDER_HOME }
       : {}),
@@ -335,6 +429,9 @@ export function createFoundationChildEnvironment(input: {
       : {}),
     ...(input.publicIngress ? {
       RUDDER_NATIVE_PUBLIC_LISTEN: input.publicIngress.listenAddr,
+      ...(input.publicIngress.issueScheduleIntervalMs !== undefined
+        ? { RUDDER_NATIVE_ISSUE_SCHEDULE_INTERVAL_MS: String(input.publicIngress.issueScheduleIntervalMs) }
+        : {}),
       RUDDER_NATIVE_NODE_UPSTREAM: input.publicIngress.nodeUpstream,
       RUDDER_NATIVE_INGRESS_AUTH_KEY: input.publicIngress.authorizationKey,
       ...(input.publicIngress.runtimeReadinessId

@@ -45,8 +45,11 @@ describe.each(["off", "required"] as const)("Automation public reads (%s ingress
     automationId = await addAutomation({ title: "Main automation", projectId, parentIssueId: parentId, assigneeAgentRuntimeOverrides: { nested: [1, true] } });
     foreignAutomation = await addAutomation({ orgId: ids.foreign, assigneeAgentId: foreignAgent, title: "Foreign automation" });
     await fixture.db.insert(automationTriggers).values([1, 2].map((index) => ({ orgId: ids.orgId, automationId, kind: index === 1 ? "schedule" : "webhook", label: `Trigger ${index}`, createdAt: new Date(1700000000000 + index) })));
-    const seeded = await fixture.db.insert(automationRuns).values(Array.from({ length: 4 }, (_, index) => ({ orgId: ids.orgId, automationId, source: "manual", createdAt: sql`${`2032-01-01T00:00:00.000${index + 1}00Z`}::timestamptz`, triggerPayload: { index } }))).returning();
-    // The four timestamps differ only below JS Date precision.
+    // Cross the 200-row cap while keeping all timestamps within one JS millisecond.
+    const seeded = await fixture.db.insert(automationRuns).values(Array.from({ length: 201 }, (_, index) => ({
+      orgId: ids.orgId, automationId, source: "manual", triggerPayload: { index },
+      createdAt: sql`timestamptz '2032-01-01 00:00:00+00' + ${index}::int * interval '1 microsecond'`,
+    }))).returning();
     expectedRuns = seeded.sort((a, b) => Number(b.triggerPayload?.index) - Number(a.triggerPayload?.index)).map(unlinkedRun);
     server = await publicServer(fixture, ingress, (app, bridge) => { construction.native = true; try { app.use("/api", automationRoutes(fixture.db, bridge)); } finally { construction.native = false; } });
   }, 120000);
@@ -57,7 +60,7 @@ describe.each(["off", "required"] as const)("Automation public reads (%s ingress
     for (const [route, expected] of [
       [`orgs/${ids.orgId}/automations`, await automationService(fixture.db).list(ids.orgId)],
       [`automations/${automationId}`, await automationService(fixture.db).getDetail(automationId)],
-      [`automations/${automationId}/runs`, expectedRuns],
+      [`automations/${automationId}/runs`, expectedRuns.slice(0, 50)],
     ] as const) { const response = await get(route); expect(response.status, response.text).toBe(200); expect(response.body).toEqual(wire(expected)); }
     expect(await snapshot(fixture.db, tables)).toEqual(before);
   });
@@ -86,7 +89,7 @@ describe.each(["off", "required"] as const)("Automation public reads (%s ingress
     expect((await get(`automations/${id}/runs`)).body).toEqual(wire([unlinkedRun(run!)]));
   });
   it("preserves Number coercion, clamping, repeated values and fractional SQL failure", async () => {
-    for (const [query, limit] of [["", 50], ["?limit=", 1], ["?limit=-2", 1], ["?limit=0x2", 2], ["?limit=1e1", 10], ["?limit=Infinity", 50], ["?limit=2&limit=3", 50]] as const) {
+    for (const [query, limit] of [["?limit=201", 200], ["?limit=", 1], ["?limit=-2", 1], ["?limit=0x2", 2], ["?limit=1e1", 10], ["?limit=Infinity", 50], ["?limit=2&limit=3", 50]] as const) {
       const response = await get(`automations/${automationId}/runs${query}`); expect(response.status, response.text).toBe(200);
       expect(response.body).toEqual(wire(expectedRuns.slice(0, limit)));
     }

@@ -1,17 +1,20 @@
 import type { DeploymentMode } from "@rudderhq/shared";
 import type { Request } from "express";
-import { spawn, type ChildProcessByStdio } from "node:child_process";
+import { spawn } from "node:child_process";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { homedir } from "node:os";
 import { dirname, resolve } from "node:path";
 import { createInterface } from "node:readline";
-import type { Readable, Writable } from "node:stream";
 import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
+import { logger } from "../middleware/logger.js";
 import { resolveRustAgentInstructionsHost, type RustAgentCreateCommand } from "./agent-create-bridge.js";
 import { requestIssueCheckout } from "./issue-checkout-rust-bridge.js";
+import { subscribeRustLiveEvents } from "./live-events.js";
+import { expireMcpOAuthSessions } from "./mcp-oauth-expiry-bridge.js";
 import { createRustActorEnvelope, type RustFoundationActor } from "./rust-actor-envelope.js";
 import { RustFoundationBridgeError } from "./rust-foundation-bridge-error.js";
+import { childHasExited, relayFoundationWorkerWarnings, stopChild, type RustFoundationChild } from "./rust-foundation-child.js";
 export { buildRustAgentCreateCommand, type RustAgentCreateCommand, type RustAgentCreateInput, type RustAgentCreateInstructionsBundle, type RustAgentCreateIntelligenceDefaults, type RustAgentCreateNodeOwned } from "./agent-create-bridge.js";
 export type { CostReadInput, CostReadOperation } from "./cost-read-bridge.js";
 export { createRustActorEnvelope, type RustFoundationActor } from "./rust-actor-envelope.js";
@@ -44,7 +47,9 @@ import { requestRuntimeBinding, type RuntimeBindingInput } from "./runtime-bindi
 import {
   createFoundationChildEnvironment,
   resolveRustFoundationBinaryPath,
+  verifiedPublicIngressAddress,
   type RustPublicIngressOptions,
+  type RustPublicIngressReceipt,
 } from "./rust-public-ingress-config.js";
 
 export { createFoundationChildEnvironment } from "./rust-public-ingress-config.js";
@@ -79,6 +84,7 @@ export interface RustFoundationBridge extends AutomationWriteBridge {
   runtimeBinding?(actor: RustFoundationActor, orgId: string, input: RuntimeBindingInput): Promise<RustFoundationResponse>;
   nativeChatTranscript?(actor: RustFoundationActor, orgId: string, input: NativeChatTranscriptInput): Promise<RustFoundationResponse>;
   nativeChatMessages?(actor: RustFoundationActor, orgId: string, input: NativeChatMessageReaderInput): Promise<RustFoundationResponse>;
+  expireMcpOAuthSessions?(actor: RustFoundationActor, orgId: string): Promise<void>;
   automationRead?(actor: RustFoundationActor, orgId: string, input: AutomationReadInput): Promise<RustFoundationResponse>;
   settleAutomationChatTerminal?: SettleAutomationChatTerminal;
   activityLinkRead?(actor: RustFoundationActor, orgId: string, input: ActivityLinkReadInput): Promise<RustFoundationResponse>;
@@ -105,7 +111,7 @@ export interface RustFoundationBridge extends AutomationWriteBridge {
   readonly publicIngressBaseUrl?: string | null;
   readonly nativeChatHostEnabled?: boolean;
   waitForPublicIngressReady?(): Promise<void>;
-  start(): Promise<void>;
+  start(reconcileStartupWorkspaceServices?: boolean): Promise<void>;
   calendar?(actor: RustFoundationActor, orgId: string, input: Record<string, unknown>): Promise<RustFoundationResponse>;
   secret?(actor: RustFoundationActor, orgId: string, input: Record<string, unknown>): Promise<RustFoundationResponse>;
   messengerState?(actor: RustFoundationActor, orgId: string, input: MessengerStateInput): Promise<RustFoundationResponse>;
@@ -206,10 +212,10 @@ type StartupReceipt = {
   productWriteAuthority?: unknown;
   privateMutationAuthorities?: unknown;
   readOnlyAuthorities?: unknown;
-  publicIngress?: { boundAddr?: unknown; publicListener?: unknown; localAccountLifecycle?: { authority?: unknown; protocolVersion?: unknown; routes?: unknown } };
+  publicIngress?: RustPublicIngressReceipt;
+  startupWorkspaceServicesReconciled?: unknown;
 };
 
-type RustFoundationChild = ChildProcessByStdio<Writable, Readable, Readable>;
 type BridgeLifecycleState = "idle" | "starting" | "ready" | "closing";
 
 const ACTOR_ENVELOPE_ACTION = "organization.members.directory.read";
@@ -342,51 +348,6 @@ function isLoopbackBoundAddress(value: string) {
   return host === "127.0.0.1" || host === "localhost" || host === "::1";
 }
 
-function childHasExited(child: RustFoundationChild) {
-  return child.exitCode !== null || child.signalCode !== null;
-}
-
-function waitForChildExit(child: RustFoundationChild, timeoutMs?: number) {
-  if (childHasExited(child)) return Promise.resolve(true);
-  return new Promise<boolean>((resolveExit) => {
-    let settled = false;
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    const finish = (exited: boolean) => {
-      if (settled) return;
-      settled = true;
-      if (timer) clearTimeout(timer);
-      child.off("exit", onExit);
-      child.off("error", onError);
-      resolveExit(exited);
-    };
-    const onExit = () => finish(true);
-    const onError = () => finish(true);
-    child.once("exit", onExit);
-    child.once("error", onError);
-    if (childHasExited(child)) {
-      finish(true);
-    } else if (timeoutMs !== undefined) {
-      timer = setTimeout(() => finish(false), timeoutMs);
-    }
-  });
-}
-
-async function stopChild(child: RustFoundationChild, spawnFailed = false) {
-  if (spawnFailed || childHasExited(child)) return;
-  try {
-    child.kill("SIGTERM");
-  } catch {
-    // The process may have exited between the state check and the signal.
-  }
-  if (await waitForChildExit(child, 2_000)) return;
-  try {
-    child.kill("SIGKILL");
-  } catch {
-    // The process may have exited while the graceful-stop timeout elapsed.
-  }
-  await waitForChildExit(child);
-}
-
 export function createRustFoundationBridge(options: RustFoundationBridgeOptions): RustFoundationBridge {
   const mode = configuredMode(
     options.mode ?? process.env.RUDDER_RUST_MEMBER_DIRECTORY_MODE,
@@ -413,12 +374,15 @@ export function createRustFoundationBridge(options: RustFoundationBridgeOptions)
   let privateMutationAuthorities: readonly string[] = [];
   let publicIngressBaseUrl: string | null = null;
   let lifecycleState: BridgeLifecycleState = "idle";
+  let disposeLiveEventTransport: (() => void) | null = null;
   let lifecycleTail: Promise<void> = Promise.resolve();
+  let superviseChild = false;
+  let restartDelay: AbortController | undefined;
   let lastStderr = "";
   const requestTimeoutMs = options.requestTimeoutMs ?? DEFAULT_REQUEST_TIMEOUT_MS;
   const workspaceBackupListTimeoutMs = options.workspaceBackupListTimeoutMs ?? DEFAULT_WORKSPACE_BACKUP_LIST_TIMEOUT_MS;
 
-  const start = async (): Promise<void> => {
+  const start = async (reconcileStartupWorkspaceServices: boolean): Promise<void> => {
     lifecycleState = "starting";
     let spawned: RustFoundationChild | null = null;
     let spawnFailed = false;
@@ -441,6 +405,7 @@ export function createRustFoundationBridge(options: RustFoundationBridgeOptions)
           databaseUrl: options.databaseUrl,
           actorEnvelopeKey,
           publicIngress: options.publicIngress,
+          reconcileStartupWorkspaceServices,
           secretsMasterKey: process.env.RUDDER_SECRETS_MASTER_KEY,
           secretsMasterKeyFile: process.env.RUDDER_SECRETS_MASTER_KEY_FILE?.trim()
             ? resolve(process.env.RUDDER_SECRETS_MASTER_KEY_FILE.trim())
@@ -454,6 +419,7 @@ export function createRustFoundationBridge(options: RustFoundationBridgeOptions)
       spawned.once("error", () => {
         spawnFailed = true;
       });
+      relayFoundationWorkerWarnings(spawned);
       spawned.stderr.on("data", (chunk: Buffer) => {
         lastStderr = `${lastStderr}${chunk.toString("utf8")}`.slice(-2_000);
       });
@@ -462,6 +428,7 @@ export function createRustFoundationBridge(options: RustFoundationBridgeOptions)
           child = null;
           baseUrl = null;
           publicIngressBaseUrl = null;
+          if (lifecycleState === "ready") scheduleRecovery();
           if (lifecycleState !== "closing") lifecycleState = "idle";
         }
       });
@@ -520,38 +487,25 @@ export function createRustFoundationBridge(options: RustFoundationBridgeOptions)
       if (!Array.isArray(receipt.readOnlyAuthorities) || !receipt.readOnlyAuthorities.includes("browser_liveness")) {
         throw new RustFoundationBridgeError("startup_failed", "Rust Browser liveness authority was not confirmed");
       }
+      if (!receipt.privateMutationAuthorities.includes("mcp_oauth_session_expiry")) {
+        throw new RustFoundationBridgeError("startup_failed", "Rust managed MCP OAuth session cleanup was not confirmed");
+      }
       if (!options.publicIngress) assertAutomationWriteAuthorities(receipt.privateMutationAuthorities);
       privateMutationAuthorities = receipt.privateMutationAuthorities;
-      baseUrl = `http://${boundAddr}`;
-      if (options.publicIngress) {
-        const publicAddr = receipt.publicIngress?.boundAddr;
-        const expected = options.publicIngress.listenAddr;
-        const expectedPort = expected.slice(expected.lastIndexOf(":") + 1);
-        const expectedHost = expected.slice(0, expected.lastIndexOf(":") + 1);
-        if (typeof publicAddr !== "string"
-          || receipt.publicIngress?.publicListener !== true
-          || !publicAddr.startsWith(expectedHost)
-          || (expectedPort !== "0" && publicAddr !== expected)
-          || !/^\d+$/.test(publicAddr.slice(publicAddr.lastIndexOf(":") + 1))
-          || Number(publicAddr.slice(publicAddr.lastIndexOf(":") + 1)) < 1
-          || Number(publicAddr.slice(publicAddr.lastIndexOf(":") + 1)) > 65535
-          || publicAddr === boundAddr) {
-          throw new RustFoundationBridgeError("startup_failed", "Rust public ingress binding did not match the requested listener");
+      if (reconcileStartupWorkspaceServices) {
+        const reconciled = receipt.startupWorkspaceServicesReconciled;
+        if (reconciled !== null && (typeof reconciled !== "number" || !Number.isSafeInteger(reconciled) || reconciled < 0)) {
+          throw new RustFoundationBridgeError("startup_failed", "Rust startup workspace service recovery was not confirmed");
         }
-        if (options.publicIngress.localAccountLifecycle) {
-          const lifecycle = receipt.publicIngress?.localAccountLifecycle;
-          const routes = lifecycle?.routes;
-          const requiredRoutes = ["/api/auth/local-exchange", "/api/auth/local-offline", "/api/auth/local-claim", "/api/auth/local-signout-all"];
-          if (lifecycle?.authority !== "rust" || lifecycle.protocolVersion !== 1
-            || !Array.isArray(routes)
-            || !requiredRoutes.every((route) => routes.includes(route))) {
-            throw new RustFoundationBridgeError("startup_failed", "Rust local-account lifecycle authority was not confirmed");
-          }
+        if (reconciled === null) {
+          logger.error("startup reconciliation of persisted runtime services failed");
+        } else if (reconciled > 0) {
+          logger.warn({ reconciled }, "reconciled persisted runtime services from a previous server process");
         }
-        publicIngressBaseUrl = `http://${publicAddr}`;
-      } else if (receipt.publicIngress !== undefined) {
-        throw new RustFoundationBridgeError("startup_failed", "Unexpected Rust public ingress listener");
       }
+      baseUrl = `http://${boundAddr}`;
+      const publicAddr = verifiedPublicIngressAddress(options.publicIngress, receipt.publicIngress, boundAddr);
+      publicIngressBaseUrl = publicAddr ? `http://${publicAddr}` : null;
       const deadline = Date.now() + DEFAULT_READY_TIMEOUT_MS;
       while (Date.now() < deadline) {
         try {
@@ -560,6 +514,10 @@ export function createRustFoundationBridge(options: RustFoundationBridgeOptions)
           });
           if (response.status === 200) {
             lifecycleState = "ready";
+            if (options.publicIngress?.identityAuth) {
+              disposeLiveEventTransport ??= subscribeRustLiveEvents(() => lifecycleState === "ready" ? baseUrl : null, actorEnvelopeKey, requestTimeoutMs,
+                (err, eventType) => logger.warn({ err, eventType }, "native live-event transport failed"));
+            }
             return;
           }
         } catch {
@@ -589,9 +547,24 @@ export function createRustFoundationBridge(options: RustFoundationBridgeOptions)
     return run;
   };
 
-  const ensureStarted = (): Promise<void> => enqueueLifecycle(async () => {
+  const scheduleRecovery = () => {
+    if (!superviseChild || restartDelay) return;
+    restartDelay = new AbortController();
+    void delay(1_000, undefined, { signal: restartDelay.signal, ref: false }).then(() => {
+      restartDelay = undefined;
+      return enqueueLifecycle(async () => {
+        if (superviseChild && lifecycleState === "idle") await start(false);
+      });
+    }, () => undefined).catch((error: RustFoundationBridgeError) => {
+      logger.warn({ code: error.code }, "Rust foundation recovery failed");
+      scheduleRecovery();
+    });
+  };
+
+  const ensureStarted = (reconcileStartupWorkspaceServices = false): Promise<void> => enqueueLifecycle(async () => {
     if (lifecycleState === "ready" && child && baseUrl && !childHasExited(child)) return;
-    await start();
+    await start(reconcileStartupWorkspaceServices);
+    if (reconcileStartupWorkspaceServices) superviseChild = true;
   });
 
   async function requestAgentCore(
@@ -623,7 +596,12 @@ export function createRustFoundationBridge(options: RustFoundationBridgeOptions)
   }
 
   const close = (): Promise<void> => enqueueLifecycle(async () => {
+    superviseChild = false;
+    restartDelay?.abort();
+    restartDelay = undefined;
     lifecycleState = "closing";
+    disposeLiveEventTransport?.();
+    disposeLiveEventTransport = null;
     const current = child;
     baseUrl = null;
     publicIngressBaseUrl = null;
@@ -694,7 +672,7 @@ export function createRustFoundationBridge(options: RustFoundationBridgeOptions)
     projectGoalSetMode,
     requiresStartup,
     publicIngressEnabled: Boolean(options.publicIngress),
-    nativeChatHostEnabled: Boolean(options.publicIngress?.nativeChatHost),
+    nativeChatHostEnabled: Boolean(options.publicIngress?.identityAuth && options.publicIngress.nativeChatHost),
     get publicIngressBaseUrl() { return publicIngressBaseUrl; },
     async waitForPublicIngressReady() {
       if (!options.publicIngress || !publicIngressBaseUrl || !child || childHasExited(child)) {
@@ -717,6 +695,11 @@ export function createRustFoundationBridge(options: RustFoundationBridgeOptions)
       throw new RustFoundationBridgeError("not_ready", "Rust public ingress did not become ready");
     },
     start: ensureStarted,
+    async expireMcpOAuthSessions(actor, orgId) {
+      await ensureStarted();
+      if (!baseUrl) throw new RustFoundationBridgeError("request_failed", "Rust foundation bridge is not running");
+      return expireMcpOAuthSessions(baseUrl, actorEnvelopeKey, requestTimeoutMs, actor, orgId);
+    },
     async browserLiveness(actor, deploymentMode) {
       await ensureStarted();
       if (!baseUrl) throw new RustFoundationBridgeError("request_failed", "Rust foundation bridge is not running");

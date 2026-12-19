@@ -24,14 +24,12 @@ const MAX_EVENT_TEXT_CHARS = 2_000;
 const ACTIVE_CHAT_RUN_UNIQUE_INDEX = "heartbeat_runs_active_chat_conversation_uq";
 const ownedChatRuns = new Map<string, {
   ownerToken: string;
+  controller: AbortController;
   renewalTimer: ReturnType<typeof setInterval> | null;
 }>();
 
-function stopRenewingChatRun(runId: string, ownerToken: string) {
-  const owned = ownedChatRuns.get(runId);
-  if (!owned || owned.ownerToken !== ownerToken || !owned.renewalTimer) return;
-  clearInterval(owned.renewalTimer);
-  owned.renewalTimer = null;
+export function interruptOwnedChatRun(runId: string) {
+  ownedChatRuns.get(runId)?.controller.abort();
 }
 
 function stopOwningChatRun(runId: string, ownerToken?: string | null) {
@@ -102,9 +100,12 @@ export function chatAgentRunService(db: Db) {
   ) {
     const owned = ownedChatRuns.get(run.id);
     if (owned) {
-      honorPersistedBudgetStop(
-        await renewHeartbeatRunExecutionLease(db, run.id, owned.ownerToken),
-      );
+      const renewed = await renewHeartbeatRunExecutionLease(db, run.id, owned.ownerToken);
+      if (!renewed && (await readRun(run.id))?.status === "cancelled") {
+        owned.controller.abort();
+        return;
+      }
+      honorPersistedBudgetStop(renewed);
     }
     const message = boundedText(event.message, 500);
     const inserted = await appendHeartbeatRunEvent(db, {
@@ -274,16 +275,7 @@ export function chatAgentRunService(db: Db) {
     const run = admitted.run;
     if (!run) throw new Error("Failed to create chat agent run");
 
-    const renewalTimer = setInterval(() => {
-      void renewHeartbeatRunExecutionLease(db, run.id, executionOwnerToken).then((renewed) => {
-        // Keep the original token until finalization so a late completion stays
-        // fenced after recovery has claimed the run with a replacement owner.
-        if (!renewed) stopRenewingChatRun(run.id, executionOwnerToken);
-        else honorPersistedBudgetStop(renewed);
-      }).catch(() => undefined);
-    }, RUN_EXECUTION_LEASE_RENEW_INTERVAL_MS);
-    renewalTimer.unref?.();
-    ownedChatRuns.set(run.id, { ownerToken: executionOwnerToken, renewalTimer });
+    ownRun(run.id, executionOwnerToken);
 
     publishLiveEvent({
       orgId: run.orgId,
@@ -326,7 +318,29 @@ export function chatAgentRunService(db: Db) {
       .then((rows) => rows[0] ?? null);
     if (!run) return null;
 
+    ownRun(runId, ownerToken);
+    return {
+      ...serializeRun(run),
+      // Kept internal to the server-owned recovery path; public run serializers
+      // intentionally do not expose session parameters.
+      sessionParamsBeforeJson: run.sessionParamsBeforeJson ?? null,
+    };
+  }
+
+  function stopRenewingChatRun(runId: string, ownerToken: string) {
+    const owned = ownedChatRuns.get(runId);
+    if (!owned || owned.ownerToken !== ownerToken || !owned.renewalTimer) return;
+    clearInterval(owned.renewalTimer);
+    owned.renewalTimer = null;
+    // Losing a lease can also mean recovery or network suspension. Only cancellation stops output.
+    void readRun(runId).then((row) => {
+      if (row?.status === "cancelled") owned.controller.abort();
+    }).catch(() => undefined);
+  }
+
+  function ownRun(runId: string, ownerToken: string) {
     stopOwningChatRun(runId);
+    const controller = new AbortController();
     const renewalTimer = setInterval(() => {
       void renewHeartbeatRunExecutionLease(db, runId, ownerToken).then((renewed) => {
         if (!renewed) stopRenewingChatRun(runId, ownerToken);
@@ -334,12 +348,29 @@ export function chatAgentRunService(db: Db) {
       }).catch(() => undefined);
     }, RUN_EXECUTION_LEASE_RENEW_INTERVAL_MS);
     renewalTimer.unref?.();
-    ownedChatRuns.set(runId, { ownerToken, renewalTimer });
+    ownedChatRuns.set(runId, { ownerToken, controller, renewalTimer });
+  }
+
+  // Bind once. A recovered execution may replace this entry while the provider is running.
+  function bindExecution(runId: string, callerSignal?: AbortSignal) {
+    const owned = ownedChatRuns.get(runId);
+    if (!owned) throw new Error("Chat run is no longer owned");
+    const { ownerToken, controller } = owned;
+    const signal = callerSignal ? AbortSignal.any([callerSignal, controller.signal]) : controller.signal;
     return {
-      ...serializeRun(run),
-      // Kept internal to the server-owned recovery path; public run serializers
-      // intentionally do not expose session parameters.
-      sessionParamsBeforeJson: run.sessionParamsBeforeJson ?? null,
+      signal,
+      ownerToken,
+      async beforeAttempt() {
+        signal.throwIfAborted();
+        const run = await readRun(runId);
+        if (run?.status === "cancelled" || run?.errorCode === "cancel_requested") controller.abort();
+        signal.throwIfAborted();
+        if (run?.status !== "running" || run.executionAuthority !== "legacy_ts"
+          || run.executionOwnerToken !== ownerToken || ownedChatRuns.get(runId) !== owned
+          || !run.executionLeaseExpiresAt || run.executionLeaseExpiresAt.getTime() <= Date.now()) {
+          throw new Error("Chat run execution lease is no longer active");
+        }
+      },
     };
   }
 
@@ -390,6 +421,7 @@ export function chatAgentRunService(db: Db) {
   async function markWaitingForNetwork(
     run: Pick<typeof heartbeatRuns.$inferSelect, "id" | "orgId" | "agentId">,
     suspension: AgentRuntimeNetworkSuspension,
+    ownerToken: string,
   ) {
     const now = new Date();
     const current = await db
@@ -401,7 +433,7 @@ export function chatAgentRunService(db: Db) {
     const attempt = (current?.networkWaitAttemptCount ?? 0) + 1;
     const backoff = networkWaitBackoffMs(attempt);
     const nextRetryAt = new Date(now.getTime() + backoff);
-    await db
+    const [waiting] = await db
       .update(heartbeatRuns)
       .set({
         runningSubstate: "waiting_for_network",
@@ -419,7 +451,14 @@ export function chatAgentRunService(db: Db) {
         executionLeaseExpiresAt: null,
         updatedAt: now,
       })
-      .where(and(eq(heartbeatRuns.id, run.id), eq(heartbeatRuns.status, "running")));
+      .where(and(
+        eq(heartbeatRuns.id, run.id),
+        eq(heartbeatRuns.status, "running"),
+        eq(heartbeatRuns.executionOwnerToken, ownerToken),
+      ))
+      .returning({ id: heartbeatRuns.id });
+    if (!waiting) return false;
+    stopOwningChatRun(run.id, ownerToken);
     await appendEvent(run, {
       eventType: "network.waiting",
       stream: "system",
@@ -438,14 +477,19 @@ export function chatAgentRunService(db: Db) {
         nextRetryAt: nextRetryAt.toISOString(),
       },
     });
+    return true;
   }
 
-  async function linkAssistantMessage(runId: string, conversationId: string, messageId: string) {
-    const run = await db
+  function readRun(runId: string) {
+    return db
       .select()
       .from(heartbeatRuns)
       .where(eq(heartbeatRuns.id, runId))
       .then((rows) => rows[0] ?? null);
+  }
+
+  async function linkAssistantMessage(runId: string, conversationId: string, messageId: string) {
+    const run = await readRun(runId);
     if (!run) return null;
 
     const [message] = await db
@@ -484,6 +528,7 @@ export function chatAgentRunService(db: Db) {
     runId: string,
     input: {
       status: "succeeded" | "failed" | "cancelled" | "timed_out";
+      expectedOwnerToken?: string;
       error?: string | null;
       errorCode?: string | null;
       resultJson?: Record<string, unknown> | null;
@@ -495,7 +540,7 @@ export function chatAgentRunService(db: Db) {
       resultSummaryJson: summarizeHeartbeatRunResultJson(input.resultJson),
       usageJson: input.usageJson ?? null,
     };
-    const owned = ownedChatRuns.get(runId);
+    const ownerToken = input.expectedOwnerToken ?? ownedChatRuns.get(runId)?.ownerToken;
     const updated = await transitionHeartbeatRunToTerminal(db, {
       runId,
       status: input.status,
@@ -508,16 +553,17 @@ export function chatAgentRunService(db: Db) {
       expectedStatuses: ["queued", "running"],
       terminalEffectsPending: false,
       processExitedAt: new Date(),
-      expectedExecutionOwnerToken: owned?.ownerToken,
+      expectedExecutionOwnerToken: ownerToken,
     });
-    stopOwningChatRun(runId, owned?.ownerToken);
+    if (ownerToken) stopOwningChatRun(runId, ownerToken);
     if (!updated) {
-      await reconcileHeartbeatRunEvidence(db, runId, evidence);
-      return db
-        .select()
-        .from(heartbeatRuns)
-        .where(eq(heartbeatRuns.id, runId))
-        .then((rows) => rows[0] ? serializeRun(rows[0]) : null);
+      const winner = await readRun(runId);
+      if (winner?.status === "failed" && winner.errorCode === "process_lost") {
+        const late = await reconcileHeartbeatRunEvidence(db, runId, evidence);
+        return serializeRun(late ?? winner);
+      }
+      // Never fill a cancelled run with the losing response or publish another owner's success.
+      return winner?.status === "cancelled" ? serializeRun(winner) : null;
     }
 
     publishLiveEvent({
@@ -598,6 +644,7 @@ export function chatAgentRunService(db: Db) {
     appendTranscriptEntry,
     createRun,
     adoptRecoveredRun,
+    bindExecution,
     releaseOwnedRun,
     finalizeRun,
     finalizeStaleRuns,

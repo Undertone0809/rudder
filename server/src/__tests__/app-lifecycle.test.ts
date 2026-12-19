@@ -103,7 +103,7 @@ describe("createRudderApp lifecycle", () => {
     };
     const supervisor = new RuntimeSupervisor();
 
-    ownRudderAppAndOutbox(supervisor, {} as never, appHandle);
+    ownRudderAppAndOutbox(supervisor, {} as never, appHandle, false);
 
     expect(mocks.startOrganizationMutationOutboxPublisher).toHaveBeenCalledTimes(1);
     expect(events).toEqual(["outbox-start"]);
@@ -112,6 +112,17 @@ describe("createRudderApp lifecycle", () => {
     expect(outboxClose).toHaveBeenCalledTimes(1);
     expect(appHandle.close).toHaveBeenCalledTimes(1);
     expect(events).toEqual(["outbox-start", "outbox-close", "app-close"]);
+  });
+
+  it("leaves the outbox to Rust when Rust owns live events", async () => {
+    const appHandle = { app: {} as never, close: vi.fn(async () => undefined) };
+    const supervisor = new RuntimeSupervisor();
+
+    ownRudderAppAndOutbox(supervisor, {} as never, appHandle, true);
+    await supervisor.dispose();
+
+    expect(mocks.startOrganizationMutationOutboxPublisher).not.toHaveBeenCalled();
+    expect(appHandle.close).toHaveBeenCalledTimes(1);
   });
 
   it("closes the app if outbox startup fails", async () => {
@@ -125,7 +136,7 @@ describe("createRudderApp lifecycle", () => {
       throw startupError;
     });
 
-    expect(() => ownRudderAppAndOutbox(supervisor, {} as never, appHandle)).toThrow(startupError);
+    expect(() => ownRudderAppAndOutbox(supervisor, {} as never, appHandle, false)).toThrow(startupError);
     await supervisor.dispose();
 
     expect(appHandle.close).toHaveBeenCalledTimes(1);

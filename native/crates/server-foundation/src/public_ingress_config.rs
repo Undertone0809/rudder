@@ -19,6 +19,7 @@ pub struct PublicIngressConfig {
     pub(crate) node_upstream: String,
     pub(crate) authorization_key: String,
     pub(crate) runtime_readiness_id: Option<uuid::Uuid>,
+    pub(crate) issue_schedule_interval_ms: Option<u32>,
     pub(crate) forwarding_policy: crate::public_ingress_forwarding::ForwardingPolicy,
     pub(crate) session_auth: Option<NativeSessionAuthConfig>,
     pub(crate) browser_auth: Option<crate::browser_auth::BrowserAuthConfig>,
@@ -29,6 +30,8 @@ pub struct PublicIngressConfig {
     pub(crate) websocket_cookie_fallback: NativeWebSocketCookieFallback,
     pub(crate) private_host_gate: Option<crate::private_host_gate::NativePrivateHostGate>,
     pub(crate) issue_asset_storage: Option<Arc<NativeIssueAssetStorage>>,
+    pub(crate) managed_mcp_host: Option<Arc<crate::managed_mcp_runtime::Host>>,
+    pub(crate) agent_run_host: Option<Arc<crate::agent_run_context::AgentRunContextHost>>,
 }
 
 /// Trusted installation context required by the explicitly enabled public
@@ -459,6 +462,17 @@ impl PublicIngressConfig {
                             })
                         })
                         .transpose()?;
+                const INTERVAL: &str = "RUDDER_NATIVE_ISSUE_SCHEDULE_INTERVAL_MS";
+                if let Some(value) = crate::optional_env(INTERVAL)? {
+                    let ms = value
+                        .parse::<u32>()
+                        .ok()
+                        .filter(|ms| (10_000..=2_147_483_647).contains(ms))
+                        .ok_or_else(|| {
+                            crate::ConfigError::invalid(INTERVAL, "invalid Issue schedule interval")
+                        })?;
+                    config.issue_schedule_interval_ms = Some(ms);
+                }
                 config.forwarding_policy = policy;
                 config.session_auth = session_auth;
                 config.local_account_auth = local_account_auth;
@@ -513,6 +527,7 @@ impl PublicIngressConfig {
             node_upstream: format!("http://{socket}"),
             authorization_key: authorization_key.to_owned(),
             runtime_readiness_id: None,
+            issue_schedule_interval_ms: None,
             forwarding_policy: Default::default(),
             session_auth: None,
             browser_auth: None,
@@ -523,6 +538,8 @@ impl PublicIngressConfig {
             websocket_cookie_fallback: NativeWebSocketCookieFallback::SessionCookie,
             private_host_gate: None,
             issue_asset_storage: None,
+            managed_mcp_host: None,
+            agent_run_host: None,
         })
     }
 

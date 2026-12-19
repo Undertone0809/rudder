@@ -16,6 +16,8 @@ export function accountSessionRequired(
       || req.path.startsWith("/api/auth/")
       || req.path === "/api/auth/local-exchange"
       || req.path === "/api/auth/local-offline"
+      // Public deliveries authenticate with the trigger secret, including Chat forwarded by Rust.
+      || (req.method === "POST" && /^\/api\/automation-triggers\/public\/[^/]+\/fire\/?$/i.test(req.path))
       || req.path === "/api/health"
       || req.path.startsWith("/api/health/")
     ) {

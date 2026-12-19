@@ -24,6 +24,15 @@ describe("required Rudder Account session gate", () => {
     expect((await request(anonymous).post("/api/auth/sign-up/email")).status).toBe(200);
   });
 
+  it("lets only public POST deliveries reach the trigger credential check", async () => {
+    const anonymous = app({ type: "none", source: "none" });
+    const fire = "/api/automation-triggers/public/synthetic/fire";
+    expect((await request(anonymous).post(fire)).status).toBe(200);
+    expect((await request(anonymous).get(fire)).status).toBe(401);
+    expect((await request(anonymous).post(fire + "/extra")).status).toBe(401);
+    expect((await request(anonymous).post("/api/automation-triggers/synthetic/rotate-secret")).status).toBe(401);
+  });
+
   it("preserves board sessions and agent bearer actors", async () => {
     expect((await request(app({
       type: "board",

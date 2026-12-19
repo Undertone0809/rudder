@@ -127,3 +127,21 @@ pub(super) async fn write(
         query.fetch_one(&mut **tx).await?
     })
 }
+
+pub(super) async fn project_run(tx: &mut Tx<'_>, org: &str, run: &str) -> Result<Value> {
+    let raw = sqlx::query_scalar::<_,Value>(
+        "SELECT to_jsonb(r)||jsonb_build_object(
+        'triggered_at',to_char(r.triggered_at AT TIME ZONE 'UTC','YYYY-MM-DD\"T\"HH24:MI:SS.MS\"Z\"'),
+        'completed_at',to_char(r.completed_at AT TIME ZONE 'UTC','YYYY-MM-DD\"T\"HH24:MI:SS.MS\"Z\"'),
+        'created_at',to_char(r.created_at AT TIME ZONE 'UTC','YYYY-MM-DD\"T\"HH24:MI:SS.MS\"Z\"'),
+        'updated_at',to_char(r.updated_at AT TIME ZONE 'UTC','YYYY-MM-DD\"T\"HH24:MI:SS.MS\"Z\"'))
+        FROM automation_runs r WHERE org_id=$1::uuid AND id=$2::uuid")
+        .bind(org).bind(run).fetch_one(&mut **tx).await?;
+    Ok(Value::Object(
+        raw.as_object()
+            .unwrap()
+            .iter()
+            .map(|(key, value)| (camel(key), value.clone()))
+            .collect(),
+    ))
+}
