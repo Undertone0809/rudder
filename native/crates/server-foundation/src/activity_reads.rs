@@ -1,6 +1,9 @@
 //! Signed Activity reads use the existing actor envelope, independently of
 //! mutation pilots. Successful responses are public JSON, never receipts.
-use crate::{ActorEnvelopeVerificationError, AppState, DatabaseState};
+use crate::{
+    AppState,
+    signed_read::{SignedRead, json_body},
+};
 use actix_web::{HttpRequest, HttpResponse, http::StatusCode, web};
 use rudder_d1_persistence::{
     StoreError,
@@ -9,15 +12,12 @@ use rudder_d1_persistence::{
 
 pub const ACTIVITY_READ_ACTION: &str = "activity.read";
 
-fn error(status: StatusCode, code: &str) -> HttpResponse {
-    let message = match status {
-        StatusCode::UNAUTHORIZED => "Unauthorized",
-        StatusCode::UNPROCESSABLE_ENTITY => "Invalid Activity read request",
-        StatusCode::SERVICE_UNAVAILABLE => "Rust Activity reads are unavailable",
-        _ => "Internal server error",
-    };
-    HttpResponse::build(status).json(serde_json::json!({"error":message,"code":code}))
-}
+const READ: SignedRead<ActivityReadInput> = SignedRead {
+    action: ACTIVITY_READ_ACTION,
+    label: "Activity",
+    invalid_code: "activity_read_invalid",
+    validate: ActivityReadInput::validate,
+};
 
 pub(super) async fn activity_reads(
     state: web::Data<AppState>,
@@ -37,33 +37,14 @@ impl AppState {
         org_id: &str,
         body: &[u8],
     ) -> HttpResponse {
-        match self.verify_actor_envelope(request, org_id, ACTIVITY_READ_ACTION, None, body) {
-            Ok(_) => (),
-            Err(ActorEnvelopeVerificationError::Unconfigured) => {
-                return error(
-                    StatusCode::SERVICE_UNAVAILABLE,
-                    "actor_envelope_unconfigured",
-                );
-            }
-            Err(ActorEnvelopeVerificationError::Invalid) => {
-                return error(StatusCode::UNAUTHORIZED, "actor_envelope_invalid");
-            }
-        }
-        let input = match serde_json::from_slice::<ActivityReadInput>(body) {
-            Ok(input) if input.validate().is_ok() => input,
-            _ => return error(StatusCode::UNPROCESSABLE_ENTITY, "activity_read_invalid"),
-        };
-        let DatabaseState::Configured(pool) = &self.database else {
-            return error(StatusCode::SERVICE_UNAVAILABLE, "database_disabled");
+        let (pool, _, input) = match READ.prepare(self, request, org_id, body) {
+            Ok(value) => value,
+            Err(response) => return response,
         };
         match read_activity(pool, org_id, &input).await {
-            Ok(response) => HttpResponse::Ok()
-                .content_type("application/json")
-                .body(response),
-            Err(StoreError::InvalidInput) => {
-                error(StatusCode::UNPROCESSABLE_ENTITY, "activity_read_invalid")
-            }
-            Err(_) => error(StatusCode::INTERNAL_SERVER_ERROR, "activity_read_failed"),
+            Ok(response) => json_body(response),
+            Err(StoreError::InvalidInput) => READ.invalid(),
+            Err(_) => READ.error(StatusCode::INTERNAL_SERVER_ERROR, "activity_read_failed"),
         }
     }
 }

@@ -21,10 +21,13 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import request from "supertest";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import parity from "../../../native/fixtures/workspace-backup-read-parity.json";
 import { actorMiddleware } from "../middleware/auth.js";
 import { errorHandler } from "../middleware/error-handler.js";
 import { organizationRoutes } from "../routes/orgs.js";
 import { createRustFoundationBridge, type RustFoundationBridge } from "../services/rust-foundation-bridge.js";
+
+import { createWorkspaceBackupV2File } from "../services/workspace-backup-v2.js";
 
 type EmbeddedPostgresInstance = {
   initialise(): Promise<void>;
@@ -68,9 +71,6 @@ async function closeServer(server: Server | undefined) {
   });
 }
 
-import { createWorkspaceBackupV2File } from "../services/workspace-backup-v2.js";
-import { workspaceBackupService } from "../services/workspace-backups.js";
-
 describe("backup artifact reads through authenticated public HTTP, Rust and PostgreSQL", () => {
   let db: ReturnType<typeof createDb> | undefined;
   let database: EmbeddedPostgresInstance | undefined;
@@ -92,6 +92,32 @@ describe("backup artifact reads through authenticated public HTTP, Rust and Post
     ["notes/large.txt", Buffer.from("x".repeat(210_000))], ["binary.bin", Buffer.from([0, 1, 255, 10])],
   ]);
 
+  // The v1 ZIP fixes its UTF-8 flags, entry order, CRCs, attributes and offsets.
+  // Check both sets of local DOS timestamps before hashing the timezone-independent bytes.
+  function legacyDigest(bytes: Buffer) {
+    const copy = Buffer.from(bytes);
+    const modified = new Date(parity.download.legacyMtimeMs);
+    const time = (modified.getHours() << 11) | (modified.getMinutes() << 5);
+    const date = ((modified.getFullYear() - 1980) << 9) | ((modified.getMonth() + 1) << 5) | modified.getDate();
+    const end = copy.length - 22;
+    expect(copy.readUInt32LE(end)).toBe(0x06054b50);
+    expect(copy.readUInt16LE(end + 10)).toBe(6);
+    let central = copy.readUInt32LE(end + 16);
+    for (let i = 0; i < 6; i++) {
+      expect(copy.readUInt32LE(central)).toBe(0x02014b50);
+      const local = copy.readUInt32LE(central + 42);
+      expect(copy.readUInt32LE(local)).toBe(0x04034b50);
+      for (const offset of [local + 10, central + 12]) {
+        expect(copy.readUInt16LE(offset)).toBe(time);
+        expect(copy.readUInt16LE(offset + 2)).toBe(date);
+        copy.fill(0, offset, offset + 4);
+      }
+      central += 46 + copy.readUInt16LE(central + 28);
+    }
+    expect(central).toBe(end);
+    return sha(copy);
+  }
+
   async function startPublicApp(selectedBridge?: RustFoundationBridge) {
     const app = express();
     app.get("/test-node-health", (_req, res) => res.json({ ok: true }));
@@ -107,6 +133,32 @@ describe("backup artifact reads through authenticated public HTTP, Rust and Post
     return request(server!).get(`/api/orgs/${selectedOrg}/workspace/backups/${backupId}/${operation}`)
       .query({ path: inputPath }).set("authorization", `Bearer ${token}`);
   }
+  async function expectDirectory(id: string, names: readonly string[], path = "", directoryPath = path) {
+    const response = await read(id, "files", path);
+    expect(response.status).toBe(200);
+    expect(response.body).toEqual({
+      source: "org_root", rootPath: `backup:${id}`, repoUrl: null, directoryPath, rootExists: true,
+      entries: names.map(name => ({
+        name, path: directoryPath ? `${directoryPath}/${name}` : name, isDirectory: name === "notes",
+      })),
+      message: names.length ? null : "This backup folder is empty.",
+    });
+  }
+
+  async function expectPreview(id: string, filePath: string, bytes: Buffer) {
+    const response = await read(id, "file", filePath);
+    const binary = filePath === "binary.bin";
+    const preview = binary ? parity.preview.binary
+      : bytes.length > parity.limits.maxPreviewBytes ? parity.preview.truncatedText : parity.preview.text;
+    expect(response.status).toBe(200);
+    expect(response.body).toEqual({
+      source: "org_root", rootPath: `backup:${id}`, repoUrl: null, filePath, rootExists: true,
+      libraryEntryId: null, mentionHref: null, markdownLink: null, contentPath: null,
+      content: binary ? null : bytes.subarray(0, parity.limits.maxPreviewBytes).toString("utf8"),
+      ...preview,
+    });
+  }
+
   async function snapshot() {
     return db!.execute(sql`SELECT
       (SELECT md5(string_agg(to_jsonb(b)::text, '' ORDER BY id)) FROM workspace_backups b) AS backups,
@@ -115,8 +167,7 @@ describe("backup artifact reads through authenticated public HTTP, Rust and Post
   }
 
   beforeAll(async () => {
-    // The differential oracle must exercise legacy Node parsing; the public
-    // read routes remain unconditionally native even with pilot modes off.
+    // Public reads must still use Rust when the optional native writer is disabled.
     vi.stubEnv("RUDDER_NATIVE_MODE", "node");
     vi.stubEnv("RUDDER_WORKSPACE_BACKUP_V2_NATIVE", "false");
     const root = fileURLToPath(new URL("../../../", import.meta.url));
@@ -152,7 +203,7 @@ describe("backup artifact reads through authenticated public HTTP, Rust and Post
     await db.insert(boardApiKeys).values({ userId, name: "Synthetic backup test", keyHash: sha(Buffer.from(token)) });
     const source = path.join(artifacts, "Library");
     fs.mkdirSync(path.join(source, "notes"), { recursive: true });
-    const createdAt = new Date("2025-01-02T03:04:06.000Z");
+    const createdAt = new Date(parity.download.legacyMtimeMs);
     const entries = [{ path: "notes", kind: "directory", mtimeMs: createdAt.getTime() },
       ...[...contents].map(([name, content]) => {
         fs.writeFileSync(path.join(source, name), content);
@@ -202,47 +253,58 @@ describe("backup artifact reads through authenticated public HTTP, Rust and Post
 
   it.each(["v1", "v2"] as const)("preserves list, Unicode, binary and truncated preview contracts for %s without mutations", async (version) => {
     const before = await snapshot();
-    const node = workspaceBackupService(db!);
     const id = ids[version];
-    for (const directory of ["", "notes", " /notes/ ", "missing"]) {
-      const actual = await read(id, "files", directory);
-      expect(actual.status).toBe(200);
-      expect(actual.body).toEqual(await node.listFiles(orgId, id, directory));
+    for (const [directory, normalized, names] of [
+      ["", "", ["notes", "A.txt", "binary.bin"]],
+      ["notes", "notes", ["large.txt", "中文.md"]],
+      [" /notes/ ", "notes", ["large.txt", "中文.md"]],
+      ["missing", "missing", []],
+    ] as const) {
+      await expectDirectory(id, names, directory, normalized);
     }
-    for (const filename of contents.keys()) {
-      const actual = await read(id, "file", filename);
-      expect(actual.status).toBe(200);
-      expect(actual.body).toEqual(await node.readFile(orgId, id, filename));
+    for (const [filename, bytes] of contents) {
+      await expectPreview(id, filename, bytes);
     }
     expect(await snapshot()).toEqual(before);
   });
 
   it.each(["v1", "v2"] as const)("streams the byte-identical %s archive and preserves content headers", async (version) => {
-    const expected = await workspaceBackupService(db!).getDownload(orgId, ids[version]);
-    const chunks: Buffer[] = [];
-    if (expected.contentStream) { for await (const chunk of expected.contentStream) chunks.push(Buffer.from(chunk)); }
-    const bytes = expected.content ?? Buffer.concat(chunks);
     const actual = await read(ids[version], "download").buffer(true).parse((response, callback) => {
       const buffers: Buffer[] = []; response.on("data", chunk => buffers.push(Buffer.from(chunk)));
       response.on("end", () => callback(null, Buffer.concat(buffers))); response.on("error", callback);
     });
     expect(actual.status).toBe(200);
-    expect(actual.body).toEqual(bytes);
-    expect(actual.headers["content-length"]).toBe(String(expected.byteSize));
+    const bytes: Buffer = actual.body;
+    const filename = version === "v1" ? "legacy.zip" : "current.zip";
+    if (version === "v1") {
+      // Captured from the legacy serializer at 582a59c23 with the fixed corpus above.
+      expect(legacyDigest(bytes)).toBe("13af9db72d77266c184e5505a1d2cd9ace6f249274375fdd9c0abdf099cfc27b");
+    } else {
+      expect(bytes).toEqual(fs.readFileSync(path.join(artifacts, filename)));
+    }
+    expect(actual.headers["content-length"]).toBe(String(bytes.length));
     expect(actual.headers["content-type"]).toBe("application/zip");
-    expect(actual.headers["x-rudder-archive-sha256"]).toBe(expected.archiveSha256);
-    expect(actual.headers["content-disposition"]).toBe(`attachment; filename="${expected.filename}"`);
+    expect(actual.headers["x-rudder-archive-sha256"]).toBe(sha(bytes));
+    expect(actual.headers["content-disposition"]).toBe(`attachment; filename="${filename}"`);
   });
 
   it("preserves errors and rejects foreign, deleted, missing and corrupt backups before sending archive bytes", async () => {
     for (const operation of ["files", "file", "download"] as const) {
-      const method = operation === "files" ? "listFiles" : operation === "file" ? "readFile" : "getDownload";
-      for (const id of [ids.foreign, ids.deleted, ids.running, ids.failed, ids.missing, ids.corrupt, ids.corruptV2, ids.wrongOrgV2, randomUUID()]) {
-        const expected = await workspaceBackupService(db!)[method](orgId, id, "A.txt").then(() => null, error => error as { status: number; message: string });
-        expect(expected).not.toBeNull();
+      const checksumError = "Workspace backup artifact checksum does not match the recorded backup metadata";
+      for (const [id, status, error] of [
+        [ids.foreign, 404, "Workspace backup not found"],
+        [ids.deleted, 404, "Workspace backup not found"],
+        [randomUUID(), 404, "Workspace backup not found"],
+        [ids.running, 409, "Workspace backup is still running and cannot be browsed yet"],
+        [ids.failed, 422, "Workspace backup failed: synthetic write failure"],
+        [ids.missing, 404, "Workspace backup artifact not found"],
+        [ids.corrupt, 422, checksumError],
+        [ids.corruptV2, 422, `Workspace backup v2 artifact is invalid: ${checksumError}`],
+        [ids.wrongOrgV2, 422, "Workspace backup v2 artifact is invalid: organization identity mismatch"],
+      ] as const) {
         const actual = await read(id, operation, "A.txt");
-        expect(actual.status).toBe(expected!.status);
-        expect(actual.body).toEqual({ error: expected!.message });
+        expect(actual.status).toBe(status);
+        expect(actual.body).toEqual({ error });
         expect(actual.headers["content-disposition"]).toBeUndefined();
       }
     }
@@ -261,21 +323,42 @@ describe("backup artifact reads through authenticated public HTTP, Rust and Post
 
   it("preserves PostgreSQL-compatible backup UUID spelling", async () => {
     for (const alias of [ids.v1.toUpperCase(), ids.v1.replaceAll("-", ""), `{${ids.v1}}`]) {
-      const actual = await read(alias, "files");
-      expect(actual.status).toBe(200);
-      expect(actual.body).toEqual(await workspaceBackupService(db!).listFiles(orgId, alias));
+      await expectDirectory(alias, ["notes", "A.txt", "binary.bin"]);
     }
   });
 
   it("keeps distinct case-sensitive legacy names and their exact contents", async () => {
-    const actual = await read(ids.caseSensitive, "files");
-    expect(actual.status).toBe(200);
-    expect(actual.body).toEqual(await workspaceBackupService(db!).listFiles(orgId, ids.caseSensitive));
-    for (const filename of ["A.txt", "a.txt"]) {
-      const detail = await read(ids.caseSensitive, "file", filename);
-      expect(detail.status).toBe(200);
-      expect(detail.body).toEqual(await workspaceBackupService(db!).readFile(orgId, ids.caseSensitive, filename));
+    await expectDirectory(ids.caseSensitive, ["A.txt", "a.txt"]);
+    for (const name of ["A", "a"]) {
+      await expectPreview(ids.caseSensitive, name + ".txt", Buffer.from(name));
     }
+  });
+
+  it("orders the shared Unicode corpus and reports an empty legacy root", async () => {
+    for (const [input, expected] of [[parity.ordering.publicInput, parity.ordering.publicExpected], [[], []]] as const) {
+      const id = randomUUID();
+      const artifactRef = path.join(artifacts, id + ".json");
+      const entries = input.map(name => ({ path: name, kind: "file", byteSize: 1, sha256: sha(Buffer.from("x")), dataBase64: "eA==" }));
+      const bytes = Buffer.from(JSON.stringify({
+        version: 1, orgId, instanceId: "synthetic", createdAt: "2026-09-03T12:00:00.000Z",
+        rootPath: "/fixture/workspace", entries, warnings: [],
+      }));
+      fs.writeFileSync(artifactRef, bytes);
+      await db!.insert(workspaceBackups).values({ id, orgId, status: "succeeded", artifactRef, archiveSha256: sha(bytes) });
+      await expectDirectory(id, expected);
+    }
+  });
+
+  it("rejects a truncated v2 file before sending archive data", async () => {
+    const id = randomUUID();
+    const artifactRef = path.join(artifacts, "tampered.zip");
+    const archiveSha256 = sha(fs.readFileSync(path.join(artifacts, "current.zip")));
+    fs.writeFileSync(artifactRef, '{"tampered":true}\n');
+    await db!.insert(workspaceBackups).values({ id, orgId, status: "succeeded", artifactRef, archiveSha256 });
+    const response = await read(id, "download");
+    expect(response.status).toBe(422);
+    expect(response.body.error).toMatch(/^Workspace backup v2 artifact is invalid/);
+    expect(response.headers["content-disposition"]).toBeUndefined();
   });
 
   it("reads and streams the documented 100 MiB legacy backup beyond the old encoded envelope cap", async () => {

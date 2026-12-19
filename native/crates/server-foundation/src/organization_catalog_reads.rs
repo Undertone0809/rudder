@@ -1,5 +1,8 @@
 //! Signed read transport for organization catalog; no mutation ownership or fallback.
-use crate::{ActorEnvelopeVerificationError, AppState, DatabaseState};
+use crate::{
+    AppState,
+    signed_read::{SignedRead, json_body},
+};
 use actix_web::{HttpRequest, HttpResponse, http::StatusCode, web};
 use rudder_d1_persistence::{
     StoreError,
@@ -10,15 +13,13 @@ use rudder_d1_persistence::{
 };
 
 pub const ORGANIZATION_CATALOG_READ_ACTION: &str = "organization_catalog.read";
-fn read_error(status: StatusCode, code: &str) -> HttpResponse {
-    let error = match status {
-        StatusCode::UNAUTHORIZED => "Unauthorized",
-        StatusCode::UNPROCESSABLE_ENTITY => "Invalid Organization catalog read request",
-        StatusCode::SERVICE_UNAVAILABLE => "Rust Organization catalog reads are unavailable",
-        _ => "Internal server error",
-    };
-    HttpResponse::build(status).json(serde_json::json!({"error":error,"code":code}))
-}
+const READ: SignedRead<OrganizationCatalogReadInput> = SignedRead {
+    action: ORGANIZATION_CATALOG_READ_ACTION,
+    label: "Organization catalog",
+    invalid_code: "organization_catalog_read_invalid",
+    validate: OrganizationCatalogReadInput::validate,
+};
+
 pub(super) async fn organization_catalog_reads(
     state: web::Data<AppState>,
     request: HttpRequest,
@@ -36,32 +37,9 @@ impl AppState {
         org_id: &str,
         body: &[u8],
     ) -> HttpResponse {
-        let actor = match self.verify_actor_envelope(
-            request,
-            org_id,
-            ORGANIZATION_CATALOG_READ_ACTION,
-            None,
-            body,
-        ) {
-            Ok(actor) => actor,
-            Err(ActorEnvelopeVerificationError::Unconfigured) => {
-                return read_error(
-                    StatusCode::SERVICE_UNAVAILABLE,
-                    "actor_envelope_unconfigured",
-                );
-            }
-            Err(ActorEnvelopeVerificationError::Invalid) => {
-                return read_error(StatusCode::UNAUTHORIZED, "actor_envelope_invalid");
-            }
-        };
-        let input = match serde_json::from_slice::<OrganizationCatalogReadInput>(body) {
-            Ok(input) if input.validate().is_ok() => input,
-            _ => {
-                return read_error(
-                    StatusCode::UNPROCESSABLE_ENTITY,
-                    "organization_catalog_read_invalid",
-                );
-            }
+        let (actor, input) = match READ.authenticated_input(self, request, org_id, body) {
+            Ok(value) => value,
+            Err(response) => return response,
         };
         if input.operation == OrganizationCatalogReadOperation::IntelligenceProfiles
             && actor.actor().kind != "user"
@@ -69,18 +47,14 @@ impl AppState {
             return HttpResponse::Forbidden()
                 .json(serde_json::json!({"error":"Board access required"}));
         }
-        let DatabaseState::Configured(pool) = &self.database else {
-            return read_error(StatusCode::SERVICE_UNAVAILABLE, "database_disabled");
+        let pool = match READ.pool(self) {
+            Ok(pool) => pool,
+            Err(response) => return response,
         };
         match read_organization_catalog(pool, org_id, &input).await {
-            Ok(response) => HttpResponse::Ok()
-                .content_type("application/json")
-                .body(response),
-            Err(OrganizationCatalogReadError::Store(StoreError::InvalidInput)) => read_error(
-                StatusCode::UNPROCESSABLE_ENTITY,
-                "organization_catalog_read_invalid",
-            ),
-            Err(_) => read_error(
+            Ok(response) => json_body(response),
+            Err(OrganizationCatalogReadError::Store(StoreError::InvalidInput)) => READ.invalid(),
+            Err(_) => READ.error(
                 StatusCode::INTERNAL_SERVER_ERROR,
                 "organization_catalog_read_failed",
             ),

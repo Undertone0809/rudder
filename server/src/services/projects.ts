@@ -94,7 +94,6 @@ type CreateWorkspaceInput = {
   metadata?: Record<string, unknown> | null;
   isPrimary?: boolean;
 };
-type UpdateWorkspaceInput = Partial<CreateWorkspaceInput>;
 
 function deriveImportedProjectWorkspaceId(
   orgId: string,
@@ -521,36 +520,6 @@ export function resolveProjectNameForUniqueShortname(
   return `${requestedName} ${Date.now()}`;
 }
 
-async function ensureSinglePrimaryWorkspace(
-  dbOrTx: any,
-  input: {
-    orgId: string;
-    projectId: string;
-    keepWorkspaceId: string;
-  },
-) {
-  await dbOrTx
-    .update(projectWorkspaces)
-    .set({ isPrimary: false, updatedAt: new Date() })
-    .where(
-      and(
-        eq(projectWorkspaces.orgId, input.orgId),
-        eq(projectWorkspaces.projectId, input.projectId),
-      ),
-    );
-
-  await dbOrTx
-    .update(projectWorkspaces)
-    .set({ isPrimary: true, updatedAt: new Date() })
-    .where(
-      and(
-        eq(projectWorkspaces.orgId, input.orgId),
-        eq(projectWorkspaces.projectId, input.projectId),
-        eq(projectWorkspaces.id, input.keepWorkspaceId),
-      ),
-    );
-}
-
 export function projectService(db: Db, rustFoundationBridge?: RustFoundationBridge) {
   return {
     // Admission only: public reads hydrate in Rust after organization access
@@ -855,29 +824,7 @@ export function projectService(db: Db, rustFoundationBridge?: RustFoundationBrid
         return { ...row, icon: row.icon ?? DEFAULT_PROJECT_ICON, urlKey: deriveProjectUrlKey(row.name, row.id) };
       }),
 
-    // Legacy internal Project Workspace CRUD. These methods are intentionally
-    // not exposed by project routes; current product flows resolve codebases and
-    // run workspaces through newer organization/runtime surfaces.
-    listWorkspaces: async (projectId: string): Promise<ProjectWorkspace[]> => {
-      const rows = await db
-        .select()
-        .from(projectWorkspaces)
-        .where(eq(projectWorkspaces.projectId, projectId))
-        .orderBy(desc(projectWorkspaces.isPrimary), asc(projectWorkspaces.createdAt), asc(projectWorkspaces.id));
-      if (rows.length === 0) return [];
-      const runtimeServicesByWorkspaceId = await listWorkspaceRuntimeServicesForProjectWorkspaces(
-        db,
-        rows[0]!.orgId,
-        rows.map((workspace) => workspace.id),
-      );
-      return rows.map((row) =>
-        toWorkspace(
-          row,
-          (runtimeServicesByWorkspaceId.get(row.id) ?? []).map(toRuntimeService),
-        ),
-      );
-    },
-
+    // Organization imports still create legacy workspaces with stable identities.
     createWorkspace: async (
       projectId: string,
       data: CreateWorkspaceInput,
@@ -976,200 +923,6 @@ export function projectService(db: Db, rustFoundationBridge?: RustFoundationBrid
       });
 
       return created ? toWorkspace(created) : null;
-    },
-
-    updateWorkspace: async (
-      projectId: string,
-      workspaceId: string,
-      data: UpdateWorkspaceInput,
-    ): Promise<ProjectWorkspace | null> => {
-      const existing = await db
-        .select()
-        .from(projectWorkspaces)
-        .where(
-          and(
-            eq(projectWorkspaces.id, workspaceId),
-            eq(projectWorkspaces.projectId, projectId),
-          ),
-        )
-        .then((rows) => rows[0] ?? null);
-      if (!existing) return null;
-
-      const nextCwd =
-        data.cwd !== undefined
-          ? normalizeWorkspaceCwd(data.cwd)
-          : normalizeWorkspaceCwd(existing.cwd);
-      const nextRepoUrl =
-        data.repoUrl !== undefined
-          ? readNonEmptyString(data.repoUrl)
-          : readNonEmptyString(existing.repoUrl);
-      const nextSourceType =
-        data.sourceType !== undefined
-          ? readNonEmptyString(data.sourceType)
-          : readNonEmptyString(existing.sourceType);
-      const nextRemoteWorkspaceRef =
-        data.remoteWorkspaceRef !== undefined
-          ? readNonEmptyString(data.remoteWorkspaceRef)
-          : readNonEmptyString(existing.remoteWorkspaceRef);
-      if (nextSourceType === "remote_managed") {
-        if (!nextRemoteWorkspaceRef && !nextRepoUrl) return null;
-      } else if (!nextCwd && !nextRepoUrl) {
-        return null;
-      }
-
-      const patch: Partial<typeof projectWorkspaces.$inferInsert> = {
-        updatedAt: new Date(),
-      };
-      if (data.name !== undefined) patch.name = deriveWorkspaceName({ name: data.name, cwd: nextCwd, repoUrl: nextRepoUrl });
-      if (data.name === undefined && (data.cwd !== undefined || data.repoUrl !== undefined)) {
-        patch.name = deriveWorkspaceName({ cwd: nextCwd, repoUrl: nextRepoUrl });
-      }
-      if (data.cwd !== undefined) patch.cwd = nextCwd ?? null;
-      if (data.repoUrl !== undefined) patch.repoUrl = nextRepoUrl ?? null;
-      if (data.repoRef !== undefined) patch.repoRef = readNonEmptyString(data.repoRef);
-      if (data.sourceType !== undefined && nextSourceType) patch.sourceType = nextSourceType;
-      if (data.defaultRef !== undefined) patch.defaultRef = readNonEmptyString(data.defaultRef);
-      if (data.visibility !== undefined && readNonEmptyString(data.visibility)) {
-        patch.visibility = readNonEmptyString(data.visibility)!;
-      }
-      if (data.setupCommand !== undefined) patch.setupCommand = readNonEmptyString(data.setupCommand);
-      if (data.cleanupCommand !== undefined) patch.cleanupCommand = readNonEmptyString(data.cleanupCommand);
-      if (data.remoteProvider !== undefined) patch.remoteProvider = readNonEmptyString(data.remoteProvider);
-      if (data.remoteWorkspaceRef !== undefined) patch.remoteWorkspaceRef = nextRemoteWorkspaceRef;
-      if (data.sharedWorkspaceKey !== undefined) patch.sharedWorkspaceKey = readNonEmptyString(data.sharedWorkspaceKey);
-      if (data.metadata !== undefined) patch.metadata = data.metadata;
-
-      const updated = await db.transaction(async (tx) => {
-        await lockNodeMutationAuthority(tx, existing.orgId);
-        if (data.isPrimary === true) {
-          await tx
-            .update(projectWorkspaces)
-            .set({ isPrimary: false, updatedAt: new Date() })
-            .where(
-              and(
-                eq(projectWorkspaces.orgId, existing.orgId),
-                eq(projectWorkspaces.projectId, projectId),
-              ),
-            );
-          patch.isPrimary = true;
-        } else if (data.isPrimary === false) {
-          patch.isPrimary = false;
-        }
-
-        const row = await tx
-          .update(projectWorkspaces)
-          .set(patch)
-          .where(eq(projectWorkspaces.id, workspaceId))
-          .returning()
-          .then((rows) => rows[0] ?? null);
-        if (!row) return null;
-
-        if (row.isPrimary) return row;
-
-        const hasPrimary = await tx
-          .select({ id: projectWorkspaces.id })
-          .from(projectWorkspaces)
-          .where(
-            and(
-              eq(projectWorkspaces.orgId, row.orgId),
-              eq(projectWorkspaces.projectId, row.projectId),
-              eq(projectWorkspaces.isPrimary, true),
-            ),
-          )
-          .then((rows) => rows[0] ?? null);
-
-        if (!hasPrimary) {
-          const nextPrimaryCandidate = await tx
-            .select({ id: projectWorkspaces.id })
-            .from(projectWorkspaces)
-            .where(
-              and(
-                eq(projectWorkspaces.orgId, row.orgId),
-                eq(projectWorkspaces.projectId, row.projectId),
-                eq(projectWorkspaces.id, row.id),
-              ),
-            )
-            .then((rows) => rows[0] ?? null);
-          const alternateCandidate = await tx
-            .select({ id: projectWorkspaces.id })
-            .from(projectWorkspaces)
-            .where(
-              and(
-                eq(projectWorkspaces.orgId, row.orgId),
-                eq(projectWorkspaces.projectId, row.projectId),
-              ),
-            )
-            .orderBy(asc(projectWorkspaces.createdAt), asc(projectWorkspaces.id))
-            .then((rows) => rows.find((candidate) => candidate.id !== row.id) ?? null);
-
-          await ensureSinglePrimaryWorkspace(tx, {
-            orgId: row.orgId,
-            projectId: row.projectId,
-            keepWorkspaceId: alternateCandidate?.id ?? nextPrimaryCandidate?.id ?? row.id,
-          });
-          const refreshed = await tx
-            .select()
-            .from(projectWorkspaces)
-            .where(eq(projectWorkspaces.id, row.id))
-            .then((rows) => rows[0] ?? row);
-          return refreshed;
-        }
-
-        return row;
-      });
-
-      return updated ? toWorkspace(updated) : null;
-    },
-
-    removeWorkspace: async (projectId: string, workspaceId: string): Promise<ProjectWorkspace | null> => {
-      const removed = await db.transaction(async (tx) => {
-        const existing = await tx
-          .select()
-          .from(projectWorkspaces)
-          .where(
-            and(
-              eq(projectWorkspaces.id, workspaceId),
-              eq(projectWorkspaces.projectId, projectId),
-            ),
-          )
-          .then((rows) => rows[0] ?? null);
-        if (!existing) return null;
-
-        await lockNodeMutationAuthority(tx, existing.orgId);
-        const row = await tx
-          .delete(projectWorkspaces)
-          .where(eq(projectWorkspaces.id, workspaceId))
-          .returning()
-          .then((rows) => rows[0] ?? null);
-        if (!row) return null;
-
-        if (!row.isPrimary) return row;
-
-        const next = await tx
-          .select()
-          .from(projectWorkspaces)
-          .where(
-            and(
-              eq(projectWorkspaces.orgId, row.orgId),
-              eq(projectWorkspaces.projectId, row.projectId),
-            ),
-          )
-          .orderBy(asc(projectWorkspaces.createdAt), asc(projectWorkspaces.id))
-          .limit(1)
-          .then((rows) => rows[0] ?? null);
-
-        if (next) {
-          await ensureSinglePrimaryWorkspace(tx, {
-            orgId: row.orgId,
-            projectId: row.projectId,
-            keepWorkspaceId: next.id,
-          });
-        }
-
-        return row;
-      });
-
-      return removed ? toWorkspace(removed) : null;
     },
 
     resolveByReference: async (orgId: string, reference: string) => {

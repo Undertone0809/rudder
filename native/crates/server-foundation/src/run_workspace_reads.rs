@@ -1,7 +1,10 @@
 //! Signed run workspace reads use the existing actor envelope, independently of
 //! mutation pilots. Successful responses are public JSON, never receipts.
-use crate::{ActorEnvelopeVerificationError, AppState, DatabaseState};
-use actix_web::{HttpRequest, HttpResponse, http::StatusCode, web};
+use crate::{
+    AppState,
+    signed_read::{SignedRead, internal_error, json_body},
+};
+use actix_web::{HttpRequest, HttpResponse, web};
 use rudder_d1_persistence::{
     StoreError,
     run_workspace_reads::{RunWorkspaceReadInput, read_run_workspaces},
@@ -9,19 +12,12 @@ use rudder_d1_persistence::{
 
 pub const RUN_WORKSPACE_READ_ACTION: &str = "run-workspace.read";
 
-fn error(status: StatusCode, code: &str) -> HttpResponse {
-    let message = match status {
-        StatusCode::UNAUTHORIZED => "Unauthorized",
-        StatusCode::UNPROCESSABLE_ENTITY => "Invalid run workspace read request",
-        StatusCode::SERVICE_UNAVAILABLE => "Rust run workspace reads are unavailable",
-        _ => "Internal server error",
-    };
-    if status == StatusCode::INTERNAL_SERVER_ERROR {
-        HttpResponse::build(status).json(serde_json::json!({"error":message}))
-    } else {
-        HttpResponse::build(status).json(serde_json::json!({"error":message,"code":code}))
-    }
-}
+const READ: SignedRead<RunWorkspaceReadInput> = SignedRead {
+    action: RUN_WORKSPACE_READ_ACTION,
+    label: "run workspace",
+    invalid_code: "run_workspace_read_invalid",
+    validate: RunWorkspaceReadInput::validate,
+};
 
 pub(super) async fn run_workspace_reads(
     state: web::Data<AppState>,
@@ -41,44 +37,16 @@ impl AppState {
         org_id: &str,
         body: &[u8],
     ) -> HttpResponse {
-        match self.verify_actor_envelope(request, org_id, RUN_WORKSPACE_READ_ACTION, None, body) {
-            Ok(_) => (),
-            Err(ActorEnvelopeVerificationError::Unconfigured) => {
-                return error(
-                    StatusCode::SERVICE_UNAVAILABLE,
-                    "actor_envelope_unconfigured",
-                );
-            }
-            Err(ActorEnvelopeVerificationError::Invalid) => {
-                return error(StatusCode::UNAUTHORIZED, "actor_envelope_invalid");
-            }
-        }
-        let input = match serde_json::from_slice::<RunWorkspaceReadInput>(body) {
-            Ok(input) if input.validate().is_ok() => input,
-            _ => {
-                return error(
-                    StatusCode::UNPROCESSABLE_ENTITY,
-                    "run_workspace_read_invalid",
-                );
-            }
-        };
-        let DatabaseState::Configured(pool) = &self.database else {
-            return error(StatusCode::SERVICE_UNAVAILABLE, "database_disabled");
+        let (pool, _, input) = match READ.prepare(self, request, org_id, body) {
+            Ok(value) => value,
+            Err(response) => return response,
         };
         match read_run_workspaces(pool, org_id, &input).await {
-            Ok(response) => HttpResponse::Ok()
-                .content_type("application/json")
-                .body(response),
+            Ok(response) => json_body(response),
             Err(StoreError::NotFound) => HttpResponse::NotFound()
                 .json(serde_json::json!({"error":"Run workspace not found"})),
-            Err(StoreError::InvalidInput) => error(
-                StatusCode::UNPROCESSABLE_ENTITY,
-                "run_workspace_read_invalid",
-            ),
-            Err(_) => error(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "run_workspace_read_failed",
-            ),
+            Err(StoreError::InvalidInput) => READ.invalid(),
+            Err(_) => internal_error(),
         }
     }
 }
@@ -90,7 +58,7 @@ mod tests {
         ACTOR_ENVELOPE_AUDIENCE, ACTOR_ENVELOPE_HEADER, ACTOR_ENVELOPE_REQUEST_ID_HEADER,
         ActorEnvelope, ActorIdentity, ServerConfig, SigningKey, unix_time_seconds,
     };
-    use actix_web::test::TestRequest;
+    use actix_web::{http::StatusCode, test::TestRequest};
     const ORG: &str = "10000000-0000-4000-8000-000000000001";
     const PATH: &str = "/internal/orgs/10000000-0000-4000-8000-000000000001/run-workspace-reads";
     const KEY: &[u8] = b"synthetic-activity-read-test-key";

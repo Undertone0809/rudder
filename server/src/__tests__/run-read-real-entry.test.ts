@@ -210,6 +210,24 @@ describe("Run reads through real public HTTP, Rust and PostgreSQL", () => {
   let legacy: ReturnType<typeof heartbeatService>;
   const early = new Date("2024-02-29T12:34:56.123+08:00");
   const later = new Date("2024-03-01T01:02:03.456-07:00");
+  const setupId = randomUUID();
+  const cleanupId = randomUUID();
+  const operationFields = {
+    orgId, runWorkspaceId: workspaceId, executionWorkspaceId: workspaceId, status: "succeeded",
+    exitCode: null, logStore: null, logRef: null, logBytes: null, logSha256: null, logCompressed: false,
+    stdoutExcerpt: null, stderrExcerpt: null, finishedAt: null,
+  };
+  const expectedOperations = [
+    {
+      ...operationFields, id: setupId, heartbeatRunId: runningId, phase: "setup",
+      command: "echo native-user", cwd: "/home/native-user/repo", metadata: { name: "native-user" },
+      startedAt: early, createdAt: early, updatedAt: early,
+    },
+    {
+      ...operationFields, id: cleanupId, heartbeatRunId: null, phase: "cleanup",
+      command: null, cwd: null, metadata: null, startedAt: later, createdAt: later, updatedAt: later,
+    },
+  ];
   const terminals = ["succeeded", "failed", "cancelled", "timed_out"];
   // Preserve raw PostgreSQL JSONB numbers that JS fixture insertion would
   // already round/null. The old driver JSON.parse + Express JSON.stringify
@@ -430,8 +448,9 @@ describe("Run reads through real public HTTP, Rust and PostgreSQL", () => {
       result_json=${`{"public":${publicDeep},"result":"native-user"}`}::jsonb WHERE id=${runningId}::uuid`);
     await db.update(issues).set({ executionRunId: runningId, status: "in_progress", assigneeAgentId: agentId }).where(eq(issues.id,issueId));
     await db.insert(workspaceOperations).values([
-      { id:randomUUID(),orgId,executionWorkspaceId:workspaceId,heartbeatRunId:runningId,phase:"setup",status:"succeeded",command:"echo native-user",cwd:"/home/native-user/repo",metadata:{name:"native-user"},startedAt:early,createdAt:early },
-      { id:randomUUID(),orgId,executionWorkspaceId:workspaceId,heartbeatRunId:null,phase:"cleanup",status:"succeeded",startedAt:later,createdAt:later },
+      // Insert cleanup first so the response must follow start time rather than insertion order.
+      { id:cleanupId,orgId,executionWorkspaceId:workspaceId,heartbeatRunId:null,phase:"cleanup",status:"succeeded",startedAt:later,createdAt:later,updatedAt:later },
+      { id:setupId,orgId,executionWorkspaceId:workspaceId,heartbeatRunId:runningId,phase:"setup",status:"succeeded",command:"echo native-user",cwd:"/home/native-user/repo",metadata:{name:"native-user"},startedAt:early,createdAt:early,updatedAt:early },
       { id:randomUUID(),orgId:foreignOrgId,heartbeatRunId:foreignRunId,phase:"setup",status:"succeeded",command:"FOREIGN_OPERATION" },
     ]);
     await db.insert(heartbeatRunEvents).values([
@@ -640,8 +659,7 @@ describe("Run reads through real public HTTP, Rust and PostgreSQL", () => {
   }, 30_000);
 
   it("keeps workspace-linked cleanup operations, sort order and both aliases", async () => {
-    const expected=redactCurrentUserValue(await workspaceOperationService(db!).listForRun(runningId,workspaceId),redaction);
-    expect(expected).toHaveLength(2);
+    const expected = redactCurrentUserValue(expectedOperations, redaction);
     for (const surface of ["heartbeat-runs","agent-runs"]) {
       await assertResponse(`/api/${surface}/${runningId}/workspace-operations`,expected);
       await assertResponse(`/api/${surface}/${queuedId}/workspace-operations`,[]);
@@ -816,7 +834,6 @@ describe("Run reads through real public HTTP, Rust and PostgreSQL", () => {
       const before=await databaseSnapshot();
       const run=await legacy.getRun(runningId);
       const overview=await legacy.overview(orgId);
-      const operations=await workspaceOperationService(db!).listForRun(runningId,workspaceId);
       const normalRedaction={enabled:true};
       const events=await legacy.listEvents(runningId,0,2);
       const cases:Array<[string,unknown]>=[
@@ -828,7 +845,7 @@ describe("Run reads through real public HTTP, Rust and PostgreSQL", () => {
       for(const [surface,transform] of [["heartbeat-runs",toHeartbeatRun],["agent-runs",toAgentRun]] as const) {
         cases.push([`/api/${surface}/${runningId}`,redactCurrentUserValue(transform(run as any),normalRedaction)],
           [`/api/${surface}/${runningId}/events?limit=2`,events.map(event=>redactCurrentUserValue({...event,payload:redactEventPayload(event.payload)},normalRedaction))],
-          [`/api/${surface}/${runningId}/workspace-operations`,redactCurrentUserValue(operations,normalRedaction)]);
+          [`/api/${surface}/${runningId}/workspace-operations`,redactCurrentUserValue(expectedOperations,normalRedaction)]);
       }
       expect(cases).toHaveLength(10);
       for(const token of [agentToken,boardToken])for(const [url,expected]of cases)await assertResponse(url,expected,token,app);
