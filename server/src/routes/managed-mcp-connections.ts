@@ -8,7 +8,7 @@ import {
   mcpOAuthStartSchema,
   updateMcpConnectionSchema,
 } from "@rudderhq/shared";
-import { Router, type Request } from "express";
+import { Router, type Request, type RequestHandler } from "express";
 import { z } from "zod";
 import { forbidden, unprocessable } from "../errors.js";
 import { markHttpRequestBodySensitive } from "../middleware/logger.js";
@@ -94,6 +94,13 @@ export function managedMcpConnectionRoutes(
     ) {
       throw forbidden("Organization owner access required");
     }
+  }
+
+  async function managedConnection(req: Request) {
+    const orgId = req.params.orgId as string;
+    const connectionId = req.params.connectionId as string;
+    await assertCanManage(req, orgId);
+    return { orgId, connectionId };
   }
 
   function mutationActor(req: Request) {
@@ -208,9 +215,7 @@ export function managedMcpConnectionRoutes(
     "/orgs/:orgId/mcp/connections/:connectionId",
     validate(updateMcpConnectionSchema),
     async (req, res) => {
-      const orgId = req.params.orgId as string;
-      const connectionId = req.params.connectionId as string;
-      await assertCanManage(req, orgId);
+      const { orgId, connectionId } = await managedConnection(req);
       const connection = await svc.get(orgId, connectionId);
       if (connection.provider === "github") {
         throw unprocessable(
@@ -226,9 +231,7 @@ export function managedMcpConnectionRoutes(
     "/orgs/:orgId/mcp/connections/:connectionId/access-mode",
     validate(updateAccessModeSchema),
     async (req, res) => {
-      const orgId = req.params.orgId as string;
-      const connectionId = req.params.connectionId as string;
-      await assertCanManage(req, orgId);
+      const { orgId, connectionId } = await managedConnection(req);
       const updated = await svc.update(
         orgId,
         connectionId,
@@ -256,33 +259,32 @@ export function managedMcpConnectionRoutes(
     },
   );
 
-  router.post(
-    "/orgs/:orgId/mcp/connections/:connectionId/oauth/start",
-    validate(mcpOAuthStartSchema),
-    async (req, res) => {
-      const orgId = req.params.orgId as string;
-      const connectionId = req.params.connectionId as string;
-      await assertCanManage(req, orgId);
+  function beginOAuth(mode: "start" | "reauthorize"): RequestHandler {
+    return async (req, res) => {
+      const { orgId, connectionId } = await managedConnection(req);
       const connection = await svc.get(orgId, connectionId);
       if (connection.provider === "github") {
         throw unprocessable(
           "GitHub connections use personal access tokens and do not support managed OAuth",
         );
       }
-      res.status(201).json(await oauth.start(
-        orgId,
-        connectionId,
-        oauthActor(req),
-      ));
-    },
+      const actor = oauthActor(req);
+      res.status(201).json(mode === "start"
+        ? await oauth.start(orgId, connectionId, actor)
+        : await oauth.start(orgId, connectionId, actor, { requestedAccessMode: req.body.accessMode }));
+    };
+  }
+
+  router.post(
+    "/orgs/:orgId/mcp/connections/:connectionId/oauth/start",
+    validate(mcpOAuthStartSchema),
+    beginOAuth("start"),
   );
 
   router.post(
     "/orgs/:orgId/mcp/connections/:connectionId/upgrade-account-access",
     async (req, res) => {
-      const orgId = req.params.orgId as string;
-      const connectionId = req.params.connectionId as string;
-      await assertCanManage(req, orgId);
+      const { orgId, connectionId } = await managedConnection(req);
       const candidate = await svc.prepareSupabaseAccountUpgrade(
         orgId,
         connectionId,
@@ -299,23 +301,7 @@ export function managedMcpConnectionRoutes(
   router.post(
     "/orgs/:orgId/mcp/connections/:connectionId/reauthorize-access",
     validate(reauthorizeAccessSchema),
-    async (req, res) => {
-      const orgId = req.params.orgId as string;
-      const connectionId = req.params.connectionId as string;
-      await assertCanManage(req, orgId);
-      const connection = await svc.get(orgId, connectionId);
-      if (connection.provider === "github") {
-        throw unprocessable(
-          "GitHub connections use personal access tokens and do not support managed OAuth",
-        );
-      }
-      res.status(201).json(await oauth.start(
-        orgId,
-        connectionId,
-        oauthActor(req),
-        { requestedAccessMode: req.body.accessMode },
-      ));
-    },
+    beginOAuth("reauthorize"),
   );
 
   router.get(
@@ -333,9 +319,7 @@ export function managedMcpConnectionRoutes(
   router.post(
     "/orgs/:orgId/mcp/connections/:connectionId/refresh-tools",
     async (req, res) => {
-      const orgId = req.params.orgId as string;
-      const connectionId = req.params.connectionId as string;
-      await assertCanManage(req, orgId);
+      const { orgId, connectionId } = await managedConnection(req);
       const tools = await svc.refreshTools(orgId, connectionId, mutationActor(req));
       res.json(tools);
     },
@@ -345,9 +329,7 @@ export function managedMcpConnectionRoutes(
     "/orgs/:orgId/mcp/connections/:connectionId/reconnect",
     validate(reconnectMcpConnectionSchema),
     async (req, res) => {
-      const orgId = req.params.orgId as string;
-      const connectionId = req.params.connectionId as string;
-      await assertCanManage(req, orgId);
+      const { orgId, connectionId } = await managedConnection(req);
       const connection = await svc.get(orgId, connectionId);
       if (connection.provider === "custom") {
         res.json(await svc.reconnect(orgId, connectionId, mutationActor(req)));
@@ -374,9 +356,7 @@ export function managedMcpConnectionRoutes(
   router.post(
     "/orgs/:orgId/mcp/connections/:connectionId/disconnect",
     async (req, res) => {
-      const orgId = req.params.orgId as string;
-      const connectionId = req.params.connectionId as string;
-      await assertCanManage(req, orgId);
+      const { orgId, connectionId } = await managedConnection(req);
       const connection = await svc.get(orgId, connectionId);
       res.json(connection.provider === "custom" || connection.provider === "github"
         ? await svc.disconnect(orgId, connectionId, mutationActor(req))

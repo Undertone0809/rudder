@@ -15,9 +15,9 @@ import {
   updateMessengerThreadUserStateSchema,
   type MessengerSystemThreadKind,
 } from "@rudderhq/shared";
-import { Router } from "express";
+import { Router, type Request, type RequestHandler } from "express";
 import { validate } from "../middleware/validate.js";
-import { sendMessengerState } from "../services/messenger-state-bridge.js";
+import { sendMessengerState, type MessengerStateInput } from "../services/messenger-state-bridge.js";
 import { messengerService } from "../services/messenger.js";
 import { productIntelligenceService } from "../services/product-intelligence.js";
 import type { RustFoundationBridge } from "../services/rust-foundation-bridge.js";
@@ -30,9 +30,11 @@ import { assertBoard, assertCompanyAccess } from "./authz.js";
 
 const SYSTEM_THREAD_KIND_SET = new Set<MessengerSystemThreadKind>(MESSENGER_SYSTEM_THREAD_KINDS);
 
-function boardUserId(req: Parameters<typeof assertBoard>[0]) {
+function messengerActor(req: Request) {
+  const orgId = req.params.orgId as string;
+  assertCompanyAccess(req, orgId);
   assertBoard(req);
-  return req.actor.userId ?? "local-board";
+  return { orgId, userId: req.actor.userId ?? "local-board" };
 }
 
 function parseThreadKey(threadKey: string) {
@@ -68,29 +70,32 @@ export function messengerRoutes(db: Db, rustFoundationBridge?: RustFoundationBri
     return sanitizeGeneratedTitle(runtimeResultText(result));
   }
 
-  if (rustFoundationBridge?.publicIngressEnabled !== true) router.get("/orgs/:orgId/messenger/saved-views", async (req, res) => {
-    const orgId = req.params.orgId as string;
-    assertCompanyAccess(req, orgId);
-    boardUserId(req);
-    const query = listMessengerSavedViewsQuerySchema.parse(req.query);
-    await sendMessengerState(res, rustFoundationBridge, req.actor, orgId, { operation: "savedViewList", query });
-  });
+  function stateRequest(input: (req: Request) => MessengerStateInput): RequestHandler {
+    return async (req, res) => {
+      const { orgId } = messengerActor(req);
+      await sendMessengerState(res, rustFoundationBridge, req.actor, orgId, input(req));
+    };
+  }
+
+  if (rustFoundationBridge?.publicIngressEnabled !== true) router.get(
+    "/orgs/:orgId/messenger/saved-views",
+    stateRequest((req) => ({
+      operation: "savedViewList",
+      query: listMessengerSavedViewsQuerySchema.parse(req.query),
+    })),
+  );
 
   if (!nativeMessengerWrites) router.post(
     "/orgs/:orgId/messenger/saved-views/keep",
     validate(keepMessengerSavedViewSchema),
-    async (req, res) => {
-      const orgId = req.params.orgId as string;
-      assertCompanyAccess(req, orgId);
-      boardUserId(req);
-      await sendMessengerState(res, rustFoundationBridge, req.actor, orgId, { operation: "savedViewKeep", input: req.body });
-    },
+    stateRequest((req) => ({
+      operation: "savedViewKeep",
+      input: req.body,
+    })),
   );
 
   if (!nativeMessengerWrites) router.post("/orgs/:orgId/messenger/saved-views", (req, res) => {
-    const orgId = req.params.orgId as string;
-    assertCompanyAccess(req, orgId);
-    boardUserId(req);
+    messengerActor(req);
     res.status(409).json({
       error: "Ungrouped Saved Views are no longer supported; use POST /api/orgs/:orgId/messenger/saved-views/keep with a group or anchor placement",
     });
@@ -99,67 +104,58 @@ export function messengerRoutes(db: Db, rustFoundationBridge?: RustFoundationBri
   if (!nativeMessengerWrites) router.patch(
     "/orgs/:orgId/messenger/saved-views/reorder",
     validate(reorderMessengerSavedViewsSchema),
-    async (req, res) => {
-      const orgId = req.params.orgId as string;
-      assertCompanyAccess(req, orgId);
-      boardUserId(req);
-      await sendMessengerState(res, rustFoundationBridge, req.actor, orgId, { operation: "savedViewReorder", ids: req.body.ids });
-    },
+    stateRequest((req) => ({
+      operation: "savedViewReorder",
+      ids: req.body.ids,
+    })),
   );
 
-  if (rustFoundationBridge?.publicIngressEnabled !== true) router.get("/orgs/:orgId/messenger/saved-views/:id", async (req, res) => {
-    const orgId = req.params.orgId as string;
-    assertCompanyAccess(req, orgId);
-    boardUserId(req);
-    const id = messengerSavedViewIdSchema.parse(req.params.id);
-    await sendMessengerState(res, rustFoundationBridge, req.actor, orgId, { operation: "savedViewGet", id });
-  });
+  if (rustFoundationBridge?.publicIngressEnabled !== true) router.get(
+    "/orgs/:orgId/messenger/saved-views/:id",
+    stateRequest((req) => ({
+      operation: "savedViewGet",
+      id: messengerSavedViewIdSchema.parse(req.params.id),
+    })),
+  );
 
   if (!nativeMessengerWrites) router.patch(
     "/orgs/:orgId/messenger/saved-views/:id",
     validate(updateMessengerSavedViewSchema),
-    async (req, res) => {
-      const orgId = req.params.orgId as string;
-      assertCompanyAccess(req, orgId);
-      boardUserId(req);
-      const id = messengerSavedViewIdSchema.parse(req.params.id);
-      await sendMessengerState(res, rustFoundationBridge, req.actor, orgId, { operation: "savedViewUpdate", id, patch: req.body });
-    },
+    stateRequest((req) => ({
+      operation: "savedViewUpdate",
+      id: messengerSavedViewIdSchema.parse(req.params.id),
+      patch: req.body,
+    })),
   );
 
-  if (!nativeMessengerWrites) router.delete("/orgs/:orgId/messenger/saved-views/:id", async (req, res) => {
-    const orgId = req.params.orgId as string;
-    assertCompanyAccess(req, orgId);
-    boardUserId(req);
-    const id = messengerSavedViewIdSchema.parse(req.params.id);
-    await sendMessengerState(res, rustFoundationBridge, req.actor, orgId, { operation: "savedViewDelete", id });
-  });
+  if (!nativeMessengerWrites) router.delete(
+    "/orgs/:orgId/messenger/saved-views/:id",
+    stateRequest((req) => ({
+      operation: "savedViewDelete",
+      id: messengerSavedViewIdSchema.parse(req.params.id),
+    })),
+  );
 
   if (rustFoundationBridge?.publicIngressEnabled !== true) router.get("/orgs/:orgId/messenger/groups", async (req, res) => {
-    const orgId = req.params.orgId as string;
-    assertCompanyAccess(req, orgId);
-    const userId = boardUserId(req);
+    const { orgId, userId } = messengerActor(req);
     res.json(await svc.listCustomGroups(orgId, userId));
   });
 
   if (!nativeMessengerWrites) router.post(
     "/orgs/:orgId/messenger/groups",
     validate(createMessengerCustomGroupSchema),
-    async (req, res) => {
-      const orgId = req.params.orgId as string;
-      assertCompanyAccess(req, orgId);
-      boardUserId(req);
-      await sendMessengerState(res, rustFoundationBridge, req.actor, orgId, { operation: "groupCreate", name: req.body.name, icon: req.body.icon ?? null });
-    },
+    stateRequest((req) => ({
+      operation: "groupCreate",
+      name: req.body.name,
+      icon: req.body.icon ?? null,
+    })),
   );
 
   if (!nativeMessengerWrites) router.post(
     "/orgs/:orgId/messenger/groups/merge",
     validate(createMessengerCustomGroupWithEntriesSchema),
     async (req, res) => {
-      const orgId = req.params.orgId as string;
-      assertCompanyAccess(req, orgId);
-      const userId = boardUserId(req);
+      const { orgId, userId } = messengerActor(req);
       const itemKeys = req.body.itemKeys as string[];
       const generatedName = req.body.autoGenerateName
         ? await generateCustomGroupTitle(orgId, await svc.listThreadTitles(orgId, userId, itemKeys)).catch(() => null)
@@ -179,9 +175,7 @@ export function messengerRoutes(db: Db, rustFoundationBridge?: RustFoundationBri
     "/orgs/:orgId/messenger/groups/reorder",
     validate(reorderMessengerCustomGroupsSchema),
     async (req, res) => {
-      const orgId = req.params.orgId as string;
-      assertCompanyAccess(req, orgId);
-      const userId = boardUserId(req);
+      const { orgId, userId } = messengerActor(req);
       res.json(await svc.reorderCustomGroups(orgId, userId, req.body.groupIds));
     },
   );
@@ -189,18 +183,15 @@ export function messengerRoutes(db: Db, rustFoundationBridge?: RustFoundationBri
   if (!nativeMessengerWrites) router.patch(
     "/orgs/:orgId/messenger/groups/:groupId",
     validate(updateMessengerCustomGroupSchema),
-    async (req, res) => {
-      const orgId = req.params.orgId as string;
-      assertCompanyAccess(req, orgId);
-      boardUserId(req);
-      await sendMessengerState(res, rustFoundationBridge, req.actor, orgId, { operation: "groupUpdate", groupId: req.params.groupId as string, patch: req.body });
-    },
+    stateRequest((req) => ({
+      operation: "groupUpdate",
+      groupId: req.params.groupId as string,
+      patch: req.body,
+    })),
   );
 
   if (!nativeMessengerWrites) router.post("/orgs/:orgId/messenger/groups/:groupId/title/regenerate", async (req, res) => {
-    const orgId = req.params.orgId as string;
-    assertCompanyAccess(req, orgId);
-    const userId = boardUserId(req);
+    const { orgId, userId } = messengerActor(req);
     const groupId = req.params.groupId as string;
     const titles = await svc.listCustomGroupThreadTitles(orgId, userId, groupId);
     const title = await generateCustomGroupTitle(orgId, titles);
@@ -211,27 +202,27 @@ export function messengerRoutes(db: Db, rustFoundationBridge?: RustFoundationBri
     res.json(await svc.updateCustomGroup(orgId, userId, groupId, { name: title }));
   });
 
-  if (!nativeMessengerWrites) router.post("/orgs/:orgId/messenger/groups/:groupId/separate", async (req, res) => {
-    const orgId = req.params.orgId as string;
-    assertCompanyAccess(req, orgId);
-    boardUserId(req);
-    await sendMessengerState(res, rustFoundationBridge, req.actor, orgId, { operation: "groupSeparate", groupId: req.params.groupId as string });
-  });
+  if (!nativeMessengerWrites) router.post(
+    "/orgs/:orgId/messenger/groups/:groupId/separate",
+    stateRequest((req) => ({
+      operation: "groupSeparate",
+      groupId: req.params.groupId as string,
+    })),
+  );
 
-  if (!nativeMessengerWrites) router.delete("/orgs/:orgId/messenger/groups/:groupId", async (req, res) => {
-    const orgId = req.params.orgId as string;
-    assertCompanyAccess(req, orgId);
-    boardUserId(req);
-    await sendMessengerState(res, rustFoundationBridge, req.actor, orgId, { operation: "groupDelete", groupId: req.params.groupId as string });
-  });
+  if (!nativeMessengerWrites) router.delete(
+    "/orgs/:orgId/messenger/groups/:groupId",
+    stateRequest((req) => ({
+      operation: "groupDelete",
+      groupId: req.params.groupId as string,
+    })),
+  );
 
   if (!nativeMessengerWrites) router.post(
     "/orgs/:orgId/messenger/groups/:groupId/entries",
     validate(assignMessengerCustomGroupEntrySchema),
     async (req, res) => {
-      const orgId = req.params.orgId as string;
-      assertCompanyAccess(req, orgId);
-      const userId = boardUserId(req);
+      const { orgId, userId } = messengerActor(req);
       res.status(201).json(await svc.assignThreadToCustomGroup(orgId, userId, req.params.groupId as string, req.body.itemKey));
     },
   );
@@ -240,24 +231,21 @@ export function messengerRoutes(db: Db, rustFoundationBridge?: RustFoundationBri
     "/orgs/:orgId/messenger/groups/:groupId/entries/reorder",
     validate(reorderMessengerCustomGroupEntriesSchema),
     async (req, res) => {
-      const orgId = req.params.orgId as string;
-      assertCompanyAccess(req, orgId);
-      const userId = boardUserId(req);
+      const { orgId, userId } = messengerActor(req);
       res.json(await svc.reorderCustomGroupEntries(orgId, userId, req.params.groupId as string, req.body.itemKeys));
     },
   );
 
-  if (!nativeMessengerWrites) router.delete("/orgs/:orgId/messenger/groups/entries/:threadKey", async (req, res) => {
-    const orgId = req.params.orgId as string;
-    assertCompanyAccess(req, orgId);
-    boardUserId(req);
-    await sendMessengerState(res, rustFoundationBridge, req.actor, orgId, { operation: "groupEntryRemove", itemKey: req.params.threadKey as string });
-  });
+  if (!nativeMessengerWrites) router.delete(
+    "/orgs/:orgId/messenger/groups/entries/:threadKey",
+    stateRequest((req) => ({
+      operation: "groupEntryRemove",
+      itemKey: req.params.threadKey as string,
+    })),
+  );
 
   if (rustFoundationBridge?.publicIngressEnabled !== true) router.get("/orgs/:orgId/messenger/threads", async (req, res) => {
-    const orgId = req.params.orgId as string;
-    assertCompanyAccess(req, orgId);
-    const userId = boardUserId(req);
+    const { orgId, userId } = messengerActor(req);
     const hasPagingParams = typeof req.query.limit === "string" || typeof req.query.cursor === "string";
     const rawLimit = typeof req.query.limit === "string" ? Number.parseInt(req.query.limit, 10) : undefined;
     const cursor = typeof req.query.cursor === "string" ? req.query.cursor : undefined;
@@ -275,9 +263,7 @@ export function messengerRoutes(db: Db, rustFoundationBridge?: RustFoundationBri
   });
 
   if (rustFoundationBridge?.publicIngressEnabled !== true) router.get("/orgs/:orgId/messenger/chat/:conversationId", async (req, res) => {
-    const orgId = req.params.orgId as string;
-    assertCompanyAccess(req, orgId);
-    const userId = boardUserId(req);
+    const { orgId, userId } = messengerActor(req);
     const thread = await svc.getChatThread(req.params.conversationId as string, userId);
     if (!thread) {
       res.status(404).json({ error: "Chat conversation not found" });
@@ -292,9 +278,7 @@ export function messengerRoutes(db: Db, rustFoundationBridge?: RustFoundationBri
   });
 
   if (!nativeMessengerWrites) router.post("/orgs/:orgId/messenger/threads/:threadKey/read", async (req, res) => {
-    const orgId = req.params.orgId as string;
-    assertCompanyAccess(req, orgId);
-    const userId = boardUserId(req);
+    const { orgId, userId } = messengerActor(req);
     const threadKey = req.params.threadKey as string;
     const parsed = parseThreadKey(threadKey);
     if (!parsed) {
@@ -307,22 +291,16 @@ export function messengerRoutes(db: Db, rustFoundationBridge?: RustFoundationBri
         ? new Date(req.body.lastReadAt)
         : null;
 
+    let readAt = requestedReadAt;
     if (parsed.kind === "chat") {
       const thread = await svc.getChatThread(parsed.conversationId, userId);
       if (!thread || thread.conversation.orgId !== orgId) {
         res.status(404).json({ error: "Chat conversation not found" });
         return;
       }
-      const state = await svc.setThreadRead(orgId, userId, threadKey, thread.conversation.lastMessageAt ?? new Date());
-      if (!state) {
-        res.status(404).json({ error: "Messenger thread not found" });
-        return;
-      }
-      res.json({ threadKey, lastReadAt: state.lastReadAt });
-      return;
+      readAt = thread.conversation.lastMessageAt;
     }
-
-    const state = await svc.setThreadRead(orgId, userId, threadKey, requestedReadAt ?? new Date());
+    const state = await svc.setThreadRead(orgId, userId, threadKey, readAt ?? new Date());
     if (!state) {
       res.status(404).json({ error: "Messenger thread not found" });
       return;
@@ -331,9 +309,7 @@ export function messengerRoutes(db: Db, rustFoundationBridge?: RustFoundationBri
   });
 
   if (!nativeMessengerWrites) router.post("/orgs/:orgId/messenger/unreads/dismiss", async (req, res) => {
-    const orgId = req.params.orgId as string;
-    assertCompanyAccess(req, orgId);
-    const userId = boardUserId(req);
+    const { orgId, userId } = messengerActor(req);
     res.json(await svc.dismissUnreadThreads(orgId, userId));
   });
 
@@ -341,9 +317,7 @@ export function messengerRoutes(db: Db, rustFoundationBridge?: RustFoundationBri
     "/orgs/:orgId/messenger/threads/:threadKey/user-state",
     validate(updateMessengerThreadUserStateSchema),
     async (req, res) => {
-      const orgId = req.params.orgId as string;
-      assertCompanyAccess(req, orgId);
-      boardUserId(req);
+      const { orgId } = messengerActor(req);
       const threadKey = req.params.threadKey as string;
       const parsed = parseThreadKey(threadKey);
       if (!parsed) {
@@ -358,9 +332,7 @@ export function messengerRoutes(db: Db, rustFoundationBridge?: RustFoundationBri
   );
 
   if (rustFoundationBridge?.publicIngressEnabled !== true) router.get("/orgs/:orgId/messenger/issues", async (req, res) => {
-    const orgId = req.params.orgId as string;
-    assertCompanyAccess(req, orgId);
-    const userId = boardUserId(req);
+    const { orgId, userId } = messengerActor(req);
     const rawLimit = typeof req.query.limit === "string" ? Number.parseInt(req.query.limit, 10) : undefined;
     const cursor = typeof req.query.cursor === "string" ? req.query.cursor : undefined;
     res.json(await svc.getIssuesThread(orgId, userId, {
@@ -370,16 +342,12 @@ export function messengerRoutes(db: Db, rustFoundationBridge?: RustFoundationBri
   });
 
   if (rustFoundationBridge?.publicIngressEnabled !== true) router.get("/orgs/:orgId/messenger/approvals", async (req, res) => {
-    const orgId = req.params.orgId as string;
-    assertCompanyAccess(req, orgId);
-    const userId = boardUserId(req);
+    const { orgId, userId } = messengerActor(req);
     res.json(await svc.getApprovalsThread(orgId, userId));
   });
 
   if (rustFoundationBridge?.publicIngressEnabled !== true) router.get("/orgs/:orgId/messenger/system/:threadKind", async (req, res) => {
-    const orgId = req.params.orgId as string;
-    assertCompanyAccess(req, orgId);
-    const userId = boardUserId(req);
+    const { orgId, userId } = messengerActor(req);
     const threadKind = req.params.threadKind as MessengerSystemThreadKind;
     if (!SYSTEM_THREAD_KIND_SET.has(threadKind)) {
       res.status(404).json({ error: "Messenger system thread not found" });
