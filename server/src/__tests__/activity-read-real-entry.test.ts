@@ -339,7 +339,7 @@ describe.each(["off", "required"] as const)("Activity native public ingress %s",
     }
   });
 
-  it("accepts gzip Activity JSON above the private bridge default cap", async () => {
+  it("applies the public Activity size limit after gzip decompression", async () => {
     const entityId = randomUUID();
     const event = { actorId: userId, action: "project.updated", entityType: "project", entityId };
     const eventScope = and(eq(activityLog.orgId, orgId), eq(activityLog.entityId, entityId));
@@ -355,8 +355,8 @@ describe.each(["off", "required"] as const)("Activity native public ingress %s",
       const row = JSON.parse(text);
       expect(row.details.text).toHaveLength(1_100_000);
       const oversized = await post(10 * 1024 * 1024);
-      expect(oversized.status).toBe(500);
-      expect(await oversized.json()).toEqual({ error: "Internal server error" });
+      expect(oversized.status).toBe(413);
+      expect(await oversized.json()).toEqual({ error: "Request body too large" });
       expect(await fixture.db.select({ id: activityLog.id }).from(activityLog).where(eventScope)).toEqual([{ id: row.id }]);
     } finally {
       await fixture.db.delete(activityLog).where(eventScope);
