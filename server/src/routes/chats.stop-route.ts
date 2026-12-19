@@ -1,4 +1,3 @@
-import type { ChatConversation } from "@rudderhq/shared";
 import { stopChatGenerationSchema } from "@rudderhq/shared";
 import { randomUUID } from "node:crypto";
 import { conflict } from "../errors.js";
@@ -14,10 +13,8 @@ import {
 export function registerChatStopRoute(ctx: ChatStreamRouteContext) {
   const {
     router,
-    svc,
-    assertConversationAccess,
-    assertChatLocalMutationAllowed,
-    assertSideChatMutationAllowed,
+    services: { svc },
+    chatForRequest,
     wakeTerminalProjector,
   } = ctx;
 
@@ -27,13 +24,8 @@ export function registerChatStopRoute(ctx: ChatStreamRouteContext) {
       res.status(400).json({ error: "Invalid chat Stop request", details: parsed.error.issues });
       return;
     }
-    const conversation = await assertConversationAccess(req, req.params.id as string);
-    if (!conversation) {
-      res.status(404).json({ error: "Chat conversation not found" });
-      return;
-    }
-    assertChatLocalMutationAllowed(conversation as ChatConversation);
-    await assertSideChatMutationAllowed(req, conversation as ChatConversation);
+    const conversation = await chatForRequest(req, res, "write");
+    if (!conversation) return;
     const latestGeneration = await svc.getLatestGeneration(conversation.id);
     if (latestGeneration?.executionAuthority === "native_rust") {
       throw conflict("Native Chat Stop must use the Rust control endpoint");
@@ -78,21 +70,21 @@ export function registerChatStopRoute(ctx: ChatStreamRouteContext) {
         return;
       }
 
-      let durableCheckpoint = await svc.generationProtocol.getLatestVisibleCheckpoint({
-        orgId: conversation.orgId,
-        conversationId: conversation.id,
-        generationId,
-      });
-      if (durableCheckpoint.generation.runtimeTerminalAt && !parsed.data.controlActionId) {
-        wakeTerminalProjector();
-        res.json({
-          stopped: false,
-          controlActionId,
+      const readCheckpoint = async () => {
+        const checkpoint = await svc.generationProtocol.getLatestVisibleCheckpoint({
+          orgId: conversation.orgId,
+          conversationId: conversation.id,
           generationId,
-          disposition: "no_active_generation",
         });
-        return;
-      }
+        if (checkpoint.generation.runtimeTerminalAt && !parsed.data.controlActionId) {
+          wakeTerminalProjector();
+          res.json({ stopped: false, controlActionId, generationId, disposition: "no_active_generation" });
+          return null;
+        }
+        return checkpoint;
+      };
+      let durableCheckpoint = await readCheckpoint();
+      if (!durableCheckpoint) return;
       const expectedAttemptEpoch = parsed.data.expectedAttemptEpoch
         ?? durableCheckpoint.generation.attemptEpoch;
       const requestedControlVersion = parsed.data.expectedControlVersion
@@ -122,21 +114,8 @@ export function registerChatStopRoute(ctx: ChatStreamRouteContext) {
             ? Number((error as { status?: unknown }).status)
             : null;
           if (attempt > 0 || status !== 409) throw error;
-          durableCheckpoint = await svc.generationProtocol.getLatestVisibleCheckpoint({
-            orgId: conversation.orgId,
-            conversationId: conversation.id,
-            generationId,
-          });
-          if (durableCheckpoint.generation.runtimeTerminalAt && !parsed.data.controlActionId) {
-            wakeTerminalProjector();
-            res.json({
-              stopped: false,
-              controlActionId,
-              generationId,
-              disposition: "no_active_generation",
-            });
-            return;
-          }
+          durableCheckpoint = await readCheckpoint();
+          if (!durableCheckpoint) return;
           if (durableCheckpoint.generation.attemptEpoch !== expectedAttemptEpoch) throw error;
         }
       }
@@ -160,99 +139,57 @@ export function registerChatStopRoute(ctx: ChatStreamRouteContext) {
         return;
       }
 
-      if (stop.outcome === "already_terminal") {
-        const alreadyStopped = stop.generation.status === "stopped"
-          || stop.action.localDisposition === "stopped";
-        wakeTerminalProjector();
-        res.json({
-          stopped: alreadyStopped,
-          controlActionId,
-          generationId,
-          disposition: alreadyStopped ? "stopped" : "no_active_generation",
-          acceptedThroughSeq: stop.action.acceptedThroughSeq,
-          frozenBodyHash: stop.action.frozenBodyHash,
-        });
-        return;
-      }
-
-      if (stop.outcome === "stop_in_progress" && !stop.generation.runtimeTerminalAt) {
-        const localInterruptRequested = startupInterruptRequested || cancelActiveChatGeneration(conversation.id);
-        res.json({
-          stopped: Boolean(localInterruptRequested),
-          controlActionId,
-          generationId,
-          disposition: "stopping",
-          acceptedThroughSeq: stop.action.acceptedThroughSeq,
-          frozenBodyHash: stop.action.frozenBodyHash,
-        });
-        return;
-      }
-
-      if (stop.idempotent && stop.generation.runtimeTerminalAt) {
-        const terminalDisposition = stop.generation.status === "stopped"
-          || stop.action.localDisposition === "stopped"
-          ? "stopped"
-          : "stopping";
-        wakeTerminalProjector();
-        res.json({
-          stopped: true,
-          controlActionId,
-          generationId,
-          disposition: terminalDisposition,
-          acceptedThroughSeq: stop.action.acceptedThroughSeq,
-          frozenBodyHash: stop.action.frozenBodyHash,
-        });
-        return;
-      }
-
-      const localInterruptRequested = startupInterruptRequested || cancelActiveChatGeneration(conversation.id);
-      let stopped = Boolean(localInterruptRequested);
-      let disposition = "stopping";
-      if (startupStopRequested) {
-        await svc.generationProtocol.recordRuntimeTerminal({
-          orgId: conversation.orgId,
-          conversationId: conversation.id,
-          generationId,
-          expectedAttemptEpoch: stop.generation.attemptEpoch,
-          finalStatus: "stopped",
-          terminalReason: "operator_stop",
-          controlActionId,
-        });
-        wakeTerminalProjector();
-      } else if (wasWaitingForNetwork) {
-        stopped = true;
-        disposition = "stopped";
-        await svc.generationProtocol.recordRuntimeTerminal({
-          orgId: conversation.orgId,
-          conversationId: conversation.id,
-          generationId,
-          expectedAttemptEpoch: stop.generation.attemptEpoch,
-          finalStatus: "stopped",
-          terminalReason: "operator_stop",
-          controlActionId,
-        });
-        wakeTerminalProjector();
-      } else if (!localInterruptRequested) {
-        disposition = "interrupted_unverified";
-        await svc.generationProtocol.recordRuntimeTerminal({
-          orgId: conversation.orgId,
-          conversationId: conversation.id,
-          generationId,
-          expectedAttemptEpoch: stop.generation.attemptEpoch,
-          finalStatus: "interrupted_unverified",
-          terminalReason: "stop_without_local_runtime_owner",
-          controlActionId,
-        });
-        wakeTerminalProjector();
-      }
-      res.json({
-        stopped,
+      const cutoff = {
         controlActionId,
         generationId,
-        disposition,
         acceptedThroughSeq: stop.action.acceptedThroughSeq,
         frozenBodyHash: stop.action.frozenBodyHash,
-      });
+      };
+      const alreadyStopped = stop.generation.status === "stopped" || stop.action.localDisposition === "stopped";
+      if (stop.outcome === "already_terminal") {
+        wakeTerminalProjector();
+        res.json({
+          ...cutoff,
+          stopped: alreadyStopped,
+          disposition: alreadyStopped ? "stopped" : "no_active_generation",
+        });
+        return;
+      }
+      if (stop.idempotent && stop.generation.runtimeTerminalAt) {
+        wakeTerminalProjector();
+        res.json({ ...cutoff, stopped: true, disposition: alreadyStopped ? "stopped" : "stopping" });
+        return;
+      }
+
+      const interrupted = startupInterruptRequested || cancelActiveChatGeneration(conversation.id);
+      if (stop.outcome === "stop_in_progress" && !stop.generation.runtimeTerminalAt) {
+        res.json({ ...cutoff, stopped: Boolean(interrupted), disposition: "stopping" });
+        return;
+      }
+
+      const verified = startupStopRequested || wasWaitingForNetwork;
+      if (verified || !interrupted) {
+        await svc.generationProtocol.recordRuntimeTerminal({
+          orgId: conversation.orgId,
+          conversationId: conversation.id,
+          generationId,
+          expectedAttemptEpoch: stop.generation.attemptEpoch,
+          finalStatus: verified ? "stopped" : "interrupted_unverified",
+          terminalReason: verified ? "operator_stop" : "stop_without_local_runtime_owner",
+          controlActionId,
+        });
+        wakeTerminalProjector();
+      }
+      // A startup Stop still reports the local interrupt while its gate settles.
+      if (startupStopRequested || (!wasWaitingForNetwork && interrupted)) {
+        res.json({ ...cutoff, stopped: Boolean(interrupted), disposition: "stopping" });
+      } else {
+        res.json({
+          ...cutoff,
+          stopped: wasWaitingForNetwork,
+          disposition: wasWaitingForNetwork ? "stopped" : "interrupted_unverified",
+        });
+      }
     } finally {
       if (startupStopRequested) startupGate?.resolveStopApplied();
     }

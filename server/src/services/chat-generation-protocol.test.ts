@@ -1313,6 +1313,40 @@ describe("chatGenerationProtocolService", () => {
     expect(action?.localDisposition).toBe("stopped");
   });
 
+  it("rejects completion at the lease boundary but lets the same owner schedule a retry", async () => {
+    const generation = await seedGeneration();
+    const now = new Date("2026-07-16T01:00:00Z");
+    await protocol.recordRuntimeTerminal({
+      orgId: generation.orgId,
+      conversationId: generation.conversationId,
+      generationId: generation.id,
+      expectedAttemptEpoch: generation.attemptEpoch,
+      expectedOwnerToken: generation.controlOwnerToken,
+      finalStatus: "completed",
+      terminalReason: "completed",
+      now,
+    });
+    const claim = await protocol.claimTerminalProjection({ workerId: "lease-boundary", leaseMs: 1_000, now });
+    const key = {
+      outboxId: claim!.id,
+      claimEpoch: claim!.claimEpoch,
+      claimToken: claim!.claimToken!,
+      now: claim!.leaseExpiresAt!,
+    };
+    expect(await protocol.completeTerminalProjection({
+      ...key,
+      project: async () => { throw new Error("expired claims must not project"); },
+    })).toBeNull();
+    const retry = { ...key, error: "busy", retryAt: new Date(now.getTime() + 2_000), maxAttempts: 2 };
+    expect(await protocol.retryTerminalProjection({ ...retry, claimToken: randomUUID() })).toBeNull();
+    expect(await protocol.retryTerminalProjection({ ...retry, claimEpoch: key.claimEpoch + 1 })).toBeNull();
+    expect(await protocol.retryTerminalProjection(retry)).toMatchObject({
+      status: "retry_wait",
+      claimToken: null,
+      availableAt: retry.retryAt,
+    });
+  });
+
   it("releases generation ownership as an actionable failure when terminal projection exhausts", async () => {
     const generation = await seedGeneration();
     const controlActionId = randomUUID();
@@ -1464,7 +1498,7 @@ describe("chatGenerationProtocolService", () => {
     expect(nextGeneration?.status).toBe("active");
   });
 
-  it("reconciles generation-linked Steers when terminal projection exhausts", async () => {
+  it.each(["exhausted", "completed"] as const)("reconciles generation-linked Steers on %s projection", async (outcome) => {
     const generation = await seedGeneration();
     const states = [
       {
@@ -1488,6 +1522,13 @@ describe("chatGenerationProtocolService", () => {
         localDisposition: "continuation_pending" as const,
         providerDisposition: "not_sent" as const,
       },
+      {
+        itemId: randomUUID(),
+        actionId: randomUUID(),
+        queueStatus: "steer_pending" as const,
+        localDisposition: "pending" as const,
+        providerDisposition: "rejected" as const,
+      },
     ];
     await db.insert(chatControlActions).values(states.map((state) => ({
       id: state.actionId,
@@ -1498,6 +1539,7 @@ describe("chatGenerationProtocolService", () => {
       actionKind: "steer" as const,
       localDisposition: state.localDisposition,
       providerDisposition: state.providerDisposition,
+      lastError: "earlier reason",
     })));
     await db.insert(chatQueuedMessages).values(states.map((state, index) => ({
       id: state.itemId,
@@ -1529,20 +1571,30 @@ describe("chatGenerationProtocolService", () => {
       leaseMs: 1_000,
       now: new Date("2026-07-16T03:00:00.000Z"),
     });
-    await protocol.retryTerminalProjection({
+    const key = {
       outboxId: claim!.id,
       claimToken: claim!.claimToken!,
       claimEpoch: claim!.claimEpoch,
-      error: "terminal projection exhausted",
-      retryAt: new Date("2026-07-16T03:00:02.000Z"),
-      maxAttempts: 1,
       now: new Date("2026-07-16T03:00:00.500Z"),
-    });
+    };
+    const exhausted = outcome === "exhausted";
+    if (exhausted) {
+      await protocol.retryTerminalProjection({
+        ...key,
+        error: "terminal projection exhausted",
+        retryAt: new Date("2026-07-16T03:00:02.000Z"),
+        maxAttempts: 1,
+      });
+    } else {
+      await protocol.completeTerminalProjection(key);
+    }
 
     const items = await db
       .select()
       .from(chatQueuedMessages)
       .orderBy(asc(chatQueuedMessages.position));
+    const fallback = exhausted ? "failed_actionable" : "continuation_pending";
+    const failedReason = "terminal_projection_failed_actionable";
     expect(items.map(({ status, deliveryDisposition, reconciliationReason }) => ({
       status,
       deliveryDisposition,
@@ -1552,12 +1604,17 @@ describe("chatGenerationProtocolService", () => {
       {
         status: "acceptance_unknown",
         deliveryDisposition: "acceptance_unknown",
-        reconciliationReason: "terminal_projection_failed_provider_receipt_unknown",
+        reconciliationReason: exhausted ? "terminal_projection_failed_provider_receipt_unknown" : "provider_receipt_unknown_at_completed",
       },
       {
-        status: "failed_actionable",
-        deliveryDisposition: "failed_actionable",
-        reconciliationReason: "terminal_projection_failed_actionable",
+        status: fallback,
+        deliveryDisposition: fallback,
+        reconciliationReason: exhausted ? failedReason : null,
+      },
+      {
+        status: fallback,
+        deliveryDisposition: fallback,
+        reconciliationReason: exhausted ? failedReason : "target_generation_completed",
       },
     ]);
     const actions = await db
@@ -1566,8 +1623,15 @@ describe("chatGenerationProtocolService", () => {
       .orderBy(asc(chatControlActions.requestedAt), asc(chatControlActions.id));
     const actionById = new Map(actions.map((action) => [action.id, action]));
     expect(actionById.get(states[0]!.actionId)?.localDisposition).toBe("delivered");
+    expect(actionById.get(states[0]!.actionId)?.lastError).toBe(exhausted ? null : "earlier reason");
     expect(actionById.get(states[1]!.actionId)?.localDisposition).toBe("acceptance_unknown");
-    expect(actionById.get(states[2]!.actionId)?.localDisposition).toBe("failed_actionable");
+    expect(actionById.get(states[2]!.actionId)?.localDisposition).toBe(fallback);
+    expect(actionById.get(states[3]!.actionId)).toMatchObject({
+      localDisposition: fallback,
+      providerDisposition: exhausted ? "rejected" : "not_sent",
+      lastError: exhausted ? failedReason : "target_generation_completed",
+    });
+    expect(items[3]?.lastDeliveryReason).toBe(exhausted ? failedReason : null);
   });
 
   it("recovers stale control owners without claiming runtime termination", async () => {
