@@ -1,16 +1,10 @@
-import type {
-  AgentRuntimeSkillContext,
-  AgentRuntimeSkillSnapshot,
-} from "@rudderhq/agent-runtime-utils";
 import { resolveOrganizationStorageKey } from "@rudderhq/agent-runtime-utils";
 import {
-  buildPersistentSkillSnapshot,
-  cleanupRetiredRudderManagedEntries,
-  ensureRudderSkillSymlink,
-  formatRetiredRudderManagedEntryCleanupWarnings,
+  createManagedSkillSync,
+  ensureRuntimeHomeSymlink,
+  fileExists,
+  parseObject,
   pruneLegacyLocalCliCredentialHomeEntries,
-  readInstalledSkillTargets,
-  readRudderRuntimeSkillEntries,
   resolveRudderDesiredSkillNames,
 } from "@rudderhq/agent-runtime-utils/server-utils";
 import fs from "node:fs/promises";
@@ -25,30 +19,6 @@ type PiRuntimeLog = (stream: "stdout" | "stderr", chunk: string) => Promise<void
 
 function asString(value: unknown): string | null {
   return typeof value === "string" && value.trim().length > 0 ? value.trim() : null;
-}
-
-async function pathExists(candidate: string): Promise<boolean> {
-  return fs.access(candidate).then(() => true).catch(() => false);
-}
-
-async function ensureParentDir(target: string) {
-  await fs.mkdir(path.dirname(target), { recursive: true });
-}
-
-async function ensureSymlink(target: string, source: string) {
-  const existing = await fs.lstat(target).catch(() => null);
-  if (!existing) {
-    await ensureParentDir(target);
-    await fs.symlink(source, target);
-    return;
-  }
-  if (!existing.isSymbolicLink()) return;
-
-  const linkedPath = await fs.readlink(target).catch(() => null);
-  const resolvedLinkedPath = linkedPath ? path.resolve(path.dirname(target), linkedPath) : null;
-  if (resolvedLinkedPath === source) return;
-  await fs.unlink(target);
-  await fs.symlink(source, target);
 }
 
 function resolvePiRoot(homeDir: string): string {
@@ -71,20 +41,20 @@ async function syncPiSharedHomeEntries(sourceHome: string, targetHome: string) {
   const topEntries = await fs.readdir(sourcePiDir, { withFileTypes: true }).catch(() => []);
   for (const entry of topEntries) {
     if (entry.name === "agent" || entry.name === "paperclips") continue;
-    await ensureSymlink(
+    await ensureRuntimeHomeSymlink(
       path.join(targetPiDir, entry.name),
       path.join(sourcePiDir, entry.name),
     );
   }
 
   const sourceAgentDir = path.join(sourcePiDir, "agent");
-  if (!(await pathExists(sourceAgentDir))) return;
+  if (!(await fileExists(sourceAgentDir))) return;
   const targetAgentDir = path.join(targetPiDir, "agent");
   await fs.mkdir(targetAgentDir, { recursive: true });
   const agentEntries = await fs.readdir(sourceAgentDir, { withFileTypes: true }).catch(() => []);
   for (const entry of agentEntries) {
     if (entry.name === "skills") continue;
-    await ensureSymlink(
+    await ensureRuntimeHomeSymlink(
       path.join(targetAgentDir, entry.name),
       path.join(sourceAgentDir, entry.name),
     );
@@ -114,7 +84,7 @@ export async function prepareManagedPiHome(
   await fs.mkdir(resolvePiSkillsDir(targetHome), { recursive: true });
   await fs.mkdir(resolvePiSessionsDir(targetHome), { recursive: true });
   await pruneLegacyLocalCliCredentialHomeEntries({ targetHome, onLog });
-  if (await pathExists(resolvePiRoot(sourceHome))) {
+  if (await fileExists(resolvePiRoot(sourceHome))) {
     await syncPiSharedHomeEntries(sourceHome, targetHome);
   }
 
@@ -126,10 +96,7 @@ export async function prepareManagedPiHome(
 }
 
 export function resolveManagedPiHomeDir(config: Record<string, unknown>, orgId: string) {
-  const env =
-    typeof config.env === "object" && config.env !== null && !Array.isArray(config.env)
-      ? (config.env as Record<string, unknown>)
-      : {};
+  const env = parseObject(config.env);
   const rudderHome = asString(env.RUDDER_HOME) ?? process.env.RUDDER_HOME ?? path.join(os.homedir(), ".rudder");
   const instanceId = asString(env.RUDDER_INSTANCE_ID) ?? process.env.RUDDER_INSTANCE_ID ?? DEFAULT_RUDDER_INSTANCE_ID;
   return path.resolve(rudderHome, "instances", instanceId, "organizations", resolveOrganizationStorageKey(orgId), "pi-home");
@@ -139,66 +106,16 @@ export function resolvePiSkillsHome(config: Record<string, unknown>, orgId: stri
   return path.join(resolveManagedPiHomeDir(config, orgId), ".pi", "agent", "skills");
 }
 
-async function buildPiSkillSnapshot(
-  config: Record<string, unknown>,
-  orgId: string,
-  warnings: string[] = [],
-): Promise<AgentRuntimeSkillSnapshot> {
-  const availableEntries = await readRudderRuntimeSkillEntries(config, __moduleDir);
-  const desiredSkills = resolveRudderDesiredSkillNames(config, availableEntries);
-  const skillsHome = resolvePiSkillsHome(config, orgId);
-  const installed = await readInstalledSkillTargets(skillsHome);
-  return buildPersistentSkillSnapshot({
+export const { list: listPiSkills, sync: syncPiSkills } = createManagedSkillSync(
+  __moduleDir,
+  resolvePiSkillsHome,
+  {
     agentRuntimeType: "pi_local",
-    availableEntries,
-    desiredSkills,
-    installed,
-    skillsHome,
     locationLabel: "~/.pi/agent/skills",
     missingDetail: "Configured but not currently linked into the Pi skills home.",
     externalConflictDetail: "Skill name is occupied by an external installation.",
     externalDetail: "Installed outside Rudder management.",
-    warnings,
-  });
-}
+  },
+);
 
-export async function listPiSkills(ctx: AgentRuntimeSkillContext): Promise<AgentRuntimeSkillSnapshot> {
-  return buildPiSkillSnapshot(ctx.config, ctx.orgId);
-}
-
-export async function syncPiSkills(
-  ctx: AgentRuntimeSkillContext,
-  desiredSkills: string[],
-): Promise<AgentRuntimeSkillSnapshot> {
-  const availableEntries = await readRudderRuntimeSkillEntries(ctx.config, __moduleDir);
-  const desiredSet = new Set(desiredSkills);
-  const skillsHome = resolvePiSkillsHome(ctx.config, ctx.orgId);
-  await fs.mkdir(skillsHome, { recursive: true });
-  const installed = await readInstalledSkillTargets(skillsHome);
-  const availableByRuntimeName = new Map(availableEntries.map((entry) => [entry.runtimeName, entry]));
-  const selectedEntries = availableEntries.filter((entry) => desiredSet.has(entry.key));
-  const cleanupResults = await cleanupRetiredRudderManagedEntries(skillsHome, selectedEntries);
-  const warnings = formatRetiredRudderManagedEntryCleanupWarnings(cleanupResults, skillsHome);
-
-  for (const available of selectedEntries) {
-    const target = path.join(skillsHome, available.runtimeName);
-    await ensureRudderSkillSymlink(available.source, target);
-  }
-
-  for (const [name, installedEntry] of installed.entries()) {
-    const available = availableByRuntimeName.get(name);
-    if (!available) continue;
-    if (desiredSet.has(available.key)) continue;
-    if (installedEntry.targetPath !== available.source) continue;
-    await fs.unlink(path.join(skillsHome, name)).catch(() => {});
-  }
-
-  return buildPiSkillSnapshot(ctx.config, ctx.orgId, warnings);
-}
-
-export function resolvePiDesiredSkillNames(
-  config: Record<string, unknown>,
-  availableEntries: Array<{ key: string }>,
-) {
-  return resolveRudderDesiredSkillNames(config, availableEntries);
-}
+export { resolveRudderDesiredSkillNames as resolvePiDesiredSkillNames };

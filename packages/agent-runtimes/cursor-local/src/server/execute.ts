@@ -6,34 +6,35 @@ import {
 } from "@rudderhq/agent-runtime-utils";
 import { applyGitCredentialHelperPolicyEnv, applyGitIdentityPreparationEnv, ensureGitIdentityFileConfig } from "@rudderhq/agent-runtime-utils/git-identity";
 import {
+  agentInstructionFrame,
   asNumber,
   asString,
-  asStringArray,
   buildRudderEnv,
-  cleanupRetiredRudderManagedEntries,
+  configuredRuntimeArgs,
   ensureAbsoluteDirectory,
   ensureCommandResolvable,
   ensurePathInEnv,
   ensureRudderCliInPath,
-  ensureRudderSkillSymlink,
-  formatRetiredRudderManagedEntryCleanupWarnings,
-  joinPromptSections,
-  loadAgentInstructionsPrefix,
+  firstNonEmptyLine,
+  hasNonEmptyEnvValue,
+  injectLocalSkills,
+  loadedSkillMetadata,
+  loadRuntimeInstructions,
+  localSessionParams,
   parseObject,
-  prepareAgentInstructionRuntimeContext,
   prepareLocalRuntimeWorkspace,
+  promptInstructionNotes,
   pruneLegacyLocalCliCredentialHomeEntries,
+  readLocalSession,
   readRudderRuntimeSkillEntries,
   redactEnvForLogs,
-  removeUnselectedRudderSkillSymlinks,
-  renderTemplate,
+  renderLocalPrompt,
+  renderLocalSkillInstructions,
   resolveLocalOperatorHome,
   resolveRudderDesiredSkillNames,
-  RUDDER_PROMPT_SECTION_TAGS,
   runChildProcess,
+  runtimeTimeout,
   selectPromptTemplate,
-  shouldIncludeRuntimeHeartbeatInstructions,
-  wrapPromptSection,
 } from "@rudderhq/agent-runtime-utils/server-utils";
 import fs from "node:fs/promises";
 import os from "node:os";
@@ -54,26 +55,8 @@ const CURSOR_PROTECTED_ENV_KEYS = new Set([
   "USERPROFILE",
 ]);
 
-function firstNonEmptyLine(text: string): string {
-  return (
-    text
-      .split(/\r?\n/)
-      .map((line) => line.trim())
-      .find(Boolean) ?? ""
-  );
-}
-
-function readOpaqueSessionId(value: unknown): string | null {
-  return typeof value === "string" && value.trim().length > 0 ? value : null;
-}
-
 const CURSOR_QUOTA_EXHAUSTED_RE =
   /(?:usage\s+limit|get\s+cursor\s+pro|quota|rate[-\s]?limit|too many requests|\b429\b|billing)/i;
-
-function hasNonEmptyEnvValue(env: Record<string, string>, key: string): boolean {
-  const raw = env[key];
-  return typeof raw === "string" && raw.trim().length > 0;
-}
 
 function resolveCursorBillingType(env: Record<string, string>): "api" | "subscription" {
   return hasNonEmptyEnvValue(env, "CURSOR_API_KEY") || hasNonEmptyEnvValue(env, "OPENAI_API_KEY")
@@ -187,72 +170,7 @@ export async function ensureCursorSkillsInjected(
   }
   const desiredSet = new Set(options.desiredSkillNames ?? skillsEntries.map((entry) => entry.key));
   const selectedEntries = skillsEntries.filter((entry) => desiredSet.has(entry.key));
-  const cleanupResults = await cleanupRetiredRudderManagedEntries(skillsHome, selectedEntries);
-  for (const warning of formatRetiredRudderManagedEntryCleanupWarnings(cleanupResults, skillsHome)) {
-    await onLog("stderr", `[rudder] ${warning}\n`);
-  }
-  const allowedSkillNames = selectedEntries.map((entry) => entry.runtimeName);
-  for (const cleanupResult of cleanupResults) {
-    if (cleanupResult.state === "collision" || cleanupResult.state === "failed") {
-      allowedSkillNames.push(cleanupResult.runtimeName);
-    }
-  }
-  const removedSkills = await removeUnselectedRudderSkillSymlinks(
-    skillsHome,
-    allowedSkillNames,
-    skillsEntries.map((entry) => entry.source),
-  );
-  for (const skillName of removedSkills) {
-    await onLog(
-      "stderr",
-      `[rudder] Removed maintainer-only Cursor skill "${skillName}" from ${skillsHome}\n`,
-    );
-  }
-  const linkSkill = options.linkSkill ?? ((source: string, target: string) => fs.symlink(source, target));
-  for (const entry of selectedEntries) {
-    const target = path.join(skillsHome, entry.runtimeName);
-    try {
-      const result = await ensureRudderSkillSymlink(entry.source, target, linkSkill);
-      if (result === "skipped") continue;
-
-      await onLog(
-        "stderr",
-        `[rudder] ${result === "repaired" ? "Repaired" : "Injected"} Cursor skill "${entry.key}" into ${skillsHome}\n`,
-      );
-    } catch (err) {
-      await onLog(
-        "stderr",
-        `[rudder] Failed to inject Cursor skill "${entry.key}" into ${skillsHome}: ${err instanceof Error ? err.message : String(err)}\n`,
-      );
-    }
-  }
-}
-
-async function renderSelectedCursorSkillPrompt(
-  onLog: AgentRuntimeExecutionContext["onLog"],
-  skillsHome: string,
-  skillsEntries: Array<{ key: string; runtimeName: string }>,
-): Promise<string> {
-  const sections: string[] = [];
-  for (const entry of skillsEntries) {
-    const skillPath = path.join(skillsHome, entry.runtimeName, "SKILL.md");
-    const content = await fs.readFile(skillPath, "utf8").catch(async (err) => {
-      await onLog(
-        "stderr",
-        `[rudder] Failed to load Cursor skill "${entry.key}" from ${skillPath}: ${err instanceof Error ? err.message : String(err)}\n`,
-      );
-      return "";
-    });
-    if (!content.trim()) continue;
-    sections.push(`## Skill: ${entry.key}\n\n${content.trim()}`);
-  }
-  if (sections.length === 0) return "";
-  return wrapPromptSection(RUDDER_PROMPT_SECTION_TAGS.enabledSkills, [
-    "These skill instructions come only from this agent's Rudder Skills enabled selections.",
-    "Do not load Cursor, operator-home, project, bundled, or vendor-default skills unless Rudder enabled them for this agent.",
-    "",
-    sections.join("\n\n"),
-  ].join("\n"));
+  await injectLocalSkills("Cursor", onLog, skillsHome, skillsEntries, selectedEntries, options.linkSkill);
 }
 
 export async function execute(ctx: AgentRuntimeExecutionContext): Promise<AgentRuntimeExecutionResult> {
@@ -269,8 +187,8 @@ export async function execute(ctx: AgentRuntimeExecutionContext): Promise<AgentR
   );
   const mode = normalizeMode(asString(config.mode, ""));
 
-  const { cwd, applyContextEnv, workspaceId, workspaceRepoUrl, workspaceRepoRef } =
-    prepareLocalRuntimeWorkspace(context, config, "cursor");
+  const workspace = prepareLocalRuntimeWorkspace(context, config, "cursor");
+  const { cwd, applyContextEnv } = workspace;
   await ensureAbsoluteDirectory(cwd, { createIfMissing: true });
   const envConfig = parseObject(config.env);
   const envConfigStrings = Object.fromEntries(
@@ -292,19 +210,16 @@ export async function execute(ctx: AgentRuntimeExecutionContext): Promise<AgentR
   const cursorSkillEntries = await readRudderRuntimeSkillEntries(config, __moduleDir);
   const desiredCursorSkillNames = resolveRudderDesiredSkillNames(config, cursorSkillEntries);
   const selectedCursorSkillEntries = cursorSkillEntries.filter((entry) => desiredCursorSkillNames.includes(entry.key));
-  const loadedSkills = selectedCursorSkillEntries.map((entry) => ({
-    key: entry.key,
-    runtimeName: entry.runtimeName,
-    name: entry.name ?? null,
-    description: entry.description ?? null,
-  }));
+  const loadedSkills = selectedCursorSkillEntries.map(loadedSkillMetadata);
   const managedCursorSkillsDir = resolveManagedCursorSkillsDir(managedHome);
   await ensureCursorSkillsInjected(onLog, {
     skillsEntries: cursorSkillEntries,
     skillsHome: managedCursorSkillsDir,
     desiredSkillNames: desiredCursorSkillNames,
   });
-  const selectedSkillPrompt = await renderSelectedCursorSkillPrompt(onLog, managedCursorSkillsDir, selectedCursorSkillEntries);
+  const selectedSkillPrompt = await renderLocalSkillInstructions(
+    "Cursor", onLog, managedCursorSkillsDir, selectedCursorSkillEntries,
+  );
   const hasExplicitApiKey =
     typeof envConfig.RUDDER_API_KEY === "string" && envConfig.RUDDER_API_KEY.trim().length > 0;
   const env: Record<string, string> = { ...buildRudderEnv(agent) };
@@ -340,130 +255,27 @@ export async function execute(ctx: AgentRuntimeExecutionContext): Promise<AgentR
 
   const timeoutSec = asNumber(config.timeoutSec, 0);
   const graceSec = asNumber(config.graceSec, 20);
-  const extraArgs = (() => {
-    const fromExtraArgs = asStringArray(config.extraArgs);
-    if (fromExtraArgs.length > 0) return fromExtraArgs;
-    return asStringArray(config.args);
-  })();
+  const extraArgs = configuredRuntimeArgs(config);
   const autoTrustEnabled = !hasCursorTrustBypassArg(extraArgs);
 
-  const runtimeSessionParams = parseObject(runtime.sessionParams);
-  const runtimeSessionId =
-    readOpaqueSessionId(runtimeSessionParams.sessionId) ?? readOpaqueSessionId(runtime.sessionId);
-  const runtimeSessionCwd = asString(runtimeSessionParams.cwd, "");
-  const canResumeSession =
-    runtimeSessionId !== null &&
-    (runtimeSessionCwd.length === 0 || path.resolve(runtimeSessionCwd) === path.resolve(cwd));
-  const sessionId = canResumeSession ? runtimeSessionId : null;
-  if (runtimeSessionId !== null && !canResumeSession) {
-    await onLog(
-      "stdout",
-      `[rudder] Cursor session "${runtimeSessionId}" was saved for cwd "${runtimeSessionCwd}" and will not be resumed in "${cwd}".\n`,
-    );
-  }
+  const { runtimeSessionId, sessionId, warning } = readLocalSession("Cursor", runtime, cwd);
+  if (warning) await onLog("stdout", warning);
 
   const instructionsFilePath = asString(config.instructionsFilePath, "").trim();
-  const instructionRuntimeContext = prepareAgentInstructionRuntimeContext(context as Record<string, unknown>);
-  const loadedInstructions = await loadAgentInstructionsPrefix({
-    instructionsFilePath,
-    includeHeartbeatInstructions: shouldIncludeRuntimeHeartbeatInstructions(context as Record<string, unknown>),
-    instructionContextSections: instructionRuntimeContext.instructionContextSections,
-    onLog,
-  });
-  const instructionsPrefix = loadedInstructions.prefix;
-  const instructionsDir = loadedInstructions.instructionsDir;
-  const commandNotes = (() => {
-    const notes: string[] = [];
-    if (autoTrustEnabled) {
-      notes.push("Auto-added --yolo to bypass interactive prompts.");
-    }
-    notes.push("Prompt is piped to Cursor via stdin.");
-    if (!instructionsFilePath) {
-      notes.push(...loadedInstructions.commandNotes, "Prepended Rudder operating contract to prompt.");
-      return notes;
-    }
-    if (instructionsPrefix.length > 0) {
-      notes.push(
-        ...loadedInstructions.commandNotes,
-        `Prepended instructions + path directive to prompt (relative references from ${instructionsDir}).`,
-      );
-      return notes;
-    }
-    notes.push(...loadedInstructions.commandNotes);
-    return notes;
-  })();
+  const loadedInstructions = await loadRuntimeInstructions(ctx, instructionsFilePath);
+  const commandNotes = [
+    ...(autoTrustEnabled ? ["Auto-added --yolo to bypass interactive prompts."] : []),
+    "Prompt is piped to Cursor via stdin.",
+    ...loadedInstructions.commandNotes,
+    ...promptInstructionNotes(loadedInstructions, "prompt"),
+  ];
 
-  /**
-   * Final prompt assembly order is intentional and shared across runtimes:
-   * 1) optional injected instructions prefix,
-   * 2) optional bootstrap prompt (only when not resuming a prior session),
-   * 3) optional session handoff markdown,
-   * 4) runtime-specific env note,
-   * 5) heartbeat prompt selected by wake trigger (assignment, mention, retry, fallback).
-   *
-   * Prompt example (assignment wakeup):
-   * [instructions prefix]
-   * [bootstrap prompt]
-   * [session handoff note]
-   * [runtime env note]
-   * You are agent agent-123 (Frontend Maintainer). You have been assigned to work on an issue.
-   * Issue: "Fix onboarding redirect"
-   *
-   * Reasoning: assignment/mention heartbeat templates carry issue/comment context so
-   * the agent can start useful work on turn one without spending extra tool calls on
-   * "what changed?" discovery.
-   *
-   * Traceability:
-   * - doc/engineering/DEVELOPING.md
-   */
-  const bootstrapPromptTemplate = asString(config.bootstrapPromptTemplate, "");
-  const templateData = {
-    agentId: agent.id,
-    orgId: agent.orgId,
-    runId,
-    organization: { id: agent.orgId },
-    agent,
-    run: {
-      id: runId,
-      source: context.wakeSource ?? "on_demand",
-      wakeReason: context.wakeReason ?? null,
-    },
-    context: instructionRuntimeContext.promptContext,
-    // Issue and comment context for enriched prompts
-    issue: context.issue ?? null,
-    comment: context.comment ?? null,
-    wakeReason: context.wakeReason ?? null,
-    wakeSource: context.wakeSource ?? null,
-  };
-  const renderedPrompt = renderTemplate(promptTemplate, templateData);
-  const renderedBootstrapPrompt =
-    !sessionId && bootstrapPromptTemplate.trim().length > 0
-      ? renderTemplate(bootstrapPromptTemplate, templateData).trim()
-      : "";
-  const sessionHandoffNote = asString(context.rudderSessionHandoffMarkdown, "").trim();
-  const rudderEnvNote = renderRudderEnvNote(env);
-  const instructionFrame = wrapPromptSection(
-    RUDDER_PROMPT_SECTION_TAGS.agentInstruction,
-    joinPromptSections([
-      instructionsPrefix,
-      selectedSkillPrompt,
-    ]),
-  );
-  const prompt = joinPromptSections([
-    instructionFrame,
-    renderedBootstrapPrompt,
-    sessionHandoffNote,
-    rudderEnvNote,
-    renderedPrompt,
-  ]);
-  const promptMetrics = {
-    promptChars: prompt.length,
-    ...loadedInstructions.metrics,
-    bootstrapPromptChars: renderedBootstrapPrompt.length,
-    sessionHandoffChars: sessionHandoffNote.length,
-    runtimeNoteChars: rudderEnvNote.length,
-    heartbeatPromptChars: renderedPrompt.length,
-  };
+  const { prompt, promptMetrics } = renderLocalPrompt(ctx, loadedInstructions, {
+    sessionId,
+    promptTemplate,
+    inlineInstructions: agentInstructionFrame(loadedInstructions.prefix, selectedSkillPrompt),
+    runtimeNote: renderRudderEnvNote(env),
+  });
 
   const buildArgs = (resumeSessionId: string | null) => {
     const args = ["-p", "--output-format", "stream-json", "--workspace", cwd];
@@ -546,38 +358,18 @@ export async function execute(ctx: AgentRuntimeExecutionContext): Promise<AgentR
   const providerFromModel = resolveProviderFromModel(model);
 
   const toResult = (
-    attempt: {
-      proc: {
-        exitCode: number | null;
-        signal: string | null;
-        timedOut: boolean;
-        stdout: string;
-        stderr: string;
-      };
-      parsed: ReturnType<typeof parseCursorJsonl>;
-    },
+    attempt: Awaited<ReturnType<typeof runAttempt>>,
     clearSessionWhenMissing = false,
   ): AgentRuntimeExecutionResult => {
     if (attempt.proc.timedOut) {
       return {
-        exitCode: attempt.proc.exitCode,
-        signal: attempt.proc.signal,
-        timedOut: true,
-        errorMessage: `Timed out after ${timeoutSec}s`,
+        ...runtimeTimeout(attempt.proc, timeoutSec),
         clearSession: clearSessionWhenMissing,
       };
     }
 
     const resolvedSessionId = attempt.parsed.sessionId ?? runtimeSessionId;
-    const resolvedSessionParams = resolvedSessionId
-      ? ({
-          sessionId: resolvedSessionId,
-          cwd,
-          ...(workspaceId ? { workspaceId } : {}),
-          ...(workspaceRepoUrl ? { repoUrl: workspaceRepoUrl } : {}),
-          ...(workspaceRepoRef ? { repoRef: workspaceRepoRef } : {}),
-        } as Record<string, unknown>)
-      : null;
+    const resolvedSessionParams = localSessionParams(resolvedSessionId, workspace);
     const parsedError = typeof attempt.parsed.errorMessage === "string" ? attempt.parsed.errorMessage.trim() : "";
     const stderrLine = firstNonEmptyLine(attempt.proc.stderr);
     const fallbackErrorMessage =

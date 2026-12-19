@@ -1,54 +1,50 @@
 import {
-  RUDDER_MCP_MANAGED_ENV_KEYS,
   applyRudderBrowserCapabilityEnv,
   classifyAgentRuntimeNetworkFailure,
   inferOpenAiCompatibleBiller,
   pickRudderMcpManagedEnv,
   resolveManagedExternalMcpBindings,
+  RUDDER_MCP_MANAGED_ENV_KEYS,
   rudderBrowserMcpRuntimeMetadata,
   rudderMcpRuntimeMetadata,
   type AgentRuntimeControlHandleLease,
   type AgentRuntimeExecutionContext,
   type AgentRuntimeExecutionResult,
-  type RudderMcpCliCommand,
-  type RudderMcpPreflightResult,
 } from "@rudderhq/agent-runtime-utils";
 import { applyGitCredentialHelperPolicyEnv, applyGitIdentityPreparationEnv, ensureGitIdentityFileConfig } from "@rudderhq/agent-runtime-utils/git-identity";
+import { resolveRudderComputerMcpCliCommand } from "@rudderhq/agent-runtime-utils/rudder-mcp-server";
 import {
-  preflightRudderBrowserMcpServer,
-  preflightRudderMcpServer,
-} from "@rudderhq/agent-runtime-utils/rudder-mcp-preflight";
-import {
-  resolveRudderBrowserMcpCliCommand,
-  resolveRudderComputerMcpCliCommand,
-  resolveRudderMcpCliCommand,
-} from "@rudderhq/agent-runtime-utils/rudder-mcp-server";
-import {
-  RUDDER_PROMPT_SECTION_TAGS,
+  agentInstructionFrame,
   asBoolean,
   asNumber,
   asString,
-  asStringArray,
   buildRudderEnv,
+  configuredRuntimeArgs,
   createTerminalFailureAbortReason,
   ensureAbsoluteDirectory,
   ensureCommandResolvable,
   ensurePathInEnv,
   ensureRudderCliInPath,
   filterRudderDesiredSkillsForBrowserCapability,
-  joinPromptSections,
-  loadAgentInstructionsPrefix,
+  hasNonEmptyEnvValue,
+  loadedSkillMetadata,
+  loadRuntimeInstructions,
+  localSessionParams,
   parseObject,
-  prepareAgentInstructionRuntimeContext,
+  prepareBrowserMcp,
+  prepareCoreMcp,
   prepareLocalRuntimeWorkspace,
+  promptInstructionNotes,
+  readLocalSession,
   readRudderRuntimeSkillEntries,
   redactEnvForLogs,
-  renderTemplate,
+  renderLocalPrompt,
+  renderRuntimeSkillBoundary,
   resolveRudderDesiredSkillNames,
   runChildProcess,
+  runtimeImagePaths,
+  runtimeTimeout,
   selectPromptTemplate,
-  shouldIncludeRuntimeHeartbeatInstructions,
-  wrapPromptSection,
 } from "@rudderhq/agent-runtime-utils/server-utils";
 import { COMPUTER_USE_AGENT_INSTRUCTION } from "@rudderhq/shared";
 import fs from "node:fs/promises";
@@ -100,15 +96,6 @@ const CODEX_PROTECTED_ENV_KEYS = new Set([
 ]);
 
 
-function firstNonEmptyLine(text: string): string {
-  return (
-    text
-      .split(/\r?\n/)
-      .map((line) => line.trim())
-      .find(Boolean) ?? ""
-  );
-}
-
 function firstMeaningfulErrorLine(text: string): string {
   const lines = text
     .split(/\r?\n/)
@@ -153,34 +140,6 @@ function parseCodexAppServerExtraArgs(extraArgs: string[]): {
   }
 
   return { sandboxMode, unsupportedArgs };
-}
-
-function runtimeImagePaths(media: AgentRuntimeExecutionContext["media"]): string[] {
-  return (media ?? [])
-    .filter((item) => item.source === "chat_attachment" && item.contentType.toLowerCase().startsWith("image/"))
-    .map((item) => item.localPath)
-    .filter((value) => value.trim().length > 0);
-}
-
-function renderCodexRudderSkillBoundaryPrompt(
-  loadedSkills: Array<{ key: string; runtimeName?: string | null; name?: string | null }>,
-): string {
-  const skillLines = loadedSkills.length > 0
-    ? loadedSkills.map((entry) => `- ${entry.runtimeName ?? entry.key}`)
-    : ["- None. No optional Rudder skills are enabled for this run."];
-
-  return wrapPromptSection(RUDDER_PROMPT_SECTION_TAGS.enabledSkills, [
-    "Rudder is the source of truth for runtime skill enablement.",
-    "Only skills listed in this section are enabled by Rudder for this run. Codex built-in/provider-native skills, repo instructions, host-global skills, and the current Codex client session may expose other capabilities, but they are not Rudder-enabled skills and must not be described as this agent's Rudder skills unless listed here.",
-    "When the user asks what skills are enabled, loaded, available, or what skills you have in Rudder, answer with only the runtime skill names listed in this section. Use a plain newline-separated list. Do not use prose, bullets, Markdown, code spans, explanations, prefixes, or suffixes. If exactly one skill is listed, answer exactly that runtime skill name and nothing else. Do not list, summarize, or explain provider-native Codex skills, repo instructions, host-global skills, or current-session capabilities in that answer.",
-    "",
-    ...skillLines,
-  ].join("\n"));
-}
-
-function hasNonEmptyEnvValue(env: Record<string, string>, key: string): boolean {
-  const raw = env[key];
-  return typeof raw === "string" && raw.trim().length > 0;
 }
 
 function resolveCodexBillingType(env: Record<string, string>): "api" | "subscription" {
@@ -315,8 +274,8 @@ export async function execute(ctx: AgentRuntimeExecutionContext): Promise<AgentR
     asBoolean(config.dangerouslyBypassSandbox, false),
   );
 
-  const { cwd, applyContextEnv, workspaceId, workspaceRepoUrl, workspaceRepoRef, agentHome } =
-    prepareLocalRuntimeWorkspace(context, config, "codex");
+  const workspace = prepareLocalRuntimeWorkspace(context, config, "codex");
+  const { cwd, applyContextEnv, agentHome } = workspace;
   const runtimeScene = asString(context.rudderScene, "");
   const envConfig = parseObject(config.env);
   const envConfigStrings = envStrings(envConfig);
@@ -404,44 +363,16 @@ export async function execute(ctx: AgentRuntimeExecutionContext): Promise<AgentR
   );
   const billingType = resolveCodexBillingType(effectiveEnv);
   const runtimeEnv = ensurePathInEnv(await ensureRudderCliInPath(__moduleDir, effectiveEnv));
-  let rudderMcpCommand: RudderMcpCliCommand | undefined;
-  let rudderMcpPreflight: RudderMcpPreflightResult;
-  try {
-    rudderMcpCommand = await resolveRudderMcpCliCommand(__moduleDir);
-    rudderMcpPreflight = await preflightRudderMcpServer({
-      command: rudderMcpCommand,
-      runtimeEnv,
-      managedEnv: pickRudderMcpManagedEnv(env),
-      browserEnabled: false,
-    });
-  } catch {
-    rudderMcpPreflight = {
-      available: false,
-      provenance: "repo",
-      version: null,
-      contractVersion: null,
-      coreContractHash: null,
-      diagnosticCode: "core_bundle_handshake_failed",
-      diagnostic: "Rudder MCP capability preparation failed.",
-      tools: [],
-    };
-  }
+  const { rudderMcpCommand, rudderMcpPreflight } = await prepareCoreMcp(__moduleDir, env, runtimeEnv);
   if (!rudderMcpPreflight.available) {
     await onLog(
       "stderr",
       `[rudder] Rudder MCP is unavailable; continuing without Rudder MCP tools: ${rudderMcpPreflight.diagnostic}\n`,
     );
   }
-  const browserMcpCommand = browserEnabled
-    ? await resolveRudderBrowserMcpCliCommand(__moduleDir).catch(() => null)
-    : null;
-  const browserMcpPreflight = browserMcpCommand
-    ? await preflightRudderBrowserMcpServer({
-        command: browserMcpCommand,
-        runtimeEnv,
-        managedEnv: pickRudderMcpManagedEnv(env),
-      }).catch(() => null)
-    : null;
+  const { browserMcpCommand, browserMcpPreflight } = await prepareBrowserMcp(
+    __moduleDir, env, runtimeEnv, browserEnabled,
+  );
   if (browserEnabled && !browserMcpPreflight?.browserAvailable) {
     browserEnabled = false;
     env.RUDDER_BROWSER_ENABLED = "false";
@@ -464,13 +395,8 @@ export async function execute(ctx: AgentRuntimeExecutionContext): Promise<AgentR
   );
   const selectedCodexSkillEntries = codexSkillEntries
     .filter((entry) => effectiveDesiredCodexSkillNames.includes(entry.key));
-  const loadedSkills = selectedCodexSkillEntries.map((entry) => ({
-    key: entry.key,
-    runtimeName: entry.runtimeName,
-    name: entry.name ?? null,
-    description: entry.description ?? null,
-  }));
-  const skillBoundaryPrompt = renderCodexRudderSkillBoundaryPrompt(loadedSkills);
+  const loadedSkills = selectedCodexSkillEntries.map(loadedSkillMetadata);
+  const skillBoundaryPrompt = renderRuntimeSkillBoundary("Codex", loadedSkills);
   await realizeManagedCodexSkillEntries(
     {
       ...codexTargetEnv,
@@ -506,35 +432,12 @@ export async function execute(ctx: AgentRuntimeExecutionContext): Promise<AgentR
 
   const timeoutSec = asNumber(config.timeoutSec, 0);
   const graceSec = asNumber(config.graceSec, 20);
-  const extraArgs = (() => {
-    const fromExtraArgs = asStringArray(config.extraArgs);
-    if (fromExtraArgs.length > 0) return fromExtraArgs;
-    return asStringArray(config.args);
-  })();
+  const extraArgs = configuredRuntimeArgs(config);
 
-  const runtimeSessionParams = parseObject(runtime.sessionParams);
-  const runtimeSessionId = asString(runtimeSessionParams.sessionId, runtime.sessionId ?? "");
-  const runtimeSessionCwd = asString(runtimeSessionParams.cwd, "");
-  const canResumeSession =
-    runtimeSessionId.length > 0 &&
-    (runtimeSessionCwd.length === 0 || path.resolve(runtimeSessionCwd) === path.resolve(cwd));
-  const sessionId = canResumeSession ? runtimeSessionId : null;
-  if (runtimeSessionId && !canResumeSession) {
-    await onLog(
-      "stdout",
-      `[rudder] Codex session "${runtimeSessionId}" was saved for cwd "${runtimeSessionCwd}" and will not be resumed in "${cwd}".\n`,
-    );
-  }
+  const { runtimeSessionId, sessionId, warning } = readLocalSession("Codex", runtime, cwd);
+  if (warning) await onLog("stdout", warning);
   const instructionsFilePath = asString(config.instructionsFilePath, "").trim();
-  const instructionRuntimeContext = prepareAgentInstructionRuntimeContext(context as Record<string, unknown>);
-  const loadedInstructions = await loadAgentInstructionsPrefix({
-    instructionsFilePath,
-    includeHeartbeatInstructions: shouldIncludeRuntimeHeartbeatInstructions(context as Record<string, unknown>),
-    instructionContextSections: instructionRuntimeContext.instructionContextSections,
-    onLog,
-  });
-  const instructionsPrefix = loadedInstructions.prefix;
-  const instructionsDir = loadedInstructions.instructionsDir;
+  const loadedInstructions = await loadRuntimeInstructions(ctx, instructionsFilePath);
   const imagePaths = runtimeImagePaths(ctx.media);
   const repoAgentsNote =
     "Codex exec automatically applies repo-scoped AGENTS.md instructions from the current workspace; Rudder does not currently suppress that discovery.";
@@ -542,102 +445,23 @@ export async function execute(ctx: AgentRuntimeExecutionContext): Promise<AgentR
     imagePaths.length > 0
       ? `Attached ${imagePaths.length} image attachment${imagePaths.length === 1 ? "" : "s"} to the initial Codex prompt via --image.`
       : null;
-  const commandNotes = (() => {
-    const rudderMcpNote = "Configured first-party Rudder MCP tools for Codex.";
-    if (!instructionsFilePath) {
-      return [
-        ...loadedInstructions.commandNotes,
-        rudderMcpNote,
-        "Prepended Rudder operating contract to stdin prompt.",
-        ...(imageAttachmentNote ? [imageAttachmentNote] : []),
-        repoAgentsNote,
-      ];
-    }
-    if (instructionsPrefix.length > 0) {
-      return [
-        ...loadedInstructions.commandNotes,
-        rudderMcpNote,
-        `Prepended instructions + path directive to stdin prompt (relative references from ${instructionsDir}).`,
-        ...(imageAttachmentNote ? [imageAttachmentNote] : []),
-        repoAgentsNote,
-      ];
-    }
-    return [
-      ...loadedInstructions.commandNotes,
-      rudderMcpNote,
-      ...(imageAttachmentNote ? [imageAttachmentNote] : []),
-      repoAgentsNote,
-    ];
-  })();
-  /**
-   * Final prompt assembly order is intentional and shared across runtimes:
-   * 1) optional injected instructions prefix,
-   * 2) optional bootstrap prompt (only when not resuming a prior session),
-   * 3) optional session handoff markdown,
-   * 4) heartbeat prompt selected by wake trigger (assignment, mention, retry, fallback).
-   *
-   * Prompt example (assignment wakeup):
-   * [instructions prefix]
-   * [bootstrap prompt]
-   * [session handoff note]
-   * You are agent agent-123 (Frontend Maintainer). You have been assigned to work on an issue.
-   * Issue: "Fix onboarding redirect"
-   * Description: "Users land on a blank page after login."
-   *
-   * Reasoning: assignment/mention heartbeat templates carry issue/comment context so
-   * the agent can start useful work on turn one without spending extra tool calls on
-   * "what changed?" discovery.
-   *
-   * Traceability:
-   * - doc/engineering/DEVELOPING.md
-   */
-  const bootstrapPromptTemplate = asString(config.bootstrapPromptTemplate, "");
-  const templateData = {
-    agentId: agent.id,
-    orgId: agent.orgId,
-    runId,
-    organization: { id: agent.orgId },
-    agent,
-    run: {
-      id: runId,
-      source: context.wakeSource ?? "on_demand",
-      wakeReason: context.wakeReason ?? null,
-    },
-    context: instructionRuntimeContext.promptContext,
-    // Issue and comment context for enriched prompts
-    issue: context.issue ?? null,
-    comment: context.comment ?? null,
-    wakeReason: context.wakeReason ?? null,
-    wakeSource: context.wakeSource ?? null,
-  };
-  const renderedPrompt = renderTemplate(promptTemplate, templateData);
-  const renderedBootstrapPrompt =
-    !sessionId && bootstrapPromptTemplate.trim().length > 0
-      ? renderTemplate(bootstrapPromptTemplate, templateData).trim()
-      : "";
-  const sessionHandoffNote = asString(context.rudderSessionHandoffMarkdown, "").trim();
-  const instructionFrame = wrapPromptSection(
-    RUDDER_PROMPT_SECTION_TAGS.agentInstruction,
-    joinPromptSections([
-      instructionsPrefix,
+  const commandNotes = [
+    ...loadedInstructions.commandNotes,
+    "Configured first-party Rudder MCP tools for Codex.",
+    ...promptInstructionNotes(loadedInstructions, "stdin prompt"),
+    ...(imageAttachmentNote ? [imageAttachmentNote] : []),
+    repoAgentsNote,
+  ];
+  const { prompt, promptMetrics } = renderLocalPrompt(ctx, loadedInstructions, {
+    sessionId,
+    promptTemplate,
+    skillBoundaryPrompt,
+    inlineInstructions: agentInstructionFrame(
+      loadedInstructions.prefix,
       skillBoundaryPrompt,
       computerEnabled ? COMPUTER_USE_AGENT_INSTRUCTION : "",
-    ]),
-  );
-  const prompt = joinPromptSections([
-    instructionFrame,
-    renderedBootstrapPrompt,
-    sessionHandoffNote,
-    renderedPrompt,
-  ]);
-  const promptMetrics = {
-    promptChars: prompt.length,
-    ...loadedInstructions.metrics,
-    skillBoundaryPromptChars: skillBoundaryPrompt.length,
-    bootstrapPromptChars: renderedBootstrapPrompt.length,
-    sessionHandoffChars: sessionHandoffNote.length,
-    heartbeatPromptChars: renderedPrompt.length,
-  };
+    ),
+  });
 
   // Plan mode's CLI-shaped read-only overlay must preserve App Server's native
   // turn controls; other custom args still require exec compatibility fallback.
@@ -856,15 +680,7 @@ export async function execute(ctx: AgentRuntimeExecutionContext): Promise<AgentR
         billingType === "subscription" && countSubscriptionUsageAsCost
           ? estimateCodexCostUsd(model, appResult.usage)
           : null;
-      const resolvedSessionParams = appResult.sessionId
-        ? ({
-          sessionId: appResult.sessionId,
-          cwd,
-          ...(workspaceId ? { workspaceId } : {}),
-          ...(workspaceRepoUrl ? { repoUrl: workspaceRepoUrl } : {}),
-          ...(workspaceRepoRef ? { repoRef: workspaceRepoRef } : {}),
-        } as Record<string, unknown>)
-        : null;
+      const resolvedSessionParams = localSessionParams(appResult.sessionId, workspace);
       return {
         exitCode: appResult.exitCode,
         signal: appResult.signal,
@@ -1060,7 +876,7 @@ export async function execute(ctx: AgentRuntimeExecutionContext): Promise<AgentR
   };
 
   const toResult = async (
-    attempt: { proc: { exitCode: number | null; signal: string | null; timedOut: boolean; stdout: string; stderr: string }; rawStderr: string; parsed: ReturnType<typeof parseCodexJsonl>; providerAuthFailure: string | null; startedAt: Date; endedAt: Date },
+    attempt: Awaited<ReturnType<typeof runAttempt>>,
     clearSessionOnMissingSession = false,
     transportRecovery?: {
       kind: "codex_transport_disconnect";
@@ -1079,10 +895,7 @@ export async function execute(ctx: AgentRuntimeExecutionContext): Promise<AgentR
     }
     if (attempt.proc.timedOut) {
       return {
-        exitCode: attempt.proc.exitCode,
-        signal: attempt.proc.signal,
-        timedOut: true,
-        errorMessage: `Timed out after ${timeoutSec}s`,
+        ...runtimeTimeout(attempt.proc, timeoutSec),
         ...(transportRecovery ? { errorCode: "codex_transport_continuation_failed" } : {}),
         ...(transportRecovery ? { resultJson: { transportRecovery } } : {}),
         clearSession: clearSessionOnMissingSession,
@@ -1090,15 +903,7 @@ export async function execute(ctx: AgentRuntimeExecutionContext): Promise<AgentR
     }
 
     const resolvedSessionId = attempt.parsed.sessionId ?? runtimeSessionId ?? runtime.sessionId ?? null;
-    const resolvedSessionParams = resolvedSessionId
-      ? ({
-        sessionId: resolvedSessionId,
-        cwd,
-        ...(workspaceId ? { workspaceId } : {}),
-        ...(workspaceRepoUrl ? { repoUrl: workspaceRepoUrl } : {}),
-        ...(workspaceRepoRef ? { repoRef: workspaceRepoRef } : {}),
-      } as Record<string, unknown>)
-      : null;
+    const resolvedSessionParams = localSessionParams(resolvedSessionId, workspace);
     const parsedError = typeof attempt.parsed.errorMessage === "string" ? attempt.parsed.errorMessage.trim() : "";
     const stderrLine = firstMeaningfulErrorLine(attempt.proc.stderr);
     const fallbackErrorMessage =

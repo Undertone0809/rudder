@@ -1,9 +1,14 @@
 import type { RudderNativeDiagnostic } from "@rudderhq/shared";
 import { type ChildProcess } from "node:child_process";
+import { createHash } from "node:crypto";
 import { promises as fs, type Dirent } from "node:fs";
 import path from "node:path";
 import type {
-  AgentRuntimeSkillEntry
+  AgentRuntimeExecutionContext,
+  AgentRuntimeModel,
+  AgentRuntimeSessionCodec,
+  AgentRuntimeSkillEntry,
+  AgentRuntimeState,
 } from "./types.js";
 export { runNativeChildProcessOrFallback } from "./native-process-runner.js";
 
@@ -359,4 +364,214 @@ export function resolvePathValue(obj: Record<string, unknown>, dottedPath: strin
 
 export function renderTemplate(template: string, data: Record<string, unknown>) {
   return template.replace(/{{\s*([a-zA-Z0-9_.-]+)\s*}}/g, (_, path) => resolvePathValue(data, path));
+}
+
+export function runtimeTimeout(proc: Pick<RunProcessResult, "exitCode" | "signal">, timeoutSec: number) {
+  return {
+    exitCode: proc.exitCode,
+    signal: proc.signal,
+    timedOut: true,
+    errorMessage: `Timed out after ${timeoutSec}s`,
+  };
+}
+
+export function configuredRuntimeArgs(config: Record<string, unknown>): string[] {
+  const extraArgs = asStringArray(config.extraArgs);
+  return extraArgs.length > 0 ? extraArgs : asStringArray(config.args);
+}
+
+export function firstNonEmptyLine(text: string): string {
+  return text.split(/\r?\n/).map((line) => line.trim()).find(Boolean) ?? "";
+}
+
+export function isNonEmpty(value: unknown): value is string {
+  return typeof value === "string" && value.trim().length > 0;
+}
+
+export function hasNonEmptyEnvValue(env: Record<string, string>, key: string): boolean {
+  return isNonEmpty(env[key]);
+}
+
+export function runtimeImagePaths(media: AgentRuntimeExecutionContext["media"]): string[] {
+  return (media ?? [])
+    .filter((item) => item.source === "chat_attachment" && item.contentType.toLowerCase().startsWith("image/"))
+    .map((item) => item.localPath)
+    .filter((value) => value.trim().length > 0);
+}
+
+type LocalSessionProvider = "Claude" | "Codex" | "Cursor" | "OpenCode" | "Pi";
+
+function opaqueSessionId(value: unknown): string | null {
+  return isNonEmpty(value) ? value : null;
+}
+
+export function createLocalSessionCodec(provider: LocalSessionProvider): AgentRuntimeSessionCodec {
+  const trimmed = (value: unknown) => asString(value, "").trim() || null;
+
+  function getDisplayId(params: Record<string, unknown> | null) {
+    if (!params) return null;
+    if (provider === "Cursor") {
+      return opaqueSessionId(params.sessionId) ?? opaqueSessionId(params.session_id) ?? opaqueSessionId(params.sessionID);
+    }
+    const id = trimmed(params.sessionId) ?? trimmed(params.session_id);
+    if (id) return id;
+    if (provider === "OpenCode") return trimmed(params.sessionID);
+    if (provider === "Pi") return trimmed(params.session);
+    return null;
+  }
+
+  function serialize(params: Record<string, unknown> | null) {
+    if (!params) return null;
+    const sessionId = getDisplayId(params);
+    if (!sessionId) return null;
+    const cwd = trimmed(params.cwd) ?? trimmed(params.workdir) ?? trimmed(params.folder);
+    const session = { sessionId, ...(cwd ? { cwd } : {}) };
+    if (provider === "Pi") return session;
+    const workspaceId = trimmed(params.workspaceId) ?? trimmed(params.workspace_id);
+    const repoUrl = trimmed(params.repoUrl) ?? trimmed(params.repo_url);
+    const repoRef = trimmed(params.repoRef) ?? trimmed(params.repo_ref);
+    return {
+      ...session,
+      ...(workspaceId ? { workspaceId } : {}),
+      ...(repoUrl ? { repoUrl } : {}),
+      ...(repoRef ? { repoRef } : {}),
+    };
+  }
+
+  return {
+    deserialize(raw) {
+      if (typeof raw !== "object" || raw === null || Array.isArray(raw)) return null;
+      return serialize(parseObject(raw));
+    },
+    serialize,
+    getDisplayId,
+  };
+}
+
+export function readLocalSession(provider: LocalSessionProvider, runtime: AgentRuntimeState, cwd: string) {
+  const params = parseObject(runtime.sessionParams);
+  const runtimeSessionId = provider === "Cursor"
+    ? opaqueSessionId(params.sessionId) ?? opaqueSessionId(runtime.sessionId)
+    : asString(params.sessionId, runtime.sessionId ?? "");
+  const savedCwd = asString(params.cwd, "");
+  if (runtimeSessionId && savedCwd && path.resolve(savedCwd) !== path.resolve(cwd)) {
+    return {
+      runtimeSessionId,
+      sessionId: null,
+      warning: `[rudder] ${provider} session "${runtimeSessionId}" was saved for cwd "${savedCwd}" and will not be resumed in "${cwd}".\n`,
+    };
+  }
+  return { runtimeSessionId, sessionId: runtimeSessionId || null, warning: null };
+}
+
+export function localSessionParams(
+  sessionId: string | null | undefined,
+  workspace: {
+    cwd: string;
+    workspaceId: string | null;
+    workspaceRepoUrl: string | null;
+    workspaceRepoRef: string | null;
+  },
+) {
+  if (!sessionId) return null;
+  const { cwd, workspaceId, workspaceRepoUrl, workspaceRepoRef } = workspace;
+  return {
+    sessionId,
+    cwd,
+    ...(workspaceId ? { workspaceId } : {}),
+    ...(workspaceRepoUrl ? { repoUrl: workspaceRepoUrl } : {}),
+    ...(workspaceRepoRef ? { repoRef: workspaceRepoRef } : {}),
+  };
+}
+
+export function runtimeEnvStrings(input: unknown, protectedKeys?: ReadonlySet<string>): Record<string, string> {
+  const env: Record<string, string> = {};
+  for (const [key, value] of Object.entries(parseObject(input))) {
+    if (typeof value === "string" && !protectedKeys?.has(key)) env[key] = value;
+  }
+  return env;
+}
+
+export function normalizeRuntimeModels(models: AgentRuntimeModel[]): AgentRuntimeModel[] {
+  const seen = new Set<string>();
+  const deduped: AgentRuntimeModel[] = [];
+  for (const model of models) {
+    const id = model.id.trim();
+    if (!id || seen.has(id)) continue;
+    seen.add(id);
+    const reasoning = model.capabilities?.reasoning;
+    const variants = Array.isArray(model.variants)
+      ? [...new Set(model.variants.filter(isNonEmpty))]
+      : undefined;
+    deduped.push({
+      id,
+      label: model.label.trim() || id,
+      ...(variants !== undefined ? { variants } : {}),
+      ...(typeof reasoning === "boolean" ? { capabilities: { reasoning } } : {}),
+    });
+  }
+  return deduped.sort((a, b) =>
+    a.id.localeCompare(b.id, "en", { numeric: true, sensitivity: "base" }),
+  );
+}
+
+export type ModelDiscoveryInput = { command?: unknown; cwd?: unknown; env?: unknown };
+
+export function createModelDiscoveryCache(
+  provider: "OpenCode" | "Pi",
+  resolveCommand: (input: unknown) => string,
+  discover: (input: ModelDiscoveryInput) => Promise<AgentRuntimeModel[]>,
+) {
+  const cache = new Map<string, { expiresAt: number; models: AgentRuntimeModel[] }>();
+  const volatileKeys = new Set(["PWD", "OLDPWD", "SHLVL", "_", "TERM_SESSION_ID"]);
+  // OpenCode resolves the OS user's home. Pi uses the supplied HOME.
+  if (provider === "OpenCode") volatileKeys.add("HOME");
+  const volatilePrefixes = ["RUDDER_", "npm_", "NPM_"];
+
+  async function discoverCached(input: ModelDiscoveryInput = {}): Promise<AgentRuntimeModel[]> {
+    const command = resolveCommand(input.command);
+    const cwd = asString(input.cwd, process.cwd());
+    const env = runtimeEnvStrings(input.env);
+    const envKey = Object.entries(env)
+      .filter(([key]) => !volatileKeys.has(key) && !volatilePrefixes.some((prefix) => key.startsWith(prefix)))
+      .sort(([a], [b]) => a.localeCompare(b))
+      .map(([key, value]) => `${key}=${createHash("sha256").update(value).digest("hex")}`)
+      .join("\n");
+    const key = `${command}\n${cwd}\n${envKey}`;
+    const now = Date.now();
+    for (const [entry, value] of cache) {
+      if (value.expiresAt <= now) cache.delete(entry);
+    }
+    const cached = cache.get(key);
+    if (cached && cached.expiresAt > now) return cached.models;
+
+    const models = await discover({ command, cwd, env });
+    cache.set(key, { expiresAt: now + 60_000, models });
+    return models;
+  }
+
+  function validate(input: { model?: unknown }): string {
+    const model = asString(input.model, "").trim();
+    const [name, modelId] = model.split("/", 2).map((part) => part.trim());
+    if (!name || !modelId) {
+      throw new Error(`${provider} requires \`agentRuntimeConfig.model\` in provider/model format.`);
+    }
+    return model;
+  }
+
+  async function available(input: ModelDiscoveryInput & { model?: unknown }): Promise<AgentRuntimeModel[]> {
+    validate(input);
+    // Discovery is diagnostic. The CLI decides whether a custom provider works.
+    try {
+      return await discoverCached({ command: input.command, cwd: input.cwd, env: input.env });
+    } catch {
+      return [];
+    }
+  }
+
+  async function list(): Promise<AgentRuntimeModel[]> {
+    return discoverCached().catch(() => []);
+  }
+
+  return { discoverCached, validate, available, list, reset: () => cache.clear() };
 }
