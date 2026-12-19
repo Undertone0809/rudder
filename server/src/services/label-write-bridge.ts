@@ -1,9 +1,9 @@
 import type { Request, Response } from "express";
-import { randomUUID } from "node:crypto";
 import { HttpError, unauthorized } from "../errors.js";
 import { hashBearerToken } from "./board-auth.js";
-import { createRustActorEnvelope, type RustFoundationActor } from "./rust-actor-envelope.js";
+import type { RustFoundationActor } from "./rust-actor-envelope.js";
 import type { RustFoundationBridge, RustFoundationResponse } from "./rust-foundation-bridge.js";
+import { bufferedFoundationRequest } from "./rust-organization-request.js";
 
 type Credential =
   | { kind: "localImplicit" }
@@ -60,16 +60,9 @@ export async function requestLabelWrite(
   const method = "POST";
   const command = input.operation === "delete" ? input : { ...input, body: labelBody(input.body) };
   const body = Buffer.from(JSON.stringify(command));
-  const requestId = randomUUID();
-  const envelope = createRustActorEnvelope({ actor, organizationId: "label-writes", method, path,
-    action: "label.write", body, secret, requestId });
-  const response = await fetch(`${baseUrl}${path}`, {
-    method,
-    headers: { "content-type": "application/json", "x-rudder-actor-envelope": JSON.stringify(envelope), "x-rudder-request-id": requestId },
-    body: body as unknown as BodyInit,
-  });
-  return { status: response.status, contentType: response.headers.get("content-type") ?? "application/json",
-    body: Buffer.from(await response.arrayBuffer()) };
+  return bufferedFoundationRequest(baseUrl, secret, {
+    actor, organizationId: "label-writes", method, path, action: "label.write", body,
+  }, null);
 }
 
 export async function sendLabelWrite(

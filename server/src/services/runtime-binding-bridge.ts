@@ -1,10 +1,10 @@
-import { randomUUID } from "node:crypto";
 import { HttpError } from "../errors.js";
-import { createRustActorEnvelope, type RustFoundationActor } from "./rust-actor-envelope.js";
+import type { RustFoundationActor } from "./rust-actor-envelope.js";
 import type {
   RustFoundationBridge,
   RustFoundationResponse,
 } from "./rust-foundation-bridge.js";
+import { signFoundationRequest } from "./rust-organization-request.js";
 
 export type RuntimeBindingTarget = {
   targetType: "chat_conversation";
@@ -37,21 +37,11 @@ export async function requestRuntimeBinding(
 ): Promise<RustFoundationResponse> {
   const requestPath = `/internal/orgs/${encodeURIComponent(orgId)}/runtime-bindings`;
   const body = Buffer.from(JSON.stringify(input), "utf8");
-  const requestId = randomUUID();
-  const envelope = createRustActorEnvelope({
+  const send = signFoundationRequest(baseUrl, secret, {
     actor, organizationId: orgId, method: "POST", path: requestPath,
-    action: `runtime.binding.${input.operation}`, body, secret, requestId,
+    action: `runtime.binding.${input.operation}`, body,
   });
-  const response = await fetch(`${baseUrl}${requestPath}`, {
-    method: "POST",
-    headers: {
-      "content-type": "application/json",
-      "x-rudder-actor-envelope": JSON.stringify(envelope),
-      "x-rudder-request-id": requestId,
-    },
-    body: body as unknown as BodyInit,
-    signal: AbortSignal.timeout(timeoutMs),
-  });
+  const response = await send({ signal: AbortSignal.timeout(timeoutMs) });
   const contentType = response.headers.get("content-type") ?? "";
   if (!/^application\/json(?:;|$)/i.test(contentType)
       || (response.status !== 200 && (response.status < 400 || response.status > 599))) {

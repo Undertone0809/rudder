@@ -1,12 +1,13 @@
 import type { Automation, AutomationTrigger, CreateAutomation, CreateAutomationTrigger, UpdateAutomation } from "@rudderhq/shared";
-import { createHash, randomUUID } from "node:crypto";
+import { createHash } from "node:crypto";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { HttpError } from "../errors.js";
-import { createRustActorEnvelope, type RustFoundationActor } from "./rust-actor-envelope.js";
+import type { RustFoundationActor } from "./rust-actor-envelope.js";
 import { RustFoundationBridgeError } from "./rust-foundation-bridge-error.js";
 import type { RustActivityCreateCredential, RustFoundationResponse } from "./rust-foundation-bridge.js";
+import { bufferedFoundationRequest } from "./rust-organization-request.js";
 
 // Matches Foundation's PRIVATE_CREATE_BODY_LIMIT. GitHub imports may exceed it.
 const automationCreateBodyLimit = 11 * 1024 * 1024;
@@ -159,27 +160,11 @@ export function createAutomationWriteBridge(options: {
         const sha256 = createHash("sha256").update(body).digest("hex");
         body = Buffer.from(JSON.stringify({ commandFile, sha256 }), "utf8");
       }
-      const requestId = randomUUID();
-      const envelope = createRustActorEnvelope({
-        actor, organizationId: scope, method: "POST", path: requestPath,
-        action, body, secret: options.actorEnvelopeKey, requestId,
-        allowAnonymous: scope === "automation-create-from-host",
-      });
       // An admitted mutation may commit while the reply is pending.
-      const response = await fetch(`${baseUrl}${requestPath}`, {
-        method: "POST",
-        body: body as unknown as BodyInit,
-        headers: {
-          "content-type": "application/json",
-          "x-rudder-actor-envelope": JSON.stringify(envelope),
-          "x-rudder-request-id": requestId,
-        },
-      });
-      return {
-        status: response.status,
-        contentType: response.headers.get("content-type") ?? "application/json",
-        body: Buffer.from(await response.arrayBuffer()),
-      };
+      return await bufferedFoundationRequest(baseUrl, options.actorEnvelopeKey, {
+        actor, organizationId: scope, method: "POST", path: requestPath,
+        action, body, allowAnonymous: scope === "automation-create-from-host",
+      }, null);
     } finally {
       if (commandDirectory) await rm(commandDirectory, { recursive: true, force: true }).catch(() => {});
     }
