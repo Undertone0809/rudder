@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import test from "node:test";
-import { READINESS_MINUTES, TARGETS, pollForReadiness, artifactPin, artifactProducers, disablePublishing, summarizeJobs, terminalProducer, validateArtifacts, validatePlan, validateProducers, validateRun, validateSource, verifyCopiedBytes } from "./desktop-foundation-reuse-acceptance.mjs";
+import { READINESS_MINUTES, TARGETS, artifactPin, artifactProducers, disablePublishing, pollForReadiness, summarizeJobs, terminalProducer, validateArtifacts, validatePlan, validateProducers, validateRun, validateSource, verifyCopiedBytes } from "./desktop-foundation-reuse-acceptance.mjs";
 
 const sha = (c) => c.repeat(40);
 const context = { repository: "Undertone0809/rudder", headRepository: "Undertone0809/rudder", pr: 123, headSha: sha("a"), sourceSha: sha("b"), treeSha: sha("c"), baseSha: sha("d"), attempt: 1 };

@@ -37,24 +37,24 @@ revise public launch copy” is easier to assign and review.
 
 ## Create the Agent
 
-1. Open **Agents** and choose **New Agent**.
-2. Enter `Launch Writer` as the name and use a title such as `Release
-   Communications Writer`.
-3. Choose the closest role and write a short capability statement:
+1. Open **+** in the main rail and select **Create new agent**. If Rudder
+   offers **Ask Agent**, choose **I want advanced configuration myself**.
+2. Pick the local runtime, name the Agent `Launch Writer` and enter a title
+   such as `Release Communications Writer`. Rudder assigns the initial role.
+3. Choose the model and use **Test runtime chain**. Where **Prompt Template**
+   is available, give the Agent a short instruction.
 
    ```text
-   Drafts and revises public launch copy from approved product facts.
-   Flags unsupported claims and does not publish without human review.
+   Draft release copy from approved facts. Flag unsupported claims.
+   Leave publication to a human reviewer.
    ```
 
-4. Choose the runtime this Agent will use. Configure the model or command, then
-   run **Test runtime chain**.
-5. Add role instructions or Skills only when they are already useful for this
-   responsibility.
-6. Review permissions and set a monthly budget appropriate for the work.
-7. Choose **Create agent**.
-8. In Chat, ask for a two-paragraph announcement draft. Keep the first task
-   small enough to judge immediately.
+4. Select any Skills needed for this job and choose **Create agent**.
+   Creating the Agent yourself does not require self-approval.
+5. Open the Agent's **Configuration**. Describe the job in **Capabilities**,
+   review **Permissions** and set the monthly **Budget** before assigning work.
+6. Ask for a two-paragraph announcement in Chat and check it against the
+   approved facts.
 
 <a id="success-signal" />
 
@@ -72,8 +72,8 @@ produced an answer or a clear blocker.
   and test again.
 - **The Agent accepts the wrong work:** narrow the capability statement and the
   task instructions.
-- **The Agent is pending or paused:** resolve the approval or status before
-  trying to run it.
+- **A hire requested by another Agent is pending:** review the hiring request
+  before assigning work. If the Agent is paused, check why before resuming it.
 - **The first task is too risky:** replace it with a short draft or read-only
   check until the setup is proven.
 

@@ -1,7 +1,8 @@
 # Deployment Modes
 
-Status: Canonical deployment and auth mode model  
-Date: 2026-02-23
+This guide describes server access. Packaged Stable and Canary builds also
+require a [Rudder Account](DESKTOP.md#rudder-account-boundary) before opening
+the local workspace. A loopback server and a signed-in Desktop can coexist.
 
 ## 1. Purpose
 
@@ -78,6 +79,12 @@ and Host authorization. `local_trusted` remains loopback-only, including when
 `HOST=localhost`. Authenticated public deployments still require an explicit
 public URL and the configured authentication issuer. The private Node listener
 binds to `127.0.0.1` on a separate, unpublished port.
+
+Label creation, edits, and deletion use Rust in either ingress mode. If you
+set `RUDDER_SERVER_FOUNDATION_PATH`, use the Foundation executable from the
+same Server release. In `off` mode, an older executable that lacks the
+`label_writes` capability returns HTTP 503 for these three writes. Use the
+matching executable to restore Label writes.
 
 The HTTP listener derives client IP and protocol from the actual socket and
 ignores client-supplied forwarding assertions by default, including loopback
@@ -180,20 +187,13 @@ When running `authenticated` mode, if the only instance admin is `local-board`, 
 
 This prevents lockout when a user migrates from long-running local trusted usage to authenticated mode.
 
-## 8. Current Code Reality (As Of 2026-02-23)
-
-- runtime values are `local_trusted | authenticated`
-- `authenticated` uses Better Auth sessions and bootstrap invite flow
-- `local_trusted` ensures a real local Board user principal in `authUsers` with `instance_user_roles` admin access
-- company creation ensures creator membership in `company_memberships` so user assignment/access flows remain consistent
-
-## 9. Naming and Compatibility Policy
+## 8. Naming and Compatibility Policy
 
 - canonical naming is `local_trusted` and `authenticated` with `private/public` exposure
 - no long-term compatibility alias layer for discarded naming variants
 
-## 10. Relationship to Other Docs
+## 9. Relationship to Other Docs
 
-- implementation plan: `doc/plans/deployment-auth-mode-consolidation.md`
+- implementation plan: [Deployment and auth modes](../plans/2026-02-23-deployment-auth-mode-consolidation.md)
 - Historical V1 baseline: `doc/archive/SPEC-implementation.md`
 - operator workflows: `doc/engineering/DEVELOPING.md` and `doc/engineering/CLI.md`

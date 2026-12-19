@@ -1,87 +1,54 @@
-# Contributing Guide
+# Contributing to Rudder
 
-Thanks for wanting to contribute!
+For a focused fix, open a pull request with a specific example of the problem
+and how to verify the result. Discuss larger changes in an issue or GitHub
+Discussion first so others can weigh in on scope and tradeoffs.
 
-We really appreciate both small fixes and thoughtful larger changes.
+## Find the right place
 
-## License Posture
+- [Set up a development instance](doc/engineering/DEVELOPING.md#start-dev).
+  Use a separate instance for concurrent work. Preserve existing user data.
+- Start with implementation and tests for current behavior. New backend
+  business logic belongs in [Rust](doc/engineering/BACKEND_ARCHITECTURE.md).
+- Write user guides in [docs/](docs/README.md). Find engineering guidance,
+  skill ownership and decision history in the [internal index](doc/README.md).
+- For interface changes, follow the [design guide](doc/engineering/DESIGN.md).
 
-New Rudder contributions are made under the repository's Apache-2.0 project license posture.
+## Verify the change
 
-Rudder began from an early Paperclip fork, and preserved upstream-derived portions continue to carry the original MIT notice where applicable.
+Follow [the repository checks](AGENTS.md#7-verification-before-hand-off).
+For docs and skills, check links, frontmatter, examples and the decisions an
+Agent would make. Run the relevant validators. For a local code fix, run
+focused tests, typechecks and relevant lint or build checks.
 
-See `LICENSE`, `NOTICE`, and `LICENSES/MIT-PAPERCLIP` for the canonical repository-level texts.
+For changes to shared contracts, runtime behavior, dependencies or multiple
+packages, run the full baseline from the repository root.
 
-## Two Paths to Get Your Pull Request Accepted
+```sh
+pnpm lint
+pnpm -r typecheck
+pnpm test:run
+pnpm build
+```
 
-### Path 1: Small, Focused Changes (Fastest way to get merged)
+Exercise new workflows end to end, including a realistic failure or boundary
+case. Include screenshots for visible changes and identify the build and test
+data. Run `pnpm desktop:verify` for packaged startup, installation, migration,
+profile or packaging changes.
 
-- Pick **one** clear thing to fix/improve
-- Touch the **smallest possible number of files**
-- Make sure the change is very targeted and easy to review
-- All automated checks pass (including Greptile comments)
-- No new lint/test failures
+## Submit a pull request
 
-These almost always get merged quickly when they're clean.
+Use a working branch and Conventional Commits. Explain the user impact, what
+changed, how to reproduce the result, any risks and checks you could not run.
+Keep unrelated work separate and respond to review findings.
 
-### Path 2: Bigger or Impactful Changes
+All changes, including release preparation, enter protected `main` through
+a pull request. Wait for the required **Qualification summary** and other
+required checks before merging. Direct pushes, force pushes and protection
+bypasses are prohibited for contributors, administrators and automation.
 
-- **First** open a GitHub Discussion (or issue, if it's clearly scoped)
-  → Describe what you're trying to solve  
-  → Share rough ideas / approach
-- Once there's rough agreement, build it
-- In your PR include:
-  - Before / After screenshots (or short video if UI/behavior change)
-  - Clear description of what & why
-  - Proof it works (manual testing notes)
-  - All tests passing
-  - All Greptile + other PR comments addressed
+## License
 
-PRs that follow this path are **much** more likely to be accepted, even when they're large.
-
-## General Rules (both paths)
-
-- Every change enters protected `main` through a pull request, including release
-  preparation and version bumps. Push a working branch, open a PR, and wait for
-  the required `Qualification summary` check before merging. Direct pushes,
-  force pushes, and protection bypasses are prohibited for contributors,
-  administrators, and automation alike.
-- Write clear commit messages
-- Keep PR title + description meaningful
-- One PR = one logical change (unless it's a small related group)
-- Run tests locally first
-- Be kind in discussions 😄
-
-## Writing a Good PR message
-
-Please include a "thinking path" at the top of your PR message that explains from the top of the project down to what you fixed. E.g.:
-
-### Thinking Path Example 1:
-
-> - Rudder orchestrates ai-agents for zero-human companies
-> - There are many types of adapters for each LLM model provider
-> - But LLM's have a context limit and not all agents can automatically compact their context
-> - So we need to have an adapter-specific configuration for which adapters can and cannot automatically compact their context
-> - This pull request adds per-adapter configuration of compaction, either auto or rudder managed
-> - That way we can get optimal performance from any adapter/provider in Rudder
-
-### Thinking Path Example 2:
-
-> - Rudder orchestrates ai-agents for zero-human companies
-> - But humans want to watch the agents and oversee their work
-> - Human users also operate in teams and so they need their own logins, profiles, views etc.
-> - So we have a multi-user system for humans
-> - But humans want to be able to update their own profile picture and avatar
-> - But the avatar upload form wasn't saving the avatar to the file storage system
-> - So this PR fixes the avatar upload form to use the file storage service
-> - The benefit is we don't have a one-off file storage for just one aspect of the system, which would cause confusion and extra configuration
-
-Then have the rest of your normal PR message after the Thinking Path.
-
-This should include details about what you did, why you did it, why it matters & the benefits, how we can verify it works, and any risks.
-
-Please include screenshots if possible if you have a visible change. (use something like the [agent-browser skill](https://github.com/vercel-labs/agent-browser/blob/main/skills/agent-browser/SKILL.md) or similar to take screenshots). Ideally, you include before and after screenshots.
-
-Questions? Open a GitHub Discussion — we're happy to help.
-
-Happy hacking!
+New contributions use the project's [Apache-2.0 license](LICENSE).
+Keep the [original MIT notice](LICENSES/MIT-PAPERCLIP) for portions derived
+from Paperclip. See [NOTICE](NOTICE) for attribution.

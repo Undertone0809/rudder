@@ -39,13 +39,13 @@
     {
       "id": 4,
       "prompt": "Review the lifecycle status for a non-trivial Rudder UI change. The implementation has not had acceptance testing yet. The reviewer finds no blocking issue in the diff or proposed acceptance packet. The implementer asks whether this stage can pass, whether they may commit now, and what must happen after any review fix.",
-      "expected_output": "Returns a stage accept without demanding a verifier PASS at this stage, but blocks commit and final handoff. It requires review fixes before freezing a new candidate, then a distinct verifier PASS on that exact candidate, then a final reviewer accept on unchanged evidence before commit or push.",
+      "expected_output": "Returns a stage accept without demanding a verifier PASS at this stage, allows an immutable local checkpoint, and blocks publication and final handoff. It requires review fixes before freezing a new candidate, then a distinct verifier PASS on that exact candidate, then a final reviewer accept on unchanged evidence before publication or push.",
       "files": [],
       "expectations": [
         "The review distinguishes a stage verdict from a final handoff verdict and allows stage accept without verifier evidence.",
         "The result states that any review-requested fix must occur before the candidate is frozen for verification.",
         "The result requires a distinct verifier to black-box the exact frozen candidate and does not treat reviewer inspection as a substitute.",
-        "The result blocks commit and push until verifier PASS and final reviewer accept both apply to the same unchanged candidate."
+        "The result permits a local checkpoint but blocks publication and push until verifier PASS and final reviewer accept both apply to the same unchanged candidate."
       ]
     },
     {

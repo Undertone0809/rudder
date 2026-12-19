@@ -1,6 +1,8 @@
 # Rudder Mintlify Docs
 
-This directory contains the first Mintlify documentation site for Rudder.
+Write paired English and Chinese guides using the [authoring guide](../doc/engineering/PUBLIC_DOCS_AUTHORING.md).
+The [content map](../scripts/docs-content-map.yml) records each page pair, its
+implementation sources and stable anchors. Edit both languages together.
 
 ## Local Development
 
@@ -16,7 +18,7 @@ Validate the docs project:
 pnpm docs:validate
 ```
 
-Generate and verify the private content map outputs:
+After editing the content map, regenerate metadata and inspect the diff. Run the structural checks for page edits too.
 
 ```bash
 pnpm docs:metadata:generate
@@ -25,8 +27,9 @@ pnpm docs:integrity
 pnpm docs:alignment
 ```
 
-`docs:alignment` is a warning-only reminder for bilingual and contract review.
-It is not semantic validation.
+`docs:alignment` prints review reminders. Compare the two pages with their
+implementation sources. Legacy contract IDs help locate related topics and
+carry no approval requirement.
 
 Check the public docs surface after a deploy:
 
