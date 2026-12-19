@@ -188,6 +188,7 @@ export type RustPublicIngressReceipt = {
   publicListener?: unknown;
   approvalLifecycleWrites?: unknown;
   localAccountLifecycle?: { authority?: unknown; protocolVersion?: unknown; routes?: unknown };
+  organizationMutationOutbox?: unknown;
 };
 
 export function verifiedPublicIngressAddress(
@@ -221,6 +222,9 @@ export function verifiedPublicIngressAddress(
 
   if (options.identityAuth && receipt.approvalLifecycleWrites !== true) {
     throw new RustFoundationBridgeError("startup_failed", "Rust public Approval lifecycle authority was not confirmed");
+  }
+  if (options.identityAuth && receipt.organizationMutationOutbox !== true) {
+    throw new RustFoundationBridgeError("startup_failed", "Rust organization mutation outbox authority was not confirmed");
   }
   if (options.localAccountLifecycle) {
     const lifecycle = receipt?.localAccountLifecycle;

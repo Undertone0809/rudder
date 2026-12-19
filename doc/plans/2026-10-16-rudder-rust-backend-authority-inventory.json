@@ -4257,7 +4257,7 @@
     },
     {
       "path": "server/src/app.ts",
-      "sha256": "3efde9933147b69468e1770393010ce09fa5da86dc6bded56f9a8037d66e3f07",
+      "sha256": "cd8083102a2d183fb7fbd1473c94dfa6f243e106a935e872f3d49d2d0134731a",
       "families": [
         "public_http_and_routes",
         "server_lifecycle_and_workers"
@@ -4416,7 +4416,7 @@
     },
     {
       "path": "server/src/index.ts",
-      "sha256": "6a311b6b63ea2e71f976d5db427e79474634dde72031035e614f495942b95e05",
+      "sha256": "43091483e8fdca66a815db42dd3762520c363ce6ac8fa283e77c7841a830d207",
       "families": [
         "database_queries_and_writers",
         "server_lifecycle_and_workers"
@@ -6947,7 +6947,7 @@
     },
     {
       "path": "server/src/services/rust-public-ingress-config.ts",
-      "sha256": "6e45eb95fc4836ddc3788dd5d0e6c0c3da2c5fb17842b8fa3345714513e202c7",
+      "sha256": "07e83b82a0eaee077ec37144486dcdf0e4ef9be4a50b061d59b27bb41bb1b819",
       "families": [
         "server_lifecycle_and_workers"
       ]
@@ -14436,7 +14436,7 @@
       "type": "runtime_resource_ownership",
       "family": "server_lifecycle_and_workers",
       "source": "server/src/app.ts",
-      "line": 53,
+      "line": 54,
       "signature": "server/src/app.ts|supervisor-own|app",
       "receiver": "supervisor",
       "resource": "app"
@@ -14445,7 +14445,7 @@
       "type": "runtime_resource_ownership",
       "family": "server_lifecycle_and_workers",
       "source": "server/src/app.ts",
-      "line": 71,
+      "line": 74,
       "signature": "server/src/app.ts|supervisor-own|http-app",
       "receiver": "supervisor",
       "resource": "http-app"
@@ -14454,7 +14454,7 @@
       "type": "runtime_resource_ownership",
       "family": "server_lifecycle_and_workers",
       "source": "server/src/app.ts",
-      "line": 55,
+      "line": 57,
       "signature": "server/src/app.ts|supervisor-own|organization-mutation-outbox",
       "receiver": "supervisor",
       "resource": "organization-mutation-outbox"
@@ -15405,7 +15405,7 @@
       "type": "listener_start",
       "family": "server_lifecycle_and_workers",
       "source": "server/src/index.ts",
-      "line": 1303,
+      "line": 1304,
       "signature": "server/src/index.ts|listener|server|ingress.nodeListenPort",
       "receiver": "server",
       "expression": "ingress.nodeListenPort"
@@ -15432,7 +15432,7 @@
       "type": "runtime_resource_ownership",
       "family": "server_lifecycle_and_workers",
       "source": "server/src/index.ts",
-      "line": 976,
+      "line": 977,
       "signature": "server/src/index.ts|supervisor-own|feishu-runtime",
       "receiver": "supervisor",
       "resource": "feishu-runtime"
@@ -15441,7 +15441,7 @@
       "type": "runtime_resource_ownership",
       "family": "server_lifecycle_and_workers",
       "source": "server/src/index.ts",
-      "line": 982,
+      "line": 983,
       "signature": "server/src/index.ts|supervisor-own|feishu-runtime-registry",
       "receiver": "supervisor",
       "resource": "feishu-runtime-registry"
@@ -15450,7 +15450,7 @@
       "type": "runtime_resource_ownership",
       "family": "server_lifecycle_and_workers",
       "source": "server/src/index.ts",
-      "line": 1305,
+      "line": 1306,
       "signature": "server/src/index.ts|supervisor-own|http-ingress",
       "receiver": "supervisor",
       "resource": "http-ingress"
@@ -15459,7 +15459,7 @@
       "type": "runtime_resource_ownership",
       "family": "server_lifecycle_and_workers",
       "source": "server/src/index.ts",
-      "line": 951,
+      "line": 952,
       "signature": "server/src/index.ts|supervisor-own|http-server-drain",
       "receiver": "supervisor",
       "resource": "http-server-drain"
@@ -15468,7 +15468,7 @@
       "type": "runtime_resource_ownership",
       "family": "server_lifecycle_and_workers",
       "source": "server/src/index.ts",
-      "line": 968,
+      "line": 969,
       "signature": "server/src/index.ts|supervisor-own|live-events-websocket",
       "receiver": "supervisor",
       "resource": "live-events-websocket"
@@ -15477,7 +15477,7 @@
       "type": "runtime_resource_ownership",
       "family": "server_lifecycle_and_workers",
       "source": "server/src/index.ts",
-      "line": 972,
+      "line": 973,
       "signature": "server/src/index.ts|supervisor-own|name",
       "receiver": "supervisor",
       "resource": "name"
@@ -15495,7 +15495,7 @@
       "type": "runtime_resource_ownership",
       "family": "server_lifecycle_and_workers",
       "source": "server/src/index.ts",
-      "line": 1366,
+      "line": 1367,
       "signature": "server/src/index.ts|supervisor-own|process-signal-listeners",
       "receiver": "supervisor",
       "resource": "process-signal-listeners"
@@ -15513,7 +15513,7 @@
       "type": "worker_schedule_candidate",
       "family": "server_lifecycle_and_workers",
       "source": "server/src/index.ts",
-      "line": 1010,
+      "line": 1011,
       "signature": "server/src/index.ts|worker-schedule-candidate|setInterval|() => { void heartbeat .recoverNetworkWaitingRuns() .then(() => heartbeat.reapTimedOutRuns({ maxRuntim… [sha256:4ff3e87ec312f4bb922fe31fc5993b706c9a650f75df88884c1fb686c67f57bf]",
       "receiver": null,
       "method": "setInterval",
@@ -15523,7 +15523,7 @@
       "type": "worker_schedule_candidate",
       "family": "server_lifecycle_and_workers",
       "source": "server/src/index.ts",
-      "line": 1025,
+      "line": 1026,
       "signature": "server/src/index.ts|worker-schedule-candidate|setInterval|() => { void heartbeat .tickTimers(new Date()) .then((result) => { if (result.enqueued > 0) { logger.i… [sha256:836394bb771c6983d27882ad1a77902f9b5b4b9d448a4d8b3ab46fc1871ff562]",
       "receiver": null,
       "method": "setInterval",
@@ -15533,7 +15533,7 @@
       "type": "worker_schedule_candidate",
       "family": "server_lifecycle_and_workers",
       "source": "server/src/index.ts",
-      "line": 1097,
+      "line": 1098,
       "signature": "server/src/index.ts|worker-schedule-candidate|setInterval|() => { void runScheduledBackup(); }",
       "receiver": null,
       "method": "setInterval",
@@ -15543,7 +15543,7 @@
       "type": "worker_schedule_candidate",
       "family": "server_lifecycle_and_workers",
       "source": "server/src/index.ts",
-      "line": 1230,
+      "line": 1231,
       "signature": "server/src/index.ts|worker-schedule-candidate|setInterval|() => { void runScheduledWorkspaceBackups(\"running\"); }",
       "receiver": null,
       "method": "setInterval",
@@ -56852,16 +56852,16 @@
     },
     {
       "path": "server/src/index.ts",
-      "base_sha256": "48ab19279301de082460a5ee1f2e682064bdd54a5b1618894954455aa54c8388",
-      "head_sha256": "6a311b6b63ea2e71f976d5db427e79474634dde72031035e614f495942b95e05",
+      "base_sha256": "6a311b6b63ea2e71f976d5db427e79474634dde72031035e614f495942b95e05",
+      "head_sha256": "43091483e8fdca66a815db42dd3762520c363ce6ac8fa283e77c7841a830d207",
       "change_kind": "modified_node_compatibility",
       "node_role": "compatibility_adapter",
-      "rust_authority": "native/crates/d1-persistence/src/mcp_oauth_expiry.rs and native/crates/server-foundation/src/mcp_oauth_expiry.rs",
-      "scope": "Retire the Node OAuth expiry scheduler; Foundation runs the periodic sweep with the existing database pool.",
-      "compatibility_boundary": "Retire the Node OAuth expiry scheduler; Foundation runs the periodic sweep with the existing database pool.",
-      "retirement_criterion": "Retire the relay when the public Managed MCP OAuth start and callback transactions are owned by Rust.",
-      "reviewer": "/root/oauth_review20",
-      "review_reference": "Independent MCP OAuth expiry stage review against 68e058cc3fafcab460c3382a1c623ecd90104c10, source diff 26cdc246c177ce77c779f6cdda5c731e68b2e13c45072064d24aad980fa9e496.",
+      "rust_authority": "native/crates/server-foundation/src/organization_mutation_outbox.rs",
+      "scope": "Use the native public identity selection for both WebSocket and organization outbox ownership.",
+      "compatibility_boundary": "Ingress-off startup still uses the Node public WebSocket and its legacy organization outbox worker.",
+      "retirement_criterion": "Remove the Node outbox and launcher wiring when every supported public startup uses the Rust WebSocket and outbox.",
+      "reviewer": "/root/out_review20",
+      "review_reference": "Independent organization mutation delivery stage review against f820077e2f75675b27c2f068b3057bb5421ac802, source diff f1a580ab593bab500e2cc019a3e90cf1b0101b9f59584fb27dfb7d468189685c.",
       "review_status": "reviewed"
     },
     {
@@ -57004,16 +57004,16 @@
     },
     {
       "path": "server/src/services/rust-public-ingress-config.ts",
-      "base_sha256": "901bb3f0219827c85ad097de842a4d2e83ea28a5786864fd665a859b95369d9e",
-      "head_sha256": "6e45eb95fc4836ddc3788dd5d0e6c0c3da2c5fb17842b8fa3345714513e202c7",
+      "base_sha256": "6e45eb95fc4836ddc3788dd5d0e6c0c3da2c5fb17842b8fa3345714513e202c7",
+      "head_sha256": "07e83b82a0eaee077ec37144486dcdf0e4ef9be4a50b061d59b27bb41bb1b819",
       "change_kind": "modified_node_compatibility",
       "node_role": "compatibility_adapter",
-      "rust_authority": "native/crates/d1-persistence/src/agent_run_workspace.rs::reconcile_startup_services and native/bins/rudder-server-foundation/src/main.rs",
-      "scope": "Encode the explicit startup-only option and move existing public ingress receipt validation out of the bridge.",
-      "compatibility_boundary": "Encode the explicit startup-only option and move existing public ingress receipt validation out of the bridge.",
-      "retirement_criterion": "Remove this launcher transport or remaining legacy lifecycle code when the relevant Node server entry and workspace runtime are retired.",
-      "reviewer": "/root/work_review20",
-      "review_reference": "Independent workspace recovery stage review against 132b4989ea7e5709492eefb0b63c6ef1d8aa265f, source diff 6c7a935ce91217e4281e975aa72603cfe38d1070ae33eb85128e3bcee08c9800.",
+      "rust_authority": "native/crates/server-foundation/src/organization_mutation_outbox.rs",
+      "scope": "Validate the public listener startup receipt and Rust ownership of the organization mutation outbox within the existing ingress configuration contract.",
+      "compatibility_boundary": "Ingress-off startup still uses the Node public WebSocket and its legacy organization outbox worker.",
+      "retirement_criterion": "Remove Node launcher compatibility when every supported public startup uses the Rust WebSocket and outbox.",
+      "reviewer": "/root/out_review20",
+      "review_reference": "Independent organization mutation delivery stage review against f820077e2f75675b27c2f068b3057bb5421ac802, source diff f1a580ab593bab500e2cc019a3e90cf1b0101b9f59584fb27dfb7d468189685c.",
       "review_status": "reviewed"
     },
     {
@@ -57544,6 +57544,20 @@
       "retirement_criterion": "Remove when the Node process launcher is retired.",
       "reviewer": "/root/oauth_review20",
       "review_reference": "Independent MCP OAuth expiry stage review against 68e058cc3fafcab460c3382a1c623ecd90104c10, source diff 26cdc246c177ce77c779f6cdda5c731e68b2e13c45072064d24aad980fa9e496.",
+      "review_status": "reviewed"
+    },
+    {
+      "path": "server/src/app.ts",
+      "base_sha256": "3efde9933147b69468e1770393010ce09fa5da86dc6bded56f9a8037d66e3f07",
+      "head_sha256": "cd8083102a2d183fb7fbd1473c94dfa6f243e106a935e872f3d49d2d0134731a",
+      "change_kind": "modified_node_compatibility",
+      "node_role": "compatibility_adapter",
+      "rust_authority": "native/crates/server-foundation/src/organization_mutation_outbox.rs",
+      "scope": "Register the Node organization outbox lifecycle only when Node owns the public WebSocket.",
+      "compatibility_boundary": "Ingress-off startup still uses the Node public WebSocket and its legacy organization outbox worker.",
+      "retirement_criterion": "Remove the Node outbox and launcher wiring when every supported public startup uses the Rust WebSocket and outbox.",
+      "reviewer": "/root/out_review20",
+      "review_reference": "Independent organization mutation delivery stage review against f820077e2f75675b27c2f068b3057bb5421ac802, source diff f1a580ab593bab500e2cc019a3e90cf1b0101b9f59584fb27dfb7d468189685c.",
       "review_status": "reviewed"
     }
   ],
