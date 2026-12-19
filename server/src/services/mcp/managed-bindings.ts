@@ -64,7 +64,8 @@ export interface ManagedMcpBindingActor {
   agentId?: string | null;
 }
 
-function publicConnection(row: ConnectionRow): McpConnectionSummary {
+// These are public allowlists shared by connection, binding and OAuth responses.
+export function publicConnection(row: ConnectionRow): McpConnectionSummary {
   return {
     id: row.id,
     orgId: row.orgId,
@@ -271,7 +272,7 @@ function accessRank(accessMode: NonNullable<McpAgentBinding["accessMode"]>): num
   return 2;
 }
 
-function publicTool(row: ToolRow): McpDiscoveredTool {
+export function publicTool(row: ToolRow): McpDiscoveredTool {
   if (!row.connectionId) {
     throw new Error("Managed MCP tool is missing its connection");
   }

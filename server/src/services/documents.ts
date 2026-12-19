@@ -3,22 +3,26 @@ import { documentRevisions, documents, issueDocuments, issues } from "@rudderhq/
 import { and, desc, eq, inArray } from "drizzle-orm";
 import { conflict } from "../errors.js";
 
+function libraryDocuments(db: Db) {
+  return db.select({
+    id: documents.id,
+    orgId: documents.orgId,
+    title: documents.title,
+    format: documents.format,
+    latestBody: documents.latestBody,
+    latestRevisionId: documents.latestRevisionId,
+    latestRevisionNumber: documents.latestRevisionNumber,
+    createdByAgentId: documents.createdByAgentId,
+    createdByUserId: documents.createdByUserId,
+    updatedByAgentId: documents.updatedByAgentId,
+    updatedByUserId: documents.updatedByUserId,
+    createdAt: documents.createdAt,
+    updatedAt: documents.updatedAt,
+  }).from(documents);
+}
+
 function mapLibraryDocumentRow(
-  row: {
-    id: string;
-    orgId: string;
-    title: string | null;
-    format: string;
-    latestBody: string;
-    latestRevisionId: string | null;
-    latestRevisionNumber: number;
-    createdByAgentId: string | null;
-    createdByUserId: string | null;
-    updatedByAgentId: string | null;
-    updatedByUserId: string | null;
-    createdAt: Date;
-    updatedAt: Date;
-  },
+  row: Awaited<ReturnType<typeof libraryDocuments>>[number],
   includeBody: boolean,
 ) {
   return {
@@ -39,12 +43,13 @@ function mapLibraryDocumentRow(
 }
 
 async function listIssueLinksByDocumentId(db: Db, orgId: string, documentIds?: string[]) {
-  if (documentIds && documentIds.length === 0) return new Map<string, Array<{
+  const issueLinksByDocumentId = new Map<string, Array<{
     issueId: string;
     issueIdentifier: string | null;
     issueTitle: string;
     key: string;
   }>>();
+  if (documentIds?.length === 0) return issueLinksByDocumentId;
 
   const conditions = [eq(issueDocuments.orgId, orgId)];
   if (documentIds) {
@@ -63,21 +68,10 @@ async function listIssueLinksByDocumentId(db: Db, orgId: string, documentIds?: s
     .innerJoin(issues, eq(issueDocuments.issueId, issues.id))
     .where(and(...conditions));
 
-  const issueLinksByDocumentId = new Map<string, Array<{
-    issueId: string;
-    issueIdentifier: string | null;
-    issueTitle: string;
-    key: string;
-  }>>();
-  for (const row of issueLinkRows) {
-    const current = issueLinksByDocumentId.get(row.documentId) ?? [];
-    current.push({
-      issueId: row.issueId,
-      issueIdentifier: row.issueIdentifier,
-      issueTitle: row.issueTitle,
-      key: row.key,
-    });
-    issueLinksByDocumentId.set(row.documentId, current);
+  for (const { documentId, issueId, issueIdentifier, issueTitle, key } of issueLinkRows) {
+    const current = issueLinksByDocumentId.get(documentId) ?? [];
+    current.push({ issueId, issueIdentifier, issueTitle, key });
+    issueLinksByDocumentId.set(documentId, current);
   }
   return issueLinksByDocumentId;
 }
@@ -85,23 +79,7 @@ async function listIssueLinksByDocumentId(db: Db, orgId: string, documentIds?: s
 export function documentService(db: Db) {
   return {
     listLibraryDocuments: async (orgId: string) => {
-      const documentRows = await db
-        .select({
-          id: documents.id,
-          orgId: documents.orgId,
-          title: documents.title,
-          format: documents.format,
-          latestBody: documents.latestBody,
-          latestRevisionId: documents.latestRevisionId,
-          latestRevisionNumber: documents.latestRevisionNumber,
-          createdByAgentId: documents.createdByAgentId,
-          createdByUserId: documents.createdByUserId,
-          updatedByAgentId: documents.updatedByAgentId,
-          updatedByUserId: documents.updatedByUserId,
-          createdAt: documents.createdAt,
-          updatedAt: documents.updatedAt,
-        })
-        .from(documents)
+      const documentRows = await libraryDocuments(db)
         .where(eq(documents.orgId, orgId))
         .orderBy(desc(documents.updatedAt));
 
@@ -176,23 +154,7 @@ export function documentService(db: Db) {
     },
 
     getLibraryDocumentById: async (orgId: string, documentId: string) => {
-      const row = await db
-        .select({
-          id: documents.id,
-          orgId: documents.orgId,
-          title: documents.title,
-          format: documents.format,
-          latestBody: documents.latestBody,
-          latestRevisionId: documents.latestRevisionId,
-          latestRevisionNumber: documents.latestRevisionNumber,
-          createdByAgentId: documents.createdByAgentId,
-          createdByUserId: documents.createdByUserId,
-          updatedByAgentId: documents.updatedByAgentId,
-          updatedByUserId: documents.updatedByUserId,
-          createdAt: documents.createdAt,
-          updatedAt: documents.updatedAt,
-        })
-        .from(documents)
+      const row = await libraryDocuments(db)
         .where(and(eq(documents.orgId, orgId), eq(documents.id, documentId)))
         .then((rows) => rows[0] ?? null);
       if (!row) return null;

@@ -622,6 +622,7 @@ describe("managedMcpConnectionService", () => {
         scopeMode: "account",
       },
     });
+    expect(connection).not.toHaveProperty("credentialSecretId");
     expect(JSON.stringify(connection)).not.toContain(pat);
     const [storedConnection] = await db.select().from(mcpConnections)
       .where(eq(mcpConnections.id, connection.id));

@@ -20,7 +20,6 @@ import {
   type McpAgentAccessMode,
   type McpConnectionAccessMode,
   type McpConnectionProvider,
-  type McpConnectionSafeConfig,
   type McpConnectionScope,
   type McpConnectionSecretsMutation,
   type McpConnectionSummary,
@@ -32,7 +31,7 @@ import { randomUUID } from "node:crypto";
 import { conflict, HttpError, notFound, unprocessable } from "../../errors.js";
 import { getSecretProvider } from "../../secrets/provider-registry.js";
 import { secretService } from "../secrets.js";
-import { ensureDefaultManagedMcpBindingsForConnection } from "./managed-bindings.js";
+import { ensureDefaultManagedMcpBindingsForConnection, publicConnection, publicTool } from "./managed-bindings.js";
 import {
   createManagedMcpClient,
   resolveMcpHttpCredentials,
@@ -60,7 +59,6 @@ import {
 } from "./tool-discovery.js";
 
 type McpConnectionRow = typeof mcpConnections.$inferSelect;
-type McpToolRow = typeof customIntegrationTools.$inferSelect;
 
 interface ManagedMcpCredentialPayload {
   env?: Record<string, string>;
@@ -336,54 +334,6 @@ function canDiscoverTools(row: McpConnectionRow): boolean {
     return row.status === "draft" || row.status === "active";
   }
   return row.status === "active";
-}
-
-function publicSummary(row: McpConnectionRow): McpConnectionSummary {
-  return {
-    id: row.id,
-    orgId: row.orgId,
-    scope: row.scope as McpConnectionSummary["scope"],
-    ownerAgentId: row.ownerAgentId,
-    name: row.name,
-    displayName: row.displayName,
-    provider: row.provider as McpConnectionSummary["provider"],
-    transport: row.transport as McpConnectionSummary["transport"],
-    externalScope: row.externalScope,
-    accessMode: row.accessMode as McpConnectionSummary["accessMode"],
-    status: row.status as McpConnectionSummary["status"],
-    safeConfig: row.safeConfig as McpConnectionSafeConfig,
-    startupTimeoutMs: row.startupTimeoutMs,
-    toolTimeoutMs: row.toolTimeoutMs,
-    enabled: row.enabled,
-    required: row.required,
-    hasCredentials: Boolean(row.credentialSecretId),
-    lastDiscoveredAt: row.lastDiscoveredAt,
-    activatedAt: row.activatedAt,
-    disabledAt: row.disabledAt,
-    revokedAt: row.revokedAt,
-    createdAt: row.createdAt,
-    updatedAt: row.updatedAt,
-  };
-}
-
-function publicTool(row: McpToolRow): McpDiscoveredTool {
-  if (!row.connectionId) {
-    throw new Error("Managed MCP tool is missing its connection");
-  }
-  return {
-    id: row.id,
-    connectionId: row.connectionId,
-    externalToolName: row.externalToolName,
-    rudderToolName: row.rudderToolName,
-    description: row.description,
-    inputSchema: row.inputSchema,
-    outputSchema: row.outputSchema,
-    capabilityClass: row.capabilityClass as McpDiscoveredTool["capabilityClass"],
-    policyRevision: row.policyRevision,
-    catalogRevision: row.catalogRevision,
-    enabled: row.enabled,
-    removedAt: row.removedAt,
-  };
 }
 
 function parseCredentialPayload(value: string): ManagedMcpCredentialPayload {
@@ -711,10 +661,10 @@ export function managedMcpConnectionService(
         .from(mcpConnections)
         .where(eq(mcpConnections.orgId, orgId))
         .orderBy(asc(mcpConnections.displayName))
-        .then((rows) => rows.map(publicSummary)),
+        .then((rows) => rows.map(publicConnection)),
 
     get: async (orgId: string, connectionId: string) =>
-      publicSummary(await findRow(orgId, connectionId)),
+      publicConnection(await findRow(orgId, connectionId)),
 
     ensureOfficial: async (
       orgId: string,
@@ -884,7 +834,7 @@ export function managedMcpConnectionService(
         }));
         return created;
       });
-      return publicSummary(row);
+      return publicConnection(row);
     },
 
     prepareSupabaseAccountUpgrade: async (
@@ -960,7 +910,7 @@ export function managedMcpConnectionService(
         }));
         return created;
       });
-      return publicSummary(row);
+      return publicConnection(row);
     },
 
     openRuntimeClient: async (
@@ -1061,7 +1011,7 @@ export function managedMcpConnectionService(
           }));
           return created;
         });
-        return publicSummary(row);
+        return publicConnection(row);
       } catch (error) {
         if (error instanceof Error && /unique|duplicate/iu.test(error.message)) {
           throw conflict("MCP connection name or provider scope already exists");
@@ -1280,7 +1230,7 @@ export function managedMcpConnectionService(
         }));
         return updated;
       });
-      return publicSummary(row);
+      return publicConnection(row);
     },
 
     reconnect: async (
@@ -1401,7 +1351,7 @@ export function managedMcpConnectionService(
         }));
         return updated;
       });
-      return publicSummary(row);
+      return publicConnection(row);
     },
 
     disconnect: async (
@@ -1458,7 +1408,7 @@ export function managedMcpConnectionService(
         }));
         return updated;
       });
-      return publicSummary(row);
+      return publicConnection(row);
     },
 
     listTools,
