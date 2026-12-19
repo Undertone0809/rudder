@@ -270,37 +270,10 @@ async fn lock_execution(
         return Err(http(409, "Run attempt owner or epoch is stale"));
     }
 
-    let agent = sqlx::query(
-        "SELECT agent_runtime_type, status FROM agents
-         WHERE org_id=$1::uuid AND id=$2::uuid",
-    )
-    .bind(id.organization_id)
-    .bind(id.agent_id)
-    .fetch_optional(&mut **tx)
-    .await?
-    .ok_or_else(|| http(404, "Agent not found"))?;
-    let agent_runtime: String = agent.try_get("agent_runtime_type")?;
-    let agent_status: String = agent.try_get("status")?;
-    if agent_runtime != fence.runtime_type()
-        || matches!(agent_status.as_str(), "terminated" | "pending_approval")
-    {
-        return Err(http(409, "Native Chat Agent is not available"));
-    }
+    require_agent(tx, id.organization_id, id.agent_id, fence.runtime_type()).await?;
 
-    let has_newer_attempt: bool = sqlx::query_scalar(
-        "SELECT EXISTS(
-           SELECT 1 FROM heartbeat_run_attempts
-           WHERE org_id=$1::uuid AND run_id=$2::uuid AND attempt_index > $3
-         )",
-    )
-    .bind(id.organization_id)
-    .bind(id.run_id)
-    .bind(attempt_index)
-    .fetch_one(&mut **tx)
-    .await?;
-    if has_newer_attempt {
-        return Err(http(409, "Run attempt is no longer current"));
-    }
+    runtime_bindings::require_current_attempt(tx, id.organization_id, id.run_id, attempt_index)
+        .await?;
 
     let checkpoint_json =
         checkpoint_json.ok_or_else(|| http(409, "Native Chat checkpoint is missing"))?;
@@ -449,25 +422,14 @@ async fn lock_execution(
         return Err(http(409, "Native Chat execution lease is stale"));
     }
 
-    let source_matches: bool = sqlx::query_scalar(
-        "SELECT EXISTS(
-           SELECT 1 FROM chat_generations g
-           JOIN chat_messages m ON m.org_id=g.org_id AND m.id=g.source_message_id
-             AND m.conversation_id=g.conversation_id
-           WHERE g.org_id=$1::uuid AND g.id=$2::uuid AND g.conversation_id=$3::uuid
-             AND m.run_id=$4::uuid AND m.role='user' AND m.kind='message'
-             AND m.turn_variant=g.source_turn_variant
-         )",
+    require_source_message(
+        tx,
+        id.organization_id,
+        id.generation_id,
+        id.conversation_id,
+        id.run_id,
     )
-    .bind(id.organization_id)
-    .bind(id.generation_id)
-    .bind(id.conversation_id)
-    .bind(id.run_id)
-    .fetch_one(&mut **tx)
     .await?;
-    if !source_matches {
-        return Err(http(409, "Native Chat source message association changed"));
-    }
 
     super::super::auth::authorize_execution_org(tx, actor, fence).await?;
     Ok(LockedExecution {
@@ -480,6 +442,60 @@ async fn lock_execution(
         admitted_message_id,
         admitted_input_fingerprint,
     })
+}
+
+pub(super) async fn require_agent(
+    tx: &mut Transaction<'_, Postgres>,
+    organization_id: &str,
+    agent_id: &str,
+    runtime_type: &str,
+) -> Result<()> {
+    let agent = sqlx::query(
+        "SELECT agent_runtime_type, status FROM agents
+         WHERE org_id=$1::uuid AND id=$2::uuid",
+    )
+    .bind(organization_id)
+    .bind(agent_id)
+    .fetch_optional(&mut **tx)
+    .await?
+    .ok_or_else(|| http(404, "Agent not found"))?;
+    let agent_runtime: String = agent.try_get("agent_runtime_type")?;
+    let agent_status: String = agent.try_get("status")?;
+    if agent_runtime != runtime_type
+        || matches!(agent_status.as_str(), "terminated" | "pending_approval")
+    {
+        return Err(http(409, "Native Chat Agent is not available"));
+    }
+    Ok(())
+}
+
+pub(super) async fn require_source_message(
+    tx: &mut Transaction<'_, Postgres>,
+    organization_id: &str,
+    generation_id: &str,
+    conversation_id: &str,
+    run_id: &str,
+) -> Result<()> {
+    let source_matches: bool = sqlx::query_scalar(
+        "SELECT EXISTS(
+           SELECT 1 FROM chat_generations g
+           JOIN chat_messages m ON m.org_id=g.org_id AND m.id=g.source_message_id
+             AND m.conversation_id=g.conversation_id
+           WHERE g.org_id=$1::uuid AND g.id=$2::uuid AND g.conversation_id=$3::uuid
+             AND m.run_id=$4::uuid AND m.role='user' AND m.kind='message'
+             AND m.turn_variant=g.source_turn_variant
+         )",
+    )
+    .bind(organization_id)
+    .bind(generation_id)
+    .bind(conversation_id)
+    .bind(run_id)
+    .fetch_one(&mut **tx)
+    .await?;
+    if !source_matches {
+        return Err(http(409, "Native Chat source message association changed"));
+    }
+    Ok(())
 }
 
 fn snapshot_uuid(snapshot: &Value, key: &str, label: &str) -> Result<String> {

@@ -462,57 +462,19 @@ pub async fn claim_with_preflight(
         ));
     }
 
-    let agent = sqlx::query(
-        "SELECT agent_runtime_type, status FROM agents
-         WHERE org_id=$1::uuid AND id=$2::uuid",
-    )
-    .bind(&organization_id)
-    .bind(&agent_id)
-    .fetch_optional(&mut *tx)
-    .await?
-    .ok_or_else(|| http(404, "Agent not found"))?;
-    let agent_runtime: String = agent.try_get("agent_runtime_type")?;
-    let agent_status: String = agent.try_get("status")?;
-    if agent_runtime != runtime_type
-        || matches!(agent_status.as_str(), "terminated" | "pending_approval")
-    {
-        return Err(http(409, "Native Chat Agent is not available"));
-    }
+    super::context::require_agent(&mut tx, &organization_id, &agent_id, runtime_type).await?;
 
-    let source_matches: bool = sqlx::query_scalar(
-        "SELECT EXISTS(
-           SELECT 1 FROM chat_generations g
-           JOIN chat_messages m ON m.org_id=g.org_id AND m.id=g.source_message_id
-             AND m.conversation_id=g.conversation_id
-           WHERE g.org_id=$1::uuid AND g.id=$2::uuid AND g.conversation_id=$3::uuid
-             AND m.run_id=$4::uuid AND m.role='user' AND m.kind='message'
-             AND m.turn_variant=g.source_turn_variant
-         )",
+    super::context::require_source_message(
+        &mut tx,
+        &organization_id,
+        &generation_id,
+        &conversation_id,
+        &run_id,
     )
-    .bind(&organization_id)
-    .bind(&generation_id)
-    .bind(&conversation_id)
-    .bind(&run_id)
-    .fetch_one(&mut *tx)
     .await?;
-    if !source_matches {
-        return Err(http(409, "Native Chat source message association changed"));
-    }
 
-    let has_newer_attempt: bool = sqlx::query_scalar(
-        "SELECT EXISTS(
-           SELECT 1 FROM heartbeat_run_attempts
-           WHERE org_id=$1::uuid AND run_id=$2::uuid AND attempt_index > $3
-         )",
-    )
-    .bind(&organization_id)
-    .bind(&run_id)
-    .bind(attempt_index)
-    .fetch_one(&mut *tx)
-    .await?;
-    if has_newer_attempt {
-        return Err(http(409, "Run attempt is no longer current"));
-    }
+    runtime_bindings::require_current_attempt(&mut tx, &organization_id, &run_id, attempt_index)
+        .await?;
 
     let leases_live: bool = sqlx::query_scalar(
         "SELECT COALESCE(r.execution_lease_expires_at > clock_timestamp(), false)

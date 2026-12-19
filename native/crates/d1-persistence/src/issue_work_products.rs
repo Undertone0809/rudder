@@ -125,8 +125,8 @@ pub async fn create_with_native_auth(
         .bind(&org)
         .bind(project_id)
         .bind(&issue)
-        .bind(field_uuid(&fields, "executionWorkspaceId"))
-        .bind(field_uuid(&fields, "runtimeServiceId"))
+        .bind(field_string_opt(&fields, "executionWorkspaceId"))
+        .bind(field_string_opt(&fields, "runtimeServiceId"))
         .bind(product_type)
         .bind(field_string(&fields, "provider"))
         .bind(field_string_opt(&fields, "externalId"))
@@ -138,7 +138,7 @@ pub async fn create_with_native_auth(
         .bind(field_string(&fields, "healthStatus"))
         .bind(field_string_opt(&fields, "summary"))
         .bind(field_json_opt(&fields, "metadata"))
-        .bind(field_uuid(&fields, "createdByRunId"))
+        .bind(field_string_opt(&fields, "createdByRunId"))
         .execute(&mut *tx)
         .await?;
         let body = project_body(&mut tx, &org, &work_product_id).await?;
@@ -298,7 +298,7 @@ async fn validate_related_references(
         ("runtimeServiceId", "workspace_runtime_services"),
         ("createdByRunId", "heartbeat_runs"),
     ] {
-        let Some(id) = field_uuid(fields, field) else {
+        let Some(id) = field_string_opt(fields, field) else {
             continue;
         };
         let sql =
@@ -353,11 +353,11 @@ async fn update_fields(
     .bind(org)
     .bind(id)
     .bind(fields.contains_key("projectId"))
-    .bind(field_uuid_opt(fields, "projectId"))
+    .bind(field_string_opt(fields, "projectId"))
     .bind(fields.contains_key("executionWorkspaceId"))
-    .bind(field_uuid_opt(fields, "executionWorkspaceId"))
+    .bind(field_string_opt(fields, "executionWorkspaceId"))
     .bind(fields.contains_key("runtimeServiceId"))
-    .bind(field_uuid_opt(fields, "runtimeServiceId"))
+    .bind(field_string_opt(fields, "runtimeServiceId"))
     .bind(fields.contains_key("type"))
     .bind(field_string_opt(fields, "type"))
     .bind(fields.contains_key("provider"))
@@ -381,7 +381,7 @@ async fn update_fields(
     .bind(fields.contains_key("metadata"))
     .bind(field_json_opt(fields, "metadata"))
     .bind(fields.contains_key("createdByRunId"))
-    .bind(field_uuid_opt(fields, "createdByRunId"))
+    .bind(field_string_opt(fields, "createdByRunId"))
     .execute(&mut **tx)
     .await?;
     Ok(())
@@ -401,50 +401,113 @@ fn validate_payload(input: &Value, create: bool) -> Result<BTreeMap<String, Valu
     let Some(input) = input.as_object() else {
         return Err(validation_error("Expected object, received non-object"));
     };
-    let mut fields = BTreeMap::new();
+    enum Field {
+        Id,
+        RequiredText,
+        Text,
+        Url,
+        Choice(&'static [&'static str]),
+        Boolean,
+        Metadata,
+    }
+    use Field::*;
+    // Validation issues follow schema order, even when several fields are invalid.
     let mut errors = Vec::new();
-    let allowed = [
-        "projectId",
-        "runWorkspaceId",
-        "executionWorkspaceId",
-        "runtimeServiceId",
-        "type",
-        "provider",
-        "externalId",
-        "title",
-        "url",
-        "status",
-        "reviewState",
-        "isPrimary",
-        "healthStatus",
-        "summary",
-        "metadata",
-        "createdByRunId",
-    ];
-    for key in allowed {
-        if let Some(value) = input.get(key) {
+    let mut fields = BTreeMap::new();
+    for (key, field) in [
+        ("projectId", Id),
+        ("runWorkspaceId", Id),
+        ("executionWorkspaceId", Id),
+        ("runtimeServiceId", Id),
+        ("type", Choice(&TYPES)),
+        ("provider", RequiredText),
+        ("externalId", Text),
+        ("title", RequiredText),
+        ("url", Url),
+        ("status", Choice(&STATUSES)),
+        ("reviewState", Choice(&REVIEW_STATES)),
+        ("isPrimary", Boolean),
+        ("healthStatus", Choice(&HEALTH_STATES)),
+        ("summary", Text),
+        ("metadata", Metadata),
+        ("createdByRunId", Id),
+    ] {
+        let value = input.get(key);
+        match (field, value) {
+            (_, None) if !create => continue,
+            (Choice(options), Some(Value::String(text))) => {
+                if !options.contains(&text.as_str()) {
+                    errors.push(json!({
+                        "received":text,
+                        "code":"invalid_enum_value",
+                        "options":options,
+                        "path":[key],
+                        "message":"Invalid enum value"
+                    }));
+                }
+            }
+            (Choice(_), None) if key != "type" => continue,
+            (Choice(options), _) => {
+                let expected = format!("'{}'", options.join("' | '"));
+                errors.push(invalid_type_issue(key, &expected, value));
+            }
+            (RequiredText, Some(Value::String(text))) => {
+                if text.is_empty() {
+                    errors.push(crate::empty_string_issue(json!([key])));
+                }
+            }
+            (RequiredText, _) => errors.push(invalid_type_issue(key, "string", value)),
+            (_, None) => continue,
+            (Boolean, Some(value)) => {
+                if !value.is_boolean() {
+                    errors.push(invalid_type_issue(key, "boolean", Some(value)));
+                }
+            }
+            (_, Some(Value::Null)) => {}
+            (Metadata, Some(value)) => {
+                if !value.is_object() {
+                    errors.push(invalid_type_issue(key, "object", Some(value)));
+                }
+            }
+            (Id, Some(Value::String(text))) => {
+                if let Some(id) = canonical_uuid(text) {
+                    fields.insert(key.to_owned(), Value::String(id));
+                } else {
+                    errors.push(invalid_string_issue(key, "uuid", "Invalid uuid"));
+                }
+                continue;
+            }
+            (Url, Some(Value::String(text))) => {
+                if url::Url::parse(text).is_err() {
+                    errors.push(invalid_string_issue(key, "url", "Invalid url"));
+                }
+            }
+            (Text, Some(Value::String(_))) => {}
+            _ => errors.push(invalid_type_issue(key, "string", value)),
+        }
+        if let Some(value) = value {
             fields.insert(key.to_owned(), value.clone());
         }
     }
-    let workspace_alias_conflict = match (
+    if !errors.is_empty() {
+        return Err(IssueWorkProductWriteError::Validation(errors));
+    }
+    // Compare the original alias spellings before UUID canonicalization.
+    if let (Some(current), Some(legacy)) = (
         input.get("runWorkspaceId"),
         input.get("executionWorkspaceId"),
-    ) {
-        (Some(canonical), Some(legacy)) => {
-            let canonical = if canonical.is_null() {
-                Value::Null
-            } else {
-                canonical.clone()
-            };
-            let legacy = if legacy.is_null() {
-                Value::Null
-            } else {
-                legacy.clone()
-            };
-            canonical != legacy
-        }
-        _ => false,
-    };
+    ) && current != legacy
+    {
+        return Err(IssueWorkProductWriteError::Http(
+            422,
+            "runWorkspaceId conflicts with deprecated executionWorkspaceId".to_owned(),
+        ));
+    }
+    if let Some(value) = fields.remove("runWorkspaceId") {
+        fields
+            .entry("executionWorkspaceId".to_owned())
+            .or_insert(value);
+    }
     if create {
         fields.entry("status".to_owned()).or_insert(json!("active"));
         fields
@@ -454,139 +517,6 @@ fn validate_payload(input: &Value, create: bool) -> Result<BTreeMap<String, Valu
         fields
             .entry("healthStatus".to_owned())
             .or_insert(json!("unknown"));
-    }
-
-    for key in [
-        "projectId",
-        "runWorkspaceId",
-        "executionWorkspaceId",
-        "runtimeServiceId",
-        "createdByRunId",
-    ] {
-        match fields.get(key) {
-            Some(Value::String(value)) => match canonical_uuid(value) {
-                Some(canonical) => {
-                    fields.insert(key.to_owned(), Value::String(canonical));
-                }
-                None => errors.push(invalid_string_issue(key, "uuid", "Invalid uuid")),
-            },
-            Some(Value::Null) | None => {}
-            Some(value) => errors.push(invalid_type_issue(key, "string", Some(value))),
-        }
-    }
-    for key in ["provider", "title"] {
-        if create || fields.contains_key(key) {
-            match fields.get(key) {
-                Some(Value::String(value)) if !value.is_empty() => {}
-                Some(Value::String(_)) => errors.push(json!({
-                    "code":"too_small",
-                    "minimum":1,
-                    "type":"string",
-                    "inclusive":true,
-                    "exact":false,
-                    "path":[key],
-                    "message":"String must contain at least 1 character(s)"
-                })),
-                Some(value) => errors.push(invalid_type_issue(key, "string", Some(value))),
-                None => errors.push(invalid_type_issue(key, "string", None)),
-            }
-        }
-    }
-    for (key, values) in [
-        ("type", &TYPES[..]),
-        ("status", &STATUSES[..]),
-        ("reviewState", &REVIEW_STATES[..]),
-        ("healthStatus", &HEALTH_STATES[..]),
-    ] {
-        if create || fields.contains_key(key) {
-            match fields.get(key).and_then(Value::as_str) {
-                Some(value) if values.contains(&value) => {}
-                Some(_) => {
-                    let received = fields.get(key).cloned().unwrap_or(Value::Null);
-                    errors.push(json!({
-                        "received":received,
-                        "code":"invalid_enum_value",
-                        "options":values,
-                        "path":[key],
-                        "message":"Invalid enum value"
-                    }));
-                }
-                None => {
-                    let expected = values
-                        .iter()
-                        .map(|value| format!("'{value}'"))
-                        .collect::<Vec<_>>()
-                        .join(" | ");
-                    errors.push(invalid_type_issue(key, &expected, fields.get(key)));
-                }
-            }
-        }
-    }
-    for key in ["externalId", "summary"] {
-        if fields
-            .get(key)
-            .is_some_and(|value| !value.is_null() && !value.is_string())
-        {
-            errors.push(invalid_type_issue(key, "string", fields.get(key)));
-        }
-    }
-    if let Some(value) = fields.get("url") {
-        match value {
-            Value::Null => {}
-            Value::String(text) if url::Url::parse(text).is_ok() => {}
-            Value::String(_) => errors.push(invalid_string_issue("url", "url", "Invalid url")),
-            _ => errors.push(invalid_type_issue("url", "string", Some(value))),
-        }
-    }
-    if fields
-        .get("isPrimary")
-        .is_some_and(|value| !value.is_boolean())
-    {
-        errors.push(invalid_type_issue(
-            "isPrimary",
-            "boolean",
-            fields.get("isPrimary"),
-        ));
-    }
-    if fields
-        .get("metadata")
-        .is_some_and(|value| !value.is_null() && !value.is_object())
-    {
-        errors.push(invalid_type_issue(
-            "metadata",
-            "object",
-            fields.get("metadata"),
-        ));
-    }
-    if !errors.is_empty() {
-        errors.sort_by_key(|issue| {
-            let field = issue
-                .get("path")
-                .and_then(Value::as_array)
-                .and_then(|path| path.first())
-                .and_then(Value::as_str);
-            allowed
-                .iter()
-                .position(|allowed_field| Some(*allowed_field) == field)
-                .unwrap_or(usize::MAX)
-        });
-        return Err(IssueWorkProductWriteError::Validation(errors));
-    }
-
-    if workspace_alias_conflict {
-        return Err(IssueWorkProductWriteError::Http(
-            422,
-            "runWorkspaceId conflicts with deprecated executionWorkspaceId".to_owned(),
-        ));
-    }
-    if fields.contains_key("runWorkspaceId") {
-        if !fields.contains_key("executionWorkspaceId") {
-            let value = fields.get("runWorkspaceId").cloned().unwrap_or(Value::Null);
-            fields.insert("executionWorkspaceId".to_owned(), value);
-        }
-        fields.remove("runWorkspaceId");
-    }
-    if create {
         fields.entry("metadata".to_owned()).or_insert(Value::Null);
     }
     Ok(fields)
@@ -622,14 +552,6 @@ fn field_string<'a>(fields: &'a BTreeMap<String, Value>, key: &str) -> &'a str {
 }
 
 fn field_string_opt(fields: &BTreeMap<String, Value>, key: &str) -> Option<String> {
-    fields.get(key).and_then(Value::as_str).map(str::to_owned)
-}
-
-fn field_uuid(fields: &BTreeMap<String, Value>, key: &str) -> Option<String> {
-    field_uuid_opt(fields, key)
-}
-
-fn field_uuid_opt(fields: &BTreeMap<String, Value>, key: &str) -> Option<String> {
     fields.get(key).and_then(Value::as_str).map(str::to_owned)
 }
 

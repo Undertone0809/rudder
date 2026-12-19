@@ -918,7 +918,7 @@ async fn resolve_comment_reference(
         .fetch_optional(&mut **tx)
         .await?);
     }
-    let Some(prefix) = short_comment_prefix(reference) else {
+    let Some(prefix) = crate::short_ref_prefix(reference.trim(), "cmt") else {
         return Ok(Some(reference.to_owned()));
     };
     let pattern = format!("{prefix}%");
@@ -938,17 +938,6 @@ async fn resolve_comment_reference(
             "Issue comment short ref is ambiguous for this issue. Use the comment ID.",
         )),
     }
-}
-
-fn short_comment_prefix(reference: &str) -> Option<String> {
-    let (kind, prefix) = reference.trim().split_once('_')?;
-    if !kind.eq_ignore_ascii_case("cmt")
-        || !(8..=32).contains(&prefix.len())
-        || !prefix.bytes().all(|byte| byte.is_ascii_hexdigit())
-    {
-        return None;
-    }
-    Some(prefix.to_ascii_lowercase())
 }
 
 async fn ensure_issue(tx: &mut Tx<'_>, org: &str, issue: &str) -> Result<()> {
@@ -1017,7 +1006,9 @@ async fn canonicalize_agent_wake_mentions(
 ) -> Result<String> {
     let short_refs = agent_wake_references(body)
         .into_iter()
-        .filter_map(|reference| short_agent_prefix(&reference).map(|prefix| (reference, prefix)))
+        .filter_map(|reference| {
+            crate::short_ref_prefix(reference.trim(), "agt").map(|prefix| (reference, prefix))
+        })
         .collect::<Vec<_>>();
     if short_refs.is_empty() {
         return Ok(body.to_owned());
@@ -1090,7 +1081,7 @@ async fn mentioned_agent_ids(tx: &mut Tx<'_>, org: &str, body: &str) -> Result<V
             }
             continue;
         }
-        let Some(prefix) = short_agent_prefix(&reference) else {
+        let Some(prefix) = crate::short_ref_prefix(reference.trim(), "agt") else {
             continue;
         };
         let matches = agent_ids
@@ -1164,17 +1155,6 @@ fn parse_wake_agent_reference(href: &str) -> Option<String> {
     (!reference.is_empty()).then_some(reference)
 }
 
-fn short_agent_prefix(reference: &str) -> Option<String> {
-    let (kind, prefix) = reference.trim().split_once('_')?;
-    if !kind.eq_ignore_ascii_case("agt")
-        || !(8..=32).contains(&prefix.len())
-        || !prefix.bytes().all(|byte| byte.is_ascii_hexdigit())
-    {
-        return None;
-    }
-    Some(prefix.to_ascii_lowercase())
-}
-
 fn replace_outside_markdown_code(markdown: &str, replace: impl Fn(&str) -> String) -> String {
     let protected = Regex::new(r"(?s)```.*?```|`[^`\n]*`").expect("valid Markdown code pattern");
     let mut output = String::with_capacity(markdown.len());
@@ -1224,12 +1204,6 @@ async fn enqueue_comment_mentions(
             // collaborator unless this is an explicitly fenced Steer.
             continue;
         };
-        let comment_context = json!({
-            "id": comment["id"],
-            "body": comment["body"],
-            "authorAgentId": comment["authorAgentId"],
-            "authorUserId": comment["authorUserId"],
-        });
         let wakeup = IssueWakeupIntent {
             agent_id,
             source: "automation",
@@ -1238,7 +1212,7 @@ async fn enqueue_comment_mentions(
             context_source: "comment.mention",
             wake_source: "comment.mention",
             role: None,
-            comment: Some(comment_context),
+            comment: Some(comment_context(comment)),
             relationship: Some(relationship),
             expected_issue_execution_run_id: None,
             payload_extra: None,
@@ -1251,17 +1225,10 @@ async fn enqueue_comment_mentions(
     Ok(())
 }
 
-#[allow(clippy::too_many_arguments)]
-async fn enqueue_comment_steer(
-    tx: &mut Tx<'_>,
-    org: &str,
-    issue: &str,
-    actor: IssueCommentActor<'_>,
+fn steer_relationship(
     issue_row: &sqlx::postgres::PgRow,
-    comment: &Value,
     steer: &ActiveCommentRun,
-    mentioned: &[String],
-) -> Result<()> {
+) -> Result<&'static str> {
     let relationship = if issue_row
         .try_get::<Option<String>, _>("assignee_agent_id")?
         .as_deref()
@@ -1280,6 +1247,18 @@ async fn enqueue_comment_steer(
             "The active issue relationship changed before Steer was accepted",
         ));
     };
+    Ok(relationship)
+}
+
+async fn reserve_steer(
+    tx: &mut Tx<'_>,
+    org: &str,
+    issue: &str,
+    actor: IssueCommentActor<'_>,
+    comment: &Value,
+    steer: &ActiveCommentRun,
+    relationship: &'static str,
+) -> Result<()> {
     let requested_by = IssueWakeupActor {
         kind: actor.kind,
         id: actor.id,
@@ -1323,6 +1302,22 @@ async fn enqueue_comment_steer(
         comment.get("id").and_then(Value::as_str),
     )
     .await?;
+    Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn enqueue_comment_steer(
+    tx: &mut Tx<'_>,
+    org: &str,
+    issue: &str,
+    actor: IssueCommentActor<'_>,
+    issue_row: &sqlx::postgres::PgRow,
+    comment: &Value,
+    steer: &ActiveCommentRun,
+    mentioned: &[String],
+) -> Result<()> {
+    let relationship = steer_relationship(issue_row, steer)?;
+    reserve_steer(tx, org, issue, actor, comment, steer, relationship).await?;
     let others = mentioned
         .iter()
         .filter(|agent_id| agent_id.as_str() != steer.agent_id)
@@ -1590,30 +1585,12 @@ async fn enqueue_reopened_comment_effects_in_transaction(
     .fetch_optional(&mut **tx)
     .await?
     .ok_or_else(|| http(404, "Issue not found"))?;
-    let steer_relationship = if let Some(steer) = effects.steer {
-        Some(
-            if issue_row
-                .try_get::<Option<String>, _>("assignee_agent_id")?
-                .as_deref()
-                == Some(steer.agent_id.as_str())
-            {
-                "assignee"
-            } else if issue_row
-                .try_get::<Option<String>, _>("reviewer_agent_id")?
-                .as_deref()
-                == Some(steer.agent_id.as_str())
-            {
-                "reviewer"
-            } else {
-                return Err(http(
-                    409,
-                    "The active issue relationship changed before Steer was accepted",
-                ));
-            },
-        )
-    } else {
-        None
-    };
+    // Validate the relationship before emitting the reopen wake. The
+    // continuation itself is still reserved after that wake is admitted.
+    let steering = effects
+        .steer
+        .map(|steer| steer_relationship(&issue_row, steer).map(|role| (steer, role)))
+        .transpose()?;
     let reopen_wakeup = effects.assignee_id.filter(|id| {
         !effects.self_comment && effects.mentioned.iter().any(|mentioned| mentioned == id)
     });
@@ -1622,11 +1599,9 @@ async fn enqueue_reopened_comment_effects_in_transaction(
             kind: effects.actor.kind,
             id: effects.actor.id,
         };
-        let mut reopen_payload_extra = json!({"reopenedFrom":effects.reopened_from});
-        let mut reopen_context_extra = json!({"reopenedFrom":effects.reopened_from});
+        let mut extra = json!({"reopenedFrom":effects.reopened_from});
         if let Some(interrupted_run_id) = effects.interrupted_run_id.as_deref() {
-            reopen_payload_extra["interruptedRunId"] = Value::String(interrupted_run_id.to_owned());
-            reopen_context_extra["interruptedRunId"] = Value::String(interrupted_run_id.to_owned());
+            extra["interruptedRunId"] = Value::String(interrupted_run_id.to_owned());
         }
         let wakeup = IssueWakeupIntent {
             agent_id: agent_id.to_owned(),
@@ -1639,57 +1614,15 @@ async fn enqueue_reopened_comment_effects_in_transaction(
             comment: Some(comment_context(comment)),
             relationship: None,
             expected_issue_execution_run_id: None,
-            payload_extra: Some(reopen_payload_extra),
-            context_extra: Some(reopen_context_extra),
+            payload_extra: Some(extra.clone()),
+            context_extra: Some(extra),
         };
         enqueue_issue_core_wakeup(tx, org, issue, &wakeup, &requested_by)
             .await
             .map_err(map_issue_checkout_error)?;
     }
-    if let Some(steer) = effects.steer {
-        let requested_by = IssueWakeupActor {
-            kind: effects.actor.kind,
-            id: effects.actor.id,
-        };
-        let wakeup = IssueWakeupIntent {
-            agent_id: steer.agent_id.clone(),
-            source: "automation",
-            reason: "issue_comment_steer",
-            mutation: "steer".to_owned(),
-            context_source: "issue.comment.steer",
-            wake_source: "issue.comment.steer",
-            role: None,
-            comment: Some(comment_context(comment)),
-            relationship: steer_relationship,
-            expected_issue_execution_run_id: Some(steer.id.clone()),
-            payload_extra: Some(json!({"steerRunId":steer.id,"mutation":"steer"})),
-            context_extra: Some(json!({
-                "wakeReason":"issue_comment_steer",
-                "wakeSource":"issue.comment.steer",
-                "source":"issue.comment.steer",
-                "steerRunId":steer.id,
-                "steerDisposition":"interrupt_continue",
-            })),
-        };
-        let admitted = enqueue_issue_core_wakeup(tx, org, issue, &wakeup, &requested_by)
-            .await
-            .map_err(map_issue_checkout_error)?;
-        if admitted.as_deref() != Some(steer.id.as_str()) {
-            return Err(http(
-                409,
-                "Steer could not reserve a continuation; feedback was saved as a comment",
-            ));
-        }
-        request_comment_run_cancellation(
-            tx,
-            org,
-            issue,
-            steer,
-            effects.actor,
-            "issue_comment_steer",
-            comment.get("id").and_then(Value::as_str),
-        )
-        .await?;
+    if let Some((steer, role)) = steering {
+        reserve_steer(tx, org, issue, effects.actor, comment, steer, role).await?;
     }
     let other_mentions = effects
         .mentioned

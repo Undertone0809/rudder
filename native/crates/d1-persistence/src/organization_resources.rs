@@ -852,7 +852,7 @@ fn resource_response(row: &ResourceRow) -> Value {
     })
 }
 
-fn validate_library_resource(
+pub(crate) fn validate_library_resource(
     source_type: &str,
     kind: &str,
     locator: &str,

@@ -183,20 +183,7 @@ async fn lock_current_context_inner(
     // The immediate heartbeat_run_attempts.run_id FK takes KEY SHARE on the
     // Run row. Our Run FOR UPDATE lock prevents a newer attempt insert from
     // committing between this current-attempt check and the span transaction.
-    let has_newer_attempt: bool = sqlx::query_scalar(
-        "SELECT EXISTS(
-           SELECT 1 FROM heartbeat_run_attempts
-           WHERE org_id=$1::uuid AND run_id=$2::uuid AND attempt_index > $3
-         )",
-    )
-    .bind(organization_id)
-    .bind(&run_id)
-    .bind(attempt_index)
-    .fetch_one(&mut **tx)
-    .await?;
-    if has_newer_attempt {
-        return Err(http(409, "Run attempt is no longer current"));
-    }
+    runtime_bindings::require_current_attempt(tx, organization_id, &run_id, attempt_index).await?;
 
     let binding_id = canonical_uuid(binding_id, "binding id")?;
     let segment_id = canonical_uuid(segment_id, "segment id")?;

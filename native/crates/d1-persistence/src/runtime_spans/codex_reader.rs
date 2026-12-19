@@ -203,28 +203,14 @@ pub async fn prepare(
         .find_map(|row| row.try_get::<Option<String>, _>("agent_id").ok().flatten())
         .or(first.try_get::<Option<String>, _>("preferred_agent_id")?)
         .or(first.try_get::<Option<String>, _>("routed_agent_id")?);
-    let authorized_scope = if let Some(agent_id) = auth_agent.as_deref() {
-        runtime_bindings::authorize_chat_target_read_tx(
-            &mut tx,
-            actor,
-            &organization_id,
-            &conversation_id,
-            agent_id,
-        )
-        .await?
-    } else {
-        runtime_bindings::authorize_chat_target_read_without_agent_tx(
-            &mut tx,
-            actor,
-            &organization_id,
-            &conversation_id,
-        )
-        .await?
-    };
-    if conversation_kind == "side_chat" {
-        tx.commit().await?;
-        return Ok(CodexTranscriptReadPreflight::NotApplicable);
-    }
+    let authorized_scope = runtime_bindings::authorize_chat_history_tx(
+        &mut tx,
+        actor,
+        &organization_id,
+        &conversation_id,
+        auth_agent.as_deref(),
+    )
+    .await?;
     if conversation_kind != "chat" {
         tx.commit().await?;
         return Ok(CodexTranscriptReadPreflight::NotApplicable);

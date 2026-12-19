@@ -43,6 +43,14 @@ struct FilesystemSkill {
 }
 
 impl CatalogSkill {
+    fn resolution(&self) -> Resolution {
+        if self.is_bundled() {
+            Resolution::Bundled
+        } else {
+            Resolution::Organization(self.key.clone())
+        }
+    }
+
     fn is_bundled(&self) -> bool {
         bundled_key(&self.key).is_some()
             || matches!(
@@ -233,6 +241,15 @@ enum CreateResolution {
     Ambiguous,
 }
 
+impl From<&FilesystemSkill> for CreateResolution {
+    fn from(skill: &FilesystemSkill) -> Self {
+        Self::Selection {
+            selection_key: skill.selection_key.clone(),
+            slug: skill.slug.clone(),
+        }
+    }
+}
+
 fn resolve_create_reference(
     catalog: &[CatalogSkill],
     filesystem_catalog: &[FilesystemSkill],
@@ -246,10 +263,7 @@ fn resolve_create_reference(
         return CreateResolution::Unknown;
     }
 
-    if reference.starts_with("global:") {
-        return exact_filesystem_selection(filesystem_catalog, reference);
-    }
-    if reference.starts_with("adapter:") {
+    if reference.starts_with("global:") || reference.starts_with("adapter:") {
         return exact_filesystem_selection(filesystem_catalog, reference);
     }
     if reference.starts_with("agent:") {
@@ -299,22 +313,13 @@ fn resolve_create_reference(
         .iter()
         .find(|skill| skill.selection_key == current_adapter_key)
     {
-        return CreateResolution::Selection {
-            selection_key: skill.selection_key.clone(),
-            slug: skill.slug.clone(),
-        };
+        return skill.into();
     }
 
-    let matches = filesystem_catalog
-        .iter()
-        .filter(|skill| skill.slug == slug)
-        .collect::<Vec<_>>();
-    match matches.as_slice() {
-        [skill] => CreateResolution::Selection {
-            selection_key: skill.selection_key.clone(),
-            slug: skill.slug.clone(),
-        },
-        [] => CreateResolution::Unknown,
+    let mut matches = filesystem_catalog.iter().filter(|skill| skill.slug == slug);
+    match (matches.next(), matches.next()) {
+        (Some(skill), None) => skill.into(),
+        (None, _) => CreateResolution::Unknown,
         _ => CreateResolution::Ambiguous,
     }
 }
@@ -326,10 +331,7 @@ fn exact_filesystem_selection(
     filesystem_catalog
         .iter()
         .find(|skill| skill.selection_key == selection_key)
-        .map(|skill| CreateResolution::Selection {
-            selection_key: skill.selection_key.clone(),
-            slug: skill.slug.clone(),
-        })
+        .map(CreateResolution::from)
         .unwrap_or(CreateResolution::Unknown)
 }
 
@@ -356,30 +358,35 @@ async fn discover_filesystem_skills_with_secrets(
     runtime_config: &Value,
 ) -> Result<Vec<FilesystemSkill>> {
     let mut resolved_config = runtime_config.clone();
-    let mut resolved_env = resolved_config
-        .get("env")
-        .and_then(Value::as_object)
-        .cloned()
-        .unwrap_or_default();
-    for key in ["HOME", "CODEX_HOME"] {
-        let Some(binding) = resolved_env.get(key) else {
-            continue;
-        };
-        if binding.get("type").and_then(Value::as_str) != Some("secret_ref") {
-            continue;
+    if let Some(env) = resolved_config
+        .get_mut("env")
+        .and_then(Value::as_object_mut)
+    {
+        for key in ["HOME", "CODEX_HOME"] {
+            let Some(binding) = env.get_mut(key) else {
+                continue;
+            };
+            if binding.get("type").and_then(Value::as_str) != Some("secret_ref") {
+                continue;
+            }
+            let secret =
+                crate::secrets::resolve_local_runtime_secret_reference(tx, org_id, binding)
+                    .await
+                    .map_err(|error| match error {
+                        crate::secrets::SecretsError::Http(status, message) => {
+                            http(status, message)
+                        }
+                        crate::secrets::SecretsError::Database(error) => {
+                            AgentCoreError::Database(error)
+                        }
+                    })?
+                    .ok_or_else(|| http(503, "Secret provider unavailable"))?;
+            let value = js_trim(&secret);
+            if !value.is_empty() {
+                let path = resolve_from_process_directory(value);
+                *binding = serde_json::json!({"type":"plain","value":path.to_string_lossy()});
+            }
         }
-        if let Some(path) = resolve_configured_path(tx, org_id, binding).await? {
-            resolved_env.insert(
-                key.to_owned(),
-                serde_json::json!({"type":"plain","value":path.to_string_lossy()}),
-            );
-        }
-    }
-    if resolved_config.is_object() {
-        resolved_config
-            .as_object_mut()
-            .expect("object checked")
-            .insert("env".to_owned(), Value::Object(resolved_env));
     }
     Ok(discover_filesystem_skills(&resolved_config))
 }
@@ -431,44 +438,6 @@ fn configured_plain_path(runtime_config: &Value, key: &str) -> Option<PathBuf> {
     (!value.is_empty()).then(|| resolve_from_process_directory(value))
 }
 
-async fn resolve_configured_path(
-    tx: &mut Tx<'_>,
-    org_id: &str,
-    binding: &Value,
-) -> Result<Option<PathBuf>> {
-    let value = match binding {
-        Value::String(value) => Some(value.clone()),
-        Value::Object(object) if object.get("type").and_then(Value::as_str) == Some("plain") => {
-            object
-                .get("value")
-                .and_then(Value::as_str)
-                .map(str::to_owned)
-        }
-        Value::Object(object)
-            if object.get("type").and_then(Value::as_str) == Some("secret_ref") =>
-        {
-            crate::secrets::resolve_local_runtime_secret_reference(
-                tx,
-                org_id,
-                &Value::Object(object.clone()),
-            )
-            .await
-            .map_err(|error| match error {
-                crate::secrets::SecretsError::Http(status, message) => http(status, message),
-                crate::secrets::SecretsError::Database(error) => AgentCoreError::Database(error),
-            })?
-            .ok_or_else(|| http(503, "Secret provider unavailable"))?
-            .into()
-        }
-        _ => None,
-    };
-    Ok(value
-        .as_deref()
-        .map(js_trim)
-        .filter(|value| !value.is_empty())
-        .map(resolve_from_process_directory))
-}
-
 fn resolve_from_process_directory(value: &str) -> PathBuf {
     let path = PathBuf::from(value);
     if path.is_absolute() {
@@ -517,11 +486,7 @@ fn discover_skill_root(root: &Path, selection_prefix: &str, skills: &mut BTreeMa
             {
                 continue;
             }
-            let selection_key = if selection_prefix == "global" {
-                format!("global:{slug}")
-            } else {
-                format!("{selection_prefix}:{slug}")
-            };
+            let selection_key = format!("{selection_prefix}:{slug}");
             skills.entry(selection_key).or_insert(slug);
         }
     }
@@ -627,22 +592,14 @@ fn resolve_reference(
     let normalized_candidate = normalize_key(candidate);
 
     if let Some(skill) = catalog.iter().find(|skill| skill.id == trimmed) {
-        return if skill.is_bundled() {
-            Resolution::Bundled
-        } else {
-            Resolution::Organization(skill.key.clone())
-        };
+        return skill.resolution();
     }
 
     if let Some(skill) = catalog.iter().find(|skill| {
         normalize_key(&skill.key) == normalized_candidate
             || (org_reference.is_some() && skill.key == candidate)
     }) {
-        return if skill.is_bundled() {
-            Resolution::Bundled
-        } else {
-            Resolution::Organization(skill.key.clone())
-        };
+        return skill.resolution();
     }
 
     // Public references use org/<organization-url-key>/<slug> or
@@ -661,19 +618,12 @@ fn resolve_reference(
     let Some(slug_candidate) = slug_candidate else {
         return Resolution::Unknown;
     };
-    let matches = catalog
+    let mut matches = catalog
         .iter()
-        .filter(|skill| normalize_skill_segment(&skill.slug) == slug_candidate)
-        .collect::<Vec<_>>();
-    match matches.as_slice() {
-        [skill] => {
-            if skill.is_bundled() {
-                Resolution::Bundled
-            } else {
-                Resolution::Organization(skill.key.clone())
-            }
-        }
-        [] => Resolution::Unknown,
+        .filter(|skill| normalize_skill_segment(&skill.slug) == slug_candidate);
+    match (matches.next(), matches.next()) {
+        (Some(skill), None) => skill.resolution(),
+        (None, _) => Resolution::Unknown,
         _ => Resolution::Ambiguous,
     }
 }

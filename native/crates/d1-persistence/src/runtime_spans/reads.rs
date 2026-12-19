@@ -2,7 +2,7 @@ use std::collections::{HashMap, HashSet};
 
 use rudder_auth_core::VerifiedActor;
 use serde_json::Value;
-use sqlx::{PgPool, Postgres, Row, Transaction};
+use sqlx::{PgPool, Postgres, Row, Transaction, postgres::PgRow};
 
 use crate::runtime_bindings;
 
@@ -44,6 +44,69 @@ fn transcript_summary(entries: &[Value]) -> Value {
     })
 }
 
+enum SpanView<'a> {
+    Detail,
+    Transcript(Option<&'a str>),
+    Message(&'a str),
+}
+
+async fn authorize_span(
+    tx: &mut Transaction<'_, Postgres>,
+    actor: &VerifiedActor,
+    organization_id: &str,
+    row: &PgRow,
+    view: SpanView<'_>,
+) -> Result<()> {
+    let agent_id: String = row.try_get("agent_id")?;
+    let target_type: Option<String> = row.try_get("target_type")?;
+    let target_id: String = row.try_get("target_id")?;
+    let (conversation_id, missing) = match view {
+        SpanView::Message(id) => (Some(id.to_owned()), "Native transcript message not found"),
+        _ => (row.try_get("conversation_id")?, "Run span not found"),
+    };
+    let binding_scope: String = row.try_get("principal_scope_ref")?;
+    if target_type.as_deref() != Some("chat_conversation")
+        || conversation_id.as_deref() != Some(target_id.as_str())
+        || matches!(view, SpanView::Transcript(None))
+    {
+        return Err(http(404, missing));
+    }
+    let principal_scope_ref = runtime_bindings::authorize_chat_target_read_tx(
+        tx,
+        actor,
+        organization_id,
+        &target_id,
+        &agent_id,
+    )
+    .await?;
+    if binding_scope != principal_scope_ref {
+        return Err(http(404, missing));
+    }
+    Ok(())
+}
+
+async fn authorize_conversation(
+    tx: &mut Transaction<'_, Postgres>,
+    actor: &VerifiedActor,
+    organization_id: &str,
+    conversation_id: &str,
+    kind: &str,
+    agent_id: Option<&str>,
+) -> Result<()> {
+    if agent_id.is_none() && kind != "side_chat" {
+        return Err(http(409, "Native Chat conversation has no selected Agent"));
+    }
+    runtime_bindings::authorize_chat_history_tx(
+        tx,
+        actor,
+        organization_id,
+        conversation_id,
+        agent_id,
+    )
+    .await?;
+    Ok(())
+}
+
 pub(super) async fn read(
     pool: &PgPool,
     actor: &VerifiedActor,
@@ -69,28 +132,7 @@ pub(super) async fn read(
 
     let binding_id: String = row.try_get("binding_id")?;
     let segment_id: String = row.try_get("segment_id")?;
-    let agent_id: String = row.try_get("agent_id")?;
-    let target_type: Option<String> = row.try_get("target_type")?;
-    let target_id: String = row.try_get("target_id")?;
-    let conversation_id: Option<String> = row.try_get("conversation_id")?;
-    let binding_scope: String = row.try_get("principal_scope_ref")?;
-    if target_type.as_deref() != Some("chat_conversation")
-        || conversation_id.as_deref() != Some(target_id.as_str())
-    {
-        return Err(http(404, "Run span not found"));
-    }
-
-    let principal_scope_ref = runtime_bindings::authorize_chat_target_read_tx(
-        &mut tx,
-        actor,
-        organization_id,
-        &target_id,
-        &agent_id,
-    )
-    .await?;
-    if binding_scope != principal_scope_ref {
-        return Err(http(404, "Run span not found"));
-    }
+    authorize_span(&mut tx, actor, organization_id, &row, SpanView::Detail).await?;
     let result =
         span_and_segment(&mut tx, organization_id, &span_id, &binding_id, &segment_id).await?;
     tx.commit().await?;
@@ -140,28 +182,14 @@ pub(super) async fn read_transcript(
     let binding_id: String = row.try_get("binding_id")?;
     let segment_id: String = row.try_get("segment_id")?;
     let generation_id: Option<String> = row.try_get("generation_id")?;
-    let agent_id: String = row.try_get("agent_id")?;
-    let target_type: Option<String> = row.try_get("target_type")?;
-    let target_id: String = row.try_get("target_id")?;
-    let conversation_id: Option<String> = row.try_get("conversation_id")?;
-    let binding_scope: String = row.try_get("principal_scope_ref")?;
-    if target_type.as_deref() != Some("chat_conversation")
-        || conversation_id.as_deref() != Some(target_id.as_str())
-        || generation_id.is_none()
-    {
-        return Err(http(404, "Run span not found"));
-    }
-    let principal_scope_ref = runtime_bindings::authorize_chat_target_read_tx(
+    authorize_span(
         &mut tx,
         actor,
         organization_id,
-        &target_id,
-        &agent_id,
+        &row,
+        SpanView::Transcript(generation_id.as_deref()),
     )
     .await?;
-    if binding_scope != principal_scope_ref {
-        return Err(http(404, "Run span not found"));
-    }
     let generation_id = generation_id.expect("checked above");
     let events = sqlx::query(
         "SELECT generation_seq, event_kind, payload, recorded_at::text AS recorded_at
@@ -207,6 +235,71 @@ pub(super) async fn read_transcript(
         "nextCursor": has_more.then(|| revision.to_string()),
         "items": items,
         "span": span,
+    }))
+}
+
+fn transcript_entry(
+    event: &PgRow,
+    payload: &Value,
+    organization_id: &str,
+    generation_id: &str,
+    seq: i32,
+    expected: Option<(&str, &str)>,
+) -> Result<Option<Value>> {
+    let mut entry = if payload.get("nativeSource").is_some() {
+        let attempt_epoch: i32 = event.try_get("attempt_epoch")?;
+        let run_id: Option<String> = event.try_get("run_id")?;
+        let message_id: Option<String> = event.try_get("assistant_message_id")?;
+        let association = run_id.as_deref().zip(message_id.as_deref());
+        if expected.is_some() && association != expected {
+            return Err(http(409, "Native Hermes transcript association changed"));
+        }
+        let (run_id, message_id) = association
+            .ok_or_else(|| http(409, "Native Hermes transcript association is missing"))?;
+        crate::native_chat::execution::hermes_progress::validate_public_projection(
+            payload,
+            organization_id,
+            generation_id,
+            run_id,
+            attempt_epoch,
+            message_id,
+        )
+        .ok_or_else(|| http(409, "Native Hermes transcript provenance is invalid"))?
+        .entry
+    } else if let Some(entry) = payload.get("entry") {
+        entry.clone()
+    } else {
+        return Ok(None);
+    };
+    if let Value::Object(object) = &mut entry {
+        object.insert("generationId".to_owned(), Value::from(generation_id));
+        object.insert("generationSeqStart".to_owned(), Value::from(seq));
+        object.insert("generationSeqEnd".to_owned(), Value::from(seq));
+    }
+    Ok(Some(entry))
+}
+
+fn assistant_entry(
+    kind: &str,
+    payload: &Value,
+    generation_id: &str,
+    seq: i32,
+    recorded_at: &str,
+) -> Option<Value> {
+    let (text, phase) = match kind {
+        "assistant_delta" => (payload.get("delta"), "commentary"),
+        "runtime_output" => (payload.get("body"), "final_answer"),
+        _ => return None,
+    };
+    Some(serde_json::json!({
+        "kind": "assistant",
+        "ts": recorded_at,
+        "text": text?.as_str()?,
+        "delta": kind == "assistant_delta",
+        "phase": phase,
+        "generationId": generation_id,
+        "generationSeqStart": seq,
+        "generationSeqEnd": seq,
     }))
 }
 
@@ -290,26 +383,15 @@ pub(super) async fn read_message_transcript(
             return Err(http(404, "Native transcript message not found"));
         }
         let agent_id: Option<String> = message.try_get("agent_id")?;
-        if let Some(agent_id) = agent_id.as_deref() {
-            runtime_bindings::authorize_chat_target_read_tx(
-                &mut tx,
-                actor,
-                organization_id,
-                &conversation_id,
-                agent_id,
-            )
-            .await?;
-        } else if conversation_kind == "side_chat" {
-            runtime_bindings::authorize_chat_target_read_without_agent_tx(
-                &mut tx,
-                actor,
-                organization_id,
-                &conversation_id,
-            )
-            .await?;
-        } else {
-            return Err(http(409, "Native Chat conversation has no selected Agent"));
-        }
+        authorize_conversation(
+            &mut tx,
+            actor,
+            organization_id,
+            &conversation_id,
+            &conversation_kind,
+            agent_id.as_deref(),
+        )
+        .await?;
         let detached = sqlx::query(
             "SELECT entry_seq + 1 AS entry_seq, payload
              FROM chat_message_transcript_entries
@@ -357,24 +439,14 @@ pub(super) async fn read_message_transcript(
     let span_id: String = row.try_get("span_id")?;
     let binding_id: String = row.try_get("binding_id")?;
     let segment_id: String = row.try_get("segment_id")?;
-    let agent_id: String = row.try_get("agent_id")?;
-    let target_type: Option<String> = row.try_get("target_type")?;
-    let target_id: String = row.try_get("target_id")?;
-    let binding_scope: String = row.try_get("principal_scope_ref")?;
-    if target_type.as_deref() != Some("chat_conversation") || target_id != conversation_id {
-        return Err(http(404, "Native transcript message not found"));
-    }
-    let principal_scope_ref = runtime_bindings::authorize_chat_target_read_tx(
+    authorize_span(
         &mut tx,
         actor,
         organization_id,
-        &conversation_id,
-        &agent_id,
+        &row,
+        SpanView::Message(&conversation_id),
     )
     .await?;
-    if binding_scope != principal_scope_ref {
-        return Err(http(404, "Native transcript message not found"));
-    }
     let events = sqlx::query(
         "SELECT e.generation_seq, e.attempt_epoch, e.event_kind, e.assistant_message_id::text,
                 e.run_id::text, e.payload, e.recorded_at::text AS recorded_at
@@ -402,59 +474,21 @@ pub(super) async fn read_message_transcript(
         let kind: String = event.try_get("event_kind")?;
         let payload: Value = event.try_get("payload")?;
         let recorded_at: String = event.try_get("recorded_at")?;
-        if kind == "transcript" {
-            let mut entry = if payload.get("nativeSource").is_some() {
-                let attempt_epoch: i32 = event.try_get("attempt_epoch")?;
-                let event_run_id: Option<String> = event.try_get("run_id")?;
-                let assistant_message_id: Option<String> = event.try_get("assistant_message_id")?;
-                if event_run_id.as_deref() != Some(run_id.as_str())
-                    || assistant_message_id.as_deref() != Some(message_id.as_str())
-                {
-                    return Err(http(409, "Native Hermes transcript association changed"));
-                }
-                let projection = super::super::native_chat::execution::hermes_progress::validate_public_projection(
-                    &payload,
-                    organization_id,
-                    &generation_id,
-                    &run_id,
-                    attempt_epoch,
-                    &message_id,
-                )
-                .ok_or_else(|| http(409, "Native Hermes transcript provenance is invalid"))?;
-                projection.entry
-            } else {
-                let Some(entry) = payload.get("entry").cloned() else {
-                    continue;
-                };
-                entry
-            };
-            if let Value::Object(object) = &mut entry {
-                object.insert(
-                    "generationId".to_owned(),
-                    Value::String(generation_id.clone()),
-                );
-                object.insert("generationSeqStart".to_owned(), Value::from(seq));
-                object.insert("generationSeqEnd".to_owned(), Value::from(seq));
-            }
-            transcript.push(entry);
-            continue;
-        }
-        let text = match kind.as_str() {
-            "assistant_delta" => payload.get("delta").and_then(Value::as_str),
-            "runtime_output" => payload.get("body").and_then(Value::as_str),
-            _ => None,
+        let entry = if kind == "transcript" {
+            transcript_entry(
+                &event,
+                &payload,
+                organization_id,
+                &generation_id,
+                seq,
+                Some((&run_id, &message_id)),
+            )?
+        } else {
+            assistant_entry(&kind, &payload, &generation_id, seq, &recorded_at)
         };
-        let Some(text) = text else { continue };
-        transcript.push(serde_json::json!({
-            "kind": "assistant",
-            "ts": recorded_at,
-            "text": text,
-            "delta": kind == "assistant_delta",
-            "phase": if kind == "runtime_output" { "final_answer" } else { "commentary" },
-            "generationId": generation_id.clone(),
-            "generationSeqStart": seq,
-            "generationSeqEnd": seq,
-        }));
+        if let Some(entry) = entry {
+            transcript.push(entry);
+        }
     }
     let span =
         span_and_segment(&mut tx, organization_id, &span_id, &binding_id, &segment_id).await?;
@@ -567,26 +601,15 @@ pub(super) async fn read_conversation_messages(
     .ok_or_else(|| http(404, "Chat conversation not found"))?;
     let agent_id: Option<String> = target.try_get("agent_id")?;
     let conversation_kind: String = target.try_get("conversation_kind")?;
-    if let Some(agent_id) = agent_id.as_deref() {
-        runtime_bindings::authorize_chat_target_read_tx(
-            &mut tx,
-            actor,
-            organization_id,
-            &conversation_id,
-            agent_id,
-        )
-        .await?;
-    } else if conversation_kind == "side_chat" {
-        runtime_bindings::authorize_chat_target_read_without_agent_tx(
-            &mut tx,
-            actor,
-            organization_id,
-            &conversation_id,
-        )
-        .await?;
-    } else {
-        return Err(http(409, "Native Chat conversation has no selected Agent"));
-    }
+    authorize_conversation(
+        &mut tx,
+        actor,
+        organization_id,
+        &conversation_id,
+        &conversation_kind,
+        agent_id.as_deref(),
+    )
+    .await?;
 
     let rows = sqlx::query(
         "SELECT m.id::text AS id, m.org_id::text AS org_id,
@@ -919,65 +942,19 @@ pub(super) async fn read_conversation_messages(
             let payload: Value = event.try_get("payload")?;
             let seq: i32 = event.try_get("generation_seq")?;
             let recorded_at: String = event.try_get("recorded_at")?;
-            if kind == "transcript" {
-                let mut entry = if payload.get("nativeSource").is_some() {
-                    let attempt_epoch: i32 = event.try_get("attempt_epoch")?;
-                    let run_id: Option<String> = event.try_get("run_id")?;
-                    let assistant_message_id: Option<String> =
-                        event.try_get("assistant_message_id")?;
-                    let (Some(run_id), Some(assistant_message_id)) = (run_id, assistant_message_id)
-                    else {
-                        return Err(http(409, "Native Hermes transcript association is missing"));
-                    };
-                    let projection = super::super::native_chat::execution::hermes_progress::validate_public_projection(
-                        &payload,
-                        organization_id,
-                        &generation_id,
-                        &run_id,
-                        attempt_epoch,
-                        &assistant_message_id,
-                    )
-                    .ok_or_else(|| http(409, "Native Hermes transcript provenance is invalid"))?;
-                    projection.entry
-                } else {
-                    let Some(entry) = payload.get("entry").cloned() else {
-                        continue;
-                    };
-                    entry
-                };
-                if let Value::Object(object) = &mut entry {
-                    object.insert(
-                        "generationId".to_owned(),
-                        Value::String(generation_id.clone()),
-                    );
-                    object.insert("generationSeqStart".to_owned(), Value::from(seq));
-                    object.insert("generationSeqEnd".to_owned(), Value::from(seq));
-                }
-                transcript_by_generation
-                    .entry(generation_id)
-                    .or_default()
-                    .push(entry);
+            let (entries, entry) = if kind == "transcript" {
+                (
+                    &mut transcript_by_generation,
+                    transcript_entry(&event, &payload, organization_id, &generation_id, seq, None)?,
+                )
             } else {
-                let Some(text) = (match kind.as_str() {
-                    "assistant_delta" => payload.get("delta").and_then(Value::as_str),
-                    "runtime_output" => payload.get("body").and_then(Value::as_str),
-                    _ => None,
-                }) else {
-                    continue;
-                };
-                fallback_by_generation
-                    .entry(generation_id.clone())
-                    .or_default()
-                    .push(serde_json::json!({
-                        "kind": "assistant",
-                        "ts": recorded_at,
-                        "text": text,
-                        "delta": kind == "assistant_delta",
-                        "phase": if kind == "runtime_output" { "final_answer" } else { "commentary" },
-                        "generationId": generation_id,
-                        "generationSeqStart": seq,
-                        "generationSeqEnd": seq,
-                    }));
+                (
+                    &mut fallback_by_generation,
+                    assistant_entry(&kind, &payload, &generation_id, seq, &recorded_at),
+                )
+            };
+            if let Some(entry) = entry {
+                entries.entry(generation_id).or_default().push(entry);
             }
         }
         for (generation_id, fallback) in fallback_by_generation {

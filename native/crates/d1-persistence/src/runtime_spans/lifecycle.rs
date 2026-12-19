@@ -1,7 +1,7 @@
 use crate::activity::ActivityActor;
 use rudder_auth_core::VerifiedActor;
 use serde_json::{Value, json};
-use sqlx::{PgPool, Row};
+use sqlx::{PgPool, Row, postgres::PgRow};
 
 use super::context::{
     CurrentContextInput, LockedContext, assert_current_lease_tx,
@@ -9,6 +9,8 @@ use super::context::{
 };
 use super::projection::span_and_segment;
 use super::validation::{Result, canonical_uuid, completeness, http, owner_token};
+
+type Tx<'a> = sqlx::Transaction<'a, sqlx::Postgres>;
 
 /// Close the exact primary span owned by one Run Attempt.
 ///
@@ -39,7 +41,7 @@ pub(super) async fn close(
     let completeness = completeness(raw_completeness)?;
 
     let mut tx = pool.begin().await?;
-    let context = lock_for_span(
+    let (context, span) = lock_for_span(
         &mut tx,
         actor,
         organization_id,
@@ -50,15 +52,6 @@ pub(super) async fn close(
         &owner_token,
     )
     .await?;
-    let span = locked_span(&mut tx, organization_id, &span_id).await?;
-    ensure_span_fence(
-        &span,
-        &context,
-        &run_id,
-        &attempt_id,
-        *attempt_epoch,
-        &owner_token,
-    )?;
     let current_state: String = span.try_get("state")?;
     let current_completeness: String = span.try_get("completeness")?;
     let closed_at: Option<String> = span.try_get("closed_at")?;
@@ -73,14 +66,9 @@ pub(super) async fn close(
             && current_completeness == completeness
             && closed_at.is_some()
         {
-            let result = span_and_segment(
-                &mut tx,
-                organization_id,
-                &span_id,
-                &context.binding_id,
-                &context.segment_id,
-            )
-            .await?;
+            let result = context
+                .projection(&mut tx, organization_id, &span_id)
+                .await?;
             tx.commit().await?;
             return Ok(result);
         }
@@ -128,17 +116,7 @@ pub(super) async fn close(
         }),
     )
     .await?;
-    let result = span_and_segment(
-        &mut tx,
-        organization_id,
-        &span_id,
-        &context.binding_id,
-        &context.segment_id,
-    )
-    .await?;
-    assert_current_lease_tx(&mut tx, organization_id, &run_id, &owner_token).await?;
-    tx.commit().await?;
-    Ok(result)
+    context.commit_live(tx, organization_id, &span_id).await
 }
 
 pub(super) async fn seal_segment(
@@ -189,7 +167,7 @@ async fn segment_transition(
     let owner_token = owner_token(raw_owner_token)?;
 
     let mut tx = pool.begin().await?;
-    let context = lock_for_span(
+    let (context, span) = lock_for_span(
         &mut tx,
         actor,
         organization_id,
@@ -200,15 +178,6 @@ async fn segment_transition(
         &owner_token,
     )
     .await?;
-    let span = locked_span(&mut tx, organization_id, &span_id).await?;
-    ensure_span_fence(
-        &span,
-        &context,
-        &run_id,
-        &attempt_id,
-        *attempt_epoch,
-        &owner_token,
-    )?;
     let span_state: String = span.try_get("state")?;
     let span_closed: Option<String> = span.try_get("closed_at")?;
     if reconcile && (span_state == "open" || span_closed.is_none()) {
@@ -231,14 +200,9 @@ async fn segment_transition(
     let segment_state: String = segment.try_get("state")?;
     let segment_sealed_at: Option<String> = segment.try_get("sealed_at")?;
     if segment_state == "sealed" && segment_sealed_at.is_some() {
-        let result = span_and_segment(
-            &mut tx,
-            organization_id,
-            &span_id,
-            &context.binding_id,
-            &context.segment_id,
-        )
-        .await?;
+        let result = context
+            .projection(&mut tx, organization_id, &span_id)
+            .await?;
         tx.commit().await?;
         return Ok(result);
     }
@@ -289,33 +253,17 @@ async fn segment_transition(
         }),
     )
     .await?;
-    let result = span_and_segment(
-        &mut tx,
-        organization_id,
-        &span_id,
-        &context.binding_id,
-        &context.segment_id,
-    )
-    .await?;
-    assert_current_lease_tx(&mut tx, organization_id, &run_id, &owner_token).await?;
-    tx.commit().await?;
-    Ok(result)
+    context.commit_live(tx, organization_id, &span_id).await
 }
 
-// The span lock intentionally receives the complete durable fence tuple so
-// every lifecycle transition validates the same owner and attempt identity.
-#[allow(clippy::too_many_arguments)]
-async fn lock_for_span(
-    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
-    actor: &VerifiedActor,
+// Lookup only. The caller locks Conversation -> Run -> attempt ->
+// binding/segment -> span, then verifies the locked row against the hint.
+pub(super) async fn span_hint(
+    tx: &mut Tx<'_>,
     organization_id: &str,
     span_id: &str,
-    run_id: &str,
-    attempt_id: &str,
-    attempt_epoch: i32,
-    owner_token: &str,
-) -> Result<LockedContext> {
-    let hint = sqlx::query(
+) -> Result<PgRow> {
+    sqlx::query(
         "SELECT run_id::text AS run_id, binding_id::text AS binding_id,
                 segment_id::text AS segment_id
          FROM run_runtime_spans WHERE org_id=$1::uuid AND id=$2::uuid",
@@ -324,14 +272,30 @@ async fn lock_for_span(
     .bind(span_id)
     .fetch_optional(&mut **tx)
     .await?
-    .ok_or_else(|| http(404, "Run span not found"))?;
+    .ok_or_else(|| http(404, "Run span not found"))
+}
+
+// The span lock intentionally receives the complete durable fence tuple so
+// every lifecycle transition validates the same owner and attempt identity.
+#[allow(clippy::too_many_arguments)]
+async fn lock_for_span(
+    tx: &mut Tx<'_>,
+    actor: &VerifiedActor,
+    organization_id: &str,
+    span_id: &str,
+    run_id: &str,
+    attempt_id: &str,
+    attempt_epoch: i32,
+    owner_token: &str,
+) -> Result<(LockedContext, PgRow)> {
+    let hint = span_hint(tx, organization_id, span_id).await?;
     let stored_run_id: String = hint.try_get("run_id")?;
     if stored_run_id != run_id {
         return Err(http(409, "Run span does not match the requested Run"));
     }
     let binding_id: String = hint.try_get("binding_id")?;
     let segment_id: String = hint.try_get("segment_id")?;
-    lock_current_context_allow_sealed_segment(
+    let context = lock_current_context_allow_sealed_segment(
         tx,
         actor,
         &CurrentContextInput {
@@ -344,15 +308,8 @@ async fn lock_for_span(
             segment_id: &segment_id,
         },
     )
-    .await
-}
-
-async fn locked_span(
-    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
-    organization_id: &str,
-    span_id: &str,
-) -> Result<sqlx::postgres::PgRow> {
-    sqlx::query(
+    .await?;
+    let span = sqlx::query(
         "SELECT run_id::text AS run_id, binding_id::text AS binding_id,
                 segment_id::text AS segment_id, attempt_id::text AS attempt_id,
                 attempt_epoch, owner_token, ordinal, relation, state,
@@ -365,11 +322,20 @@ async fn locked_span(
     .bind(span_id)
     .fetch_optional(&mut **tx)
     .await?
-    .ok_or_else(|| http(404, "Run span not found"))
+    .ok_or_else(|| http(404, "Run span not found"))?;
+    ensure_span_fence(
+        &span,
+        &context,
+        run_id,
+        attempt_id,
+        attempt_epoch,
+        owner_token,
+    )?;
+    Ok((context, span))
 }
 
-fn ensure_span_fence(
-    span: &sqlx::postgres::PgRow,
+pub(super) fn ensure_span_fence(
+    span: &PgRow,
     context: &LockedContext,
     run_id: &str,
     attempt_id: &str,
@@ -391,8 +357,8 @@ fn ensure_span_fence(
     }
 }
 
-async fn write_span_activity(
-    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+pub(super) async fn write_span_activity(
+    tx: &mut Tx<'_>,
     actor: &VerifiedActor,
     organization_id: &str,
     run_id: &str,
@@ -413,4 +379,24 @@ async fn write_span_activity(
         .write(tx)
         .await?;
     Ok(())
+}
+
+impl LockedContext {
+    async fn projection(&self, tx: &mut Tx<'_>, org: &str, span_id: &str) -> Result<Value> {
+        span_and_segment(tx, org, span_id, &self.binding_id, &self.segment_id).await
+    }
+
+    /// A live operation must recheck its exact lease after projection and
+    /// before committing. A terminal retry can return the stored projection.
+    pub(super) async fn commit_live(
+        &self,
+        mut tx: Tx<'_>,
+        org: &str,
+        span_id: &str,
+    ) -> Result<Value> {
+        let result = self.projection(&mut tx, org, span_id).await?;
+        assert_current_lease_tx(&mut tx, org, &self.run_id, &self.owner_token).await?;
+        tx.commit().await?;
+        Ok(result)
+    }
 }

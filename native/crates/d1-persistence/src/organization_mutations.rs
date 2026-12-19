@@ -833,49 +833,41 @@ fn parse_create(value: &Value) -> Result<CreateInput, StoreError> {
     let object = value
         .as_object()
         .ok_or_else(|| StoreError::OrganizationInvalid("Invalid organization".to_owned()))?;
-    let name = object
-        .get("name")
-        .and_then(Value::as_str)
-        .filter(|name| !name.is_empty())
-        .ok_or_else(|| StoreError::OrganizationInvalid("Invalid organization name".to_owned()))?
-        .to_owned();
+    let name = parse_name(object.get("name").unwrap_or(&Value::Null))?;
     let issue_prefix = object
         .get("issuePrefix")
         .map(parse_issue_prefix)
         .transpose()?;
-    let description = parse_optional_string(object.get("description"), true)?;
-    let budget_monthly_cents = parse_nonnegative_integer(
-        object.get("budgetMonthlyCents"),
-        "Invalid organization budget",
-    )?
-    .unwrap_or(0);
-    let default_chat_issue_creation_mode = object
-        .get("defaultChatIssueCreationMode")
-        .and_then(Value::as_str)
-        .unwrap_or("manual_approval");
-    if !matches!(
-        default_chat_issue_creation_mode,
-        "manual_approval" | "auto_create"
-    ) {
-        return Err(StoreError::OrganizationInvalid(
-            "Invalid default chat issue creation mode".to_owned(),
-        ));
-    }
-    let brand_color = parse_color(object.get("brandColor"))?;
+    let description = object
+        .get("description")
+        .map(parse_description)
+        .transpose()?
+        .flatten();
+    let budget_monthly_cents = object
+        .get("budgetMonthlyCents")
+        .map(parse_budget)
+        .transpose()?
+        .unwrap_or(0);
+    // Creation defaults non-string modes too. PATCH validates every supplied value.
+    let default_chat_issue_creation_mode = match object.get("defaultChatIssueCreationMode") {
+        Some(mode @ Value::String(_)) => parse_creation_mode(mode)?,
+        _ => "manual_approval".to_owned(),
+    };
+    let brand_color = object
+        .get("brandColor")
+        .map(parse_nullable_color)
+        .transpose()?
+        .flatten();
     let require_board_approval_for_new_agents = object
         .get("requireBoardApprovalForNewAgents")
-        .map(|value| {
-            value.as_bool().ok_or_else(|| {
-                StoreError::OrganizationInvalid("Invalid board approval setting".to_owned())
-            })
-        })
+        .map(parse_board_approval)
         .transpose()?;
     Ok(CreateInput {
         name,
         issue_prefix,
         description,
         budget_monthly_cents,
-        default_chat_issue_creation_mode: default_chat_issue_creation_mode.to_owned(),
+        default_chat_issue_creation_mode,
         brand_color,
         require_board_approval_for_new_agents,
     })
@@ -895,160 +887,108 @@ fn parse_patch(value: &Value, strict: bool) -> Result<PatchInput, StoreError> {
             "Invalid organization branding update".to_owned(),
         ));
     }
-    let mut normalized = Map::new();
-    let name = object
-        .get("name")
-        .map(|value| {
+    let mut fields = PatchFields {
+        source: object,
+        normalized: Map::new(),
+    };
+    let patch = PatchInput {
+        name: fields.read("name", parse_name)?,
+        description: fields.read("description", parse_description)?,
+        issue_prefix: fields.read("issuePrefix", parse_issue_prefix)?,
+        budget_monthly_cents: fields.read("budgetMonthlyCents", parse_budget)?,
+        spent_monthly_cents: fields.read("spentMonthlyCents", |value| {
+            parse_nonnegative_integer(value, "Invalid organization spend")
+        })?,
+        status: fields.read("status", |value| {
             value
                 .as_str()
-                .filter(|value| !value.is_empty())
-                .map(str::to_owned)
-                .ok_or_else(|| {
-                    StoreError::OrganizationInvalid("Invalid organization name".to_owned())
-                })
-        })
-        .transpose()?;
-    if let Some(value) = &name {
-        normalized.insert("name".to_owned(), json!(value));
-    }
-    let description = object
-        .get("description")
-        .map(|value| match value {
-            Value::Null => Ok(None),
-            Value::String(value) => Ok(Some(value.clone())),
-            _ => Err(StoreError::OrganizationInvalid(
-                "Invalid organization description".to_owned(),
-            )),
-        })
-        .transpose()?;
-    if let Some(value) = &description {
-        normalized.insert("description".to_owned(), json!(value));
-    }
-    let issue_prefix = object
-        .get("issuePrefix")
-        .map(parse_issue_prefix)
-        .transpose()?;
-    if let Some(value) = &issue_prefix {
-        normalized.insert("issuePrefix".to_owned(), json!(value));
-    }
-    let budget_monthly_cents = parse_nonnegative_integer(
-        object.get("budgetMonthlyCents"),
-        "Invalid organization budget",
-    )?;
-    if let Some(value) = budget_monthly_cents {
-        normalized.insert("budgetMonthlyCents".to_owned(), json!(value));
-    }
-    let spent_monthly_cents = parse_nonnegative_integer(
-        object.get("spentMonthlyCents"),
-        "Invalid organization spend",
-    )?;
-    if let Some(value) = spent_monthly_cents {
-        normalized.insert("spentMonthlyCents".to_owned(), json!(value));
-    }
-    let status = object
-        .get("status")
-        .map(|value| {
-            value
-                .as_str()
-                .filter(|value| matches!(*value, "active" | "paused" | "archived"))
+                .filter(|status| matches!(*status, "active" | "paused" | "archived"))
                 .map(str::to_owned)
                 .ok_or_else(|| {
                     StoreError::OrganizationInvalid("Invalid organization status".to_owned())
                 })
-        })
-        .transpose()?;
-    if let Some(value) = &status {
-        normalized.insert("status".to_owned(), json!(value));
-    }
-    let default_chat_issue_creation_mode = object
-        .get("defaultChatIssueCreationMode")
-        .map(|value| {
-            value
-                .as_str()
-                .filter(|value| matches!(*value, "manual_approval" | "auto_create"))
-                .map(str::to_owned)
-                .ok_or_else(|| {
-                    StoreError::OrganizationInvalid(
-                        "Invalid default chat issue creation mode".to_owned(),
-                    )
-                })
-        })
-        .transpose()?;
-    if let Some(value) = &default_chat_issue_creation_mode {
-        normalized.insert("defaultChatIssueCreationMode".to_owned(), json!(value));
-    }
-    let require_board_approval_for_new_agents = object
-        .get("requireBoardApprovalForNewAgents")
-        .map(|value| {
-            value.as_bool().ok_or_else(|| {
-                StoreError::OrganizationInvalid("Invalid board approval setting".to_owned())
-            })
-        })
-        .transpose()?;
-    if let Some(value) = require_board_approval_for_new_agents {
-        normalized.insert("requireBoardApprovalForNewAgents".to_owned(), json!(value));
-    }
-    let brand_color = object
-        .get("brandColor")
-        .map(parse_nullable_color)
-        .transpose()?;
-    if let Some(value) = &brand_color {
-        normalized.insert("brandColor".to_owned(), json!(value));
-    }
-    let logo_asset_id = object
-        .get("logoAssetId")
-        .map(parse_nullable_uuid)
-        .transpose()?;
-    if let Some(value) = &logo_asset_id {
-        normalized.insert("logoAssetId".to_owned(), json!(value));
-    }
-    if strict && normalized.is_empty() {
+        })?,
+        default_chat_issue_creation_mode: fields
+            .read("defaultChatIssueCreationMode", parse_creation_mode)?,
+        require_board_approval_for_new_agents: fields
+            .read("requireBoardApprovalForNewAgents", parse_board_approval)?,
+        brand_color: fields.read("brandColor", parse_nullable_color)?,
+        logo_asset_id: fields.read("logoAssetId", parse_nullable_uuid)?,
+        normalized: fields.normalized,
+    };
+    if strict && patch.normalized.is_empty() {
         return Err(StoreError::OrganizationInvalid(
             "At least one branding field must be provided".to_owned(),
         ));
     }
-    Ok(PatchInput {
-        normalized,
-        name,
-        description,
-        issue_prefix,
-        budget_monthly_cents,
-        spent_monthly_cents,
-        status,
-        default_chat_issue_creation_mode,
-        require_board_approval_for_new_agents,
-        brand_color,
-        logo_asset_id,
-    })
+    Ok(patch)
 }
 
-fn parse_optional_string(
-    value: Option<&Value>,
-    nullable: bool,
-) -> Result<Option<String>, StoreError> {
+/// Capture only supplied fields for the activity, including explicit nulls.
+struct PatchFields<'a> {
+    source: &'a Map<String, Value>,
+    normalized: Map<String, Value>,
+}
+
+impl PatchFields<'_> {
+    fn read<T: serde::Serialize>(
+        &mut self,
+        key: &str,
+        parse: impl FnOnce(&Value) -> Result<T, StoreError>,
+    ) -> Result<Option<T>, StoreError> {
+        let Some(value) = self.source.get(key) else {
+            return Ok(None);
+        };
+        let value = parse(value)?;
+        self.normalized.insert(key.to_owned(), json!(value));
+        Ok(Some(value))
+    }
+}
+
+fn parse_name(value: &Value) -> Result<String, StoreError> {
+    value
+        .as_str()
+        .filter(|name| !name.is_empty())
+        .map(str::to_owned)
+        .ok_or_else(|| StoreError::OrganizationInvalid("Invalid organization name".to_owned()))
+}
+
+fn parse_description(value: &Value) -> Result<Option<String>, StoreError> {
     match value {
-        None => Ok(None),
-        Some(Value::Null) if nullable => Ok(None),
-        Some(Value::String(value)) => Ok(Some(value.clone())),
+        Value::Null => Ok(None),
+        Value::String(value) => Ok(Some(value.clone())),
         _ => Err(StoreError::OrganizationInvalid(
             "Invalid organization description".to_owned(),
         )),
     }
 }
 
-fn parse_nonnegative_integer(
-    value: Option<&Value>,
-    message: &str,
-) -> Result<Option<i32>, StoreError> {
-    match value {
-        None => Ok(None),
-        Some(Value::Number(number)) => number
-            .as_i64()
-            .filter(|value| *value >= 0 && *value <= i32::MAX as i64)
-            .map(|value| Some(value as i32))
-            .ok_or_else(|| StoreError::OrganizationInvalid(message.to_owned())),
-        _ => Err(StoreError::OrganizationInvalid(message.to_owned())),
-    }
+fn parse_board_approval(value: &Value) -> Result<bool, StoreError> {
+    value
+        .as_bool()
+        .ok_or_else(|| StoreError::OrganizationInvalid("Invalid board approval setting".to_owned()))
+}
+
+fn parse_creation_mode(value: &Value) -> Result<String, StoreError> {
+    value
+        .as_str()
+        .filter(|mode| matches!(*mode, "manual_approval" | "auto_create"))
+        .map(str::to_owned)
+        .ok_or_else(|| {
+            StoreError::OrganizationInvalid("Invalid default chat issue creation mode".to_owned())
+        })
+}
+
+fn parse_budget(value: &Value) -> Result<i32, StoreError> {
+    parse_nonnegative_integer(value, "Invalid organization budget")
+}
+
+fn parse_nonnegative_integer(value: &Value, message: &str) -> Result<i32, StoreError> {
+    value
+        .as_i64()
+        .filter(|value| (0..=i32::MAX as i64).contains(value))
+        .map(|value| value as i32)
+        .ok_or_else(|| StoreError::OrganizationInvalid(message.to_owned()))
 }
 
 fn parse_issue_prefix(value: &Value) -> Result<String, StoreError> {
@@ -1073,12 +1013,6 @@ fn parse_issue_prefix(value: &Value) -> Result<String, StoreError> {
     }
 }
 
-fn parse_color(value: Option<&Value>) -> Result<Option<String>, StoreError> {
-    value
-        .map(parse_nullable_color)
-        .transpose()
-        .map(Option::flatten)
-}
 fn parse_nullable_color(value: &Value) -> Result<Option<String>, StoreError> {
     match value {
         Value::Null => Ok(None),

@@ -523,7 +523,7 @@ fn validate_bundle_limits(entry_file: &str, files: &BTreeMap<String, String>) ->
     Ok(())
 }
 
-fn bundle_path(value: &str) -> io::Result<String> {
+pub(super) fn bundle_path(value: &str) -> io::Result<String> {
     let value = value.replace('\\', "/");
     if value.is_empty()
         || value.starts_with('/')

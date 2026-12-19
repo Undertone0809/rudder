@@ -533,25 +533,41 @@ async fn create_secret(
         .bind(actor_id)
         .execute(&mut *tx)
         .await?;
-    let response = {
-        let query = format!(
-            "SELECT {SECRET_COLUMNS} FROM organization_secrets WHERE id=$1::uuid AND org_id=$2::uuid"
-        );
-        let row = sqlx::query(&query)
-            .bind(&secret_id)
-            .bind(org)
-            .fetch_one(&mut *tx)
-            .await?;
-        secret_json(&row)?
-    };
-    let details = json!({"name":name,"provider":provider});
+    finish_secret_write(
+        tx,
+        org,
+        actor_id,
+        &secret_id,
+        "secret.created",
+        |_| json!({"name":name,"provider":provider}),
+    )
+    .await
+}
+
+async fn finish_secret_write(
+    mut tx: sqlx::Transaction<'_, sqlx::Postgres>,
+    org: &str,
+    actor_id: &str,
+    secret_id: &str,
+    action: &str,
+    details: impl FnOnce(&Value) -> Value,
+) -> Result<Value, SecretsError> {
+    let query = format!(
+        "SELECT {SECRET_COLUMNS} FROM organization_secrets WHERE id=$1::uuid AND org_id=$2::uuid"
+    );
+    let row = sqlx::query(&query)
+        .bind(secret_id)
+        .bind(org)
+        .fetch_one(&mut *tx)
+        .await?;
+    let response = secret_json(&row)?;
     write_secret_activity(
         &mut tx,
         org,
         actor_id,
-        "secret.created",
-        &secret_id,
-        &details,
+        action,
+        secret_id,
+        &details(&response),
     )
     .await?;
     tx.commit().await?;
@@ -617,29 +633,15 @@ async fn rotate_secret(
         .bind(Option::<String>::None)
         .execute(&mut *tx)
         .await?;
-    let response = {
-        let query = format!(
-            "SELECT {SECRET_COLUMNS} FROM organization_secrets WHERE id=$1::uuid AND org_id=$2::uuid"
-        );
-        let row = sqlx::query(&query)
-            .bind(&secret_id)
-            .bind(org)
-            .fetch_one(&mut *tx)
-            .await?;
-        secret_json(&row)?
-    };
-    let details = json!({"version":next_version});
-    write_secret_activity(
-        &mut tx,
+    finish_secret_write(
+        tx,
         org,
         actor_id,
-        "secret.rotated",
         &secret_id,
-        &details,
+        "secret.rotated",
+        |_| json!({"version":next_version}),
     )
-    .await?;
-    tx.commit().await?;
-    Ok(response)
+    .await
 }
 
 async fn update_secret(
@@ -699,29 +701,15 @@ async fn update_secret(
         }
         return Err(error.into());
     }
-    let response = {
-        let query = format!(
-            "SELECT {SECRET_COLUMNS} FROM organization_secrets WHERE id=$1::uuid AND org_id=$2::uuid"
-        );
-        let row = sqlx::query(&query)
-            .bind(&secret_id)
-            .bind(org)
-            .fetch_one(&mut *tx)
-            .await?;
-        secret_json(&row)?
-    };
-    let details = json!({"name":response["name"]});
-    write_secret_activity(
-        &mut tx,
+    finish_secret_write(
+        tx,
         org,
         actor_id,
-        "secret.updated",
         &secret_id,
-        &details,
+        "secret.updated",
+        |response| json!({"name":response["name"]}),
     )
-    .await?;
-    tx.commit().await?;
-    Ok(response)
+    .await
 }
 
 async fn delete_secret(

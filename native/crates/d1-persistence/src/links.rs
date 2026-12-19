@@ -1,4 +1,4 @@
-use crate::{CommittedMutation, Outcome, ResultState, StoreError, transaction};
+use crate::{CommittedMutation, Outcome, ResultState, StoreError, goal_sets, transaction};
 use rudder_project_goal_link_core::LinkMutationOutcome;
 use rudder_project_goal_link_core::{
     LinkMutationError, Operation, ProjectGoalLinkCommand, ProjectGoalLinkState,
@@ -47,18 +47,7 @@ pub(crate) async fn apply(
     let context = view.context();
     let project_id = context.project_id();
     let goal_id = context.goal_id();
-    let project = sqlx::query(
-        "SELECT goal_id::text
-         FROM projects
-         WHERE id=$1::uuid AND org_id=$2::uuid
-         FOR UPDATE",
-    )
-    .bind(project_id)
-    .bind(&metadata.org)
-    .fetch_optional(&mut **tx)
-    .await?
-    .ok_or(StoreError::NotFound)?;
-    let primary_before: Option<String> = project.try_get("goal_id")?;
+    let primary_before = goal_sets::lock_primary_goal(tx, project_id, &metadata.org).await?;
     if let Some(primary) = &primary_before {
         transaction::uuid(primary)?;
     }
@@ -80,17 +69,11 @@ pub(crate) async fn apply(
         return Err(StoreError::InvalidInput);
     }
 
-    let mut goal_ids = Vec::with_capacity(rows.len());
-    for row in rows {
-        let row_org: String = row.try_get("org_id")?;
-        let row_goal: String = row.try_get("goal_id")?;
-        if row_org != metadata.org {
-            return Err(StoreError::InvalidProjection);
-        }
-        transaction::uuid(&row_goal)?;
-        goal_ids.push(row_goal);
-    }
-    validate_goal_set(tx, &metadata.org, &goal_ids).await?;
+    let goal_ids = rows
+        .into_iter()
+        .map(|row| goal_sets::checked_goal_id(row, &metadata.org))
+        .collect::<Result<Vec<_>, _>>()?;
+    goal_sets::lock_goals(tx, &metadata.org, &goal_ids, StoreError::NotFound).await?;
     let mut goals: BTreeSet<String> = goal_ids.into_iter().collect();
     validate_primary_projection(&goals, primary_before.as_deref())?;
 
@@ -534,31 +517,6 @@ async fn validate_project_goal_replay(
         return Err(StoreError::InvalidReceipt);
     };
     state.validate_replay(command)?;
-    Ok(())
-}
-
-async fn validate_goal_set(
-    tx: &mut transaction::Tx<'_>,
-    organization_id: &str,
-    goal_ids: &[String],
-) -> Result<(), StoreError> {
-    if goal_ids.is_empty() {
-        return Ok(());
-    }
-    let found: Vec<String> = sqlx::query_scalar(
-        "SELECT id::text
-         FROM goals
-         WHERE org_id=$1::uuid AND id=ANY($2::text[]::uuid[])
-         ORDER BY id
-         FOR UPDATE",
-    )
-    .bind(organization_id)
-    .bind(goal_ids)
-    .fetch_all(&mut **tx)
-    .await?;
-    if found.len() != goal_ids.len() {
-        return Err(StoreError::NotFound);
-    }
     Ok(())
 }
 

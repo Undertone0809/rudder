@@ -8,8 +8,8 @@ use crate::{
     StoreError, activity,
     agent_core::NativeAgentAuthorizer,
     goal_writes::{
-        GoalWriteContext, activate_goal_start, canonical_uuid, create, lock_goal,
-        lock_organization, public_goal, require_board,
+        GoalWriteContext, activate_goal_start, array_or_empty, canonical_uuid, create, lock_goal,
+        lock_organization, optional_json_record, public_goal, require_board, required_enum_value,
     },
 };
 use icu_collator::{Collator, options::CollatorOptions};
@@ -562,15 +562,6 @@ fn required_trimmed_string(value: Option<&Value>) -> Result<String, StoreError> 
     Ok(value.to_owned())
 }
 
-fn required_enum_value(value: Option<&Value>, choices: &[&str]) -> Result<String, StoreError> {
-    let value = required_string(value)?;
-    if choices.contains(&value) {
-        Ok(value.to_owned())
-    } else {
-        Err(StoreError::InvalidInput)
-    }
-}
-
 fn goal_start_uuid(value: &str) -> Result<String, StoreError> {
     let canonical = canonical_uuid(value)?;
     let bytes = canonical.as_bytes();
@@ -578,22 +569,6 @@ fn goal_start_uuid(value: &str) -> Result<String, StoreError> {
         return Err(StoreError::InvalidInput);
     }
     Ok(canonical)
-}
-
-fn optional_json_record(value: Option<&Value>) -> Result<Value, StoreError> {
-    match value {
-        None => Ok(json!({})),
-        Some(Value::Object(object)) => Ok(Value::Object(object.clone())),
-        _ => Err(StoreError::InvalidInput),
-    }
-}
-
-fn array_or_empty(value: Option<&Value>) -> Result<Value, StoreError> {
-    match value {
-        None => Ok(json!([])),
-        Some(Value::Array(array)) => Ok(Value::Array(array.clone())),
-        _ => Err(StoreError::InvalidInput),
-    }
 }
 
 fn evidence_reference_is_valid(value: &str) -> bool {

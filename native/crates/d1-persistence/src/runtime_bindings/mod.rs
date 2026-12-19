@@ -300,18 +300,14 @@ pub(crate) async fn preauthorize_chat_target_read_tx(
     conversation_id: &str,
     selected_agent_id: &str,
 ) -> Result<String> {
-    auth::preauthorize_org(tx, actor, organization_id).await?;
-    let conversation = auth::conversation(tx, organization_id, conversation_id, false)
-        .await?
-        .ok_or_else(|| http(404, "Chat conversation not found"))?;
-    let principal = auth::authorize_conversation(
+    authorize_chat_history_tx(
+        tx,
         actor,
         organization_id,
-        &conversation,
+        conversation_id,
         Some(selected_agent_id),
-    )?;
-    auth::ensure_conversation_readable(&conversation)?;
-    Ok(principal)
+    )
+    .await
 }
 
 /// Historical readers use the nonlocking path. PostgreSQL rejects FOR SHARE
@@ -319,23 +315,23 @@ pub(crate) async fn preauthorize_chat_target_read_tx(
 /// check consistent with the message rows.
 pub(crate) use preauthorize_chat_target_read_tx as authorize_chat_target_read_tx;
 
-/// Historical read authorization for conversations whose persisted target has
-/// no selected Agent. This is valid for user-owned Side Chats and preserves
-/// the legacy reader's organization/owner checks without inventing an agent.
-pub(crate) async fn authorize_chat_target_read_without_agent_tx(
-    tx: &mut Transaction<'_, Postgres>,
+/// For historical reads the persisted target may have no selected Agent.
+/// Always authorize the organization and owner without inventing an Agent.
+pub(crate) async fn authorize_chat_history_tx(
+    tx: &mut Tx<'_>,
     actor: &impl NativeChatActor,
     organization_id: &str,
     conversation_id: &str,
-) -> std::result::Result<String, Error> {
+    selected_agent_id: Option<&str>,
+) -> Result<String> {
     auth::preauthorize_org(tx, actor, organization_id).await?;
     let conversation = auth::conversation(tx, organization_id, conversation_id, false)
         .await?
         .ok_or_else(|| http(404, "Chat conversation not found"))?;
-    let principal_scope_ref =
-        auth::authorize_conversation(actor, organization_id, &conversation, None)?;
+    let principal =
+        auth::authorize_conversation(actor, organization_id, &conversation, selected_agent_id)?;
     auth::ensure_conversation_readable(&conversation)?;
-    Ok(principal_scope_ref)
+    Ok(principal)
 }
 
 /// Recheck historical read entitlement after target serialization. Conversation
@@ -390,6 +386,31 @@ pub(crate) async fn authorize_chat_target_run_mutation_tx(
     )?;
     ensure_run_mutable(tx, &conversation, organization_id, conversation_id, run_id).await?;
     Ok(principal_scope_ref)
+}
+
+/// Call only with the Run locked FOR UPDATE so a concurrent attempt cannot
+/// insert through the run_id foreign key until this transaction completes.
+pub(crate) async fn require_current_attempt(
+    tx: &mut Tx<'_>,
+    organization_id: &str,
+    run_id: &str,
+    attempt_index: i32,
+) -> Result<()> {
+    let has_newer_attempt: bool = sqlx::query_scalar(
+        "SELECT EXISTS(
+           SELECT 1 FROM heartbeat_run_attempts
+           WHERE org_id=$1::uuid AND run_id=$2::uuid AND attempt_index > $3
+         )",
+    )
+    .bind(organization_id)
+    .bind(run_id)
+    .bind(attempt_index)
+    .fetch_one(&mut **tx)
+    .await?;
+    if has_newer_attempt {
+        return Err(http(409, "Run attempt is no longer current"));
+    }
+    Ok(())
 }
 
 async fn ensure_run_mutable(

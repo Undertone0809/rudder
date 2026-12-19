@@ -63,24 +63,14 @@ pub async fn read_recovery_state(
         let agent_id: Option<String> = row.try_get("agent_id")?;
         // Authorize before returning either the incident or an inconsistent-
         // state error. Historical access follows the incident's actual Agent.
-        if let Some(agent_id) = agent_id.as_deref() {
-            runtime_bindings::preauthorize_chat_target_read_tx(
-                &mut tx,
-                actor,
-                org,
-                conversation_id,
-                agent_id,
-            )
-            .await?;
-        } else {
-            runtime_bindings::authorize_chat_target_read_without_agent_tx(
-                &mut tx,
-                actor,
-                org,
-                conversation_id,
-            )
-            .await?;
-        }
+        runtime_bindings::authorize_chat_history_tx(
+            &mut tx,
+            actor,
+            org,
+            conversation_id,
+            agent_id.as_deref(),
+        )
+        .await?;
         let run_id: Option<String> = row.try_get("run_id")?;
         let epoch: i32 = row.try_get("attempt_epoch")?;
         if !row.try_get::<bool, _>("generation_hold")?
@@ -115,24 +105,14 @@ pub async fn read_recovery_state(
         .fetch_optional(&mut *tx)
         .await?
         .ok_or_else(|| http(404, "Chat conversation not found"))?;
-        if let Some(agent) = selected.as_deref() {
-            runtime_bindings::preauthorize_chat_target_read_tx(
-                &mut tx,
-                actor,
-                org,
-                conversation_id,
-                agent,
-            )
-            .await?;
-        } else {
-            runtime_bindings::authorize_chat_target_read_without_agent_tx(
-                &mut tx,
-                actor,
-                org,
-                conversation_id,
-            )
-            .await?;
-        }
+        runtime_bindings::authorize_chat_history_tx(
+            &mut tx,
+            actor,
+            org,
+            conversation_id,
+            selected.as_deref(),
+        )
+        .await?;
         None
     };
     auth::preauthorize_org(&mut tx, actor, org).await?;

@@ -24,18 +24,7 @@ pub(crate) async fn apply(
     let view = command.as_integration_view()?;
     let context = view.context();
     let project_id = context.project_id();
-    let project = sqlx::query(
-        "SELECT goal_id::text
-         FROM projects
-         WHERE id=$1::uuid AND org_id=$2::uuid
-         FOR UPDATE",
-    )
-    .bind(project_id)
-    .bind(&metadata.org)
-    .fetch_optional(&mut **tx)
-    .await?
-    .ok_or(StoreError::NotFound)?;
-    let _current_primary: Option<String> = project.try_get("goal_id")?;
+    lock_primary_goal(tx, project_id, &metadata.org).await?;
 
     let existing = sqlx::query(
         "SELECT org_id::text, goal_id::text
@@ -48,15 +37,10 @@ pub(crate) async fn apply(
     .fetch_all(&mut **tx)
     .await?;
     for row in existing {
-        let row_org: String = row.try_get("org_id")?;
-        let row_goal: String = row.try_get("goal_id")?;
-        if row_org != metadata.org {
-            return Err(StoreError::InvalidProjection);
-        }
-        transaction::uuid(&row_goal)?;
+        checked_goal_id(row, &metadata.org)?;
     }
 
-    validate_goals(tx, &metadata.org, context.goal_ids()).await?;
+    lock_goals(tx, &metadata.org, context.goal_ids(), StoreError::NotFound).await?;
     let state = view.resulting_state(
         scope
             .version
@@ -66,26 +50,7 @@ pub(crate) async fn apply(
     )?;
     state.validate_persisted()?;
 
-    sqlx::query(
-        "DELETE FROM project_goals
-         WHERE project_id=$1::uuid AND org_id=$2::uuid",
-    )
-    .bind(project_id)
-    .bind(&metadata.org)
-    .execute(&mut **tx)
-    .await?;
-
-    for goal_id in context.goal_ids() {
-        sqlx::query(
-            "INSERT INTO project_goals (project_id, goal_id, org_id)
-             VALUES ($1::uuid, $2::uuid, $3::uuid)",
-        )
-        .bind(project_id)
-        .bind(goal_id)
-        .bind(&metadata.org)
-        .execute(&mut **tx)
-        .await?;
-    }
+    replace_goals(tx, project_id, &metadata.org, context.goal_ids()).await?;
 
     let updated = sqlx::query(
         "UPDATE projects
@@ -129,10 +94,73 @@ pub(crate) async fn apply(
     .await
 }
 
-async fn validate_goals(
+pub(super) async fn lock_primary_goal(
+    tx: &mut transaction::Tx<'_>,
+    project_id: &str,
+    org_id: &str,
+) -> Result<Option<String>, StoreError> {
+    let project = sqlx::query(
+        "SELECT goal_id::text
+         FROM projects
+         WHERE id=$1::uuid AND org_id=$2::uuid
+         FOR UPDATE",
+    )
+    .bind(project_id)
+    .bind(org_id)
+    .fetch_optional(&mut **tx)
+    .await?
+    .ok_or(StoreError::NotFound)?;
+    Ok(project.try_get("goal_id")?)
+}
+
+pub(super) fn checked_goal_id(
+    row: sqlx::postgres::PgRow,
+    org_id: &str,
+) -> Result<String, StoreError> {
+    let row_org: String = row.try_get("org_id")?;
+    let goal_id: String = row.try_get("goal_id")?;
+    if row_org != org_id {
+        return Err(StoreError::InvalidProjection);
+    }
+    transaction::uuid(&goal_id)?;
+    Ok(goal_id)
+}
+
+pub(super) async fn replace_goals(
+    tx: &mut transaction::Tx<'_>,
+    project_id: &str,
+    org_id: &str,
+    goal_ids: &[String],
+) -> Result<(), StoreError> {
+    sqlx::query(
+        "DELETE FROM project_goals
+         WHERE project_id=$1::uuid AND org_id=$2::uuid",
+    )
+    .bind(project_id)
+    .bind(org_id)
+    .execute(&mut **tx)
+    .await?;
+
+    for goal_id in goal_ids {
+        sqlx::query(
+            "INSERT INTO project_goals (project_id, goal_id, org_id)
+             VALUES ($1::uuid, $2::uuid, $3::uuid)",
+        )
+        .bind(project_id)
+        .bind(goal_id)
+        .bind(org_id)
+        .execute(&mut **tx)
+        .await?;
+    }
+
+    Ok(())
+}
+
+pub(super) async fn lock_goals(
     tx: &mut transaction::Tx<'_>,
     organization_id: &str,
     goal_ids: &[String],
+    missing: StoreError,
 ) -> Result<(), StoreError> {
     if goal_ids.is_empty() {
         return Ok(());
@@ -145,11 +173,11 @@ async fn validate_goals(
          FOR UPDATE",
     )
     .bind(organization_id)
-    .bind(goal_ids.to_vec())
+    .bind(goal_ids)
     .fetch_all(&mut **tx)
     .await?;
     if found.len() != goal_ids.len() {
-        return Err(StoreError::NotFound);
+        return Err(missing);
     }
     Ok(())
 }
