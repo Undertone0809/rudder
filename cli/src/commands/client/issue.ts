@@ -18,6 +18,7 @@ import {
   addClientAction,
   formatInlineRecord,
   printOutput,
+  readTextInputFile,
   type BaseClientOptions,
   type ResolvedClientContext,
 } from "./common.js";
@@ -580,24 +581,6 @@ async function resolveFileTextInput(opts: {
     throw new Error(`Provide ${opts.fileOption} <path>; use ${opts.fileOption} - for stdin`);
   }
   return undefined;
-}
-
-async function readTextInputFile(inputPath: string, optionName: string): Promise<string> {
-  if (inputPath === "-") {
-    return readStdinText();
-  }
-  const resolvedPath = path.resolve(process.cwd(), inputPath);
-  return readFile(resolvedPath, "utf8").catch((err: unknown) => {
-    throw new Error(`Unable to read ${optionName} ${inputPath}: ${err instanceof Error ? err.message : String(err)}`);
-  });
-}
-
-async function readStdinText(): Promise<string> {
-  const chunks: Buffer[] = [];
-  for await (const chunk of process.stdin) {
-    chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
-  }
-  return Buffer.concat(chunks).toString("utf8");
 }
 
 async function resolveIssueLabelIds(
