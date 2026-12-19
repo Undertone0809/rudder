@@ -1948,7 +1948,7 @@
     },
     {
       "path": "packages/agent-runtime-utils/src/gemini-cli-history.ts",
-      "sha256": "ccb1df7624ebe151273de0508368398670327c70337d1048505d775a8f843650",
+      "sha256": "f6c6e2941fe1b99ee14544759fd82c312975c14a84f85a33a1373ad295237737",
       "families": [
         "rudder_owned_runtime_adapters"
       ]
@@ -1969,7 +1969,7 @@
     },
     {
       "path": "packages/agent-runtime-utils/src/log-redaction.ts",
-      "sha256": "0e7eab8d70c6b7e00b9484f3de8347e5d3b0252b318cdcab4d2b14f714df054c",
+      "sha256": "3c254471a38cf9be01849e7409e6c1095be20563707ebe608f4f10b941b6cf8a",
       "families": [
         "rudder_owned_runtime_adapters"
       ]
@@ -2137,7 +2137,7 @@
     },
     {
       "path": "packages/agent-runtimes/claude-local/src/cli/format-event.ts",
-      "sha256": "9462dd1b844ab2f73fea90b8376f29f425851a7a53eaf3ef35e54b0032046550",
+      "sha256": "02b7821e832c91f98d87ec8bfc1fd03760f6d5424c3bfc33ef7d4e9f8163b56a",
       "families": [
         "rudder_owned_runtime_adapters"
       ]
@@ -2235,14 +2235,14 @@
     },
     {
       "path": "packages/agent-runtimes/claude-local/src/ui/parse-stdout.ts",
-      "sha256": "0ddac18c5c78d064e81c6d44ad86b82a3cd6ea872cb842d111426b18f6016f4c",
+      "sha256": "dc962187efc08ad86a446cfcccee8494d92bf5543c4939cee298ae4d24af3186",
       "families": [
         "rudder_owned_runtime_adapters"
       ]
     },
     {
       "path": "packages/agent-runtimes/codex-local/src/cli/format-event.ts",
-      "sha256": "c8e728e780dd94d5f4e5a8718c8f4b61cf624e0c4c50969dab79426cb8fe8a47",
+      "sha256": "c65a837ba22ab97a709950f08dfc8d221e8dc77d8126c21638e77e3f7c8b55d1",
       "families": [
         "rudder_owned_runtime_adapters"
       ]
@@ -2403,14 +2403,14 @@
     },
     {
       "path": "packages/agent-runtimes/codex-local/src/ui/parse-stdout.ts",
-      "sha256": "b815cc595049c6a805eb29d4390852afbd4d45a66ac7e93226c0307f66789e63",
+      "sha256": "16dda927a6032c1d9ee431b116c54c97b819a53d3125b3d17245dde27ed60638",
       "families": [
         "rudder_owned_runtime_adapters"
       ]
     },
     {
       "path": "packages/agent-runtimes/cursor-local/src/cli/format-event.ts",
-      "sha256": "890544893be5815dfbc234b664aa26dd7d6abceb279e4a32e4fa06a5ab195e0c",
+      "sha256": "7736f5c9bcaf9490eefc0806bead723e5ce9c1800a5a2723490505ebc34b1c75",
       "families": [
         "rudder_owned_runtime_adapters"
       ]
@@ -2494,7 +2494,7 @@
     },
     {
       "path": "packages/agent-runtimes/cursor-local/src/ui/parse-stdout.ts",
-      "sha256": "e55761e28fc04182d71e89a53d8451497160606c62ef95401ee85723f770e065",
+      "sha256": "3d839eaebaad12218c61bc68455f488bcb1abbd325f9244a24c47a6e61fcab86",
       "families": [
         "rudder_owned_runtime_adapters"
       ]
@@ -2606,14 +2606,14 @@
     },
     {
       "path": "packages/agent-runtimes/openclaw-gateway/src/ui/parse-stdout.ts",
-      "sha256": "26033d546ec51cecab22da2a471950238d7958b27a8cbbc76c4402f3cef99ba7",
+      "sha256": "4b99af6b807b9cdeb93275065bf9ddf8addabc668c7e56fc93c560833f84d876",
       "families": [
         "rudder_owned_runtime_adapters"
       ]
     },
     {
       "path": "packages/agent-runtimes/opencode-local/src/cli/format-event.ts",
-      "sha256": "a6d52c87464c20e6d3bc63ee9c8d144a5c54d7e88d8034500b49ea967053d367",
+      "sha256": "6ec06b4cc4a6b6527ca58fa7107a0ff12372eab9da231a68c4729bdbb6316ea5",
       "families": [
         "rudder_owned_runtime_adapters"
       ]
@@ -2697,14 +2697,14 @@
     },
     {
       "path": "packages/agent-runtimes/opencode-local/src/ui/parse-stdout.ts",
-      "sha256": "478c4eb5c5ca29c0283a40b94a63bafba08c598fd4bc4ad2e7fc88b44a0d8119",
+      "sha256": "2b69767cf03d51d8dff4a0912f0525a69458fec65e0dd22ef25145ca5c16f1a9",
       "families": [
         "rudder_owned_runtime_adapters"
       ]
     },
     {
       "path": "packages/agent-runtimes/pi-local/src/cli/format-event.ts",
-      "sha256": "1658aae2eaec69fbc032518f76d804de9ea5fb44e34c7f82cfa080830c2bbd12",
+      "sha256": "0f2a94b997aa98266dca234406794c6b69a16aafb9b3c9852bb1aa1680f001d2",
       "families": [
         "rudder_owned_runtime_adapters"
       ]
@@ -2809,7 +2809,7 @@
     },
     {
       "path": "packages/agent-runtimes/pi-local/src/ui/parse-stdout.ts",
-      "sha256": "4a5e0373754b11872cad0e2571313ed79b64b2b08f6bcbc261d66a5de3d576c9",
+      "sha256": "b5ec16c9934a8456ebda133745f0f85b0c27b5f3434b2ae1db08cb65846581c9",
       "families": [
         "rudder_owned_runtime_adapters"
       ]
@@ -57553,6 +57553,188 @@
       "node_role": "compatibility_adapter",
       "reviewer": "agent /root/bridge445",
       "review_reference": "Independent stage review against 03b96b16f, packages SHA-256 d6a90cffbf51f97d6693df69abd2231583843c00397ef35be300a4fd026a442b",
+      "review_status": "reviewed"
+    },
+    {
+      "path": "packages/agent-runtime-utils/src/gemini-cli-history.ts",
+      "base_sha256": "ccb1df7624ebe151273de0508368398670327c70337d1048505d775a8f843650",
+      "head_sha256": "f6c6e2941fe1b99ee14544759fd82c312975c14a84f85a33a1373ad295237737",
+      "rust_authority": "Rust runtime ownership and execution remain unchanged. These adapters only transform input values for existing client interfaces.",
+      "scope": "Share transcript value parsing between CLI formatters and browser parsers.",
+      "compatibility_boundary": "Preserve per-runtime parsing, formatting and error precedence. No execution or persistence work.",
+      "retirement_criterion": "Retain client conversion until replacement adapters support the same inputs and pass the differential fixtures.",
+      "change_kind": "modified_node_compatibility",
+      "node_role": "compatibility_adapter",
+      "reviewer": "agent /root/bridge445",
+      "review_reference": "Independent stage review against 03b96b16f, packages SHA-256 97bd5b5e15a41549ecc29678841da54beac17b34b58434a777d7e392e1ba0597",
+      "review_status": "reviewed"
+    },
+    {
+      "path": "packages/agent-runtime-utils/src/log-redaction.ts",
+      "base_sha256": "0e7eab8d70c6b7e00b9484f3de8347e5d3b0252b318cdcab4d2b14f714df054c",
+      "head_sha256": "3c254471a38cf9be01849e7409e6c1095be20563707ebe608f4f10b941b6cf8a",
+      "rust_authority": "Rust runtime ownership and execution remain unchanged. These adapters only transform input values for existing client interfaces.",
+      "scope": "Share transcript value parsing between CLI formatters and browser parsers.",
+      "compatibility_boundary": "Preserve per-runtime parsing, formatting and error precedence. No execution or persistence work.",
+      "retirement_criterion": "Retain client conversion until replacement adapters support the same inputs and pass the differential fixtures.",
+      "change_kind": "modified_node_compatibility",
+      "node_role": "compatibility_adapter",
+      "reviewer": "agent /root/bridge445",
+      "review_reference": "Independent stage review against 03b96b16f, packages SHA-256 97bd5b5e15a41549ecc29678841da54beac17b34b58434a777d7e392e1ba0597",
+      "review_status": "reviewed"
+    },
+    {
+      "path": "packages/agent-runtimes/claude-local/src/cli/format-event.ts",
+      "base_sha256": "9462dd1b844ab2f73fea90b8376f29f425851a7a53eaf3ef35e54b0032046550",
+      "head_sha256": "02b7821e832c91f98d87ec8bfc1fd03760f6d5424c3bfc33ef7d4e9f8163b56a",
+      "rust_authority": "Rust runtime ownership and execution remain unchanged. These adapters only transform input values for existing client interfaces.",
+      "scope": "Share transcript value parsing between CLI formatters and browser parsers.",
+      "compatibility_boundary": "Preserve per-runtime parsing, formatting and error precedence. No execution or persistence work.",
+      "retirement_criterion": "Retain client conversion until replacement adapters support the same inputs and pass the differential fixtures.",
+      "change_kind": "modified_node_compatibility",
+      "node_role": "compatibility_adapter",
+      "reviewer": "agent /root/bridge445",
+      "review_reference": "Independent stage review against 03b96b16f, packages SHA-256 97bd5b5e15a41549ecc29678841da54beac17b34b58434a777d7e392e1ba0597",
+      "review_status": "reviewed"
+    },
+    {
+      "path": "packages/agent-runtimes/claude-local/src/ui/parse-stdout.ts",
+      "base_sha256": "0ddac18c5c78d064e81c6d44ad86b82a3cd6ea872cb842d111426b18f6016f4c",
+      "head_sha256": "dc962187efc08ad86a446cfcccee8494d92bf5543c4939cee298ae4d24af3186",
+      "rust_authority": "Rust runtime ownership and execution remain unchanged. These adapters only transform input values for existing client interfaces.",
+      "scope": "Share transcript value parsing between CLI formatters and browser parsers.",
+      "compatibility_boundary": "Preserve per-runtime parsing, formatting and error precedence. No execution or persistence work.",
+      "retirement_criterion": "Retain client conversion until replacement adapters support the same inputs and pass the differential fixtures.",
+      "change_kind": "modified_node_compatibility",
+      "node_role": "compatibility_adapter",
+      "reviewer": "agent /root/bridge445",
+      "review_reference": "Independent stage review against 03b96b16f, packages SHA-256 97bd5b5e15a41549ecc29678841da54beac17b34b58434a777d7e392e1ba0597",
+      "review_status": "reviewed"
+    },
+    {
+      "path": "packages/agent-runtimes/codex-local/src/cli/format-event.ts",
+      "base_sha256": "c8e728e780dd94d5f4e5a8718c8f4b61cf624e0c4c50969dab79426cb8fe8a47",
+      "head_sha256": "c65a837ba22ab97a709950f08dfc8d221e8dc77d8126c21638e77e3f7c8b55d1",
+      "rust_authority": "Rust runtime ownership and execution remain unchanged. These adapters only transform input values for existing client interfaces.",
+      "scope": "Share transcript value parsing between CLI formatters and browser parsers.",
+      "compatibility_boundary": "Preserve per-runtime parsing, formatting and error precedence. No execution or persistence work.",
+      "retirement_criterion": "Retain client conversion until replacement adapters support the same inputs and pass the differential fixtures.",
+      "change_kind": "modified_node_compatibility",
+      "node_role": "compatibility_adapter",
+      "reviewer": "agent /root/bridge445",
+      "review_reference": "Independent stage review against 03b96b16f, packages SHA-256 97bd5b5e15a41549ecc29678841da54beac17b34b58434a777d7e392e1ba0597",
+      "review_status": "reviewed"
+    },
+    {
+      "path": "packages/agent-runtimes/codex-local/src/ui/parse-stdout.ts",
+      "base_sha256": "b815cc595049c6a805eb29d4390852afbd4d45a66ac7e93226c0307f66789e63",
+      "head_sha256": "16dda927a6032c1d9ee431b116c54c97b819a53d3125b3d17245dde27ed60638",
+      "rust_authority": "Rust runtime ownership and execution remain unchanged. These adapters only transform input values for existing client interfaces.",
+      "scope": "Share transcript value parsing between CLI formatters and browser parsers.",
+      "compatibility_boundary": "Preserve per-runtime parsing, formatting and error precedence. No execution or persistence work.",
+      "retirement_criterion": "Retain client conversion until replacement adapters support the same inputs and pass the differential fixtures.",
+      "change_kind": "modified_node_compatibility",
+      "node_role": "compatibility_adapter",
+      "reviewer": "agent /root/bridge445",
+      "review_reference": "Independent stage review against 03b96b16f, packages SHA-256 97bd5b5e15a41549ecc29678841da54beac17b34b58434a777d7e392e1ba0597",
+      "review_status": "reviewed"
+    },
+    {
+      "path": "packages/agent-runtimes/cursor-local/src/cli/format-event.ts",
+      "base_sha256": "890544893be5815dfbc234b664aa26dd7d6abceb279e4a32e4fa06a5ab195e0c",
+      "head_sha256": "7736f5c9bcaf9490eefc0806bead723e5ce9c1800a5a2723490505ebc34b1c75",
+      "rust_authority": "Rust runtime ownership and execution remain unchanged. These adapters only transform input values for existing client interfaces.",
+      "scope": "Share transcript value parsing between CLI formatters and browser parsers.",
+      "compatibility_boundary": "Preserve per-runtime parsing, formatting and error precedence. No execution or persistence work.",
+      "retirement_criterion": "Retain client conversion until replacement adapters support the same inputs and pass the differential fixtures.",
+      "change_kind": "modified_node_compatibility",
+      "node_role": "compatibility_adapter",
+      "reviewer": "agent /root/bridge445",
+      "review_reference": "Independent stage review against 03b96b16f, packages SHA-256 97bd5b5e15a41549ecc29678841da54beac17b34b58434a777d7e392e1ba0597",
+      "review_status": "reviewed"
+    },
+    {
+      "path": "packages/agent-runtimes/cursor-local/src/ui/parse-stdout.ts",
+      "base_sha256": "e55761e28fc04182d71e89a53d8451497160606c62ef95401ee85723f770e065",
+      "head_sha256": "3d839eaebaad12218c61bc68455f488bcb1abbd325f9244a24c47a6e61fcab86",
+      "rust_authority": "Rust runtime ownership and execution remain unchanged. These adapters only transform input values for existing client interfaces.",
+      "scope": "Share transcript value parsing between CLI formatters and browser parsers.",
+      "compatibility_boundary": "Preserve per-runtime parsing, formatting and error precedence. No execution or persistence work.",
+      "retirement_criterion": "Retain client conversion until replacement adapters support the same inputs and pass the differential fixtures.",
+      "change_kind": "modified_node_compatibility",
+      "node_role": "compatibility_adapter",
+      "reviewer": "agent /root/bridge445",
+      "review_reference": "Independent stage review against 03b96b16f, packages SHA-256 97bd5b5e15a41549ecc29678841da54beac17b34b58434a777d7e392e1ba0597",
+      "review_status": "reviewed"
+    },
+    {
+      "path": "packages/agent-runtimes/openclaw-gateway/src/ui/parse-stdout.ts",
+      "base_sha256": "26033d546ec51cecab22da2a471950238d7958b27a8cbbc76c4402f3cef99ba7",
+      "head_sha256": "4b99af6b807b9cdeb93275065bf9ddf8addabc668c7e56fc93c560833f84d876",
+      "rust_authority": "Rust runtime ownership and execution remain unchanged. These adapters only transform input values for existing client interfaces.",
+      "scope": "Share transcript value parsing between CLI formatters and browser parsers.",
+      "compatibility_boundary": "Preserve per-runtime parsing, formatting and error precedence. No execution or persistence work.",
+      "retirement_criterion": "Retain client conversion until replacement adapters support the same inputs and pass the differential fixtures.",
+      "change_kind": "modified_node_compatibility",
+      "node_role": "compatibility_adapter",
+      "reviewer": "agent /root/bridge445",
+      "review_reference": "Independent stage review against 03b96b16f, packages SHA-256 97bd5b5e15a41549ecc29678841da54beac17b34b58434a777d7e392e1ba0597",
+      "review_status": "reviewed"
+    },
+    {
+      "path": "packages/agent-runtimes/opencode-local/src/cli/format-event.ts",
+      "base_sha256": "a6d52c87464c20e6d3bc63ee9c8d144a5c54d7e88d8034500b49ea967053d367",
+      "head_sha256": "6ec06b4cc4a6b6527ca58fa7107a0ff12372eab9da231a68c4729bdbb6316ea5",
+      "rust_authority": "Rust runtime ownership and execution remain unchanged. These adapters only transform input values for existing client interfaces.",
+      "scope": "Share transcript value parsing between CLI formatters and browser parsers.",
+      "compatibility_boundary": "Preserve per-runtime parsing, formatting and error precedence. No execution or persistence work.",
+      "retirement_criterion": "Retain client conversion until replacement adapters support the same inputs and pass the differential fixtures.",
+      "change_kind": "modified_node_compatibility",
+      "node_role": "compatibility_adapter",
+      "reviewer": "agent /root/bridge445",
+      "review_reference": "Independent stage review against 03b96b16f, packages SHA-256 97bd5b5e15a41549ecc29678841da54beac17b34b58434a777d7e392e1ba0597",
+      "review_status": "reviewed"
+    },
+    {
+      "path": "packages/agent-runtimes/opencode-local/src/ui/parse-stdout.ts",
+      "base_sha256": "478c4eb5c5ca29c0283a40b94a63bafba08c598fd4bc4ad2e7fc88b44a0d8119",
+      "head_sha256": "2b69767cf03d51d8dff4a0912f0525a69458fec65e0dd22ef25145ca5c16f1a9",
+      "rust_authority": "Rust runtime ownership and execution remain unchanged. These adapters only transform input values for existing client interfaces.",
+      "scope": "Share transcript value parsing between CLI formatters and browser parsers.",
+      "compatibility_boundary": "Preserve per-runtime parsing, formatting and error precedence. No execution or persistence work.",
+      "retirement_criterion": "Retain client conversion until replacement adapters support the same inputs and pass the differential fixtures.",
+      "change_kind": "modified_node_compatibility",
+      "node_role": "compatibility_adapter",
+      "reviewer": "agent /root/bridge445",
+      "review_reference": "Independent stage review against 03b96b16f, packages SHA-256 97bd5b5e15a41549ecc29678841da54beac17b34b58434a777d7e392e1ba0597",
+      "review_status": "reviewed"
+    },
+    {
+      "path": "packages/agent-runtimes/pi-local/src/cli/format-event.ts",
+      "base_sha256": "1658aae2eaec69fbc032518f76d804de9ea5fb44e34c7f82cfa080830c2bbd12",
+      "head_sha256": "0f2a94b997aa98266dca234406794c6b69a16aafb9b3c9852bb1aa1680f001d2",
+      "rust_authority": "Rust runtime ownership and execution remain unchanged. These adapters only transform input values for existing client interfaces.",
+      "scope": "Share transcript value parsing between CLI formatters and browser parsers.",
+      "compatibility_boundary": "Preserve per-runtime parsing, formatting and error precedence. No execution or persistence work.",
+      "retirement_criterion": "Retain client conversion until replacement adapters support the same inputs and pass the differential fixtures.",
+      "change_kind": "modified_node_compatibility",
+      "node_role": "compatibility_adapter",
+      "reviewer": "agent /root/bridge445",
+      "review_reference": "Independent stage review against 03b96b16f, packages SHA-256 97bd5b5e15a41549ecc29678841da54beac17b34b58434a777d7e392e1ba0597",
+      "review_status": "reviewed"
+    },
+    {
+      "path": "packages/agent-runtimes/pi-local/src/ui/parse-stdout.ts",
+      "base_sha256": "4a5e0373754b11872cad0e2571313ed79b64b2b08f6bcbc261d66a5de3d576c9",
+      "head_sha256": "b5ec16c9934a8456ebda133745f0f85b0c27b5f3434b2ae1db08cb65846581c9",
+      "rust_authority": "Rust runtime ownership and execution remain unchanged. These adapters only transform input values for existing client interfaces.",
+      "scope": "Share transcript value parsing between CLI formatters and browser parsers.",
+      "compatibility_boundary": "Preserve per-runtime parsing, formatting and error precedence. No execution or persistence work.",
+      "retirement_criterion": "Retain client conversion until replacement adapters support the same inputs and pass the differential fixtures.",
+      "change_kind": "modified_node_compatibility",
+      "node_role": "compatibility_adapter",
+      "reviewer": "agent /root/bridge445",
+      "review_reference": "Independent stage review against 03b96b16f, packages SHA-256 97bd5b5e15a41549ecc29678841da54beac17b34b58434a777d7e392e1ba0597",
       "review_status": "reviewed"
     }
   ],

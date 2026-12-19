@@ -15,6 +15,7 @@
   "exports": {
     ".": "./src/index.ts",
     "./config-inputs": "./src/model-fallbacks.ts",
+    "./transcript-values": "./src/log-redaction.ts",
     "./*": "./src/*.ts"
   },
   "publishConfig": {
@@ -27,6 +28,10 @@
       "./config-inputs": {
         "types": "./dist/model-fallbacks.d.ts",
         "import": "./dist/model-fallbacks.js"
+      },
+      "./transcript-values": {
+        "types": "./dist/log-redaction.d.ts",
+        "import": "./dist/log-redaction.js"
       },
       "./*": {
         "types": "./dist/*.d.ts",
