@@ -590,10 +590,7 @@ export function chatAssistantService(
     let stopCutoffPartialBody: string | null = null;
     const freezeStopCutoff = () => {
       if (stopCutoffPartialBody !== null) return;
-      stopCutoffPartialBody = redactRudderInlineVisualSources(
-        partialBodyFromRawAssistantText(assistantTextAccumulator.fullText, resultSentinel)
-        || (safeTrim(sentinelStream.visibleText) ?? ""),
-      );
+      stopCutoffPartialBody = redactRudderInlineVisualSources(sentinelStream.stoppedText);
     };
     const isStopped = () => signal.aborted || cancelled;
     if (signal.aborted) freezeStopCutoff();

@@ -1397,7 +1397,6 @@ export function createAssistantTextAccumulator() {
 
 export function createSentinelStream(resultSentinel: string) {
   let visibleText = "";
-  let resultPayloadText = "";
   let carry = "";
   let seenSentinel = false;
 
@@ -1405,18 +1404,12 @@ export function createSentinelStream(resultSentinel: string) {
     get visibleText() {
       return visibleText;
     },
-    get resultPayloadText() {
-      return resultPayloadText;
-    },
-    get seenSentinel() {
-      return seenSentinel;
+    get stoppedText() {
+      // Keep ordinary trailing underscores while withholding a partial JSON sentinel.
+      return stoppedAssistantText(visibleText + (carry === "_" || carry === "__" ? carry : ""));
     },
     push(text: string) {
-      if (!text) return "";
-      if (seenSentinel) {
-        resultPayloadText += text;
-        return "";
-      }
+      if (!text || seenSentinel) return "";
 
       const combined = `${carry}${text}`;
       const sentinelIndex = combined.indexOf(resultSentinel);
@@ -1424,7 +1417,6 @@ export function createSentinelStream(resultSentinel: string) {
         const visibleDelta = combined.slice(0, sentinelIndex);
         seenSentinel = true;
         visibleText += visibleDelta;
-        resultPayloadText += combined.slice(sentinelIndex + resultSentinel.length);
         carry = "";
         return visibleDelta;
       }
@@ -1436,12 +1428,6 @@ export function createSentinelStream(resultSentinel: string) {
       return visibleDelta;
     },
     finish() {
-      if (seenSentinel) {
-        if (carry) resultPayloadText += carry;
-        carry = "";
-        return "";
-      }
-
       const visibleDelta = carry;
       carry = "";
       visibleText += visibleDelta;
@@ -1537,6 +1523,23 @@ export function parseCompletedAssistantReply(
   };
 }
 
+// The private JSON sentinel is already withheld. A stop can split either text
+// marker across chunks. Literal tokens inside a sentence remain visible.
+function stoppedAssistantText(visibleText: string) {
+  const lines = visibleText.trim().split("\n");
+  const last = lines.at(-1)?.trim() ?? "";
+  if (last.startsWith("RUDDER_RESULT")
+    && (CHAT_RESULT_TEXT_BLOCK_BEGIN.startsWith(last) || CHAT_RESULT_TEXT_BLOCK_END.startsWith(last))) {
+    lines.pop();
+  }
+  const start = lines.findIndex((line) => line.trim() === CHAT_RESULT_TEXT_BLOCK_BEGIN);
+  if (start < 0) return lines.join("\n").trim();
+  const progress = lines.slice(0, start).join("\n").trim();
+  if (progress) return progress;
+  const end = lines.findIndex((line) => line.trim() === CHAT_RESULT_TEXT_BLOCK_END);
+  return lines.slice(start + 1, end < 0 ? undefined : end).join("\n").trim();
+}
+
 export function partialBodyFromRawAssistantText(rawText: string, resultSentinel: string) {
   return safeTrim(parseAssistantTextBlock(rawText)?.visibleBody)
     ?? safeTrim(parseAssistantEnvelope(rawText, resultSentinel).visibleBody)
@@ -1592,11 +1595,5 @@ export async function maybeEmitObservedTranscriptEntry(
 }
 
 export function shouldSuppressChatTranscriptEntry(entry: TranscriptEntry, resultSentinel: string) {
-  if (entry.kind === "result") {
-    return true;
-  }
-  if (entry.kind === "stdout" && entry.text.includes(resultSentinel)) {
-    return true;
-  }
-  return false;
+  return entry.kind === "result" || (entry.kind === "stdout" && entry.text.includes(resultSentinel));
 }

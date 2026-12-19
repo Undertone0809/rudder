@@ -4006,6 +4006,38 @@ describe("chatAssistantService operator profile prompt injection", () => {
     expect(mockChatAgentRuns.appendTranscriptEntry).toHaveBeenCalledTimes(1);
   });
 
+  it.each([
+    ["Working\nRUDDER_RESULT_", "Working"],
+    ["Working\nRUDDER_RESULT_BE", "Working"],
+    ["Use __init__", "Use __init__"],
+    ["file_", "file_"],
+    ["Visible\n__RUDDER_RES", "Visible"],
+    ["RUDDER_RESULT_BEGIN\nAnswer\nRUDDER_RESULT_", "Answer"],
+    ["RUDDER_RESULT_BEGIN", ""],
+    ["RUDDER_RESULT_BEGIN\nPartial reply", "Partial reply"],
+    ["RUDDER_RESULT_BEGIN\r\nFinal reply\r\nRUDDER_RESULT_END", "Final reply"],
+    ["RUDDER_RESULT_BEGIN\nSome text\nRUDDER_RESULT_E", "Some text"],
+    ["Checking files\nRUDDER_RESULT_BEGIN\nFinal\nRUDDER_RESULT_END", "Checking files"],
+    ["The token RUDDER_RESULT_BEGIN is literal here", "The token RUDDER_RESULT_BEGIN is literal here"],
+  ])("keeps visible text without protocol framing when stopped after %j", async (text, expected) => {
+    const controller = new AbortController();
+    mockAdapter.execute.mockImplementationOnce(async (ctx) => {
+      await ctx.onLog("stdout", JSON.stringify({
+        type: "item.completed", item: { type: "agent_message", text },
+      }) + "\n");
+      controller.abort();
+      return { exitCode: null, signal: "SIGTERM", timedOut: false };
+    });
+    const result = await chatAssistantService({} as any).streamChatAssistantReply({
+      conversation: makeConversation(), messages: makeMessages(), contextLinks: [],
+      abortSignal: controller.signal,
+    });
+    expect(result).toMatchObject({ outcome: "stopped", partialBody: expected });
+    expect(mockChatAgentRuns.finalizeRun).toHaveBeenCalledWith("chat-run-1", expect.objectContaining({
+      resultJson: { outcome: "stopped", partialBody: expected },
+    }));
+  });
+
   it("does not expose reasoning as a stopped partial reply", async () => {
     const svc = chatAssistantService({} as any);
     const controller = new AbortController();
