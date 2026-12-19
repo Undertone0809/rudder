@@ -364,15 +364,7 @@ pub async fn record_dispatch_unavailable(
     .bind(json!({"generationId":generation_id,"code":"dispatch_unavailable"}).to_string())
     .execute(&mut *tx)
     .await?;
-    let audit = ActivityActor {
-        actor_type: if actor.actor().kind == "agent" {
-            "agent"
-        } else {
-            "user"
-        },
-        actor_id: actor.actor().id.clone(),
-        run_id: Some(run_id.clone()),
-    };
+    let audit = ActivityActor::chat_run(actor.actor(), run_id.clone());
     // `executionAuthority` is intentionally redacted by activity sanitization
     // because it contains the sensitive-key substring `auth`. Use a safe
     // provenance key so the persisted marker remains verifiable.
@@ -1007,15 +999,7 @@ pub(super) async fn submit_in_transaction<'a>(
         "attemptId": attempt_id,
         "executionAuthority": "native_rust",
     });
-    let audit = ActivityActor {
-        actor_type: if actor.actor().kind == "agent" {
-            "agent"
-        } else {
-            "user"
-        },
-        actor_id: actor.actor().id.clone(),
-        run_id: Some(run_id.clone()),
-    };
+    let audit = ActivityActor::chat_run(actor.actor(), run_id.clone());
     write_activity_options(
         &mut tx,
         ActivityWrite {

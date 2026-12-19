@@ -200,18 +200,7 @@ pub async fn finalize_unclaimed_stop(
         .try_get::<Option<String>, _>("segment")?
         .ok_or_else(conflict)?;
     let runtime_type: String = state.try_get("runtime_type")?;
-    if !matches!(
-        runtime_type.as_str(),
-        "codex_local"
-            | "hermes_local"
-            | "pi_local"
-            | "claude_local"
-            | "cursor"
-            | "cursor_local"
-            | "opencode_local"
-    ) {
-        return Err(conflict());
-    }
+    let provider = super::super::execution::runtime_provider(&runtime_type).ok_or_else(conflict)?;
     canonical_id(&binding, "binding id").map_err(|_| conflict())?;
     canonical_id(&segment, "segment id").map_err(|_| conflict())?;
     // Validate the admitted binding identity without resolving today's selected
@@ -264,25 +253,7 @@ pub async fn finalize_unclaimed_stop(
             }
             ("open", Some(session)) => {
                 checkpoint.phase() == NativeChatProtocolPhase::ThreadKnown
-                    && match runtime_type.as_str() {
-                        "codex_local" => checkpoint.thread_id() == Some(session),
-                        "hermes_local" => {
-                            checkpoint.hermes_session().map(|s| s.as_str()) == Some(session)
-                        }
-                        "pi_local" => {
-                            checkpoint.pi_session().map(|s| s.session_id.as_str()) == Some(session)
-                        }
-                        "claude_local" => {
-                            checkpoint.claude_session().map(|s| s.as_str()) == Some(session)
-                        }
-                        "opencode_local" => {
-                            checkpoint.opencode_session().map(|s| s.as_str()) == Some(session)
-                        }
-                        "cursor" | "cursor_local" => {
-                            checkpoint.cursor_session().map(|s| s.as_str()) == Some(session)
-                        }
-                        _ => false,
-                    }
+                    && super::super::execution::session_id(&checkpoint, provider) == Some(session)
             }
             _ => false,
         }
@@ -393,15 +364,7 @@ pub async fn finalize_unclaimed_stop(
       FROM heartbeat_run_events WHERE org_id=$1::uuid AND run_id=$2::uuid")
         .bind(org).bind(&hint.run_id).bind(&hint.agent_id).bind(&event_payload)
         .bind(format!("native-preclaim-stop:{}",request.control_action_id)).execute(&mut *tx).await?;
-    let audit = ActivityActor {
-        actor_type: if actor.actor().kind == "agent" {
-            "agent"
-        } else {
-            "user"
-        },
-        actor_id: actor.actor().id.clone(),
-        run_id: Some(hint.run_id),
-    };
+    let audit = ActivityActor::chat_run(actor.actor(), hint.run_id);
     write_activity(
         &mut tx,
         org,

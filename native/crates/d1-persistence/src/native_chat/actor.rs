@@ -10,6 +10,30 @@ use super::execution::ExecutionFence;
 use rudder_auth_core::{ActorIdentity, VerifiedActor};
 use uuid::Uuid;
 
+impl<'a> crate::activity::ActivityOptions<'a> {
+    pub(super) fn chat_execution(agent_id: &'a str) -> Self {
+        Self {
+            agent_id: Some(agent_id),
+            bind_run: true,
+            ..Default::default()
+        }
+    }
+}
+
+impl crate::activity::ActivityActor {
+    pub(super) fn chat_run(actor: &ActorIdentity, run_id: String) -> Self {
+        Self {
+            actor_type: if actor.kind == "agent" {
+                "agent"
+            } else {
+                "user"
+            },
+            actor_id: actor.id.clone(),
+            run_id: Some(run_id),
+        }
+    }
+}
+
 mod sealed {
     pub trait Sealed {}
     pub trait ExecutionSealed {}

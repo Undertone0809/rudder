@@ -320,15 +320,7 @@ pub async fn record_hermes_progress(
     .fetch_one(&mut *tx)
     .await?;
 
-    let audit = ActivityActor {
-        actor_type: if actor.actor().kind == "agent" {
-            "agent"
-        } else {
-            "user"
-        },
-        actor_id: actor.actor().id.clone(),
-        run_id: Some(identity.run_id.to_owned()),
-    };
+    let audit = ActivityActor::chat_run(actor.actor(), identity.run_id.to_owned());
     let details = json!({
         "generationId": identity.generation_id,
         "generationSeq": generation_seq,
@@ -345,11 +337,7 @@ pub async fn record_hermes_progress(
             entity_type: "heartbeat_run",
             entity_id: identity.run_id,
             details: Some(&details),
-            options: ActivityOptions {
-                agent_id: Some(&locked.agent_id),
-                bind_run: true,
-                ..Default::default()
-            },
+            options: ActivityOptions::chat_execution(&locked.agent_id),
         },
     )
     .await?;

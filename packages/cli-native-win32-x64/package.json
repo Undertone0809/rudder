@@ -1,0 +1,29 @@
+{
+  "name": "@rudderhq/cli-native-win32-x64",
+  "version": "0.7.25",
+  "description": "Native Rudder CLI for win32 x64",
+  "license": "SEE LICENSE IN dist/LICENSE",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/Undertone0809/rudder",
+    "directory": "packages/cli-native-win32-x64"
+  },
+  "os": [
+    "win32"
+  ],
+  "cpu": [
+    "x64"
+  ],
+  "files": [
+    "dist"
+  ],
+  "exports": {
+    "./executable": "./dist/rudder-cli.exe"
+  },
+  "bin": {
+    "rudder-cli": "dist/rudder-cli.exe"
+  },
+  "publishConfig": {
+    "access": "public"
+  }
+}

@@ -45,6 +45,14 @@
     "picocolors": "^1.1.1",
     "zod": "^3.25.76"
   },
+  "optionalDependencies": {
+    "@rudderhq/cli-native-darwin-arm64": "workspace:*",
+    "@rudderhq/cli-native-darwin-x64": "workspace:*",
+    "@rudderhq/cli-native-linux-arm64": "workspace:*",
+    "@rudderhq/cli-native-linux-x64": "workspace:*",
+    "@rudderhq/cli-native-win32-arm64": "workspace:*",
+    "@rudderhq/cli-native-win32-x64": "workspace:*"
+  },
   "devDependencies": {
     "@rudderhq/agent-runtime-claude-local": "workspace:*",
     "@rudderhq/agent-runtime-codex-local": "workspace:*",

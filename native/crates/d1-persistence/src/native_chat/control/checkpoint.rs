@@ -154,15 +154,7 @@ pub async fn record_client_checkpoint(
          FROM chat_generation_events WHERE org_id=$1::uuid AND generation_id=$2::uuid",
     ).bind(org).bind(&request.generation_id).bind(request.attempt_epoch).bind(&payload).bind(&hint.run_id)
         .execute(&mut *tx).await?;
-    let audit = ActivityActor {
-        actor_type: if actor.actor().kind == "agent" {
-            "agent"
-        } else {
-            "user"
-        },
-        actor_id: actor.actor().id.clone(),
-        run_id: Some(hint.run_id),
-    };
+    let audit = ActivityActor::chat_run(actor.actor(), hint.run_id);
     write_activity(
         &mut tx,
         org,

@@ -138,13 +138,7 @@ pub async fn reserve_native_interrupt(
     if !active {
         return Err(http(409, "Native interrupt has no dispatched input"));
     }
-    let evidence: serde_json::Value = sqlx::query_scalar(
-        "SELECT provider_evidence FROM chat_control_actions WHERE org_id=$1::uuid AND id=$2::uuid",
-    )
-    .bind(id.organization_id)
-    .bind(&stop.action_id)
-    .fetch_one(&mut *tx)
-    .await?;
+    let evidence = stop.evidence(&mut tx, id.organization_id).await?;
     if evidence["stoppingConnectionProof"].as_str() != Some(proof.as_str())
         || evidence["stoppingConnectionEpoch"].as_i64() != Some(i64::from(id.connection_epoch))
     {
@@ -169,15 +163,7 @@ pub async fn reserve_native_interrupt(
          WHERE org_id=$1::uuid AND id=$2::uuid AND provider_disposition='not_sent'")
         .bind(id.organization_id).bind(&stop.action_id).bind(&proof).execute(&mut *tx).await?.rows_affected();
     if updated == 1 {
-        let audit = crate::activity::ActivityActor {
-            actor_type: if actor.actor().kind == "agent" {
-                "agent"
-            } else {
-                "user"
-            },
-            actor_id: actor.actor().id.clone(),
-            run_id: Some(id.run_id.into()),
-        };
+        let audit = crate::activity::ActivityActor::chat_run(actor.actor(), id.run_id.into());
         crate::activity::write_activity(
             &mut tx,
             id.organization_id,
