@@ -471,7 +471,7 @@ pub(super) async fn load_chat_agent(
     organization_id: &str,
     conversation_id: &str,
 ) -> Result<PgRow> {
-    sqlx::query(
+    pg_query!(
         "/* native_chat_config_agent_lock */
          SELECT c.status AS conversation_status, c.conversation_kind,
                 c.preferred_agent_id::text AS preferred_agent_id,
@@ -486,9 +486,8 @@ pub(super) async fn load_chat_agent(
                       AND a.id=COALESCE(c.preferred_agent_id,c.routed_agent_id)
          WHERE c.org_id=$1::uuid AND c.id=$2::uuid
          FOR UPDATE OF c FOR SHARE OF a NOWAIT",
+        [organization_id, conversation_id],
     )
-    .bind(organization_id)
-    .bind(conversation_id)
     .fetch_optional(&mut **tx)
     .await
     .map_err(|error| match error {
@@ -636,13 +635,12 @@ async fn resolve_issue_workspace(
     let Some(issue_id) = issue_id else {
         return Ok(None);
     };
-    let issue = sqlx::query(
+    let issue = pg_query!(
         "SELECT project_id::text AS project_id,
                 project_workspace_id::text AS project_workspace_id
          FROM issues WHERE org_id=$1::uuid AND id=$2::uuid FOR SHARE",
+        [organization_id, issue_id],
     )
-    .bind(organization_id)
-    .bind(issue_id)
     .fetch_optional(&mut **tx)
     .await?
     .ok_or_else(|| invalid("Chat primary issue is outside the organization"))?;
@@ -661,7 +659,7 @@ async fn resolve_issue_workspace(
     let Some(project_id) = project_id else {
         return Ok(None);
     };
-    let rows = sqlx::query(
+    let rows = pg_query!(
         "SELECT w.id::text AS id, w.project_id::text AS project_id, w.cwd,
                 w.source_type, w.visibility, w.setup_command, w.cleanup_command,
                 w.remote_provider, w.remote_workspace_ref, w.shared_workspace_key,
@@ -671,9 +669,8 @@ async fn resolve_issue_workspace(
          WHERE w.org_id=$1::uuid AND w.project_id=$2::uuid AND w.is_primary=true
          ORDER BY w.id
          FOR SHARE OF w, p",
+        [organization_id, project_id],
     )
-    .bind(organization_id)
-    .bind(project_id)
     .fetch_all(&mut **tx)
     .await?;
     if rows.len() != 1 {
@@ -692,7 +689,7 @@ async fn workspace_rows(
     workspace_id: &str,
     project_id: Option<&str>,
 ) -> Result<Vec<sqlx::postgres::PgRow>> {
-    Ok(sqlx::query(
+    Ok(pg_query!(
         "SELECT w.id::text AS id, w.project_id::text AS project_id, w.cwd,
                 w.source_type, w.visibility, w.setup_command, w.cleanup_command,
                 w.remote_provider, w.remote_workspace_ref, w.shared_workspace_key,
@@ -702,10 +699,8 @@ async fn workspace_rows(
          WHERE w.org_id=$1::uuid AND w.id=$2::uuid
            AND ($3::uuid IS NULL OR w.project_id=$3::uuid)
          FOR SHARE OF w, p",
+        [organization_id, workspace_id, project_id],
     )
-    .bind(organization_id)
-    .bind(workspace_id)
-    .bind(project_id)
     .fetch_all(&mut **tx)
     .await?)
 }

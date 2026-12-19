@@ -101,14 +101,13 @@ pub async fn claim_with_preflight(
     let mut tx = pool.begin().await?;
     super::super::auth::preauthorize_org(&mut tx, actor, &organization_id).await?;
     super::super::budget::lock_policy_state(&mut tx, &organization_id).await?;
-    let hint = sqlx::query(
+    let hint = pg_query!(
         "SELECT agent_id::text AS agent_id,
                 chat_conversation_id::text AS conversation_id,
                 chat_generation_id::text AS generation_id, context_snapshot
          FROM heartbeat_runs WHERE org_id=$1::uuid AND id=$2::uuid",
+        [&organization_id, &run_id],
     )
-    .bind(&organization_id)
-    .bind(&run_id)
     .fetch_optional(&mut *tx)
     .await?
     .ok_or_else(|| http(404, "Run not found"))?;
@@ -155,16 +154,15 @@ pub async fn claim_with_preflight(
     )
     .await?;
 
-    let conversation = sqlx::query(
+    let conversation = pg_query!(
         "SELECT conversation_kind, preferred_agent_id::text AS preferred_agent_id,
                 routed_agent_id::text AS routed_agent_id,
                 primary_issue_id::text AS primary_issue_id
          FROM chat_conversations
          WHERE org_id=$1::uuid AND id=$2::uuid
          FOR UPDATE",
+        [&organization_id, &conversation_id],
     )
-    .bind(&organization_id)
-    .bind(&conversation_id)
     .fetch_optional(&mut *tx)
     .await?
     .ok_or_else(|| http(404, "Chat conversation not found"))?;
@@ -205,7 +203,7 @@ pub async fn claim_with_preflight(
 
     // Keep the global lock order after Conversation aligned with Native Chat
     // span writes and teardown: Conversation -> Agent -> Generation -> Run -> Attempt.
-    let generation = sqlx::query(
+    let generation = pg_query!(
         "/* native_chat_claim_generation_lock */
          SELECT conversation_id::text AS conversation_id, execution_authority,
                 native_admission_hold, status, attempt_epoch, control_state,
@@ -216,9 +214,8 @@ pub async fn claim_with_preflight(
          FROM chat_generations
          WHERE org_id=$1::uuid AND id=$2::uuid
          FOR UPDATE",
+        [&organization_id, &generation_id],
     )
-    .bind(&organization_id)
-    .bind(&generation_id)
     .fetch_optional(&mut *tx)
     .await?
     .ok_or_else(|| http(404, "Native Chat generation not found"))?;
@@ -253,7 +250,7 @@ pub async fn claim_with_preflight(
         ));
     }
 
-    let run = match sqlx::query(
+    let run = match pg_query!(
         "/* native_chat_claim_run_lock */
          SELECT agent_id::text AS agent_id,
                 chat_conversation_id::text AS conversation_id,
@@ -268,9 +265,8 @@ pub async fn claim_with_preflight(
          FROM heartbeat_runs
          WHERE org_id=$1::uuid AND id=$2::uuid
          FOR UPDATE NOWAIT",
+        [&organization_id, &run_id],
     )
-    .bind(&organization_id)
-    .bind(&run_id)
     .fetch_optional(&mut *tx)
     .await
     {
@@ -341,7 +337,7 @@ pub async fn claim_with_preflight(
     )
     .await?;
 
-    let attempt = sqlx::query(
+    let attempt = pg_query!(
         "SELECT agent_id::text AS agent_id, attempt_index, runtime_type, status,
                 owner_token, attempt_epoch, generation_attempt_epoch,
                 connection_epoch, protocol_phase, checkpoint_json,
@@ -349,10 +345,8 @@ pub async fn claim_with_preflight(
          FROM heartbeat_run_attempts
          WHERE org_id=$1::uuid AND run_id=$2::uuid AND id=$3::uuid
          FOR UPDATE",
+        [&organization_id, &run_id, &attempt_id],
     )
-    .bind(&organization_id)
-    .bind(&run_id)
-    .bind(&attempt_id)
     .fetch_optional(&mut *tx)
     .await?
     .ok_or_else(|| http(404, "Run attempt not found"))?;
@@ -476,15 +470,13 @@ pub async fn claim_with_preflight(
     runtime_bindings::require_current_attempt(&mut tx, &organization_id, &run_id, attempt_index)
         .await?;
 
-    let leases_live: bool = sqlx::query_scalar(
+    let leases_live: bool = pg_scalar!(
         "SELECT COALESCE(r.execution_lease_expires_at > clock_timestamp(), false)
          FROM heartbeat_runs r
          WHERE r.org_id=$1::uuid AND r.id=$2::uuid
            AND r.execution_owner_token=$3",
+        [&organization_id, &run_id, &run_owner],
     )
-    .bind(&organization_id)
-    .bind(&run_id)
-    .bind(&run_owner)
     .fetch_optional(&mut *tx)
     .await?
     .unwrap_or(false);
@@ -542,7 +534,7 @@ pub async fn claim_with_preflight(
         return Err(http(409, "Native Chat generation claim changed"));
     }
 
-    let run_updated = sqlx::query(
+    let run_updated = pg_query!(
         "UPDATE heartbeat_runs
          SET native_admission_hold=true, updated_at=clock_timestamp()
          WHERE org_id=$1::uuid AND id=$2::uuid AND agent_id=$3::uuid
@@ -550,13 +542,15 @@ pub async fn claim_with_preflight(
            AND execution_authority='native_rust' AND native_admission_hold=false
            AND status='running' AND execution_owner_token=$6
            AND COALESCE(execution_lease_expires_at > clock_timestamp(), false)",
+        [
+            &organization_id,
+            &run_id,
+            &agent_id,
+            &conversation_id,
+            &generation_id,
+            &run_owner
+        ],
     )
-    .bind(&organization_id)
-    .bind(&run_id)
-    .bind(&agent_id)
-    .bind(&conversation_id)
-    .bind(&generation_id)
-    .bind(&run_owner)
     .execute(&mut *tx)
     .await?
     .rows_affected();
@@ -567,14 +561,16 @@ pub async fn claim_with_preflight(
     // Persist the model selected for this exact execution before launching the
     // provider. The returned immutable config supplies the same turn/start
     // parameter; later Agent edits must not rewrite historical provenance.
-    let model_updated = sqlx::query(
+    let model_updated = pg_query!(
         "UPDATE heartbeat_run_attempts SET model=$4
          WHERE org_id=$1::uuid AND run_id=$2::uuid AND id=$3::uuid AND model IS NULL",
+        [
+            &organization_id,
+            &run_id,
+            &attempt_id,
+            config.model.as_deref()
+        ],
     )
-    .bind(&organization_id)
-    .bind(&run_id)
-    .bind(&attempt_id)
-    .bind(config.model.as_deref())
     .execute(&mut *tx)
     .await?
     .rows_affected();
@@ -584,20 +580,16 @@ pub async fn claim_with_preflight(
 
     // Open the primary span before any provider effect, in the same claim
     // transaction. A later finalizer must seal this exact owned span.
-    let span_id: String = sqlx::query_scalar(
+    let span_id: String = pg_scalar!(
         "INSERT INTO run_runtime_spans
          (org_id,run_id,binding_id,segment_id,attempt_id,attempt_ref,attempt_epoch,
           owner_token,ordinal,relation,state)
          VALUES ($1::uuid,$2::uuid,$3::uuid,$4::uuid,$5::uuid,$5::text,$6,$7,$8,'primary','open') RETURNING id::text",
+        [
+            &organization_id, &run_id, &binding.binding_id, &binding.segment_id, &attempt_id,
+            run_attempt_epoch, &run_owner, attempt_index,
+        ],
     )
-    .bind(&organization_id)
-    .bind(&run_id)
-    .bind(&binding.binding_id)
-    .bind(&binding.segment_id)
-    .bind(&attempt_id)
-    .bind(run_attempt_epoch)
-    .bind(&run_owner)
-    .bind(attempt_index)
     .fetch_one(&mut *tx)
     .await?;
 
@@ -627,7 +619,7 @@ pub async fn claim_with_preflight(
     )
     .await?;
 
-    let still_live: bool = sqlx::query_scalar(
+    let still_live: bool = pg_scalar!(
         "SELECT g.native_admission_hold AND r.native_admission_hold
                 AND g.control_owner_token=$4 AND r.execution_owner_token=$5
                 AND COALESCE(g.control_lease_expires_at > clock_timestamp(), false)
@@ -635,12 +627,14 @@ pub async fn claim_with_preflight(
          FROM chat_generations g
          JOIN heartbeat_runs r ON r.org_id=g.org_id AND r.chat_generation_id=g.id
          WHERE g.org_id=$1::uuid AND g.id=$2::uuid AND r.id=$3::uuid",
+        [
+            &organization_id,
+            &generation_id,
+            &run_id,
+            &generation_owner_token,
+            &run_owner
+        ],
     )
-    .bind(&organization_id)
-    .bind(&generation_id)
-    .bind(&run_id)
-    .bind(&generation_owner_token)
-    .bind(&run_owner)
     .fetch_one(&mut *tx)
     .await?;
     if !still_live {

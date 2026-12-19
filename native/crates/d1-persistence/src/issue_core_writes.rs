@@ -658,12 +658,11 @@ async fn create_issue(tx: &mut Tx<'_>, context: IssueCreateContext<'_>) -> Resul
     .ok_or_else(|| http(404, "Organization not found"))?;
     let (issue_number, prefix) = counter;
     let identifier = format!("{prefix}-{issue_number}");
-    let board_order = sqlx::query_scalar::<_, i32>(
+    let board_order = pg_scalar!(
+        i32,
         "SELECT COALESCE(MAX(board_order),0)+$2 FROM issues WHERE org_id=$1::uuid AND status=$3",
+        [org, BOARD_ORDER_STEP, &status],
     )
-    .bind(org)
-    .bind(BOARD_ORDER_STEP)
-    .bind(&status)
     .fetch_one(&mut **tx)
     .await?;
     let id = Uuid::new_v4().to_string();
@@ -694,13 +693,10 @@ async fn create_issue(tx: &mut Tx<'_>, context: IssueCreateContext<'_>) -> Resul
     .bind(origin_kind).bind(origin_id).bind(origin_run_id)
     .fetch_one(&mut **tx).await?;
     for (attachment_id, asset_id) in staged_description_assets.attachments {
-        sqlx::query(
+        pg_query!(
             "INSERT INTO issue_attachments (id,org_id,issue_id,asset_id,usage) VALUES ($1::uuid,$2::uuid,$3::uuid,$4::uuid,'description_inline')",
+            [attachment_id, org, &id, asset_id],
         )
-        .bind(attachment_id)
-        .bind(org)
-        .bind(&id)
-        .bind(asset_id)
         .execute(&mut **tx)
         .await?;
     }
@@ -897,18 +893,14 @@ async fn stage_issue_description_assets(
             )
         })?;
         let sha256 = format!("{:x}", Sha256::digest(&object.body));
-        let copied_asset_id = sqlx::query_scalar::<_, String>(
+        let copied_asset_id = pg_scalar!(
+            String,
             "INSERT INTO assets (org_id,provider,object_key,content_type,byte_size,sha256,original_filename,created_by_agent_id,created_by_user_id) VALUES ($1::uuid,$2,$3,$4,$5,$6,$7,$8::uuid,$9) RETURNING id::text",
+            [
+                org, storage.provider(), &copied_object_key, &content_type, byte_size, sha256,
+                original_filename, created_by_agent_id, created_by_user_id,
+            ],
         )
-        .bind(org)
-        .bind(storage.provider())
-        .bind(&copied_object_key)
-        .bind(&content_type)
-        .bind(byte_size)
-        .bind(sha256)
-        .bind(original_filename)
-        .bind(created_by_agent_id)
-        .bind(created_by_user_id)
         .fetch_one(&mut **tx)
         .await?;
         let attachment_id = Uuid::new_v4().to_string();
@@ -1576,14 +1568,11 @@ async fn update_issue(
         .await?;
     }
     let comment = if let Some(body) = comment_body.as_deref() {
-        let raw = sqlx::query_scalar::<_, String>(
+        let raw = pg_scalar!(
+            String,
             "INSERT INTO issue_comments (org_id,issue_id,author_agent_id,author_user_id,body) VALUES ($1::uuid,$2::uuid,$3::uuid,$4,$5) RETURNING jsonb_build_object('id',id,'issueId',issue_id,'body',body,'authorAgentId',author_agent_id,'authorUserId',author_user_id,'createdAt',created_at)::text",
+            [org, id, actor_agent_id, (actor_kind == "user").then_some(actor_id), body],
         )
-        .bind(org)
-        .bind(id)
-        .bind(actor_agent_id)
-        .bind((actor_kind == "user").then_some(actor_id))
-        .bind(body)
         .fetch_one(&mut **tx)
         .await?;
         Some(serde_json::from_str::<Value>(&raw)?)
@@ -1954,12 +1943,11 @@ async fn claim_issue_block(
     .bind(issue_id)
     .fetch_all(&mut **tx)
     .await?;
-    let mut request_id = sqlx::query_scalar::<_, String>(
+    let mut request_id = pg_scalar!(
+        String,
         "SELECT id::text FROM requests WHERE org_id=$1::uuid AND issue_id=$2::uuid AND kind='assistance' AND status='open' AND blocker_fingerprint=$3 LIMIT 1",
+        [org, issue_id, &fingerprint],
     )
-    .bind(org)
-    .bind(issue_id)
-    .bind(&fingerprint)
     .fetch_optional(&mut **tx)
     .await?;
     if request_id.is_none() {
@@ -1985,12 +1973,11 @@ async fn claim_issue_block(
         .fetch_optional(&mut **tx)
         .await?;
         if request_id.is_none() {
-            request_id = sqlx::query_scalar::<_, String>(
+            request_id = pg_scalar!(
+                String,
                 "SELECT id::text FROM requests WHERE org_id=$1::uuid AND issue_id=$2::uuid AND kind='assistance' AND status='open' AND blocker_fingerprint=$3 LIMIT 1",
+                [org, issue_id, &fingerprint],
             )
-            .bind(org)
-            .bind(issue_id)
-            .bind(&fingerprint)
             .fetch_optional(&mut **tx)
             .await?;
         }
@@ -2130,48 +2117,31 @@ async fn claim_issue_block(
     let status_before = issue["status"].as_str().unwrap_or("backlog");
     let blocked = attempt >= BLOCK_AUDIT_REQUIRED_ATTEMPTS;
     let status_after = if blocked { "blocked" } else { status_before };
-    sqlx::query(
+    pg_query!(
         "INSERT INTO issue_block_audit_attempts (org_id,issue_id,request_id,run_id,root_run_id,previous_run_id,agent_id,continuation_kind,eligible,failure_class,blocker_fingerprint,attempt_number,required_attempts,status_before,status_after,reset_reason,blocker_reason,requested_action)
          VALUES ($1::uuid,$2::uuid,$3::uuid,$4::uuid,$5::uuid,$6::uuid,$7::uuid,$8,true,$9,$10,$11,$12,$13,$14,$15,$16,$16)",
+        [
+            org, issue_id, &request_id, run_id, root_run_id, previous_run_id, agent_id,
+            continuation_kind, failure_class, &fingerprint, attempt,
+            BLOCK_AUDIT_REQUIRED_ATTEMPTS, status_before, status_after, reset_reason, body,
+        ],
     )
-    .bind(org)
-    .bind(issue_id)
-    .bind(&request_id)
-    .bind(run_id)
-    .bind(root_run_id)
-    .bind(previous_run_id)
-    .bind(agent_id)
-    .bind(continuation_kind)
-    .bind(failure_class)
-    .bind(&fingerprint)
-    .bind(attempt)
-    .bind(BLOCK_AUDIT_REQUIRED_ATTEMPTS)
-    .bind(status_before)
-    .bind(status_after)
-    .bind(reset_reason)
-    .bind(body)
     .execute(&mut **tx)
     .await?;
     if blocked {
-        sqlx::query(
+        pg_query!(
             "UPDATE issues SET status='blocked',checkout_run_id=NULL,execution_run_id=NULL,execution_agent_name_key=NULL,execution_locked_at=NULL,updated_at=clock_timestamp()
              WHERE org_id=$1::uuid AND id=$2::uuid",
+            [org, issue_id],
         )
-        .bind(org)
-        .bind(issue_id)
         .execute(&mut **tx)
         .await?;
     }
-    sqlx::query(
+    pg_query!(
         "UPDATE requests SET prompt=$3,metadata=jsonb_build_object('blockerReason',$4,'requiredAttempts',$5,'attempt',$6),updated_at=clock_timestamp()
          WHERE id=$1::uuid AND org_id=$2::uuid AND status='open'",
+        [&request_id, org, body, body, BLOCK_AUDIT_REQUIRED_ATTEMPTS, attempt],
     )
-    .bind(&request_id)
-    .bind(org)
-    .bind(body)
-    .bind(body)
-    .bind(BLOCK_AUDIT_REQUIRED_ATTEMPTS)
-    .bind(attempt)
     .execute(&mut **tx)
     .await?;
     let request = request_json(tx, org, &request_id)
@@ -2295,20 +2265,16 @@ async fn append_issue_run_event(
     if exists {
         return Ok(());
     }
-    sqlx::query(
+    pg_query!(
         "INSERT INTO heartbeat_run_events (org_id,run_id,agent_id,seq,event_type,stream,level,message,payload,idempotency_key)
          SELECT $1::uuid,$2::uuid,$3::uuid,COALESCE(MAX(seq),0)+1,$4,'system',$5,$6,$7::jsonb,$8
          FROM heartbeat_run_events WHERE org_id=$1::uuid AND run_id=$2::uuid
          ON CONFLICT DO NOTHING",
+        [
+            org, event.run_id, event.agent_id, event.event_type, event.level, event.message,
+            event.payload.to_string(), event.idempotency_key,
+        ],
     )
-    .bind(org)
-    .bind(event.run_id)
-    .bind(event.agent_id)
-    .bind(event.event_type)
-    .bind(event.level)
-    .bind(event.message)
-    .bind(event.payload.to_string())
-    .bind(event.idempotency_key)
     .execute(&mut **tx)
     .await?;
     Ok(())
@@ -2476,28 +2442,23 @@ async fn request_issue_run_cancellation(
     linked_run_ids: &[String],
 ) -> Result<()> {
     const REASON: &str = "Cancelled because the linked Issue was cancelled";
-    sqlx::query(
+    pg_query!(
         "UPDATE agent_wakeup_requests SET status='cancelled',finished_at=clock_timestamp(),error=$3,updated_at=clock_timestamp()
          WHERE org_id=$1::uuid AND payload->>'issueId'=$2
            AND execution_authority='legacy_ts'
            AND status IN ('queued','claimed','deferred_issue_execution','deferred_agent_paused','deferred_goal_focus','deferred_goal_blocked')
            AND requested_at <= (SELECT execution_cancellation_at FROM issues WHERE org_id=$1::uuid AND id=$2::uuid)",
+        [org, issue_id, REASON],
     )
-    .bind(org)
-    .bind(issue_id)
-    .bind(REASON)
     .execute(&mut **tx)
     .await?;
-    sqlx::query(
+    pg_query!(
         "UPDATE heartbeat_runs SET error=$4,error_code='cancel_requested',updated_at=statement_timestamp()
          WHERE org_id=$1::uuid AND execution_authority='legacy_ts' AND status IN ('queued','running')
            AND (context_snapshot->>'issueId'=$2 OR id::text=ANY($3::text[]))
            AND created_at <= (SELECT execution_cancellation_at FROM issues WHERE org_id=$1::uuid AND id=$2::uuid)",
+        [org, issue_id, linked_run_ids, REASON],
     )
-    .bind(org)
-    .bind(issue_id)
-    .bind(linked_run_ids)
-    .bind(REASON)
     .execute(&mut **tx)
     .await?;
 
@@ -2505,7 +2466,8 @@ async fn request_issue_run_cancellation(
     // process owner observing the durable intent above. If an Issue is linked
     // to a run already owned by the native Goal worker, use its existing
     // cancellation primitive so that worker can stop and finalize the run.
-    let native_run_ids = sqlx::query_scalar::<_, String>(
+    let native_run_ids = pg_scalar!(
+        String,
         "SELECT r.id::text FROM heartbeat_runs r
          JOIN issues i ON i.org_id=r.org_id AND i.id=$2::uuid
          WHERE r.org_id=$1::uuid AND r.execution_authority='native_rust'
@@ -2513,10 +2475,8 @@ async fn request_issue_run_cancellation(
            AND (r.context_snapshot->>'issueId'=$2 OR r.id::text=ANY($3::text[]))
            AND r.created_at <= i.execution_cancellation_at
          ORDER BY r.created_at,r.id",
+        [org, issue_id, linked_run_ids],
     )
-    .bind(org)
-    .bind(issue_id)
-    .bind(linked_run_ids)
     .fetch_all(&mut **tx)
     .await?;
     for run_id in native_run_ids {

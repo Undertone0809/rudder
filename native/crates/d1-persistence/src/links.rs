@@ -53,16 +53,18 @@ pub(crate) async fn apply(
     }
     goal(tx, &metadata.org, goal_id).await?;
 
-    let rows = sqlx::query(
+    let rows = pg_query!(
         "SELECT org_id::text, goal_id::text
          FROM project_goals
          WHERE project_id=$1::uuid
          ORDER BY goal_id
          LIMIT $2
          FOR UPDATE",
+        [
+            project_id,
+            i64::try_from(transaction::MAX_PROJECT_GOALS + 1).expect("goal limit fits BIGINT"),
+        ],
     )
-    .bind(project_id)
-    .bind(i64::try_from(transaction::MAX_PROJECT_GOALS + 1).expect("goal limit fits BIGINT"))
     .fetch_all(&mut **tx)
     .await?;
     if rows.len() > transaction::MAX_PROJECT_GOALS {
@@ -147,38 +149,32 @@ pub(crate) async fn apply(
     if outcome == Outcome::Applied {
         match operation {
             Operation::Attach => {
-                sqlx::query(
+                pg_query!(
                     "INSERT INTO project_goals (project_id, goal_id, org_id)
                      VALUES ($1::uuid, $2::uuid, $3::uuid)",
+                    [project_id, goal_id, &metadata.org],
                 )
-                .bind(project_id)
-                .bind(goal_id)
-                .bind(&metadata.org)
                 .execute(&mut **tx)
                 .await?;
             }
             Operation::Detach => {
-                sqlx::query(
+                pg_query!(
                     "DELETE FROM project_goals
                      WHERE project_id=$1::uuid AND goal_id=$2::uuid AND org_id=$3::uuid",
+                    [project_id, goal_id, &metadata.org],
                 )
-                .bind(project_id)
-                .bind(goal_id)
-                .bind(&metadata.org)
                 .execute(&mut **tx)
                 .await?;
             }
             Operation::Cancel => {}
         }
         if operation != Operation::Cancel {
-            sqlx::query(
+            pg_query!(
                 "UPDATE projects
                  SET goal_id=$3::uuid, updated_at=now()
                  WHERE id=$1::uuid AND org_id=$2::uuid",
+                [project_id, &metadata.org, primary_goal_after.as_deref()],
             )
-            .bind(project_id)
-            .bind(&metadata.org)
-            .bind(primary_goal_after.as_deref())
             .execute(&mut **tx)
             .await?;
         }
@@ -229,16 +225,15 @@ async fn load_link_state(
     fence_epoch: u64,
     linked: bool,
 ) -> Result<ProjectGoalLinkState, StoreError> {
-    let rows = sqlx::query(
+    let rows = pg_query!(
         "SELECT idempotency_key, command_fingerprint, receipt_format, outcome,
                 resulting_version, fence_epoch, activity_id::text, result::text
          FROM organization_mutation_receipts
          WHERE org_id=$1::uuid
            AND command_kind=$2
          ORDER BY resulting_version, fence_epoch, created_at, idempotency_key",
+        [&metadata.org, crate::project_goal_kind()],
     )
-    .bind(&metadata.org)
-    .bind(crate::project_goal_kind())
     .fetch_all(&mut **tx)
     .await?;
 
@@ -496,16 +491,14 @@ async fn validate_project_goal_replay(
         .goal_id
         .as_deref()
         .ok_or(StoreError::InvalidReceipt)?;
-    let linked: bool = sqlx::query_scalar(
+    let linked: bool = pg_scalar!(
         "SELECT EXISTS(
              SELECT 1
              FROM project_goals
              WHERE org_id=$1::uuid AND project_id=$2::uuid AND goal_id=$3::uuid
          )",
+        [&metadata.org, project_id, goal_id],
     )
-    .bind(&metadata.org)
-    .bind(project_id)
-    .bind(goal_id)
     .fetch_one(&mut **tx)
     .await?;
 
@@ -525,14 +518,13 @@ async fn goal(
     organization_id: &str,
     goal_id: &str,
 ) -> Result<(), StoreError> {
-    let found = sqlx::query(
+    let found = pg_query!(
         "SELECT id
          FROM goals
          WHERE id=$1::uuid AND org_id=$2::uuid
          FOR UPDATE",
+        [goal_id, organization_id],
     )
-    .bind(goal_id)
-    .bind(organization_id)
     .fetch_optional(&mut **tx)
     .await?;
     if found.is_none() {

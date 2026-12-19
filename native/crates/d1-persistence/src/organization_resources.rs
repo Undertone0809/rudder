@@ -17,13 +17,12 @@ pub(crate) async fn provision_new_resource_state(
     organization_id: &str,
     resource_id: &str,
 ) -> Result<(), StoreError> {
-    sqlx::query(
+    pg_query!(
         "INSERT INTO organization_resource_mutation_state
           (resource_id, org_id, owner, fence_epoch)
          VALUES ($1::uuid, $2::uuid, 'rust', 1)",
+        [resource_id, organization_id],
     )
-    .bind(resource_id)
-    .bind(organization_id)
     .execute(&mut **tx)
     .await?;
     Ok(())
@@ -223,28 +222,29 @@ async fn create_public_in_transaction(
                 .map(serde_json::to_string)
                 .transpose()
                 .map_err(|_| StoreError::InvalidResource)?;
-            sqlx::query(
+            pg_query!(
                 "INSERT INTO organization_resources
                   (id,org_id,name,kind,source_type,locator,description,metadata)
                  VALUES ($1::uuid,$2::uuid,$3,$4,$5,$6,$7,$8::jsonb)",
+                [
+                    &id,
+                    organization_id,
+                    &input.name,
+                    &input.kind,
+                    &input.source_type,
+                    &input.locator,
+                    &input.description,
+                    metadata,
+                ],
             )
-            .bind(&id)
-            .bind(organization_id)
-            .bind(&input.name)
-            .bind(&input.kind)
-            .bind(&input.source_type)
-            .bind(&input.locator)
-            .bind(&input.description)
-            .bind(metadata)
             .execute(&mut **tx)
             .await?;
-            sqlx::query(
+            pg_query!(
                 "INSERT INTO organization_resource_mutation_state
                   (resource_id,org_id,owner,mutation_version,fence_epoch)
                  VALUES ($1::uuid,$2::uuid,'rust',0,1)",
+                [&id, organization_id],
             )
-            .bind(&id)
-            .bind(organization_id)
             .execute(&mut **tx)
             .await?;
             id
@@ -331,12 +331,11 @@ async fn apply(
             )
         }
         OrganizationResourceOperation::Delete => {
-            let deleted = sqlx::query(
+            let deleted = pg_query!(
                 "DELETE FROM organization_resources
                  WHERE id=$1::uuid AND org_id=$2::uuid",
+                [resource_id, organization_id],
             )
-            .bind(resource_id)
-            .bind(organization_id)
             .execute(&mut **tx)
             .await?;
             if deleted.rows_affected() != 1 {
@@ -389,22 +388,24 @@ impl ResourceMutation<'_> {
                 .checked_add(1)
                 .ok_or(StoreError::VersionRange)?
         };
-        let fenced = sqlx::query(
+        let fenced = pg_query!(
             "UPDATE organization_resource_mutation_state
              SET owner='rust', mutation_version=$4, fence_epoch=$5,
                  fence_token=CASE WHEN owner <> 'rust' THEN gen_random_uuid() ELSE fence_token END,
                  updated_at=now()
              WHERE resource_id=$1::uuid AND org_id=$2::uuid AND owner=$3
                AND mutation_version=$6 AND fence_epoch=$7 AND fence_token=$8::uuid",
+            [
+                resource_id,
+                organization_id,
+                &authority.owner,
+                transaction::signed(version)?,
+                transaction::signed(fence_epoch)?,
+                transaction::signed(authority.version)?,
+                transaction::signed(authority.fence_epoch)?,
+                &authority.fence_token,
+            ],
         )
-        .bind(resource_id)
-        .bind(organization_id)
-        .bind(&authority.owner)
-        .bind(transaction::signed(version)?)
-        .bind(transaction::signed(fence_epoch)?)
-        .bind(transaction::signed(authority.version)?)
-        .bind(transaction::signed(authority.fence_epoch)?)
-        .bind(&authority.fence_token)
         .execute(&mut **tx)
         .await?;
         if fenced.rows_affected() != 1 {
@@ -598,15 +599,14 @@ async fn apply_update(
     };
     validate_library_resource(&source_type, &kind, &locator)?;
     if source_type == "library" {
-        let duplicate = sqlx::query_scalar::<_, bool>(
+        let duplicate = pg_scalar!(
+            bool,
             "SELECT EXISTS (
                SELECT 1 FROM organization_resources
                WHERE org_id=$1::uuid AND source_type='library' AND locator=$2 AND id<>$3::uuid
              )",
+            [organization_id, &locator, resource_id],
         )
-        .bind(organization_id)
-        .bind(&locator)
-        .bind(resource_id)
         .fetch_one(&mut **tx)
         .await?;
         if duplicate {
@@ -618,7 +618,7 @@ async fn apply_update(
         .map(serde_json::to_string)
         .transpose()
         .map_err(|_| StoreError::InvalidResource)?;
-    let updated = sqlx::query(
+    let updated = pg_query!(
         "UPDATE organization_resources
          SET name=$3, kind=$4, source_type=$5, locator=$6,
              description=$7, metadata=$8::jsonb, updated_at=now()
@@ -627,15 +627,11 @@ async fn apply_update(
                    locator, description, metadata,
                    to_char(created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.MS\"Z\"') AS created_at,
                    to_char(updated_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.MS\"Z\"') AS updated_at",
+        [
+            resource_id, organization_id, name, kind, source_type, locator, description,
+            metadata_json,
+        ],
     )
-    .bind(resource_id)
-    .bind(organization_id)
-    .bind(name)
-    .bind(kind)
-    .bind(source_type)
-    .bind(locator)
-    .bind(description)
-    .bind(metadata_json)
     .fetch_optional(&mut **tx)
     .await?
     .ok_or(StoreError::NotFound)?;
@@ -673,14 +669,13 @@ async fn lock_resource_authority(
     organization_id: &str,
     resource_id: &str,
 ) -> Result<ResourceAuthority, StoreError> {
-    sqlx::query(
+    pg_query!(
         "INSERT INTO organization_resource_mutation_state (resource_id, org_id)
          SELECT id, org_id FROM organization_resources
          WHERE id=$1::uuid AND org_id=$2::uuid
          ON CONFLICT (resource_id) DO NOTHING",
+        [resource_id, organization_id],
     )
-    .bind(resource_id)
-    .bind(organization_id)
     .execute(&mut **tx)
     .await?;
     let row = sqlx::query(
@@ -740,7 +735,7 @@ async fn lock_attached_project_owners(
     .bind(resource_id)
     .fetch_one(&mut **tx)
     .await?;
-    let rows = sqlx::query(
+    let rows = pg_query!(
         "SELECT a.project_id::text AS project_id, p.org_id::text AS project_org_id,
                 s.owner, s.mutation_version, s.fence_epoch, s.fence_token::text AS fence_token
          FROM project_resource_attachments a
@@ -749,9 +744,8 @@ async fn lock_attached_project_owners(
          WHERE a.org_id=$1::uuid AND a.resource_id=$2::uuid
          ORDER BY a.project_id
          FOR UPDATE OF s",
+        [organization_id, resource_id],
     )
-    .bind(organization_id)
-    .bind(resource_id)
     .fetch_all(&mut **tx)
     .await?;
     if i64::try_from(rows.len()).map_err(|_| StoreError::InvalidReceipt)? != attachment_count {
@@ -778,19 +772,18 @@ async fn lock_attached_project_owners(
         }
         if bump_versions {
             let next = version.checked_add(1).ok_or(StoreError::VersionRange)?;
-            let updated = sqlx::query(
+            let updated = pg_query!(
                 "UPDATE project_goal_mutation_state
                  SET mutation_version=$3, updated_at=now()
                  WHERE project_id=$1::uuid AND org_id=$2::uuid
                    AND owner=$4 AND mutation_version=$5 AND fence_epoch=$6 AND fence_token=$7::uuid",
+                [
+                    row.try_get::<String, _>("project_id")?, organization_id,
+                    transaction::signed(next)?, &owner,
+                    transaction::signed(version)?,
+                    transaction::signed(epoch)?, &token,
+                ],
             )
-            .bind(row.try_get::<String, _>("project_id")?)
-            .bind(organization_id)
-            .bind(transaction::signed(next)?)
-            .bind(&owner)
-            .bind(transaction::signed(version)?)
-            .bind(transaction::signed(epoch)?)
-            .bind(&token)
             .execute(&mut **tx)
             .await?;
             if updated.rows_affected() != 1 {
@@ -806,7 +799,7 @@ async fn load_resource(
     organization_id: &str,
     resource_id: &str,
 ) -> Result<Option<ResourceRow>, StoreError> {
-    let row = sqlx::query(
+    let row = pg_query!(
         "SELECT id::text AS id, org_id::text AS org_id, name, kind, source_type,
                 locator, description, metadata,
                 to_char(created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.MS\"Z\"') AS created_at,
@@ -814,9 +807,8 @@ async fn load_resource(
          FROM organization_resources
          WHERE id=$1::uuid AND org_id=$2::uuid
          FOR UPDATE",
+        [resource_id, organization_id],
     )
-    .bind(resource_id)
-    .bind(organization_id)
     .fetch_optional(&mut **tx)
     .await?;
     row.map(resource_row).transpose()
@@ -898,16 +890,17 @@ impl ResourceMutation<'_> {
         tx: &mut transaction::Tx<'_>,
         resource_id: Option<&str>,
     ) -> Result<Option<CommittedMutation>, StoreError> {
-        let row = sqlx::query(
+        let row = pg_query!(
             "SELECT command_kind, command_fingerprint, receipt_format, outcome,
                     resulting_version, fence_epoch, activity_id::text AS activity_id,
                     CASE WHEN octet_length(result::text) <= $3 THEN result::text ELSE NULL END AS result_text
              FROM organization_mutation_receipts
              WHERE org_id=$1::uuid AND idempotency_key=$2",
+            [
+                self.organization_id, self.idempotency_key,
+                i64::try_from(transaction::MAX_RESULT_BYTES).expect("receipt bound fits BIGINT"),
+            ],
         )
-        .bind(self.organization_id)
-        .bind(self.idempotency_key)
-        .bind(i64::try_from(transaction::MAX_RESULT_BYTES).expect("receipt bound fits BIGINT"))
         .fetch_optional(&mut **tx)
         .await?;
         let Some(row) = row else {

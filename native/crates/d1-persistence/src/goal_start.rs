@@ -270,14 +270,14 @@ pub async fn apply_goal_start(
             ));
         }
 
-        let request_id: String = sqlx::query_scalar(
+        let request_id: String = pg_scalar!(
             "INSERT INTO goal_start_requests (org_id,request_key,packet_hash,packet,draft_goal_id,status) VALUES ($1::uuid,$2,$3,$4::jsonb,$5::uuid,'pending') ON CONFLICT (org_id,request_key) DO NOTHING RETURNING id::text",
+            [
+                &org, request_key, &input.packet_hash,
+                normalized_packet.to_string(),
+                input.draft_goal_id.as_deref(),
+            ],
         )
-        .bind(&org)
-        .bind(request_key)
-        .bind(&input.packet_hash)
-        .bind(normalized_packet.to_string())
-        .bind(input.draft_goal_id.as_deref())
         .fetch_optional(&mut *tx)
         .await?
         .ok_or(GoalStartError::Conflict(
@@ -293,13 +293,10 @@ pub async fn apply_goal_start(
                     "Reusable Goal Draft was not found in this organization",
                 ));
             }
-            let updated = sqlx::query(
+            let updated = pg_query!(
                 "UPDATE goals SET title=$3,description=$4,alignment_question=NULL,updated_at=now() WHERE org_id=$1::uuid AND id=$2::uuid AND lifecycle='draft'",
+                [&org, &draft_id, &packet.title, packet.description.as_deref()],
             )
-            .bind(&org)
-            .bind(&draft_id)
-            .bind(&packet.title)
-            .bind(packet.description.as_deref())
             .execute(&mut *tx)
             .await?;
             if updated.rows_affected() != 1 {
@@ -328,12 +325,10 @@ pub async fn apply_goal_start(
             &packet.owner_agent_id,
         )
         .await?;
-        let completed = sqlx::query(
+        let completed = pg_query!(
             "UPDATE goal_start_requests SET goal_id=$2::uuid,status='completed',completed_at=now(),updated_at=now() WHERE org_id=$1::uuid AND id=$3::uuid AND status='pending'",
+            [&org, &goal_id, &request_id],
         )
-        .bind(&org)
-        .bind(&goal_id)
-        .bind(&request_id)
         .execute(&mut *tx)
         .await?;
         if completed.rows_affected() != 1 {
@@ -640,11 +635,10 @@ async fn replay_start(
         .goal_id
         .as_deref()
         .expect("checked completed Goal Start");
-    let goal = sqlx::query(
+    let goal = pg_query!(
         "SELECT id::text,owner_agent_id::text FROM goals WHERE org_id=$1::uuid AND id=$2::uuid",
+        [org, goal_id],
     )
-    .bind(org)
-    .bind(goal_id)
     .fetch_optional(&mut **tx)
     .await?
     .ok_or(GoalStartError::Conflict(
@@ -670,23 +664,20 @@ async fn replay_has_native_wakeup(
     let Some(goal_id) = replay.goal_id.as_deref() else {
         return Ok(false);
     };
-    let owner_agent_id: Option<String> = sqlx::query_scalar(
+    let owner_agent_id: Option<String> = pg_scalar!(
         "SELECT owner_agent_id::text FROM goals WHERE org_id=$1::uuid AND id=$2::uuid",
+        [org, goal_id],
     )
-    .bind(org)
-    .bind(goal_id)
     .fetch_optional(&mut **tx)
     .await?;
     let Some(owner_agent_id) = owner_agent_id else {
         return Ok(false);
     };
-    let authority: Option<String> = sqlx::query_scalar(
+    let authority: Option<String> = pg_scalar!(
         "SELECT execution_authority FROM agent_wakeup_requests
          WHERE org_id=$1::uuid AND agent_id=$2::uuid AND idempotency_key=$3",
+        [org, owner_agent_id, format!("goal-start:{}", replay.id)],
     )
-    .bind(org)
-    .bind(owner_agent_id)
-    .bind(format!("goal-start:{}", replay.id))
     .fetch_optional(&mut **tx)
     .await?;
     Ok(authority.as_deref() == Some("native_rust"))

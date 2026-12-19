@@ -551,16 +551,15 @@ pub(super) async fn enqueue_create_bundle(
     let bundle = durable_bundle(bundle).map_err(|error| http(422, error.to_string()))?;
     let files =
         serde_json::to_value(&bundle.files).map_err(|_| http(500, "Internal server error"))?;
-    sqlx::query(
+    pg_query!(
         "INSERT INTO agent_instruction_bundles
            (agent_id,org_id,entry_file,files,clear_legacy_prompt_template,state,attempts,next_attempt_at)
          VALUES ($1::uuid,$2::uuid,$3,$4::jsonb,$5,'pending',0,now())",
+        [
+            agent_id, org, &bundle.entry_file, files.to_string(),
+            bundle.clear_legacy_prompt_template,
+        ],
     )
-    .bind(agent_id)
-    .bind(org)
-    .bind(&bundle.entry_file)
-    .bind(files.to_string())
-    .bind(bundle.clear_legacy_prompt_template)
     .execute(&mut **tx)
     .await?;
     Ok(())
@@ -2191,14 +2190,12 @@ pub(super) async fn library_path(
             // when it fails. Only the actor that started the request may
             // commit the retry state; otherwise leave the pending row intact.
             revalidate_library_actor(tx, ctx, native_auth).await?;
-            sqlx::query(
+            pg_query!(
                 "UPDATE agent_instruction_bundles
                     SET state='repair',attempts=attempts+1,next_attempt_at=now(),last_error=$3,updated_at=now()
                   WHERE org_id=$1::uuid AND agent_id=$2::uuid AND state IN ('pending','repair')",
+                [ctx.org, &agent_id, error.chars().take(1024).collect::<String>()],
             )
-            .bind(ctx.org)
-            .bind(&agent_id)
-            .bind(error.chars().take(1024).collect::<String>())
             .execute(&mut **tx)
             .await?;
         } else {
@@ -2231,7 +2228,7 @@ pub(super) async fn library_path(
             if agent_exists.is_none() {
                 return Err(http(404, "Agent not found"));
             }
-            sqlx::query(
+            pg_query!(
                 "UPDATE agents
                     SET agent_runtime_config =
                       ((COALESCE(agent_runtime_config,'{}'::jsonb)
@@ -2244,22 +2241,19 @@ pub(super) async fn library_path(
                         - CASE WHEN $6 THEN ARRAY['promptTemplate','bootstrapPromptTemplate']::text[] ELSE ARRAY[]::text[] END),
                         updated_at=now()
                   WHERE org_id=$1::uuid AND id=$2::uuid",
+                [
+                    ctx.org, &agent_id, &managed_root, entry_file, &managed_entry,
+                    *clear_legacy,
+                ],
             )
-            .bind(ctx.org)
-            .bind(&agent_id)
-            .bind(&managed_root)
-            .bind(entry_file)
-            .bind(&managed_entry)
-            .bind(*clear_legacy)
             .execute(&mut **tx)
             .await?;
-            sqlx::query(
+            pg_query!(
                 "UPDATE agent_instruction_bundles
                     SET state='materialized',attempts=attempts+1,next_attempt_at=now(),last_error=NULL,materialized_at=now(),updated_at=now()
                   WHERE org_id=$1::uuid AND agent_id=$2::uuid AND state IN ('pending','repair')",
+                [ctx.org, &agent_id],
             )
-            .bind(ctx.org)
-            .bind(&agent_id)
             .execute(&mut **tx)
             .await?;
         }

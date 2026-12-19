@@ -39,13 +39,12 @@ pub async fn classify_existing_send(
 
     let mut tx = crate::transaction::chat_read_snapshot(pool).await?;
     auth::preauthorize_org(&mut tx, actor, &organization_id).await?;
-    let conversation = sqlx::query(
+    let conversation = pg_query!(
         "SELECT conversation_kind,preferred_agent_id::text AS preferred_agent_id,
                 routed_agent_id::text AS routed_agent_id
          FROM chat_conversations WHERE org_id=$1::uuid AND id=$2::uuid",
+        [&organization_id, &conversation_id],
     )
-    .bind(&organization_id)
-    .bind(&conversation_id)
     .fetch_optional(&mut *tx)
     .await?
     .ok_or_else(|| http(404, "Chat conversation not found"))?;
@@ -114,13 +113,12 @@ pub async fn classify_first_send(
         )
         .await?
     {
-        let conversation = sqlx::query(
+        let conversation = pg_query!(
             "SELECT preferred_agent_id::text AS preferred_agent_id,
                     routed_agent_id::text AS routed_agent_id
              FROM chat_conversations WHERE org_id=$1::uuid AND id=$2::uuid",
+            [&organization_id, &conversation_id],
         )
-        .bind(&organization_id)
-        .bind(&conversation_id)
         .fetch_optional(&mut *tx)
         .await?
         .ok_or_else(|| http(404, "Chat conversation not found"))?;
@@ -216,14 +214,12 @@ async fn find_initial_mutation(
     user_id: &str,
     client_mutation_id: &str,
 ) -> Result<Option<String>> {
-    let ids: Vec<String> = sqlx::query_scalar(
+    let ids: Vec<String> = pg_scalar!(
         "SELECT id::text FROM chat_conversations
          WHERE org_id=$1::uuid AND created_by_user_id=$2
            AND initial_client_mutation_id=$3 LIMIT 2",
+        [organization_id, user_id, client_mutation_id],
     )
-    .bind(organization_id)
-    .bind(user_id)
-    .bind(client_mutation_id)
     .fetch_all(&mut **tx)
     .await?;
     match ids.as_slice() {

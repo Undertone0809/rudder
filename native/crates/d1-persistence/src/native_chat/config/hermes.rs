@@ -412,7 +412,7 @@ async fn resolve_secret_ref(
         ),
         _ => return Err(invalid("Hermes Secret version selector is invalid")),
     };
-    let row = sqlx::query(
+    let row = pg_query!(
         "SELECT s.provider,s.purpose,s.latest_version,v.version,v.material::text AS material,
                 v.value_sha256,v.revoked_at IS NOT NULL AS revoked
          FROM organization_secrets s
@@ -420,11 +420,8 @@ async fn resolve_secret_ref(
          WHERE s.org_id=$1::uuid AND s.id=$2::uuid
            AND v.version=CASE WHEN $3::boolean THEN s.latest_version ELSE $4::integer END
          FOR SHARE OF s,v",
+        [org, &id, selector.is_none(), selector.unwrap_or(0)],
     )
-    .bind(org)
-    .bind(&id)
-    .bind(selector.is_none())
-    .bind(selector.unwrap_or(0))
     .fetch_optional(&mut **tx)
     .await?
     .ok_or_else(|| invalid("Hermes Secret reference is unavailable"))?;

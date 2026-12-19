@@ -234,7 +234,7 @@ pub(super) async fn submit(
     // The partial unique index remains the authority across legacy Node
     // writers that do not take this advisory key. A collision is only replayed
     // when an exact Native receipt proves the same immutable draft.
-    let inserted = sqlx::query(
+    let inserted = pg_query!(
         "INSERT INTO chat_conversations
            (org_id, title, preferred_agent_id, model_override, effort_override,
             issue_creation_mode, plan_mode, created_by_user_id,
@@ -245,15 +245,17 @@ pub(super) async fn submit(
            WHERE initial_client_mutation_id IS NOT NULL
          DO NOTHING
          RETURNING id::text AS id",
+        [
+            organization_id,
+            title,
+            &selected_agent_id,
+            model_override,
+            effort_override,
+            &issue_creation_mode,
+            &actor.actor().id,
+            client_mutation_id,
+        ],
     )
-    .bind(organization_id)
-    .bind(title)
-    .bind(&selected_agent_id)
-    .bind(model_override)
-    .bind(effort_override)
-    .bind(&issue_creation_mode)
-    .bind(&actor.actor().id)
-    .bind(client_mutation_id)
     .fetch_optional(&mut *tx)
     .await?;
 
@@ -269,14 +271,12 @@ pub(super) async fn submit(
     let conversation_id: String = inserted.try_get("id")?;
 
     if let Some(goal_id) = context_goal_id {
-        sqlx::query(
+        pg_query!(
             "INSERT INTO chat_context_links
                (org_id, conversation_id, entity_type, entity_id, metadata)
              VALUES ($1::uuid, $2::uuid, 'goal', $3, NULL)",
+            [organization_id, &conversation_id, goal_id],
         )
-        .bind(organization_id)
-        .bind(&conversation_id)
-        .bind(goal_id)
         .execute(&mut *tx)
         .await?;
     }
@@ -395,7 +395,7 @@ async fn public_conversation_projection(
     proof: &InitialDraftProof,
 ) -> Result<Value> {
     validate_public_runtime_snapshot(proof)?;
-    let row = sqlx::query(
+    let row = pg_query!(
         "SELECT c.id::text AS id,c.org_id::text AS org_id,c.status,c.title,c.summary,
                 c.preferred_agent_id::text AS preferred_agent_id,
                 c.model_override,c.effort_override,c.issue_creation_mode,c.plan_mode,
@@ -423,10 +423,8 @@ async fn public_conversation_projection(
          WHERE c.org_id=$1::uuid AND c.id=$2::uuid
            AND c.conversation_kind='chat' AND c.initial_client_mutation_id=$3
          LIMIT 1",
+        [organization_id, conversation_id, client_mutation_id],
     )
-    .bind(organization_id)
-    .bind(conversation_id)
-    .bind(client_mutation_id)
     .fetch_optional(&mut **tx)
     .await?
     .ok_or_else(|| http(409, "Initial Native Chat conversation projection is unavailable"))?;
@@ -646,15 +644,13 @@ async fn find_initial_conversation(
     user_id: &str,
     client_mutation_id: &str,
 ) -> Result<Option<String>> {
-    sqlx::query_scalar(
+    pg_scalar!(
         "SELECT id::text FROM chat_conversations
          WHERE org_id=$1::uuid AND created_by_user_id=$2
            AND initial_client_mutation_id=$3
          LIMIT 1",
+        [organization_id, user_id, client_mutation_id],
     )
-    .bind(organization_id)
-    .bind(user_id)
-    .bind(client_mutation_id)
     .fetch_optional(&mut **tx)
     .await
     .map_err(Error::from)
@@ -666,7 +662,7 @@ async fn initial_draft_proof(
     conversation_id: &str,
     client_mutation_id: &str,
 ) -> Result<Option<InitialDraftProof>> {
-    let row = sqlx::query(
+    let row = pg_query!(
         "SELECT r.context_snapshot->'nativeChatInitialDraft' AS initial_draft
          FROM chat_messages m
          JOIN chat_generations g
@@ -687,10 +683,8 @@ async fn initial_draft_proof(
                AND (earlier.created_at, earlier.id) < (m.created_at, m.id)
            )
          LIMIT 1",
+        [organization_id, conversation_id, client_mutation_id],
     )
-    .bind(organization_id)
-    .bind(conversation_id)
-    .bind(client_mutation_id)
     .fetch_optional(&mut **tx)
     .await?;
     let Some(row) = row else {
@@ -708,12 +702,11 @@ async fn resolve_selected_agent(
     preferred_agent_id: Option<&str>,
 ) -> Result<String> {
     let selected = if let Some(preferred_agent_id) = preferred_agent_id {
-        let row = sqlx::query(
+        let row = pg_query!(
             "SELECT id::text AS id, status FROM agents
              WHERE org_id=$1::uuid AND id=$2::uuid",
+            [organization_id, preferred_agent_id],
         )
-        .bind(organization_id)
-        .bind(preferred_agent_id)
         .fetch_optional(&mut **tx)
         .await?
         .ok_or_else(|| {

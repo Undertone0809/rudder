@@ -11,7 +11,7 @@ pub(crate) async fn request_budget_stop_in_transaction(
     org: &str,
     run_id: &str,
 ) -> Result<bool> {
-    let hint = sqlx::query(
+    let hint = pg_query!(
         "SELECT chat_conversation_id::text AS conversation_id,
                 chat_generation_id::text AS generation_id,
                 agent_id::text AS agent_id
@@ -19,9 +19,8 @@ pub(crate) async fn request_budget_stop_in_transaction(
          WHERE org_id=$1::uuid AND id=$2::uuid AND execution_authority='native_rust'
            AND chat_generation_id IS NOT NULL AND scene='chat'
            AND target_type='chat_conversation' AND target_id=chat_conversation_id::text",
+        [org, run_id],
     )
-    .bind(org)
-    .bind(run_id)
     .fetch_optional(&mut **tx)
     .await?;
     let Some(hint) = hint else {
@@ -34,7 +33,7 @@ pub(crate) async fn request_budget_stop_in_transaction(
     // Match admission, public Stop, and finalization lock order so output
     // projection cannot move while the checkpoint is selected and frozen.
     runtime_bindings::lock_native_chat_target_tx(tx, org, &conversation_id).await?;
-    let generation = sqlx::query(
+    let generation = pg_query!(
         "SELECT status,attempt_epoch,control_version,control_state,control_owner_token,
                 last_client_checkpoint_seq,last_client_checkpoint_hash,
                 runtime_terminal_at IS NOT NULL AS terminal
@@ -42,10 +41,8 @@ pub(crate) async fn request_budget_stop_in_transaction(
          WHERE org_id=$1::uuid AND conversation_id=$2::uuid AND id=$3::uuid
            AND execution_authority='native_rust' AND native_admission_hold=true
          FOR UPDATE",
+        [org, &conversation_id, &generation_id],
     )
-    .bind(org)
-    .bind(&conversation_id)
-    .bind(&generation_id)
     .fetch_optional(&mut **tx)
     .await?;
     let Some(generation) = generation else {
@@ -69,7 +66,7 @@ pub(crate) async fn request_budget_stop_in_transaction(
         return Ok(false);
     }
 
-    let run = sqlx::query(
+    let run = pg_query!(
         "SELECT execution_owner_token
          FROM heartbeat_runs
          WHERE org_id=$1::uuid AND id=$2::uuid AND agent_id=$3::uuid
@@ -78,12 +75,8 @@ pub(crate) async fn request_budget_stop_in_transaction(
            AND scene='chat' AND target_type='chat_conversation' AND target_id=$4::text
            AND status='running'
          FOR UPDATE",
+        [org, run_id, &agent_id, &conversation_id, &generation_id],
     )
-    .bind(org)
-    .bind(run_id)
-    .bind(&agent_id)
-    .bind(&conversation_id)
-    .bind(&generation_id)
     .fetch_optional(&mut **tx)
     .await?;
     let Some(run) = run else {
@@ -94,14 +87,13 @@ pub(crate) async fn request_budget_stop_in_transaction(
         return Ok(false);
     };
 
-    let attempt = sqlx::query(
+    let attempt = pg_query!(
         "SELECT id::text AS id,attempt_epoch,generation_attempt_epoch,owner_token
          FROM heartbeat_run_attempts
          WHERE org_id=$1::uuid AND run_id=$2::uuid
          ORDER BY attempt_index DESC LIMIT 1 FOR UPDATE",
+        [org, run_id],
     )
-    .bind(org)
-    .bind(run_id)
     .fetch_optional(&mut **tx)
     .await?;
     let Some(attempt) = attempt else {
@@ -152,24 +144,19 @@ pub(crate) async fn request_budget_stop_in_transaction(
         .execute(&mut **tx)
         .await?;
     projection::freeze(tx, org, &request, run_id, cutoff, &expected_hash).await?;
-    sqlx::query(
+    pg_query!(
         "INSERT INTO chat_control_actions(id,org_id,expected_generation_id,expected_attempt_epoch,
           expected_control_version,applied_control_version,action_kind,local_disposition,provider_disposition,
           control_owner_token,requested_render_seq,requested_body_hash,accepted_through_seq,frozen_body_hash,
           last_error,resolved_at,provider_evidence)
          VALUES($1::uuid,$2::uuid,$3::uuid,$4,$5,$6,'stop','stop_requested','not_sent',$7,$8,$9,$8,$9,
           NULL,NULL,$10::jsonb)",
+        [
+            &action_id, org, &generation_id, attempt_epoch, current_control_version,
+            next_control_version, control_owner_token, cutoff, &expected_hash,
+            json!({"authority":"native_rust_control_v1","executionPin":pin}).to_string(),
+        ],
     )
-    .bind(&action_id)
-    .bind(org)
-    .bind(&generation_id)
-    .bind(attempt_epoch)
-    .bind(current_control_version)
-    .bind(next_control_version)
-    .bind(control_owner_token)
-    .bind(cutoff)
-    .bind(&expected_hash)
-    .bind(json!({"authority":"native_rust_control_v1","executionPin":pin}).to_string())
     .execute(&mut **tx)
     .await?;
 
@@ -181,34 +168,33 @@ pub(crate) async fn request_budget_stop_in_transaction(
         "reason": "budget_hard_stop",
     });
     for kind in ["stop_requested", "output_cutoff"] {
-        sqlx::query(
+        pg_query!(
             "INSERT INTO chat_generation_events(org_id,generation_id,generation_seq,attempt_epoch,
               event_kind,payload,control_action_id,run_id)
              SELECT $1::uuid,$2::uuid,COALESCE(max(generation_seq),0)+1,$3,$4,$5::jsonb,$6::uuid,$7::uuid
              FROM chat_generation_events WHERE org_id=$1::uuid AND generation_id=$2::uuid",
+            [
+                org, &generation_id, attempt_epoch, kind, payload.to_string(), &action_id,
+                run_id,
+            ],
         )
-        .bind(org)
-        .bind(&generation_id)
-        .bind(attempt_epoch)
-        .bind(kind)
-        .bind(payload.to_string())
-        .bind(&action_id)
-        .bind(run_id)
         .execute(&mut **tx)
         .await?;
     }
-    sqlx::query(
+    pg_query!(
         "UPDATE chat_generations SET status='stop_requested',terminal_reason='operator_stop',
           control_state='stopping',control_version=$4,accepted_through_seq=$5,frozen_body_hash=$6,
           stop_requested_at=clock_timestamp(),updated_at=clock_timestamp()
          WHERE org_id=$1::uuid AND conversation_id=$2::uuid AND id=$3::uuid",
+        [
+            org,
+            &conversation_id,
+            &generation_id,
+            next_control_version,
+            cutoff,
+            &expected_hash
+        ],
     )
-    .bind(org)
-    .bind(&conversation_id)
-    .bind(&generation_id)
-    .bind(next_control_version)
-    .bind(cutoff)
-    .bind(&expected_hash)
     .execute(&mut **tx)
     .await?;
     let audit = ActivityActor {
@@ -262,16 +248,19 @@ pub async fn request_stop(
            AND execution_authority='native_rust' FOR UPDATE",
     ).bind(org).bind(&request.conversation_id).bind(&request.generation_id)
         .fetch_optional(&mut *tx).await?.ok_or_else(|| http(404,"Native Chat generation not found"))?;
-    let run = sqlx::query_scalar::<_, String>(
+    let run = pg_scalar!(
+        String,
         "SELECT agent_id::text FROM heartbeat_runs WHERE org_id=$1::uuid AND id=$2::uuid
           AND chat_generation_id=$3::uuid AND chat_conversation_id=$4::uuid
           AND execution_authority='native_rust' AND scene='chat'
           AND target_type='chat_conversation' AND target_id=$4 FOR UPDATE",
+        [
+            org,
+            &hint.run_id,
+            &request.generation_id,
+            &request.conversation_id
+        ],
     )
-    .bind(org)
-    .bind(&hint.run_id)
-    .bind(&request.generation_id)
-    .bind(&request.conversation_id)
     .fetch_optional(&mut *tx)
     .await?;
     if run.as_deref() != Some(hint.agent_id.as_str()) {
@@ -284,12 +273,11 @@ pub async fn request_stop(
     // Keep the same Conversation -> Generation -> Run -> Attempt ordering used
     // by the execution finalizer. The private action pin is compared with this
     // current Attempt before any replay can be reported as terminal.
-    let attempt = sqlx::query(
+    let attempt = pg_query!(
         "SELECT id::text, generation_attempt_epoch FROM heartbeat_run_attempts
          WHERE org_id=$1::uuid AND run_id=$2::uuid ORDER BY attempt_index DESC LIMIT 1 FOR UPDATE",
+        [org, &hint.run_id],
     )
-    .bind(org)
-    .bind(&hint.run_id)
     .fetch_optional(&mut *tx)
     .await?
     .ok_or_else(|| http(409, "Native Chat Run attempt is missing"))?;
@@ -428,7 +416,7 @@ pub async fn request_stop(
     // A projected terminal event also exists for operator Stop, provider
     // failure, and timeout. Only the durable successful completion projection
     // means a new Stop action must report `completion_committed`.
-    let completion: bool = sqlx::query_scalar(
+    let completion: bool = pg_scalar!(
         "SELECT EXISTS(
            SELECT 1 FROM chat_generation_events e
            JOIN chat_generations g ON g.org_id=e.org_id AND g.id=e.generation_id
@@ -438,10 +426,8 @@ pub async fn request_stop(
              AND e.payload->>'generationStatus'='completed'
              AND g.status='completed' AND g.runtime_terminal_at IS NOT NULL
              AND g.attempt_epoch=$3)",
+        [org, &request.generation_id, request.expected_attempt_epoch],
     )
-    .bind(org)
-    .bind(&request.generation_id)
-    .bind(request.expected_attempt_epoch)
     .fetch_one(&mut *tx)
     .await?;
     let status: String = generation.try_get("status")?;
@@ -487,26 +473,24 @@ pub async fn request_stop(
         )
         .execute(&mut *tx)
         .await?;
-        let inserted: Option<String> = sqlx::query_scalar(
+        let inserted: Option<String> = pg_scalar!(
             "INSERT INTO chat_control_actions(id,org_id,expected_generation_id,expected_attempt_epoch,
               expected_control_version,action_kind,local_disposition,provider_disposition,
               control_owner_token,requested_render_seq,requested_body_hash,accepted_through_seq,
               frozen_body_hash,last_error,resolved_at,provider_evidence)
              VALUES($1::uuid,$2::uuid,$3::uuid,$4,$5,'stop','control_lost','not_sent',$6,$7,$8,$9,$10,$11,
               clock_timestamp(),$12) ON CONFLICT(id) DO NOTHING RETURNING id::text",
+            [
+                &request.control_action_id, org, &request.generation_id,
+                request.expected_attempt_epoch, request.expected_control_version,
+                generation.try_get::<Option<String>, _>("control_owner_token")?,
+                request.requested_render_seq, &requested_hash,
+                generation.try_get::<Option<i32>, _>("accepted_through_seq")?,
+                generation.try_get::<Option<String>, _>("frozen_body_hash")?,
+                "native_chat_owner_lost_cleanup_unknown",
+                json!({"authority":"native_rust_control_v1","executionPin":pin,"ownerLoss":owner_loss}),
+            ],
         )
-        .bind(&request.control_action_id)
-        .bind(org)
-        .bind(&request.generation_id)
-        .bind(request.expected_attempt_epoch)
-        .bind(request.expected_control_version)
-        .bind(generation.try_get::<Option<String>, _>("control_owner_token")?)
-        .bind(request.requested_render_seq)
-        .bind(&requested_hash)
-        .bind(generation.try_get::<Option<i32>, _>("accepted_through_seq")?)
-        .bind(generation.try_get::<Option<String>, _>("frozen_body_hash")?)
-        .bind("native_chat_owner_lost_cleanup_unknown")
-        .bind(json!({"authority":"native_rust_control_v1","executionPin":pin,"ownerLoss":owner_loss}))
         .fetch_optional(&mut *tx)
         .await?;
         if inserted.is_none() {
@@ -749,7 +733,7 @@ async fn stop_finalization_matches(
         return Ok(false);
     }
 
-    let state = sqlx::query(
+    let state = pg_query!(
         "SELECT (c.local_disposition='stopped' AND c.resolved_at IS NOT NULL
           AND c.action_kind='stop' AND c.org_id=$1::uuid AND c.id=$4::uuid
           AND c.expected_generation_id=$3::uuid AND c.expected_attempt_epoch=$7
@@ -803,18 +787,12 @@ async fn stop_finalization_matches(
          JOIN heartbeat_run_attempts a ON a.org_id=r.org_id AND a.run_id=r.id
          WHERE c.org_id=$1::uuid AND c.id=$4::uuid AND c.expected_generation_id=$3::uuid
            AND g.conversation_id=$2::uuid AND r.id=$5::uuid AND a.id=$6::uuid",
+        [
+            org, conversation_id, generation_id, action_id, run_id, attempt_id, attempt_epoch,
+            expected_control_version, applied_control_version, accepted_through_seq,
+            frozen_body_hash,
+        ],
     )
-    .bind(org)
-    .bind(conversation_id)
-    .bind(generation_id)
-    .bind(action_id)
-    .bind(run_id)
-    .bind(attempt_id)
-    .bind(attempt_epoch)
-    .bind(expected_control_version)
-    .bind(applied_control_version)
-    .bind(accepted_through_seq)
-    .bind(frozen_body_hash)
     .fetch_optional(&mut **tx)
     .await?;
     let Some(state) = state else {

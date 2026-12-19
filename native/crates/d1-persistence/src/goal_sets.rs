@@ -52,14 +52,12 @@ pub(crate) async fn apply(
 
     replace_goals(tx, project_id, &metadata.org, context.goal_ids()).await?;
 
-    let updated = sqlx::query(
+    let updated = pg_query!(
         "UPDATE projects
          SET goal_id=$3::uuid, updated_at=now()
          WHERE id=$1::uuid AND org_id=$2::uuid",
+        [project_id, &metadata.org, context.primary_goal_after()],
     )
-    .bind(project_id)
-    .bind(&metadata.org)
-    .bind(context.primary_goal_after())
     .execute(&mut **tx)
     .await?;
     if updated.rows_affected() != 1 {
@@ -99,14 +97,13 @@ pub(super) async fn lock_primary_goal(
     project_id: &str,
     org_id: &str,
 ) -> Result<Option<String>, StoreError> {
-    let project = sqlx::query(
+    let project = pg_query!(
         "SELECT goal_id::text
          FROM projects
          WHERE id=$1::uuid AND org_id=$2::uuid
          FOR UPDATE",
+        [project_id, org_id],
     )
-    .bind(project_id)
-    .bind(org_id)
     .fetch_optional(&mut **tx)
     .await?
     .ok_or(StoreError::NotFound)?;
@@ -132,23 +129,20 @@ pub(super) async fn replace_goals(
     org_id: &str,
     goal_ids: &[String],
 ) -> Result<(), StoreError> {
-    sqlx::query(
+    pg_query!(
         "DELETE FROM project_goals
          WHERE project_id=$1::uuid AND org_id=$2::uuid",
+        [project_id, org_id],
     )
-    .bind(project_id)
-    .bind(org_id)
     .execute(&mut **tx)
     .await?;
 
     for goal_id in goal_ids {
-        sqlx::query(
+        pg_query!(
             "INSERT INTO project_goals (project_id, goal_id, org_id)
              VALUES ($1::uuid, $2::uuid, $3::uuid)",
+            [project_id, goal_id, org_id],
         )
-        .bind(project_id)
-        .bind(goal_id)
-        .bind(org_id)
         .execute(&mut **tx)
         .await?;
     }
@@ -165,15 +159,14 @@ pub(super) async fn lock_goals(
     if goal_ids.is_empty() {
         return Ok(());
     }
-    let found: Vec<String> = sqlx::query_scalar(
+    let found: Vec<String> = pg_scalar!(
         "SELECT id::text
          FROM goals
          WHERE org_id=$1::uuid AND id=ANY($2::text[]::uuid[])
          ORDER BY id
          FOR UPDATE",
+        [organization_id, goal_ids],
     )
-    .bind(organization_id)
-    .bind(goal_ids)
     .fetch_all(&mut **tx)
     .await?;
     if found.len() != goal_ids.len() {

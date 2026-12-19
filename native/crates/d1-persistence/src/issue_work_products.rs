@@ -109,36 +109,31 @@ pub async fn create_with_native_auth(
         let product_type = field_string(&fields, "type");
         let is_primary = field_bool(&fields, "isPrimary");
         if is_primary {
-            sqlx::query(
+            pg_query!(
                 "UPDATE issue_work_products SET is_primary=false,updated_at=now() WHERE org_id=$1::uuid AND issue_id=$2::uuid AND type=$3",
+                [&org, &issue, product_type],
             )
-            .bind(&org)
-            .bind(&issue)
-            .bind(product_type)
             .execute(&mut *tx)
             .await?;
         }
-        sqlx::query(
+        pg_query!(
             "INSERT INTO issue_work_products (id,org_id,project_id,issue_id,execution_workspace_id,runtime_service_id,type,provider,external_id,title,url,status,review_state,is_primary,health_status,summary,metadata,created_by_run_id) VALUES ($1::uuid,$2::uuid,$3::uuid,$4::uuid,$5::uuid,$6::uuid,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17::jsonb,$18::uuid)",
+            [
+                &work_product_id, &org, project_id, &issue,
+                field_string_opt(&fields, "executionWorkspaceId"),
+                field_string_opt(&fields, "runtimeServiceId"), product_type,
+                field_string(&fields, "provider"),
+                field_string_opt(&fields, "externalId"),
+                field_string(&fields, "title"),
+                field_string_opt(&fields, "url"),
+                field_string(&fields, "status"),
+                field_string(&fields, "reviewState"), is_primary,
+                field_string(&fields, "healthStatus"),
+                field_string_opt(&fields, "summary"),
+                field_json_opt(&fields, "metadata"),
+                field_string_opt(&fields, "createdByRunId"),
+            ],
         )
-        .bind(&work_product_id)
-        .bind(&org)
-        .bind(project_id)
-        .bind(&issue)
-        .bind(field_string_opt(&fields, "executionWorkspaceId"))
-        .bind(field_string_opt(&fields, "runtimeServiceId"))
-        .bind(product_type)
-        .bind(field_string(&fields, "provider"))
-        .bind(field_string_opt(&fields, "externalId"))
-        .bind(field_string(&fields, "title"))
-        .bind(field_string_opt(&fields, "url"))
-        .bind(field_string(&fields, "status"))
-        .bind(field_string(&fields, "reviewState"))
-        .bind(is_primary)
-        .bind(field_string(&fields, "healthStatus"))
-        .bind(field_string_opt(&fields, "summary"))
-        .bind(field_json_opt(&fields, "metadata"))
-        .bind(field_string_opt(&fields, "createdByRunId"))
         .execute(&mut *tx)
         .await?;
         let body = project_body(&mut tx, &org, &work_product_id).await?;
@@ -195,12 +190,10 @@ pub async fn update_with_native_auth(
         let (issue, current_type) = product;
         validate_related_references(&mut tx, &org, &fields).await?;
         if field_bool_opt(&fields, "isPrimary") == Some(true) {
-            sqlx::query(
+            pg_query!(
                 "UPDATE issue_work_products SET is_primary=false,updated_at=now() WHERE org_id=$1::uuid AND issue_id=$2::uuid AND type=$3",
+                [&org, &issue, &current_type],
             )
-            .bind(&org)
-            .bind(&issue)
-            .bind(&current_type)
             .execute(&mut *tx)
             .await?;
         }
@@ -245,11 +238,10 @@ pub async fn delete_with_native_auth(
     let result = async {
         authorize_org(&mut tx, actor, &org).await?;
         let body = project_body(&mut tx, &org, &work_product_id).await?;
-        let removed = sqlx::query(
+        let removed = pg_query!(
             "DELETE FROM issue_work_products WHERE id=$1::uuid AND org_id=$2::uuid RETURNING type",
+            [&work_product_id, &org],
         )
-        .bind(&work_product_id)
-        .bind(&org)
         .fetch_optional(&mut *tx)
         .await?
         .ok_or(IssueWorkProductWriteError::WorkProductNotFound)?;
@@ -347,41 +339,42 @@ async fn update_fields(
     id: &str,
     fields: &BTreeMap<String, Value>,
 ) -> Result<()> {
-    sqlx::query(
+    pg_query!(
         "UPDATE issue_work_products SET project_id=CASE WHEN $3 THEN $4::uuid ELSE project_id END, execution_workspace_id=CASE WHEN $5 THEN $6::uuid ELSE execution_workspace_id END, runtime_service_id=CASE WHEN $7 THEN $8::uuid ELSE runtime_service_id END, type=CASE WHEN $9 THEN $10 ELSE type END, provider=CASE WHEN $11 THEN $12 ELSE provider END, external_id=CASE WHEN $13 THEN $14 ELSE external_id END, title=CASE WHEN $15 THEN $16 ELSE title END, url=CASE WHEN $17 THEN $18 ELSE url END, status=CASE WHEN $19 THEN $20 ELSE status END, review_state=CASE WHEN $21 THEN $22 ELSE review_state END, is_primary=CASE WHEN $23 THEN $24 ELSE is_primary END, health_status=CASE WHEN $25 THEN $26 ELSE health_status END, summary=CASE WHEN $27 THEN $28 ELSE summary END, metadata=CASE WHEN $29 THEN $30::jsonb ELSE metadata END, created_by_run_id=CASE WHEN $31 THEN $32::uuid ELSE created_by_run_id END, updated_at=now() WHERE org_id=$1::uuid AND id=$2::uuid",
+        [
+            org, id,
+            fields.contains_key("projectId"),
+            field_string_opt(fields, "projectId"),
+            fields.contains_key("executionWorkspaceId"),
+            field_string_opt(fields, "executionWorkspaceId"),
+            fields.contains_key("runtimeServiceId"),
+            field_string_opt(fields, "runtimeServiceId"),
+            fields.contains_key("type"),
+            field_string_opt(fields, "type"),
+            fields.contains_key("provider"),
+            field_string_opt(fields, "provider"),
+            fields.contains_key("externalId"),
+            field_string_opt(fields, "externalId"),
+            fields.contains_key("title"),
+            field_string_opt(fields, "title"),
+            fields.contains_key("url"),
+            field_string_opt(fields, "url"),
+            fields.contains_key("status"),
+            field_string_opt(fields, "status"),
+            fields.contains_key("reviewState"),
+            field_string_opt(fields, "reviewState"),
+            fields.contains_key("isPrimary"),
+            field_bool_opt(fields, "isPrimary"),
+            fields.contains_key("healthStatus"),
+            field_string_opt(fields, "healthStatus"),
+            fields.contains_key("summary"),
+            field_string_opt(fields, "summary"),
+            fields.contains_key("metadata"),
+            field_json_opt(fields, "metadata"),
+            fields.contains_key("createdByRunId"),
+            field_string_opt(fields, "createdByRunId"),
+        ],
     )
-    .bind(org)
-    .bind(id)
-    .bind(fields.contains_key("projectId"))
-    .bind(field_string_opt(fields, "projectId"))
-    .bind(fields.contains_key("executionWorkspaceId"))
-    .bind(field_string_opt(fields, "executionWorkspaceId"))
-    .bind(fields.contains_key("runtimeServiceId"))
-    .bind(field_string_opt(fields, "runtimeServiceId"))
-    .bind(fields.contains_key("type"))
-    .bind(field_string_opt(fields, "type"))
-    .bind(fields.contains_key("provider"))
-    .bind(field_string_opt(fields, "provider"))
-    .bind(fields.contains_key("externalId"))
-    .bind(field_string_opt(fields, "externalId"))
-    .bind(fields.contains_key("title"))
-    .bind(field_string_opt(fields, "title"))
-    .bind(fields.contains_key("url"))
-    .bind(field_string_opt(fields, "url"))
-    .bind(fields.contains_key("status"))
-    .bind(field_string_opt(fields, "status"))
-    .bind(fields.contains_key("reviewState"))
-    .bind(field_string_opt(fields, "reviewState"))
-    .bind(fields.contains_key("isPrimary"))
-    .bind(field_bool_opt(fields, "isPrimary"))
-    .bind(fields.contains_key("healthStatus"))
-    .bind(field_string_opt(fields, "healthStatus"))
-    .bind(fields.contains_key("summary"))
-    .bind(field_string_opt(fields, "summary"))
-    .bind(fields.contains_key("metadata"))
-    .bind(field_json_opt(fields, "metadata"))
-    .bind(fields.contains_key("createdByRunId"))
-    .bind(field_string_opt(fields, "createdByRunId"))
     .execute(&mut **tx)
     .await?;
     Ok(())

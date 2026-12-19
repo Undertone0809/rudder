@@ -54,7 +54,7 @@ pub(crate) async fn evaluate_cost_event(
     tx: &mut Transaction<'_, Postgres>,
     event: &GoalCostEventRef<'_>,
 ) -> Result<(), GoalBudgetError> {
-    let policies = sqlx::query(
+    let policies = pg_query!(
         "SELECT id::text AS id,scope_type,scope_id::text AS scope_id,metric,
                 window_kind,amount,warn_percent,hard_stop_enabled,notify_enabled
          FROM budget_policies
@@ -63,9 +63,8 @@ pub(crate) async fn evaluate_cost_event(
            AND ((scope_type='organization' AND scope_id=$1::uuid)
              OR (scope_type='agent' AND scope_id=$2::uuid))
          ORDER BY CASE scope_type WHEN 'organization' THEN 0 ELSE 1 END,id",
+        [event.org_id, event.agent_id],
     )
-    .bind(event.org_id)
-    .bind(event.agent_id)
     .fetch_all(&mut **tx)
     .await?
     .into_iter()
@@ -137,12 +136,11 @@ pub(crate) async fn evaluate_cost_event(
         }
     }
 
-    sqlx::query(
+    pg_query!(
         "UPDATE cost_events SET budget_evaluated_at=statement_timestamp()
          WHERE org_id=$1::uuid AND id=$2::uuid AND budget_evaluated_at IS NULL",
+        [event.org_id, event.id],
     )
-    .bind(event.org_id)
-    .bind(event.id)
     .execute(&mut **tx)
     .await?;
     Ok(())
@@ -188,15 +186,13 @@ async fn observed_amount(
             .await?
         }
         ("agent", _) => {
-            sqlx::query_scalar::<_, i32>(
+            pg_scalar!(
+                i32,
                 "SELECT COALESCE(sum(cost_cents),0)::int FROM cost_events
                  WHERE org_id=$1::uuid AND agent_id=$2::uuid
                    AND occurred_at >= $3::timestamptz AND occurred_at < $4::timestamptz",
+                [org_id, &policy.scope_id, window_start, window_end],
             )
-            .bind(org_id)
-            .bind(&policy.scope_id)
-            .bind(window_start)
-            .bind(window_end)
             .fetch_one(&mut **tx)
             .await?
         }
@@ -211,13 +207,12 @@ async fn observed_amount(
         _ => {
             // Node's resolveWindow treats every non-lifetime value as the
             // current UTC calendar month. Preserve that existing behavior.
-            sqlx::query_scalar::<_, i32>(
+            pg_scalar!(
+                i32,
                 "SELECT COALESCE(sum(cost_cents),0)::int FROM cost_events
                  WHERE org_id=$1::uuid AND occurred_at >= $2::timestamptz AND occurred_at < $3::timestamptz",
+                [org_id, window_start, window_end],
             )
-            .bind(org_id)
-            .bind(window_start)
-            .bind(window_end)
             .fetch_one(&mut **tx)
             .await?
         }
@@ -256,14 +251,12 @@ async fn create_incident_if_needed(
     window_start: &str,
     window_end: &str,
 ) -> Result<Incident, GoalBudgetError> {
-    if let Some(existing) = sqlx::query(
+    if let Some(existing) = pg_query!(
         "SELECT id::text AS id,approval_id::text AS approval_id FROM budget_incidents
          WHERE policy_id=$1::uuid AND window_start=$2::timestamptz
            AND threshold_type=$3 AND status <> 'dismissed' LIMIT 1",
+        [&policy.id, window_start, threshold_type],
     )
-    .bind(&policy.id)
-    .bind(window_start)
-    .bind(threshold_type)
     .fetch_optional(&mut **tx)
     .await?
     {
@@ -274,7 +267,7 @@ async fn create_incident_if_needed(
         });
     }
 
-    let inserted: Option<String> = sqlx::query_scalar(
+    let inserted: Option<String> = pg_scalar!(
         "INSERT INTO budget_incidents
            (org_id,policy_id,scope_type,scope_id,metric,window_kind,window_start,
             window_end,threshold_type,amount_limit,amount_observed,status)
@@ -282,29 +275,29 @@ async fn create_incident_if_needed(
             $9,$10,$11,'open')
          ON CONFLICT (policy_id,window_start,threshold_type) WHERE status <> 'dismissed'
          DO NOTHING RETURNING id::text",
+        [
+            org_id,
+            &policy.id,
+            &policy.scope_type,
+            &policy.scope_id,
+            &policy.metric,
+            &policy.window_kind,
+            window_start,
+            window_end,
+            threshold_type,
+            policy.amount,
+            observed,
+        ],
     )
-    .bind(org_id)
-    .bind(&policy.id)
-    .bind(&policy.scope_type)
-    .bind(&policy.scope_id)
-    .bind(&policy.metric)
-    .bind(&policy.window_kind)
-    .bind(window_start)
-    .bind(window_end)
-    .bind(threshold_type)
-    .bind(policy.amount)
-    .bind(observed)
     .fetch_optional(&mut **tx)
     .await?;
     let Some(incident_id) = inserted else {
-        let existing = sqlx::query(
+        let existing = pg_query!(
             "SELECT id::text AS id,approval_id::text AS approval_id FROM budget_incidents
              WHERE policy_id=$1::uuid AND window_start=$2::timestamptz
                AND threshold_type=$3 AND status <> 'dismissed' LIMIT 1",
+            [&policy.id, window_start, threshold_type],
         )
-        .bind(&policy.id)
-        .bind(window_start)
-        .bind(threshold_type)
         .fetch_one(&mut **tx)
         .await?;
         return Ok(Incident {
@@ -344,13 +337,12 @@ async fn create_incident_if_needed(
         "policyId": policy.id,
         "guidance": "Raise the budget and resume the scope, or keep the scope paused.",
     });
-    let approval_id: String = sqlx::query_scalar(
+    let approval_id: String = pg_scalar!(
         "INSERT INTO approvals(org_id,type,requested_by_user_id,requested_by_agent_id,status,payload)
          VALUES($1::uuid,'budget_override_required',NULL,NULL,'pending',$2::jsonb)
          RETURNING id::text",
+        [org_id, payload.to_string()],
     )
-    .bind(org_id)
-    .bind(payload.to_string())
     .fetch_one(&mut **tx)
     .await?;
     sqlx::query("UPDATE budget_incidents SET approval_id=$2::uuid WHERE id=$1::uuid")
@@ -372,14 +364,13 @@ async fn pause_scope(
 ) -> Result<(), GoalBudgetError> {
     match policy.scope_type.as_str() {
         "agent" => {
-            sqlx::query(
+            pg_query!(
                 "UPDATE agents SET status='paused',pause_reason='budget',
                    paused_at=statement_timestamp(),updated_at=statement_timestamp()
                  WHERE org_id=$1::uuid AND id=$2::uuid
                    AND status IN ('active','idle','running','error')",
+                [org_id, &policy.scope_id],
             )
-            .bind(org_id)
-            .bind(&policy.scope_id)
             .execute(&mut **tx)
             .await?;
         }
@@ -543,18 +534,18 @@ async fn log_budget_activity(
     } else {
         "budget.soft_threshold_crossed"
     };
-    sqlx::query(
+    pg_query!(
         "INSERT INTO activity_log
            (org_id,actor_type,actor_id,action,entity_type,entity_id,agent_id,run_id,details,idempotency_key)
          VALUES($1::uuid,'system','budget_service',$2,'budget_incident',$3,$4::uuid,NULL,$5::jsonb,$6)
          ON CONFLICT (org_id,idempotency_key) WHERE idempotency_key IS NOT NULL DO NOTHING",
+        [
+            event.org_id, action, &incident.id,
+            (policy.scope_type == "agent").then_some(policy.scope_id.as_str()),
+            details.to_string(),
+            format!("goal-budget:{}:{}:{}", event.id, policy.id, threshold_type),
+        ],
     )
-    .bind(event.org_id)
-    .bind(action)
-    .bind(&incident.id)
-    .bind((policy.scope_type == "agent").then_some(policy.scope_id.as_str()))
-    .bind(details.to_string())
-    .bind(format!("goal-budget:{}:{}:{}", event.id, policy.id, threshold_type))
     .execute(&mut **tx)
     .await?;
     Ok(())

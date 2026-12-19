@@ -75,21 +75,23 @@ pub(super) async fn close(
         return Err(http(409, "Run span is already closed with different state"));
     }
 
-    let updated = sqlx::query(
+    let updated = pg_query!(
         "UPDATE run_runtime_spans
          SET state=$7, completeness=$8, closed_at=clock_timestamp(), updated_at=clock_timestamp()
          WHERE org_id=$1::uuid AND id=$2::uuid AND run_id=$3::uuid
            AND attempt_id=$4::uuid AND attempt_epoch=$5 AND owner_token=$6
            AND state='open' AND closed_at IS NULL",
+        [
+            organization_id,
+            &span_id,
+            &run_id,
+            &attempt_id,
+            *attempt_epoch,
+            &owner_token,
+            desired_state,
+            completeness,
+        ],
     )
-    .bind(organization_id)
-    .bind(&span_id)
-    .bind(&run_id)
-    .bind(&attempt_id)
-    .bind(*attempt_epoch)
-    .bind(&owner_token)
-    .bind(desired_state)
-    .bind(completeness)
     .execute(&mut *tx)
     .await?;
     if updated.rows_affected() != 1 {
@@ -186,15 +188,13 @@ async fn segment_transition(
             "Run span must be closed before Segment reconciliation",
         ));
     }
-    let segment = sqlx::query(
+    let segment = pg_query!(
         "SELECT state, sealed_at::text AS sealed_at
          FROM native_segments
          WHERE org_id=$1::uuid AND binding_id=$2::uuid AND id=$3::uuid
          FOR UPDATE",
+        [organization_id, &context.binding_id, &context.segment_id],
     )
-    .bind(organization_id)
-    .bind(&context.binding_id)
-    .bind(&context.segment_id)
     .fetch_one(&mut *tx)
     .await?;
     let segment_state: String = segment.try_get("state")?;
@@ -216,15 +216,13 @@ async fn segment_transition(
         return Err(http(409, "Native Segment is not sealable"));
     }
 
-    let updated = sqlx::query(
+    let updated = pg_query!(
         "UPDATE native_segments
          SET state='sealed', sealed_at=clock_timestamp(), updated_at=clock_timestamp()
          WHERE org_id=$1::uuid AND binding_id=$2::uuid AND id=$3::uuid
            AND state IN ('pending','open') AND sealed_at IS NULL",
+        [organization_id, &context.binding_id, &context.segment_id],
     )
-    .bind(organization_id)
-    .bind(&context.binding_id)
-    .bind(&context.segment_id)
     .execute(&mut *tx)
     .await?;
     if updated.rows_affected() != 1 {
@@ -263,13 +261,12 @@ pub(super) async fn span_hint(
     organization_id: &str,
     span_id: &str,
 ) -> Result<PgRow> {
-    sqlx::query(
+    pg_query!(
         "SELECT run_id::text AS run_id, binding_id::text AS binding_id,
                 segment_id::text AS segment_id
          FROM run_runtime_spans WHERE org_id=$1::uuid AND id=$2::uuid",
+        [organization_id, span_id],
     )
-    .bind(organization_id)
-    .bind(span_id)
     .fetch_optional(&mut **tx)
     .await?
     .ok_or_else(|| http(404, "Run span not found"))
@@ -309,7 +306,7 @@ async fn lock_for_span(
         },
     )
     .await?;
-    let span = sqlx::query(
+    let span = pg_query!(
         "SELECT run_id::text AS run_id, binding_id::text AS binding_id,
                 segment_id::text AS segment_id, attempt_id::text AS attempt_id,
                 attempt_epoch, owner_token, ordinal, relation, state,
@@ -317,9 +314,8 @@ async fn lock_for_span(
          FROM run_runtime_spans
          WHERE org_id=$1::uuid AND id=$2::uuid
          FOR UPDATE",
+        [organization_id, span_id],
     )
-    .bind(organization_id)
-    .bind(span_id)
     .fetch_optional(&mut **tx)
     .await?
     .ok_or_else(|| http(404, "Run span not found"))?;

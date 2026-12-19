@@ -10,13 +10,12 @@ pub(super) async fn lock_primary_issue_path_before_conversation(
     organization_id: &str,
     conversation_id: &str,
 ) -> Result<Option<String>> {
-    let conversation = sqlx::query(
+    let conversation = pg_query!(
         "SELECT primary_issue_id::text AS primary_issue_id
          FROM chat_conversations
          WHERE org_id=$1::uuid AND id=$2::uuid",
+        [organization_id, conversation_id],
     )
-    .bind(organization_id)
-    .bind(conversation_id)
     .fetch_optional(&mut **tx)
     .await?
     .ok_or_else(|| http(404, "Chat conversation not found"))?;
@@ -25,14 +24,13 @@ pub(super) async fn lock_primary_issue_path_before_conversation(
         return Ok(None);
     };
 
-    let issue_hint = sqlx::query(
+    let issue_hint = pg_query!(
         "SELECT project_id::text AS project_id,
                 project_workspace_id::text AS project_workspace_id
          FROM issues
          WHERE org_id=$1::uuid AND id=$2::uuid",
+        [organization_id, &issue_id],
     )
-    .bind(organization_id)
-    .bind(&issue_id)
     .fetch_optional(&mut **tx)
     .await?
     .ok_or_else(|| http(409, "Chat primary Issue changed"))?;
@@ -40,13 +38,12 @@ pub(super) async fn lock_primary_issue_path_before_conversation(
     let issue_workspace_id: Option<String> = issue_hint.try_get("project_workspace_id")?;
 
     let workspace_project_id = if let Some(workspace_id) = issue_workspace_id.as_deref() {
-        let workspace = sqlx::query(
+        let workspace = pg_query!(
             "SELECT project_id::text AS project_id
              FROM project_workspaces
              WHERE org_id=$1::uuid AND id=$2::uuid",
+            [organization_id, workspace_id],
         )
-        .bind(organization_id)
-        .bind(workspace_id)
         .fetch_optional(&mut **tx)
         .await?
         .ok_or_else(|| http(409, "Chat primary Issue workspace changed"))?;
@@ -98,15 +95,14 @@ pub(super) async fn lock_primary_issue_path_before_conversation(
         }
     }
 
-    let locked_issue = sqlx::query(
+    let locked_issue = pg_query!(
         "/* native_chat_claim_issue_prelock */
          SELECT project_id::text AS project_id,
                 project_workspace_id::text AS project_workspace_id
          FROM issues
          WHERE org_id=$1::uuid AND id=$2::uuid FOR SHARE",
+        [organization_id, &issue_id],
     )
-    .bind(organization_id)
-    .bind(&issue_id)
     .fetch_optional(&mut **tx)
     .await?
     .ok_or_else(|| http(409, "Chat primary Issue changed"))?;
@@ -127,13 +123,12 @@ pub(super) async fn verify_selected_agent_hint(
     conversation_id: &str,
     expected_agent_id: &str,
 ) -> Result<()> {
-    let conversation = sqlx::query(
+    let conversation = pg_query!(
         "/* native_chat_claim_selected_agent_precheck */
          SELECT COALESCE(preferred_agent_id, routed_agent_id)::text AS selected_agent_id
          FROM chat_conversations WHERE org_id=$1::uuid AND id=$2::uuid",
+        [organization_id, conversation_id],
     )
-    .bind(organization_id)
-    .bind(conversation_id)
     .fetch_optional(&mut **tx)
     .await?
     .ok_or_else(|| http(404, "Chat conversation not found"))?;

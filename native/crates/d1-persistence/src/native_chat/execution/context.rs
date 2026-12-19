@@ -51,14 +51,13 @@ async fn lock_execution(
     }
     super::super::auth::preauthorize_execution_org(tx, actor, fence).await?;
 
-    let hint = sqlx::query(
+    let hint = pg_query!(
         "SELECT agent_id::text AS agent_id,
                 chat_conversation_id::text AS conversation_id,
                 chat_generation_id::text AS generation_id
          FROM heartbeat_runs WHERE org_id=$1::uuid AND id=$2::uuid",
+        [id.organization_id, id.run_id],
     )
-    .bind(id.organization_id)
-    .bind(id.run_id)
     .fetch_optional(&mut **tx)
     .await?
     .ok_or_else(|| http(404, "Run not found"))?;
@@ -97,14 +96,13 @@ async fn lock_execution(
     )
     .await?;
 
-    let conversation = sqlx::query(
+    let conversation = pg_query!(
         "SELECT conversation_kind, COALESCE(preferred_agent_id, routed_agent_id)::text
                     AS selected_agent_id
          FROM chat_conversations
          WHERE org_id=$1::uuid AND id=$2::uuid",
+        [id.organization_id, id.conversation_id],
     )
-    .bind(id.organization_id)
-    .bind(id.conversation_id)
     .fetch_optional(&mut **tx)
     .await?
     .ok_or_else(|| http(404, "Chat conversation not found"))?;
@@ -117,7 +115,7 @@ async fn lock_execution(
         return Err(http(409, "Run Agent is no longer selected for this Chat"));
     }
 
-    let generation = sqlx::query(
+    let generation = pg_query!(
         "SELECT conversation_id::text AS conversation_id, execution_authority,
                 native_admission_hold, status, attempt_epoch, control_state,
                 control_runtime_type, control_owner_token,
@@ -126,9 +124,8 @@ async fn lock_execution(
          FROM chat_generations
          WHERE org_id=$1::uuid AND id=$2::uuid
          FOR UPDATE",
+        [id.organization_id, id.generation_id],
     )
-    .bind(id.organization_id)
-    .bind(id.generation_id)
     .fetch_optional(&mut **tx)
     .await?
     .ok_or_else(|| http(404, "Native Chat generation not found"))?;
@@ -167,7 +164,7 @@ async fn lock_execution(
         return Err(http(409, "Native Chat generation owner or epoch is stale"));
     }
 
-    let run = sqlx::query(
+    let run = pg_query!(
         "SELECT agent_id::text AS agent_id,
                 chat_conversation_id::text AS conversation_id,
                 chat_generation_id::text AS generation_id,
@@ -178,9 +175,8 @@ async fn lock_execution(
          FROM heartbeat_runs
          WHERE org_id=$1::uuid AND id=$2::uuid
          FOR UPDATE",
+        [id.organization_id, id.run_id],
     )
-    .bind(id.organization_id)
-    .bind(id.run_id)
     .fetch_optional(&mut **tx)
     .await?
     .ok_or_else(|| http(404, "Run not found"))?;
@@ -230,7 +226,7 @@ async fn lock_execution(
     )
     .await?;
 
-    let attempt = sqlx::query(
+    let attempt = pg_query!(
         "SELECT agent_id::text AS agent_id, attempt_index, runtime_type, status,
                 owner_token, attempt_epoch, generation_attempt_epoch,
                 connection_epoch, protocol_phase, checkpoint_json,
@@ -238,10 +234,8 @@ async fn lock_execution(
          FROM heartbeat_run_attempts
          WHERE org_id=$1::uuid AND run_id=$2::uuid AND id=$3::uuid
          FOR UPDATE",
+        [id.organization_id, id.run_id, id.attempt_id],
     )
-    .bind(id.organization_id)
-    .bind(id.run_id)
-    .bind(id.attempt_id)
     .fetch_optional(&mut **tx)
     .await?
     .ok_or_else(|| http(404, "Run attempt not found"))?;
@@ -306,7 +300,7 @@ async fn lock_execution(
     if binding_id != fence.binding_id || segment_id != fence.segment_id {
         return Err(http(409, "Native Chat execution binding changed"));
     }
-    let binding = sqlx::query(
+    let binding = pg_query!(
         "SELECT b.agent_id::text AS agent_id,
                 b.conversation_id::text AS conversation_id,
                 b.target_type, b.target_id, b.runtime_type AS binding_runtime_type,
@@ -319,10 +313,8 @@ async fn lock_execution(
          JOIN native_segments s ON s.org_id=b.org_id AND s.binding_id=b.id
          WHERE b.org_id=$1::uuid AND b.id=$2::uuid AND s.id=$3::uuid
          FOR UPDATE OF b, s",
+        [id.organization_id, &binding_id, &segment_id],
     )
-    .bind(id.organization_id)
-    .bind(&binding_id)
-    .bind(&segment_id)
     .fetch_optional(&mut **tx)
     .await?
     .ok_or_else(|| http(409, "Native Chat binding or segment is unavailable"))?;
@@ -402,19 +394,21 @@ async fn lock_execution(
         ));
     }
 
-    let lease_live: bool = sqlx::query_scalar(
+    let lease_live: bool = pg_scalar!(
         "SELECT COALESCE(g.control_lease_expires_at > clock_timestamp(), false)
                 AND COALESCE(r.execution_lease_expires_at > clock_timestamp(), false)
          FROM chat_generations g
          JOIN heartbeat_runs r ON r.org_id=g.org_id AND r.chat_generation_id=g.id
          WHERE g.org_id=$1::uuid AND g.id=$2::uuid AND r.id=$3::uuid
            AND g.control_owner_token=$4 AND r.execution_owner_token=$5",
+        [
+            id.organization_id,
+            id.generation_id,
+            id.run_id,
+            &fence.generation_owner_token,
+            &fence.run_owner_token,
+        ],
     )
-    .bind(id.organization_id)
-    .bind(id.generation_id)
-    .bind(id.run_id)
-    .bind(&fence.generation_owner_token)
-    .bind(&fence.run_owner_token)
     .fetch_optional(&mut **tx)
     .await?
     .unwrap_or(false);
@@ -450,12 +444,11 @@ pub(super) async fn require_agent(
     agent_id: &str,
     runtime_type: &str,
 ) -> Result<()> {
-    let agent = sqlx::query(
+    let agent = pg_query!(
         "SELECT agent_runtime_type, status FROM agents
          WHERE org_id=$1::uuid AND id=$2::uuid",
+        [organization_id, agent_id],
     )
-    .bind(organization_id)
-    .bind(agent_id)
     .fetch_optional(&mut **tx)
     .await?
     .ok_or_else(|| http(404, "Agent not found"))?;
@@ -476,7 +469,7 @@ pub(super) async fn require_source_message(
     conversation_id: &str,
     run_id: &str,
 ) -> Result<()> {
-    let source_matches: bool = sqlx::query_scalar(
+    let source_matches: bool = pg_scalar!(
         "SELECT EXISTS(
            SELECT 1 FROM chat_generations g
            JOIN chat_messages m ON m.org_id=g.org_id AND m.id=g.source_message_id
@@ -485,11 +478,8 @@ pub(super) async fn require_source_message(
              AND m.run_id=$4::uuid AND m.role='user' AND m.kind='message'
              AND m.turn_variant=g.source_turn_variant
          )",
+        [organization_id, generation_id, conversation_id, run_id],
     )
-    .bind(organization_id)
-    .bind(generation_id)
-    .bind(conversation_id)
-    .bind(run_id)
     .fetch_one(&mut **tx)
     .await?;
     if !source_matches {

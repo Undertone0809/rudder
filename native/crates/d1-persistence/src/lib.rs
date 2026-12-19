@@ -6,6 +6,24 @@
 //! to the newly inserted Project under the shared organization mutex. Project
 //! reads are pure, organization-scoped projections independent of ownership.
 
+// Keep positional parameters beside the SQL. Each expression is bound once,
+// in order, with its own SQLx type. The caller selects the executor and keeps
+// control of fetching, locking and error handling.
+macro_rules! pg_query {
+    ($sql:expr, [$($arg:expr),+ $(,)?] $(,)?) => {
+        sqlx::query($sql)$(.bind($arg))+
+    };
+}
+
+macro_rules! pg_scalar {
+    ($out:ty, $sql:expr, [$($arg:expr),+ $(,)?] $(,)?) => {
+        sqlx::query_scalar::<_, $out>($sql)$(.bind($arg))+
+    };
+    ($sql:expr, [$($arg:expr),+ $(,)?] $(,)?) => {
+        sqlx::query_scalar($sql)$(.bind($arg))+
+    };
+}
+
 mod activity;
 pub mod activity_link_reads;
 pub mod activity_reads;

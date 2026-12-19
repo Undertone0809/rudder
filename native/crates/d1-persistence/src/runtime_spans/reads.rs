@@ -115,7 +115,7 @@ pub(super) async fn read(
 ) -> Result<Value> {
     let span_id = canonical_uuid(raw_span_id, "span id")?;
     let mut tx = pool.begin().await?;
-    let row = sqlx::query(
+    let row = pg_query!(
         "SELECT s.id::text AS span_id, s.binding_id::text AS binding_id,
                 s.segment_id::text AS segment_id, b.agent_id::text AS agent_id,
                 b.conversation_id::text AS conversation_id, b.target_type, b.target_id,
@@ -123,9 +123,8 @@ pub(super) async fn read(
          FROM run_runtime_spans s
          JOIN runtime_bindings b ON b.org_id=s.org_id AND b.id=s.binding_id
          WHERE s.org_id=$1::uuid AND s.id=$2::uuid",
+        [organization_id, &span_id],
     )
-    .bind(organization_id)
-    .bind(&span_id)
     .fetch_optional(&mut *tx)
     .await?
     .ok_or_else(|| http(404, "Run span not found"))?;
@@ -163,7 +162,7 @@ pub(super) async fn read_transcript(
     let limit = (*limit).clamp(1, MAX_TRANSCRIPT_LIMIT);
     let span_id = canonical_uuid(raw_span_id, "span id")?;
     let mut tx = pool.begin().await?;
-    let row = sqlx::query(
+    let row = pg_query!(
         "SELECT s.binding_id::text AS binding_id, s.segment_id::text AS segment_id,
                 s.state, s.completeness, s.source_revision,
                 r.chat_generation_id::text AS generation_id,
@@ -173,9 +172,8 @@ pub(super) async fn read_transcript(
          JOIN runtime_bindings b ON b.org_id=s.org_id AND b.id=s.binding_id
          JOIN heartbeat_runs r ON r.org_id=s.org_id AND r.id=s.run_id
          WHERE s.org_id=$1::uuid AND s.id=$2::uuid",
+        [organization_id, &span_id],
     )
-    .bind(organization_id)
-    .bind(&span_id)
     .fetch_optional(&mut *tx)
     .await?
     .ok_or_else(|| http(404, "Run span not found"))?;
@@ -191,7 +189,7 @@ pub(super) async fn read_transcript(
     )
     .await?;
     let generation_id = generation_id.expect("checked above");
-    let events = sqlx::query(
+    let events = pg_query!(
         "SELECT generation_seq, event_kind, payload, recorded_at::text AS recorded_at
          FROM chat_generation_events e
          JOIN chat_generations g ON g.org_id=e.org_id AND g.id=e.generation_id
@@ -199,11 +197,8 @@ pub(super) async fn read_transcript(
            AND e.generation_seq>$3 AND e.event_kind IN ('assistant_delta','runtime_output')
            AND (g.accepted_through_seq IS NULL OR e.generation_seq <= g.accepted_through_seq)
         ORDER BY e.generation_seq ASC LIMIT $4",
+        [organization_id, &generation_id, *after_seq, limit + 1],
     )
-    .bind(organization_id)
-    .bind(&generation_id)
-    .bind(*after_seq)
-    .bind(limit + 1)
     .fetch_all(&mut *tx)
     .await?;
     let has_more = events.len() > limit as usize;
@@ -329,7 +324,7 @@ pub(super) async fn read_message_transcript(
     let conversation_id = canonical_uuid(raw_conversation_id, "conversation id")?;
     let message_id = canonical_uuid(raw_message_id, "message id")?;
     let mut tx = pool.begin().await?;
-    let native_row = sqlx::query(
+    let native_row = pg_query!(
         "SELECT m.id::text AS message_id, m.conversation_id::text AS conversation_id,
                 m.run_id::text AS run_id,
                 r.chat_generation_id::text AS generation_id,
@@ -345,16 +340,14 @@ pub(super) async fn read_message_transcript(
          JOIN runtime_bindings b ON b.org_id=s.org_id AND b.id=s.binding_id
          WHERE m.org_id=$1::uuid AND m.conversation_id=$2::uuid
            AND m.id=$3::uuid AND m.role='assistant'",
+        [organization_id, &conversation_id, &message_id],
     )
-    .bind(organization_id)
-    .bind(&conversation_id)
-    .bind(&message_id)
     .fetch_optional(&mut *tx)
     .await?;
     let Some(row) = native_row else {
         // Detached transcripts belong to Side Chat or to an exact Automation
         // output message. Both must pass the conversation's read authorization.
-        let message = sqlx::query(
+        let message = pg_query!(
             "SELECT m.id::text AS message_id, m.structured_payload,
                     COALESCE(c.preferred_agent_id, c.routed_agent_id)::text AS agent_id,
                     c.conversation_kind
@@ -362,10 +355,8 @@ pub(super) async fn read_message_transcript(
              JOIN chat_conversations c ON c.org_id=m.org_id AND c.id=m.conversation_id
              WHERE m.org_id=$1::uuid AND m.conversation_id=$2::uuid
                AND m.id=$3::uuid AND m.role='assistant'",
+            [organization_id, &conversation_id, &message_id],
         )
-        .bind(organization_id)
-        .bind(&conversation_id)
-        .bind(&message_id)
         .fetch_optional(&mut *tx)
         .await?
         .ok_or_else(|| http(404, "Chat message not found"))?;
@@ -392,16 +383,13 @@ pub(super) async fn read_message_transcript(
             agent_id.as_deref(),
         )
         .await?;
-        let detached = sqlx::query(
+        let detached = pg_query!(
             "SELECT entry_seq + 1 AS entry_seq, payload
              FROM chat_message_transcript_entries
              WHERE org_id=$1::uuid AND message_id=$2::uuid AND entry_seq>=$3
              ORDER BY entry_seq ASC LIMIT $4",
+            [organization_id, &message_id, *after_seq, limit + 1],
         )
-        .bind(organization_id)
-        .bind(&message_id)
-        .bind(*after_seq)
-        .bind(limit + 1)
         .fetch_all(&mut *tx)
         .await?;
         let has_more = detached.len() > limit as usize;
@@ -447,7 +435,7 @@ pub(super) async fn read_message_transcript(
         SpanView::Message(&conversation_id),
     )
     .await?;
-    let events = sqlx::query(
+    let events = pg_query!(
         "SELECT e.generation_seq, e.attempt_epoch, e.event_kind, e.assistant_message_id::text,
                 e.run_id::text, e.payload, e.recorded_at::text AS recorded_at
          FROM chat_generation_events e
@@ -457,11 +445,8 @@ pub(super) async fn read_message_transcript(
            AND e.event_kind IN ('assistant_delta','runtime_output','transcript')
            AND (g.accepted_through_seq IS NULL OR e.generation_seq <= g.accepted_through_seq)
            ORDER BY e.generation_seq ASC LIMIT $4",
+        [organization_id, &generation_id, *after_seq, limit + 1],
     )
-    .bind(organization_id)
-    .bind(&generation_id)
-    .bind(*after_seq)
-    .bind(limit + 1)
     .fetch_all(&mut *tx)
     .await?;
     let has_more = events.len() > limit as usize;
@@ -526,7 +511,8 @@ async fn are_automation_outputs(
     if message_ids.is_empty() {
         return Ok(true);
     }
-    let count = sqlx::query_scalar::<_, i64>(
+    let count = pg_scalar!(
+        i64,
         "SELECT COUNT(DISTINCT output.id)
          FROM automation_runs run
          JOIN chat_messages output
@@ -549,10 +535,8 @@ async fn are_automation_outputs(
                     OR output.structured_payload->>'issueId'=run.linked_issue_id::text)
              )
            )",
+        [organization_id, conversation_id, message_ids],
     )
-    .bind(organization_id)
-    .bind(conversation_id)
-    .bind(message_ids)
     .fetch_one(&mut **tx)
     .await?;
     Ok(count == message_ids.len() as i64)
@@ -587,15 +571,14 @@ pub(super) async fn read_conversation_messages(
     let limit = (*limit).clamp(1, MAX_MESSAGE_LIMIT);
     let mut tx = crate::transaction::chat_read_snapshot(pool).await?;
 
-    let target = sqlx::query(
+    let target = pg_query!(
         "SELECT COALESCE(preferred_agent_id, routed_agent_id)::text AS agent_id,
                 conversation_kind
          FROM chat_conversations
          WHERE org_id=$1::uuid AND id=$2::uuid
            AND conversation_kind IN ('chat', 'side_chat')",
+        [organization_id, &conversation_id],
     )
-    .bind(organization_id)
-    .bind(&conversation_id)
     .fetch_optional(&mut *tx)
     .await?
     .ok_or_else(|| http(404, "Chat conversation not found"))?;
@@ -611,7 +594,7 @@ pub(super) async fn read_conversation_messages(
     )
     .await?;
 
-    let rows = sqlx::query(
+    let rows = pg_query!(
         "SELECT m.id::text AS id, m.org_id::text AS org_id,
                 m.conversation_id::text AS conversation_id, m.role, m.kind,
                 m.status, m.body, m.structured_payload,
@@ -632,11 +615,8 @@ pub(super) async fn read_conversation_messages(
            ))
          ORDER BY m.created_at ASC, m.id ASC
          LIMIT $4",
+        [organization_id, &conversation_id, cursor, limit + 1],
     )
-    .bind(organization_id)
-    .bind(&conversation_id)
-    .bind(cursor)
-    .bind(limit + 1)
     .fetch_all(&mut *tx)
     .await?;
     if conversation_kind == "chat" {
@@ -691,7 +671,7 @@ pub(super) async fn read_conversation_messages(
         .collect::<Vec<_>>();
     let mut approval_by_id: HashMap<String, Value> = HashMap::new();
     if !approval_ids.is_empty() {
-        let approval_rows = sqlx::query(
+        let approval_rows = pg_query!(
             "SELECT a.id::text AS id,
                     jsonb_build_object(
                       'id', a.id::text,
@@ -709,9 +689,8 @@ pub(super) async fn read_conversation_messages(
                     ) AS value
              FROM approvals a
              WHERE a.org_id=$1::uuid AND a.id=ANY($2::text[]::uuid[])",
+            [organization_id, &approval_ids],
         )
-        .bind(organization_id)
-        .bind(&approval_ids)
         .fetch_all(&mut *tx)
         .await?;
         for row in approval_rows {
@@ -720,7 +699,7 @@ pub(super) async fn read_conversation_messages(
     }
     let mut attachments_by_message_id: HashMap<String, Vec<Value>> = HashMap::new();
     if !message_ids.is_empty() {
-        let attachment_rows = sqlx::query(
+        let attachment_rows = pg_query!(
             "SELECT ca.message_id::text AS message_id,
                     CASE
                       WHEN a.content_type='text/html' AND a.created_by_agent_id IS NOT NULL THEN
@@ -765,9 +744,8 @@ pub(super) async fn read_conversation_messages(
                ON a.org_id=ca.org_id AND a.id=ca.asset_id
              WHERE ca.org_id=$1::uuid AND ca.message_id=ANY($2::text[]::uuid[])
              ORDER BY ca.created_at ASC, ca.id ASC",
+            [organization_id, &message_ids],
         )
-        .bind(organization_id)
-        .bind(&message_ids)
         .fetch_all(&mut *tx)
         .await?;
         for row in attachment_rows {
@@ -780,14 +758,13 @@ pub(super) async fn read_conversation_messages(
     let mut detached_by_message_id: HashMap<String, Vec<Value>> = HashMap::new();
     let mut detached_summary_by_message_id: HashMap<String, Value> = HashMap::new();
     if !message_ids.is_empty() && *include_transcript {
-        let detached_rows = sqlx::query(
+        let detached_rows = pg_query!(
             "SELECT message_id::text AS message_id, entry_seq, payload
              FROM chat_message_transcript_entries
              WHERE org_id=$1::uuid AND message_id=ANY($2::text[]::uuid[])
              ORDER BY message_id, entry_seq ASC",
+            [organization_id, &message_ids],
         )
-        .bind(organization_id)
-        .bind(&message_ids)
         .fetch_all(&mut *tx)
         .await?;
         for row in detached_rows {
@@ -797,7 +774,7 @@ pub(super) async fn read_conversation_messages(
                 .push(row.try_get("payload")?);
         }
     } else if !message_ids.is_empty() {
-        let summaries = sqlx::query(
+        let summaries = pg_query!(
             "SELECT message_id::text AS message_id, COUNT(*) AS entry_count,
                     MIN((payload->>'ts') COLLATE \"C\") FILTER (
                         WHERE jsonb_typeof(payload->'ts')='string'
@@ -808,9 +785,8 @@ pub(super) async fn read_conversation_messages(
              FROM chat_message_transcript_entries
              WHERE org_id=$1::uuid AND message_id=ANY($2::text[]::uuid[])
              GROUP BY message_id",
+            [organization_id, &message_ids],
         )
-        .bind(organization_id)
-        .bind(&message_ids)
         .fetch_all(&mut *tx)
         .await?;
         for row in summaries {
@@ -829,7 +805,7 @@ pub(super) async fn read_conversation_messages(
     let mut transcript_summary_by_generation: HashMap<String, Value> = HashMap::new();
     let mut codex_transcript_candidates = HashSet::new();
     if !generation_ids.is_empty() {
-        let summaries = sqlx::query(
+        let summaries = pg_query!(
             "SELECT g.id::text AS generation_id, count(e.generation_seq)::bigint AS entry_count,
                     min(e.recorded_at)::text AS started_at, max(e.recorded_at)::text AS ended_at,
                     EXISTS (
@@ -895,9 +871,8 @@ pub(super) async fn read_conversation_messages(
               AND (g.accepted_through_seq IS NULL OR e.generation_seq <= g.accepted_through_seq)
              WHERE g.org_id=$1::uuid AND g.id=ANY($2::text[]::uuid[])
              GROUP BY g.id",
+            [organization_id, &generation_ids],
         )
-        .bind(organization_id)
-        .bind(&generation_ids)
         .fetch_all(&mut *tx)
         .await?;
         for summary in summaries {
@@ -921,7 +896,7 @@ pub(super) async fn read_conversation_messages(
         }
     }
     if *include_transcript && !generation_ids.is_empty() {
-        let events = sqlx::query(
+        let events = pg_query!(
             "SELECT e.generation_id::text AS generation_id, e.generation_seq, e.attempt_epoch,
                     e.event_kind, e.assistant_message_id::text, e.run_id::text, e.payload,
                     e.recorded_at::text AS recorded_at
@@ -931,9 +906,8 @@ pub(super) async fn read_conversation_messages(
                AND (g.accepted_through_seq IS NULL OR e.generation_seq <= g.accepted_through_seq)
                AND e.event_kind IN ('assistant_delta','runtime_output','transcript')
              ORDER BY e.generation_id, e.generation_seq ASC",
+            [organization_id, &generation_ids],
         )
-        .bind(organization_id)
-        .bind(&generation_ids)
         .fetch_all(&mut *tx)
         .await?;
         for event in events {

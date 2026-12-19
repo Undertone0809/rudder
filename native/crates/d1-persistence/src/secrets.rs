@@ -408,7 +408,7 @@ async fn resolve_runtime_secret_reference(
         }
         _ => return Ok(None),
     };
-    let row = sqlx::query(
+    let row = pg_query!(
         "SELECT s.provider,s.purpose,v.material::text AS material,v.value_sha256,
                 v.revoked_at IS NOT NULL AS revoked
          FROM organization_secrets s
@@ -416,11 +416,8 @@ async fn resolve_runtime_secret_reference(
          WHERE s.org_id=$1::uuid AND s.id=$2::uuid
            AND v.version=CASE WHEN $3::boolean THEN s.latest_version ELSE $4::integer END
          FOR SHARE OF s,v",
+        [org_id, secret_id, latest, version],
     )
-    .bind(org_id)
-    .bind(secret_id)
-    .bind(latest)
-    .bind(version)
     .fetch_optional(&mut **tx)
     .await?;
     let Some(row) = row else {
@@ -507,15 +504,14 @@ async fn create_secret(
         ));
     }
     let (material, value_sha256) = encrypt_value(value)?;
-    let secret_id = match sqlx::query_scalar::<_, String>(
+    let secret_id = match pg_scalar!(
+        String,
         "INSERT INTO organization_secrets (org_id,name,provider,purpose,external_ref,latest_version,description,created_by_user_id) VALUES ($1::uuid,$2,$3,'user_managed',$4,1,$5,$6) RETURNING id::text",
+        [
+            org, name, provider, Option::<String>::None,
+            description.as_ref().and_then(Option::as_deref), actor_id,
+        ],
     )
-    .bind(org)
-    .bind(name)
-    .bind(provider)
-    .bind(Option::<String>::None)
-    .bind(description.as_ref().and_then(Option::as_deref))
-    .bind(actor_id)
     .fetch_one(&mut *tx)
     .await
     {
@@ -669,12 +665,11 @@ async fn update_secret(
     let current_name: String = row.try_get("name")?;
     let name = name.unwrap_or(&current_name);
     if name != current_name {
-        let duplicate = sqlx::query_scalar::<_, String>(
+        let duplicate = pg_scalar!(
+            String,
             "SELECT id::text FROM organization_secrets WHERE org_id=$1::uuid AND name=$2 AND id<>$3::uuid LIMIT 1",
+            [org, name, &secret_id],
         )
-        .bind(org)
-        .bind(name)
-        .bind(&secret_id)
         .fetch_optional(&mut *tx)
         .await?;
         if duplicate.is_some() {

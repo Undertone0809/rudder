@@ -396,15 +396,13 @@ pub(crate) async fn require_current_attempt(
     run_id: &str,
     attempt_index: i32,
 ) -> Result<()> {
-    let has_newer_attempt: bool = sqlx::query_scalar(
+    let has_newer_attempt: bool = pg_scalar!(
         "SELECT EXISTS(
            SELECT 1 FROM heartbeat_run_attempts
            WHERE org_id=$1::uuid AND run_id=$2::uuid AND attempt_index > $3
          )",
+        [organization_id, run_id, attempt_index],
     )
-    .bind(organization_id)
-    .bind(run_id)
-    .bind(attempt_index)
     .fetch_one(&mut **tx)
     .await?;
     if has_newer_attempt {
@@ -424,7 +422,8 @@ async fn ensure_run_mutable(
         && conversation.side_chat_state.as_deref() == Some("active")
         && conversation.side_chat_expired
     {
-        sqlx::query_scalar::<_, bool>(
+        pg_scalar!(
+            bool,
             "SELECT EXISTS(
                SELECT 1 FROM heartbeat_runs r
                JOIN chat_conversations c
@@ -433,10 +432,8 @@ async fn ensure_run_mutable(
                  AND r.started_at IS NOT NULL AND c.side_chat_expires_at IS NOT NULL
                  AND r.started_at <= c.side_chat_expires_at
              )",
+            [organization_id, run_id, conversation_id],
         )
-        .bind(organization_id)
-        .bind(run_id)
-        .bind(conversation_id)
         .fetch_one(&mut **tx)
         .await?
     } else {

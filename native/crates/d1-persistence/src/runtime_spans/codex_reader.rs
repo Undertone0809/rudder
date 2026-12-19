@@ -150,7 +150,7 @@ pub async fn prepare(
         .execute(&mut *tx)
         .await?;
 
-    let rows = sqlx::query(
+    let rows = pg_query!(
         "SELECT c.conversation_kind, c.preferred_agent_id::text AS preferred_agent_id,
                 c.routed_agent_id::text AS routed_agent_id,
                 m.created_at::text AS message_timestamp, m.run_id::text AS run_id,
@@ -188,10 +188,8 @@ pub async fn prepare(
          WHERE m.org_id=$1::uuid AND m.conversation_id=$2::uuid
            AND m.id=$3::uuid AND m.role='assistant'
          ORDER BY s.ordinal ASC",
+        [&organization_id, &conversation_id, &message_id],
     )
-    .bind(&organization_id)
-    .bind(&conversation_id)
-    .bind(&message_id)
     .fetch_all(&mut *tx)
     .await?;
     let Some(first) = rows.first() else {
@@ -232,17 +230,19 @@ pub async fn prepare(
         return Ok(CodexTranscriptReadPreflight::NotApplicable);
     }
 
-    let has_source: bool = sqlx::query_scalar(
+    let has_source: bool = pg_scalar!(
         "SELECT EXISTS(
            SELECT 1 FROM chat_generation_events e
            WHERE e.org_id=$1::uuid AND e.generation_id=$2::uuid
              AND e.event_kind IN ('assistant_delta','runtime_output','transcript')
              AND ($3::integer IS NULL OR e.generation_seq <= $3)
          )",
+        [
+            &organization_id,
+            &generation_id,
+            first.try_get::<Option<i32>, _>("accepted_through_seq")?,
+        ],
     )
-    .bind(&organization_id)
-    .bind(&generation_id)
-    .bind(first.try_get::<Option<i32>, _>("accepted_through_seq")?)
     .fetch_one(&mut *tx)
     .await?;
     if has_source {
@@ -437,7 +437,7 @@ pub async fn complete(
     sqlx::query("SET TRANSACTION READ ONLY")
         .execute(&mut *tx)
         .await?;
-    let rows = sqlx::query(
+    let rows = pg_query!(
         "SELECT c.conversation_kind, b.agent_id::text AS agent_id,
                 b.principal_scope_ref, b.profile_id, b.host_id,
                 b.runtime_type AS binding_runtime_type,
@@ -483,18 +483,12 @@ pub async fn complete(
            AND s.attempt_id=$7::uuid AND s.attempt_epoch=$8
            AND a.attempt_epoch=$9 AND g.attempt_epoch=$10 AND a.connection_epoch=$11
          LIMIT 2",
+        [
+            &organization_id, &plan.conversation_id, &plan.message_id, &plan.span_id,
+            &plan.binding_id, &plan.segment_id, &plan.attempt_id, plan.span_attempt_epoch,
+            plan.run_attempt_epoch, plan.generation_epoch, plan.connection_epoch,
+        ],
     )
-    .bind(&organization_id)
-    .bind(&plan.conversation_id)
-    .bind(&plan.message_id)
-    .bind(&plan.span_id)
-    .bind(&plan.binding_id)
-    .bind(&plan.segment_id)
-    .bind(&plan.attempt_id)
-    .bind(plan.span_attempt_epoch)
-    .bind(plan.run_attempt_epoch)
-    .bind(plan.generation_epoch)
-    .bind(plan.connection_epoch)
     .fetch_all(&mut *tx)
     .await?;
     if rows.len() != 1 {
