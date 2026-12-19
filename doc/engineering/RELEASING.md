@@ -273,7 +273,7 @@ npx @rudderhq/cli@canary onboard --data-dir "$(mktemp -d /tmp/rudder-canary.XXXX
 
 ### Stable
 
-Use [`.github/workflows/release.yml`](../.github/workflows/release.yml) from the Actions tab with the manual `workflow_dispatch` inputs.
+Use [`.github/workflows/release.yml`](../../.github/workflows/release.yml) from the Actions tab with the manual `workflow_dispatch` inputs.
 
 [Run the action here](https://github.com/Undertone0809/rudder/actions/workflows/release.yml)
 
@@ -379,8 +379,10 @@ Docs Release may run after stable publication while the optional mirror
 completes. The install lanes
 execute `npx ... start --no-open` on Linux, Windows, and macOS and download the
 real portable Desktop artifact, using isolated temporary HOME, npm cache, npm
-prefix, output, and Desktop install directories. Recovery reruns the original
-Release with `resume_missing: true`; there is no standalone install workflow.
+prefix, output, and Desktop install directories. For stable recovery, dispatch Release
+with the locked 40-character `source_ref`, `dry_run: false`, `resume_missing: true`
+and the original verified `candidate_run_id`. Reuse the frozen candidate.
+There is no standalone install workflow.
 
 The final next-release handoff is a convergence gate, not a timer: it waits for
 the completed GitHub Desktop assets, the direct checksum marker or the
@@ -666,10 +668,10 @@ Then fix forward with a new stable release.
 
 ## Related Files
 
-- [`scripts/release.sh`](../scripts/release.sh)
-- [`scripts/release-package-map.mjs`](../scripts/release-package-map.mjs)
-- [`scripts/create-github-release.sh`](../scripts/create-github-release.sh)
-- [`scripts/cleanup-obsolete-canaries.mjs`](../scripts/cleanup-obsolete-canaries.mjs)
-- [`scripts/rollback-latest.sh`](../scripts/rollback-latest.sh)
+- [`scripts/release.sh`](../../scripts/release.sh)
+- [`scripts/release-package-map.mjs`](../../scripts/release-package-map.mjs)
+- [`scripts/create-github-release.sh`](../../scripts/create-github-release.sh)
+- [`scripts/cleanup-obsolete-canaries.mjs`](../../scripts/cleanup-obsolete-canaries.mjs)
+- [`scripts/rollback-latest.sh`](../../scripts/rollback-latest.sh)
 - [`doc/engineering/PUBLISHING.md`](PUBLISHING.md)
 - [`doc/engineering/RELEASE-AUTOMATION-SETUP.md`](RELEASE-AUTOMATION-SETUP.md)

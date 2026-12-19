@@ -37,7 +37,8 @@ Rudder's Managed MCP settings.
 
 ## Install and set up
 
-1. Select **Hub** in the Primary Rail and open **Plugins**.
+1. Select **Hub** in the Primary Rail and open **Plugins**. If Hub is missing,
+   check **Enable Plugins** in the instance experimental settings with your operator.
 2. Open one curated Plugin, use **URL Import** with a public source such as
    `coreyhaines31/marketingskills`, or choose **Import** and then **Plugin
    folder** or **Plugin ZIP**. You can also add a **Local marketplace** or
@@ -52,7 +53,7 @@ Rudder's Managed MCP settings.
    them.
 6. For MCP definitions, choose **Set up**, then continue authentication,
    activation, and Agent access in Managed MCP settings.
-7. Open Local Apps directly from **Hub > Plugins**. Codex `.app.json` aliases
+7. Open Local Apps directly from **Hub > Apps**. Codex `.app.json` aliases
    are preserved but are not executable Rudder Local Apps.
 8. If an active Managed MCP connection exposes an HTML UI resource, open it
    from the MCP component. Rudder renders it in a network-disabled sandbox.
@@ -91,10 +92,6 @@ retried.
 
 After a successful update, choose **Roll back** to reactivate the retained
 previous immutable package. Rollback does not rewrite either package snapshot.
-
-When App Builder produces a new Local App revision, Hub shows **Update available**.
-The current revision stays active until you open the Plugin detail and choose
-**Apply update**.
 
 ## Disable or uninstall
 

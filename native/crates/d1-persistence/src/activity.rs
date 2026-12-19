@@ -222,18 +222,29 @@ fn replace_bounded(input: &str, needle: &str, replacement: &str) -> String {
 }
 
 pub(crate) fn redact_current_user_text(input: &str) -> String {
-    let mut names = ["USER", "LOGNAME", "USERNAME"]
-        .iter()
-        .filter_map(|key| env::var(key).ok())
+    redact_current_user_text_with(input, |key| env::var(key).ok())
+}
+
+fn redact_current_user_text_with(
+    input: &str,
+    mut lookup: impl FnMut(&str) -> Option<String>,
+) -> String {
+    let mut names = ["USER", "LOGNAME", "USERNAME", "RUDDER_NATIVE_HOST_USERNAME"]
+        .into_iter()
+        .filter_map(&mut lookup)
         .map(|name| name.trim().to_owned())
         .filter(|name| !name.is_empty())
         .collect::<Vec<_>>();
-    for key in ["HOME", "USERPROFILE"] {
-        if let Some(home) = env::var(key).ok().filter(|value| !value.trim().is_empty())
-            && let Some(name) = home
-                .rsplit(['/', '\\'])
-                .next()
-                .filter(|name| !name.is_empty())
+    let mut homes = ["HOME", "USERPROFILE", "RUDDER_NATIVE_HOST_HOME_DIRECTORY"]
+        .into_iter()
+        .filter_map(lookup)
+        .filter(|home| !home.trim().is_empty())
+        .collect::<Vec<_>>();
+    for home in &homes {
+        if let Some(name) = home
+            .rsplit(['/', '\\'])
+            .next()
+            .filter(|name| !name.is_empty())
         {
             names.push(name.to_owned());
         }
@@ -241,11 +252,6 @@ pub(crate) fn redact_current_user_text(input: &str) -> String {
     names.sort_by_key(|name| std::cmp::Reverse(name.len()));
     names.dedup();
 
-    let mut homes = ["HOME", "USERPROFILE"]
-        .iter()
-        .filter_map(|key| env::var(key).ok())
-        .filter(|home| !home.trim().is_empty())
-        .collect::<Vec<_>>();
     for name in &names {
         homes.extend([
             format!("/Users/{name}"),
@@ -303,7 +309,23 @@ pub(crate) fn sanitize_activity_value(value: &Value, censor_username: bool) -> V
 
 #[cfg(test)]
 mod tests {
-    use super::{is_jwt, normalize_run_id};
+    use super::{is_jwt, normalize_run_id, redact_current_user_text_with};
+
+    #[test]
+    fn audit_masks_launcher_host_facts_without_ambient_user_or_home() {
+        let output = redact_current_user_text_with(
+            "mira /home/mira/report /srv/profiles/henry/output mira-backup",
+            |key| match key {
+                "RUDDER_NATIVE_HOST_USERNAME" => Some("mira".to_owned()),
+                "RUDDER_NATIVE_HOST_HOME_DIRECTORY" => Some("/srv/profiles/henry".to_owned()),
+                _ => None,
+            },
+        );
+        assert_eq!(
+            output,
+            "m*** /home/m***/report /srv/profiles/h****/output mira-backup"
+        );
+    }
 
     #[test]
     fn jwt_redaction_accepts_any_nonempty_three_or_four_base64url_segments() {

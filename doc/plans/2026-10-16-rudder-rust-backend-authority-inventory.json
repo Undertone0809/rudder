@@ -46,7 +46,7 @@
         "server/src",
         "identity/src"
       ],
-      "source_files": 387,
+      "source_files": 388,
       "structural_surfaces": 88
     },
     {
@@ -57,7 +57,7 @@
         "packages/identity-db/src"
       ],
       "source_files": 283,
-      "structural_surfaces": 3536
+      "structural_surfaces": 3528
     },
     {
       "id": "schema_and_migration_apply",
@@ -4985,7 +4985,7 @@
     },
     {
       "path": "server/src/routes/issues.ts",
-      "sha256": "6e43df8f601b03f0c5d0193d8fce626854b763398a33879174ef684553f5cca3",
+      "sha256": "d5172cddc8b030e90f5be14f02f0f17f5616f99b7d5f9560e6e49977688f9c5f",
       "families": [
         "identity_and_sessions",
         "public_http_and_routes",
@@ -6106,7 +6106,7 @@
     },
     {
       "path": "server/src/services/issues.ts",
-      "sha256": "0ee8263415351c479e05c0bcd69ca0ae6b42ed0934e05558dd14ace56778f301",
+      "sha256": "bb9c2e076904f9231828e87612da1d628071c3ea56b6560ad88c68c22de12d2c",
       "families": [
         "database_queries_and_writers",
         "server_lifecycle_and_workers"
@@ -6194,6 +6194,13 @@
       "sha256": "4d7de58211e781ed2501e0a14845bb012e37ba8c45bca63da1122ecbff3452ae",
       "families": [
         "database_queries_and_writers",
+        "server_lifecycle_and_workers"
+      ]
+    },
+    {
+      "path": "server/src/services/label-write-bridge.ts",
+      "sha256": "cfdd9cbb905220c6c9691b268a6ca7ee1d6a1983d2cbd1f5bbe90c8a24daa1b1",
+      "families": [
         "server_lifecycle_and_workers"
       ]
     },
@@ -6926,7 +6933,7 @@
     },
     {
       "path": "server/src/services/rust-foundation-bridge.ts",
-      "sha256": "ce77be677a21be0d70ff5bdcafd487cb3dada74928c57e33ef968033fff308bf",
+      "sha256": "26ab449d7083b8e793b7bd54ce0970f9996e0991cc559c87dab947ef3df30064",
       "families": [
         "server_lifecycle_and_workers"
       ]
@@ -8878,8 +8885,8 @@
   },
   "structural_surface_counts": {
     "cli_command_candidate": 183,
-    "database_call_candidate": 2446,
-    "database_write_candidate": 1090,
+    "database_call_candidate": 2441,
+    "database_write_candidate": 1087,
     "http_route": 526,
     "http_server_construction": 6,
     "listener_start": 6,
@@ -19417,7 +19424,7 @@
       "type": "http_route",
       "family": "public_http_and_routes",
       "source": "server/src/routes/issues.ts",
-      "line": 1043,
+      "line": 985,
       "signature": "server/src/routes/issues.ts|http-route|router|DELETE|/issues/:id/approvals/:approvalId",
       "receiver": "router",
       "method": "DELETE",
@@ -19427,7 +19434,7 @@
       "type": "http_route",
       "family": "public_http_and_routes",
       "source": "server/src/routes/issues.ts",
-      "line": 833,
+      "line": 775,
       "signature": "server/src/routes/issues.ts|http-route|router|DELETE|/issues/:id/documents/:key",
       "receiver": "router",
       "method": "DELETE",
@@ -19437,7 +19444,7 @@
       "type": "http_route",
       "family": "public_http_and_routes",
       "source": "server/src/routes/issues.ts",
-      "line": 972,
+      "line": 914,
       "signature": "server/src/routes/issues.ts|http-route|router|DELETE|/issues/:id/follow",
       "receiver": "router",
       "method": "DELETE",
@@ -19447,7 +19454,7 @@
       "type": "http_route",
       "family": "public_http_and_routes",
       "source": "server/src/routes/issues.ts",
-      "line": 663,
+      "line": 627,
       "signature": "server/src/routes/issues.ts|http-route|router|DELETE|/labels/:labelId",
       "receiver": "router",
       "method": "DELETE",
@@ -19457,7 +19464,7 @@
       "type": "http_route",
       "family": "public_http_and_routes",
       "source": "server/src/routes/issues.ts",
-      "line": 898,
+      "line": 840,
       "signature": "server/src/routes/issues.ts|http-route|router|DELETE|/work-products/:id",
       "receiver": "router",
       "method": "DELETE",
@@ -19467,7 +19474,7 @@
       "type": "http_route",
       "family": "public_http_and_routes",
       "source": "server/src/routes/issues.ts",
-      "line": 453,
+      "line": 452,
       "signature": "server/src/routes/issues.ts|http-route|router|GET|/issues",
       "receiver": "router",
       "method": "GET",
@@ -19477,7 +19484,7 @@
       "type": "http_route",
       "family": "public_http_and_routes",
       "source": "server/src/routes/issues.ts",
-      "line": 691,
+      "line": 633,
       "signature": "server/src/routes/issues.ts|http-route|router|GET|/issues/:id",
       "receiver": "router",
       "method": "GET",
@@ -19487,7 +19494,7 @@
       "type": "http_route",
       "family": "public_http_and_routes",
       "source": "server/src/routes/issues.ts",
-      "line": 997,
+      "line": 939,
       "signature": "server/src/routes/issues.ts|http-route|router|GET|/issues/:id/approvals",
       "receiver": "router",
       "method": "GET",
@@ -19497,7 +19504,7 @@
       "type": "http_route",
       "family": "public_http_and_routes",
       "source": "server/src/routes/issues.ts",
-      "line": 817,
+      "line": 759,
       "signature": "server/src/routes/issues.ts|http-route|router|GET|/issues/:id/documents",
       "receiver": "router",
       "method": "GET",
@@ -19507,7 +19514,7 @@
       "type": "http_route",
       "family": "public_http_and_routes",
       "source": "server/src/routes/issues.ts",
-      "line": 821,
+      "line": 763,
       "signature": "server/src/routes/issues.ts|http-route|router|GET|/issues/:id/documents/:key",
       "receiver": "router",
       "method": "GET",
@@ -19517,7 +19524,7 @@
       "type": "http_route",
       "family": "public_http_and_routes",
       "source": "server/src/routes/issues.ts",
-      "line": 829,
+      "line": 771,
       "signature": "server/src/routes/issues.ts|http-route|router|GET|/issues/:id/documents/:key/revisions",
       "receiver": "router",
       "method": "GET",
@@ -19527,7 +19534,7 @@
       "type": "http_route",
       "family": "public_http_and_routes",
       "source": "server/src/routes/issues.ts",
-      "line": 725,
+      "line": 667,
       "signature": "server/src/routes/issues.ts|http-route|router|GET|/issues/:id/heartbeat-context",
       "receiver": "router",
       "method": "GET",
@@ -19537,7 +19544,7 @@
       "type": "http_route",
       "family": "public_http_and_routes",
       "source": "server/src/routes/issues.ts",
-      "line": 798,
+      "line": 740,
       "signature": "server/src/routes/issues.ts|http-route|router|GET|/issues/:id/work-products",
       "receiver": "router",
       "method": "GET",
@@ -19547,7 +19554,7 @@
       "type": "http_route",
       "family": "public_http_and_routes",
       "source": "server/src/routes/issues.ts",
-      "line": 459,
+      "line": 458,
       "signature": "server/src/routes/issues.ts|http-route|router|GET|/orgs/:orgId/issues",
       "receiver": "router",
       "method": "GET",
@@ -19557,7 +19564,7 @@
       "type": "http_route",
       "family": "public_http_and_routes",
       "source": "server/src/routes/issues.ts",
-      "line": 591,
+      "line": 590,
       "signature": "server/src/routes/issues.ts|http-route|router|GET|/orgs/:orgId/issues/follows",
       "receiver": "router",
       "method": "GET",
@@ -19567,7 +19574,7 @@
       "type": "http_route",
       "family": "public_http_and_routes",
       "source": "server/src/routes/issues.ts",
-      "line": 609,
+      "line": 608,
       "signature": "server/src/routes/issues.ts|http-route|router|GET|/orgs/:orgId/labels",
       "receiver": "router",
       "method": "GET",
@@ -19577,7 +19584,7 @@
       "type": "http_route",
       "family": "public_http_and_routes",
       "source": "server/src/routes/issues.ts",
-      "line": 635,
+      "line": 621,
       "signature": "server/src/routes/issues.ts|http-route|router|PATCH|/labels/:labelId",
       "receiver": "router",
       "method": "PATCH",
@@ -19587,7 +19594,7 @@
       "type": "http_route",
       "family": "public_http_and_routes",
       "source": "server/src/routes/issues.ts",
-      "line": 869,
+      "line": 811,
       "signature": "server/src/routes/issues.ts|http-route|router|PATCH|/work-products/:id",
       "receiver": "router",
       "method": "PATCH",
@@ -19597,7 +19604,7 @@
       "type": "http_route",
       "family": "public_http_and_routes",
       "source": "server/src/routes/issues.ts",
-      "line": 1009,
+      "line": 951,
       "signature": "server/src/routes/issues.ts|http-route|router|POST|/issues/:id/approvals",
       "receiver": "router",
       "method": "POST",
@@ -19607,7 +19614,7 @@
       "type": "http_route",
       "family": "public_http_and_routes",
       "source": "server/src/routes/issues.ts",
-      "line": 948,
+      "line": 890,
       "signature": "server/src/routes/issues.ts|http-route|router|POST|/issues/:id/follow",
       "receiver": "router",
       "method": "POST",
@@ -19617,7 +19624,7 @@
       "type": "http_route",
       "family": "public_http_and_routes",
       "source": "server/src/routes/issues.ts",
-      "line": 926,
+      "line": 868,
       "signature": "server/src/routes/issues.ts|http-route|router|POST|/issues/:id/read",
       "receiver": "router",
       "method": "POST",
@@ -19627,7 +19634,7 @@
       "type": "http_route",
       "family": "public_http_and_routes",
       "source": "server/src/routes/issues.ts",
-      "line": 837,
+      "line": 779,
       "signature": "server/src/routes/issues.ts|http-route|router|POST|/issues/:id/work-products",
       "receiver": "router",
       "method": "POST",
@@ -19637,7 +19644,7 @@
       "type": "http_route",
       "family": "public_http_and_routes",
       "source": "server/src/routes/issues.ts",
-      "line": 546,
+      "line": 545,
       "signature": "server/src/routes/issues.ts|http-route|router|POST|/orgs/:orgId/issues/reorder",
       "receiver": "router",
       "method": "POST",
@@ -19647,7 +19654,7 @@
       "type": "http_route",
       "family": "public_http_and_routes",
       "source": "server/src/routes/issues.ts",
-      "line": 616,
+      "line": 615,
       "signature": "server/src/routes/issues.ts|http-route|router|POST|/orgs/:orgId/labels",
       "receiver": "router",
       "method": "POST",
@@ -19657,7 +19664,7 @@
       "type": "http_route",
       "family": "public_http_and_routes",
       "source": "server/src/routes/issues.ts",
-      "line": 825,
+      "line": 767,
       "signature": "server/src/routes/issues.ts|http-route|router|PUT|/issues/:id/documents/:key",
       "receiver": "router",
       "method": "PUT",
@@ -37195,17 +37202,6 @@
       "type": "database_call_candidate",
       "family": "database_queries_and_writers",
       "source": "server/src/services/issues.ts",
-      "line": 2105,
-      "signature": "server/src/services/issues.ts|db-call|db|delete|labels",
-      "receiver": "db",
-      "method": "delete",
-      "target": "labels",
-      "certainty": "structural_candidate_requires_semantic_review"
-    },
-    {
-      "type": "database_call_candidate",
-      "family": "database_queries_and_writers",
-      "source": "server/src/services/issues.ts",
       "line": 687,
       "signature": "server/src/services/issues.ts|db-call|db|insert|issueFollows",
       "receiver": "db",
@@ -37222,17 +37218,6 @@
       "receiver": "db",
       "method": "insert",
       "target": "issueReadStates",
-      "certainty": "structural_candidate_requires_semantic_review"
-    },
-    {
-      "type": "database_call_candidate",
-      "family": "database_queries_and_writers",
-      "source": "server/src/services/issues.ts",
-      "line": 2056,
-      "signature": "server/src/services/issues.ts|db-call|db|insert|labels",
-      "receiver": "db",
-      "method": "insert",
-      "target": "labels",
       "certainty": "structural_candidate_requires_semantic_review"
     },
     {
@@ -37360,7 +37345,7 @@
       "type": "database_call_candidate",
       "family": "database_queries_and_writers",
       "source": "server/src/services/issues.ts",
-      "line": 2048,
+      "line": 2057,
       "signature": "server/src/services/issues.ts|db-call|db|select|",
       "receiver": "db",
       "method": "select",
@@ -37371,29 +37356,7 @@
       "type": "database_call_candidate",
       "family": "database_queries_and_writers",
       "source": "server/src/services/issues.ts",
-      "line": 2074,
-      "signature": "server/src/services/issues.ts|db-call|db|select|",
-      "receiver": "db",
-      "method": "select",
-      "target": "",
-      "certainty": "structural_candidate_requires_semantic_review"
-    },
-    {
-      "type": "database_call_candidate",
-      "family": "database_queries_and_writers",
-      "source": "server/src/services/issues.ts",
-      "line": 2121,
-      "signature": "server/src/services/issues.ts|db-call|db|select|",
-      "receiver": "db",
-      "method": "select",
-      "target": "",
-      "certainty": "structural_candidate_requires_semantic_review"
-    },
-    {
-      "type": "database_call_candidate",
-      "family": "database_queries_and_writers",
-      "source": "server/src/services/issues.ts",
-      "line": 2187,
+      "line": 2123,
       "signature": "server/src/services/issues.ts|db-call|db|select|",
       "receiver": "db",
       "method": "select",
@@ -37448,7 +37411,7 @@
       "type": "database_call_candidate",
       "family": "database_queries_and_writers",
       "source": "server/src/services/issues.ts",
-      "line": 2229,
+      "line": 2165,
       "signature": "server/src/services/issues.ts|db-call|db|select|{ id: goals.id, title: goals.title, description: goals.description, level: goals.level, status: goals.status, }",
       "receiver": "db",
       "method": "select",
@@ -37492,7 +37455,7 @@
       "type": "database_call_candidate",
       "family": "database_queries_and_writers",
       "source": "server/src/services/issues.ts",
-      "line": 2125,
+      "line": 2061,
       "signature": "server/src/services/issues.ts|db-call|db|select|{ id: issues.id, identifier: issues.identifier, title: issues.title, description: issues.description, status: is… [sha256:7849f66c244bcf51dc7239191abef99e04dd922904364966809413646c672aad]",
       "receiver": "db",
       "method": "select",
@@ -37547,7 +37510,7 @@
       "type": "database_call_candidate",
       "family": "database_queries_and_writers",
       "source": "server/src/services/issues.ts",
-      "line": 2198,
+      "line": 2134,
       "signature": "server/src/services/issues.ts|db-call|db|select|{ id: projects.id, name: projects.name, description: projects.description, status: projects.status, goalId: projects.goalId, }",
       "receiver": "db",
       "method": "select",
@@ -37728,17 +37691,6 @@
       "receiver": "db",
       "method": "update",
       "target": "issues",
-      "certainty": "structural_candidate_requires_semantic_review"
-    },
-    {
-      "type": "database_call_candidate",
-      "family": "database_queries_and_writers",
-      "source": "server/src/services/issues.ts",
-      "line": 2087,
-      "signature": "server/src/services/issues.ts|db-call|db|update|labels",
-      "receiver": "db",
-      "method": "update",
-      "target": "labels",
       "certainty": "structural_candidate_requires_semantic_review"
     },
     {
@@ -38119,17 +38071,6 @@
       "type": "database_write_candidate",
       "family": "database_queries_and_writers",
       "source": "server/src/services/issues.ts",
-      "line": 2105,
-      "signature": "server/src/services/issues.ts|db-write-candidate|db|delete|labels",
-      "receiver": "db",
-      "method": "delete",
-      "target": "labels",
-      "certainty": "structural_candidate_requires_semantic_review"
-    },
-    {
-      "type": "database_write_candidate",
-      "family": "database_queries_and_writers",
-      "source": "server/src/services/issues.ts",
       "line": 687,
       "signature": "server/src/services/issues.ts|db-write-candidate|db|insert|issueFollows",
       "receiver": "db",
@@ -38146,17 +38087,6 @@
       "receiver": "db",
       "method": "insert",
       "target": "issueReadStates",
-      "certainty": "structural_candidate_requires_semantic_review"
-    },
-    {
-      "type": "database_write_candidate",
-      "family": "database_queries_and_writers",
-      "source": "server/src/services/issues.ts",
-      "line": 2056,
-      "signature": "server/src/services/issues.ts|db-write-candidate|db|insert|labels",
-      "receiver": "db",
-      "method": "insert",
-      "target": "labels",
       "certainty": "structural_candidate_requires_semantic_review"
     },
     {
@@ -38190,17 +38120,6 @@
       "receiver": "db",
       "method": "update",
       "target": "issues",
-      "certainty": "structural_candidate_requires_semantic_review"
-    },
-    {
-      "type": "database_write_candidate",
-      "family": "database_queries_and_writers",
-      "source": "server/src/services/issues.ts",
-      "line": 2087,
-      "signature": "server/src/services/issues.ts|db-write-candidate|db|update|labels",
-      "receiver": "db",
-      "method": "update",
-      "target": "labels",
       "certainty": "structural_candidate_requires_semantic_review"
     },
     {
@@ -54942,7 +54861,7 @@
       "type": "worker_schedule_candidate",
       "family": "server_lifecycle_and_workers",
       "source": "server/src/services/rust-foundation-bridge.ts",
-      "line": 1222,
+      "line": 1229,
       "signature": "server/src/services/rust-foundation-bridge.ts|worker-schedule-candidate|setTimeout|() => headerDeadline.abort()",
       "receiver": null,
       "method": "setTimeout",
@@ -56844,7 +56763,7 @@
   "completion_gate": {
     "blocked": true,
     "blocking_unknown_count": 9,
-    "remaining_backend_node_source_files": 799,
+    "remaining_backend_node_source_files": 800,
     "excluded_retained_electron_shell_source_files": 116,
     "reason": "Unknown/unclassified Node surfaces or any remaining backend Node source block a full Rust-backend completion claim. Electron shell source is inventoried as an explicit retained exception. Structural inventory is not semantic acceptance."
   },
@@ -56859,8 +56778,8 @@
       "scope": "Pass the existing signed Rust transport into the existing Managed MCP route factory without changing its native runtime fence.",
       "compatibility_boundary": "Pass the existing signed Rust transport into the existing Managed MCP route factory without changing its native runtime fence.",
       "retirement_criterion": "Retire the relay when the public Managed MCP OAuth start and callback transactions are owned by Rust.",
-      "reviewer": "/root/desktop_ready_dec18",
-      "review_reference": "Independent MCP OAuth expiry review against c76c03f74ca421f462c541305ebe285831e06ab0, source diff 74512820620edb3ceb6fcd7bed49b0c983915f3f31cc51326dca37fecb9e5d83.",
+      "reviewer": "/root/oauth_review20",
+      "review_reference": "Independent MCP OAuth expiry stage review against 68e058cc3fafcab460c3382a1c623ecd90104c10, source diff 26cdc246c177ce77c779f6cdda5c731e68b2e13c45072064d24aad980fa9e496.",
       "review_status": "reviewed"
     },
     {
@@ -56941,8 +56860,8 @@
       "scope": "Use the native public identity selection for both WebSocket and organization outbox ownership.",
       "compatibility_boundary": "Ingress-off startup still uses the Node public WebSocket and its legacy organization outbox worker.",
       "retirement_criterion": "Remove the Node outbox and launcher wiring when every supported public startup uses the Rust WebSocket and outbox.",
-      "reviewer": "/root/reduce_stack_dec18",
-      "review_reference": "Independent organization outbox review against 7686c65fef90c809f54f7331e67be0776e17919d, source diff 67681701adb4ac7b45bda15d476aaaf80bb3614624e08df6430646728eb93515.",
+      "reviewer": "/root/out_review20",
+      "review_reference": "Independent organization mutation delivery stage review against f820077e2f75675b27c2f068b3057bb5421ac802, source diff f1a580ab593bab500e2cc019a3e90cf1b0101b9f59584fb27dfb7d468189685c.",
       "review_status": "reviewed"
     },
     {
@@ -57057,16 +56976,16 @@
     },
     {
       "path": "server/src/services/rust-foundation-bridge.ts",
-      "base_sha256": "2adae2113972fa8aea105d7a5d359736bca4174e8ba6f9f85dac127575a0b09f",
-      "head_sha256": "ce77be677a21be0d70ff5bdcafd487cb3dada74928c57e33ef968033fff308bf",
+      "base_sha256": "67fec24d9e211db88c7d42063c29bf0cd6b64ef56996c442059453d51eb461eb",
+      "head_sha256": "26ab449d7083b8e793b7bd54ce0970f9996e0991cc559c87dab947ef3df30064",
       "change_kind": "modified_node_compatibility",
       "node_role": "compatibility_adapter",
       "rust_authority": "native/crates/d1-persistence/src/mcp_oauth_expiry.rs and native/crates/server-foundation/src/mcp_oauth_expiry.rs",
       "scope": "Verify every receipt for Rust expiry authority, send a signed scoped request, and supervise the top-level Foundation child after a crash.",
       "compatibility_boundary": "Verify every receipt for Rust expiry authority, send a signed scoped request, and supervise the top-level Foundation child after a crash.",
       "retirement_criterion": "Retire the relay when the public Managed MCP OAuth start and callback transactions are owned by Rust.",
-      "reviewer": "/root/desktop_ready_dec18",
-      "review_reference": "Independent MCP OAuth expiry review against c76c03f74ca421f462c541305ebe285831e06ab0, source diff 74512820620edb3ceb6fcd7bed49b0c983915f3f31cc51326dca37fecb9e5d83.",
+      "reviewer": "/root/oauth_review20",
+      "review_reference": "Independent MCP OAuth expiry stage review against 68e058cc3fafcab460c3382a1c623ecd90104c10, source diff 26cdc246c177ce77c779f6cdda5c731e68b2e13c45072064d24aad980fa9e496.",
       "review_status": "reviewed"
     },
     {
@@ -57093,8 +57012,8 @@
       "scope": "Validate the public listener startup receipt and Rust ownership of the organization mutation outbox within the existing ingress configuration contract.",
       "compatibility_boundary": "Ingress-off startup still uses the Node public WebSocket and its legacy organization outbox worker.",
       "retirement_criterion": "Remove Node launcher compatibility when every supported public startup uses the Rust WebSocket and outbox.",
-      "reviewer": "/root/reduce_stack_dec18",
-      "review_reference": "Independent organization outbox review against 7686c65fef90c809f54f7331e67be0776e17919d, source diff 67681701adb4ac7b45bda15d476aaaf80bb3614624e08df6430646728eb93515.",
+      "reviewer": "/root/out_review20",
+      "review_reference": "Independent organization mutation delivery stage review against f820077e2f75675b27c2f068b3057bb5421ac802, source diff f1a580ab593bab500e2cc019a3e90cf1b0101b9f59584fb27dfb7d468189685c.",
       "review_status": "reviewed"
     },
     {
@@ -57376,6 +57295,48 @@
       "review_reference": "independent Automation definition creation stage review, ffe0a9f6d9fbf67168836c7b2dbc1325089a550c"
     },
     {
+      "path": "server/src/routes/issues.ts",
+      "change_kind": "modified_node_compatibility",
+      "node_role": "compatibility_adapter",
+      "rust_authority": "native/crates/d1-persistence/src/label_writes.rs",
+      "scope": "The existing three public routes relay the Label write to Rust when Actix public ingress is off.",
+      "compatibility_boundary": "The existing three public routes relay the Label write to Rust when Actix public ingress is off.",
+      "retirement_criterion": "Retire the compatibility routes when all supported entry points use the Rust public listener.",
+      "reviewer": "/root/desktop_ready_dec18",
+      "review_reference": "Independent Label write integration review against 03b96b16f929fc0a7596baa6262739edb32dd240, source diff 3c748557e0cef2b3895b1d089cf881c376c8b8a5fcc7e69e5352a814ac420a04.",
+      "review_status": "reviewed",
+      "base_sha256": "6e43df8f601b03f0c5d0193d8fce626854b763398a33879174ef684553f5cca3",
+      "head_sha256": "d5172cddc8b030e90f5be14f02f0f17f5616f99b7d5f9560e6e49977688f9c5f"
+    },
+    {
+      "path": "server/src/services/issues.ts",
+      "change_kind": "modified_node_compatibility",
+      "node_role": "compatibility_adapter",
+      "rust_authority": "native/crates/d1-persistence/src/label_writes.rs",
+      "scope": "Remove the Node Label lookup and all three direct Label mutations. Existing Issue operations keep their current owners.",
+      "compatibility_boundary": "Remove the Node Label lookup and all three direct Label mutations. Existing Issue operations keep their current owners.",
+      "retirement_criterion": "Retire the remaining Issue service as its unmigrated operations switch to Rust.",
+      "reviewer": "/root/desktop_ready_dec18",
+      "review_reference": "Independent Label write integration review against 03b96b16f929fc0a7596baa6262739edb32dd240, source diff 3c748557e0cef2b3895b1d089cf881c376c8b8a5fcc7e69e5352a814ac420a04.",
+      "review_status": "reviewed",
+      "base_sha256": "0ee8263415351c479e05c0bcd69ca0ae6b42ed0934e05558dd14ace56778f301",
+      "head_sha256": "bb9c2e076904f9231828e87612da1d628071c3ea56b6560ad88c68c22de12d2c"
+    },
+    {
+      "path": "server/src/services/label-write-bridge.ts",
+      "change_kind": "new_transport_adapter",
+      "node_role": "transport_adapter",
+      "rust_authority": "native/crates/d1-persistence/src/label_writes.rs",
+      "scope": "Serialize contract fields and sign the existing authenticated context for the native Label entry point. Relay the Rust response.",
+      "compatibility_boundary": "Serialize contract fields and sign the existing authenticated context for the native Label entry point. Relay the Rust response.",
+      "retirement_criterion": "Retire the signed compatibility adapter when all supported entry points use the Rust public listener.",
+      "reviewer": "/root/desktop_ready_dec18",
+      "review_reference": "Independent Label write integration review against 03b96b16f929fc0a7596baa6262739edb32dd240, source diff 3c748557e0cef2b3895b1d089cf881c376c8b8a5fcc7e69e5352a814ac420a04.",
+      "review_status": "reviewed",
+      "base_sha256": null,
+      "head_sha256": "cfdd9cbb905220c6c9691b268a6ca7ee1d6a1983d2cbd1f5bbe90c8a24daa1b1"
+    },
+    {
       "path": "server/src/routes/agents.management-routes.ts",
       "base_sha256": "3f3b6e1a6e2f862d13e54b4b9514465a8994a6dec21e3b009fe17bbe872c6df3",
       "head_sha256": "9ce7f6c7dd5a19e3ef13d7beed5d7d35d4ae8b0b66136279c40cded322b3cd37",
@@ -57413,8 +57374,8 @@
       "scope": "After the existing organization owner check, forward an org-scoped expiry request before each OAuth start.",
       "compatibility_boundary": "After the existing organization owner check, forward an org-scoped expiry request before each OAuth start.",
       "retirement_criterion": "Retire the relay when the public Managed MCP OAuth start and callback transactions are owned by Rust.",
-      "reviewer": "/root/desktop_ready_dec18",
-      "review_reference": "Independent MCP OAuth expiry review against c76c03f74ca421f462c541305ebe285831e06ab0, source diff 74512820620edb3ceb6fcd7bed49b0c983915f3f31cc51326dca37fecb9e5d83.",
+      "reviewer": "/root/oauth_review20",
+      "review_reference": "Independent MCP OAuth expiry stage review against 68e058cc3fafcab460c3382a1c623ecd90104c10, source diff 26cdc246c177ce77c779f6cdda5c731e68b2e13c45072064d24aad980fa9e496.",
       "review_status": "reviewed"
     },
     {
@@ -57497,8 +57458,8 @@
       "scope": "Forward the first server launch recovery option; the native identity mount and restricted email-auth fence are unchanged.",
       "compatibility_boundary": "Forward the first server launch recovery option; the native identity mount and restricted email-auth fence are unchanged.",
       "retirement_criterion": "Remove this launcher transport or remaining legacy lifecycle code when the relevant Node server entry and workspace runtime are retired.",
-      "reviewer": "/root/reduce_stack_dec18",
-      "review_reference": "Independent workspace recovery review against 8d581feec5a2208dd17e357899bfc9e2e3b063f6, source diff 85861626a5c539980a87ccf66035baa708d0515271d631935aa5d5d82b5f0d10.",
+      "reviewer": "/root/work_review20",
+      "review_reference": "Independent workspace recovery stage review against 132b4989ea7e5709492eefb0b63c6ef1d8aa265f, source diff 6c7a935ce91217e4281e975aa72603cfe38d1070ae33eb85128e3bcee08c9800.",
       "review_status": "reviewed"
     },
     {
@@ -57511,8 +57472,8 @@
       "scope": "Declare the existing launcher handoff option for recovery on full server startup.",
       "compatibility_boundary": "Declare the existing launcher handoff option for recovery on full server startup.",
       "retirement_criterion": "Remove this launcher transport or remaining legacy lifecycle code when the relevant Node server entry and workspace runtime are retired.",
-      "reviewer": "/root/reduce_stack_dec18",
-      "review_reference": "Independent workspace recovery review against 8d581feec5a2208dd17e357899bfc9e2e3b063f6, source diff 85861626a5c539980a87ccf66035baa708d0515271d631935aa5d5d82b5f0d10.",
+      "reviewer": "/root/work_review20",
+      "review_reference": "Independent workspace recovery stage review against 132b4989ea7e5709492eefb0b63c6ef1d8aa265f, source diff 6c7a935ce91217e4281e975aa72603cfe38d1070ae33eb85128e3bcee08c9800.",
       "review_status": "reviewed"
     },
     {
@@ -57525,8 +57486,8 @@
       "scope": "Remove the retired Node startup writer export.",
       "compatibility_boundary": "Remove the retired Node startup writer export.",
       "retirement_criterion": "Remove this launcher transport or remaining legacy lifecycle code when the relevant Node server entry and workspace runtime are retired.",
-      "reviewer": "/root/reduce_stack_dec18",
-      "review_reference": "Independent workspace recovery review against 8d581feec5a2208dd17e357899bfc9e2e3b063f6, source diff 85861626a5c539980a87ccf66035baa708d0515271d631935aa5d5d82b5f0d10.",
+      "reviewer": "/root/work_review20",
+      "review_reference": "Independent workspace recovery stage review against 132b4989ea7e5709492eefb0b63c6ef1d8aa265f, source diff 6c7a935ce91217e4281e975aa72603cfe38d1070ae33eb85128e3bcee08c9800.",
       "review_status": "reviewed"
     },
     {
@@ -57539,8 +57500,8 @@
       "scope": "Remove the previous Node reconciliation writes while retaining runtime service lifecycle compatibility.",
       "compatibility_boundary": "Remove the previous Node reconciliation writes while retaining runtime service lifecycle compatibility.",
       "retirement_criterion": "Remove this launcher transport or remaining legacy lifecycle code when the relevant Node server entry and workspace runtime are retired.",
-      "reviewer": "/root/reduce_stack_dec18",
-      "review_reference": "Independent workspace recovery review against 8d581feec5a2208dd17e357899bfc9e2e3b063f6, source diff 85861626a5c539980a87ccf66035baa708d0515271d631935aa5d5d82b5f0d10.",
+      "reviewer": "/root/work_review20",
+      "review_reference": "Independent workspace recovery stage review against 132b4989ea7e5709492eefb0b63c6ef1d8aa265f, source diff 6c7a935ce91217e4281e975aa72603cfe38d1070ae33eb85128e3bcee08c9800.",
       "review_status": "reviewed"
     },
     {
@@ -57553,8 +57514,8 @@
       "scope": "Send an actor-, organization-, path- and empty-body-bound request to the existing loopback Rust Foundation.",
       "compatibility_boundary": "Send an actor-, organization-, path- and empty-body-bound request to the existing loopback Rust Foundation.",
       "retirement_criterion": "Retire the relay when the public Managed MCP OAuth start and callback transactions are owned by Rust.",
-      "reviewer": "/root/desktop_ready_dec18",
-      "review_reference": "Independent MCP OAuth expiry review against c76c03f74ca421f462c541305ebe285831e06ab0, source diff 74512820620edb3ceb6fcd7bed49b0c983915f3f31cc51326dca37fecb9e5d83.",
+      "reviewer": "/root/oauth_review20",
+      "review_reference": "Independent MCP OAuth expiry stage review against 68e058cc3fafcab460c3382a1c623ecd90104c10, source diff 26cdc246c177ce77c779f6cdda5c731e68b2e13c45072064d24aad980fa9e496.",
       "review_status": "reviewed"
     },
     {
@@ -57567,8 +57528,8 @@
       "scope": "Retire Node batch cleanup queries while keeping the transaction-local callback flow.",
       "compatibility_boundary": "Retire Node batch cleanup queries while keeping the transaction-local callback flow.",
       "retirement_criterion": "Retire the relay when the public Managed MCP OAuth start and callback transactions are owned by Rust.",
-      "reviewer": "/root/desktop_ready_dec18",
-      "review_reference": "Independent MCP OAuth expiry review against c76c03f74ca421f462c541305ebe285831e06ab0, source diff 74512820620edb3ceb6fcd7bed49b0c983915f3f31cc51326dca37fecb9e5d83.",
+      "reviewer": "/root/oauth_review20",
+      "review_reference": "Independent MCP OAuth expiry stage review against 68e058cc3fafcab460c3382a1c623ecd90104c10, source diff 26cdc246c177ce77c779f6cdda5c731e68b2e13c45072064d24aad980fa9e496.",
       "review_status": "reviewed"
     },
     {
@@ -57581,8 +57542,8 @@
       "scope": "Manage the existing Foundation process shutdown/exit wait and redact its typed worker diagnostics for the Node launcher.",
       "compatibility_boundary": "Manage the existing Foundation process shutdown/exit wait and redact its typed worker diagnostics for the Node launcher.",
       "retirement_criterion": "Remove when the Node process launcher is retired.",
-      "reviewer": "/root/desktop_ready_dec18",
-      "review_reference": "Independent MCP OAuth expiry review against c76c03f74ca421f462c541305ebe285831e06ab0, source diff 74512820620edb3ceb6fcd7bed49b0c983915f3f31cc51326dca37fecb9e5d83.",
+      "reviewer": "/root/oauth_review20",
+      "review_reference": "Independent MCP OAuth expiry stage review against 68e058cc3fafcab460c3382a1c623ecd90104c10, source diff 26cdc246c177ce77c779f6cdda5c731e68b2e13c45072064d24aad980fa9e496.",
       "review_status": "reviewed"
     },
     {
@@ -57595,8 +57556,8 @@
       "scope": "Register the Node organization outbox lifecycle only when Node owns the public WebSocket.",
       "compatibility_boundary": "Ingress-off startup still uses the Node public WebSocket and its legacy organization outbox worker.",
       "retirement_criterion": "Remove the Node outbox and launcher wiring when every supported public startup uses the Rust WebSocket and outbox.",
-      "reviewer": "/root/reduce_stack_dec18",
-      "review_reference": "Independent organization outbox review against 7686c65fef90c809f54f7331e67be0776e17919d, source diff 67681701adb4ac7b45bda15d476aaaf80bb3614624e08df6430646728eb93515.",
+      "reviewer": "/root/out_review20",
+      "review_reference": "Independent organization mutation delivery stage review against f820077e2f75675b27c2f068b3057bb5421ac802, source diff f1a580ab593bab500e2cc019a3e90cf1b0101b9f59584fb27dfb7d468189685c.",
       "review_status": "reviewed"
     }
   ],

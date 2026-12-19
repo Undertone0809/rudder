@@ -269,8 +269,17 @@ test("Batch 2 procedures do not promise unsupported controls, statuses, or porta
 
   const createAgent = readNormalized("docs/how-to/create-agent.mdx");
   const createAgentZh = readNormalized("docs/zh/how-to/create-agent.mdx");
-  assert.match(createAgent, /\*\*New Agent\*\*.*\*\*Test runtime chain\*\*.*permissions.*monthly budget.*\*\*Create agent\*\*/u);
-  assert.match(createAgentZh, /\*\*新建智能体\*\*.*\*\*测试运行时链路\*\*.*权限.*月度预算.*\*\*创建智能体\*\*/u);
+  assert.match(createAgent, /Create new agent.*Test runtime chain.*Create agent.*Configuration.*Permissions.*monthly .*Budget/u);
+  assert.match(createAgentZh, /Create new agent.*测试运行时链路.*创建智能体.*配置.*权限.*月度预算/u);
+
+  for (const locale of ["", "zh/"]) {
+    const onboarding = readNormalized(`docs/${locale}get-started/first-organization.mdx`);
+    assert.match(onboarding, /More Agent Runtime Types.*Test now/u);
+    assert.doesNotMatch(onboarding, /webhook|local command|本地命令/iu);
+    const plugins = readNormalized(`docs/${locale}how-to/manage-plugins.mdx`);
+    assert.match(plugins, /Hub > Apps/u);
+    assert.doesNotMatch(plugins, /(?:Local Apps|本地应用)[^.。]*Hub > Plugins/u);
+  }
 
   const createAutomation = readNormalized("docs/how-to/create-automation.mdx");
   const createAutomationZh = readNormalized("docs/zh/how-to/create-automation.mdx");
@@ -291,6 +300,8 @@ test("Batch 2 procedures do not promise unsupported controls, statuses, or porta
   for (const term of ["organization", "Agents", "projects", "Issues", "Automations", "Skills"]) {
     assert.ok(portability.includes(term), `English portability guide must mention ${term}`);
   }
+  assert.match(portability, /Issue Key.*conflict policy.*Preview import.*Apply.*credentials/u);
+  assert.match(portabilityZh, /Issue Key.*冲突处理方式.*Preview import.*应用方案.*凭据/u);
   assert.match(portability, /Goals, Library files, organization resources, and stored secrets are not included/u);
   assert.match(portability, /Imported Issues do not keep their Goal links/u);
   assert.match(portability, /stored secrets are not included/u);
