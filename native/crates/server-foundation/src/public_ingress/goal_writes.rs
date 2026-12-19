@@ -135,14 +135,10 @@ async fn execute(
     if matches!(&endpoint, Endpoint::Start { .. }) && !native_goal_runtime_configured(&state) {
         return forward_legacy_body(state, proxy, request, body).await;
     }
-    let (access, permit) = try_response!(WriteActor::admitted(&state, &request).await);
+    let (access, permit) = try_response!(RequestActor::admitted(&state, &request).await);
     let authorizer = try_response!(access.authorizer(&state));
     let actor = &access.actor;
-    let DatabaseState::Configured(pool) = &state.foundation.database else {
-        return state
-            .foundation
-            .json_error(StatusCode::SERVICE_UNAVAILABLE, "database_disabled");
-    };
+    let pool = try_response!(state.foundation.database_pool());
 
     if let Endpoint::StartPreview { organization_id } = &endpoint {
         if actor.kind != "user" {
@@ -303,31 +299,20 @@ enum BodyNormalizationError {
     InvalidJson,
 }
 
+fn goal_body(request: &HttpRequest, body: &[u8]) -> Result<Value, BodyNormalizationError> {
+    if body.is_empty() || !has_json_content_type(request.headers()) {
+        return Ok(Value::Object(Map::new()));
+    }
+    serde_json::from_slice(body).map_err(|_| BodyNormalizationError::InvalidJson)
+}
+
 fn normalized_body(
     request: &HttpRequest,
     body: &[u8],
     operation: GoalWriteOperation,
 ) -> Result<Value, BodyNormalizationError> {
     let is_delete = operation == GoalWriteOperation::Delete;
-    let mut value = if body.is_empty() {
-        Value::Object(Map::new())
-    } else if request
-        .headers()
-        .get(header::CONTENT_TYPE)
-        .and_then(|value| value.to_str().ok())
-        .is_some_and(|value| {
-            value
-                .split(';')
-                .next()
-                .unwrap_or_default()
-                .trim()
-                .eq_ignore_ascii_case("application/json")
-        })
-    {
-        serde_json::from_slice::<Value>(body).map_err(|_| BodyNormalizationError::InvalidJson)?
-    } else {
-        Value::Object(Map::new())
-    };
+    let mut value = goal_body(request, body)?;
     if is_delete {
         return Ok(Value::Object(Map::new()));
     }
@@ -429,25 +414,7 @@ fn normalized_preview_body(
     request: &HttpRequest,
     body: &[u8],
 ) -> Result<GoalStartPreviewInput, BodyNormalizationError> {
-    let value = if body.is_empty() {
-        Value::Object(Map::new())
-    } else if request
-        .headers()
-        .get(header::CONTENT_TYPE)
-        .and_then(|value| value.to_str().ok())
-        .is_some_and(|value| {
-            value
-                .split(';')
-                .next()
-                .unwrap_or_default()
-                .trim()
-                .eq_ignore_ascii_case("application/json")
-        })
-    {
-        serde_json::from_slice::<Value>(body).map_err(|_| BodyNormalizationError::InvalidJson)?
-    } else {
-        Value::Object(Map::new())
-    };
+    let value = goal_body(request, body)?;
     let Some(object) = value.as_object() else {
         return Err(BodyNormalizationError::BadRequest);
     };
@@ -476,25 +443,7 @@ fn normalized_start_body(
     request: &HttpRequest,
     body: &[u8],
 ) -> Result<GoalStartInput, BodyNormalizationError> {
-    let value = if body.is_empty() {
-        Value::Object(Map::new())
-    } else if request
-        .headers()
-        .get(header::CONTENT_TYPE)
-        .and_then(|value| value.to_str().ok())
-        .is_some_and(|value| {
-            value
-                .split(';')
-                .next()
-                .unwrap_or_default()
-                .trim()
-                .eq_ignore_ascii_case("application/json")
-        })
-    {
-        serde_json::from_slice::<Value>(body).map_err(|_| BodyNormalizationError::InvalidJson)?
-    } else {
-        Value::Object(Map::new())
-    };
+    let value = goal_body(request, body)?;
     if !value.is_object() {
         return Err(BodyNormalizationError::BadRequest);
     }

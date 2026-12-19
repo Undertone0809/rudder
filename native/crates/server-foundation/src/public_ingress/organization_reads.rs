@@ -146,29 +146,13 @@ async fn execute(
             }
         }
         Endpoint::Detail(organization_id) => {
-            if matches!(&identity, NativeIngressIdentity::None) {
-                return json_response(
-                    &request,
-                    StatusCode::UNAUTHORIZED,
-                    json!({"error":"Unauthorized"}),
-                );
-            }
-            let Some((actor, session_id)) = agent_core::actor_and_session(&identity) else {
-                return json_response(
-                    &request,
-                    StatusCode::UNAUTHORIZED,
-                    json!({"error":"Unauthorized"}),
-                );
-            };
-            let Some(native_auth) =
-                agent_core::native_authorizer(&identity, &actor, &session_id, &state)
-            else {
-                return json_response(
-                    &request,
-                    StatusCode::UNAUTHORIZED,
-                    json!({"error":"Unauthorized"}),
-                );
-            };
+            let pair = identity.actor_and_session();
+            let (_, native_auth) = try_response!(organization_authorizer(
+                &state,
+                &request,
+                &identity,
+                pair.as_ref()
+            ));
             match native_auth.revalidate(&mut tx, &organization_id).await {
                 Ok(MemberDirectoryNativeAccess::Authorized) => {}
                 Ok(MemberDirectoryNativeAccess::Unauthorized) => {
@@ -208,6 +192,28 @@ async fn execute(
     response
 }
 
+// Use the organization response encoder, including its HEAD length, for
+// both a missing actor and a failed authorizer construction.
+#[allow(clippy::result_large_err)]
+pub(super) fn organization_authorizer<'a>(
+    state: &'a IngressState,
+    request: &HttpRequest,
+    identity: &'a NativeIngressIdentity,
+    pair: Option<&'a (ActorIdentity, String)>,
+) -> Result<(&'a ActorIdentity, MemberDirectoryNativeAuth<'a>), HttpResponse> {
+    let unauthorized = || {
+        json_response(
+            request,
+            StatusCode::UNAUTHORIZED,
+            json!({"error":"Unauthorized"}),
+        )
+    };
+    let (actor, session_id) = pair.ok_or_else(unauthorized)?;
+    let auth = agent_core::native_authorizer(identity, actor, session_id, state)
+        .ok_or_else(unauthorized)?;
+    Ok((actor, auth))
+}
+
 pub(super) async fn organization_list_scope(
     state: &IngressState,
     identity: &NativeIngressIdentity,
@@ -216,11 +222,7 @@ pub(super) async fn organization_list_scope(
     match identity {
         NativeIngressIdentity::LocalImplicit => Ok(None),
         NativeIngressIdentity::Session(session) => {
-            let kind = state
-                .config
-                .session_auth
-                .as_ref()
-                .map_or(NativeSessionAuthKind::BetterAuth, |config| config.kind);
+            let kind = state.session_kind();
             match crate::native_session_auth::organization_scope_in_snapshot(tx, session, kind)
                 .await
             {

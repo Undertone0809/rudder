@@ -146,7 +146,7 @@ async fn execute(
     if matches!(&identity, NativeIngressIdentity::None) {
         return json_error(StatusCode::UNAUTHORIZED, "Unauthorized");
     }
-    let Some((actor, session_id)) = agent_core::actor_and_session(&identity) else {
+    let Some((actor, session_id)) = identity.actor_and_session() else {
         return json_error(StatusCode::UNAUTHORIZED, "Unauthorized");
     };
     let Some(native_auth) = agent_core::native_authorizer(&identity, &actor, &session_id, &state)

@@ -2,13 +2,17 @@
 //! The private foundation router is deliberately not mounted on this socket.
 
 use super::*;
+use crate::goal_reads::NativeGoalReadTarget;
 use crate::llm_reflection::{LlmReflectionDocument, LlmReflectionSnapshot};
 use crate::native_session_auth::{
     NativeIngressIdentity, NativeSessionIdentity, NativeSessionResolution, issue_assertion,
 };
 use crate::native_session_revocation::SessionRevocationUpgradeError;
 use crate::private_host_gate::NativePrivateHostGate;
-use crate::public_ingress_config::{NativeSessionAuthKind, NativeWebSocketCookieFallback};
+use crate::public_ingress_config::{
+    NativeSessionAuthConfig, NativeSessionAuthKind, NativeWebSocketCookieFallback,
+};
+use crate::public_ingress_forwarding::ForwardingIdentity;
 use crate::public_ingress_proxy::{PRIVATE_LLM_REFLECTION_AUTH_ADAPTER_PATH, PublicIngressProxy};
 use crate::public_ingress_websocket::PublicIngressWebSocketProxy;
 use actix_web::guard;
@@ -68,14 +72,80 @@ impl<'a> ApiPath<'a> {
 }
 
 impl IngressState {
+    fn session_kind(&self) -> NativeSessionAuthKind {
+        self.config
+            .session_auth
+            .as_ref()
+            .map_or(NativeSessionAuthKind::BetterAuth, |config| config.kind)
+    }
+
     #[allow(clippy::result_large_err)]
-    fn check_forwarding(&self, request: &HttpRequest) -> Result<(), HttpResponse> {
-        if self.config.forwarding_policy.identity(request).is_err() {
-            return Err(self
-                .foundation
-                .json_error(StatusCode::BAD_REQUEST, "invalid_forwarding_identity"));
+    fn require_identity_auth(&self) -> Result<(), HttpResponse> {
+        if self.config.identity_auth.is_none() {
+            return Err(self.foundation.json_error(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "native_identity_unavailable",
+            ));
         }
         Ok(())
+    }
+
+    #[allow(clippy::result_large_err)]
+    fn check_forwarding(&self, request: &HttpRequest) -> Result<ForwardingIdentity, HttpResponse> {
+        self.config
+            .forwarding_policy
+            .identity(request)
+            .map_err(|_| {
+                self.foundation
+                    .json_error(StatusCode::BAD_REQUEST, "invalid_forwarding_identity")
+            })
+    }
+
+    async fn session_identity(
+        &self,
+        request: &HttpRequest,
+        config: &NativeSessionAuthConfig,
+    ) -> Result<Option<NativeSessionIdentity>, (StatusCode, &'static str)> {
+        match self
+            .foundation
+            .resolve_public_session(config, request.headers())
+            .await
+        {
+            NativeSessionResolution::Authenticated(identity) => Ok(Some(identity)),
+            NativeSessionResolution::Anonymous => Ok(None),
+            NativeSessionResolution::DatabaseDisabled => {
+                Err((StatusCode::SERVICE_UNAVAILABLE, "database_disabled"))
+            }
+            NativeSessionResolution::Unavailable => Err((
+                StatusCode::SERVICE_UNAVAILABLE,
+                "native_session_unavailable",
+            )),
+        }
+    }
+
+    async fn required_session(
+        &self,
+        request: &HttpRequest,
+        config: &NativeSessionAuthConfig,
+    ) -> Result<NativeSessionIdentity, (StatusCode, &'static str)> {
+        self.session_identity(request, config)
+            .await?
+            .ok_or((StatusCode::UNAUTHORIZED, "unauthorized"))
+    }
+
+    #[allow(clippy::result_large_err)]
+    fn assertion(
+        &self,
+        key: &str,
+        method: &Method,
+        target: &str,
+        identity: &NativeIngressIdentity,
+        failure: &'static str,
+    ) -> Result<String, HttpResponse> {
+        issue_assertion(key, method.as_str(), target, identity).map_err(|_| {
+            self.foundation
+                .json_error(StatusCode::SERVICE_UNAVAILABLE, failure)
+        })
     }
 
     #[allow(clippy::result_large_err)]
@@ -94,7 +164,7 @@ impl IngressState {
 }
 
 mod write_request;
-use write_request::{WriteActor, WriteScope};
+use write_request::{RequestActor, SignedCredential, WriteScope};
 fn request_idempotency_key(request: &HttpRequest) -> String {
     request
         .headers()
@@ -184,6 +254,22 @@ fn get_or_head() -> actix_web::Route {
     web::route().guard(guard::Any(guard::Get()).or(guard::Head()))
 }
 
+fn is_json_media_type(value: &str) -> bool {
+    value
+        .split(';')
+        .next()
+        .unwrap_or_default()
+        .trim()
+        .eq_ignore_ascii_case("application/json")
+}
+
+fn has_json_content_type(headers: &HeaderMap) -> bool {
+    headers
+        .get(header::CONTENT_TYPE)
+        .and_then(|value| value.to_str().ok())
+        .is_some_and(is_json_media_type)
+}
+
 fn api_error_response(status: u16, message: &str) -> HttpResponse {
     HttpResponse::build(StatusCode::from_u16(status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR))
         .json(serde_json::json!({"error":message}))
@@ -263,13 +349,7 @@ pub(crate) fn malformed_public_json_response(
     request: &HttpRequest,
     body: &[u8],
 ) -> Option<HttpResponse> {
-    let content_type = request
-        .headers()
-        .get(header::CONTENT_TYPE)
-        .and_then(|value| value.to_str().ok())
-        .unwrap_or_default();
-    let media_type = content_type.split(';').next().unwrap_or_default().trim();
-    if !media_type.eq_ignore_ascii_case("application/json") || body.is_empty() {
+    if !has_json_content_type(request.headers()) || body.is_empty() {
         return None;
     }
     match serde_json::from_slice::<serde_json::Value>(body) {
@@ -292,18 +372,7 @@ async fn enforce_private_host_gate(
     if !matches!(request.path(), "/healthz" | "/readyz")
         && let Some(rejection) = private_host_rejection(&state, request.request())
     {
-        let is_json = request
-            .headers()
-            .get(header::CONTENT_TYPE)
-            .and_then(|value| value.to_str().ok())
-            .is_some_and(|value| {
-                value
-                    .split(';')
-                    .next()
-                    .unwrap_or_default()
-                    .trim()
-                    .eq_ignore_ascii_case("application/json")
-            });
+        let is_json = has_json_content_type(request.headers());
         let response = if is_json {
             let supported_encoding = {
                 let mut values = request.headers().get_all(header::CONTENT_ENCODING);
@@ -820,15 +889,13 @@ async fn ingress_readiness(state: web::Data<IngressState>, request: HttpRequest)
         // private-hop proof guard as public requests, including identity-only
         // configurations without Cookie session authority.
         let anonymous = NativeIngressIdentity::None;
-        let proof = match issue_assertion(assertion_key, "GET", "/api/health", &anonymous) {
-            Ok(proof) => proof,
-            Err(_) => {
-                return state.foundation.json_error(
-                    StatusCode::SERVICE_UNAVAILABLE,
-                    "native_session_assertion_unavailable",
-                );
-            }
-        };
+        let proof = try_response!(state.assertion(
+            assertion_key,
+            &Method::GET,
+            "/api/health",
+            &anonymous,
+            "native_session_assertion_unavailable",
+        ));
         probe = probe.insert_header(("x-rudder-native-session-proof", proof));
     }
     match probe.send().await {
@@ -1088,12 +1155,8 @@ async fn proxy_request(
                         );
                     }
                 };
-                match state
-                    .foundation
-                    .resolve_public_session(session_auth, request.headers())
-                    .await
-                {
-                    NativeSessionResolution::Authenticated(identity) => {
+                match state.session_identity(&request, session_auth).await {
+                    Ok(Some(identity)) => {
                         let registration = match pending.bind(&identity.user_id) {
                             Ok(registration) => registration,
                             Err(SessionRevocationUpgradeError::RevokedDuringAuthorization) => {
@@ -1118,22 +1181,12 @@ async fn proxy_request(
                             .forward_with_session_revocation(request, payload, registration)
                             .await;
                     }
-                    NativeSessionResolution::Anonymous => {
+                    Ok(None) => {
                         // Keep Node's existing WebSocket authorizer decisive
                         // for invalid or expired cookies.
                         drop(pending);
                     }
-                    NativeSessionResolution::DatabaseDisabled => {
-                        return state
-                            .foundation
-                            .json_error(StatusCode::SERVICE_UNAVAILABLE, "database_disabled");
-                    }
-                    NativeSessionResolution::Unavailable => {
-                        return state.foundation.json_error(
-                            StatusCode::SERVICE_UNAVAILABLE,
-                            "native_session_unavailable",
-                        );
-                    }
+                    Err((status, code)) => return state.foundation.json_error(status, code),
                 }
             }
             return websocket_proxy.forward(request, payload).await;
@@ -1147,84 +1200,18 @@ async fn proxy_request(
     }
     if let Some(identity_auth) = state.config.identity_auth.as_ref() {
         let identity = try_response!(state.checked_identity(&request).await);
-        let Some(path_and_query) = request.uri().path_and_query() else {
-            return state
-                .foundation
-                .json_error(StatusCode::BAD_REQUEST, "invalid_request_target");
-        };
-        let proof = match issue_assertion(
+        return forward_asserted(
+            &state,
+            &proxy,
+            request,
+            payload,
             &identity_auth.assertion_key,
-            request.method().as_str(),
-            path_and_query.as_str(),
             &identity,
-        ) {
-            Ok(proof) => proof,
-            Err(_) => {
-                return state.foundation.json_error(
-                    StatusCode::SERVICE_UNAVAILABLE,
-                    "native_identity_assertion_unavailable",
-                );
-            }
-        };
-        return proxy
-            .forward_with_session_assertion(
-                request,
-                payload,
-                Some(&proof),
-                state.config.session_auth.as_ref(),
-            )
-            .await;
+            "native_identity_assertion_unavailable",
+        )
+        .await;
     }
-    let Some(session_auth) = state.config.session_auth.as_ref() else {
-        return proxy.forward(request, payload).await;
-    };
-    if has_bearer_header(&request) || is_node_owned_lifecycle_route(&request) {
-        return proxy.forward(request, payload).await;
-    }
-    let identity = match state
-        .foundation
-        .resolve_public_session(session_auth, request.headers())
-        .await
-    {
-        NativeSessionResolution::Authenticated(identity) => Some(identity),
-        NativeSessionResolution::Anonymous => None,
-        NativeSessionResolution::DatabaseDisabled => {
-            return state
-                .foundation
-                .json_error(StatusCode::SERVICE_UNAVAILABLE, "database_disabled");
-        }
-        NativeSessionResolution::Unavailable => {
-            return state.foundation.json_error(
-                StatusCode::SERVICE_UNAVAILABLE,
-                "native_session_unavailable",
-            );
-        }
-    };
-    let Some(path_and_query) = request.uri().path_and_query() else {
-        return state
-            .foundation
-            .json_error(StatusCode::BAD_REQUEST, "invalid_request_target");
-    };
-    let assertion_identity = identity
-        .map(NativeIngressIdentity::Session)
-        .unwrap_or(NativeIngressIdentity::None);
-    let proof = match issue_assertion(
-        &session_auth.assertion_key,
-        request.method().as_str(),
-        path_and_query.as_str(),
-        &assertion_identity,
-    ) {
-        Ok(proof) => proof,
-        Err(_) => {
-            return state.foundation.json_error(
-                StatusCode::SERVICE_UNAVAILABLE,
-                "native_session_assertion_unavailable",
-            );
-        }
-    };
-    proxy
-        .forward_with_session_assertion(request, payload, Some(&proof), Some(session_auth))
-        .await
+    forward_compatibility(state, proxy, request, payload).await
 }
 
 /// Forward a request through the authenticated compatibility path after a
@@ -1242,49 +1229,51 @@ pub(super) async fn forward_compatibility(
     if has_bearer_header(&request) || is_node_owned_lifecycle_route(&request) {
         return proxy.forward(request, payload).await;
     }
-    let identity = match state
-        .foundation
-        .resolve_public_session(session_auth, request.headers())
-        .await
-    {
-        NativeSessionResolution::Authenticated(identity) => Some(identity),
-        NativeSessionResolution::Anonymous => None,
-        NativeSessionResolution::DatabaseDisabled => {
-            return state
-                .foundation
-                .json_error(StatusCode::SERVICE_UNAVAILABLE, "database_disabled");
-        }
-        NativeSessionResolution::Unavailable => {
-            return state.foundation.json_error(
-                StatusCode::SERVICE_UNAVAILABLE,
-                "native_session_unavailable",
-            );
-        }
+    let identity = match state.session_identity(&request, session_auth).await {
+        Ok(Some(identity)) => NativeIngressIdentity::Session(identity),
+        Ok(None) => NativeIngressIdentity::None,
+        Err((status, code)) => return state.foundation.json_error(status, code),
     };
+    forward_asserted(
+        &state,
+        &proxy,
+        request,
+        payload,
+        &session_auth.assertion_key,
+        &identity,
+        "native_session_assertion_unavailable",
+    )
+    .await
+}
+
+async fn forward_asserted(
+    state: &IngressState,
+    proxy: &PublicIngressProxy,
+    request: HttpRequest,
+    payload: web::Payload,
+    key: &str,
+    identity: &NativeIngressIdentity,
+    failure: &'static str,
+) -> HttpResponse {
     let Some(path_and_query) = request.uri().path_and_query() else {
         return state
             .foundation
             .json_error(StatusCode::BAD_REQUEST, "invalid_request_target");
     };
-    let assertion_identity = identity
-        .map(NativeIngressIdentity::Session)
-        .unwrap_or(NativeIngressIdentity::None);
-    let proof = match issue_assertion(
-        &session_auth.assertion_key,
-        request.method().as_str(),
+    let proof = try_response!(state.assertion(
+        key,
+        request.method(),
         path_and_query.as_str(),
-        &assertion_identity,
-    ) {
-        Ok(proof) => proof,
-        Err(_) => {
-            return state.foundation.json_error(
-                StatusCode::SERVICE_UNAVAILABLE,
-                "native_session_assertion_unavailable",
-            );
-        }
-    };
+        identity,
+        failure,
+    ));
     proxy
-        .forward_with_session_assertion(request, payload, Some(&proof), Some(session_auth))
+        .forward_with_session_assertion(
+            request,
+            payload,
+            Some(&proof),
+            state.config.session_auth.as_ref(),
+        )
         .await
 }
 
@@ -1329,25 +1318,12 @@ pub(super) async fn resolve_public_http_identity(
         let Some(session_auth) = state.config.session_auth.as_ref() else {
             return Err((StatusCode::UNAUTHORIZED, "unauthorized"));
         };
-        return match state
-            .foundation
-            .resolve_public_session(session_auth, request.headers())
+        // A supplied but invalid, expired, duplicated or revoked session
+        // cookie is never reinterpreted as a local-trusted request.
+        return state
+            .required_session(request, session_auth)
             .await
-        {
-            NativeSessionResolution::Authenticated(identity) => {
-                Ok(NativeIngressIdentity::Session(identity))
-            }
-            // A supplied but invalid, expired, duplicated or revoked session
-            // cookie is never reinterpreted as a local-trusted request.
-            NativeSessionResolution::Anonymous => Err((StatusCode::UNAUTHORIZED, "unauthorized")),
-            NativeSessionResolution::DatabaseDisabled => {
-                Err((StatusCode::SERVICE_UNAVAILABLE, "database_disabled"))
-            }
-            NativeSessionResolution::Unavailable => Err((
-                StatusCode::SERVICE_UNAVAILABLE,
-                "native_session_unavailable",
-            )),
-        };
+            .map(NativeIngressIdentity::Session);
     }
 
     if identity_auth.local_implicit_enabled
@@ -1533,24 +1509,9 @@ async fn get_session(state: web::Data<IngressState>, request: HttpRequest) -> Ht
             .foundation
             .json_error(StatusCode::NOT_FOUND, "route_not_found");
     };
-    let mut response = match state
-        .foundation
-        .resolve_public_session(session_auth, request.headers())
-        .await
-    {
-        NativeSessionResolution::Authenticated(identity) => {
-            HttpResponse::Ok().json(native_get_session_body(&identity))
-        }
-        NativeSessionResolution::Anonymous => state
-            .foundation
-            .json_error(StatusCode::UNAUTHORIZED, "unauthorized"),
-        NativeSessionResolution::DatabaseDisabled => state
-            .foundation
-            .json_error(StatusCode::SERVICE_UNAVAILABLE, "database_disabled"),
-        NativeSessionResolution::Unavailable => state.foundation.json_error(
-            StatusCode::SERVICE_UNAVAILABLE,
-            "native_session_unavailable",
-        ),
+    let mut response = match state.required_session(&request, session_auth).await {
+        Ok(identity) => HttpResponse::Ok().json(native_get_session_body(&identity)),
+        Err((status, code)) => state.foundation.json_error(status, code),
     };
     response.headers_mut().insert(
         header::CACHE_CONTROL,
@@ -1559,19 +1520,17 @@ async fn get_session(state: web::Data<IngressState>, request: HttpRequest) -> Ht
     response
 }
 
+fn single_query_string(request: &HttpRequest, name: &str) -> Option<String> {
+    let mut values = url::form_urlencoded::parse(request.query_string().as_bytes())
+        .filter(|(key, _)| key == name);
+    let value = values.next()?.1.into_owned();
+    values.next().is_none().then_some(value)
+}
+
 fn goal_query_value(request: &HttpRequest, key: &str) -> Option<String> {
-    let mut values = request.uri().query().into_iter().flat_map(|query| {
-        url::form_urlencoded::parse(query.as_bytes())
-            .filter(|(candidate, _)| candidate == key)
-            .map(|(_, value)| value.into_owned())
-    });
-    let value = values.next()?;
-    // Express's `req.query` represents duplicate keys as arrays. The Node
-    // optionalQueryString helper rejects those by returning null; preserve
-    // that contract on the native public ingress instead of selecting a value.
-    if values.next().is_some() {
-        return None;
-    }
+    // Duplicate keys become arrays in Express. Its optionalQueryString helper
+    // rejects them as well as empty strings.
+    let value = single_query_string(request, key)?;
     let value = value.trim().to_owned();
     (!value.is_empty()).then_some(value)
 }
@@ -1682,7 +1641,13 @@ async fn goal_collection_read(
             facet: None,
         },
     };
-    dispatch_goal_collection_read(&state, &org_id, &input, identity).await
+    dispatch_goal_read(
+        &state,
+        NativeGoalReadTarget::Organization(&org_id),
+        &input,
+        &identity,
+    )
+    .await
 }
 
 fn public_goal_collection_route(request: &HttpRequest) -> Option<(String, GoalReadView)> {
@@ -1761,87 +1726,19 @@ fn identity_agent_id(identity: &NativeIngressIdentity) -> Option<&str> {
     }
 }
 
-async fn dispatch_goal_collection_read(
+async fn dispatch_goal_read(
     state: &IngressState,
-    org_id: &str,
+    target: NativeGoalReadTarget<'_>,
     input: &GoalReadRequest,
-    identity: NativeIngressIdentity,
+    identity: &NativeIngressIdentity,
 ) -> HttpResponse {
-    match identity {
-        NativeIngressIdentity::Session(identity) => {
-            state
-                .foundation
-                .goal_read_with_native_session(
-                    org_id,
-                    input,
-                    &identity,
-                    state
-                        .config
-                        .session_auth
-                        .as_ref()
-                        .map_or(NativeSessionAuthKind::BetterAuth, |config| config.kind),
-                )
-                .await
-        }
-        NativeIngressIdentity::BoardKey {
-            user_id,
-            key_id,
-            token_hash,
-        } => {
-            let Ok(actor) = ActorIdentity::new("user", &user_id) else {
-                return state
-                    .foundation
-                    .json_error(StatusCode::UNAUTHORIZED, "unauthorized");
-            };
-            state
-                .foundation
-                .goal_read_with_native_bearer(
-                    org_id,
-                    input,
-                    &actor,
-                    &format!("board-key:{key_id}"),
-                    &token_hash,
-                )
-                .await
-        }
-        NativeIngressIdentity::AgentKey {
-            agent_id,
-            key_id,
-            token_hash,
-            ..
-        } => {
-            let Ok(actor) = ActorIdentity::new("agent", &agent_id) else {
-                return state
-                    .foundation
-                    .json_error(StatusCode::UNAUTHORIZED, "unauthorized");
-            };
-            state
-                .foundation
-                .goal_read_with_native_bearer(
-                    org_id,
-                    input,
-                    &actor,
-                    &format!("agent-key:{key_id}"),
-                    &token_hash,
-                )
-                .await
-        }
-        NativeIngressIdentity::AgentJwt(identity) => {
-            state
-                .foundation
-                .goal_read_with_native_agent_jwt(org_id, input, &identity)
-                .await
-        }
-        NativeIngressIdentity::LocalImplicit => {
-            state
-                .foundation
-                .goal_read_with_native_implicit_board(org_id, input)
-                .await
-        }
-        NativeIngressIdentity::None => state
-            .foundation
-            .json_error(StatusCode::UNAUTHORIZED, "unauthorized"),
-    }
+    let key = identity.actor_and_session();
+    let auth = try_response!(agent_core::read_authorizer(identity, key.as_ref(), state));
+    let owner = try_response!(crate::run_reads::native_run_owner(identity));
+    state
+        .foundation
+        .goal_read_with_native_auth(target, input, auth, owner)
+        .await
 }
 
 fn native_get_session_body(identity: &NativeSessionIdentity) -> serde_json::Value {
@@ -1866,51 +1763,12 @@ async fn member_directory(
             .foundation
             .json_error(StatusCode::BAD_REQUEST, "member_directory_body_not_allowed");
     }
-    let identity = match state.config.forwarding_policy.identity(&request) {
-        Ok(identity) => identity,
-        Err(_) => {
-            return state
-                .foundation
-                .json_error(StatusCode::BAD_REQUEST, "invalid_forwarding_identity");
-        }
-    };
+    let forwarding = try_response!(state.check_forwarding(&request));
     let _permit = try_response!(state.foundation.admit().await);
     if state.config.identity_auth.is_some() {
         let identity = try_response!(state.checked_identity(&request).await);
-        let key;
-        let auth = match &identity {
-            NativeIngressIdentity::Session(identity) => MemberDirectoryNativeAuth::Session {
-                identity,
-                kind: state
-                    .config
-                    .session_auth
-                    .as_ref()
-                    .map_or(NativeSessionAuthKind::BetterAuth, |config| config.kind),
-            },
-            NativeIngressIdentity::BoardKey { token_hash, .. }
-            | NativeIngressIdentity::AgentKey { token_hash, .. } => {
-                let Some(pair) = agent_core::actor_and_session(&identity) else {
-                    return state
-                        .foundation
-                        .json_error(StatusCode::UNAUTHORIZED, "unauthorized");
-                };
-                key = pair;
-                MemberDirectoryNativeAuth::Bearer {
-                    actor: &key.0,
-                    session_id: &key.1,
-                    token_hash,
-                }
-            }
-            NativeIngressIdentity::AgentJwt(identity) => {
-                MemberDirectoryNativeAuth::AgentJwt { identity }
-            }
-            NativeIngressIdentity::LocalImplicit => MemberDirectoryNativeAuth::LocalImplicit,
-            NativeIngressIdentity::None => {
-                return state
-                    .foundation
-                    .json_error(StatusCode::UNAUTHORIZED, "unauthorized");
-            }
-        };
+        let key = identity.actor_and_session();
+        let auth = try_response!(agent_core::read_authorizer(&identity, key.as_ref(), &state));
         return state
             .foundation
             .member_directory_response(&org_id, query.into_inner(), Some(auth))
@@ -1967,28 +1825,9 @@ async fn member_directory(
     if !has_bearer_header(&request)
         && let Some(session_auth) = state.config.session_auth.as_ref()
     {
-        let identity = match state
-            .foundation
-            .resolve_public_session(session_auth, request.headers())
-            .await
-        {
-            NativeSessionResolution::Authenticated(identity) => identity,
-            NativeSessionResolution::Anonymous => {
-                return state
-                    .foundation
-                    .json_error(StatusCode::UNAUTHORIZED, "unauthorized");
-            }
-            NativeSessionResolution::DatabaseDisabled => {
-                return state
-                    .foundation
-                    .json_error(StatusCode::SERVICE_UNAVAILABLE, "database_disabled");
-            }
-            NativeSessionResolution::Unavailable => {
-                return state.foundation.json_error(
-                    StatusCode::SERVICE_UNAVAILABLE,
-                    "native_session_unavailable",
-                );
-            }
+        let identity = match state.required_session(&request, session_auth).await {
+            Ok(identity) => identity,
+            Err((status, code)) => return state.foundation.json_error(status, code),
         };
         return state
             .foundation
@@ -2002,115 +1841,16 @@ async fn member_directory(
             )
             .await;
     }
-    let request_id = Uuid::new_v4().to_string();
-    let nonce = Uuid::new_v4().to_string();
-    let public_path = request.uri().to_string();
-    let client = awc::Client::builder()
-        .disable_redirects()
-        .timeout(Duration::from_secs(3))
-        .finish();
-    let mut auth = client
-        .get(format!("{}{}", state.config.node_upstream, AUTH_PATH))
-        .insert_header((
-            "x-rudder-ingress-auth",
-            state.config.authorization_key.as_str(),
-        ));
-    // Keep the public read method: POST would activate write-only CLI agent
-    // fences in Node auth and reject credentials accepted by the original GET.
-    // The bounded JSON body is a private fixed-loopback transport contract.
-    // Signed run context validation and organization scope still apply.
-    // Never forward a client signed envelope, forwarding assertion or key.
-    for name in [
-        "host",
-        "origin",
-        "cookie",
-        "authorization",
-        "x-rudder-agent-id",
-        "x-rudder-run-id",
-    ] {
-        if let Some(value) = request.headers().get(name) {
-            auth = auth.insert_header((name, value.clone()));
-        }
-    }
-    auth = auth
-        .insert_header(("x-forwarded-for", identity.client_ip.as_str()))
-        .insert_header(("x-real-ip", identity.client_ip.as_str()))
-        .insert_header(("x-forwarded-proto", identity.scheme));
-    let mut response = match auth
-        .send_json(&serde_json::json!({
-            "organizationId": org_id.as_str(), "publicPath": public_path,
-            "requestId": request_id, "nonce": nonce,
-        }))
-        .await
-    {
-        Ok(response) => response,
-        Err(_) => {
-            return state.foundation.json_error(
-                StatusCode::SERVICE_UNAVAILABLE,
-                "ingress_authorization_unavailable",
-            );
-        }
-    };
-    if !response.status().is_success() {
-        let status = match response.status().as_u16() {
-            401 => StatusCode::UNAUTHORIZED,
-            403 => StatusCode::FORBIDDEN,
-            _ => StatusCode::SERVICE_UNAVAILABLE,
-        };
-        return state
-            .foundation
-            .json_error(status, "ingress_authorization_rejected");
-    }
-    let signed: serde_json::Value =
-        match response.json::<serde_json::Value>().limit(32 * 1024).await {
-            Ok(signed) => signed,
-            Err(_) => {
-                return state.foundation.json_error(
-                    StatusCode::SERVICE_UNAVAILABLE,
-                    "ingress_authorization_invalid",
-                );
-            }
-        };
-    let envelope: ActorEnvelope = match serde_json::from_value(signed) {
-        Ok(envelope) => envelope,
-        Err(_) => {
-            return state.foundation.json_error(
-                StatusCode::SERVICE_UNAVAILABLE,
-                "ingress_authorization_invalid",
-            );
-        }
-    };
-    let key = state
-        .foundation
-        .config
-        .actor_envelope_key
-        .as_ref()
-        .expect("checked before bind");
-    if envelope.nonce != nonce {
-        return state.foundation.json_error(
-            StatusCode::SERVICE_UNAVAILABLE,
-            "ingress_authorization_invalid",
-        );
-    }
-    if state
-        .foundation
-        .verify_actor_envelope_parts(
-            key,
-            &envelope,
+    try_response!(
+        authorize_read(
+            &state,
             &request,
-            org_id.as_str(),
-            MEMBER_DIRECTORY_ACTION,
-            None,
-            b"",
-            &request_id,
+            forwarding,
+            ReadAdapter::Members(&org_id),
+            |envelope: &ActorEnvelope| envelope,
         )
-        .is_err()
-    {
-        return state.foundation.json_error(
-            StatusCode::SERVICE_UNAVAILABLE,
-            "ingress_authorization_invalid",
-        );
-    }
+        .await
+    );
     state
         .foundation
         .member_directory_response(&org_id, query.into_inner(), None)
@@ -2191,103 +1931,128 @@ async fn llm_reflection(
     if let Some(response) = private_host_rejection(&state, &request) {
         return response;
     }
-    let identity = match state.config.forwarding_policy.identity(&request) {
-        Ok(identity) => identity,
-        Err(_) => {
-            return state
-                .foundation
-                .json_error(StatusCode::BAD_REQUEST, "invalid_forwarding_identity");
-        }
-    };
+    let forwarding = try_response!(state.check_forwarding(&request));
     let _permit = try_response!(state.foundation.admit().await);
 
+    let authorization = try_response!(
+        authorize_read(
+            &state,
+            &request,
+            forwarding,
+            ReadAdapter::Reflection,
+            |grant: &LlmReflectionAuthorizationResponse| &grant.envelope,
+        )
+        .await
+    );
+    crate::llm_reflection::render(document, authorization.reflection)
+}
+
+enum ReadAdapter<'a> {
+    Members(&'a str),
+    Reflection,
+}
+
+#[expect(
+    clippy::result_large_err,
+    reason = "Forward the complete Actix rejection to the caller"
+)]
+async fn reflection_proof(
+    state: &IngressState,
+    request: &HttpRequest,
+) -> Result<Option<String>, HttpResponse> {
+    let (key, identity, failure) = if let Some(auth) = state.config.identity_auth.as_ref() {
+        (
+            &auth.assertion_key,
+            state.checked_identity(request).await?,
+            "native_identity_assertion_unavailable",
+        )
+    } else if !has_bearer_header(request)
+        && let Some(auth) = state.config.session_auth.as_ref()
+    {
+        let identity = if crate::native_session_auth::has_session_cookie(request.headers()) {
+            let session = state
+                .required_session(request, auth)
+                .await
+                .map_err(|(status, code)| state.foundation.json_error(status, code))?;
+            NativeIngressIdentity::Session(session)
+        } else {
+            NativeIngressIdentity::None
+        };
+        (
+            &auth.assertion_key,
+            identity,
+            "native_session_assertion_unavailable",
+        )
+    } else {
+        return Ok(None);
+    };
+    state
+        .assertion(
+            key,
+            &Method::GET,
+            LLM_REFLECTION_AUTH_PATH,
+            &identity,
+            failure,
+        )
+        .map(Some)
+}
+
+// Keep the private adapter on the fixed loopback GET path. A POST would
+// activate Node's write-only CLI agent fences for an otherwise valid read.
+#[expect(
+    clippy::result_large_err,
+    reason = "Forward the complete Actix rejection to the caller"
+)]
+async fn authorize_read<T: serde::de::DeserializeOwned>(
+    state: &IngressState,
+    request: &HttpRequest,
+    forwarding: ForwardingIdentity,
+    adapter: ReadAdapter<'_>,
+    envelope: impl FnOnce(&T) -> &ActorEnvelope,
+) -> Result<T, HttpResponse> {
     let request_id = Uuid::new_v4().to_string();
     let nonce = Uuid::new_v4().to_string();
     let public_path = request.uri().to_string();
-    let public_method = request.method().as_str();
-    let mut session_proof = None;
-    let mut strip_auth_cookies = None;
-    if let Some(identity_auth) = state.config.identity_auth.as_ref() {
-        let identity = try_response!(state.checked_identity(&request).await);
-        session_proof = match issue_assertion(
-            &identity_auth.assertion_key,
-            Method::GET.as_str(),
+    let (path, action, scope, limit, proof, body) = match adapter {
+        ReadAdapter::Members(org_id) => (
+            AUTH_PATH,
+            MEMBER_DIRECTORY_ACTION,
+            org_id,
+            32 * 1024,
+            None,
+            serde_json::json!({
+                "organizationId": org_id,
+                "publicPath": public_path,
+                "requestId": request_id,
+                "nonce": nonce,
+            }),
+        ),
+        ReadAdapter::Reflection => (
             LLM_REFLECTION_AUTH_PATH,
-            &identity,
-        ) {
-            Ok(proof) => Some(proof),
-            Err(_) => {
-                return state.foundation.json_error(
-                    StatusCode::SERVICE_UNAVAILABLE,
-                    "native_identity_assertion_unavailable",
-                );
-            }
-        };
-        strip_auth_cookies = state.config.session_auth.as_ref();
-    } else if !has_bearer_header(&request)
-        && let Some(session_auth) = state.config.session_auth.as_ref()
-    {
-        let identity = if crate::native_session_auth::has_session_cookie(request.headers()) {
-            match state
-                .foundation
-                .resolve_public_session(session_auth, request.headers())
-                .await
-            {
-                NativeSessionResolution::Authenticated(identity) => Some(identity),
-                NativeSessionResolution::Anonymous => {
-                    return state
-                        .foundation
-                        .json_error(StatusCode::UNAUTHORIZED, "unauthorized");
-                }
-                NativeSessionResolution::DatabaseDisabled => {
-                    return state
-                        .foundation
-                        .json_error(StatusCode::SERVICE_UNAVAILABLE, "database_disabled");
-                }
-                NativeSessionResolution::Unavailable => {
-                    return state.foundation.json_error(
-                        StatusCode::SERVICE_UNAVAILABLE,
-                        "native_session_unavailable",
-                    );
-                }
-            }
-        } else {
-            None
-        };
-        let assertion_identity = identity
-            .map(NativeIngressIdentity::Session)
-            .unwrap_or(NativeIngressIdentity::None);
-        session_proof = match issue_assertion(
-            &session_auth.assertion_key,
-            Method::GET.as_str(),
-            LLM_REFLECTION_AUTH_PATH,
-            &assertion_identity,
-        ) {
-            Ok(proof) => Some(proof),
-            Err(_) => {
-                return state.foundation.json_error(
-                    StatusCode::SERVICE_UNAVAILABLE,
-                    "native_session_assertion_unavailable",
-                );
-            }
-        };
-        strip_auth_cookies = Some(session_auth);
-    }
+            LLM_REFLECTION_ACTION,
+            LLM_REFLECTION_SCOPE,
+            128 * 1024,
+            reflection_proof(state, request).await?,
+            serde_json::json!({
+                "publicMethod": request.method().as_str(),
+                "publicPath": public_path,
+                "requestId": request_id,
+                "nonce": nonce,
+            }),
+        ),
+    };
     let client = awc::Client::builder()
         .disable_redirects()
         .timeout(Duration::from_secs(3))
         .finish();
     let mut auth = client
-        .get(format!(
-            "{}{}",
-            state.config.node_upstream, LLM_REFLECTION_AUTH_PATH
-        ))
+        .get(format!("{}{path}", state.config.node_upstream))
         .insert_header((
             "x-rudder-ingress-auth",
             state.config.authorization_key.as_str(),
         ));
-    // The private Node adapter owns actor and permission checks. Forward only
-    // credentials needed to reconstruct that actor, never client assertions.
+    // Never forward client assertions or keys. A signed native proof replaces
+    // raw credentials but preserves any unrelated cookies for the adapter.
     for name in [
         "host",
         "origin",
@@ -2296,19 +2061,16 @@ async fn llm_reflection(
         "x-rudder-agent-id",
         "x-rudder-run-id",
     ] {
-        if name == "authorization" && session_proof.is_some() {
-            continue;
-        }
-        if name == "cookie" && session_proof.is_some() {
+        if proof.is_some() && matches!(name, "authorization" | "cookie") {
             continue;
         }
         if let Some(value) = request.headers().get(name) {
             auth = auth.insert_header((name, value.clone()));
         }
     }
-    if let Some(proof) = session_proof.as_deref() {
+    if let Some(proof) = proof.as_deref() {
         auth = auth.insert_header(("x-rudder-native-session-proof", proof));
-        if let Some(config) = strip_auth_cookies
+        if let Some(config) = state.config.session_auth.as_ref()
             && let Some(cookie) = crate::public_ingress_proxy::filtered_session_cookie_header(
                 request.headers(),
                 config,
@@ -2317,86 +2079,64 @@ async fn llm_reflection(
             auth = auth.insert_header((header::COOKIE, cookie));
         }
     }
-    auth = auth
-        .insert_header(("x-forwarded-for", identity.client_ip.as_str()))
-        .insert_header(("x-real-ip", identity.client_ip.as_str()))
-        .insert_header(("x-forwarded-proto", identity.scheme));
-    let mut response = match auth
-        .send_json(&serde_json::json!({
-            "publicMethod": public_method,
-            "publicPath": public_path,
-            "requestId": request_id,
-            "nonce": nonce,
-        }))
-        .await
-    {
-        Ok(response) => response,
-        Err(_) => {
-            return state.foundation.json_error(
-                StatusCode::SERVICE_UNAVAILABLE,
-                "ingress_authorization_unavailable",
-            );
-        }
+    let unavailable = |code| {
+        state
+            .foundation
+            .json_error(StatusCode::SERVICE_UNAVAILABLE, code)
     };
+    let mut response = auth
+        .insert_header(("x-forwarded-for", forwarding.client_ip.as_str()))
+        .insert_header(("x-real-ip", forwarding.client_ip.as_str()))
+        .insert_header(("x-forwarded-proto", forwarding.scheme))
+        .send_json(&body)
+        .await
+        .map_err(|_| unavailable("ingress_authorization_unavailable"))?;
     if !response.status().is_success() {
-        let status = match response.status().as_u16() {
-            401 => StatusCode::UNAUTHORIZED,
-            403 => StatusCode::FORBIDDEN,
-            400 => StatusCode::BAD_REQUEST,
-            413 => StatusCode::PAYLOAD_TOO_LARGE,
+        let status = match response.status() {
+            StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN => response.status(),
+            StatusCode::BAD_REQUEST | StatusCode::PAYLOAD_TOO_LARGE
+                if matches!(adapter, ReadAdapter::Reflection) =>
+            {
+                response.status()
+            }
             _ => StatusCode::SERVICE_UNAVAILABLE,
         };
-        return state
+        return Err(state
             .foundation
-            .json_error(status, "ingress_authorization_rejected");
+            .json_error(status, "ingress_authorization_rejected"));
     }
-    let signed: serde_json::Value =
-        match response.json::<serde_json::Value>().limit(128 * 1024).await {
-            Ok(signed) => signed,
-            Err(_) => {
-                return state.foundation.json_error(
-                    StatusCode::SERVICE_UNAVAILABLE,
-                    "ingress_authorization_invalid",
-                );
-            }
-        };
-    let authorization: LlmReflectionAuthorizationResponse = match serde_json::from_value(signed) {
-        Ok(authorization) => authorization,
-        Err(_) => {
-            return state.foundation.json_error(
-                StatusCode::SERVICE_UNAVAILABLE,
-                "ingress_authorization_invalid",
-            );
-        }
-    };
+    let invalid = || unavailable("ingress_authorization_invalid");
+    let signed = response
+        .json::<serde_json::Value>()
+        .limit(limit)
+        .await
+        .map_err(|_| invalid())?;
+    let grant = serde_json::from_value(signed).map_err(|_| invalid())?;
+    let envelope = envelope(&grant);
     let key = state
         .foundation
         .config
         .actor_envelope_key
         .as_ref()
         .expect("checked before bind");
-    if authorization.envelope.nonce != nonce
+    if envelope.nonce != nonce
         || state
             .foundation
             .verify_actor_envelope_parts(
                 key,
-                &authorization.envelope,
-                &request,
-                LLM_REFLECTION_SCOPE,
-                LLM_REFLECTION_ACTION,
+                envelope,
+                request,
+                scope,
+                action,
                 None,
                 b"",
                 &request_id,
             )
             .is_err()
     {
-        return state.foundation.json_error(
-            StatusCode::SERVICE_UNAVAILABLE,
-            "ingress_authorization_invalid",
-        );
+        return Err(invalid());
     }
-
-    crate::llm_reflection::render(document, authorization.reflection)
+    Ok(grant)
 }
 
 #[cfg(test)]
@@ -3254,12 +2994,15 @@ mod tests {
             }
         });
         let response = foundation
-            .goal_read_with_native_bearer(
-                &org_id,
+            .goal_read_with_native_auth(
+                NativeGoalReadTarget::Organization(&org_id),
                 &input,
-                &actor,
-                &format!("agent-key:{key_id}"),
-                &token_hash,
+                MemberDirectoryNativeAuth::Bearer {
+                    actor: &actor,
+                    session_id: &format!("agent-key:{key_id}"),
+                    token_hash: &token_hash,
+                },
+                None,
             )
             .await;
         tokio::time::timeout(Duration::from_secs(5), release_lock)

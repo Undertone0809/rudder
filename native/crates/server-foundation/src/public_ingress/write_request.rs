@@ -1,21 +1,114 @@
-//! Common authentication for direct writes. The two entry points keep
-//! admission at the route's original point relative to actor validation.
+//! Authenticated request actors. Direct writes keep admission at the
+//! original point relative to actor and origin validation.
 use super::*;
 use crate::local_account_ingress::{BOARD_ORIGIN_ERROR, has_trusted_board_origin};
 use serde_json::json;
+
+// The private Label and Automation adapters carry identical credentials.
+// Only a verified envelope supplies the actor and session binding.
+#[derive(Deserialize)]
+#[serde(
+    tag = "kind",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase",
+    deny_unknown_fields
+)]
+pub(super) enum SignedCredential {
+    BearerKey {
+        token_hash: String,
+    },
+    Session,
+    AgentJwt {
+        org_id: String,
+        adapter_type: String,
+        expires_at: f64,
+    },
+    LocalImplicit,
+}
+
+impl SignedCredential {
+    pub(super) fn authorizer<'a>(
+        &'a self,
+        envelope: &'a VerifiedActor,
+        run_id: Option<&str>,
+    ) -> Option<MemberDirectoryNativeAuth<'a>> {
+        let actor = envelope.actor();
+        let session_id = envelope.session_id();
+        Some(match self {
+            Self::BearerKey { token_hash }
+                if token_hash.len() == 64
+                    && token_hash.bytes().all(|byte| byte.is_ascii_hexdigit()) =>
+            {
+                MemberDirectoryNativeAuth::Bearer {
+                    actor,
+                    session_id,
+                    token_hash,
+                }
+            }
+            Self::Session if actor.kind == "user" => MemberDirectoryNativeAuth::SignedSession {
+                user_id: &actor.id,
+                session_id,
+            },
+            Self::LocalImplicit
+                if actor.kind == "user"
+                    && actor.id == "local-board"
+                    && session_id == "local-implicit" =>
+            {
+                MemberDirectoryNativeAuth::LocalImplicit
+            }
+            Self::AgentJwt {
+                org_id,
+                adapter_type,
+                expires_at,
+            } if actor.kind == "agent" && session_id == format!("agent-jwt:{}", actor.id) => {
+                let identity = NativeAgentJwtIdentity {
+                    agent_id: actor.id.clone(),
+                    org_id: org_id.clone(),
+                    adapter_type: adapter_type.clone(),
+                    run_id: run_id?.to_owned(),
+                    expires_at: *expires_at,
+                    token_id: None,
+                };
+                MemberDirectoryNativeAuth::AgentJwt {
+                    identity: std::borrow::Cow::Owned(identity),
+                }
+            }
+            _ => return None,
+        })
+    }
+}
 
 pub(super) enum WriteScope {
     Board,
     BoardOrAgent,
 }
 
-pub(super) struct WriteActor {
+pub(super) struct RequestActor {
     pub(super) identity: NativeIngressIdentity,
     pub(super) actor: ActorIdentity,
     session_id: String,
 }
 
-impl WriteActor {
+impl RequestActor {
+    #[allow(clippy::result_large_err)]
+    pub(super) fn authenticated(identity: NativeIngressIdentity) -> Result<Self, HttpResponse> {
+        Self::from_identity(identity, WriteScope::BoardOrAgent)
+    }
+
+    pub(super) fn agent_id(&self) -> Option<&str> {
+        (self.actor.kind == "agent").then_some(self.actor.id.as_str())
+    }
+
+    #[allow(clippy::result_large_err)]
+    pub(super) fn board_user(&self) -> Result<&str, HttpResponse> {
+        crate::run_reads::native_run_owner(&self.identity)?
+            .ok_or_else(|| HttpResponse::Forbidden().json(json!({"error":"Board access required"})))
+    }
+
+    pub(super) fn user_id(&self) -> Option<&str> {
+        (self.actor.kind == "user").then_some(self.actor.id.as_str())
+    }
+
     // Project, Goal and Run enforce origin and queue limits before requiring
     // an actor. The caller owns the permit through transaction and response.
     #[allow(clippy::result_large_err)]
@@ -27,7 +120,7 @@ impl WriteActor {
         let identity = state.checked_identity(request).await?;
         check_origin(request, &identity)?;
         let permit = state.foundation.admit().await?;
-        let actor = Self::from_identity(identity, WriteScope::BoardOrAgent)?;
+        let actor = Self::authenticated(identity)?;
         Ok((actor, permit))
     }
 
@@ -55,7 +148,7 @@ impl WriteActor {
         identity: NativeIngressIdentity,
         scope: WriteScope,
     ) -> Result<Self, HttpResponse> {
-        let pair = agent_core::actor_and_session(&identity);
+        let pair = identity.actor_and_session();
         let (actor, session_id) = match scope {
             WriteScope::Board => {
                 pair.filter(|(actor, _)| actor.kind == "user")
@@ -83,7 +176,7 @@ impl WriteActor {
 }
 
 #[allow(clippy::result_large_err)]
-fn check_origin(
+pub(super) fn check_origin(
     request: &HttpRequest,
     identity: &NativeIngressIdentity,
 ) -> Result<(), HttpResponse> {

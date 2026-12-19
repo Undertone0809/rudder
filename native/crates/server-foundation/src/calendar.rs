@@ -1,10 +1,19 @@
 //! Signed, fail-closed transport for public Calendar source/event operations.
-use crate::{ActorEnvelopeVerificationError, AppState, DatabaseState};
+use crate::AppState;
+use crate::signed_command::{ActorScope, SignedCommand, error as calendar_error, response};
 use actix_web::{HttpRequest, HttpResponse, http::StatusCode};
 use rudder_d1_persistence::calendar::{CalendarError, execute_calendar};
 use serde_json::Value;
 
 pub const CALENDAR_ACTION: &str = "calendar.mutate";
+
+const COMMAND: SignedCommand<Value> = SignedCommand {
+    action: CALENDAR_ACTION,
+    scope: ActorScope::Board,
+    unavailable: "Rust Calendar is unavailable",
+    invalid: (StatusCode::BAD_REQUEST, "Invalid calendar request"),
+    validate: |input, _| input.is_object(),
+};
 
 impl AppState {
     pub(super) async fn calendar(
@@ -13,38 +22,10 @@ impl AppState {
         org_id: &str,
         body: &[u8],
     ) -> HttpResponse {
-        let actor = match self.verify_actor_envelope(request, org_id, CALENDAR_ACTION, None, body) {
-            Ok(actor) if actor.actor().kind == "user" => actor,
-            Ok(_) => return calendar_error(StatusCode::FORBIDDEN, "Board access required"),
-            Err(ActorEnvelopeVerificationError::Unconfigured) => {
-                return calendar_error(
-                    StatusCode::SERVICE_UNAVAILABLE,
-                    "Rust Calendar is unavailable",
-                );
-            }
-            Err(ActorEnvelopeVerificationError::Invalid) => {
-                return calendar_error(StatusCode::UNAUTHORIZED, "Unauthorized");
-            }
-        };
-        let input = match serde_json::from_slice::<Value>(body) {
-            Ok(input) if input.is_object() => input,
-            _ => return calendar_error(StatusCode::BAD_REQUEST, "Invalid calendar request"),
-        };
+        let (pool, actor, input) = try_response!(COMMAND.prepare(self, request, org_id, body));
         let audit_run_id = input.get("auditRunId").and_then(Value::as_str);
-        let DatabaseState::Configured(pool) = &self.database else {
-            return calendar_error(
-                StatusCode::SERVICE_UNAVAILABLE,
-                "Rust Calendar is unavailable",
-            );
-        };
         match execute_calendar(pool, org_id, &actor.actor().id, audit_run_id, &input).await {
-            Ok((status, body)) => {
-                let status =
-                    StatusCode::from_u16(status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
-                HttpResponse::build(status)
-                    .content_type("application/json; charset=utf-8")
-                    .json(body)
-            }
+            Ok((status, body)) => response(status, body),
             Err(CalendarError::Http(status, message)) => {
                 let status =
                     StatusCode::from_u16(status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
@@ -56,12 +37,6 @@ impl AppState {
             }
         }
     }
-}
-
-fn calendar_error(status: StatusCode, message: &str) -> HttpResponse {
-    HttpResponse::build(status)
-        .content_type("application/json; charset=utf-8")
-        .json(serde_json::json!({"error":message}))
 }
 
 #[cfg(all(test, unix))]

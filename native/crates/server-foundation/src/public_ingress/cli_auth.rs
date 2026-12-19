@@ -10,7 +10,7 @@
 
 mod persistence;
 
-use super::decoded_path;
+use super::{decoded_path, has_json_content_type};
 use crate::browser_auth::{self, BrowserActor, BrowserAuthConfig, BrowserAuthError};
 use crate::public_ingress_config::PublicIngressConfig;
 use crate::{DatabaseState, public_ingress_config::NativeIdentityAuthConfig};
@@ -283,19 +283,7 @@ enum ParseBodyError {
 }
 
 fn parse_json_body(request: &HttpRequest, body: &[u8]) -> Result<Option<Value>, ParseBodyError> {
-    let content_type = request
-        .headers()
-        .get(header::CONTENT_TYPE)
-        .and_then(|value| value.to_str().ok())
-        .unwrap_or_default();
-    if !content_type
-        .split(';')
-        .next()
-        .unwrap_or_default()
-        .trim()
-        .eq_ignore_ascii_case("application/json")
-        || body.is_empty()
-    {
+    if !has_json_content_type(request.headers()) || body.is_empty() {
         return Ok(None);
     }
     match serde_json::from_slice::<Value>(body) {

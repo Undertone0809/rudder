@@ -5,8 +5,7 @@ use actix_multipart::Multipart;
 use actix_web::body::SizedStream;
 use futures_util::{StreamExt, stream};
 use rudder_d1_persistence::{
-    StoreError, assets as domain,
-    issue_attachments::{IssueAttachmentActor, IssueAttachmentError},
+    StoreError, assets as domain, issue_attachments::IssueAttachmentError,
 };
 use serde_json::json;
 use tokio_util::io::ReaderStream;
@@ -39,18 +38,14 @@ pub(super) async fn handle(
     let Some(endpoint) = endpoint(request.uri().path(), request.method()) else {
         return error(404, "Asset not found");
     };
-    let (identity, actor, session_id, run_id) =
-        try_response!(issue_core::public_issue_actor(&state, &request).await);
+    let (access, run_id) = try_response!(issue_core::public_issue_actor(&state, &request).await);
     if !matches!(endpoint, Endpoint::Content(_))
-        && matches!(&identity, NativeIngressIdentity::Session(_))
+        && matches!(&access.identity, NativeIngressIdentity::Session(_))
         && !crate::local_account_ingress::has_trusted_board_origin(&request)
     {
         return error(403, crate::local_account_ingress::BOARD_ORIGIN_ERROR);
     }
-    let Some(authorizer) = agent_core::native_authorizer(&identity, &actor, &session_id, &state)
-    else {
-        return error(401, "Unauthorized");
-    };
+    let authorizer = try_response!(access.authorizer(&state));
     let DatabaseState::Configured(pool) = &state.foundation.database else {
         return error(503, "Rust assets are unavailable");
     };
@@ -143,16 +138,12 @@ pub(super) async fn handle(
         return error(503, "Rust asset storage is unavailable");
     };
     let max = max_bytes();
-    let mut body = Vec::new();
-    while let Some(chunk) = payload.next().await {
-        let Ok(chunk) = chunk else {
-            return error(400, "Invalid request body");
-        };
-        if body.len().saturating_add(chunk.len()) > max.saturating_add(1024 * 1024) {
-            return too_large(logo);
-        }
-        body.extend_from_slice(&chunk);
-    }
+    let body = match read_request::collect_body(&mut payload, max.saturating_add(1024 * 1024)).await
+    {
+        Ok(body) => body,
+        Err(read_request::BodyReadError::Invalid) => return error(400, "Invalid request body"),
+        Err(read_request::BodyReadError::TooLarge) => return too_large(logo),
+    };
     if let Some(response) = malformed_public_json_response(&request, &body) {
         return response;
     }
@@ -256,13 +247,7 @@ pub(super) async fn handle(
     } else {
         format!("assets/{}", namespace.as_deref().unwrap_or("general"))
     };
-    let write_actor = IssueAttachmentActor {
-        kind: &actor.kind,
-        id: &actor.id,
-        agent_id: (actor.kind == "agent").then_some(actor.id.as_str()),
-        run_id: run_id.as_deref(),
-        authorizer: &authorizer,
-    };
+    let write_actor = access.attachment_actor(run_id.as_deref(), &authorizer);
     match domain::create(
         pool,
         &write_actor,

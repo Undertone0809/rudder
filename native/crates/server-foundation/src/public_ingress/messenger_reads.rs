@@ -52,22 +52,10 @@ pub(super) async fn dispatch(
     try_response!(state.check_forwarding(&request));
     let _permit = try_response!(state.foundation.admit().await);
     let identity = try_response!(state.checked_identity(&request).await);
-    let Some((actor, session)) = agent_core::actor_and_session(&identity) else {
-        return error(StatusCode::UNAUTHORIZED, "Unauthorized");
-    };
-    let Some(auth) = agent_core::native_authorizer(&identity, &actor, &session, &state) else {
-        return error(StatusCode::UNAUTHORIZED, "Unauthorized");
-    };
-    let user = match crate::run_reads::native_run_owner(&identity) {
-        Ok(Some(user)) => user,
-        Ok(None) => return error(StatusCode::FORBIDDEN, "Board access required"),
-        Err(response) => return response,
-    };
-    let DatabaseState::Configured(pool) = &state.foundation.database else {
-        return state
-            .foundation
-            .json_error(StatusCode::SERVICE_UNAVAILABLE, "database_disabled");
-    };
+    let access = try_response!(RequestActor::authenticated(identity));
+    let auth = try_response!(access.authorizer(&state));
+    let user = try_response!(access.board_user());
+    let pool = try_response!(state.foundation.database_pool());
     let org = try_response!(decode(&org));
     let org = match Uuid::parse_str(&org) {
         Ok(org) => org.to_string(),

@@ -1,11 +1,23 @@
 //! Signed internal transport for Issue checkout mutations.
 
-use crate::{ActorEnvelopeVerificationError, AppState, DatabaseState};
+use crate::AppState;
+use crate::signed_command::{ActorScope, SignedCommand, error as issue_error};
 use actix_web::{HttpRequest, HttpResponse, http::StatusCode};
 use rudder_d1_persistence::issue_checkout::{IssueCheckoutError, IssueCheckoutRequest, execute};
 use serde_json::json;
 
 pub const ISSUE_CHECKOUT_ACTION: &str = "issue.checkout";
+
+const COMMAND: SignedCommand<IssueCheckoutRequest> = SignedCommand {
+    action: ISSUE_CHECKOUT_ACTION,
+    scope: ActorScope::BoardOrAgent,
+    unavailable: "Rust Issue checkout is unavailable",
+    invalid: (
+        StatusCode::UNPROCESSABLE_ENTITY,
+        "Invalid issue checkout request",
+    ),
+    validate: |input, org| input.org_id == org,
+};
 
 impl AppState {
     pub(super) async fn issue_checkout(
@@ -14,40 +26,7 @@ impl AppState {
         org: &str,
         body: &[u8],
     ) -> HttpResponse {
-        let actor =
-            match self.verify_actor_envelope(request, org, ISSUE_CHECKOUT_ACTION, None, body) {
-                Ok(actor) if matches!(actor.actor().kind.as_str(), "agent" | "user") => actor,
-                Ok(_) => {
-                    return issue_error(
-                        StatusCode::FORBIDDEN,
-                        "Agent or Board authentication required",
-                    );
-                }
-                Err(ActorEnvelopeVerificationError::Unconfigured) => {
-                    return issue_error(
-                        StatusCode::SERVICE_UNAVAILABLE,
-                        "Rust Issue checkout is unavailable",
-                    );
-                }
-                Err(ActorEnvelopeVerificationError::Invalid) => {
-                    return issue_error(StatusCode::UNAUTHORIZED, "Unauthorized");
-                }
-            };
-        let input = match serde_json::from_slice::<IssueCheckoutRequest>(body) {
-            Ok(input) if input.org_id == org => input,
-            _ => {
-                return issue_error(
-                    StatusCode::UNPROCESSABLE_ENTITY,
-                    "Invalid issue checkout request",
-                );
-            }
-        };
-        let DatabaseState::Configured(pool) = &self.database else {
-            return issue_error(
-                StatusCode::SERVICE_UNAVAILABLE,
-                "Rust Issue checkout is unavailable",
-            );
-        };
+        let (pool, actor, input) = try_response!(COMMAND.prepare(self, request, org, body));
         match execute(pool, &actor, &input).await {
             Ok((status, body)) => HttpResponse::build(
                 StatusCode::from_u16(status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR),
@@ -75,10 +54,4 @@ impl AppState {
             }
         }
     }
-}
-
-fn issue_error(status: StatusCode, message: &str) -> HttpResponse {
-    HttpResponse::build(status)
-        .content_type("application/json; charset=utf-8")
-        .json(json!({"error": message}))
 }
