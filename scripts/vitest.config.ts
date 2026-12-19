@@ -7,6 +7,6 @@ export default defineConfig({
   test: {
     environment: "node",
     include: ["release-*.test.mjs", "runtime-*.test.mjs", "perf/*.test.ts"],
-    exclude: [...configDefaults.exclude, "release-candidate-manifest.test.mjs"],
+    exclude: [...configDefaults.exclude, "rollback-latest.test.mjs", "release-candidate-manifest.test.mjs"],
   },
 });
