@@ -101,6 +101,8 @@ const mockRunContextService = vi.hoisted(() => ({
 
 const mockChatAgentRuns = vi.hoisted(() => ({
   createRun: vi.fn(),
+  adoptRecoveredRun: vi.fn(),
+  bindExecution: vi.fn(),
   appendAdapterInvoke: vi.fn(),
   appendTranscriptEntry: vi.fn(),
   finalizeRun: vi.fn(),
@@ -451,7 +453,11 @@ describe("chatAssistantService operator profile prompt injection", () => {
     });
     mockChatAgentRuns.appendAdapterInvoke.mockResolvedValue(undefined);
     mockChatAgentRuns.appendTranscriptEntry.mockResolvedValue(undefined);
-    mockChatAgentRuns.finalizeRun.mockResolvedValue(undefined);
+    mockChatAgentRuns.bindExecution.mockImplementation((_, signal) => ({
+      signal: signal ?? new AbortController().signal,
+      beforeAttempt: vi.fn(),
+    }));
+    mockChatAgentRuns.finalizeRun.mockImplementation(async (_, input) => ({ status: input.status }));
     mockAdapter.execute.mockImplementation(async (ctx) => ({
       summary: assistantSummary(ctx, "Clarify the goal first."),
       resultJson: null,
@@ -2188,11 +2194,11 @@ describe("chatAssistantService operator profile prompt injection", () => {
         status: "running",
       };
     });
-    mockChatAgentRuns.finalizeRun.mockImplementation(async (runId) => {
+    mockChatAgentRuns.finalizeRun.mockImplementation(async (runId, input) => {
       if (activeRunId === runId) {
         activeRunId = null;
       }
-      return undefined;
+      return { status: input.status };
     });
 
     await expect(svc.generateChatAssistantReply({
@@ -3345,6 +3351,49 @@ describe("chatAssistantService operator profile prompt injection", () => {
         }),
       }),
     );
+  });
+
+  it("does not start a new Agent Run when recovery no longer owns the requested run", async () => {
+    mockChatAgentRuns.adoptRecoveredRun.mockResolvedValueOnce(null);
+    await expect(chatAssistantService({} as any).streamChatAssistantReply({
+      conversation: makeConversation(), messages: makeMessages(), contextLinks: [],
+      resumeRunId: "cancelled-run", resumeRunOwnerToken: "previous-owner",
+    })).rejects.toThrow("could not be reattached");
+    expect(mockChatAgentRuns.createRun).not.toHaveBeenCalled();
+    expect(mockAdapter.execute).not.toHaveBeenCalled();
+  });
+
+  it("checks the durable cancellation before asking a second provider to repair partial output", async () => {
+    const controller = new AbortController();
+    let cancelled = false;
+    mockChatAgentRuns.bindExecution.mockReturnValueOnce({
+      signal: controller.signal,
+      beforeAttempt: async () => {
+        if (cancelled) controller.abort();
+        controller.signal.throwIfAborted();
+      },
+    });
+    mockAdapter.execute.mockImplementationOnce(async () => {
+      cancelled = true;
+      return { summary: "RUDDER_RESULT_BEGIN\npartial", exitCode: 0, timedOut: false };
+    });
+    const result = await chatAssistantService({} as any).streamChatAssistantReply({
+      conversation: makeConversation(), messages: makeMessages(), contextLinks: [],
+    });
+    expect(mockAdapter.execute).toHaveBeenCalledTimes(1);
+    expect(result.outcome).toBe("stopped");
+  });
+
+  it("honors cancellation that won while the final reply was being committed", async () => {
+    mockAdapter.execute.mockImplementationOnce(async (ctx) => ({
+      summary: assistantSummary(ctx, "late completed reply"), exitCode: 0, timedOut: false,
+    }));
+    mockChatAgentRuns.finalizeRun.mockResolvedValueOnce({ status: "cancelled" });
+    const result = await chatAssistantService({} as any).streamChatAssistantReply({
+      conversation: makeConversation(), messages: makeMessages(), contextLinks: [],
+    });
+    expect(result.outcome).toBe("stopped");
+    expect(mockChatAgentRuns.finalizeRun).toHaveBeenCalledTimes(1);
   });
 
   it("repairs a completed chat reply internally when the adapter exits successfully without the result sentinel", async () => {
