@@ -24,6 +24,40 @@ pub struct StopIntent {
     fence: ExecutionFence,
 }
 
+impl StopIntent {
+    pub(super) async fn evidence(&self, tx: &mut auth::Tx<'_>, org: &str) -> Result<Value> {
+        Ok(sqlx::query_scalar(
+            "SELECT provider_evidence FROM chat_control_actions WHERE org_id=$1::uuid AND id=$2::uuid",
+        )
+        .bind(org)
+        .bind(&self.action_id)
+        .fetch_one(&mut **tx)
+        .await?)
+    }
+
+    async fn resolve(
+        &self,
+        tx: &mut auth::Tx<'_>,
+        actor: &impl NativeChatExecutionActor,
+        fence: &ExecutionFence,
+        evidence: Value,
+    ) -> Result<()> {
+        sqlx::query(
+            "UPDATE chat_control_actions
+             SET local_disposition='stopped', resolved_at=clock_timestamp(),
+                 updated_at=clock_timestamp(), provider_evidence=$3
+             WHERE org_id=$1::uuid AND id=$2::uuid",
+        )
+        .bind(&fence.organization_id)
+        .bind(&self.action_id)
+        .bind(evidence)
+        .execute(&mut **tx)
+        .await?;
+        auth::authorize_execution_org(tx, actor, fence).await?;
+        Ok(())
+    }
+}
+
 mod output_failure;
 pub(super) use output_failure::{observe_output_failure_stop, resolve_output_failure_stop};
 
@@ -110,13 +144,7 @@ pub async fn bind_stopping_connection(
     );
     let mut tx = pool.begin().await?;
     super::context::lock_stopping_execution(&mut tx, actor, fence, stop).await?;
-    let mut evidence: Value = sqlx::query_scalar(
-        "SELECT provider_evidence FROM chat_control_actions WHERE org_id=$1::uuid AND id=$2::uuid",
-    )
-    .bind(id.organization_id)
-    .bind(&stop.action_id)
-    .fetch_one(&mut *tx)
-    .await?;
+    let mut evidence = stop.evidence(&mut tx, id.organization_id).await?;
     if evidence
         .get("stoppingConnectionProof")
         .is_some_and(|value| value.as_str() != Some(proof.as_str()))
@@ -287,13 +315,7 @@ pub(super) async fn record_checkpoint(
     }
     let current =
         pin::capture(tx, &fence.organization_id, &fence.run_id, &fence.attempt_id).await?;
-    let mut evidence: Value = sqlx::query_scalar(
-        "SELECT provider_evidence FROM chat_control_actions WHERE org_id=$1::uuid AND id=$2::uuid",
-    )
-    .bind(&fence.organization_id)
-    .bind(&stop.action_id)
-    .fetch_one(&mut **tx)
-    .await?;
+    let mut evidence = stop.evidence(tx, &fence.organization_id).await?;
     let before = evidence
         .get("stoppingCheckpointHash")
         .unwrap_or(&evidence["executionPin"]["checkpointHash"])
@@ -519,15 +541,7 @@ pub async fn reserve_interrupt(
     let updated=sqlx::query("UPDATE chat_control_actions SET provider_disposition='unverified',local_disposition='stopping',provider_evidence=jsonb_set(provider_evidence,'{interruptConnectionProof}',to_jsonb($3::text)),updated_at=clock_timestamp() WHERE org_id=$1::uuid AND id=$2::uuid AND provider_disposition='not_sent'")
         .bind(&fence.organization_id).bind(&stop.action_id).bind(pin::digest("stop_connection_v1",&json!(connection))).execute(&mut *tx).await?.rows_affected();
     if updated == 1 {
-        let audit = crate::activity::ActivityActor {
-            actor_type: if actor.actor().kind == "agent" {
-                "agent"
-            } else {
-                "user"
-            },
-            actor_id: actor.actor().id.clone(),
-            run_id: Some(fence.run_id.clone()),
-        };
+        let audit = crate::activity::ActivityActor::chat_run(actor.actor(), fence.run_id.clone());
         crate::activity::write_activity(
             &mut tx,
             &fence.organization_id,
@@ -642,74 +656,22 @@ pub(super) async fn resolve_action_pre_submission(
     cleanup: &CleanupReceipt,
     result: &Value,
 ) -> Result<()> {
-    if !cleanup.matches_connection_claim(
-        &fence.run_id,
-        &fence.attempt_id,
-        fence.run_execution_owner_token(),
-        fence.identity().connection_epoch,
-        &fence.connection_claim_id,
-    ) {
+    if !fence.matches_cleanup_receipt(cleanup) {
         return Err(http(
             409,
             "Stop cleanup receipt belongs to another execution",
         ));
     }
-    let mut evidence: Value = sqlx::query_scalar(
-        "SELECT provider_evidence FROM chat_control_actions WHERE org_id=$1::uuid AND id=$2::uuid",
+    resolve_before_input(
+        tx,
+        actor,
+        fence,
+        stop,
+        cleanup.connection_receipt_id(),
+        result,
+        "Stop cleanup connection is not the registered owner",
     )
-    .bind(&fence.organization_id)
-    .bind(&stop.action_id)
-    .fetch_one(&mut **tx)
-    .await?;
-    let interrupt_disposition: String = sqlx::query_scalar(
-        "SELECT provider_disposition FROM chat_control_actions WHERE org_id=$1::uuid AND id=$2::uuid",
-    )
-    .bind(&fence.organization_id)
-    .bind(&stop.action_id)
-    .fetch_one(&mut **tx)
-    .await?;
-    if interrupt_disposition != "not_sent" || evidence.get("interruptConnectionProof").is_some() {
-        return Err(http(
-            409,
-            "Stop interrupt evidence conflicts with no-input finalization",
-        ));
-    }
-    let connection = pin::digest(
-        "stop_connection_v1",
-        &json!(cleanup.connection_receipt_id()),
-    );
-    if evidence["stoppingConnectionProof"].as_str() != Some(connection.as_str())
-        || evidence["stoppingConnectionEpoch"].as_i64()
-            != Some(i64::from(fence.identity().connection_epoch))
-    {
-        return Err(http(
-            409,
-            "Stop cleanup connection is not the registered owner",
-        ));
-    }
-    if evidence.get("stoppingObservations").is_some_and(|value| {
-        value.as_array().is_none_or(|chain| {
-            chain.iter().any(|entry| {
-                entry["phase"] != "thread_known"
-                    || entry["connectionProof"].as_str() != Some(connection.as_str())
-            })
-        })
-    }) {
-        return Err(http(409, "Stop response connection conflicts with cleanup"));
-    }
-    evidence["stopResolution"] = json!({
-        "result":result,
-        "inputDisposition":"not_submitted",
-        "connectionProof":connection,
-    });
-    sqlx::query("UPDATE chat_control_actions SET local_disposition='stopped',resolved_at=clock_timestamp(),updated_at=clock_timestamp(),provider_evidence=$3 WHERE org_id=$1::uuid AND id=$2::uuid")
-        .bind(&fence.organization_id)
-        .bind(&stop.action_id)
-        .bind(evidence)
-        .execute(&mut **tx)
-        .await?;
-    auth::authorize_execution_org(tx, actor, fence).await?;
-    Ok(())
+    .await
 }
 
 pub(super) async fn resolve_action_hermes_pre_submission(
@@ -726,13 +688,28 @@ pub(super) async fn resolve_action_hermes_pre_submission(
             "Stop cleanup receipt belongs to another execution",
         ));
     }
-    let mut evidence: Value = sqlx::query_scalar(
-        "SELECT provider_evidence FROM chat_control_actions WHERE org_id=$1::uuid AND id=$2::uuid",
+    resolve_before_input(
+        tx,
+        actor,
+        fence,
+        stop,
+        cleanup.connection_receipt_id(),
+        result,
+        "Stop response connection conflicts with cleanup",
     )
-    .bind(&fence.organization_id)
-    .bind(&stop.action_id)
-    .fetch_one(&mut **tx)
-    .await?;
+    .await
+}
+
+async fn resolve_before_input(
+    tx: &mut auth::Tx<'_>,
+    actor: &impl NativeChatExecutionActor,
+    fence: &ExecutionFence,
+    stop: &StopIntent,
+    connection_id: &str,
+    result: &Value,
+    owner_mismatch: &'static str,
+) -> Result<()> {
+    let mut evidence = stop.evidence(tx, &fence.organization_id).await?;
     let interrupt_disposition: String = sqlx::query_scalar(
         "SELECT provider_disposition FROM chat_control_actions WHERE org_id=$1::uuid AND id=$2::uuid",
     )
@@ -746,22 +723,21 @@ pub(super) async fn resolve_action_hermes_pre_submission(
             "Stop interrupt evidence conflicts with no-input finalization",
         ));
     }
-    let connection = pin::digest(
-        "stop_connection_v1",
-        &json!(cleanup.connection_receipt_id()),
-    );
+    let connection = pin::digest("stop_connection_v1", &json!(connection_id));
     if evidence["stoppingConnectionProof"].as_str() != Some(connection.as_str())
         || evidence["stoppingConnectionEpoch"].as_i64()
             != Some(i64::from(fence.identity().connection_epoch))
-        || evidence.get("stoppingObservations").is_some_and(|value| {
-            value.as_array().is_none_or(|chain| {
-                chain.iter().any(|entry| {
-                    entry["phase"] != "thread_known"
-                        || entry["connectionProof"].as_str() != Some(connection.as_str())
-                })
+    {
+        return Err(http(409, owner_mismatch));
+    }
+    if evidence.get("stoppingObservations").is_some_and(|value| {
+        value.as_array().is_none_or(|chain| {
+            chain.iter().any(|entry| {
+                entry["phase"] != "thread_known"
+                    || entry["connectionProof"].as_str() != Some(connection.as_str())
             })
         })
-    {
+    }) {
         return Err(http(409, "Stop response connection conflicts with cleanup"));
     }
     evidence["stopResolution"] = json!({
@@ -769,10 +745,7 @@ pub(super) async fn resolve_action_hermes_pre_submission(
         "inputDisposition":"not_submitted",
         "connectionProof":connection,
     });
-    sqlx::query("UPDATE chat_control_actions SET local_disposition='stopped',resolved_at=clock_timestamp(),updated_at=clock_timestamp(),provider_evidence=$3 WHERE org_id=$1::uuid AND id=$2::uuid")
-        .bind(&fence.organization_id).bind(&stop.action_id).bind(evidence).execute(&mut **tx).await?;
-    auth::authorize_execution_org(tx, actor, fence).await?;
-    Ok(())
+    stop.resolve(tx, actor, fence, evidence).await
 }
 
 pub(super) async fn resolve_action(
@@ -786,13 +759,7 @@ pub(super) async fn resolve_action(
 ) -> Result<()> {
     // The action remains locked by lock_stopping_execution. Terminal row writes
     // above are reversible until this evidence and authorization check commits.
-    let mut evidence: Value = sqlx::query_scalar(
-        "SELECT provider_evidence FROM chat_control_actions WHERE org_id=$1::uuid AND id=$2::uuid",
-    )
-    .bind(&fence.organization_id)
-    .bind(&stop.action_id)
-    .fetch_one(&mut **tx)
-    .await?;
+    let mut evidence = stop.evidence(tx, &fence.organization_id).await?;
     let connection = pin::digest(
         "stop_connection_v1",
         &json!(cleanup.connection_receipt_id()),
@@ -814,10 +781,7 @@ pub(super) async fn resolve_action(
         return Err(http(409, "Stop late response connection changed"));
     }
     evidence["stopResolution"] = json!({"result":result,"actualProviderStatus":format!("{:?}",turn.status()),"connectionProof":connection});
-    sqlx::query("UPDATE chat_control_actions SET local_disposition='stopped',resolved_at=clock_timestamp(),updated_at=clock_timestamp(),provider_evidence=$3 WHERE org_id=$1::uuid AND id=$2::uuid")
-        .bind(&fence.organization_id).bind(&stop.action_id).bind(evidence).execute(&mut **tx).await?;
-    auth::authorize_execution_org(tx, actor, fence).await?;
-    Ok(())
+    stop.resolve(tx, actor, fence, evidence).await
 }
 
 pub(super) async fn resolve_action_hermes(
@@ -844,13 +808,7 @@ pub(super) async fn resolve_action_hermes(
             "Hermes Stop receipt belongs to another execution",
         ));
     }
-    let mut evidence: Value = sqlx::query_scalar(
-        "SELECT provider_evidence FROM chat_control_actions WHERE org_id=$1::uuid AND id=$2::uuid",
-    )
-    .bind(&fence.organization_id)
-    .bind(&stop.action_id)
-    .fetch_one(&mut **tx)
-    .await?;
+    let mut evidence = stop.evidence(tx, &fence.organization_id).await?;
     let connection = pin::digest(
         "stop_connection_v1",
         &json!(cleanup.connection_receipt_id()),
@@ -879,10 +837,7 @@ pub(super) async fn resolve_action_hermes(
         },
         "connectionProof":connection,
     });
-    sqlx::query("UPDATE chat_control_actions SET local_disposition='stopped',resolved_at=clock_timestamp(),updated_at=clock_timestamp(),provider_evidence=$3 WHERE org_id=$1::uuid AND id=$2::uuid")
-        .bind(&fence.organization_id).bind(&stop.action_id).bind(evidence).execute(&mut **tx).await?;
-    auth::authorize_execution_org(tx, actor, fence).await?;
-    Ok(())
+    stop.resolve(tx, actor, fence, evidence).await
 }
 
 /// The prompt completed with an explicit RPC error after cancel was written.
@@ -914,13 +869,7 @@ pub(super) async fn resolve_action_hermes_prompt_error(
     // The caller locked/revalidated this exact Stop immediately before its
     // atomic terminal writes. The committed checkpoint now differs from the
     // pre-terminal pin; retain the same connection evidence here.
-    let mut evidence: Value = sqlx::query_scalar(
-        "SELECT provider_evidence FROM chat_control_actions WHERE org_id=$1::uuid AND id=$2::uuid",
-    )
-    .bind(&fence.organization_id)
-    .bind(&stop.action_id)
-    .fetch_one(&mut **tx)
-    .await?;
+    let mut evidence = stop.evidence(tx, &fence.organization_id).await?;
     let connection = pin::digest(
         "stop_connection_v1",
         &json!(cleanup.connection_receipt_id()),
