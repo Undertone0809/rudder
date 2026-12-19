@@ -128,6 +128,38 @@ export function instanceSettingsRoutes(
     res.json(await svc.getNotifications());
   });
 
+  async function recordSettingChange(req: Request, entityId: string, action: string, details: () => Record<string, unknown>) {
+    const actor = getActorInfo(req);
+    const orgIds = await svc.listCompanyIds();
+    await Promise.all(orgIds.map((orgId) => logActivity(db, {
+      orgId,
+      ...actor,
+      action,
+      entityType: "instance_settings",
+      entityId,
+      details: details(),
+    })));
+  }
+
+  function requireBoardUser(req: Request) {
+    assertBoard(req);
+    if (!req.actor.userId) throw forbidden("Board user identity required");
+    return req.actor.userId;
+  }
+
+  async function recordProfileChange(req: Request, userId: string, action: string, details: () => Record<string, unknown>) {
+    const actor = getActorInfo(req);
+    const orgIds = await boardAuth.resolveBoardActivityCompanyIds({ userId });
+    await Promise.all(orgIds.map((orgId) => logActivity(db, {
+      orgId,
+      ...actor,
+      action,
+      entityType: "operator_profile",
+      entityId: req.actor.userId ?? "unknown-user",
+      details: details(),
+    })));
+  }
+
   router.patch(
     "/instance/settings/browser",
     validate(patchInstanceBrowserSettingsSchema),
@@ -136,26 +168,10 @@ export function instanceSettingsRoutes(
       assertLocalBrowserSettings(opts.deploymentMode);
       const updated = await svc.updateBrowser(req.body);
       if (!updated.browser.enabled) browserBrokerRegistry.revoke();
-      const actor = getActorInfo(req);
-      const orgIds = await svc.listCompanyIds();
-      await Promise.all(
-        orgIds.map((orgId) =>
-          logActivity(db, {
-            orgId,
-            actorType: actor.actorType,
-            actorId: actor.actorId,
-            agentId: actor.agentId,
-            runId: actor.runId,
-            action: "instance.settings.browser_updated",
-            entityType: "instance_settings",
-            entityId: updated.id,
-            details: {
-              settings: updated.browser,
-              changedKeys: Object.keys(req.body).sort(),
-            },
-          }),
-        ),
-      );
+      await recordSettingChange(req, updated.id, "instance.settings.browser_updated", () => ({
+        settings: updated.browser,
+        changedKeys: Object.keys(req.body).sort(),
+      }));
       res.json(updated.browser);
     },
   );
@@ -167,26 +183,10 @@ export function instanceSettingsRoutes(
       assertCanManageInstanceSettings(req);
       const updated = await svc.updateGeneral(req.body);
       if (req.body.experimentalComputerUseEnabled === false) computerBrokerRegistry.revoke();
-      const actor = getActorInfo(req);
-      const orgIds = await svc.listCompanyIds();
-      await Promise.all(
-        orgIds.map((orgId) =>
-          logActivity(db, {
-            orgId,
-            actorType: actor.actorType,
-            actorId: actor.actorId,
-            agentId: actor.agentId,
-            runId: actor.runId,
-            action: "instance.settings.general_updated",
-            entityType: "instance_settings",
-            entityId: updated.id,
-            details: {
-              general: updated.general,
-              changedKeys: Object.keys(req.body).sort(),
-            },
-          }),
-        ),
-      );
+      await recordSettingChange(req, updated.id, "instance.settings.general_updated", () => ({
+        general: updated.general,
+        changedKeys: Object.keys(req.body).sort(),
+      }));
       res.json(updated.general);
     },
   );
@@ -197,121 +197,53 @@ export function instanceSettingsRoutes(
     async (req, res) => {
       assertCanManageInstanceSettings(req);
       const updated = await svc.updateNotifications(req.body);
-      const actor = getActorInfo(req);
-      const orgIds = await svc.listCompanyIds();
-      await Promise.all(
-        orgIds.map((orgId) =>
-          logActivity(db, {
-            orgId,
-            actorType: actor.actorType,
-            actorId: actor.actorId,
-            agentId: actor.agentId,
-            runId: actor.runId,
-            action: "instance.settings.notifications_updated",
-            entityType: "instance_settings",
-            entityId: updated.id,
-            details: {
-              notifications: updated.notifications,
-              changedKeys: Object.keys(req.body).sort(),
-            },
-          }),
-        ),
-      );
+      await recordSettingChange(req, updated.id, "instance.settings.notifications_updated", () => ({
+        notifications: updated.notifications,
+        changedKeys: Object.keys(req.body).sort(),
+      }));
       res.json(updated.notifications);
     },
   );
 
   router.get("/instance/settings/profile", async (req, res) => {
-    assertBoard(req);
-    if (!req.actor.userId) {
-      throw forbidden("Board user identity required");
-    }
-    res.json(await operatorProfiles.get(req.actor.userId));
+    const userId = requireBoardUser(req);
+    res.json(await operatorProfiles.get(userId));
   });
 
   router.patch(
     "/instance/settings/profile",
     validate(patchOperatorProfileSettingsSchema),
     async (req, res) => {
-      assertBoard(req);
-      if (!req.actor.userId) {
-        throw forbidden("Board user identity required");
-      }
+      const userId = requireBoardUser(req);
 
-      const updated = await operatorProfiles.update(req.actor.userId, req.body);
-      const actor = getActorInfo(req);
-      const orgIds = await boardAuth.resolveBoardActivityCompanyIds({
-        userId: req.actor.userId,
-      });
-
-      await Promise.all(
-        orgIds.map((orgId) =>
-          logActivity(db, {
-            orgId,
-            actorType: actor.actorType,
-            actorId: actor.actorId,
-            agentId: actor.agentId,
-            runId: actor.runId,
-            action: "instance.settings.profile_updated",
-            entityType: "operator_profile",
-            entityId: req.actor.userId ?? "unknown-user",
-            details: {
-              profile: updated,
-              changedKeys: Object.keys(req.body).sort(),
-            },
-          }),
-        ),
-      );
-
+      const updated = await operatorProfiles.update(userId, req.body);
+      await recordProfileChange(req, userId, "instance.settings.profile_updated", () => ({
+        profile: updated,
+        changedKeys: Object.keys(req.body).sort(),
+      }));
       res.json(updated);
     },
   );
 
   router.get("/instance/settings/shortcuts", async (req, res) => {
-    assertBoard(req);
-    if (!req.actor.userId) {
-      throw forbidden("Board user identity required");
-    }
-    res.json(await operatorProfiles.getShortcuts(req.actor.userId));
+    const userId = requireBoardUser(req);
+    res.json(await operatorProfiles.getShortcuts(userId));
   });
 
   router.patch(
     "/instance/settings/shortcuts",
     validate(patchKeyboardShortcutSettingsSchema),
     async (req, res) => {
-      assertBoard(req);
-      if (!req.actor.userId) {
-        throw forbidden("Board user identity required");
-      }
+      const userId = requireBoardUser(req);
 
-      const updated = await operatorProfiles.updateShortcuts(req.actor.userId, req.body);
-      const actor = getActorInfo(req);
-      const orgIds = await boardAuth.resolveBoardActivityCompanyIds({
-        userId: req.actor.userId,
-      });
-
-      await Promise.all(
-        orgIds.map((orgId) =>
-          logActivity(db, {
-            orgId,
-            actorType: actor.actorType,
-            actorId: actor.actorId,
-            agentId: actor.agentId,
-            runId: actor.runId,
-            action: "instance.settings.shortcuts_updated",
-            entityType: "operator_profile",
-            entityId: req.actor.userId ?? "unknown-user",
-            details: {
-              shortcutActionIds: updated.shortcuts.map((shortcut) => shortcut.actionId).sort(),
-              disabledActionIds: updated.shortcuts
-                .filter((shortcut) => shortcut.disabled === true)
-                .map((shortcut) => shortcut.actionId)
-                .sort(),
-            },
-          }),
-        ),
-      );
-
+      const updated = await operatorProfiles.updateShortcuts(userId, req.body);
+      await recordProfileChange(req, userId, "instance.settings.shortcuts_updated", () => ({
+        shortcutActionIds: updated.shortcuts.map((shortcut) => shortcut.actionId).sort(),
+        disabledActionIds: updated.shortcuts
+          .filter((shortcut) => shortcut.disabled === true)
+          .map((shortcut) => shortcut.actionId)
+          .sort(),
+      }));
       res.json(updated);
     },
   );

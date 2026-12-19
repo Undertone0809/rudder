@@ -3,7 +3,7 @@ import {
   googleCalendarSyncSchema,
   updateGoogleCalendarOAuthConfigSchema,
 } from "@rudderhq/shared";
-import { Router, type Request } from "express";
+import { Router, type Request, type Response } from "express";
 import { validate } from "../middleware/validate.js";
 import { logActivity } from "../services/activity-log.js";
 import { calendarNativeRequest, type CalendarNativeBridge } from "../services/calendar-native-bridge.js";
@@ -19,10 +19,15 @@ export function calendarRoutes(db: Db, native?: CalendarNativeBridge) {
   const router = Router();
   const svc = calendarService(db);
 
-  async function nativeRequest(req: Request, res: import("express").Response, body: Record<string, unknown>) {
+  function boardOrganization(req: Request) {
     assertBoard(req);
     const orgId = req.params.orgId as string;
     assertCompanyAccess(req, orgId);
+    return orgId;
+  }
+
+  async function nativeRequest(req: Request, res: Response, body: Record<string, unknown>) {
+    const orgId = boardOrganization(req);
     if (!native?.calendar) {
       res.status(503).json({ error: "Rust Calendar is unavailable", code: "rust_foundation_calendar_unavailable" });
       return;
@@ -37,66 +42,39 @@ export function calendarRoutes(db: Db, native?: CalendarNativeBridge) {
     }
   }
 
-  if (native?.publicIngressEnabled !== true) router.get("/orgs/:orgId/calendar/sources", async (req, res) => {
-    await nativeRequest(req, res, { operation: "source.list" });
-  });
-
-  if (!native?.publicIngressEnabled) {
-    router.post("/orgs/:orgId/calendar/sources", async (req, res) => {
-      await nativeRequest(req, res, { operation: "source.create", input: req.body });
-    });
+  function command(operation: string, fields?: (req: Request) => Record<string, unknown>) {
+    return (req: Request, res: Response) => nativeRequest(req, res, { operation, ...fields?.(req) });
   }
 
-  if (!native?.publicIngressEnabled) {
-    router.patch("/orgs/:orgId/calendar/sources/:sourceId", async (req, res) => {
-      await nativeRequest(req, res, { operation: "source.update", id: req.params.sourceId as string, input: req.body });
-    });
+  if (native?.publicIngressEnabled !== true) {
+    router.get("/orgs/:orgId/calendar/sources", command("source.list"));
   }
-
   if (!native?.publicIngressEnabled) {
-    router.delete("/orgs/:orgId/calendar/sources/:sourceId", async (req, res) => {
-      await nativeRequest(req, res, { operation: "source.delete", id: req.params.sourceId as string });
-    });
+    router.post("/orgs/:orgId/calendar/sources", command("source.create", (req) => ({ input: req.body })));
+    router.patch("/orgs/:orgId/calendar/sources/:sourceId", command("source.update", (req) => ({ id: req.params.sourceId, input: req.body })));
+    router.delete("/orgs/:orgId/calendar/sources/:sourceId", command("source.delete", (req) => ({ id: req.params.sourceId })));
   }
-
-  if (native?.publicIngressEnabled !== true) router.get("/orgs/:orgId/calendar/events", async (req, res) => {
-    await nativeRequest(req, res, { operation: "event.list", filters: req.query as Record<string, unknown> });
-  });
-
-  if (!native?.publicIngressEnabled) {
-    router.post("/orgs/:orgId/calendar/events", async (req, res) => {
-      await nativeRequest(req, res, { operation: "event.create", input: req.body });
-    });
+  if (native?.publicIngressEnabled !== true) {
+    router.get("/orgs/:orgId/calendar/events", command("event.list", (req) => ({ filters: req.query })));
   }
-
-  if (native?.publicIngressEnabled !== true) router.get("/orgs/:orgId/calendar/events/:eventId", async (req, res) => {
-    await nativeRequest(req, res, { operation: "event.detail", id: req.params.eventId as string });
-  });
-
   if (!native?.publicIngressEnabled) {
-    router.patch("/orgs/:orgId/calendar/events/:eventId", async (req, res) => {
-      await nativeRequest(req, res, { operation: "event.update", id: req.params.eventId as string, input: req.body });
-    });
+    router.post("/orgs/:orgId/calendar/events", command("event.create", (req) => ({ input: req.body })));
   }
-
+  if (native?.publicIngressEnabled !== true) {
+    router.get("/orgs/:orgId/calendar/events/:eventId", command("event.detail", (req) => ({ id: req.params.eventId })));
+  }
   if (!native?.publicIngressEnabled) {
-    router.delete("/orgs/:orgId/calendar/events/:eventId", async (req, res) => {
-      await nativeRequest(req, res, { operation: "event.delete", id: req.params.eventId as string });
-    });
+    router.patch("/orgs/:orgId/calendar/events/:eventId", command("event.update", (req) => ({ id: req.params.eventId, input: req.body })));
+    router.delete("/orgs/:orgId/calendar/events/:eventId", command("event.delete", (req) => ({ id: req.params.eventId })));
   }
 
   router.post("/orgs/:orgId/calendar/google/connect", async (req, res) => {
-    assertBoard(req);
-    const orgId = req.params.orgId as string;
-    assertCompanyAccess(req, orgId);
+    const orgId = boardOrganization(req);
     const actor = getActorInfo(req);
     const result = await svc.connectGoogle(orgId, redirectUri(req), { userId: actor.actorId });
     await logActivity(db, {
       orgId,
-      actorType: actor.actorType,
-      actorId: actor.actorId,
-      agentId: actor.agentId,
-      runId: actor.runId,
+      ...actor,
       action: "calendar.google_connected",
       entityType: "calendar_source",
       entityId: result.source.id,
@@ -106,24 +84,17 @@ export function calendarRoutes(db: Db, native?: CalendarNativeBridge) {
   });
 
   router.get("/orgs/:orgId/calendar/google/config", async (req, res) => {
-    assertBoard(req);
-    const orgId = req.params.orgId as string;
-    assertCompanyAccess(req, orgId);
+    const orgId = boardOrganization(req);
     res.json(await svc.getGoogleOAuthConfig(orgId, redirectUri(req)));
   });
 
   router.patch("/orgs/:orgId/calendar/google/config", validate(updateGoogleCalendarOAuthConfigSchema), async (req, res) => {
-    assertBoard(req);
-    const orgId = req.params.orgId as string;
-    assertCompanyAccess(req, orgId);
+    const orgId = boardOrganization(req);
     const actor = getActorInfo(req);
     const config = await svc.updateGoogleOAuthConfig(orgId, req.body, redirectUri(req), { userId: actor.actorId });
     await logActivity(db, {
       orgId,
-      actorType: actor.actorType,
-      actorId: actor.actorId,
-      agentId: actor.agentId,
-      runId: actor.runId,
+      ...actor,
       action: "calendar.google_oauth_config_updated",
       entityType: "calendar_source",
       entityId: orgId,
@@ -137,19 +108,14 @@ export function calendarRoutes(db: Db, native?: CalendarNativeBridge) {
   });
 
   router.get("/orgs/:orgId/calendar/google/callback", async (req, res) => {
-    assertBoard(req);
-    const orgId = req.params.orgId as string;
-    assertCompanyAccess(req, orgId);
+    const orgId = boardOrganization(req);
     const actor = getActorInfo(req);
     const code = String(req.query.code ?? "");
     const state = typeof req.query.state === "string" ? req.query.state : null;
     const source = await svc.completeGoogleCallback(orgId, { code, state, redirectUri: redirectUri(req) }, { userId: actor.actorId });
     await logActivity(db, {
       orgId,
-      actorType: actor.actorType,
-      actorId: actor.actorId,
-      agentId: actor.agentId,
-      runId: actor.runId,
+      ...actor,
       action: "calendar.google_authorized",
       entityType: "calendar_source",
       entityId: source.id,
@@ -159,17 +125,12 @@ export function calendarRoutes(db: Db, native?: CalendarNativeBridge) {
   });
 
   router.post("/orgs/:orgId/calendar/google/sync", validate(googleCalendarSyncSchema), async (req, res) => {
-    assertBoard(req);
-    const orgId = req.params.orgId as string;
-    assertCompanyAccess(req, orgId);
+    const orgId = boardOrganization(req);
     const actor = getActorInfo(req);
     const result = await svc.syncGoogle(orgId, req.body.sourceId);
     await logActivity(db, {
       orgId,
-      actorType: actor.actorType,
-      actorId: actor.actorId,
-      agentId: actor.agentId,
-      runId: actor.runId,
+      ...actor,
       action: "calendar.google_synced",
       entityType: "calendar_source",
       entityId: result.source.id,

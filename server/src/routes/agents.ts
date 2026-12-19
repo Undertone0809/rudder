@@ -277,10 +277,7 @@ export function agentRoutes(db: Db, storage?: StorageService, rustFoundationBrid
     const actor = getActorInfo(req);
     await logActivity(db, {
       orgId: agent.orgId,
-      actorType: actor.actorType,
-      actorId: actor.actorId,
-      agentId: actor.agentId,
-      runId: actor.runId,
+      ...actor,
       action: "secret.created",
       entityType: "secret",
       entityId: secret.id,
@@ -312,10 +309,7 @@ export function agentRoutes(db: Db, storage?: StorageService, rustFoundationBrid
 
     await logActivity(db, {
       orgId: agent.orgId,
-      actorType: actor.actorType,
-      actorId: actor.actorId,
-      agentId: actor.agentId,
-      runId: actor.runId,
+      ...actor,
       action: "agent.integration.connected",
       entityType: "agent",
       entityId: agent.id,
@@ -329,10 +323,7 @@ export function agentRoutes(db: Db, storage?: StorageService, rustFoundationBrid
     if (autoBoundUser) {
       await logActivity(db, {
         orgId: agent.orgId,
-        actorType: actor.actorType,
-        actorId: actor.actorId,
-        agentId: actor.agentId,
-        runId: actor.runId,
+        ...actor,
         action: "agent.integration.user_bound",
         entityType: "agent_integration",
         entityId: integration.id,
@@ -459,6 +450,15 @@ export function agentRoutes(db: Db, storage?: StorageService, rustFoundationBrid
     );
   }
 
+  async function requireActorAgent(req: Request, orgId: string) {
+    if (!req.actor.agentId) throw forbidden("Agent authentication required");
+    const actor = await svc.getById(req.actor.agentId);
+    if (!actor || actor.orgId !== orgId) {
+      throw forbidden("Agent key cannot access another organization");
+    }
+    return actor;
+  }
+
   async function assertCanCreateAgentsForCompany(req: Request, orgId: string) {
     assertCompanyAccess(req, orgId);
     if (req.actor.type === "board") {
@@ -469,11 +469,7 @@ export function agentRoutes(db: Db, storage?: StorageService, rustFoundationBrid
       }
       return null;
     }
-    if (!req.actor.agentId) throw forbidden("Agent authentication required");
-    const actorAgent = await svc.getById(req.actor.agentId);
-    if (!actorAgent || actorAgent.orgId !== orgId) {
-      throw forbidden("Agent key cannot access another organization");
-    }
+    const actorAgent = await requireActorAgent(req, orgId);
     if (!await hasEffectiveAgentCreationGrant(orgId, actorAgent)) {
       throw forbidden("Missing permission: can create agents");
     }
@@ -512,19 +508,14 @@ export function agentRoutes(db: Db, storage?: StorageService, rustFoundationBrid
     }
   }
 
-  async function assertCanUpdateAgent(req: Request, targetAgent: { id: string; orgId: string }) {
+  async function assertAgentWrite(req: Request, targetAgent: { id: string; orgId: string }, denial: string) {
     assertCompanyAccess(req, targetAgent.orgId);
     if (req.actor.type === "board") return;
-    if (!req.actor.agentId) throw forbidden("Agent authentication required");
-
-    const actorAgent = await svc.getById(req.actor.agentId);
-    if (!actorAgent || actorAgent.orgId !== targetAgent.orgId) {
-      throw forbidden("Agent key cannot access another organization");
-    }
+    const actorAgent = await requireActorAgent(req, targetAgent.orgId);
 
     if (actorAgent.id === targetAgent.id) return;
     if (hasExplicitAgentCreationDeny(actorAgent)) {
-      throw forbidden("Only CEO or agent creators can modify other agents");
+      throw forbidden(denial);
     }
     if (actorAgent.role === "ceo") return;
     const allowedByGrant = await access.hasPermission(
@@ -534,18 +525,21 @@ export function agentRoutes(db: Db, storage?: StorageService, rustFoundationBrid
       "agents:create",
     );
     if (allowedByGrant || canCreateAgents(actorAgent)) return;
-    throw forbidden("Only CEO or agent creators can modify other agents");
+    throw forbidden(denial);
+  }
+
+  function assertCanUpdateAgent(req: Request, agent: { id: string; orgId: string }) {
+    return assertAgentWrite(req, agent, "Only CEO or agent creators can modify other agents");
+  }
+
+  function assertCanManageInstructionsPath(req: Request, agent: { id: string; orgId: string }) {
+    return assertAgentWrite(req, agent, "Only the target agent, CEO, or agent creators can update instructions path");
   }
 
   async function assertCanReadAgent(req: Request, targetAgent: { orgId: string }) {
     assertCompanyAccess(req, targetAgent.orgId);
     if (req.actor.type === "board") return;
-    if (!req.actor.agentId) throw forbidden("Agent authentication required");
-
-    const actorAgent = await svc.getById(req.actor.agentId);
-    if (!actorAgent || actorAgent.orgId !== targetAgent.orgId) {
-      throw forbidden("Agent key cannot access another organization");
-    }
+    await requireActorAgent(req, targetAgent.orgId);
   }
 
   async function assertCanAccessAgentCustomIntegrations(req: Request, targetAgent: { id: string; orgId: string }) {
@@ -717,31 +711,6 @@ export function agentRoutes(db: Db, storage?: StorageService, rustFoundationBrid
     return (updated as T | null) ?? { ...agent, agentRuntimeConfig: nextAdapterConfig };
   }
 
-  async function assertCanManageInstructionsPath(req: Request, targetAgent: { id: string; orgId: string }) {
-    assertCompanyAccess(req, targetAgent.orgId);
-    if (req.actor.type === "board") return;
-    if (!req.actor.agentId) throw forbidden("Agent authentication required");
-
-    const actorAgent = await svc.getById(req.actor.agentId);
-    if (!actorAgent || actorAgent.orgId !== targetAgent.orgId) {
-      throw forbidden("Agent key cannot access another organization");
-    }
-    if (actorAgent.id === targetAgent.id) return;
-
-    if (hasExplicitAgentCreationDeny(actorAgent)) {
-      throw forbidden("Only the target agent, CEO, or agent creators can update instructions path");
-    }
-    if (actorAgent.role === "ceo") return;
-    const allowedByGrant = await access.hasPermission(
-      targetAgent.orgId,
-      "agent",
-      actorAgent.id,
-      "agents:create",
-    );
-    if (allowedByGrant || canCreateAgents(actorAgent)) return;
-    throw forbidden("Only the target agent, CEO, or agent creators can update instructions path");
-  }
-
   function summarizeAgentUpdateDetails(patch: Record<string, unknown>) {
     const changedTopLevelKeys = Object.keys(patch).sort();
     const details: Record<string, unknown> = { changedTopLevelKeys };
@@ -897,14 +866,23 @@ export function agentRoutes(db: Db, storage?: StorageService, rustFoundationBrid
     },
   );
 
-  router.get("/agents/:id/skills", async (req, res) => {
-    const id = req.params.id as string;
-    const agent = await svc.getById(id);
+  async function agentForRequest(
+    req: Request,
+    res: Response,
+    authorize: (req: Request, agent: { id: string; orgId: string }) => Promise<void>,
+  ) {
+    const agent = await svc.getById(req.params.id as string);
     if (!agent) {
       res.status(404).json({ error: "Agent not found" });
       return;
     }
-    await assertCanReadAgent(req, agent);
+    await authorize(req, agent);
+    return agent;
+  }
+
+  router.get("/agents/:id/skills", async (req, res) => {
+    const agent = await agentForRequest(req, res, assertCanReadAgent);
+    if (!agent) return;
 
     const { config: runtimeConfig } = await secretsSvc.resolveAdapterConfigForRuntime(
       agent.orgId,
@@ -915,13 +893,8 @@ export function agentRoutes(db: Db, storage?: StorageService, rustFoundationBrid
   });
 
   router.get("/agents/:id/skills/analytics", async (req, res) => {
-    const id = req.params.id as string;
-    const agent = await svc.getById(id);
-    if (!agent) {
-      res.status(404).json({ error: "Agent not found" });
-      return;
-    }
-    await assertCanReadAgent(req, agent);
+    const agent = await agentForRequest(req, res, assertCanReadAgent);
+    if (!agent) return;
 
     const rawWindowDays = typeof req.query.windowDays === "string"
       ? Number.parseInt(req.query.windowDays, 10)
@@ -960,22 +933,14 @@ export function agentRoutes(db: Db, storage?: StorageService, rustFoundationBrid
     "/agents/:id/skills/private",
     validate(organizationSkillCreateSchema),
     async (req, res) => {
-      const id = req.params.id as string;
-      const agent = await svc.getById(id);
-      if (!agent) {
-        res.status(404).json({ error: "Agent not found" });
-        return;
-      }
-      await assertCanUpdateAgent(req, agent);
+      const agent = await agentForRequest(req, res, assertCanUpdateAgent);
+      if (!agent) return;
 
       const entry = await organizationSkills.createAgentPrivateSkill(agent.orgId, agent.id, req.body);
       const actor = getActorInfo(req);
       await logActivity(db, {
         orgId: agent.orgId,
-        actorType: actor.actorType,
-        actorId: actor.actorId,
-        agentId: actor.agentId,
-        runId: actor.runId,
+        ...actor,
         action: "agent.private_skill_created",
         entityType: "agent",
         entityId: agent.id,
@@ -994,13 +959,8 @@ export function agentRoutes(db: Db, storage?: StorageService, rustFoundationBrid
     "/agents/:id/skills/sync",
     validate(agentSkillSyncSchema),
     async (req, res) => {
-      const id = req.params.id as string;
-      const agent = await svc.getById(id);
-      if (!agent) {
-        res.status(404).json({ error: "Agent not found" });
-        return;
-      }
-      await assertCanUpdateAgent(req, agent);
+      const agent = await agentForRequest(req, res, assertCanUpdateAgent);
+      if (!agent) return;
 
       const requestedSkills = Array.from(
         new Set(
@@ -1070,13 +1030,8 @@ export function agentRoutes(db: Db, storage?: StorageService, rustFoundationBrid
     "/agents/:id/skills/enable",
     validate(agentSkillEnableSchema),
     async (req, res) => {
-      const id = req.params.id as string;
-      const agent = await svc.getById(id);
-      if (!agent) {
-        res.status(404).json({ error: "Agent not found" });
-        return;
-      }
-      await assertCanUpdateAgent(req, agent);
+      const agent = await agentForRequest(req, res, assertCanUpdateAgent);
+      if (!agent) return;
 
       const requestedSkills = Array.from(
         new Set(
@@ -1125,41 +1080,15 @@ export function agentRoutes(db: Db, storage?: StorageService, rustFoundationBrid
     },
   );
 
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
   router.get("/agents/:id/integrations", async (req, res) => {
-    const id = req.params.id as string;
-    const agent = await svc.getById(id);
-    if (!agent) {
-      res.status(404).json({ error: "Agent not found" });
-      return;
-    }
-    await assertCanReadAgent(req, agent);
+    const agent = await agentForRequest(req, res, assertCanReadAgent);
+    if (!agent) return;
     res.json(await integrationsSvc.listForAgent(agent.orgId, agent.id));
   });
 
   router.get("/agents/:id/integrations/feishu/setup-url", async (req, res) => {
-    const id = req.params.id as string;
-    const agent = await svc.getById(id);
-    if (!agent) {
-      res.status(404).json({ error: "Agent not found" });
-      return;
-    }
-    await assertCanUpdateAgent(req, agent);
+    const agent = await agentForRequest(req, res, assertCanUpdateAgent);
+    if (!agent) return;
     const providerRegion = normalizeFeishuProviderRegion(req.query.providerRegion);
     res.json({
       provider: "feishu",
@@ -1177,13 +1106,8 @@ export function agentRoutes(db: Db, storage?: StorageService, rustFoundationBrid
   });
 
   router.post("/agents/:id/integrations/feishu/setup-sessions", async (req, res) => {
-    const id = req.params.id as string;
-    const agent = await svc.getById(id);
-    if (!agent) {
-      res.status(404).json({ error: "Agent not found" });
-      return;
-    }
-    await assertCanUpdateAgent(req, agent);
+    const agent = await agentForRequest(req, res, assertCanUpdateAgent);
+    if (!agent) return;
     const providerRegion = normalizeFeishuProviderRegion(req.body?.providerRegion);
     const session = await feishuAppRegistrationSessions.start({
       orgId: agent.orgId,
@@ -1202,14 +1126,9 @@ export function agentRoutes(db: Db, storage?: StorageService, rustFoundationBrid
   });
 
   router.get("/agents/:id/integrations/feishu/setup-sessions/:sessionId", async (req, res) => {
-    const id = req.params.id as string;
     const sessionId = req.params.sessionId as string;
-    const agent = await svc.getById(id);
-    if (!agent) {
-      res.status(404).json({ error: "Agent not found" });
-      return;
-    }
-    await assertCanUpdateAgent(req, agent);
+    const agent = await agentForRequest(req, res, assertCanUpdateAgent);
+    if (!agent) return;
 
     const existingSession = feishuAppRegistrationSessions.get({
       id: sessionId,
@@ -1245,13 +1164,8 @@ export function agentRoutes(db: Db, storage?: StorageService, rustFoundationBrid
   });
 
   router.post("/agents/:id/integrations", validate(connectAgentIntegrationSchema), async (req, res) => {
-    const id = req.params.id as string;
-    const agent = await svc.getById(id);
-    if (!agent) {
-      res.status(404).json({ error: "Agent not found" });
-      return;
-    }
-    await assertCanUpdateAgent(req, agent);
+    const agent = await agentForRequest(req, res, assertCanUpdateAgent);
+    if (!agent) return;
     const integration = await integrationsSvc.create(agent.orgId, {
       ...req.body,
       agentId: agent.id,
@@ -1263,14 +1177,9 @@ export function agentRoutes(db: Db, storage?: StorageService, rustFoundationBrid
     "/agents/:id/integrations/:integrationId/settings",
     validate(updateAgentIntegrationSettingsSchema),
     async (req, res) => {
-      const id = req.params.id as string;
       const integrationId = req.params.integrationId as string;
-      const agent = await svc.getById(id);
-      if (!agent) {
-        res.status(404).json({ error: "Agent not found" });
-        return;
-      }
-      await assertCanUpdateAgent(req, agent);
+      const agent = await agentForRequest(req, res, assertCanUpdateAgent);
+      if (!agent) return;
       const updated = await integrationsSvc.updateSettingsForAgent(
         agent.orgId,
         agent.id,
@@ -1286,14 +1195,9 @@ export function agentRoutes(db: Db, storage?: StorageService, rustFoundationBrid
   );
 
   router.delete("/agents/:id/integrations/:integrationId", async (req, res) => {
-    const id = req.params.id as string;
     const integrationId = req.params.integrationId as string;
-    const agent = await svc.getById(id);
-    if (!agent) {
-      res.status(404).json({ error: "Agent not found" });
-      return;
-    }
-    await assertCanUpdateAgent(req, agent);
+    const agent = await agentForRequest(req, res, assertCanUpdateAgent);
+    if (!agent) return;
     const revoked = await integrationsSvc.revokeForAgent(agent.orgId, agent.id, integrationId);
     if (!revoked) {
       res.status(404).json({ error: "Integration not found" });
@@ -1306,24 +1210,14 @@ export function agentRoutes(db: Db, storage?: StorageService, rustFoundationBrid
   });
 
   router.get("/agents/:id/custom-integrations", async (req, res) => {
-    const id = req.params.id as string;
-    const agent = await svc.getById(id);
-    if (!agent) {
-      res.status(404).json({ error: "Agent not found" });
-      return;
-    }
-    await assertCanAccessAgentCustomIntegrations(req, agent);
+    const agent = await agentForRequest(req, res, assertCanAccessAgentCustomIntegrations);
+    if (!agent) return;
     res.json(await customIntegrationsSvc.listForAgent(agent.orgId, agent.id));
   });
 
   router.post("/agents/:id/custom-integrations", validate(createCustomIntegrationSchema), async (req, res) => {
-    const id = req.params.id as string;
-    const agent = await svc.getById(id);
-    if (!agent) {
-      res.status(404).json({ error: "Agent not found" });
-      return;
-    }
-    await assertCanAccessAgentCustomIntegrations(req, agent);
+    const agent = await agentForRequest(req, res, assertCanAccessAgentCustomIntegrations);
+    if (!agent) return;
     const actor = getActorInfo(req);
     const created = await customIntegrationsSvc.createForAgent(agent.orgId, agent.id, req.body, {
       userId: actor.actorType === "user" ? actor.actorId : null,
@@ -1336,27 +1230,17 @@ export function agentRoutes(db: Db, storage?: StorageService, rustFoundationBrid
     "/agents/:id/custom-integrations/:integrationId/binding",
     validate(updateCustomIntegrationBindingSchema),
     async (req, res) => {
-      const id = req.params.id as string;
       const integrationId = req.params.integrationId as string;
-      const agent = await svc.getById(id);
-      if (!agent) {
-        res.status(404).json({ error: "Agent not found" });
-        return;
-      }
-      await assertCanAccessAgentCustomIntegrations(req, agent);
+      const agent = await agentForRequest(req, res, assertCanAccessAgentCustomIntegrations);
+      if (!agent) return;
       res.json(await customIntegrationsSvc.updateBindingForAgent(agent.orgId, agent.id, integrationId, req.body));
     },
   );
 
   router.delete("/agents/:id/custom-integrations/:integrationId", async (req, res) => {
-    const id = req.params.id as string;
     const integrationId = req.params.integrationId as string;
-    const agent = await svc.getById(id);
-    if (!agent) {
-      res.status(404).json({ error: "Agent not found" });
-      return;
-    }
-    await assertCanAccessAgentCustomIntegrations(req, agent);
+    const agent = await agentForRequest(req, res, assertCanAccessAgentCustomIntegrations);
+    if (!agent) return;
     const actor = getActorInfo(req);
     const revoked = await customIntegrationsSvc.revokeForAgent(agent.orgId, agent.id, integrationId, {
       userId: actor.actorType === "user" ? actor.actorId : null,
@@ -1373,30 +1257,13 @@ export function agentRoutes(db: Db, storage?: StorageService, rustFoundationBrid
     "/agents/:id/custom-integrations/:integrationId/tool-calls",
     validate(createCustomIntegrationToolCallSchema),
     async (req, res) => {
-      const id = req.params.id as string;
-      const agent = await svc.getById(id);
-      if (!agent) {
-        res.status(404).json({ error: "Agent not found" });
-        return;
-      }
-      await assertCanAccessAgentCustomIntegrations(req, agent);
+      const agent = await agentForRequest(req, res, assertCanAccessAgentCustomIntegrations);
+      if (!agent) return;
       const integrationId = req.params.integrationId as string;
       const call = await customIntegrationsSvc.recordToolCall(agent.orgId, agent.id, integrationId, req.body);
       res.status(202).json(call);
     },
   );
-
-
-
-
-
-
-
-
-
-
-
-
 
   registerAgentManagementRoutes({
     router, db, storage, rustFoundationBridge,

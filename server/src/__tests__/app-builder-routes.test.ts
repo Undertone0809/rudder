@@ -301,6 +301,35 @@ describe("App Builder routes", () => {
     );
   });
 
+  it("preserves distinct lookup and authorization order for project and direct builds", async () => {
+    const app = await createApp({ type: "agent", agentId: "agent-1", orgId, runId });
+    mockAppBuilderService.getById.mockResolvedValue(null);
+    mockAppBuilderService.getForProject.mockResolvedValue(null);
+    const body = { status: "ready", expectedStatus: "verifying" };
+    const project = await request(app).patch("/api/projects/" + projectId + "/app-builder/build").send(body);
+    const direct = await request(app).patch("/api/app-builder/" + appId + "/build").query({ orgId }).send(body);
+    expect(project.status).toBe(403);
+    expect(mockAppBuilderService.getForProject).not.toHaveBeenCalled();
+    expect(direct.status).toBe(404);
+    expect(mockAppBuilderService.updateBuild).not.toHaveBeenCalled();
+    expect(mockLogActivity).not.toHaveBeenCalled();
+  });
+
+  it("audits the selected app and notifies once when clearing a project binding", async () => {
+    const onAppChanged = vi.fn().mockResolvedValue(undefined);
+    const app = await createApp({ type: "board", userId: "user-1", source: "session", orgIds: [orgId] }, onAppChanged);
+    const response = await request(app).delete("/api/projects/" + projectId + "/app-builder/local-binding");
+    expect(response.status).toBe(200);
+    expect(mockAppBuilderService.clearLocalBinding).toHaveBeenCalledWith(orgId, appId);
+    expect(mockLogActivity).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({
+      action: "app_builder.local_binding_removed",
+      entityId: appId,
+      details: { projectId },
+    }));
+    expect(onAppChanged).toHaveBeenCalledExactlyOnceWith(orgId);
+    expect(mockLogActivity).toHaveBeenCalledBefore(onAppChanged);
+  });
+
   it("rejects Agent build updates without the authenticated run ID", async () => {
     const app = await createApp({
       type: "agent",

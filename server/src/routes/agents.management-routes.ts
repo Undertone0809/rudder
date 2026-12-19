@@ -14,7 +14,7 @@ import {
   wakeAgentSchema
 } from "@rudderhq/shared";
 import { asc, eq } from "drizzle-orm";
-import { Router, type Request, type RequestHandler } from "express";
+import { Router, type Request, type RequestHandler, type Response } from "express";
 import multer from "multer";
 import { randomUUID } from "node:crypto";
 import { MAX_ATTACHMENT_BYTES } from "../attachment-types.js";
@@ -128,6 +128,40 @@ export function registerAgentManagementRoutes(ctx: AgentManagementRouteContext) 
     return firstAgent?.id;
   };
 
+  async function prepareRuntime(
+    orgId: string,
+    runtimeType: string,
+    requestedAdapterConfig: Record<string, unknown>,
+    requestedDesiredSkills: unknown,
+  ) {
+    const normalizedAdapterConfig = await secretsSvc.normalizeAdapterConfigForPersistence(
+      orgId,
+      stripPersistedSkillSyncConfig(requestedAdapterConfig),
+      { strictMode: strictSecretsMode },
+    );
+    const { config: runtimeAdapterConfig } = await secretsSvc.resolveAdapterConfigForRuntime(
+      orgId,
+      normalizedAdapterConfig,
+    );
+    const desiredSkillAssignment = await resolveDesiredSkillAssignment(
+      orgId,
+      runtimeType,
+      runtimeAdapterConfig,
+      Array.isArray(requestedDesiredSkills) ? requestedDesiredSkills : undefined,
+    );
+    await assertAdapterConfigConstraints(
+      orgId,
+      runtimeType,
+      normalizedAdapterConfig,
+    );
+    return { normalizedAdapterConfig, desiredSkillAssignment };
+  }
+
+  async function initializeAgent<T extends { id: string }>(orgId: string, agent: T, desiredSkills: string[]) {
+    await organizationSkills.replaceEnabledSkillKeysForAgent(orgId, agent.id, desiredSkills);
+    return materializeDefaultInstructionsBundleForNewAgent(agent);
+  }
+
   router.post("/orgs/:orgId/agent-hires", validate(createAgentHireSchema), async (req, res) => {
     const orgId = req.params.orgId as string;
     await assertCanCreateAgentsForCompany(req, orgId);
@@ -143,25 +177,8 @@ export function registerAgentManagementRoutes(ctx: AgentManagementRouteContext) 
       hireInput.agentRuntimeType,
       ((hireInput.agentRuntimeConfig ?? {}) as Record<string, unknown>),
     );
-    const normalizedAdapterConfig = await secretsSvc.normalizeAdapterConfigForPersistence(
-      orgId,
-      stripPersistedSkillSyncConfig(requestedAdapterConfig),
-      { strictMode: strictSecretsMode },
-    );
-    const { config: runtimeAdapterConfig } = await secretsSvc.resolveAdapterConfigForRuntime(
-      orgId,
-      normalizedAdapterConfig,
-    );
-    const desiredSkillAssignment = await resolveDesiredSkillAssignment(
-      orgId,
-      hireInput.agentRuntimeType,
-      runtimeAdapterConfig,
-      Array.isArray(requestedDesiredSkills) ? requestedDesiredSkills : undefined,
-    );
-    await assertAdapterConfigConstraints(
-      orgId,
-      hireInput.agentRuntimeType,
-      normalizedAdapterConfig,
+    const { normalizedAdapterConfig, desiredSkillAssignment } = await prepareRuntime(
+      orgId, hireInput.agentRuntimeType, requestedAdapterConfig, requestedDesiredSkills,
     );
     const normalizedHireInput = {
       ...hireInput,
@@ -188,12 +205,7 @@ export function registerAgentManagementRoutes(ctx: AgentManagementRouteContext) 
       spentMonthlyCents: 0,
       lastHeartbeatAt: null,
     });
-    await organizationSkills.replaceEnabledSkillKeysForAgent(
-      orgId,
-      createdAgent.id,
-      desiredSkillAssignment.desiredSkills,
-    );
-    const agent = await materializeDefaultInstructionsBundleForNewAgent(createdAgent);
+    const agent = await initializeAgent(orgId, createdAgent, desiredSkillAssignment.desiredSkills);
 
     let approval: Awaited<ReturnType<typeof approvalsSvc.getById>> | null = null;
 
@@ -254,10 +266,7 @@ export function registerAgentManagementRoutes(ctx: AgentManagementRouteContext) 
         for (const link of links) {
           await logActivity(db, {
             orgId,
-            actorType: actor.actorType,
-            actorId: actor.actorId,
-            agentId: actor.agentId,
-            runId: actor.runId,
+            ...actor,
             action: "issue.approval_linked",
             entityType: "issue",
             entityId: link.issueId,
@@ -272,10 +281,7 @@ export function registerAgentManagementRoutes(ctx: AgentManagementRouteContext) 
 
     await logActivity(db, {
       orgId,
-      actorType: actor.actorType,
-      actorId: actor.actorId,
-      agentId: actor.agentId,
-      runId: actor.runId,
+      ...actor,
       action: "agent.hire_created",
       entityType: "agent",
       entityId: agent.id,
@@ -298,10 +304,7 @@ export function registerAgentManagementRoutes(ctx: AgentManagementRouteContext) 
     if (approval) {
       await logActivity(db, {
         orgId,
-        actorType: actor.actorType,
-        actorId: actor.actorId,
-        agentId: actor.agentId,
-        runId: actor.runId,
+        ...actor,
         action: "approval.created",
         entityType: "approval",
         entityId: approval.id,
@@ -340,25 +343,8 @@ export function registerAgentManagementRoutes(ctx: AgentManagementRouteContext) 
       // hire, legacy create, and PATCH callers retain their compatibility default.
       !rustReadiness.enabled,
     );
-    const normalizedAdapterConfig = await secretsSvc.normalizeAdapterConfigForPersistence(
-      orgId,
-      stripPersistedSkillSyncConfig(requestedAdapterConfig),
-      { strictMode: strictSecretsMode },
-    );
-    const { config: runtimeAdapterConfig } = await secretsSvc.resolveAdapterConfigForRuntime(
-      orgId,
-      normalizedAdapterConfig,
-    );
-    const desiredSkillAssignment = await resolveDesiredSkillAssignment(
-      orgId,
-      createInput.agentRuntimeType,
-      runtimeAdapterConfig,
-      Array.isArray(requestedDesiredSkills) ? requestedDesiredSkills : undefined,
-    );
-    await assertAdapterConfigConstraints(
-      orgId,
-      createInput.agentRuntimeType,
-      normalizedAdapterConfig,
+    const { normalizedAdapterConfig, desiredSkillAssignment } = await prepareRuntime(
+      orgId, createInput.agentRuntimeType, requestedAdapterConfig, requestedDesiredSkills,
     );
     const normalizedAvatarIcon = normalizeCreatedAgentAvatarIcon(createInput.icon);
     await assertAgentAvatarAssetBelongsToOrg(orgId, normalizedAvatarIcon);
@@ -392,12 +378,7 @@ export function registerAgentManagementRoutes(ctx: AgentManagementRouteContext) 
       spentMonthlyCents: 0,
       lastHeartbeatAt: null,
     });
-    await organizationSkills.replaceEnabledSkillKeysForAgent(
-      orgId,
-      createdAgent.id,
-      desiredSkillAssignment.desiredSkills,
-    );
-    const agent = await materializeDefaultInstructionsBundleForNewAgent(createdAgent);
+    const agent = await initializeAgent(orgId, createdAgent, desiredSkillAssignment.desiredSkills);
     if (seedOrganizationIntelligenceDefaults) {
       await ensureFirstAgentIntelligenceDefaults(
         intelligenceProfiles,
@@ -411,10 +392,7 @@ export function registerAgentManagementRoutes(ctx: AgentManagementRouteContext) 
     const actor = getActorInfo(req);
     await logActivity(db, {
       orgId,
-      actorType: actor.actorType,
-      actorId: actor.actorId,
-      agentId: actor.agentId,
-      runId: actor.runId,
+      ...actor,
       action: "agent.created",
       entityType: "agent",
       entityId: agent.id,
@@ -460,8 +438,6 @@ export function registerAgentManagementRoutes(ctx: AgentManagementRouteContext) 
     const agent = await svc.markReady(id, { resultCode, isDefaultAgent: req.body?.isDefaultAgent === true });
     res.json(redactAgentForResponse(agent));
   });
-
-
 
   router.post("/agents/:id/avatar", async (req, res) => {
     if (!storage) {
@@ -532,10 +508,7 @@ export function registerAgentManagementRoutes(ctx: AgentManagementRouteContext) 
 
     await logActivity(db, {
       orgId: agent.orgId,
-      actorType: actor.actorType,
-      actorId: actor.actorId,
-      agentId: actor.agentId,
-      runId: actor.runId,
+      ...actor,
       action: "agent.avatar_updated",
       entityType: "agent",
       entityId: agent.id,
@@ -550,7 +523,15 @@ export function registerAgentManagementRoutes(ctx: AgentManagementRouteContext) 
     res.status(201).json(redactAgentForResponse(agent));
   });
 
-  router.patch("/agents/:id/instructions-path", validate(updateAgentInstructionsPathSchema), async (req, res) => {
+  type InstructionsOperation =
+    | "instructions-path-patch"
+    | "instructions-bundle-get"
+    | "instructions-bundle-patch"
+    | "instructions-file-get"
+    | "instructions-file-put"
+    | "instructions-file-delete";
+
+  async function instructionsTarget(req: Request, res: Response, operation: InstructionsOperation) {
     const id = req.params.id as string;
     const existing = await svc.getInternalById(id);
     if (!existing) {
@@ -558,9 +539,48 @@ export function registerAgentManagementRoutes(ctx: AgentManagementRouteContext) 
       return;
     }
 
-    if (await replyRustInstructions(req, res, existing, "instructions-path-patch", req.body)) return;
+    const writesBody = operation === "instructions-path-patch"
+      || operation === "instructions-bundle-patch"
+      || operation === "instructions-file-put";
+    const input = writesBody ? req.body : null;
+    if (await replyRustInstructions(req, res, existing, operation, input)) return;
+    if (operation === "instructions-bundle-get" || operation === "instructions-file-get") await assertCanReadAgent(req, existing);
+    else await assertCanManageInstructionsPath(req, existing);
+    return { id, existing };
+  }
 
-    await assertCanManageInstructionsPath(req, existing);
+  function saveInstructionRevision(
+    id: string,
+    actor: ReturnType<typeof getActorInfo>,
+    agentRuntimeConfig: unknown,
+    source: string,
+  ) {
+    return svc.update(id, { agentRuntimeConfig }, {
+      recordRevision: {
+        createdByAgentId: actor.agentId,
+        createdByUserId: actor.actorType === "user" ? actor.actorId : null,
+        source,
+      },
+    });
+  }
+
+  async function saveBundleConfig(
+    id: string,
+    agent: RustInstructionsAgent,
+    actor: ReturnType<typeof getActorInfo>,
+    config: unknown,
+    source: string,
+  ) {
+    const normalized = await secretsSvc.normalizeAdapterConfigForPersistence(
+      agent.orgId, config, { strictMode: strictSecretsMode },
+    );
+    await saveInstructionRevision(id, actor, normalized, source);
+  }
+
+  router.patch("/agents/:id/instructions-path", validate(updateAgentInstructionsPathSchema), async (req, res) => {
+    const target = await instructionsTarget(req, res, "instructions-path-patch");
+    if (!target) return;
+    const { id, existing } = target;
 
     const existingAdapterConfig = asRecord(existing.agentRuntimeConfig) ?? {};
     const explicitKey = asNonEmptyString(req.body.agentRuntimeConfigKey);
@@ -587,16 +607,8 @@ export function registerAgentManagementRoutes(ctx: AgentManagementRouteContext) 
       { strictMode: strictSecretsMode },
     );
     const actor = getActorInfo(req);
-    const agent = await svc.update(
-      id,
-      { agentRuntimeConfig: normalizedAdapterConfig },
-      {
-        recordRevision: {
-          createdByAgentId: actor.agentId,
-          createdByUserId: actor.actorType === "user" ? actor.actorId : null,
-          source: "instructions_path_patch",
-        },
-      },
+    const agent = await saveInstructionRevision(
+      id, actor, normalizedAdapterConfig, "instructions_path_patch",
     );
     if (!agent) {
       res.status(404).json({ error: "Agent not found" });
@@ -608,10 +620,7 @@ export function registerAgentManagementRoutes(ctx: AgentManagementRouteContext) 
 
     await logActivity(db, {
       orgId: agent.orgId,
-      actorType: actor.actorType,
-      actorId: actor.actorId,
-      agentId: actor.agentId,
-      runId: actor.runId,
+      ...actor,
       action: "agent.instructions_path_updated",
       entityType: "agent",
       entityId: agent.id,
@@ -631,52 +640,24 @@ export function registerAgentManagementRoutes(ctx: AgentManagementRouteContext) 
   });
 
   router.get("/agents/:id/instructions-bundle", async (req, res) => {
-    const id = req.params.id as string;
-    const existing = await svc.getInternalById(id);
-    if (!existing) {
-      res.status(404).json({ error: "Agent not found" });
-      return;
-    }
-    if (await replyRustInstructions(req, res, existing, "instructions-bundle-get")) return;
-    await assertCanReadAgent(req, existing);
+    const target = await instructionsTarget(req, res, "instructions-bundle-get");
+    if (!target) return;
+    const { existing } = target;
     res.json(await instructions.getBundle(existing));
   });
 
   router.patch("/agents/:id/instructions-bundle", validate(updateAgentInstructionsBundleSchema), async (req, res) => {
-    const id = req.params.id as string;
-    const existing = await svc.getInternalById(id);
-    if (!existing) {
-      res.status(404).json({ error: "Agent not found" });
-      return;
-    }
-    if (await replyRustInstructions(req, res, existing, "instructions-bundle-patch", req.body)) return;
-    await assertCanManageInstructionsPath(req, existing);
+    const target = await instructionsTarget(req, res, "instructions-bundle-patch");
+    if (!target) return;
+    const { id, existing } = target;
 
     const actor = getActorInfo(req);
     const { bundle, agentRuntimeConfig } = await instructions.updateBundle(existing, req.body);
-    const normalizedAdapterConfig = await secretsSvc.normalizeAdapterConfigForPersistence(
-      existing.orgId,
-      agentRuntimeConfig,
-      { strictMode: strictSecretsMode },
-    );
-    await svc.update(
-      id,
-      { agentRuntimeConfig: normalizedAdapterConfig },
-      {
-        recordRevision: {
-          createdByAgentId: actor.agentId,
-          createdByUserId: actor.actorType === "user" ? actor.actorId : null,
-          source: "instructions_bundle_patch",
-        },
-      },
-    );
+    await saveBundleConfig(id, existing, actor, agentRuntimeConfig, "instructions_bundle_patch");
 
     await logActivity(db, {
       orgId: existing.orgId,
-      actorType: actor.actorType,
-      actorId: actor.actorId,
-      agentId: actor.agentId,
-      runId: actor.runId,
+      ...actor,
       action: "agent.instructions_bundle_updated",
       entityType: "agent",
       entityId: existing.id,
@@ -691,61 +672,36 @@ export function registerAgentManagementRoutes(ctx: AgentManagementRouteContext) 
     res.json(bundle);
   });
 
-  router.get("/agents/:id/instructions-bundle/file", async (req, res) => {
-    const id = req.params.id as string;
-    const existing = await svc.getInternalById(id);
-    if (!existing) {
-      res.status(404).json({ error: "Agent not found" });
-      return;
-    }
-    if (await replyRustInstructions(req, res, existing, "instructions-file-get")) return;
-    await assertCanReadAgent(req, existing);
+  function instructionPath(req: Request, res: Response) {
+    const path = typeof req.query.path === "string" ? req.query.path : "";
+    if (path.trim()) return path;
+    res.status(422).json({ error: "Query parameter 'path' is required" });
+  }
 
-    const relativePath = typeof req.query.path === "string" ? req.query.path : "";
-    if (!relativePath.trim()) {
-      res.status(422).json({ error: "Query parameter 'path' is required" });
-      return;
-    }
+  router.get("/agents/:id/instructions-bundle/file", async (req, res) => {
+    const target = await instructionsTarget(req, res, "instructions-file-get");
+    if (!target) return;
+    const { existing } = target;
+
+    const relativePath = instructionPath(req, res);
+    if (!relativePath) return;
     res.json(await instructions.readFile(existing, relativePath));
   });
 
   router.put("/agents/:id/instructions-bundle/file", validate(upsertAgentInstructionsFileSchema), async (req, res) => {
-    const id = req.params.id as string;
-    const existing = await svc.getInternalById(id);
-    if (!existing) {
-      res.status(404).json({ error: "Agent not found" });
-      return;
-    }
-    if (await replyRustInstructions(req, res, existing, "instructions-file-put", req.body)) return;
-    await assertCanManageInstructionsPath(req, existing);
+    const target = await instructionsTarget(req, res, "instructions-file-put");
+    if (!target) return;
+    const { id, existing } = target;
 
     const actor = getActorInfo(req);
     const result = await instructions.writeFile(existing, req.body.path, req.body.content, {
       clearLegacyPromptTemplate: req.body.clearLegacyPromptTemplate,
     });
-    const normalizedAdapterConfig = await secretsSvc.normalizeAdapterConfigForPersistence(
-      existing.orgId,
-      result.agentRuntimeConfig,
-      { strictMode: strictSecretsMode },
-    );
-    await svc.update(
-      id,
-      { agentRuntimeConfig: normalizedAdapterConfig },
-      {
-        recordRevision: {
-          createdByAgentId: actor.agentId,
-          createdByUserId: actor.actorType === "user" ? actor.actorId : null,
-          source: "instructions_bundle_file_put",
-        },
-      },
-    );
+    await saveBundleConfig(id, existing, actor, result.agentRuntimeConfig, "instructions_bundle_file_put");
 
     await logActivity(db, {
       orgId: existing.orgId,
-      actorType: actor.actorType,
-      actorId: actor.actorId,
-      agentId: actor.agentId,
-      runId: actor.runId,
+      ...actor,
       action: "agent.instructions_file_updated",
       entityType: "agent",
       entityId: existing.id,
@@ -760,45 +716,19 @@ export function registerAgentManagementRoutes(ctx: AgentManagementRouteContext) 
   });
 
   router.delete("/agents/:id/instructions-bundle/file", async (req, res) => {
-    const id = req.params.id as string;
-    const existing = await svc.getInternalById(id);
-    if (!existing) {
-      res.status(404).json({ error: "Agent not found" });
-      return;
-    }
-    if (await replyRustInstructions(req, res, existing, "instructions-file-delete")) return;
-    await assertCanManageInstructionsPath(req, existing);
+    const target = await instructionsTarget(req, res, "instructions-file-delete");
+    if (!target) return;
+    const { id, existing } = target;
 
-    const relativePath = typeof req.query.path === "string" ? req.query.path : "";
-    if (!relativePath.trim()) {
-      res.status(422).json({ error: "Query parameter 'path' is required" });
-      return;
-    }
+    const relativePath = instructionPath(req, res);
+    if (!relativePath) return;
 
     const actor = getActorInfo(req);
     const result = await instructions.deleteFile(existing, relativePath);
-    const normalizedAdapterConfig = await secretsSvc.normalizeAdapterConfigForPersistence(
-      existing.orgId,
-      result.agentRuntimeConfig,
-      { strictMode: strictSecretsMode },
-    );
-    await svc.update(
-      id,
-      { agentRuntimeConfig: normalizedAdapterConfig },
-      {
-        recordRevision: {
-          createdByAgentId: actor.agentId,
-          createdByUserId: actor.actorType === "user" ? actor.actorId : null,
-          source: "instructions_bundle_file_delete",
-        },
-      },
-    );
+    await saveBundleConfig(id, existing, actor, result.agentRuntimeConfig, "instructions_bundle_file_delete");
     await logActivity(db, {
       orgId: existing.orgId,
-      actorType: actor.actorType,
-      actorId: actor.actorId,
-      agentId: actor.agentId,
-      runId: actor.runId,
+      ...actor,
       action: "agent.instructions_file_deleted",
       entityType: "agent",
       entityId: existing.id,
@@ -914,10 +844,7 @@ export function registerAgentManagementRoutes(ctx: AgentManagementRouteContext) 
 
     await logActivity(db, {
       orgId: agent.orgId,
-      actorType: actor.actorType,
-      actorId: actor.actorId,
-      agentId: actor.agentId,
-      runId: actor.runId,
+      ...actor,
       action: "agent.updated",
       entityType: "agent",
       entityId: agent.id,
@@ -927,101 +854,43 @@ export function registerAgentManagementRoutes(ctx: AgentManagementRouteContext) 
     res.json(redactAgentForResponse(agent));
   });
 
-  router.post("/agents/:id/pause", async (req, res) => {
-    assertBoard(req);
-    const id = req.params.id as string;
-    const agent = await svc.pause(id);
-    if (!agent) {
-      res.status(404).json({ error: "Agent not found" });
-      return;
-    }
+  function changeStatus(operation: "pause" | "resume" | "terminate" | "remove"): RequestHandler {
+    return async (req, res) => {
+      assertBoard(req);
+      const id = req.params.id as string;
+      const agent = await svc[operation](id);
+      if (!agent) {
+        res.status(404).json({ error: "Agent not found" });
+        return;
+      }
 
-    await heartbeat.cancelActiveForAgent(id);
+      if (operation === "resume") {
+        await heartbeat.resumeDeferredWakeupsForAgent(id);
+      } else if (operation !== "remove") {
+        await heartbeat.cancelActiveForAgent(id);
+      }
+      const action = {
+        pause: "agent.paused",
+        resume: "agent.resumed",
+        terminate: "agent.terminated",
+        remove: "agent.deleted",
+      }[operation];
+      await logActivity(db, {
+        orgId: agent.orgId,
+        actorType: "user",
+        actorId: req.actor.userId ?? "board",
+        action,
+        entityType: "agent",
+        entityId: agent.id,
+      });
+      res.json(operation === "remove" ? { ok: true } : redactAgentForResponse(agent));
+    };
+  }
 
-    await logActivity(db, {
-      orgId: agent.orgId,
-      actorType: "user",
-      actorId: req.actor.userId ?? "board",
-      action: "agent.paused",
-      entityType: "agent",
-      entityId: agent.id,
-    });
-
-    res.json(redactAgentForResponse(agent));
-  });
-
-  router.post("/agents/:id/resume", async (req, res) => {
-    assertBoard(req);
-    const id = req.params.id as string;
-    const agent = await svc.resume(id);
-    if (!agent) {
-      res.status(404).json({ error: "Agent not found" });
-      return;
-    }
-
-    await heartbeat.resumeDeferredWakeupsForAgent(id);
-
-    await logActivity(db, {
-      orgId: agent.orgId,
-      actorType: "user",
-      actorId: req.actor.userId ?? "board",
-      action: "agent.resumed",
-      entityType: "agent",
-      entityId: agent.id,
-    });
-
-    res.json(redactAgentForResponse(agent));
-  });
-
-  router.post("/agents/:id/terminate", async (req, res) => {
-    assertBoard(req);
-    const id = req.params.id as string;
-    const agent = await svc.terminate(id);
-    if (!agent) {
-      res.status(404).json({ error: "Agent not found" });
-      return;
-    }
-
-    await heartbeat.cancelActiveForAgent(id);
-
-    await logActivity(db, {
-      orgId: agent.orgId,
-      actorType: "user",
-      actorId: req.actor.userId ?? "board",
-      action: "agent.terminated",
-      entityType: "agent",
-      entityId: agent.id,
-    });
-
-    res.json(redactAgentForResponse(agent));
-  });
-
-  router.delete("/agents/:id", async (req, res) => {
-    assertBoard(req);
-    const id = req.params.id as string;
-    const agent = await svc.remove(id);
-    if (!agent) {
-      res.status(404).json({ error: "Agent not found" });
-      return;
-    }
-
-    await logActivity(db, {
-      orgId: agent.orgId,
-      actorType: "user",
-      actorId: req.actor.userId ?? "board",
-      action: "agent.deleted",
-      entityType: "agent",
-      entityId: agent.id,
-    });
-
-    res.json({ ok: true });
-  });
-
-
-
-
-
-
+  router.post("/agents/:id/pause", changeStatus("pause"));
+  router.post("/agents/:id/resume", changeStatus("resume"));
+  router.post("/agents/:id/terminate", changeStatus("terminate"));
+  router.delete("/agents/:id", changeStatus("remove"));
 
   router.post("/agents/:id/wakeup", validate(wakeAgentSchema), async (req, res) => {
     const id = req.params.id as string;
@@ -1060,10 +929,7 @@ export function registerAgentManagementRoutes(ctx: AgentManagementRouteContext) 
     const actor = getActorInfo(req);
     await logActivity(db, {
       orgId: agent.orgId,
-      actorType: actor.actorType,
-      actorId: actor.actorId,
-      agentId: actor.agentId,
-      runId: actor.runId,
+      ...actor,
       action: "heartbeat.invoked",
       entityType: "heartbeat_run",
       entityId: run.id,
@@ -1162,10 +1028,7 @@ export function registerAgentManagementRoutes(ctx: AgentManagementRouteContext) 
     const actor = getActorInfo(req);
     await logActivity(db, {
       orgId: agent.orgId,
-      actorType: actor.actorType,
-      actorId: actor.actorId,
-      agentId: actor.agentId,
-      runId: actor.runId,
+      ...actor,
       action: "heartbeat.invoked",
       entityType: "heartbeat_run",
       entityId: run.id,
