@@ -3,7 +3,6 @@
 //! workflows. Every selected native failure is terminal, never proxied.
 use super::api_error_response as error;
 use super::*;
-use crate::native_session_auth::NativeIngressIdentity;
 use serde_json::json;
 #[cfg(test)]
 mod http_tests;
@@ -86,17 +85,7 @@ pub(super) async fn handle(
     if let Some(response) = super::read_request::body_or_host_rejection(&state, &request, &body) {
         return response;
     }
-    let json_body = request
-        .headers()
-        .get(header::CONTENT_TYPE)
-        .and_then(|v| v.to_str().ok())
-        .is_some_and(|v| {
-            v.split(';')
-                .next()
-                .unwrap_or("")
-                .trim()
-                .eq_ignore_ascii_case("application/json")
-        });
+    let json_body = has_json_content_type(request.headers());
     let raw = if body.is_empty() || !json_body {
         None
     } else {
@@ -143,40 +132,18 @@ pub(super) async fn handle(
     } else {
         json!({})
     };
-    if state.config.forwarding_policy.identity(&request).is_err() {
-        return state
-            .foundation
-            .json_error(StatusCode::BAD_REQUEST, "invalid_forwarding_identity");
-    }
+    try_response!(state.check_forwarding(&request));
     if state.config.identity_auth.is_none() {
         return error(503, "Rust Messenger state is unavailable");
     }
-    let identity = match resolve_public_http_identity(&state, &request).await {
-        Ok(identity) => identity,
-        Err((status, code)) => return state.foundation.json_error(status, code),
-    };
-    if let Some(response) = agent_run_context_mismatch_response(&request, &identity) {
-        return response;
-    }
-    let Some((actor, session)) = agent_core::actor_and_session(&identity) else {
-        return error(401, "Unauthorized");
-    };
-    if actor.kind != "user" {
+    let identity = try_response!(state.checked_identity(&request).await);
+    let access = try_response!(RequestActor::authenticated(identity));
+    if access.actor.kind != "user" {
         return error(403, "Board access required");
     }
-    if matches!(&identity, NativeIngressIdentity::Session(_))
-        && !crate::local_account_ingress::has_trusted_board_origin(&request)
-    {
-        return error(403, crate::local_account_ingress::BOARD_ORIGIN_ERROR);
-    }
-    let Some(auth) = agent_core::native_authorizer(&identity, &actor, &session, &state) else {
-        return error(401, "Unauthorized");
-    };
-    let user = match crate::run_reads::native_run_owner(&identity) {
-        Ok(Some(user)) => user,
-        Ok(None) => return error(403, "Board access required"),
-        Err(response) => return response,
-    };
+    try_response!(write_request::check_origin(&request, &access.identity));
+    let auth = try_response!(access.authorizer(&state));
+    let user = try_response!(access.board_user());
     let _permit = match state.foundation.admission.acquire().await {
         Ok(permit) => permit,
         Err(_) => return error(503, "Request queue is full"),
@@ -190,35 +157,13 @@ pub(super) async fn handle(
             Err(_) => return error(500, "Internal server error"),
         }
     } else {
-        use super::issue_core::{IssuePathLookup, resolve_issue_path_reference};
-        match resolve_issue_path_reference(
-            pool,
-            route.id.as_deref().unwrap(),
-            None,
-            Some(user),
-            matches!(&identity, NativeIngressIdentity::LocalImplicit),
-        )
-        .await
-        {
-            Ok(IssuePathLookup::Found { issue_id, org_id }) => {
-                route.id = Some(issue_id);
-                org_id
-            }
-            Ok(IssuePathLookup::Missing) => return error(404, "Issue not found"),
-            Ok(IssuePathLookup::Ambiguous) => {
-                return error(
-                    409,
-                    "Issue ID short reference is ambiguous in this organization. Use a longer typed ref.",
-                );
-            }
-            Ok(IssuePathLookup::Invalid) => {
-                return error(
-                    422,
-                    "Issue ID must be a UUID, issue identifier, or typed iss_<prefix> reference",
-                );
-            }
-            Err(_) => return error(500, "Internal server error"),
-        }
+        let (issue_id, org_id) = try_response!(
+            access
+                .resolve_issue(pool, route.id.as_deref().unwrap(), |_| {},)
+                .await
+        );
+        route.id = Some(issue_id);
+        org_id
     };
     let id = route.id.as_deref().unwrap_or("");
     if matches!(route.operation, "savedViewUpdate" | "savedViewDelete")

@@ -43,7 +43,7 @@ pub(super) async fn resolve_native_goal_cancel_target(
     let Ok(identity) = resolve_public_http_identity(state, request).await else {
         return resolve_native_goal_run_cancel_target(pool, reference, None, None).await;
     };
-    let Some((actor, session_id)) = agent_core::actor_and_session(&identity) else {
+    let Some((actor, session_id)) = identity.actor_and_session() else {
         return resolve_native_goal_run_cancel_target(pool, reference, None, None).await;
     };
     let Some(authorizer) = agent_core::native_authorizer(&identity, &actor, &session_id, state)
@@ -75,7 +75,7 @@ pub(super) async fn cancel_native_goal_run(
     if let Some(response) = read_request::body_or_host_rejection(&state, &request, &body) {
         return response;
     }
-    let (access, permit) = try_response!(WriteActor::admitted(&state, &request).await);
+    let (access, permit) = try_response!(RequestActor::admitted(&state, &request).await);
     let authorizer = try_response!(access.authorizer(&state));
     let actor = &access.actor;
     let DatabaseState::Configured(pool) = &state.foundation.database else {

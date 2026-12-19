@@ -114,17 +114,7 @@ async fn read(
     let DatabaseState::Configured(pool) = &foundation.database else {
         return unavailable();
     };
-    let mut tx = match pool.begin().await {
-        Ok(tx) => tx,
-        Err(_) => return unavailable(),
-    };
-    if sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
-        .execute(&mut *tx)
-        .await
-        .is_err()
-    {
-        return unavailable();
-    }
+    let mut tx = try_response!(read_snapshot(pool).await.map_err(|_| unavailable()));
     // Membership/revocation and every target/binding row share one snapshot.
     match native_bearer_auth::revalidate_native_bearer_in_snapshot(
         &mut tx,

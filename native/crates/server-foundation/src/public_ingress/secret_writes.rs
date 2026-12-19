@@ -61,19 +61,7 @@ pub(super) async fn dispatch_alias(
     if let Some(response) = read_request::body_or_host_rejection(&state, &request, &body) {
         return response;
     }
-    let json_body = if request
-        .headers()
-        .get(header::CONTENT_TYPE)
-        .and_then(|v| v.to_str().ok())
-        .is_some_and(|v| {
-            v.split(';')
-                .next()
-                .unwrap_or_default()
-                .trim()
-                .eq_ignore_ascii_case("application/json")
-        })
-        && !body.is_empty()
-    {
+    let json_body = if has_json_content_type(request.headers()) && !body.is_empty() {
         match serde_json::from_slice::<Value>(&body) {
             Ok(value) => value,
             Err(_) => return error(500, "Internal server error"),
@@ -90,7 +78,7 @@ pub(super) async fn dispatch_alias(
         }
     };
     let access = try_response!(
-        WriteActor::resolve(
+        RequestActor::resolve(
             &state,
             &request,
             WriteScope::Board,

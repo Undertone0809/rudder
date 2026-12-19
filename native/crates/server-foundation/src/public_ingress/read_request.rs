@@ -151,6 +151,23 @@ pub(super) fn body_or_host_rejection(
     malformed_public_json_response(request, body).or_else(|| private_host_rejection(state, request))
 }
 
+#[allow(clippy::result_large_err)]
+pub(super) async fn authorize_in_snapshot(
+    auth: &dyn rudder_d1_persistence::agent_core::NativeAgentAuthorizer,
+    tx: &mut PgConnection,
+    org: &str,
+    identity: &NativeIngressIdentity,
+) -> Result<(), HttpResponse> {
+    match auth.revalidate(tx, org).await {
+        Ok(MemberDirectoryNativeAccess::Authorized) => Ok(()),
+        Ok(MemberDirectoryNativeAccess::Unauthorized) => Err(unauthorized()),
+        Ok(MemberDirectoryNativeAccess::Forbidden) => {
+            Err(project_reads::forbidden_response(identity))
+        }
+        Err(_) => Err(internal_error()),
+    }
+}
+
 pub(super) struct ReadIdentity<'a> {
     pub(super) pool: &'a PgPool,
     pub(super) identity: NativeIngressIdentity,
@@ -166,12 +183,7 @@ impl ReadIdentity<'_> {
     // original order, including the projections which resolve before BEGIN.
     #[allow(clippy::result_large_err)]
     pub(super) async fn snapshot(&self) -> Result<Transaction<'static, Postgres>, HttpResponse> {
-        let mut tx = self.pool.begin().await.map_err(|_| internal_error())?;
-        sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
-            .execute(&mut *tx)
-            .await
-            .map_err(|_| internal_error())?;
-        Ok(tx)
+        read_snapshot(self.pool).await.map_err(|_| internal_error())
     }
 
     #[allow(clippy::result_large_err)]
@@ -181,16 +193,8 @@ impl ReadIdentity<'_> {
         mut tx: Transaction<'_, Postgres>,
         org: &str,
     ) -> Result<(), HttpResponse> {
-        match auth.revalidate(&mut tx, org).await {
-            Ok(MemberDirectoryNativeAccess::Authorized) => {
-                tx.commit().await.map_err(|_| internal_error())
-            }
-            Ok(MemberDirectoryNativeAccess::Unauthorized) => Err(unauthorized()),
-            Ok(MemberDirectoryNativeAccess::Forbidden) => {
-                Err(project_reads::forbidden_response(&self.identity))
-            }
-            Err(_) => Err(internal_error()),
-        }
+        authorize_in_snapshot(&auth, &mut tx, org, &self.identity).await?;
+        tx.commit().await.map_err(|_| internal_error())
     }
 
     #[allow(clippy::result_large_err)]
@@ -216,17 +220,10 @@ pub(super) async fn resolve_identity<'a>(
     let foundation = &state.foundation;
     state.check_forwarding(request)?;
     let permit = foundation.admit().await?;
-    if state.config.identity_auth.is_none() {
-        return Err(foundation.json_error(
-            StatusCode::SERVICE_UNAVAILABLE,
-            "native_identity_unavailable",
-        ));
-    }
-    let DatabaseState::Configured(pool) = &foundation.database else {
-        return Err(foundation.json_error(StatusCode::SERVICE_UNAVAILABLE, "database_disabled"));
-    };
+    state.require_identity_auth()?;
+    let pool = foundation.database_pool()?;
     let identity = state.checked_identity(request).await?;
-    let (actor, session_id) = agent_core::actor_and_session(&identity).ok_or_else(unauthorized)?;
+    let (actor, session_id) = identity.actor_and_session().ok_or_else(unauthorized)?;
     Ok(ReadIdentity {
         pool,
         identity,
@@ -235,6 +232,29 @@ pub(super) async fn resolve_identity<'a>(
         state,
         _permit: permit,
     })
+}
+
+// Express's simple query parser preserves each repeated value in order.
+// Coerce each scalar before combining duplicates, including mixed-type arrays.
+pub(super) fn query_object(query: &str, decode: impl Fn(&str, String) -> Value) -> Value {
+    let mut object = serde_json::Map::new();
+    for (key, value) in url::form_urlencoded::parse(query.as_bytes()) {
+        let value = decode(&key, value.into_owned());
+        match object.entry(key.into_owned()) {
+            serde_json::map::Entry::Vacant(entry) => {
+                entry.insert(value);
+            }
+            serde_json::map::Entry::Occupied(mut entry) => {
+                let current = entry.get_mut();
+                if let Value::Array(values) = current {
+                    values.push(value);
+                } else {
+                    *current = Value::Array(vec![current.take(), value]);
+                }
+            }
+        }
+    }
+    Value::Object(object)
 }
 
 pub(super) fn query(request: &HttpRequest) -> std::collections::HashMap<String, Value> {

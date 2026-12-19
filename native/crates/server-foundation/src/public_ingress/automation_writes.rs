@@ -4,7 +4,7 @@ use super::api_error_response as error;
 use super::*;
 use crate::{
     ActorEnvelopeVerificationError, AppState, member_directory_auth::MemberDirectoryNativeAuth,
-    native_agent_jwt::NativeAgentJwtIdentity, native_session_auth::NativeIngressIdentity,
+    native_session_auth::NativeIngressIdentity,
 };
 use actix_web::http::Method;
 use rudder_d1_persistence::automation_management::{
@@ -55,7 +55,7 @@ const TRIGGER_UPDATE_ACTION: &str = "automation.trigger_update";
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct CreateRequest {
     organization_id: String,
-    credential: AutomationWriteCredential,
+    credential: SignedCredential,
     run_id: Option<String>,
     definition: Box<RawValue>,
 }
@@ -97,7 +97,7 @@ async fn read_host_create_file(file: HostCreateFile) -> Option<HostCreate> {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct UpdateRequest {
     automation_id: String,
-    credential: AutomationWriteCredential,
+    credential: SignedCredential,
     run_id: Option<String>,
     patch: Box<RawValue>,
 }
@@ -106,7 +106,7 @@ struct UpdateRequest {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct DeleteRequest {
     automation_id: String,
-    credential: AutomationWriteCredential,
+    credential: SignedCredential,
     run_id: Option<String>,
 }
 
@@ -114,7 +114,7 @@ struct DeleteRequest {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct TriggerCreateRequest {
     automation_id: String,
-    credential: AutomationWriteCredential,
+    credential: SignedCredential,
     run_id: Option<String>,
     trigger: Box<RawValue>,
     api_url: String,
@@ -124,7 +124,7 @@ struct TriggerCreateRequest {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct TriggerDeleteRequest {
     trigger_id: String,
-    credential: AutomationWriteCredential,
+    credential: SignedCredential,
     run_id: Option<String>,
 }
 
@@ -132,7 +132,7 @@ struct TriggerDeleteRequest {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct TriggerRotateSecretRequest {
     trigger_id: String,
-    credential: AutomationWriteCredential,
+    credential: SignedCredential,
     run_id: Option<String>,
     api_url: String,
 }
@@ -141,29 +141,9 @@ struct TriggerRotateSecretRequest {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct TriggerUpdateRequest {
     trigger_id: String,
-    credential: AutomationWriteCredential,
+    credential: SignedCredential,
     run_id: Option<String>,
     patch: Box<RawValue>,
-}
-
-#[derive(Deserialize)]
-#[serde(
-    tag = "kind",
-    rename_all = "camelCase",
-    rename_all_fields = "camelCase",
-    deny_unknown_fields
-)]
-enum AutomationWriteCredential {
-    BearerKey {
-        token_hash: String,
-    },
-    Session,
-    AgentJwt {
-        org_id: String,
-        adapter_type: String,
-        expires_at: f64,
-    },
-    LocalImplicit,
 }
 
 enum PrivateWrite {
@@ -409,53 +389,8 @@ async fn private_write(
         }
     };
     let actor = envelope.actor();
-    let session_id = envelope.session_id();
-    let jwt_identity;
-    let authorization = match &credential {
-        AutomationWriteCredential::BearerKey { token_hash }
-            if token_hash.len() == 64
-                && token_hash.bytes().all(|byte| byte.is_ascii_hexdigit()) =>
-        {
-            MemberDirectoryNativeAuth::Bearer {
-                actor,
-                session_id,
-                token_hash,
-            }
-        }
-        AutomationWriteCredential::Session if actor.kind == "user" => {
-            MemberDirectoryNativeAuth::SignedSession {
-                user_id: &actor.id,
-                session_id,
-            }
-        }
-        AutomationWriteCredential::AgentJwt {
-            org_id,
-            adapter_type,
-            expires_at,
-        } if actor.kind == "agent" && session_id == format!("agent-jwt:{}", actor.id) => {
-            let Some(run_id) = run_id.as_ref() else {
-                return error(401, "Unauthorized");
-            };
-            jwt_identity = NativeAgentJwtIdentity {
-                agent_id: actor.id.clone(),
-                org_id: org_id.clone(),
-                adapter_type: adapter_type.clone(),
-                run_id: run_id.clone(),
-                expires_at: *expires_at,
-                token_id: None,
-            };
-            MemberDirectoryNativeAuth::AgentJwt {
-                identity: &jwt_identity,
-            }
-        }
-        AutomationWriteCredential::LocalImplicit
-            if actor.kind == "user"
-                && actor.id == "local-board"
-                && session_id == "local-implicit" =>
-        {
-            MemberDirectoryNativeAuth::LocalImplicit
-        }
-        _ => return error(401, "Unauthorized"),
+    let Some(authorization) = credential.authorizer(&envelope, run_id.as_deref()) else {
+        return error(401, "Unauthorized");
     };
     let Some(id) = legacy_automation_id(&id) else {
         return error(500, "Internal server error");
@@ -576,18 +511,7 @@ pub(super) async fn dispatch_alias(
     if let Some(response) = read_request::body_or_host_rejection(&state, &request, &body) {
         return response;
     }
-    let has_json = request
-        .headers()
-        .get(header::CONTENT_TYPE)
-        .and_then(|v| v.to_str().ok())
-        .is_some_and(|v| {
-            v.split(';')
-                .next()
-                .unwrap_or_default()
-                .trim()
-                .eq_ignore_ascii_case("application/json")
-        })
-        && !body.is_empty();
+    let has_json = has_json_content_type(request.headers()) && !body.is_empty();
     let input = if has_json {
         match std::str::from_utf8(&body)
             .ok()
@@ -608,7 +532,7 @@ pub(super) async fn dispatch_alias(
         return failure(error);
     }
     let access = try_response!(
-        WriteActor::resolve(
+        RequestActor::resolve(
             &state,
             &request,
             WriteScope::BoardOrAgent,

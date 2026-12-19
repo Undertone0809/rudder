@@ -95,29 +95,16 @@ async fn execute(
     if let Some(response) = super::read_request::body_or_host_rejection(&state, &request, &body) {
         return response;
     }
-    if state.config.identity_auth.is_none() {
-        return state.foundation.json_error(
-            StatusCode::SERVICE_UNAVAILABLE,
-            "native_identity_unavailable",
-        );
-    }
+    try_response!(state.require_identity_auth());
     let _permit = try_response!(state.foundation.admit().await);
-    let DatabaseState::Configured(pool) = &state.foundation.database else {
-        return state
-            .foundation
-            .json_error(StatusCode::SERVICE_UNAVAILABLE, "database_disabled");
-    };
+    let pool = try_response!(state.foundation.database_pool());
     let identity = try_response!(state.checked_identity(&request).await);
 
     match endpoint {
         Endpoint::Create => {
             let authorizer = CreateAuthorizer {
                 identity: &identity,
-                kind: state
-                    .config
-                    .session_auth
-                    .as_ref()
-                    .map_or(NativeSessionAuthKind::BetterAuth, |config| config.kind),
+                kind: state.session_kind(),
             };
             let provisioner = WorkspaceProvisioner;
             match organization_mutations::create_public(
@@ -136,22 +123,13 @@ async fn execute(
             organization_id,
             branding,
         } => {
-            let Some((actor, session_id)) = agent_core::actor_and_session(&identity) else {
-                return json_response(
-                    &request,
-                    StatusCode::UNAUTHORIZED,
-                    json!({"error":"Unauthorized"}),
-                );
-            };
-            let Some(authorizer) =
-                agent_core::native_authorizer(&identity, &actor, &session_id, &state)
-            else {
-                return json_response(
-                    &request,
-                    StatusCode::UNAUTHORIZED,
-                    json!({"error":"Unauthorized"}),
-                );
-            };
+            let pair = identity.actor_and_session();
+            let (actor, authorizer) = try_response!(organization_reads::organization_authorizer(
+                &state,
+                &request,
+                &identity,
+                pair.as_ref()
+            ));
             let actor_kind = if actor.kind == "user" {
                 "board"
             } else {
@@ -188,22 +166,13 @@ async fn execute(
             {
                 return json_response(&request, response.0, response.1);
             }
-            let Some((actor, session_id)) = agent_core::actor_and_session(&identity) else {
-                return json_response(
-                    &request,
-                    StatusCode::UNAUTHORIZED,
-                    json!({"error":"Unauthorized"}),
-                );
-            };
-            let Some(authorizer) =
-                agent_core::native_authorizer(&identity, &actor, &session_id, &state)
-            else {
-                return json_response(
-                    &request,
-                    StatusCode::UNAUTHORIZED,
-                    json!({"error":"Unauthorized"}),
-                );
-            };
+            let pair = identity.actor_and_session();
+            let (actor, authorizer) = try_response!(organization_reads::organization_authorizer(
+                &state,
+                &request,
+                &identity,
+                pair.as_ref()
+            ));
             match organization_mutations::archive_public(
                 pool,
                 &organization_id,
@@ -221,22 +190,13 @@ async fn execute(
             {
                 return json_response(&request, response.0, response.1);
             }
-            let Some((actor, session_id)) = agent_core::actor_and_session(&identity) else {
-                return json_response(
-                    &request,
-                    StatusCode::UNAUTHORIZED,
-                    json!({"error":"Unauthorized"}),
-                );
-            };
-            let Some(authorizer) =
-                agent_core::native_authorizer(&identity, &actor, &session_id, &state)
-            else {
-                return json_response(
-                    &request,
-                    StatusCode::UNAUTHORIZED,
-                    json!({"error":"Unauthorized"}),
-                );
-            };
+            let pair = identity.actor_and_session();
+            let (_, authorizer) = try_response!(organization_reads::organization_authorizer(
+                &state,
+                &request,
+                &identity,
+                pair.as_ref()
+            ));
             match organization_mutations::delete_public(pool, &organization_id, &authorizer).await {
                 Ok(false) => json_response(
                     &request,

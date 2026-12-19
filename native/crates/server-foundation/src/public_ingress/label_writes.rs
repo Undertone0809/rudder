@@ -19,7 +19,7 @@ struct PrivateWrite {
     reference: String,
     #[serde(default, deserialize_with = "present_body")]
     body: Option<Value>,
-    credential: Credential,
+    credential: SignedCredential,
     run_id: Option<String>,
 }
 
@@ -27,26 +27,6 @@ fn present_body<'de, D: serde::Deserializer<'de>>(
     deserializer: D,
 ) -> Result<Option<Value>, D::Error> {
     Value::deserialize(deserializer).map(Some)
-}
-
-#[derive(Deserialize)]
-#[serde(
-    tag = "kind",
-    rename_all = "camelCase",
-    rename_all_fields = "camelCase",
-    deny_unknown_fields
-)]
-enum Credential {
-    BearerKey {
-        token_hash: String,
-    },
-    Session,
-    LocalImplicit,
-    AgentJwt {
-        org_id: String,
-        adapter_type: String,
-        expires_at: f64,
-    },
 }
 
 pub(crate) async fn private_write(
@@ -68,51 +48,11 @@ pub(crate) async fn private_write(
     }
 
     let actor = envelope.actor();
-    let session_id = envelope.session_id();
-    let jwt_identity;
-    let authorizer = match &input.credential {
-        Credential::BearerKey { token_hash }
-            if token_hash.len() == 64
-                && token_hash.bytes().all(|byte| byte.is_ascii_hexdigit()) =>
-        {
-            MemberDirectoryNativeAuth::Bearer {
-                actor,
-                session_id,
-                token_hash,
-            }
-        }
-        Credential::Session if actor.kind == "user" => MemberDirectoryNativeAuth::SignedSession {
-            user_id: &actor.id,
-            session_id,
-        },
-        Credential::LocalImplicit
-            if actor.kind == "user"
-                && actor.id == "local-board"
-                && session_id == "local-implicit" =>
-        {
-            MemberDirectoryNativeAuth::LocalImplicit
-        }
-        Credential::AgentJwt {
-            org_id,
-            adapter_type,
-            expires_at,
-        } if actor.kind == "agent" && session_id == format!("agent-jwt:{}", actor.id) => {
-            let Some(run_id) = input.run_id.as_ref() else {
-                return response(401, "Unauthorized");
-            };
-            jwt_identity = NativeAgentJwtIdentity {
-                agent_id: actor.id.clone(),
-                org_id: org_id.clone(),
-                adapter_type: adapter_type.clone(),
-                run_id: run_id.clone(),
-                expires_at: *expires_at,
-                token_id: None,
-            };
-            MemberDirectoryNativeAuth::AgentJwt {
-                identity: &jwt_identity,
-            }
-        }
-        _ => return response(401, "Unauthorized"),
+    let Some(authorizer) = input
+        .credential
+        .authorizer(&envelope, input.run_id.as_deref())
+    else {
+        return response(401, "Unauthorized");
     };
 
     execute(
@@ -159,18 +99,7 @@ pub(super) async fn handle(
     if let Some(response) = read_request::body_or_host_rejection(&state, &request, &bytes) {
         return response;
     }
-    let input = if !bytes.is_empty()
-        && request
-            .headers()
-            .get(header::CONTENT_TYPE)
-            .and_then(|v| v.to_str().ok())
-            .is_some_and(|v| {
-                v.split(';')
-                    .next()
-                    .unwrap_or_default()
-                    .trim()
-                    .eq_ignore_ascii_case("application/json")
-            }) {
+    let input = if !bytes.is_empty() && has_json_content_type(request.headers()) {
         match serde_json::from_slice::<Value>(&bytes) {
             Ok(value) => Some(value),
             Err(_) => return response(400, "Invalid request body"),
@@ -183,7 +112,7 @@ pub(super) async fn handle(
         return domain_error(error);
     }
     let access = try_response!(
-        WriteActor::resolve(&state, &request, WriteScope::BoardOrAgent, UNAVAILABLE).await
+        RequestActor::resolve(&state, &request, WriteScope::BoardOrAgent, UNAVAILABLE).await
     );
     let authorizer = try_response!(access.authorizer(&state));
     let reference = match percent_encoding::percent_decode_str(&endpoint.reference).decode_utf8() {

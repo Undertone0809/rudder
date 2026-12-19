@@ -6,13 +6,12 @@ mod host_paths;
 use super::*;
 use crate::agent_core::response_error;
 use crate::{MemberDirectoryNativeAuth, native_session_auth::NativeIngressIdentity};
-use actix_web::http::header::CONTENT_TYPE;
 use rudder_d1_persistence::agent_core::{
     AgentCoreRequest, admit_agent, execute_agent_with_native_auth,
     execute_public_agent_create_with_native_auth, normalize_public_agent_create_input,
     normalize_public_input, parse_public_json_value,
 };
-use serde_json::{Map, Value, json};
+use serde_json::{Value, json};
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 enum Endpoint {
@@ -222,12 +221,7 @@ async fn execute(
     let public_agent_create = is_agent_create_endpoint(&endpoint, &request);
     let public_agent_update =
         matches!(&endpoint, Endpoint::Detail(_)) && *request.method() == Method::PATCH;
-    if state.config.identity_auth.is_none() {
-        return state.foundation.json_error(
-            StatusCode::SERVICE_UNAVAILABLE,
-            "native_identity_unavailable",
-        );
-    }
+    try_response!(state.require_identity_auth());
     if public_agent_create {
         parsed_body = match normalize_public_agent_create_input(parsed_body.take()) {
             Ok(input) => Some(input),
@@ -318,7 +312,7 @@ async fn execute(
             .json(json!({"error":crate::local_account_ingress::BOARD_ORIGIN_ERROR}));
     }
     let _permit = try_response!(state.foundation.admit().await);
-    let Some((actor, session_id)) = actor_and_session(&identity) else {
+    let Some((actor, session_id)) = identity.actor_and_session() else {
         return state
             .foundation
             .json_error(StatusCode::UNAUTHORIZED, "unauthorized");
@@ -359,11 +353,7 @@ async fn execute(
             "hostname": facts.instructions_host.hostname,
         });
     }
-    let DatabaseState::Configured(pool) = &state.foundation.database else {
-        return state
-            .foundation
-            .json_error(StatusCode::SERVICE_UNAVAILABLE, "database_disabled");
-    };
+    let pool = try_response!(state.foundation.database_pool());
     let Some(key) = state.foundation.config.actor_envelope_key.as_ref() else {
         return state.foundation.json_error(
             StatusCode::SERVICE_UNAVAILABLE,
@@ -718,12 +708,7 @@ fn parse_public_json_body(
     public_body: &[u8],
     endpoint: &Endpoint,
 ) -> Result<Option<Value>, ()> {
-    let content_type = request
-        .headers()
-        .get(CONTENT_TYPE)
-        .and_then(|value| value.to_str().ok())
-        .unwrap_or_default();
-    if !is_json_content_type(content_type) || public_body.is_empty() {
+    if !has_json_content_type(request.headers()) || public_body.is_empty() {
         return Ok(None);
     }
     let body = if matches!(endpoint, Endpoint::Keys(_)) && *request.method() == Method::POST {
@@ -754,62 +739,8 @@ fn agent_response(method: &Method, status: u16, body: String) -> HttpResponse {
     response.body(body)
 }
 
-fn is_json_content_type(value: &str) -> bool {
-    let media_type = value.split(';').next().unwrap_or_default().trim();
-    media_type.eq_ignore_ascii_case("application/json")
-}
-
 fn query_value(query: &str) -> Value {
-    let mut object = Map::new();
-    for (key, value) in url::form_urlencoded::parse(query.as_bytes()) {
-        match object.entry(key.into_owned()) {
-            serde_json::map::Entry::Vacant(entry) => {
-                entry.insert(Value::String(value.into_owned()));
-            }
-            serde_json::map::Entry::Occupied(mut entry) => {
-                let current = entry.get_mut();
-                if let Value::Array(values) = current {
-                    values.push(Value::String(value.into_owned()));
-                } else {
-                    let first = std::mem::replace(current, Value::Null);
-                    *current = json!([first, value.into_owned()]);
-                }
-            }
-        }
-    }
-    Value::Object(object)
-}
-
-pub(super) fn actor_and_session(
-    identity: &NativeIngressIdentity,
-) -> Option<(ActorIdentity, String)> {
-    match identity {
-        NativeIngressIdentity::None => None,
-        NativeIngressIdentity::LocalImplicit => Some((
-            ActorIdentity::new("user", "local-board").ok()?,
-            "local-implicit".to_owned(),
-        )),
-        NativeIngressIdentity::Session(identity) => Some((
-            ActorIdentity::new("user", &identity.user_id).ok()?,
-            identity.session_id.clone(),
-        )),
-        NativeIngressIdentity::BoardKey {
-            user_id, key_id, ..
-        } => Some((
-            ActorIdentity::new("user", user_id).ok()?,
-            format!("board-key:{key_id}"),
-        )),
-        NativeIngressIdentity::AgentKey {
-            agent_id, key_id, ..
-        } => Some((
-            ActorIdentity::new("agent", agent_id).ok()?,
-            format!("agent-key:{key_id}"),
-        )),
-        NativeIngressIdentity::AgentJwt(identity) => Some((
-            ActorIdentity::new("agent", &identity.agent_id).ok()?,
-            format!("agent-jwt:{}", identity.agent_id),
-        )),
-    }
+    read_request::query_object(query, |_, value| Value::String(value))
 }
 
 pub(super) fn native_authorizer<'a>(
@@ -818,28 +749,50 @@ pub(super) fn native_authorizer<'a>(
     session_id: &'a str,
     state: &'a IngressState,
 ) -> Option<MemberDirectoryNativeAuth<'a>> {
+    authorizer_with_key(identity, Some((actor, session_id)), state)
+}
+
+// Goal and directory reads require a validated actor/session pair only
+// for key credentials. Sessions and JWTs are revalidated in the snapshot.
+#[allow(clippy::result_large_err)]
+pub(super) fn read_authorizer<'a>(
+    identity: &'a NativeIngressIdentity,
+    key: Option<&'a (ActorIdentity, String)>,
+    state: &'a IngressState,
+) -> Result<MemberDirectoryNativeAuth<'a>, HttpResponse> {
+    authorizer_with_key(identity, key.map(|(actor, id)| (actor, id.as_str())), state).ok_or_else(
+        || {
+            state
+                .foundation
+                .json_error(StatusCode::UNAUTHORIZED, "unauthorized")
+        },
+    )
+}
+
+fn authorizer_with_key<'a>(
+    identity: &'a NativeIngressIdentity,
+    key: Option<(&'a ActorIdentity, &'a str)>,
+    state: &'a IngressState,
+) -> Option<MemberDirectoryNativeAuth<'a>> {
     match identity {
         NativeIngressIdentity::None => None,
         NativeIngressIdentity::LocalImplicit => Some(MemberDirectoryNativeAuth::LocalImplicit),
         NativeIngressIdentity::Session(identity) => Some(MemberDirectoryNativeAuth::Session {
             identity,
-            kind: state
-                .config
-                .session_auth
-                .as_ref()
-                .map_or(NativeSessionAuthKind::BetterAuth, |config| config.kind),
+            kind: state.session_kind(),
         }),
         NativeIngressIdentity::BoardKey { token_hash, .. }
         | NativeIngressIdentity::AgentKey { token_hash, .. } => {
+            let (actor, session_id) = key?;
             Some(MemberDirectoryNativeAuth::Bearer {
                 actor,
                 session_id,
                 token_hash,
             })
         }
-        NativeIngressIdentity::AgentJwt(identity) => {
-            Some(MemberDirectoryNativeAuth::AgentJwt { identity })
-        }
+        NativeIngressIdentity::AgentJwt(identity) => Some(MemberDirectoryNativeAuth::AgentJwt {
+            identity: std::borrow::Cow::Borrowed(identity),
+        }),
     }
 }
 

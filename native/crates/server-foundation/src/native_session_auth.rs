@@ -9,7 +9,7 @@
 
 use crate::native_agent_jwt::NativeAgentJwtIdentity;
 use crate::public_ingress_config::{NativeSessionAuthConfig, NativeSessionAuthKind};
-use crate::{AppState, DatabaseState};
+use crate::{ActorIdentity, AppState, DatabaseState};
 use actix_web::http::header::{COOKIE, HeaderMap};
 use base64::{Engine, engine::general_purpose::STANDARD};
 use hmac::{Hmac, Mac};
@@ -54,6 +54,38 @@ pub(super) enum NativeIngressIdentity {
         token_hash: String,
     },
     AgentJwt(NativeAgentJwtIdentity),
+}
+
+impl NativeIngressIdentity {
+    pub(super) fn actor_and_session(&self) -> Option<(ActorIdentity, String)> {
+        match self {
+            Self::None => None,
+            Self::LocalImplicit => Some((
+                ActorIdentity::new("user", "local-board").ok()?,
+                "local-implicit".to_owned(),
+            )),
+            Self::Session(identity) => Some((
+                ActorIdentity::new("user", &identity.user_id).ok()?,
+                identity.session_id.clone(),
+            )),
+            Self::BoardKey {
+                user_id, key_id, ..
+            } => Some((
+                ActorIdentity::new("user", user_id).ok()?,
+                format!("board-key:{key_id}"),
+            )),
+            Self::AgentKey {
+                agent_id, key_id, ..
+            } => Some((
+                ActorIdentity::new("agent", agent_id).ok()?,
+                format!("agent-key:{key_id}"),
+            )),
+            Self::AgentJwt(identity) => Some((
+                ActorIdentity::new("agent", &identity.agent_id).ok()?,
+                format!("agent-jwt:{}", identity.agent_id),
+            )),
+        }
+    }
 }
 
 pub(super) enum NativeSessionResolution {
@@ -166,12 +198,7 @@ pub(super) fn issue_assertion(
     Ok(format!("{encoded}.{signature}"))
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum NativeSessionAccess {
-    Authorized,
-    Unauthorized,
-    Forbidden,
-}
+pub(super) use rudder_d1_persistence::agent_core::NativeAgentAccess as NativeSessionAccess;
 
 impl AppState {
     pub(super) async fn resolve_public_session(

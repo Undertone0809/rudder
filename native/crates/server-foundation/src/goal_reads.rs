@@ -1,9 +1,7 @@
 //! Signed, fail-closed transport for Rust-owned Goal GET projections.
-use crate::member_directory_auth::{MemberDirectoryNativeAccess, MemberDirectoryNativeAuth};
-use crate::native_agent_jwt::NativeAgentJwtIdentity;
-use crate::native_session_auth::NativeSessionIdentity;
-use crate::public_ingress_config::NativeSessionAuthKind;
-use crate::{ActorEnvelopeVerificationError, ActorIdentity, AppState, DatabaseState};
+use crate::AppState;
+use crate::member_directory_auth::{MemberDirectoryNativeAuth, read_snapshot};
+use crate::signed_read::{SignedRead, json_body};
 use actix_web::{HttpRequest, HttpResponse, http::StatusCode};
 use rudder_d1_persistence::{
     StoreError,
@@ -22,15 +20,41 @@ pub(crate) enum NativeGoalReadTarget<'a> {
         agent_organization_id: Option<&'a str>,
     },
 }
+
+const READ: SignedRead<GoalReadRequest> = SignedRead {
+    action: GOAL_READ_ACTION,
+    label: "Goal",
+    invalid_code: "goal_read_invalid",
+    validate: |_| Ok(()),
+};
+
 fn goal_read_error(status: StatusCode, code: &str) -> HttpResponse {
-    let error = match status {
-        StatusCode::UNAUTHORIZED => "Unauthorized",
-        StatusCode::UNPROCESSABLE_ENTITY => "Invalid Goal read request",
-        StatusCode::SERVICE_UNAVAILABLE => "Rust Goal reads are unavailable",
-        _ => "Internal server error",
-    };
-    HttpResponse::build(status).json(serde_json::json!({"error":error,"code":code}))
+    READ.error(status, code)
 }
+
+fn goal_response(
+    result: Result<String, GoalReadError>,
+    error: impl Fn(StatusCode, &'static str) -> HttpResponse,
+) -> HttpResponse {
+    match result {
+        Ok(response) => json_body(response),
+        Err(GoalReadError::Cursor) => HttpResponse::BadRequest()
+            .json(serde_json::json!({"error":"Invalid Goal history cursor"})),
+        Err(GoalReadError::Limit) => HttpResponse::BadRequest()
+            .json(serde_json::json!({"error":"Goal history limit must be between 1 and 100"})),
+        Err(GoalReadError::TimelineLimit) => HttpResponse::BadRequest().json(
+            serde_json::json!({"error":"Goal activity timeline limit must be between 1 and 100"}),
+        ),
+        Err(GoalReadError::Store(StoreError::NotFound)) => {
+            HttpResponse::NotFound().json(serde_json::json!({"error":"Goal not found"}))
+        }
+        Err(GoalReadError::Store(StoreError::InvalidInput)) => {
+            error(StatusCode::UNPROCESSABLE_ENTITY, READ.invalid_code)
+        }
+        Err(_) => error(StatusCode::INTERNAL_SERVER_ERROR, "goal_read_failed"),
+    }
+}
+
 impl AppState {
     pub(super) async fn goal_read(
         &self,
@@ -38,25 +62,7 @@ impl AppState {
         org_id: &str,
         body: &[u8],
     ) -> HttpResponse {
-        let actor = match self.verify_actor_envelope(request, org_id, GOAL_READ_ACTION, None, body)
-        {
-            Ok(actor) => actor,
-            Err(ActorEnvelopeVerificationError::Unconfigured) => {
-                return goal_read_error(
-                    StatusCode::SERVICE_UNAVAILABLE,
-                    "actor_envelope_unconfigured",
-                );
-            }
-            Err(ActorEnvelopeVerificationError::Invalid) => {
-                return goal_read_error(StatusCode::UNAUTHORIZED, "actor_envelope_invalid");
-            }
-        };
-        let input = match serde_json::from_slice::<GoalReadRequest>(body) {
-            Ok(input) => input,
-            Err(_) => {
-                return goal_read_error(StatusCode::UNPROCESSABLE_ENTITY, "goal_read_invalid");
-            }
-        };
+        let (actor, input) = try_response!(READ.authenticated_input(self, request, org_id, body));
         if matches!(
             input.view,
             GoalReadView::Assigned | GoalReadView::AgentContext
@@ -67,31 +73,12 @@ impl AppState {
                 return goal_read_error(StatusCode::UNAUTHORIZED, "actor_envelope_invalid");
             }
         }
-        let DatabaseState::Configured(pool) = &self.database else {
-            return goal_read_error(StatusCode::SERVICE_UNAVAILABLE, "database_disabled");
-        };
-        match read_goals_for_actor(pool, org_id, &input, crate::run_visibility::owner(&actor)).await {
-            Ok(response) => HttpResponse::Ok()
-                .content_type("application/json")
-                .body(response),
-            Err(GoalReadError::Cursor) => HttpResponse::BadRequest()
-                .json(serde_json::json!({"error":"Invalid Goal history cursor"})),
-            Err(GoalReadError::Limit) => HttpResponse::BadRequest()
-                .json(serde_json::json!({"error":"Goal history limit must be between 1 and 100"})),
-            Err(GoalReadError::TimelineLimit) => HttpResponse::BadRequest()
-                .json(serde_json::json!({"error":"Goal activity timeline limit must be between 1 and 100"})),
-            Err(GoalReadError::Store(StoreError::NotFound)) => {
-                HttpResponse::NotFound().json(serde_json::json!({"error":"Goal not found"}))
-            }
-            Err(GoalReadError::Store(StoreError::InvalidInput)) => {
-                goal_read_error(StatusCode::UNPROCESSABLE_ENTITY, "goal_read_invalid")
-            }
-            Err(_) => goal_read_error(StatusCode::INTERNAL_SERVER_ERROR, "goal_read_failed"),
-        }
+        let pool = try_response!(READ.pool(self));
+        let result =
+            read_goals_for_actor(pool, org_id, &input, crate::run_visibility::owner(&actor)).await;
+        goal_response(result, goal_read_error)
     }
-}
 
-impl AppState {
     pub(crate) async fn goal_read_with_native_auth(
         &self,
         target: NativeGoalReadTarget<'_>,
@@ -99,22 +86,10 @@ impl AppState {
         native_auth: MemberDirectoryNativeAuth<'_>,
         owner: Option<&str>,
     ) -> HttpResponse {
-        let DatabaseState::Configured(pool) = &self.database else {
-            return self.json_error(StatusCode::SERVICE_UNAVAILABLE, "database_disabled");
-        };
-        let mut transaction = match pool.begin().await {
-            Ok(transaction) => transaction,
-            Err(_) => {
-                return self.json_error(StatusCode::INTERNAL_SERVER_ERROR, "goal_read_failed");
-            }
-        };
-        if sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
-            .execute(&mut *transaction)
-            .await
-            .is_err()
-        {
-            return self.json_error(StatusCode::INTERNAL_SERVER_ERROR, "goal_read_failed");
-        }
+        let pool = try_response!(self.database_pool());
+        let mut transaction = try_response!(read_snapshot(pool).await.map_err(|_| {
+            self.json_error(StatusCode::INTERNAL_SERVER_ERROR, "goal_read_failed")
+        }));
         let singular = matches!(&target, NativeGoalReadTarget::Reference { .. });
         let mut input = input.clone();
         let mut goal_owner = None;
@@ -153,21 +128,15 @@ impl AppState {
                 }
             }
         };
-        let access = match native_auth.revalidate(&mut transaction, &org_id).await {
-            Ok(access) => access,
-            Err(_) => {
-                return self.json_error(StatusCode::INTERNAL_SERVER_ERROR, "goal_read_failed");
-            }
-        };
-        match access {
-            MemberDirectoryNativeAccess::Authorized => {}
-            MemberDirectoryNativeAccess::Unauthorized => {
-                return self.json_error(StatusCode::UNAUTHORIZED, "unauthorized");
-            }
-            MemberDirectoryNativeAccess::Forbidden => {
-                return self.json_error(StatusCode::FORBIDDEN, "forbidden");
-            }
-        }
+        try_response!(
+            self.revalidate_organization(
+                &native_auth,
+                &mut transaction,
+                &org_id,
+                "goal_read_failed",
+            )
+            .await
+        );
         if singular && input.view == GoalReadView::AgentContext {
             let Some(agent_id) = input.agent_id.as_deref() else {
                 return HttpResponse::Forbidden().json(serde_json::json!({"error":"Agent authentication required for Goal runtime context"}));
@@ -176,32 +145,9 @@ impl AppState {
                 return HttpResponse::Forbidden().json(serde_json::json!({"error":"Agents can only read runtime context for Goals they own"}));
             }
         }
-        let response = match read_goals_for_actor_in_transaction(
-            &mut transaction,
-            &org_id,
-            &input,
-            owner,
-        )
-        .await
-        {
-            Ok(response) => HttpResponse::Ok()
-                .content_type("application/json")
-                .body(response),
-            Err(GoalReadError::Store(StoreError::NotFound)) => {
-                HttpResponse::NotFound().json(serde_json::json!({"error":"Goal not found"}))
-            }
-            Err(GoalReadError::Store(StoreError::InvalidInput)) => self
-                .json_error(StatusCode::UNPROCESSABLE_ENTITY, "goal_read_invalid"),
-            Err(GoalReadError::Cursor) => {
-                HttpResponse::BadRequest().json(serde_json::json!({"error":"Invalid Goal history cursor"}))
-            }
-            Err(GoalReadError::Limit) => HttpResponse::BadRequest()
-                .json(serde_json::json!({"error":"Goal history limit must be between 1 and 100"})),
-            Err(GoalReadError::TimelineLimit) => HttpResponse::BadRequest().json(
-                serde_json::json!({"error":"Goal activity timeline limit must be between 1 and 100"}),
-            ),
-            Err(_) => self.json_error(StatusCode::INTERNAL_SERVER_ERROR, "goal_read_failed"),
-        };
+        let result =
+            read_goals_for_actor_in_transaction(&mut transaction, &org_id, &input, owner).await;
+        let response = goal_response(result, |status, code| self.json_error(status, code));
         if !response.status().is_success() {
             return response;
         }
@@ -209,73 +155,6 @@ impl AppState {
             return self.json_error(StatusCode::INTERNAL_SERVER_ERROR, "goal_read_failed");
         }
         response
-    }
-
-    pub(crate) async fn goal_read_with_native_bearer(
-        &self,
-        org_id: &str,
-        input: &GoalReadRequest,
-        actor: &ActorIdentity,
-        session_id: &str,
-        token_hash: &str,
-    ) -> HttpResponse {
-        let owner = (actor.kind == "user").then_some(actor.id.as_str());
-        self.goal_read_with_native_auth(
-            NativeGoalReadTarget::Organization(org_id),
-            input,
-            MemberDirectoryNativeAuth::Bearer {
-                actor,
-                session_id,
-                token_hash,
-            },
-            owner,
-        )
-        .await
-    }
-
-    pub(crate) async fn goal_read_with_native_session(
-        &self,
-        org_id: &str,
-        input: &GoalReadRequest,
-        identity: &NativeSessionIdentity,
-        kind: NativeSessionAuthKind,
-    ) -> HttpResponse {
-        self.goal_read_with_native_auth(
-            NativeGoalReadTarget::Organization(org_id),
-            input,
-            MemberDirectoryNativeAuth::Session { identity, kind },
-            Some(identity.user_id.as_str()),
-        )
-        .await
-    }
-
-    pub(crate) async fn goal_read_with_native_agent_jwt(
-        &self,
-        org_id: &str,
-        input: &GoalReadRequest,
-        identity: &NativeAgentJwtIdentity,
-    ) -> HttpResponse {
-        self.goal_read_with_native_auth(
-            NativeGoalReadTarget::Organization(org_id),
-            input,
-            MemberDirectoryNativeAuth::AgentJwt { identity },
-            None,
-        )
-        .await
-    }
-
-    pub(crate) async fn goal_read_with_native_implicit_board(
-        &self,
-        org_id: &str,
-        input: &GoalReadRequest,
-    ) -> HttpResponse {
-        self.goal_read_with_native_auth(
-            NativeGoalReadTarget::Organization(org_id),
-            input,
-            MemberDirectoryNativeAuth::LocalImplicit,
-            Some("local-board"),
-        )
-        .await
     }
 }
 

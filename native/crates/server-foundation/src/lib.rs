@@ -93,7 +93,9 @@ mod member_directory_auth;
 mod native_bearer_auth;
 mod native_session_auth;
 mod native_session_revocation;
-use member_directory_auth::{MemberDirectoryNativeAccess, MemberDirectoryNativeAuth};
+use member_directory_auth::{
+    MemberDirectoryNativeAccess, MemberDirectoryNativeAuth, read_snapshot,
+};
 use native_agent_jwt::NativeAgentJwtIdentity;
 pub use native_session_revocation::NativeSessionRevocationRegistry;
 mod goal_run_worker;
@@ -116,6 +118,7 @@ pub mod public_ingress_proxy;
 pub mod public_ingress_websocket;
 mod request_reads;
 mod run_workspace_reads;
+mod signed_command;
 mod signed_read;
 pub use public_ingress::PublicIngressRuntime;
 mod workspace_backup_files;
@@ -1218,6 +1221,43 @@ impl AppState {
         bounded_json(status, &body, self.config.max_response_bytes)
     }
 
+    #[allow(clippy::result_large_err)]
+    fn database_pool(&self) -> Result<&sqlx::PgPool, HttpResponse> {
+        match &self.database {
+            DatabaseState::Configured(pool) => Ok(pool),
+            DatabaseState::Disabled => {
+                Err(self.json_error(StatusCode::SERVICE_UNAVAILABLE, "database_disabled"))
+            }
+        }
+    }
+
+    #[allow(clippy::result_large_err)]
+    fn mutation_store(&self) -> Result<&MutationStore, HttpResponse> {
+        self.d1_mutations
+            .as_ref()
+            .ok_or_else(|| self.json_error(StatusCode::SERVICE_UNAVAILABLE, "database_disabled"))
+    }
+
+    #[allow(clippy::result_large_err)]
+    async fn revalidate_organization(
+        &self,
+        auth: &MemberDirectoryNativeAuth<'_>,
+        connection: &mut PgConnection,
+        org: &str,
+        failure: &'static str,
+    ) -> Result<(), HttpResponse> {
+        match auth.revalidate(connection, org).await {
+            Ok(MemberDirectoryNativeAccess::Authorized) => Ok(()),
+            Ok(MemberDirectoryNativeAccess::Unauthorized) => {
+                Err(self.json_error(StatusCode::UNAUTHORIZED, "unauthorized"))
+            }
+            Ok(MemberDirectoryNativeAccess::Forbidden) => {
+                Err(self.json_error(StatusCode::FORBIDDEN, "forbidden"))
+            }
+            Err(_) => Err(self.json_error(StatusCode::INTERNAL_SERVER_ERROR, failure)),
+        }
+    }
+
     fn mutation_error(&self, error: StoreError) -> HttpResponse {
         let (status, reason) = match error {
             StoreError::NotFound => (StatusCode::NOT_FOUND, "mutation_target_not_found"),
@@ -1554,67 +1594,25 @@ impl AppState {
                 return self.json_error(StatusCode::BAD_REQUEST, "member_directory_invalid_cursor");
             }
         };
-        let DatabaseState::Configured(pool) = &self.database else {
-            return self.json_error(StatusCode::SERVICE_UNAVAILABLE, "database_disabled");
-        };
-        let mut transaction = match pool.begin().await {
-            Ok(transaction) => transaction,
-            Err(_) => {
-                return self.json_error(
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    "member_directory_query_failed",
-                );
-            }
-        };
-        if let Some(native_auth) = native_auth {
-            if sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
-                .execute(&mut *transaction)
-                .await
-                .is_err()
-            {
-                return self.json_error(
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    "member_directory_query_failed",
-                );
-            }
-            let access = match native_auth.revalidate(&mut transaction, org_id).await {
-                Ok(access) => access,
-                Err(_) => {
-                    return self.json_error(
-                        StatusCode::INTERNAL_SERVER_ERROR,
-                        "member_directory_query_failed",
-                    );
-                }
-            };
-            match access {
-                MemberDirectoryNativeAccess::Authorized => {}
-                MemberDirectoryNativeAccess::Unauthorized => {
-                    return self.json_error(StatusCode::UNAUTHORIZED, "unauthorized");
-                }
-                MemberDirectoryNativeAccess::Forbidden => {
-                    return self.json_error(StatusCode::FORBIDDEN, "forbidden");
-                }
-            }
-        }
-
-        let page = match self
-            .member_directory_page(&mut transaction, org_id, &options)
-            .await
-        {
-            Ok(page) => page,
-            Err(_) => {
-                return self.json_error(
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    "member_directory_query_failed",
-                );
-            }
-        };
-        if transaction.commit().await.is_err() {
-            return self.json_error(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "member_directory_query_failed",
+        let pool = try_response!(self.database_pool());
+        const FAILURE: &str = "member_directory_query_failed";
+        let failed = |_| self.json_error(StatusCode::INTERNAL_SERVER_ERROR, FAILURE);
+        let mut transaction = if let Some(auth) = native_auth {
+            let mut tx = try_response!(read_snapshot(pool).await.map_err(failed));
+            try_response!(
+                self.revalidate_organization(&auth, &mut tx, org_id, FAILURE)
+                    .await
             );
-        }
+            tx
+        } else {
+            try_response!(pool.begin().await.map_err(failed))
+        };
+        let page = try_response!(
+            self.member_directory_page(&mut transaction, org_id, &options)
+                .await
+                .map_err(failed)
+        );
+        try_response!(transaction.commit().await.map_err(failed));
         bounded_json(StatusCode::OK, &page, self.config.max_response_bytes)
     }
 
@@ -1727,9 +1725,7 @@ impl AppState {
                 "branding_color_or_logo_required",
             );
         }
-        let Some(store) = self.d1_mutations.as_ref() else {
-            return self.json_error(StatusCode::SERVICE_UNAVAILABLE, "database_disabled");
-        };
+        let store = try_response!(self.mutation_store());
         let scope = match store
             .organization_branding_scope_for_idempotency(org_id, idempotency_key)
             .await
@@ -1805,9 +1801,7 @@ impl AppState {
         {
             return self.json_error(StatusCode::UNPROCESSABLE_ENTITY, "project_goal_set_invalid");
         }
-        let Some(store) = self.d1_mutations.as_ref() else {
-            return self.json_error(StatusCode::SERVICE_UNAVAILABLE, "database_disabled");
-        };
+        let store = try_response!(self.mutation_store());
         let scope = match store
             .project_scope_for_idempotency(project_id, idempotency_key)
             .await
@@ -1821,9 +1815,7 @@ impl AppState {
         if scope.owner != "rust" {
             return self.json_error(StatusCode::CONFLICT, "mutation_not_owned");
         }
-        let DatabaseState::Configured(pool) = &self.database else {
-            return self.json_error(StatusCode::SERVICE_UNAVAILABLE, "database_disabled");
-        };
+        let pool = try_response!(self.database_pool());
         if let Some(patch) = input.project_patch {
             let run_id = if let Some(run_id) = input.run_id.as_deref() {
                 let valid = if actor.actor().kind == "agent" {
@@ -2016,9 +2008,7 @@ impl AppState {
                 return self.json_error(StatusCode::UNPROCESSABLE_ENTITY, "project_delete_invalid");
             }
         };
-        let Some(store) = self.d1_mutations.as_ref() else {
-            return self.json_error(StatusCode::SERVICE_UNAVAILABLE, "database_disabled");
-        };
+        let store = try_response!(self.mutation_store());
 
         // A durable delete receipt supplies the original fence/version even
         // after the Project and its fence row have been removed or recreated.
@@ -2092,9 +2082,7 @@ impl AppState {
                 );
             }
         };
-        let Some(store) = self.d1_mutations.as_ref() else {
-            return self.json_error(StatusCode::SERVICE_UNAVAILABLE, "database_disabled");
-        };
+        let store = try_response!(self.mutation_store());
         let command = OrganizationResourceCommand {
             organization_id: org_id.to_owned(),
             resource_id: resource_id.to_owned(),
@@ -2156,9 +2144,7 @@ impl AppState {
         {
             return self.json_error(StatusCode::UNPROCESSABLE_ENTITY, "project_create_invalid");
         }
-        let Some(store) = self.d1_mutations.as_ref() else {
-            return self.json_error(StatusCode::SERVICE_UNAVAILABLE, "database_disabled");
-        };
+        let store = try_response!(self.mutation_store());
         let actor_kind = match actor.actor().kind.as_str() {
             "user" => "board",
             "agent" => "agent",
@@ -2218,9 +2204,7 @@ impl AppState {
     }
 
     async fn workspace_backups_response(&self, org_id: &str, public: bool) -> HttpResponse {
-        let DatabaseState::Configured(pool) = &self.database else {
-            return self.json_error(StatusCode::SERVICE_UNAVAILABLE, "database_disabled");
-        };
+        let pool = try_response!(self.database_pool());
 
         let organization_exists = sqlx::query_scalar::<_, bool>(
             "SELECT EXISTS(SELECT 1 FROM organizations WHERE id::text = $1)",
@@ -2384,9 +2368,7 @@ impl AppState {
         backup_id: &str,
         directory_path: &str,
     ) -> HttpResponse {
-        let DatabaseState::Configured(pool) = &self.database else {
-            return self.json_error(StatusCode::SERVICE_UNAVAILABLE, "database_disabled");
-        };
+        let pool = try_response!(self.database_pool());
 
         let normalized_directory = match normalize_directory_path(directory_path) {
             Ok(path) => path,
@@ -2412,9 +2394,7 @@ impl AppState {
         backup_id: &str,
         file_path: &str,
     ) -> HttpResponse {
-        let DatabaseState::Configured(pool) = &self.database else {
-            return self.json_error(StatusCode::SERVICE_UNAVAILABLE, "database_disabled");
-        };
+        let pool = try_response!(self.database_pool());
 
         let normalized_file_path = match normalize_directory_path(file_path) {
             Ok(path) => path,
@@ -2442,9 +2422,7 @@ impl AppState {
     }
 
     async fn workspace_backup_download(&self, org_id: &str, backup_id: &str) -> HttpResponse {
-        let DatabaseState::Configured(pool) = &self.database else {
-            return self.json_error(StatusCode::SERVICE_UNAVAILABLE, "database_disabled");
-        };
+        let pool = try_response!(self.database_pool());
         let (artifact_path, archive_sha256) = try_response!(
             self.backup_artifact(pool, org_id, backup_id, BackupRead::Download)
                 .await
