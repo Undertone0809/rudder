@@ -1,22 +1,6 @@
 import type { TranscriptEntry } from "@rudderhq/agent-runtime-utils";
+import { asRecord, asString, safeJsonParse } from "@rudderhq/agent-runtime-utils/transcript-values";
 import { normalizeOpenClawGatewayStreamLine } from "../shared/stream.js";
-
-function safeJsonParse(text: string): unknown {
-  try {
-    return JSON.parse(text);
-  } catch {
-    return null;
-  }
-}
-
-function asRecord(value: unknown): Record<string, unknown> | null {
-  if (typeof value !== "object" || value === null || Array.isArray(value)) return null;
-  return value as Record<string, unknown>;
-}
-
-function asString(value: unknown): string {
-  return typeof value === "string" ? value : "";
-}
 
 function parseAgentEventLine(line: string, ts: string): TranscriptEntry[] {
   const match = line.match(/^\[openclaw-gateway:event\]\s+run=([^\s]+)\s+stream=([^\s]+)\s+data=(.*)$/s);

@@ -1,10 +1,8 @@
 import type { UserActivityLedgerItem, UserActivityLedgerResponse } from "@rudderhq/shared";
 import { Command } from "commander";
 import {
-  addCommonClientOptions,
-  handleCommandError,
+  addClientAction,
   printOutput,
-  resolveCommandContext,
   type BaseClientOptions,
 } from "./common.js";
 
@@ -39,7 +37,7 @@ function formatUserActivityItem(item: UserActivityLedgerItem): string {
 export function registerUserCommands(program: Command): void {
   const user = program.command("user").description("User-oriented Rudder context commands");
 
-  addCommonClientOptions(
+  addClientAction(
     user
       .command("activity")
       .description("List a user's recent Rudder activity ledger")
@@ -52,45 +50,40 @@ export function registerUserCommands(program: Command): void {
       .option("--project-id <id>", "Filter by related project ID")
       .option("--issue-id <id>", "Filter by related issue ID")
       .option("--limit <n>", "Maximum items to return")
-      .option("--cursor <cursor>", "Pagination cursor from a prior response")
-      .action(async (opts: UserActivityOptions) => {
-        try {
-          const ctx = resolveCommandContext(opts, { requireCompany: true });
-          const userId = opts.user?.trim() || "me";
-          const params = new URLSearchParams();
-          appendParam(params, "since", opts.since);
-          appendParam(params, "until", opts.until);
-          appendParam(params, "include", opts.include);
-          appendParam(params, "agentId", opts.agentId);
-          appendParam(params, "projectId", opts.projectId);
-          appendParam(params, "issueId", opts.issueId);
-          appendParam(params, "limit", opts.limit);
-          appendParam(params, "cursor", opts.cursor);
+      .option("--cursor <cursor>", "Pagination cursor from a prior response"),
+    async (ctx, opts: UserActivityOptions) => {
+      const userId = opts.user?.trim() || "me";
+      const params = new URLSearchParams();
+      appendParam(params, "since", opts.since);
+      appendParam(params, "until", opts.until);
+      appendParam(params, "include", opts.include);
+      appendParam(params, "agentId", opts.agentId);
+      appendParam(params, "projectId", opts.projectId);
+      appendParam(params, "issueId", opts.issueId);
+      appendParam(params, "limit", opts.limit);
+      appendParam(params, "cursor", opts.cursor);
 
-          const query = params.toString();
-          const path = `/api/orgs/${ctx.orgId}/users/${encodeURIComponent(userId)}/activity-ledger${query ? `?${query}` : ""}`;
-          const result = await ctx.api.get<UserActivityLedgerResponse>(path);
+      const query = params.toString();
+      const path = `/api/orgs/${ctx.orgId}/users/${encodeURIComponent(userId)}/activity-ledger${query ? `?${query}` : ""}`;
+      const result = await ctx.api.get<UserActivityLedgerResponse>(path);
 
-          if (ctx.json) {
-            printOutput(result, { json: true });
-            return;
-          }
+      if (ctx.json) {
+        printOutput(result, { json: true });
+        return;
+      }
 
-          if (!result?.items?.length) {
-            printOutput([], { json: false });
-            return;
-          }
+      if (!result?.items?.length) {
+        printOutput([], { json: false });
+        return;
+      }
 
-          for (const item of result.items) {
-            console.log(formatUserActivityItem(item));
-          }
-          if (result.nextCursor) {
-            console.log(`nextCursor=${result.nextCursor}`);
-          }
-        } catch (err) {
-          handleCommandError(err);
-        }
-      }),
-    { includeCompany: false },
+      for (const item of result.items) {
+        console.log(formatUserActivityItem(item));
+      }
+      if (result.nextCursor) {
+        console.log(`nextCursor=${result.nextCursor}`);
+      }
+    },
+    { requireCompany: true },
   );
 }

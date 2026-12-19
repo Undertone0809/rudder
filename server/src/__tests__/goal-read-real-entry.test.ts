@@ -15,7 +15,8 @@ import {
   organizationMemberships,
   organizations, projectGoals, projects,
 } from "@rudderhq/db";
-import { eq, inArray, sql } from "drizzle-orm";
+import { toAgentRuns, type GoalActivityTimelineItem, type GoalHistoryItem, type HeartbeatRun } from "@rudderhq/shared";
+import { asc, eq, inArray, sql } from "drizzle-orm";
 import express from "express";
 import { createHash, randomUUID } from "node:crypto";
 import { once } from "node:events";
@@ -24,14 +25,17 @@ import type { Server } from "node:http";
 import net from "node:net";
 import os from "node:os";
 import path from "node:path";
-import { fileURLToPath } from "node:url";
 import request from "supertest";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { actorMiddleware } from "../middleware/auth.js";
 import { errorHandler } from "../middleware/error-handler.js";
 import { goalRoutes } from "../routes/goals.js";
-import { goalService, publicGoalActivity, publicGoalCheckpoint, publicGoalDetail, publicGoalView } from "../services/goals.js";
+import {
+  goalService, publicGoalActivity, publicGoalChangeProposal, publicGoalCheckpoint,
+  publicGoalDetail, publicGoalResultProposal, publicGoalView,
+} from "../services/goals.js";
 import { createRustFoundationBridge, type RustFoundationBridge } from "../services/rust-foundation-bridge.js";
+import { foundationTestBinary } from "./helpers/foundation-test-binary.js";
 import { nativeIdentityIngressFixture } from "./helpers/native-identity-ingress.js";
 
 // The fixture exercises Goal reads through the actual service plus Rust writes.
@@ -49,6 +53,24 @@ vi.mock("../services/index.js", async () => {
 // cargo build --locked --manifest-path native/Cargo.toml -p rudder-server-foundation --bin rudder-server-foundation
 // RUDDER_SERVER_FOUNDATION_PATH=/path/to/candidate pnpm exec vitest run --root server --config vitest.config.ts src/__tests__/goal-read-real-entry.test.ts
 const wire = <T>(value: T): T => JSON.parse(JSON.stringify(value)) as T;
+
+// The fixture supplies a complete, independently ordered sequence. Pin the exact
+// wire cursor at every boundary, including the switch from Runs to tied updates.
+function expectedPages(rows: (GoalHistoryItem | GoalActivityTimelineItem)[], limit: number, hasLiveRuns?: boolean) {
+  const pages = [];
+  for (let start = 0; start < rows.length; start += limit) {
+    const items = rows.slice(start, start + limit);
+    const last = items.at(-1)!;
+    const item = "source" in last ? last.item : last;
+    const kind = "kind" in item ? item.kind : "agent_run";
+    const nextCursor = start + limit < rows.length
+      ? Buffer.from(JSON.stringify({ version: 1, createdAt: item.createdAt, kind, id: item.id })).toString("base64url")
+      : null;
+    pages.push({ items, nextCursor, ...(hasLiveRuns === undefined ? {} : { hasLiveRuns }) });
+  }
+  return wire(pages);
+}
+
 async function port() {
   const server = net.createServer().listen(0, "127.0.0.1"); await once(server, "listening");
   const address = server.address(); if (!address || typeof address === "string") throw new Error("No port");
@@ -81,26 +103,8 @@ describe.each(["off", "required"] as const)("Goal reads through public HTTP, rea
     return result;
   }
   function get(url: string, token = agentToken) { return request(target).get(url).set("authorization", `Bearer ${token}`); }
-  function assignedExpected(filters: { lifecycle: "draft" | "active" | "closed" | "all"; focus: boolean | null; facet: string | null; limit: number }, cards = expected.workspaceCards, requestingAgentId = agentId) {
-    const rows = (cards as Array<Record<string, unknown>>).filter((goal) =>
-      goal.ownerAgentId === requestingAgentId
-      && (filters.lifecycle === "all" || goal.lifecycle === filters.lifecycle)
-      && (filters.focus === null || goal.focus === filters.focus)
-      && (filters.facet === null || goal.facet === filters.facet));
-    return wire({ goals: rows.slice(0, filters.limit), count: rows.length, filters });
-  }
   beforeAll(async () => {
-    const repo = fileURLToPath(new URL("../../../", import.meta.url));
-    const binaryTarget = path.resolve(repo, process.env.CARGO_TARGET_DIR ?? "native/target");
-    const binaryName = process.platform === "win32" ? "rudder-server-foundation.exe" : "rudder-server-foundation";
-    const explicitBinary = process.env.RUDDER_SERVER_FOUNDATION_PATH?.trim();
-    const candidates = explicitBinary ? [path.resolve(repo, explicitBinary)]
-      : [path.join(binaryTarget, "debug", binaryName), path.join(binaryTarget, "release", binaryName)];
-    const binary = candidates.find((candidate) => {
-      try { fs.accessSync(candidate, process.platform === "win32" ? fs.constants.F_OK : fs.constants.X_OK); return fs.statSync(candidate).isFile(); }
-      catch { return false; }
-    }) ?? candidates[0]!;
-    fs.accessSync(binary, process.platform === "win32" ? fs.constants.F_OK : fs.constants.X_OK);
+    const binary = foundationTestBinary();
     root = fs.mkdtempSync(path.join(os.tmpdir(), "rudder-goal-read-entry-"));
     const dbPort = await port();
     const EmbeddedPostgres = (await import("embedded-postgres")).default;
@@ -136,7 +140,7 @@ describe.each(["off", "required"] as const)("Goal reads through public HTTP, rea
     const approvalId = randomUUID();
     await db.insert(approvals).values({ id: approvalId, orgId, type: "goal_change", payload: {} });
     await db.insert(goalChangeProposals).values({ orgId, goalId, expectedContractRevision: 1, beforeContract: {} as never, afterContract: {} as never, rationale: "Change proposal ready", evidenceRefs, approvalId, idempotencyKey: "change", proposedByAgentId: agentId, createdAt: instant });
-    await db.insert(goalResultProposals).values({ orgId, goalId, contractRevision: 1, candidate: { evidenceRefs } as never, candidateHash: "hash", preflight: { outcome: "achieved" } as never, riskSummary: "Evaluator complete", idempotencyKey: "result", proposedByAgentId: agentId, createdAt: instant });
+    await db.insert(goalResultProposals).values({ orgId, goalId, contractRevision: 1, candidate: { evidenceRefs } as never, candidateHash: "private-candidate-hash", preflight: { outcome: "achieved", criteria: [{ id: "result", status: "met", missingEvidence: [] }] } as never, riskSummary: "Evaluator complete", idempotencyKey: "private-key", proposedByAgentId: agentId, createdAt: instant });
     await db.insert(heartbeatRuns).values([
       { id: cardRunOldId, orgId, agentId, goalId: cardRunGoalId, invocationSource: "on_demand", triggerDetail: "system", status: "failed", error: "older failure", createdAt: new Date(instant.getTime()+201000), updatedAt: new Date(instant.getTime()+202000) },
       { id: cardRunNewId, orgId, agentId, goalId: cardRunGoalId, invocationSource: "on_demand", triggerDetail: "system", status: "succeeded", resultSummaryJson: { summary: "Newer successful work" }, createdAt: new Date(instant.getTime()+203000), updatedAt: new Date(instant.getTime()+204000) },
@@ -181,20 +185,155 @@ describe.each(["off", "required"] as const)("Goal reads through public HTTP, rea
     await db.execute(sql`UPDATE goal_checkpoints SET plan_payload=jsonb_build_object('nested',${deep}::jsonb) WHERE goal_id=${goalId}::uuid`);
     await db.execute(sql`UPDATE heartbeat_runs SET result_json=jsonb_build_object('nested',${deep}::jsonb),usage_json=jsonb_build_object('nested',${deep}::jsonb),context_snapshot=context_snapshot || jsonb_build_object('nested',${deep}::jsonb) WHERE id=${runningRunId}::uuid`);
     const legacy = goalService(db);
-    expected.list = wire((await legacy.list(orgId)).map(publicGoalView));
-    expected.detail = wire(publicGoalDetail(await legacy.detail(goalId)));
-    expected.activities = wire((await legacy.listActivities(goalId)).map((a) => publicGoalActivity(a)));
-    expected.workspaceCards = wire(await legacy.workspaceCards(orgId));
-    expected.workspace = wire(await legacy.workspace(goalId));
-    expected.cardRunWorkspace = wire(await legacy.workspace(cardRunGoalId));
-    expected.cardProposalWorkspace = wire(await legacy.workspace(cardProposalGoalId));
-    expected.assignedFocused = assignedExpected({ lifecycle: "all", focus: true, facet: "ready_for_acceptance", limit: 1 });
+    const orgGoals = await db.select().from(goals).where(eq(goals.orgId, orgId)).orderBy(asc(goals.createdAt));
+    const byId = (id: string) => publicGoalView(orgGoals.find((goal) => goal.id === id)!);
     const contextDetail = await legacy.detail(goalId);
-    const contextWorkspace = await legacy.workspace(goalId);
     const contextPublicGoal = publicGoalView(contextDetail);
-    const [latestCheckpoint, recentCheckpoints, pendingContinuationWake] = await Promise.all([
-      legacy.latestCheckpoint(goalId), legacy.recentCheckpoints(goalId), legacy.pendingContinuationWake(goalId),
-    ]);
+    expected.list = wire(orgGoals.map(publicGoalView));
+    expected.detail = wire(publicGoalDetail(contextDetail));
+
+    // All 121 activities share occurredAt. Their ascending IDs match creation
+    // order, so activities and history must return opposite ends of this set.
+    const activities = await db.select().from(goalActivities).where(eq(goalActivities.goalId, goalId))
+      .orderBy(asc(goalActivities.id));
+    expect(activities).toHaveLength(121);
+    expected.activities = wire(activities.slice(-100).reverse().map((row) => publicGoalActivity(row)));
+    const [feedback] = await db.select().from(goalFeedbackEntries).where(eq(goalFeedbackEntries.goalId, goalId));
+    const [changeRow] = await db.select().from(goalChangeProposals).where(eq(goalChangeProposals.goalId, goalId));
+    const results = await db.select().from(goalResultProposals).where(eq(goalResultProposals.orgId, orgId));
+    const currentResult = results.find((row) => row.goalId === goalId)!;
+    const result = (id: string) => publicGoalResultProposal(results.find((row) => row.id === id)!, { orgUrlKey: "goal-read" });
+    const change = publicGoalChangeProposal(changeRow!, { orgUrlKey: "goal-read" });
+    const owner = { actorType: "agent", actorId: agentId, actorName: "Owner" } as const;
+    function activityEvent(row: typeof goalActivities.$inferSelect): GoalHistoryItem {
+      const activity = publicGoalActivity(row, { orgUrlKey: "goal-read" });
+      return {
+        kind: "activity", id: row.id, summary: activity.summary, createdAt: row.occurredAt,
+        ...(row.submittedByAgentId ? owner : { actorType: "system", actorId: null, actorName: "System" } as const),
+        attachments: [], evidence: activity.evidence, runId: row.runRef,
+      };
+    }
+    function resultEvent(id: string, summary: string): GoalHistoryItem {
+      const row = results.find((entry) => entry.id === id)!;
+      return {
+        ...owner, kind: "result_proposal", id, summary, createdAt: row.createdAt, status: row.status,
+        attachments: [], evidence: result(id).evidence,
+      };
+    }
+    const history: GoalHistoryItem[] = [
+      ...activities.map(activityEvent),
+      { ...owner, kind: "change_proposal", id: change.id, approvalId, status: "pending", createdAt: instant,
+        summary: "Goal update ready", evidence: change.evidence, attachments: [] },
+      { kind: "feedback", id: feedback!.id, createdAt: instant, summary: "Literal contract feedback",
+        actorType: "user", actorId: userId, actorName: "Reader", feedbackKind: "ordinary", evidence: [],
+        attachments: [
+          { name: "own", mimeType: null, size: null, contentPath: `/api/assets/${assetId}/content` },
+          { name: "foreign", mimeType: null, size: null, contentPath: null },
+        ] },
+      resultEvent(currentResult.id, "Goal achieved. success check complete"),
+    ];
+    expected.historyPages = expectedPages(history, 7);
+
+    // Explicit visibility sets keep the private rows in the DB for every read.
+    const runRows = await db.select().from(heartbeatRuns).where(inArray(heartbeatRuns.id, [
+      ...privateFillerRunIds, privateRunId, failedRunId, runningRunId,
+    ]));
+    const runs = toAgentRuns(runRows as unknown as HeartbeatRun[]);
+    const run = (id: string): GoalActivityTimelineItem => ({ source: "agent-run", item: runs.find((r) => r.id === id)! });
+    const visibleTimeline = [
+      run(failedRunId), run(runningRunId),
+      ...history.map((item) => ({ source: "goal-history" as const, item })),
+    ];
+    const ownerTimeline = [...privateFillerRunIds.slice().reverse().map(run), ...visibleTimeline];
+    expected.timelineOwner = expectedPages(ownerTimeline, 50, true)[0];
+    expected.timelineHidden = expectedPages(visibleTimeline, 50, true)[0];
+    expected.timelinePagesOwner = expectedPages(ownerTimeline, 7, true);
+    expected.timelinePagesHidden = expectedPages(visibleTimeline, 7, true);
+    expected.activeTimelineOwner = wire({ items: [run(privateRunId)], nextCursor: null, hasLiveRuns: true });
+    expected.activeTimelineHidden = { items: [], nextCursor: null, hasLiveRuns: false };
+
+    const noProgress = { summary: "No evidence-backed progress has been recorded yet.", sourceActivityId: null, evidence: [] };
+    const noNextStep = "No next step has been recorded.";
+    const cards = orgGoals.map((row) => {
+      const goal = publicGoalView(row);
+      const progress = row.id === cardRunGoalId ? "Evidence from older failed run" : noProgress.summary;
+      return {
+        id: row.id, orgId, title: row.title, lifecycle: row.lifecycle, status: row.status, ownerAgentId: row.ownerAgentId,
+        ownerName: row.ownerAgentId ? "Owner" : null, focus: row.focus, updatedAt: row.updatedAt,
+        currentProgress: progress, progressSummary: progress, nextAction: goal.continuationSummary,
+        nextStepSummary: goal.continuationSummary ?? noNextStep, targetTime: null,
+        ...({
+          [goalId]: { facet: "ready_for_acceptance", attentionReason: "Review the proposed Goal result: Goal achieved" },
+          [activeEmptyId]: { facet: "waiting_external", attentionReason: null },
+          [cardRunGoalId]: { facet: "agent_advancing", attentionReason: null },
+          [cardProposalGoalId]: { facet: "ready_for_acceptance", attentionReason: "Review the proposed Goal result: Goal not achieved" },
+        }[row.id] ?? { facet: "needs_attention", attentionReason: null }),
+      };
+    });
+    expected.workspaceCards = wire(cards);
+    const assignedFilters = { lifecycle: "active", focus: null, facet: null, limit: 20 };
+    expected.assigned = wire({
+      count: 4, filters: assignedFilters,
+      goals: [goalId, activeEmptyId, cardRunGoalId, cardProposalGoalId].map((id) => cards.find((card) => card.id === id)),
+    });
+    expected.assignedNonOwner = { count: 0, filters: assignedFilters, goals: [] };
+    expected.assignedFocused = wire({
+      count: 1, filters: { lifecycle: "all", focus: true, facet: "ready_for_acceptance", limit: 1 },
+      goals: [cards.find((card) => card.id === goalId)],
+    });
+
+    const readyState = {
+      facet: "ready_for_acceptance", currentProgress: noProgress, agentAction: null,
+      nextStep: { summary: "Review the proposed result above.", wakeCondition: null },
+    };
+    const review = (sourceId: string) => ({
+      kind: "result_proposal", reason: "Review the proposed Goal result and decide whether it is sufficient.", sourceId,
+    });
+    const contextWorkspace = {
+      ...readyState, goal: contextPublicGoal,
+      currentGoal: { summary: contextPublicGoal.outcomeStatement, updatedFromEvidence: false },
+      attention: review(currentResult.id), timeline: history.slice(0, 50), timelineNextCursor: expectedPages(history, 50)[0]!.nextCursor,
+      changeProposals: [change], resultProposals: [result(currentResult.id)],
+    };
+    expected.workspace = wire(contextWorkspace);
+    expected.cardProposalWorkspace = wire({
+      ...readyState, goal: byId(cardProposalGoalId),
+      currentGoal: { summary: "Card proposal order", updatedFromEvidence: false },
+      attention: review(cardProposalNewId), timelineNextCursor: null,
+      timeline: [
+        resultEvent(cardProposalNewId, "Goal not achieved. Newer ready result"),
+        resultEvent(cardProposalOldId, "Goal achieved. Older accepted result"),
+      ],
+      changeProposals: [], resultProposals: [result(cardProposalNewId), result(cardProposalOldId)],
+    });
+    const [olderEvidence] = await db.select().from(goalActivities).where(eq(goalActivities.goalId, cardRunGoalId));
+    expected.cardRunWorkspace = wire({
+      goal: byId(cardRunGoalId), facet: "needs_attention",
+      currentGoal: { summary: "Card latest run", updatedFromEvidence: true },
+      currentProgress: {
+        summary: "Evidence from older failed run", sourceActivityId: olderEvidence!.id,
+        evidence: [{ label: "Issue 1", href: "/goal-read/issues/CARD-1", external: false }],
+      },
+      agentAction: { summary: "older failure", status: "failed", sourceIds: [cardRunOldId] },
+      nextStep: null,
+      attention: {
+        kind: "owner_blocked", sourceId: cardRunOldId,
+        reason: "The Owner Agent could not complete its latest action. Decide whether to retry or adjust the Goal.",
+      },
+      timeline: [activityEvent(olderEvidence!)], timelineNextCursor: null, changeProposals: [], resultProposals: [],
+    });
+    const activeWorkspace = {
+      goal: byId(activeEmptyId), facet: "waiting_external", attention: null, agentAction: null,
+      currentGoal: { summary: "Active empty", updatedFromEvidence: false }, currentProgress: noProgress,
+      nextStep: { summary: "Wait for external input", wakeCondition: null },
+      timeline: [], timelineNextCursor: null, changeProposals: [], resultProposals: [],
+    };
+    expected.activeWorkspaceHidden = wire(activeWorkspace);
+    expected.activeWorkspaceOwner = wire({
+      ...activeWorkspace, agentAction: { summary: "Private Side Chat summary", sourceIds: [privateRunId], status: "running" },
+    });
+    const [checkpoint] = await db.select().from(goalCheckpoints).where(eq(goalCheckpoints.goalId, goalId));
+    const latestCheckpoint = publicGoalCheckpoint(checkpoint!);
     expected.agentContext = wire({
       goal: {
         id: contextPublicGoal.id, orgId: contextPublicGoal.orgId, title: contextPublicGoal.title,
@@ -221,9 +360,11 @@ describe.each(["off", "required"] as const)("Goal reads through public HTTP, rea
         kind: contextDetail.continuationKind, summary: contextDetail.continuationSummary ?? "",
         wakeCondition: contextDetail.wakeCondition,
       } : null,
-      latestCheckpoint: latestCheckpoint ? publicGoalCheckpoint(latestCheckpoint) : null,
-      recentCheckpoints: recentCheckpoints.map(publicGoalCheckpoint),
-      pendingContinuationWake,
+      latestCheckpoint, recentCheckpoints: [latestCheckpoint],
+      pendingContinuationWake: {
+        id: wakeupId, status: "deferred_goal_blocked", planRevision: 2, checkpointId: null,
+        continuation: { kind: "wait", summary: "Wait for the reviewer" },
+      },
       state: {
         facet: contextWorkspace.facet, currentProgress: contextWorkspace.currentProgress,
         agentAction: contextWorkspace.agentAction, nextStep: contextWorkspace.nextStep,
@@ -233,46 +374,11 @@ describe.each(["off", "required"] as const)("Goal reads through public HTTP, rea
       recentHistory: contextWorkspace.timeline.slice(0, 20),
       allowedActions: { reportProgress: contextDetail.lifecycle === "active", proposeChange: contextDetail.lifecycle === "active", proposeResult: contextDetail.lifecycle === "active" },
     });
-    expected.timelineOwner = wire(await legacy.timeline(goalId));
-    let timelineCursor: string | null = null;
-    const timelinePages = [];
-    do {
-      const page = await legacy.timeline(goalId, { limit: 7, cursor: timelineCursor });
-      timelinePages.push(wire(page)); timelineCursor = page.nextCursor;
-    } while (timelineCursor);
-    expected.timelinePagesOwner = timelinePages;
-    expected.activeWorkspaceOwner = wire(await legacy.workspace(activeEmptyId));
-    expected.activeTimelineOwner = wire(await legacy.timeline(activeEmptyId));
-    const privateRunIds = [privateRunId, ...privateFillerRunIds];
-    await db.update(heartbeatRuns).set({ goalId: null }).where(inArray(heartbeatRuns.id, privateRunIds));
-    expected.timelineHidden = wire(await legacy.timeline(goalId));
-    let hiddenPrimaryCursor: string | null = null; const hiddenPrimaryPages = [];
-    do {
-      const page = await legacy.timeline(goalId, { limit: 7, cursor: hiddenPrimaryCursor });
-      hiddenPrimaryPages.push(wire(page)); hiddenPrimaryCursor = page.nextCursor;
-    } while (hiddenPrimaryCursor);
-    expected.timelinePagesHidden = hiddenPrimaryPages;
-    expected.workspaceCardsHidden = wire(await legacy.workspaceCards(orgId));
-    expected.assigned = assignedExpected({ lifecycle: "active", focus: null, facet: null, limit: 20 }, expected.workspaceCardsHidden);
-    expected.assignedNonOwner = assignedExpected({ lifecycle: "active", focus: null, facet: null, limit: 20 }, expected.workspaceCardsHidden, nonOwnerAgentId);
-    expected.activeWorkspaceHidden = wire(await legacy.workspace(activeEmptyId));
-    expected.activeTimelineHidden = wire(await legacy.timeline(activeEmptyId));
-    let hiddenTimelineCursor: string | null = null; const hiddenTimelinePages = [];
-    do {
-      const page = await legacy.timeline(activeEmptyId, { limit: 7, cursor: hiddenTimelineCursor });
-      hiddenTimelinePages.push(wire(page)); hiddenTimelineCursor = page.nextCursor;
-    } while (hiddenTimelineCursor);
-    expected.activeTimelinePagesHidden = hiddenTimelinePages;
-    await db.update(heartbeatRuns).set({ goalId: activeEmptyId }).where(eq(heartbeatRuns.id, privateRunId));
-    await db.update(heartbeatRuns).set({ goalId }).where(inArray(heartbeatRuns.id, privateFillerRunIds));
     expected.dependencies = wire(await legacy.dependencies((await legacy.getById(goalId))!));
     expect(expected.dependencies).toMatchObject({canDelete:false,counts:{childGoals:8,linkedProjects:7,linkedIssues:7,automations:7,calendarEvents:7,costEvents:2,financeEvents:3}});
     for (const preview of Object.values((expected.dependencies as {previews:Record<string,unknown[]>}).previews)) expect(preview).toHaveLength(5);
     expected.emptyDraft = wire(await legacy.dependencies((await legacy.getById(foreignGoal))!));
     expected.activeEmpty = wire(await legacy.dependencies((await legacy.getById(activeEmptyId))!));
-    let cursor: string | null = null; const pages = [];
-    do { const page = await legacy.history(goalId, { limit: 7, cursor }); pages.push(wire(page)); cursor = page.nextCursor; } while (cursor);
-    expected.historyPages = pages;
     baseline = await snapshot();
     fixtureBinary = path.join(root, process.platform === "win32" ? "foundation-fixture.exe" : "foundation-fixture");
     fs.copyFileSync(binary, fixtureBinary, fs.constants.COPYFILE_FICLONE);
@@ -312,13 +418,13 @@ describe.each(["off", "required"] as const)("Goal reads through public HTTP, rea
     await bridge?.close(); await db?.$client.end({ timeout: 5 }); await database?.stop();
     if (root) fs.rmSync(root, { recursive: true, force: true });
   }, 30_000);
-  it("matches retained Node projections for all ten Rust-owned Goal GETs, including workspace, context and merged timeline", async () => {
+  it("matches persisted rows and the public contract for all ten Rust-owned Goal GETs", async () => {
     for (const [token, sideChatOwner] of [[agentToken, false], [boardToken, true]] as const) {
       for (const [url, key] of [[`/api/orgs/${orgId}/goals`, "list"], [`/api/goals/${goalId}`, "detail"], [`/api/goals/${goalId}/activities`, "activities"], [`/api/goals/${goalId}/dependencies`, "dependencies"]]) {
         const response = await get(url!, token); expect(response.status, JSON.stringify(response.body)).toBe(200); expect(response.body).toEqual(expected[key!]);
       }
       const cards = await get(`/api/orgs/${orgId}/goals/workspace`, token);
-      expect(cards.status, JSON.stringify(cards.body)).toBe(200); expect(cards.body).toEqual(sideChatOwner ? expected.workspaceCards : expected.workspaceCardsHidden);
+      expect(cards.status, JSON.stringify(cards.body)).toBe(200); expect(cards.body).toEqual(expected.workspaceCards);
       const cardRows = cards.body as Array<Record<string, unknown>>;
       const runParityCard = cardRows.find((card) => card.id === cardRunGoalId)!;
       const proposalParityCard = cardRows.find((card) => card.id === cardProposalGoalId)!;
@@ -335,6 +441,11 @@ describe.each(["off", "required"] as const)("Goal reads through public HTTP, rea
       const workspace = await get(`/api/goals/${goalId}/workspace`, token);
       expect(workspace.status, JSON.stringify(workspace.body)).toBe(200); expect(workspace.body).toEqual(expected.workspace);
       expect(workspace.body.goal.title).toBe("__RUDDER_OPAQUE_GOAL_JSON_0__");
+      expect(workspace.body.resultProposals[0]).toMatchObject({
+        status: "ready", outcome: "achieved", outcomeLabel: "Goal achieved",
+        criteria: [{ id: "result", status: "met", missingEvidenceCount: 0 }],
+      });
+      expect(JSON.stringify(workspace.body)).not.toContain("private-candidate-hash");
       const timeline = await get(`/api/goals/${goalId}/timeline`, token);
       expect(timeline.status, JSON.stringify(timeline.body)).toBe(200);
       expect(timeline.body).toEqual(sideChatOwner ? expected.timelineOwner : expected.timelineHidden);
@@ -357,7 +468,7 @@ describe.each(["off", "required"] as const)("Goal reads through public HTTP, rea
     }
     const otherBoardCards = await get(`/api/orgs/${orgId}/goals/workspace`, otherBoardToken);
     expect(otherBoardCards.status, JSON.stringify(otherBoardCards.body)).toBe(200);
-    expect(otherBoardCards.body).toEqual(expected.workspaceCardsHidden);
+    expect(otherBoardCards.body).toEqual(expected.workspaceCards);
     const otherBoardTimeline = await get(`/api/goals/${activeEmptyId}/timeline`, otherBoardToken);
     expect(otherBoardTimeline.status, JSON.stringify(otherBoardTimeline.body)).toBe(200);
     expect(otherBoardTimeline.body).toEqual(expected.activeTimelineHidden);
@@ -401,6 +512,31 @@ describe.each(["off", "required"] as const)("Goal reads through public HTTP, rea
     expect(expected.activeEmpty).toMatchObject({canDelete:false,blockers:["goal_not_draft"]});
     expect(await snapshot()).toEqual(baseline);
   }, 30_000);
+  it("keeps a private Run failure off other readers' cards and workspaces", async () => {
+    await db.update(heartbeatRuns).set({ status: "failed" }).where(eq(heartbeatRuns.id, privateRunId));
+    try {
+      for (const token of [boardToken, otherBoardToken, agentToken]) {
+        const cards = await get(`/api/orgs/${orgId}/goals/workspace`, token);
+        const workspace = await get(`/api/goals/${activeEmptyId}/workspace`, token);
+        expect(cards.status).toBe(200);
+        expect(workspace.status).toBe(200);
+        if (token === boardToken) {
+          const card = cards.body.find((row: { id: string }) => row.id === activeEmptyId);
+          expect(card).toMatchObject({ facet: "needs_attention", attentionReason: expect.stringContaining("could not complete") });
+          expect(workspace.body).toMatchObject({
+            facet: "needs_attention", agentAction: { status: "failed", sourceIds: [privateRunId] },
+            attention: { kind: "owner_blocked", sourceId: privateRunId, reason: card.attentionReason },
+          });
+        } else {
+          expect(cards.body).toEqual(expected.workspaceCards);
+          expect(workspace.body).toEqual(expected.activeWorkspaceHidden);
+        }
+      }
+    } finally {
+      await db.update(heartbeatRuns).set({ status: "running" }).where(eq(heartbeatRuns.id, privateRunId));
+    }
+    expect(await snapshot()).toEqual(baseline);
+  });
   it("keeps API-key and board organization fences, typed refs, 404 and bad-query status", async () => {
     for (const url of [`/api/orgs/${orgId}/goals`, `/api/orgs/${orgId}/goals/workspace`, `/api/orgs/${orgId}/goals/assigned`, `/api/goals/${goalId}`, `/api/goals/${goalId}/workspace`, `/api/goals/${goalId}/agent-context`, `/api/goals/${goalId}/history`, `/api/goals/${goalId}/timeline`, `/api/goals/${goalId}/activities`, `/api/goals/${goalId}/dependencies`]) {
       expect((await get(url, foreignToken)).status).toBe(403); expect((await request(target).get(url)).status).toBe(401);
@@ -432,10 +568,9 @@ describe.each(["off", "required"] as const)("Goal reads through public HTTP, rea
     }
     expect(await snapshot()).toEqual(baseline);
   });
-  it("serves all ten Goal reads from the managed public ingress without a Node fallback", async () => {
-    if (ingress !== "required") return;
-    const nativeGoalRead = bridge.goalRead;
-    bridge.goalRead = async () => { throw new Error("Node Goal read bridge must not be used"); };
+  it("uses the Node bridge only for explicit Node ingress across all ten Goal reads", async () => {
+    const read = vi.spyOn(bridge, "goalRead");
+    if (ingress === "required") read.mockRejectedValue(new Error("Node Goal read bridge must not be used"));
     try {
       const paths = [
         `/api/orgs/${orgId}/goals`,
@@ -455,13 +590,13 @@ describe.each(["off", "required"] as const)("Goal reads through public HTTP, rea
         expect(response.status, JSON.stringify(response.body)).toBe(200);
       }
       expect((await get(`/api/orgs/${orgId}/goals/unknown`)).status).toBe(404);
+      expect(read).toHaveBeenCalledTimes(ingress === "required" ? 0 : paths.length);
       expect(nodeGoalReadRequests).toBe(0);
     } finally {
-      bridge.goalRead = nativeGoalRead;
+      read.mockRestore();
     }
   });
   it("revalidates revoked Agent API keys before every native Goal read", async () => {
-    if (ingress !== "required") return;
     const keyHash = createHash("sha256").update(agentToken).digest("hex");
     await db.update(agentApiKeys).set({ revokedAt: new Date() }).where(eq(agentApiKeys.keyHash, keyHash));
     try {

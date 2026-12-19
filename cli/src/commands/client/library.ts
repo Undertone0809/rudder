@@ -3,13 +3,13 @@ import type {
   OrganizationWorkspaceFileList,
 } from "@rudderhq/shared";
 import { Command } from "commander";
-import { readFile } from "node:fs/promises";
-import path from "node:path";
 import { getAgentCliCapabilityById } from "../../agent-v1-registry.js";
 import {
+  addClientAction,
   addCommonClientOptions,
   handleCommandError,
   printOutput,
+  readTextInputFile,
   resolveCommandContext,
   type BaseClientOptions,
 } from "./common.js";
@@ -50,48 +50,38 @@ export function registerLibraryCommands(program: Command): void {
   const library = program.command("library").description("Library file operations");
   const file = library.command("file").description("Library file operations");
 
-  addCommonClientOptions(
+  addClientAction(
     file
       .command("list")
       .description(getAgentCliCapabilityById("library.file.list").description)
-      .argument("[directoryPath]", "Library directory path", "projects")
-      .action(async (directoryPath: string, opts: BaseClientOptions) => {
-        try {
-          const ctx = resolveCommandContext(opts, { requireCompany: true });
-          const search = new URLSearchParams();
-          const normalizedPath = directoryPath.trim();
-          if (normalizedPath) search.set("path", normalizedPath);
-          const query = search.toString();
-          const result = await ctx.api.get<OrganizationWorkspaceFileList>(
-            `/api/orgs/${ctx.orgId}/workspace/files${query ? `?${query}` : ""}`,
-          );
-          printOutput(result, { json: ctx.json });
-        } catch (err) {
-          handleCommandError(err);
-        }
-      }),
-    { includeCompany: true },
+      .argument("[directoryPath]", "Library directory path", "projects"),
+    async (ctx, directoryPath: string) => {
+      const search = new URLSearchParams();
+      const normalizedPath = directoryPath.trim();
+      if (normalizedPath) search.set("path", normalizedPath);
+      const query = search.toString();
+      const result = await ctx.api.get<OrganizationWorkspaceFileList>(
+        `/api/orgs/${ctx.orgId}/workspace/files${query ? `?${query}` : ""}`,
+      );
+      printOutput(result, { json: ctx.json });
+    },
+    { includeCompany: true, requireCompany: true },
   );
 
-  addCommonClientOptions(
+  addClientAction(
     file
       .command("get")
       .description(getAgentCliCapabilityById("library.file.get").description)
-      .argument("<filePath>", "Library file path")
-      .action(async (filePath: string, opts: BaseClientOptions) => {
-        try {
-          const ctx = resolveCommandContext(opts, { requireCompany: true });
-          const search = new URLSearchParams();
-          search.set("path", filePath.trim());
-          const result = await ctx.api.get<OrganizationWorkspaceFileDetail>(
-            `/api/orgs/${ctx.orgId}/workspace/file?${search.toString()}`,
-          );
-          printOutput(result, { json: ctx.json });
-        } catch (err) {
-          handleCommandError(err);
-        }
-      }),
-    { includeCompany: true },
+      .argument("<filePath>", "Library file path"),
+    async (ctx, filePath: string) => {
+      const search = new URLSearchParams();
+      search.set("path", filePath.trim());
+      const result = await ctx.api.get<OrganizationWorkspaceFileDetail>(
+        `/api/orgs/${ctx.orgId}/workspace/file?${search.toString()}`,
+      );
+      printOutput(result, { json: ctx.json });
+    },
+    { includeCompany: true, requireCompany: true },
   );
 
   addCommonClientOptions(
@@ -140,7 +130,7 @@ export function registerLibraryCommands(program: Command): void {
     { includeCompany: true },
   );
 
-  addCommonClientOptions(
+  addClientAction(
     file
       .command("put")
       .description(getAgentCliCapabilityById("library.file.put").description)
@@ -161,34 +151,29 @@ export function registerLibraryCommands(program: Command): void {
           "Use --body-file for content; the old --body option is intentionally rejected.",
           "For local trusted runs, prefer writing durable files under the project Library root, then use file ref for the renderable link.",
         ],
-      }))
-      .action(async (filePath: string, opts: LibraryFilePutOptions) => {
-        try {
-          const ctx = resolveCommandContext(opts, { requireCompany: true });
-          const body = await resolveBodyFileInput(opts.bodyFile);
-          const search = new URLSearchParams();
-          search.set("path", filePath.trim());
-          const updatePath = `/api/orgs/${ctx.orgId}/workspace/file?${search.toString()}`;
-          const updated = await ctx.api.patch<OrganizationWorkspaceFileDetail>(
-            updatePath,
-            { content: body },
-            { ignoreNotFound: true },
-          );
-          if (updated) {
-            printOutput(updated, { json: ctx.json });
-            return;
-          }
+      })),
+    async (ctx, filePath: string, opts: LibraryFilePutOptions) => {
+      const body = await resolveBodyFileInput(opts.bodyFile);
+      const search = new URLSearchParams();
+      search.set("path", filePath.trim());
+      const updatePath = `/api/orgs/${ctx.orgId}/workspace/file?${search.toString()}`;
+      const updated = await ctx.api.patch<OrganizationWorkspaceFileDetail>(
+        updatePath,
+        { content: body },
+        { ignoreNotFound: true },
+      );
+      if (updated) {
+        printOutput(updated, { json: ctx.json });
+        return;
+      }
 
-          const created = await ctx.api.post<OrganizationWorkspaceFileDetail>(
-            `/api/orgs/${ctx.orgId}/workspace/file`,
-            { filePath: filePath.trim(), content: body },
-          );
-          printOutput(created, { json: ctx.json });
-        } catch (err) {
-          handleCommandError(err);
-        }
-      }),
-    { includeCompany: true },
+      const created = await ctx.api.post<OrganizationWorkspaceFileDetail>(
+        `/api/orgs/${ctx.orgId}/workspace/file`,
+        { filePath: filePath.trim(), content: body },
+      );
+      printOutput(created, { json: ctx.json });
+    },
+    { includeCompany: true, requireCompany: true },
   );
 }
 
@@ -199,19 +184,5 @@ async function resolveBodyFileInput(inputPath: string | undefined): Promise<stri
   if (inputPath === undefined) {
     throw new Error("Provide --body-file <path>; use --body-file - for stdin");
   }
-  if (inputPath === "-") {
-    return readStdinText();
-  }
-  const resolvedPath = path.resolve(process.cwd(), inputPath);
-  return readFile(resolvedPath, "utf8").catch((err: unknown) => {
-    throw new Error(`Unable to read --body-file ${inputPath}: ${err instanceof Error ? err.message : String(err)}`);
-  });
-}
-
-async function readStdinText(): Promise<string> {
-  const chunks: Buffer[] = [];
-  for await (const chunk of process.stdin) {
-    chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
-  }
-  return Buffer.concat(chunks).toString("utf8");
+  return readTextInputFile(inputPath, "--body-file");
 }

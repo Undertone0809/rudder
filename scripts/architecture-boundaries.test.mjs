@@ -8,6 +8,23 @@ import { fileURLToPath } from "node:url";
 
 const scriptPath = path.join(path.dirname(fileURLToPath(import.meta.url)), "architecture-boundaries.mjs");
 
+test("runtime adapter aliases match source and published exports without exposing internal specifiers", () => {
+  const read = (file) => JSON.parse(fs.readFileSync(new URL(file, import.meta.url), "utf8"));
+  const config = read("./architecture-boundaries.json");
+  const pkg = read("../packages/agent-runtime-utils/package.json");
+  const { entrypoints } = config.domains.find((domain) => domain.id === "execution-runtime-contracts");
+  for (const alias of ["config-inputs", "transcript-values"]) {
+    const source = pkg.exports[`./${alias}`];
+    const module = path.basename(source, ".ts");
+    assert.equal(entrypoints[`${pkg.name}/${alias}`], `packages/agent-runtime-utils/src/${module}.ts`);
+    assert.equal(entrypoints[`${pkg.name}/${module}`], undefined);
+    assert.deepEqual(pkg.publishConfig.exports[`./${alias}`], {
+      types: `./dist/${module}.d.ts`,
+      import: `./dist/${module}.js`,
+    });
+  }
+});
+
 function makeFixture() {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "rudder-boundaries-"));
   write(root, "src/application.ts", 'import { publicValue } from "@fixture/domain-a";\nexport const value = publicValue;\n');

@@ -77,69 +77,23 @@ pub(super) async fn dispatch_alias(
 }
 
 fn endpoint_for_path(path: &str) -> Option<Endpoint> {
-    let path = path.strip_prefix('/')?;
-    let path = path.strip_suffix('/').unwrap_or(path);
-    let segments: Vec<_> = path.split('/').collect();
-    if segments.iter().any(|segment| segment.is_empty()) {
-        return None;
-    }
-    match segments.as_slice() {
-        [api, projects, project_ref, resources]
-            if api.eq_ignore_ascii_case("api")
-                && projects.eq_ignore_ascii_case("projects")
-                && resources.eq_ignore_ascii_case("resources") =>
-        {
-            decode_capture(project_ref).map(Endpoint::Resources)
-        }
-        [api, orgs, org_id, projects]
-            if api.eq_ignore_ascii_case("api")
-                && orgs.eq_ignore_ascii_case("orgs")
-                && projects.eq_ignore_ascii_case("projects") =>
-        {
-            decode_capture(org_id).map(Endpoint::Collection)
-        }
-        [api, projects, project_ref]
-            if api.eq_ignore_ascii_case("api") && projects.eq_ignore_ascii_case("projects") =>
-        {
-            decode_capture(project_ref).map(Endpoint::Detail)
-        }
-        _ => None,
-    }
+    let path = ApiPath::parse(path)?;
+    Some(match path.segments().as_slice() {
+        ["projects", _, "resources"] => Endpoint::Resources(path.decode(1)?),
+        ["orgs", _, "projects"] => Endpoint::Collection(path.decode(1)?),
+        ["projects", _] => Endpoint::Detail(path.decode(1)?),
+        _ => return None,
+    })
 }
 
+// Reserve the raw route even when the captured id fails UTF-8 decoding.
 fn endpoint_path_shape(path: &str) -> bool {
-    let Some(path) = path.strip_prefix('/') else {
-        return false;
-    };
-    let path = path.strip_suffix('/').unwrap_or(path);
-    let segments: Vec<_> = path.split('/').collect();
-    if segments.iter().any(|segment| segment.is_empty()) {
-        return false;
-    }
-    matches!(
-        segments.as_slice(),
-        [api, orgs, _org_id, projects]
-            if api.eq_ignore_ascii_case("api")
-                && orgs.eq_ignore_ascii_case("orgs")
-                && projects.eq_ignore_ascii_case("projects")
-    ) || matches!(
-        segments.as_slice(),
-        [api, projects, _project_ref, resources]
-            if api.eq_ignore_ascii_case("api")
-                && projects.eq_ignore_ascii_case("projects")
-                && resources.eq_ignore_ascii_case("resources")
-    ) || matches!(
-        segments.as_slice(),
-        [api, projects, _project_ref]
-            if api.eq_ignore_ascii_case("api") && projects.eq_ignore_ascii_case("projects")
-    )
-}
-
-fn decode_capture(value: &str) -> Option<String> {
-    percent_encoding::percent_decode_str(value)
-        .decode_utf8()
-        .ok()
-        .map(|value| value.into_owned())
+    ApiPath::parse(path).is_some_and(|path| {
+        matches!(
+            path.segments().as_slice(),
+            ["orgs", _, "projects"] | ["projects", _, "resources"] | ["projects", _]
+        )
+    })
 }
 
 fn route_not_found() -> HttpResponse {
@@ -161,19 +115,8 @@ async fn execute(
     if !matches!(*request.method(), Method::GET | Method::HEAD) {
         return route_not_found();
     }
-    if state.config.forwarding_policy.identity(&request).is_err() {
-        return state
-            .foundation
-            .json_error(StatusCode::BAD_REQUEST, "invalid_forwarding_identity");
-    }
-    let _permit = match state.foundation.admission.acquire().await {
-        Ok(permit) => permit,
-        Err(AdmissionError::QueueFull) => {
-            return state
-                .foundation
-                .json_error(StatusCode::SERVICE_UNAVAILABLE, "request_queue_full");
-        }
-    };
+    try_response!(state.check_forwarding(&request));
+    let _permit = try_response!(state.foundation.admit().await);
     if state.config.identity_auth.is_none() {
         return state.foundation.json_error(
             StatusCode::SERVICE_UNAVAILABLE,
@@ -200,13 +143,7 @@ async fn execute(
                 .json_error(StatusCode::SERVICE_UNAVAILABLE, "database_disabled");
         }
     };
-    let identity = match resolve_public_http_identity(&state, &request).await {
-        Ok(identity) => identity,
-        Err((status, code)) => return state.foundation.json_error(status, code),
-    };
-    if let Some(response) = agent_run_context_mismatch_response(&request, &identity) {
-        return response;
-    }
+    let identity = try_response!(state.checked_identity(&request).await);
 
     let detail_query_org = match &endpoint {
         Endpoint::Detail(reference) | Endpoint::Resources(reference) if detail_uuid.is_none() => {
@@ -382,25 +319,6 @@ fn valid_project_organization_id(value: &str) -> bool {
             .iter()
             .enumerate()
             .all(|(index, byte)| [8, 13, 18, 23].contains(&index) || byte.is_ascii_hexdigit())
-}
-
-fn trim_ecmascript_whitespace(value: &str) -> &str {
-    value.trim_matches(|ch| {
-        matches!(
-            ch,
-            '\u{0009}'..='\u{000d}'
-                | '\u{0020}'
-                | '\u{00a0}'
-                | '\u{1680}'
-                | '\u{2000}'..='\u{200a}'
-                | '\u{2028}'
-                | '\u{2029}'
-                | '\u{202f}'
-                | '\u{205f}'
-                | '\u{3000}'
-                | '\u{feff}'
-        )
-    })
 }
 
 fn internal_error() -> HttpResponse {
