@@ -27,7 +27,7 @@ import {
 import { Router, type Request, type Response } from "express";
 import multer from "multer";
 import { randomUUID } from "node:crypto";
-import { isAllowedContentType, MAX_ATTACHMENT_BYTES } from "../attachment-types.js";
+import { MAX_ATTACHMENT_BYTES } from "../attachment-types.js";
 import type { NetworkWaitingRun } from "../bootstrap/types.js";
 import { conflict, forbidden, HttpError, notFound, unauthorized, unprocessable } from "../errors.js";
 import { logger } from "../middleware/logger.js";
@@ -112,6 +112,11 @@ import {
   queuedChatRuntimeInvocationSnapshot,
 } from "./chats.runtime-controls.js";
 import { registerChatStreamRoutes } from "./chats.stream-routes.js";
+import {
+  CHAT_ASSISTANT_RECOVERABLE_FAILURE_FALLBACK_MESSAGE,
+  CHAT_ASSISTANT_STOPPED_FALLBACK_MESSAGE,
+  type ChatOutput,
+} from "./chats.stream-support.js";
 
 function chatVisibleOutputAdmissionClosed(error: unknown) {
   return error instanceof HttpError
@@ -119,14 +124,34 @@ function chatVisibleOutputAdmissionClosed(error: unknown) {
     && error.message === "Chat-visible output admission is closed for this generation";
 }
 
-export function chatRoutes(
-  db: Db,
-  storage: StorageService,
-  backgroundRuntime: ChatBackgroundRuntime = createChatBackgroundRuntime(),
+type ChatRouteServices = {
+  svc: ReturnType<typeof chatService>;
+  assistantSvc: ReturnType<typeof chatAssistantService>;
+  goalsSvc: ReturnType<typeof goalService>;
+};
+
+type ChatRouteOptions = [
+  backgroundRuntime?: ChatBackgroundRuntime,
   registerNetworkWaitingRunHandler?: (handler: (run: NetworkWaitingRun) => Promise<boolean>) => void,
   rustFoundationBridge?: Parameters<typeof chatService>[2],
   nativeLocalChatOwner?: "rust",
-) {
+];
+
+export function chatRoutes(db: Db, storage: StorageService, ...options: ChatRouteOptions) {
+  const context = createChatRouteContext(db, storage, ...options);
+  registerChatStreamRoutes(context);
+  return context.router;
+}
+
+export type ChatStreamRouteContext = ReturnType<typeof createChatRouteContext>;
+
+function createChatRouteContext(db: Db, storage: StorageService, ...options: ChatRouteOptions) {
+  const [
+    backgroundRuntime = createChatBackgroundRuntime(),
+    registerNetworkWaitingRunHandler,
+    rustFoundationBridge,
+    nativeLocalChatOwner,
+  ] = options;
   const router = Router();
   const svc = chatService(db, storage, rustFoundationBridge);
   const organizationsSvc = organizationService(db);
@@ -160,12 +185,16 @@ export function chatRoutes(
     organizations: organizationsSvc,
     issues: issuesSvc,
     projects: projectsSvc,
-    agents: agentsSvc, goals: goalsSvc,
+    agents: agentsSvc,
+    goals: goalsSvc,
     assistant: assistantSvc,
   });
   const {
     addAgentAuthoredMessage,
     addUserMessage,
+    attachFile,
+    attachFilesToUserMessage,
+    logChatActivity,
     cleanupStoredUserMessageFiles,
     storeUserMessageFiles,
   } = createChatAnnotationRouteHelpers({
@@ -175,9 +204,6 @@ export function chatRoutes(
     logActivity,
     assertLocalMutationAllowed: assertChatLocalMutationAllowed,
   });
-
-  const CHAT_ASSISTANT_RECOVERABLE_FAILURE_FALLBACK_MESSAGE =
-    "The assistant reply could not be completed. Rudder saved this attempt for diagnostics; retry when ready.";
 
   const upload = multer({
     storage: multer.memoryStorage(),
@@ -206,22 +232,23 @@ export function chatRoutes(
     }
   });
 
-  async function runSingleFileUpload(req: Request, res: Response) {
-    await new Promise<void>((resolve, reject) => {
-      upload.single("file")(req, res, (err: unknown) => {
-        if (err) reject(err);
-        else resolve();
+  async function runFileUpload(req: Request, res: Response, kind: "single" | "message" | "queue") {
+    try {
+      await new Promise<void>((resolve, reject) => {
+        const middleware = kind === "single" ? upload.single("file") : messageUpload.array("files", 10);
+        middleware(req, res, (error: unknown) => error ? reject(error) : resolve());
       });
-    });
-  }
-
-  async function runMessageFileUpload(req: Request, res: Response) {
-    await new Promise<void>((resolve, reject) => {
-      messageUpload.array("files", 10)(req, res, (err: unknown) => {
-        if (err) reject(err);
-        else resolve();
-      });
-    });
+      return true;
+    } catch (error) {
+      // Queue requests use the server's multipart error handler.
+      if (kind === "queue" || !(error instanceof multer.MulterError)) throw error;
+      if (error.code === "LIMIT_FILE_SIZE") {
+        res.status(422).json({ error: `Attachment exceeds ${MAX_ATTACHMENT_BYTES} bytes` });
+      } else {
+        res.status(400).json({ error: error.message });
+      }
+      return false;
+    }
   }
 
   function parseQueuedMultipartBody(
@@ -256,14 +283,7 @@ export function chatRoutes(
         if (Object.hasOwn(raw, key)) payload[key] = raw[key];
       }
     }
-    if (typeof payload.inlineAnnotations === "string") {
-      try {
-        payload.inlineAnnotations = JSON.parse(payload.inlineAnnotations);
-      } catch {
-        return null;
-      }
-    }
-    for (const key of ["skillRefs", "metadata"] as const) {
+    for (const key of ["inlineAnnotations", "skillRefs", "metadata"]) {
       if (typeof payload[key] !== "string") continue;
       try {
         payload[key] = JSON.parse(payload[key] as string);
@@ -283,32 +303,6 @@ export function chatRoutes(
     }
     const version = typeof raw.version === "string" ? Number(raw.version) : raw.version;
     return { version, payload };
-  }
-
-  async function storeQueuedAnnotationFiles(
-    conversation: ChatConversation,
-    files: Array<{ mimetype: string; buffer: Buffer; originalname: string }>,
-  ) {
-    const storedFiles: Array<Awaited<ReturnType<StorageService["putFile"]>>> = [];
-    try {
-      for (const file of files) {
-        storedFiles.push(await storage.putFile({
-          orgId: conversation.orgId,
-          namespace: `chat-queue-annotations/${conversation.id}`,
-          originalFilename: file.originalname || null,
-          contentType: (file.mimetype || "").toLowerCase(),
-          body: file.buffer,
-        }));
-      }
-      return storedFiles;
-    } catch (error) {
-      await Promise.all(
-        storedFiles.map((stored) =>
-          storage.deleteObject(conversation.orgId, stored.objectKey).catch(() => undefined),
-        ),
-      );
-      throw error;
-    }
   }
 
   async function cleanupCommittedQueuedAnnotationAssets(
@@ -353,16 +347,29 @@ export function chatRoutes(
     conversationId: string,
     expectedOrgId?: string,
   ) {
-    const conversation = await svc.getById(conversationId);
+    const conversation = await svc.getById(conversationId) as ChatConversation | null;
     if (
       !conversation
       || (expectedOrgId !== undefined && conversation.orgId !== expectedOrgId)
     ) return null;
     assertCompanyAccess(req, conversation.orgId);
     await sideChats.assertAccessible(
-      conversation as ChatConversation,
+      conversation,
       req.actor.type === "board" ? (req.actor.userId ?? "local-board") : null,
     );
+    return conversation;
+  }
+
+  async function chatForRequest(req: Request, res: Response, mode: "read" | "write" = "read") {
+    const conversation = await assertConversationAccess(req, req.params.id as string);
+    if (!conversation) {
+      res.status(404).json({ error: "Chat conversation not found" });
+      return null;
+    }
+    if (mode === "write") {
+      assertChatLocalMutationAllowed(conversation);
+      await assertSideChatMutationAllowed(req, conversation);
+    }
     return conversation;
   }
 
@@ -375,6 +382,13 @@ export function chatRoutes(
     if (agent.role === "ceo") return true;
     if (!agent.permissions || typeof agent.permissions !== "object") return false;
     return Boolean((agent.permissions as Record<string, unknown>).canCreateAgents);
+  }
+
+  async function assertNodeChatGenerationAllowed(conversationId: string) {
+    const latest = await svc.getLatestGeneration(conversationId);
+    if (latest?.executionAuthority === "native_rust") {
+      throw conflict("This chat is controlled by the Rust Native Chat runtime");
+    }
   }
 
   function assertChatLocalMutationAllowed(conversation: ChatConversation) {
@@ -433,45 +447,38 @@ export function chatRoutes(
     throw unauthorized();
   }
 
-  async function logChatMessagesAdded(
+  async function logAssistantMessages(
     conversation: ChatConversation,
     messages: ChatMessage[],
-    actor: {
-      actorType: "agent" | "user" | "system";
-      actorId: string;
-      agentId?: string | null;
-      runId?: string | null;
-    },
+    agentId: string | null,
   ) {
-    await Promise.all(
-      messages.map((message) =>
-        logActivity(db, {
-          orgId: conversation.orgId,
-          actorType: actor.actorType,
-          actorId: actor.actorId,
-          agentId: actor.agentId ?? null,
-          runId: actor.runId ?? null,
-          action: "chat.message_added",
-          entityType: "chat",
-          entityId: conversation.id,
-          details: {
-            messageId: message.id,
-            role: message.role,
-            kind: message.kind,
-            status: message.status,
-            preview: message.body.slice(0, 280),
-          },
-        }),
-      ),
-    );
+    await Promise.all(messages.map((message) =>
+      logActivity(db, {
+        orgId: conversation.orgId,
+        actorType: "system",
+        actorId: "chat-assistant",
+        agentId: agentId ?? null,
+        runId: null,
+        action: "chat.message_added",
+        entityType: "chat",
+        entityId: conversation.id,
+        details: {
+          messageId: message.id,
+          role: message.role,
+          kind: message.kind,
+          status: message.status,
+          preview: message.body.slice(0, 280),
+        },
+      }),
+    ));
   }
 
-  async function conversationRuntimeSnapshot(
+  function conversationRuntime(
     conversation: ChatConversation,
     overrides?: { modelOverride: string | null; effortOverride: string | null },
   ) {
-    const runtime = overrides
-      ? await assistantSvc.getDraftChatAssistantAvailability({
+    return overrides
+      ? assistantSvc.getDraftChatAssistantAvailability({
           orgId: conversation.orgId,
           preferredAgentId: conversation.preferredAgentId,
           modelOverride: overrides.modelOverride,
@@ -479,11 +486,7 @@ export function chatRoutes(
           contextLinks: conversation.contextLinks,
           planMode: conversation.planMode,
         })
-      : await assistantSvc.getChatAssistantAvailability(conversation);
-    if (overrides && !runtime.available) {
-      throw unprocessable(runtime.error ?? "Chat runtime is unavailable");
-    }
-    return chatRuntimeSnapshot(runtime);
+      : assistantSvc.getChatAssistantAvailability(conversation);
   }
 
   type ActorInfo = ReturnType<typeof getActorInfo>;
@@ -557,66 +560,6 @@ export function chatRoutes(
     } as unknown as Request;
   }
 
-  async function attachFilesToUserMessage(
-    conversation: ChatConversation,
-    messageId: string,
-    files: Array<{ mimetype: string; buffer: Buffer; originalname: string }>,
-    actor: ActorInfo,
-  ): Promise<ChatAttachment[]> {
-    assertChatLocalMutationAllowed(conversation);
-    const attachments: ChatAttachment[] = [];
-    for (const file of files) {
-      const contentType = (file.mimetype || "").toLowerCase();
-      if (!isAllowedContentType(contentType)) {
-        throw new HttpError(422, `Unsupported attachment type: ${contentType || "unknown"}`);
-      }
-      if (file.buffer.length <= 0) {
-        throw new HttpError(422, "Attachment is empty");
-      }
-
-      const stored = await storage.putFile({
-        orgId: conversation.orgId,
-        namespace: `chats/${conversation.id}`,
-        originalFilename: file.originalname || null,
-        contentType,
-        body: file.buffer,
-      });
-
-      const attachment = await svc.createAttachment({
-        orgId: conversation.orgId,
-        conversationId: conversation.id,
-        messageId,
-        provider: stored.provider,
-        objectKey: stored.objectKey,
-        contentType: stored.contentType,
-        byteSize: stored.byteSize,
-        sha256: stored.sha256,
-        originalFilename: stored.originalFilename,
-        createdByAgentId: actor.agentId,
-        createdByUserId: actor.actorType === "user" ? actor.actorId : null,
-      });
-      attachments.push(attachment as ChatAttachment);
-
-      await logActivity(db, {
-        orgId: conversation.orgId,
-        actorType: actor.actorType,
-        actorId: actor.actorId,
-        agentId: actor.agentId,
-        runId: actor.runId,
-        action: "chat.attachment_added",
-        entityType: "chat",
-        entityId: conversation.id,
-        details: {
-          attachmentId: attachment.id,
-          messageId: attachment.messageId,
-          originalFilename: attachment.originalFilename,
-          contentType: attachment.contentType,
-        },
-      });
-    }
-    return attachments;
-  }
-
   async function loadAssistantInput(conversation: ChatConversation, actor: ActorInfo) {
     const freshConversation = await svc.getById(conversation.id);
     const hydratedConversation = await assistantSvc.enrichConversation((freshConversation ?? conversation) as ChatConversation);
@@ -653,12 +596,10 @@ export function chatRoutes(
 
   function proposalAssignsOrReviewsIssue(proposal: Record<string, unknown> | null | undefined) {
     if (!proposal) return false;
-    return Boolean(
-      (typeof proposal.assigneeAgentId === "string" && proposal.assigneeAgentId.trim().length > 0)
-      || (typeof proposal.assigneeUserId === "string" && proposal.assigneeUserId.trim().length > 0)
-      || (typeof proposal.reviewerAgentId === "string" && proposal.reviewerAgentId.trim().length > 0)
-      || (typeof proposal.reviewerUserId === "string" && proposal.reviewerUserId.trim().length > 0),
-    );
+    return ["assigneeAgentId", "assigneeUserId", "reviewerAgentId", "reviewerUserId"].some((key) => {
+      const value = proposal[key];
+      return typeof value === "string" && value.trim().length > 0;
+    });
   }
 
   async function proposedIssuePayloadForConversion(
@@ -678,18 +619,54 @@ export function chatRoutes(
     return proposedIssuePayload(message?.structuredPayload ?? null);
   }
 
-  async function assertCanConvertIssueProposal(
+  const assistantActor = { actorType: "system", actorId: "chat-assistant" } as const;
+
+  async function convertIssueProposal(
     req: Request,
     conversation: ChatConversation,
+    actor: ActorInfo,
     input: {
-      messageId?: string | null;
-      proposal?: Record<string, unknown> | null;
+      messageId: string | null;
+      proposal: Record<string, unknown> | null;
+      automatic?: { agentId: string | null; turn: ChatTurnContext };
     },
   ) {
-    const proposal = await proposedIssuePayloadForConversion(conversation.id, input);
-    if (proposalAssignsOrReviewsIssue(proposal)) {
-      await assertCanAssignTasks(req, conversation.orgId);
-    }
+    const { messageId, proposal, automatic } = input;
+    const proposed = await proposedIssuePayloadForConversion(
+      conversation.id,
+      automatic ? { proposal } : { proposal, messageId },
+    );
+    if (proposalAssignsOrReviewsIssue(proposed)) await assertCanAssignTasks(req, conversation.orgId);
+    const issue = await svc.convertToIssue(conversation.id, {
+      actorUserId: actor.actorType === "user" ? actor.actorId : null,
+      messageId,
+      ...(automatic ? { createdByAgentId: automatic.agentId } : { proposal }),
+    });
+    const requester = automatic ? assistantActor : actor;
+    await wakeIssueAssigneeAfterChatConversion({
+      db,
+      heartbeat,
+      issue,
+      reason: "issue_assigned",
+      mutation: automatic ? "chat_auto_create" : "chat_convert",
+      contextSource: automatic ? "chat.auto_create" : "chat.convert_to_issue",
+      requestedByActorType: requester.actorType,
+      requestedByActorId: requester.actorId,
+    });
+    const issueDetails = { issueId: issue.id, issueIdentifier: issue.identifier };
+    const systemMessage = await svc.addMessage(conversation.id, {
+      orgId: conversation.orgId,
+      role: "system",
+      kind: "system_event",
+      body: `Created issue ${issue.identifier ?? issue.id} from this chat conversation.`,
+      structuredPayload: { eventType: "issue_created", ...issueDetails },
+      ...automatic?.turn,
+    });
+    await logChatActivity(conversation, requester, "chat.issue_converted", {
+      ...issueDetails,
+      ...(automatic ? { source: "auto_create" } : { messageId, systemMessageId: systemMessage.id }),
+    });
+    return { issue, systemMessage };
   }
 
   async function chatIssueProposalNeedsOperatorLabelSelection(
@@ -706,62 +683,87 @@ export function chatRoutes(
     return labels.length >= 5;
   }
 
+  type ReplyTarget = {
+    conversation: ChatConversation;
+    turn: ChatTurnContext | null;
+    transcript: TranscriptEntry[];
+    runId: string | null;
+    messageId?: string | null;
+    persistTranscript?: boolean;
+  };
+  type AssistantKind = Exclude<ChatAssistantResult["kind"], "automation_create">;
+
+  async function saveAssistantMessage(target: ReplyTarget, input: {
+    kind: AssistantKind;
+    body: string;
+    structuredPayload: Record<string, unknown> | null;
+    replyingAgentId: string | null;
+    status?: "failed" | "stopped";
+    approvalId?: string | null;
+  }) {
+    const { conversation, turn, messageId, runId } = target;
+    const chatTurnId = turn?.chatTurnId ?? randomUUID();
+    const turnVariant = turn?.turnVariant ?? 0;
+    const fields = {
+      kind: input.kind,
+      body: input.body,
+      structuredPayload: input.structuredPayload,
+      replyingAgentId: input.replyingAgentId,
+      ...(target.persistTranscript ? { transcript: target.transcript } : {}),
+      ...(input.status ? { status: input.status } : { approvalId: input.approvalId ?? null }),
+    };
+    if (messageId) {
+      const updated = await svc.updateMessage(conversation.id, messageId, {
+        ...fields,
+        status: input.status ?? "completed",
+        runId: runId ?? undefined,
+      });
+      if (updated) return updated as ChatMessage;
+    }
+    return svc.addMessage(conversation.id, {
+      ...fields,
+      orgId: conversation.orgId,
+      role: "assistant",
+      runId: runId ?? null,
+      chatTurnId,
+      turnVariant,
+    }) as Promise<ChatMessage>;
+  }
+
   async function persistAssistantReply(
     req: Request,
-    conversation: ChatConversation,
     actor: ActorInfo,
-    assistantReply: ChatAssistantResult,
-    turnContext: ChatTurnContext,
-    transcript: TranscriptEntry[] = [],
-    replyingAgentId = assistantReply.replyingAgentId ?? chatReplyingAgentId(conversation),
-    existingMessageId?: string | null,
-    runId?: string | null,
-    persistTranscript = true,
+    result: { reply: ChatAssistantResult; replyingAgentId: string | null },
+    target: ReplyTarget & { turn: ChatTurnContext },
   ) {
+    const { conversation, turn } = target;
+    const {
+      reply: assistantReply,
+      replyingAgentId = assistantReply.replyingAgentId ?? chatReplyingAgentId(conversation),
+    } = result;
     const createdMessages: ChatMessage[] = [];
-    const { chatTurnId, turnVariant } = turnContext;
-    const attachGeneratedFiles = (message: ChatMessage, generatedAttachments: ChatGeneratedAttachment[] | undefined) =>
-      attachGeneratedChatFiles({
+    const save = async (
+      kind: AssistantKind,
+      structuredPayload = assistantReply.structuredPayload ?? null,
+      approvalId?: string,
+    ) => {
+      const message = await saveAssistantMessage(target, {
+        kind,
+        body: assistantReply.body,
+        structuredPayload,
+        approvalId,
+        replyingAgentId,
+      });
+      createdMessages.push(await attachGeneratedChatFiles({
         assistantReply,
-        generatedAttachments,
+        generatedAttachments: assistantReply.generatedAttachments,
         message,
         conversation,
         replyingAgentId,
         storage,
         chats: svc,
-      });
-    const saveAssistantMessage = async (input: {
-      kind: "message" | "ask_user" | "issue_proposal" | "operation_proposal";
-      body: string;
-      structuredPayload?: Record<string, unknown> | null;
-      approvalId?: string | null;
-    }) => {
-      if (existingMessageId) {
-        const updated = await svc.updateMessage(conversation.id, existingMessageId, {
-          kind: input.kind,
-          status: "completed",
-          body: input.body,
-          structuredPayload: input.structuredPayload ?? null,
-          ...(persistTranscript ? { transcript } : {}),
-          approvalId: input.approvalId ?? null,
-          runId: runId ?? undefined,
-          replyingAgentId,
-        });
-        if (updated) return updated as ChatMessage;
-      }
-      return svc.addMessage(conversation.id, {
-        orgId: conversation.orgId,
-        role: "assistant",
-        kind: input.kind,
-        body: input.body,
-        structuredPayload: input.structuredPayload ?? null,
-        ...(persistTranscript ? { transcript } : {}),
-        approvalId: input.approvalId ?? null,
-        runId: runId ?? null,
-        replyingAgentId,
-        chatTurnId,
-        turnVariant,
-      }) as Promise<ChatMessage>;
+      }));
+      return message;
     };
 
     if (assistantReply.kind === "automation_create") {
@@ -809,18 +811,10 @@ export function chatRoutes(
       });
       const trigger = triggers[0]!;
 
-      const assistantMessage = await saveAssistantMessage({
-        kind: "message",
-        body: assistantReply.body,
-        structuredPayload: {
-          ...(assistantReply.structuredPayload ?? {}),
-          automationCreated: {
-            automationId: automation.id,
-            triggerId: trigger.id,
-          },
-        },
+      await save("message", {
+        ...(assistantReply.structuredPayload ?? {}),
+        automationCreated: { automationId: automation.id, triggerId: trigger.id },
       });
-      createdMessages.push(await attachGeneratedFiles(assistantMessage as ChatMessage, assistantReply.generatedAttachments));
 
       const systemMessage = await svc.addMessage(conversation.id, {
         orgId: conversation.orgId,
@@ -836,25 +830,14 @@ export function chatRoutes(
           cronExpression: trigger.cronExpression,
           timezone: trigger.timezone,
         },
-        chatTurnId,
-        turnVariant,
+        ...turn,
       });
       createdMessages.push(systemMessage as ChatMessage);
-
-      await logActivity(db, {
-        orgId: conversation.orgId,
-        actorType: "system",
-        actorId: "chat-assistant",
-        action: "chat.automation_created",
-        entityType: "chat",
-        entityId: conversation.id,
-        details: {
-          automationId: automation.id,
-          triggerId: trigger.id,
-          source: "automation_create",
-        },
+      await logChatActivity(conversation, assistantActor, "chat.automation_created", {
+        automationId: automation.id,
+        triggerId: trigger.id,
+        source: "automation_create",
       });
-
       return createdMessages;
     }
 
@@ -871,58 +854,13 @@ export function chatRoutes(
         && !conversation.planMode
         && conversation.issueCreationMode === "auto_create";
       if (shouldAutoCreateIssue) {
-        const proposalMessage = await saveAssistantMessage({
-          kind: "issue_proposal",
-          body: assistantReply.body,
-          structuredPayload: issueProposalStructuredPayload,
-        });
-        createdMessages.push(await attachGeneratedFiles(proposalMessage as ChatMessage, assistantReply.generatedAttachments));
-
-        await assertCanConvertIssueProposal(req, conversation, {
+        const message = await save("issue_proposal");
+        const { systemMessage } = await convertIssueProposal(req, conversation, actor, {
+          messageId: message.id,
           proposal: issueProposalStructuredPayload,
-        });
-        const issue = await svc.convertToIssue(conversation.id, {
-          actorUserId: actor.actorType === "user" ? actor.actorId : null,
-          createdByAgentId: replyingAgentId,
-          messageId: proposalMessage.id,
-        });
-        await wakeIssueAssigneeAfterChatConversion({
-          db,
-          heartbeat,
-          issue,
-          reason: "issue_assigned",
-          mutation: "chat_auto_create",
-          contextSource: "chat.auto_create",
-          requestedByActorType: "system",
-          requestedByActorId: "chat-assistant",
-        });
-        const systemMessage = await svc.addMessage(conversation.id, {
-          orgId: conversation.orgId,
-          role: "system",
-          kind: "system_event",
-          body: `Created issue ${issue.identifier ?? issue.id} from this chat conversation.`,
-          structuredPayload: {
-            eventType: "issue_created",
-            issueId: issue.id,
-            issueIdentifier: issue.identifier,
-          },
-          chatTurnId,
-          turnVariant,
+          automatic: { agentId: replyingAgentId, turn },
         });
         createdMessages.push(systemMessage as ChatMessage);
-        await logActivity(db, {
-          orgId: conversation.orgId,
-          actorType: "system",
-          actorId: "chat-assistant",
-          action: "chat.issue_converted",
-          entityType: "chat",
-          entityId: conversation.id,
-          details: {
-            issueId: issue.id,
-            issueIdentifier: issue.identifier,
-            source: "auto_create",
-          },
-        });
         return createdMessages;
       }
 
@@ -936,13 +874,7 @@ export function chatRoutes(
         },
       });
 
-      const proposalMessage = await saveAssistantMessage({
-        kind: "issue_proposal",
-        body: assistantReply.body,
-        structuredPayload: issueProposalStructuredPayload,
-        approvalId: approval.id,
-      });
-      createdMessages.push(await attachGeneratedFiles(proposalMessage as ChatMessage, assistantReply.generatedAttachments));
+      await save("issue_proposal", issueProposalStructuredPayload, approval.id);
       return createdMessages;
     }
 
@@ -961,40 +893,19 @@ export function chatRoutes(
               : assistantReply.structuredPayload,
         },
       });
-      const proposalMessage = await saveAssistantMessage({
-        kind: "operation_proposal",
-        body: assistantReply.body,
-        structuredPayload: {
-          ...(assistantReply.structuredPayload ?? {}),
-          operationProposalState: {
-            status: "pending",
-            decisionNote: null,
-            decidedByUserId: null,
-            decidedAt: null,
-          },
+      await save("operation_proposal", {
+        ...(assistantReply.structuredPayload ?? {}),
+        operationProposalState: {
+          status: "pending",
+          decisionNote: null,
+          decidedByUserId: null,
+          decidedAt: null,
         },
-        approvalId: approval.id,
-      });
-      createdMessages.push(await attachGeneratedFiles(proposalMessage as ChatMessage, assistantReply.generatedAttachments));
+      }, approval.id);
       return createdMessages;
     }
 
-    if (assistantReply.kind === "ask_user") {
-      const assistantMessage = await saveAssistantMessage({
-        kind: "ask_user",
-        body: assistantReply.body,
-        structuredPayload: assistantReply.structuredPayload,
-      });
-      createdMessages.push(await attachGeneratedFiles(assistantMessage as ChatMessage, assistantReply.generatedAttachments));
-      return createdMessages;
-    }
-
-    const assistantMessage = await saveAssistantMessage({
-      kind: "message",
-      body: assistantReply.body,
-      structuredPayload: assistantReply.structuredPayload,
-    });
-    createdMessages.push(await attachGeneratedFiles(assistantMessage as ChatMessage, assistantReply.generatedAttachments));
+    await save(assistantReply.kind === "ask_user" ? "ask_user" : "message");
     return createdMessages;
   }
 
@@ -1040,51 +951,30 @@ export function chatRoutes(
   }
 
   async function persistPartialAssistantMessage(
-    conversation: ChatConversation,
+    target: ReplyTarget,
     body: string,
     status: "stopped" | "failed",
-    turnContext: ChatTurnContext | null,
-    transcript: TranscriptEntry[] = [],
-    replyingAgentId = chatReplyingAgentId(conversation),
-    existingMessageId?: string | null,
-    runId?: string | null,
-    structuredPayload?: Record<string, unknown> | null,
-    persistTranscript = true,
+    replyingAgentId = chatReplyingAgentId(target.conversation),
+    structuredPayload: Record<string, unknown> | null = null,
   ) {
-    const trimmed = body.trim();
-    const fallbackBody = status === "stopped"
-      ? "Chat run stopped before a final reply. Continue the conversation to resume from the preserved context."
-      : CHAT_ASSISTANT_USER_ERROR_MESSAGE;
-    const durableBody = trimmed || (transcript.length > 0 ? fallbackBody : "");
+    const fallback = status === "stopped" ? CHAT_ASSISTANT_STOPPED_FALLBACK_MESSAGE : CHAT_ASSISTANT_USER_ERROR_MESSAGE;
+    const durableBody = body.trim() || (target.transcript.length > 0 ? fallback : "");
     if (!durableBody && status !== "stopped") return null;
-    const chatTurnId = turnContext?.chatTurnId ?? randomUUID();
-    const turnVariant = turnContext?.turnVariant ?? 0;
-    if (existingMessageId) {
-      const updated = await svc.updateMessage(conversation.id, existingMessageId, {
-        kind: "message",
-        status,
-        body: durableBody,
-        structuredPayload: structuredPayload ?? null,
-        ...(persistTranscript ? { transcript } : {}),
-        runId: runId ?? undefined,
-        replyingAgentId,
-      });
-      if (updated) return updated as ChatMessage;
-    }
-    const message = await svc.addMessage(conversation.id, {
-      orgId: conversation.orgId,
-      role: "assistant",
+    return saveAssistantMessage(target, {
       kind: "message",
       status,
       body: durableBody,
-      structuredPayload: structuredPayload ?? null,
-      ...(persistTranscript ? { transcript } : {}),
-      runId: runId ?? null,
+      structuredPayload,
       replyingAgentId,
-      chatTurnId,
-      turnVariant,
     });
-    return message as ChatMessage;
+  }
+
+  async function persistAssistantFailure(target: ReplyTarget, error: unknown, agentId: string | null) {
+    const payload = recoverableFailurePayload(error, target.runId);
+    const body = userVisiblePartialBodyFromError(error)
+      || recoverableFailureBody(payload)
+      || CHAT_ASSISTANT_USER_ERROR_MESSAGE;
+    return persistPartialAssistantMessage(target, body, "failed", agentId, payload);
   }
 
   function recoverableFailurePayload(error: unknown, runId: string | null | undefined) {
@@ -1112,15 +1002,6 @@ export function chatRoutes(
     if (!failure || typeof failure !== "object" || Array.isArray(failure)) return null;
     const message = (failure as Record<string, unknown>).message;
     return typeof message === "string" && message.trim().length > 0 ? message.trim() : null;
-  }
-
-  function writeStreamEvent(
-    res: Response,
-    event: Record<string, unknown>,
-  ) {
-    if (res.writableEnded || res.destroyed) return false;
-    res.write(`${JSON.stringify(event)}\n`);
-    return true;
   }
 
   async function linkChatRunMessages(
@@ -1227,16 +1108,289 @@ export function chatRoutes(
     terminalProjector.wake();
   }
 
-  async function runServerQueuedMessage(
-    claim: NonNullable<Awaited<ReturnType<typeof svc.claimNextServerQueuedMessage>>>,
+  function chatControlCoordinator(
+    conversation: ChatConversation,
+    generationId: string,
+    hooks?: { onAttempt: (epoch: number) => void; onReady?: () => Promise<void> },
   ) {
+    return createChatRuntimeControlCoordinator(conversation.id, generationId, {
+      async onAttemptStarted({ attempt, ...owner }) {
+        hooks?.onAttempt(owner.attemptEpoch);
+        await svc.beginGenerationControlAttempt({
+          orgId: conversation.orgId,
+          conversationId: conversation.id,
+          ...owner,
+          runtimeType: attempt.runtimeType,
+        });
+      },
+      async onHandleRegistered({ handle, ...owner }) {
+        await svc.markGenerationControlReady({
+          ...owner,
+          runtimeType: handle.runtimeType,
+          providerThreadId: handle.providerThreadId ?? null,
+          providerTurnId: handle.providerTurnId ?? null,
+        });
+        if (hooks?.onReady) await hooks.onReady();
+      },
+      async onAttemptLeaseRenewed(owner) {
+        await svc.renewGenerationControlLease(owner);
+      },
+      async onAttemptCompleted(owner) {
+        await svc.markGenerationControlAttemptCompleted(owner);
+      },
+    });
+  }
+
+  function projectChatOutput(target: {
+    conversation: ChatConversation;
+    generationId: string;
+    attemptEpoch: number;
+    turn: ChatTurnContext;
+    messageId: string | null;
+    runId: string | null;
+    replyingAgentId: string | null;
+    previousBody: string;
+  }, output: ChatOutput) {
+    const { previousBody } = target;
+    const body = "delta" in output ? previousBody + output.delta
+      : "body" in output ? output.body : previousBody;
+    const eventKind = "delta" in output ? "assistant_delta"
+      : "entry" in output ? "transcript" : "runtime_output";
+    return svc.generationProtocol.appendVisibleEventAndProject({
+      orgId: target.conversation.orgId,
+      conversationId: target.conversation.id,
+      generationId: target.generationId,
+      expectedAttemptEpoch: target.attemptEpoch,
+      eventKind,
+      payload: output,
+      ...("entry" in output ? {} : {
+        bodyOffset: "delta" in output ? previousBody.length : 0,
+        bodyLength: "delta" in output ? output.delta.length : body.length,
+      }),
+      messageId: target.messageId,
+      runId: target.runId,
+      bodyHash: hashChatGenerationBody(body),
+      body,
+      replyingAgentId: target.replyingAgentId,
+      ...target.turn,
+    });
+  }
+
+  type ServerQueueClaim = NonNullable<Awaited<ReturnType<typeof svc.claimNextServerQueuedMessage>>>;
+  type BackgroundSource =
+    | { kind: "queue"; item: ServerQueueClaim["item"]; acknowledge: () => Promise<void> }
+    | { kind: "recovery"; runId: string; ownerToken: string };
+
+  // The queue owns a delivery lease until a control handle is ready. Recovery
+  // already owns its run and can start with a durable, partially projected reply.
+  function createBackgroundReply(input: {
+    conversation: ChatConversation;
+    request: Request;
+    actor: ActorInfo;
+    abortController: AbortController;
+    generationId: string | null;
+    attemptEpoch: number;
+    source: BackgroundSource;
+  }) {
+    const { conversation, request, actor, abortController, generationId, source } = input;
+    const state = {
+      assistant: conversation,
+      attemptEpoch: input.attemptEpoch,
+      runId: source.kind === "recovery" ? source.runId : null,
+      messageId: null as string | null,
+      partialBody: "",
+      transcript: [] as TranscriptEntry[],
+      terminalStatus: "failed" as "completed" | "failed" | "stopped" | "aborted",
+      terminalReason: null as string | null,
+      waitingAgain: false,
+    };
+
+    async function onWaitingForNetwork(suspension: AgentRuntimeNetworkSuspension) {
+      if (generationId) {
+        const marked = await svc.generationProtocol.markWaitingForNetwork({
+          orgId: conversation.orgId,
+          conversationId: conversation.id,
+          generationId,
+          expectedAttemptEpoch: state.attemptEpoch,
+          suspension: suspension as unknown as Record<string, unknown>,
+        });
+        if (marked.stopped) {
+          state.terminalStatus = "stopped";
+          state.terminalReason = "operator_stop";
+          if (!abortController.signal.aborted) abortController.abort();
+          return;
+        }
+      }
+      state.waitingAgain = true;
+    }
+
+    async function stream(userMessage: ChatMessage) {
+      const turn = turnContextFromUserMessage(userMessage);
+      const assistantInput = await loadAssistantInput(conversation, actor);
+      state.assistant = assistantInput.conversation;
+      const project = (id: string, output: ChatOutput, replyingAgentId = chatReplyingAgentId(state.assistant)) =>
+        projectChatOutput({
+          conversation,
+          generationId: id,
+          attemptEpoch: state.attemptEpoch,
+          turn,
+          messageId: state.messageId,
+          runId: state.runId,
+          replyingAgentId,
+          previousBody: state.partialBody,
+        }, output);
+      const streamed = await assistantSvc.streamChatAssistantReply({
+        ...assistantInput,
+        ...(source.kind === "queue" ? queuedChatRuntimeInvocationSnapshot(source.item) : {
+          resumeRunId: source.runId,
+          resumeRunOwnerToken: source.ownerToken,
+          onWaitingForNetwork,
+        }),
+        userMessageId: userMessage.id,
+        ...turn,
+        runContext: { chatGenerationId: generationId },
+        stream: false,
+        abortSignal: abortController.signal,
+        controlCoordinator: generationId ? chatControlCoordinator(conversation, generationId, {
+          onAttempt: (epoch) => { state.attemptEpoch = epoch; },
+          onReady: source.kind === "queue" ? source.acknowledge : undefined,
+        }) : undefined,
+        onRunCreated: (runId) => { state.runId = runId; },
+        onAssistantDelta: async (delta) => {
+          if (abortController.signal.aborted) return;
+          const projectedBody = state.partialBody + delta;
+          if (source.kind === "recovery" && generationId) {
+            state.messageId = (await project(generationId, { delta })).message.id;
+          }
+          state.partialBody = projectedBody;
+        },
+        onTranscriptEntry: async (entry) => {
+          if (abortController.signal.aborted) return;
+          state.transcript.push(entry);
+          if (!generationId) return;
+          try {
+            state.messageId = (await project(generationId, { entry })).message.id;
+          } catch (error) {
+            if (source.kind !== "queue" || !chatVisibleOutputAdmissionClosed(error)) throw error;
+          }
+        },
+      });
+      state.partialBody = streamed.partialBody || state.partialBody;
+      if (source.kind === "recovery" && (state.waitingAgain || streamed.outcome === "waiting_for_network")) return;
+
+      const { replyingAgentId } = streamed;
+      const stop = async () => {
+        state.terminalStatus = "stopped";
+        state.terminalReason = "operator_stop";
+        const frozen = source.kind === "queue" && generationId
+          ? await svc.generationProtocol.getFrozenVisibleProjection({
+              orgId: conversation.orgId,
+              conversationId: conversation.id,
+              generationId,
+            }).catch(() => null)
+          : null;
+        const cutoff = frozen && frozen.generation.acceptedThroughSeq !== null ? frozen.projection : null;
+        const stopped = await persistPartialAssistantMessage({
+          conversation: state.assistant,
+          turn,
+          transcript: cutoff?.transcript ?? state.transcript,
+          messageId: state.messageId,
+          runId: state.runId,
+        }, cutoff?.body ?? state.partialBody, "stopped", replyingAgentId);
+        if (stopped) {
+          await linkChatRunMessages(state.assistant, state.runId, [stopped]);
+          await logAssistantMessages(state.assistant, [stopped], replyingAgentId);
+        }
+      };
+      if (abortController.signal.aborted || streamed.outcome === "stopped") return stop();
+      if (streamed.outcome === "waiting_for_network") return;
+
+      let completionMessageId: string | null = null;
+      if (generationId) {
+        try {
+          const completion = await project(generationId, {
+            resultKind: streamed.reply.kind,
+            body: streamed.reply.body,
+          }, replyingAgentId);
+          completionMessageId = completion.message.id;
+        } catch (error) {
+          if (source.kind === "queue" && chatVisibleOutputAdmissionClosed(error)) return stop();
+          throw error;
+        }
+      }
+      const messages = await persistAssistantReply(request, actor, streamed, {
+        conversation: state.assistant,
+        turn,
+        transcript: state.transcript,
+        messageId: completionMessageId,
+        runId: state.runId,
+      });
+      await linkChatRunMessages(state.assistant, state.runId, messages);
+      await logAssistantMessages(state.assistant, messages, replyingAgentId);
+      state.terminalStatus = "completed";
+    }
+
+    async function fail(error: unknown, leaseLost = false) {
+      state.terminalStatus = abortController.signal.aborted ? "aborted" : "failed";
+      state.terminalReason = leaseLost ? "delivery_lease_lost"
+        : error instanceof Error ? error.message
+        : source.kind === "queue" ? "queued_continuation_failed" : "network_wait_chat_recovery_failed";
+      if (source.kind === "queue") {
+        logger.warn(
+          { err: error, conversationId: conversation.id, queuedMessageId: source.item.id },
+          "server-owned queued chat continuation failed",
+        );
+      }
+      if (leaseLost) return;
+      const agentId = chatReplyingAgentId(state.assistant);
+      const failed = await persistAssistantFailure({
+        conversation: state.assistant,
+        turn: null,
+        transcript: state.transcript,
+        messageId: state.messageId,
+        runId: state.runId,
+      }, error, agentId).catch(() => null);
+      if (failed) {
+        await linkChatRunMessages(state.assistant, state.runId, [failed]).catch(() => undefined);
+        await logAssistantMessages(state.assistant, [failed], agentId).catch(() => undefined);
+      }
+    }
+
+    async function recordTerminal() {
+      if (state.waitingAgain || !generationId) return;
+      const latest = await svc.getLatestGeneration(conversation.id).catch(() => null);
+      if (latest?.id !== generationId) return;
+      const evidence = await svc.generationProtocol.recordRuntimeTerminal({
+        orgId: conversation.orgId,
+        conversationId: conversation.id,
+        generationId,
+        expectedAttemptEpoch: latest.attemptEpoch,
+        expectedOwnerToken: latest.controlOwnerToken,
+        finalStatus: state.terminalStatus,
+        terminalReason: state.terminalReason ?? state.terminalStatus,
+      }).catch((error: unknown) => {
+        logger.warn({ err: error, generationId }, source.kind === "queue"
+          ? "failed to record queued chat terminal evidence"
+          : "failed to record recovered Chat terminal evidence");
+        return null;
+      });
+      if (evidence) wakeTerminalProjector();
+    }
+
+    return { state, stream, fail, recordTerminal };
+  }
+
+  async function runServerQueuedMessage(claim: ServerQueueClaim) {
+    const lease = {
+      itemId: claim.item.id,
+      generationId: claim.generationId,
+      leaseToken: claim.leaseToken,
+      leaseEpoch: claim.leaseEpoch,
+    };
     const conversation = await svc.getById(claim.item.conversationId) as ChatConversation | null;
     if (!conversation) {
       await svc.releaseServerQueuedMessageClaim({
-        itemId: claim.item.id,
-        generationId: claim.generationId,
-        leaseToken: claim.leaseToken,
-        leaseEpoch: claim.leaseEpoch,
+        ...lease,
         reason: "conversation_missing",
       });
       return;
@@ -1247,10 +1401,7 @@ export function chatRoutes(
       request = requestForQueuedActor(claim.item.requestActor, conversation.orgId);
     } catch (error) {
       await svc.completeServerQueuedMessageDelivery({
-        itemId: claim.item.id,
-        generationId: claim.generationId,
-        leaseToken: claim.leaseToken,
-        leaseEpoch: claim.leaseEpoch,
+        ...lease,
         status: "failed",
         reason: error instanceof Error ? error.message : "queued_request_actor_invalid",
       });
@@ -1268,10 +1419,7 @@ export function chatRoutes(
     if (!releaseGeneration) {
       managedAbort.release();
       await svc.releaseServerQueuedMessageClaim({
-        itemId: claim.item.id,
-        generationId: claim.generationId,
-        leaseToken: claim.leaseToken,
-        leaseEpoch: claim.leaseEpoch,
+        ...lease,
         reason: "local_generation_owner_busy",
       });
       return;
@@ -1286,10 +1434,7 @@ export function chatRoutes(
       leaseRenewing = true;
       try {
         const renewed = await svc.renewServerQueuedMessageClaim({
-          itemId: claim.item.id,
-          generationId: claim.generationId,
-          leaseToken: claim.leaseToken,
-          leaseEpoch: claim.leaseEpoch,
+          ...lease,
           leaseMs: queueLeaseMs,
         });
         if (!renewed && !deliveryAcknowledged && !deliveryAcknowledging) {
@@ -1308,283 +1453,40 @@ export function chatRoutes(
       });
     }, Math.floor(queueLeaseMs / 3));
 
-    let terminalStatus: "completed" | "failed" | "stopped" | "aborted" = "failed";
-    let terminalReason: string | null = null;
-    let assistantConversation = conversation;
-    let activeChatRunId: string | null = null;
-    const transcript: TranscriptEntry[] = [];
-    let partialBody = "";
-    let assistantProjectionMessageId: string | null = null;
-    let activeAttemptEpoch = Math.max(
-      1,
-      getActiveChatGeneration(conversation.id)?.attemptEpoch ?? 1,
-    );
+    const acknowledge = async () => {
+      if (deliveryAcknowledged) return;
+      deliveryAcknowledging = true;
+      try {
+        if (!await svc.acknowledgeServerQueuedMessageDelivery(lease)) {
+          throw new Error("Queued chat continuation delivery acknowledgement was not recorded");
+        }
+        deliveryAcknowledged = true;
+        backgroundRuntime.clearTimer(leaseTimer);
+      } finally {
+        deliveryAcknowledging = false;
+      }
+    };
+    const reply = createBackgroundReply({
+      conversation,
+      request,
+      actor,
+      abortController,
+      generationId: claim.generationId,
+      attemptEpoch: Math.max(1, getActiveChatGeneration(conversation.id)?.attemptEpoch ?? 1),
+      source: { kind: "queue", item: claim.item, acknowledge },
+    });
     try {
       const userMessage = await svc.getMessage(conversation.id, claim.userMessageId) as ChatMessage | null;
       if (!userMessage) throw new Error("Queued chat continuation user message is missing");
-      const turnContext = turnContextFromUserMessage(userMessage);
-      const assistantInput = await loadAssistantInput(conversation, actor);
-      assistantConversation = assistantInput.conversation;
-      const persistStoppedQueuedMessage = async (replyingAgentId: string | null) => {
-        const frozen = await svc.generationProtocol.getFrozenVisibleProjection({
-          orgId: conversation.orgId,
-          conversationId: conversation.id,
-          generationId: claim.generationId,
-        }).catch(() => null);
-        const frozenAtCutoff = frozen && frozen.generation.acceptedThroughSeq !== null
-          ? frozen
-          : null;
-        return persistPartialAssistantMessage(
-          assistantConversation,
-          frozenAtCutoff?.projection.body ?? partialBody,
-          "stopped",
-          turnContext,
-          frozenAtCutoff?.projection.transcript ?? transcript,
-          replyingAgentId,
-          assistantProjectionMessageId,
-          activeChatRunId,
-          undefined,
-          false,
-        );
-      };
-      const streamed = await assistantSvc.streamChatAssistantReply({
-        ...assistantInput,
-        ...queuedChatRuntimeInvocationSnapshot(claim.item),
-        userMessageId: userMessage.id,
-        chatTurnId: turnContext.chatTurnId,
-        turnVariant: turnContext.turnVariant,
-        runContext: { chatGenerationId: claim.generationId },
-        stream: false,
-        abortSignal: abortController.signal,
-        controlCoordinator: createChatRuntimeControlCoordinator(
-          conversation.id,
-          claim.generationId,
-          {
-            onAttemptStarted: async ({ generationId, attemptEpoch, ownerToken, attempt }) => {
-              activeAttemptEpoch = attemptEpoch;
-              await svc.beginGenerationControlAttempt({
-                orgId: conversation.orgId,
-                conversationId: conversation.id,
-                generationId,
-                attemptEpoch,
-                ownerToken,
-                runtimeType: attempt.runtimeType,
-              });
-            },
-            onHandleRegistered: async ({ generationId, attemptEpoch, ownerToken, handle }) => {
-              await svc.markGenerationControlReady({
-                generationId,
-                attemptEpoch,
-                ownerToken,
-                runtimeType: handle.runtimeType,
-                providerThreadId: handle.providerThreadId ?? null,
-                providerTurnId: handle.providerTurnId ?? null,
-              });
-              if (!deliveryAcknowledged) {
-                deliveryAcknowledging = true;
-                try {
-                  const acknowledged = await svc.acknowledgeServerQueuedMessageDelivery({
-                    itemId: claim.item.id,
-                    generationId: claim.generationId,
-                    leaseToken: claim.leaseToken,
-                    leaseEpoch: claim.leaseEpoch,
-                  });
-                  if (!acknowledged) {
-                    throw new Error("Queued chat continuation delivery acknowledgement was not recorded");
-                  }
-                  deliveryAcknowledged = true;
-                  backgroundRuntime.clearTimer(leaseTimer);
-                } finally {
-                  deliveryAcknowledging = false;
-                }
-              }
-            },
-            onAttemptLeaseRenewed: async ({ generationId, attemptEpoch, ownerToken }) => {
-              await svc.renewGenerationControlLease({ generationId, attemptEpoch, ownerToken });
-            },
-            onAttemptCompleted: async ({ generationId, attemptEpoch, ownerToken }) => {
-              await svc.markGenerationControlAttemptCompleted({
-                generationId,
-                attemptEpoch,
-                ownerToken,
-              });
-            },
-          },
-        ),
-        onRunCreated: (runId: string) => {
-          activeChatRunId = runId;
-        },
-        onAssistantDelta: async (delta: string) => {
-          if (!abortController.signal.aborted) partialBody = `${partialBody}${delta}`;
-        },
-        onTranscriptEntry: async (entry: TranscriptEntry) => {
-          if (abortController.signal.aborted) return;
-          transcript.push(entry);
-          try {
-            const projection = await svc.generationProtocol.appendVisibleEventAndProject({
-              orgId: conversation.orgId,
-              conversationId: conversation.id,
-              generationId: claim.generationId,
-              expectedAttemptEpoch: activeAttemptEpoch,
-              eventKind: "transcript",
-              payload: { entry },
-              messageId: assistantProjectionMessageId,
-              runId: activeChatRunId,
-              bodyHash: hashChatGenerationBody(partialBody),
-              body: partialBody,
-              replyingAgentId: chatReplyingAgentId(assistantConversation),
-              chatTurnId: turnContext.chatTurnId,
-              turnVariant: turnContext.turnVariant,
-            });
-            assistantProjectionMessageId = projection.message.id;
-          } catch (error) {
-            if (chatVisibleOutputAdmissionClosed(error)) return;
-            throw error;
-          }
-        },
-      });
-      partialBody = streamed.partialBody || partialBody;
-      if (abortController.signal.aborted || streamed.outcome === "stopped") {
-        terminalStatus = "stopped";
-        terminalReason = "operator_stop";
-        const stoppedMessage = await persistStoppedQueuedMessage(streamed.replyingAgentId);
-        const stoppedMessages = stoppedMessage ? [stoppedMessage] : [];
-        await linkChatRunMessages(assistantConversation, activeChatRunId, stoppedMessages);
-        if (stoppedMessages.length > 0) {
-          await logChatMessagesAdded(assistantConversation, stoppedMessages, {
-            actorType: "system",
-            actorId: "chat-assistant",
-            agentId: streamed.replyingAgentId,
-          });
-        }
-      } else if (streamed.outcome === "waiting_for_network") {
-        // The durable generation remains open; the background recovery path
-        // will reattach and project the eventual assistant result.
-        return;
-      } else {
-        let completionMessageId: string | null = null;
-        try {
-          const completion = await svc.generationProtocol.appendVisibleEventAndProject({
-            orgId: conversation.orgId,
-            conversationId: conversation.id,
-            generationId: claim.generationId,
-            expectedAttemptEpoch: activeAttemptEpoch,
-            eventKind: "runtime_output",
-            payload: {
-              resultKind: streamed.reply.kind,
-              body: streamed.reply.body,
-            },
-            bodyOffset: 0,
-            bodyLength: streamed.reply.body.length,
-            messageId: assistantProjectionMessageId,
-            runId: activeChatRunId,
-            bodyHash: hashChatGenerationBody(streamed.reply.body),
-            body: streamed.reply.body,
-            replyingAgentId: streamed.replyingAgentId,
-            chatTurnId: turnContext.chatTurnId,
-            turnVariant: turnContext.turnVariant,
-          });
-          completionMessageId = completion.message.id;
-        } catch (error) {
-          if (!chatVisibleOutputAdmissionClosed(error)) throw error;
-          terminalStatus = "stopped";
-          terminalReason = "operator_stop";
-          const stoppedMessage = await persistStoppedQueuedMessage(streamed.replyingAgentId);
-          const stoppedMessages = stoppedMessage ? [stoppedMessage] : [];
-          await linkChatRunMessages(assistantConversation, activeChatRunId, stoppedMessages);
-          if (stoppedMessages.length > 0) {
-            await logChatMessagesAdded(assistantConversation, stoppedMessages, {
-              actorType: "system",
-              actorId: "chat-assistant",
-              agentId: streamed.replyingAgentId,
-            });
-          }
-          return;
-        }
-        const createdMessages = await persistAssistantReply(
-          request,
-          assistantConversation,
-          actor,
-          streamed.reply,
-          turnContext,
-          transcript,
-          streamed.replyingAgentId,
-          completionMessageId,
-          activeChatRunId,
-          false,
-        );
-        await linkChatRunMessages(assistantConversation, activeChatRunId, createdMessages);
-        await logChatMessagesAdded(assistantConversation, createdMessages, {
-          actorType: "system",
-          actorId: "chat-assistant",
-          agentId: streamed.replyingAgentId,
-        });
-        terminalStatus = "completed";
-      }
+      await reply.stream(userMessage);
     } catch (error) {
-      terminalStatus = abortController.signal.aborted ? "aborted" : "failed";
-      terminalReason = leaseLost
-        ? "delivery_lease_lost"
-        : error instanceof Error
-          ? error.message
-          : "queued_continuation_failed";
-      logger.warn(
-        { err: error, conversationId: conversation.id, queuedMessageId: claim.item.id },
-        "server-owned queued chat continuation failed",
-      );
-      if (!leaseLost) {
-        const failurePayload = recoverableFailurePayload(error, activeChatRunId);
-        const failureBody = userVisiblePartialBodyFromError(error)
-          || recoverableFailureBody(failurePayload)
-          || CHAT_ASSISTANT_USER_ERROR_MESSAGE;
-        const failedMessage = await persistPartialAssistantMessage(
-          assistantConversation,
-          failureBody,
-          "failed",
-          null,
-          transcript,
-          chatReplyingAgentId(assistantConversation),
-          assistantProjectionMessageId,
-          activeChatRunId,
-          failurePayload,
-          false,
-        ).catch(() => null);
-        const failedMessages = failedMessage ? [failedMessage] : [];
-        await linkChatRunMessages(assistantConversation, activeChatRunId, failedMessages).catch(() => undefined);
-        if (failedMessages.length > 0) {
-          await logChatMessagesAdded(assistantConversation, failedMessages, {
-            actorType: "system",
-            actorId: "chat-assistant",
-            agentId: chatReplyingAgentId(assistantConversation),
-          }).catch(() => undefined);
-        }
-      }
+      await reply.fail(error, leaseLost);
     } finally {
       backgroundRuntime.clearTimer(leaseTimer);
-      if (!leaseLost) {
-        const latestGeneration = await svc.getLatestGeneration(conversation.id).catch(() => null);
-        const terminalEvidence = latestGeneration?.id === claim.generationId
-          ? await svc.generationProtocol.recordRuntimeTerminal({
-              orgId: conversation.orgId,
-              conversationId: conversation.id,
-              generationId: claim.generationId,
-              expectedAttemptEpoch: latestGeneration.attemptEpoch,
-              expectedOwnerToken: latestGeneration.controlOwnerToken,
-              finalStatus: terminalStatus,
-              terminalReason: terminalReason ?? terminalStatus,
-            }).catch((error: unknown) => {
-              logger.warn({ err: error, generationId: claim.generationId }, "failed to record queued chat terminal evidence");
-              return null;
-            })
-          : null;
-        if (terminalEvidence) wakeTerminalProjector();
-      }
+      if (!leaseLost) await reply.recordTerminal();
       if (!deliveryAcknowledged && !leaseLost) {
         await svc.releaseServerQueuedMessageClaim({
-          itemId: claim.item.id,
-          generationId: claim.generationId,
-          leaseToken: claim.leaseToken,
-          leaseEpoch: claim.leaseEpoch,
+          ...lease,
           reason: "queued_continuation_completion_unconfirmed",
         }).catch(() => null);
       }
@@ -1641,16 +1543,16 @@ export function chatRoutes(
       userId: "local-board",
       isInstanceAdmin: true,
     }, conversation.orgId);
-    const actor = getActorInfo(request);
-    let assistantConversation = conversation;
-    let activeAttemptEpoch = Math.max(1, Number(context.attemptEpoch) || 1);
-    let activeChatRunId = run.id as string;
-    let partialBody = "";
-    let assistantProjectionMessageId: string | null = null;
-    let transcript: TranscriptEntry[] = [];
-    let terminalStatus: "completed" | "failed" | "stopped" | "aborted" = "failed";
-    let terminalReason: string | null = null;
-    let waitingAgain = false;
+    const reply = createBackgroundReply({
+      conversation,
+      request,
+      actor: getActorInfo(request),
+      abortController,
+      generationId,
+      attemptEpoch: Math.max(1, Number(context.attemptEpoch) || 1),
+      source: { kind: "recovery", runId: run.id, ownerToken },
+    });
+    const { state } = reply;
     const isTerminalGenerationStatus = (status: string) => [
       "stop_requested",
       "stopping",
@@ -1662,16 +1564,16 @@ export function chatRoutes(
       "control_lost",
     ].includes(status);
     const finishRecoveryWithoutProvider = async (status: string, reason: string | null | undefined) => {
-      terminalStatus = ["stop_requested", "stopping", "stopped"].includes(status)
+      state.terminalStatus = ["stop_requested", "stopping", "stopped"].includes(status)
         ? "stopped"
         : "failed";
-      terminalReason = reason ?? (
-        terminalStatus === "stopped" ? "operator_stop" : "generation_terminal_before_recovery"
+      state.terminalReason = reason ?? (
+        state.terminalStatus === "stopped" ? "operator_stop" : "generation_terminal_before_recovery"
       );
       await chatRunsSvc.finalizeRun(run.id, {
         status: "cancelled",
-        error: terminalReason,
-        errorCode: terminalStatus === "stopped" ? "chat_run_cancelled" : "chat_generation_already_terminal",
+        error: state.terminalReason,
+        errorCode: state.terminalStatus === "stopped" ? "chat_run_cancelled" : "chat_generation_already_terminal",
       }).catch((error: unknown) => {
         logger.warn({ err: error, runId: run.id }, "failed to finalize Chat run after recovery race");
       });
@@ -1685,10 +1587,10 @@ export function chatRoutes(
           conversationId: conversation.id,
           generationId,
         });
-        partialBody = frozen.projection.body;
-        assistantProjectionMessageId = frozen.projection.assistantMessageId;
-        transcript = [...frozen.projection.transcript] as TranscriptEntry[];
-        activeAttemptEpoch = Math.max(1, frozen.generation.attemptEpoch);
+        state.partialBody = frozen.projection.body;
+        state.messageId = frozen.projection.assistantMessageId;
+        state.transcript = [...frozen.projection.transcript] as TranscriptEntry[];
+        state.attemptEpoch = Math.max(1, frozen.generation.attemptEpoch);
         const recoveryFailure = run.networkRecoveryFailure
           ?? (run.networkRecoveryExhausted
             ? {
@@ -1704,7 +1606,7 @@ export function chatRoutes(
             orgId: conversation.orgId,
             conversationId: conversation.id,
             generationId,
-            expectedAttemptEpoch: activeAttemptEpoch,
+            expectedAttemptEpoch: state.attemptEpoch,
           });
           if (isTerminalGenerationStatus(resumedGeneration.status)) {
             return finishRecoveryWithoutProvider(resumedGeneration.status, resumedGeneration.terminalReason);
@@ -1717,7 +1619,7 @@ export function chatRoutes(
         if (recoveryFailure) {
           throw new ChatAssistantStreamError(
             recoveryFailure.error,
-            partialBody,
+            state.partialBody,
             [],
             {
               errorCode: recoveryFailure.errorCode,
@@ -1732,247 +1634,11 @@ export function chatRoutes(
         }
       }
 
-      const turnContext = turnContextFromUserMessage(userMessage);
-      const assistantInput = await loadAssistantInput(conversation, actor);
-      assistantConversation = assistantInput.conversation;
-      const controlCoordinator = generationId
-        ? createChatRuntimeControlCoordinator(
-          conversation.id,
-          generationId,
-          {
-            onAttemptStarted: async ({ generationId: currentGenerationId, attemptEpoch, ownerToken: attemptOwnerToken, attempt }) => {
-              activeAttemptEpoch = attemptEpoch;
-              await svc.beginGenerationControlAttempt({
-                orgId: conversation.orgId,
-                conversationId: conversation.id,
-                generationId: currentGenerationId,
-                attemptEpoch,
-                ownerToken: attemptOwnerToken,
-                runtimeType: attempt.runtimeType,
-              });
-            },
-            onHandleRegistered: async ({ generationId: currentGenerationId, attemptEpoch, ownerToken: attemptOwnerToken, handle }) => {
-              await svc.markGenerationControlReady({
-                generationId: currentGenerationId,
-                attemptEpoch,
-                ownerToken: attemptOwnerToken,
-                runtimeType: handle.runtimeType,
-                providerThreadId: handle.providerThreadId ?? null,
-                providerTurnId: handle.providerTurnId ?? null,
-              });
-            },
-            onAttemptLeaseRenewed: async ({ generationId: currentGenerationId, attemptEpoch, ownerToken: attemptOwnerToken }) => {
-              await svc.renewGenerationControlLease({
-                generationId: currentGenerationId,
-                attemptEpoch,
-                ownerToken: attemptOwnerToken,
-              });
-            },
-            onAttemptCompleted: async ({ generationId: currentGenerationId, attemptEpoch, ownerToken: attemptOwnerToken }) => {
-              await svc.markGenerationControlAttemptCompleted({
-                generationId: currentGenerationId,
-                attemptEpoch,
-                ownerToken: attemptOwnerToken,
-              });
-            },
-          },
-        )
-        : undefined;
-      const streamed = await assistantSvc.streamChatAssistantReply({
-        ...assistantInput,
-        userMessageId: userMessage.id,
-        chatTurnId: turnContext.chatTurnId,
-        turnVariant: turnContext.turnVariant,
-        runContext: { chatGenerationId: generationId },
-        resumeRunId: run.id,
-        resumeRunOwnerToken: ownerToken,
-        stream: false,
-        abortSignal: abortController.signal,
-        controlCoordinator,
-        onRunCreated: (recoveredRunId: string) => {
-          activeChatRunId = recoveredRunId;
-        },
-        onWaitingForNetwork: async (suspension: AgentRuntimeNetworkSuspension) => {
-          if (!generationId) {
-            waitingAgain = true;
-            return;
-          }
-          const marked = await svc.generationProtocol.markWaitingForNetwork({
-            orgId: conversation.orgId,
-            conversationId: conversation.id,
-            generationId,
-            expectedAttemptEpoch: activeAttemptEpoch,
-            suspension: suspension as unknown as Record<string, unknown>,
-          });
-          if (marked.stopped) {
-            terminalStatus = "stopped";
-            terminalReason = "operator_stop";
-            if (!abortController.signal.aborted) abortController.abort();
-            return;
-          }
-          waitingAgain = true;
-        },
-        onAssistantDelta: async (delta: string) => {
-          if (abortController.signal.aborted) return;
-          const projectedBody = `${partialBody}${delta}`;
-          if (!generationId) {
-            partialBody = projectedBody;
-            return;
-          }
-          const projection = await svc.generationProtocol.appendVisibleEventAndProject({
-            orgId: conversation.orgId,
-            conversationId: conversation.id,
-            generationId,
-            expectedAttemptEpoch: activeAttemptEpoch,
-            eventKind: "assistant_delta",
-            payload: { delta },
-            bodyOffset: partialBody.length,
-            bodyLength: delta.length,
-            messageId: assistantProjectionMessageId,
-            runId: activeChatRunId,
-            bodyHash: hashChatGenerationBody(projectedBody),
-            body: projectedBody,
-            replyingAgentId: chatReplyingAgentId(assistantConversation),
-            chatTurnId: turnContext.chatTurnId,
-            turnVariant: turnContext.turnVariant,
-          });
-          assistantProjectionMessageId = projection.message.id;
-          partialBody = projectedBody;
-        },
-        onTranscriptEntry: async (entry: TranscriptEntry) => {
-          if (abortController.signal.aborted) return;
-          transcript.push(entry);
-          if (!generationId) return;
-          const projection = await svc.generationProtocol.appendVisibleEventAndProject({
-            orgId: conversation.orgId,
-            conversationId: conversation.id,
-            generationId,
-            expectedAttemptEpoch: activeAttemptEpoch,
-            eventKind: "transcript",
-            payload: { entry },
-            messageId: assistantProjectionMessageId,
-            runId: activeChatRunId,
-            bodyHash: hashChatGenerationBody(partialBody),
-            body: partialBody,
-            replyingAgentId: chatReplyingAgentId(assistantConversation),
-            chatTurnId: turnContext.chatTurnId,
-            turnVariant: turnContext.turnVariant,
-          });
-          assistantProjectionMessageId = projection.message.id;
-        },
-      });
-
-      partialBody = streamed.partialBody || partialBody;
-      if (waitingAgain || streamed.outcome === "waiting_for_network") return true;
-      if (abortController.signal.aborted || streamed.outcome === "stopped") {
-        terminalStatus = "stopped";
-        terminalReason = "operator_stop";
-        const stoppedMessage = await persistPartialAssistantMessage(
-          assistantConversation,
-          partialBody,
-          "stopped",
-          turnContext,
-          transcript,
-          streamed.replyingAgentId,
-          assistantProjectionMessageId,
-          activeChatRunId,
-          undefined,
-          false,
-        );
-        if (stoppedMessage) {
-          await linkChatRunMessages(assistantConversation, activeChatRunId, [stoppedMessage]);
-          await logChatMessagesAdded(assistantConversation, [stoppedMessage], {
-            actorType: "system",
-            actorId: "chat-assistant",
-            agentId: streamed.replyingAgentId,
-          });
-        }
-      } else {
-        const completionMessageId = generationId
-          ? (await svc.generationProtocol.appendVisibleEventAndProject({
-            orgId: conversation.orgId,
-            conversationId: conversation.id,
-            generationId,
-            expectedAttemptEpoch: activeAttemptEpoch,
-            eventKind: "runtime_output",
-            payload: { resultKind: streamed.reply.kind, body: streamed.reply.body },
-            bodyOffset: 0,
-            bodyLength: streamed.reply.body.length,
-            messageId: assistantProjectionMessageId,
-            runId: activeChatRunId,
-            bodyHash: hashChatGenerationBody(streamed.reply.body),
-            body: streamed.reply.body,
-            replyingAgentId: streamed.replyingAgentId,
-            chatTurnId: turnContext.chatTurnId,
-            turnVariant: turnContext.turnVariant,
-          })).message.id
-          : null;
-        const createdMessages = await persistAssistantReply(
-          request,
-          assistantConversation,
-          actor,
-          streamed.reply,
-          turnContext,
-          transcript,
-          streamed.replyingAgentId,
-          completionMessageId,
-          activeChatRunId,
-          false,
-        );
-        await linkChatRunMessages(assistantConversation, activeChatRunId, createdMessages);
-        await logChatMessagesAdded(assistantConversation, createdMessages, {
-          actorType: "system",
-          actorId: "chat-assistant",
-          agentId: streamed.replyingAgentId,
-        });
-        terminalStatus = "completed";
-      }
+      await reply.stream(userMessage);
     } catch (error) {
-      terminalStatus = abortController.signal.aborted ? "aborted" : "failed";
-      terminalReason = error instanceof Error ? error.message : "network_wait_chat_recovery_failed";
-      const failurePayload = recoverableFailurePayload(error, activeChatRunId);
-      const failureBody = userVisiblePartialBodyFromError(error)
-        || recoverableFailureBody(failurePayload)
-        || CHAT_ASSISTANT_USER_ERROR_MESSAGE;
-      const failedMessage = await persistPartialAssistantMessage(
-        assistantConversation,
-        failureBody,
-        "failed",
-        null,
-        transcript,
-        chatReplyingAgentId(assistantConversation),
-        assistantProjectionMessageId,
-        activeChatRunId,
-        failurePayload,
-        false,
-      ).catch(() => null);
-      if (failedMessage) {
-        await linkChatRunMessages(assistantConversation, activeChatRunId, [failedMessage]).catch(() => undefined);
-        await logChatMessagesAdded(assistantConversation, [failedMessage], {
-          actorType: "system",
-          actorId: "chat-assistant",
-          agentId: chatReplyingAgentId(assistantConversation),
-        }).catch(() => undefined);
-      }
+      await reply.fail(error);
     } finally {
-      if (!waitingAgain && generationId) {
-        const latestGeneration = await svc.getLatestGeneration(conversation.id).catch(() => null);
-        if (latestGeneration?.id === generationId) {
-          const terminalEvidence = await svc.generationProtocol.recordRuntimeTerminal({
-            orgId: conversation.orgId,
-            conversationId: conversation.id,
-            generationId,
-            expectedAttemptEpoch: latestGeneration.attemptEpoch,
-            expectedOwnerToken: latestGeneration.controlOwnerToken,
-            finalStatus: terminalStatus,
-            terminalReason: terminalReason ?? terminalStatus,
-          }).catch((error: unknown) => {
-            logger.warn({ err: error, generationId }, "failed to record recovered Chat terminal evidence");
-            return null;
-          });
-          if (terminalEvidence) wakeTerminalProjector();
-        }
-      }
+      await reply.recordTerminal();
       chatRunsSvc.releaseOwnedRun(run.id, ownerToken);
       releaseGeneration();
       managedAbort.release();
@@ -2111,36 +1777,27 @@ export function chatRoutes(
   });
 
   router.get("/chats/:id", async (req, res) => {
-    const conversation = await assertConversationAccess(req, req.params.id as string);
-    if (!conversation) {
-      res.status(404).json({ error: "Chat conversation not found" });
-      return;
-    }
+    const conversation = await chatForRequest(req, res);
+    if (!conversation) return;
     const userId = req.actor.type === "board" ? (req.actor.userId ?? "local-board") : null;
     const refreshed = await svc.getById(conversation.id, userId);
     res.json(await assistantSvc.enrichConversation(refreshed as ChatConversation));
   });
 
   router.get("/chats/:id/work-manifest", async (req, res) => {
-    const conversation = await assertConversationAccess(req, req.params.id as string);
-    if (!conversation) {
-      res.status(404).json({ error: "Chat conversation not found" });
-      return;
-    }
+    const conversation = await chatForRequest(req, res);
+    if (!conversation) return;
     await workManifestSvc.reconcileConversation(conversation.id);
     res.json(await workManifestSvc.getConversationManifest(conversation.id));
   });
 
   router.patch("/chats/:id", validate(updateChatConversationSchema), async (req, res) => {
-    const existing = await assertConversationAccess(req, req.params.id as string);
-    if (!existing) {
-      res.status(404).json({ error: "Chat conversation not found" });
-      return;
+    const existing = await chatForRequest(req, res);
+    if (!existing) return;
+    if (existing.mutability === "external_bound_chat" && !isTitleOnlyChatUpdate(req.body)) {
+      assertChatLocalMutationAllowed(existing);
     }
-    if ((existing as ChatConversation).mutability === "external_bound_chat" && !isTitleOnlyChatUpdate(req.body)) {
-      assertChatLocalMutationAllowed(existing as ChatConversation);
-    }
-    await assertSideChatMutationAllowed(req, existing as ChatConversation);
+    await assertSideChatMutationAllowed(req, existing);
     if (req.body.primaryIssueId) {
       const issue = await issuesSvc.getById(req.body.primaryIssueId);
       if (!issue || issue.orgId !== existing.orgId) {
@@ -2178,28 +1835,15 @@ export function chatRoutes(
       })
       : await svc.update(existing.id, conversationPatch);
     const actor = getActorInfo(req);
-    await logActivity(db, {
-      orgId: existing.orgId,
-      actorType: actor.actorType,
-      actorId: actor.actorId,
-      agentId: actor.agentId,
-      runId: actor.runId,
-      action: "chat.updated",
-      entityType: "chat",
-      entityId: existing.id,
-      details: conversationPatch,
-    });
+    await logChatActivity(existing, actor, "chat.updated", conversationPatch);
     res.json(updated ? await assistantSvc.enrichConversation(updated as ChatConversation) : null);
   });
 
   router.post("/chats/:id/title/regenerate", async (req, res) => {
     assertBoard(req);
-    const existing = await assertConversationAccess(req, req.params.id as string);
-    if (!existing) {
-      res.status(404).json({ error: "Chat conversation not found" });
-      return;
-    }
-    await assertSideChatMutationAllowed(req, existing as ChatConversation);
+    const existing = await chatForRequest(req, res);
+    if (!existing) return;
+    await assertSideChatMutationAllowed(req, existing);
     const messages = await svc.listRecentUserMessages(existing.id, 5);
     const prompt = buildChatTitlePromptFromMessages(messages as ChatMessage[]);
     if (!prompt) {
@@ -2213,19 +1857,9 @@ export function chatRoutes(
 
     const updated = await svc.update(existing.id, { title });
     const actor = getActorInfo(req);
-    await logActivity(db, {
-      orgId: existing.orgId,
-      actorType: actor.actorType,
-      actorId: actor.actorId,
-      agentId: actor.agentId,
-      runId: actor.runId,
-      action: "chat.title_regenerated",
-      entityType: "chat",
-      entityId: existing.id,
-      details: {
-        previousTitle: existing.title,
-        title,
-      },
+    await logChatActivity(existing, actor, "chat.title_regenerated", {
+      previousTitle: existing.title,
+      title,
     });
 
     res.json(updated ? await assistantSvc.enrichConversation(updated as ChatConversation) : null);
@@ -2233,11 +1867,8 @@ export function chatRoutes(
 
   router.post("/chats/:id/fork", validate(forkChatConversationSchema), async (req, res) => {
     assertBoard(req);
-    const existing = await assertConversationAccess(req, req.params.id as string);
-    if (!existing) {
-      res.status(404).json({ error: "Chat conversation not found" });
-      return;
-    }
+    const existing = await chatForRequest(req, res);
+    if (!existing) return;
     const sourceMessageId = req.body.sourceMessageId ?? null;
     if (!sourceMessageId && hasActiveChatGeneration(existing.id)) {
       throw conflict("Cannot fork a chat while a reply is in progress");
@@ -2254,20 +1885,10 @@ export function chatRoutes(
       createdByUserId: actor.actorType === "user" ? actor.actorId : null,
     });
 
-    await logActivity(db, {
-      orgId: existing.orgId,
-      actorType: actor.actorType,
-      actorId: actor.actorId,
-      agentId: actor.agentId,
-      runId: actor.runId,
-      action: "chat.forked",
-      entityType: "chat",
-      entityId: forked?.id ?? "unknown",
-      details: {
-        sourceConversationId: existing.id,
-        sourceMessageId,
-        forkRootConversationId: forked?.forkRootConversationId ?? existing.id,
-      },
+    await logChatActivity({ orgId: existing.orgId, id: forked?.id ?? "unknown" }, actor, "chat.forked", {
+      sourceConversationId: existing.id,
+      sourceMessageId,
+      forkRootConversationId: forked?.forkRootConversationId ?? existing.id,
     });
 
     res.status(201).json(await assistantSvc.enrichConversation(forked as ChatConversation));
@@ -2275,11 +1896,8 @@ export function chatRoutes(
 
   router.post("/chats/:id/side-chats", validate(createSideChatSchema), async (req, res) => {
     assertBoard(req);
-    const existing = await assertConversationAccess(req, req.params.id as string);
-    if (!existing) {
-      res.status(404).json({ error: "Chat conversation not found" });
-      return;
-    }
+    const existing = await chatForRequest(req, res);
+    if (!existing) return;
     const preferredAgentId = req.body.preferredAgentId ?? existing.preferredAgentId;
     if (!preferredAgentId) {
       res.status(422).json({ error: "Side Chat requires an available agent" });
@@ -2334,6 +1952,22 @@ export function chatRoutes(
     res.status(201).json(await assistantSvc.enrichConversation(sideChat));
   });
 
+  async function removeUnreferencedAttachments(
+    conversationId: string,
+    attachments: Awaited<ReturnType<typeof svc.listAttachmentsForConversation>>,
+    warning: string,
+  ) {
+    for (const attachment of attachments) {
+      try {
+        if (!await svc.assetHasAttachments(attachment.assetId)) {
+          await storage.deleteObject(attachment.orgId, attachment.objectKey);
+        }
+      } catch (err) {
+        logger.warn({ err, conversationId, attachmentId: attachment.id }, warning);
+      }
+    }
+  }
+
   router.delete("/chats/:id/side-chat", async (req, res) => {
     assertBoard(req);
     const existing = await assertConversationAccess(req, req.params.id as string);
@@ -2353,29 +1987,11 @@ export function chatRoutes(
       conversationId: req.params.id as string,
       userId,
     });
-    for (const attachment of attachments) {
-      try {
-        if (!await svc.assetHasAttachments(attachment.assetId)) {
-          await storage.deleteObject(attachment.orgId, attachment.objectKey);
-        }
-      } catch (err) {
-        logger.warn({ err, conversationId: existing.id, attachmentId: attachment.id }, "failed to delete Side Chat attachment object");
-      }
-    }
+    await removeUnreferencedAttachments(existing.id, attachments, "failed to delete Side Chat attachment object");
     const actor = getActorInfo(req);
-    await logActivity(db, {
-      orgId: existing.orgId,
-      actorType: actor.actorType,
-      actorId: actor.actorId,
-      agentId: actor.agentId,
-      runId: actor.runId,
-      action: "chat.side_chat_destroyed",
-      entityType: "chat",
-      entityId: existing.id,
-      details: {
-        sourceConversationId: existing.forkedFromConversationId,
-        sourceMessageId: existing.forkedFromMessageId,
-      },
+    await logChatActivity(existing, actor, "chat.side_chat_destroyed", {
+      sourceConversationId: existing.forkedFromConversationId,
+      sourceMessageId: existing.forkedFromMessageId,
     });
     res.json(destroyed);
   });
@@ -2393,34 +2009,21 @@ export function chatRoutes(
       userId,
     });
     const actor = getActorInfo(req);
-    await logActivity(db, {
-      orgId: sideChat.orgId,
-      actorType: actor.actorType,
-      actorId: actor.actorId,
-      agentId: actor.agentId,
-      runId: actor.runId,
-      action: "chat.side_chat_kept",
-      entityType: "chat",
-      entityId: sideChat.id,
-      details: {
-        sourceConversationId: sideChat.forkedFromConversationId,
-        sourceMessageId: sideChat.forkedFromMessageId,
-      },
+    await logChatActivity(sideChat, actor, "chat.side_chat_kept", {
+      sourceConversationId: sideChat.forkedFromConversationId,
+      sourceMessageId: sideChat.forkedFromMessageId,
     });
     res.json(await assistantSvc.enrichConversation(sideChat));
   });
 
   router.delete("/chats/:id", async (req, res) => {
     assertBoard(req);
-    const existing = await assertConversationAccess(req, req.params.id as string);
-    if (!existing) {
-      res.status(404).json({ error: "Chat conversation not found" });
-      return;
-    }
-    assertChatLocalMutationAllowed(existing as ChatConversation);
+    const existing = await chatForRequest(req, res);
+    if (!existing) return;
+    assertChatLocalMutationAllowed(existing);
     if (
-      (existing as ChatConversation).conversationKind === "side_chat"
-      && (!(existing as ChatConversation).messengerVisible || (existing as ChatConversation).sideChatState !== "kept")
+      existing.conversationKind === "side_chat"
+      && (!existing.messengerVisible || existing.sideChatState !== "kept")
     ) {
       throw conflict("Close the Side Chat tab to destroy this temporary chat");
     }
@@ -2438,40 +2041,23 @@ export function chatRoutes(
       return;
     }
 
-    for (const attachment of attachments) {
-      try {
-        if (!await svc.assetHasAttachments(attachment.assetId)) {
-          await storage.deleteObject(attachment.orgId, attachment.objectKey);
-        }
-      } catch (err) {
-        logger.warn({ err, conversationId: existing.id, attachmentId: attachment.id }, "failed to delete chat attachment object during chat delete");
-      }
-    }
+    await removeUnreferencedAttachments(
+      existing.id,
+      attachments,
+      "failed to delete chat attachment object during chat delete",
+    );
 
     const actor = getActorInfo(req);
-    await logActivity(db, {
-      orgId: existing.orgId,
-      actorType: actor.actorType,
-      actorId: actor.actorId,
-      agentId: actor.agentId,
-      runId: actor.runId,
-      action: "chat.deleted",
-      entityType: "chat",
-      entityId: existing.id,
-      details: {
-        title: existing.title,
-      },
+    await logChatActivity(existing, actor, "chat.deleted", {
+      title: existing.title,
     });
 
     res.json(deleted);
   });
 
   router.get("/chats/:id/queue", async (req, res) => {
-    const conversation = await assertConversationAccess(req, req.params.id as string);
-    if (!conversation) {
-      res.status(404).json({ error: "Chat conversation not found" });
-      return;
-    }
+    const conversation = await chatForRequest(req, res);
+    if (!conversation) return;
     const active = getActiveChatGeneration(conversation.id);
     const snapshot = active
       ? await svc.getQueueSnapshot(conversation.id, active.generationId)
@@ -2479,16 +2065,18 @@ export function chatRoutes(
     res.json(snapshot);
   });
 
-  router.post("/chats/:id/queue", async (req, res) => {
-    const conversation = await assertConversationAccess(req, req.params.id as string);
-    if (!conversation) {
-      res.status(404).json({ error: "Chat conversation not found" });
-      return;
-    }
-    assertChatLocalMutationAllowed(conversation as ChatConversation);
-    await assertSideChatMutationAllowed(req, conversation as ChatConversation);
+  function queuedFileOwner(req: Request) {
+    return {
+      createdByAgentId: req.actor.type === "agent" ? req.actor.agentId ?? null : null,
+      createdByUserId: req.actor.type === "board" ? req.actor.userId ?? null : null,
+    };
+  }
+
+  async function readQueueRequest(req: Request, res: Response, mode: "create" | "update") {
+    const conversation = await chatForRequest(req, res, "write");
+    if (!conversation) return;
     const multipart = isMultipartRequest(req);
-    if (multipart) await runMessageFileUpload(req, res);
+    if (multipart) await runFileUpload(req, res, "queue");
     const files = multipart ? uploadedMessageFiles(req) : [];
     const fileValidationError = validateUploadedMessageFiles(files);
     if (fileValidationError) {
@@ -2496,7 +2084,7 @@ export function chatRoutes(
       return;
     }
     const requestBody = multipart
-      ? parseQueuedMultipartBody(req.body as Record<string, unknown> | undefined, "create")
+      ? parseQueuedMultipartBody(req.body, mode)
       : req.body;
     const inlineAnnotationsProvided = Boolean(
       requestBody
@@ -2509,6 +2097,13 @@ export function chatRoutes(
     if ((inlineAnnotationsProvided || files.length > 0) && req.actor.type !== "board") {
       assertBoard(req);
     }
+    return { conversation, files, requestBody, inlineAnnotationsProvided };
+  }
+
+  router.post("/chats/:id/queue", async (req, res) => {
+    const request = await readQueueRequest(req, res, "create");
+    if (!request) return;
+    const { conversation, files, requestBody } = request;
     const parsed = createChatQueuedMessageSchema.safeParse(requestBody);
     if (!parsed.success) {
       res.status(400).json({
@@ -2536,8 +2131,8 @@ export function chatRoutes(
     });
     const messageRuntimeProvided = Object.hasOwn(parsed.data.payload, "model")
       || Object.hasOwn(parsed.data.payload, "effort");
-    const runtimeSnapshot = await conversationRuntimeSnapshot(
-      conversation as ChatConversation,
+    const runtime = await conversationRuntime(
+      conversation,
       messageRuntimeProvided
         ? {
             modelOverride: parsed.data.payload.model ?? null,
@@ -2545,8 +2140,13 @@ export function chatRoutes(
           }
         : undefined,
     );
-    const storedFiles = await storeQueuedAnnotationFiles(conversation as ChatConversation, files);
+    if (messageRuntimeProvided && !runtime.available) {
+      throw unprocessable(runtime.error ?? "Chat runtime is unavailable");
+    }
+    const runtimeSnapshot = chatRuntimeSnapshot(runtime);
+    const storedFiles = await storeUserMessageFiles(conversation, files, "chat-queue-annotations");
     const requestActor = queueRequestActor(req);
+    const idempotencyPayload = { ...parsed.data.payload, inlineAnnotations: preparedAnnotations.annotations };
     let result;
     try {
       result = await svc.createQueuedMessageWithStagedAttachments({
@@ -2558,22 +2158,10 @@ export function chatRoutes(
           parsed.data.expectedGenerationId
           ?? getActiveChatGeneration(conversation.id)?.generationId
           ?? null,
-        payload: {
-          ...parsed.data.payload,
-          inlineAnnotations: preparedAnnotations.annotations,
-          agentId: runtimeSnapshot.agentId, model: runtimeSnapshot.model,
-          effort: runtimeSnapshot.effort,
-        },
-        idempotencyPayload: {
-          ...parsed.data.payload,
-          inlineAnnotations: preparedAnnotations.annotations,
-        },
+        payload: { ...idempotencyPayload, ...runtimeSnapshot },
+        idempotencyPayload,
         requestActor,
-        stagedAttachments: storedFiles.map((attachment) => ({
-          ...attachment,
-          createdByAgentId: req.actor.type === "agent" ? (req.actor.agentId ?? null) : null,
-          createdByUserId: req.actor.type === "board" ? (req.actor.userId ?? null) : null,
-        })),
+        stagedAttachments: storedFiles.map((attachment) => ({ ...attachment, ...queuedFileOwner(req) })),
         attachmentFileIndexesByAnnotationId:
           preparedAnnotations.attachmentFileIndexesByAnnotationId,
       });
@@ -2592,38 +2180,23 @@ export function chatRoutes(
     );
     const item = result.item;
     const actor = getActorInfo(req);
-    await logActivity(db, {
-      orgId: conversation.orgId,
-      actorType: actor.actorType,
-      actorId: actor.actorId,
-      agentId: actor.agentId,
-      runId: actor.runId,
-      action: "chat.queue.created",
-      entityType: "chat",
-      entityId: conversation.id,
-      details: {
-        queuedMessageId: item.id,
-        position: item.position,
-        annotationCount: item.annotationCount ?? 0,
-        annotationSourceMessageIds: [
-          ...new Set(
-            (item.payload.inlineAnnotations ?? []).map((annotation) => annotation.sourceMessageId),
-          ),
-        ],
-      },
+    await logChatActivity(conversation, actor, "chat.queue.created", {
+      queuedMessageId: item.id,
+      position: item.position,
+      annotationCount: item.annotationCount ?? 0,
+      annotationSourceMessageIds: [
+        ...new Set(
+          (item.payload.inlineAnnotations ?? []).map((annotation) => annotation.sourceMessageId),
+        ),
+      ],
     });
     wakeServerQueue();
     res.status(201).json(item);
   });
 
   router.post("/chats/:id/queue/next/claim", async (req, res) => {
-    const conversation = await assertConversationAccess(req, req.params.id as string);
-    if (!conversation) {
-      res.status(404).json({ error: "Chat conversation not found" });
-      return;
-    }
-    assertChatLocalMutationAllowed(conversation as ChatConversation);
-    await assertSideChatMutationAllowed(req, conversation as ChatConversation);
+    const conversation = await chatForRequest(req, res, "write");
+    if (!conversation) return;
     if (hasActiveChatGeneration(conversation.id)) {
       throw conflict("Cannot dequeue the next message while a reply is in progress");
     }
@@ -2641,32 +2214,17 @@ export function chatRoutes(
     const item = await svc.claimNextQueuedMessage(conversation.id);
     if (item) {
       const actor = getActorInfo(req);
-      await logActivity(db, {
-        orgId: conversation.orgId,
-        actorType: actor.actorType,
-        actorId: actor.actorId,
-        agentId: actor.agentId,
-        runId: actor.runId,
-        action: "chat.queue.claimed",
-        entityType: "chat",
-        entityId: conversation.id,
-        details: {
-          queuedMessageId: item.id,
-          position: item.position,
-        },
+      await logChatActivity(conversation, actor, "chat.queue.claimed", {
+        queuedMessageId: item.id,
+        position: item.position,
       });
     }
     res.json({ item });
   });
 
   router.post("/chats/:id/queue/:itemId/release-claim", async (req, res) => {
-    const conversation = await assertConversationAccess(req, req.params.id as string);
-    if (!conversation) {
-      res.status(404).json({ error: "Chat conversation not found" });
-      return;
-    }
-    assertChatLocalMutationAllowed(conversation as ChatConversation);
-    await assertSideChatMutationAllowed(req, conversation as ChatConversation);
+    const conversation = await chatForRequest(req, res, "write");
+    if (!conversation) return;
     const item = await svc.releaseQueuedMessageClaim({
       conversationId: conversation.id,
       itemId: req.params.itemId as string,
@@ -2676,35 +2234,9 @@ export function chatRoutes(
   });
 
   router.patch("/chats/:id/queue/:itemId", async (req, res) => {
-    const conversation = await assertConversationAccess(req, req.params.id as string);
-    if (!conversation) {
-      res.status(404).json({ error: "Chat conversation not found" });
-      return;
-    }
-    assertChatLocalMutationAllowed(conversation as ChatConversation);
-    await assertSideChatMutationAllowed(req, conversation as ChatConversation);
-    const multipart = isMultipartRequest(req);
-    if (multipart) await runMessageFileUpload(req, res);
-    const files = multipart ? uploadedMessageFiles(req) : [];
-    const fileValidationError = validateUploadedMessageFiles(files);
-    if (fileValidationError) {
-      res.status(400).json({ error: fileValidationError });
-      return;
-    }
-    const requestBody = multipart
-      ? parseQueuedMultipartBody(req.body as Record<string, unknown> | undefined, "update")
-      : req.body;
-    const inlineAnnotationsProvided = Boolean(
-      requestBody
-      && typeof requestBody === "object"
-      && "payload" in requestBody
-      && requestBody.payload
-      && typeof requestBody.payload === "object"
-      && Object.hasOwn(requestBody.payload, "inlineAnnotations"),
-    );
-    if ((inlineAnnotationsProvided || files.length > 0) && req.actor.type !== "board") {
-      assertBoard(req);
-    }
+    const request = await readQueueRequest(req, res, "update");
+    if (!request) return;
+    const { conversation, files, requestBody, inlineAnnotationsProvided } = request;
     const parsed = updateChatQueuedMessageSchema.safeParse(requestBody);
     if (!parsed.success) {
       res.status(400).json({
@@ -2721,7 +2253,7 @@ export function chatRoutes(
         uploadedFileCount: files.length,
       })
       : null;
-    const storedFiles = await storeQueuedAnnotationFiles(conversation as ChatConversation, files);
+    const storedFiles = await storeUserMessageFiles(conversation, files, "chat-queue-annotations");
     let result;
     try {
       result = await svc.updateQueuedMessageWithStagedAttachments({
@@ -2735,11 +2267,7 @@ export function chatRoutes(
             ? { inlineAnnotations: preparedAnnotations?.annotations ?? [] }
             : {}),
         },
-        stagedAttachments: storedFiles.map((attachment) => ({
-          ...attachment,
-          createdByAgentId: req.actor.type === "agent" ? (req.actor.agentId ?? null) : null,
-          createdByUserId: req.actor.type === "board" ? (req.actor.userId ?? null) : null,
-        })),
+        stagedAttachments: storedFiles.map((attachment) => ({ ...attachment, ...queuedFileOwner(req) })),
         attachmentFileIndexesByAnnotationId:
           preparedAnnotations?.attachmentFileIndexesByAnnotationId ?? new Map(),
       });
@@ -2760,13 +2288,8 @@ export function chatRoutes(
   });
 
   router.delete("/chats/:id/queue/:itemId", async (req, res) => {
-    const conversation = await assertConversationAccess(req, req.params.id as string);
-    if (!conversation) {
-      res.status(404).json({ error: "Chat conversation not found" });
-      return;
-    }
-    assertChatLocalMutationAllowed(conversation as ChatConversation);
-    await assertSideChatMutationAllowed(req, conversation as ChatConversation);
+    const conversation = await chatForRequest(req, res, "write");
+    if (!conversation) return;
     const parsed = cancelChatQueuedMessageSchema.safeParse(req.body ?? {});
     if (!parsed.success) {
       res.status(400).json({ error: "Invalid queued message cancel request", details: parsed.error.issues });
@@ -2787,13 +2310,8 @@ export function chatRoutes(
   });
 
   router.post("/chats/:id/queue/:itemId/steer", validate(steerChatQueuedMessageSchema), async (req, res) => {
-    const conversation = await assertConversationAccess(req, req.params.id as string);
-    if (!conversation) {
-      res.status(404).json({ error: "Chat conversation not found" });
-      return;
-    }
-    assertChatLocalMutationAllowed(conversation as ChatConversation);
-    await assertSideChatMutationAllowed(req, conversation as ChatConversation);
+    const conversation = await chatForRequest(req, res, "write");
+    if (!conversation) return;
     const active = getActiveChatGeneration(conversation.id);
     const requestActor = queueRequestActor(req);
     const activityActor = getActorInfo(req);
@@ -2867,13 +2385,9 @@ export function chatRoutes(
       transcriptEventId: null,
     });
 
-    if (started.idempotent && started.action.localDisposition !== "pending") {
+    if (started.action.localDisposition === "continuation_pending"
+      || (started.idempotent && started.action.localDisposition !== "pending")) {
       if (started.action.localDisposition === "continuation_pending") wakeServerQueue();
-      res.json(responseForDurableDisposition(started.item, started.action.localDisposition));
-      return;
-    }
-    if (started.action.localDisposition === "continuation_pending") {
-      wakeServerQueue();
       res.json(responseForDurableDisposition(started.item, started.action.localDisposition));
       return;
     }
@@ -2997,13 +2511,16 @@ export function chatRoutes(
       return;
     }
 
+    const steerTarget = {
+      orgId: conversation.orgId,
+      conversationId: conversation.id,
+      itemId: started.item.id,
+      controlActionId: durableControlActionId,
+    };
     let resolution: Awaited<ReturnType<typeof svc.resolveSteerControlAction>>;
     if (runtimeResult.status === "delivered_current") {
       resolution = await svc.resolveSteerControlAction({
-        orgId: conversation.orgId,
-        conversationId: conversation.id,
-        itemId: started.item.id,
-        controlActionId: durableControlActionId,
+        ...steerTarget,
         status: "accepted_current",
         disposition: "accepted_current",
         providerDisposition: "acknowledged",
@@ -3030,10 +2547,7 @@ export function chatRoutes(
       });
     } else if (runtimeResult.status === "acceptance_unknown") {
       resolution = await svc.resolveSteerControlAction({
-        orgId: conversation.orgId,
-        conversationId: conversation.id,
-        itemId: started.item.id,
-        controlActionId: durableControlActionId,
+        ...steerTarget,
         status: "acceptance_unknown",
         disposition: "acceptance_unknown",
         providerDisposition: "connection_lost",
@@ -3060,10 +2574,7 @@ export function chatRoutes(
         : interruptActiveChatGeneration(conversation.id, "steer_fallback");
       const interruptDisposition = interrupt ? await interrupt : "unverified" as const;
       resolution = await svc.resolveSteerControlAction({
-        orgId: conversation.orgId,
-        conversationId: conversation.id,
-        itemId: started.item.id,
-        controlActionId: durableControlActionId,
+        ...steerTarget,
         status: "continuation_pending",
         disposition: "continuation_pending",
         providerDisposition: "not_sent",
@@ -3099,10 +2610,7 @@ export function chatRoutes(
       wakeServerQueue();
     } else {
       resolution = await svc.resolveSteerControlAction({
-        orgId: conversation.orgId,
-        conversationId: conversation.id,
-        itemId: started.item.id,
-        controlActionId: durableControlActionId,
+        ...steerTarget,
         status: "continuation_pending",
         disposition: "continuation_pending",
         providerDisposition: "not_sent",
@@ -3119,12 +2627,7 @@ export function chatRoutes(
       });
       wakeServerQueue();
     }
-    res.json({
-      ...responseForDurableDisposition(resolution.item, resolution.action.localDisposition),
-      activeGenerationId: durableGenerationId,
-      queueVersion: resolution.item.version,
-      transcriptEventId: null,
-    });
+    res.json(responseForDurableDisposition(resolution.item, resolution.action.localDisposition));
   });
   registerChatMessageQueryRoutes({ router, svc, assertConversationAccess, rustFoundationBridge });
 
@@ -3139,280 +2642,222 @@ export function chatRoutes(
     },
     validate(addChatMessageSchema),
     async (req, res) => {
-    const conversation = await assertConversationAccess(req, req.params.id as string);
-    if (!conversation) {
-      res.status(404).json({ error: "Chat conversation not found" });
-      return;
-    }
+      const conversation = await chatForRequest(req, res);
+      if (!conversation) return;
 
-    const actor = getActorInfo(req);
-    assertChatLocalMutationAllowed(conversation as ChatConversation);
-    await assertSideChatMutationAllowed(req, conversation as ChatConversation);
-    if (actor.actorType === "agent") {
-      const latestGeneration = await svc.getLatestGeneration(conversation.id);
-      if (latestGeneration?.executionAuthority === "native_rust") {
-        throw conflict("This chat is controlled by the Rust Native Chat runtime");
-      }
-      if (!req.body.body.trim()) {
-        res.status(422).json({ error: "Agent-authored chat messages require a nonempty body" });
+      const actor = getActorInfo(req);
+      assertChatLocalMutationAllowed(conversation);
+      await assertSideChatMutationAllowed(req, conversation);
+      if (actor.actorType === "agent") {
+        await assertNodeChatGenerationAllowed(conversation.id);
+        if (!req.body.body.trim()) {
+          res.status(422).json({ error: "Agent-authored chat messages require a nonempty body" });
+          return;
+        }
+        if (res.locals.inlineAnnotationsProvided === true) {
+          res.status(422).json({ error: "Agent-authored chat messages cannot include response annotations" });
+          return;
+        }
+        if (req.body.editUserMessageId) {
+          res.status(422).json({ error: "Agent-authored chat messages cannot edit operator messages" });
+          return;
+        }
+        const message = await addAgentAuthoredMessage(conversation, req.body.body, actor);
+        res.status(201).json({ messages: [message] });
         return;
       }
-      if (res.locals.inlineAnnotationsProvided === true) {
-        res.status(422).json({ error: "Agent-authored chat messages cannot include response annotations" });
-        return;
-      }
-      if (req.body.editUserMessageId) {
-        res.status(422).json({ error: "Agent-authored chat messages cannot edit operator messages" });
-        return;
-      }
-      const message = await addAgentAuthoredMessage(conversation as ChatConversation, req.body.body, actor);
-      res.status(201).json({ messages: [message] });
-      return;
-    }
 
-    const inlineAnnotationsProvided = res.locals.inlineAnnotationsProvided === true;
-    const clientMutationFingerprint = req.body.clientMutationId
-      ? chatMessageMutationFingerprint({ body: req.body.body, editUserMessageId: req.body.editUserMessageId ?? null, inlineAnnotationsProvided, inlineAnnotations: req.body.inlineAnnotations, modelOverride: req.body.modelOverride ?? null, effortOverride: req.body.effortOverride ?? null, files: [] })
-      : null;
-    const replayedUserMessage = await replayChatMessageMutation(svc.getUserMessageMutationByClientMutationId, {
-      orgId: conversation.orgId,
-      conversationId: conversation.id,
-      clientMutationId: req.body.clientMutationId,
-      body: req.body.body,
-      fingerprint: clientMutationFingerprint,
-    });
-    if (replayedUserMessage) {
-      res.status(200).json({ messages: [replayedUserMessage] });
-      return;
-    }
-
-    const latestGeneration = await svc.getLatestGeneration(conversation.id);
-    if (latestGeneration?.executionAuthority === "native_rust") {
-      throw conflict("This chat is controlled by the Rust Native Chat runtime");
-    }
-
-    const preparedAnnotations = inlineAnnotationsProvided
-      ? await inlineAnnotations.prepare({
+      const inlineAnnotationsProvided = res.locals.inlineAnnotationsProvided === true;
+      const clientMutationFingerprint = req.body.clientMutationId
+        ? chatMessageMutationFingerprint({
+            body: req.body.body,
+            editUserMessageId: req.body.editUserMessageId ?? null,
+            inlineAnnotationsProvided,
+            inlineAnnotations: req.body.inlineAnnotations,
+            modelOverride: req.body.modelOverride ?? null,
+            effortOverride: req.body.effortOverride ?? null,
+            files: [],
+          })
+        : null;
+      const replayedUserMessage = await replayChatMessageMutation(svc.getUserMessageMutationByClientMutationId, {
         orgId: conversation.orgId,
         conversationId: conversation.id,
-        annotations: req.body.inlineAnnotations ?? [],
-        uploadedFileCount: 0,
-        editUserMessageId: req.body.editUserMessageId ?? null,
-      })
-      : null;
-    const assistantAvailability = await assistantSvc.getChatAssistantAvailability(conversation as ChatConversation);
-    if (!assistantAvailability.available) {
-      res.status(503).json({ error: assistantAvailability.error });
-      return;
-    }
-
-    const releaseGeneration = claimChatGeneration(conversation.id, null, null);
-    if (!releaseGeneration) {
-      if (req.body.editUserMessageId) {
-        res.status(409).json({ error: "Stop the current response before editing this message" });
+        clientMutationId: req.body.clientMutationId,
+        body: req.body.body,
+        fingerprint: clientMutationFingerprint,
+      });
+      if (replayedUserMessage) {
+        res.status(200).json({ messages: [replayedUserMessage] });
         return;
       }
-      const item = await svc.createQueuedMessage({
-        orgId: conversation.orgId,
-        conversationId: conversation.id,
-        clientMutationId: req.body.clientMutationId ?? `message:${randomUUID()}`,
-        mutationFingerprint: clientMutationFingerprint ?? undefined,
-        runtimeSnapshotVersion: 1,
-        expectedGenerationId: getActiveChatGeneration(conversation.id)?.generationId ?? null,
-        requestActor: queueRequestActor(req),
-        payload: {
-          body: req.body.body,
-          attachmentIds: [],
-          ...(inlineAnnotationsProvided
-            ? { inlineAnnotations: preparedAnnotations?.annotations ?? [] }
-            : {}),
-          skillRefs: [],
-          projectId: null,
-          accessMode: null,
-          ...chatRuntimeSnapshot(assistantAvailability),
-          metadata: {
-            source: "messages_endpoint_during_active_generation",
+
+      await assertNodeChatGenerationAllowed(conversation.id);
+
+      const preparedAnnotations = inlineAnnotationsProvided
+        ? await inlineAnnotations.prepare({
+          orgId: conversation.orgId,
+          conversationId: conversation.id,
+          annotations: req.body.inlineAnnotations ?? [],
+          uploadedFileCount: 0,
+          editUserMessageId: req.body.editUserMessageId ?? null,
+        })
+        : null;
+      const assistantAvailability = await assistantSvc.getChatAssistantAvailability(conversation);
+      if (!assistantAvailability.available) {
+        res.status(503).json({ error: assistantAvailability.error });
+        return;
+      }
+
+      const releaseGeneration = claimChatGeneration(conversation.id, null, null);
+      if (!releaseGeneration) {
+        if (req.body.editUserMessageId) {
+          res.status(409).json({ error: "Stop the current response before editing this message" });
+          return;
+        }
+        const item = await svc.createQueuedMessage({
+          orgId: conversation.orgId,
+          conversationId: conversation.id,
+          clientMutationId: req.body.clientMutationId ?? `message:${randomUUID()}`,
+          mutationFingerprint: clientMutationFingerprint ?? undefined,
+          runtimeSnapshotVersion: 1,
+          expectedGenerationId: getActiveChatGeneration(conversation.id)?.generationId ?? null,
+          requestActor: queueRequestActor(req),
+          payload: {
+            body: req.body.body,
+            attachmentIds: [],
+            ...(inlineAnnotationsProvided
+              ? { inlineAnnotations: preparedAnnotations?.annotations ?? [] }
+              : {}),
+            skillRefs: [],
+            projectId: null,
+            accessMode: null,
+            ...chatRuntimeSnapshot(assistantAvailability),
+            metadata: {
+              source: "messages_endpoint_during_active_generation",
+            },
           },
-        },
-      });
-      wakeServerQueue();
-      res.status(202).json({ queued: item });
-      return;
-    }
-
-    try {
-      const persistence = await addUserMessage(
-        conversation as ChatConversation,
-        req.body.body,
-        actor,
-        req.body.editUserMessageId ?? null,
-        {
-          provided: inlineAnnotationsProvided,
-          prepared: preparedAnnotations,
-          clientMutationId: req.body.clientMutationId ?? null,
-          clientMutationFingerprint,
-        },
-      );
-      const userMessage = persistence.message;
-      if (!persistence.accepted) {
-        res.status(200).json({ messages: [userMessage] });
+        });
+        wakeServerQueue();
+        res.status(202).json({ queued: item });
         return;
       }
-      await touchSideChat(req, conversation as ChatConversation);
-      if (!req.body.editUserMessageId) {
-        startChatTitleGeneration(conversation as ChatConversation, userMessage);
-      }
-      const turnContext = turnContextFromUserMessage(userMessage);
-      let activeChatRunId: string | null = null;
-      let networkWaiting = false;
-      const persistedAssistantMessages = await (async () => {
-          const assistantInput = await loadAssistantInput(conversation as ChatConversation, actor);
-          const transcript: TranscriptEntry[] = [];
-          let fallbackOutput: string | null = null;
-          try {
-            const streamed = await assistantSvc.streamChatAssistantReply({
-              ...assistantInput,
-              ...chatRuntimeInvocationSnapshot(assistantAvailability),
-              userMessageId: userMessage.id,
-              chatTurnId: turnContext.chatTurnId,
-              turnVariant: turnContext.turnVariant,
-              runContext: { chatMode: "non_stream" },
-              stream: false,
-              onRunCreated: (runId) => {
-                activeChatRunId = runId;
-              },
-              onTranscriptEntry: async (entry) => {
-                transcript.push(entry);
-              },
-            });
-            fallbackOutput = streamed.partialBody;
-            if (streamed.outcome === "waiting_for_network") {
-              networkWaiting = true;
-              return [];
-            }
-            if (streamed.outcome !== "completed") {
-              throw new Error("Chat assistant reply was stopped before completion");
-            }
-            const created = await persistAssistantReply(
-              req,
-              assistantInput.conversation,
-              actor,
-              streamed.reply,
-              turnContext,
-              transcript,
-              streamed.replyingAgentId,
-              null,
-              activeChatRunId,
-            );
-            await linkChatRunMessages(assistantInput.conversation, activeChatRunId, created);
-            await logChatMessagesAdded(assistantInput.conversation, created, {
-              actorType: "system",
-              actorId: "chat-assistant",
-              agentId: streamed.replyingAgentId,
-            });
-            return created;
-          } catch (error) {
-            if (error instanceof ChatAssistantStreamError) {
-              fallbackOutput = userVisiblePartialBodyFromError(error);
-              const failurePayload = recoverableFailurePayload(error, activeChatRunId);
-              const failureBody = fallbackOutput || recoverableFailureBody(failurePayload) || CHAT_ASSISTANT_USER_ERROR_MESSAGE;
-              const failedMessage = await persistPartialAssistantMessage(
-                assistantInput.conversation,
-                failureBody,
-                "failed",
-                turnContext,
-                transcript,
-                chatReplyingAgentId(assistantInput.conversation),
-                null,
-                activeChatRunId,
-                failurePayload,
-              );
-              const failedMessages = failedMessage ? [failedMessage as ChatMessage] : [];
-              await linkChatRunMessages(assistantInput.conversation, activeChatRunId, failedMessages);
-              if (failedMessages.length > 0) {
-                await logChatMessagesAdded(assistantInput.conversation, failedMessages, {
-                  actorType: "system",
-                  actorId: "chat-assistant",
-                  agentId: chatReplyingAgentId(assistantInput.conversation),
-                });
-              }
-              fallbackOutput = failureBody;
-              return failedMessages;
-            }
-            throw error;
+
+      try {
+        const persistence = await addUserMessage(
+          conversation,
+          req.body.body,
+          actor,
+          req.body.editUserMessageId ?? null,
+          {
+            provided: inlineAnnotationsProvided,
+            prepared: preparedAnnotations,
+            clientMutationId: req.body.clientMutationId ?? null,
+            clientMutationFingerprint,
+          },
+        );
+        const userMessage = persistence.message;
+        if (!persistence.accepted) {
+          res.status(200).json({ messages: [userMessage] });
+          return;
+        }
+        await touchSideChat(req, conversation);
+        if (!req.body.editUserMessageId) {
+          startChatTitleGeneration(conversation, userMessage);
+        }
+        const turn = turnContextFromUserMessage(userMessage);
+        const assistantInput = await loadAssistantInput(conversation, actor);
+        const target = {
+          conversation: assistantInput.conversation,
+          turn,
+          transcript: [] as TranscriptEntry[],
+          runId: null as string | null,
+          persistTranscript: true,
+        };
+        let messages: ChatMessage[];
+        try {
+          const streamed = await assistantSvc.streamChatAssistantReply({
+            ...assistantInput,
+            ...chatRuntimeInvocationSnapshot(assistantAvailability),
+            userMessageId: userMessage.id,
+            ...turn,
+            runContext: { chatMode: "non_stream" },
+            stream: false,
+            onRunCreated: (runId) => { target.runId = runId; },
+            onTranscriptEntry: async (entry) => { target.transcript.push(entry); },
+          });
+          if (streamed.outcome === "waiting_for_network") {
+            res.status(202).json({ messages: [userMessage], waitingForNetwork: true, runId: target.runId });
+            return;
           }
-      })();
-      const createdMessages: ChatMessage[] = [userMessage, ...persistedAssistantMessages];
-      res.status(networkWaiting ? 202 : 201).json({
-        messages: createdMessages,
-        ...(networkWaiting ? { waitingForNetwork: true, runId: activeChatRunId } : {}),
-      });
-    } catch (err) {
-      logger.warn({
-        err: chatAssistantErrorForLog(err),
-        conversationId: conversation.id,
-      }, "chat assistant reply failed");
-      if (err instanceof HttpError) {
-        throw err;
+          if (streamed.outcome !== "completed") throw new Error("Chat assistant reply was stopped before completion");
+          messages = await persistAssistantReply(req, actor, streamed, target);
+          await linkChatRunMessages(target.conversation, target.runId, messages);
+          await logAssistantMessages(target.conversation, messages, streamed.replyingAgentId);
+        } catch (error) {
+          if (!(error instanceof ChatAssistantStreamError)) throw error;
+          const agentId = chatReplyingAgentId(target.conversation);
+          const failed = await persistAssistantFailure(target, error, agentId);
+          messages = failed ? [failed] : [];
+          await linkChatRunMessages(target.conversation, target.runId, messages);
+          if (failed) await logAssistantMessages(target.conversation, messages, agentId);
+        }
+        res.status(201).json({ messages: [userMessage, ...messages] });
+      } catch (err) {
+        logger.warn({
+          err: chatAssistantErrorForLog(err),
+          conversationId: conversation.id,
+        }, "chat assistant reply failed");
+        if (err instanceof HttpError) {
+          throw err;
+        }
+        res.status(502).json({
+          error: CHAT_ASSISTANT_USER_ERROR_MESSAGE,
+        });
+      } finally {
+        releaseGeneration();
       }
-      res.status(502).json({
-        error: CHAT_ASSISTANT_USER_ERROR_MESSAGE,
-      });
-    } finally {
-      releaseGeneration();
-    }
     },
   );
 
-  registerChatStreamRoutes({
+  const services: ChatRouteServices = { svc, assistantSvc, goalsSvc };
+  return {
     router,
-    db,
-    storage,
-    svc,
-    assistantSvc,
-    agentsSvc,
-    issuesSvc,
-    projectsSvc,
-    goalsSvc,
-    access,
-    operatorProfiles,
-    heartbeat,
+    services,
     assertConversationAccess,
+    chatForRequest,
+    assertNodeChatGenerationAllowed,
     assertChatLocalMutationAllowed,
     assertSideChatMutationAllowed,
     touchSideChat,
     boardUserId,
-    assertCanAssignTasks,
-    runSingleFileUpload,
-    runMessageFileUpload,
-    isMultipartRequest,
-    uploadedMessageFiles,
-    validateUploadedMessageFiles,
+    runFileUpload,
+    conversationRuntime,
     preflightChatDraft,
-    logChatMessagesAdded,
+    logAssistantMessages,
+    chatControlCoordinator,
+    projectChatOutput,
     assertContextLinksBelongToCompany,
-    turnContextFromUserMessage,
     addUserMessage,
     inlineAnnotations,
     storeUserMessageFiles,
     cleanupStoredUserMessageFiles,
-    storeQueuedAnnotationFiles,
     cleanupUncommittedQueuedAnnotationFiles,
     startChatTitleGeneration,
+    attachFile,
     attachFilesToUserMessage,
+    logChatActivity,
     loadAssistantInput,
     chatReplyingAgentId,
-    assertCanConvertIssueProposal,
+    convertIssueProposal,
     persistAssistantReply,
     linkChatRunMessages,
     attachGeneratedFilesToPartialMessage,
     persistPartialAssistantMessage,
+    persistAssistantFailure,
     recoverableFailurePayload,
     recoverableFailureBody,
-    writeStreamEvent,
     queueRequestActor,
     wakeServerQueue,
     wakeTerminalProjector,
-  });
-  return router;
+  };
 }

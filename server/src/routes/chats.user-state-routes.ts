@@ -8,18 +8,14 @@ import type { ChatStreamRouteContext } from "./chats.stream-support.js";
 export function registerChatUserStateRoutes(ctx: ChatStreamRouteContext) {
   const {
     router,
-    svc,
-    assistantSvc,
-    assertConversationAccess,
+    services: { svc, assistantSvc },
+    chatForRequest,
     boardUserId,
   } = ctx;
 
   router.post("/chats/:id/read", async (req, res) => {
-    const conversation = await assertConversationAccess(req, req.params.id as string);
-    if (!conversation) {
-      res.status(404).json({ error: "Chat conversation not found" });
-      return;
-    }
+    const conversation = await chatForRequest(req, res);
+    if (!conversation) return;
     const userId = boardUserId(req);
     const state = await svc.markRead(conversation.id, conversation.orgId, userId);
     res.status(201).json({
@@ -32,11 +28,8 @@ export function registerChatUserStateRoutes(ctx: ChatStreamRouteContext) {
     "/chats/:id/user-state",
     validate(updateChatConversationUserStateSchema),
     async (req, res) => {
-      const conversation = await assertConversationAccess(req, req.params.id as string);
-      if (!conversation) {
-        res.status(404).json({ error: "Chat conversation not found" });
-        return;
-      }
+      const conversation = await chatForRequest(req, res);
+      if (!conversation) return;
       const userId = boardUserId(req);
       if (typeof req.body.pinned === "boolean") {
         await svc.setPinned(conversation.id, conversation.orgId, userId, req.body.pinned);

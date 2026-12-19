@@ -1,20 +1,19 @@
 import type { TranscriptEntry } from "@rudderhq/agent-runtime-utils";
-import type { Db } from "@rudderhq/db";
 import type {
   ChatAttachment,
   ChatConversation,
   ChatMessage,
 } from "@rudderhq/shared";
-import type { Router } from "express";
 import { createAssistantTextAccumulator } from "../services/chat-assistant.helpers.js";
-import type { StorageService } from "../storage/types.js";
+import type { getActorInfo } from "./authz.js";
+import type { ChatAnnotationRouteInput, createChatAnnotationRouteHelpers } from "./chats.annotation-routes.js";
 
-export type ChatStreamRouteContext = {
-  router: Router;
-  db: Db;
-  storage: StorageService;
-  [key: string]: any;
-};
+export type { ChatStreamRouteContext } from "./chats.js";
+
+export type ChatOutput =
+  | { delta: string }
+  | { entry: TranscriptEntry }
+  | { resultKind: string; body: string };
 
 export type AtomicChatFirstTurn = {
   conversation: ChatConversation;
@@ -70,177 +69,100 @@ export function outputAdmissionClosed(error: unknown): boolean {
   );
 }
 
-export function normalizeMultipartFirstTurnBody(
+export function normalizeMultipartMessageBody(
   body: Record<string, unknown> | undefined,
+  firstTurn = false,
 ) {
-  if (!body) return {};
   const normalized = { ...body };
-  if (typeof normalized.inlineAnnotations === "string") {
+  const jsonFields = firstTurn ? ["inlineAnnotations", "contextLinks"] : ["inlineAnnotations"];
+  for (const key of jsonFields) {
+    if (typeof normalized[key] !== "string") continue;
     try {
-      normalized.inlineAnnotations = JSON.parse(normalized.inlineAnnotations);
+      normalized[key] = JSON.parse(normalized[key]);
     } catch {
       // Leave invalid JSON in place so the shared schema returns a normal 400.
     }
   }
-  if (typeof normalized.planMode === "string") {
+  if (firstTurn) {
     if (normalized.planMode === "true") normalized.planMode = true;
     else if (normalized.planMode === "false") normalized.planMode = false;
   }
-  if (typeof normalized.contextLinks === "string") {
-    try {
-      normalized.contextLinks = JSON.parse(normalized.contextLinks);
-    } catch {
-      // Leave invalid JSON in place so the shared schema returns a normal 400.
-    }
+  for (const key of ["modelOverride", "effortOverride"]) {
+    if (normalized[key] === "__rudder_agent_default__") normalized[key] = null;
   }
-  normalizeMultipartRuntimeOverrides(normalized);
   return normalized;
 }
 
-function normalizeMultipartRuntimeOverrides(body: Record<string, unknown>) {
-  for (const key of ["modelOverride", "effortOverride"] as const) {
-    if (body[key] === "__rudder_agent_default__") body[key] = null;
-  }
-}
+type AnnotationHelpers = ReturnType<typeof createChatAnnotationRouteHelpers>;
 
-export function normalizeMultipartMessageBody(
-  body: Record<string, unknown> | undefined,
-) {
-  if (!body) return {};
-  const normalized = { ...body };
-  if (typeof normalized.inlineAnnotations === "string") {
-    try {
-      normalized.inlineAnnotations = JSON.parse(normalized.inlineAnnotations);
-    } catch {
-      // Leave invalid JSON in place so the shared schema returns a normal 400.
-    }
-  }
-  normalizeMultipartRuntimeOverrides(normalized);
-  return normalized;
-}
-
-type StoredChatMessageFile = {
-  provider: string;
-  objectKey: string;
-  contentType: string;
-  byteSize: number;
-  sha256: string;
-  originalFilename: string | null;
-};
-
-export function createChatStreamFileStaging(input: {
-  conversation: ChatConversation;
-  shouldStage: boolean;
-  files: Array<{ mimetype: string; buffer: Buffer; originalname: string }>;
-  store: (
-    conversation: ChatConversation,
-    files: Array<{ mimetype: string; buffer: Buffer; originalname: string }>,
-  ) => Promise<StoredChatMessageFile[]>;
-  cleanup: (
-    conversation: ChatConversation,
-    storedFiles: Array<{ objectKey: string }>,
-  ) => Promise<void>;
-}) {
-  let files: StoredChatMessageFile[] = [];
-  let committed = false;
-  let cleaned = false;
-  return {
-    get files() {
-      return files;
-    },
-    async stage() {
-      files = input.shouldStage && input.files.length > 0
-        ? await input.store(input.conversation, input.files)
-        : [];
-    },
-    markCommitted() {
-      committed = true;
-    },
-    async cleanup() {
-      if (committed || cleaned || files.length === 0) return;
-      cleaned = true;
-      await input.cleanup(input.conversation, files);
-    },
-  };
-}
-
-export async function persistChatStreamUserMessageBeforeGeneration(input: {
+export async function persistChatStreamUserMessageBeforeGeneration(input: Pick<
+  AnnotationHelpers,
+  "addUserMessage" | "storeUserMessageFiles" | "cleanupStoredUserMessageFiles"
+> & {
   atomicFirstTurn?: AtomicChatFirstTurn;
-  queuedMessageId: string | null;
   conversation: ChatConversation;
   body: string;
   editUserMessageId: string | null;
-  preparedAnnotations: any;
+  preparedAnnotations: ChatAnnotationRouteInput["prepared"];
   inlineAnnotationsProvided: boolean;
   clientMutationId: string | null;
   clientMutationFingerprint: string | null;
-  svc: any;
-  addUserMessage: any;
-  actor: any;
-  startupGate: StartingChatGenerationGate;
+  messageFiles: Parameters<AnnotationHelpers["storeUserMessageFiles"]>[1];
+  actor: ReturnType<typeof getActorInfo>;
   releaseGeneration: () => void;
-  stagedMessageFiles: ReturnType<typeof createChatStreamFileStaging>;
 }) {
-  let persistedUserMessage: ChatMessage | null = input.atomicFirstTurn?.userMessage ?? null;
-  let userMessagePersisted = Boolean(input.atomicFirstTurn);
-  let committedUserMessageId = input.atomicFirstTurn?.userMessage.id ?? null;
-  const abortBeforeGeneration = async () => {
-    input.startupGate.resolveGeneration(null);
-    startingChatGenerationGates.delete(input.conversation.id);
+  const { conversation, atomicFirstTurn, messageFiles } = input;
+  let storedAttachments: NonNullable<ChatAnnotationRouteInput["storedAttachments"]> = [];
+  try {
+    if (!atomicFirstTurn && messageFiles.length) {
+      storedAttachments = await input.storeUserMessageFiles(conversation, messageFiles);
+    }
+  } catch (error) {
     input.releaseGeneration();
-    await input.stagedMessageFiles.cleanup();
-  };
-  if (input.queuedMessageId) {
-    try {
-      await input.svc.assertQueuedMessageClaimedForDelivery({
-        conversationId: input.conversation.id,
-        itemId: input.queuedMessageId,
-        body: input.body,
-      });
-    } catch (error) {
-      await abortBeforeGeneration();
-      return { kind: "error" as const, error, messageId: committedUserMessageId };
-    }
+    throw error;
   }
-  if (!input.atomicFirstTurn) {
-    try {
-      const persistence = await input.addUserMessage(
-        input.conversation,
-        input.body,
-        input.actor,
-        input.editUserMessageId,
-        {
-          provided: input.inlineAnnotationsProvided,
-          prepared: input.preparedAnnotations,
-          storedAttachments: input.stagedMessageFiles.files,
-          onPersisted: (messageId: string) => {
-            userMessagePersisted = true;
-            committedUserMessageId = messageId;
-            input.stagedMessageFiles.markCommitted();
-          },
-          clientMutationId: input.clientMutationId,
-          clientMutationFingerprint: input.clientMutationFingerprint,
-        },
-      );
-      persistedUserMessage = persistence.message;
-      if (!persistence.accepted) {
-        await abortBeforeGeneration();
-        return { kind: "replayed" as const, message: persistence.message };
-      }
-      userMessagePersisted = true;
-      committedUserMessageId = persistence.message.id;
-      input.stagedMessageFiles.markCommitted();
-    } catch (error) {
-      await abortBeforeGeneration();
-      return { kind: "error" as const, error, messageId: committedUserMessageId };
-    }
+  const startupGate = createStartingChatGenerationGate();
+  startingChatGenerationGates.set(conversation.id, startupGate);
+  if (atomicFirstTurn) {
+    return { kind: "ready" as const, userMessage: atomicFirstTurn.userMessage, startupGate };
   }
-  return {
-    kind: "ready" as const,
-    userMessage: persistedUserMessage!,
-    userMessagePersisted,
-    committedUserMessageId,
+
+  // A post-commit logging failure must not delete attachments owned by the message.
+  let committedUserMessageId: string | null = null;
+  const abortBeforeGeneration = async () => {
+    startupGate.resolveGeneration(null);
+    startingChatGenerationGates.delete(conversation.id);
+    input.releaseGeneration();
+    if (committedUserMessageId === null && storedAttachments.length) {
+      const uncommitted = storedAttachments;
+      storedAttachments = [];
+      await input.cleanupStoredUserMessageFiles(conversation, uncommitted);
+    }
   };
+  try {
+    const persistence = await input.addUserMessage(
+      conversation,
+      input.body,
+      input.actor,
+      input.editUserMessageId,
+      {
+        provided: input.inlineAnnotationsProvided,
+        prepared: input.preparedAnnotations,
+        storedAttachments,
+        onPersisted: (messageId) => { committedUserMessageId = messageId; },
+        clientMutationId: input.clientMutationId,
+        clientMutationFingerprint: input.clientMutationFingerprint,
+      },
+    );
+    if (!persistence.accepted) {
+      await abortBeforeGeneration();
+      return { kind: "replayed" as const, message: persistence.message };
+    }
+    return { kind: "ready" as const, userMessage: persistence.message, startupGate };
+  } catch (error) {
+    await abortBeforeGeneration();
+    return { kind: "error" as const, error, messageId: committedUserMessageId };
+  }
 }
 
 export function resolveStoppedAssistantState(input: {

@@ -26,7 +26,7 @@ import { logActivity } from "./activity-log.js";
 import { agentService } from "./agents.js";
 import { approvalService } from "./approvals.js";
 import { ensureChatFamilyGroup } from "./chat-family-groups.js";
-import { chatGenerationProtocolService } from "./chat-generation-protocol.js";
+import { chatGenerationProtocolService, projectGenerationSteers } from "./chat-generation-protocol.js";
 import { validateCanonicalChatInlineAnnotations } from "./chat-inline-annotation-validation.js";
 import { selectedChatMessageBranchCondition } from "./chat-message-branch.js";
 import { createChatOrganizationBrandingService } from "./chat-organization-branding.js";
@@ -449,146 +449,71 @@ export function chatService(
     return previews;
   }
 
-  async function hydrateConversations(rows: ConversationRow[], userId?: string | null) {
-    if (userId) {
-      await ensureConversationUserStates(rows, userId);
+  async function hydrateConversationRows<Extra>(
+    rows: ConversationRow[],
+    userId: string | null | undefined,
+    loadExtra: (orgId: string, ids: string[]) => Promise<(row: ConversationRow) => Extra>,
+  ) {
+    if (!rows.length) return [];
+    if (userId) await ensureConversationUserStates(rows, userId);
+
+    const orgId = rows[0]!.orgId;
+    const ids = rows.map((row) => row.id);
+    const sourceIds = new Set(ids);
+    for (const row of rows) {
+      if (row.forkedFromConversationId) sourceIds.add(row.forkedFromConversationId);
+      if (row.forkRootConversationId) sourceIds.add(row.forkRootConversationId);
     }
-
-    const conversationIds = rows.map((row) => row.id);
-    const sourceLookupConversationIds = [
-      ...new Set([
-        ...conversationIds,
-        ...rows.flatMap((row) => [row.forkedFromConversationId, row.forkRootConversationId].filter((id): id is string => Boolean(id))),
-      ]),
-    ];
-    const orgId = rows[0]?.orgId ?? null;
-
-    const [
-      contextLinksByConversationId,
-      primaryIssuesById,
-      userStatesByConversationId,
-      unreadCountsByConversationId,
-      pendingProposalConversationIds,
-      latestReplyPreviewsByConversationId,
-      userMessageSummariesByConversationId,
-      sourceMetadataByConversationId,
-    ] = await Promise.all([
-      listContextLinksForConversationIds(db, rows.map((row) => row.id)),
-      listPrimaryIssues(db, rows),
-      userId && orgId
-        ? listConversationUserStates(orgId, userId, conversationIds)
-        : Promise.resolve(new Map<string, ConversationUserStateRow>()),
-      userId && orgId
-        ? listUnreadCountsByConversation(orgId, userId, conversationIds)
-        : Promise.resolve(new Map<string, number>()),
-      orgId
-        ? listPendingChatProposalConversationIds(db, orgId, conversationIds)
-        : Promise.resolve(new Set<string>()),
-      orgId
-        ? listLatestReplyPreviews(orgId, conversationIds)
-        : Promise.resolve(new Map<string, string | null>()),
-      orgId
-        ? listUserMessageSummaries(orgId, conversationIds)
-        : Promise.resolve(new Map<string, { count: number; latestPreview: string | null }>()),
-      orgId
-        ? listConversationSourceMetadata(orgId, sourceLookupConversationIds)
-        : Promise.resolve(new Map<string, ConversationSourceMetadata>()),
+    const [extra, userStates, unreadCounts, pendingProposals, replies, messages, sources] = await Promise.all([
+      loadExtra(orgId, ids),
+      userId ? listConversationUserStates(orgId, userId, ids) : null,
+      userId ? listUnreadCountsByConversation(orgId, userId, ids) : null,
+      listPendingChatProposalConversationIds(db, orgId, ids),
+      listLatestReplyPreviews(orgId, ids),
+      listUserMessageSummaries(orgId, ids),
+      listConversationSourceMetadata(orgId, [...sourceIds]),
     ]);
     return rows.map((row) => {
-      const sourceMetadata = sourceMetadataByConversationId.get(row.id) ?? null;
-      const isExternalBound = Boolean(sourceMetadata);
-      const unreadCount = isExternalBound ? 0 : (unreadCountsByConversationId.get(row.id) ?? 0);
+      const sourceMetadata = sources.get(row.id) ?? null;
+      const unreadCount = sourceMetadata ? 0 : (unreadCounts?.get(row.id) ?? 0);
       const shortRef = chatShortRef(row.id);
+      const userState = userStates?.get(row.id);
+      const summary = messages.get(row.id);
       return {
         ...row,
         ...(shortRef ? { shortRef } : {}),
-        primaryIssue: row.primaryIssueId ? (primaryIssuesById.get(row.primaryIssueId) ?? null) : null,
-        latestReplyPreview: latestReplyPreviewsByConversationId.get(row.id) ?? null,
-        latestUserMessagePreview: userMessageSummariesByConversationId.get(row.id)?.latestPreview ?? null,
-        userMessageCount: userMessageSummariesByConversationId.get(row.id)?.count ?? 0,
-        contextLinks: contextLinksByConversationId.get(row.id) ?? [],
+        latestReplyPreview: replies.get(row.id) ?? null,
+        latestUserMessagePreview: summary?.latestPreview ?? null,
+        userMessageCount: summary?.count ?? 0,
         sourceMetadata,
-        mutability: conversationMutability(row, sourceMetadata, sourceMetadataByConversationId),
-        lastReadAt: userStatesByConversationId.get(row.id)?.lastReadAt ?? null,
-        isPinned: Boolean(userStatesByConversationId.get(row.id)?.pinnedAt),
+        mutability: conversationMutability(row, sourceMetadata, sources),
+        lastReadAt: userState?.lastReadAt ?? null,
+        isPinned: Boolean(userState?.pinnedAt),
         unreadCount,
         isUnread: unreadCount > 0,
-        needsAttention: !isExternalBound && (
-          unreadCount > 0 ||
-          pendingProposalConversationIds.has(row.id)
-        ),
+        needsAttention: !sourceMetadata && (unreadCount > 0 || pendingProposals.has(row.id)),
+        ...extra(row),
       };
     });
   }
 
-  async function hydrateConversationSummaries(rows: ConversationRow[], userId?: string | null) {
-    if (userId) {
-      await ensureConversationUserStates(rows, userId);
-    }
+  function hydrateConversations(rows: ConversationRow[], userId?: string | null) {
+    return hydrateConversationRows(rows, userId, async (_orgId, ids) => {
+      const [links, issues] = await Promise.all([
+        listContextLinksForConversationIds(db, ids),
+        listPrimaryIssues(db, rows),
+      ]);
+      return (row) => ({
+        primaryIssue: row.primaryIssueId ? (issues.get(row.primaryIssueId) ?? null) : null,
+        contextLinks: links.get(row.id) ?? [],
+      });
+    });
+  }
 
-    const conversationIds = rows.map((row) => row.id);
-    const sourceLookupConversationIds = [
-      ...new Set([
-        ...conversationIds,
-        ...rows.flatMap((row) => [row.forkedFromConversationId, row.forkRootConversationId].filter((id): id is string => Boolean(id))),
-      ]),
-    ];
-    const orgId = rows[0]?.orgId ?? null;
-
-    const [
-      userStatesByConversationId,
-      unreadCountsByConversationId,
-      pendingProposalConversationIds,
-      activeGenerationIdsByConversationId,
-      latestReplyPreviewsByConversationId,
-      userMessageSummariesByConversationId,
-      sourceMetadataByConversationId,
-    ] = await Promise.all([
-      userId && orgId
-        ? listConversationUserStates(orgId, userId, conversationIds)
-        : Promise.resolve(new Map<string, ConversationUserStateRow>()),
-      userId && orgId
-        ? listUnreadCountsByConversation(orgId, userId, conversationIds)
-        : Promise.resolve(new Map<string, number>()),
-      orgId
-        ? listPendingChatProposalConversationIds(db, orgId, conversationIds)
-        : Promise.resolve(new Set<string>()),
-      orgId
-        ? listActiveChatGenerationIds(db, orgId, conversationIds)
-        : Promise.resolve(new Map<string, string>()),
-      orgId
-        ? listLatestReplyPreviews(orgId, conversationIds)
-        : Promise.resolve(new Map<string, string | null>()),
-      orgId
-        ? listUserMessageSummaries(orgId, conversationIds)
-        : Promise.resolve(new Map<string, { count: number; latestPreview: string | null }>()),
-      orgId
-        ? listConversationSourceMetadata(orgId, sourceLookupConversationIds)
-        : Promise.resolve(new Map<string, ConversationSourceMetadata>()),
-    ]);
-    return rows.map((row) => {
-      const sourceMetadata = sourceMetadataByConversationId.get(row.id) ?? null;
-      const isExternalBound = Boolean(sourceMetadata);
-      const unreadCount = isExternalBound ? 0 : (unreadCountsByConversationId.get(row.id) ?? 0);
-      const shortRef = chatShortRef(row.id);
-      return {
-        ...row,
-        ...(shortRef ? { shortRef } : {}),
-        latestReplyPreview: latestReplyPreviewsByConversationId.get(row.id) ?? null,
-        latestUserMessagePreview: userMessageSummariesByConversationId.get(row.id)?.latestPreview ?? null,
-        userMessageCount: userMessageSummariesByConversationId.get(row.id)?.count ?? 0,
-        sourceMetadata,
-        mutability: conversationMutability(row, sourceMetadata, sourceMetadataByConversationId),
-        lastReadAt: userStatesByConversationId.get(row.id)?.lastReadAt ?? null,
-        isPinned: Boolean(userStatesByConversationId.get(row.id)?.pinnedAt),
-        unreadCount,
-        isUnread: unreadCount > 0,
-        needsAttention: !isExternalBound && (
-          unreadCount > 0 ||
-          pendingProposalConversationIds.has(row.id)
-        ),
-        activeGenerationId: activeGenerationIdsByConversationId.get(row.id) ?? null,
-      };
+  function hydrateConversationSummaries(rows: ConversationRow[], userId?: string | null) {
+    return hydrateConversationRows(rows, userId, async (orgId, ids) => {
+      const active = await listActiveChatGenerationIds(db, orgId, ids);
+      return (row) => ({ activeGenerationId: active.get(row.id) ?? null });
     });
   }
 
@@ -691,85 +616,7 @@ export function chatService(
         .returning();
       if (!row) return null;
 
-      const deliveredSteers = await tx
-        .update(chatQueuedMessages)
-        .set({
-          status: "delivered",
-          deliveryDisposition: "delivered",
-          reconciliationReason: null,
-          lastDeliveryReason: null,
-          version: sql`${chatQueuedMessages.version} + 1`,
-          updatedAt: now,
-        })
-        .where(
-          and(
-            eq(chatQueuedMessages.status, "accepted_current"),
-            or(
-              eq(chatQueuedMessages.expectedGenerationId, generationId),
-              eq(chatQueuedMessages.activeGenerationId, generationId),
-            ),
-          ),
-        )
-        .returning({ controlActionId: chatQueuedMessages.controlActionId });
-      const controlActionIds = deliveredSteers
-        .map((item) => item.controlActionId)
-        .filter((id): id is string => Boolean(id));
-      if (controlActionIds.length > 0) {
-        await tx
-          .update(chatControlActions)
-          .set({
-            localDisposition: "delivered",
-            resolvedAt: now,
-            updatedAt: now,
-          })
-          .where(
-            and(
-              inArray(chatControlActions.id, controlActionIds),
-              eq(chatControlActions.localDisposition, "accepted_current"),
-            ),
-          );
-      }
-
-      const continuedSteers = await tx
-        .update(chatQueuedMessages)
-        .set({
-          status: "continuation_pending",
-          deliveryDisposition: "continuation_pending",
-          reconciliationReason: `target_generation_${status}`,
-          lastDeliveryReason: null,
-          version: sql`${chatQueuedMessages.version} + 1`,
-          updatedAt: now,
-        })
-        .where(
-          and(
-            eq(chatQueuedMessages.status, "steer_pending"),
-            or(
-              eq(chatQueuedMessages.expectedGenerationId, generationId),
-              eq(chatQueuedMessages.activeGenerationId, generationId),
-            ),
-          ),
-        )
-        .returning({ controlActionId: chatQueuedMessages.controlActionId });
-      const continuedControlActionIds = continuedSteers
-        .map((item) => item.controlActionId)
-        .filter((id): id is string => Boolean(id));
-      if (continuedControlActionIds.length > 0) {
-        await tx
-          .update(chatControlActions)
-          .set({
-            localDisposition: "continuation_pending",
-            providerDisposition: "not_sent",
-            lastError: `target_generation_${status}`,
-            resolvedAt: now,
-            updatedAt: now,
-          })
-          .where(
-            and(
-              inArray(chatControlActions.id, continuedControlActionIds),
-              eq(chatControlActions.localDisposition, "pending"),
-            ),
-          );
-      }
+      await projectGenerationSteers(tx, generationId, now, { kind: "legacy", status });
       return row;
     });
   }

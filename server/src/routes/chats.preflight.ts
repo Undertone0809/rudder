@@ -1,5 +1,6 @@
 import type {
   ChatContextLink,
+  ChatDraft,
   ChatRuntimeDescriptor,
 } from "@rudderhq/shared";
 import type { Request, Response } from "express";
@@ -14,14 +15,6 @@ import type {
 } from "../services/index.js";
 import { assertCompanyAccess } from "./authz.js";
 
-type DraftPreflightInput = {
-  preferredAgentId?: string | null;
-  modelOverride?: string | null;
-  effortOverride?: string | null;
-  planMode?: boolean;
-  contextLinks?: ChatContextLink[];
-};
-
 type DraftPreflightServices = {
   organizations: ReturnType<typeof organizationService>;
   issues: ReturnType<typeof issueService>;
@@ -32,35 +25,23 @@ type DraftPreflightServices = {
 };
 
 export function createChatDraftPreflight(services: DraftPreflightServices) {
+  const contextEntities = {
+    issue: { service: services.issues, name: "Issue" },
+    project: { service: services.projects, name: "Project" },
+    goal: { service: services.goals, name: "Goal" },
+    agent: { service: services.agents, name: "Agent" },
+  };
   const assertContextLinksBelongToCompany = async (
     orgId: string,
     contextLinks: Array<Pick<ChatContextLink, "entityType" | "entityId">>,
   ) => {
     for (const link of contextLinks) {
-      if (link.entityType === "issue") {
-        const issue = await services.issues.getById(link.entityId);
-        if (!issue || issue.orgId !== orgId) {
-          throw new HttpError(422, "Issue context must belong to the same organization");
-        }
-        continue;
-      }
-      if (link.entityType === "project") {
-        const project = await services.projects.getById(link.entityId);
-        if (!project || project.orgId !== orgId) {
-          throw new HttpError(422, "Project context must belong to the same organization");
-        }
-        continue;
-      }
-      if (link.entityType === "goal") {
-        const goal = await services.goals.getById(link.entityId);
-        if (!goal || goal.orgId !== orgId) {
-          throw new HttpError(422, "Goal context must belong to the same organization");
-        }
-        continue;
-      }
-      const agent = await services.agents.getById(link.entityId);
-      if (!agent || agent.orgId !== orgId) {
-        throw new HttpError(422, "Agent context must belong to the same organization");
+      const { service, name } = Object.hasOwn(contextEntities, link.entityType)
+        ? contextEntities[link.entityType]
+        : contextEntities.agent;
+      const entity = await service.getById(link.entityId);
+      if (!entity || entity.orgId !== orgId) {
+        throw new HttpError(422, name + " context must belong to the same organization");
       }
     }
   };
@@ -68,7 +49,7 @@ export function createChatDraftPreflight(services: DraftPreflightServices) {
   const preflightChatDraft = async (
     req: Request,
     res: Response,
-    input: DraftPreflightInput,
+    input: ChatDraft,
   ) => {
     const orgId = req.params.orgId as string;
     assertCompanyAccess(req, orgId);

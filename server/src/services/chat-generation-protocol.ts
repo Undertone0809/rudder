@@ -11,7 +11,7 @@ import type {
   ChatControlDisposition,
   ChatGenerationStatus
 } from "@rudderhq/shared";
-import { and, asc, desc, eq, inArray, isNotNull, isNull, lte, or, sql } from "drizzle-orm";
+import { and, asc, desc, eq, inArray, isNotNull, isNull, lte, or, sql, type SQL } from "drizzle-orm";
 import { randomUUID } from "node:crypto";
 import { conflict, notFound, unprocessable } from "../errors.js";
 import {
@@ -47,9 +47,7 @@ const OUTPUT_ADMITTING_GENERATION_STATUSES = [
   "closing",
 ] as const;
 
-const CONTROL_ACTIVE_GENERATION_STATUSES = [
-  ...OUTPUT_ADMITTING_GENERATION_STATUSES,
-] as const;
+const CONTROL_ACTIVE_GENERATION_STATUSES = OUTPUT_ADMITTING_GENERATION_STATUSES;
 
 const RECOVERABLE_CONTROL_GENERATION_STATUSES = [
   ...CONTROL_ACTIVE_GENERATION_STATUSES,
@@ -161,6 +159,139 @@ function terminalStatusFromPayload(payload: Record<string, unknown>): ChatGenera
 }
 
 export type ChatTerminalProjectionClaim = TerminalOutboxRow;
+
+type TerminalClaimKey = {
+  outboxId: string;
+  claimToken: string;
+  claimEpoch: number;
+};
+
+function claimedOutboxRow(input: TerminalClaimKey) {
+  return and(
+    eq(chatGenerationTerminalOutbox.id, input.outboxId),
+    eq(chatGenerationTerminalOutbox.status, "claimed"),
+    eq(chatGenerationTerminalOutbox.claimToken, input.claimToken),
+    eq(chatGenerationTerminalOutbox.claimEpoch, input.claimEpoch),
+  );
+}
+
+async function lockTerminalClaim(tx: ChatGenerationProtocolTransaction, input: TerminalClaimKey) {
+  // Keep generation-before-outbox lock ordering, then recheck the claim under lock.
+  const [owner] = await tx
+    .select({
+      orgId: chatGenerationTerminalOutbox.orgId,
+      generationId: chatGenerationTerminalOutbox.generationId,
+    })
+    .from(chatGenerationTerminalOutbox)
+    .where(eq(chatGenerationTerminalOutbox.id, input.outboxId))
+    .limit(1);
+  if (!owner) return null;
+  const generation = await lockGeneration(tx, owner);
+  const [claim] = await tx
+    .select()
+    .from(chatGenerationTerminalOutbox)
+    .where(eq(chatGenerationTerminalOutbox.id, input.outboxId))
+    .limit(1)
+    .for("update");
+  if (claim?.status !== "claimed" || claim.claimToken !== input.claimToken || claim.claimEpoch !== input.claimEpoch) {
+    return null;
+  }
+  return { generation, claim };
+}
+
+type SteerProjection =
+  | { kind: "legacy" | "projected"; status: ChatGenerationStatus }
+  | { kind: "exhausted" };
+
+export async function projectGenerationSteers(
+  tx: ChatGenerationProtocolTransaction,
+  generationId: string,
+  now: Date,
+  outcome: SteerProjection,
+) {
+  const forGeneration = or(
+    eq(chatQueuedMessages.expectedGenerationId, generationId),
+    eq(chatQueuedMessages.activeGenerationId, generationId),
+  );
+  const pending = eq(chatQueuedMessages.status, "steer_pending");
+  const accepted = eq(chatQueuedMessages.status, "accepted_current");
+  const withReceipt = (predicate: SQL | undefined) => inArray(
+    chatQueuedMessages.controlActionId,
+    tx.select({ id: chatControlActions.id }).from(chatControlActions).where(predicate),
+  );
+
+  async function resolve(
+    predicate: SQL | undefined,
+    status: "delivered" | "acceptance_unknown" | "continuation_pending" | "failed_actionable",
+    reason: string | null,
+    requiredDisposition?: ChatControlDisposition,
+  ) {
+    const continued = status === "continuation_pending";
+    const updated = await tx
+      .update(chatQueuedMessages)
+      .set({
+        status,
+        deliveryDisposition: status,
+        reconciliationReason: reason,
+        lastDeliveryReason: continued ? null : reason,
+        version: sql`${chatQueuedMessages.version} + 1`,
+        updatedAt: now,
+      })
+      .where(and(predicate, forGeneration))
+      .returning({ controlActionId: chatQueuedMessages.controlActionId });
+    const ids = updated.map((row) => row.controlActionId).filter((id): id is string => Boolean(id));
+    if (!ids.length) return;
+    await tx
+      .update(chatControlActions)
+      .set({
+        localDisposition: status,
+        providerDisposition: continued ? "not_sent" : undefined,
+        lastError: status === "delivered" && outcome.kind !== "exhausted" ? undefined : reason,
+        resolvedAt: now,
+        updatedAt: now,
+      })
+      .where(and(
+        inArray(chatControlActions.id, ids),
+        requiredDisposition && eq(chatControlActions.localDisposition, requiredDisposition),
+      ));
+  }
+
+  // Legacy control actions only transition from the corresponding local state.
+  if (outcome.kind === "legacy") {
+    await resolve(accepted, "delivered", null, "accepted_current");
+    await resolve(pending, "continuation_pending", `target_generation_${outcome.status}`, "pending");
+    return;
+  }
+
+  await resolve(or(
+    accepted,
+    and(pending, withReceipt(eq(chatControlActions.providerDisposition, "acknowledged"))),
+  ), "delivered", null);
+
+  // A missing receipt cannot prove rejection. Classify these before any fallback.
+  await resolve(and(pending, withReceipt(inArray(chatControlActions.providerDisposition, [
+    "sent", "timed_out", "connection_lost", "waiting_safe_boundary", "unverified",
+  ]))), "acceptance_unknown", outcome.kind === "exhausted"
+    ? "terminal_projection_failed_provider_receipt_unknown"
+    : `provider_receipt_unknown_at_${outcome.status}`);
+
+  if (outcome.kind === "exhausted") {
+    await resolve(
+      inArray(chatQueuedMessages.status, ["steer_pending", "continuation_pending"]),
+      "failed_actionable",
+      "terminal_projection_failed_actionable",
+    );
+  } else {
+    const unsent = or(
+      isNull(chatQueuedMessages.controlActionId),
+      withReceipt(or(
+        inArray(chatControlActions.providerDisposition, ["not_sent", "rejected"]),
+        isNull(chatControlActions.providerDisposition),
+      )),
+    );
+    await resolve(and(pending, unsent), "continuation_pending", `target_generation_${outcome.status}`);
+  }
+}
 
 export function chatGenerationProtocolService(db: Db) {
   async function getLatestVisibleCheckpoint(input: {
@@ -1392,10 +1523,7 @@ export function chatGenerationProtocolService(db: Db) {
     return next.availableAt;
   }
 
-  async function completeTerminalProjection(input: {
-    outboxId: string;
-    claimToken: string;
-    claimEpoch: number;
+  async function completeTerminalProjection(input: TerminalClaimKey & {
     finalStatus?: Extract<ChatGenerationStatus,
       "completed" | "failed" | "stopped" | "aborted" | "interrupted_unverified" | "control_lost">;
     terminalReason?: string;
@@ -1408,43 +1536,10 @@ export function chatGenerationProtocolService(db: Db) {
   }) {
     const now = input.now ?? new Date();
     return db.transaction(async (tx) => {
-      const observedClaim = await tx
-        .select({
-          id: chatGenerationTerminalOutbox.id,
-          orgId: chatGenerationTerminalOutbox.orgId,
-          generationId: chatGenerationTerminalOutbox.generationId,
-        })
-        .from(chatGenerationTerminalOutbox)
-        .where(eq(chatGenerationTerminalOutbox.id, input.outboxId))
-        .limit(1)
-        .then((rows) => rows[0] ?? null);
-      if (!observedClaim) return null;
-      const generation = await lockGeneration(tx, {
-        orgId: observedClaim.orgId,
-        generationId: observedClaim.generationId,
-      });
-      await tx.execute(sql`
-        select ${chatGenerationTerminalOutbox.id}
-        from ${chatGenerationTerminalOutbox}
-        where ${chatGenerationTerminalOutbox.id} = ${input.outboxId}
-        for update
-      `);
-      const claim = await tx
-        .select()
-        .from(chatGenerationTerminalOutbox)
-        .where(eq(chatGenerationTerminalOutbox.id, input.outboxId))
-        .limit(1)
-        .then((rows) => rows[0] ?? null);
-      if (
-        !claim
-        || claim.status !== "claimed"
-        || claim.claimToken !== input.claimToken
-        || claim.claimEpoch !== input.claimEpoch
-        || !claim.leaseExpiresAt
-        || claim.leaseExpiresAt <= now
-      ) {
-        return null;
-      }
+      const locked = await lockTerminalClaim(tx, input);
+      if (!locked) return null;
+      const { generation, claim } = locked;
+      if (!claim.leaseExpiresAt || claim.leaseExpiresAt <= now) return null;
       if (generation.controlVersion !== claim.expectedControlVersion) {
         throw conflict("Terminal projector claim has a stale control version");
       }
@@ -1461,12 +1556,7 @@ export function chatGenerationProtocolService(db: Db) {
             lastError: "terminal_projection_attempt_superseded",
             updatedAt: now,
           })
-          .where(and(
-            eq(chatGenerationTerminalOutbox.id, claim.id),
-            eq(chatGenerationTerminalOutbox.status, "claimed"),
-            eq(chatGenerationTerminalOutbox.claimToken, input.claimToken),
-            eq(chatGenerationTerminalOutbox.claimEpoch, input.claimEpoch),
-          ))
+          .where(claimedOutboxRow(input))
           .returning();
         return superseded ? {
           outbox: superseded,
@@ -1483,139 +1573,7 @@ export function chatGenerationProtocolService(db: Db) {
         ?? (typeof claim.payload.terminalReason === "string" ? claim.payload.terminalReason : finalStatus);
 
       await input.project?.(tx, claim);
-      const deliveredSteers = await tx
-        .update(chatQueuedMessages)
-        .set({
-          status: "delivered",
-          deliveryDisposition: "delivered",
-          reconciliationReason: null,
-          lastDeliveryReason: null,
-          version: sql`${chatQueuedMessages.version} + 1`,
-          updatedAt: now,
-        })
-        .where(and(
-          or(
-            eq(chatQueuedMessages.status, "accepted_current"),
-            and(
-              eq(chatQueuedMessages.status, "steer_pending"),
-              inArray(
-                chatQueuedMessages.controlActionId,
-                tx
-                  .select({ id: chatControlActions.id })
-                  .from(chatControlActions)
-                  .where(eq(chatControlActions.providerDisposition, "acknowledged")),
-              ),
-            ),
-          ),
-          or(
-            eq(chatQueuedMessages.expectedGenerationId, claim.generationId),
-            eq(chatQueuedMessages.activeGenerationId, claim.generationId),
-          ),
-        ))
-        .returning({ controlActionId: chatQueuedMessages.controlActionId });
-      const deliveredControlActionIds = deliveredSteers
-        .map((item) => item.controlActionId)
-        .filter((id): id is string => Boolean(id));
-      if (deliveredControlActionIds.length > 0) {
-        await tx
-          .update(chatControlActions)
-          .set({ localDisposition: "delivered", resolvedAt: now, updatedAt: now })
-          .where(inArray(chatControlActions.id, deliveredControlActionIds));
-      }
-
-      const uncertainSteers = await tx
-        .update(chatQueuedMessages)
-        .set({
-          status: "acceptance_unknown",
-          deliveryDisposition: "acceptance_unknown",
-          reconciliationReason: `provider_receipt_unknown_at_${finalStatus}`,
-          lastDeliveryReason: `provider_receipt_unknown_at_${finalStatus}`,
-          version: sql`${chatQueuedMessages.version} + 1`,
-          updatedAt: now,
-        })
-        .where(and(
-          eq(chatQueuedMessages.status, "steer_pending"),
-          inArray(
-            chatQueuedMessages.controlActionId,
-            tx
-              .select({ id: chatControlActions.id })
-              .from(chatControlActions)
-              .where(inArray(chatControlActions.providerDisposition, [
-                "sent",
-                "timed_out",
-                "connection_lost",
-                "waiting_safe_boundary",
-                "unverified",
-              ])),
-          ),
-          or(
-            eq(chatQueuedMessages.expectedGenerationId, claim.generationId),
-            eq(chatQueuedMessages.activeGenerationId, claim.generationId),
-          ),
-        ))
-        .returning({ controlActionId: chatQueuedMessages.controlActionId });
-      const uncertainControlActionIds = uncertainSteers
-        .map((item) => item.controlActionId)
-        .filter((id): id is string => Boolean(id));
-      if (uncertainControlActionIds.length > 0) {
-        await tx
-          .update(chatControlActions)
-          .set({
-            localDisposition: "acceptance_unknown",
-            lastError: `provider_receipt_unknown_at_${finalStatus}`,
-            resolvedAt: now,
-            updatedAt: now,
-          })
-          .where(inArray(chatControlActions.id, uncertainControlActionIds));
-      }
-
-      const continuationSteers = await tx
-        .update(chatQueuedMessages)
-        .set({
-          status: "continuation_pending",
-          deliveryDisposition: "continuation_pending",
-          reconciliationReason: `target_generation_${finalStatus}`,
-          lastDeliveryReason: null,
-          version: sql`${chatQueuedMessages.version} + 1`,
-          updatedAt: now,
-        })
-        .where(and(
-          eq(chatQueuedMessages.status, "steer_pending"),
-          or(
-            isNull(chatQueuedMessages.controlActionId),
-            inArray(
-              chatQueuedMessages.controlActionId,
-              tx
-                .select({ id: chatControlActions.id })
-                .from(chatControlActions)
-                .where(or(
-                  eq(chatControlActions.providerDisposition, "not_sent"),
-                  eq(chatControlActions.providerDisposition, "rejected"),
-                  isNull(chatControlActions.providerDisposition),
-                )),
-            ),
-          ),
-          or(
-            eq(chatQueuedMessages.expectedGenerationId, claim.generationId),
-            eq(chatQueuedMessages.activeGenerationId, claim.generationId),
-          ),
-        ))
-        .returning({ controlActionId: chatQueuedMessages.controlActionId });
-      const continuationControlActionIds = continuationSteers
-        .map((item) => item.controlActionId)
-        .filter((id): id is string => Boolean(id));
-      if (continuationControlActionIds.length > 0) {
-        await tx
-          .update(chatControlActions)
-          .set({
-            localDisposition: "continuation_pending",
-            providerDisposition: "not_sent",
-            lastError: `target_generation_${finalStatus}`,
-            resolvedAt: now,
-            updatedAt: now,
-          })
-          .where(inArray(chatControlActions.id, continuationControlActionIds));
-      }
+      await projectGenerationSteers(tx, claim.generationId, now, { kind: "projected", status: finalStatus });
       const terminalProjectedEvent = await appendEventLocked(tx, {
         orgId: claim.orgId,
         generationId: claim.generationId,
@@ -1671,12 +1629,7 @@ export function chatGenerationProtocolService(db: Db) {
           lastError: null,
           updatedAt: now,
         })
-        .where(and(
-          eq(chatGenerationTerminalOutbox.id, claim.id),
-          eq(chatGenerationTerminalOutbox.status, "claimed"),
-          eq(chatGenerationTerminalOutbox.claimToken, input.claimToken),
-          eq(chatGenerationTerminalOutbox.claimEpoch, input.claimEpoch),
-        ))
+        .where(claimedOutboxRow(input))
         .returning();
       if (!completed || !updatedGeneration) {
         throw conflict("Terminal projector claim changed while completing");
@@ -1689,10 +1642,7 @@ export function chatGenerationProtocolService(db: Db) {
     });
   }
 
-  async function retryTerminalProjection(input: {
-    outboxId: string;
-    claimToken: string;
-    claimEpoch: number;
+  async function retryTerminalProjection(input: TerminalClaimKey & {
     error: string;
     retryAt: Date;
     maxAttempts: number;
@@ -1700,39 +1650,9 @@ export function chatGenerationProtocolService(db: Db) {
   }) {
     const now = input.now ?? new Date();
     return db.transaction(async (tx) => {
-      const observedClaim = await tx
-        .select({
-          orgId: chatGenerationTerminalOutbox.orgId,
-          generationId: chatGenerationTerminalOutbox.generationId,
-        })
-        .from(chatGenerationTerminalOutbox)
-        .where(eq(chatGenerationTerminalOutbox.id, input.outboxId))
-        .limit(1)
-        .then((rows) => rows[0] ?? null);
-      if (!observedClaim) return null;
-
-      const generation = await lockGeneration(tx, observedClaim);
-      await tx.execute(sql`
-        select ${chatGenerationTerminalOutbox.id}
-        from ${chatGenerationTerminalOutbox}
-        where ${chatGenerationTerminalOutbox.id} = ${input.outboxId}
-        for update
-      `);
-      const claim = await tx
-        .select()
-        .from(chatGenerationTerminalOutbox)
-        .where(eq(chatGenerationTerminalOutbox.id, input.outboxId))
-        .limit(1)
-        .then((rows) => rows[0] ?? null);
-      if (
-        !claim
-        || claim.status !== "claimed"
-        || claim.claimToken !== input.claimToken
-        || claim.claimEpoch !== input.claimEpoch
-      ) {
-        return null;
-      }
-
+      const locked = await lockTerminalClaim(tx, input);
+      if (!locked) return null;
+      const { generation, claim } = locked;
       const failedActionable = claim.attemptCount >= input.maxAttempts;
       const [updated] = await tx
         .update(chatGenerationTerminalOutbox)
@@ -1745,12 +1665,7 @@ export function chatGenerationProtocolService(db: Db) {
           lastError: input.error,
           updatedAt: now,
         })
-        .where(and(
-          eq(chatGenerationTerminalOutbox.id, input.outboxId),
-          eq(chatGenerationTerminalOutbox.status, "claimed"),
-          eq(chatGenerationTerminalOutbox.claimToken, input.claimToken),
-          eq(chatGenerationTerminalOutbox.claimEpoch, input.claimEpoch),
-        ))
+        .where(claimedOutboxRow(input))
         .returning();
       if (!updated || !failedActionable) return updated ?? null;
 
@@ -1770,130 +1685,7 @@ export function chatGenerationProtocolService(db: Db) {
           inArray(chatGenerations.status, ["closing", "stopping"]),
         ));
 
-      const deliveredSteers = await tx
-        .update(chatQueuedMessages)
-        .set({
-          status: "delivered",
-          deliveryDisposition: "delivered",
-          reconciliationReason: null,
-          lastDeliveryReason: null,
-          version: sql`${chatQueuedMessages.version} + 1`,
-          updatedAt: now,
-        })
-        .where(and(
-          or(
-            eq(chatQueuedMessages.status, "accepted_current"),
-            and(
-              eq(chatQueuedMessages.status, "steer_pending"),
-              inArray(
-                chatQueuedMessages.controlActionId,
-                tx
-                  .select({ id: chatControlActions.id })
-                  .from(chatControlActions)
-                  .where(eq(chatControlActions.providerDisposition, "acknowledged")),
-              ),
-            ),
-          ),
-          or(
-            eq(chatQueuedMessages.expectedGenerationId, claim.generationId),
-            eq(chatQueuedMessages.activeGenerationId, claim.generationId),
-          ),
-        ))
-        .returning({ controlActionId: chatQueuedMessages.controlActionId });
-      const deliveredControlActionIds = deliveredSteers
-        .map((item) => item.controlActionId)
-        .filter((id): id is string => Boolean(id));
-      if (deliveredControlActionIds.length > 0) {
-        await tx
-          .update(chatControlActions)
-          .set({
-            localDisposition: "delivered",
-            lastError: null,
-            resolvedAt: now,
-            updatedAt: now,
-          })
-          .where(inArray(chatControlActions.id, deliveredControlActionIds));
-      }
-
-      const uncertainSteers = await tx
-        .update(chatQueuedMessages)
-        .set({
-          status: "acceptance_unknown",
-          deliveryDisposition: "acceptance_unknown",
-          reconciliationReason: "terminal_projection_failed_provider_receipt_unknown",
-          lastDeliveryReason: "terminal_projection_failed_provider_receipt_unknown",
-          version: sql`${chatQueuedMessages.version} + 1`,
-          updatedAt: now,
-        })
-        .where(and(
-          eq(chatQueuedMessages.status, "steer_pending"),
-          inArray(
-            chatQueuedMessages.controlActionId,
-            tx
-              .select({ id: chatControlActions.id })
-              .from(chatControlActions)
-              .where(inArray(chatControlActions.providerDisposition, [
-                "sent",
-                "timed_out",
-                "connection_lost",
-                "waiting_safe_boundary",
-                "unverified",
-              ])),
-          ),
-          or(
-            eq(chatQueuedMessages.expectedGenerationId, claim.generationId),
-            eq(chatQueuedMessages.activeGenerationId, claim.generationId),
-          ),
-        ))
-        .returning({ controlActionId: chatQueuedMessages.controlActionId });
-      const uncertainControlActionIds = uncertainSteers
-        .map((item) => item.controlActionId)
-        .filter((id): id is string => Boolean(id));
-      if (uncertainControlActionIds.length > 0) {
-        await tx
-          .update(chatControlActions)
-          .set({
-            localDisposition: "acceptance_unknown",
-            lastError: "terminal_projection_failed_provider_receipt_unknown",
-            resolvedAt: now,
-            updatedAt: now,
-          })
-          .where(inArray(chatControlActions.id, uncertainControlActionIds));
-      }
-
-      const failedSteers = await tx
-        .update(chatQueuedMessages)
-        .set({
-          status: "failed_actionable",
-          deliveryDisposition: "failed_actionable",
-          reconciliationReason: "terminal_projection_failed_actionable",
-          lastDeliveryReason: "terminal_projection_failed_actionable",
-          version: sql`${chatQueuedMessages.version} + 1`,
-          updatedAt: now,
-        })
-        .where(and(
-          inArray(chatQueuedMessages.status, ["steer_pending", "continuation_pending"]),
-          or(
-            eq(chatQueuedMessages.expectedGenerationId, claim.generationId),
-            eq(chatQueuedMessages.activeGenerationId, claim.generationId),
-          ),
-        ))
-        .returning({ controlActionId: chatQueuedMessages.controlActionId });
-      const failedControlActionIds = failedSteers
-        .map((item) => item.controlActionId)
-        .filter((id): id is string => Boolean(id));
-      if (failedControlActionIds.length > 0) {
-        await tx
-          .update(chatControlActions)
-          .set({
-            localDisposition: "failed_actionable",
-            lastError: "terminal_projection_failed_actionable",
-            resolvedAt: now,
-            updatedAt: now,
-          })
-          .where(inArray(chatControlActions.id, failedControlActionIds));
-      }
-
+      await projectGenerationSteers(tx, claim.generationId, now, { kind: "exhausted" });
       const controlActionId = typeof claim.payload.controlActionId === "string"
         ? claim.payload.controlActionId
         : null;

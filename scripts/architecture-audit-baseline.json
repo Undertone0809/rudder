@@ -408,14 +408,6 @@
       "rationale": "Native Chat recovery and stream ownership remain concentrated while the Rust migration settles.",
       "target": "Extract the recovery/stream orchestration into focused modules and reduce the file below 1500 lines.",
       "expiry": "2027-03-31"
-    },
-    {
-      "path": "server/src/routes/chats.stream-routes.ts",
-      "lines": 1501,
-      "owner": "native-chat-migration",
-      "rationale": "Native Chat recovery and stream ownership remain concentrated while the Rust migration settles.",
-      "target": "Extract the recovery/stream orchestration into focused modules and reduce the file below 1500 lines.",
-      "expiry": "2027-03-31"
     }
   ],
   "comparisonDebtExceptions": [
@@ -438,14 +430,6 @@
     {
       "path": "ui/src/pages/Chat.messages.tsx",
       "lines": 3304,
-      "owner": "native-chat-migration",
-      "rationale": "Native Codex/Hermes Rust migration adds a bounded compatibility and recovery slice to this existing oversized module; keep the exception visible while the module is split.",
-      "target": "Extract the Native Chat compatibility and recovery paths into focused modules and reduce the file below the 1500-line threshold.",
-      "expiry": "2027-03-31"
-    },
-    {
-      "path": "server/src/routes/chats.stream-routes.ts",
-      "lines": 1512,
       "owner": "native-chat-migration",
       "rationale": "Native Codex/Hermes Rust migration adds a bounded compatibility and recovery slice to this existing oversized module; keep the exception visible while the module is split.",
       "target": "Extract the Native Chat compatibility and recovery paths into focused modules and reduce the file below the 1500-line threshold.",
