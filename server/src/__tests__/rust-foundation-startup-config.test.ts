@@ -7,7 +7,7 @@ const startupSource = readFileSync(new URL("../index.ts", import.meta.url), "utf
 
 it("omits the old Node WebSocket listener when native identity owns public events", () => {
   const guard = startupSource.indexOf("if (!ingress.appOptions.rustPublicIngress?.identityAuth) {");
-  const end = startupSource.indexOf("void reconcilePersistedRuntimeServicesOnStartup", guard);
+  const end = startupSource.indexOf("const ownInterval", guard);
   expect(guard).toBeGreaterThanOrEqual(0);
   expect(end).toBeGreaterThan(guard);
   const legacy = startupSource.slice(guard, end);

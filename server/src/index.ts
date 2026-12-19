@@ -69,7 +69,6 @@ import {
   automationService,
   heartbeatService,
   logActivity,
-  reconcilePersistedRuntimeServicesOnStartup,
   reconcileWorkspaceBackupArtifactStorage,
   reconcileWorkspaceRestoreReceipts,
   WORKSPACE_BACKUP_OFFLINE_INTERVAL_MS,
@@ -937,6 +936,7 @@ async function startServerRuntime(
     workspacePreviewOrigin: config.workspacePreviewOrigin,
     ...createRudderAppStartupOptions(config, activeDatabaseConnectionString, authReady),
     ...ingress.appOptions,
+    reconcileStartupWorkspaceServices: true,
     mcpDeploymentAllowlists: config.mcpDeploymentAllowlists,
     instanceId,
     localEnv,
@@ -970,19 +970,6 @@ async function startServerRuntime(
     supervisor.own("live-events-websocket", () => liveEventsRuntime.close());
   }
 
-  void reconcilePersistedRuntimeServicesOnStartup(db as any)
-    .then((result) => {
-      if (result.reconciled > 0) {
-        logger.warn(
-          { reconciled: result.reconciled },
-          "reconciled persisted runtime services from a previous server process",
-        );
-      }
-    })
-    .catch((err) => {
-      logger.error({ err }, "startup reconciliation of persisted runtime services failed");
-    });
-  
   const ownInterval = (name: string, handle: ReturnType<typeof setInterval>) => {
     supervisor.own(name, () => clearInterval(handle));
   };
