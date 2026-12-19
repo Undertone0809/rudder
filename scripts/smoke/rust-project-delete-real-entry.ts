@@ -76,6 +76,8 @@ async function main() {
   const { drizzle } = requireFromDb("drizzle-orm/postgres-js");
   const home = await mkdtemp(path.join(os.tmpdir(), "rudder-rust-project-delete-"));
   const originalEnv = { ...process.env };
+  const foundationSource = originalEnv.RUDDER_SERVER_FOUNDATION_PATH
+    ?? path.join(repoRoot, "native/target/debug/rudder-server-foundation");
   const binaryPath = path.join(home, "rudder-server-foundation");
   const apiPort = await availablePort();
   const databasePort = await availablePort();
@@ -84,8 +86,7 @@ async function main() {
   const selected = new Set<string>();
   const evidence: Json = {};
   try {
-    await copyFile(originalEnv.RUDDER_SERVER_FOUNDATION_PATH
-      ?? path.join(repoRoot, "native/target/debug/rudder-server-foundation"), binaryPath);
+    await copyFile(foundationSource, binaryPath);
     await chmod(binaryPath, 0o755);
     for (const key of Object.keys(process.env)) if (key.startsWith("RUDDER_")) delete process.env[key];
     Object.assign(process.env, {
@@ -370,7 +371,7 @@ async function main() {
     }
     const retried = await remove(rollback.id, rollbackKey);
     assert.equal(retried.status, 200, JSON.stringify(retried));
-    await assertDeleted(rollback, retried.body);
+    const legacyOutboxReceipt = await assertDeleted(rollback, retried.body);
     // Preserve terminal IDs exactly as an operator's original allowlist would.
     const deletedAllowlistIds = [mainProject.id, noKey.id, rollback.id];
     for (const id of deletedAllowlistIds) assert.ok(selected.has(id));
@@ -407,40 +408,108 @@ async function main() {
     assert.deepEqual(await remove(mainProject.id, key, engineer.token), deleted);
     assert.deepEqual(await snapshot(mainProject), recreatedBefore, "receipt replay mutated a recreated Project UUID");
 
-    assert.deepEqual(await pendingEvent(), heldEvent, "held event did not survive restart unchanged");
     const requireFromServer = createRequire(path.join(repoRoot, "server/package.json"));
     const { WebSocket } = requireFromServer("ws");
-    const socket = new WebSocket(`${current!.apiUrl.replace(/^http/u, "ws")}/api/orgs/${org.id}/events/ws`);
-    const received: Json[] = [];
-    socket.on("message", (data: Buffer) => received.push(JSON.parse(data.toString())));
-    try {
-      await new Promise<void>((resolve, reject) => {
-        const timer = setTimeout(() => reject(new Error("outbox WebSocket connection timed out")), 10_000);
-        socket.once("open", () => { clearTimeout(timer); resolve(); });
-        socket.once("error", (error: Error) => { clearTimeout(timer); reject(error); });
+    const { publishLiveEvent, subscribeLiveEventTransport } = await import("../../server/src/services/live-events.js");
+    const assertOutboxRecovery = async (activityId: string, projectId: string, rustOwnsLiveEvents: boolean) => {
+      const lookup = async () => (await sql.unsafe(
+        "SELECT id::text, state, attempts, published_at, last_error FROM organization_mutation_outbox WHERE activity_id = $1",
+        [activityId],
+      ))[0];
+      const held = await lookup();
+      assert.deepEqual(held, { id: held.id, state: "pending", attempts: 0, published_at: null, last_error: null });
+      const dedupeKey = `organization-mutation-outbox:${held.id}`;
+      const socketOrigin = current!.apiUrl.replace(/^http/u, "ws");
+      const socket = new WebSocket(`${socketOrigin}/api/orgs/${org.id}/events/ws`);
+      const foreignSocket = new WebSocket(`${socketOrigin}/api/orgs/${foreignOrg.id}/events/ws`);
+      const received: Json[] = [];
+      const receivedByForeignOrg: Json[] = [];
+      let nodeOutboxFrames = 0;
+      const unsubscribe = subscribeLiveEventTransport((event) => {
+        if (event.dedupeKey === dedupeKey) nodeOutboxFrames += 1;
       });
-      await sql.unsafe("UPDATE organization_mutation_outbox SET next_attempt_at = now() WHERE id = $1", [heldEvent.id]);
-      let delivered: Json | undefined;
-      let published: Json | undefined;
-      for (let attempt = 0; attempt < 100; attempt += 1) {
-        delivered = received.find((event) => event.dedupeKey === `organization-mutation-outbox:${heldEvent.id}`);
-        published = await pendingEvent();
-        if (delivered && published?.state === "published") break;
-        await new Promise((resolve) => setTimeout(resolve, 100));
+      socket.on("message", (data: Buffer) => received.push(JSON.parse(data.toString())));
+      foreignSocket.on("message", (data: Buffer) => receivedByForeignOrg.push(JSON.parse(data.toString())));
+      try {
+        await Promise.all([socket, foreignSocket].map((connection) => new Promise<void>((resolve, reject) => {
+          const timer = setTimeout(() => reject(new Error("outbox WebSocket connection timed out")), 10_000);
+          connection.once("open", () => { clearTimeout(timer); resolve(); });
+          connection.once("error", (error: Error) => { clearTimeout(timer); reject(error); });
+        })));
+        if (rustOwnsLiveEvents) {
+          await sql.unsafe(`
+            CREATE FUNCTION smoke_fail_first_outbox_settlement() RETURNS trigger LANGUAGE plpgsql AS $$
+            BEGIN RAISE EXCEPTION 'synthetic outbox settlement failure'; END; $$;
+            CREATE TRIGGER smoke_fail_first_outbox_settlement BEFORE UPDATE ON organization_mutation_outbox
+            FOR EACH ROW WHEN (NEW.id = '${held.id}'::uuid AND NEW.state = 'published' AND NEW.attempts = 1)
+            EXECUTE FUNCTION smoke_fail_first_outbox_settlement()
+          `);
+        }
+        await sql.unsafe("UPDATE organization_mutation_outbox SET next_attempt_at = now() WHERE id = $1", [held.id]);
+        let delivered: Json | undefined;
+        let published: Json | undefined;
+        let observedFailure = false;
+        for (let attempt = 0; attempt < 100; attempt += 1) {
+          delivered = received.find((event) => event.dedupeKey === dedupeKey);
+          published = await lookup();
+          observedFailure ||= published?.last_error?.includes("synthetic outbox settlement failure") === true;
+          if (delivered && published?.state === "published") break;
+          await new Promise((resolve) => setTimeout(resolve, 100));
+        }
+        assert.ok(delivered, "restarted outbox did not deliver its event over public WebSocket");
+        assert.equal(delivered.orgId, org.id);
+        assert.equal(delivered.type, "activity.logged");
+        assert.equal(delivered.payload.action, "project.deleted");
+        assert.equal(published?.state, "published");
+        assert.ok(published?.published_at);
+        assert.equal(published?.attempts, rustOwnsLiveEvents ? 2 : 1);
+        assert.equal(published?.last_error, null);
+        assert.equal(observedFailure, rustOwnsLiveEvents);
+        const marker = `outbox-smoke-after-${held.id}`;
+        const markerSeen = (events: Json[]) => events.some((event) => event.dedupeKey === marker);
+        for (const orgId of [org.id, foreignOrg.id]) {
+          publishLiveEvent({ orgId, type: "activity.logged", dedupeKey: marker });
+        }
+        for (let attempt = 0; attempt < 100 && (!markerSeen(received) || !markerSeen(receivedByForeignOrg)); attempt += 1) {
+          await new Promise((resolve) => setTimeout(resolve, 100));
+        }
+        assert.ok(markerSeen(received) && markerSeen(receivedByForeignOrg), "both WebSockets must receive a post-settlement event");
+        const isProjectDeletion = (event: Json) => event.payload?.action === "project.deleted"
+          && event.payload.entityId === projectId;
+        const sameOrgFrames = received.filter(isProjectDeletion).length;
+        const foreignOrgFrames = receivedByForeignOrg.filter(isProjectDeletion).length;
+        assert.equal(sameOrgFrames, 1);
+        assert.equal(foreignOrgFrames, 0);
+        assert.equal(nodeOutboxFrames, rustOwnsLiveEvents ? 0 : 1, "durable event used the wrong WebSocket transport");
+        return {
+          id: held.id, state: published.state, attempts: published.attempts, event: delivered,
+          publishedAt: published.published_at, observedFailure, sameOrgFrames, foreignOrgFrames, nodeOutboxFrames,
+        };
+      } finally {
+        unsubscribe();
+        socket.terminate();
+        foreignSocket.terminate();
       }
-      assert.ok(delivered, "restarted outbox did not deliver its event over public WebSocket");
-      assert.equal(delivered.orgId, org.id);
-      assert.equal(delivered.type, "activity.logged");
-      assert.equal(delivered.payload.action, "project.deleted");
-      assert.equal(published?.state, "published");
-      assert.ok(published?.published_at);
-      assert.equal(published?.attempts, 1);
-      assert.deepEqual(await snapshot(mainProject), recreatedBefore, "outbox recovery changed recreated Project or durable command counts");
-      evidence.outboxRecovery = { id: heldEvent.id, state: published.state, attempts: published.attempts, event: delivered };
-    } finally {
-      socket.terminate();
-    }
+    };
 
+    evidence.legacyOutboxRecovery = await assertOutboxRecovery(legacyOutboxReceipt.activity_id, rollback.id, false);
+    await stop();
+    // Native ingress discovers its execution helpers beside the isolated server binary.
+    for (const name of ["rudder-process-host", "rudder-cli"]) {
+      const target = path.join(home, name);
+      await copyFile(path.join(path.dirname(foundationSource), name), target);
+      await chmod(target, 0o755);
+    }
+    process.env.RUDDER_RUST_PUBLIC_INGRESS_MODE = "required";
+    await start();
+    assert.deepEqual(await pendingEvent(), heldEvent, "held event did not survive restart unchanged");
+    const beforeNativeDelivery = await snapshot(mainProject);
+    evidence.outboxRecovery = await assertOutboxRecovery(receipt.activity_id, mainProject.id, true);
+    assert.deepEqual(await snapshot(mainProject), beforeNativeDelivery, "outbox recovery changed recreated Project or durable command counts");
+
+    await stop();
+    delete process.env.RUDDER_RUST_PUBLIC_INGRESS_MODE;
+    await start();
     // The binary is a disposable copy; never rename or kill another worker's artifact/process.
     const listing = execFileSync("ps", ["-axo", "pid=,ppid=,command="], { encoding: "utf8" });
     const children = ownedFoundationPids(listing, process.pid, binaryPath);

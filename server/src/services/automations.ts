@@ -27,20 +27,19 @@ import type {
   AutomationListItem,
   AutomationRunSummary,
   AutomationTrigger,
-  ChatAttachment,
   ChatConversation,
   ChatMessage,
   RunAutomation,
 } from "@rudderhq/shared";
 import { chatIssueProposalFromStructuredPayload } from "@rudderhq/shared";
-import { and, asc, desc, eq, inArray, isNotNull, isNull, lte, ne, sql } from "drizzle-orm";
+import { and, asc, desc, eq, inArray, isNull, lte, ne, sql } from "drizzle-orm";
 import crypto from "node:crypto";
 import { MAX_ATTACHMENT_BYTES } from "../attachment-types.js";
 import { conflict, forbidden, notFound, unauthorized } from "../errors.js";
 import { logger } from "../middleware/logger.js";
 import { getStorageService } from "../storage/index.js";
 import type { StorageService } from "../storage/types.js";
-import { logActivity } from "./activity-log.js";
+import { logActivity, type LogActivityInput } from "./activity-log.js";
 import type { SettleAutomationChatTerminal } from "./automation-chat-terminal-bridge.js";
 import {
   LIVE_HEARTBEAT_RUN_STATUSES,
@@ -62,6 +61,7 @@ import { isPostgresError } from "./postgres-errors.js";
 import { secretService } from "./secrets.js";
 
 type AutomationRow = typeof automations.$inferSelect;
+type RunActor = Pick<LogActivityInput, "actorType" | "actorId" | "agentId" | "runId">;
 type ChatAssistantService = ReturnType<typeof chatAssistantService>;
 type AutomationServiceDeps = {
   heartbeat?: IssueAssignmentWakeupDeps;
@@ -69,6 +69,7 @@ type AutomationServiceDeps = {
   storage?: StorageService;
   autoStartChatOutputRuns?: boolean;
   settleChatTerminal?: SettleAutomationChatTerminal;
+  nativeIssueDispatch?: boolean;
 };
 
 const CHAT_OUTPUT_STALE_RUN_MS = 30 * 60 * 1000;
@@ -314,10 +315,7 @@ export function automationService(db: Db, deps: AutomationServiceDeps = {}) {
     generatedAttachments?: ChatGeneratedAttachment[];
     replyingAgentId?: string | null;
   }) {
-    if (!input.message || !input.generatedAttachments || input.generatedAttachments.length === 0) {
-      return input.message;
-    }
-    const attachments: ChatAttachment[] = [];
+    if (!input.message || !input.generatedAttachments?.length) return;
     for (const generated of input.generatedAttachments) {
       if (generated.body.length > MAX_ATTACHMENT_BYTES) {
         throw new ChatAssistantStreamError(
@@ -334,7 +332,7 @@ export function automationService(db: Db, deps: AutomationServiceDeps = {}) {
         contentType: generated.contentType,
         body: generated.body,
       });
-      const attachment = await chatSvc.createAttachment({
+      await chatSvc.createAttachment({
         orgId: input.conversation.orgId,
         conversationId: input.conversation.id,
         messageId: input.message.id,
@@ -347,12 +345,7 @@ export function automationService(db: Db, deps: AutomationServiceDeps = {}) {
         createdByAgentId: input.replyingAgentId ?? null,
         createdByUserId: null,
       });
-      attachments.push(attachment as ChatAttachment);
     }
-    return {
-      ...input.message,
-      attachments: [...(input.message.attachments ?? []), ...attachments],
-    } as ChatMessage;
   }
 
   async function automationAssistantReplyPersistence(input: {
@@ -663,6 +656,15 @@ export function automationService(db: Db, deps: AutomationServiceDeps = {}) {
           approvalId: null,
           structuredPayload: null,
         };
+      // Do not expose a recoverable terminal result until every attachment is saved.
+      if (streamed.outcome === "completed" && streamed.reply.generatedAttachments?.length) {
+        await attachGeneratedFiles({
+          conversation: assistantInput.conversation,
+          message: await persistProgress(assistantInput.conversation, "streaming", finalBody, streamed.replyingAgentId),
+          generatedAttachments: streamed.reply.generatedAttachments,
+          replyingAgentId: streamed.replyingAgentId,
+        });
+      }
       const finalMessage = await persistProgress(
         assistantInput.conversation,
         finalStatus,
@@ -678,17 +680,9 @@ export function automationService(db: Db, deps: AutomationServiceDeps = {}) {
         finalReplyPersistence.kind,
         finalReplyPersistence.approvalId,
       );
-      const finalMessageWithAttachments = streamed.outcome === "completed"
-        ? await attachGeneratedFiles({
-          conversation: assistantInput.conversation,
-          message: finalMessage,
-          generatedAttachments: streamed.reply.generatedAttachments,
-          replyingAgentId: streamed.replyingAgentId,
-        })
-        : finalMessage;
       terminal = {
         status: finalStatus === "completed" ? "completed" : "failed",
-        terminalChatMessageId: finalMessageWithAttachments?.id ?? currentProgressMessageId(),
+        terminalChatMessageId: finalMessage?.id ?? currentProgressMessageId(),
       };
     } catch (error) {
       const partialBody = userVisiblePartialBodyFromError(error);
@@ -702,15 +696,9 @@ export function automationService(db: Db, deps: AutomationServiceDeps = {}) {
         automation.assigneeAgentId,
         {
           eventType: "automation_chat_run_result",
-          automationId: automation.id,
-          automationTitle: automation.title,
-          runId: run.id,
+          ...automationChatRunMetadata(automation, run, conversation.id),
           status: "failed",
           failureReason,
-          links: {
-            automation: `/automations/${automation.id}`,
-            chat: `/messenger/chat/${conversation.id}`,
-          },
         },
       );
       terminal = { status: "failed", failureReason, terminalChatMessageId: failedMessage?.id ?? currentProgressMessageId() };
@@ -948,7 +936,6 @@ export function automationService(db: Db, deps: AutomationServiceDeps = {}) {
     triggeredAt: Date;
     status: string;
     issueId?: string | null;
-    nextRunAt?: Date | null;
   }, executor: Db = db) {
     await executor
       .update(automations)
@@ -965,7 +952,6 @@ export function automationService(db: Db, deps: AutomationServiceDeps = {}) {
         .set({
           lastFiredAt: input.triggeredAt,
           lastResult: nextResultText(input.status, input.issueId),
-          nextRunAt: input.nextRunAt === undefined ? undefined : input.nextRunAt,
           updatedAt: new Date(),
         })
         .where(eq(automationTriggers.id, input.triggerId));
@@ -1162,12 +1148,17 @@ export function automationService(db: Db, deps: AutomationServiceDeps = {}) {
     source: "schedule" | "manual" | "api" | "webhook";
     payload?: Record<string, unknown> | null;
     idempotencyKey?: string | null;
+    actor?: RunActor;
   }) {
-    const dispatch = await db.transaction(async (tx) => {
+    const run = await db.transaction(async (tx) => {
       const txDb = tx as unknown as Db;
-      await tx.execute(
-        sql`select id from ${automations} where ${automations.id} = ${input.automation.id} and ${automations.orgId} = ${input.automation.orgId} for update`,
+      const [locked] = await tx.execute<{ output_mode: string; status: string }>(
+        sql`select output_mode, status from ${automations} where ${automations.id} = ${input.automation.id} and ${automations.orgId} = ${input.automation.orgId} for update`,
       );
+      if (deps.nativeIssueDispatch && (input.automation.outputMode !== "chat_output" ||
+        locked?.output_mode !== "chat_output" || locked.status !== "active")) {
+        throw conflict("Automation dispatch owner changed");
+      }
 
       if (input.idempotencyKey) {
         const existing = await txDb
@@ -1204,10 +1195,6 @@ export function automationService(db: Db, deps: AutomationServiceDeps = {}) {
         })
         .returning();
 
-      const nextRunAt = input.trigger?.kind === "schedule" && input.trigger.cronExpression && input.trigger.timezone
-        ? nextCronTickInTimeZone(input.trigger.cronExpression, input.trigger.timezone, triggeredAt)
-        : undefined;
-
       let createdIssue: Awaited<ReturnType<typeof issueSvc.create>> | null = null;
       try {
         if (input.automation.outputMode === "chat_output") {
@@ -1225,7 +1212,6 @@ export function automationService(db: Db, deps: AutomationServiceDeps = {}) {
               triggerId: input.trigger?.id ?? null,
               triggeredAt,
               status,
-              nextRunAt,
             }, txDb);
             return await getAutomationRunById(createdRun.id, txDb) ?? updated ?? createdRun;
           }
@@ -1247,7 +1233,6 @@ export function automationService(db: Db, deps: AutomationServiceDeps = {}) {
             triggerId: input.trigger?.id ?? null,
             triggeredAt,
             status: "running",
-            nextRunAt,
           }, txDb);
           return await getAutomationRunById(createdRun.id, txDb) ?? updated ?? createdRun;
         }
@@ -1267,7 +1252,6 @@ export function automationService(db: Db, deps: AutomationServiceDeps = {}) {
             triggeredAt,
             status,
             issueId: activeIssue.id,
-            nextRunAt,
           }, txDb);
           await postAutomationRunChatEvent({
             automation: input.automation,
@@ -1322,7 +1306,6 @@ export function automationService(db: Db, deps: AutomationServiceDeps = {}) {
             triggeredAt,
             status,
             issueId: existingIssue.id,
-            nextRunAt,
           }, txDb);
           await postAutomationRunChatEvent({
             automation: input.automation,
@@ -1357,7 +1340,6 @@ export function automationService(db: Db, deps: AutomationServiceDeps = {}) {
           triggeredAt,
           status: "issue_created",
           issueId: createdIssue.id,
-          nextRunAt,
         }, txDb);
         await postAutomationRunChatEvent({
           automation: input.automation,
@@ -1384,7 +1366,6 @@ export function automationService(db: Db, deps: AutomationServiceDeps = {}) {
           triggerId: input.trigger?.id ?? null,
           triggeredAt,
           status: "failed",
-          nextRunAt,
         }, txDb);
         await postAutomationRunChatEvent({
           automation: input.automation,
@@ -1399,37 +1380,50 @@ export function automationService(db: Db, deps: AutomationServiceDeps = {}) {
         return await getAutomationRunById(createdRun.id, txDb) ?? failed ?? createdRun;
       }
     });
-    const replayed = "replay" in dispatch;
-    const run = replayed ? dispatch.replay : dispatch;
-    if (input.source === "schedule" || input.source === "webhook") {
-      const actorId = input.source === "schedule" ? "automation-scheduler" : "automation-webhook";
-      try {
-        await logActivity(db, {
-          orgId: input.automation.orgId,
-          actorType: "system",
-          actorId,
-          action: "automation.run_triggered",
-          entityType: "automation_run",
-          entityId: run.id,
-          details: {
-            automationId: input.automation.id,
-            triggerId: input.trigger?.id ?? null,
-            source: run.source,
-            status: run.status,
-            outputMode: input.automation.outputMode,
-          },
-        });
-      } catch (err) {
-        logger.warn({ err, automationId: input.automation.id, runId: run.id }, "failed to log automated run");
-      }
-    }
 
+    // Only the transaction that admitted a run owns its audit, notifications and worker.
+    if ("replay" in run) {
+      const prior = run.replay;
+      // A saved assistant reply can outlive the worker or the private listener.
+      // Reuse it after releasing the Automation lock. Rust verifies its turn and run.
+      if (prior.status !== "running" || !prior.linkedChatConversationId || !prior.startedChatMessageId ||
+        !prior.lastChatMessageId || prior.lastChatMessageId === prior.startedChatMessageId ||
+        hasActiveChatGeneration(prior.linkedChatConversationId)) return prior;
+      const reply = await chatSvc.getMessage(prior.linkedChatConversationId, prior.lastChatMessageId);
+      if (!reply || reply.role !== "assistant" || reply.status === "streaming") return prior;
+      if (!deps.settleChatTerminal) throw new Error("Rust Automation terminal settlement is unavailable");
+      await deps.settleChatTerminal({
+        orgId: prior.orgId, runId: prior.id, sourceChatMessageId: prior.startedChatMessageId, terminalChatMessageId: reply.id,
+      });
+      return await getAutomationRunById(prior.id) ?? prior;
+    }
     await notifyAutomationIssueCreated({ automation: input.automation, run });
 
-    if (!replayed && autoStartChatOutputRuns && input.automation.outputMode === "chat_output" && run.status === "running") {
+    if (autoStartChatOutputRuns && input.automation.outputMode === "chat_output" && run.status === "running") {
       void executeChatOutputAutomationRun(run.id).catch((err) => {
         logger.warn({ err, automationId: input.automation.id, runId: run.id }, "automation chat output worker failed");
       });
+    }
+
+    const automated = input.source === "schedule" || input.source === "webhook";
+    if (automated || input.actor) {
+      try {
+        await logActivity(db, {
+          orgId: input.automation.orgId,
+          ...(input.actor ?? {
+            actorType: "system",
+            actorId: input.source === "schedule" ? "automation-scheduler" : "automation-webhook",
+          }),
+          action: "automation.run_triggered",
+          entityType: "automation_run",
+          entityId: run.id,
+          details: { automationId: input.automation.id, source: run.source, status: run.status,
+            ...(automated ? { triggerId: input.trigger?.id ?? null, outputMode: input.automation.outputMode } : {}) },
+        });
+      } catch (err) {
+        if (!automated) throw err;
+        logger.warn({ err, automationId: input.automation.id, runId: run.id }, "failed to log automated run");
+      }
     }
 
     return run;
@@ -1573,16 +1567,20 @@ export function automationService(db: Db, deps: AutomationServiceDeps = {}) {
       };
     },
 
-    runAutomation: async (id: string, input: RunAutomation) => {
+    runAutomation: async (id: string, input: RunAutomation, actor?: RunActor) => {
       const automation = await getAutomationById(id);
       if (!automation) throw notFound("Automation not found");
       if (automation.status !== "active") throw conflict("Automation is not active");
       const trigger = input.triggerId ? await getTriggerById(input.triggerId) : null;
-      if (trigger && trigger.automationId !== automation.id) throw forbidden("Trigger does not belong to automation");
+      if (input.triggerId && !trigger) throw notFound("Automation trigger not found");
+      if (trigger && (trigger.automationId !== automation.id || trigger.orgId !== automation.orgId)) {
+        throw forbidden("Trigger does not belong to automation");
+      }
       if (trigger && !trigger.enabled) throw conflict("Automation trigger is not active");
       return dispatchAutomationRun({
         automation,
         trigger,
+        actor,
         source: input.source,
         payload: input.payload as Record<string, unknown> | null | undefined,
         idempotencyKey: input.idempotencyKey,
@@ -1604,7 +1602,7 @@ export function automationService(db: Db, deps: AutomationServiceDeps = {}) {
         .then((rows) => rows[0] ?? null);
       if (!trigger) throw notFound("Automation trigger not found");
       const automation = await getAutomationById(trigger.automationId);
-      if (!automation) throw notFound("Automation not found");
+      if (!automation || trigger.orgId !== automation.orgId) throw notFound("Automation trigger not found");
       if (!trigger.enabled || automation.status !== "active") throw conflict("Automation trigger is not active");
 
       const secretValue = await resolveTriggerSecret(trigger, automation.orgId);
@@ -1747,9 +1745,10 @@ export function automationService(db: Db, deps: AutomationServiceDeps = {}) {
         .where(
           and(
             eq(automationTriggers.kind, "schedule"),
+            eq(automations.orgId, automationTriggers.orgId),
+            deps.nativeIssueDispatch ? eq(automations.outputMode, "chat_output") : undefined,
             eq(automationTriggers.enabled, true),
             eq(automations.status, "active"),
-            isNotNull(automationTriggers.nextRunAt),
             lte(automationTriggers.nextRunAt, now),
           ),
         )
@@ -1759,34 +1758,31 @@ export function automationService(db: Db, deps: AutomationServiceDeps = {}) {
       for (const row of due) {
         if (!row.trigger.nextRunAt || !row.trigger.cronExpression || !row.trigger.timezone) continue;
 
-        let runCount = 1;
-        let claimedNextRunAt = nextCronTickInTimeZone(row.trigger.cronExpression, row.trigger.timezone, now);
+        const catchUp = row.automation.catchUpPolicy === "enqueue_missed_with_cap";
+        let nextRunAt: Date | null = catchUp ? row.trigger.nextRunAt : now;
+        let runCount = 0;
+        do {
+          runCount++;
+          nextRunAt = nextCronTickInTimeZone(row.trigger.cronExpression, row.trigger.timezone, nextRunAt);
+        } while (catchUp && nextRunAt && nextRunAt <= now && runCount < MAX_CATCH_UP_RUNS);
 
-        if (row.automation.catchUpPolicy === "enqueue_missed_with_cap") {
-          let cursor: Date | null = row.trigger.nextRunAt;
-          runCount = 0;
-          while (cursor && cursor <= now && runCount < MAX_CATCH_UP_RUNS) {
-            runCount += 1;
-            claimedNextRunAt = nextCronTickInTimeZone(row.trigger.cronExpression, row.trigger.timezone, cursor);
-            cursor = claimedNextRunAt;
-          }
-        }
-
-        const claimed = await db
+        const [claimed] = await db
           .update(automationTriggers)
-          .set({
-            nextRunAt: claimedNextRunAt,
-            updatedAt: new Date(),
-          })
+          .set({ nextRunAt, updatedAt: new Date() })
           .where(
             and(
               eq(automationTriggers.id, row.trigger.id),
+              eq(automationTriggers.orgId, row.automation.orgId),
+              eq(automationTriggers.automationId, row.automation.id),
+              eq(automationTriggers.kind, "schedule"),
+              sql`exists (select 1 from automations a
+                where a.id = ${row.automation.id} and a.org_id = ${row.automation.orgId}
+                and a.status = 'active' and a.output_mode = ${row.automation.outputMode})`,
               eq(automationTriggers.enabled, true),
               eq(automationTriggers.nextRunAt, row.trigger.nextRunAt),
             ),
           )
-          .returning({ id: automationTriggers.id })
-          .then((rows) => rows[0] ?? null);
+          .returning({ id: automationTriggers.id });
         if (!claimed) continue;
 
         for (let i = 0; i < runCount; i += 1) {

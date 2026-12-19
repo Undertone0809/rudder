@@ -63,7 +63,8 @@ vi.mock("node:url", async (importOriginal) => {
 });
 
 type FixtureMode = "invalid" | "not-ready" | "ready" | "ignore-term" | "public-ready" | "public-local-account" | "delayed"
-  | "old-automation-terminal" | "old-private" | "old-public" | "old-browser-private" | "old-browser-public" | "old-automation-delete" | "old-trigger-update" | "old-trigger-delete" | "old-trigger-rotate"
+  | "recovery-complete" | "recovery-failed" | "old-oauth-expiry" | "old-automation-terminal"
+  | "old-private" | "old-public" | "old-browser-private" | "old-browser-public" | "old-automation-delete" | "old-trigger-update" | "old-trigger-delete" | "old-trigger-rotate" | "old-approval-public" | "old-outbox-public"
   | "stream-missing-terminal" | "stream-bad-checksum" | "stream-transport-error"
   | "stream-invalid-json" | "stream-invalid-frame" | "stream-invalid-utf8"
   | "stream-wrong-content-type" | "stream-count-mismatch";
@@ -116,6 +117,16 @@ if (mode === "invalid") {
   process.stdout.write("not-json\\n");
 } else {
   server = http.createServer((req, res) => {
+    if (req.url?.endsWith("/mcp-oauth-expiry")) {
+      const chunks = [];
+      req.on("data", (chunk) => chunks.push(chunk));
+      req.on("end", () => {
+        fs.writeFileSync(${JSON.stringify(requestPath)}, JSON.stringify({ method: req.method, url: req.url, headers: req.headers, body: Buffer.concat(chunks).toString("utf8") }));
+        res.statusCode = 204;
+        res.end();
+      });
+      return;
+    }
     if (req.url === "/readyz") {
       res.statusCode = mode === "not-ready" ? 503 : 200;
       res.end(mode === "not-ready" ? "not ready" : "ready");
@@ -203,6 +214,7 @@ if (mode === "invalid") {
         privateMutationAuthorities: [
           "activity_create",
           ...(mode === "old-automation-terminal" ? [] : ["automation_chat_terminal"]),
+          ...(mode === "old-oauth-expiry" ? [] : ["mcp_oauth_session_expiry"]),
           ...(mode === "old-automation-delete" ? [] : ["automation_delete"]),
           ...(mode === "old-trigger-update" ? [] : ["automation_trigger_update"]),
           ...(mode === "old-trigger-delete" ? [] : ["automation_trigger_delete"]),
@@ -210,12 +222,17 @@ if (mode === "invalid") {
         ],
       }),
       ...(mode.startsWith("old-browser-") ? {} : { readOnlyAuthorities: ["browser_liveness"] }),
+      ...(process.env.RUDDER_NATIVE_RECONCILE_STARTUP_WORKSPACE_SERVICES === "true" && mode.startsWith("recovery-")
+        ? { startupWorkspaceServicesReconciled: mode === "recovery-complete" ? 2 : null }
+        : {}),
     };
     const emit = () => process.stdout.write(JSON.stringify(receipt) + "\\n");
-    if (mode === "public-ready" || mode === "public-local-account" || mode === "old-public" || mode === "old-browser-public") {
+    if (["public-ready", "public-local-account", "old-public", "old-browser-public", "old-approval-public", "old-outbox-public"].includes(mode)) {
       publicServer = http.createServer((req, res) => res.end("ready"));
       publicServer.listen(0, "127.0.0.1", () => {
         receipt.publicIngress = { boundAddr: "127.0.0.1:" + publicServer.address().port, publicListener: true };
+        if (mode !== "old-approval-public") receipt.publicIngress.approvalLifecycleWrites = true;
+        if (mode !== "old-outbox-public") receipt.publicIngress.organizationMutationOutbox = true;
         if (mode === "public-local-account") {
           receipt.publicIngress.localAccountLifecycle = {
             authority: "rust", protocolVersion: 1,
@@ -756,6 +773,62 @@ describe("rust foundation bridge lifecycle", () => {
     await waitForProcessExit(await fixture.readPid());
   });
 
+  it("rejects a Foundation without OAuth expiry authority on its ordinary launch path", async () => {
+    const fixture = await createFixture("old-oauth-expiry");
+    await expect(createBridge(fixture).start()).rejects.toMatchObject({
+      code: "startup_failed",
+      message: "Rust managed MCP OAuth session cleanup was not confirmed",
+    });
+    await waitForProcessExit(await fixture.readPid());
+  });
+
+  it("signs an organization-scoped OAuth expiry request with no credential payload", async () => {
+    const fixture = await createFixture("ready");
+    const bridge = createBridge(fixture);
+    const actor = { type: "board", userId: "local-board", source: "local_implicit" } as const;
+    await expect(bridge.expireMcpOAuthSessions!(actor, "org-1")).resolves.toBeUndefined();
+    const captured = await fixture.readRequest();
+    expect(captured.url).toBe("/internal/orgs/org-1/mcp-oauth-expiry");
+    expect(captured.body).toBe("");
+    expectEnvelopeSignedWith(captured, {
+      actor, organizationId: "org-1", method: "POST", path: captured.url,
+      action: "mcp_oauth.expire_sessions", body: Buffer.alloc(0),
+    }, "bridge-test-secret");
+  });
+
+  it("restores a crashed Foundation without API traffic or rerunning workspace recovery", async () => {
+    const fixture = await createFixture("recovery-complete");
+    const bridge = createBridge(fixture);
+    await bridge.start(true);
+    expect((await fixture.readEnv()).RUDDER_NATIVE_RECONCILE_STARTUP_WORKSPACE_SERVICES).toBe("true");
+
+    const pid = await fixture.readPid();
+    process.kill(pid, "SIGKILL");
+    await waitForProcessExit(pid);
+    await vi.waitFor(async () => expect(await fixture.readPid()).not.toBe(pid), { timeout: 5_000 });
+
+    const actor = { type: "agent", source: "agent_jwt", agentId: "fixture-agent", orgId: "fixture-org",
+      runId: "fixture-run", adapterType: "codex_local", credentialExpiresAt: 2_000_000_000 } as const;
+    await bridge.browserLiveness!(actor, "local_trusted");
+    expect((await fixture.readRequest()).url).toBe("/internal/browser/liveness");
+    expect(await fixture.readPid()).not.toBe(pid);
+    expect((await fixture.readEnv()).RUDDER_NATIVE_RECONCILE_STARTUP_WORKSPACE_SERVICES).toBeUndefined();
+  });
+
+  it("continues when Foundation reports a workspace service recovery failure", async () => {
+    const fixture = await createFixture("recovery-failed");
+    await expect(createBridge(fixture).start(true)).resolves.toBeUndefined();
+  });
+
+  it("rejects a stale Foundation that did not acknowledge workspace service recovery", async () => {
+    const fixture = await createFixture("ready");
+    await expect(createBridge(fixture).start(true)).rejects.toMatchObject({
+      code: "startup_failed",
+      message: "Rust startup workspace service recovery was not confirmed",
+    });
+    await waitForProcessExit(await fixture.readPid());
+  });
+
   it("binds Browser liveness to the verified runtime identity with a fixed private request", async () => {
     const fixture = await createFixture("ready");
     const bridge = createBridge(fixture);
@@ -791,6 +864,38 @@ describe("rust foundation bridge lifecycle", () => {
       await waitForProcessExit(await fixture.readPid());
     },
   );
+
+  it("requires Approval lifecycle writes only when public identity owns those routes", async () => {
+    const fixture = await createFixture("old-approval-public");
+    const publicIngress = {
+      listenAddr: "127.0.0.1:0",
+      nodeUpstream: "http://127.0.0.1:3101",
+      authorizationKey: "0123456789abcdef0123456789abcdef",
+    };
+    const bearerOnly = createBridge(fixture, { publicIngress });
+    await bearerOnly.start();
+    await bearerOnly.close();
+
+    const managed = createBridge(fixture, { publicIngress: {
+      ...publicIngress,
+      identityAuth: {
+        assertionKey: publicIngress.authorizationKey,
+        agentJwtSecret: "test-agent-jwt-secret",
+        agentJwtIssuer: "test-issuer",
+        agentJwtAudience: "test-audience",
+        localImplicitEnabled: true,
+      },
+    } });
+    await expect(managed.start()).rejects.toMatchObject({
+      code: "startup_failed",
+      message: "Rust public Approval lifecycle authority was not confirmed",
+    });
+    expect(managed.publicIngressBaseUrl).toBeNull();
+    await waitForProcessExit(await fixture.readPid());
+    await fixture.setMode("public-ready");
+    await managed.start();
+    expect(managed.publicIngressBaseUrl).toMatch(/^http:\/\/127\.0\.0\.1:/);
+  });
 
   it("owns an explicitly requested public listener and clears its identity on shutdown", async () => {
     const fixture = await createFixture("public-ready");
@@ -856,6 +961,50 @@ describe("rust foundation bridge lifecycle", () => {
       }
       await bridge.close();
     }
+  });
+
+  it("rejects an older public Foundation before turning off the Node outbox", async () => {
+    const fixture = await createFixture("old-outbox-public");
+    const bridge = createBridge(fixture, { publicIngress: {
+      listenAddr: "127.0.0.1:0", nodeUpstream: "http://127.0.0.1:3101",
+      authorizationKey: "0123456789abcdef0123456789abcdef",
+      identityAuth: {
+        assertionKey: "0123456789abcdef0123456789abcdef",
+        agentJwtSecret: "fixture-agent-jwt-secret",
+        agentJwtIssuer: "fixture-issuer",
+        agentJwtAudience: "fixture-audience",
+        localImplicitEnabled: true,
+      },
+    } });
+    await expect(bridge.start()).rejects.toMatchObject({
+      code: "startup_failed",
+      message: "Rust organization mutation outbox authority was not confirmed",
+    });
+    expect(bridge.publicIngressBaseUrl).toBeNull();
+    await waitForProcessExit(await fixture.readPid());
+  });
+
+  it("rejects a listener that did not take ownership of the configured Issue schedule", async () => {
+    const fixture = await createFixture("public-ready");
+    const bridge = createBridge(fixture, { publicIngress: {
+      listenAddr: "127.0.0.1:0", nodeUpstream: "http://127.0.0.1:3101",
+      authorizationKey: "0123456789abcdef0123456789abcdef",
+      issueScheduleIntervalMs: 30_000,
+      identityAuth: {
+        assertionKey: "0123456789abcdef0123456789abcdef",
+        agentJwtSecret: "fixture-agent-jwt-secret",
+        agentJwtIssuer: "fixture-issuer",
+        agentJwtAudience: "fixture-audience",
+        localImplicitEnabled: true,
+      },
+    } });
+    await expect(bridge.start()).rejects.toMatchObject({
+      code: "startup_failed",
+      message: "Rust Issue scheduler ownership was not confirmed",
+    });
+    expect((await fixture.readEnv()).RUDDER_NATIVE_ISSUE_SCHEDULE_INTERVAL_MS).toBe("30000");
+    expect(bridge.publicIngressBaseUrl).toBeNull();
+    await waitForProcessExit(await fixture.readPid());
   });
 
   it("rejects a missing, unexpected or wrong public listener instead of accepting private readiness", async () => {
