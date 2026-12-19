@@ -1,13 +1,15 @@
 import type { AgentRuntimeModel } from "@rudderhq/agent-runtime-utils";
 import {
   asString,
+  createModelDiscoveryCache,
   ensurePathInEnv,
+  firstNonEmptyLine,
+  normalizeRuntimeModels,
   runChildProcess,
+  runtimeEnvStrings,
 } from "@rudderhq/agent-runtime-utils/server-utils";
-import { createHash } from "node:crypto";
 import os from "node:os";
 
-const MODELS_CACHE_TTL_MS = 60_000;
 const MODELS_DISCOVERY_TIMEOUT_MS = 20_000;
 
 function resolveOpenCodeCommand(input: unknown): string {
@@ -17,46 +19,6 @@ function resolveOpenCodeCommand(input: unknown): string {
       ? process.env.RUDDER_OPENCODE_COMMAND.trim()
       : "opencode";
   return asString(input, envOverride);
-}
-
-const discoveryCache = new Map<string, { expiresAt: number; models: AgentRuntimeModel[] }>();
-const VOLATILE_ENV_KEY_PREFIXES = ["RUDDER_", "npm_", "NPM_"] as const;
-const VOLATILE_ENV_KEY_EXACT = new Set(["PWD", "OLDPWD", "SHLVL", "_", "TERM_SESSION_ID", "HOME"]);
-
-function dedupeModels(models: AgentRuntimeModel[]): AgentRuntimeModel[] {
-  const seen = new Set<string>();
-  const deduped: AgentRuntimeModel[] = [];
-  for (const model of models) {
-    const id = model.id.trim();
-    if (!id || seen.has(id)) continue;
-    seen.add(id);
-    const variants = Array.isArray(model.variants)
-      ? [...new Set(model.variants.filter((variant): variant is string => typeof variant === "string" && variant.trim().length > 0))]
-      : undefined;
-    const reasoning = model.capabilities?.reasoning;
-    deduped.push({
-      id,
-      label: model.label.trim() || id,
-      ...(variants ? { variants } : {}),
-      ...(typeof reasoning === "boolean" ? { capabilities: { reasoning } } : {}),
-    });
-  }
-  return deduped;
-}
-
-function sortModels(models: AgentRuntimeModel[]): AgentRuntimeModel[] {
-  return [...models].sort((a, b) =>
-    a.id.localeCompare(b.id, "en", { numeric: true, sensitivity: "base" }),
-  );
-}
-
-function firstNonEmptyLine(text: string): string {
-  return (
-    text
-      .split(/\r?\n/)
-      .map((line) => line.trim())
-      .find(Boolean) ?? ""
-  );
 }
 
 function parseJsonObjectAfterModelLine(lines: string[], modelLineIndex: number): Record<string, unknown> | null {
@@ -142,42 +104,7 @@ function parseModelsOutput(stdout: string): AgentRuntimeModel[] {
       ...(typeof reasoning === "boolean" ? { capabilities: { reasoning } } : {}),
     });
   }
-  return dedupeModels(parsed);
-}
-
-function normalizeEnv(input: unknown): Record<string, string> {
-  const envInput = typeof input === "object" && input !== null && !Array.isArray(input)
-    ? (input as Record<string, unknown>)
-    : {};
-  const env: Record<string, string> = {};
-  for (const [key, value] of Object.entries(envInput)) {
-    if (typeof value === "string") env[key] = value;
-  }
-  return env;
-}
-
-function isVolatileEnvKey(key: string): boolean {
-  if (VOLATILE_ENV_KEY_EXACT.has(key)) return true;
-  return VOLATILE_ENV_KEY_PREFIXES.some((prefix) => key.startsWith(prefix));
-}
-
-function hashValue(value: string): string {
-  return createHash("sha256").update(value).digest("hex");
-}
-
-function discoveryCacheKey(command: string, cwd: string, env: Record<string, string>) {
-  const envKey = Object.entries(env)
-    .filter(([key]) => !isVolatileEnvKey(key))
-    .sort(([a], [b]) => a.localeCompare(b))
-    .map(([key, value]) => `${key}=${hashValue(value)}`)
-    .join("\n");
-  return `${command}\n${cwd}\n${envKey}`;
-}
-
-function pruneExpiredDiscoveryCache(now: number) {
-  for (const [key, value] of discoveryCache.entries()) {
-    if (value.expiresAt <= now) discoveryCache.delete(key);
-  }
+  return parsed;
 }
 
 export async function discoverOpenCodeModels(input: {
@@ -187,7 +114,7 @@ export async function discoverOpenCodeModels(input: {
 } = {}): Promise<AgentRuntimeModel[]> {
   const command = resolveOpenCodeCommand(input.command);
   const cwd = asString(input.cwd, process.cwd());
-  const env = normalizeEnv(input.env);
+  const env = runtimeEnvStrings(input.env);
   // Ensure HOME points to the actual running user's home directory.
   // When the server is started via `runuser -u <user>`, HOME may still
   // reflect the parent process (e.g. /root), causing OpenCode to miss
@@ -200,7 +127,7 @@ export async function discoverOpenCodeModels(input: {
     // /etc/passwd entry (e.g. `docker run --user 1234` with a minimal
     // image). Fall back to process.env.HOME.
   }
-  const runtimeEnv = normalizeEnv(ensurePathInEnv({ ...process.env, ...env, ...(resolvedHome ? { HOME: resolvedHome } : {}) }));
+  const runtimeEnv = runtimeEnvStrings(ensurePathInEnv({ ...process.env, ...env, ...(resolvedHome ? { HOME: resolvedHome } : {}) }));
 
   const result = await runChildProcess(
     `opencode-models-${Date.now()}-${Math.random().toString(16).slice(2)}`,
@@ -223,70 +150,13 @@ export async function discoverOpenCodeModels(input: {
     throw new Error(detail ? `\`opencode models\` failed: ${detail}` : "`opencode models` failed.");
   }
 
-  return sortModels(parseModelsOutput(result.stdout));
+  return normalizeRuntimeModels(parseModelsOutput(result.stdout));
 }
 
-export async function discoverOpenCodeModelsCached(input: {
-  command?: unknown;
-  cwd?: unknown;
-  env?: unknown;
-} = {}): Promise<AgentRuntimeModel[]> {
-  const command = resolveOpenCodeCommand(input.command);
-  const cwd = asString(input.cwd, process.cwd());
-  const env = normalizeEnv(input.env);
-  const key = discoveryCacheKey(command, cwd, env);
-  const now = Date.now();
-  pruneExpiredDiscoveryCache(now);
-  const cached = discoveryCache.get(key);
-  if (cached && cached.expiresAt > now) return cached.models;
-
-  const models = await discoverOpenCodeModels({ command, cwd, env });
-  discoveryCache.set(key, { expiresAt: now + MODELS_CACHE_TTL_MS, models });
-  return models;
-}
-
-export async function ensureOpenCodeModelConfiguredAndAvailable(input: {
-  model?: unknown;
-  command?: unknown;
-  cwd?: unknown;
-  env?: unknown;
-}): Promise<AgentRuntimeModel[]> {
-  validateOpenCodeModelConfig(input);
-
-  try {
-    return await discoverOpenCodeModelsCached({
-      command: input.command,
-      cwd: input.cwd,
-      env: input.env,
-    });
-  } catch {
-    // Model discovery is diagnostic only. Custom providers may still work when
-    // passed directly to the OpenCode CLI, so execution should let the CLI be
-    // the source of truth after the provider/model contract is satisfied.
-    return [];
-  }
-}
-
-export function validateOpenCodeModelConfig(input: { model?: unknown }): string {
-  const model = asString(input.model, "").trim();
-  if (!model) {
-    throw new Error("OpenCode requires `agentRuntimeConfig.model` in provider/model format.");
-  }
-  const [provider, modelId] = model.split("/", 2).map((part) => part.trim());
-  if (!provider || !modelId) {
-    throw new Error("OpenCode requires `agentRuntimeConfig.model` in provider/model format.");
-  }
-  return model;
-}
-
-export async function listOpenCodeModels(): Promise<AgentRuntimeModel[]> {
-  try {
-    return await discoverOpenCodeModelsCached();
-  } catch {
-    return [];
-  }
-}
-
-export function resetOpenCodeModelsCacheForTests() {
-  discoveryCache.clear();
-}
+export const {
+  discoverCached: discoverOpenCodeModelsCached,
+  available: ensureOpenCodeModelConfiguredAndAvailable,
+  validate: validateOpenCodeModelConfig,
+  list: listOpenCodeModels,
+  reset: resetOpenCodeModelsCacheForTests,
+} = createModelDiscoveryCache("OpenCode", resolveOpenCodeCommand, discoverOpenCodeModels);

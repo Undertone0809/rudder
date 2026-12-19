@@ -1,12 +1,12 @@
 import {
-  RUDDER_BROWSER_MCP_SERVER_NAME,
-  RUDDER_MCP_MANAGED_ENV_KEYS,
-  RUDDER_MCP_SERVER_NAME,
   applyRudderBrowserCapabilityEnv,
   classifyAgentRuntimeNetworkFailure,
   pickRudderMcpManagedEnv,
   preflightManagedExternalMcpBindings,
   resolveOrganizationStorageKey,
+  RUDDER_BROWSER_MCP_SERVER_NAME,
+  RUDDER_MCP_MANAGED_ENV_KEYS,
+  RUDDER_MCP_SERVER_NAME,
   rudderBrowserMcpRuntimeMetadata,
   rudderMcpRuntimeMetadata,
   type AgentRuntimeExecutionContext,
@@ -17,16 +17,12 @@ import {
 } from "@rudderhq/agent-runtime-utils";
 import { applyGitCredentialHelperPolicyEnv, applyGitIdentityPreparationEnv, ensureGitIdentityFileConfig } from "@rudderhq/agent-runtime-utils/git-identity";
 import {
-  preflightRudderBrowserMcpServer,
-  preflightRudderMcpServer,
-} from "@rudderhq/agent-runtime-utils/rudder-mcp-preflight";
-import {
   resolveRudderBrowserMcpCliCommand,
   resolveRudderMcpCliCommand,
 } from "@rudderhq/agent-runtime-utils/rudder-mcp-server";
 import type { RunProcessResult } from "@rudderhq/agent-runtime-utils/server-utils";
 import {
-  RUDDER_PROMPT_SECTION_TAGS,
+  agentInstructionFrame,
   asBoolean,
   asNumber,
   asString,
@@ -36,21 +32,28 @@ import {
   ensurePathInEnv,
   ensureRudderCliInPath,
   filterRudderDesiredSkillsForBrowserCapability,
+  hasNonEmptyEnvValue,
   joinPromptSections,
-  loadAgentInstructionsPrefix,
+  linkRuntimeHomeEntries,
+  loadedSkillMetadata,
+  loadRuntimeInstructions,
+  localSessionParams,
   parseJson,
   parseObject,
-  prepareAgentInstructionRuntimeContext,
+  prepareBrowserMcp,
+  prepareCoreMcp,
   prepareLocalRuntimeWorkspace,
   pruneLegacyLocalCliCredentialHomeEntries,
+  readLocalSession,
   readRudderRuntimeSkillEntries,
   redactEnvForLogs,
-  renderTemplate,
+  renderLocalPrompt,
+  renderRuntimeSkillBoundary,
   resolveLocalOperatorHome,
   runChildProcess,
+  runtimeImagePaths,
+  runtimeTimeout,
   selectPromptTemplate,
-  shouldIncludeRuntimeHeartbeatInstructions,
-  wrapPromptSection,
 } from "@rudderhq/agent-runtime-utils/server-utils";
 import { randomUUID } from "node:crypto";
 import fs from "node:fs/promises";
@@ -115,53 +118,6 @@ async function buildSkillsDir(
 
 function nonEmpty(value: string | undefined): string | null {
   return typeof value === "string" && value.trim().length > 0 ? value.trim() : null;
-}
-
-function runtimeImagePaths(media: AgentRuntimeExecutionContext["media"]): string[] {
-  return (media ?? [])
-    .filter((item) => item.source === "chat_attachment" && item.contentType.toLowerCase().startsWith("image/"))
-    .map((item) => item.localPath)
-    .filter((value) => value.trim().length > 0);
-}
-
-function renderClaudeRudderSkillBoundaryPrompt(
-  loadedSkills: Array<{ key: string; runtimeName?: string | null; name?: string | null }>,
-): string {
-  const skillLines = loadedSkills.length > 0
-    ? loadedSkills.map((entry) => `- ${entry.runtimeName ?? entry.key}`)
-    : ["- None. No optional Rudder skills are enabled for this run."];
-
-  return wrapPromptSection(RUDDER_PROMPT_SECTION_TAGS.enabledSkills, [
-    "Rudder is the source of truth for runtime skill enablement.",
-    "Only skills listed in this section are enabled by Rudder for this run. Claude Code built-in/provider-native skills or slash commands may appear in Claude's own runtime metadata, but they are not Rudder-enabled skills and must not be described as this agent's Rudder skills unless listed here.",
-    "When the user asks what skills are enabled, loaded, available, or what skills you have in Rudder, answer with only the runtime skill names listed in this section. Use a plain newline-separated list. Do not use prose, bullets, Markdown, code spans, explanations, prefixes, or suffixes. If exactly one skill is listed, answer exactly that runtime skill name and nothing else. Do not list, summarize, or explain provider-native Claude Code skills or slash commands in that answer.",
-    "",
-    ...skillLines,
-  ].join("\n"));
-}
-
-async function pathExists(candidate: string): Promise<boolean> {
-  return fs.access(candidate).then(() => true).catch(() => false);
-}
-
-async function ensureParentDir(target: string) {
-  await fs.mkdir(path.dirname(target), { recursive: true });
-}
-
-async function ensureSymlink(target: string, source: string) {
-  const existing = await fs.lstat(target).catch(() => null);
-  if (!existing) {
-    await ensureParentDir(target);
-    await fs.symlink(source, target);
-    return;
-  }
-  if (!existing.isSymbolicLink()) return;
-
-  const linkedPath = await fs.readlink(target).catch(() => null);
-  const resolvedLinkedPath = linkedPath ? path.resolve(path.dirname(target), linkedPath) : null;
-  if (resolvedLinkedPath === source) return;
-  await fs.unlink(target);
-  await fs.symlink(source, target);
 }
 
 async function readJsonObject(filePath: string): Promise<Record<string, unknown> | null> {
@@ -360,11 +316,7 @@ async function prepareManagedClaudeHome(
   const settingsPath = await writeSanitizedClaudeSettings(sourceHome, targetHome);
   const mcpConfigPath = await writeManagedClaudeMcpConfig(targetHome);
 
-  for (const relativeEntry of SHARED_CLAUDE_HOME_ENTRIES) {
-    const source = path.join(sourceHome, relativeEntry);
-    if (!(await pathExists(source))) continue;
-    await ensureSymlink(path.join(targetHome, relativeEntry), source);
-  }
+  await linkRuntimeHomeEntries(sourceHome, targetHome, SHARED_CLAUDE_HOME_ENTRIES);
 
   await onLog(
     "stdout",
@@ -413,11 +365,6 @@ function buildLoginResult(input: {
     stderr: input.proc.stderr,
     loginUrl: input.loginUrl,
   };
-}
-
-function hasNonEmptyEnvValue(env: Record<string, string>, key: string): boolean {
-  const raw = env[key];
-  return typeof raw === "string" && raw.trim().length > 0;
 }
 
 function resolveClaudeBillingType(env: Record<string, string>): "api" | "subscription" {
@@ -477,44 +424,16 @@ async function buildClaudeRuntimeConfig(input: ClaudeExecutionInput): Promise<Cl
   applyGitCredentialHelperPolicyEnv(env);
 
   const runtimeEnv = ensurePathInEnv(await ensureRudderCliInPath(__moduleDir, { ...process.env, ...env }));
-  let rudderMcpCommand: RudderMcpCliCommand | undefined;
-  let rudderMcpPreflight: RudderMcpPreflightResult;
-  try {
-    rudderMcpCommand = await resolveRudderMcpCliCommand(__moduleDir);
-    rudderMcpPreflight = await preflightRudderMcpServer({
-      command: rudderMcpCommand,
-      runtimeEnv,
-      managedEnv: pickRudderMcpManagedEnv(env),
-      browserEnabled: false,
-    });
-  } catch {
-    rudderMcpPreflight = {
-      available: false,
-      provenance: "repo",
-      version: null,
-      contractVersion: null,
-      coreContractHash: null,
-      diagnosticCode: "core_bundle_handshake_failed",
-      diagnostic: "Rudder MCP capability preparation failed.",
-      tools: [],
-    };
-  }
+  const { rudderMcpCommand, rudderMcpPreflight } = await prepareCoreMcp(__moduleDir, env, runtimeEnv);
   if (!rudderMcpPreflight.available) {
     await (input.onLog ?? (async () => {}))(
       "stderr",
       `[rudder] Rudder MCP is unavailable; continuing without Rudder MCP tools: ${rudderMcpPreflight.diagnostic}\n`,
     );
   }
-  const browserMcpCommand = browserEnabled
-    ? await resolveRudderBrowserMcpCliCommand(__moduleDir).catch(() => null)
-    : null;
-  const browserMcpPreflight = browserMcpCommand
-    ? await preflightRudderBrowserMcpServer({
-        command: browserMcpCommand,
-        runtimeEnv,
-        managedEnv: pickRudderMcpManagedEnv(env),
-      }).catch(() => null)
-    : null;
+  const { browserMcpCommand, browserMcpPreflight } = await prepareBrowserMcp(
+    __moduleDir, env, runtimeEnv, browserEnabled,
+  );
   if (browserEnabled && !browserMcpPreflight?.browserAvailable) {
     browserEnabled = false;
     env.RUDDER_BROWSER_ENABLED = "false";
@@ -629,9 +548,6 @@ export async function execute(ctx: AgentRuntimeExecutionContext): Promise<AgentR
     browserEnabled,
     command,
     cwd,
-    workspaceId,
-    workspaceRepoUrl,
-    workspaceRepoRef,
     env,
     timeoutSec,
     graceSec,
@@ -660,23 +576,11 @@ export async function execute(ctx: AgentRuntimeExecutionContext): Promise<AgentR
   const skillsDir = await buildSkillsDir(claudeSkillEntries, effectiveDesiredClaudeSkillNames);
   const loadedSkills = claudeSkillEntries
     .filter((entry) => effectiveDesiredClaudeSkillNames.includes(entry.key))
-    .map((entry) => ({
-      key: entry.key,
-      runtimeName: entry.runtimeName,
-      name: entry.name ?? null,
-      description: entry.description ?? null,
-    }));
+    .map(loadedSkillMetadata);
   const loadedMcpServers = await readClaudeLoadedMcpServers(mcpConfigPath);
-  const skillBoundaryPrompt = renderClaudeRudderSkillBoundaryPrompt(loadedSkills);
+  const skillBoundaryPrompt = renderRuntimeSkillBoundary("Claude", loadedSkills);
   const instructionsFilePath = asString(config.instructionsFilePath, "").trim();
-  const instructionRuntimeContext = prepareAgentInstructionRuntimeContext(context as Record<string, unknown>);
-  const loadedInstructions = await loadAgentInstructionsPrefix({
-    instructionsFilePath,
-    includeHeartbeatInstructions: shouldIncludeRuntimeHeartbeatInstructions(context as Record<string, unknown>),
-    instructionContextSections: instructionRuntimeContext.instructionContextSections,
-    onLog,
-    warningStream: "stderr",
-  });
+  const loadedInstructions = await loadRuntimeInstructions(ctx, instructionsFilePath, { warningStream: "stderr" });
   const instructionsFileDir = loadedInstructions.instructionsDir;
   const imagePaths = runtimeImagePaths(ctx.media);
   const imageAttachmentNote =
@@ -688,120 +592,34 @@ export async function execute(ctx: AgentRuntimeExecutionContext): Promise<AgentR
   // includes both the file content and the path directive, so we only need
   // --append-system-prompt-file (Claude CLI forbids using both flags together).
   let effectiveInstructionsFilePath: string | undefined;
-  const claudeSystemPrompt = wrapPromptSection(
-    RUDDER_PROMPT_SECTION_TAGS.agentInstruction,
-    joinPromptSections([
-      loadedInstructions.prefix,
-      skillBoundaryPrompt,
-    ]),
-  );
+  const claudeSystemPrompt = agentInstructionFrame(loadedInstructions.prefix, skillBoundaryPrompt);
   if (claudeSystemPrompt) {
     const combinedPath = path.join(skillsDir, "agent-instructions.md");
     await fs.writeFile(combinedPath, claudeSystemPrompt, "utf-8");
     effectiveInstructionsFilePath = combinedPath;
   }
-  const commandNotes = (() => {
-    const rudderMcpNote = "Configured first-party Rudder MCP tools for Claude Code.";
-    if (!instructionsFilePath) {
-      return [
-        ...loadedInstructions.commandNotes,
-        rudderMcpNote,
-        "Injected Rudder operating contract via --append-system-prompt-file.",
-        "Injected Rudder enabled-skill boundary via --append-system-prompt-file.",
-        ...(imageAttachmentNote ? [imageAttachmentNote] : []),
-      ];
-    }
-    if (!loadedInstructions.prefix) {
-      return [
-        ...loadedInstructions.commandNotes,
-        rudderMcpNote,
-        ...(imageAttachmentNote ? [imageAttachmentNote] : []),
-      ];
-    }
-    return [
-      ...loadedInstructions.commandNotes,
-      rudderMcpNote,
-      `Injected agent instructions via --append-system-prompt-file ${instructionsFilePath} (with path directive appended; relative references from ${instructionsFileDir}).`,
+  const commandNotes = [
+    ...loadedInstructions.commandNotes,
+    "Configured first-party Rudder MCP tools for Claude Code.",
+  ];
+  if (!instructionsFilePath || loadedInstructions.prefix) {
+    commandNotes.push(
+      instructionsFilePath
+        ? `Injected agent instructions via --append-system-prompt-file ${instructionsFilePath} (with path directive appended; relative references from ${instructionsFileDir}).`
+        : "Injected Rudder operating contract via --append-system-prompt-file.",
       "Injected Rudder enabled-skill boundary via --append-system-prompt-file.",
-      ...(imageAttachmentNote ? [imageAttachmentNote] : []),
-    ];
-  })();
-
-  const runtimeSessionParams = parseObject(runtime.sessionParams);
-  const runtimeSessionId = asString(runtimeSessionParams.sessionId, runtime.sessionId ?? "");
-  const runtimeSessionCwd = asString(runtimeSessionParams.cwd, "");
-  const canResumeSession =
-    runtimeSessionId.length > 0 &&
-    (runtimeSessionCwd.length === 0 || path.resolve(runtimeSessionCwd) === path.resolve(cwd));
-  const sessionId = canResumeSession ? runtimeSessionId : null;
-  if (runtimeSessionId && !canResumeSession) {
-    await onLog(
-      "stdout",
-      `[rudder] Claude session "${runtimeSessionId}" was saved for cwd "${runtimeSessionCwd}" and will not be resumed in "${cwd}".\n`,
     );
   }
-  /**
-   * Final prompt assembly order is intentional and shared across runtimes:
-   * 1) optional bootstrap prompt (only when not resuming a prior session),
-   * 2) optional session handoff markdown,
-   * 3) heartbeat prompt selected by wake trigger (assignment, mention, retry, fallback).
-   *
-   * Prompt example (comment mention wakeup):
-   * [bootstrap prompt]
-   * [session handoff note]
-   * You are agent agent-456 (Backend Worker). You were mentioned in a comment and your attention is needed.
-   * Issue: "Stabilize queue worker"
-   * Comment: "@agent please check timeout handling in retry path."
-   *
-   * Reasoning: assignment/mention heartbeat templates carry issue/comment context so
-   * the agent can start useful work on turn one without spending extra tool calls on
-   * "what changed?" discovery.
-   *
-   * Traceability:
-   * - doc/engineering/DEVELOPING.md
-   */
-  const bootstrapPromptTemplate = asString(config.bootstrapPromptTemplate, "");
-  const templateData = {
-    agentId: agent.id,
-    orgId: agent.orgId,
-    runId,
-    organization: { id: agent.orgId },
-    agent,
-    run: {
-      id: runId,
-      source: context.wakeSource ?? "on_demand",
-      wakeReason: context.wakeReason ?? null,
-    },
-    context: instructionRuntimeContext.promptContext,
-    // Issue and comment context for enriched prompts
-    issue: context.issue ?? null,
-    comment: context.comment ?? null,
-    wakeReason: context.wakeReason ?? null,
-    wakeSource: context.wakeSource ?? null,
-  };
-  const renderedPrompt = renderTemplate(promptTemplate, templateData);
-  const renderedBootstrapPrompt =
-    !sessionId && bootstrapPromptTemplate.trim().length > 0
-      ? renderTemplate(bootstrapPromptTemplate, templateData).trim()
-      : "";
-  const sessionHandoffNote = asString(context.rudderSessionHandoffMarkdown, "").trim();
-  const prompt = joinPromptSections([
-    renderedBootstrapPrompt,
-    sessionHandoffNote,
-    renderedPrompt,
-  ]);
-  const agentInstructionStack = joinPromptSections([
-    claudeSystemPrompt,
-    prompt,
-  ]);
-  const promptMetrics = {
-    promptChars: prompt.length,
-    ...loadedInstructions.metrics,
-    skillBoundaryPromptChars: skillBoundaryPrompt.length,
-    bootstrapPromptChars: renderedBootstrapPrompt.length,
-    sessionHandoffChars: sessionHandoffNote.length,
-    heartbeatPromptChars: renderedPrompt.length,
-  };
+  if (imageAttachmentNote) commandNotes.push(imageAttachmentNote);
+
+  const { runtimeSessionId, sessionId, warning } = readLocalSession("Claude", runtime, cwd);
+  if (warning) await onLog("stdout", warning);
+  const { prompt, promptMetrics } = renderLocalPrompt(ctx, loadedInstructions, {
+    sessionId,
+    promptTemplate,
+    skillBoundaryPrompt,
+  });
+  const agentInstructionStack = joinPromptSections([claudeSystemPrompt, prompt]);
 
   const buildClaudeArgs = (resumeSessionId: string | null) => {
     const args = ["--print", "-", "--output-format", "stream-json", "--verbose"];
@@ -880,11 +698,7 @@ export async function execute(ctx: AgentRuntimeExecutionContext): Promise<AgentR
   };
 
   const toAdapterResult = (
-    attempt: {
-      proc: RunProcessResult;
-      parsedStream: ReturnType<typeof parseClaudeStreamJson>;
-      parsed: Record<string, unknown> | null;
-    },
+    attempt: Awaited<ReturnType<typeof runAttempt>>,
     opts: { fallbackSessionId: string | null; clearSessionOnMissingSession?: boolean },
   ): AgentRuntimeExecutionResult => {
     const { proc, parsedStream, parsed } = attempt;
@@ -902,10 +716,7 @@ export async function execute(ctx: AgentRuntimeExecutionContext): Promise<AgentR
 
     if (proc.timedOut) {
       return {
-        exitCode: proc.exitCode,
-        signal: proc.signal,
-        timedOut: true,
-        errorMessage: `Timed out after ${timeoutSec}s`,
+        ...runtimeTimeout(proc, timeoutSec),
         errorCode: "timeout",
         errorMeta,
         clearSession: Boolean(opts.clearSessionOnMissingSession),
@@ -956,15 +767,7 @@ export async function execute(ctx: AgentRuntimeExecutionContext): Promise<AgentR
     const resolvedSessionId =
       parsedStream.sessionId ??
       (asString(parsed.session_id, opts.fallbackSessionId ?? "") || opts.fallbackSessionId);
-    const resolvedSessionParams = resolvedSessionId
-      ? ({
-        sessionId: resolvedSessionId,
-        cwd,
-        ...(workspaceId ? { workspaceId } : {}),
-        ...(workspaceRepoUrl ? { repoUrl: workspaceRepoUrl } : {}),
-        ...(workspaceRepoRef ? { repoRef: workspaceRepoRef } : {}),
-      } as Record<string, unknown>)
-      : null;
+    const resolvedSessionParams = localSessionParams(resolvedSessionId, runtimeConfig);
     const clearSessionForMaxTurns = isClaudeMaxTurnsResult(parsed);
     const resolvedModel = parsedStream.model || asString(parsed.model, model);
     const networkSuspension = classifyAgentRuntimeNetworkFailure({

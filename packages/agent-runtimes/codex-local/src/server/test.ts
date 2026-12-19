@@ -1,55 +1,23 @@
 import type {
-  AgentRuntimeEnvironmentCheck,
   AgentRuntimeEnvironmentTestContext,
   AgentRuntimeEnvironmentTestResult,
 } from "@rudderhq/agent-runtime-utils";
 import {
   asBoolean,
-  asString,
-  asStringArray,
-  ensureAbsoluteDirectory,
-  ensureCommandResolvable,
+  commandLooksLike,
+  configuredRuntimeArgs,
   ensurePathInEnv,
-  parseObject,
+  isNonEmpty,
   runChildProcess,
+  runtimeEnvStrings,
+  startRuntimeProbe,
+  summarizeProbeDetail,
 } from "@rudderhq/agent-runtime-utils/server-utils";
 import path from "node:path";
 import { resolveCodexLocalModel, resolveCodexLocalReasoningEffort } from "../defaults.js";
 import { prepareManagedCodexHome } from "./codex-home.js";
 import { parseCodexJsonl } from "./parse.js";
 import { resolveCodexCommand } from "./resolve-command.js";
-
-function summarizeStatus(checks: AgentRuntimeEnvironmentCheck[]): AgentRuntimeEnvironmentTestResult["status"] {
-  if (checks.some((check) => check.level === "error")) return "fail";
-  if (checks.some((check) => check.level === "warn")) return "warn";
-  return "pass";
-}
-
-function isNonEmpty(value: unknown): value is string {
-  return typeof value === "string" && value.trim().length > 0;
-}
-
-function firstNonEmptyLine(text: string): string {
-  return (
-    text
-      .split(/\r?\n/)
-      .map((line) => line.trim())
-      .find(Boolean) ?? ""
-  );
-}
-
-function commandLooksLike(command: string, expected: string): boolean {
-  const base = path.basename(command).toLowerCase();
-  return base === expected || base === `${expected}.cmd` || base === `${expected}.exe`;
-}
-
-function summarizeProbeDetail(stdout: string, stderr: string, parsedError: string | null): string | null {
-  const raw = parsedError?.trim() || firstNonEmptyLine(stderr) || firstNonEmptyLine(stdout);
-  if (!raw) return null;
-  const clean = raw.replace(/\s+/g, " ").trim();
-  const max = 240;
-  return clean.length > max ? `${clean.slice(0, max - 1)}…` : clean;
-}
 
 const CODEX_AUTH_REQUIRED_RE =
   /(?:not\s+logged\s+in|login\s+required|authentication\s+required|unauthorized|invalid(?:\s+or\s+missing)?\s+api(?:[_\s-]?key)?|openai[_\s-]?api[_\s-]?key|api[_\s-]?key.*required|please\s+run\s+`?codex\s+login`?)/i;
@@ -58,49 +26,11 @@ export const DEFAULT_CODEX_HELLO_PROBE_TIMEOUT_SEC = 180;
 export async function testEnvironment(
   ctx: AgentRuntimeEnvironmentTestContext,
 ): Promise<AgentRuntimeEnvironmentTestResult> {
-  const checks: AgentRuntimeEnvironmentCheck[] = [];
-  const config = parseObject(ctx.config);
-  const command = asString(config.command, "codex");
-  const cwd = asString(config.cwd, process.cwd());
-
-  try {
-    await ensureAbsoluteDirectory(cwd, { createIfMissing: true });
-    checks.push({
-      code: "codex_cwd_valid",
-      level: "info",
-      message: `Working directory is valid: ${cwd}`,
-    });
-  } catch (err) {
-    checks.push({
-      code: "codex_cwd_invalid",
-      level: "error",
-      message: err instanceof Error ? err.message : "Invalid working directory",
-      detail: cwd,
-    });
-  }
-
-  const envConfig = parseObject(config.env);
-  const env: Record<string, string> = {};
-  for (const [key, value] of Object.entries(envConfig)) {
-    if (typeof value === "string") env[key] = value;
-  }
+  const { config, command, cwd, checks, checkCommand, finish } = await startRuntimeProbe(ctx, "codex");
+  const env = runtimeEnvStrings(config.env);
   const runtimeEnv = ensurePathInEnv({ ...process.env, ...env });
   const executableCommand = await resolveCodexCommand(command, cwd, runtimeEnv);
-  try {
-    await ensureCommandResolvable(executableCommand, cwd, runtimeEnv);
-    checks.push({
-      code: "codex_command_resolvable",
-      level: "info",
-      message: `Command is executable: ${executableCommand}`,
-    });
-  } catch (err) {
-    checks.push({
-      code: "codex_command_unresolvable",
-      level: "error",
-      message: err instanceof Error ? err.message : "Command is not executable",
-      detail: command,
-    });
-  }
+  const canRunProbe = await checkCommand(runtimeEnv, executableCommand);
 
   const configOpenAiKey = env.OPENAI_API_KEY;
   const hostOpenAiKey = process.env.OPENAI_API_KEY;
@@ -121,8 +51,6 @@ export async function testEnvironment(
     });
   }
 
-  const canRunProbe =
-    checks.every((check) => check.code !== "codex_cwd_invalid" && check.code !== "codex_command_unresolvable");
   if (canRunProbe) {
     if (!commandLooksLike(command, "codex")) {
       checks.push({
@@ -141,11 +69,7 @@ export async function testEnvironment(
         config.dangerouslyBypassApprovalsAndSandbox,
         asBoolean(config.dangerouslyBypassSandbox, false),
       );
-      const extraArgs = (() => {
-        const fromExtraArgs = asStringArray(config.extraArgs);
-        if (fromExtraArgs.length > 0) return fromExtraArgs;
-        return asStringArray(config.args);
-      })();
+      const extraArgs = configuredRuntimeArgs(config);
       const configuredCodexHome =
         typeof env.CODEX_HOME === "string" && env.CODEX_HOME.trim().length > 0
           ? path.resolve(env.CODEX_HOME.trim())
@@ -224,10 +148,5 @@ export async function testEnvironment(
     }
   }
 
-  return {
-    agentRuntimeType: ctx.agentRuntimeType,
-    status: summarizeStatus(checks),
-    checks,
-    testedAt: new Date().toISOString(),
-  };
+  return finish();
 }

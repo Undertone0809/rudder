@@ -12,13 +12,17 @@ import {
   asBoolean,
   asNumber,
   asString,
-  ensureAbsoluteDirectory,
-  ensureCommandResolvable,
+  commandLooksLike,
   ensurePathInEnv,
+  isNonEmpty,
+  linkRuntimeHomeEntries,
   parseObject,
   pruneLegacyLocalCliCredentialHomeEntries,
   resolveLocalOperatorHome,
   runChildProcess,
+  runtimeEnvStrings,
+  startRuntimeProbe,
+  summarizeProbeDetail,
 } from "@rudderhq/agent-runtime-utils/server-utils";
 import fs from "node:fs/promises";
 import path from "node:path";
@@ -31,30 +35,6 @@ import {
 import { detectClaudeLoginRequired, parseClaudeStreamJson } from "./parse.js";
 
 const __moduleDir = path.dirname(fileURLToPath(import.meta.url));
-
-function summarizeStatus(checks: AgentRuntimeEnvironmentCheck[]): AgentRuntimeEnvironmentTestResult["status"] {
-  if (checks.some((check) => check.level === "error")) return "fail";
-  if (checks.some((check) => check.level === "warn")) return "warn";
-  return "pass";
-}
-
-function isNonEmpty(value: unknown): value is string {
-  return typeof value === "string" && value.trim().length > 0;
-}
-
-function firstNonEmptyLine(text: string): string {
-  return (
-    text
-      .split(/\r?\n/)
-      .map((line) => line.trim())
-      .find(Boolean) ?? ""
-  );
-}
-
-function commandLooksLike(command: string, expected: string): boolean {
-  const base = path.basename(command).toLowerCase();
-  return base === expected || base === `${expected}.cmd` || base === `${expected}.exe`;
-}
 
 function isDeepSeekClaudeModel(model: string): boolean {
   return model.trim().toLowerCase().startsWith("deepseek");
@@ -95,30 +75,6 @@ async function readJsonObject(filePath: string): Promise<Record<string, unknown>
   } catch {
     return null;
   }
-}
-
-async function pathExists(candidate: string): Promise<boolean> {
-  return fs.access(candidate).then(() => true).catch(() => false);
-}
-
-async function ensureParentDir(target: string) {
-  await fs.mkdir(path.dirname(target), { recursive: true });
-}
-
-async function ensureSymlink(target: string, source: string) {
-  const existing = await fs.lstat(target).catch(() => null);
-  if (!existing) {
-    await ensureParentDir(target);
-    await fs.symlink(source, target);
-    return;
-  }
-  if (!existing.isSymbolicLink()) return;
-
-  const linkedPath = await fs.readlink(target).catch(() => null);
-  const resolvedLinkedPath = linkedPath ? path.resolve(path.dirname(target), linkedPath) : null;
-  if (resolvedLinkedPath === source) return;
-  await fs.unlink(target);
-  await fs.symlink(source, target);
 }
 
 async function writePrivateJsonFile(filePath: string, value: unknown): Promise<void> {
@@ -175,20 +131,8 @@ async function prepareManagedClaudeProbeHome(
   await fs.mkdir(path.join(configDir, "skills"), { recursive: true });
   const settingsPath = await writeSanitizedClaudeSettings(operatorHome, home);
   const mcpConfigPath = await writeManagedClaudeMcpConfig(home);
-  for (const relativeEntry of SHARED_CLAUDE_HOME_ENTRIES) {
-    const source = path.join(operatorHome, relativeEntry);
-    if (!(await pathExists(source))) continue;
-    await ensureSymlink(path.join(home, relativeEntry), source);
-  }
+  await linkRuntimeHomeEntries(operatorHome, home, SHARED_CLAUDE_HOME_ENTRIES);
   return { home, configDir, settingsPath, mcpConfigPath, operatorHome };
-}
-
-function summarizeProbeDetail(stdout: string, stderr: string): string | null {
-  const raw = firstNonEmptyLine(stderr) || firstNonEmptyLine(stdout);
-  if (!raw) return null;
-  const clean = raw.replace(/\s+/g, " ").trim();
-  const max = 240;
-  return clean.length > max ? `${clean.slice(0, max - 1)}…` : clean;
 }
 
 export function classifyClaudeHelloProbe(input: {
@@ -262,32 +206,8 @@ export function classifyClaudeHelloProbe(input: {
 export async function testEnvironment(
   ctx: AgentRuntimeEnvironmentTestContext,
 ): Promise<AgentRuntimeEnvironmentTestResult> {
-  const checks: AgentRuntimeEnvironmentCheck[] = [];
-  const config = parseObject(ctx.config);
-  const command = asString(config.command, "claude");
-  const cwd = asString(config.cwd, process.cwd());
-
-  try {
-    await ensureAbsoluteDirectory(cwd, { createIfMissing: true });
-    checks.push({
-      code: "claude_cwd_valid",
-      level: "info",
-      message: `Working directory is valid: ${cwd}`,
-    });
-  } catch (err) {
-    checks.push({
-      code: "claude_cwd_invalid",
-      level: "error",
-      message: err instanceof Error ? err.message : "Invalid working directory",
-      detail: cwd,
-    });
-  }
-
-  const envConfig = parseObject(config.env);
-  const envConfigStrings: Record<string, string> = {};
-  for (const [key, value] of Object.entries(envConfig)) {
-    if (typeof value === "string" && !CLAUDE_PROTECTED_ENV_KEYS.has(key)) envConfigStrings[key] = value;
-  }
+  const { config, command, cwd, checks, checkCommand, finish } = await startRuntimeProbe(ctx, "claude");
+  const envConfigStrings = runtimeEnvStrings(config.env, CLAUDE_PROTECTED_ENV_KEYS);
   const managedClaudeHome = await prepareManagedClaudeProbeHome(
     { ...process.env, ...envConfigStrings },
     ctx.orgId,
@@ -301,21 +221,7 @@ export async function testEnvironment(
     RUDDER_OPERATOR_HOME: managedClaudeHome.operatorHome,
   };
   const runtimeEnv = ensurePathInEnv({ ...process.env, ...env });
-  try {
-    await ensureCommandResolvable(command, cwd, runtimeEnv);
-    checks.push({
-      code: "claude_command_resolvable",
-      level: "info",
-      message: `Command is executable: ${command}`,
-    });
-  } catch (err) {
-    checks.push({
-      code: "claude_command_unresolvable",
-      level: "error",
-      message: err instanceof Error ? err.message : "Command is not executable",
-      detail: command,
-    });
-  }
+  const canRunProbe = await checkCommand(runtimeEnv);
 
   const configApiKey = env.ANTHROPIC_API_KEY;
   const hostApiKey = process.env.ANTHROPIC_API_KEY;
@@ -356,8 +262,6 @@ export async function testEnvironment(
     });
   }
 
-  const canRunProbe =
-    checks.every((check) => check.code !== "claude_cwd_invalid" && check.code !== "claude_command_unresolvable");
   if (canRunProbe) {
     if (!commandLooksLike(command, "claude")) {
       checks.push({
@@ -403,10 +307,5 @@ export async function testEnvironment(
     }
   }
 
-  return {
-    agentRuntimeType: ctx.agentRuntimeType,
-    status: summarizeStatus(checks),
-    checks,
-    testedAt: new Date().toISOString(),
-  };
+  return finish();
 }

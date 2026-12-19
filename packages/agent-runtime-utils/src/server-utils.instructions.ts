@@ -1,7 +1,8 @@
 import { promises as fs, constants as fsConstants } from "node:fs";
 import path from "node:path";
-import { asString, parseObject, SENSITIVE_ENV_KEY, SpawnTarget } from "./server-utils.process.js";
+import { asString, parseObject, renderTemplate, SENSITIVE_ENV_KEY, SpawnTarget } from "./server-utils.process.js";
 import { isCommentTriggeredIssueWakeReason, joinPromptSections, RUDDER_AGENT_HEARTBEAT_INSTRUCTION, RUDDER_AGENT_OPERATING_CONTRACT, RUDDER_PROMPT_SECTION_TAGS, wrapPromptSection } from "./server-utils.prompts.js";
+import type { AgentRuntimeExecutionContext } from "./types.js";
 
 export interface LoadedAgentInstructionsPrefix {
   prefix: string;
@@ -35,6 +36,103 @@ export function shouldIncludeRuntimeHeartbeatInstructions(context: Record<string
   if (context.rudderScene !== "heartbeat") return false;
 
   return !isCommentTriggeredIssueWakeReason(context.wakeReason);
+}
+
+type RuntimeInstructions = LoadedAgentInstructionsPrefix & Pick<AgentInstructionRuntimeContext, "promptContext">;
+
+export async function loadRuntimeInstructions(
+  { context, onLog }: AgentRuntimeExecutionContext,
+  instructionsFilePath: string,
+  options: { warningStream?: "stdout" | "stderr"; includeHeartbeatInstructions?: boolean } = {},
+): Promise<RuntimeInstructions> {
+  const { promptContext, instructionContextSections } = prepareAgentInstructionRuntimeContext(context);
+  const instructions = await loadAgentInstructionsPrefix({
+    instructionsFilePath,
+    includeHeartbeatInstructions: options.includeHeartbeatInstructions ?? shouldIncludeRuntimeHeartbeatInstructions(context),
+    instructionContextSections,
+    onLog,
+    warningStream: options.warningStream,
+  });
+  return { ...instructions, promptContext };
+}
+
+export function promptInstructionNotes(
+  instructions: LoadedAgentInstructionsPrefix,
+  destination: "stdin prompt" | "prompt",
+) {
+  if (!instructions.instructionsFilePath) return [`Prepended Rudder operating contract to ${destination}.`];
+  if (!instructions.prefix) return [];
+  return [`Prepended instructions + path directive to ${destination} (relative references from ${instructions.instructionsDir}).`];
+}
+
+export function agentInstructionFrame(...parts: string[]) {
+  return wrapPromptSection(RUDDER_PROMPT_SECTION_TAGS.agentInstruction, joinPromptSections(parts));
+}
+
+/**
+ * Keep the wake-triggered task last. Assignment and mention templates carry
+ * issue and comment context so the first turn can act without a discovery call.
+ * Claude and Pi send the instruction frame through a separate system channel.
+ */
+export function renderLocalPrompt(
+  { config, agent, context, runId }: AgentRuntimeExecutionContext,
+  instructions: RuntimeInstructions,
+  input: {
+    sessionId: string | null;
+    promptTemplate: string;
+    inlineInstructions?: string;
+    skillBoundaryPrompt?: string;
+    systemPromptTemplate?: string;
+    runtimeNote?: string;
+  },
+) {
+  const bootstrapPromptTemplate = asString(config.bootstrapPromptTemplate, "");
+  const templateData = {
+    agentId: agent.id,
+    orgId: agent.orgId,
+    runId,
+    organization: { id: agent.orgId },
+    agent,
+    run: {
+      id: runId,
+      source: context.wakeSource ?? "on_demand",
+      wakeReason: context.wakeReason ?? null,
+    },
+    context: instructions.promptContext,
+    // Issue and comment context for enriched prompts
+    issue: context.issue ?? null,
+    comment: context.comment ?? null,
+    wakeReason: context.wakeReason ?? null,
+    wakeSource: context.wakeSource ?? null,
+  };
+  const { sessionId, promptTemplate, inlineInstructions, skillBoundaryPrompt, systemPromptTemplate, runtimeNote } = input;
+  const systemPrompt = systemPromptTemplate === undefined
+    ? ""
+    : agentInstructionFrame(renderTemplate(systemPromptTemplate, templateData), skillBoundaryPrompt ?? "");
+  const renderedPrompt = renderTemplate(promptTemplate, templateData);
+  const renderedBootstrapPrompt =
+    !sessionId && bootstrapPromptTemplate.trim().length > 0
+      ? renderTemplate(bootstrapPromptTemplate, templateData).trim()
+      : "";
+  const sessionHandoffNote = asString(context.rudderSessionHandoffMarkdown, "").trim();
+  const prompt = joinPromptSections([
+    inlineInstructions,
+    renderedBootstrapPrompt,
+    sessionHandoffNote,
+    runtimeNote,
+    renderedPrompt,
+  ]);
+  const promptMetrics = {
+    ...(systemPromptTemplate === undefined ? {} : { systemPromptChars: systemPrompt.length }),
+    promptChars: prompt.length,
+    ...instructions.metrics,
+    ...(skillBoundaryPrompt === undefined ? {} : { skillBoundaryPromptChars: skillBoundaryPrompt.length }),
+    bootstrapPromptChars: renderedBootstrapPrompt.length,
+    sessionHandoffChars: sessionHandoffNote.length,
+    ...(runtimeNote === undefined ? {} : { runtimeNoteChars: runtimeNote.length }),
+    heartbeatPromptChars: renderedPrompt.length,
+  };
+  return { prompt, promptMetrics, systemPrompt };
 }
 
 export function toPromptPath(pathValue: string): string {

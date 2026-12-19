@@ -2088,14 +2088,14 @@
     },
     {
       "path": "packages/agent-runtime-utils/src/server-utils.instructions.ts",
-      "sha256": "270a5c92345344f841e0daca48a65cced59489d272ef257ec471f79658a2feb2",
+      "sha256": "32d914a67d9ff6754fc8d79fb6aa5e9bd3212a7647d24e1263513793e3747c7a",
       "families": [
         "rudder_owned_runtime_adapters"
       ]
     },
     {
       "path": "packages/agent-runtime-utils/src/server-utils.process.ts",
-      "sha256": "b8c303bb3ca7dc139abe998888ca30b3937f44deca57889ea8b00676763716ec",
+      "sha256": "86d6e0911e948cb6fddc60852ed3b9a85d4061ed22a889008e4d56ddcf79416f",
       "families": [
         "rudder_owned_runtime_adapters"
       ]
@@ -2109,14 +2109,14 @@
     },
     {
       "path": "packages/agent-runtime-utils/src/server-utils.skills.ts",
-      "sha256": "63d19a1d79f1a9e346bad92a30097478c8a12461dd56636f08fa9c763d10ca9a",
+      "sha256": "a7443ee257bf2948c0b873c0755fe2b01341fbb31a7684386ea6ec8ad040343a",
       "families": [
         "rudder_owned_runtime_adapters"
       ]
     },
     {
       "path": "packages/agent-runtime-utils/src/server-utils.ts",
-      "sha256": "9235ccaf4919b8c681d1bbd02beb789170a7f11de941938d496e36e36d541b2a",
+      "sha256": "c219d0b2535edbfd8c7ff4a73979865425f27bdb42c3daa083ebf835eacdb596",
       "families": [
         "rudder_owned_runtime_adapters"
       ]
@@ -2172,14 +2172,14 @@
     },
     {
       "path": "packages/agent-runtimes/claude-local/src/server/execute.ts",
-      "sha256": "af3c92cc4c2c562e46310cf065762ed79ced3be6eeffe69739e6b2d59640c4c7",
+      "sha256": "3ad31073ec1382ed3f7e31bc7c79f6267444429f49c28604054c03063d0909c2",
       "families": [
         "rudder_owned_runtime_adapters"
       ]
     },
     {
       "path": "packages/agent-runtimes/claude-local/src/server/index.ts",
-      "sha256": "993d520fe4c08a2abba5fafad516f2f9be79676b9200e7638ec0fa3a659d4dbb",
+      "sha256": "18514c428006e88a3ac6a4dc0cbbc22e078391a67ef8115fd3d0ee9e345376a1",
       "families": [
         "rudder_owned_runtime_adapters"
       ]
@@ -2214,7 +2214,7 @@
     },
     {
       "path": "packages/agent-runtimes/claude-local/src/server/test.ts",
-      "sha256": "1bd446b1663c6bb690b1579f4fea31cdb394f942249e4358f4dade61bdd40fbb",
+      "sha256": "a9afcac499e41938800f67143e4626df382418e3ec5609ddfd944df458307096",
       "families": [
         "rudder_owned_runtime_adapters"
       ]
@@ -2305,14 +2305,14 @@
     },
     {
       "path": "packages/agent-runtimes/codex-local/src/server/execute.ts",
-      "sha256": "a503257080c187615b63980e5ccef544d51b8350ba2e93e876fdcfd80e807602",
+      "sha256": "b3a16ffab4a7647829b7fdd230b112852b80c49f6597ae85fc500b9c3ee11a8b",
       "families": [
         "rudder_owned_runtime_adapters"
       ]
     },
     {
       "path": "packages/agent-runtimes/codex-local/src/server/index.ts",
-      "sha256": "a3e0ffcbc2638e3b0218723450f3acde3662d0b2f80ffae659aefbee5528f6ce",
+      "sha256": "19b2ed0c4c4559851205baadae8acef51c84951901c3b85e18b91deae44a0440",
       "families": [
         "rudder_owned_runtime_adapters"
       ]
@@ -2375,7 +2375,7 @@
     },
     {
       "path": "packages/agent-runtimes/codex-local/src/server/test.ts",
-      "sha256": "868b8f1c5cbbfdf124ae43f2f3bb3343b47e9cb377eed07d87fe6d946745891a",
+      "sha256": "c3ff41f3f5f56e3ad19c30ae5dcbf2807bc8bd4dc671e4ad3ccedcc25b21fc1c",
       "families": [
         "rudder_owned_runtime_adapters"
       ]
@@ -2431,14 +2431,14 @@
     },
     {
       "path": "packages/agent-runtimes/cursor-local/src/server/execute.ts",
-      "sha256": "9b19c9f01a2b90fbdf86b05fa8520160eb4232c5ef3b040a6b3f98940eeded5f",
+      "sha256": "f014ed507c1047f77bf95214aa34f694ce1f1d8adc9c638039bd1910b26e0dd4",
       "families": [
         "rudder_owned_runtime_adapters"
       ]
     },
     {
       "path": "packages/agent-runtimes/cursor-local/src/server/index.ts",
-      "sha256": "d07ae577fafb06c3c5911c46a7bde93bc091fcbb0cf2a16d5384f6970e485bf9",
+      "sha256": "9532bde52b726bee2659035d42031c1f7494c469dc5b8b75297a3b5bab20d53b",
       "families": [
         "rudder_owned_runtime_adapters"
       ]
@@ -2452,14 +2452,14 @@
     },
     {
       "path": "packages/agent-runtimes/cursor-local/src/server/skills.ts",
-      "sha256": "b01f80f43097dd444155b83bca4db3486284b1b70b160e9506e7329a92cffeb1",
+      "sha256": "a23a3892fc1ee8a6598b078cae0a967225e06a265be2510b45d5accb8e303373",
       "families": [
         "rudder_owned_runtime_adapters"
       ]
     },
     {
       "path": "packages/agent-runtimes/cursor-local/src/server/test.ts",
-      "sha256": "8af8a329bf5728f1e4d55fd1cf9b712add18316e29d184d38206f6042c209d1c",
+      "sha256": "f9a0f11e1784835abc7877bd0ec8b1130f3ce49d9e862d6b792d83c53820efbf",
       "families": [
         "rudder_owned_runtime_adapters"
       ]
@@ -2634,14 +2634,14 @@
     },
     {
       "path": "packages/agent-runtimes/opencode-local/src/server/execute.ts",
-      "sha256": "f61522b8565ea1c4431d4a5a2ddc8ed5bc67703a82ea6f8ffa5ccc17930a4932",
+      "sha256": "e08cd09af5945c412845574afb8f76ab14fc3f712a2d4866e60fb490b636bd50",
       "families": [
         "rudder_owned_runtime_adapters"
       ]
     },
     {
       "path": "packages/agent-runtimes/opencode-local/src/server/index.ts",
-      "sha256": "a5a9338d8173b658172e46c264c11449304eddbad94129f33dabca866207790a",
+      "sha256": "92a0daccb2175b99c1b37f24fdc142c12578c1dfe132046f2628df2079b91860",
       "families": [
         "rudder_owned_runtime_adapters"
       ]
@@ -2655,7 +2655,7 @@
     },
     {
       "path": "packages/agent-runtimes/opencode-local/src/server/models.ts",
-      "sha256": "6cef6ab80fb291e13cacf67546fcebd1cc0b336bde8701c078307fbe35fd909e",
+      "sha256": "54524bd7fbb57c70bf3f2a209ac72fc00cc0bc71d4d1ed5ae7d6d08f6f68582e",
       "families": [
         "rudder_owned_runtime_adapters"
       ]
@@ -2669,14 +2669,14 @@
     },
     {
       "path": "packages/agent-runtimes/opencode-local/src/server/skills.ts",
-      "sha256": "ee31ca0144d831f738256c5cadde82b691fbf0a1820914a52cec2fdc803b02b9",
+      "sha256": "0394cf2d7d7bcd6f21789e5ff2f41b29b7c8f42d63c4e43da6a9799c3d4958a7",
       "families": [
         "rudder_owned_runtime_adapters"
       ]
     },
     {
       "path": "packages/agent-runtimes/opencode-local/src/server/test.ts",
-      "sha256": "2728d3d3455431a504776e3537f268bdb59340e5732912fc4d3e7e41fec122a6",
+      "sha256": "cde600edd1544426b53e04495bb29e4b1c850166841f7a4bf5b853cd0965cf74",
       "families": [
         "rudder_owned_runtime_adapters"
       ]
@@ -2732,14 +2732,14 @@
     },
     {
       "path": "packages/agent-runtimes/pi-local/src/server/execute.ts",
-      "sha256": "ae8f0bc7796354760edf29b13e052b142aabda1f005098c07b9996f346d5dbf1",
+      "sha256": "30188da46888e0ba10a9a71e89eb398ec3a45c8f770277ca8fc58bea5ad8f8a7",
       "families": [
         "rudder_owned_runtime_adapters"
       ]
     },
     {
       "path": "packages/agent-runtimes/pi-local/src/server/index.ts",
-      "sha256": "b1e5c5c2d6fc41d7dd7a6ee927aed4ad557b5132d93c90e927fe91a2aa19b5e3",
+      "sha256": "2d120bda0e457cf583d79daa64af7583baca8027554530b6203cdc477dc0fbc1",
       "families": [
         "rudder_owned_runtime_adapters"
       ]
@@ -2760,7 +2760,7 @@
     },
     {
       "path": "packages/agent-runtimes/pi-local/src/server/models.ts",
-      "sha256": "b87ea5063bc3c3160e5bf84213eca89d0640c641d33597f538d47b432bc62abf",
+      "sha256": "4c6dd3a699a4aebe55a2c6039792886c8ca418cb04efc8214c048d614e04d7aa",
       "families": [
         "rudder_owned_runtime_adapters"
       ]
@@ -2781,14 +2781,14 @@
     },
     {
       "path": "packages/agent-runtimes/pi-local/src/server/skills.ts",
-      "sha256": "8a686c1748134efc718cb5fbd158203f9f64ba7393695023b24a910c17cb0479",
+      "sha256": "258aa2c7f6b483a27e220c1f930c8f93030e6d7398e7d0a9d17b361af6057b26",
       "families": [
         "rudder_owned_runtime_adapters"
       ]
     },
     {
       "path": "packages/agent-runtimes/pi-local/src/server/test.ts",
-      "sha256": "dd03c180cf5b952dce4c527577fb643985c1e7cfd747628c77b4a12823ee5a2c",
+      "sha256": "47a7e0da533af5627fd9a906657366b51cdf1351b9ebdc25cd5f6201920499d6",
       "families": [
         "rudder_owned_runtime_adapters"
       ]
@@ -57415,57 +57415,58 @@
     },
     {
       "path": "packages/agent-runtime-utils/src/server-utils.ts",
+      "base_sha256": "9235ccaf4919b8c681d1bbd02beb789170a7f11de941938d496e36e36d541b2a",
+      "head_sha256": "c219d0b2535edbfd8c7ff4a73979865425f27bdb42c3daa083ebf835eacdb596",
       "change_kind": "modified_node_compatibility",
-      "node_role": "transport_adapter",
-      "base_sha256": "3ab4d40239bfc950900cb124b9af17237691d835a8a611f51c74173b1b1d0cba",
-      "head_sha256": "9235ccaf4919b8c681d1bbd02beb789170a7f11de941938d496e36e36d541b2a",
-      "rust_authority": "native/bins/rudder-process-host/src/main.rs",
-      "compatibility_boundary": "Expose the package-local native process host configuration helper through the existing Server-facing package facade.",
-      "retirement_criterion": "Remove this export when standalone startup and process hosting run directly through the Rust runtime.",
-      "reviewer": "/root/stack_policy_review",
-      "review_reference": "Independent stage accept of the public server-utils facade correction against 23e0f7bf, patch SHA-256 5c49d4c956bb506ac3e18c733cb2a22297d00c6832b9afaa4347bd82b733ccc4.",
+      "node_role": "compatibility_adapter",
+      "rust_authority": "Rust process hosting, provider execution ownership and runtime transport are unchanged.",
+      "scope": "Share session, environment, skills, model discovery and execution preparation across the existing local runtime adapters.",
+      "compatibility_boundary": "Reuse provider input and output conversion while preserving per-runtime session, filesystem, environment and preflight behavior. No new execution, authorization or storage authority.",
+      "retirement_criterion": "Retire the corresponding adapter when its native replacement covers the same provider behavior, including fallbacks and failure diagnostics.",
+      "reviewer": "agent /root/bridge445",
+      "review_reference": "Independent stage review against 03b96b16f, packages diff SHA-256 2645e6725e8a29bda2e48f2de1e3d062056e9b88f59c25d9cfaab9683c1a972e.",
       "review_status": "reviewed"
     },
     {
       "path": "packages/agent-runtimes/cursor-local/src/server/execute.ts",
-      "base_sha256": "e0550ee09b48afaeb127c191417ce6822d2343692f028a4ef8be1687d6d1c966",
-      "head_sha256": "9b19c9f01a2b90fbdf86b05fa8520160eb4232c5ef3b040a6b3f98940eeded5f",
-      "rust_authority": "Local provider process setup stays in the existing TypeScript adapters. Rust native Chat keeps its configuration, admission and dispatch authority.",
-      "scope": "Consolidate wake metadata, workspace fields and command directory selection for the cursor-local adapter.",
-      "compatibility_boundary": "Preserve wake aliases, whitespace, linked issue ordering, Pi's advertised working directory, Codex managed home, Claude and Codex service fields, and caller-specific environment overlays.",
-      "retirement_criterion": "Remove the Node setup when the native execution path covers these local provider configurations and their child process environment contracts.",
+      "base_sha256": "9b19c9f01a2b90fbdf86b05fa8520160eb4232c5ef3b040a6b3f98940eeded5f",
+      "head_sha256": "f014ed507c1047f77bf95214aa34f694ce1f1d8adc9c638039bd1910b26e0dd4",
       "change_kind": "modified_node_compatibility",
       "node_role": "compatibility_adapter",
-      "reviewer": "agent /root/fourth_review",
-      "review_reference": "doc/plans/2026-12-11-runtime-source-reduction.md#fourth-batch-stage-review",
+      "rust_authority": "Rust process hosting, provider execution ownership and runtime transport are unchanged.",
+      "scope": "Share session, environment, skills, model discovery and execution preparation across the existing local runtime adapters.",
+      "compatibility_boundary": "Reuse provider input and output conversion while preserving per-runtime session, filesystem, environment and preflight behavior. No new execution, authorization or storage authority.",
+      "retirement_criterion": "Retire the corresponding adapter when its native replacement covers the same provider behavior, including fallbacks and failure diagnostics.",
+      "reviewer": "agent /root/bridge445",
+      "review_reference": "Independent stage review against 03b96b16f, packages diff SHA-256 2645e6725e8a29bda2e48f2de1e3d062056e9b88f59c25d9cfaab9683c1a972e.",
       "review_status": "reviewed"
     },
     {
       "path": "packages/agent-runtime-utils/src/server-utils.instructions.ts",
-      "base_sha256": "022a95ac849fd2d0588989233d6a4c5f147b7f65f8c59419f493a3a3614bcb84",
-      "head_sha256": "270a5c92345344f841e0daca48a65cced59489d272ef257ec471f79658a2feb2",
-      "rust_authority": "Local provider process setup stays in the existing TypeScript adapters. Rust native Chat keeps its configuration, admission and dispatch authority.",
-      "scope": "Consolidate wake metadata, workspace fields and command directory selection for the shared local runtime adapter.",
-      "compatibility_boundary": "Preserve wake aliases, whitespace, linked issue ordering, Pi's advertised working directory, Codex managed home, Claude and Codex service fields, and caller-specific environment overlays.",
-      "retirement_criterion": "Remove the Node setup when the native execution path covers these local provider configurations and their child process environment contracts.",
+      "base_sha256": "270a5c92345344f841e0daca48a65cced59489d272ef257ec471f79658a2feb2",
+      "head_sha256": "32d914a67d9ff6754fc8d79fb6aa5e9bd3212a7647d24e1263513793e3747c7a",
       "change_kind": "modified_node_compatibility",
       "node_role": "compatibility_adapter",
-      "reviewer": "agent /root/fourth_review",
-      "review_reference": "doc/plans/2026-12-11-runtime-source-reduction.md#fourth-batch-stage-review",
+      "rust_authority": "Rust process hosting, provider execution ownership and runtime transport are unchanged.",
+      "scope": "Share session, environment, skills, model discovery and execution preparation across the existing local runtime adapters.",
+      "compatibility_boundary": "Reuse provider input and output conversion while preserving per-runtime session, filesystem, environment and preflight behavior. No new execution, authorization or storage authority.",
+      "retirement_criterion": "Retire the corresponding adapter when its native replacement covers the same provider behavior, including fallbacks and failure diagnostics.",
+      "reviewer": "agent /root/bridge445",
+      "review_reference": "Independent stage review against 03b96b16f, packages diff SHA-256 2645e6725e8a29bda2e48f2de1e3d062056e9b88f59c25d9cfaab9683c1a972e.",
       "review_status": "reviewed"
     },
     {
       "path": "packages/agent-runtimes/codex-local/src/server/execute.ts",
-      "base_sha256": "1d0a0204b80b0b4d7932e3cb5df1ff270f62325a8dc627618aae94401e93aa41",
-      "head_sha256": "a503257080c187615b63980e5ccef544d51b8350ba2e93e876fdcfd80e807602",
-      "rust_authority": "Local provider process setup stays in the existing TypeScript adapters. Rust native Chat keeps its configuration, admission and dispatch authority.",
-      "scope": "Consolidate wake metadata, workspace fields and command directory selection for the codex-local adapter.",
-      "compatibility_boundary": "Preserve wake aliases, whitespace, linked issue ordering, Pi's advertised working directory, Codex managed home, Claude and Codex service fields, and caller-specific environment overlays.",
-      "retirement_criterion": "Remove the Node setup when the native execution path covers these local provider configurations and their child process environment contracts.",
+      "base_sha256": "a503257080c187615b63980e5ccef544d51b8350ba2e93e876fdcfd80e807602",
+      "head_sha256": "b3a16ffab4a7647829b7fdd230b112852b80c49f6597ae85fc500b9c3ee11a8b",
       "change_kind": "modified_node_compatibility",
       "node_role": "compatibility_adapter",
-      "reviewer": "agent /root/fourth_review",
-      "review_reference": "doc/plans/2026-12-11-runtime-source-reduction.md#fourth-batch-stage-review",
+      "rust_authority": "Rust process hosting, provider execution ownership and runtime transport are unchanged.",
+      "scope": "Share session, environment, skills, model discovery and execution preparation across the existing local runtime adapters.",
+      "compatibility_boundary": "Reuse provider input and output conversion while preserving per-runtime session, filesystem, environment and preflight behavior. No new execution, authorization or storage authority.",
+      "retirement_criterion": "Retire the corresponding adapter when its native replacement covers the same provider behavior, including fallbacks and failure diagnostics.",
+      "reviewer": "agent /root/bridge445",
+      "review_reference": "Independent stage review against 03b96b16f, packages diff SHA-256 2645e6725e8a29bda2e48f2de1e3d062056e9b88f59c25d9cfaab9683c1a972e.",
       "review_status": "reviewed"
     },
     {
@@ -57484,44 +57485,44 @@
     },
     {
       "path": "packages/agent-runtimes/pi-local/src/server/execute.ts",
-      "base_sha256": "e02253afbac85b4b938583a9b28c42cf437871e88bcc45c554194c215cd63def",
-      "head_sha256": "ae8f0bc7796354760edf29b13e052b142aabda1f005098c07b9996f346d5dbf1",
-      "rust_authority": "Local provider process setup stays in the existing TypeScript adapters. Rust native Chat keeps its configuration, admission and dispatch authority.",
-      "scope": "Consolidate wake metadata, workspace fields and command directory selection for the pi-local adapter.",
-      "compatibility_boundary": "Preserve wake aliases, whitespace, linked issue ordering, Pi's advertised working directory, Codex managed home, Claude and Codex service fields, and caller-specific environment overlays.",
-      "retirement_criterion": "Remove the Node setup when the native execution path covers these local provider configurations and their child process environment contracts.",
+      "base_sha256": "ae8f0bc7796354760edf29b13e052b142aabda1f005098c07b9996f346d5dbf1",
+      "head_sha256": "30188da46888e0ba10a9a71e89eb398ec3a45c8f770277ca8fc58bea5ad8f8a7",
       "change_kind": "modified_node_compatibility",
       "node_role": "compatibility_adapter",
-      "reviewer": "agent /root/fourth_review",
-      "review_reference": "doc/plans/2026-12-11-runtime-source-reduction.md#fourth-batch-stage-review",
+      "rust_authority": "Rust process hosting, provider execution ownership and runtime transport are unchanged.",
+      "scope": "Share session, environment, skills, model discovery and execution preparation across the existing local runtime adapters.",
+      "compatibility_boundary": "Reuse provider input and output conversion while preserving per-runtime session, filesystem, environment and preflight behavior. No new execution, authorization or storage authority.",
+      "retirement_criterion": "Retire the corresponding adapter when its native replacement covers the same provider behavior, including fallbacks and failure diagnostics.",
+      "reviewer": "agent /root/bridge445",
+      "review_reference": "Independent stage review against 03b96b16f, packages diff SHA-256 2645e6725e8a29bda2e48f2de1e3d062056e9b88f59c25d9cfaab9683c1a972e.",
       "review_status": "reviewed"
     },
     {
       "path": "packages/agent-runtimes/opencode-local/src/server/execute.ts",
-      "base_sha256": "166524a5170ac92b1905e87f1a98e5a890e9d81206762645362324900847a709",
-      "head_sha256": "f61522b8565ea1c4431d4a5a2ddc8ed5bc67703a82ea6f8ffa5ccc17930a4932",
-      "rust_authority": "Local provider process setup stays in the existing TypeScript adapters. Rust native Chat keeps its configuration, admission and dispatch authority.",
-      "scope": "Consolidate wake metadata, workspace fields and command directory selection for the opencode-local adapter.",
-      "compatibility_boundary": "Preserve wake aliases, whitespace, linked issue ordering, Pi's advertised working directory, Codex managed home, Claude and Codex service fields, and caller-specific environment overlays.",
-      "retirement_criterion": "Remove the Node setup when the native execution path covers these local provider configurations and their child process environment contracts.",
+      "base_sha256": "f61522b8565ea1c4431d4a5a2ddc8ed5bc67703a82ea6f8ffa5ccc17930a4932",
+      "head_sha256": "e08cd09af5945c412845574afb8f76ab14fc3f712a2d4866e60fb490b636bd50",
       "change_kind": "modified_node_compatibility",
       "node_role": "compatibility_adapter",
-      "reviewer": "agent /root/fourth_review",
-      "review_reference": "doc/plans/2026-12-11-runtime-source-reduction.md#fourth-batch-stage-review",
+      "rust_authority": "Rust process hosting, provider execution ownership and runtime transport are unchanged.",
+      "scope": "Share session, environment, skills, model discovery and execution preparation across the existing local runtime adapters.",
+      "compatibility_boundary": "Reuse provider input and output conversion while preserving per-runtime session, filesystem, environment and preflight behavior. No new execution, authorization or storage authority.",
+      "retirement_criterion": "Retire the corresponding adapter when its native replacement covers the same provider behavior, including fallbacks and failure diagnostics.",
+      "reviewer": "agent /root/bridge445",
+      "review_reference": "Independent stage review against 03b96b16f, packages diff SHA-256 2645e6725e8a29bda2e48f2de1e3d062056e9b88f59c25d9cfaab9683c1a972e.",
       "review_status": "reviewed"
     },
     {
       "path": "packages/agent-runtimes/claude-local/src/server/execute.ts",
-      "base_sha256": "15996ef4a793cf31550d8576d9661a0ffd9b3ef27c3423468d7d5abcaff03f58",
-      "head_sha256": "af3c92cc4c2c562e46310cf065762ed79ced3be6eeffe69739e6b2d59640c4c7",
-      "rust_authority": "Local provider process setup stays in the existing TypeScript adapters. Rust native Chat keeps its configuration, admission and dispatch authority.",
-      "scope": "Consolidate wake metadata, workspace fields and command directory selection for the claude-local adapter.",
-      "compatibility_boundary": "Preserve wake aliases, whitespace, linked issue ordering, Pi's advertised working directory, Codex managed home, Claude and Codex service fields, and caller-specific environment overlays.",
-      "retirement_criterion": "Remove the Node setup when the native execution path covers these local provider configurations and their child process environment contracts.",
+      "base_sha256": "af3c92cc4c2c562e46310cf065762ed79ced3be6eeffe69739e6b2d59640c4c7",
+      "head_sha256": "3ad31073ec1382ed3f7e31bc7c79f6267444429f49c28604054c03063d0909c2",
       "change_kind": "modified_node_compatibility",
       "node_role": "compatibility_adapter",
-      "reviewer": "agent /root/fourth_review",
-      "review_reference": "doc/plans/2026-12-11-runtime-source-reduction.md#fourth-batch-stage-review",
+      "rust_authority": "Rust process hosting, provider execution ownership and runtime transport are unchanged.",
+      "scope": "Share session, environment, skills, model discovery and execution preparation across the existing local runtime adapters.",
+      "compatibility_boundary": "Reuse provider input and output conversion while preserving per-runtime session, filesystem, environment and preflight behavior. No new execution, authorization or storage authority.",
+      "retirement_criterion": "Retire the corresponding adapter when its native replacement covers the same provider behavior, including fallbacks and failure diagnostics.",
+      "reviewer": "agent /root/bridge445",
+      "review_reference": "Independent stage review against 03b96b16f, packages diff SHA-256 2645e6725e8a29bda2e48f2de1e3d062056e9b88f59c25d9cfaab9683c1a972e.",
       "review_status": "reviewed"
     },
     {
@@ -57607,6 +57608,244 @@
       "reviewer": "automation_definition_create_review",
       "review_status": "reviewed",
       "review_reference": "independent Automation definition creation stage review, ffe0a9f6d9fbf67168836c7b2dbc1325089a550c"
+    },
+    {
+      "path": "packages/agent-runtime-utils/src/server-utils.process.ts",
+      "base_sha256": "b8c303bb3ca7dc139abe998888ca30b3937f44deca57889ea8b00676763716ec",
+      "head_sha256": "86d6e0911e948cb6fddc60852ed3b9a85d4061ed22a889008e4d56ddcf79416f",
+      "change_kind": "modified_node_compatibility",
+      "node_role": "compatibility_adapter",
+      "rust_authority": "Rust process hosting, provider execution ownership and runtime transport are unchanged.",
+      "scope": "Share session, environment, skills, model discovery and execution preparation across the existing local runtime adapters.",
+      "compatibility_boundary": "Reuse provider input and output conversion while preserving per-runtime session, filesystem, environment and preflight behavior. No new execution, authorization or storage authority.",
+      "retirement_criterion": "Retire the corresponding adapter when its native replacement covers the same provider behavior, including fallbacks and failure diagnostics.",
+      "reviewer": "agent /root/bridge445",
+      "review_reference": "Independent stage review against 03b96b16f, packages diff SHA-256 2645e6725e8a29bda2e48f2de1e3d062056e9b88f59c25d9cfaab9683c1a972e.",
+      "review_status": "reviewed"
+    },
+    {
+      "path": "packages/agent-runtime-utils/src/server-utils.skills.ts",
+      "base_sha256": "63d19a1d79f1a9e346bad92a30097478c8a12461dd56636f08fa9c763d10ca9a",
+      "head_sha256": "a7443ee257bf2948c0b873c0755fe2b01341fbb31a7684386ea6ec8ad040343a",
+      "change_kind": "modified_node_compatibility",
+      "node_role": "compatibility_adapter",
+      "rust_authority": "Rust process hosting, provider execution ownership and runtime transport are unchanged.",
+      "scope": "Share session, environment, skills, model discovery and execution preparation across the existing local runtime adapters.",
+      "compatibility_boundary": "Reuse provider input and output conversion while preserving per-runtime session, filesystem, environment and preflight behavior. No new execution, authorization or storage authority.",
+      "retirement_criterion": "Retire the corresponding adapter when its native replacement covers the same provider behavior, including fallbacks and failure diagnostics.",
+      "reviewer": "agent /root/bridge445",
+      "review_reference": "Independent stage review against 03b96b16f, packages diff SHA-256 2645e6725e8a29bda2e48f2de1e3d062056e9b88f59c25d9cfaab9683c1a972e.",
+      "review_status": "reviewed"
+    },
+    {
+      "path": "packages/agent-runtimes/claude-local/src/server/index.ts",
+      "base_sha256": "993d520fe4c08a2abba5fafad516f2f9be79676b9200e7638ec0fa3a659d4dbb",
+      "head_sha256": "18514c428006e88a3ac6a4dc0cbbc22e078391a67ef8115fd3d0ee9e345376a1",
+      "change_kind": "modified_node_compatibility",
+      "node_role": "compatibility_adapter",
+      "rust_authority": "Rust process hosting, provider execution ownership and runtime transport are unchanged.",
+      "scope": "Share session, environment, skills, model discovery and execution preparation across the existing local runtime adapters.",
+      "compatibility_boundary": "Reuse provider input and output conversion while preserving per-runtime session, filesystem, environment and preflight behavior. No new execution, authorization or storage authority.",
+      "retirement_criterion": "Retire the corresponding adapter when its native replacement covers the same provider behavior, including fallbacks and failure diagnostics.",
+      "reviewer": "agent /root/bridge445",
+      "review_reference": "Independent stage review against 03b96b16f, packages diff SHA-256 2645e6725e8a29bda2e48f2de1e3d062056e9b88f59c25d9cfaab9683c1a972e.",
+      "review_status": "reviewed"
+    },
+    {
+      "path": "packages/agent-runtimes/claude-local/src/server/test.ts",
+      "base_sha256": "1bd446b1663c6bb690b1579f4fea31cdb394f942249e4358f4dade61bdd40fbb",
+      "head_sha256": "a9afcac499e41938800f67143e4626df382418e3ec5609ddfd944df458307096",
+      "change_kind": "modified_node_compatibility",
+      "node_role": "compatibility_adapter",
+      "rust_authority": "Rust process hosting, provider execution ownership and runtime transport are unchanged.",
+      "scope": "Share session, environment, skills, model discovery and execution preparation across the existing local runtime adapters.",
+      "compatibility_boundary": "Reuse provider input and output conversion while preserving per-runtime session, filesystem, environment and preflight behavior. No new execution, authorization or storage authority.",
+      "retirement_criterion": "Retire the corresponding adapter when its native replacement covers the same provider behavior, including fallbacks and failure diagnostics.",
+      "reviewer": "agent /root/bridge445",
+      "review_reference": "Independent stage review against 03b96b16f, packages diff SHA-256 2645e6725e8a29bda2e48f2de1e3d062056e9b88f59c25d9cfaab9683c1a972e.",
+      "review_status": "reviewed"
+    },
+    {
+      "path": "packages/agent-runtimes/codex-local/src/server/index.ts",
+      "base_sha256": "a3e0ffcbc2638e3b0218723450f3acde3662d0b2f80ffae659aefbee5528f6ce",
+      "head_sha256": "19b2ed0c4c4559851205baadae8acef51c84951901c3b85e18b91deae44a0440",
+      "change_kind": "modified_node_compatibility",
+      "node_role": "compatibility_adapter",
+      "rust_authority": "Rust process hosting, provider execution ownership and runtime transport are unchanged.",
+      "scope": "Share session, environment, skills, model discovery and execution preparation across the existing local runtime adapters.",
+      "compatibility_boundary": "Reuse provider input and output conversion while preserving per-runtime session, filesystem, environment and preflight behavior. No new execution, authorization or storage authority.",
+      "retirement_criterion": "Retire the corresponding adapter when its native replacement covers the same provider behavior, including fallbacks and failure diagnostics.",
+      "reviewer": "agent /root/bridge445",
+      "review_reference": "Independent stage review against 03b96b16f, packages diff SHA-256 2645e6725e8a29bda2e48f2de1e3d062056e9b88f59c25d9cfaab9683c1a972e.",
+      "review_status": "reviewed"
+    },
+    {
+      "path": "packages/agent-runtimes/codex-local/src/server/test.ts",
+      "base_sha256": "868b8f1c5cbbfdf124ae43f2f3bb3343b47e9cb377eed07d87fe6d946745891a",
+      "head_sha256": "c3ff41f3f5f56e3ad19c30ae5dcbf2807bc8bd4dc671e4ad3ccedcc25b21fc1c",
+      "change_kind": "modified_node_compatibility",
+      "node_role": "compatibility_adapter",
+      "rust_authority": "Rust process hosting, provider execution ownership and runtime transport are unchanged.",
+      "scope": "Share session, environment, skills, model discovery and execution preparation across the existing local runtime adapters.",
+      "compatibility_boundary": "Reuse provider input and output conversion while preserving per-runtime session, filesystem, environment and preflight behavior. No new execution, authorization or storage authority.",
+      "retirement_criterion": "Retire the corresponding adapter when its native replacement covers the same provider behavior, including fallbacks and failure diagnostics.",
+      "reviewer": "agent /root/bridge445",
+      "review_reference": "Independent stage review against 03b96b16f, packages diff SHA-256 2645e6725e8a29bda2e48f2de1e3d062056e9b88f59c25d9cfaab9683c1a972e.",
+      "review_status": "reviewed"
+    },
+    {
+      "path": "packages/agent-runtimes/cursor-local/src/server/index.ts",
+      "base_sha256": "d07ae577fafb06c3c5911c46a7bde93bc091fcbb0cf2a16d5384f6970e485bf9",
+      "head_sha256": "9532bde52b726bee2659035d42031c1f7494c469dc5b8b75297a3b5bab20d53b",
+      "change_kind": "modified_node_compatibility",
+      "node_role": "compatibility_adapter",
+      "rust_authority": "Rust process hosting, provider execution ownership and runtime transport are unchanged.",
+      "scope": "Share session, environment, skills, model discovery and execution preparation across the existing local runtime adapters.",
+      "compatibility_boundary": "Reuse provider input and output conversion while preserving per-runtime session, filesystem, environment and preflight behavior. No new execution, authorization or storage authority.",
+      "retirement_criterion": "Retire the corresponding adapter when its native replacement covers the same provider behavior, including fallbacks and failure diagnostics.",
+      "reviewer": "agent /root/bridge445",
+      "review_reference": "Independent stage review against 03b96b16f, packages diff SHA-256 2645e6725e8a29bda2e48f2de1e3d062056e9b88f59c25d9cfaab9683c1a972e.",
+      "review_status": "reviewed"
+    },
+    {
+      "path": "packages/agent-runtimes/cursor-local/src/server/skills.ts",
+      "base_sha256": "b01f80f43097dd444155b83bca4db3486284b1b70b160e9506e7329a92cffeb1",
+      "head_sha256": "a23a3892fc1ee8a6598b078cae0a967225e06a265be2510b45d5accb8e303373",
+      "change_kind": "modified_node_compatibility",
+      "node_role": "compatibility_adapter",
+      "rust_authority": "Rust process hosting, provider execution ownership and runtime transport are unchanged.",
+      "scope": "Share session, environment, skills, model discovery and execution preparation across the existing local runtime adapters.",
+      "compatibility_boundary": "Reuse provider input and output conversion while preserving per-runtime session, filesystem, environment and preflight behavior. No new execution, authorization or storage authority.",
+      "retirement_criterion": "Retire the corresponding adapter when its native replacement covers the same provider behavior, including fallbacks and failure diagnostics.",
+      "reviewer": "agent /root/bridge445",
+      "review_reference": "Independent stage review against 03b96b16f, packages diff SHA-256 2645e6725e8a29bda2e48f2de1e3d062056e9b88f59c25d9cfaab9683c1a972e.",
+      "review_status": "reviewed"
+    },
+    {
+      "path": "packages/agent-runtimes/cursor-local/src/server/test.ts",
+      "base_sha256": "8af8a329bf5728f1e4d55fd1cf9b712add18316e29d184d38206f6042c209d1c",
+      "head_sha256": "f9a0f11e1784835abc7877bd0ec8b1130f3ce49d9e862d6b792d83c53820efbf",
+      "change_kind": "modified_node_compatibility",
+      "node_role": "compatibility_adapter",
+      "rust_authority": "Rust process hosting, provider execution ownership and runtime transport are unchanged.",
+      "scope": "Share session, environment, skills, model discovery and execution preparation across the existing local runtime adapters.",
+      "compatibility_boundary": "Reuse provider input and output conversion while preserving per-runtime session, filesystem, environment and preflight behavior. No new execution, authorization or storage authority.",
+      "retirement_criterion": "Retire the corresponding adapter when its native replacement covers the same provider behavior, including fallbacks and failure diagnostics.",
+      "reviewer": "agent /root/bridge445",
+      "review_reference": "Independent stage review against 03b96b16f, packages diff SHA-256 2645e6725e8a29bda2e48f2de1e3d062056e9b88f59c25d9cfaab9683c1a972e.",
+      "review_status": "reviewed"
+    },
+    {
+      "path": "packages/agent-runtimes/opencode-local/src/server/index.ts",
+      "base_sha256": "a5a9338d8173b658172e46c264c11449304eddbad94129f33dabca866207790a",
+      "head_sha256": "92a0daccb2175b99c1b37f24fdc142c12578c1dfe132046f2628df2079b91860",
+      "change_kind": "modified_node_compatibility",
+      "node_role": "compatibility_adapter",
+      "rust_authority": "Rust process hosting, provider execution ownership and runtime transport are unchanged.",
+      "scope": "Share session, environment, skills, model discovery and execution preparation across the existing local runtime adapters.",
+      "compatibility_boundary": "Reuse provider input and output conversion while preserving per-runtime session, filesystem, environment and preflight behavior. No new execution, authorization or storage authority.",
+      "retirement_criterion": "Retire the corresponding adapter when its native replacement covers the same provider behavior, including fallbacks and failure diagnostics.",
+      "reviewer": "agent /root/bridge445",
+      "review_reference": "Independent stage review against 03b96b16f, packages diff SHA-256 2645e6725e8a29bda2e48f2de1e3d062056e9b88f59c25d9cfaab9683c1a972e.",
+      "review_status": "reviewed"
+    },
+    {
+      "path": "packages/agent-runtimes/opencode-local/src/server/models.ts",
+      "base_sha256": "6cef6ab80fb291e13cacf67546fcebd1cc0b336bde8701c078307fbe35fd909e",
+      "head_sha256": "54524bd7fbb57c70bf3f2a209ac72fc00cc0bc71d4d1ed5ae7d6d08f6f68582e",
+      "change_kind": "modified_node_compatibility",
+      "node_role": "compatibility_adapter",
+      "rust_authority": "Rust process hosting, provider execution ownership and runtime transport are unchanged.",
+      "scope": "Share session, environment, skills, model discovery and execution preparation across the existing local runtime adapters.",
+      "compatibility_boundary": "Reuse provider input and output conversion while preserving per-runtime session, filesystem, environment and preflight behavior. No new execution, authorization or storage authority.",
+      "retirement_criterion": "Retire the corresponding adapter when its native replacement covers the same provider behavior, including fallbacks and failure diagnostics.",
+      "reviewer": "agent /root/bridge445",
+      "review_reference": "Independent stage review against 03b96b16f, packages diff SHA-256 2645e6725e8a29bda2e48f2de1e3d062056e9b88f59c25d9cfaab9683c1a972e.",
+      "review_status": "reviewed"
+    },
+    {
+      "path": "packages/agent-runtimes/opencode-local/src/server/skills.ts",
+      "base_sha256": "ee31ca0144d831f738256c5cadde82b691fbf0a1820914a52cec2fdc803b02b9",
+      "head_sha256": "0394cf2d7d7bcd6f21789e5ff2f41b29b7c8f42d63c4e43da6a9799c3d4958a7",
+      "change_kind": "modified_node_compatibility",
+      "node_role": "compatibility_adapter",
+      "rust_authority": "Rust process hosting, provider execution ownership and runtime transport are unchanged.",
+      "scope": "Share session, environment, skills, model discovery and execution preparation across the existing local runtime adapters.",
+      "compatibility_boundary": "Reuse provider input and output conversion while preserving per-runtime session, filesystem, environment and preflight behavior. No new execution, authorization or storage authority.",
+      "retirement_criterion": "Retire the corresponding adapter when its native replacement covers the same provider behavior, including fallbacks and failure diagnostics.",
+      "reviewer": "agent /root/bridge445",
+      "review_reference": "Independent stage review against 03b96b16f, packages diff SHA-256 2645e6725e8a29bda2e48f2de1e3d062056e9b88f59c25d9cfaab9683c1a972e.",
+      "review_status": "reviewed"
+    },
+    {
+      "path": "packages/agent-runtimes/opencode-local/src/server/test.ts",
+      "base_sha256": "2728d3d3455431a504776e3537f268bdb59340e5732912fc4d3e7e41fec122a6",
+      "head_sha256": "cde600edd1544426b53e04495bb29e4b1c850166841f7a4bf5b853cd0965cf74",
+      "change_kind": "modified_node_compatibility",
+      "node_role": "compatibility_adapter",
+      "rust_authority": "Rust process hosting, provider execution ownership and runtime transport are unchanged.",
+      "scope": "Share session, environment, skills, model discovery and execution preparation across the existing local runtime adapters.",
+      "compatibility_boundary": "Reuse provider input and output conversion while preserving per-runtime session, filesystem, environment and preflight behavior. No new execution, authorization or storage authority.",
+      "retirement_criterion": "Retire the corresponding adapter when its native replacement covers the same provider behavior, including fallbacks and failure diagnostics.",
+      "reviewer": "agent /root/bridge445",
+      "review_reference": "Independent stage review against 03b96b16f, packages diff SHA-256 2645e6725e8a29bda2e48f2de1e3d062056e9b88f59c25d9cfaab9683c1a972e.",
+      "review_status": "reviewed"
+    },
+    {
+      "path": "packages/agent-runtimes/pi-local/src/server/index.ts",
+      "base_sha256": "b1e5c5c2d6fc41d7dd7a6ee927aed4ad557b5132d93c90e927fe91a2aa19b5e3",
+      "head_sha256": "2d120bda0e457cf583d79daa64af7583baca8027554530b6203cdc477dc0fbc1",
+      "change_kind": "modified_node_compatibility",
+      "node_role": "compatibility_adapter",
+      "rust_authority": "Rust process hosting, provider execution ownership and runtime transport are unchanged.",
+      "scope": "Share session, environment, skills, model discovery and execution preparation across the existing local runtime adapters.",
+      "compatibility_boundary": "Reuse provider input and output conversion while preserving per-runtime session, filesystem, environment and preflight behavior. No new execution, authorization or storage authority.",
+      "retirement_criterion": "Retire the corresponding adapter when its native replacement covers the same provider behavior, including fallbacks and failure diagnostics.",
+      "reviewer": "agent /root/bridge445",
+      "review_reference": "Independent stage review against 03b96b16f, packages diff SHA-256 2645e6725e8a29bda2e48f2de1e3d062056e9b88f59c25d9cfaab9683c1a972e.",
+      "review_status": "reviewed"
+    },
+    {
+      "path": "packages/agent-runtimes/pi-local/src/server/models.ts",
+      "base_sha256": "b87ea5063bc3c3160e5bf84213eca89d0640c641d33597f538d47b432bc62abf",
+      "head_sha256": "4c6dd3a699a4aebe55a2c6039792886c8ca418cb04efc8214c048d614e04d7aa",
+      "change_kind": "modified_node_compatibility",
+      "node_role": "compatibility_adapter",
+      "rust_authority": "Rust process hosting, provider execution ownership and runtime transport are unchanged.",
+      "scope": "Share session, environment, skills, model discovery and execution preparation across the existing local runtime adapters.",
+      "compatibility_boundary": "Reuse provider input and output conversion while preserving per-runtime session, filesystem, environment and preflight behavior. No new execution, authorization or storage authority.",
+      "retirement_criterion": "Retire the corresponding adapter when its native replacement covers the same provider behavior, including fallbacks and failure diagnostics.",
+      "reviewer": "agent /root/bridge445",
+      "review_reference": "Independent stage review against 03b96b16f, packages diff SHA-256 2645e6725e8a29bda2e48f2de1e3d062056e9b88f59c25d9cfaab9683c1a972e.",
+      "review_status": "reviewed"
+    },
+    {
+      "path": "packages/agent-runtimes/pi-local/src/server/skills.ts",
+      "base_sha256": "8a686c1748134efc718cb5fbd158203f9f64ba7393695023b24a910c17cb0479",
+      "head_sha256": "258aa2c7f6b483a27e220c1f930c8f93030e6d7398e7d0a9d17b361af6057b26",
+      "change_kind": "modified_node_compatibility",
+      "node_role": "compatibility_adapter",
+      "rust_authority": "Rust process hosting, provider execution ownership and runtime transport are unchanged.",
+      "scope": "Share session, environment, skills, model discovery and execution preparation across the existing local runtime adapters.",
+      "compatibility_boundary": "Reuse provider input and output conversion while preserving per-runtime session, filesystem, environment and preflight behavior. No new execution, authorization or storage authority.",
+      "retirement_criterion": "Retire the corresponding adapter when its native replacement covers the same provider behavior, including fallbacks and failure diagnostics.",
+      "reviewer": "agent /root/bridge445",
+      "review_reference": "Independent stage review against 03b96b16f, packages diff SHA-256 2645e6725e8a29bda2e48f2de1e3d062056e9b88f59c25d9cfaab9683c1a972e.",
+      "review_status": "reviewed"
+    },
+    {
+      "path": "packages/agent-runtimes/pi-local/src/server/test.ts",
+      "base_sha256": "dd03c180cf5b952dce4c527577fb643985c1e7cfd747628c77b4a12823ee5a2c",
+      "head_sha256": "47a7e0da533af5627fd9a906657366b51cdf1351b9ebdc25cd5f6201920499d6",
+      "change_kind": "modified_node_compatibility",
+      "node_role": "compatibility_adapter",
+      "rust_authority": "Rust process hosting, provider execution ownership and runtime transport are unchanged.",
+      "scope": "Share session, environment, skills, model discovery and execution preparation across the existing local runtime adapters.",
+      "compatibility_boundary": "Reuse provider input and output conversion while preserving per-runtime session, filesystem, environment and preflight behavior. No new execution, authorization or storage authority.",
+      "retirement_criterion": "Retire the corresponding adapter when its native replacement covers the same provider behavior, including fallbacks and failure diagnostics.",
+      "reviewer": "agent /root/bridge445",
+      "review_reference": "Independent stage review against 03b96b16f, packages diff SHA-256 2645e6725e8a29bda2e48f2de1e3d062056e9b88f59c25d9cfaab9683c1a972e.",
+      "review_status": "reviewed"
     }
   ],
   "reviewed_legacy_fence_changes": [],

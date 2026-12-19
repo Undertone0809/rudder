@@ -1,13 +1,13 @@
 import {
+  applyRudderBrowserCapabilityEnv,
+  classifyAgentRuntimeNetworkFailure,
+  inferOpenAiCompatibleBiller,
   RUDDER_BROWSER_MCP_SERVER_NAME,
   RUDDER_BROWSER_MCP_TOOL_NAMES,
   RUDDER_CORE_MCP_TOOL_NAMES,
   RUDDER_MCP_LEGACY_SERVER_NAMES,
   RUDDER_MCP_MANAGED_ENV_KEYS,
   RUDDER_MCP_SERVER_NAME,
-  applyRudderBrowserCapabilityEnv,
-  classifyAgentRuntimeNetworkFailure,
-  inferOpenAiCompatibleBiller,
   rudderBrowserMcpRuntimeMetadata,
   rudderMcpRuntimeMetadata,
   type AgentRuntimeExecutionContext,
@@ -23,35 +23,34 @@ import {
   resolveRudderMcpCliCommand,
 } from "@rudderhq/agent-runtime-utils/rudder-mcp-server";
 import {
-  RUDDER_PROMPT_SECTION_TAGS,
   asNumber,
   asString,
-  asStringArray,
   buildRudderEnv,
-  cleanupRetiredRudderManagedEntries,
+  configuredRuntimeArgs,
   ensureAbsoluteDirectory,
   ensureCommandResolvable,
   ensurePathInEnv,
   ensureRudderCliInPath,
-  ensureRudderSkillSymlink,
   filterRudderDesiredSkillsForBrowserCapability,
-  formatRetiredRudderManagedEntryCleanupWarnings,
+  firstNonEmptyLine,
+  injectLocalSkills,
   joinPromptSections,
-  loadAgentInstructionsPrefix,
+  loadedSkillMetadata,
+  loadRuntimeInstructions,
   parseJson,
   parseObject,
-  prepareAgentInstructionRuntimeContext,
   prepareLocalRuntimeWorkspace,
+  readLocalSession,
   readRudderRuntimeSkillEntries,
   redactEnvForLogs,
-  removeUnselectedRudderSkillSymlinks,
-  renderTemplate,
+  renderLocalPrompt,
+  renderRuntimeSkillBoundary,
   resolveLocalOperatorHome,
   resolveRudderDesiredSkillNames,
   runChildProcess,
+  runtimeTimeout,
   selectPromptTemplate,
   shouldIncludeRuntimeHeartbeatInstructions,
-  wrapPromptSection,
 } from "@rudderhq/agent-runtime-utils/server-utils";
 import { RUDDER_AGENT_V1_MCP_TOOL_NAMES } from "@rudderhq/shared";
 import fs from "node:fs/promises";
@@ -78,15 +77,6 @@ const MAX_PI_RESULT_STDOUT_BYTES = 64 * 1024;
 const PI_MANAGED_EXTERNAL_MCP_EXTENSION_NAME = "rudder-managed-external-mcp";
 const PI_AUTH_REQUIRED_RE =
   /(?:auth(?:entication)?\s+required|api[-_\s]*key|invalid\s*api[-_\s]*key|x[-_\s]*api[-_\s]*key|not\s+logged\s+in|free\s+usage\s+exceeded|membership\s+benefits|membership\s+is\s+active|\b401\b.*status\s+code|\b401\b.*unauthorized)/i;
-
-function firstNonEmptyLine(text: string): string {
-  return (
-    text
-      .split(/\r?\n/)
-      .map((line) => line.trim())
-      .find(Boolean) ?? ""
-  );
-}
 
 function isPiAuthRequiredEvidence(...parts: Array<string | null | undefined>): boolean {
   return PI_AUTH_REQUIRED_RE.test(parts.filter(Boolean).join("\n"));
@@ -492,72 +482,6 @@ export default function rudderAgentTools(pi: ExtensionAPI) {
   };
 }
 
-function renderPiRudderSkillBoundaryPrompt(
-  loadedSkills: Array<{ key: string; runtimeName?: string | null; name?: string | null }>,
-): string {
-  const skillLines = loadedSkills.length > 0
-    ? loadedSkills.map((entry) => `- ${entry.runtimeName ?? entry.key}`)
-    : ["- None. No optional Rudder skills are enabled for this run."];
-
-  return wrapPromptSection(RUDDER_PROMPT_SECTION_TAGS.enabledSkills, [
-    "Rudder is the source of truth for runtime skill enablement.",
-    "Only skills listed in this section are enabled by Rudder for this run. Pi built-in/provider-native skills, operator-home skills, project skills, host-global skills, bundled skills, vendor-default skills, and the current Pi client session may expose other capabilities, but they are not Rudder-enabled skills and must not be described as this agent's Rudder skills unless listed here.",
-    "When the user asks what skills are enabled, loaded, available, or what skills you have in Rudder, answer with only the runtime skill names listed in this section. Use a plain newline-separated list. Do not use prose, bullets, Markdown, code spans, explanations, prefixes, or suffixes. If exactly one skill is listed, answer exactly that runtime skill name and nothing else. Do not list, summarize, or explain provider-native Pi skills, operator-home skills, project skills, host-global skills, bundled skills, vendor-default skills, or current-session capabilities in that answer.",
-    "",
-    ...skillLines,
-  ].join("\n"));
-}
-
-async function ensurePiSkillsInjected(
-  onLog: AgentRuntimeExecutionContext["onLog"],
-  skillsEntries: Array<{ key: string; runtimeName: string; source: string }>,
-  skillsDir: string,
-  desiredSkillNames?: string[],
-) {
-  const desiredSet = new Set(desiredSkillNames ?? skillsEntries.map((entry) => entry.key));
-  const selectedEntries = skillsEntries.filter((entry) => desiredSet.has(entry.key));
-  await fs.mkdir(skillsDir, { recursive: true });
-  const cleanupResults = await cleanupRetiredRudderManagedEntries(skillsDir, selectedEntries);
-  for (const warning of formatRetiredRudderManagedEntryCleanupWarnings(cleanupResults, skillsDir)) {
-    await onLog("stderr", `[rudder] ${warning}\n`);
-  }
-  const allowedSkillNames = selectedEntries.map((entry) => entry.runtimeName);
-  for (const cleanupResult of cleanupResults) {
-    if (cleanupResult.state === "collision" || cleanupResult.state === "failed") {
-      allowedSkillNames.push(cleanupResult.runtimeName);
-    }
-  }
-  const removedSkills = await removeUnselectedRudderSkillSymlinks(
-    skillsDir,
-    allowedSkillNames,
-    skillsEntries.map((entry) => entry.source),
-  );
-  for (const skillName of removedSkills) {
-    await onLog(
-      "stderr",
-      `[rudder] Removed maintainer-only Pi skill "${skillName}" from ${skillsDir}\n`,
-    );
-  }
-
-  for (const entry of selectedEntries) {
-    const target = path.join(skillsDir, entry.runtimeName);
-
-    try {
-      const result = await ensureRudderSkillSymlink(entry.source, target);
-      if (result === "skipped") continue;
-      await onLog(
-        "stderr",
-        `[rudder] ${result === "repaired" ? "Repaired" : "Injected"} Pi skill "${entry.runtimeName}" into ${skillsDir}\n`,
-      );
-    } catch (err) {
-      await onLog(
-        "stderr",
-        `[rudder] Failed to inject Pi skill "${entry.runtimeName}" into ${skillsDir}: ${err instanceof Error ? err.message : String(err)}\n`,
-      );
-    }
-  }
-}
-
 function resolvePiBiller(env: Record<string, string>, provider: string | null): string {
   return inferOpenAiCompatibleBiller(env, null) ?? provider ?? "unknown";
 }
@@ -765,14 +689,10 @@ export async function execute(ctx: AgentRuntimeExecutionContext): Promise<AgentR
   );
   const selectedPiSkillEntries = piSkillEntries
     .filter((entry) => effectiveDesiredPiSkillNames.includes(entry.key));
-  const loadedSkills = selectedPiSkillEntries.map((entry) => ({
-    key: entry.key,
-    runtimeName: entry.runtimeName,
-    name: entry.name ?? null,
-    description: entry.description ?? null,
-  }));
-  const skillBoundaryPrompt = renderPiRudderSkillBoundaryPrompt(loadedSkills);
-  await ensurePiSkillsInjected(onLog, piSkillEntries, skillsDir, effectiveDesiredPiSkillNames);
+  const loadedSkills = selectedPiSkillEntries.map(loadedSkillMetadata);
+  const skillBoundaryPrompt = renderRuntimeSkillBoundary("Pi", loadedSkills);
+  await fs.mkdir(skillsDir, { recursive: true });
+  await injectLocalSkills("Pi", onLog, skillsDir, piSkillEntries, selectedPiSkillEntries);
   await ensureCommandResolvable(command, cwd, runtimeEnv);
 
   // Validate model is available before execution
@@ -785,29 +705,13 @@ export async function execute(ctx: AgentRuntimeExecutionContext): Promise<AgentR
 
   const timeoutSec = asNumber(config.timeoutSec, 0);
   const graceSec = asNumber(config.graceSec, 20);
-  const extraArgs = (() => {
-    const fromExtraArgs = asStringArray(config.extraArgs);
-    if (fromExtraArgs.length > 0) return fromExtraArgs;
-    return asStringArray(config.args);
-  })();
+  const extraArgs = configuredRuntimeArgs(config);
 
   // Handle session
-  const runtimeSessionParams = parseObject(runtime.sessionParams);
-  const runtimeSessionId = asString(runtimeSessionParams.sessionId, runtime.sessionId ?? "");
-  const runtimeSessionCwd = asString(runtimeSessionParams.cwd, "");
-  const canResumeSession =
-    runtimeSessionId.length > 0 &&
-    (runtimeSessionCwd.length === 0 || path.resolve(runtimeSessionCwd) === path.resolve(cwd));
-  const sessionPath = canResumeSession
-    ? runtimeSessionId
-    : buildSessionPath(sessionsDir, agent.id, new Date().toISOString());
-  
-  if (runtimeSessionId && !canResumeSession) {
-    await onLog(
-      "stdout",
-      `[rudder] Pi session "${runtimeSessionId}" was saved for cwd "${runtimeSessionCwd}" and will not be resumed in "${cwd}".\n`,
-    );
-  }
+  const { runtimeSessionId, sessionId, warning } = readLocalSession("Pi", runtime, cwd);
+  const canResumeSession = Boolean(sessionId);
+  const sessionPath = sessionId ?? buildSessionPath(sessionsDir, agent.id, new Date().toISOString());
+  if (warning) await onLog("stdout", warning);
 
   // Ensure session file exists (Pi requires this on first run)
   if (!canResumeSession) {
@@ -825,14 +729,8 @@ export async function execute(ctx: AgentRuntimeExecutionContext): Promise<AgentR
   const resolvedInstructionsFilePath = instructionsFilePath
     ? path.resolve(cwd, instructionsFilePath)
     : "";
-  const instructionRuntimeContext = prepareAgentInstructionRuntimeContext(context as Record<string, unknown>);
-  const loadedInstructions = await loadAgentInstructionsPrefix({
-    instructionsFilePath: resolvedInstructionsFilePath,
-    includeHeartbeatInstructions:
-      !hasConfiguredPromptTemplate &&
-      shouldIncludeRuntimeHeartbeatInstructions(context as Record<string, unknown>),
-    instructionContextSections: instructionRuntimeContext.instructionContextSections,
-    onLog,
+  const loadedInstructions = await loadRuntimeInstructions(ctx, resolvedInstructionsFilePath, {
+    includeHeartbeatInstructions: !hasConfiguredPromptTemplate && shouldIncludeRuntimeHeartbeatInstructions(context),
   });
   const systemPromptExtension = loadedInstructions.prefix
     ? joinPromptSections([
@@ -842,95 +740,22 @@ export async function execute(ctx: AgentRuntimeExecutionContext): Promise<AgentR
     : promptTemplate;
   const instructionsFileDir = loadedInstructions.instructionsDir;
 
-  /**
-   * Final prompt assembly order is intentional and shared across runtimes:
-   * 1) optional bootstrap prompt (only when not resuming a prior session),
-   * 2) optional session handoff markdown,
-   * 3) heartbeat prompt selected by wake trigger (assignment, mention, retry, fallback).
-   *
-   * Prompt example (retry wakeup):
-   * [bootstrap prompt]
-   * [session handoff note]
-   * You are agent agent-789 (Infra Agent). Your previous run was interrupted and is being resumed.
-   * Previous Run ID: run-123
-   * Reason: heartbeat_timeout
-   *
-   * PI also keeps a rendered system prompt extension in sync with the heartbeat prompt.
-   * Reasoning: assignment/mention heartbeat templates carry issue/comment context so
-   * the agent can start useful work on turn one without spending extra tool calls on
-   * "what changed?" discovery.
-   *
-   * Traceability:
-   * - doc/engineering/DEVELOPING.md
-   */
-  const bootstrapPromptTemplate = asString(config.bootstrapPromptTemplate, "");
-  const templateData = {
-    agentId: agent.id,
-    orgId: agent.orgId,
-    runId,
-    organization: { id: agent.orgId },
-    agent,
-    run: {
-      id: runId,
-      source: context.wakeSource ?? "on_demand",
-      wakeReason: context.wakeReason ?? null,
-    },
-    context: instructionRuntimeContext.promptContext,
-    // Issue and comment context for enriched prompts
-    issue: context.issue ?? null,
-    comment: context.comment ?? null,
-    wakeReason: context.wakeReason ?? null,
-    wakeSource: context.wakeSource ?? null,
-  };
-  const renderedSystemPromptExtension = wrapPromptSection(
-    RUDDER_PROMPT_SECTION_TAGS.agentInstruction,
-    joinPromptSections([
-      renderTemplate(systemPromptExtension, templateData),
-      skillBoundaryPrompt,
-    ]),
-  );
-  const renderedHeartbeatPrompt = renderTemplate(promptTemplate, templateData);
-  const renderedBootstrapPrompt =
-    !canResumeSession && bootstrapPromptTemplate.trim().length > 0
-      ? renderTemplate(bootstrapPromptTemplate, templateData).trim()
-      : "";
-  const sessionHandoffNote = asString(context.rudderSessionHandoffMarkdown, "").trim();
-  const userPrompt = joinPromptSections([
-    renderedBootstrapPrompt,
-    sessionHandoffNote,
-    renderedHeartbeatPrompt,
-  ]);
-  const agentInstructionStack = joinPromptSections([
-    renderedSystemPromptExtension,
-    userPrompt,
-  ]);
-  const promptMetrics = {
-    systemPromptChars: renderedSystemPromptExtension.length,
-    promptChars: userPrompt.length,
-    ...loadedInstructions.metrics,
-    skillBoundaryPromptChars: skillBoundaryPrompt.length,
-    bootstrapPromptChars: renderedBootstrapPrompt.length,
-    sessionHandoffChars: sessionHandoffNote.length,
-    heartbeatPromptChars: renderedHeartbeatPrompt.length,
-  };
+  const { prompt: userPrompt, promptMetrics, systemPrompt: renderedSystemPromptExtension } = renderLocalPrompt(ctx, loadedInstructions, {
+    sessionId,
+    promptTemplate,
+    skillBoundaryPrompt,
+    systemPromptTemplate: systemPromptExtension,
+  });
+  const agentInstructionStack = joinPromptSections([renderedSystemPromptExtension, userPrompt]);
 
-  const commandNotes = (() => {
-    const baseNotes = [
-      ...loadedInstructions.commandNotes,
-      ...piModelConfigNotes,
-    ];
-    if (!resolvedInstructionsFilePath) {
-      return [
-        ...baseNotes,
-        "Appended Rudder operating contract to system prompt.",
-      ];
-    }
-    if (loadedInstructions.readFailed) return baseNotes;
-    return [
-      ...baseNotes,
+  const commandNotes = [...loadedInstructions.commandNotes, ...piModelConfigNotes];
+  if (!resolvedInstructionsFilePath) {
+    commandNotes.push("Appended Rudder operating contract to system prompt.");
+  } else if (!loadedInstructions.readFailed) {
+    commandNotes.push(
       `Appended instructions + path directive to system prompt (relative references from ${instructionsFileDir}).`,
-    ];
-  })();
+    );
+  }
 
   const buildArgs = (sessionFile: string): string[] => {
     const args: string[] = [];
@@ -1124,19 +949,12 @@ export async function execute(ctx: AgentRuntimeExecutionContext): Promise<AgentR
   };
 
   const toResult = (
-    attempt: {
-      proc: { exitCode: number | null; signal: string | null; timedOut: boolean; stdout: string; stderr: string };
-      rawStderr: string;
-      parsed: ReturnType<typeof parsePiJsonl>;
-    },
+    attempt: Awaited<ReturnType<typeof runAttempt>>,
     clearSessionOnMissingSession = false,
   ): AgentRuntimeExecutionResult => {
     if (attempt.proc.timedOut) {
       return {
-        exitCode: attempt.proc.exitCode,
-        signal: attempt.proc.signal,
-        timedOut: true,
-        errorMessage: `Timed out after ${timeoutSec}s`,
+        ...runtimeTimeout(attempt.proc, timeoutSec),
         clearSession: clearSessionOnMissingSession,
       };
     }

@@ -1,60 +1,58 @@
 import {
-  RUDDER_BROWSER_MCP_SERVER_NAME,
-  RUDDER_MCP_MANAGED_ENV_KEYS,
-  RUDDER_MCP_SERVER_NAME,
   applyRudderBrowserCapabilityEnv,
   classifyAgentRuntimeNetworkFailure,
   inferOpenAiCompatibleBiller,
   pickRudderMcpManagedEnv,
   preflightManagedExternalMcpBindings,
+  RUDDER_BROWSER_MCP_SERVER_NAME,
+  RUDDER_MCP_MANAGED_ENV_KEYS,
+  RUDDER_MCP_SERVER_NAME,
   rudderBrowserMcpRuntimeMetadata,
   rudderMcpRuntimeMetadata,
   type AgentRuntimeExecutionContext,
   type AgentRuntimeExecutionResult,
   type RudderMcpCliCommand,
   type RudderMcpManagedEnv,
-  type RudderMcpPreflightResult,
 } from "@rudderhq/agent-runtime-utils";
 import { applyGitCredentialHelperPolicyEnv, applyGitIdentityPreparationEnv, ensureGitIdentityFileConfig } from "@rudderhq/agent-runtime-utils/git-identity";
-import {
-  preflightRudderBrowserMcpServer,
-  preflightRudderMcpServer,
-} from "@rudderhq/agent-runtime-utils/rudder-mcp-preflight";
 import {
   resolveRudderBrowserMcpCliCommand,
   resolveRudderMcpCliCommand,
 } from "@rudderhq/agent-runtime-utils/rudder-mcp-server";
 import {
-  RUDDER_PROMPT_SECTION_TAGS,
+  agentInstructionFrame,
   asBoolean,
   asNumber,
   asString,
-  asStringArray,
   buildRudderEnv,
-  cleanupRetiredRudderManagedEntries,
+  configuredRuntimeArgs,
   ensureAbsoluteDirectory,
   ensureCommandResolvable,
   ensurePathInEnv,
   ensureRudderCliInPath,
-  ensureRudderSkillSymlink,
   filterRudderDesiredSkillsForBrowserCapability,
-  formatRetiredRudderManagedEntryCleanupWarnings,
-  joinPromptSections,
-  loadAgentInstructionsPrefix,
+  firstNonEmptyLine,
+  injectLocalSkills,
+  linkRuntimeHomeEntries,
+  loadedSkillMetadata,
+  loadRuntimeInstructions,
+  localSessionParams,
   parseObject,
-  prepareAgentInstructionRuntimeContext,
+  prepareBrowserMcp,
+  prepareCoreMcp,
   prepareLocalRuntimeWorkspace,
+  promptInstructionNotes,
   pruneLegacyLocalCliCredentialHomeEntries,
+  readLocalSession,
   readRudderRuntimeSkillEntries,
   redactEnvForLogs,
-  removeUnselectedRudderSkillSymlinks,
-  renderTemplate,
+  renderLocalPrompt,
+  renderLocalSkillInstructions,
   resolveLocalOperatorHome,
   resolveRudderDesiredSkillNames,
   runChildProcess,
+  runtimeTimeout,
   selectPromptTemplate,
-  shouldIncludeRuntimeHeartbeatInstructions,
-  wrapPromptSection,
 } from "@rudderhq/agent-runtime-utils/server-utils";
 import { randomUUID } from "node:crypto";
 import fs from "node:fs/promises";
@@ -123,15 +121,6 @@ const UNSAFE_OPENCODE_CONFIG_ENTRIES = [
 ] as const;
 const UNSAFE_OPENCODE_CONFIG_ENTRY_SET = new Set<string>(UNSAFE_OPENCODE_CONFIG_ENTRIES);
 
-function firstNonEmptyLine(text: string): string {
-  return (
-    text
-      .split(/\r?\n/)
-      .map((line) => line.trim())
-      .find(Boolean) ?? ""
-  );
-}
-
 function parseModelProvider(model: string | null): string | null {
   if (!model) return null;
   const trimmed = model.trim();
@@ -145,30 +134,6 @@ function resolveOpenCodeBiller(env: Record<string, string>, provider: string | n
 
 function nonEmpty(value: string | undefined): string | null {
   return typeof value === "string" && value.trim().length > 0 ? value.trim() : null;
-}
-
-async function pathExists(candidate: string): Promise<boolean> {
-  return fs.access(candidate).then(() => true).catch(() => false);
-}
-
-async function ensureParentDir(target: string) {
-  await fs.mkdir(path.dirname(target), { recursive: true });
-}
-
-async function ensureSymlink(target: string, source: string) {
-  const existing = await fs.lstat(target).catch(() => null);
-  if (!existing) {
-    await ensureParentDir(target);
-    await fs.symlink(source, target);
-    return;
-  }
-  if (!existing.isSymbolicLink()) return;
-
-  const linkedPath = await fs.readlink(target).catch(() => null);
-  const resolvedLinkedPath = linkedPath ? path.resolve(path.dirname(target), linkedPath) : null;
-  if (resolvedLinkedPath === source) return;
-  await fs.unlink(target);
-  await fs.symlink(source, target);
 }
 
 async function removeManagedOpenCodeConfigExtensions(configDir: string) {
@@ -388,11 +353,7 @@ async function prepareManagedOpenCodeHome(
   await pruneLegacyLocalCliCredentialHomeEntries({ targetHome, onLog });
   await fs.mkdir(resolveManagedOpenCodeSkillsDir(targetHome), { recursive: true });
 
-  for (const relativeEntry of SHARED_OPENCODE_HOME_ENTRIES) {
-    const source = path.join(sourceHome, relativeEntry);
-    if (!(await pathExists(source))) continue;
-    await ensureSymlink(path.join(targetHome, relativeEntry), source);
-  }
+  await linkRuntimeHomeEntries(sourceHome, targetHome, SHARED_OPENCODE_HOME_ENTRIES);
   await ensureManagedOpenCodeConfig({ sourceHome, targetHome, managedEnv, onLog });
 
   await onLog(
@@ -400,83 +361,6 @@ async function prepareManagedOpenCodeHome(
     `[rudder] Using adapter-managed OpenCode runtime state "${targetHome}" with operator HOME "${sourceHome}".\n`,
   );
   return targetHome;
-}
-
-async function ensureOpenCodeSkillsInjected(
-  onLog: AgentRuntimeExecutionContext["onLog"],
-  skillsHome: string,
-  skillsEntries: Array<{ key: string; runtimeName: string; source: string }>,
-  desiredSkillNames?: string[],
-) {
-  await fs.mkdir(skillsHome, { recursive: true });
-  const desiredSet = new Set(desiredSkillNames ?? skillsEntries.map((entry) => entry.key));
-  const selectedEntries = skillsEntries.filter((entry) => desiredSet.has(entry.key));
-  const cleanupResults = await cleanupRetiredRudderManagedEntries(skillsHome, selectedEntries);
-  for (const warning of formatRetiredRudderManagedEntryCleanupWarnings(cleanupResults, skillsHome)) {
-    await onLog("stderr", `[rudder] ${warning}\n`);
-  }
-  const allowedSkillNames = selectedEntries.map((entry) => entry.runtimeName);
-  for (const cleanupResult of cleanupResults) {
-    if (cleanupResult.state === "collision" || cleanupResult.state === "failed") {
-      allowedSkillNames.push(cleanupResult.runtimeName);
-    }
-  }
-  const removedSkills = await removeUnselectedRudderSkillSymlinks(
-    skillsHome,
-    allowedSkillNames,
-    skillsEntries.map((entry) => entry.source),
-  );
-  for (const skillName of removedSkills) {
-    await onLog(
-      "stderr",
-      `[rudder] Removed maintainer-only OpenCode skill "${skillName}" from ${skillsHome}\n`,
-    );
-  }
-  for (const entry of selectedEntries) {
-    const target = path.join(skillsHome, entry.runtimeName);
-
-    try {
-      const result = await ensureRudderSkillSymlink(entry.source, target);
-      if (result === "skipped") continue;
-      await onLog(
-        "stderr",
-        `[rudder] ${result === "repaired" ? "Repaired" : "Injected"} OpenCode skill "${entry.key}" into ${skillsHome}\n`,
-      );
-    } catch (err) {
-      await onLog(
-        "stderr",
-        `[rudder] Failed to inject OpenCode skill "${entry.key}" into ${skillsHome}: ${err instanceof Error ? err.message : String(err)}\n`,
-      );
-    }
-  }
-}
-
-async function renderSelectedOpenCodeSkillPrompt(
-  onLog: AgentRuntimeExecutionContext["onLog"],
-  skillsHome: string,
-  skillsEntries: Array<{ key: string; runtimeName: string }>,
-): Promise<string> {
-  const sections: string[] = [];
-  for (const entry of skillsEntries) {
-    const skillPath = path.join(skillsHome, entry.runtimeName, "SKILL.md");
-    const content = await fs.readFile(skillPath, "utf8").catch(async (err) => {
-      await onLog(
-        "stderr",
-        `[rudder] Failed to load OpenCode skill "${entry.key}" from ${skillPath}: ${err instanceof Error ? err.message : String(err)}\n`,
-      );
-      return "";
-    });
-    if (!content.trim()) continue;
-    sections.push(`## Skill: ${entry.key}\n\n${content.trim()}`);
-  }
-  if (sections.length === 0) return "";
-  return wrapPromptSection(RUDDER_PROMPT_SECTION_TAGS.enabledSkills, [
-    "Rudder is the source of truth for runtime skill enablement.",
-    "Only skills listed in this section are enabled by Rudder for this run. OpenCode built-in/provider-native skills, Claude-compatible operator-home skills, project skills, host-global skills, bundled skills, vendor-default skills, and the current OpenCode client session may expose other capabilities, but they are not Rudder-enabled skills and must not be described as this agent's Rudder skills unless listed here.",
-    "When the user asks what skills are enabled, loaded, available, or what skills you have in Rudder, answer with only the runtime skill names listed in this section. Use a plain newline-separated list. Do not use prose, bullets, Markdown, code spans, explanations, prefixes, or suffixes. If exactly one skill is listed, answer exactly that runtime skill name and nothing else. Do not list, summarize, or explain provider-native OpenCode skills, operator-home skills, project skills, host-global skills, bundled skills, vendor-default skills, or current-session capabilities in that answer.",
-    "",
-    sections.join("\n\n"),
-  ].join("\n"));
 }
 
 export async function execute(ctx: AgentRuntimeExecutionContext): Promise<AgentRuntimeExecutionResult> {
@@ -491,8 +375,8 @@ export async function execute(ctx: AgentRuntimeExecutionContext): Promise<AgentR
   const variant = asString(config.variant, "").trim();
   const dangerouslySkipPermissions = asBoolean(config.dangerouslySkipPermissions, false);
 
-  const { cwd, applyContextEnv, workspaceId, workspaceRepoUrl, workspaceRepoRef } =
-    prepareLocalRuntimeWorkspace(context, config, "opencode");
+  const workspace = prepareLocalRuntimeWorkspace(context, config, "opencode");
+  const { cwd, applyContextEnv } = workspace;
   await ensureAbsoluteDirectory(cwd, { createIfMissing: true });
 
   const envConfig = parseObject(config.env);
@@ -552,28 +436,7 @@ export async function execute(ctx: AgentRuntimeExecutionContext): Promise<AgentR
     if (typeof value === "string" && value.trim().length > 0) runtimeEnv[key] = value;
     else delete runtimeEnv[key];
   }
-  let rudderMcpCommand: RudderMcpCliCommand | undefined;
-  let rudderMcpPreflight: RudderMcpPreflightResult;
-  try {
-    rudderMcpCommand = await resolveRudderMcpCliCommand(__moduleDir);
-    rudderMcpPreflight = await preflightRudderMcpServer({
-      command: rudderMcpCommand,
-      runtimeEnv,
-      managedEnv: pickRudderMcpManagedEnv(env),
-      browserEnabled: false,
-    });
-  } catch {
-    rudderMcpPreflight = {
-      available: false,
-      provenance: "repo",
-      version: null,
-      contractVersion: null,
-      coreContractHash: null,
-      diagnosticCode: "core_bundle_handshake_failed",
-      diagnostic: "Rudder MCP capability preparation failed.",
-      tools: [],
-    };
-  }
+  const { rudderMcpCommand, rudderMcpPreflight } = await prepareCoreMcp(__moduleDir, env, runtimeEnv);
   if (!rudderMcpPreflight.available) {
     await onLog(
       "stderr",
@@ -582,16 +445,9 @@ export async function execute(ctx: AgentRuntimeExecutionContext): Promise<AgentR
   }
   delete runtimeEnv.RUDDER_DESKTOP_CLI_ENTRY;
   delete runtimeEnv.RUDDER_MCP_RUDDER_BIN;
-  const browserMcpCommand = browserEnabled
-    ? await resolveRudderBrowserMcpCliCommand(__moduleDir).catch(() => null)
-    : null;
-  const browserMcpPreflight = browserMcpCommand
-    ? await preflightRudderBrowserMcpServer({
-        command: browserMcpCommand,
-        runtimeEnv,
-        managedEnv: pickRudderMcpManagedEnv(env),
-      }).catch(() => null)
-    : null;
+  const { browserMcpCommand, browserMcpPreflight } = await prepareBrowserMcp(
+    __moduleDir, env, runtimeEnv, browserEnabled,
+  );
   if (browserEnabled && !browserMcpPreflight?.browserAvailable) {
     browserEnabled = false;
     env.RUDDER_BROWSER_ENABLED = "false";
@@ -603,27 +459,16 @@ export async function execute(ctx: AgentRuntimeExecutionContext): Promise<AgentR
     desiredOpenCodeSkillNames,
     browserEnabled,
   );
-  const selectedOpenCodeSkillEntries = isChatResultRepair
-    ? []
-    : openCodeSkillEntries.filter((entry) => effectiveDesiredOpenCodeSkillNames.includes(entry.key));
-  const loadedSkills = openCodeSkillEntries
-    .filter((entry) => effectiveDesiredOpenCodeSkillNames.includes(entry.key))
-    .map((entry) => ({
-      key: entry.key,
-      runtimeName: entry.runtimeName,
-      name: entry.name ?? null,
-      description: entry.description ?? null,
-    }));
-  await ensureOpenCodeSkillsInjected(
+  const selectedOpenCodeSkillEntries = openCodeSkillEntries
+    .filter((entry) => effectiveDesiredOpenCodeSkillNames.includes(entry.key));
+  const loadedSkills = selectedOpenCodeSkillEntries.map(loadedSkillMetadata);
+  await fs.mkdir(managedOpenCodeSkillsDir, { recursive: true });
+  await injectLocalSkills("OpenCode", onLog, managedOpenCodeSkillsDir, openCodeSkillEntries, selectedOpenCodeSkillEntries);
+  const selectedSkillPrompt = await renderLocalSkillInstructions(
+    "OpenCode",
     onLog,
     managedOpenCodeSkillsDir,
-    openCodeSkillEntries,
-    effectiveDesiredOpenCodeSkillNames,
-  );
-  const selectedSkillPrompt = await renderSelectedOpenCodeSkillPrompt(
-    onLog,
-    managedOpenCodeSkillsDir,
-    selectedOpenCodeSkillEntries,
+    isChatResultRepair ? [] : selectedOpenCodeSkillEntries,
   );
   await ensureManagedOpenCodeConfig({
     sourceHome: operatorHome,
@@ -643,128 +488,28 @@ export async function execute(ctx: AgentRuntimeExecutionContext): Promise<AgentR
 
   const configuredTimeoutSec = asNumber(config.timeoutSec, 0);
   const graceSec = asNumber(config.graceSec, 20);
-  const extraArgs = (() => {
-    const fromExtraArgs = asStringArray(config.extraArgs);
-    if (fromExtraArgs.length > 0) return fromExtraArgs;
-    return asStringArray(config.args);
-  })();
+  const extraArgs = configuredRuntimeArgs(config);
 
-  const runtimeSessionParams = parseObject(runtime.sessionParams);
-  const runtimeSessionId = asString(runtimeSessionParams.sessionId, runtime.sessionId ?? "");
-  const runtimeSessionCwd = asString(runtimeSessionParams.cwd, "");
-  const canResumeSession =
-    runtimeSessionId.length > 0 &&
-    (runtimeSessionCwd.length === 0 || path.resolve(runtimeSessionCwd) === path.resolve(cwd));
-  const sessionId = canResumeSession ? runtimeSessionId : null;
-  if (runtimeSessionId && !canResumeSession) {
-    await onLog(
-      "stdout",
-      `[rudder] OpenCode session "${runtimeSessionId}" was saved for cwd "${runtimeSessionCwd}" and will not be resumed in "${cwd}".\n`,
-    );
-  }
+  const { runtimeSessionId, sessionId, warning } = readLocalSession("OpenCode", runtime, cwd);
+  if (warning) await onLog("stdout", warning);
 
   const instructionsFilePath = asString(config.instructionsFilePath, "").trim();
   const resolvedInstructionsFilePath = instructionsFilePath
     ? path.resolve(cwd, instructionsFilePath)
     : "";
-  const instructionRuntimeContext = prepareAgentInstructionRuntimeContext(context as Record<string, unknown>);
-  const loadedInstructions = await loadAgentInstructionsPrefix({
-    instructionsFilePath: resolvedInstructionsFilePath,
-    includeHeartbeatInstructions: shouldIncludeRuntimeHeartbeatInstructions(context as Record<string, unknown>),
-    instructionContextSections: instructionRuntimeContext.instructionContextSections,
-    onLog,
+  const loadedInstructions = await loadRuntimeInstructions(ctx, resolvedInstructionsFilePath);
+
+  const commandNotes = [
+    ...loadedInstructions.commandNotes,
+    "Configured first-party Rudder MCP tools for OpenCode.",
+    ...promptInstructionNotes(loadedInstructions, "stdin prompt"),
+  ];
+
+  const { prompt, promptMetrics } = renderLocalPrompt(ctx, loadedInstructions, {
+    sessionId,
+    promptTemplate,
+    inlineInstructions: agentInstructionFrame(loadedInstructions.prefix, selectedSkillPrompt),
   });
-  const instructionsPrefix = loadedInstructions.prefix;
-  const instructionsDir = loadedInstructions.instructionsDir;
-
-  const commandNotes = (() => {
-    const rudderMcpNote = "Configured first-party Rudder MCP tools for OpenCode.";
-    if (!resolvedInstructionsFilePath) {
-      return [
-        ...loadedInstructions.commandNotes,
-        rudderMcpNote,
-        "Prepended Rudder operating contract to stdin prompt.",
-      ];
-    }
-    if (instructionsPrefix.length > 0) {
-      return [
-        ...loadedInstructions.commandNotes,
-        rudderMcpNote,
-        `Prepended instructions + path directive to stdin prompt (relative references from ${instructionsDir}).`,
-      ];
-    }
-    return [
-      ...loadedInstructions.commandNotes,
-      rudderMcpNote,
-    ];
-  })();
-
-  /**
-   * Final prompt assembly order is intentional and shared across runtimes:
-   * 1) optional injected instructions prefix,
-   * 2) optional bootstrap prompt (only when not resuming a prior session),
-   * 3) optional session handoff markdown,
-   * 4) heartbeat prompt selected by wake trigger (assignment, mention, retry, fallback).
-   *
-   * Prompt example (assignment wakeup):
-   * [instructions prefix]
-   * [bootstrap prompt]
-   * [session handoff note]
-   * You are agent agent-123 (Frontend Maintainer). You have been assigned to work on an issue.
-   * Issue: "Fix onboarding redirect"
-   *
-   * Reasoning: assignment/mention heartbeat templates carry issue/comment context so
-   * the agent can start useful work on turn one without spending extra tool calls on
-   * "what changed?" discovery.
-   *
-   * Traceability:
-   * - doc/engineering/DEVELOPING.md
-   */
-  const bootstrapPromptTemplate = asString(config.bootstrapPromptTemplate, "");
-  const templateData = {
-    agentId: agent.id,
-    orgId: agent.orgId,
-    runId,
-    organization: { id: agent.orgId },
-    agent,
-    run: {
-      id: runId,
-      source: context.wakeSource ?? "on_demand",
-      wakeReason: context.wakeReason ?? null,
-    },
-    context: instructionRuntimeContext.promptContext,
-    // Issue and comment context for enriched prompts
-    issue: context.issue ?? null,
-    comment: context.comment ?? null,
-    wakeReason: context.wakeReason ?? null,
-    wakeSource: context.wakeSource ?? null,
-  };
-  const renderedPrompt = renderTemplate(promptTemplate, templateData);
-  const renderedBootstrapPrompt =
-    !sessionId && bootstrapPromptTemplate.trim().length > 0
-      ? renderTemplate(bootstrapPromptTemplate, templateData).trim()
-      : "";
-  const sessionHandoffNote = asString(context.rudderSessionHandoffMarkdown, "").trim();
-  const instructionFrame = wrapPromptSection(
-    RUDDER_PROMPT_SECTION_TAGS.agentInstruction,
-    joinPromptSections([
-      instructionsPrefix,
-      selectedSkillPrompt,
-    ]),
-  );
-  const prompt = joinPromptSections([
-    instructionFrame,
-    renderedBootstrapPrompt,
-    sessionHandoffNote,
-    renderedPrompt,
-  ]);
-  const promptMetrics = {
-    promptChars: prompt.length,
-    ...loadedInstructions.metrics,
-    bootstrapPromptChars: renderedBootstrapPrompt.length,
-    sessionHandoffChars: sessionHandoffNote.length,
-    heartbeatPromptChars: renderedPrompt.length,
-  };
   const promptFilePath = path.join(runtimeTmpDir, "rudder-prompt.md");
   await fs.writeFile(promptFilePath, prompt, "utf8");
   const useStdinPrompt = context.chatMode === true;
@@ -929,21 +674,12 @@ export async function execute(ctx: AgentRuntimeExecutionContext): Promise<AgentR
   };
 
   const toResult = (
-    attempt: {
-      proc: { exitCode: number | null; signal: string | null; timedOut: boolean; stdout: string; stderr: string };
-      rawStderr: string;
-      parsed: ReturnType<typeof parseOpenCodeJsonl>;
-      stoppedAfterToolLoopIdle?: boolean;
-      stoppedAfterStartupIdle?: boolean;
-    },
+    attempt: Awaited<ReturnType<typeof runAttempt>>,
     clearSessionOnMissingSession = false,
   ): AgentRuntimeExecutionResult => {
     if (attempt.proc.timedOut) {
       return {
-        exitCode: attempt.proc.exitCode,
-        signal: attempt.proc.signal,
-        timedOut: true,
-        errorMessage: `Timed out after ${timeoutSec}s`,
+        ...runtimeTimeout(attempt.proc, timeoutSec),
         clearSession: clearSessionOnMissingSession,
       };
     }
@@ -951,15 +687,7 @@ export async function execute(ctx: AgentRuntimeExecutionContext): Promise<AgentR
     const resolvedSessionId =
       attempt.parsed.sessionId ??
       (clearSessionOnMissingSession ? null : runtimeSessionId ?? runtime.sessionId ?? null);
-    const resolvedSessionParams = resolvedSessionId
-      ? ({
-          sessionId: resolvedSessionId,
-          cwd,
-          ...(workspaceId ? { workspaceId } : {}),
-          ...(workspaceRepoUrl ? { repoUrl: workspaceRepoUrl } : {}),
-          ...(workspaceRepoRef ? { repoRef: workspaceRepoRef } : {}),
-        } as Record<string, unknown>)
-      : null;
+    const resolvedSessionParams = localSessionParams(resolvedSessionId, workspace);
 
     const stderrLine = firstNonEmptyLine(attempt.proc.stderr);
     const rawExitCode = attempt.proc.exitCode;

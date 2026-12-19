@@ -5,13 +5,13 @@ import type {
 } from "@rudderhq/agent-runtime-utils";
 import {
   asString,
-  asStringArray,
-  ensureAbsoluteDirectory,
-  ensureCommandResolvable,
+  configuredRuntimeArgs,
   ensurePathInEnv,
-  parseObject,
   resolveLocalOperatorHome,
   runChildProcess,
+  runtimeEnvStrings,
+  startRuntimeProbe,
+  summarizeProbeDetail,
 } from "@rudderhq/agent-runtime-utils/server-utils";
 import path from "node:path";
 import { PI_PROTECTED_ENV_KEYS } from "./config.js";
@@ -23,38 +23,6 @@ import {
 } from "./opencode-anonymous-config.js";
 import { parsePiJsonl } from "./parse.js";
 import { prepareManagedPiHome } from "./skills.js";
-
-function summarizeStatus(checks: AgentRuntimeEnvironmentCheck[]): AgentRuntimeEnvironmentTestResult["status"] {
-  if (checks.some((check) => check.level === "error")) return "fail";
-  if (checks.some((check) => check.level === "warn")) return "warn";
-  return "pass";
-}
-
-function firstNonEmptyLine(text: string): string {
-  return (
-    text
-      .split(/\r?\n/)
-      .map((line) => line.trim())
-      .find(Boolean) ?? ""
-  );
-}
-
-function summarizeProbeDetail(stdout: string, stderr: string, parsedError: string | null): string | null {
-  const raw = parsedError?.trim() || firstNonEmptyLine(stderr) || firstNonEmptyLine(stdout);
-  if (!raw) return null;
-  const clean = raw.replace(/\s+/g, " ").trim();
-  const max = 240;
-  return clean.length > max ? `${clean.slice(0, max - 1)}...` : clean;
-}
-
-function normalizeEnv(input: unknown): Record<string, string> {
-  if (typeof input !== "object" || input === null || Array.isArray(input)) return {};
-  const env: Record<string, string> = {};
-  for (const [key, value] of Object.entries(input as Record<string, unknown>)) {
-    if (typeof value === "string") env[key] = value;
-  }
-  return env;
-}
 
 function isProviderModelFormat(model: string): boolean {
   const [provider, modelId] = model.split("/", 2).map((part) => part.trim());
@@ -108,36 +76,12 @@ function buildPiModelDiscoveryFailureCheck(message: string): AgentRuntimeEnviron
 export async function testEnvironment(
   ctx: AgentRuntimeEnvironmentTestContext,
 ): Promise<AgentRuntimeEnvironmentTestResult> {
-  const checks: AgentRuntimeEnvironmentCheck[] = [];
-  const config = parseObject(ctx.config);
-  const command = asString(config.command, "pi");
-  const cwd = asString(config.cwd, process.cwd());
-
-  try {
-    await ensureAbsoluteDirectory(cwd, { createIfMissing: false });
-    checks.push({
-      code: "pi_cwd_valid",
-      level: "info",
-      message: `Working directory is valid: ${cwd}`,
-    });
-  } catch (err) {
-    checks.push({
-      code: "pi_cwd_invalid",
-      level: "error",
-      message: err instanceof Error ? err.message : "Invalid working directory",
-      detail: cwd,
-    });
-  }
-
-  const envConfig = parseObject(config.env);
-  const env: Record<string, string> = {};
-  for (const [key, value] of Object.entries(envConfig)) {
-    if (typeof value === "string" && !PI_PROTECTED_ENV_KEYS.has(key)) env[key] = value;
-  }
+  const { config, command, cwd, checks, checkCommand, finish } = await startRuntimeProbe(ctx, "pi");
+  const env = runtimeEnvStrings(config.env, PI_PROTECTED_ENV_KEYS);
   const configuredModel = asString(config.model, "").trim();
   const sourceEnv = { ...process.env };
   const operatorHome = resolveLocalOperatorHome(sourceEnv);
-  const runtimeEnv = normalizeEnv(ensurePathInEnv({
+  const runtimeEnv = runtimeEnvStrings(ensurePathInEnv({
     ...sourceEnv,
     ...env,
     HOME: operatorHome,
@@ -162,34 +106,8 @@ export async function testEnvironment(
     runtimeEnv.PI_CODING_AGENT_DIR = managedPiAgentDir;
   }
 
-  const cwdInvalid = checks.some((check) => check.code === "pi_cwd_invalid");
-  if (cwdInvalid) {
-    checks.push({
-      code: "pi_command_skipped",
-      level: "warn",
-      message: "Skipped command check because working directory validation failed.",
-      detail: command,
-    });
-  } else {
-    try {
-      await ensureCommandResolvable(command, cwd, runtimeEnv);
-      checks.push({
-        code: "pi_command_resolvable",
-        level: "info",
-        message: `Command is executable: ${command}`,
-      });
-    } catch (err) {
-      checks.push({
-        code: "pi_command_unresolvable",
-        level: "error",
-        message: err instanceof Error ? err.message : "Command is not executable",
-        detail: command,
-      });
-    }
-  }
+  const canRunProbe = await checkCommand(runtimeEnv);
 
-  const canRunProbe =
-    checks.every((check) => check.code !== "pi_cwd_invalid" && check.code !== "pi_command_unresolvable");
 
   let discoveredModels: { id: string }[] | null = null;
   if (canRunProbe) {
@@ -265,11 +183,7 @@ export async function testEnvironment(
       ? configuredModel.slice(configuredModel.indexOf("/") + 1)
       : configuredModel;
     const thinking = asString(config.thinking, "").trim();
-    const extraArgs = (() => {
-      const fromExtraArgs = asStringArray(config.extraArgs);
-      if (fromExtraArgs.length > 0) return fromExtraArgs;
-      return asStringArray(config.args);
-    })();
+    const extraArgs = configuredRuntimeArgs(config);
 
     const args = ["-p", "Respond with hello.", "--mode", "json"];
     if (provider) args.push("--provider", provider);
@@ -293,7 +207,7 @@ export async function testEnvironment(
       );
 
       const parsed = parsePiJsonl(probe.stdout);
-      const detail = summarizeProbeDetail(probe.stdout, probe.stderr, parsed.errors[0] ?? null);
+      const detail = summarizeProbeDetail(probe.stdout, probe.stderr, parsed.errors[0] ?? null, "...");
       const authEvidence = `${parsed.errors.join("\n")}\n${probe.stdout}\n${probe.stderr}`.trim();
 
       if (probe.timedOut) {
@@ -347,10 +261,5 @@ export async function testEnvironment(
     }
   }
 
-  return {
-    agentRuntimeType: ctx.agentRuntimeType,
-    status: summarizeStatus(checks),
-    checks,
-    testedAt: new Date().toISOString(),
-  };
+  return finish();
 }
