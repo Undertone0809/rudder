@@ -2,7 +2,7 @@ import type { NextFunction, Request, Response } from "express";
 import postgres from "postgres";
 import { ZodError } from "zod";
 import { HttpError } from "../errors.js";
-import { requestQueryForLogs, requestUrlForLogs } from "./logger.js";
+import { isDecisionRequest, requestQueryForLogs, requestUrlForLogs } from "./logger.js";
 
 export interface ErrorContext {
   error: { message: string; stack?: string; name?: string; details?: unknown; raw?: unknown };
@@ -121,6 +121,9 @@ function attachErrorContext(
   payload: ErrorContext["error"],
   rawError?: Error,
 ) {
+  // Drizzle includes bound values in its message and stack. Let pino-http
+  // log the status and redacted request without either raw error channel.
+  if (isDecisionRequest(req)) return;
   (res as any).__errorContext = {
     error: payload,
     method: req.method,

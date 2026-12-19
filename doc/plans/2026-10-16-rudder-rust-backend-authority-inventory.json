@@ -4463,7 +4463,7 @@
     },
     {
       "path": "server/src/middleware/error-handler.ts",
-      "sha256": "a9ac89439740a45741907e455f7b3154916bb98f866e6ec0128d52964a11f845",
+      "sha256": "6dc89b54df281c82a4fcf9107088945a0ebc35aee27f5ed284be96e871b85423",
       "families": [
         "http_middleware_and_auth",
         "server_lifecycle_and_workers"
@@ -4479,7 +4479,7 @@
     },
     {
       "path": "server/src/middleware/logger.ts",
-      "sha256": "82da5b06d5e6cc1a32e3557ed8ef214eae5875869faae9824d6294abc97a0100",
+      "sha256": "e85a0bcc146d4ea2f900f27d1cc1b4de97e5f3c39777cc0c76393d7657c91c83",
       "families": [
         "http_middleware_and_auth",
         "server_lifecycle_and_workers"
@@ -57042,7 +57042,7 @@
       "compatibility_boundary": "Transport the existing ingress selection unchanged. Fail startup if the selected Rust child does not confirm ownership of the command routes.",
       "retirement_criterion": "Remove this startup handshake when the Node launcher and compatibility handlers retire.",
       "reviewer": "/root/issue_review20",
-      "review_reference": "Independent Assistance Request execution stage review against ea70402a1fb7ecd9ebc97cfa8e4fdb959ae0dda2, source diff e2274cd734245ca5d337be6c6124ccc64df0a820ffb519d3f37a69db7c37868a.",
+      "review_reference": "Independent Assistance Request execution stage review against ea70402a1fb7ecd9ebc97cfa8e4fdb959ae0dda2, source diff 21eeceaebe951029e081c8cd3f310d0997ed6c49a9748f9b26f992ddecaf152d.",
       "review_status": "reviewed",
       "base_sha256": "f882df6ff676f6707278d043113c34afadfe785f7c690527467fe24c573e7e21",
       "head_sha256": "945b5dd3553ab0bbb92e5106f286917f96d1a0a921ea25d1dd3ee3d54e7ca14a"
@@ -57564,17 +57564,17 @@
     },
     {
       "path": "server/src/middleware/error-handler.ts",
-      "base_sha256": "2e5736136db452b457e926e7be7f3cdf0745d012acc980d4ee78de2b5afb3575",
-      "head_sha256": "a9ac89439740a45741907e455f7b3154916bb98f866e6ec0128d52964a11f845",
       "change_kind": "modified_node_compatibility",
       "node_role": "compatibility_adapter",
-      "rust_authority": "native/crates/d1-persistence/src/automation_management/issue_dispatch.rs::dispatch and native/crates/server-foundation/src/public_ingress/automation_writes.rs::dispatch_alias",
-      "scope": "Match the Rust request limit with a generic 413 for oversized Express request payloads.",
-      "compatibility_boundary": "Match the Rust request limit with a generic 413 for oversized Express request payloads. Chat and explicit off remain on the existing Node path.",
-      "retirement_criterion": "Remove when Rust owns Chat dispatch and the legacy Node listener is retired.",
+      "rust_authority": "native/crates/server-foundation/src/public_ingress/request_writes.rs; native/crates/server-foundation/src/public_ingress/approval_writes.rs",
+      "scope": "Do not attach ORM exceptions containing private Request or Approval parameters to either HTTP logging channel.",
+      "compatibility_boundary": "Preserve HTTP error codes and public error bodies. Avoid storing the raw error or request body for the decision routes.",
+      "retirement_criterion": "Remove this logging boundary when the Node listener retires.",
+      "review_status": "reviewed",
+      "base_sha256": "a9ac89439740a45741907e455f7b3154916bb98f866e6ec0128d52964a11f845",
+      "head_sha256": "6dc89b54df281c82a4fcf9107088945a0ebc35aee27f5ed284be96e871b85423",
       "reviewer": "/root/issue_review20",
-      "review_reference": "Independent stage review of Issue dispatch against #513, source diff 80061c220ebb52800e8f60b88618acbe4978ad1c78760d19480dc95a1e0b23e9.",
-      "review_status": "reviewed"
+      "review_reference": "Independent Assistance Request execution stage review against ea70402a1fb7ecd9ebc97cfa8e4fdb959ae0dda2, source diff 21eeceaebe951029e081c8cd3f310d0997ed6c49a9748f9b26f992ddecaf152d."
     },
     {
       "path": "server/src/services/automation-chat-terminal-bridge.ts",
@@ -57654,7 +57654,21 @@
       "retirement_criterion": "Retire the remaining Node settle handlers when Rust execution owns the compatibility startup paths.",
       "review_status": "reviewed",
       "reviewer": "/root/issue_review20",
-      "review_reference": "Independent Assistance Request execution stage review against ea70402a1fb7ecd9ebc97cfa8e4fdb959ae0dda2, source diff e2274cd734245ca5d337be6c6124ccc64df0a820ffb519d3f37a69db7c37868a."
+      "review_reference": "Independent Assistance Request execution stage review against ea70402a1fb7ecd9ebc97cfa8e4fdb959ae0dda2, source diff 21eeceaebe951029e081c8cd3f310d0997ed6c49a9748f9b26f992ddecaf152d."
+    },
+    {
+      "path": "server/src/middleware/logger.ts",
+      "change_kind": "modified_node_compatibility",
+      "node_role": "compatibility_adapter",
+      "rust_authority": "native/crates/server-foundation/src/public_ingress/request_writes.rs; native/crates/server-foundation/src/public_ingress/approval_writes.rs",
+      "scope": "Omit free-text Request and Approval decisions from Node HTTP error logs at the compatibility boundary.",
+      "compatibility_boundary": "The explicit off listener keeps its existing HTTP error envelopes without recording private Request and Approval bodies.",
+      "retirement_criterion": "Remove this logging boundary when the Node listener retires.",
+      "review_status": "reviewed",
+      "base_sha256": "82da5b06d5e6cc1a32e3557ed8ef214eae5875869faae9824d6294abc97a0100",
+      "head_sha256": "e85a0bcc146d4ea2f900f27d1cc1b4de97e5f3c39777cc0c76393d7657c91c83",
+      "reviewer": "/root/issue_review20",
+      "review_reference": "Independent Assistance Request execution stage review against ea70402a1fb7ecd9ebc97cfa8e4fdb959ae0dda2, source diff 21eeceaebe951029e081c8cd3f310d0997ed6c49a9748f9b26f992ddecaf152d."
     }
   ],
   "reviewed_legacy_fence_changes": [],
