@@ -1,0 +1,24 @@
+[package]
+name = "rudder-product-analytics-collector-core"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+actix-web = { version = "4.11", default-features = false, features = ["macros"] }
+base64 = "0.22"
+icu_collator = "2.3.1"
+icu_locale_core = "2.3.0"
+ring = "0.17"
+ryu-js = "1.0.3"
+serde = { version = "1.0", features = ["derive"] }
+serde_json = { version = "1.0", features = ["float_roundtrip"] }
+sha2 = "0.10"
+sqlx = { version = "0.8", default-features = false, features = ["postgres", "runtime-tokio-rustls"] }
+thiserror = "2.0"
+time = { version = "0.3", features = ["formatting", "parsing"] }
+tokio = { version = "1.47", features = ["macros", "rt-multi-thread", "signal", "sync", "time"] }
+tracing = "0.1"
+
+[dev-dependencies]
+serde_json = "1.0"

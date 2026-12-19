@@ -1,0 +1,2 @@
+# The install hook creates the executable for the installed platform.
+/native/bin/

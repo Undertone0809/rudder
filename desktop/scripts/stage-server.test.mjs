@@ -244,6 +244,49 @@ describe("desktop stage-server", () => {
     expect(probe.stdout.trim()).toBe(lockedVersion);
   });
 
+  it("stages the server publish files and selects the Desktop target collector during install", async () => {
+    const repo = mkdtempSync(join(tmpdir(), "rudder-collector-packaging-test-"));
+    tempRoots.push(repo);
+    const server = join(repo, "server");
+    const resources = join(server, "resources");
+    const architecture = process.arch === "x64" ? "arm64" : "x64";
+    const machine = architecture === "arm64" ? "aarch64" : "x86_64";
+    const platform = { darwin: "apple-darwin", linux: "unknown-linux-gnu", win32: "pc-windows-msvc" }[process.platform];
+    const filename = `rudder-product-analytics-collector${process.platform === "win32" ? ".exe" : ""}`;
+    const collectorPayload = join(resources, "native", `${machine}-${platform}`);
+    const bin = join(resources, "native", "bin");
+    mkdirSync(collectorPayload, { recursive: true });
+    mkdirSync(bin);
+    writeFileSync(join(collectorPayload, filename), "Desktop target collector");
+    writeFileSync(join(bin, filename), "preseeded build host collector");
+    for (const entry of [".npmignore", "postinstall-native-mode.mjs"]) {
+      cpSync(join(scriptsDir, "../../server/resources", entry), join(resources, entry));
+    }
+    const { name, version, files, scripts } = JSON.parse(readFileSync(join(scriptsDir, "../../server/package.json"), "utf8"));
+    writeJson(join(repo, "package.json"), { private: true, packageManager: "pnpm@9.15.4" });
+    writeJson(join(server, "package.json"), {
+      name, version, files,
+      scripts: { postinstall: scripts.postinstall.split(" && ")[0] },
+    });
+    writeFileSync(join(repo, "pnpm-lock.yaml"), dump({
+      lockfileVersion: "9.0", settings: { autoInstallPeers: true, excludeLinksFromLockfile: false },
+      importers: { server: {} },
+    }));
+
+    const staged = join(repo, "staged");
+    await prepareServerPackagingWorkspace(repo, staged);
+    const alias = join(staged, "resources", "native", "bin", filename);
+    expect(readFileSync(alias, "utf8")).toBe("preseeded build host collector");
+    const pnpmCli = join(dirname(createRequire(import.meta.url).resolve("pnpm")), "bin", "pnpm.cjs");
+    const install = spawnSync(process.execPath, [pnpmCli, "install", "--prod", "--offline", "--frozen-lockfile"], {
+      cwd: staged,
+      encoding: "utf8",
+      env: { ...process.env, RUDDER_DESKTOP_TARGET_ARCH: architecture },
+    });
+    expect(install.status, `${install.stdout}\n${install.stderr}`).toBe(0);
+    expect(readFileSync(alias, "utf8")).toBe("Desktop target collector");
+  });
+
   it.skipIf(process.platform === "win32")("caches prepared PostgreSQL runtime from a sibling work directory", async () => {
     const root = mkdtempSync(join(tmpdir(), "rudder-prepare-postgres-test-"));
     tempRoots.push(root);
