@@ -7,6 +7,13 @@
  * @see doc/engineering/DEVELOPING.md - contributor expectations for local runtime work
  */
 import { resolveOrganizationLegacyStorageKey, resolveOrganizationStorageKey } from "@rudderhq/agent-runtime-utils";
+import { parseObject } from "@rudderhq/agent-runtime-utils/server-utils";
+import type {
+  AgentInstructionsBundle,
+  AgentInstructionsFileDetail,
+  AgentInstructionsFileSummary,
+  AgentInstructionsBundleMode as BundleMode,
+} from "@rudderhq/shared";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { notFound, unprocessable } from "../errors.js";
@@ -46,9 +53,7 @@ const IGNORED_INSTRUCTIONS_DIRECTORY_NAMES = new Set([
   "venv",
 ]);
 
-type BundleMode = "managed" | "external";
-
-type AgentLike = {
+export type AgentLike = {
   id: string;
   orgId: string;
   name: string;
@@ -57,59 +62,20 @@ type AgentLike = {
   agentRuntimeConfig: unknown;
 };
 
-type AgentInstructionsFileSummary = {
-  path: string;
-  size: number;
-  language: string;
-  markdown: boolean;
-  isEntryFile: boolean;
-  editable: boolean;
-  deprecated: boolean;
-  virtual: boolean;
-};
-
-type AgentInstructionsFileDetail = AgentInstructionsFileSummary & {
-  content: string;
-  editable: boolean;
-};
-
-type AgentInstructionsBundle = {
-  agentId: string;
-  orgId: string;
-  mode: BundleMode | null;
-  rootPath: string | null;
-  managedRootPath: string;
-  entryFile: string;
-  resolvedEntryPath: string | null;
-  editable: boolean;
-  warnings: string[];
-  legacyPromptTemplateActive: boolean;
-  legacyBootstrapPromptTemplateActive: boolean;
-  files: AgentInstructionsFileSummary[];
-};
-
 type ReconciledBundleResult = {
   bundle: AgentInstructionsBundle;
   agentRuntimeConfig: Record<string, unknown>;
   changed: boolean;
 };
 
-type BundleState = {
+type BundleState = Pick<
+  AgentInstructionsBundle,
+  "mode" | "rootPath" | "entryFile" | "resolvedEntryPath" | "warnings"
+  | "legacyPromptTemplateActive" | "legacyBootstrapPromptTemplateActive"
+> & {
   config: Record<string, unknown>;
-  mode: BundleMode | null;
-  rootPath: string | null;
-  entryFile: string;
-  resolvedEntryPath: string | null;
   legacyManagedPath: boolean;
-  warnings: string[];
-  legacyPromptTemplateActive: boolean;
-  legacyBootstrapPromptTemplateActive: boolean;
 };
-
-function asRecord(value: unknown): Record<string, unknown> {
-  if (typeof value !== "object" || value === null || Array.isArray(value)) return {};
-  return value as Record<string, unknown>;
-}
 
 function asString(value: unknown): string | null {
   if (typeof value !== "string") return null;
@@ -133,7 +99,6 @@ function inferLanguage(relativePath: string): string {
   if (lower.endsWith(".sh")) return "bash";
   if (lower.endsWith(".py")) return "python";
   if (lower.endsWith(".toml")) return "toml";
-  if (lower.endsWith(".txt")) return "text";
   return "text";
 }
 
@@ -265,12 +230,10 @@ async function listFilesRecursive(rootPath: string): Promise<string[]> {
   return output.sort((left, right) => left.localeCompare(right));
 }
 
-async function readFileSummary(rootPath: string, relativePath: string, entryFile: string): Promise<AgentInstructionsFileSummary> {
-  const absolutePath = resolvePathWithinRoot(rootPath, relativePath);
-  const stat = await fs.stat(absolutePath);
+function fileSummary(relativePath: string, size: number, entryFile: string): AgentInstructionsFileSummary {
   return {
     path: relativePath,
-    size: stat.size,
+    size,
     language: inferLanguage(relativePath),
     markdown: isMarkdown(relativePath),
     isEntryFile: relativePath === entryFile,
@@ -280,7 +243,20 @@ async function readFileSummary(rootPath: string, relativePath: string, entryFile
   };
 }
 
-async function readLegacyInstructions(agent: AgentLike, config: Record<string, unknown>): Promise<string> {
+function legacyPromptSummary(content: string): AgentInstructionsFileSummary {
+  return {
+    path: LEGACY_PROMPT_TEMPLATE_PATH,
+    size: content.length,
+    language: "markdown",
+    markdown: true,
+    isEntryFile: false,
+    editable: true,
+    deprecated: true,
+    virtual: true,
+  };
+}
+
+async function readLegacyInstructions(config: Record<string, unknown>): Promise<string> {
   const instructionsFilePath = asString(config[FILE_KEY]);
   if (instructionsFilePath) {
     try {
@@ -303,7 +279,7 @@ async function managedEntryRecoveryFiles(
   agent: AgentLike,
   state: BundleState,
 ): Promise<Record<string, string>> {
-  const legacyInstructions = await readLegacyInstructions(agent, state.config);
+  const legacyInstructions = await readLegacyInstructions(state.config);
   if (legacyInstructions.trim().length > 0) {
     return { [state.entryFile || ENTRY_FILE_DEFAULT]: legacyInstructions };
   }
@@ -318,7 +294,7 @@ async function managedEntryRecoveryFiles(
 }
 
 function deriveBundleState(agent: AgentLike): BundleState {
-  const config = asRecord(agent.agentRuntimeConfig);
+  const config = parseObject(agent.agentRuntimeConfig);
   const warnings: string[] = [];
   const storedModeRaw = config[MODE_KEY];
   const storedRootRaw = asString(config[ROOT_KEY]);
@@ -419,7 +395,6 @@ async function recoverManagedBundleState(
     shouldMaterializeManagedEntry
     && files.length > 0
     && !files.includes(state.entryFile)
-    && options?.materializeMissingManagedEntry
   ) {
     await writeBundleFiles(managedRootPath, await managedEntryRecoveryFiles(agent, state));
     files = await listFilesRecursive(managedRootPath);
@@ -435,33 +410,19 @@ async function recoverManagedBundleState(
       ? ENTRY_FILE_DEFAULT
       : files[0]!;
 
-  if (!state.rootPath) {
-    return {
-      ...state,
-      mode: "managed",
-      rootPath: managedRootPath,
-      entryFile: recoveredEntryFile,
-      resolvedEntryPath: path.resolve(managedRootPath, recoveredEntryFile),
-    };
-  }
+  if (state.rootPath && state.mode === "external") return state;
 
-  if (state.mode === "external") return state;
-
-  const resolvedConfiguredRoot = path.resolve(state.rootPath);
-  const configuredRootMatchesManaged = resolvedConfiguredRoot === managedRootPath;
+  const configuredRootMatchesManaged = state.rootPath && path.resolve(state.rootPath) === managedRootPath;
   const hasEntryMismatch = recoveredEntryFile !== state.entryFile;
+  if (configuredRootMatchesManaged && !hasEntryMismatch) return state;
 
-  if (configuredRootMatchesManaged && !hasEntryMismatch) {
-    return state;
-  }
-
-  const warnings = [...state.warnings];
-  if (!configuredRootMatchesManaged) {
+  const warnings = state.rootPath ? [...state.warnings] : state.warnings;
+  if (state.rootPath && !configuredRootMatchesManaged) {
     warnings.push(
       `Recovered managed instructions from disk at ${managedRootPath}; ignoring stale configured root ${state.rootPath}.`,
     );
   }
-  if (hasEntryMismatch) {
+  if (state.rootPath && hasEntryMismatch) {
     warnings.push(
       `Recovered managed instructions entry file from disk as ${recoveredEntryFile}; previous entry ${state.entryFile} was missing.`,
     );
@@ -481,16 +442,7 @@ function toBundle(agent: AgentLike, state: BundleState, files: AgentInstructions
   const nextFiles = [...files];
   if (state.legacyPromptTemplateActive && !nextFiles.some((file) => file.path === LEGACY_PROMPT_TEMPLATE_PATH)) {
     const legacyPromptTemplate = asString(state.config[PROMPT_KEY]) ?? "";
-    nextFiles.push({
-      path: LEGACY_PROMPT_TEMPLATE_PATH,
-      size: legacyPromptTemplate.length,
-      language: "markdown",
-      markdown: true,
-      isEntryFile: false,
-      editable: true,
-      deprecated: true,
-      virtual: true,
-    });
+    nextFiles.push(legacyPromptSummary(legacyPromptTemplate));
   }
   nextFiles.sort((left, right) => left.path.localeCompare(right.path));
   return {
@@ -562,18 +514,18 @@ function buildPersistedBundleConfig(
   });
 }
 
-async function writeBundleFiles(
-  rootPath: string,
-  files: Record<string, string>,
-  options?: { overwriteExisting?: boolean },
-) {
+async function writeInstructionFile(absolutePath: string, content: string) {
+  await fs.mkdir(path.dirname(absolutePath), { recursive: true });
+  await fs.writeFile(absolutePath, content, "utf8");
+}
+
+async function writeBundleFiles(rootPath: string, files: Record<string, string>) {
   for (const [relativePath, content] of Object.entries(files)) {
     const normalizedPath = normalizeRelativeFilePath(relativePath);
     const absolutePath = resolvePathWithinRoot(rootPath, normalizedPath);
     const existingStat = await statIfExists(absolutePath);
-    if (existingStat?.isFile() && !options?.overwriteExisting) continue;
-    await fs.mkdir(path.dirname(absolutePath), { recursive: true });
-    await fs.writeFile(absolutePath, content, "utf8");
+    if (existingStat?.isFile()) continue;
+    await writeInstructionFile(absolutePath, content);
   }
 }
 
@@ -589,9 +541,9 @@ async function materializeDefaultManagedBundleForRun(
   // A legacy agent may have kept MEMORY.md beside the managed bundle. Preserve
   // it before filling in the default file, and never overwrite bundle files.
   await copyLegacyRootMemoryIntoManagedInstructions(agent);
+  const defaultFiles = await defaultManagedBundleFiles(agent);
   if (!hadManagedFiles) {
-    const defaultFiles = await defaultManagedBundleFiles(agent);
-    const legacyInstructions = await readLegacyInstructions(agent, state.config);
+    const legacyInstructions = await readLegacyInstructions(state.config);
     await writeBundleFiles(
       managedRootPath,
       legacyInstructions.trim().length > 0
@@ -599,7 +551,6 @@ async function materializeDefaultManagedBundleForRun(
         : await managedEntryRecoveryFiles(agent, state),
     );
   } else {
-    const defaultFiles = await defaultManagedBundleFiles(agent);
     await writeBundleFiles(managedRootPath, {
       [MEMORY_FILE_NAME]: defaultFiles[MEMORY_FILE_NAME] ?? "",
     });
@@ -649,12 +600,17 @@ export function syncInstructionsBundleConfigFromFilePath(
   return applyBundleConfig(next, { mode, rootPath, entryFile });
 }
 
+async function loadBundleState(agent: AgentLike, access: "read" | "write") {
+  const derived = deriveBundleState(agent);
+  const state = await recoverManagedBundleState(agent, derived, {
+    materializeMissingManagedEntry: access === "write" || derived.legacyManagedPath,
+  });
+  return { derived, state };
+}
+
 export function agentInstructionsService() {
   async function getBundle(agent: AgentLike): Promise<AgentInstructionsBundle> {
-    const derived = deriveBundleState(agent);
-    const state = await recoverManagedBundleState(agent, derived, {
-      materializeMissingManagedEntry: derived.legacyManagedPath,
-    });
+    const { state } = await loadBundleState(agent, "read");
     if (!state.rootPath) return toBundle(agent, state, []);
     const stat = await statIfExists(state.rootPath);
     if (!stat?.isDirectory()) {
@@ -664,15 +620,15 @@ export function agentInstructionsService() {
       }, []);
     }
     const files = await listFilesRecursive(state.rootPath);
-    const summaries = await Promise.all(files.map((relativePath) => readFileSummary(state.rootPath!, relativePath, state.entryFile)));
+    const summaries = await Promise.all(files.map(async (relativePath) => {
+      const stat = await fs.stat(resolvePathWithinRoot(state.rootPath!, relativePath));
+      return fileSummary(relativePath, stat.size, state.entryFile);
+    }));
     return toBundle(agent, state, summaries);
   }
 
   async function reconcileBundle(agent: AgentLike): Promise<ReconciledBundleResult> {
-    const derived = deriveBundleState(agent);
-    const current = await recoverManagedBundleState(agent, derived, {
-      materializeMissingManagedEntry: true,
-    });
+    const { derived, state: current } = await loadBundleState(agent, "write");
     const config = derived.config;
     const hasExplicitInstructionPath = Boolean(
       asString(config[ROOT_KEY])
@@ -683,53 +639,26 @@ export function agentInstructionsService() {
       !hasExplicitInstructionPath
       && current.mode !== "external"
       && (current.mode === "managed" || !current.rootPath);
+    let agentRuntimeConfig: Record<string, unknown>;
+    let changed = true;
     if (shouldRestoreDefaultManagedBundle) {
-      const materialized = await materializeDefaultManagedBundleForRun(agent, current);
-      const nextAgent = { ...agent, agentRuntimeConfig: materialized.agentRuntimeConfig };
-      return {
-        bundle: await getBundle(nextAgent),
-        agentRuntimeConfig: materialized.agentRuntimeConfig,
-        changed: true,
-      };
+      agentRuntimeConfig = (await materializeDefaultManagedBundleForRun(agent, current)).agentRuntimeConfig;
+    } else if (current.mode === "managed" && !current.rootPath && current.legacyPromptTemplateActive) {
+      agentRuntimeConfig = (await ensureWritableBundle(agent, { clearLegacyPromptTemplate: true })).agentRuntimeConfig;
+    } else {
+      agentRuntimeConfig = buildPersistedBundleConfig(derived, current);
+      changed = agentRuntimeConfig !== config;
     }
-    if (current.mode === "managed" && !current.rootPath && current.legacyPromptTemplateActive) {
-      const prepared = await ensureWritableBundle(agent, { clearLegacyPromptTemplate: true });
-      const nextAgent = { ...agent, agentRuntimeConfig: prepared.agentRuntimeConfig };
-      return {
-        bundle: await getBundle(nextAgent),
-        agentRuntimeConfig: prepared.agentRuntimeConfig,
-        changed: true,
-      };
-    }
-    const agentRuntimeConfig = buildPersistedBundleConfig(derived, current);
-    const changed = agentRuntimeConfig !== derived.config;
     const bundle = await getBundle(changed ? { ...agent, agentRuntimeConfig } : agent);
-    return {
-      bundle,
-      agentRuntimeConfig,
-      changed,
-    };
+    return { bundle, agentRuntimeConfig, changed };
   }
 
   async function readFile(agent: AgentLike, relativePath: string): Promise<AgentInstructionsFileDetail> {
-    const derived = deriveBundleState(agent);
-    const state = await recoverManagedBundleState(agent, derived, {
-      materializeMissingManagedEntry: derived.legacyManagedPath,
-    });
+    const { state } = await loadBundleState(agent, "read");
     if (relativePath === LEGACY_PROMPT_TEMPLATE_PATH) {
       const content = asString(state.config[PROMPT_KEY]);
       if (content === null) throw notFound("Instructions file not found");
-      return {
-        path: LEGACY_PROMPT_TEMPLATE_PATH,
-        size: content.length,
-        language: "markdown",
-        markdown: true,
-        isEntryFile: false,
-        editable: true,
-        deprecated: true,
-        virtual: true,
-        content,
-      };
+      return { ...legacyPromptSummary(content), content };
     }
     if (!state.rootPath) throw notFound("Agent instructions bundle is not configured");
     const absolutePath = resolvePathWithinRoot(state.rootPath, relativePath);
@@ -738,28 +667,14 @@ export function agentInstructionsService() {
       fs.stat(absolutePath).catch(() => null),
     ]);
     if (content === null || !stat?.isFile()) throw notFound("Instructions file not found");
-    const normalizedPath = normalizeRelativeFilePath(relativePath);
-    return {
-      path: normalizedPath,
-      size: stat.size,
-      language: inferLanguage(normalizedPath),
-      markdown: isMarkdown(normalizedPath),
-      isEntryFile: normalizedPath === state.entryFile,
-      editable: true,
-      deprecated: false,
-      virtual: false,
-      content,
-    };
+    return { ...fileSummary(normalizeRelativeFilePath(relativePath), stat.size, state.entryFile), content };
   }
 
   async function ensureWritableBundle(
     agent: AgentLike,
     options?: { clearLegacyPromptTemplate?: boolean },
   ): Promise<{ agentRuntimeConfig: Record<string, unknown>; state: BundleState }> {
-    const derived = deriveBundleState(agent);
-    const current = await recoverManagedBundleState(agent, derived, {
-      materializeMissingManagedEntry: true,
-    });
+    const { derived, state: current } = await loadBundleState(agent, "write");
     if (current.rootPath && current.mode) {
       const agentRuntimeConfig = buildPersistedBundleConfig(derived, current, options);
       return {
@@ -782,9 +697,8 @@ export function agentInstructionsService() {
     const entryPath = resolvePathWithinRoot(managedRoot, entryFile);
     const entryStat = await statIfExists(entryPath);
     if (!entryStat?.isFile()) {
-      const legacyInstructions = await readLegacyInstructions(agent, current.config);
-      await fs.mkdir(path.dirname(entryPath), { recursive: true });
-      await fs.writeFile(entryPath, legacyInstructions.trim().length > 0 ? legacyInstructions : "", "utf8");
+      const legacyInstructions = await readLegacyInstructions(current.config);
+      await writeInstructionFile(entryPath, legacyInstructions.trim() ? legacyInstructions : "");
     }
 
     return {
@@ -802,9 +716,7 @@ export function agentInstructionsService() {
       clearLegacyPromptTemplate?: boolean;
     },
   ): Promise<{ bundle: AgentInstructionsBundle; agentRuntimeConfig: Record<string, unknown> }> {
-    const state = await recoverManagedBundleState(agent, deriveBundleState(agent), {
-      materializeMissingManagedEntry: true,
-    });
+    const { state } = await loadBundleState(agent, "write");
     const nextMode = input.mode ?? state.mode ?? "managed";
     const nextEntryFile = input.entryFile ? normalizeRelativeFilePath(input.entryFile) : state.entryFile;
     let nextRootPath: string;
@@ -814,11 +726,8 @@ export function agentInstructionsService() {
       await ensureAgentWorkspaceLayout(agent);
     } else {
       const rootPath = asString(input.rootPath) ?? state.rootPath;
-      if (!rootPath) {
-        throw unprocessable("External instructions bundles require an absolute rootPath");
-      }
-      const resolvedRoot = resolveHomeAwarePath(rootPath);
-      if (!path.isAbsolute(resolvedRoot)) {
+      const resolvedRoot = rootPath && resolveHomeAwarePath(rootPath);
+      if (!resolvedRoot || !path.isAbsolute(resolvedRoot)) {
         throw unprocessable("External instructions bundles require an absolute rootPath");
       }
       nextRootPath = resolvedRoot;
@@ -858,39 +767,27 @@ export function agentInstructionsService() {
     agentRuntimeConfig: Record<string, unknown>;
   }> {
     const current = deriveBundleState(agent);
+    let agentRuntimeConfig: Record<string, unknown>;
     if (relativePath === LEGACY_PROMPT_TEMPLATE_PATH) {
-      const agentRuntimeConfig: Record<string, unknown> = {
-        ...current.config,
-        [PROMPT_KEY]: content,
-      };
-      const nextAgent = { ...agent, agentRuntimeConfig };
-      const [bundle, file] = await Promise.all([
-        getBundle(nextAgent),
-        readFile(nextAgent, LEGACY_PROMPT_TEMPLATE_PATH),
-      ]);
-      return { bundle, file, agentRuntimeConfig };
+      agentRuntimeConfig = { ...current.config, [PROMPT_KEY]: content };
+    } else {
+      const prepared = await ensureWritableBundle(agent, options);
+      await writeInstructionFile(resolvePathWithinRoot(prepared.state.rootPath!, relativePath), content);
+      agentRuntimeConfig = prepared.agentRuntimeConfig;
     }
-
-    const prepared = await ensureWritableBundle(agent, options);
-    const absolutePath = resolvePathWithinRoot(prepared.state.rootPath!, relativePath);
-    await fs.mkdir(path.dirname(absolutePath), { recursive: true });
-    await fs.writeFile(absolutePath, content, "utf8");
-    const nextAgent = { ...agent, agentRuntimeConfig: prepared.agentRuntimeConfig };
+    const nextAgent = { ...agent, agentRuntimeConfig };
     const [bundle, file] = await Promise.all([
       getBundle(nextAgent),
       readFile(nextAgent, relativePath),
     ]);
-    return { bundle, file, agentRuntimeConfig: prepared.agentRuntimeConfig };
+    return { bundle, file, agentRuntimeConfig };
   }
 
   async function deleteFile(agent: AgentLike, relativePath: string): Promise<{
     bundle: AgentInstructionsBundle;
     agentRuntimeConfig: Record<string, unknown>;
   }> {
-    const derived = deriveBundleState(agent);
-    const state = await recoverManagedBundleState(agent, derived, {
-      materializeMissingManagedEntry: true,
-    });
+    const { derived, state } = await loadBundleState(agent, "write");
     if (relativePath === LEGACY_PROMPT_TEMPLATE_PATH) {
       throw unprocessable("Cannot delete the legacy promptTemplate pseudo-file");
     }
@@ -927,7 +824,7 @@ export function agentInstructionsService() {
       }
     }
 
-    const legacyBody = await readLegacyInstructions(agent, state.config);
+    const legacyBody = await readLegacyInstructions(state.config);
     return {
       files: { [state.entryFile]: legacyBody || "_No SOUL instructions were resolved from current agent config._" },
       entryFile: state.entryFile,
@@ -959,15 +856,14 @@ export function agentInstructionsService() {
     ] as const);
     for (const [relativePath, content] of normalizedEntries) {
       const absolutePath = resolvePathWithinRoot(rootPath, relativePath);
-      await fs.mkdir(path.dirname(absolutePath), { recursive: true });
-      await fs.writeFile(absolutePath, content, "utf8");
+      await writeInstructionFile(absolutePath, content);
     }
     await copyLegacyRootMemoryIntoManagedInstructions(agent);
     if (!normalizedEntries.some(([relativePath]) => relativePath === entryFile)) {
       await fs.writeFile(resolvePathWithinRoot(rootPath, entryFile), "", "utf8");
     }
 
-    const agentRuntimeConfig = applyBundleConfig(asRecord(agent.agentRuntimeConfig), {
+    const agentRuntimeConfig = applyBundleConfig(parseObject(agent.agentRuntimeConfig), {
       mode: "managed",
       rootPath,
       entryFile,

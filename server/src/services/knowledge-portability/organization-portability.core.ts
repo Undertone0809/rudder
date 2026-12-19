@@ -11,7 +11,8 @@ import type {
   OrganizationPortabilityManifest,
   OrganizationPortabilityPreviewResult,
   OrganizationPortabilityProjectWorkspaceManifestEntry,
-  OrganizationSkill
+  OrganizationSkill,
+  ProjectWorkspace
 } from "@rudderhq/shared";
 import {
   AGENT_RUN_CONCURRENCY_DEFAULT,
@@ -30,6 +31,16 @@ import path from "node:path";
 import { promisify } from "node:util";
 import { automationService } from "../automations.js";
 import { validateCron } from "../cron.js";
+import {
+  asString,
+  isBundledRudderSourceKind,
+  isPlainRecord,
+  normalizePortablePath,
+  normalizeSkillKey,
+  normalizeSkillSlug,
+} from "./organization-skills.catalog.js";
+
+export { asString, isBundledRudderSourceKind, isPlainRecord, normalizeSkillKey, normalizeSkillSlug };
 
 export interface OrganizationPortabilityExportOptions {
   signal?: AbortSignal;
@@ -53,7 +64,6 @@ export const DEFAULT_INCLUDE: OrganizationPortabilityInclude = {
 export const DEFAULT_COLLISION_STRATEGY: OrganizationPortabilityCollisionStrategy = "rename";
 export const PORTABLE_AGENT_ENTRY_FILE = "AGENTS.md";
 export const execFileAsync = promisify(execFile);
-export let bundledSkillsCommitPromise: Promise<string | null> | null = null;
 
 export function resolveImportMode(options?: ImportBehaviorOptions): ImportMode {
   return options?.mode ?? "board_full";
@@ -62,20 +72,6 @@ export function resolveImportMode(options?: ImportBehaviorOptions): ImportMode {
 export function resolveSkillConflictStrategy(mode: ImportMode, collisionStrategy: OrganizationPortabilityCollisionStrategy) {
   if (mode === "board_full") return "replace" as const;
   return collisionStrategy === "skip" ? "skip" as const : "rename" as const;
-}
-
-export function normalizePortablePath(input: string) {
-  const normalized = input.replace(/\\/g, "/").replace(/^\.\/+/, "");
-  const parts: string[] = [];
-  for (const part of normalized.split("/")) {
-    if (!part || part === ".") continue;
-    if (part === "..") {
-      if (parts.length > 0) parts.pop();
-      continue;
-    }
-    parts.push(part);
-  }
-  return parts.join("/");
 }
 
 export function classifyPortableFileKind(pathValue: string): OrganizationPortabilityExportPreviewResult["fileInventory"][number]["kind"] {
@@ -88,19 +84,6 @@ export function classifyPortableFileKind(pathValue: string): OrganizationPortabi
   if (normalized.startsWith("projects/")) return "project";
   if (normalized.startsWith("tasks/")) return "issue";
   return "other";
-}
-
-export function normalizeSkillSlug(value: string | null | undefined) {
-  return value ? normalizeAgentUrlKey(value) ?? null : null;
-}
-
-export function normalizeSkillKey(value: string | null | undefined) {
-  if (!value) return null;
-  const segments = value
-    .split("/")
-    .map((segment) => normalizeSkillSlug(segment))
-    .filter((segment): segment is string => Boolean(segment));
-  return segments.length > 0 ? segments.join("/") : null;
 }
 
 export function readSkillKey(frontmatter: Record<string, unknown>) {
@@ -171,10 +154,6 @@ export function normalizeExportPathSegment(value: string | null | undefined, pre
 export function readSkillSourceKind(skill: OrganizationSkill) {
   const metadata = isPlainRecord(skill.metadata) ? skill.metadata : null;
   return asString(metadata?.sourceKind);
-}
-
-export function isBundledRudderSourceKind(value: string | null | undefined) {
-  return value === "rudder_bundled" || value === "paperclip_bundled";
 }
 
 export function deriveLocalExportNamespace(skill: OrganizationSkill, slug: string) {
@@ -366,55 +345,13 @@ export type CompanyPackageIncludeEntry = {
   path: string;
 };
 
-export type PaperclipExtensionDoc = {
-  schema?: string;
-  organization?: Record<string, unknown> | null;
-  agents?: Record<string, Record<string, unknown>> | null;
-  projects?: Record<string, Record<string, unknown>> | null;
-  tasks?: Record<string, Record<string, unknown>> | null;
-  automations?: Record<string, Record<string, unknown>> | null;
-};
-
-export type ProjectLike = {
-  id: string;
-  name: string;
-  description: string | null;
-  leadAgentId: string | null;
-  targetDate: string | null;
-  color: string | null;
-  status: string;
-  executionWorkspacePolicy: Record<string, unknown> | null;
-  workspaces?: Array<{
-    id: string;
-    name: string;
-    sourceType: string;
-    cwd: string | null;
-    repoUrl: string | null;
-    repoRef: string | null;
-    defaultRef: string | null;
-    visibility: string;
-    setupCommand: string | null;
-    cleanupCommand: string | null;
-    metadata?: Record<string, unknown> | null;
-    isPrimary: boolean;
-  }>;
+type PortableWorkspace = Pick<
+  ProjectWorkspace,
+  "id" | "name" | "cwd" | "repoUrl" | "repoRef" | "defaultRef" | "setupCommand" | "cleanupCommand" | "isPrimary"
+> & {
+  sourceType: string;
+  visibility: string;
   metadata?: Record<string, unknown> | null;
-};
-
-export type IssueLike = {
-  id: string;
-  identifier: string | null;
-  title: string;
-  description: string | null;
-  projectId: string | null;
-  projectWorkspaceId: string | null;
-  assigneeAgentId: string | null;
-  status: string;
-  priority: string;
-  labelIds?: string[];
-  billingCode: string | null;
-  executionWorkspaceSettings: Record<string, unknown> | null;
-  assigneeAgentRuntimeOverrides: Record<string, unknown> | null;
 };
 
 export type AutomationLike = NonNullable<Awaited<ReturnType<ReturnType<typeof automationService>["getDetail"]>>>;
@@ -432,12 +369,6 @@ export type ImportMode = "board_full" | "agent_safe";
 export type ImportBehaviorOptions = {
   mode?: ImportMode;
   sourceOrganizationId?: string | null;
-};
-
-export type AgentLike = {
-  id: string;
-  name: string;
-  agentRuntimeConfig: Record<string, unknown>;
 };
 
 export type EnvInputRecord = {
@@ -497,16 +428,6 @@ export const ADAPTER_DEFAULT_RULES_BY_TYPE: Record<string, Array<{ path: string[
   ],
 };
 
-export function isPlainRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
-
-export function asString(value: unknown): string | null {
-  if (typeof value !== "string") return null;
-  const trimmed = value.trim();
-  return trimmed.length > 0 ? trimmed : null;
-}
-
 export function asBoolean(value: unknown): boolean | null {
   return typeof value === "boolean" ? value : null;
 }
@@ -543,22 +464,6 @@ export function normalizeAutomationExtension(value: unknown): OrganizationPortab
     triggers,
   };
   return stripEmptyValues(automation) ? automation : null;
-}
-
-export function buildAutomationManifestFromLiveAutomation(automation: AutomationLike): OrganizationPortabilityIssueAutomationManifestEntry {
-  return {
-    concurrencyPolicy: automation.concurrencyPolicy,
-    catchUpPolicy: automation.catchUpPolicy,
-    triggers: automation.triggers.map((trigger) => ({
-      kind: trigger.kind,
-      label: trigger.label ?? null,
-      enabled: Boolean(trigger.enabled),
-      cronExpression: trigger.kind === "schedule" ? trigger.cronExpression ?? null : null,
-      timezone: trigger.kind === "schedule" ? trigger.timezone ?? null : null,
-      signingMode: trigger.kind === "webhook" ? trigger.signingMode ?? null : null,
-      replayWindowSec: trigger.kind === "webhook" ? trigger.replayWindowSec ?? null : null,
-    })),
-  };
 }
 
 export function containsAbsolutePathFragment(value: string) {
@@ -663,7 +568,7 @@ export function normalizePortableProjectWorkspaceExtension(
 }
 
 export function derivePortableProjectWorkspaceKey(
-  workspace: NonNullable<ProjectLike["workspaces"]>[number],
+  workspace: PortableWorkspace,
   usedKeys: Set<string>,
 ) {
   const baseKey =
@@ -732,7 +637,7 @@ export async function readGitOutput(cwd: string, args: string[]) {
   return trimmed.length > 0 ? trimmed : null;
 }
 
-export async function inferPortableWorkspaceGitMetadata(workspace: NonNullable<ProjectLike["workspaces"]>[number]) {
+export async function inferPortableWorkspaceGitMetadata(workspace: PortableWorkspace) {
   const cwd = asString(workspace.cwd);
   if (!cwd) {
     return {
@@ -781,7 +686,7 @@ export async function inferPortableWorkspaceGitMetadata(workspace: NonNullable<P
 
 export async function buildPortableProjectWorkspaces(
   projectSlug: string,
-  workspaces: ProjectLike["workspaces"] | undefined,
+  workspaces: PortableWorkspace[] | undefined,
   warnings: string[],
 ) {
   const exportedWorkspaces: Record<string, Record<string, unknown>> = {};
@@ -930,6 +835,13 @@ export function normalizeCronList(values: string[]) {
   return Array.from(new Set(values)).sort((left, right) => Number(left) - Number(right)).join(",");
 }
 
+function cronNumbers(value: unknown, max: number, fallback?: number) {
+  const values = Array.isArray(value)
+    ? value.map(asInteger).filter((n): n is number => n != null && n >= 1 && n <= max)
+    : [];
+  return values.length || !fallback ? values : [fallback];
+}
+
 export function buildLegacyAutomationTriggerFromRecurrence(
   issue: Pick<OrganizationPortabilityIssueManifestEntry, "slug" | "legacyRecurrence">,
   scheduleValue: unknown,
@@ -940,32 +852,33 @@ export function buildLegacyAutomationTriggerFromRecurrence(
     return { trigger: null, warnings, errors };
   }
 
+  function invalid(message: string) {
+    errors.push(`Recurring task ${issue.slug} ${message}; add .rudder.yaml automations.${issue.slug}.triggers.`);
+    return { trigger: null, warnings, errors };
+  }
+
   const schedule = isPlainRecord(scheduleValue) ? scheduleValue : null;
   const frequency = asString(issue.legacyRecurrence.frequency);
   const interval = asInteger(issue.legacyRecurrence.interval) ?? 1;
   if (!frequency) {
-    errors.push(`Recurring task ${issue.slug} uses legacy recurrence without frequency; add .rudder.yaml automations.${issue.slug}.triggers.`);
-    return { trigger: null, warnings, errors };
+    return invalid("uses legacy recurrence without frequency");
   }
   if (interval < 1) {
-    errors.push(`Recurring task ${issue.slug} uses legacy recurrence with an invalid interval; add .rudder.yaml automations.${issue.slug}.triggers.`);
-    return { trigger: null, warnings, errors };
+    return invalid("uses legacy recurrence with an invalid interval");
   }
 
   const timezone = asString(schedule?.timezone) ?? "UTC";
   const startsAt = asString(schedule?.startsAt);
   const zonedStartsAt = startsAt ? readZonedDateParts(startsAt, timezone) : null;
   if (startsAt && !zonedStartsAt) {
-    errors.push(`Recurring task ${issue.slug} has an invalid legacy startsAt/timezone combination; add .rudder.yaml automations.${issue.slug}.triggers.`);
-    return { trigger: null, warnings, errors };
+    return invalid("has an invalid legacy startsAt/timezone combination");
   }
 
   const time = isPlainRecord(issue.legacyRecurrence.time) ? issue.legacyRecurrence.time : null;
   const hour = asInteger(time?.hour) ?? zonedStartsAt?.hour ?? 0;
   const minute = asInteger(time?.minute) ?? zonedStartsAt?.minute ?? 0;
   if (hour < 0 || hour > 23 || minute < 0 || minute > 59) {
-    errors.push(`Recurring task ${issue.slug} uses legacy recurrence with an invalid time; add .rudder.yaml automations.${issue.slug}.triggers.`);
-    return { trigger: null, warnings, errors };
+    return invalid("uses legacy recurrence with an invalid time");
   }
 
   if (issue.legacyRecurrence.until != null || issue.legacyRecurrence.count != null) {
@@ -983,15 +896,13 @@ export function buildLegacyAutomationTriggerFromRecurrence(
     cronExpression = `${minute} ${hourField} * * *`;
   } else if (frequency === "daily") {
     if (Array.isArray(issue.legacyRecurrence.weekdays) || Array.isArray(issue.legacyRecurrence.monthDays) || Array.isArray(issue.legacyRecurrence.months)) {
-      errors.push(`Recurring task ${issue.slug} uses unsupported legacy daily recurrence constraints; add .rudder.yaml automations.${issue.slug}.triggers.`);
-      return { trigger: null, warnings, errors };
+      return invalid("uses unsupported legacy daily recurrence constraints");
     }
     const dayField = interval === 1 ? "*" : `*/${interval}`;
     cronExpression = `${minute} ${hour} ${dayField} * *`;
   } else if (frequency === "weekly") {
     if (interval !== 1) {
-      errors.push(`Recurring task ${issue.slug} uses legacy weekly recurrence with interval > 1; add .rudder.yaml automations.${issue.slug}.triggers.`);
-      return { trigger: null, warnings, errors };
+      return invalid("uses legacy weekly recurrence with interval > 1");
     }
     const weekdays = Array.isArray(issue.legacyRecurrence.weekdays)
       ? issue.legacyRecurrence.weekdays
@@ -1005,67 +916,27 @@ export function buildLegacyAutomationTriggerFromRecurrence(
       cronWeekdays.push(zonedStartsAt.weekday);
     }
     if (cronWeekdays.length === 0) {
-      errors.push(`Recurring task ${issue.slug} uses legacy weekly recurrence without weekdays; add .rudder.yaml automations.${issue.slug}.triggers.`);
-      return { trigger: null, warnings, errors };
+      return invalid("uses legacy weekly recurrence without weekdays");
     }
     cronExpression = `${minute} ${hour} * * ${normalizeCronList(cronWeekdays)}`;
-  } else if (frequency === "monthly") {
-    if (interval !== 1) {
-      errors.push(`Recurring task ${issue.slug} uses legacy monthly recurrence with interval > 1; add .rudder.yaml automations.${issue.slug}.triggers.`);
-      return { trigger: null, warnings, errors };
+  } else if (frequency === "monthly" || frequency === "yearly") {
+    if (interval !== 1) return invalid(`uses legacy ${frequency} recurrence with interval > 1`);
+    const { ordinalWeekdays, months, monthDays } = issue.legacyRecurrence;
+    if (frequency === "monthly" && Array.isArray(ordinalWeekdays) && ordinalWeekdays.length > 0) {
+      return invalid("uses legacy ordinal monthly recurrence");
     }
-    if (Array.isArray(issue.legacyRecurrence.ordinalWeekdays) && issue.legacyRecurrence.ordinalWeekdays.length > 0) {
-      errors.push(`Recurring task ${issue.slug} uses legacy ordinal monthly recurrence; add .rudder.yaml automations.${issue.slug}.triggers.`);
-      return { trigger: null, warnings, errors };
+    const days = cronNumbers(monthDays, 31, zonedStartsAt?.day);
+    const selectedMonths = cronNumbers(months, 12, frequency === "yearly" ? zonedStartsAt?.month : undefined);
+    if (frequency === "monthly" && !days.length) {
+      return invalid("uses legacy monthly recurrence without monthDays");
     }
-    const monthDays = Array.isArray(issue.legacyRecurrence.monthDays)
-      ? issue.legacyRecurrence.monthDays
-        .map((entry) => asInteger(entry))
-        .filter((entry): entry is number => entry != null && entry >= 1 && entry <= 31)
-      : [];
-    if (monthDays.length === 0 && zonedStartsAt?.day) {
-      monthDays.push(zonedStartsAt.day);
+    if (frequency === "yearly" && (!days.length || !selectedMonths.length)) {
+      return invalid("uses legacy yearly recurrence without month/monthDay anchors");
     }
-    if (monthDays.length === 0) {
-      errors.push(`Recurring task ${issue.slug} uses legacy monthly recurrence without monthDays; add .rudder.yaml automations.${issue.slug}.triggers.`);
-      return { trigger: null, warnings, errors };
-    }
-    const months = Array.isArray(issue.legacyRecurrence.months)
-      ? issue.legacyRecurrence.months
-        .map((entry) => asInteger(entry))
-        .filter((entry): entry is number => entry != null && entry >= 1 && entry <= 12)
-      : [];
-    const monthField = months.length > 0 ? normalizeCronList(months.map(String)) : "*";
-    cronExpression = `${minute} ${hour} ${normalizeCronList(monthDays.map(String))} ${monthField} *`;
-  } else if (frequency === "yearly") {
-    if (interval !== 1) {
-      errors.push(`Recurring task ${issue.slug} uses legacy yearly recurrence with interval > 1; add .rudder.yaml automations.${issue.slug}.triggers.`);
-      return { trigger: null, warnings, errors };
-    }
-    const months = Array.isArray(issue.legacyRecurrence.months)
-      ? issue.legacyRecurrence.months
-        .map((entry) => asInteger(entry))
-        .filter((entry): entry is number => entry != null && entry >= 1 && entry <= 12)
-      : [];
-    if (months.length === 0 && zonedStartsAt?.month) {
-      months.push(zonedStartsAt.month);
-    }
-    const monthDays = Array.isArray(issue.legacyRecurrence.monthDays)
-      ? issue.legacyRecurrence.monthDays
-        .map((entry) => asInteger(entry))
-        .filter((entry): entry is number => entry != null && entry >= 1 && entry <= 31)
-      : [];
-    if (monthDays.length === 0 && zonedStartsAt?.day) {
-      monthDays.push(zonedStartsAt.day);
-    }
-    if (months.length === 0 || monthDays.length === 0) {
-      errors.push(`Recurring task ${issue.slug} uses legacy yearly recurrence without month/monthDay anchors; add .rudder.yaml automations.${issue.slug}.triggers.`);
-      return { trigger: null, warnings, errors };
-    }
-    cronExpression = `${minute} ${hour} ${normalizeCronList(monthDays.map(String))} ${normalizeCronList(months.map(String))} *`;
+    const monthField = selectedMonths.length ? normalizeCronList(selectedMonths.map(String)) : "*";
+    cronExpression = `${minute} ${hour} ${normalizeCronList(days.map(String))} ${monthField} *`;
   } else {
-    errors.push(`Recurring task ${issue.slug} uses unsupported legacy recurrence frequency "${frequency}"; add .rudder.yaml automations.${issue.slug}.triggers.`);
-    return { trigger: null, warnings, errors };
+    return invalid(`uses unsupported legacy recurrence frequency "${frequency}"`);
   }
 
   return {
@@ -1165,26 +1036,21 @@ export function uniqueSlug(base: string, used: Set<string>) {
   }
 }
 
-export function uniqueNameBySlug(baseName: string, existingSlugs: Set<string>) {
-  const baseSlug = normalizeAgentUrlKey(baseName) ?? "agent";
-  if (!existingSlugs.has(baseSlug)) return baseName;
-  let idx = 2;
-  while (true) {
-    const candidateName = `${baseName} ${idx}`;
-    const candidateSlug = normalizeAgentUrlKey(candidateName) ?? `agent-${idx}`;
-    if (!existingSlugs.has(candidateSlug)) return candidateName;
-    idx += 1;
+function uniqueName(base: string, used: Set<string>, slugFor: (name: string, index: number) => string) {
+  let name = base;
+  let index = 1;
+  while (used.has(slugFor(name, index))) {
+    index += 1;
+    name = `${base} ${index}`;
   }
+  return name;
+}
+
+export function uniqueNameBySlug(baseName: string, existingSlugs: Set<string>) {
+  return uniqueName(baseName, existingSlugs, (name, index) =>
+    normalizeAgentUrlKey(name) ?? (index === 1 ? "agent" : `agent-${index}`));
 }
 
 export function uniqueProjectName(baseName: string, existingProjectSlugs: Set<string>) {
-  const baseSlug = deriveProjectUrlKey(baseName, baseName);
-  if (!existingProjectSlugs.has(baseSlug)) return baseName;
-  let idx = 2;
-  while (true) {
-    const candidateName = `${baseName} ${idx}`;
-    const candidateSlug = deriveProjectUrlKey(candidateName, candidateName);
-    if (!existingProjectSlugs.has(candidateSlug)) return candidateName;
-    idx += 1;
-  }
+  return uniqueName(baseName, existingProjectSlugs, (name) => deriveProjectUrlKey(name, name));
 }

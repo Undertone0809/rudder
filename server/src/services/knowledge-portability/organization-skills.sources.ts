@@ -204,23 +204,22 @@ export function parseFrontmatterMarkdown(raw: string): { frontmatter: Record<str
   return parseMarkdownFrontmatter(raw, "skill");
 }
 
+export async function fetchSource(url: string, init?: RequestInit) {
+  const response = init ? await fetch(url, init) : await fetch(url);
+  if (!response.ok) throw unprocessable(`Failed to fetch ${url}: ${response.status}`);
+  return response;
+}
+
 export async function fetchText(url: string) {
-  const response = await fetch(url);
-  if (!response.ok) {
-    throw unprocessable(`Failed to fetch ${url}: ${response.status}`);
-  }
-  return response.text();
+  return (await fetchSource(url)).text();
 }
 
 export async function fetchBytes(url: string) {
-  const response = await fetch(url);
-  if (!response.ok) {
-    throw unprocessable(`Failed to fetch ${url}: ${response.status}`);
-  }
+  const response = await fetchSource(url);
   return new Uint8Array(await response.arrayBuffer());
 }
 
-async function mapWithConcurrency<T, R>(
+export async function mapWithConcurrency<T, R>(
   values: T[],
   concurrency: number,
   operation: (value: T, index: number) => Promise<R>,
@@ -242,14 +241,7 @@ async function mapWithConcurrency<T, R>(
 }
 
 export async function fetchJson<T>(url: string): Promise<T> {
-  const response = await fetch(url, {
-    headers: {
-      accept: "application/vnd.github+json",
-    },
-  });
-  if (!response.ok) {
-    throw unprocessable(`Failed to fetch ${url}: ${response.status}`);
-  }
+  const response = await fetchSource(url, { headers: { accept: "application/vnd.github+json" } });
   return response.json() as Promise<T>;
 }
 
@@ -271,7 +263,7 @@ export async function resolveGitHubCommitSha(owner: string, repo: string, ref: s
   return sha;
 }
 
-export function parseGitHubSourceUrl(rawUrl: string) {
+export function parseGitHubRepository(rawUrl: string) {
   const url = new URL(rawUrl);
   if (url.hostname !== "github.com") {
     throw unprocessable("GitHub source must use github.com URL");
@@ -282,6 +274,11 @@ export function parseGitHubSourceUrl(rawUrl: string) {
   }
   const owner = parts[0]!;
   const repo = parts[1]!.replace(/\.git$/i, "");
+  return { url, parts, owner, repo };
+}
+
+export function parseGitHubSourceUrl(rawUrl: string) {
+  const { parts, owner, repo } = parseGitHubRepository(rawUrl);
   let ref = "main";
   let basePath = "";
   let filePath: string | null = null;
@@ -531,6 +528,34 @@ export function deriveImportedSkillSource(
   };
 }
 
+type SkillSource = Pick<ImportedSkill, "sourceType" | "sourceLocator" | "sourceRef" | "metadata" | "packageDir" | "files">;
+
+function importedSkill(
+  orgId: string,
+  slug: string,
+  frontmatter: Record<string, unknown>,
+  markdown: string,
+  inventory: OrganizationSkillFileInventoryEntry[],
+  source: SkillSource,
+): ImportedSkill {
+  return {
+    key: deriveCanonicalSkillKey(orgId, { slug, ...source }),
+    slug,
+    name: asString(frontmatter.name) ?? slug,
+    description: normalizeSkillDescription(frontmatter.description),
+    markdown,
+    ...(source.packageDir !== undefined ? { packageDir: source.packageDir } : {}),
+    sourceType: source.sourceType,
+    sourceLocator: source.sourceLocator,
+    sourceRef: source.sourceRef,
+    trustLevel: deriveTrustLevel(inventory),
+    compatibility: "compatible",
+    fileInventory: inventory,
+    ...(source.files ? { files: source.files } : {}),
+    metadata: source.metadata,
+  };
+}
+
 export function readInlineSkillImports(orgId: string, files: Record<string, string>): ImportedSkill[] {
   const normalizedFiles = normalizePackageFileMap(files);
   const skillPaths = Object.keys(normalizedFiles).filter(
@@ -557,22 +582,7 @@ export function readInlineSkillImports(orgId: string, files: Record<string, stri
       })
       .sort((left, right) => left.path.localeCompare(right.path));
 
-    imports.push({
-      key: "",
-      slug,
-      name: asString(parsed.frontmatter.name) ?? slug,
-      description: normalizeSkillDescription(parsed.frontmatter.description),
-      markdown,
-      packageDir: skillDir,
-      sourceType: source.sourceType,
-      sourceLocator: source.sourceLocator,
-      sourceRef: source.sourceRef,
-      trustLevel: deriveTrustLevel(inventory),
-      compatibility: "compatible",
-      fileInventory: inventory,
-      metadata: source.metadata,
-    });
-    imports[imports.length - 1]!.key = deriveCanonicalSkillKey(orgId, imports[imports.length - 1]!);
+    imports.push(importedSkill(orgId, slug, parsed.frontmatter, markdown, inventory, { ...source, packageDir: skillDir }));
   }
 
   return imports;
@@ -653,26 +663,13 @@ export async function readLocalSkillImportFromDirectory(
   };
   const inventory = await collectLocalSkillInventory(resolvedSkillDir, options?.inventoryMode ?? "full");
 
-  return {
-    key: deriveCanonicalSkillKey(orgId, {
-      slug,
-      sourceType: "local_path",
-      sourceLocator: resolvedSkillDir,
-      metadata,
-    }),
-    slug,
-    name: asString(parsed.frontmatter.name) ?? slug,
-    description: normalizeSkillDescription(parsed.frontmatter.description),
-    markdown,
+  return importedSkill(orgId, slug, parsed.frontmatter, markdown, inventory, {
     packageDir: resolvedSkillDir,
     sourceType: "local_path",
     sourceLocator: resolvedSkillDir,
     sourceRef: null,
-    trustLevel: deriveTrustLevel(inventory),
-    compatibility: "compatible",
-    fileInventory: inventory,
     metadata,
-  };
+  });
 }
 
 export async function discoverProjectWorkspaceSkillDirectories(target: ProjectSkillScanTarget): Promise<Array<{
@@ -775,8 +772,7 @@ export async function readUrlSkillImports(
     const selectedFilePath = parsed.filePath
       ? path.posix.relative(parsed.basePath || ".", parsed.filePath)
       : null;
-    const filteredPaths = relativePaths;
-    const skillPaths = filteredPaths.filter(
+    const skillPaths = relativePaths.filter(
       (entry) =>
         path.posix.basename(entry).toLowerCase() === "skill.md"
         && (!selectedFilePath || entry === selectedFilePath),
@@ -806,14 +802,14 @@ export async function readUrlSkillImports(
         sourceKind: "github",
         owner: parsed.owner,
         repo: parsed.repo,
-        ref: ref,
+        ref,
         trackingRef,
         repoSkillDir: normalizeGitHubSkillDirectory(
           basePrefix ? `${basePrefix}${skillDir}` : skillDir,
           slug,
         ),
       };
-      const inventory = filteredPaths
+      const inventory = relativePaths
         .filter((entry) =>
           entry === relativeSkillPath
           || (skillDir ? entry.startsWith(`${skillDir}/`) : true))
@@ -829,42 +825,25 @@ export async function readUrlSkillImports(
           };
         })
         .sort((left, right) => left.path.localeCompare(right.path));
-      const repoSkillDir = normalizeGitHubSkillDirectory(
-        basePrefix ? `${basePrefix}${skillDir}` : skillDir,
-        slug,
-      );
       const downloadedFiles = await mapWithConcurrency(
         inventory,
         8,
         async (entry) => {
           if (entry.path === "SKILL.md") return [entry.path, markdown] as const;
-          const repoPath = normalizePortablePath(path.posix.join(repoSkillDir, entry.path));
+          const repoPath = normalizePortablePath(path.posix.join(metadata.repoSkillDir, entry.path));
           return [
             entry.path,
             await fetchBytes(resolveRawGitHubUrl(parsed.owner, parsed.repo, ref, repoPath)),
           ] as const;
         },
       );
-      skills.push({
-        key: deriveCanonicalSkillKey(orgId, {
-          slug,
-          sourceType: "github",
-          sourceLocator: sourceUrl,
-          metadata,
-        }),
-        slug,
-        name: asString(parsedMarkdown.frontmatter.name) ?? slug,
-        description: normalizeSkillDescription(parsedMarkdown.frontmatter.description),
-        markdown,
+      skills.push(importedSkill(orgId, slug, parsedMarkdown.frontmatter, markdown, inventory, {
         sourceType: "github",
         sourceLocator: sourceUrl,
         sourceRef: ref,
-        trustLevel: deriveTrustLevel(inventory),
-        compatibility: "compatible",
-        fileInventory: inventory,
         files: Object.fromEntries(downloadedFiles),
         metadata,
-      });
+      }));
     }
     if (skills.length === 0) {
       throw unprocessable(
@@ -892,26 +871,13 @@ export async function readUrlSkillImports(
     };
     const inventory: OrganizationSkillFileInventoryEntry[] = [{ path: "SKILL.md", kind: "skill" }];
     return {
-      skills: [{
-        key: deriveCanonicalSkillKey(orgId, {
-          slug,
-          sourceType: "url",
-          sourceLocator: url,
-          metadata,
-        }),
-        slug,
-        name: asString(parsedMarkdown.frontmatter.name) ?? slug,
-        description: normalizeSkillDescription(parsedMarkdown.frontmatter.description),
-        markdown,
+      skills: [importedSkill(orgId, slug, parsedMarkdown.frontmatter, markdown, inventory, {
         sourceType: "url",
         sourceLocator: url,
         sourceRef: null,
-        trustLevel: deriveTrustLevel(inventory),
-        compatibility: "compatible",
-        fileInventory: inventory,
         files: { "SKILL.md": markdown },
         metadata,
-      }],
+      })],
       warnings,
     };
   }

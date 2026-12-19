@@ -42,7 +42,14 @@ import {
   renderYamlBlock,
   resolvePortablePath
 } from "./organization-portability.files.js";
-import { parseMarkdownFrontmatter, parseYamlFrontmatter } from "./organization-skills.sources.js";
+import {
+  fetchSource,
+  parseGitHubRepository,
+  parseMarkdownFrontmatter,
+  parseYamlFrontmatter,
+} from "./organization-skills.sources.js";
+
+export { fetchJson, fetchText, resolveRawGitHubUrl } from "./organization-skills.sources.js";
 
 let bundledSkillsCommitPromise: Promise<string | null> | null = null;
 export async function resolveBundledSkillsCommit() {
@@ -166,14 +173,6 @@ export function parseFrontmatterMarkdown(raw: string): MarkdownDoc {
   return parseMarkdownFrontmatter(raw, "package");
 }
 
-export async function fetchText(url: string) {
-  const response = await fetch(url);
-  if (!response.ok) {
-    throw unprocessable(`Failed to fetch ${url}: ${response.status}`);
-  }
-  return response.text();
-}
-
 export async function fetchOptionalText(url: string) {
   const response = await fetch(url);
   if (response.status === 404) return null;
@@ -184,23 +183,8 @@ export async function fetchOptionalText(url: string) {
 }
 
 export async function fetchBinary(url: string) {
-  const response = await fetch(url);
-  if (!response.ok) {
-    throw unprocessable(`Failed to fetch ${url}: ${response.status}`);
-  }
+  const response = await fetchSource(url);
   return Buffer.from(await response.arrayBuffer());
-}
-
-export async function fetchJson<T>(url: string): Promise<T> {
-  const response = await fetch(url, {
-    headers: {
-      accept: "application/vnd.github+json",
-    },
-  });
-  if (!response.ok) {
-    throw unprocessable(`Failed to fetch ${url}: ${response.status}`);
-  }
-  return response.json() as Promise<T>;
 }
 
 export function dedupeEnvInputs(values: OrganizationPortabilityManifest["envInputs"]) {
@@ -344,40 +328,16 @@ export function buildManifestFromPackageFiles(
     asString(companyFrontmatter.name)
     ?? opts?.sourceLabel?.organizationName
     ?? "Imported Organization";
-  const companySlug =
-    asString(companyFrontmatter.slug)
-    ?? normalizeAgentUrlKey(organizationName)
-    ?? "organization";
-
-  const includeEntries = readIncludeEntries(companyFrontmatter);
-  const referencedAgentPaths = includeEntries
-    .map((entry) => resolvePortablePath(resolvedCompanyPath, entry.path))
-    .filter((entry) => entry.endsWith("/AGENTS.md") || entry === "AGENTS.md");
-  const referencedProjectPaths = includeEntries
-    .map((entry) => resolvePortablePath(resolvedCompanyPath, entry.path))
-    .filter((entry) => entry.endsWith("/PROJECT.md") || entry === "PROJECT.md");
-  const referencedTaskPaths = includeEntries
-    .map((entry) => resolvePortablePath(resolvedCompanyPath, entry.path))
-    .filter((entry) => entry.endsWith("/TASK.md") || entry === "TASK.md");
-  const referencedSkillPaths = includeEntries
-    .map((entry) => resolvePortablePath(resolvedCompanyPath, entry.path))
-    .filter((entry) => entry.endsWith("/SKILL.md") || entry === "SKILL.md");
-  const discoveredAgentPaths = Object.keys(normalizedFiles).filter(
-    (entry) => entry.endsWith("/AGENTS.md") || entry === "AGENTS.md",
-  );
-  const discoveredProjectPaths = Object.keys(normalizedFiles).filter(
-    (entry) => entry.endsWith("/PROJECT.md") || entry === "PROJECT.md",
-  );
-  const discoveredTaskPaths = Object.keys(normalizedFiles).filter(
-    (entry) => entry.endsWith("/TASK.md") || entry === "TASK.md",
-  );
-  const discoveredSkillPaths = Object.keys(normalizedFiles).filter(
-    (entry) => entry.endsWith("/SKILL.md") || entry === "SKILL.md",
-  );
-  const agentPaths = Array.from(new Set([...referencedAgentPaths, ...discoveredAgentPaths])).sort();
-  const projectPaths = Array.from(new Set([...referencedProjectPaths, ...discoveredProjectPaths])).sort();
-  const taskPaths = Array.from(new Set([...referencedTaskPaths, ...discoveredTaskPaths])).sort();
-  const skillPaths = Array.from(new Set([...referencedSkillPaths, ...discoveredSkillPaths])).sort();
+  const includedPaths = readIncludeEntries(companyFrontmatter)
+    .map((entry) => resolvePortablePath(resolvedCompanyPath, entry.path));
+  const packagePaths = new Set([...includedPaths, ...Object.keys(normalizedFiles)]);
+  function pathsFor(fileName: string) {
+    return [...packagePaths].filter((entry) => entry === fileName || entry.endsWith(`/${fileName}`)).sort();
+  }
+  const agentPaths = pathsFor(PORTABLE_AGENT_ENTRY_FILE);
+  const projectPaths = pathsFor("PROJECT.md");
+  const taskPaths = pathsFor("TASK.md");
+  const skillPaths = pathsFor("SKILL.md");
 
   const manifest: OrganizationPortabilityManifest = {
     schemaVersion: 4,
@@ -413,13 +373,16 @@ export function buildManifestFromPackageFiles(
   if (manifest.organization?.logoPath && !normalizedFiles[manifest.organization.logoPath]) {
     warnings.push(`Referenced organization logo file is missing from package: ${manifest.organization.logoPath}`);
   }
+  function readDocument(filePath: string, kind: "agent" | "skill" | "project" | "task") {
+    const markdown = readPortableTextFile(normalizedFiles, filePath);
+    if (markdown !== null) return parseFrontmatterMarkdown(markdown);
+    warnings.push(`Referenced ${kind} file is missing from package: ${filePath}`);
+    return null;
+  }
+
   for (const agentPath of agentPaths) {
-    const markdownRaw = readPortableTextFile(normalizedFiles, agentPath);
-    if (typeof markdownRaw !== "string") {
-      warnings.push(`Referenced agent file is missing from package: ${agentPath}`);
-      continue;
-    }
-    const agentDoc = parseFrontmatterMarkdown(markdownRaw);
+    const agentDoc = readDocument(agentPath, "agent");
+    if (!agentDoc) continue;
     const frontmatter = agentDoc.frontmatter;
     const fallbackSlug = normalizeAgentUrlKey(path.posix.basename(path.posix.dirname(agentPath))) ?? "agent";
     const slug = asString(frontmatter.slug) ?? fallbackSlug;
@@ -464,12 +427,8 @@ export function buildManifestFromPackageFiles(
   }
 
   for (const skillPath of skillPaths) {
-    const markdownRaw = readPortableTextFile(normalizedFiles, skillPath);
-    if (typeof markdownRaw !== "string") {
-      warnings.push(`Referenced skill file is missing from package: ${skillPath}`);
-      continue;
-    }
-    const skillDoc = parseFrontmatterMarkdown(markdownRaw);
+    const skillDoc = readDocument(skillPath, "skill");
+    if (!skillDoc) continue;
     const frontmatter = skillDoc.frontmatter;
     const skillDir = path.posix.dirname(skillPath);
     const fallbackSlug = normalizeAgentUrlKey(path.posix.basename(skillDir)) ?? "skill";
@@ -549,12 +508,8 @@ export function buildManifestFromPackageFiles(
   }
 
   for (const projectPath of projectPaths) {
-    const markdownRaw = readPortableTextFile(normalizedFiles, projectPath);
-    if (typeof markdownRaw !== "string") {
-      warnings.push(`Referenced project file is missing from package: ${projectPath}`);
-      continue;
-    }
-    const projectDoc = parseFrontmatterMarkdown(markdownRaw);
+    const projectDoc = readDocument(projectPath, "project");
+    if (!projectDoc) continue;
     const frontmatter = projectDoc.frontmatter;
     const fallbackSlug = deriveProjectUrlKey(
       asString(frontmatter.name) ?? path.posix.basename(path.posix.dirname(projectPath)) ?? "project",
@@ -589,12 +544,8 @@ export function buildManifestFromPackageFiles(
   }
 
   for (const taskPath of taskPaths) {
-    const markdownRaw = readPortableTextFile(normalizedFiles, taskPath);
-    if (typeof markdownRaw !== "string") {
-      warnings.push(`Referenced task file is missing from package: ${taskPath}`);
-      continue;
-    }
-    const taskDoc = parseFrontmatterMarkdown(markdownRaw);
+    const taskDoc = readDocument(taskPath, "task");
+    if (!taskDoc) continue;
     const frontmatter = taskDoc.frontmatter;
     const fallbackSlug = normalizeAgentUrlKey(path.posix.basename(path.posix.dirname(taskPath))) ?? "task";
     const slug = asString(frontmatter.slug) ?? fallbackSlug;
@@ -658,16 +609,7 @@ export function normalizeGitHubSourcePath(value: string | null | undefined) {
 }
 
 export function parseGitHubSourceUrl(rawUrl: string) {
-  const url = new URL(rawUrl);
-  if (url.hostname !== "github.com") {
-    throw unprocessable("GitHub source must use github.com URL");
-  }
-  const parts = url.pathname.split("/").filter(Boolean);
-  if (parts.length < 2) {
-    throw unprocessable("Invalid GitHub URL");
-  }
-  const owner = parts[0]!;
-  const repo = parts[1]!.replace(/\.git$/i, "");
+  const { url, parts, owner, repo } = parseGitHubRepository(rawUrl);
   const queryRef = url.searchParams.get("ref")?.trim();
   const queryPath = normalizeGitHubSourcePath(url.searchParams.get("path"));
   const queryCompanyPath = normalizeGitHubSourcePath(url.searchParams.get("companyPath"))?.replace(
@@ -706,9 +648,4 @@ export function parseGitHubSourceUrl(rawUrl: string) {
     if (basePath === ".") basePath = "";
   }
   return { owner, repo, ref, basePath, companyPath };
-}
-
-export function resolveRawGitHubUrl(owner: string, repo: string, ref: string, filePath: string) {
-  const normalizedFilePath = filePath.replace(/^\/+/, "");
-  return `https://raw.githubusercontent.com/${owner}/${repo}/${ref}/${normalizedFilePath}`;
 }

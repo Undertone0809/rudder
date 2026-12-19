@@ -94,36 +94,37 @@ export type AgentStartupContextBundle = {
   omissions: string[];
 };
 
-function compactSingleLine(value: string | null | undefined) {
+export function compactSingleLine(value: string | null | undefined) {
   return (value ?? "").replace(/\s+/g, " ").trim();
 }
 
-function clip(value: string | null | undefined, maxChars: number) {
-  const compact = compactSingleLine(value);
-  if (compact.length <= maxChars) return compact;
-  return `${compact.slice(0, Math.max(0, maxChars - 3)).trimEnd()}...`;
+function clip(text: string, maxChars: number) {
+  if (text.length <= maxChars) return text;
+  return `${text.slice(0, Math.max(0, maxChars - 3)).trimEnd()}...`;
 }
 
 function clipMarkdown(value: string | null | undefined, maxChars: number) {
   const trimmed = (value ?? "").trim();
-  if (!trimmed) return "(empty)";
-  if (trimmed.length <= maxChars) return trimmed;
-  return `${trimmed.slice(0, Math.max(0, maxChars - 3)).trimEnd()}...`;
+  return trimmed ? clip(trimmed, maxChars) : "(empty)";
 }
 
-function formatDate(value: Date | string | null) {
-  if (!value) return "unknown";
+export function formatPromptDate(value: Date | string | number | null | undefined) {
+  if (!value) return null;
   const date = value instanceof Date ? value : new Date(value);
-  return Number.isNaN(date.getTime()) ? "unknown" : date.toISOString();
+  return Number.isNaN(date.getTime()) ? null : date.toISOString();
 }
 
-function markdownTableCell(value: string | null | undefined) {
+export function markdownTableCell(value: string | null | undefined) {
   const compact = compactSingleLine(value);
   if (!compact) return "empty";
   return compact.replace(/\|/g, "\\|");
 }
 
-function markdownCodeCell(value: string | null | undefined) {
+function clippedTableCell(value: string | null | undefined, maxChars: number) {
+  return markdownTableCell(clip(compactSingleLine(value), maxChars));
+}
+
+export function markdownCodeCell(value: string | null | undefined) {
   const compact = markdownTableCell(value);
   return compact === "empty" ? "empty" : `\`${compact.replace(/`/g, "'")}\``;
 }
@@ -140,7 +141,7 @@ function shortReference(kind: ShortRefKind, id: string) {
   }
 }
 
-function appendMarkdownTable(lines: string[], headers: string[], rows: string[][]) {
+export function appendMarkdownTable(lines: string[], headers: string[], rows: string[][]) {
   lines.push(`| ${headers.join(" | ")} |`);
   lines.push(`| ${headers.map(() => "---").join(" | ")} |`);
   rows.forEach((row) => {
@@ -236,10 +237,10 @@ export function buildAgentStartupContextPrompt(
       markdownTableCell(issue.role),
       markdownTableCell(compactPrincipal(issue.assignee)),
       markdownTableCell(compactPrincipal(issue.reviewer)),
-      markdownTableCell(formatDate(issue.createdAt)),
-      markdownTableCell(formatDate(issue.updatedAt)),
-      markdownTableCell(clip(issue.title, 120)),
-      markdownTableCell(clip(issue.snippet, resolvedLimits.issueSnippetChars)),
+      markdownTableCell(formatPromptDate(issue.createdAt) ?? "unknown"),
+      markdownTableCell(formatPromptDate(issue.updatedAt) ?? "unknown"),
+      clippedTableCell(issue.title, 120),
+      clippedTableCell(issue.snippet, resolvedLimits.issueSnippetChars),
     ]));
   }
   lines.push("", "#### recent chats");
@@ -252,9 +253,9 @@ export function buildAgentStartupContextPrompt(
       "Summary",
     ], input.recentChats.map((chat) => [
       markdownCodeCell(chatReference(chat.id)),
-      markdownTableCell(formatDate(chat.activityAt)),
-      markdownTableCell(clip(chat.title, 120)),
-      markdownTableCell(clip(chat.snippet, resolvedLimits.chatSnippetChars)),
+      markdownTableCell(formatPromptDate(chat.activityAt) ?? "unknown"),
+      clippedTableCell(chat.title, 120),
+      clippedTableCell(chat.snippet, resolvedLimits.chatSnippetChars),
     ]));
   }
   const body = lines.join("\n");

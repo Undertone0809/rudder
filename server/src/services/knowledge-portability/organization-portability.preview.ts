@@ -2,8 +2,7 @@ import type {
   OrganizationPortabilityInclude,
   OrganizationPortabilityPreview,
   OrganizationPortabilityPreviewAgentPlan,
-  OrganizationPortabilityPreviewResult,
-  OrganizationPortabilitySkillManifestEntry
+  OrganizationPortabilityPreviewResult
 } from "@rudderhq/shared";
 import {
   deriveProjectUrlKey,
@@ -90,60 +89,45 @@ export function createOrganizationPortabilityPreviewHandlers(context: PreviewCon
       warnings.push("No agents selected for import.");
     }
 
-    const availableSkillKeys = new Set(source.manifest.skills.map((skill) => skill.key));
-    const availableSkillSlugs = new Map<string, OrganizationPortabilitySkillManifestEntry[]>();
-    for (const skill of source.manifest.skills) {
-      const existing = availableSkillSlugs.get(skill.slug) ?? [];
-      existing.push(skill);
-      availableSkillSlugs.set(skill.slug, existing);
+    const availableSkillKeys = new Set(manifest.skills.map((skill) => skill.key));
+    const skillSlugCounts = new Map<string, number>();
+    for (const { slug } of manifest.skills) skillSlugCounts.set(slug, (skillSlugCounts.get(slug) ?? 0) + 1);
+
+    function readManifestDocument(entry: { path: string; slug: string }, kind: "agent" | "project" | "task") {
+      const filePath = ensureMarkdownPath(entry.path);
+      const displayPath = kind === "agent" ? filePath : entry.path;
+      const markdown = readPortableTextFile(source.files, filePath);
+      if (markdown === null) {
+        errors.push(`Missing markdown file for ${kind} ${entry.slug}: ${displayPath}`);
+        return null;
+      }
+      const { frontmatter } = parseFrontmatterMarkdown(markdown);
+      if (frontmatter.kind && frontmatter.kind !== kind) {
+        const label = kind === "agent" ? "Agent" : kind === "project" ? "Project" : "Task";
+        warnings.push(`${label} markdown ${displayPath} does not declare kind: ${kind} in frontmatter.`);
+      }
+      return frontmatter;
     }
 
     for (const agent of selectedAgents) {
-      const filePath = ensureMarkdownPath(agent.path);
-      const markdown = readPortableTextFile(source.files, filePath);
-      if (typeof markdown !== "string") {
-        errors.push(`Missing markdown file for agent ${agent.slug}: ${filePath}`);
-        continue;
-      }
-      const parsed = parseFrontmatterMarkdown(markdown);
-      if (parsed.frontmatter.kind && parsed.frontmatter.kind !== "agent") {
-        warnings.push(`Agent markdown ${filePath} does not declare kind: agent in frontmatter.`);
-      }
+      if (!readManifestDocument(agent, "agent")) continue;
       for (const skillRef of agent.skills) {
-        const slugMatches = availableSkillSlugs.get(skillRef) ?? [];
-        if (!availableSkillKeys.has(skillRef) && slugMatches.length !== 1) {
+        if (!availableSkillKeys.has(skillRef) && skillSlugCounts.get(skillRef) !== 1) {
           warnings.push(`Agent ${agent.slug} references skill ${skillRef}, but that skill is not present in the package.`);
         }
       }
     }
 
     if (include.projects) {
-      for (const project of manifest.projects) {
-        const markdown = readPortableTextFile(source.files, ensureMarkdownPath(project.path));
-        if (typeof markdown !== "string") {
-          errors.push(`Missing markdown file for project ${project.slug}: ${project.path}`);
-          continue;
-        }
-        const parsed = parseFrontmatterMarkdown(markdown);
-        if (parsed.frontmatter.kind && parsed.frontmatter.kind !== "project") {
-          warnings.push(`Project markdown ${project.path} does not declare kind: project in frontmatter.`);
-        }
-      }
+      for (const project of manifest.projects) readManifestDocument(project, "project");
     }
 
     let requiresAutomationCreation = false;
     if (include.issues) {
       const projectBySlug = new Map(manifest.projects.map((project) => [project.slug, project]));
       for (const issue of manifest.issues) {
-        const markdown = readPortableTextFile(source.files, ensureMarkdownPath(issue.path));
-        if (typeof markdown !== "string") {
-          errors.push(`Missing markdown file for task ${issue.slug}: ${issue.path}`);
-          continue;
-        }
-        const parsed = parseFrontmatterMarkdown(markdown);
-        if (parsed.frontmatter.kind && parsed.frontmatter.kind !== "task") {
-          warnings.push(`Task markdown ${issue.path} does not declare kind: task in frontmatter.`);
-        }
+        const frontmatter = readManifestDocument(issue, "task");
+        if (!frontmatter) continue;
         if (issue.projectWorkspaceKey) {
           const project = issue.projectSlug ? projectBySlug.get(issue.projectSlug) ?? null : null;
           if (!project) {
@@ -159,7 +143,7 @@ export function createOrganizationPortabilityPreviewHandlers(context: PreviewCon
           if (!issue.assigneeAgentSlug) {
             errors.push(`Recurring task ${issue.slug} must declare an assignee to import as an automation.`);
           }
-          const resolvedAutomation = resolvePortableAutomationDefinition(issue, parsed.frontmatter.schedule);
+          const resolvedAutomation = resolvePortableAutomationDefinition(issue, frontmatter.schedule);
           requiresAutomationCreation = true;
           warnings.push(...resolvedAutomation.warnings);
           errors.push(...resolvedAutomation.errors);
@@ -221,130 +205,51 @@ export function createOrganizationPortabilityPreviewHandlers(context: PreviewCon
       }
     }
 
-    for (const manifestAgent of selectedAgents) {
-      const existing = existingSlugToAgent.get(manifestAgent.slug) ?? null;
-      if (!existing) {
-        agentPlans.push({
-          slug: manifestAgent.slug,
-          action: "create",
-          plannedName: manifestAgent.name,
-          existingAgentId: null,
-          reason: null,
-        });
-        continue;
-      }
-
-      if (mode === "board_full" && collisionStrategy === "replace") {
-        agentPlans.push({
-          slug: manifestAgent.slug,
-          action: "update",
-          plannedName: existing.name,
-          existingAgentId: existing.id,
-          reason: "Existing slug matched; replace strategy.",
-        });
-        continue;
-      }
-
-      if (collisionStrategy === "skip") {
-        agentPlans.push({
-          slug: manifestAgent.slug,
-          action: "skip",
-          plannedName: existing.name,
-          existingAgentId: existing.id,
-          reason: "Existing slug matched; skip strategy.",
-        });
-        continue;
-      }
-
-      const renamed = uniqueNameBySlug(manifestAgent.name, existingSlugs);
-      existingSlugs.add(normalizeAgentUrlKey(renamed) ?? manifestAgent.slug);
-      agentPlans.push({
-        slug: manifestAgent.slug,
-        action: "create",
-        plannedName: renamed,
-        existingAgentId: existing.id,
-        reason: "Existing slug matched; rename strategy.",
-      });
-    }
-
-    if (include.projects) {
-      for (const manifestProject of manifest.projects) {
-        const existing = existingProjectSlugToProject.get(manifestProject.slug) ?? null;
-        if (!existing) {
-          projectPlans.push({
-            slug: manifestProject.slug,
-            action: "create",
-            plannedName: manifestProject.name,
-            existingProjectId: null,
-            reason: null,
-          });
-          continue;
-        }
+    function planEntry(
+      kind: "agent" | "project",
+      entry: { slug: string; name: string },
+      existing: { id: string; name: string } | undefined,
+    ) {
+      const { slug, name } = entry;
+      let action: OrganizationPortabilityPreviewAgentPlan["action"] = "create";
+      let plannedName = name;
+      let reason: string | null = null;
+      if (existing) {
         if (mode === "board_full" && collisionStrategy === "replace") {
-          projectPlans.push({
-            slug: manifestProject.slug,
-            action: "update",
-            plannedName: existing.name,
-            existingProjectId: existing.id,
-            reason: "Existing slug matched; replace strategy.",
-          });
-          continue;
+          action = "update";
+          plannedName = existing.name;
+          reason = "Existing slug matched; replace strategy.";
+        } else if (collisionStrategy === "skip") {
+          action = "skip";
+          plannedName = existing.name;
+          reason = "Existing slug matched; skip strategy.";
+        } else {
+          if (kind === "agent") {
+            plannedName = uniqueNameBySlug(name, existingSlugs);
+            existingSlugs.add(normalizeAgentUrlKey(plannedName) ?? slug);
+          } else {
+            plannedName = uniqueProjectName(name, existingProjectSlugs);
+            existingProjectSlugs.add(deriveProjectUrlKey(plannedName, plannedName));
+          }
+          reason = "Existing slug matched; rename strategy.";
         }
-        if (collisionStrategy === "skip") {
-          projectPlans.push({
-            slug: manifestProject.slug,
-            action: "skip",
-            plannedName: existing.name,
-            existingProjectId: existing.id,
-            reason: "Existing slug matched; skip strategy.",
-          });
-          continue;
-        }
-        const renamed = uniqueProjectName(manifestProject.name, existingProjectSlugs);
-        existingProjectSlugs.add(deriveProjectUrlKey(renamed, renamed));
-        projectPlans.push({
-          slug: manifestProject.slug,
-          action: "create",
-          plannedName: renamed,
-          existingProjectId: existing.id,
-          reason: "Existing slug matched; rename strategy.",
-        });
       }
+      // Reserve the collision-free slug before applying display name overrides.
+      plannedName = input.nameOverrides?.[slug] || plannedName;
+      if (action === "update") warnings.push(`Existing ${kind} "${plannedName}" (${slug}) will be overwritten by import.`);
+      return { slug, action, plannedName, reason };
     }
 
-    // Apply user-specified name overrides (keyed by slug)
-    if (input.nameOverrides) {
-      for (const ap of agentPlans) {
-        const override = input.nameOverrides[ap.slug];
-        if (override) {
-          ap.plannedName = override;
-        }
-      }
-      for (const pp of projectPlans) {
-        const override = input.nameOverrides[pp.slug];
-        if (override) {
-          pp.plannedName = override;
-        }
-      }
-      for (const ip of issuePlans) {
-        const override = input.nameOverrides[ip.slug];
-        if (override) {
-          ip.plannedTitle = override;
-        }
-      }
+    for (const agent of selectedAgents) {
+      const existing = existingSlugToAgent.get(agent.slug);
+      const { reason, ...plan } = planEntry("agent", agent, existing);
+      agentPlans.push({ ...plan, existingAgentId: existing?.id ?? null, reason });
     }
-
-    // Warn about agents that will be overwritten/updated
-    for (const ap of agentPlans) {
-      if (ap.action === "update") {
-        warnings.push(`Existing agent "${ap.plannedName}" (${ap.slug}) will be overwritten by import.`);
-      }
-    }
-
-    // Warn about projects that will be overwritten/updated
-    for (const pp of projectPlans) {
-      if (pp.action === "update") {
-        warnings.push(`Existing project "${pp.plannedName}" (${pp.slug}) will be overwritten by import.`);
+    if (include.projects) {
+      for (const project of manifest.projects) {
+        const existing = existingProjectSlugToProject.get(project.slug);
+        const { reason, ...plan } = planEntry("project", project, existing);
+        projectPlans.push({ ...plan, existingProjectId: existing?.id ?? null, reason });
       }
     }
 

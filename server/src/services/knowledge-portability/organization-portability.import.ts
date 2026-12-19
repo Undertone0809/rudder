@@ -76,7 +76,6 @@ type ImportContext = {
 
 export function createOrganizationPortabilityImportHandlers(context: ImportContext) {
   const {
-    db,
     storage,
     access,
     organizations,
@@ -311,6 +310,14 @@ export function createOrganizationPortabilityImportHandlers(context: ImportConte
       }
     }
 
+    function skippedImport(
+      plan: { slug: string; plannedName: string; reason: string | null },
+      id: string | null,
+      reason = plan.reason,
+    ) {
+      return { slug: plan.slug, id, action: "skipped" as const, name: plan.plannedName, reason };
+    }
+
     const resultAgents: OrganizationPortabilityImportResult["agents"] = [];
     const resultProjects: OrganizationPortabilityImportResult["projects"] = [];
     const importedSlugToAgentId = new Map<string, string>();
@@ -348,13 +355,7 @@ export function createOrganizationPortabilityImportHandlers(context: ImportConte
         const manifestAgent = plan.selectedAgents.find((agent) => agent.slug === planAgent.slug);
         if (!manifestAgent) continue;
         if (planAgent.action === "skip") {
-          resultAgents.push({
-            slug: planAgent.slug,
-            id: planAgent.existingAgentId,
-            action: "skipped",
-            name: planAgent.plannedName,
-            reason: planAgent.reason,
-          });
+          resultAgents.push(skippedImport(planAgent, planAgent.existingAgentId));
           continue;
         }
 
@@ -420,80 +421,49 @@ export function createOrganizationPortabilityImportHandlers(context: ImportConte
           metadata: manifestAgent.metadata,
         };
 
-        if (planAgent.action === "update" && planAgent.existingAgentId) {
-          let updated = await agents.update(planAgent.existingAgentId, patch);
-          if (!updated) {
-            warnings.push(`Skipped update for missing agent ${planAgent.existingAgentId}.`);
-            resultAgents.push({
-              slug: planAgent.slug,
-              id: null,
-              action: "skipped",
-              name: planAgent.plannedName,
-              reason: "Existing target agent not found.",
-            });
+        const updateId = planAgent.action === "update" ? planAgent.existingAgentId : null;
+        let agent;
+        if (updateId) {
+          agent = await agents.update(updateId, patch);
+          if (!agent) {
+            warnings.push(`Skipped update for missing agent ${updateId}.`);
+            resultAgents.push(skippedImport(planAgent, null, "Existing target agent not found."));
             continue;
           }
-          await organizationSkills.replaceEnabledSkillKeysForAgent(
-            targetOrganization.id,
-            updated.id,
-            desiredSkills,
-          );
-          try {
-            const materialized = await instructions.materializeManagedBundle(updated, bundleFiles, {
-              clearLegacyPromptTemplate: true,
-              replaceExisting: true,
-            });
-            updated = await agents.update(updated.id, { agentRuntimeConfig: materialized.agentRuntimeConfig }) ?? updated;
-          } catch (err) {
-            warnings.push(`Failed to materialize instructions bundle for ${manifestAgent.slug}: ${err instanceof Error ? err.message : String(err)}`);
-          }
-          importedSlugToAgentId.set(planAgent.slug, updated.id);
-          existingSlugToAgentId.set(normalizeAgentUrlKey(updated.name) ?? updated.id, updated.id);
-          resultAgents.push({
-            slug: planAgent.slug,
-            id: updated.id,
-            action: "updated",
-            name: updated.name,
-            reason: planAgent.reason,
-          });
-          continue;
+        } else {
+          agent = await agents.create(targetOrganization.id, patch);
         }
-
-        let created = await agents.create(targetOrganization.id, patch);
-        await organizationSkills.replaceEnabledSkillKeysForAgent(
-          targetOrganization.id,
-          created.id,
-          desiredSkills,
-        );
-        await access.ensureMembership(targetOrganization.id, "agent", created.id, "member", "active");
-        await access.setPrincipalPermission(
-          targetOrganization.id,
-          "agent",
-          created.id,
-          "tasks:assign",
-          true,
-          actorUserId ?? null,
-        );
+        await organizationSkills.replaceEnabledSkillKeysForAgent(targetOrganization.id, agent.id, desiredSkills);
+        if (!updateId) {
+          await access.ensureMembership(targetOrganization.id, "agent", agent.id, "member", "active");
+          await access.setPrincipalPermission(
+            targetOrganization.id,
+            "agent",
+            agent.id,
+            "tasks:assign",
+            true,
+            actorUserId ?? null,
+          );
+        }
         try {
-          const materialized = await instructions.materializeManagedBundle(created, bundleFiles, {
+          const materialized = await instructions.materializeManagedBundle(agent, bundleFiles, {
             clearLegacyPromptTemplate: true,
             replaceExisting: true,
           });
-          created = await agents.update(created.id, { agentRuntimeConfig: materialized.agentRuntimeConfig }) ?? created;
+          agent = await agents.update(agent.id, { agentRuntimeConfig: materialized.agentRuntimeConfig }) ?? agent;
         } catch (err) {
           warnings.push(`Failed to materialize instructions bundle for ${manifestAgent.slug}: ${err instanceof Error ? err.message : String(err)}`);
         }
-        importedSlugToAgentId.set(planAgent.slug, created.id);
-        existingSlugToAgentId.set(normalizeAgentUrlKey(created.name) ?? created.id, created.id);
+        importedSlugToAgentId.set(planAgent.slug, agent.id);
+        existingSlugToAgentId.set(normalizeAgentUrlKey(agent.name) ?? agent.id, agent.id);
         resultAgents.push({
           slug: planAgent.slug,
-          id: created.id,
-          action: "created",
-          name: created.name,
+          id: agent.id,
+          action: updateId ? "updated" : "created",
+          name: agent.name,
           reason: planAgent.reason,
         });
       }
-
     }
 
     if (include.projects) {
@@ -501,13 +471,7 @@ export function createOrganizationPortabilityImportHandlers(context: ImportConte
         const manifestProject = sourceManifest.projects.find((project) => project.slug === planProject.slug);
         if (!manifestProject) continue;
         if (planProject.action === "skip") {
-          resultProjects.push({
-            slug: planProject.slug,
-            id: planProject.existingProjectId,
-            action: "skipped",
-            name: planProject.plannedName,
-            reason: planProject.reason,
-          });
+          resultProjects.push(skippedImport(planProject, planProject.existingProjectId));
           continue;
         }
 
@@ -530,47 +494,28 @@ export function createOrganizationPortabilityImportHandlers(context: ImportConte
           executionWorkspacePolicy: stripPortableProjectExecutionWorkspaceRefs(manifestProject.executionWorkspacePolicy),
         };
 
-        let projectId: string | null = null;
-        if (planProject.action === "update" && planProject.existingProjectId) {
-          const updated = await updateImportedProject(targetOrganization.id, planProject.existingProjectId, projectPatch, "replace");
-          if (!updated) {
-            warnings.push(`Skipped update for missing project ${planProject.existingProjectId}.`);
-            resultProjects.push({
-              slug: planProject.slug,
-              id: null,
-              action: "skipped",
-              name: planProject.plannedName,
-              reason: "Existing target project not found.",
-            });
+        const updateId = planProject.action === "update" ? planProject.existingProjectId : null;
+        let project;
+        if (updateId) {
+          project = await updateImportedProject(targetOrganization.id, updateId, projectPatch, "replace");
+          if (!project) {
+            warnings.push(`Skipped update for missing project ${updateId}.`);
+            resultProjects.push(skippedImport(planProject, null, "Existing target project not found."));
             continue;
           }
-          projectId = updated.id;
-          importedSlugToProjectId.set(planProject.slug, updated.id);
-          existingProjectSlugToId.set(updated.urlKey, updated.id);
-          resultProjects.push({
-            slug: planProject.slug,
-            id: updated.id,
-            action: "updated",
-            name: updated.name,
-            reason: planProject.reason,
-          });
         } else {
-          const created = await projects.create(targetOrganization.id, projectPatch, {
-            lane: "node",
-            caller: "import",
-          });
-          projectId = created.id;
-          importedSlugToProjectId.set(planProject.slug, created.id);
-          existingProjectSlugToId.set(created.urlKey, created.id);
-          resultProjects.push({
-            slug: planProject.slug,
-            id: created.id,
-            action: "created",
-            name: created.name,
-            reason: planProject.reason,
-          });
+          project = await projects.create(targetOrganization.id, projectPatch, { lane: "node", caller: "import" });
         }
-
+        const projectId = project.id;
+        importedSlugToProjectId.set(planProject.slug, projectId);
+        existingProjectSlugToId.set(project.urlKey, projectId);
+        resultProjects.push({
+          slug: planProject.slug,
+          id: projectId,
+          action: updateId ? "updated" : "created",
+          name: project.name,
+          reason: planProject.reason,
+        });
         if (!projectId) continue;
 
         for (const workspace of manifestProject.workspaces) {

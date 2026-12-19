@@ -14,8 +14,15 @@ import {
   ensureProjectLibraryLayout,
 } from "../home-paths.js";
 import { logger } from "../middleware/logger.js";
-import { agentInstructionsService } from "./agent-instructions.js";
-import { agentStartupContextService } from "./agent-startup-context.js";
+import { agentInstructionsService, type AgentLike } from "./agent-instructions.js";
+import {
+  agentStartupContextService,
+  appendMarkdownTable,
+  compactSingleLine,
+  formatPromptDate,
+  markdownCodeCell,
+  markdownTableCell,
+} from "./agent-startup-context.js";
 import {
   isBrowserSkillSelectionKey,
   resolveBrowserCapability,
@@ -42,15 +49,9 @@ const DEFAULT_MANAGED_INSTRUCTION_RUNTIMES = new Set([
 
 export type AgentRunScene = "issue" | "chat" | "automation" | "review" | "heartbeat" | "delegation";
 
-export type AgentRunContextAgent = {
-  id: string;
-  orgId: string;
-  name: string;
-  role?: string | null;
-  workspaceKey?: string | null;
+export type AgentRunContextAgent = AgentLike & {
   status?: string | null;
   agentRuntimeType: string;
-  agentRuntimeConfig: unknown;
   metadata?: Record<string, unknown> | null;
 };
 
@@ -134,14 +135,8 @@ function readNonEmptyString(value: unknown): string | null {
     : null;
 }
 
-function asRecord(value: unknown): Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value)
-    ? (value as Record<string, unknown>)
-    : {};
-}
-
-function jsonEqual(left: unknown, right: unknown): boolean {
-  return JSON.stringify(left) === JSON.stringify(right);
+async function isDirectory(path: string) {
+  return fs.stat(path).then((stats) => stats.isDirectory()).catch(() => false);
 }
 
 export function prioritizeProjectWorkspaceCandidatesForRun<
@@ -160,7 +155,7 @@ export function prioritizeProjectWorkspaceCandidatesForRun<
 }
 
 export function isHiddenSystemAgentMetadata(metadata: unknown) {
-  const parsed = asRecord(metadata);
+  const parsed = parseObject(metadata);
   return (
     parsed.hidden === true ||
     readNonEmptyString(parsed.systemManaged) === LEGACY_COPILOT_SYSTEM_KIND
@@ -173,27 +168,8 @@ function labelForResourceKind(
   return kind.replace(/_/g, " ");
 }
 
-function markdownTableCell(value: string | null | undefined) {
-  const compact = formatPromptSingleLine(value ?? "");
-  if (!compact) return "empty";
-  return compact.replace(/\|/g, "\\|");
-}
-
-function markdownCodeCell(value: string | null | undefined) {
-  const compact = markdownTableCell(value);
-  return compact === "empty" ? "empty" : markdownInlineCode(compact);
-}
-
 function markdownInlineCode(value: string) {
-  return `\`${formatPromptSingleLine(value).replace(/`/g, "'")}\``;
-}
-
-function appendMarkdownTable(lines: string[], headers: string[], rows: string[][]) {
-  lines.push(`| ${headers.join(" | ")} |`);
-  lines.push(`| ${headers.map(() => "---").join(" | ")} |`);
-  rows.forEach((row) => {
-    lines.push(`| ${row.join(" | ")} |`);
-  });
+  return `\`${compactSingleLine(value).replace(/`/g, "'")}\``;
 }
 
 function buildProjectResourcesPrompt(resources: ProjectResourceAttachment[]) {
@@ -227,7 +203,7 @@ function buildProjectResourcesPrompt(resources: ProjectResourceAttachment[]) {
     libraryResources.forEach((attachment) => {
       const locator = attachment.resource.locator;
       lines.push(
-        `- ${formatPromptSingleLine(attachment.resource.name)}: library path ${markdownInlineCode(`library:${locator}`)}; local file path in local trusted runs ${markdownInlineCode(`$RUDDER_ORG_WORKSPACE_ROOT/${locator}`)}; to cite this file in a comment or handoff, run ${markdownInlineCode(`rudder library file ref "${locator}" --json`)} and paste the returned ${markdownInlineCode("markdownLink")}.`,
+        `- ${compactSingleLine(attachment.resource.name)}: library path ${markdownInlineCode(`library:${locator}`)}; local file path in local trusted runs ${markdownInlineCode(`$RUDDER_ORG_WORKSPACE_ROOT/${locator}`)}; to cite this file in a comment or handoff, run ${markdownInlineCode(`rudder library file ref "${locator}" --json`)} and paste the returned ${markdownInlineCode("markdownLink")}.`,
       );
     });
   }
@@ -305,26 +281,15 @@ function tableForAgentAutomations(agentAutomations: AgentAutomationPromptItem[])
   return lines.join("\n");
 }
 
-function formatPromptSingleLine(value: string) {
-  return value.replace(/\s+/g, " ").trim();
-}
-
-function formatPromptDate(value: Date | string | number | null | undefined): string | null {
-  if (!value) return null;
-  const date = value instanceof Date ? value : new Date(value);
-  if (Number.isNaN(date.getTime())) return null;
-  return date.toISOString();
-}
-
 function formatAutomationOutputMode(outputMode: string) {
   if (outputMode === "track_issue") return "issue";
   if (outputMode === "chat_output") return "chat";
-  return formatPromptSingleLine(outputMode);
+  return compactSingleLine(outputMode);
 }
 
 function formatAutomationTriggerForPrompt(trigger: AgentAutomationPromptTrigger) {
   const label = trigger.label?.trim()
-    ? `${formatPromptSingleLine(trigger.label)} (${trigger.kind})`
+    ? `${compactSingleLine(trigger.label)} (${trigger.kind})`
     : trigger.kind;
   const nextRun =
     trigger.kind === "schedule"
@@ -487,7 +452,7 @@ export function agentRunContextService(
     materializeMissingRuntimeSkills?: boolean;
   }): Promise<PreparedAgentRunConfig> {
     const baseConfig =
-      input.baseConfig ?? asRecord(input.agent.agentRuntimeConfig);
+      input.baseConfig ?? parseObject(input.agent.agentRuntimeConfig);
     const { config: resolvedConfig, secretKeys } =
       await secretsSvc.resolveAdapterConfigForRuntime(
         input.agent.orgId,
@@ -572,11 +537,7 @@ export function agentRunContextService(
     agent: AgentRunContextAgent,
   ): Promise<Record<string, unknown>> {
     if (!DEFAULT_MANAGED_INSTRUCTION_RUNTIMES.has(agent.agentRuntimeType)) {
-      return typeof agent.agentRuntimeConfig === "object"
-        && agent.agentRuntimeConfig !== null
-        && !Array.isArray(agent.agentRuntimeConfig)
-        ? agent.agentRuntimeConfig as Record<string, unknown>
-        : {};
+      return parseObject(agent.agentRuntimeConfig);
     }
     const result = await instructions.reconcileBundle(agent);
     return result.agentRuntimeConfig;
@@ -641,42 +602,36 @@ export function agentRunContextService(
       repoRef: readNonEmptyString(workspace.repoRef),
     }));
 
+    function workspace(
+      cwd: string,
+      source: ResolvedWorkspaceForRun["source"],
+      reference: { id: string | null; repoUrl: string | null; repoRef: string | null } | null,
+      warnings: string[] = [],
+    ): ResolvedWorkspaceForRun {
+      return {
+        cwd,
+        source,
+        projectId: resolvedProjectId,
+        workspaceId: reference ? reference.id : null,
+        repoUrl: reference ? reference.repoUrl : null,
+        repoRef: reference ? reference.repoRef : null,
+        workspaceHints,
+        warnings,
+      };
+    }
+
     if (projectWorkspaceRows.length > 0) {
-      const preferredWorkspace = preferredProjectWorkspaceId
-        ? (projectWorkspaceRows.find(
-            (workspace) => workspace.id === preferredProjectWorkspaceId,
-          ) ?? null)
-        : null;
-      const missingProjectCwds: string[] = [];
-      let hasConfiguredProjectCwd = false;
-      let preferredWorkspaceWarning: string | null = null;
-      if (preferredProjectWorkspaceId && !preferredWorkspace) {
-        preferredWorkspaceWarning = `Selected project workspace "${preferredProjectWorkspaceId}" is not available on this project.`;
+      const warnings: string[] = [];
+      if (preferredProjectWorkspaceId && !projectWorkspaceRows.some((row) => row.id === preferredProjectWorkspaceId)) {
+        warnings.push(`Selected project workspace "${preferredProjectWorkspaceId}" is not available on this project.`);
       }
-      for (const workspace of projectWorkspaceRows) {
-        const projectCwd = readNonEmptyString(workspace.cwd);
+      const missingProjectCwds: string[] = [];
+      for (const candidate of projectWorkspaceRows) {
+        const projectCwd = readNonEmptyString(candidate.cwd);
         if (!projectCwd || projectCwd === REPO_ONLY_CWD_SENTINEL) continue;
-        hasConfiguredProjectCwd = true;
-        const projectCwdExists = await fs
-          .stat(projectCwd)
-          .then((stats) => stats.isDirectory())
-          .catch(() => false);
-        if (projectCwdExists) {
-          return {
-            cwd: projectCwd,
-            source: "project_primary",
-            projectId: resolvedProjectId,
-            workspaceId: workspace.id,
-            repoUrl: workspace.repoUrl,
-            repoRef: workspace.repoRef,
-            workspaceHints,
-            warnings: [preferredWorkspaceWarning].filter(
-              (value): value is string => Boolean(value),
-            ),
-          };
-        }
-        if (preferredWorkspace?.id === workspace.id) {
-          preferredWorkspaceWarning = `Selected project workspace path "${projectCwd}" is not available yet.`;
+        if (await isDirectory(projectCwd)) return workspace(projectCwd, "project_primary", candidate, warnings);
+        if (preferredProjectWorkspaceId && candidate.id === preferredProjectWorkspaceId) {
+          warnings[0] = `Selected project workspace path "${projectCwd}" is not available yet.`;
         }
         missingProjectCwds.push(projectCwd);
       }
@@ -685,64 +640,37 @@ export function agentRunContextService(
       const fallbackLabel = sharedOrganizationCwd
         ? `shared organization directory "${fallbackCwd}"`
         : `canonical agent directory "${fallbackCwd}"`;
-      const warnings: string[] = [];
-      if (preferredWorkspaceWarning) warnings.push(preferredWorkspaceWarning);
-      if (missingProjectCwds.length > 0) {
-        const firstMissing = missingProjectCwds[0];
-        const extraMissingCount = Math.max(0, missingProjectCwds.length - 1);
-        warnings.push(
-          extraMissingCount > 0
-            ? `Project working directory path "${firstMissing}" and ${extraMissingCount} other configured path(s) are not available yet. Run will start in ${fallbackLabel}.`
-            : `Project working directory path "${firstMissing}" is not available yet. Run will start in ${fallbackLabel}.`,
-        );
-      } else if (!hasConfiguredProjectCwd) {
-        warnings.push(
-          `Project has no local working directory configured. Run will start in ${fallbackLabel}.`,
-        );
+      const extraMissingCount = missingProjectCwds.length - 1;
+      const missing = missingProjectCwds.length
+        ? `Project working directory path "${missingProjectCwds[0]}"`
+        : null;
+      if (!missing) {
+        warnings.push(`Project has no local working directory configured. Run will start in ${fallbackLabel}.`);
+      } else {
+        const detail = extraMissingCount > 0
+          ? `${missing} and ${extraMissingCount} other configured path(s) are not available yet.`
+          : `${missing} is not available yet.`;
+        warnings.push(`${detail} Run will start in ${fallbackLabel}.`);
       }
-      return {
-        cwd: fallbackCwd,
-        source: "project_primary",
-        projectId: resolvedProjectId,
-        workspaceId: projectWorkspaceRows[0]?.id ?? null,
-        repoUrl: projectWorkspaceRows[0]?.repoUrl ?? null,
-        repoRef: projectWorkspaceRows[0]?.repoRef ?? null,
-        workspaceHints,
-        warnings,
-      };
+      const primary = projectWorkspaceRows[0]!;
+      return workspace(fallbackCwd, "project_primary", {
+        id: primary.id ?? null,
+        repoUrl: primary.repoUrl ?? null,
+        repoRef: primary.repoRef ?? null,
+      }, warnings);
     }
 
     if (workspaceProjectId && sharedOrganizationCwd) {
-      return {
-        cwd: sharedOrganizationCwd,
-        source: "project_primary",
-        projectId: resolvedProjectId,
-        workspaceId: null,
-        repoUrl: null,
-        repoRef: null,
-        workspaceHints,
-        warnings: [],
-      };
+      return workspace(sharedOrganizationCwd, "project_primary", null);
     }
 
     const sessionCwd = readNonEmptyString(previousSessionParams?.cwd);
-    if (sessionCwd) {
-      const sessionCwdExists = await fs
-        .stat(sessionCwd)
-        .then((stats) => stats.isDirectory())
-        .catch(() => false);
-      if (sessionCwdExists) {
-        return {
-          cwd: sessionCwd,
-          source: "task_session",
-          projectId: resolvedProjectId,
-          workspaceId: readNonEmptyString(previousSessionParams?.workspaceId),
-          repoUrl: readNonEmptyString(previousSessionParams?.repoUrl),
-          repoRef: readNonEmptyString(previousSessionParams?.repoRef),
-          workspaceHints,
-          warnings: [],
-        };
-      }
+    if (sessionCwd && await isDirectory(sessionCwd)) {
+      return workspace(sessionCwd, "task_session", {
+        id: readNonEmptyString(previousSessionParams?.workspaceId),
+        repoUrl: readNonEmptyString(previousSessionParams?.repoUrl),
+        repoRef: readNonEmptyString(previousSessionParams?.repoRef),
+      });
     }
 
     const cwd = agentWorkspace.root;
@@ -756,16 +684,7 @@ export function agentRunContextService(
         `No shared directory is currently available for this issue. Run will start in canonical agent directory "${cwd}".`,
       );
     }
-    return {
-      cwd,
-      source: "agent_home",
-      projectId: resolvedProjectId,
-      workspaceId: null,
-      repoUrl: null,
-      repoRef: null,
-      workspaceHints,
-      warnings,
-    };
+    return workspace(cwd, "agent_home", null, warnings);
   }
 
   async function buildSceneContext(input: BuildSceneContextInput) {

@@ -212,34 +212,26 @@ type PublicEvidenceOptions = {
   orgUrlKey?: string | null;
 };
 
-function publicOrganizationHref(path: string, orgUrlKey: string | null | undefined) {
-  return orgUrlKey ? `/${encodeURIComponent(orgUrlKey)}${path}` : path;
-}
-
 function publicEvidenceItems(value: unknown, options: PublicEvidenceOptions = {}): PublicEvidenceItem[] {
+  function internal(label: string, path: string) {
+    const href = options.orgUrlKey ? `/${encodeURIComponent(options.orgUrlKey)}${path}` : path;
+    return { label, href, external: false };
+  }
+
   return stringEvidenceRefs(value).map((reference, index) => {
     const libraryFile = parseLibraryFileMentionHref(reference);
     if (libraryFile) {
       const name = libraryFile.filePath.split("/").filter(Boolean).at(-1);
-      return {
-        label: name ? `Library file: ${name}` : "Library file",
-        href: publicOrganizationHref(
-          `/library?${new URLSearchParams({ path: libraryFile.filePath }).toString()}`,
-          options.orgUrlKey,
-        ),
-        external: false,
-      };
+      const search = new URLSearchParams({ path: libraryFile.filePath });
+      return internal(name ? `Library file: ${name}` : "Library file", `/library?${search}`);
     }
 
     const libraryEntry = parseLibraryEntryMentionHref(reference);
     if (libraryEntry) {
       const search = new URLSearchParams({ entry: libraryEntry.entryId });
       if (libraryEntry.path) search.set("path", libraryEntry.path);
-      return {
-        label: libraryEntry.path ? `Library entry: ${libraryEntry.path.split("/").filter(Boolean).at(-1) ?? "entry"}` : "Library entry",
-        href: publicOrganizationHref(`/library?${search.toString()}`, options.orgUrlKey),
-        external: false,
-      };
+      const name = libraryEntry.path?.split("/").filter(Boolean).at(-1) ?? "entry";
+      return internal(libraryEntry.path ? `Library entry: ${name}` : "Library entry", `/library?${search}`);
     }
 
     let parsed: URL | null = null;
@@ -254,36 +246,14 @@ function publicEvidenceItems(value: unknown, options: PublicEvidenceOptions = {}
       && /^[a-z0-9][a-z0-9._-]*$/i.test(parsed.hostname)
       ? parsed.hostname
       : null;
-    if (scheme === "issue" && entityId) {
-      return {
-        label: `Issue ${index + 1}`,
-        href: publicOrganizationHref(`/issues/${encodeURIComponent(entityId)}`, options.orgUrlKey),
-        external: false,
-      };
-    }
-    if (scheme === "project" && entityId) {
-      return {
-        label: `Project ${index + 1}`,
-        href: publicOrganizationHref(`/projects/${encodeURIComponent(entityId)}`, options.orgUrlKey),
-        external: false,
-      };
-    }
-    if (scheme === "approval" && entityId) {
-      return {
-        label: `Approval ${index + 1}`,
-        href: publicOrganizationHref(`/messenger/approvals/${encodeURIComponent(entityId)}`, options.orgUrlKey),
-        external: false,
-      };
-    }
-    if (scheme === "run" && entityId && options.runAgentId) {
-      return {
-        label: `Supporting work ${index + 1}`,
-        href: publicOrganizationHref(
-          `/agents/${encodeURIComponent(options.runAgentId)}/runs/${encodeURIComponent(entityId)}`,
-          options.orgUrlKey,
-        ),
-        external: false,
-      };
+    if (entityId) {
+      const id = encodeURIComponent(entityId);
+      if (scheme === "issue") return internal(`Issue ${index + 1}`, `/issues/${id}`);
+      if (scheme === "project") return internal(`Project ${index + 1}`, `/projects/${id}`);
+      if (scheme === "approval") return internal(`Approval ${index + 1}`, `/messenger/approvals/${id}`);
+      if (scheme === "run" && options.runAgentId) {
+        return internal(`Supporting work ${index + 1}`, `/agents/${encodeURIComponent(options.runAgentId)}/runs/${id}`);
+      }
     }
     if (scheme === "http" || scheme === "https") {
       return { label: `External supporting link ${index + 1}`, href: null, external: true };
@@ -315,9 +285,10 @@ export function publicGoalView(goal: GoalRow): PublicGoal {
     })
     : [];
   const evaluation = publicGoalRecord(goal.evaluationResult);
+  const shortRef = safeGoalShortRef(goal.id);
   return {
     id: goal.id,
-    ...(safeGoalShortRef(goal.id) ? { shortRef: safeGoalShortRef(goal.id) } : {}),
+    ...(shortRef ? { shortRef } : {}),
     orgId: goal.orgId,
     title: goal.title,
     description: goal.description,
@@ -340,14 +311,16 @@ export function publicGoalView(goal: GoalRow): PublicGoal {
   };
 }
 
+function goalRecordIds({ id, orgId, goalId }: { id: string; orgId: string; goalId: string }) {
+  return { id, orgId, goalId };
+}
+
 export function publicGoalActivity(
   activity: typeof goalActivities.$inferSelect,
   options: PublicEvidenceOptions = {},
 ): PublicGoalActivity {
   return {
-    id: activity.id,
-    orgId: activity.orgId,
-    goalId: activity.goalId,
+    ...goalRecordIds(activity),
     activityKind: activity.activityKind as PublicGoalActivity["activityKind"],
     summary: publicGoalActivitySummary(activity),
     evidence: publicEvidenceItems(activity.evidenceRefs, {
@@ -362,9 +335,7 @@ export function publicGoalActivity(
 
 export function publicGoalCheckpoint(checkpoint: typeof goalCheckpoints.$inferSelect) {
   return {
-    id: checkpoint.id,
-    orgId: checkpoint.orgId,
-    goalId: checkpoint.goalId,
+    ...goalRecordIds(checkpoint),
     runId: checkpoint.runId,
     ownerAgentId: checkpoint.ownerAgentId,
     submittedByAgentId: checkpoint.submittedByAgentId,
@@ -385,6 +356,14 @@ export function publicGoalCheckpoint(checkpoint: typeof goalCheckpoints.$inferSe
   };
 }
 
+function assignmentDetails({ agentId, assignmentRevision, startsAt, endsAt }: typeof goalOwnerAssignments.$inferSelect) {
+  return { agentId, assignmentRevision, startsAt, endsAt };
+}
+
+function planSummary(plan: typeof goalPlans.$inferSelect) {
+  return { revision: plan.revision, summary: publicGoalText(plan.summary) };
+}
+
 export function publicGoalDetail(input: GoalRow & {
   ownerAssignment: typeof goalOwnerAssignments.$inferSelect | null;
   plan: typeof goalPlans.$inferSelect | null;
@@ -392,31 +371,16 @@ export function publicGoalDetail(input: GoalRow & {
 }, options: PublicEvidenceOptions = {}) {
   return {
     ...publicGoalView(input),
-    ownerAssignment: input.ownerAssignment
-      ? {
-        agentId: input.ownerAssignment.agentId,
-        assignmentRevision: input.ownerAssignment.assignmentRevision,
-        startsAt: input.ownerAssignment.startsAt,
-        endsAt: input.ownerAssignment.endsAt,
-      }
-      : null,
-    plan: input.plan
-      ? {
-        revision: input.plan.revision,
-        summary: publicGoalText(input.plan.summary),
-      }
-      : null,
+    ownerAssignment: input.ownerAssignment ? assignmentDetails(input.ownerAssignment) : null,
+    plan: input.plan ? planSummary(input.plan) : null,
     activities: input.activities.map((activity) => publicGoalActivity(activity, options)),
   };
 }
 
 export function publicGoalPlan(plan: typeof goalPlans.$inferSelect): PublicGoalPlan {
   return {
-    id: plan.id,
-    orgId: plan.orgId,
-    goalId: plan.goalId,
-    revision: plan.revision,
-    summary: publicGoalText(plan.summary),
+    ...goalRecordIds(plan),
+    ...planSummary(plan),
     createdAt: plan.createdAt,
     updatedAt: plan.updatedAt,
   };
@@ -424,22 +388,15 @@ export function publicGoalPlan(plan: typeof goalPlans.$inferSelect): PublicGoalP
 
 export function publicGoalOwnerAssignment(assignment: typeof goalOwnerAssignments.$inferSelect): PublicGoalOwnerAssignment {
   return {
-    id: assignment.id,
-    orgId: assignment.orgId,
-    goalId: assignment.goalId,
-    agentId: assignment.agentId,
-    assignmentRevision: assignment.assignmentRevision,
-    startsAt: assignment.startsAt,
-    endsAt: assignment.endsAt,
+    ...goalRecordIds(assignment),
+    ...assignmentDetails(assignment),
     createdAt: assignment.createdAt,
   };
 }
 
 export function publicGoalFeedback(entry: typeof goalFeedbackEntries.$inferSelect) {
   return {
-    id: entry.id,
-    orgId: entry.orgId,
-    goalId: entry.goalId,
+    ...goalRecordIds(entry),
     actorType: entry.actorType,
     actorId: entry.actorId,
     body: entry.body,
@@ -514,12 +471,14 @@ export function publicGoalResultProposal(
   };
 }
 
-function resultSummary(run: {
+type GoalRun = {
   status: string;
   resultJson: Record<string, unknown> | null;
   resultSummaryJson: Record<string, unknown> | null;
   error: string | null;
-}) {
+};
+
+function resultSummary(run: GoalRun) {
   const candidates = [run.resultSummaryJson, run.resultJson];
   for (const candidate of candidates) {
     for (const key of ["summary", "result", "message", "userMessage", "body", "error"]) {
@@ -556,50 +515,28 @@ function hasTechnicalRunSummary(value: string) {
   return TECHNICAL_RUN_SUMMARY_PATTERNS.some((pattern) => pattern.test(value));
 }
 
-export function publicRunSummary(run: {
-  status: string;
-  resultJson: Record<string, unknown> | null;
-  resultSummaryJson: Record<string, unknown> | null;
-  error: string | null;
-}) {
+function runStatusSummary(status: string) {
+  if (["queued", "pending", "running", "started"].includes(status)) return "The Agent is working on this Goal.";
+  if (["succeeded", "completed"].includes(status)) return "The Agent completed its latest action.";
+  if (status === "failed") return "The Agent could not complete its latest action.";
+  if (["cancelled", "canceled"].includes(status)) return "The Agent stopped its latest action.";
+  if (["timed_out", "timeout"].includes(status)) return "The Agent's latest action needs attention.";
+  return "The Agent has a new update on this Goal.";
+}
+
+export function publicRunSummary(run: GoalRun) {
   const rawSummary = publicProviderSummary(resultSummary(run));
-  if (hasTechnicalRunSummary(rawSummary)) {
-    if (["queued", "pending", "running", "started"].includes(run.status)) {
-      return "The Agent is working on this Goal.";
-    }
-    if (["succeeded", "completed"].includes(run.status)) {
-      return "The Agent completed its latest action.";
-    }
-    if (run.status === "failed") return "The Agent could not complete its latest action.";
-    if (["cancelled", "canceled"].includes(run.status)) return "The Agent stopped its latest action.";
-    if (["timed_out", "timeout"].includes(run.status)) return "The Agent's latest action needs attention.";
-    return "The Agent has a new update on this Goal.";
-  }
+  if (hasTechnicalRunSummary(rawSummary)) return runStatusSummary(run.status);
   const internalRunPrefix = rawSummary.match(/^Agent run\s+[\w-]+\s+is\s+[^:]+(?::\s*(.+))?$/i);
   if (internalRunPrefix) {
     const detail = internalRunPrefix[1]?.trim();
     if (detail && ["succeeded", "completed"].includes(run.status)) return publicGoalText(detail);
-    if (["queued", "pending", "running", "started"].includes(run.status)) return "The Agent is working on this Goal.";
-    if (["succeeded", "completed"].includes(run.status)) return "The Agent completed its latest action.";
-    if (run.status === "failed") return "The Agent could not complete its latest action.";
-    if (["cancelled", "canceled"].includes(run.status)) return "The Agent stopped its latest action.";
-    if (["timed_out", "timeout"].includes(run.status)) return "The Agent's latest action needs attention.";
-    return "The Agent has a new update on this Goal.";
+    return runStatusSummary(run.status);
   }
   const summary = publicGoalText(rawSummary);
-  const detailAfterInternalPrefix = summary.match(/^Agent run\s+[\w-]+\s+is\s+[^:]+:\s*(.+)$/i)?.[1]?.trim();
-  if (detailAfterInternalPrefix) return detailAfterInternalPrefix;
-  if (!/\bagent\s+run\b/i.test(summary)) return summary;
-  if (["queued", "pending", "running", "started"].includes(run.status)) {
-    return "The Agent is working on this Goal.";
-  }
-  if (["succeeded", "completed"].includes(run.status)) {
-    return "The Agent completed its latest action.";
-  }
-  if (run.status === "failed") return "The Agent could not complete its latest action.";
-  if (["cancelled", "canceled"].includes(run.status)) return "The Agent stopped its latest action.";
-  if (["timed_out", "timeout"].includes(run.status)) return "The Agent's latest action needs attention.";
-  return "The Agent has a new update on this Goal.";
+  const detail = summary.match(/^Agent run\s+[\w-]+\s+is\s+[^:]+:\s*(.+)$/i)?.[1]?.trim();
+  if (detail) return detail;
+  return /\bagent\s+run\b/i.test(summary) ? runStatusSummary(run.status) : summary;
 }
 
 function sameHashPayload(left: unknown, right: unknown) {
@@ -676,40 +613,36 @@ async function requireInvokableOwner(db: GoalReader, orgId: string, ownerAgentId
   return owner as GoalAgent;
 }
 
+function blockedGoalPreview(blocker: GoalStartPreview["blockers"][number], alignmentQuestion: string): GoalStartPreview {
+  return {
+    valid: false,
+    packetHash: null,
+    packet: null,
+    review: null,
+    blockers: [blocker],
+    alignmentQuestion,
+    warning: null,
+  };
+}
+
 export function compileGoalStartPreview(
   input: PreviewGoalStart,
   owner: GoalAgent | null,
 ): GoalStartPreview {
   const title = input.title.trim();
   if (!hasConcreteGoalOutcome(input)) {
-    return {
-      valid: false,
-      packetHash: null,
-      packet: null,
-      review: null,
-      blockers: [{
-        code: "outcome_required",
-        field: "goal",
-        message: "Describe the result or decision someone should be able to verify. Include what changes and, when useful, a measure or deadline.",
-      }],
-      alignmentQuestion: "What observable result or decision should this Goal produce, and how will we know it worked?",
-      warning: null,
-    };
+    return blockedGoalPreview({
+      code: "outcome_required",
+      field: "goal",
+      message: "Describe the result or decision someone should be able to verify. Include what changes and, when useful, a measure or deadline.",
+    }, "What observable result or decision should this Goal produce, and how will we know it worked?");
   }
   if (!owner || owner.id !== input.ownerAgentId || NON_INVOKABLE_AGENT_STATUSES.has(owner.status)) {
-    return {
-      valid: false,
-      packetHash: null,
-      packet: null,
-      review: null,
-      blockers: [{
-        code: "owner_required",
-        field: "ownerAgentId",
-        message: "Select an available Agent from this organization to own and start the Goal.",
-      }],
-      alignmentQuestion: "Which available same-organization Agent should own and advance this Goal?",
-      warning: null,
-    };
+    return blockedGoalPreview({
+      code: "owner_required",
+      field: "ownerAgentId",
+      message: "Select an available Agent from this organization to own and start the Goal.",
+    }, "Which available same-organization Agent should own and advance this Goal?");
   }
   const warning = ownerCanAdvanceGoal(owner, input)
     ? null
