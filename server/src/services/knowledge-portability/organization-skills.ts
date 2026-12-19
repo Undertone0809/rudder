@@ -105,6 +105,7 @@ import {
 } from "./organization-skills.catalog.js";
 import { createOrganizationSkillScanHandlers } from "./organization-skills.scans.js";
 import {
+  mapWithConcurrency,
   parseFrontmatterMarkdown,
   parseSkillImportSourceInput,
   readCommunityPresetFallbackImport,
@@ -165,25 +166,6 @@ export function organizationSkillService(
       resolveInstalledSkillDirectory(orgId, skill.key, skill.slug),
       { recursive: true, force: true },
     );
-  }
-
-  async function mapWithConcurrency<T>(
-    values: T[],
-    concurrency: number,
-    operation: (value: T) => Promise<void>,
-  ) {
-    let nextIndex = 0;
-    const workers = Array.from(
-      { length: Math.min(Math.max(1, concurrency), values.length) },
-      async () => {
-        while (nextIndex < values.length) {
-          const index = nextIndex;
-          nextIndex += 1;
-          await operation(values[index]!);
-        }
-      },
-    );
-    await Promise.all(workers);
   }
 
   async function withSkillMutationLock<T>(
@@ -252,7 +234,7 @@ export function organizationSkillService(
       );
       let movedCurrentTarget = false;
       try {
-        if (await fs.stat(target).catch(() => null)) {
+        if (await statPath(target)) {
           await fs.rename(target, displaced);
           movedCurrentTarget = true;
         }
@@ -265,7 +247,7 @@ export function organizationSkillService(
       } catch (rollbackError) {
         if (
           movedCurrentTarget
-          && !(await fs.stat(target).catch(() => null))
+          && !(await statPath(target))
         ) {
           await fs.rename(displaced, target).catch(() => {});
         }
@@ -320,13 +302,13 @@ export function organizationSkillService(
         await fs.mkdir(path.dirname(targetPath), { recursive: true });
         await fs.writeFile(targetPath, content);
       });
-      const skillFile = await fs.stat(path.join(staging, "SKILL.md")).catch(() => null);
+      const skillFile = await statPath(path.join(staging, "SKILL.md"));
       if (!skillFile?.isFile()) {
         throw unprocessable("Installed skill is missing SKILL.md.");
       }
 
       await fs.mkdir(parent, { recursive: true });
-      const existing = await fs.stat(target).catch(() => null);
+      const existing = await statPath(target);
       if (existing) {
         await fs.rename(target, backup);
         movedExisting = true;
@@ -404,7 +386,7 @@ export function organizationSkillService(
     const directory = normalizeSkillDirectory(skill);
     if (
       directory
-      && (await fs.stat(path.join(directory, "SKILL.md")).catch(() => null))?.isFile()
+      && (await statPath(path.join(directory, "SKILL.md")))?.isFile()
     ) {
       return directory;
     }
@@ -548,6 +530,50 @@ export function organizationSkillService(
     return row;
   }
 
+  function withSeedMetadata(skill: ImportedSkill, key: string, slug: string, sourceKind: string): ImportedSkill {
+    return {
+      ...skill,
+      key,
+      slug,
+      metadata: { ...skill.metadata, sourceKind, skillKey: key },
+    };
+  }
+
+  async function readSeedSkill(
+    orgId: string,
+    root: string,
+    slug: string,
+    skillKey: string,
+    sourceKind: "rudder_bundled" | "community_preset",
+  ) {
+    const skillDir = path.join(root, slug);
+    if (!(await statPath(skillDir))?.isDirectory()) return null;
+    const skill = await readLocalSkillImportFromDirectory(orgId, skillDir, {
+      metadata: { sourceKind, skillKey },
+    }).catch(() => null);
+    return skill ? withSeedMetadata(skill, skillKey, slug, sourceKind) : null;
+  }
+
+  function storedSeedSkills(orgId: string) {
+    return db
+      .select({
+        id: organizationSkills.id,
+        key: organizationSkills.key,
+        metadata: organizationSkills.metadata,
+      })
+      .from(organizationSkills)
+      .where(eq(organizationSkills.orgId, orgId));
+  }
+
+  async function pruneStaleSeeds(orgId: string, rows: { id: string; key: string }[], staleIds: string[]) {
+    if (!staleIds.length) return;
+    const staleKeys = rows.filter((row) => staleIds.includes(row.id)).map((row) => String(row.key));
+    await enabledSkills.removeSkillKeys(orgId, staleKeys);
+    for (const staleId of staleIds) {
+      await db.delete(organizationSkills).where(eq(organizationSkills.id, staleId));
+    }
+  }
+
   async function ensureBundledSkills(orgId: string) {
     const settingsService = instanceSettingsService(db);
     const browserSettings = await settingsService.getBrowser();
@@ -561,33 +587,12 @@ export function organizationSkillService(
     );
     const activeBundledKeys = activeBundledSlugs.map((slug) => `rudder/${slug}`);
     for (const skillsRoot of resolveBundledSkillsRoot()) {
-      const stats = await fs.stat(skillsRoot).catch(() => null);
+      const stats = await statPath(skillsRoot);
       if (!stats?.isDirectory()) continue;
       let bundledSkillCandidates: Array<ImportedSkill | null> = [];
       try {
         bundledSkillCandidates = await Promise.all(
-          activeBundledSlugs.map(async (slug) => {
-            const skillDir = path.join(skillsRoot, slug);
-            const skillStats = await fs.stat(skillDir).catch(() => null);
-            if (!skillStats?.isDirectory()) return null;
-            const imported = await readLocalSkillImportFromDirectory(orgId, skillDir, {
-              metadata: {
-                sourceKind: "rudder_bundled",
-                skillKey: `rudder/${slug}`,
-              },
-            }).catch(() => null);
-            if (!imported) return null;
-            return {
-              ...imported,
-              key: `rudder/${slug}`,
-              slug,
-              metadata: {
-                ...(imported.metadata ?? {}),
-                sourceKind: "rudder_bundled",
-                skillKey: `rudder/${slug}`,
-              },
-            };
-          }),
+          activeBundledSlugs.map((slug) => readSeedSkill(orgId, skillsRoot, slug, `rudder/${slug}`, "rudder_bundled")),
         );
       } catch {
         bundledSkillCandidates = [];
@@ -596,25 +601,8 @@ export function organizationSkillService(
       if (bundledSkills.length === 0) continue;
 
       const persisted = await upsertImportedSkills(orgId, bundledSkills);
-      const existingRows = await db
-        .select({
-          id: organizationSkills.id,
-          key: organizationSkills.key,
-          metadata: organizationSkills.metadata,
-        })
-        .from(organizationSkills)
-        .where(eq(organizationSkills.orgId, orgId));
-      const staleBundledIds = listStaleBundledSkillIds(existingRows, activeBundledKeys);
-      if (staleBundledIds.length > 0) {
-        const staleKeys = existingRows
-          .filter((row) => staleBundledIds.includes(row.id))
-          .map((row) => String(row.key));
-        await enabledSkills.removeSkillKeys(orgId, staleKeys);
-        for (const staleId of staleBundledIds) {
-          await db.delete(organizationSkills).where(eq(organizationSkills.id, staleId));
-        }
-      }
-
+      const existingRows = await storedSeedSkills(orgId);
+      await pruneStaleSeeds(orgId, existingRows, listStaleBundledSkillIds(existingRows, activeBundledKeys));
       return persisted;
     }
     return [];
@@ -643,28 +631,10 @@ export function organizationSkillService(
         const skillKey = `organization/${orgId}/${preset.slug}`;
         if (preset.source === "repo") {
           for (const skillsRoot of localPresetRoots) {
-            const stats = await fs.stat(skillsRoot).catch(() => null);
+            const stats = await statPath(skillsRoot);
             if (!stats?.isDirectory()) continue;
-            const skillDir = path.join(skillsRoot, preset.slug);
-            const skillStats = await fs.stat(skillDir).catch(() => null);
-            if (!skillStats?.isDirectory()) continue;
-            const imported = await readLocalSkillImportFromDirectory(orgId, skillDir, {
-              metadata: {
-                sourceKind: "community_preset",
-                skillKey,
-              },
-            }).catch(() => null);
-            if (!imported) continue;
-            return {
-              ...imported,
-              key: skillKey,
-              slug: preset.slug,
-              metadata: {
-                ...(imported.metadata ?? {}),
-                sourceKind: "community_preset",
-                skillKey,
-              },
-            };
+            const imported = await readSeedSkill(orgId, skillsRoot, preset.slug, skillKey, "community_preset");
+            if (imported) return imported;
           }
           return null;
         }
@@ -678,29 +648,14 @@ export function organizationSkillService(
           skillKey,
           preset.sourceUrl,
         );
-        if (!resolvedImported) return null;
-        return {
-          ...resolvedImported,
-          key: skillKey,
-          slug: preset.slug,
-          metadata: {
-            ...(resolvedImported.metadata ?? {}),
-            sourceKind: "community_preset",
-            skillKey,
-          },
-        };
+        return resolvedImported
+          ? withSeedMetadata(resolvedImported, skillKey, preset.slug, "community_preset")
+          : null;
       }),
     );
 
     const presetSkills = presetCandidates.filter((skill): skill is ImportedSkill => skill !== null);
-    const existingRows = await db
-      .select({
-        id: organizationSkills.id,
-        key: organizationSkills.key,
-        metadata: organizationSkills.metadata,
-      })
-      .from(organizationSkills)
-      .where(eq(organizationSkills.orgId, orgId));
+    const existingRows = await storedSeedSkills(orgId);
     const existingByKey = new Map(existingRows.map((row) => [String(row.key), row]));
     const toPersist = presetSkills.filter((skill) => {
       const existing = existingByKey.get(skill.key);
@@ -711,51 +666,18 @@ export function organizationSkillService(
     });
     const persisted = toPersist.length > 0 ? await upsertImportedSkills(orgId, toPersist) : [];
     const stalePresetIds = listStaleCommunityPresetSkillIds(existingRows, currentCommunityPresetKeys);
-    if (stalePresetIds.length > 0) {
-      const staleKeys = existingRows
-        .filter((row) => stalePresetIds.includes(row.id))
-        .map((row) => String(row.key));
-      await enabledSkills.removeSkillKeys(orgId, staleKeys);
-      for (const staleId of stalePresetIds) {
-        await db.delete(organizationSkills).where(eq(organizationSkills.id, staleId));
-      }
-    }
-
+    await pruneStaleSeeds(orgId, existingRows, stalePresetIds);
     return persisted;
   }
 
-  async function pruneMissingLocalPathSkills(orgId: string) {
-    const rows = await db
+  function skillRows(orgId: string) {
+    return db
       .select()
       .from(organizationSkills)
       .where(eq(organizationSkills.orgId, orgId));
-    const skills = rows.map((row) => toCompanySkill(row));
-    const missingIds = new Set(await findMissingLocalSkillIds(skills));
-    if (missingIds.size === 0) return;
-
-    for (const skill of skills) {
-      if (!missingIds.has(skill.id)) continue;
-      await db
-        .delete(organizationSkills)
-        .where(eq(organizationSkills.id, skill.id));
-      await removeInstalledSkillDirectory(orgId, skill);
-    }
   }
 
-  async function pruneLegacyUserHomeLocalScanSkills(orgId: string) {
-    const rows = await db
-      .select()
-      .from(organizationSkills)
-      .where(eq(organizationSkills.orgId, orgId));
-    const staleIds = new Set(listLegacyUserHomeLocalScanSkillIds(rows));
-    if (staleIds.size === 0) return;
-
-    const skills = rows.map((row) => toCompanySkill(row));
-    const staleKeys = skills
-      .filter((skill) => staleIds.has(skill.id))
-      .map((skill) => skill.key);
-    await enabledSkills.removeSkillKeys(orgId, staleKeys);
-
+  async function removeLocalSkills(orgId: string, skills: OrganizationSkill[], staleIds: Set<string>) {
     for (const skill of skills) {
       if (!staleIds.has(skill.id)) continue;
       await db
@@ -765,12 +687,24 @@ export function organizationSkillService(
     }
   }
 
-  async function backfillMissingSkillDescriptions(orgId: string) {
-    const rows = await db
-      .select()
-      .from(organizationSkills)
-      .where(eq(organizationSkills.orgId, orgId));
+  async function pruneMissingLocalPathSkills(orgId: string) {
+    const skills = (await skillRows(orgId)).map(toCompanySkill);
+    const missingIds = new Set(await findMissingLocalSkillIds(skills));
+    if (missingIds.size) await removeLocalSkills(orgId, skills, missingIds);
+  }
 
+  async function pruneLegacyUserHomeLocalScanSkills(orgId: string) {
+    const rows = await skillRows(orgId);
+    const staleIds = new Set(listLegacyUserHomeLocalScanSkillIds(rows));
+    if (staleIds.size === 0) return;
+    const skills = rows.map(toCompanySkill);
+    const staleKeys = skills.filter((skill) => staleIds.has(skill.id)).map((skill) => skill.key);
+    await enabledSkills.removeSkillKeys(orgId, staleKeys);
+    await removeLocalSkills(orgId, skills, staleIds);
+  }
+
+  async function backfillMissingSkillDescriptions(orgId: string) {
+    const rows = await skillRows(orgId);
     for (const row of rows) {
       if (normalizeSkillDescription(row.description)) continue;
 
@@ -940,10 +874,7 @@ export function organizationSkillService(
 
   async function listFull(orgId: string): Promise<OrganizationSkill[]> {
     await ensureSkillInventoryCurrent(orgId);
-    const rows = await db
-      .select()
-      .from(organizationSkills)
-      .where(eq(organizationSkills.orgId, orgId))
+    const rows = await skillRows(orgId)
       .orderBy(asc(organizationSkills.name), asc(organizationSkills.key));
     return rows.map((row) => toCompanySkill(row));
   }
@@ -1199,6 +1130,28 @@ export function organizationSkillService(
     return validateDesiredSelectionRefs(catalogEntries, requestedRefs);
   }
 
+  async function runtimeSkillEntry(
+    orgId: string,
+    skill: OrganizationSkill,
+    options: RuntimeSkillEntryOptions,
+    key: string,
+    runtimeName?: string,
+  ): Promise<RudderSkillEntry | null> {
+    let source = normalizeSkillDirectory(skill);
+    if (source && !(await statPath(path.join(source, "SKILL.md")))?.isFile()) source = null;
+    if (!source && options.materializeMissing !== false) {
+      source = await ensureInstalledSkill(orgId, skill).catch(() => null);
+    }
+    if (!source) return null;
+    return {
+      key,
+      runtimeName: runtimeName ?? buildSkillRuntimeName(skill.key, skill.slug),
+      source,
+      name: skill.name,
+      description: skill.description,
+    };
+  }
+
   async function listRealizedSkillEntriesForAgent(
     orgId: string,
     agentId: string,
@@ -1219,26 +1172,8 @@ export function organizationSkillService(
       if (entry.organizationSkillKey) {
         const skill = skillByKey.get(entry.organizationSkillKey);
         if (!skill) continue;
-        let source = normalizeSkillDirectory(skill);
-        if (
-          source
-          && !(await fs.stat(path.join(source, "SKILL.md")).catch(() => null))?.isFile()
-        ) {
-          source = null;
-        }
-        if (!source) {
-          source = options.materializeMissing === false
-            ? null
-            : await ensureInstalledSkill(orgId, skill).catch(() => null);
-        }
-        if (!source) continue;
-        out.push({
-          key: entry.selectionKey,
-          runtimeName: entry.key,
-          source,
-          name: skill.name,
-          description: skill.description,
-        });
+        const realized = await runtimeSkillEntry(orgId, skill, options, entry.selectionKey, entry.key);
+        if (realized) out.push(realized);
         continue;
       }
 
@@ -1646,7 +1581,7 @@ export function organizationSkillService(
     const existingDirectory = normalizeSkillDirectory(skill);
     if (
       existingDirectory
-      && (await fs.stat(path.join(existingDirectory, "SKILL.md")).catch(() => null))?.isFile()
+      && (await statPath(path.join(existingDirectory, "SKILL.md")))?.isFile()
     ) {
       return existingDirectory;
     }
@@ -1660,7 +1595,7 @@ export function organizationSkillService(
 
     const installation = (async () => {
       const target = resolveInstalledSkillDirectory(orgId, skill.key, skill.slug);
-      if ((await fs.stat(path.join(target, "SKILL.md")).catch(() => null))?.isFile()) {
+      if ((await statPath(path.join(target, "SKILL.md")))?.isFile()) {
         return withSkillMutationLock(orgId, skill.key, async () => {
           const current = await getById(skill.id);
           if (!current) throw notFound(`Skill ${skill.key} no longer exists.`);
@@ -1825,27 +1760,8 @@ export function organizationSkillService(
       ) {
         continue;
       }
-      let source = normalizeSkillDirectory(skill);
-      if (
-        source
-        && !(await fs.stat(path.join(source, "SKILL.md")).catch(() => null))?.isFile()
-      ) {
-        source = null;
-      }
-      if (!source) {
-        source = options.materializeMissing === false
-          ? null
-          : await ensureInstalledSkill(orgId, skill).catch(() => null);
-      }
-      if (!source) continue;
-
-      out.push({
-        key: skill.key,
-        runtimeName: buildSkillRuntimeName(skill.key, skill.slug),
-        source,
-        name: skill.name,
-        description: skill.description,
-      });
+      const realized = await runtimeSkillEntry(orgId, skill, options, skill.key);
+      if (realized) out.push(realized);
     }
 
     out.sort((left, right) => left.key.localeCompare(right.key));

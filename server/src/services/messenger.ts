@@ -63,13 +63,24 @@ import { budgetService } from "./budgets.js";
 import { chatService } from "./chats.js";
 import { issueLowSignalContentOnlyActivitySql } from "./issue-activity-filters.js";
 import { listMessengerCustomGroups } from "./messenger-custom-groups.js";
-import { loadFailedRunSummaryData } from "./messenger-failed-run-summary.js";
+import {
+  failedIssueRequests,
+  loadFailedRunSummaryData,
+  unlinkedRequests,
+  type FailedAgentIssueRequestRow,
+} from "./messenger-failed-run-summary.js";
 import {
   hydrateMessengerFailedRunOrigins,
   messengerFailedRunSourceAction,
   type MessengerFailedRunOriginRow,
 } from "./messenger-run-origin.js";
-import { failedRunUserSummary } from "./messenger-run-summary.js";
+import {
+  failedAgentIssueRequestSummary,
+  failedRunSummary,
+  normalizeDate,
+  systemSummary,
+  systemUnreadCountSince,
+} from "./messenger-run-summary.js";
 import {
   deleteEmptyMessengerCustomGroup,
   lockMessengerCustomGroupPlacement,
@@ -99,6 +110,7 @@ const ISSUE_ACTIVITY_ACTIONS = [
   "heartbeat.retried",
 ] as const;
 
+const SYNTHETIC_THREADS = ["issues", "approvals", "failed-runs", "budget-alerts", "join-requests"];
 const ACTIONABLE_APPROVAL_STATUSES = new Set(["pending"]);
 const DEFAULT_THREAD_SUMMARY_LIMIT = 40;
 const MAX_THREAD_SUMMARY_LIMIT = 100;
@@ -214,67 +226,8 @@ type IssueStatusChange = {
   to: string;
 };
 
-type ApprovalRow = {
-  id: string;
-  orgId: string;
-  type: string;
-  requestedByAgentId: string | null;
-  requestedByUserId: string | null;
-  status: string;
-  payload: Record<string, unknown>;
-  decisionNote: string | null;
-  decidedByUserId: string | null;
-  decidedAt: Date | null;
-  createdAt: Date;
-  updatedAt: Date;
-};
-
-type BudgetIncidentRow = {
-  id: string;
-  orgId: string;
-  policyId: string;
-  scopeType: string;
-  scopeId: string;
-  scopeName?: string | null;
-  metric: string;
-  windowKind: string;
-  windowStart: Date;
-  windowEnd: Date;
-  thresholdType: string;
-  amountLimit: number;
-  amountObserved: number;
-  status: string;
-  approvalStatus?: string | null;
-  approvalId: string | null;
-  resolvedAt: Date | null;
-  createdAt: Date;
-  updatedAt: Date;
-};
-
-type JoinRequestRow = {
-  id: string;
-  inviteId: string;
-  orgId: string;
-  requestType: string;
-  status: string;
-  requestIp: string;
-  requestingUserId: string | null;
-  requestEmailSnapshot: string | null;
-  agentName: string | null;
-  agentRuntimeType: string | null;
-  capabilities: string | null;
-  agentDefaultsPayload: Record<string, unknown> | null;
-  claimSecretHash: string | null;
-  claimSecretExpiresAt: Date | null;
-  claimSecretConsumedAt: Date | null;
-  createdAgentId: string | null;
-  approvedByUserId: string | null;
-  approvedAt: Date | null;
-  rejectedByUserId: string | null;
-  rejectedAt: Date | null;
-  createdAt: Date;
-  updatedAt: Date;
-};
+type ApprovalRow = typeof approvals.$inferSelect;
+type JoinRequestRow = typeof joinRequests.$inferSelect;
 
 type ChatConversationRow = Awaited<ReturnType<ReturnType<typeof chatService>["list"]>>[number];
 type ChatSummarySource = Pick<
@@ -298,7 +251,6 @@ type ChatSummarySource = Pick<
   sourceMetadata?: Record<string, unknown> | null;
 };
 type ChatMessageRow = Awaited<ReturnType<ReturnType<typeof chatService>["listMessages"]>>[number];
-type HeartbeatRunRow = typeof heartbeatRuns.$inferSelect;
 
 type ApprovalCommentRow = {
   approvalId: string;
@@ -318,45 +270,14 @@ type FailedRunRow = MessengerFailedRunOriginRow & {
   updatedAt: Date;
 };
 
-type FailedAgentIssueRequestRow = {
-  id: string;
-  orgId: string;
-  agentId: string;
-  runId: string | null;
-  status: string;
-  error: string | null;
-  createdAt: Date;
-  updatedAt: Date;
-};
-
 function truncate(value: string | null | undefined, max = 140): string | null {
   return formatMessengerPreview(value, { max });
-}
-
-function normalizeDate(value: Date | string | null | undefined): Date | null {
-  if (!value) return null;
-  if (value instanceof Date) return Number.isNaN(value.getTime()) ? null : value;
-  const parsed = new Date(value);
-  return Number.isNaN(parsed.getTime()) ? null : parsed;
 }
 
 function maxDate(...values: Array<Date | string | null | undefined>) {
   const dates = values.map(normalizeDate).filter((value): value is Date => Boolean(value));
   if (dates.length === 0) return null;
   return dates.sort((a, b) => b.getTime() - a.getTime())[0] ?? null;
-}
-
-function failedRunSummary(
-  run: Pick<FailedRunRow, "agentIssueCreationRequestId"> & { resultJson?: Record<string, unknown> | null },
-) {
-  const summary = failedRunUserSummary(run);
-  return run.agentIssueCreationRequestId
-    ? `Agent Issue creation failed. ${summary}`
-    : summary;
-}
-
-function failedAgentIssueRequestSummary(request: Pick<FailedAgentIssueRequestRow, "error">) {
-  return `Agent Issue creation failed. ${request.error ?? "Agent run completed without creating an Issue"}`;
 }
 
 function compareLatestActivity<T extends { latestActivityAt: Date | null; title: string; threadKey?: string }>(a: T, b: T) {
@@ -669,12 +590,11 @@ function approvalActions(approval: ApprovalRow) {
   ];
 }
 
-function issueActions(issue: IssueUniverseRow, currentUserId: string | null) {
-  const actions: MessengerThreadAction[] = [
+function issueActions(issue: IssueUniverseRow): MessengerThreadAction[] {
+  return [
     buildAction("Open issue", issueHref(issue), "GET"),
     buildAction("Quick comment", `${issueHref(issue)}/comments`, "POST"),
   ];
-  return actions;
 }
 
 function chatSummary(conversation: ChatSummarySource): MessengerThreadSummary {
@@ -703,26 +623,32 @@ function chatSummary(conversation: ChatSummarySource): MessengerThreadSummary {
   };
 }
 
-function issueSummary(
-  issueCount: number,
+function feedSummary<K extends "issues" | "approvals">(
+  kind: K,
+  itemCount: number,
   latestActivityAt: Date | null,
   unreadCount: number,
   lastReadAt: Date | null,
   preview: string | null,
-): MessengerThreadSummary {
+) {
+  const issues = kind === "issues";
+  const unit = issues ? "tracked issue" : "request";
+  const empty = issues ? "No tracked issues yet" : "No requests yet";
+  const emptyPreview = issues ? "Create or follow issues to populate this feed" : "No requests in this organization";
+  const fallback = issues ? "Cross-issue activity feed" : "Review requests needing your input";
   return {
-    threadKey: "issues",
-    kind: "issues",
-    title: "Issues",
-    subtitle: issueCount > 0 ? `${issueCount} tracked issue${issueCount === 1 ? "" : "s"}` : "No tracked issues yet",
-    preview: issueCount > 0 ? preview ?? "Cross-issue activity feed" : "Create or follow issues to populate this feed",
+    threadKey: kind,
+    kind,
+    title: issues ? "Issues" : "Requests",
+    subtitle: itemCount > 0 ? `${itemCount} ${unit}${itemCount === 1 ? "" : "s"}` : empty,
+    preview: itemCount > 0 ? preview ?? fallback : emptyPreview,
     latestActivityAt,
     lastReadAt,
     unreadCount,
     needsAttention: unreadCount > 0,
     isPinned: false,
-    href: "/messenger/issues",
-  };
+    href: `/messenger/${kind}`,
+  } satisfies MessengerThreadSummary;
 }
 
 function splitIssueSummary(
@@ -757,53 +683,27 @@ function splitIssueSummary(
   };
 }
 
-function approvalSummary(
-  approvalCount: number,
-  latestActivityAt: Date | null,
-  unreadCount: number,
-  lastReadAt: Date | null,
-  preview: string | null,
-): MessengerThreadSummary {
-  return {
-    threadKey: "approvals",
-    kind: "approvals",
-    title: "Requests",
-    subtitle:
-      approvalCount > 0
-        ? `${approvalCount} request${approvalCount === 1 ? "" : "s"}`
-        : "No requests yet",
-    preview: approvalCount > 0 ? preview ?? "Review requests needing your input" : "No requests in this organization",
-    latestActivityAt,
-    lastReadAt,
-    unreadCount,
-    needsAttention: unreadCount > 0,
-    isPinned: false,
-    href: "/messenger/approvals",
-  };
-}
-
-function systemSummary(
-  kind: MessengerSystemThreadKind,
-  title: string,
+function systemThreadData<K extends MessengerSystemThreadKind, T extends MessengerSystemThreadItem>(
+  kind: K,
   itemCount: number,
-  latestActivityAt: Date | null,
   unreadCount: number,
   lastReadAt: Date | null,
-  subtitleWhenEmpty: string,
-  preview: string | null,
-): MessengerThreadSummary {
+  items: T[],
+  latest: T | undefined,
+  unit: string,
+  description: string,
+) {
+  const preview = latest?.preview ?? null;
+  const summary = systemSummary(kind, itemCount, latest?.latestActivityAt ?? null, unreadCount, lastReadAt, preview);
   return {
-    threadKey: kind,
-    kind,
-    title,
-    subtitle: itemCount > 0 ? `${itemCount} item${itemCount === 1 ? "" : "s"}` : subtitleWhenEmpty,
-    preview: itemCount > 0 ? preview ?? "Aggregate operational updates" : subtitleWhenEmpty,
-    latestActivityAt,
-    lastReadAt,
-    unreadCount,
-    needsAttention: unreadCount > 0,
-    isPinned: false,
-    href: `/messenger/system/${kind}`,
+    summary,
+    detail: {
+      ...summary,
+      subtitle: `${itemCount} ${unit}${itemCount === 1 ? "" : "s"}`,
+      preview,
+      description,
+      items,
+    } satisfies MessengerThreadDetail<T>,
   };
 }
 
@@ -825,17 +725,18 @@ function issueCard(
     : sourceComment?.authorUserId ? "user" : "system";
   const sourceCommentByMe = Boolean(sourceComment?.authorUserId && sourceComment.authorUserId === currentUserId);
   const sourceCommentAuthorLabel = issueCommentAuthorLabel(sourceComment, currentUserId);
+  const body = issueBodyFromSnapshot(issue, latestPreview, followed, createdByMe, assignedToMe, reviewerForMe);
   return {
     id: issue.id,
     threadKey: "issues",
     kind: "issues",
     title: issueDisplayLabel(issue),
-    subtitle: issueBodyFromSnapshot(issue, latestPreview, followed, createdByMe, assignedToMe, reviewerForMe),
-    body: issueBodyFromSnapshot(issue, latestPreview, followed, createdByMe, assignedToMe, reviewerForMe),
+    subtitle: body,
+    body,
     preview: latestPreview,
     href: issueHref(issue),
     latestActivityAt,
-    actions: issueActions(issue, currentUserId),
+    actions: issueActions(issue),
     metadata: {
       issueId: issue.id,
       issueIdentifier: issue.identifier,
@@ -1042,7 +943,7 @@ function failedAgentIssueRequestCard(
   };
 }
 
-function budgetCard(incident: BudgetIncidentRow): MessengerBudgetThreadItem {
+function budgetCard(incident: BudgetIncident): MessengerBudgetThreadItem {
   return {
     id: incident.id,
     threadKey: "budget-alerts",
@@ -1061,7 +962,7 @@ function budgetCard(incident: BudgetIncidentRow): MessengerBudgetThreadItem {
       status: incident.status,
       thresholdType: incident.thresholdType,
     },
-    incident: incident as BudgetIncident,
+    incident,
   };
 }
 
@@ -1091,17 +992,6 @@ function joinRequestCard(request: JoinRequestRow): MessengerJoinRequestThreadIte
     },
     joinRequest: request as JoinRequest,
   };
-}
-
-function systemUnreadCountSince<T extends { updatedAt: Date | null; createdAt?: Date | null }>(
-  rows: T[],
-  lastReadAt: Date | null,
-): number {
-  if (!lastReadAt) return rows.length;
-  return rows.filter((row) => {
-    const activityAt = normalizeDate(row.updatedAt ?? row.createdAt ?? null);
-    return Boolean(activityAt && activityAt.getTime() > lastReadAt.getTime());
-  }).length;
 }
 
 async function loadThreadStates(db: Db, orgId: string, userId: string, threadKeys: string[]) {
@@ -1139,11 +1029,7 @@ export function messengerService(db: Db) {
   }
 
   function isSyntheticMessengerThreadKey(threadKey: string) {
-    return threadKey === "issues"
-      || threadKey === "approvals"
-      || threadKey === "failed-runs"
-      || threadKey === "budget-alerts"
-      || threadKey === "join-requests";
+    return SYNTHETIC_THREADS.includes(threadKey);
   }
 
   function savedViewIdFromItemKey(itemKey: string) {
@@ -1214,13 +1100,7 @@ export function messengerService(db: Db) {
   }
 
   async function loadSyntheticThreadSummaryByKey(orgId: string, userId: string, threadKey: string): Promise<MessengerThreadSummary | null> {
-    const syntheticThreadStates = loadThreadStates(db, orgId, userId, [
-      "issues",
-      "approvals",
-      "failed-runs",
-      "budget-alerts",
-      "join-requests",
-    ]);
+    const syntheticThreadStates = loadThreadStates(db, orgId, userId, SYNTHETIC_THREADS);
     switch (threadKey) {
       case "issues": {
         const data = await loadIssueThreadSummaryData(orgId, userId, syntheticThreadStates);
@@ -2060,11 +1940,33 @@ export function messengerService(db: Db) {
       .orderBy(issueComments.issueId, desc(issueComments.createdAt), desc(issueComments.id))) as IssueCommentRow[];
   }
 
+  function activityFromRow(
+    row: IssueThreadEntryRow,
+    prefix: "latestActivity" | "latestExternalActivity",
+  ): IssueActivityRow | null {
+    const createdAt = normalizeDate(row[`${prefix}CreatedAt`]);
+    const id = row[`${prefix}Id`];
+    const action = row[`${prefix}Action`];
+    const actorType = row[`${prefix}ActorType`];
+    const actorId = row[`${prefix}ActorId`];
+    if (!id || !action || !actorType || !actorId || !createdAt) return null;
+    return {
+      id,
+      action,
+      entityId: row.id,
+      actorType,
+      actorId,
+      details: row[`${prefix}Details`],
+      createdAt,
+      runId: row[`${prefix}RunId`],
+    };
+  }
+
   function issueThreadEntryFromRow(row: IssueThreadEntryRow, userId: string): IssueThreadEntry {
     const updatedAt = normalizeDate(row.updatedAt) ?? new Date(row.updatedAt);
     const latestActivityAt = normalizeDate(row.latestActivityAt) ?? updatedAt;
-    const latestActivityCreatedAt = normalizeDate(row.latestActivityCreatedAt);
-    const latestExternalActivityCreatedAt = normalizeDate(row.latestExternalActivityCreatedAt);
+    const latestActivity = activityFromRow(row, "latestActivity");
+    const latestExternalActivity = activityFromRow(row, "latestExternalActivity");
     const issue = {
       id: row.id,
       title: row.title,
@@ -2085,35 +1987,6 @@ export function messengerService(db: Db) {
       followed: row.followed,
       assigned: row.assigned,
     };
-    const latestActivity = row.latestActivityId && row.latestActivityAction && row.latestActivityActorType && row.latestActivityActorId && latestActivityCreatedAt
-      ? {
-        id: row.latestActivityId,
-        action: row.latestActivityAction,
-        entityId: row.id,
-        actorType: row.latestActivityActorType,
-        actorId: row.latestActivityActorId,
-        details: row.latestActivityDetails,
-        createdAt: latestActivityCreatedAt,
-        runId: row.latestActivityRunId,
-      }
-      : null;
-    const latestExternalActivity =
-      row.latestExternalActivityId &&
-      row.latestExternalActivityAction &&
-      row.latestExternalActivityActorType &&
-      row.latestExternalActivityActorId &&
-      latestExternalActivityCreatedAt
-        ? {
-          id: row.latestExternalActivityId,
-          action: row.latestExternalActivityAction,
-          entityId: row.id,
-          actorType: row.latestExternalActivityActorType,
-          actorId: row.latestExternalActivityActorId,
-          details: row.latestExternalActivityDetails,
-          createdAt: latestExternalActivityCreatedAt,
-          runId: row.latestExternalActivityRunId,
-        }
-        : null;
     const latestExternalCommentAt = normalizeDate(row.latestExternalCommentCreatedAt);
     const attentionActivityAt = normalizeDate(row.attentionActivityAt);
     const latestExternalActivityAt = normalizeDate(latestExternalActivity?.createdAt ?? null);
@@ -2333,22 +2206,14 @@ export function messengerService(db: Db) {
       .map(({ item }) => item);
 
     const data: IssueThreadData = {
-      summary: issueSummary(stats.itemCount, stats.latestActivityAt, stats.unreadCount, lastReadAt, summaryPreview),
+      summary: feedSummary("issues", stats.itemCount, stats.latestActivityAt, stats.unreadCount, lastReadAt, summaryPreview),
       itemCount: stats.itemCount,
     };
     if (options.includeDetail) {
       data.detail = {
-        threadKey: "issues",
-        kind: "issues",
-        title: "Issues",
+        ...data.summary,
         subtitle: `${stats.itemCount} tracked issue${stats.itemCount === 1 ? "" : "s"}`,
         preview: summaryPreview,
-        latestActivityAt: stats.latestActivityAt,
-        lastReadAt,
-        unreadCount: stats.unreadCount,
-        needsAttention: stats.unreadCount > 0,
-        isPinned: false,
-        href: "/messenger/issues",
         description: "Followed issues, issues I created, issues assigned to me, and issues ready for my review",
         items: chronologicalItems,
         pageInfo: {
@@ -2483,20 +2348,14 @@ export function messengerService(db: Db) {
     }).length;
     const latestActivityAt = latestFirstItems[0]?.latestActivityAt ?? null;
 
+    const preview = latestFirstItems[0]?.preview ?? null;
+    const summary = feedSummary("approvals", unsortedItems.length, latestActivityAt, unreadCount, lastReadAt, preview);
     return {
-      summary: approvalSummary(unsortedItems.length, latestActivityAt, unreadCount, lastReadAt, latestFirstItems[0]?.preview ?? null),
+      summary,
       detail: {
-        threadKey: "approvals",
-        kind: "approvals",
-        title: "Requests",
+        ...summary,
         subtitle: `${unsortedItems.length} request${unsortedItems.length === 1 ? "" : "s"}`,
-        preview: latestFirstItems[0]?.preview ?? null,
-        latestActivityAt,
-        lastReadAt,
-        unreadCount,
-        needsAttention: unreadCount > 0,
-        isPinned: false,
-        href: "/messenger/approvals",
+        preview,
         description: "Approvals and assistance needing attention",
         items: chronologicalItems,
       } satisfies MessengerThreadDetail<MessengerRequestThreadItem>,
@@ -2602,7 +2461,8 @@ export function messengerService(db: Db) {
     const itemCount = Number(summaryRows[0]?.itemCount ?? 0) + Number(assistanceCountRows[0]?.itemCount ?? 0);
     return {
       itemCount,
-      summary: approvalSummary(
+      summary: feedSummary(
+        "approvals",
         itemCount,
         assistanceIsLatest ? latestAssistanceAt : latestItem?.latestActivityAt ?? null,
         Number(unreadRows[0]?.unreadCount ?? 0) + Number(unreadAssistanceRows[0]?.unreadCount ?? 0),
@@ -2640,25 +2500,7 @@ export function messengerService(db: Db) {
         ))
         .where(and(eq(heartbeatRuns.orgId, orgId), eq(heartbeatRuns.status, "failed")))
         .orderBy(desc(heartbeatRuns.updatedAt), desc(heartbeatRuns.createdAt)),
-      db
-        .select({
-          id: agentIssueCreationRequests.id,
-          orgId: agentIssueCreationRequests.orgId,
-          agentId: agentIssueCreationRequests.agentId,
-          runId: agentIssueCreationRequests.runId,
-          status: agentIssueCreationRequests.status,
-          error: agentIssueCreationRequests.error,
-          createdAt: agentIssueCreationRequests.createdAt,
-          updatedAt: agentIssueCreationRequests.updatedAt,
-        })
-        .from(agentIssueCreationRequests)
-        .where(and(
-          eq(agentIssueCreationRequests.orgId, orgId),
-          eq(agentIssueCreationRequests.requestedByUserId, userId),
-          inArray(agentIssueCreationRequests.status, ["failed", "cancelled"]),
-          isNull(agentIssueCreationRequests.createdIssueId),
-        ))
-        .orderBy(desc(agentIssueCreationRequests.updatedAt), desc(agentIssueCreationRequests.createdAt)),
+      failedIssueRequests(db, orgId, userId),
       db
         .select({
           id: agents.id,
@@ -2667,16 +2509,7 @@ export function messengerService(db: Db) {
         .from(agents)
         .where(eq(agents.orgId, orgId)),
     ]);
-    const linkedRequestIds = new Set(
-      runRows
-        .map((run) => run.agentIssueCreationRequestId)
-        .filter((requestId): requestId is string => Boolean(requestId)),
-    );
-    return {
-      runRows,
-      requestRows: requestRows.filter((request) => !linkedRequestIds.has(request.id)),
-      agentRows,
-    };
+    return { runRows, requestRows: unlinkedRequests(runRows, requestRows), agentRows };
   }
 
   async function loadFailedRunData(orgId: string, userId: string, threadStates?: ThreadStateSource) {
@@ -2700,72 +2533,35 @@ export function messengerService(db: Db) {
     const items: MessengerSystemThreadItem[] = [...runItems, ...requestItems];
     const latestFirstItems = [...items].sort(compareLatestActivity);
     const chronologicalItems = [...items].sort(compareChronologicalActivity);
-    const latestActivityAt = latestFirstItems[0]?.latestActivityAt ?? null;
-    const unreadCount = systemUnreadCountSince([...runRows, ...requestRows], lastReadAt);
-    return {
-      summary: systemSummary(
-        "failed-runs",
-        "Failed runs",
-        runRows.length,
-        latestActivityAt,
-        unreadCount,
-        lastReadAt,
-        "No failed runs yet",
-        latestFirstItems[0]?.preview ?? null,
-      ),
-      detail: {
-        threadKey: "failed-runs",
-        kind: "failed-runs",
-        title: "Failed runs",
-        subtitle: `${runRows.length} recent failure${runRows.length === 1 ? "" : "s"}`,
-        preview: latestFirstItems[0]?.preview ?? null,
-        latestActivityAt,
-        lastReadAt,
-        unreadCount,
-        needsAttention: unreadCount > 0,
-        isPinned: false,
-        href: "/messenger/system/failed-runs",
-        description: "Recent failed agent runs",
-        items: chronologicalItems,
-      } satisfies MessengerThreadDetail<MessengerSystemThreadItem>,
-    };
+    // Detail counts runs, but unlinked creation failures also contribute to unread state.
+    return systemThreadData(
+      "failed-runs",
+      runRows.length,
+      systemUnreadCountSince([...runRows, ...requestRows], lastReadAt),
+      lastReadAt,
+      chronologicalItems,
+      latestFirstItems[0],
+      "recent failure",
+      "Recent failed agent runs",
+    );
   }
 
   async function loadBudgetAlertData(orgId: string, userId: string, threadStates?: ThreadStateSource) {
     const lastReadAtPromise = lastReadAtForThread(db, orgId, userId, "budget-alerts", threadStates);
-    const incidents = ((await budgetsSvc.overview(orgId)).activeIncidents ?? []) as BudgetIncidentRow[];
+    const incidents = ((await budgetsSvc.overview(orgId)).activeIncidents ?? []) as BudgetIncident[];
     const lastReadAt = await lastReadAtPromise;
 
     const items = incidents.map((incident) => budgetCard(incident));
-    const latestActivityAt = items[0]?.latestActivityAt ?? null;
-    const unreadCount = systemUnreadCountSince(incidents, lastReadAt);
-    return {
-      summary: systemSummary(
-        "budget-alerts",
-        "Budget alerts",
-        incidents.length,
-        latestActivityAt,
-        unreadCount,
-        lastReadAt,
-        "No budget alerts yet",
-        items[0]?.preview ?? null,
-      ),
-      detail: {
-        threadKey: "budget-alerts",
-        kind: "budget-alerts",
-        title: "Budget alerts",
-        subtitle: `${incidents.length} active alert${incidents.length === 1 ? "" : "s"}`,
-        preview: items[0]?.preview ?? null,
-        latestActivityAt,
-        lastReadAt,
-        unreadCount,
-        needsAttention: unreadCount > 0,
-        isPinned: false,
-        href: "/messenger/system/budget-alerts",
-        description: "Open budget incidents",
-        items,
-      } satisfies MessengerThreadDetail<MessengerBudgetThreadItem>,
-    };
+    return systemThreadData(
+      "budget-alerts",
+      incidents.length,
+      systemUnreadCountSince(incidents, lastReadAt),
+      lastReadAt,
+      items,
+      items[0],
+      "active alert",
+      "Open budget incidents",
+    );
   }
 
   async function loadJoinRequestData(orgId: string, userId: string, threadStates?: ThreadStateSource) {
@@ -2777,35 +2573,16 @@ export function messengerService(db: Db) {
       .orderBy(desc(joinRequests.updatedAt), desc(joinRequests.createdAt))) as JoinRequestRow[];
     const lastReadAt = await lastReadAtPromise;
     const items = rows.map((row) => joinRequestCard(row));
-    const latestActivityAt = items[0]?.latestActivityAt ?? null;
-    const unreadCount = systemUnreadCountSince(rows, lastReadAt);
-    return {
-      summary: systemSummary(
-        "join-requests",
-        "Join requests",
-        rows.length,
-        latestActivityAt,
-        unreadCount,
-        lastReadAt,
-        "No pending join requests",
-        items[0]?.preview ?? null,
-      ),
-      detail: {
-        threadKey: "join-requests",
-        kind: "join-requests",
-        title: "Join requests",
-        subtitle: `${rows.length} pending request${rows.length === 1 ? "" : "s"}`,
-        preview: items[0]?.preview ?? null,
-        latestActivityAt,
-        lastReadAt,
-        unreadCount,
-        needsAttention: unreadCount > 0,
-        isPinned: false,
-        href: "/messenger/system/join-requests",
-        description: "Pending organization join requests",
-        items,
-      } satisfies MessengerThreadDetail<MessengerJoinRequestThreadItem>,
-    };
+    return systemThreadData(
+      "join-requests",
+      rows.length,
+      systemUnreadCountSince(rows, lastReadAt),
+      lastReadAt,
+      items,
+      items[0],
+      "pending request",
+      "Pending organization join requests",
+    );
   }
 
   async function loadJoinRequestSummaryData(orgId: string, userId: string, threadStates?: ThreadStateSource): Promise<SystemSummaryData> {
@@ -2848,31 +2625,24 @@ export function messengerService(db: Db) {
       itemCount,
       summary: systemSummary(
         "join-requests",
-        "Join requests",
         itemCount,
         normalizeDate(summaryRow?.latestActivityAt ?? null),
         unreadCount,
         lastReadAt,
-        "No pending join requests",
         latestRequest?.capabilities ?? latestRequest?.requestEmailSnapshot ?? null,
       ),
     };
   }
 
-  async function listThreadSummaries(
+  async function threadSources(
     orgId: string,
     userId: string,
-    options: ThreadSummaryListOptions = {},
+    options: ThreadSummaryListOptions,
+    mode: "all" | "page",
   ) {
-    const syntheticThreadStates = loadThreadStates(db, orgId, userId, [
-      "issues",
-      "approvals",
-      "failed-runs",
-      "budget-alerts",
-      "join-requests",
-    ]);
+    const syntheticThreadStates = loadThreadStates(db, orgId, userId, SYNTHETIC_THREADS);
     const [chats, issueData, splitIssueSummaries, approvalData, failedRunData, budgetData, joinRequestData] = await Promise.all([
-      chatsSvc.listSummaries(orgId, { status: "active" }, userId),
+      mode === "all" ? chatsSvc.listSummaries(orgId, { status: "active" }, userId) : [],
       loadIssueThreadSummaryData(orgId, userId, syntheticThreadStates),
       options.splitIssues
         ? loadSplitIssueSummaries(orgId, userId, syntheticThreadStates, MAX_THREAD_SUMMARY_LIMIT)
@@ -2891,6 +2661,15 @@ export function messengerService(db: Db) {
     if (budgetData.detail.items.length > 0) syntheticSummaries.push(budgetData.summary);
     if (joinRequestData.itemCount > 0) syntheticSummaries.push(joinRequestData.summary);
 
+    return { chats, syntheticSummaries };
+  }
+
+  async function listThreadSummaries(
+    orgId: string,
+    userId: string,
+    options: ThreadSummaryListOptions = {},
+  ) {
+    const { chats, syntheticSummaries } = await threadSources(orgId, userId, options, "all");
     const threadSummaries: MessengerThreadSummary[] = [
       ...chats.filter((chat) => chat.messengerVisible !== false).map(chatSummary),
       ...syntheticSummaries,
@@ -2906,38 +2685,7 @@ export function messengerService(db: Db) {
   ): Promise<MessengerThreadSummaryPage> {
     const limit = normalizeThreadSummaryLimit(options.limit);
     const cursor = decodeThreadSummaryCursor(options.cursor);
-    const syntheticThreadStates = loadThreadStates(db, orgId, userId, [
-      "issues",
-      "approvals",
-      "failed-runs",
-      "budget-alerts",
-      "join-requests",
-    ]);
-    const [
-      issueData,
-      splitIssueSummaries,
-      approvalData,
-      failedRunData,
-      budgetData,
-      joinRequestData,
-    ] = await Promise.all([
-      loadIssueThreadSummaryData(orgId, userId, syntheticThreadStates),
-      options.splitIssues
-        ? loadSplitIssueSummaries(orgId, userId, syntheticThreadStates, MAX_THREAD_SUMMARY_LIMIT)
-        : Promise.resolve([] as MessengerThreadSummary[]),
-      loadApprovalThreadSummaryData(orgId, userId, syntheticThreadStates),
-      loadFailedRunSummaryData(db, orgId, userId, syntheticThreadStates),
-      loadBudgetAlertData(orgId, userId, syntheticThreadStates),
-      loadJoinRequestSummaryData(orgId, userId, syntheticThreadStates),
-    ]);
-
-    const syntheticSummaries: MessengerThreadSummary[] = [];
-    if (options.splitIssues) syntheticSummaries.push(...splitIssueSummaries);
-    else if (issueData.itemCount > 0) syntheticSummaries.push(issueData.summary);
-    if (approvalData.itemCount > 0) syntheticSummaries.push(approvalData.summary);
-    if (failedRunData.itemCount > 0) syntheticSummaries.push(failedRunData.summary);
-    if (budgetData.detail.items.length > 0) syntheticSummaries.push(budgetData.summary);
-    if (joinRequestData.itemCount > 0) syntheticSummaries.push(joinRequestData.summary);
+    const { syntheticSummaries } = await threadSources(orgId, userId, options, "page");
     const syntheticAfterCursor = syntheticSummaries.filter((summary) => threadSummaryIsAfterCursor(summary, cursor));
     const chatAfter = cursor && !cursor.isPinned
       ? {
@@ -2971,9 +2719,8 @@ export function messengerService(db: Db) {
     ]
       .filter((summary) => threadSummaryIsAfterCursor(summary, cursor))
       .sort(comparePinnedThenLatest);
-    const itemLimit = limit;
-    const items = combined.slice(0, itemLimit);
-    const hasMore = combined.length > itemLimit;
+    const items = combined.slice(0, limit);
+    const hasMore = combined.length > limit;
 
     return {
       items,

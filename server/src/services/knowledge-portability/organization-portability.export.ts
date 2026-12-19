@@ -676,46 +676,34 @@ export function createOrganizationPortabilityExportHandlers(context: ExportConte
       { preserveEmptyStrings: true },
     );
 
-    let finalFiles = filterExportFiles(files, input.selectedFiles, rudderExtensionPath);
-    let resolved = buildManifestFromPackageFiles(finalFiles, {
-      sourceLabel: {
-        orgId: organization.id,
-        organizationName: organization.name,
-      },
-    });
-    resolved.manifest.includes = {
-      organization: resolved.manifest.organization !== null,
-      agents: resolved.manifest.agents.length > 0,
-      projects: resolved.manifest.projects.length > 0,
-      issues: resolved.manifest.issues.length > 0,
-      skills: resolved.manifest.skills.length > 0,
+    const finalFiles = filterExportFiles(files, input.selectedFiles, rudderExtensionPath);
+    const resolveExport = () => {
+      const resolved = buildManifestFromPackageFiles(finalFiles, {
+        sourceLabel: { orgId: organization.id, organizationName: organization.name },
+      });
+      const { manifest } = resolved;
+      manifest.includes = {
+        organization: manifest.organization !== null,
+        agents: manifest.agents.length > 0,
+        projects: manifest.projects.length > 0,
+        issues: manifest.issues.length > 0,
+        skills: manifest.skills.length > 0,
+      };
+      manifest.envInputs = dedupeEnvInputs(envInputs);
+      resolved.warnings.unshift(...warnings);
+      return resolved;
     };
-    resolved.manifest.envInputs = dedupeEnvInputs(envInputs);
-    resolved.warnings.unshift(...warnings);
 
+    const preview = resolveExport();
     reportProgress("finalizing", "Finalizing export manifest and README.", 7, Object.keys(finalFiles).length);
     if (!input.selectedFiles || input.selectedFiles.some((entry) => normalizePortablePath(entry) === "README.md")) {
-      finalFiles["README.md"] = generateReadme(resolved.manifest, {
+      finalFiles["README.md"] = generateReadme(preview.manifest, {
         organizationName: organization.name,
         organizationDescription: organization.description ?? null,
       });
     }
 
-    resolved = buildManifestFromPackageFiles(finalFiles, {
-      sourceLabel: {
-        orgId: organization.id,
-        organizationName: organization.name,
-      },
-    });
-    resolved.manifest.includes = {
-      organization: resolved.manifest.organization !== null,
-      agents: resolved.manifest.agents.length > 0,
-      projects: resolved.manifest.projects.length > 0,
-      issues: resolved.manifest.issues.length > 0,
-      skills: resolved.manifest.skills.length > 0,
-    };
-    resolved.manifest.envInputs = dedupeEnvInputs(envInputs);
-    resolved.warnings.unshift(...warnings);
+    const resolved = resolveExport();
     assertNotAborted();
     reportProgress("ready", "Export package is ready.", 8, Object.keys(finalFiles).length);
 

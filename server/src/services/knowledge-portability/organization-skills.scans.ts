@@ -73,6 +73,64 @@ export function createOrganizationSkillScanHandlers(context: OrganizationSkillSc
     };
   };
 
+  async function beginScan(orgId: string) {
+    const imported: OrganizationSkill[] = [];
+    const updated: OrganizationSkill[] = [];
+    const warnings: string[] = [];
+    const accepted = [...await listFull(orgId)];
+    const byKey = new Map(accepted.map((skill) => [skill.key, skill]));
+
+    function trackWarning(message: string) {
+      warnings.push(message);
+      return message;
+    }
+
+    async function accept(skill: ImportedSkill, localRoot?: string) {
+      const sourceDir = normalizeSourceLocatorDirectory(skill.sourceLocator);
+      function sameLocalDirectory(existing: OrganizationSkill) {
+        return existing.sourceType === "local_path" && sourceDir && normalizeSkillDirectory(existing) === sourceDir;
+      }
+
+      let existing = byKey.get(skill.key);
+      if (existing && !sameLocalDirectory(existing)) {
+        return {
+          existingSkillId: existing.id,
+          existingSkillKey: existing.key,
+          existingSourceLocator: existing.sourceLocator,
+          reason: `Skill key ${skill.key} already points at ${existing.sourceLocator ?? "another source"}.`,
+        };
+      }
+      // Local scans may rediscover a managed skill under a new key. Project
+      // scans only replace a matching key at the same local directory.
+      if (!existing && localRoot !== undefined) existing = accepted.find(sameLocalDirectory);
+      if (!existing) {
+        const conflict = accepted.find((entry) =>
+          entry.slug === skill.slug && normalizeSkillDirectory(entry) !== sourceDir);
+        if (conflict) {
+          return {
+            existingSkillId: conflict.id,
+            existingSkillKey: conflict.key,
+            existingSourceLocator: conflict.sourceLocator,
+            reason: `Slug ${skill.slug} is already in use by ${conflict.sourceLocator ?? conflict.key}.`,
+          };
+        }
+      }
+
+      const next = existing && localRoot !== undefined
+        ? prepareSameDirectoryLocalScanUpdate(existing, skill, localRoot)
+        : skill;
+      const [persisted] = await upsertImportedSkills(orgId, [next]);
+      if (!persisted) return;
+      (existing ? updated : imported).push(persisted);
+      const index = accepted.findIndex((entry) => entry.id === persisted.id || entry.key === persisted.key);
+      if (index >= 0) accepted[index] = persisted;
+      else accepted.push(persisted);
+      byKey.set(persisted.key, persisted);
+    }
+
+    return { imported, updated, warnings, trackWarning, accept };
+  }
+
   async function scanProjectWorkspaces(
     orgId: string,
     input: OrganizationSkillProjectScanRequest = {},
@@ -84,69 +142,40 @@ export function createOrganizationSkillScanHandlers(context: OrganizationSkillSc
     const workspaceFilter = new Set(input.workspaceIds ?? []);
     const skipped: OrganizationSkillProjectScanSkipped[] = [];
     const conflicts: OrganizationSkillProjectScanConflict[] = [];
-    const warnings: string[] = [];
-    const imported: OrganizationSkill[] = [];
-    const updated: OrganizationSkill[] = [];
-    const availableSkills = await listFull(orgId);
-    const acceptedSkills = [...availableSkills];
-    const acceptedByKey = new Map(acceptedSkills.map((skill) => [skill.key, skill]));
+    const { imported, updated, warnings, trackWarning, accept } = await beginScan(orgId);
     const scanTargets: ProjectSkillScanTarget[] = [];
     const scannedProjectIds = new Set<string>();
     let discovered = 0;
 
-    const trackWarning = (message: string) => {
-      warnings.push(message);
-      return message;
-    };
-    const upsertAcceptedSkill = (skill: OrganizationSkill) => {
-      const nextIndex = acceptedSkills.findIndex((entry) => entry.id === skill.id || entry.key === skill.key);
-      if (nextIndex >= 0) acceptedSkills[nextIndex] = skill;
-      else acceptedSkills.push(skill);
-      acceptedByKey.set(skill.key, skill);
-    };
-
     for (const project of projectRows) {
       for (const workspace of project.workspaces) {
         if (workspaceFilter.size > 0 && !workspaceFilter.has(workspace.id)) continue;
-        const workspaceCwd = asString(workspace.cwd);
-        if (!workspaceCwd) {
-          skipped.push({
-            projectId: project.id,
-            projectName: project.name,
-            workspaceId: workspace.id,
-            workspaceName: workspace.name,
-            path: null,
-            reason: trackWarning(`Skipped ${project.name} / ${workspace.name}: no local workspace path is configured.`),
-          });
-          continue;
-        }
-
-        const workspaceStat = await statPath(workspaceCwd);
-        if (!workspaceStat?.isDirectory()) {
-          skipped.push({
-            projectId: project.id,
-            projectName: project.name,
-            workspaceId: workspace.id,
-            workspaceName: workspace.name,
-            path: workspaceCwd,
-            reason: trackWarning(`Skipped ${project.name} / ${workspace.name}: local workspace path is not available at ${workspaceCwd}.`),
-          });
-          continue;
-        }
-
-        scanTargets.push({
+        const location = {
           projectId: project.id,
           projectName: project.name,
           workspaceId: workspace.id,
           workspaceName: workspace.name,
-          workspaceCwd,
-        });
+        };
+        const workspaceCwd = asString(workspace.cwd);
+        if (!workspaceCwd || !(await statPath(workspaceCwd))?.isDirectory()) {
+          const detail = workspaceCwd
+            ? `local workspace path is not available at ${workspaceCwd}.`
+            : "no local workspace path is configured.";
+          skipped.push({
+            ...location,
+            path: workspaceCwd,
+            reason: trackWarning(`Skipped ${project.name} / ${workspace.name}: ${detail}`),
+          });
+          continue;
+        }
+        scanTargets.push({ ...location, workspaceCwd });
       }
     }
 
     for (const target of scanTargets) {
       scannedProjectIds.add(target.projectId);
       const directories = await discoverProjectWorkspaceSkillDirectories(target);
+      const { workspaceCwd, ...location } = target;
 
       for (const directory of directories) {
         discovered += 1;
@@ -155,86 +184,28 @@ export function createOrganizationSkillScanHandlers(context: OrganizationSkillSc
         try {
           nextSkill = await readLocalSkillImportFromDirectory(orgId, directory.skillDir, {
             inventoryMode: directory.inventoryMode,
-            metadata: {
-              sourceKind: "project_scan",
-              projectId: target.projectId,
-              projectName: target.projectName,
-              workspaceId: target.workspaceId,
-              workspaceName: target.workspaceName,
-              workspaceCwd: target.workspaceCwd,
-            },
+            metadata: { sourceKind: "project_scan", ...location, workspaceCwd },
           });
         } catch (error) {
           const message = error instanceof Error ? error.message : String(error);
           skipped.push({
-            projectId: target.projectId,
-            projectName: target.projectName,
-            workspaceId: target.workspaceId,
-            workspaceName: target.workspaceName,
+            ...location,
             path: directory.skillDir,
             reason: trackWarning(`Skipped ${directory.skillDir}: ${message}`),
           });
           continue;
         }
 
-        const normalizedSourceDir = normalizeSourceLocatorDirectory(nextSkill.sourceLocator);
-        const existingByKey = acceptedByKey.get(nextSkill.key) ?? null;
-        if (existingByKey) {
-          const existingSourceDir = normalizeSkillDirectory(existingByKey);
-          if (
-            existingByKey.sourceType !== "local_path"
-            || !existingSourceDir
-            || !normalizedSourceDir
-            || existingSourceDir !== normalizedSourceDir
-          ) {
-            conflicts.push({
-              slug: nextSkill.slug,
-              key: nextSkill.key,
-              projectId: target.projectId,
-              projectName: target.projectName,
-              workspaceId: target.workspaceId,
-              workspaceName: target.workspaceName,
-              path: directory.skillDir,
-              existingSkillId: existingByKey.id,
-              existingSkillKey: existingByKey.key,
-              existingSourceLocator: existingByKey.sourceLocator,
-              reason: `Skill key ${nextSkill.key} already points at ${existingByKey.sourceLocator ?? "another source"}.`,
-            });
-            continue;
-          }
-
-          const persisted = (await upsertImportedSkills(orgId, [nextSkill]))[0];
-          if (!persisted) continue;
-          updated.push(persisted);
-          upsertAcceptedSkill(persisted);
-          continue;
-        }
-
-        const slugConflict = acceptedSkills.find((skill) => {
-          if (skill.slug !== nextSkill.slug) return false;
-          return normalizeSkillDirectory(skill) !== normalizedSourceDir;
-        });
-        if (slugConflict) {
+        const conflict = await accept(nextSkill);
+        if (conflict) {
           conflicts.push({
             slug: nextSkill.slug,
             key: nextSkill.key,
-            projectId: target.projectId,
-            projectName: target.projectName,
-            workspaceId: target.workspaceId,
-            workspaceName: target.workspaceName,
+            ...location,
             path: directory.skillDir,
-            existingSkillId: slugConflict.id,
-            existingSkillKey: slugConflict.key,
-            existingSourceLocator: slugConflict.sourceLocator,
-            reason: `Slug ${nextSkill.slug} is already in use by ${slugConflict.sourceLocator ?? slugConflict.key}.`,
+            ...conflict,
           });
-          continue;
         }
-
-        const persisted = (await upsertImportedSkills(orgId, [nextSkill]))[0];
-        if (!persisted) continue;
-        imported.push(persisted);
-        upsertAcceptedSkill(persisted);
       }
     }
 
@@ -270,24 +241,8 @@ export function createOrganizationSkillScanHandlers(context: OrganizationSkillSc
 
     const skipped: OrganizationSkillLocalScanSkipped[] = [];
     const conflicts: OrganizationSkillLocalScanConflict[] = [];
-    const warnings: string[] = [];
-    const imported: OrganizationSkill[] = [];
-    const updated: OrganizationSkill[] = [];
-    const availableSkills = await listFull(orgId);
-    const acceptedSkills = [...availableSkills];
-    const acceptedByKey = new Map(acceptedSkills.map((skill) => [skill.key, skill]));
+    const { imported, updated, warnings, trackWarning, accept } = await beginScan(orgId);
     let discovered = 0;
-
-    const trackWarning = (message: string) => {
-      warnings.push(message);
-      return message;
-    };
-    const upsertAcceptedSkill = (skill: OrganizationSkill) => {
-      const nextIndex = acceptedSkills.findIndex((entry) => entry.id === skill.id || entry.key === skill.key);
-      if (nextIndex >= 0) acceptedSkills[nextIndex] = skill;
-      else acceptedSkills.push(skill);
-      acceptedByKey.set(skill.key, skill);
-    };
 
     for (const root of roots) {
       const rootStat = await statPath(root);
@@ -317,75 +272,16 @@ export function createOrganizationSkillScanHandlers(context: OrganizationSkillSc
 
       for (const discoveredSkill of discoveredSkills) {
         const nextSkill = applyLocalScanMetadata(discoveredSkill, root);
-        const normalizedSourceDir = normalizeSourceLocatorDirectory(nextSkill.sourceLocator);
-        const existingByKey = acceptedByKey.get(nextSkill.key) ?? null;
-        if (existingByKey) {
-          const existingSourceDir = normalizeSkillDirectory(existingByKey);
-          if (
-            existingByKey.sourceType !== "local_path"
-            || !existingSourceDir
-            || !normalizedSourceDir
-            || existingSourceDir !== normalizedSourceDir
-          ) {
-            conflicts.push({
-              root,
-              slug: nextSkill.slug,
-              key: nextSkill.key,
-              path: nextSkill.sourceLocator ?? root,
-              existingSkillId: existingByKey.id,
-              existingSkillKey: existingByKey.key,
-              existingSourceLocator: existingByKey.sourceLocator,
-              reason: `Skill key ${nextSkill.key} already points at ${existingByKey.sourceLocator ?? "another source"}.`,
-            });
-            continue;
-          }
-
-          const persisted = (await upsertImportedSkills(orgId, [
-            prepareSameDirectoryLocalScanUpdate(existingByKey, nextSkill, root),
-          ]))[0];
-          if (!persisted) continue;
-          updated.push(persisted);
-          upsertAcceptedSkill(persisted);
-          continue;
-        }
-
-        const existingByDirectory = acceptedSkills.find((skill) => {
-          if (skill.sourceType !== "local_path") return false;
-          const existingSourceDir = normalizeSkillDirectory(skill);
-          return Boolean(existingSourceDir && normalizedSourceDir && existingSourceDir === normalizedSourceDir);
-        });
-        if (existingByDirectory) {
-          const persisted = (await upsertImportedSkills(orgId, [
-            prepareSameDirectoryLocalScanUpdate(existingByDirectory, nextSkill, root),
-          ]))[0];
-          if (!persisted) continue;
-          updated.push(persisted);
-          upsertAcceptedSkill(persisted);
-          continue;
-        }
-
-        const slugConflict = acceptedSkills.find((skill) => {
-          if (skill.slug !== nextSkill.slug) return false;
-          return normalizeSkillDirectory(skill) !== normalizedSourceDir;
-        });
-        if (slugConflict) {
+        const conflict = await accept(nextSkill, root);
+        if (conflict) {
           conflicts.push({
             root,
             slug: nextSkill.slug,
             key: nextSkill.key,
             path: nextSkill.sourceLocator ?? root,
-            existingSkillId: slugConflict.id,
-            existingSkillKey: slugConflict.key,
-            existingSourceLocator: slugConflict.sourceLocator,
-            reason: `Slug ${nextSkill.slug} is already in use by ${slugConflict.sourceLocator ?? slugConflict.key}.`,
+            ...conflict,
           });
-          continue;
         }
-
-        const persisted = (await upsertImportedSkills(orgId, [nextSkill]))[0];
-        if (!persisted) continue;
-        imported.push(persisted);
-        upsertAcceptedSkill(persisted);
       }
     }
 

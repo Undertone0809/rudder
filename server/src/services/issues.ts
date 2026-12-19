@@ -31,6 +31,7 @@ import {
 } from "@rudderhq/db";
 import {
   isUuidLike,
+  type Issue,
   type IssueSearchField,
   type IssueSearchMatch,
   type ReorderIssue
@@ -81,7 +82,6 @@ import {
   type IssueRow,
   type IssueSortDir,
   type IssueSortField,
-  type IssueUserCommentStats,
   type IssueWithLabelsAndRun,
   type IssueWithSearchMatch
 } from "./issues.helpers.js";
@@ -323,20 +323,14 @@ export function issueService(db: Db, storage?: StorageService) {
     }
   }
 
-  async function assertAssignableAgent(orgId: string, agentId: string) {
-    await assertIssueAgentPrincipal(orgId, agentId, "Assignee");
-  }
-
-  async function assertAssignableUser(orgId: string, userId: string) {
-    await assertIssueUserPrincipal(orgId, userId, "Assignee");
-  }
-
-  async function assertReviewerAgent(orgId: string, agentId: string) {
-    await assertIssueAgentPrincipal(orgId, agentId, "Reviewer");
-  }
-
-  async function assertReviewerUser(orgId: string, userId: string) {
-    await assertIssueUserPrincipal(orgId, userId, "Reviewer");
+  async function validatePrincipal(
+    orgId: string,
+    role: "Assignee" | "Reviewer",
+    agentId: string | null | undefined,
+    userId: string | null | undefined,
+  ) {
+    if (agentId) await assertIssueAgentPrincipal(orgId, agentId, role);
+    if (userId) await assertIssueUserPrincipal(orgId, userId, role);
   }
 
   async function assertValidProjectWorkspace(orgId: string, projectId: string | null | undefined, projectWorkspaceId: string) {
@@ -645,6 +639,45 @@ export function issueService(db: Db, storage?: StorageService) {
     }));
   }
 
+  async function checkoutState(id: string) {
+    const current = await db
+      .select({
+        id: issues.id,
+        status: issues.status,
+        assigneeAgentId: issues.assigneeAgentId,
+        checkoutRunId: issues.checkoutRunId,
+        executionRunId: issues.executionRunId,
+      })
+      .from(issues)
+      .where(eq(issues.id, id))
+      .then((rows) => rows[0] ?? null);
+
+    if (!current) throw notFound("Issue not found");
+    return current;
+  }
+
+  function issueById(id: string) {
+    return db.select().from(issues).where(eq(issues.id, id)).then((rows) => rows[0]);
+  }
+
+  async function labeledIssue(row: IssueRow) {
+    const [issue] = await withIssueLabels(db, [row]);
+    return issue;
+  }
+
+  async function getByOrigin(orgId: string, originKind: string, originId: string) {
+    const row = await db
+      .select()
+      .from(issues)
+      .where(and(
+        eq(issues.orgId, orgId),
+        eq(issues.originKind, originKind),
+        eq(issues.originId, originId),
+      ))
+      .then((rows) => rows[0] ?? null);
+    return row ? labeledIssue(row) : null;
+  }
+
   const service = {
     listFollows: async (orgId: string, userId: string) => {
       const rows = await db
@@ -949,18 +982,8 @@ export function issueService(db: Db, storage?: StorageService) {
             inArray(issueReadStates.issueId, issueIds),
           ),
         );
-      const statsByIssueId = new Map<string, IssueUserCommentStats>(statsRows.map((row) => [row.issueId, row]));
-      for (const row of notificationRows) {
-        const existing = statsByIssueId.get(row.issueId);
-        statsByIssueId.set(row.issueId, {
-          ...(existing ?? {
-            issueId: row.issueId,
-            myLastCommentAt: null,
-            lastExternalCommentAt: null,
-          }),
-          lastExternalActivityAt: row.lastExternalActivityAt,
-        });
-      }
+      const statsByIssueId = new Map(statsRows.map((row) => [row.issueId, row]));
+      const activityByIssueId = new Map(notificationRows.map((row) => [row.issueId, row.lastExternalActivityAt]));
       const readByIssueId = new Map(readRows.map((row) => [row.issueId, row.myLastReadAt]));
 
       return withSearchMatches.map((row) => ({
@@ -969,7 +992,7 @@ export function issueService(db: Db, storage?: StorageService) {
           myLastCommentAt: statsByIssueId.get(row.id)?.myLastCommentAt ?? null,
           myLastReadAt: readByIssueId.get(row.id) ?? null,
           lastExternalCommentAt: statsByIssueId.get(row.id)?.lastExternalCommentAt ?? null,
-          lastExternalActivityAt: statsByIssueId.get(row.id)?.lastExternalActivityAt ?? null,
+          lastExternalActivityAt: activityByIssueId.get(row.id) ?? null,
         }),
       }));
     },
@@ -1019,14 +1042,8 @@ export function issueService(db: Db, storage?: StorageService) {
     },
 
     getById: async (id: string) => {
-      const row = await db
-        .select()
-        .from(issues)
-        .where(eq(issues.id, id))
-        .then((rows) => rows[0] ?? null);
-      if (!row) return null;
-      const [enriched] = await withIssueLabels(db, [row]);
-      return enriched;
+      const row = await issueById(id);
+      return row ? labeledIssue(row) : null;
     },
 
     getByIdentifier: async (identifier: string) => {
@@ -1056,25 +1073,10 @@ export function issueService(db: Db, storage?: StorageService) {
           }
         }
       }
-      if (!row) return null;
-      const [enriched] = await withIssueLabels(db, [row]);
-      return enriched;
+      return row ? labeledIssue(row) : null;
     },
 
-    getByOrigin: async (orgId: string, originKind: string, originId: string) => {
-      const row = await db
-        .select()
-        .from(issues)
-        .where(and(
-          eq(issues.orgId, orgId),
-          eq(issues.originKind, originKind),
-          eq(issues.originId, originId),
-        ))
-        .then((rows) => rows[0] ?? null);
-      if (!row) return null;
-      const [enriched] = await withIssueLabels(db, [row]);
-      return enriched;
-    },
+    getByOrigin,
 
     createWithResult: async (orgId: string, data: IssueCreateInput) => {
       const issue = await createIssue(orgId, data);
@@ -1097,38 +1099,17 @@ export function issueService(db: Db, storage?: StorageService) {
       const issueData = { ...rawIssueData };
       const idempotentOrigin = resolveIdempotentIssueOrigin(issueData.originKind, issueData.originId);
       if (idempotentOrigin) {
-        const existing = await db
-          .select()
-          .from(issues)
-          .where(and(
-            eq(issues.orgId, orgId),
-            eq(issues.originKind, idempotentOrigin.kind),
-            eq(issues.originId, idempotentOrigin.id),
-          ))
-          .then((rows) => rows[0] ?? null);
-        if (existing) {
-          const [enriched] = await withIssueLabels(db, [existing]);
-          return rememberIssueCreateResult(enriched, false);
-        }
+        const existing = await getByOrigin(orgId, idempotentOrigin.kind, idempotentOrigin.id);
+        if (existing) return rememberIssueCreateResult(existing, false);
       }
       if (data.assigneeAgentId && data.assigneeUserId) {
         throw unprocessable("Issue can only have one assignee");
       }
-      if (data.assigneeAgentId) {
-        await assertAssignableAgent(orgId, data.assigneeAgentId);
-      }
-      if (data.assigneeUserId) {
-        await assertAssignableUser(orgId, data.assigneeUserId);
-      }
+      await validatePrincipal(orgId, "Assignee", data.assigneeAgentId, data.assigneeUserId);
       if (data.reviewerAgentId && data.reviewerUserId) {
         throw unprocessable("Issue can only have one reviewer");
       }
-      if (data.reviewerAgentId) {
-        await assertReviewerAgent(orgId, data.reviewerAgentId);
-      }
-      if (data.reviewerUserId) {
-        await assertReviewerUser(orgId, data.reviewerUserId);
-      }
+      await validatePrincipal(orgId, "Reviewer", data.reviewerAgentId, data.reviewerUserId);
       assertIssueReviewStateTransition({
         currentStatus: "backlog",
         nextStatus: data.status,
@@ -1339,18 +1320,9 @@ export function issueService(db: Db, storage?: StorageService) {
         if (!idempotentOrigin || !isUniqueConstraintConflict(error, idempotentOrigin.constraint)) {
           throw error;
         }
-        const existing = await db
-          .select()
-          .from(issues)
-          .where(and(
-            eq(issues.orgId, orgId),
-            eq(issues.originKind, idempotentOrigin.kind),
-            eq(issues.originId, idempotentOrigin.id),
-          ))
-          .then((rows) => rows[0] ?? null);
+        const existing = await getByOrigin(orgId, idempotentOrigin.kind, idempotentOrigin.id);
         if (!existing) throw error;
-        const [enriched] = await withIssueLabels(db, [existing]);
-        return rememberIssueCreateResult(enriched, false);
+        return rememberIssueCreateResult(existing, false);
       }
     },
 
@@ -1364,11 +1336,7 @@ export function issueService(db: Db, storage?: StorageService) {
         requireReviewableStatus?: boolean;
       },
     ) => {
-      const existing = await db
-        .select()
-        .from(issues)
-        .where(eq(issues.id, id))
-        .then((rows) => rows[0] ?? null);
+      const existing = await issueById(id);
       if (!existing) return null;
 
       data = await resolveIssueReferenceInputs(
@@ -1515,18 +1483,8 @@ export function issueService(db: Db, storage?: StorageService) {
       if (patch.status === "in_progress" && !nextAssigneeAgentId && !nextAssigneeUserId) {
         throw unprocessable("in_progress issues require an assignee");
       }
-      if (issueData.assigneeAgentId) {
-        await assertAssignableAgent(existing.orgId, issueData.assigneeAgentId);
-      }
-      if (issueData.assigneeUserId) {
-        await assertAssignableUser(existing.orgId, issueData.assigneeUserId);
-      }
-      if (issueData.reviewerAgentId) {
-        await assertReviewerAgent(existing.orgId, issueData.reviewerAgentId);
-      }
-      if (issueData.reviewerUserId) {
-        await assertReviewerUser(existing.orgId, issueData.reviewerUserId);
-      }
+      await validatePrincipal(existing.orgId, "Assignee", issueData.assigneeAgentId, issueData.assigneeUserId);
+      await validatePrincipal(existing.orgId, "Reviewer", issueData.reviewerAgentId, issueData.reviewerUserId);
       if (issueData.goalId) {
         await assertValidGoal(existing.orgId, issueData.goalId);
       }
@@ -1853,7 +1811,7 @@ export function issueService(db: Db, storage?: StorageService) {
       if (!issueCompany) throw notFound("Issue not found");
       const resolvedCheckout = await resolveIssueReferenceInputs(db, issueCompany.orgId, { agentId });
       agentId = resolvedCheckout.agentId as string;
-      await assertAssignableAgent(issueCompany.orgId, agentId);
+      await assertIssueAgentPrincipal(issueCompany.orgId, agentId, "Assignee");
 
       const now = new Date();
       const sameRunAssigneeCondition = checkoutRunId
@@ -1887,28 +1845,12 @@ export function issueService(db: Db, storage?: StorageService) {
         .returning()
         .then((rows) => rows[0] ?? null);
 
-      if (updated) {
-        const [enriched] = await withIssueLabels(db, [updated]);
-        return enriched;
-      }
+      if (updated) return labeledIssue(updated);
 
-      const current = await db
-        .select({
-          id: issues.id,
-          status: issues.status,
-          assigneeAgentId: issues.assigneeAgentId,
-          checkoutRunId: issues.checkoutRunId,
-          executionRunId: issues.executionRunId,
-        })
-        .from(issues)
-        .where(eq(issues.id, id))
-        .then((rows) => rows[0] ?? null);
-
-      if (!current) throw notFound("Issue not found");
-
+      const current = await checkoutState(id);
+      const assigned = current.assigneeAgentId === agentId && current.status === "in_progress";
       if (
-        current.assigneeAgentId === agentId &&
-        current.status === "in_progress" &&
+        assigned &&
         current.checkoutRunId == null &&
         (current.executionRunId == null || current.executionRunId === checkoutRunId) &&
         checkoutRunId
@@ -1936,8 +1878,7 @@ export function issueService(db: Db, storage?: StorageService) {
 
       if (
         checkoutRunId &&
-        current.assigneeAgentId === agentId &&
-        current.status === "in_progress" &&
+        assigned &&
         current.checkoutRunId &&
         current.checkoutRunId !== checkoutRunId
       ) {
@@ -1947,22 +1888,12 @@ export function issueService(db: Db, storage?: StorageService) {
           actorRunId: checkoutRunId,
           expectedCheckoutRunId: current.checkoutRunId,
         });
-        if (adopted) {
-          const row = await db.select().from(issues).where(eq(issues.id, id)).then((rows) => rows[0]!);
-          const [enriched] = await withIssueLabels(db, [row]);
-          return enriched;
-        }
+        if (adopted) return labeledIssue((await issueById(id))!);
       }
 
       // If this run already owns it and it's in_progress, return it (no self-409)
-      if (
-        current.assigneeAgentId === agentId &&
-        current.status === "in_progress" &&
-        sameRunLock(current.checkoutRunId, checkoutRunId)
-      ) {
-        const row = await db.select().from(issues).where(eq(issues.id, id)).then((rows) => rows[0]!);
-        const [enriched] = await withIssueLabels(db, [row]);
-        return enriched;
+      if (assigned && sameRunLock(current.checkoutRunId, checkoutRunId)) {
+        return labeledIssue((await issueById(id))!);
       }
 
       throw conflict("Issue checkout conflict", {
@@ -1975,42 +1906,17 @@ export function issueService(db: Db, storage?: StorageService) {
     },
 
     assertCheckoutOwner: async (id: string, actorAgentId: string, actorRunId: string | null) => {
-      const current = await db
-        .select({
-          id: issues.id,
-          status: issues.status,
-          assigneeAgentId: issues.assigneeAgentId,
-          checkoutRunId: issues.checkoutRunId,
-          executionRunId: issues.executionRunId,
-        })
-        .from(issues)
-        .where(eq(issues.id, id))
-        .then((rows) => rows[0] ?? null);
+      const current = await checkoutState(id);
 
-      if (!current) throw notFound("Issue not found");
-
-      if (
-        current.status === "in_progress" &&
-        current.assigneeAgentId === actorAgentId &&
-        sameRunLock(current.checkoutRunId, actorRunId)
-      ) {
+      const assigned = current.status === "in_progress" && current.assigneeAgentId === actorAgentId;
+      const ownsExecution = actorRunId && current.checkoutRunId == null && current.executionRunId === actorRunId;
+      if (assigned && (sameRunLock(current.checkoutRunId, actorRunId) || ownsExecution)) {
         return { ...current, adoptedFromRunId: null as string | null };
       }
 
       if (
         actorRunId &&
-        current.status === "in_progress" &&
-        current.assigneeAgentId === actorAgentId &&
-        current.checkoutRunId == null &&
-        current.executionRunId === actorRunId
-      ) {
-        return { ...current, adoptedFromRunId: null as string | null };
-      }
-
-      if (
-        actorRunId &&
-        current.status === "in_progress" &&
-        current.assigneeAgentId === actorAgentId &&
+        assigned &&
         current.checkoutRunId &&
         current.checkoutRunId !== actorRunId
       ) {
@@ -2046,15 +1952,10 @@ export function issueService(db: Db, storage?: StorageService) {
     ...createIssueCommentAttachmentMethods({ db, instanceSettings, redactIssueComment }),
 
     getAncestors: async (issueId: string) => {
-      const raw: Array<{
-        id: string; identifier: string | null; title: string; description: string | null;
-        status: string; priority: string;
-        assigneeAgentId: string | null; assigneeUserId: string | null;
-        reviewerAgentId: string | null; reviewerUserId: string | null;
-        projectId: string | null; goalId: string | null;
-      }> = [];
+      type Ancestor = NonNullable<Issue["ancestors"]>[number];
+      const raw: Array<Omit<Ancestor, "project" | "goal">> = [];
       const visited = new Set<string>([issueId]);
-      const start = await db.select().from(issues).where(eq(issues.id, issueId)).then(r => r[0] ?? null);
+      const start = await issueById(issueId);
       let currentId = start?.parentId ?? null;
       while (currentId && !visited.has(currentId) && raw.length < 50) {
         visited.add(currentId);
@@ -2083,40 +1984,17 @@ export function issueService(db: Db, storage?: StorageService) {
       const projectIds = [...new Set(raw.map(a => a.projectId).filter((id): id is string => id != null))];
       const goalIds = [...new Set(raw.map(a => a.goalId).filter((id): id is string => id != null))];
 
-      const projectMap = new Map<string, {
-        id: string;
-        name: string;
-        description: string | null;
-        status: string;
-        goalId: string | null;
-        workspaces: Array<{
-          id: string;
-          orgId: string;
-          projectId: string;
-          name: string;
-          cwd: string | null;
-          repoUrl: string | null;
-          repoRef: string | null;
-          metadata: Record<string, unknown> | null;
-          isPrimary: boolean;
-          createdAt: Date;
-          updatedAt: Date;
-        }>;
-        primaryWorkspace: {
-          id: string;
-          orgId: string;
-          projectId: string;
-          name: string;
-          cwd: string | null;
-          repoUrl: string | null;
-          repoRef: string | null;
-          metadata: Record<string, unknown> | null;
-          isPrimary: boolean;
-          createdAt: Date;
-          updatedAt: Date;
-        } | null;
+      type AncestorWorkspace = Pick<
+        typeof projectWorkspaces.$inferSelect,
+        "id" | "orgId" | "projectId" | "name" | "cwd" | "repoUrl" | "repoRef" | "metadata"
+        | "isPrimary" | "createdAt" | "updatedAt"
+      >;
+      type AncestorProject = Omit<NonNullable<Ancestor["project"]>, "workspaces" | "primaryWorkspace">;
+      const projectMap = new Map<string, AncestorProject & {
+        workspaces: AncestorWorkspace[];
+        primaryWorkspace: AncestorWorkspace | null;
       }>();
-      const goalMap = new Map<string, { id: string; title: string; description: string | null; level: string; status: string }>();
+      const goalMap = new Map<string, NonNullable<Ancestor["goal"]>>();
 
       if (projectIds.length > 0) {
         const workspaceRows = await db

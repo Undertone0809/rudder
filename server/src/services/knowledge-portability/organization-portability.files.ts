@@ -11,8 +11,11 @@ import {
   COMPANY_LOGO_CONTENT_TYPE_EXTENSIONS,
   DEFAULT_INCLUDE,
   asString,
+  isEmptyArray,
+  isEmptyObject,
   isPlainRecord,
   isSensitiveEnvKey,
+  stripEmptyValues,
   type ResolvedSource,
 } from "./organization-portability.core.js";
 import {
@@ -22,6 +25,10 @@ import {
   parseYamlFile,
   readIncludeEntries,
 } from "./organization-portability.package.js";
+import { normalizePortablePath } from "./organization-skills.catalog.js";
+
+export { normalizePortablePath };
+
 export function normalizeInclude(input?: Partial<OrganizationPortabilityInclude>): OrganizationPortabilityInclude {
   return {
     organization: input?.organization ?? DEFAULT_INCLUDE.organization,
@@ -30,20 +37,6 @@ export function normalizeInclude(input?: Partial<OrganizationPortabilityInclude>
     issues: input?.issues ?? DEFAULT_INCLUDE.issues,
     skills: input?.skills ?? DEFAULT_INCLUDE.skills,
   };
-}
-
-export function normalizePortablePath(input: string) {
-  const normalized = input.replace(/\\/g, "/").replace(/^\.\/+/, "");
-  const parts: string[] = [];
-  for (const segment of normalized.split("/")) {
-    if (!segment || segment === ".") continue;
-    if (segment === "..") {
-      if (parts.length > 0) parts.pop();
-      continue;
-    }
-    parts.push(segment);
-  }
-  return parts.join("/");
 }
 
 export function resolvePortablePath(fromPath: string, targetPath: string) {
@@ -247,11 +240,7 @@ export function filterExportFiles(
     return files;
   }
 
-  const selectedFiles = new Set(
-    selectedFilesInput
-      .map((entry) => normalizePortablePath(entry))
-      .filter((entry) => entry.length > 0),
-  );
+  const selectedFiles = normalizeSelectedFiles(selectedFilesInput)!;
   const filtered: Record<string, OrganizationPortabilityFileEntry> = {};
   for (const [filePath, content] of Object.entries(files)) {
     if (!selectedFiles.has(filePath)) continue;
@@ -421,44 +410,7 @@ export function pruneDefaultLikeValue(
 export function renderYamlScalar(value: unknown): string {
   if (value === null) return "null";
   if (typeof value === "boolean" || typeof value === "number") return String(value);
-  if (typeof value === "string") return JSON.stringify(value);
   return JSON.stringify(value);
-}
-
-export function isEmptyObject(value: unknown): boolean {
-  return isPlainRecord(value) && Object.keys(value).length === 0;
-}
-
-export function isEmptyArray(value: unknown): boolean {
-  return Array.isArray(value) && value.length === 0;
-}
-
-export function stripEmptyValues(value: unknown, opts?: { preserveEmptyStrings?: boolean }): unknown {
-  if (Array.isArray(value)) {
-    const next = value
-      .map((entry) => stripEmptyValues(entry, opts))
-      .filter((entry) => entry !== undefined);
-    return next.length > 0 ? next : undefined;
-  }
-  if (isPlainRecord(value)) {
-    const next: Record<string, unknown> = {};
-    for (const [key, entry] of Object.entries(value)) {
-      const cleaned = stripEmptyValues(entry, opts);
-      if (cleaned === undefined) continue;
-      next[key] = cleaned;
-    }
-    return Object.keys(next).length > 0 ? next : undefined;
-  }
-  if (
-    value === undefined ||
-    value === null ||
-    (!opts?.preserveEmptyStrings && value === "") ||
-    isEmptyArray(value) ||
-    isEmptyObject(value)
-  ) {
-    return undefined;
-  }
-  return value;
 }
 
 export const YAML_KEY_PRIORITY = [
@@ -511,72 +463,36 @@ export function orderedYamlEntries(value: Record<string, unknown>) {
   return Object.entries(value).sort(([leftKey], [rightKey]) => compareYamlKeys(leftKey, rightKey));
 }
 
+function appendYamlEntry(lines: string[], prefix: string, entry: unknown, depth: number) {
+  if (entry === null || typeof entry === "string" || typeof entry === "boolean"
+    || typeof entry === "number" || isEmptyArray(entry) || isEmptyObject(entry)) {
+    lines.push(`${prefix} ${renderYamlScalar(entry)}`);
+  } else {
+    lines.push(prefix);
+    lines.push(...renderYamlBlock(entry, depth + 1));
+  }
+}
+
 export function renderYamlBlock(value: unknown, indentLevel: number): string[] {
   const indent = "  ".repeat(indentLevel);
-
+  const lines: string[] = [];
   if (Array.isArray(value)) {
     if (value.length === 0) return [`${indent}[]`];
-    const lines: string[] = [];
-    for (const entry of value) {
-      const scalar =
-        entry === null ||
-        typeof entry === "string" ||
-        typeof entry === "boolean" ||
-        typeof entry === "number" ||
-        Array.isArray(entry) && entry.length === 0 ||
-        isEmptyObject(entry);
-      if (scalar) {
-        lines.push(`${indent}- ${renderYamlScalar(entry)}`);
-        continue;
-      }
-      lines.push(`${indent}-`);
-      lines.push(...renderYamlBlock(entry, indentLevel + 1));
-    }
-    return lines;
-  }
-
-  if (isPlainRecord(value)) {
+    for (const entry of value) appendYamlEntry(lines, `${indent}-`, entry, indentLevel);
+  } else if (isPlainRecord(value)) {
     const entries = orderedYamlEntries(value);
     if (entries.length === 0) return [`${indent}{}`];
-    const lines: string[] = [];
-    for (const [key, entry] of entries) {
-      const scalar =
-        entry === null ||
-        typeof entry === "string" ||
-        typeof entry === "boolean" ||
-        typeof entry === "number" ||
-        Array.isArray(entry) && entry.length === 0 ||
-        isEmptyObject(entry);
-      if (scalar) {
-        lines.push(`${indent}${key}: ${renderYamlScalar(entry)}`);
-        continue;
-      }
-      lines.push(`${indent}${key}:`);
-      lines.push(...renderYamlBlock(entry, indentLevel + 1));
-    }
-    return lines;
+    for (const [key, entry] of entries) appendYamlEntry(lines, `${indent}${key}:`, entry, indentLevel);
+  } else {
+    lines.push(`${indent}${renderYamlScalar(value)}`);
   }
-
-  return [`${indent}${renderYamlScalar(value)}`];
+  return lines;
 }
 
 export function renderFrontmatter(frontmatter: Record<string, unknown>) {
   const lines: string[] = ["---"];
   for (const [key, value] of orderedYamlEntries(frontmatter)) {
-    // Skip null/undefined values — don't export empty fields
-    if (value === null || value === undefined) continue;
-    const scalar =
-      typeof value === "string" ||
-      typeof value === "boolean" ||
-      typeof value === "number" ||
-      Array.isArray(value) && value.length === 0 ||
-      isEmptyObject(value);
-    if (scalar) {
-      lines.push(`${key}: ${renderYamlScalar(value)}`);
-      continue;
-    }
-    lines.push(`${key}:`);
-    lines.push(...renderYamlBlock(value, 1));
+    if (value !== null && value !== undefined) appendYamlEntry(lines, `${key}:`, value, 0);
   }
   lines.push("---");
   return `${lines.join("\n")}\n`;

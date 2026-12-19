@@ -9,7 +9,7 @@ import {
   projects,
 } from "@rudderhq/db";
 import type { AgentIssueCreationRequestStatus, CreateAgentIssueCreationRequest } from "@rudderhq/shared";
-import { and, asc, desc, eq, inArray, isNull, or, sql } from "drizzle-orm";
+import { and, asc, desc, eq, inArray, isNull, or, sql, type SQL } from "drizzle-orm";
 import { randomUUID } from "node:crypto";
 import { conflict, forbidden, notFound, unprocessable } from "../errors.js";
 import { logger } from "../middleware/logger.js";
@@ -32,20 +32,19 @@ type RequestUpdateOptions = {
   expectedStatuses?: AgentIssueCreationRequestStatus[];
 };
 
-export type AgentIssueCreationNotificationIntent = {
+type RunScope = {
   orgId: string;
   agentId: string;
   runId: string;
-  requestId: string;
-  issueId: string;
 };
 
-export type AgentIssueCreationSettlementIntent = {
-  orgId: string;
-  agentId: string;
-  runId: string;
-  requestId: string;
-};
+type RequestRun = RunScope & { requestId?: string | null };
+export type AgentIssueCreationSettlementIntent = RunScope & { requestId: string };
+export type AgentIssueCreationNotificationIntent = AgentIssueCreationSettlementIntent & { issueId: string };
+
+function requestIntent({ orgId, agentId, runId }: RunScope, requestId: string): AgentIssueCreationSettlementIntent {
+  return { orgId, agentId, runId, requestId };
+}
 
 const RUNTIME_OWNED_CONTEXT_KEYS = new Set([
   "agentId",
@@ -115,13 +114,9 @@ function requestIdsFromRunContext(contextSnapshot: unknown) {
   return [...new Set(ids)];
 }
 
-function requestIdFromRunContext(contextSnapshot: unknown) {
+export function getAgentIssueCreationRequestIdFromRunContext(contextSnapshot: unknown) {
   const ids = requestIdsFromRunContext(contextSnapshot);
   return ids?.length === 1 ? ids[0]! : null;
-}
-
-export function getAgentIssueCreationRequestIdFromRunContext(contextSnapshot: unknown) {
-  return requestIdFromRunContext(contextSnapshot);
 }
 
 export function hasAgentIssueCreationRequestContext(contextSnapshot: unknown) {
@@ -203,7 +198,7 @@ export function agentIssueCreationService(db: Db) {
       .limit(100);
   }
 
-  async function getByRunId(orgId: string, agentId: string, runId: string) {
+  function requestsForRun({ orgId, agentId, runId }: RunScope, status?: SQL) {
     return db
       .select()
       .from(agentIssueCreationRequests)
@@ -211,9 +206,8 @@ export function agentIssueCreationService(db: Db) {
         eq(agentIssueCreationRequests.orgId, orgId),
         eq(agentIssueCreationRequests.agentId, agentId),
         eq(agentIssueCreationRequests.runId, runId),
-        inArray(agentIssueCreationRequests.status, ACTIVE_REQUEST_STATUSES),
-      ))
-      .then((rows) => rows[0] ?? null);
+        status,
+      ));
   }
 
   async function reconcileTerminalSettlements() {
@@ -232,25 +226,17 @@ export function agentIssueCreationService(db: Db) {
 
     const settledRequestIds: string[] = [];
     for (const { request, run } of candidates) {
+      const intent = requestIntent({ orgId: request.orgId, agentId: request.agentId, runId: run.id }, request.id);
       try {
         const settled = await settleForRun({
-          orgId: request.orgId,
-          agentId: request.agentId,
-          runId: run.id,
-          requestId: request.id,
+          ...intent,
           runStatus: run.status as "succeeded" | "failed" | "cancelled" | "timed_out",
           error: run.error,
         });
         if (settled) settledRequestIds.push(settled.id);
       } catch (error) {
         logger.warn(
-          {
-            err: error,
-            orgId: request.orgId,
-            agentId: request.agentId,
-            runId: run.id,
-            requestId: request.id,
-          },
+          { err: error, ...intent },
           "failed to reconcile Agent Issue creation request after terminal run",
         );
       }
@@ -264,38 +250,21 @@ export function agentIssueCreationService(db: Db) {
     agentId: string,
     runId: string,
   ): Promise<AgentIssueCreationNotificationIntent | null> {
-    const request = await db
-      .select()
-      .from(agentIssueCreationRequests)
-      .where(and(
-        eq(agentIssueCreationRequests.orgId, orgId),
-        eq(agentIssueCreationRequests.agentId, agentId),
-        eq(agentIssueCreationRequests.runId, runId),
-        eq(agentIssueCreationRequests.status, "succeeded"),
-      ))
-      .then((rows) => rows.find((row) => row.createdIssueId !== null) ?? null);
+    const scope = { orgId, agentId, runId };
+    const requests = await requestsForRun(scope, eq(agentIssueCreationRequests.status, "succeeded"));
+    const request = requests.find((row) => row.createdIssueId !== null);
     if (!request?.createdIssueId) return null;
 
-    const issue = await getAgentIssueCreationOriginIssue({
-      orgId,
-      requestId: request.id,
-      runId,
-      agentId,
-      issueId: request.createdIssueId,
-    });
-    if (!issue) return null;
-
-    return {
-      orgId,
-      agentId,
-      runId,
-      requestId: request.id,
-      issueId: request.createdIssueId,
-    };
+    const intent = { ...requestIntent(scope, request.id), issueId: request.createdIssueId };
+    const issue = await getAgentIssueCreationOriginIssue(intent);
+    return issue ? intent : null;
   }
 
   async function resolveForRun(orgId: string, agentId: string, runId: string) {
-    const persistedRequest = await getByRunId(orgId, agentId, runId);
+    const [persistedRequest] = await requestsForRun(
+      { orgId, agentId, runId },
+      inArray(agentIssueCreationRequests.status, ACTIVE_REQUEST_STATUSES),
+    );
     const run = await db
       .select({
         id: heartbeatRuns.id,
@@ -327,24 +296,15 @@ export function agentIssueCreationService(db: Db) {
       return null;
     }
 
-    const requestId = requestIdFromRunContext(run.contextSnapshot);
-    if (!requestId) {
-      if (hasAgentIssueCreationRequestContext(run.contextSnapshot)) {
-        throw conflict("Agent Issue creation run context is ambiguous");
-      }
-      if (persistedRequest) {
-        if (["succeeded", "failed", "cancelled", "timed_out"].includes(run.status)) {
-          throw conflict("Agent Issue creation run is already terminal");
-        }
-        return persistedRequest;
-      }
-      return null;
-    }
+    const ids = requestIdsFromRunContext(run.contextSnapshot) ?? [];
+    if (ids.length > 1) throw conflict("Agent Issue creation run context is ambiguous");
+    const requestId = ids[0];
+    if (!requestId && !persistedRequest) return null;
     if (["succeeded", "failed", "cancelled", "timed_out"].includes(run.status)) {
       throw conflict("Agent Issue creation run is already terminal");
     }
     if (persistedRequest) {
-      if (persistedRequest.id !== requestId) {
+      if (requestId && persistedRequest.id !== requestId) {
         throw conflict("Agent Issue creation request does not match the active run");
       }
       return persistedRequest;
@@ -362,21 +322,8 @@ export function agentIssueCreationService(db: Db) {
     return request;
   }
 
-  async function resolveTerminalRequestForRun(input: {
-    orgId: string;
-    agentId: string;
-    runId: string;
-    requestId?: string | null;
-  }) {
-    const persistedRequest = await db
-      .select()
-      .from(agentIssueCreationRequests)
-      .where(and(
-        eq(agentIssueCreationRequests.orgId, input.orgId),
-        eq(agentIssueCreationRequests.agentId, input.agentId),
-        eq(agentIssueCreationRequests.runId, input.runId),
-      ))
-      .then((rows) => rows[0] ?? null);
+  async function resolveTerminalRequestForRun(input: RequestRun) {
+    const [persistedRequest] = await requestsForRun(input);
     const run = await db
       .select({ contextSnapshot: heartbeatRuns.contextSnapshot })
       .from(heartbeatRuns)
@@ -387,10 +334,11 @@ export function agentIssueCreationService(db: Db) {
       ))
       .then((rows) => rows[0] ?? null);
     if (!run) return null;
-    const contextRequestId = requestIdFromRunContext(run?.contextSnapshot);
+    const ids = requestIdsFromRunContext(run.contextSnapshot) ?? [];
+    const contextRequestId = ids.length === 1 ? ids[0] : null;
     const explicitRequestId = input.requestId?.trim() || null;
     if (persistedRequest) {
-      if (hasAgentIssueCreationRequestContext(run.contextSnapshot) && contextRequestId !== persistedRequest.id) {
+      if (ids.length > 0 && contextRequestId !== persistedRequest.id) {
         return null;
       }
       if (explicitRequestId !== null && explicitRequestId !== persistedRequest.id) return null;
@@ -421,12 +369,7 @@ export function agentIssueCreationService(db: Db) {
     ) {
       return null;
     }
-    return {
-      orgId,
-      agentId,
-      runId,
-      requestId: resolved.requestId,
-    };
+    return requestIntent({ orgId, agentId, runId }, resolved.requestId);
   }
 
   async function getAgentIssueCreationOriginIssue(input: {
@@ -467,22 +410,12 @@ export function agentIssueCreationService(db: Db) {
       throw conflict("Agent Issue creation notification does not match the completed request");
     }
 
-    const issue = await getAgentIssueCreationOriginIssue({
-      orgId: input.orgId,
-      requestId: input.requestId,
-      runId: input.runId,
-      agentId: input.agentId,
-      issueId: input.issueId,
-    });
+    const issue = await getAgentIssueCreationOriginIssue(input);
     if (!issue) {
       throw conflict("Agent Issue creation notification source Issue is unavailable");
     }
 
-    await publishCreatedIssueNotification(db, request, {
-      agentId: input.agentId,
-      runId: input.runId,
-      issueId: input.issueId,
-    });
+    await publishCreatedIssueNotification(db, request, input);
     return request;
   }
 
@@ -540,6 +473,16 @@ export function agentIssueCreationService(db: Db) {
     }
   }
 
+  function existingAdmission(request: AgentIssueCreationRequestRow, input: CreateRequestInput) {
+    if (!sameRequest(request, input)) {
+      throw conflict("Idempotency key is already used for a different Agent Issue request");
+    }
+    if (request.status === "failed" || request.status === "cancelled") {
+      throw conflict("Agent Issue request is already terminal; use a new idempotency key to retry");
+    }
+    return { request, created: false as const, needsAdmission: request.status === "queued" };
+  }
+
   async function create(input: CreateRequestInput) {
     input = await resolveIssueReferenceInputs(
       db,
@@ -547,19 +490,7 @@ export function agentIssueCreationService(db: Db) {
       input as unknown as Record<string, unknown>,
     ) as CreateRequestInput;
     const existing = await getByIdempotencyKey(input.orgId, input.requestedByUserId, input.idempotencyKey);
-    if (existing) {
-      if (!sameRequest(existing, input)) {
-        throw conflict("Idempotency key is already used for a different Agent Issue request");
-      }
-      if (existing.status === "failed" || existing.status === "cancelled") {
-        throw conflict("Agent Issue request is already terminal; use a new idempotency key to retry");
-      }
-      return {
-        request: existing,
-        created: false as const,
-        needsAdmission: existing.status === "queued",
-      };
-    }
+    if (existing) return existingAdmission(existing, input);
 
     await assertRequestReferences(input);
     const contextSnapshot = {
@@ -589,17 +520,7 @@ export function agentIssueCreationService(db: Db) {
 
     const raced = await getByIdempotencyKey(input.orgId, input.requestedByUserId, input.idempotencyKey);
     if (!raced) throw conflict("Agent Issue request could not be created");
-    if (!sameRequest(raced, input)) {
-      throw conflict("Idempotency key is already used for a different Agent Issue request");
-    }
-    if (raced.status === "failed" || raced.status === "cancelled") {
-      throw conflict("Agent Issue request is already terminal; use a new idempotency key to retry");
-    }
-    return {
-      request: raced,
-      created: false as const,
-      needsAdmission: raced.status === "queued",
-    };
+    return existingAdmission(raced, input);
   }
 
   async function update(
@@ -667,23 +588,12 @@ export function agentIssueCreationService(db: Db) {
     throw conflict("Agent Issue request changed before retry", { status: current.status });
   }
 
-  async function completeForCreatedIssue(input: {
-    orgId: string;
-    agentId: string;
-    runId: string;
-    issueId: string;
-    requestId?: string | null;
-  }) {
+  async function completeForCreatedIssue(input: RequestRun & { issueId: string }) {
     const resolved = await resolveTerminalRequestForRun(input);
     if (!resolved) return null;
     const { requestId: contextRequestId } = resolved;
-    const createdIssue = await getAgentIssueCreationOriginIssue({
-      orgId: input.orgId,
-      requestId: contextRequestId,
-      runId: input.runId,
-      agentId: input.agentId,
-      issueId: input.issueId,
-    });
+    const notification = { ...requestIntent(input, contextRequestId), issueId: input.issueId };
+    const createdIssue = await getAgentIssueCreationOriginIssue(notification);
     if (!createdIssue) return null;
 
     const updated = await db.transaction(async (tx) => {
@@ -722,14 +632,7 @@ export function agentIssueCreationService(db: Db) {
         await publishCreatedIssueNotification(db, completed, input);
       } catch (error) {
         logger.warn(
-          {
-            err: error,
-            orgId: input.orgId,
-            agentId: input.agentId,
-            runId: input.runId,
-            requestId: completed.id,
-            issueId: input.issueId,
-          },
+          { err: error, ...requestIntent(input, completed.id), issueId: input.issueId },
           "failed to publish Agent Issue creation notification; terminal effects will retry",
         );
       }
@@ -737,11 +640,7 @@ export function agentIssueCreationService(db: Db) {
     return updated ?? null;
   }
 
-  async function settleForRun(input: {
-    orgId: string;
-    agentId: string;
-    runId: string;
-    requestId?: string | null;
+  async function settleForRun(input: RequestRun & {
     runStatus: "succeeded" | "failed" | "cancelled" | "timed_out";
     error?: string | null;
   }) {
@@ -750,21 +649,9 @@ export function agentIssueCreationService(db: Db) {
     if (!resolved) return null;
     const { request } = resolved;
 
-    const createdIssue = await getAgentIssueCreationOriginIssue({
-      orgId: input.orgId,
-      requestId: resolved.requestId,
-      runId: input.runId,
-      agentId: input.agentId,
-    });
-    if (createdIssue) {
-      return await completeForCreatedIssue({
-        orgId: input.orgId,
-        agentId: input.agentId,
-        runId: input.runId,
-        issueId: createdIssue.id,
-        requestId: resolved.requestId,
-      });
-    }
+    const intent = requestIntent(input, resolved.requestId);
+    const createdIssue = await getAgentIssueCreationOriginIssue(intent);
+    if (createdIssue) return completeForCreatedIssue({ ...intent, issueId: createdIssue.id });
 
     // An origin-bearing Issue with a different owner or run is not evidence
     // that this request failed. Leave the request active for the producer that
@@ -824,13 +711,7 @@ export function agentIssueCreationService(db: Db) {
         });
       } catch (activityError) {
         logger.warn(
-          {
-            err: activityError,
-            orgId: input.orgId,
-            agentId: input.agentId,
-            runId: input.runId,
-            requestId: updated.id,
-          },
+          { err: activityError, ...requestIntent(input, updated.id) },
           "failed to publish Agent Issue creation failure activity",
         );
       }

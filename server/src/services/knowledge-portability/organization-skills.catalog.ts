@@ -1,4 +1,4 @@
-import { readRudderSkillSyncPreference, readSkillMetadataFromPath } from "@rudderhq/agent-runtime-utils/server-utils";
+import { readSkillMetadataFromPath } from "@rudderhq/agent-runtime-utils/server-utils";
 import { organizationSkills } from "@rudderhq/db";
 import type {
   AgentSkillEntry,
@@ -154,7 +154,6 @@ export type CommunityPresetDefinition =
   };
 
 export const skillInventoryRefreshPromises = new Map<string, Promise<void>>();
-export const CANONICAL_BUNDLED_SKILL_KEYS = new Set(RUDDER_BUNDLED_SKILL_SLUGS.map((slug) => `rudder/${slug}`));
 export const COMMUNITY_PRESET_SKILLS: readonly CommunityPresetDefinition[] = [
   {
     slug: "deep-research",
@@ -809,6 +808,9 @@ export function deriveCanonicalSkillKey(
   return `organization/${orgId}/${slug}`;
 }
 
+const SCRIPT_EXTENSIONS = [".sh", ".js", ".mjs", ".cjs", ".ts", ".py", ".rb", ".bash"];
+const ASSET_EXTENSIONS = [".png", ".jpg", ".jpeg", ".gif", ".svg", ".webp", ".pdf"];
+
 export function classifyInventoryKind(relativePath: string): OrganizationSkillFileInventoryEntry["kind"] {
   const normalized = normalizePortablePath(relativePath).toLowerCase();
   if (normalized.endsWith("/skill.md") || normalized === "skill.md") return "skill";
@@ -817,29 +819,8 @@ export function classifyInventoryKind(relativePath: string): OrganizationSkillFi
   if (normalized.startsWith("assets/")) return "asset";
   if (normalized.endsWith(".md")) return "markdown";
   const fileName = path.posix.basename(normalized);
-  if (
-    fileName.endsWith(".sh")
-    || fileName.endsWith(".js")
-    || fileName.endsWith(".mjs")
-    || fileName.endsWith(".cjs")
-    || fileName.endsWith(".ts")
-    || fileName.endsWith(".py")
-    || fileName.endsWith(".rb")
-    || fileName.endsWith(".bash")
-  ) {
-    return "script";
-  }
-  if (
-    fileName.endsWith(".png")
-    || fileName.endsWith(".jpg")
-    || fileName.endsWith(".jpeg")
-    || fileName.endsWith(".gif")
-    || fileName.endsWith(".svg")
-    || fileName.endsWith(".webp")
-    || fileName.endsWith(".pdf")
-  ) {
-    return "asset";
-  }
+  if (SCRIPT_EXTENSIONS.some((suffix) => fileName.endsWith(suffix))) return "script";
+  if (ASSET_EXTENSIONS.some((suffix) => fileName.endsWith(suffix))) return "asset";
   return "other";
 }
 
@@ -943,24 +924,6 @@ export function resolveRequestedSkillKeysOrThrow(
   return Array.from(resolved);
 }
 
-export function resolveDesiredSkillKeys(
-  skills: OrganizationSkill[],
-  config: Record<string, unknown>,
-  orgId: string,
-) {
-  const preference = readRudderSkillSyncPreference(config);
-  return Array.from(new Set(
-    preference.desiredSkills
-      .map((reference) => {
-        const resolved = resolveSkillReference(skills, reference, orgId).skill?.key;
-        if (resolved) return resolved;
-        const bundledKey = toBundledRudderSkillKey(getBundledRudderSkillSlug(reference));
-        return bundledKey ?? normalizeSkillKey(reference);
-      })
-      .filter((value): value is string => Boolean(value)),
-  ));
-}
-
 export function getRequiredBundledSkillKeys(
   skills: Array<Pick<OrganizationSkill, "key">>,
 ): string[] {
@@ -968,16 +931,6 @@ export function getRequiredBundledSkillKeys(
   return RUDDER_BUNDLED_SKILL_SLUGS
     .map((slug) => `rudder/${slug}`)
     .filter((key) => availableKeys.has(key));
-}
-
-export function sortUniqueSkillKeys(skillKeys: string[]) {
-  return Array.from(
-    new Set(
-      skillKeys
-        .map((value) => value.trim())
-        .filter(Boolean),
-    ),
-  ).sort((left, right) => left.localeCompare(right));
 }
 
 export function sortUniqueSelectionRefs(selectionRefs: string[]) {
@@ -1100,20 +1053,6 @@ export function applyDesiredSelectionsToCatalog(
   };
 }
 
-export function stripBundledRequiredSkillKeys(skillKeys: string[]) {
-  return sortUniqueSkillKeys(skillKeys).filter((skillKey) => !isBundledRudderSkillKey(skillKey));
-}
-
-export function mergeRequiredBundledSkillKeys(
-  skills: Array<Pick<OrganizationSkill, "key">>,
-  skillKeys: string[],
-) {
-  return sortUniqueSkillKeys([
-    ...stripBundledRequiredSkillKeys(skillKeys),
-    ...getRequiredBundledSkillKeys(skills),
-  ]);
-}
-
 export function normalizeSkillDirectory(skill: OrganizationSkill) {
   const metadata = getSkillMeta(skill);
   if (
@@ -1127,12 +1066,8 @@ export function normalizeSkillDirectory(skill: OrganizationSkill) {
     );
   }
   if (asString(metadata.sourceKind) === "community_preset") return null;
-  if ((skill.sourceType !== "local_path" && skill.sourceType !== "catalog") || !skill.sourceLocator) return null;
-  const resolved = path.resolve(skill.sourceLocator);
-  if (path.basename(resolved).toLowerCase() === "skill.md") {
-    return path.dirname(resolved);
-  }
-  return resolved;
+  if (skill.sourceType !== "local_path" && skill.sourceType !== "catalog") return null;
+  return normalizeSourceLocatorDirectory(skill.sourceLocator);
 }
 
 export function normalizeSourceLocatorDirectory(sourceLocator: string | null) {
@@ -1249,84 +1184,31 @@ export function deriveSkillSourceInfo(skill: OrganizationSkill): {
     };
   }
 
-  if (asString(metadata.sourceKind) === "community_preset") {
-    return {
-      editable: true,
-      editableReason: null,
-      sourceLabel: "Community preset",
-      sourceBadge: "community",
-      sourcePath: localSkillDir,
-    };
+  function editable(sourceBadge: OrganizationSkillSourceBadge, sourceLabel: string | null, sourcePath = localSkillDir) {
+    return { editable: true, editableReason: null, sourceLabel, sourceBadge, sourcePath };
   }
 
-  if (skill.sourceType === "skills_sh") {
-    const owner = asString(metadata.owner) ?? null;
-    const repo = asString(metadata.repo) ?? null;
-    return {
-      editable: true,
-      editableReason: null,
-      sourceLabel: skill.sourceLocator ?? (owner && repo ? `${owner}/${repo}` : null),
-      sourceBadge: "skills_sh",
-      sourcePath: localSkillDir,
-    };
+  if (asString(metadata.sourceKind) === "community_preset") return editable("community", "Community preset");
+  if (skill.sourceType === "skills_sh" || skill.sourceType === "github") {
+    const owner = asString(metadata.owner);
+    const repo = asString(metadata.repo);
+    const repository = owner && repo ? `${owner}/${repo}` : null;
+    return skill.sourceType === "skills_sh"
+      ? editable("skills_sh", skill.sourceLocator ?? repository)
+      : editable("github", repository ?? skill.sourceLocator);
   }
-
-  if (skill.sourceType === "github") {
-    const owner = asString(metadata.owner) ?? null;
-    const repo = asString(metadata.repo) ?? null;
-    return {
-      editable: true,
-      editableReason: null,
-      sourceLabel: owner && repo ? `${owner}/${repo}` : skill.sourceLocator,
-      sourceBadge: "github",
-      sourcePath: localSkillDir,
-    };
-  }
-
-  if (skill.sourceType === "url") {
-    return {
-      editable: true,
-      editableReason: null,
-      sourceLabel: skill.sourceLocator,
-      sourceBadge: "url",
-      sourcePath: localSkillDir,
-    };
-  }
-
+  if (skill.sourceType === "url") return editable("url", skill.sourceLocator);
   if (skill.sourceType === "local_path") {
     const managedRoot = resolveManagedSkillsRoot(skill.orgId);
-    const projectName = asString(metadata.projectName);
-    const workspaceName = asString(metadata.workspaceName);
-    const isProjectScan = metadata.sourceKind === "project_scan";
     if (localSkillDir && localSkillDir.startsWith(managedRoot)) {
-      return {
-        editable: true,
-        editableReason: null,
-        sourceLabel: "Organization library",
-        sourceBadge: "rudder",
-        sourcePath: managedRoot,
-      };
+      return editable("rudder", "Organization library", managedRoot);
     }
-
-    return {
-      editable: true,
-      editableReason: null,
-      sourceLabel: isProjectScan
-        ? [projectName, workspaceName].filter((value): value is string => Boolean(value)).join(" / ")
-          || skill.sourceLocator
-        : skill.sourceLocator,
-      sourceBadge: "local",
-      sourcePath: null,
-    };
+    const label = metadata.sourceKind === "project_scan"
+      ? [asString(metadata.projectName), asString(metadata.workspaceName)].filter(Boolean).join(" / ")
+      : null;
+    return editable("local", label || skill.sourceLocator, null);
   }
-
-  return {
-    editable: true,
-    editableReason: null,
-    sourceLabel: skill.sourceLocator,
-    sourceBadge: "catalog",
-    sourcePath: localSkillDir,
-  };
+  return editable("catalog", skill.sourceLocator);
 }
 
 export function enrichSkill(skill: OrganizationSkill, attachedAgentCount: number, usedByAgents: OrganizationSkillUsageAgent[] = []) {
@@ -1359,11 +1241,7 @@ export function toCompanySkillListItem(skill: OrganizationSkill, attachedAgentCo
     createdAt: skill.createdAt,
     updatedAt: skill.updatedAt,
     attachedAgentCount,
-    editable: source.editable,
-    editableReason: source.editableReason,
-    sourceLabel: source.sourceLabel,
-    sourceBadge: source.sourceBadge,
-    sourcePath: source.sourcePath,
+    ...source,
     workspaceEditPath: resolveWorkspaceEditPath(skill.orgId, normalizeSkillDirectory(skill)),
   };
 }

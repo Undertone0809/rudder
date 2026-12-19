@@ -35,14 +35,7 @@ interface IssueContextSnapshot {
   priority?: string | null;
 }
 
-function buildIssueContextSnapshot(issue: {
-  id: string;
-  goalId?: string | null;
-  title: string;
-  description?: string | null;
-  status: string;
-  priority?: string | null;
-}): IssueContextSnapshot {
+function buildIssueContextSnapshot(issue: IssueContextSnapshot): IssueContextSnapshot {
   return {
     id: issue.id,
     goalId: issue.goalId ?? null,
@@ -60,15 +53,7 @@ function buildBenchmarkContextSnapshot(description: string | null | undefined) {
 
 export function queueIssueAssignmentWakeup(input: {
   heartbeat: IssueAssignmentWakeupDeps;
-  issue: {
-    id: string;
-    goalId?: string | null;
-    assigneeAgentId: string | null;
-    status: string;
-    title: string;
-    description?: string | null;
-    priority?: string | null;
-  };
+  issue: IssueContextSnapshot & { assigneeAgentId: string | null };
   reason: string;
   mutation: string;
   contextSource: string;

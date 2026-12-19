@@ -33,7 +33,7 @@ const HIDDEN_WORKSPACE_ENTRY_NAMES = new Set([".DS_Store", ".cache", ".npm", ".n
 const PROTECTED_LIBRARY_SYSTEM_ROOTS = new Set(["agents", "skills"]);
 const PROTECTED_AGENT_INSTRUCTIONS_FILE_NAMES = new Set(["HEARTBEAT.MD", "MEMORY.MD", "SOUL.MD", "TOOLS.MD"]);
 const PROTECTED_AGENT_MANAGED_DIRECTORY_NAMES = new Set(["memory", "skills"]);
-const WORKSPACE_TEXT_CONTENT_TYPES = new Map([
+const WORKSPACE_CONTENT_TYPES = new Map([
   [".md", "text/markdown"],
   [".markdown", "text/markdown"],
   [".txt", "text/plain"],
@@ -41,8 +41,6 @@ const WORKSPACE_TEXT_CONTENT_TYPES = new Map([
   [".csv", "text/csv"],
   [".html", "text/html"],
   [".htm", "text/html"],
-]);
-const WORKSPACE_IMAGE_CONTENT_TYPES = new Map([
   [".avif", "image/avif"],
   [".bmp", "image/bmp"],
   [".gif", "image/gif"],
@@ -52,11 +50,7 @@ const WORKSPACE_IMAGE_CONTENT_TYPES = new Map([
   [".png", "image/png"],
   [".svg", "image/svg+xml"],
   [".webp", "image/webp"],
-]);
-const WORKSPACE_BINARY_CONTENT_TYPES = new Map([
   [".pdf", "application/pdf"],
-]);
-const WORKSPACE_VIDEO_CONTENT_TYPES = new Map([
   [".mp4", "video/mp4"],
   [".m4v", "video/x-m4v"],
   [".mov", "video/quicktime"],
@@ -64,8 +58,6 @@ const WORKSPACE_VIDEO_CONTENT_TYPES = new Map([
   [".ogv", "video/ogg"],
   [".avi", "video/x-msvideo"],
   [".mkv", "video/x-matroska"],
-]);
-const WORKSPACE_AUDIO_CONTENT_TYPES = new Map([
   [".mp3", "audio/mpeg"],
   [".m4a", "audio/mp4"],
   [".aac", "audio/aac"],
@@ -300,39 +292,27 @@ function isProtectedLibraryResourcePath(normalizedPath: string) {
   return PROTECTED_LIBRARY_SYSTEM_ROOTS.has(root);
 }
 
-function assertMutableWorkspaceEntry(normalizedPath: string) {
+function assertEntryAction(normalizedPath: string, action: "change" | "copy") {
+  const copy = action === "copy";
   if (!normalizedPath) {
-    throw unprocessable("The organization Library root cannot be renamed or deleted");
+    throw unprocessable(copy
+      ? "The organization Library root cannot be copied"
+      : "The organization Library root cannot be renamed or deleted");
   }
   if (isProtectedAgentWorkspaceContainerPath(normalizedPath)) {
-    throw unprocessable("Agent directory entries can only be copied by path");
+    throw unprocessable(copy
+      ? "Agent directory entries cannot be copied from the Library browser"
+      : "Agent directory entries can only be copied by path");
   }
+  const restriction = copy ? "cannot be copied from the Library browser" : "can only be copied or edited";
   if (isProtectedAgentInstructionsEntryPath(normalizedPath)) {
-    throw unprocessable("Protected agent instruction entries can only be copied or edited");
+    throw unprocessable(`Protected agent instruction entries ${restriction}`);
   }
   if (isProtectedAgentManagedEntryPath(normalizedPath)) {
-    throw unprocessable("Protected agent managed directory entries can only be copied or edited");
+    throw unprocessable(`Protected agent managed directory entries ${restriction}`);
   }
   if (isProtectedOrganizationSkillsEntryPath(normalizedPath)) {
-    throw unprocessable("Organization skill entries can only be copied or edited");
-  }
-}
-
-function assertCopyableWorkspaceEntry(normalizedPath: string) {
-  if (!normalizedPath) {
-    throw unprocessable("The organization Library root cannot be copied");
-  }
-  if (isProtectedAgentWorkspaceContainerPath(normalizedPath)) {
-    throw unprocessable("Agent directory entries cannot be copied from the Library browser");
-  }
-  if (isProtectedAgentInstructionsEntryPath(normalizedPath)) {
-    throw unprocessable("Protected agent instruction entries cannot be copied from the Library browser");
-  }
-  if (isProtectedAgentManagedEntryPath(normalizedPath)) {
-    throw unprocessable("Protected agent managed directory entries cannot be copied from the Library browser");
-  }
-  if (isProtectedOrganizationSkillsEntryPath(normalizedPath)) {
-    throw unprocessable("Organization skill entries cannot be copied from the Library browser");
+    throw unprocessable(`Organization skill entries ${restriction}`);
   }
 }
 
@@ -403,36 +383,18 @@ function shouldHideWorkspaceEntry(entryName: string) {
 }
 
 function getWorkspaceFileContentType(filePath: string, buffer?: Buffer) {
-  const extension = path.extname(filePath).toLowerCase();
-  const mapped = WORKSPACE_TEXT_CONTENT_TYPES.get(extension)
-    ?? WORKSPACE_IMAGE_CONTENT_TYPES.get(extension)
-    ?? WORKSPACE_BINARY_CONTENT_TYPES.get(extension)
-    ?? WORKSPACE_VIDEO_CONTENT_TYPES.get(extension)
-    ?? WORKSPACE_AUDIO_CONTENT_TYPES.get(extension);
-  if (mapped) return mapped;
-  if (!buffer) return null;
+  const mapped = WORKSPACE_CONTENT_TYPES.get(path.extname(filePath).toLowerCase());
+  if (mapped || !buffer) return mapped ?? null;
   return hasBinaryBytes(buffer) ? "application/octet-stream" : "text/plain";
 }
 
-const WORKSPACE_IMAGE_CONTENT_TYPE_VALUES = new Set(WORKSPACE_IMAGE_CONTENT_TYPES.values());
-const WORKSPACE_VIDEO_CONTENT_TYPE_VALUES = new Set(WORKSPACE_VIDEO_CONTENT_TYPES.values());
-const WORKSPACE_AUDIO_CONTENT_TYPE_VALUES = new Set(WORKSPACE_AUDIO_CONTENT_TYPES.values());
-const WORKSPACE_PDF_CONTENT_TYPE = "application/pdf";
-
-function isWorkspaceImageContentType(contentType: string | null | undefined) {
-  return typeof contentType === "string" && WORKSPACE_IMAGE_CONTENT_TYPE_VALUES.has(contentType.toLowerCase());
-}
-
-function isWorkspacePdfContentType(contentType: string | null | undefined) {
-  return typeof contentType === "string" && contentType.toLowerCase() === WORKSPACE_PDF_CONTENT_TYPE;
-}
-
-function isWorkspaceVideoContentType(contentType: string | null | undefined) {
-  return typeof contentType === "string" && WORKSPACE_VIDEO_CONTENT_TYPE_VALUES.has(contentType.toLowerCase());
-}
-
-function isWorkspaceAudioContentType(contentType: string | null | undefined) {
-  return typeof contentType === "string" && WORKSPACE_AUDIO_CONTENT_TYPE_VALUES.has(contentType.toLowerCase());
+// Only MIME types from the extension allowlist above may stream inline.
+function inlinePreview(contentType: string | null) {
+  if (contentType === "application/pdf") return "pdf";
+  if (contentType?.startsWith("image/")) return "image";
+  if (contentType?.startsWith("video/")) return "video";
+  if (contentType?.startsWith("audio/")) return "audio";
+  return null;
 }
 
 function getWorkspaceFileContentPath(orgId: string, normalizedPath: string) {
@@ -440,12 +402,42 @@ function getWorkspaceFileContentPath(orgId: string, normalizedPath: string) {
   return `/api/orgs/${orgId}/workspace/file/content?${search.toString()}`;
 }
 
-function getWorkspaceFilePreviewKind(contentType: string, buffer?: Buffer): OrganizationWorkspaceFileDetail["previewKind"] {
-  if (isWorkspaceImageContentType(contentType)) return "image";
-  if (isWorkspacePdfContentType(contentType)) return "pdf";
-  if (isWorkspaceVideoContentType(contentType)) return "video";
-  if (isWorkspaceAudioContentType(contentType)) return "audio";
-  return buffer && hasBinaryBytes(buffer) ? "binary" : "text";
+type WorkspaceTarget = ReturnType<typeof resolveWithinRoot> & { root: WorkspaceRootResolution };
+type EntryTransfer =
+  | { kind: "rename"; name: string }
+  | { kind: "move"; destination: string }
+  | { kind: "copy"; destination?: string | null };
+
+const ROOT_UNAVAILABLE = "The shared Library root is not available on this machine yet.";
+const FILE_NOT_FOUND = "File not found inside the organization Library";
+
+async function requireWorkspaceRoot(rootPath: string) {
+  if (!(await pathExistsAsDirectory(rootPath))) throw notFound(ROOT_UNAVAILABLE);
+}
+
+async function requireFile(target: string) {
+  if (!(await pathExistsAsFile(target))) throw notFound(FILE_NOT_FOUND);
+}
+
+async function canonicalFile({ resolvedRoot, resolvedTarget, normalizedPath }: WorkspaceTarget) {
+  const { canonicalRoot, canonicalTarget } = await resolveCanonicalPathWithinRoot(
+    resolvedRoot,
+    resolvedTarget,
+    FILE_NOT_FOUND,
+  );
+  assertNoProtectedPathAlias(normalizedPath, canonicalRoot, canonicalTarget);
+  return canonicalTarget;
+}
+
+function fileIdentity({ root, resolvedRoot, normalizedPath }: WorkspaceTarget, libraryEntryId: string | null) {
+  return {
+    source: root.source,
+    rootPath: resolvedRoot,
+    repoUrl: root.repoUrl,
+    filePath: normalizedPath,
+    libraryEntryId,
+    ...workspaceFileReferenceFields(normalizedPath, libraryEntryId),
+  };
 }
 
 export function organizationWorkspaceBrowserService(
@@ -605,6 +597,118 @@ export function organizationWorkspaceBrowserService(
     };
   }
 
+  async function workspaceTarget(orgId: string, requestedPath: string): Promise<WorkspaceTarget> {
+    const root = await resolveWorkspaceRoot(orgId);
+    return { root, ...resolveWithinRoot(root.rootPath, requestedPath) };
+  }
+
+  async function availableTarget(orgId: string, requestedPath: string) {
+    const target = await workspaceTarget(orgId, requestedPath);
+    await requireWorkspaceRoot(target.resolvedRoot);
+    return target;
+  }
+
+  async function newTarget(orgId: string, requestedPath: string, kind: "File" | "Directory") {
+    const target = await availableTarget(orgId, requestedPath);
+    if (!target.normalizedPath) throw unprocessable(`${kind} path is required`);
+    assertCanCreateWorkspaceEntry(target.normalizedPath);
+    if (await statWorkspaceEntry(target.resolvedTarget)) {
+      throw conflict("A file or folder already exists at that path");
+    }
+    return target;
+  }
+
+  async function writtenFile(orgId: string, target: WorkspaceTarget, content: string): Promise<OrganizationWorkspaceFileDetail> {
+    const { normalizedPath, resolvedTarget } = target;
+    const libraryEntry = await libraryEntries.getOrCreateWorkspaceFileEntry(orgId, normalizedPath);
+    return {
+      ...fileIdentity(target, libraryEntry.id),
+      rootExists: true,
+      content,
+      contentType: getWorkspaceFileContentType(normalizedPath || resolvedTarget) ?? "text/plain",
+      previewKind: "text",
+      contentPath: null,
+      message: null,
+      truncated: false,
+    };
+  }
+
+  async function transferEntry(
+    orgId: string,
+    entryPath: string,
+    transfer: EntryTransfer,
+  ): Promise<OrganizationWorkspaceEntryMutationResult> {
+    const { root, resolvedRoot, resolvedTarget, normalizedPath } = await workspaceTarget(orgId, entryPath);
+    const copying = transfer.kind === "copy";
+    // Resolve both inputs before testing existence. Copy alone defaults to the current directory.
+    let destination;
+    if (transfer.kind === "copy") {
+      const directory = transfer.destination ?? path.dirname(normalizedPath);
+      destination = resolveWithinRoot(root.rootPath, directory === "." ? "" : directory);
+    } else if (transfer.kind === "move") {
+      destination = resolveWithinRoot(root.rootPath, transfer.destination);
+    }
+    await requireWorkspaceRoot(resolvedRoot);
+    assertEntryAction(normalizedPath, copying ? "copy" : "change");
+    const verb = copying ? "copied" : "moved";
+    if (destination && isProtectedAgentWorkspaceContainerPath(destination.normalizedPath)) {
+      throw unprocessable(`Entries cannot be ${verb} into the protected agent area`);
+    }
+
+    const stat = await statWorkspaceEntry(resolvedTarget);
+    if (!stat) throw notFound("Entry not found inside the organization Library");
+    let nextTarget: string;
+    if (transfer.kind === "rename") {
+      nextTarget = path.resolve(path.dirname(resolvedTarget), normalizeEntryName(transfer.name));
+    } else {
+      const directory = destination!.resolvedTarget;
+      if (!(await pathExistsAsDirectory(directory))) {
+        throw notFound("Destination directory not found inside the organization Library");
+      }
+      const relative = path.relative(resolvedTarget, directory);
+      if (stat.isDirectory() && (relative === "" || (!relative.startsWith("..") && !path.isAbsolute(relative)))) {
+        throw unprocessable(`A folder cannot be ${verb} into itself or one of its children`);
+      }
+      const name = path.basename(resolvedTarget);
+      nextTarget = copying
+        ? (await resolveAvailableCopyTarget(directory, name)).targetPath
+        : path.resolve(directory, name);
+    }
+
+    const relative = path.relative(resolvedRoot, nextTarget);
+    if (relative.startsWith("..") || path.isAbsolute(relative)) {
+      throw unprocessable("Entry path must stay inside the organization Library root");
+    }
+    const nextPath = toPortableRelativePath(relative);
+    if (transfer.kind !== "rename") {
+      assertCanCreateWorkspaceEntry(nextPath);
+    } else if (isProtectedAgentWorkspaceContainerPath(nextPath)) {
+      throw unprocessable("Entries cannot be moved into the protected agent area");
+    }
+
+    const change = { previousPath: normalizedPath, path: nextPath, isDirectory: stat.isDirectory() };
+    if (copying) {
+      await fs.cp(resolvedTarget, nextTarget, {
+        recursive: change.isDirectory,
+        errorOnExist: true,
+        force: false,
+      });
+      const entry = change.isDirectory ? null : await libraryEntries.getOrCreateWorkspaceFileEntry(orgId, nextPath);
+      return { ...change, libraryEntryId: entry?.id ?? null };
+    }
+    if (normalizedPath === nextPath) return change;
+    if (await statWorkspaceEntry(nextTarget)) {
+      throw conflict(transfer.kind === "rename"
+        ? "An entry with that name already exists"
+        : "An entry with that name already exists in the destination directory");
+    }
+    await fs.rename(resolvedTarget, nextTarget);
+    const entry = change.isDirectory
+      ? (await libraryEntries.moveWorkspaceDirectoryEntries(orgId, normalizedPath, nextPath), null)
+      : await libraryEntries.moveWorkspaceFileEntry(orgId, normalizedPath, nextPath);
+    return { ...change, libraryEntryId: entry?.id ?? null };
+  }
+
   return {
     async listFiles(
       orgId: string,
@@ -624,7 +728,7 @@ export function organizationWorkspaceBrowserService(
           directoryPath: "",
           rootExists: false,
           entries: [],
-          message: "The shared Library root is not available on this machine yet.",
+          message: ROOT_UNAVAILABLE,
         };
       }
 
@@ -814,99 +918,37 @@ export function organizationWorkspaceBrowserService(
     },
 
     async readFile(orgId: string, filePath: string): Promise<OrganizationWorkspaceFileDetail> {
-      const root = await resolveWorkspaceRoot(orgId);
-      const { resolvedRoot, resolvedTarget, normalizedPath } = resolveWithinRoot(root.rootPath, filePath);
-      const rootExists = await pathExistsAsDirectory(resolvedRoot);
-      if (!rootExists) {
+      const target = await workspaceTarget(orgId, filePath);
+      const { resolvedRoot, resolvedTarget, normalizedPath } = target;
+      if (!(await pathExistsAsDirectory(resolvedRoot))) {
         return {
-          source: root.source,
-          rootPath: resolvedRoot,
-          repoUrl: root.repoUrl,
-          filePath: normalizedPath,
-          libraryEntryId: null,
-          ...workspaceFileReferenceFields(normalizedPath, null),
+          ...fileIdentity(target, null),
           rootExists: false,
           content: null,
           contentType: null,
           previewKind: "binary",
           contentPath: null,
-          message: "The shared Library root is not available on this machine yet.",
+          message: ROOT_UNAVAILABLE,
           truncated: false,
         };
       }
 
-      if (!(await pathExistsAsFile(resolvedTarget))) {
-        throw notFound("File not found inside the organization Library");
-      }
-      const { canonicalRoot, canonicalTarget } = await resolveCanonicalPathWithinRoot(
-        resolvedRoot,
-        resolvedTarget,
-        "File not found inside the organization Library",
-      );
-      assertNoProtectedPathAlias(normalizedPath, canonicalRoot, canonicalTarget);
-
-      const mappedContentType = getWorkspaceFileContentType(normalizedPath || resolvedTarget);
-      const mappedPreviewKind = mappedContentType
-        ? getWorkspaceFilePreviewKind(mappedContentType)
-        : null;
-      const streamsInline = mappedPreviewKind === "image"
-        || mappedPreviewKind === "pdf"
-        || mappedPreviewKind === "video"
-        || mappedPreviewKind === "audio";
-      const buffer = streamsInline ? null : await fs.readFile(canonicalTarget);
-      const contentType = mappedContentType
-        ?? getWorkspaceFileContentType(normalizedPath || resolvedTarget, buffer ?? undefined)
-        ?? "application/octet-stream";
-      const previewKind = mappedPreviewKind ?? getWorkspaceFilePreviewKind(contentType, buffer ?? undefined);
+      await requireFile(resolvedTarget);
+      const canonicalTarget = await canonicalFile(target);
+      const mappedType = getWorkspaceFileContentType(normalizedPath || resolvedTarget);
+      const inline = inlinePreview(mappedType);
+      const buffer = inline ? null : await fs.readFile(canonicalTarget);
+      // Explicit text extensions take precedence over binary-looking bytes.
+      const binary = !mappedType && buffer !== null && hasBinaryBytes(buffer);
       const libraryEntry = await libraryEntries.getOrCreateWorkspaceFileEntry(orgId, normalizedPath);
-      if (previewKind === "image" || previewKind === "pdf" || previewKind === "video" || previewKind === "audio") {
-        return {
-          source: root.source,
-          rootPath: resolvedRoot,
-          repoUrl: root.repoUrl,
-          filePath: normalizedPath,
-          libraryEntryId: libraryEntry.id,
-          ...workspaceFileReferenceFields(normalizedPath, libraryEntry.id),
-          rootExists: true,
-          content: null,
-          contentType,
-          previewKind,
-          contentPath: getWorkspaceFileContentPath(orgId, normalizedPath),
-          message: null,
-          truncated: false,
-        };
-      }
-      if (previewKind === "binary") {
-        return {
-          source: root.source,
-          rootPath: resolvedRoot,
-          repoUrl: root.repoUrl,
-          filePath: normalizedPath,
-          libraryEntryId: libraryEntry.id,
-          ...workspaceFileReferenceFields(normalizedPath, libraryEntry.id),
-          rootExists: true,
-          content: null,
-          contentType,
-          previewKind,
-          contentPath: null,
-          message: "Binary files cannot be rendered in Docs.",
-          truncated: false,
-        };
-      }
-
       return {
-        source: root.source,
-        rootPath: resolvedRoot,
-        repoUrl: root.repoUrl,
-        filePath: normalizedPath,
-        libraryEntryId: libraryEntry.id,
-        ...workspaceFileReferenceFields(normalizedPath, libraryEntry.id),
+        ...fileIdentity(target, libraryEntry.id),
         rootExists: true,
-        content: buffer?.toString("utf8") ?? "",
-        contentType,
-        previewKind,
-        contentPath: null,
-        message: null,
+        content: inline || binary ? null : buffer?.toString("utf8") ?? "",
+        contentType: mappedType ?? (binary ? "application/octet-stream" : "text/plain"),
+        previewKind: inline ?? (binary ? "binary" : "text"),
+        contentPath: inline ? getWorkspaceFileContentPath(orgId, normalizedPath) : null,
+        message: binary ? "Binary files cannot be rendered in Docs." : null,
         truncated: false,
       };
     },
@@ -917,22 +959,10 @@ export function organizationWorkspaceBrowserService(
       contentType: string;
       buffer: Buffer;
     }> {
-      const root = await resolveWorkspaceRoot(orgId);
-      const { resolvedRoot, resolvedTarget, normalizedPath } = resolveWithinRoot(root.rootPath, filePath);
-      const rootExists = await pathExistsAsDirectory(resolvedRoot);
-      if (!rootExists) {
-        throw notFound("The shared Library root is not available on this machine yet.");
-      }
-      if (!(await pathExistsAsFile(resolvedTarget))) {
-        throw notFound("File not found inside the organization Library");
-      }
-      const { canonicalRoot, canonicalTarget } = await resolveCanonicalPathWithinRoot(
-        resolvedRoot,
-        resolvedTarget,
-        "File not found inside the organization Library",
-      );
-      assertNoProtectedPathAlias(normalizedPath, canonicalRoot, canonicalTarget);
-
+      const target = await availableTarget(orgId, filePath);
+      const { resolvedTarget, normalizedPath } = target;
+      await requireFile(resolvedTarget);
+      const canonicalTarget = await canonicalFile(target);
       const buffer = await fs.readFile(canonicalTarget);
       return {
         normalizedPath,
@@ -949,20 +979,12 @@ export function organizationWorkspaceBrowserService(
       resolvedPath: string;
       byteSize: number;
     }> {
-      const root = await resolveWorkspaceRoot(orgId);
-      const { resolvedRoot, resolvedTarget, normalizedPath } = resolveWithinRoot(root.rootPath, filePath);
-      if (!(await pathExistsAsDirectory(resolvedRoot))) {
-        throw notFound("The shared Library root is not available on this machine yet.");
-      }
-      const { canonicalRoot, canonicalTarget } = await resolveCanonicalPathWithinRoot(
-        resolvedRoot,
-        resolvedTarget,
-        "File not found inside the organization Library",
-      );
-      assertNoProtectedPathAlias(normalizedPath, canonicalRoot, canonicalTarget);
+      const target = await availableTarget(orgId, filePath);
+      const { resolvedTarget, normalizedPath } = target;
+      const canonicalTarget = await canonicalFile(target);
       const entry = await statWorkspaceEntry(canonicalTarget);
       if (!entry?.isFile()) {
-        throw notFound("File not found inside the organization Library");
+        throw notFound(FILE_NOT_FOUND);
       }
       return {
         normalizedPath,
@@ -979,15 +1001,9 @@ export function organizationWorkspaceBrowserService(
       content: string,
       expectedContent?: string,
     ): Promise<OrganizationWorkspaceFileDetail> {
-      const root = await resolveWorkspaceRoot(orgId);
-      const { resolvedRoot, resolvedTarget, normalizedPath } = resolveWithinRoot(root.rootPath, filePath);
-      const rootExists = await pathExistsAsDirectory(resolvedRoot);
-      if (!rootExists) {
-        throw notFound("The shared Library root is not available on this machine yet.");
-      }
-      if (!(await pathExistsAsFile(resolvedTarget))) {
-        throw notFound("File not found inside the organization Library");
-      }
+      const target = await availableTarget(orgId, filePath);
+      const { resolvedTarget } = target;
+      await requireFile(resolvedTarget);
 
       await serializeWorkspaceFileWrite(resolvedTarget, async () => {
         if (expectedContent !== undefined) {
@@ -999,23 +1015,7 @@ export function organizationWorkspaceBrowserService(
 
         await fs.writeFile(resolvedTarget, content, "utf8");
       });
-      const libraryEntry = await libraryEntries.getOrCreateWorkspaceFileEntry(orgId, normalizedPath);
-
-      return {
-        source: root.source,
-        rootPath: resolvedRoot,
-        repoUrl: root.repoUrl,
-        filePath: normalizedPath,
-        libraryEntryId: libraryEntry.id,
-        ...workspaceFileReferenceFields(normalizedPath, libraryEntry.id),
-        rootExists: true,
-        content,
-        contentType: getWorkspaceFileContentType(normalizedPath || resolvedTarget) ?? "text/plain",
-        previewKind: "text",
-        contentPath: null,
-        message: null,
-        truncated: false,
-      };
+      return writtenFile(orgId, target, content);
     },
 
     async createFile(
@@ -1023,59 +1023,18 @@ export function organizationWorkspaceBrowserService(
       filePath: string,
       content: string,
     ): Promise<OrganizationWorkspaceFileDetail> {
-      const root = await resolveWorkspaceRoot(orgId);
-      const { resolvedRoot, resolvedTarget, normalizedPath } = resolveWithinRoot(root.rootPath, filePath);
-      const rootExists = await pathExistsAsDirectory(resolvedRoot);
-      if (!rootExists) {
-        throw notFound("The shared Library root is not available on this machine yet.");
-      }
-      if (!normalizedPath) {
-        throw unprocessable("File path is required");
-      }
-      assertCanCreateWorkspaceEntry(normalizedPath);
-      if (await statWorkspaceEntry(resolvedTarget)) {
-        throw conflict("A file or folder already exists at that path");
-      }
-
+      const target = await newTarget(orgId, filePath, "File");
+      const { resolvedTarget } = target;
       await fs.mkdir(path.dirname(resolvedTarget), { recursive: true });
       await fs.writeFile(resolvedTarget, content, { encoding: "utf8", flag: "wx" });
-      const libraryEntry = await libraryEntries.getOrCreateWorkspaceFileEntry(orgId, normalizedPath);
-
-      return {
-        source: root.source,
-        rootPath: resolvedRoot,
-        repoUrl: root.repoUrl,
-        filePath: normalizedPath,
-        libraryEntryId: libraryEntry.id,
-        ...workspaceFileReferenceFields(normalizedPath, libraryEntry.id),
-        rootExists: true,
-        content,
-        contentType: getWorkspaceFileContentType(normalizedPath || resolvedTarget) ?? "text/plain",
-        previewKind: "text",
-        contentPath: null,
-        message: null,
-        truncated: false,
-      };
+      return writtenFile(orgId, target, content);
     },
 
     async createDirectory(
       orgId: string,
       directoryPath: string,
     ): Promise<OrganizationWorkspaceEntryMutationResult> {
-      const root = await resolveWorkspaceRoot(orgId);
-      const { resolvedRoot, resolvedTarget, normalizedPath } = resolveWithinRoot(root.rootPath, directoryPath);
-      const rootExists = await pathExistsAsDirectory(resolvedRoot);
-      if (!rootExists) {
-        throw notFound("The shared Library root is not available on this machine yet.");
-      }
-      if (!normalizedPath) {
-        throw unprocessable("Directory path is required");
-      }
-      assertCanCreateWorkspaceEntry(normalizedPath);
-      if (await statWorkspaceEntry(resolvedTarget)) {
-        throw conflict("A file or folder already exists at that path");
-      }
-
+      const { resolvedTarget, normalizedPath } = await newTarget(orgId, directoryPath, "Directory");
       await fs.mkdir(resolvedTarget, { recursive: false });
       return {
         path: normalizedPath,
@@ -1088,50 +1047,7 @@ export function organizationWorkspaceBrowserService(
       entryPath: string,
       name: string,
     ): Promise<OrganizationWorkspaceEntryMutationResult> {
-      const root = await resolveWorkspaceRoot(orgId);
-      const { resolvedRoot, resolvedTarget, normalizedPath } = resolveWithinRoot(root.rootPath, entryPath);
-      const rootExists = await pathExistsAsDirectory(resolvedRoot);
-      if (!rootExists) {
-        throw notFound("The shared Library root is not available on this machine yet.");
-      }
-      assertMutableWorkspaceEntry(normalizedPath);
-
-      const stat = await statWorkspaceEntry(resolvedTarget);
-      if (!stat) {
-        throw notFound("Entry not found inside the organization Library");
-      }
-
-      const nextName = normalizeEntryName(name);
-      const nextTarget = path.resolve(path.dirname(resolvedTarget), nextName);
-      const relative = path.relative(resolvedRoot, nextTarget);
-      if (relative.startsWith("..") || path.isAbsolute(relative)) {
-        throw unprocessable("Entry path must stay inside the organization Library root");
-      }
-      const nextPath = toPortableRelativePath(relative);
-      if (isProtectedAgentWorkspaceContainerPath(nextPath)) {
-        throw unprocessable("Entries cannot be moved into the protected agent area");
-      }
-      if (normalizedPath === nextPath) {
-        return {
-          previousPath: normalizedPath,
-          path: normalizedPath,
-          isDirectory: stat.isDirectory(),
-        };
-      }
-      if (await statWorkspaceEntry(nextTarget)) {
-        throw conflict("An entry with that name already exists");
-      }
-
-      await fs.rename(resolvedTarget, nextTarget);
-      const libraryEntry = stat.isDirectory()
-        ? (await libraryEntries.moveWorkspaceDirectoryEntries(orgId, normalizedPath, nextPath), null)
-        : await libraryEntries.moveWorkspaceFileEntry(orgId, normalizedPath, nextPath);
-      return {
-        previousPath: normalizedPath,
-        path: nextPath,
-        isDirectory: stat.isDirectory(),
-        libraryEntryId: libraryEntry?.id ?? null,
-      };
+      return transferEntry(orgId, entryPath, { kind: "rename", name });
     },
 
     async moveEntry(
@@ -1139,63 +1055,7 @@ export function organizationWorkspaceBrowserService(
       entryPath: string,
       destinationDirectoryPath: string,
     ): Promise<OrganizationWorkspaceEntryMutationResult> {
-      const root = await resolveWorkspaceRoot(orgId);
-      const { resolvedRoot, resolvedTarget, normalizedPath } = resolveWithinRoot(root.rootPath, entryPath);
-      const {
-        resolvedTarget: resolvedDestinationDirectory,
-        normalizedPath: normalizedDestinationDirectory,
-      } = resolveWithinRoot(root.rootPath, destinationDirectoryPath);
-      const rootExists = await pathExistsAsDirectory(resolvedRoot);
-      if (!rootExists) {
-        throw notFound("The shared Library root is not available on this machine yet.");
-      }
-      assertMutableWorkspaceEntry(normalizedPath);
-      if (isProtectedAgentWorkspaceContainerPath(normalizedDestinationDirectory)) {
-        throw unprocessable("Entries cannot be moved into the protected agent area");
-      }
-
-      const stat = await statWorkspaceEntry(resolvedTarget);
-      if (!stat) {
-        throw notFound("Entry not found inside the organization Library");
-      }
-      if (!(await pathExistsAsDirectory(resolvedDestinationDirectory))) {
-        throw notFound("Destination directory not found inside the organization Library");
-      }
-      if (stat.isDirectory()) {
-        const relativeDestination = path.relative(resolvedTarget, resolvedDestinationDirectory);
-        if (relativeDestination === "" || (!relativeDestination.startsWith("..") && !path.isAbsolute(relativeDestination))) {
-          throw unprocessable("A folder cannot be moved into itself or one of its children");
-        }
-      }
-
-      const nextTarget = path.resolve(resolvedDestinationDirectory, path.basename(resolvedTarget));
-      const nextRelativePath = path.relative(resolvedRoot, nextTarget);
-      if (nextRelativePath.startsWith("..") || path.isAbsolute(nextRelativePath)) {
-        throw unprocessable("Entry path must stay inside the organization Library root");
-      }
-      const nextPath = toPortableRelativePath(nextRelativePath);
-      assertCanCreateWorkspaceEntry(nextPath);
-      if (normalizedPath === nextPath) {
-        return {
-          previousPath: normalizedPath,
-          path: normalizedPath,
-          isDirectory: stat.isDirectory(),
-        };
-      }
-      if (await statWorkspaceEntry(nextTarget)) {
-        throw conflict("An entry with that name already exists in the destination directory");
-      }
-
-      await fs.rename(resolvedTarget, nextTarget);
-      const libraryEntry = stat.isDirectory()
-        ? (await libraryEntries.moveWorkspaceDirectoryEntries(orgId, normalizedPath, nextPath), null)
-        : await libraryEntries.moveWorkspaceFileEntry(orgId, normalizedPath, nextPath);
-      return {
-        previousPath: normalizedPath,
-        path: nextPath,
-        isDirectory: stat.isDirectory(),
-        libraryEntryId: libraryEntry?.id ?? null,
-      };
+      return transferEntry(orgId, entryPath, { kind: "move", destination: destinationDirectoryPath });
     },
 
     async copyEntry(
@@ -1203,70 +1063,11 @@ export function organizationWorkspaceBrowserService(
       entryPath: string,
       destinationDirectoryPath?: string | null,
     ): Promise<OrganizationWorkspaceEntryMutationResult> {
-      const root = await resolveWorkspaceRoot(orgId);
-      const { resolvedRoot, resolvedTarget, normalizedPath } = resolveWithinRoot(root.rootPath, entryPath);
-      const destinationInput = destinationDirectoryPath ?? path.dirname(normalizedPath);
-      const {
-        resolvedTarget: resolvedDestinationDirectory,
-        normalizedPath: normalizedDestinationDirectory,
-      } = resolveWithinRoot(root.rootPath, destinationInput === "." ? "" : destinationInput);
-      const rootExists = await pathExistsAsDirectory(resolvedRoot);
-      if (!rootExists) {
-        throw notFound("The shared Library root is not available on this machine yet.");
-      }
-      assertCopyableWorkspaceEntry(normalizedPath);
-      if (isProtectedAgentWorkspaceContainerPath(normalizedDestinationDirectory)) {
-        throw unprocessable("Entries cannot be copied into the protected agent area");
-      }
-
-      const stat = await statWorkspaceEntry(resolvedTarget);
-      if (!stat) {
-        throw notFound("Entry not found inside the organization Library");
-      }
-      if (!(await pathExistsAsDirectory(resolvedDestinationDirectory))) {
-        throw notFound("Destination directory not found inside the organization Library");
-      }
-      if (stat.isDirectory()) {
-        const relativeDestination = path.relative(resolvedTarget, resolvedDestinationDirectory);
-        if (relativeDestination === "" || (!relativeDestination.startsWith("..") && !path.isAbsolute(relativeDestination))) {
-          throw unprocessable("A folder cannot be copied into itself or one of its children");
-        }
-      }
-
-      const { targetPath: nextTarget } = await resolveAvailableCopyTarget(
-        resolvedDestinationDirectory,
-        path.basename(resolvedTarget),
-      );
-      const nextRelativePath = path.relative(resolvedRoot, nextTarget);
-      if (nextRelativePath.startsWith("..") || path.isAbsolute(nextRelativePath)) {
-        throw unprocessable("Entry path must stay inside the organization Library root");
-      }
-      const nextPath = toPortableRelativePath(nextRelativePath);
-      assertCanCreateWorkspaceEntry(nextPath);
-
-      await fs.cp(resolvedTarget, nextTarget, {
-        recursive: stat.isDirectory(),
-        errorOnExist: true,
-        force: false,
-      });
-      const libraryEntry = stat.isDirectory()
-        ? null
-        : await libraryEntries.getOrCreateWorkspaceFileEntry(orgId, nextPath);
-      return {
-        previousPath: normalizedPath,
-        path: nextPath,
-        isDirectory: stat.isDirectory(),
-        libraryEntryId: libraryEntry?.id ?? null,
-      };
+      return transferEntry(orgId, entryPath, { kind: "copy", destination: destinationDirectoryPath });
     },
 
     async deleteEntry(orgId: string, entryPath: string): Promise<OrganizationWorkspaceEntryMutationResult> {
-      const root = await resolveWorkspaceRoot(orgId);
-      const { resolvedRoot, resolvedTarget, normalizedPath } = resolveWithinRoot(root.rootPath, entryPath);
-      const rootExists = await pathExistsAsDirectory(resolvedRoot);
-      if (!rootExists) {
-        throw notFound("The shared Library root is not available on this machine yet.");
-      }
+      const { resolvedTarget, normalizedPath } = await availableTarget(orgId, entryPath);
       const stat = await statWorkspaceEntry(resolvedTarget);
       if (!stat) {
         throw notFound("Entry not found inside the organization Library");
@@ -1274,7 +1075,7 @@ export function organizationWorkspaceBrowserService(
       const canDeleteOrphanedAgentWorkspace = stat.isDirectory()
         && await isOrphanedAgentWorkspaceDirectory(orgId, normalizedPath);
       if (!canDeleteOrphanedAgentWorkspace) {
-        assertMutableWorkspaceEntry(normalizedPath);
+        assertEntryAction(normalizedPath, "change");
       }
 
       await fs.rm(resolvedTarget, { recursive: true, force: false });
@@ -1290,10 +1091,7 @@ export function organizationWorkspaceBrowserService(
 
     async deleteLegacyHeartbeatInstructions(orgId: string): Promise<OrganizationLegacyHeartbeatInstructionDeleteResult> {
       const root = await resolveWorkspaceRoot(orgId);
-      const rootExists = await pathExistsAsDirectory(root.rootPath);
-      if (!rootExists) {
-        throw notFound("The shared Library root is not available on this machine yet.");
-      }
+      await requireWorkspaceRoot(root.rootPath);
 
       const agentRows = await db
         .select({

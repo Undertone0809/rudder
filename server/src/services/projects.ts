@@ -59,41 +59,27 @@ type WorkspaceImportIdentity = {
   importKey: string;
   portableWorkspaceKey: string;
 };
-type WorkspaceImportValues = Pick<
-  ProjectWorkspaceRow,
-  | "orgId"
-  | "projectId"
-  | "name"
-  | "sourceType"
-  | "cwd"
-  | "repoUrl"
-  | "repoRef"
-  | "defaultRef"
-  | "visibility"
-  | "setupCommand"
-  | "cleanupCommand"
-  | "remoteProvider"
-  | "remoteWorkspaceRef"
-  | "sharedWorkspaceKey"
-  | "metadata"
->;
+const WORKSPACE_IMPORT_FIELDS = [
+  "orgId",
+  "projectId",
+  "name",
+  "sourceType",
+  "cwd",
+  "repoUrl",
+  "repoRef",
+  "defaultRef",
+  "visibility",
+  "setupCommand",
+  "cleanupCommand",
+  "remoteProvider",
+  "remoteWorkspaceRef",
+  "sharedWorkspaceKey",
+] as const;
+type WorkspaceImportValues = Pick<ProjectWorkspaceRow, typeof WORKSPACE_IMPORT_FIELDS[number] | "metadata">;
 const REPO_ONLY_CWD_SENTINEL = "/__paperclip_repo_only__";
 type CreateWorkspaceInput = {
-  name?: string | null;
-  sourceType?: string | null;
-  cwd?: string | null;
-  repoUrl?: string | null;
-  repoRef?: string | null;
-  defaultRef?: string | null;
-  visibility?: string | null;
-  setupCommand?: string | null;
-  cleanupCommand?: string | null;
-  remoteProvider?: string | null;
-  remoteWorkspaceRef?: string | null;
-  sharedWorkspaceKey?: string | null;
-  metadata?: Record<string, unknown> | null;
-  isPrimary?: boolean;
-};
+  [K in Exclude<keyof WorkspaceImportValues, "orgId" | "projectId">]?: WorkspaceImportValues[K] | null;
+} & { isPrimary?: boolean };
 
 function deriveImportedProjectWorkspaceId(
   orgId: string,
@@ -119,20 +105,7 @@ function deriveImportedProjectWorkspaceId(
 }
 
 function matchesImportedWorkspace(row: ProjectWorkspaceRow, expected: WorkspaceImportValues) {
-  return row.orgId === expected.orgId
-    && row.projectId === expected.projectId
-    && row.name === expected.name
-    && row.sourceType === expected.sourceType
-    && row.cwd === expected.cwd
-    && row.repoUrl === expected.repoUrl
-    && row.repoRef === expected.repoRef
-    && row.defaultRef === expected.defaultRef
-    && row.visibility === expected.visibility
-    && row.setupCommand === expected.setupCommand
-    && row.cleanupCommand === expected.cleanupCommand
-    && row.remoteProvider === expected.remoteProvider
-    && row.remoteWorkspaceRef === expected.remoteWorkspaceRef
-    && row.sharedWorkspaceKey === expected.sharedWorkspaceKey
+  return WORKSPACE_IMPORT_FIELDS.every((key) => row[key] === expected[key])
     && isDeepStrictEqual(row.metadata, expected.metadata);
 }
 
@@ -156,12 +129,24 @@ interface ResolveProjectNameOptions {
   excludeProjectId?: string | null;
 }
 
-function safeShortRef(kind: "goal" | "project", id: string): string | undefined {
+function shortReference(kind: "goal" | "project", id: string) {
   try {
-    return shortRefFor(kind, id);
+    const shortRef = shortRefFor(kind, id);
+    return shortRef ? { shortRef } : {};
   } catch {
-    return undefined;
+    return {};
   }
+}
+
+function groupRows<T>(rows: T[], keyOf: (row: T) => string) {
+  const groups = new Map<string, T[]>();
+  for (const row of rows) {
+    const key = keyOf(row);
+    const group = groups.get(key);
+    if (group) group.push(row);
+    else groups.set(key, [row]);
+  }
+  return groups;
 }
 
 /** Batch-load goal refs for a set of projects. */
@@ -181,27 +166,22 @@ async function attachGoals(db: Db, rows: ProjectRow[]): Promise<ProjectWithGoals
     .innerJoin(goals, eq(projectGoals.goalId, goals.id))
     .where(inArray(projectGoals.projectId, projectIds));
 
-  const map = new Map<string, ProjectGoalRef[]>();
-  for (const link of links) {
-    let arr = map.get(link.projectId);
-    if (!arr) {
-      arr = [];
-      map.set(link.projectId, arr);
-    }
-    arr.push({ id: link.goalId, ...(safeShortRef("goal", link.goalId) ? { shortRef: safeShortRef("goal", link.goalId) } : {}), title: link.goalTitle });
-  }
-
+  const byProject = groupRows(links, (link) => link.projectId);
   return rows.map((r) => {
-    const g = map.get(r.id) ?? [];
+    const goalRefs = (byProject.get(r.id) ?? []).map(({ goalId, goalTitle }) => ({
+      id: goalId,
+      ...shortReference("goal", goalId),
+      title: goalTitle,
+    }));
     return {
       ...r,
-      ...(safeShortRef("project", r.id) ? { shortRef: safeShortRef("project", r.id) } : {}),
+      ...shortReference("project", r.id),
       icon: r.icon ?? DEFAULT_PROJECT_ICON,
       urlKey: deriveProjectUrlKey(r.name, r.id),
-      goalIds: g.map((x) => x.id),
-      goals: g,
+      goalIds: goalRefs.map((goal) => goal.id),
+      goals: goalRefs,
       executionWorkspacePolicy: parseProjectExecutionWorkspacePolicy(r.executionWorkspacePolicy),
-      codebase: deriveProjectCodebase({ orgId: r.orgId }),
+      codebase: deriveProjectCodebase(r.orgId),
       resources: [],
       workspaces: [],
       primaryWorkspace: null,
@@ -269,12 +249,8 @@ function toWorkspace(
   };
 }
 
-function deriveProjectCodebase(input: {
-  orgId: string;
-}): ProjectCodebase {
-  const localFolder = resolveOrganizationWorkspaceRoot(input.orgId);
-  const managedFolder = localFolder;
-
+function deriveProjectCodebase(orgId: string): ProjectCodebase {
+  const localFolder = resolveOrganizationWorkspaceRoot(orgId);
   return {
     configured: true,
     scope: "organization",
@@ -284,20 +260,10 @@ function deriveProjectCodebase(input: {
     defaultRef: null,
     repoName: null,
     localFolder,
-    managedFolder,
+    managedFolder: localFolder,
     effectiveLocalFolder: localFolder,
     origin: "local_folder",
   };
-}
-
-function pickPrimaryWorkspace(
-  rows: ProjectWorkspaceRow[],
-  runtimeServicesByWorkspaceId?: Map<string, WorkspaceRuntimeService[]>,
-): ProjectWorkspace | null {
-  if (rows.length === 0) return null;
-  const explicitPrimary = rows.find((row) => row.isPrimary);
-  const primary = explicitPrimary ?? rows[0];
-  return toWorkspace(primary, runtimeServicesByWorkspaceId?.get(primary.id) ?? []);
 }
 
 /** Batch-load workspace refs for a set of projects. */
@@ -334,32 +300,17 @@ async function attachWorkspaces(db: Db, rows: ProjectWithGoals[]): Promise<Proje
     ]),
   );
 
-  const map = new Map<string, ProjectWorkspaceRow[]>();
-  for (const row of workspaceRows) {
-    let arr = map.get(row.projectId);
-    if (!arr) {
-      arr = [];
-      map.set(row.projectId, arr);
-    }
-    arr.push(row);
-  }
-
+  const byProject = groupRows(workspaceRows, (workspace) => workspace.projectId);
+  const projectWorkspace = (workspace: ProjectWorkspaceRow) =>
+    toWorkspace(workspace, sharedRuntimeServicesByWorkspaceId.get(workspace.id));
   return rows.map((row) => {
-    const projectWorkspaceRows = map.get(row.id) ?? [];
-    const workspaces = projectWorkspaceRows.map((workspace) =>
-      toWorkspace(
-        workspace,
-        sharedRuntimeServicesByWorkspaceId.get(workspace.id) ?? [],
-      ),
-    );
-    const primaryWorkspace = pickPrimaryWorkspace(projectWorkspaceRows, sharedRuntimeServicesByWorkspaceId);
+    const candidates = byProject.get(row.id) ?? [];
+    const primary = candidates.find((workspace) => workspace.isPrimary) ?? candidates[0];
     return {
       ...row,
-      codebase: deriveProjectCodebase({
-        orgId: row.orgId,
-      }),
-      workspaces,
-      primaryWorkspace,
+      codebase: deriveProjectCodebase(row.orgId),
+      workspaces: candidates.map(projectWorkspace),
+      primaryWorkspace: primary ? projectWorkspace(primary) : null,
     };
   });
 }
@@ -382,14 +333,7 @@ async function syncGoalLinks(dbOrTx: Db | any, projectId: string, orgId: string,
 async function attachResources(db: Db, rows: ProjectWithGoals[]): Promise<ProjectWithGoals[]> {
   if (rows.length === 0) return [];
 
-  const projectIds = rows.map((row) => row.id);
-  const rowsByOrgId = new Map<string, ProjectWithGoals[]>();
-  for (const row of rows) {
-    const existing = rowsByOrgId.get(row.orgId);
-    if (existing) existing.push(row);
-    else rowsByOrgId.set(row.orgId, [row]);
-  }
-
+  const rowsByOrgId = groupRows(rows, (row) => row.orgId);
   const attachmentsByProjectId = new Map<string, ProjectResourceAttachment[]>();
   for (const [orgId, orgRows] of rowsByOrgId.entries()) {
     const byProjectId = await listProjectResourceAttachmentsByProjectIds(
@@ -521,6 +465,12 @@ export function resolveProjectNameForUniqueShortname(
 }
 
 export function projectService(db: Db, rustFoundationBridge?: RustFoundationBridge) {
+  async function hydrateProjects(rows: ProjectRow[]) {
+    const withGoals = await attachGoals(db, rows);
+    const withWorkspaces = await attachWorkspaces(db, withGoals);
+    return attachResources(db, withWorkspaces);
+  }
+
   return {
     // Admission only: public reads hydrate in Rust after organization access
     // has been checked, without invoking legacy read-time Library provisioning.
@@ -532,9 +482,7 @@ export function projectService(db: Db, rustFoundationBridge?: RustFoundationBrid
 
     list: async (orgId: string): Promise<ProjectWithGoals[]> => {
       const rows = await db.select().from(projects).where(eq(projects.orgId, orgId));
-      const withGoals = await attachGoals(db, rows);
-      const withWorkspaces = await attachWorkspaces(db, withGoals);
-      return attachResources(db, withWorkspaces);
+      return hydrateProjects(rows);
     },
 
     listByIds: async (orgId: string, ids: string[]): Promise<ProjectWithGoals[]> => {
@@ -544,9 +492,7 @@ export function projectService(db: Db, rustFoundationBridge?: RustFoundationBrid
         .select()
         .from(projects)
         .where(and(eq(projects.orgId, orgId), inArray(projects.id, dedupedIds)));
-      const withGoals = await attachGoals(db, rows);
-      const withWorkspaces = await attachWorkspaces(db, withGoals);
-      const withResources = await attachResources(db, withWorkspaces);
+      const withResources = await hydrateProjects(rows);
       const byId = new Map(withResources.map((project) => [project.id, project]));
       return dedupedIds.map((id) => byId.get(id)).filter((project): project is ProjectWithGoals => Boolean(project));
     },
@@ -558,11 +504,7 @@ export function projectService(db: Db, rustFoundationBridge?: RustFoundationBrid
         .where(eq(projects.id, id))
         .then((rows) => rows[0] ?? null);
       if (!row) return null;
-      const [withGoals] = await attachGoals(db, [row]);
-      if (!withGoals) return null;
-      const [withWorkspaces] = await attachWorkspaces(db, [withGoals]);
-      if (!withWorkspaces) return null;
-      const [enriched] = await attachResources(db, [withWorkspaces]);
+      const [enriched] = await hydrateProjects([row]);
       return enriched ?? null;
     },
 
@@ -713,9 +655,7 @@ export function projectService(db: Db, rustFoundationBridge?: RustFoundationBrid
         return created;
       });
 
-      const [withGoals] = await attachGoals(db, [row]);
-      const [withWorkspaces] = withGoals ? await attachWorkspaces(db, [withGoals]) : [];
-      const [enriched] = withWorkspaces ? await attachResources(db, [withWorkspaces]) : [];
+      const [enriched] = await hydrateProjects([row]);
       return enriched!;
     },
 
@@ -799,9 +739,7 @@ export function projectService(db: Db, rustFoundationBridge?: RustFoundationBrid
       });
       if (!row) return null;
 
-      const [withGoals] = await attachGoals(db, [row]);
-      const [withWorkspaces] = withGoals ? await attachWorkspaces(db, [withGoals]) : [];
-      const [enriched] = withWorkspaces ? await attachResources(db, [withWorkspaces]) : [];
+      const [enriched] = await hydrateProjects([row]);
       return enriched ?? null;
     },
 
