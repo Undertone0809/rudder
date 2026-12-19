@@ -5,7 +5,6 @@
 //! not create a Run claim or fabricate cleanup evidence.
 
 mod rpc;
-mod strict_json;
 mod tool_progress;
 
 pub use rpc::{

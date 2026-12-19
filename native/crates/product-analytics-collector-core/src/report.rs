@@ -51,9 +51,7 @@ pub async fn handle_report(
     query: web::Query<ReportQuery>,
     authorization: Option<&str>,
 ) -> Result<HttpResponse, CollectorError> {
-    let token = authorization
-        .and_then(|value| value.strip_prefix("Bearer ").or(Some(value)))
-        .map(str::trim);
+    let token = authorization.map(crate::http::bearer_token);
     if !constant_time_equal(token.unwrap_or(""), state.secret.as_deref().unwrap_or("")) {
         return Ok(HttpResponse::Unauthorized().json(json!({"errorCode": "unauthorized"})));
     }
@@ -414,22 +412,35 @@ fn parse_range(query: ReportQuery) -> Result<Range, CollectorError> {
     let to = query
         .to
         .as_deref()
-        .map(parse_time)
+        .map(parse_report_time)
         .transpose()?
-        .map(|value| value.to_offset(UtcOffset::UTC).date())
-        .unwrap_or_else(|| OffsetDateTime::now_utc().date());
-    let from = query
-        .from
-        .as_deref()
-        .map(parse_time)
-        .transpose()?
-        .map(|value| value.to_offset(UtcOffset::UTC).date())
-        .unwrap_or_else(|| to - Duration::days(6));
-    let max_window = Duration::days(3650);
-    if from > to || to - from > max_window || to.checked_add(Duration::days(35)).is_none() {
+        .unwrap_or_else(OffsetDateTime::now_utc);
+    let from = match query.from.as_deref() {
+        Some(raw) => parse_report_time(raw)?,
+        None => to
+            .checked_sub(Duration::days(6))
+            .ok_or(CollectorError::InvalidRequest("invalid_window"))?,
+    };
+    // A reversed same-day interval must not become valid after UTC day rounding.
+    if from > to {
+        return Err(CollectorError::InvalidRequest("invalid_window"));
+    }
+    let (from, to) = (from.date(), to.date());
+    if to - from > Duration::days(3650) || to.checked_add(Duration::days(35)).is_none() {
         return Err(CollectorError::InvalidRequest("invalid_window"));
     }
     Ok(Range { from, to })
+}
+
+pub fn parse_report_time(raw: &str) -> Result<OffsetDateTime, CollectorError> {
+    if raw.len() == 10 {
+        return parse_date(raw)
+            .map(|day| day.midnight().assume_utc())
+            .map_err(|_| CollectorError::InvalidRequest("invalid_window"));
+    }
+    parse_time(raw)?
+        .checked_to_offset(UtcOffset::UTC)
+        .ok_or(CollectorError::InvalidRequest("invalid_window"))
 }
 
 fn parse_time(value: &str) -> Result<OffsetDateTime, CollectorError> {

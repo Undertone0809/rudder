@@ -162,6 +162,64 @@ impl ConnectionIdentity {
     }
 }
 
+/// Expose the named read-only observations without making their backing
+/// fields public or lending the caller a mutable receipt.
+#[doc(hidden)]
+#[macro_export]
+macro_rules! receipt_fields {
+    ($($(#[$attr:meta])* $field:ident: $ty:ty => $access:ident),+ $(,)?) => {
+        $(
+            $(#[$attr])*
+            pub fn $field(&self) -> $ty {
+                $crate::receipt_fields!(@$access self.$field)
+            }
+        )+
+    };
+    (@borrow $field:expr) => { &$field };
+    (@copy $field:expr) => { $field };
+    (@as_ref $field:expr) => { $field.as_ref() };
+    (@as_deref $field:expr) => { $field.as_deref() };
+}
+
+/// Forward only the checks a particular receipt supports. The wrapped proof or
+/// identity stays private and cannot be extracted through a receipt.
+#[doc(hidden)]
+#[macro_export]
+macro_rules! receipt_checks {
+    ($field:ident: $($method:ident),+ $(,)?) => {
+        $($crate::receipt_checks!(@$method $field);)+
+    };
+    (@matches_execution $field:ident) => {
+        pub fn matches_execution(&self, run: &str, attempt: &str, owner: &str) -> bool {
+            self.$field.matches_execution(run, attempt, owner)
+        }
+    };
+    (@matches_connection_claim $field:ident) => {
+        /// Match the one-use D1 claim. An epoch alone does not distinguish
+        /// parallel transports under one owner.
+        pub fn matches_connection_claim(
+            &self,
+            run: &str,
+            attempt: &str,
+            owner: &str,
+            epoch: i32,
+            claim: &str,
+        ) -> bool {
+            self.$field.matches_connection_claim(run, attempt, owner, epoch, claim)
+        }
+    };
+    (@connection_receipt_id $field:ident) => {
+        pub fn connection_receipt_id(&self) -> &str {
+            self.$field.connection_receipt_id()
+        }
+    };
+    (@connection_epoch $field:ident) => {
+        pub fn connection_epoch(&self) -> Option<i32> {
+            self.$field.connection_epoch()
+        }
+    };
+}
+
 /// Opaque identity for a connection, useful only with the matching execution
 /// fence. It does not prove the provider process has stopped.
 pub struct ConnectionReceipt {
@@ -169,31 +227,12 @@ pub struct ConnectionReceipt {
 }
 
 impl ConnectionReceipt {
-    pub fn matches_execution(&self, run_id: &str, attempt_id: &str, owner_token: &str) -> bool {
-        self.identity
-            .matches_execution(run_id, attempt_id, owner_token)
-    }
-    pub fn connection_epoch(&self) -> Option<i32> {
-        self.identity.connection_epoch()
-    }
-    pub fn connection_receipt_id(&self) -> &str {
-        self.identity.connection_receipt_id()
-    }
-    pub fn matches_connection_claim(
-        &self,
-        run_id: &str,
-        attempt_id: &str,
-        owner_token: &str,
-        connection_epoch: i32,
-        claim_id: &str,
-    ) -> bool {
-        self.identity.matches_connection_claim(
-            run_id,
-            attempt_id,
-            owner_token,
+    crate::receipt_checks! {
+        identity:
+            matches_execution,
             connection_epoch,
-            claim_id,
-        )
+            connection_receipt_id,
+            matches_connection_claim,
     }
 }
 
@@ -204,38 +243,19 @@ pub struct HostCleanupProof {
 }
 
 impl HostCleanupProof {
+    crate::receipt_checks! {
+        identity:
+            matches_execution,
+            connection_receipt_id,
+            connection_epoch,
+            matches_connection_claim,
+    }
     pub(crate) fn from_owned_host(identity: ConnectionIdentity) -> Self {
         Self { identity }
     }
 
-    pub fn matches_execution(&self, run_id: &str, attempt_id: &str, owner_token: &str) -> bool {
-        self.identity
-            .matches_execution(run_id, attempt_id, owner_token)
-    }
-    pub fn connection_receipt_id(&self) -> &str {
-        self.identity.connection_receipt_id()
-    }
-    pub fn connection_epoch(&self) -> Option<i32> {
-        self.identity.connection_epoch()
-    }
     pub fn connection_receipt(&self) -> ConnectionReceipt {
         self.identity.connection_receipt()
-    }
-    pub fn matches_connection_claim(
-        &self,
-        run_id: &str,
-        attempt_id: &str,
-        owner_token: &str,
-        connection_epoch: i32,
-        claim_id: &str,
-    ) -> bool {
-        self.identity.matches_connection_claim(
-            run_id,
-            attempt_id,
-            owner_token,
-            connection_epoch,
-            claim_id,
-        )
     }
     pub fn matches_identity(&self, identity: &ConnectionIdentity) -> bool {
         self.identity.same_identity(identity)

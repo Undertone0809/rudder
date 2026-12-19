@@ -202,33 +202,19 @@ pub(super) async fn ensure_tx(
     .execute(&mut **tx)
     .await?;
 
-    let audit = crate::activity::ActivityActor {
-        actor_type: if actor.actor().kind == "agent" {
-            "agent"
-        } else {
-            "user"
-        },
-        actor_id: actor.actor().id.clone(),
-        run_id: None,
-    };
+    let audit = crate::activity::ActivityActor::from_identity(actor.actor(), None);
     let details = json!({"targetType":"chat_conversation","bindingId":binding_id});
-    crate::activity::write_activity_options(
-        tx,
-        crate::activity::ActivityWrite {
-            org: organization_id,
-            audit: &audit,
-            action: "runtime.binding.created",
-            entity_type: "runtime_binding",
-            entity_id: &binding_id,
-            details: Some(&details),
-            options: crate::activity::ActivityOptions {
-                agent_id: (actor.actor().kind == "agent").then_some(actor.actor().id.as_str()),
-                bind_run: false,
-                ..Default::default()
-            },
-        },
-    )
-    .await?;
+    audit
+        .event(
+            organization_id,
+            "runtime.binding.created",
+            "runtime_binding",
+            &binding_id,
+            Some(&details),
+        )
+        .with_agent(audit.agent_id())
+        .write(tx)
+        .await?;
 
     let binding = binding_json(tx, organization_id, &binding_id).await?;
     let segment = segment_json(tx, organization_id, &binding_id, &segment_id).await?;

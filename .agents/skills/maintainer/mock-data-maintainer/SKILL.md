@@ -52,7 +52,12 @@ records:
   Rudder org, "using Rudder to build Rudder", natural Calendar work history,
   or durable user-scenario data.
 
-Prefer these scripts over rewriting the seed flow in a one-off answer.
+Before running either landing command (including seed-only), verify that
+`/tmp/rudder-landing-proof-shots` is disposable and unused. The script clears
+that directory recursively. Preserve active instances and unarchived evidence.
+For Studio, verify the actual database target using
+`references/rudder-studio-scenario.md` before any write. Label all fixtures
+and screenshots as synthetic.
 
 ## Default Workflow
 
@@ -175,9 +180,9 @@ write.
    public API coverage, and keep them scoped to the verified organization id.
 5. If a temporary probe write is needed, name it clearly, record its id, delete
    it immediately, and verify deletion before continuing.
-6. For destructive reseed, require explicit user authority or create a pending
-   approval record that makes the destructive operation visible in the seeded
-   organization.
+6. Replace existing records only with explicit authority for that target.
+   A pending approval does not grant permission. Preserve the records while
+   approval is pending.
 7. Never modify repo source files just to seed live data unless the user
    explicitly asks for a reusable seed script or fixture.
 
@@ -284,13 +289,9 @@ API readback.
 Input: user asks to reseed an organization that may already exist.
 
 Expected behavior: detect existing organizations by name, URL key, and issue
-prefix; classify the operation as additive or destructive; require explicit
-authority or create a pending approval record before replacing existing seeded
-records; keep all changes scoped to the verified target organization.
-
-Must not: silently duplicate organizations, overwrite existing data without a
-visible approval or explicit instruction, or use a matching issue prefix in the
-wrong runtime.
+prefix. Distinguish additions from replacements and scope changes to the
+verified organization. Without explicit permission to replace existing data,
+preserve it. A pending approval or matching prefix alone grants no authority.
 
 ### Case: Static fixture only
 

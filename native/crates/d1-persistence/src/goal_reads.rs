@@ -442,10 +442,7 @@ pub async fn read_goals_for_actor(
     input: &GoalReadRequest,
     verified_run_owner: Option<&str>,
 ) -> Result<String, GoalReadError> {
-    let mut tx = pool.begin().await?;
-    sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
-        .execute(&mut *tx)
-        .await?;
+    let mut tx = crate::transaction::read_snapshot(pool).await?;
     let response =
         read_goals_for_actor_in_transaction(&mut tx, organization_id, input, verified_run_owner)
             .await?;

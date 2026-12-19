@@ -129,6 +129,24 @@ impl<'a> NativeTurnAuthority<'a> {
         Ok(())
     }
 
+    /// Leave a full D1 operation and a provider-specific host receive quantum
+    /// in reserve. Each adapter drains queued terminal events after the deadline.
+    pub(crate) fn cleanup_poller(
+        &mut self,
+        receive_quantum: Duration,
+    ) -> impl FnMut(Duration) + '_ {
+        let mut next_tick = Instant::now();
+        move |remaining| {
+            let now = Instant::now();
+            if now >= next_tick {
+                if cleanup_tick_budget_is_safe(remaining, receive_quantum) {
+                    let _ = self.cleanup_tick(now + Duration::from_secs(5));
+                }
+                next_tick = Instant::now() + Duration::from_secs(4);
+            }
+        }
+    }
+
     pub(crate) fn existing_session(&self) -> Option<&str> {
         match self.snapshot.provider {
             NativeChatProvider::CursorLocal => {
@@ -465,6 +483,20 @@ fn wait<T>(
     deadline: Instant,
     future: impl Future<Output = Result<T>>,
 ) -> Result<T> {
+    wait_for_authority(
+        handle,
+        deadline,
+        "Native turn authority deadline expired",
+        future,
+    )
+}
+
+pub(super) fn wait_for_authority<T>(
+    handle: &Handle,
+    deadline: Instant,
+    timeout_message: &'static str,
+    future: impl Future<Output = Result<T>>,
+) -> Result<T> {
     handle.block_on(async {
         tokio::time::timeout(
             deadline
@@ -473,7 +505,7 @@ fn wait<T>(
             future,
         )
         .await
-        .map_err(|_| conflict("Native turn authority deadline expired"))?
+        .map_err(|_| conflict(timeout_message))?
     })
 }
 

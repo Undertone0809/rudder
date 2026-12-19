@@ -1,7 +1,7 @@
 use reqwest::{Client, Url, redirect::Policy};
+use rudder_product_analytics_collector_core::parse_report_time;
 use serde_json::Value;
 use std::{env, fs::OpenOptions, io::Write, path::PathBuf, time::Duration};
-use time::{Date, OffsetDateTime, Time, UtcOffset, format_description::well_known::Rfc3339};
 
 const MAX_REPORT_BYTES: usize = 2 * 1024 * 1024;
 const USAGE: &str = "Usage: pnpm analytics:report -- [--from ISO] [--to ISO] [--output PATH]";
@@ -82,16 +82,12 @@ pub async fn run(args: &[String]) -> ReportResult<()> {
 }
 
 fn iso(value: &str, name: &str) -> ReportResult<String> {
-    let date_only = time::format_description::parse_borrowed::<2>("[year]-[month]-[day]")?;
-    let timestamp = OffsetDateTime::parse(value, &Rfc3339)
-        .or_else(|_| {
-            Date::parse(value, &date_only).map(|date| date.with_time(Time::MIDNIGHT).assume_utc())
-        })
-        .map_err(|_| format!("{name} must be an ISO timestamp"))?;
+    let timestamp =
+        parse_report_time(value).map_err(|_| format!("{name} must be an ISO timestamp"))?;
     let iso = time::format_description::parse_borrowed::<2>(
         "[year]-[month]-[day]T[hour]:[minute]:[second].[subsecond digits:3]Z",
     )?;
-    Ok(timestamp.to_offset(UtcOffset::UTC).format(&iso)?)
+    Ok(timestamp.format(&iso)?)
 }
 
 async fn fetch(url: &str, secret: &str, options: &ReportArgs) -> ReportResult<Value> {

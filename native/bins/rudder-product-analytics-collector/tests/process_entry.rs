@@ -1,5 +1,8 @@
 #![cfg(unix)]
 
+#[path = "process_entry/maintenance.rs"]
+mod maintenance;
+
 use base64::{
     Engine,
     engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD},
@@ -771,6 +774,83 @@ async fn hashed_binary_migrates_and_serves_real_loopback_report() {
         "loopback_entry=PASS binary_sha256={binary_sha256} health={} batch={} metrics={} retention_w1={} retention_w4={}",
         health["ok"], batch.1["accepted"], metrics, w1, w4
     );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn collector_supports_maximum_retention_and_exact_report_windows() {
+    let binary = Path::new(env!("CARGO_BIN_EXE_rudder-product-analytics-collector"));
+    let postgres = PostgresHarness::start();
+    let admin = connect(&postgres.admin_url).await;
+    create_runtime_roles(&admin).await;
+    run_migrations(binary, &postgres.role_url("rudder_analytics_migrator"));
+    let port = unused_loopback_port();
+    let addr = SocketAddr::from(([127, 0, 0, 1], port));
+    let mut server =
+        CollectorProcess::spawn_with_command(Command::new(binary), &postgres, port, "3650");
+    wait_for_health(&mut server, addr);
+    let report = |window: &str| {
+        request_json(
+            addr,
+            "GET",
+            &format!("/api/analytics/v1/report?{window}"),
+            vec![("authorization", &format!("bEaReR {REPORT_SECRET}"))],
+            None,
+        )
+    };
+    assert_eq!(report("from=2026-08-03&to=2026-08-03").0, 200);
+    assert_eq!(
+        report("from=2026-08-03T17:00:00Z&to=2026-08-03T12:00:00Z").0,
+        422
+    );
+    server.stop();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn repeated_work_loop_events_project_one_stable_revision_across_restarts() {
+    let binary = Path::new(env!("CARGO_BIN_EXE_rudder-product-analytics-collector"));
+    let postgres = PostgresHarness::start();
+    let admin = connect(&postgres.admin_url).await;
+    create_runtime_roles(&admin).await;
+    run_migrations(binary, &postgres.role_url("rudder_analytics_migrator"));
+    let first = OffsetDateTime::now_utc() - Duration::days(2);
+    let installs = seed_cohort(&admin, "revision", first, 1).await;
+    for (event, hour) in [
+        ("work_loop_completed", 2),
+        ("work_loop_completed", 1),
+        ("work_loop_completed", 2),
+        ("work_loop_invalidated", 5),
+        ("work_loop_invalidated", 4),
+    ] {
+        insert_event(
+            &admin,
+            &installs[0],
+            event,
+            first + Duration::hours(hour),
+            format!("{:064x}", 304),
+            Some("repeated-cycle"),
+            Some(1),
+        )
+        .await;
+    }
+    let expected: Vec<String> = sqlx::query_scalar(&format!(
+        "SELECT DISTINCT ON (event_name) event_id::text FROM {EVENTS} WHERE completion_revision=1
+         ORDER BY event_name, occurred_at DESC, event_id DESC"
+    ))
+    .fetch_all(&admin)
+    .await
+    .unwrap();
+    assert_eq!(expected.len(), 2);
+    for _ in 0..2 {
+        let port = unused_loopback_port();
+        let mut server =
+            CollectorProcess::spawn_with_command(Command::new(binary), &postgres, port, "90");
+        wait_for_health(&mut server, SocketAddr::from(([127, 0, 0, 1], port)));
+        let rows: Vec<(String,String)> = sqlx::query_as(&format!(
+            "SELECT completion_event_id, invalidation_event_id FROM {WORK_LOOP_REVISIONS} WHERE completion_revision=1"
+        )).fetch_all(&admin).await.unwrap();
+        assert_eq!(rows, vec![(expected[0].clone(), expected[1].clone())]);
+        server.stop();
+    }
 }
 
 async fn replay_node_event(address: SocketAddr, admin: &PgPool, now: OffsetDateTime) {
@@ -1939,7 +2019,7 @@ fn identity_batch(
         consent_epoch,
         &format!("process-test-assertion-{event_number}"),
     );
-    let bearer = format!("Bearer {assertion}");
+    let bearer = format!("bearer {assertion}");
     let event_id = event_uuid(event_number);
     request_json(
         address,
@@ -2226,12 +2306,17 @@ impl CollectorProcess {
     }
 
     fn spawn(binary: &Path, postgres: &PostgresHarness, port: u16, binary_hash: &str) -> Self {
-        let process = Self::spawn_with_command(Command::new(binary), postgres, port);
+        let process = Self::spawn_with_command(Command::new(binary), postgres, port, "90");
         println!("collector_process_binary_sha256={binary_hash}");
         process
     }
 
-    fn spawn_with_command(mut command: Command, postgres: &PostgresHarness, port: u16) -> Self {
+    fn spawn_with_command(
+        mut command: Command,
+        postgres: &PostgresHarness,
+        port: u16,
+        retention: &str,
+    ) -> Self {
         let identity_public_key = identity_public_key();
         command
             .env(
@@ -2289,7 +2374,7 @@ impl CollectorProcess {
                 IDENTITY_REVOKE_SECRET,
             )
             .env("RUDDER_TELEMETRY_COLLECTOR_REPORT_SECRET", REPORT_SECRET)
-            .env("RUDDER_TELEMETRY_COLLECTOR_RETENTION_DAYS", "90")
+            .env("RUDDER_TELEMETRY_COLLECTOR_RETENTION_DAYS", retention)
             .env("RUDDER_TELEMETRY_COLLECTOR_PRIVACY_THRESHOLD", "2")
             .env("RUDDER_TELEMETRY_COLLECTOR_ROLLUP_INTERVAL_MS", "1000")
             .env("RUST_LOG", "error")

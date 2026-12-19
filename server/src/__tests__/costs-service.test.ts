@@ -52,21 +52,9 @@ const mockLogActivity = vi.hoisted(() => vi.fn());
 const mockFetchAllQuotaWindows = vi.hoisted(() => vi.fn());
 const mockCostService = vi.hoisted(() => ({
   createEvent: vi.fn(),
-  summary: vi.fn().mockResolvedValue({ spendCents: 0 }),
-  trend: vi.fn().mockResolvedValue([]),
-  byAgent: vi.fn().mockResolvedValue([]),
-  byAgentModel: vi.fn().mockResolvedValue([]),
-  byProvider: vi.fn().mockResolvedValue([]),
-  byBiller: vi.fn().mockResolvedValue([]),
-  windowSpend: vi.fn().mockResolvedValue([]),
-  byProject: vi.fn().mockResolvedValue([]),
 }));
 const mockFinanceService = vi.hoisted(() => ({
   createEvent: vi.fn(),
-  summary: vi.fn().mockResolvedValue({ debitCents: 0, creditCents: 0, netCents: 0, estimatedDebitCents: 0, eventCount: 0 }),
-  byBiller: vi.fn().mockResolvedValue([]),
-  byKind: vi.fn().mockResolvedValue([]),
-  list: vi.fn().mockResolvedValue([]),
 }));
 const mockBudgetService = vi.hoisted(() => ({
   overview: vi.fn().mockResolvedValue({
@@ -200,7 +188,7 @@ describe("cost routes", () => {
       operation: "trend", fromMs: Date.parse("2026-03-01T00:00:00.000Z"),
       toMs: Date.parse("2026-03-07T23:59:59.999Z"), granularity: "day",
     });
-    expect(mockCostService.trend).not.toHaveBeenCalled();
+    expect(costRead).toHaveBeenCalledTimes(1);
   });
 
   it("passes agent and project filters to cost trend routes", async () => {
@@ -229,7 +217,7 @@ describe("cost routes", () => {
 
     expect(res.status).toBe(400);
     expect(res.body.error).toMatch(/granularity/i);
-    expect(mockCostService.trend).not.toHaveBeenCalled();
+    expect(costRead).not.toHaveBeenCalled();
   });
 
   it("rejects reversed date ranges", async () => {
@@ -249,7 +237,7 @@ describe("cost routes", () => {
       .query({ from: "2026-02-01T00:00:00.000Z", to: "2026-02-28T23:59:59.999Z" });
     expect(res.status).toBe(200);
     expect(costRead).toHaveBeenCalledWith(expect.anything(), "organization-1", expect.objectContaining({ operation: "finance-summary" }));
-    expect(mockFinanceService.summary).not.toHaveBeenCalled();
+    expect(costRead).toHaveBeenCalledTimes(1);
   });
 
   it("returns 400 for invalid finance event list limits", async () => {
@@ -277,8 +265,8 @@ describe("cost routes", () => {
     expect(response.status).toBe(200);
     expect(response.text).toBe('{"native":true}');
     expect(costRead).toHaveBeenCalledWith(expect.anything(), "organization-1", expect.objectContaining({ operation }));
-    for (const name of ["summary", "trend", "byAgent", "byAgentModel", "byProvider", "byBiller", "windowSpend", "byProject"] as const) expect(mockCostService[name]).not.toHaveBeenCalled();
-    for (const name of ["summary", "byBiller", "byKind", "list"] as const) expect(mockFinanceService[name]).not.toHaveBeenCalled();
+    expect(mockCostService.createEvent).not.toHaveBeenCalled();
+    expect(mockFinanceService.createEvent).not.toHaveBeenCalled();
   });
 
   it("omits all selected public Cost GET and HEAD routes from Node", async () => {
@@ -289,15 +277,15 @@ describe("cost routes", () => {
       expect((await request(app).head(`/api/orgs/organization-1/costs/${operation}`)).status).toBe(404);
     }
     expect(costRead).not.toHaveBeenCalled();
-    expect(mockCostService.summary).not.toHaveBeenCalled();
-    expect(mockFinanceService.list).not.toHaveBeenCalled();
   });
 
   it("fails closed on native errors and authenticates before the bridge", async () => {
     costRead.mockRejectedValue(new Error("unavailable"));
     const app = await createApp();
     expect((await request(app).get("/api/orgs/organization-1/costs/summary")).status).toBe(503);
-    expect(mockCostService.summary).not.toHaveBeenCalled();
+    expect((await request(app).get("/api/orgs/organization-1/costs/finance-events")).status).toBe(503);
+    expect(mockCostService.createEvent).not.toHaveBeenCalled();
+    expect(mockFinanceService.createEvent).not.toHaveBeenCalled();
     costRead.mockClear();
     const foreign = await createAppWithActor({ type: "agent", agentId: "foreign", orgId: "organization-2" });
     expect((await request(foreign).get("/api/orgs/organization-1/costs/summary")).status).toBe(403);

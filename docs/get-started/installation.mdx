@@ -12,9 +12,8 @@ hreflang_en: "https://docs.rudderhq.dev/get-started/installation"
 hreflang_zh: "https://docs.rudderhq.dev/zh/get-started/installation"
 ---
 
-Rudder runs locally on macOS, Windows, and Linux. The setup command downloads
-the desktop app for your computer and installs the `rudder` command for later
-starts.
+Rudder runs locally on macOS, Windows and Linux. Setup installs the `rudder`
+command and opens the workspace on your computer.
 
 ## Code signing policy
 
@@ -39,14 +38,19 @@ You need:
 npx @rudderhq/cli@latest start
 ```
 
-The first download can take a few minutes. When it finishes, Rudder Desktop
-opens automatically.
+The first download can take a few minutes.
 
-## 2. Check that Rudder opened
+## 2. Open the local workspace
 
-Setup is complete when the desktop window asks you to create or choose an
-organization, Rudder's name for a team workspace. You do not need to install
-PostgreSQL or start a separate server.
+- **Packaged Desktop** opens automatically. Sign in to your Rudder account
+  when prompted. Stable and Canary require an account before the local
+  workspace opens. Your Agent runtime has its own sign-in.
+- **Windows with Smart App Control on** defaults to a browser window in app
+  mode. Setup creates a Rudder Start menu shortcut. This loopback-only mode
+  skips the Desktop sign-in screen.
+
+You are ready when you can create, choose or open an organization, Rudder's
+name for a team workspace. Setup handles PostgreSQL and the local server.
 
 For future starts, use:
 
@@ -88,15 +92,17 @@ safe to cancel the active work.
 
 ## Uninstall Rudder
 
-Quit Rudder Desktop and make sure no Agent run is active before removing it.
+Finish active runs, then quit Desktop. Closing the window can leave it running
+in the background. Back up both the instance data
+(default `~/.rudder`) and [organization files](/reference/workspace-boundaries)
+(default Desktop folder `~/Documents/Rudder`). Check for custom locations.
 
-1. Remove the portable Desktop app from its default location:
-   - macOS: move `~/Applications/Rudder.app` to Trash.
-   - Windows: remove `%LOCALAPPDATA%\\Programs\\Rudder`.
-   - Linux: remove `~/.local/share/rudder/Rudder.AppImage`.
-2. Remove the persistent CLI with `npm uninstall --global @rudderhq/cli`.
+Remove only the entry you installed.
 
-Rudder keeps local workspace and runtime data under `~/.rudder` by default.
-Deleting the Desktop app or CLI does not delete that data. Back up anything you
-need, then remove that directory separately only when you intend to erase all
-local Rudder state.
+- On macOS, move `~/Applications/Rudder.app` to Trash.
+- On Windows in browser mode, remove the Rudder Start menu shortcut.
+  For a native installation, remove `%LOCALAPPDATA%\Programs\Rudder`.
+- On Linux, remove `~/.local/share/rudder/Rudder.AppImage`.
+
+Remove the persistent CLI with `npm uninstall --global @rudderhq/cli`.
+These steps leave your workspace and instance data in place.

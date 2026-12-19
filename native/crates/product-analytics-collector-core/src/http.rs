@@ -417,6 +417,13 @@ async fn report(
     .await
 }
 
+pub(crate) fn bearer_token(value: &str) -> &str {
+    match value.split_once(char::is_whitespace) {
+        Some((scheme, token)) if scheme.eq_ignore_ascii_case("bearer") => token.trim(),
+        _ => value.trim(),
+    }
+}
+
 fn authorize(
     config: &CollectorConfig,
     request: &HttpRequest,
@@ -426,8 +433,7 @@ fn authorize(
         .headers()
         .get("authorization")
         .and_then(|value| value.to_str().ok())
-        .and_then(|value| value.strip_prefix("Bearer ").or(Some(value)))
-        .map(str::trim)
+        .map(bearer_token)
         .filter(|value| !value.is_empty())
         .ok_or(CollectorError::Unauthorized)?;
     let installation_id = request

@@ -58,7 +58,7 @@ pub async fn run_maintenance_with_roles(
         collector_pool,
         retention_days,
         privacy_threshold,
-        OffsetDateTime::now_utc(),
+        None,
     )
     .await
 }
@@ -69,19 +69,32 @@ pub async fn run_maintenance_at_with_roles(
     collector_pool: &PgPool,
     retention_days: i64,
     privacy_threshold: i64,
-    now: OffsetDateTime,
+    now: Option<OffsetDateTime>,
 ) -> Result<MaintenanceResult, CollectorError> {
-    if retention_days < 1 || privacy_threshold < 2 {
+    if !(1..=3650).contains(&retention_days) || privacy_threshold < 2 {
         return Err(CollectorError::Maintenance(
             "invalid_maintenance_options".into(),
         ));
     }
-    // Match Node Date and PostgreSQL's microsecond storage at the UTC cutoff.
-    let now = truncate_to_milliseconds(now);
-    let revision_from = now - time::Duration::days(retention_days);
-    let revision_from_timestamp = format_timestamp(revision_from)?;
-    let revision_cutoff_day = format_date(revision_from);
-    let deleted = expire_raw_events(collector_pool, &revision_from_timestamp).await?;
+    // PostgreSQL checks the retention boundary against statement_timestamp().
+    // Compute it in that same statement and reuse it for all projections.
+    let fixed_now = now
+        .map(truncate_to_milliseconds)
+        .map(format_timestamp)
+        .transpose()?;
+    let (deleted, revision_from_timestamp, revision_cutoff_day): (i64, String, String) =
+        sqlx::query_as(r#"
+            WITH boundary AS (
+                SELECT coalesce($1::timestamptz, statement_timestamp()) - make_interval(days => $2) AS cutoff
+            )
+            SELECT rudder_analytics.expire_product_analytics_raw_events(cutoff),
+                   to_char(cutoff AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"'),
+                   (cutoff AT TIME ZONE 'UTC')::date::text
+            FROM boundary"#)
+        .bind(fixed_now)
+        .bind(retention_days as i32)
+        .fetch_one(collector_pool)
+        .await?;
     let mut tx = rollup_pool.begin().await?;
     let projected = project_work_loop_revisions(&mut tx).await?;
     apply_retention(&mut tx, &revision_from_timestamp, &revision_cutoff_day).await?;
@@ -103,29 +116,48 @@ pub async fn run_maintenance_at_with_roles(
         projected_work_loop_revisions: projected,
         rebuilt_rollup_days: rebuilt_days,
         privacy_aggregate_rows: privacy_rows,
-        deleted_raw_events: deleted,
+        deleted_raw_events: u64::try_from(deleted)
+            .map_err(|_| CollectorError::Maintenance("invalid_deleted_event_count".into()))?,
     })
-}
-
-async fn expire_raw_events(pool: &PgPool, cutoff_timestamp: &str) -> Result<u64, CollectorError> {
-    let deleted: i64 = sqlx::query_scalar(
-        "SELECT rudder_analytics.expire_product_analytics_raw_events($1::timestamptz)",
-    )
-    .bind(cutoff_timestamp)
-    .fetch_one(pool)
-    .await?;
-    u64::try_from(deleted)
-        .map_err(|_| CollectorError::Maintenance("invalid_deleted_event_count".into()))
 }
 
 async fn project_work_loop_revisions(
     tx: &mut Transaction<'_, Postgres>,
 ) -> Result<u64, CollectorError> {
+    // Distinct event IDs may describe the same revision. Choose the latest
+    // timestamp, then the event ID, for both completions and invalidations.
     let inserted = sqlx::query(&format!(
-        "INSERT INTO {WORK_LOOP_REVISIONS} (installation_id, analytics_subject, pseudonymous_org_id, pseudonymous_work_cycle_id, completion_revision, completion_event_id, completed_at, invalidated_at, invalidation_reason_code, invalidation_event_id, environment, release_channel, origin, is_internal, confidence, updated_at) SELECT installation_id, analytics_subject, pseudonymous_org_id, pseudonymous_work_cycle_id, completion_revision, event_id::text, occurred_at, NULL, NULL, NULL, environment, release_channel, origin, is_internal, confidence, now() FROM {RAW_EVENTS} WHERE event_name='work_loop_completed' AND pseudonymous_work_cycle_id IS NOT NULL AND completion_revision IS NOT NULL ON CONFLICT (installation_id, pseudonymous_work_cycle_id, completion_revision) DO UPDATE SET completion_event_id=EXCLUDED.completion_event_id, completed_at=EXCLUDED.completed_at, analytics_subject=EXCLUDED.analytics_subject, pseudonymous_org_id=EXCLUDED.pseudonymous_org_id, environment=EXCLUDED.environment, release_channel=EXCLUDED.release_channel, origin=EXCLUDED.origin, is_internal=EXCLUDED.is_internal, confidence=EXCLUDED.confidence, updated_at=now()"
+        "INSERT INTO {WORK_LOOP_REVISIONS} (
+             installation_id, analytics_subject, pseudonymous_org_id, pseudonymous_work_cycle_id,
+             completion_revision, completion_event_id, completed_at,
+             environment, release_channel, origin, is_internal, confidence, updated_at)
+         SELECT DISTINCT ON (installation_id, pseudonymous_work_cycle_id, completion_revision)
+             installation_id, analytics_subject, pseudonymous_org_id, pseudonymous_work_cycle_id,
+             completion_revision, event_id::text, occurred_at,
+             environment, release_channel, origin, is_internal, confidence, now()
+         FROM {RAW_EVENTS}
+         WHERE event_name='work_loop_completed' AND pseudonymous_work_cycle_id IS NOT NULL
+           AND completion_revision IS NOT NULL
+         ORDER BY installation_id, pseudonymous_work_cycle_id, completion_revision, occurred_at DESC, event_id DESC
+         ON CONFLICT (installation_id, pseudonymous_work_cycle_id, completion_revision) DO UPDATE SET
+             completion_event_id=EXCLUDED.completion_event_id, completed_at=EXCLUDED.completed_at,
+             analytics_subject=EXCLUDED.analytics_subject, pseudonymous_org_id=EXCLUDED.pseudonymous_org_id,
+             environment=EXCLUDED.environment, release_channel=EXCLUDED.release_channel,
+             origin=EXCLUDED.origin, is_internal=EXCLUDED.is_internal, confidence=EXCLUDED.confidence, updated_at=now()"
     )).execute(&mut **tx).await?.rows_affected();
     let invalidated = sqlx::query(&format!(
-        "UPDATE {WORK_LOOP_REVISIONS} revision SET invalidated_at=event.occurred_at, invalidation_reason_code=event.properties->>'reason_code', invalidation_event_id=event.event_id::text, updated_at=now() FROM {RAW_EVENTS} event WHERE event.event_name='work_loop_invalidated' AND event.installation_id=revision.installation_id AND event.pseudonymous_work_cycle_id=revision.pseudonymous_work_cycle_id AND event.completion_revision=revision.completion_revision"
+        "UPDATE {WORK_LOOP_REVISIONS} revision SET
+             invalidated_at=event.occurred_at, invalidation_reason_code=event.properties->>'reason_code',
+             invalidation_event_id=event.event_id::text, updated_at=now()
+         FROM (
+             SELECT DISTINCT ON (installation_id, pseudonymous_work_cycle_id, completion_revision)
+                 installation_id, pseudonymous_work_cycle_id, completion_revision, occurred_at, properties, event_id
+             FROM {RAW_EVENTS} WHERE event_name='work_loop_invalidated'
+             ORDER BY installation_id, pseudonymous_work_cycle_id, completion_revision, occurred_at DESC, event_id DESC
+         ) event
+         WHERE event.installation_id=revision.installation_id
+           AND event.pseudonymous_work_cycle_id=revision.pseudonymous_work_cycle_id
+           AND event.completion_revision=revision.completion_revision"
     )).execute(&mut **tx).await?.rows_affected();
     Ok(inserted + invalidated)
 }
@@ -453,10 +485,6 @@ async fn insert_privacy(
         "INSERT INTO {PRIVACY_AGGREGATES} (day, metric_name, dimension_set_version, dimension_hash, dimension_values, metric_value, contributing_installations, privacy_threshold, created_at, updated_at) VALUES ($1::date, $2, 1, $3, $4::jsonb, $5, $6, $7, now(), now()) ON CONFLICT (day, metric_name, dimension_set_version, dimension_hash) DO UPDATE SET dimension_values=EXCLUDED.dimension_values, metric_value=EXCLUDED.metric_value, contributing_installations=EXCLUDED.contributing_installations, privacy_threshold=EXCLUDED.privacy_threshold, updated_at=now()"
     )).bind(day).bind(metric_name).bind(hash_payload(dimensions)).bind(text).bind(database_integer(metric_value)?).bind(database_integer(contributing)?).bind(database_integer(threshold)?).execute(&mut **tx).await?;
     Ok(())
-}
-
-fn format_date(value: OffsetDateTime) -> String {
-    value.date().to_string()
 }
 
 fn database_integer(value: i64) -> Result<i32, CollectorError> {

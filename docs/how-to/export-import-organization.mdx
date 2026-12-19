@@ -37,26 +37,27 @@ recreate secrets and Goal links separately.
 ## Before you start
 
 You need access to both Rudder instances, enough disk space for the package, and
-a list of what must be recreated. Store replacement credentials in the
-destination's secret controls, never inside the export file.
+a list of what must be recreated. Keep credentials out of the export file.
 
 <a id="case-backed-steps" />
 
 ## Export and import
 
 1. Open the source organization's export page.
-2. Select the Agents, projects, Issues, Automations, and Skills you want.
-3. Start the export, wait for it to finish, and download the package. Keep its
-   generated README and manifest with it.
-4. Open the import page on the destination and select the package.
-5. Read the preview. Check what will be created, any missing dependencies or
-   name collisions, and which files or secrets still need manual work.
-6. Choose to create a new organization and enter its display name and Issue
-   Key.
-7. Add required secrets through the destination's secret settings.
-8. Apply the previewed plan.
-9. Open one imported Agent, project, Issue, Automation, and Skill. Recreate Goal
-   links and move Library files only after confirming the import.
+2. Select Agents, projects, Issues, Automations and Skills. Active Automations
+   can retain enabled triggers. Exclude any that should not run on arrival.
+3. Download the export with its README and manifest.
+4. Open the destination import page and select the package.
+5. Choose **Create new organization**. Check its name and Issue Key, then
+   select a conflict policy.
+6. Choose **Preview import**. Check dependencies, collisions and manual steps.
+   Preview again if you change the target or conflict policy.
+7. Apply the reviewed plan. Once the new organization exists, restore required
+   credentials in each imported Agent's runtime configuration. Use secret
+   references for sensitive environment variables.
+8. Check imported records and links. Inspect Automation triggers and result
+   destinations before relying on them. Imported Automations use Issue output.
+9. Recreate Goal links and move Library files separately.
 
 <a id="success-signal" />
 
@@ -72,7 +73,7 @@ No credential value should appear in the package or imported content.
 
 - Add a supported dependency to the export or remove the item that requires it.
 - Choose a different Issue Key when the destination already uses it.
-- Add missing secrets before applying the import.
+- Keep tasks that need missing secrets on hold until credentials are configured.
 - Move unsupported Goals and files separately.
 - If applying fails, inspect what the import reports as already created before
   retrying.

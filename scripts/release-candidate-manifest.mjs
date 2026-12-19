@@ -5,8 +5,9 @@ import { createHash } from "node:crypto";
 import { existsSync, readFileSync, readdirSync, statSync, writeFileSync } from "node:fs";
 import { basename, resolve } from "node:path";
 
-export const CANDIDATE_MANIFEST_VERSION = 1;
-export const EXPECTED_NPM_ARTIFACT_COUNT = 14;
+export const CANDIDATE_MANIFEST_VERSION = 2;
+export const EXPECTED_NPM_ARTIFACT_COUNT = 20;
+const LEGACY_NPM_ARTIFACT_COUNT = 14;
 export const EXPECTED_WORKFLOW_PATH = ".github/workflows/release.yml";
 export const EXPECTED_DESKTOP_IDENTITIES = Object.freeze([
   "macos/x64/portable",
@@ -99,7 +100,7 @@ function describeFile(directory, filename) {
   };
 }
 
-function parseNpmManifest(npmDir) {
+function parseNpmManifest(npmDir, expectedCount = EXPECTED_NPM_ARTIFACT_COUNT) {
   const manifestPath = artifactPath(npmDir, "manifest.tsv");
   if (!existsSync(manifestPath)) throw new Error(`Missing npm candidate manifest: ${manifestPath}`);
   const rows = readFileSync(manifestPath, "utf8")
@@ -120,8 +121,8 @@ function parseNpmManifest(npmDir) {
       return { name, version, ...artifact };
     });
 
-  if (rows.length !== EXPECTED_NPM_ARTIFACT_COUNT) {
-    throw new Error(`Expected ${EXPECTED_NPM_ARTIFACT_COUNT} npm artifacts, found ${rows.length}`);
+  if (rows.length !== expectedCount) {
+    throw new Error(`Expected ${expectedCount} npm artifacts, found ${rows.length}`);
   }
   if (new Set(rows.map((row) => row.filename)).size !== rows.length) {
     throw new Error("npm candidate manifest contains duplicate filenames");
@@ -249,7 +250,7 @@ function assertArtifactEqual(expected, actual, label) {
 }
 
 function verifyNpmArtifacts(manifest, npmDir) {
-  const actual = parseNpmManifest(npmDir);
+  const actual = parseNpmManifest(npmDir, manifest.schemaVersion === 1 ? LEGACY_NPM_ARTIFACT_COUNT : EXPECTED_NPM_ARTIFACT_COUNT);
   if (actual.length !== manifest.artifacts.npm.length) throw new Error("npm artifact count changed after candidate creation");
   for (const expected of manifest.artifacts.npm) {
     const found = actual.find((artifact) => artifact.filename === expected.filename && artifact.name === expected.name && artifact.version === expected.version);
@@ -284,7 +285,7 @@ export function verifyCandidateManifest({
   workflowSourceSha: expectedWorkflowSourceSha,
   now = new Date(),
 }) {
-  if (!manifest || manifest.schemaVersion !== CANDIDATE_MANIFEST_VERSION) throw new Error("Unsupported candidate manifest schema");
+  if (!manifest || ![1, CANDIDATE_MANIFEST_VERSION].includes(manifest.schemaVersion)) throw new Error("Unsupported candidate manifest schema");
   requireSha(manifest.source?.commitSha, "manifest source commit");
   requireSha(manifest.source?.treeSha, "manifest source tree");
   requireVersion(manifest.release?.version);

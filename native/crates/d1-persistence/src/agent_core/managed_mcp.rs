@@ -5,7 +5,7 @@
 //! the same organization-level default bindings as the Node Agent create path.
 
 use super::{AgentCoreError, common::Tx};
-use crate::activity::{ActivityActor, ActivityOptions, ActivityWrite, write_activity_options};
+use crate::activity::ActivityActor;
 use serde_json::json;
 use sqlx::Row;
 
@@ -133,26 +133,17 @@ pub(super) async fn ensure_default_bindings_for_agent(
             "enabledToolCount": tool_ids.len(),
             "source": "agent_creation",
         });
-        write_activity_options(
-            tx,
-            ActivityWrite {
-                org: org_id,
-                audit: &ActivityActor {
-                    actor_type: "system",
-                    actor_id: "system".to_owned(),
-                    run_id: None,
-                },
-                action: "mcp_agent_binding.created",
-                entity_type: "mcp_agent_binding",
-                entity_id: &binding_id,
-                details: Some(&details),
-                options: ActivityOptions {
-                    agent_id: Some(agent_id),
-                    ..ActivityOptions::default()
-                },
-            },
-        )
-        .await?;
+        ActivityActor::new("system", "system", None)
+            .event(
+                org_id,
+                "mcp_agent_binding.created",
+                "mcp_agent_binding",
+                &binding_id,
+                Some(&details),
+            )
+            .with_agent(Some(agent_id))
+            .write(tx)
+            .await?;
         created += 1;
     }
     Ok(created)

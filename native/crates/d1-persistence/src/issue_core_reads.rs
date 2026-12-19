@@ -2,7 +2,7 @@
 
 use crate::{
     StoreError,
-    agent_core::{NativeAgentAccess, NativeAgentAuthorizer},
+    agent_core::NativeAgentAuthorizer,
     goal_reads::{GoalReadRequest, GoalReadView, read_goals_for_actor_in_transaction},
     issue_checkout::project_issue,
     project_reads::read_projects_in_snapshot,
@@ -44,19 +44,11 @@ pub async fn read_issue_core_with_native_auth(
     let org = Uuid::parse_str(organization_id)
         .map(|id| id.to_string())
         .map_err(|_| IssueCoreReadError::InvalidReference)?;
-    let mut tx = pool.begin().await?;
-    sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
-        .execute(&mut *tx)
-        .await?;
-    match authorizer.revalidate(&mut tx, &org).await? {
-        NativeAgentAccess::Authorized => {}
-        NativeAgentAccess::Unauthorized => {
-            return Err(StoreError::PublicIdentityUnauthorized.into());
-        }
-        NativeAgentAccess::Forbidden => {
-            return Err(StoreError::PublicIdentityForbidden.into());
-        }
-    }
+    let mut tx = crate::transaction::read_snapshot(pool).await?;
+    authorizer
+        .revalidate(&mut tx, &org)
+        .await?
+        .require_public_identity()?;
 
     let response = if let Some(issue_id) = issue_id {
         let id = Uuid::parse_str(issue_id)

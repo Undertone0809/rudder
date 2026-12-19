@@ -25,3 +25,4 @@ pub use http::{StartedCollector, run_until_shutdown, start};
 pub use maintenance::{
     MaintenanceResult, run_maintenance_at_with_roles, run_maintenance_with_roles,
 };
+pub use report::parse_report_time;

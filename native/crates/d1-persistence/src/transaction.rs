@@ -21,7 +21,7 @@ const BRANDING_RECEIPT_FORMAT: i32 = 1;
 const PROJECT_GOAL_RECEIPT_FORMAT: i32 = 2;
 const PROJECT_GOAL_SET_RECEIPT_FORMAT: i32 = 1;
 const PROJECT_DELETE_RECEIPT_FORMAT: i32 = 1;
-const MAX_COMMAND_BYTES: usize = MAX_RESULT_BYTES / 2;
+pub(crate) const MAX_COMMAND_BYTES: usize = MAX_RESULT_BYTES / 2;
 pub(crate) const MAX_PROJECT_GOALS: usize = 1024;
 const MAX_TEXT_BYTES: usize = 256;
 
@@ -139,9 +139,7 @@ impl Metadata {
             "idempotency_key": key, "data": command.data,
             "activity_details": command.activity_details,
         });
-        let fingerprint = hex_digest(Sha256::digest(
-            serde_json::to_vec(&identity).map_err(|_| StoreError::InvalidInput)?,
-        ));
+        let fingerprint = command_hash(&identity)?;
         Ok(Self {
             org,
             key,
@@ -357,9 +355,7 @@ impl Metadata {
             .as_deref()
             .map(|value| uuid(value).map(str::to_owned))
             .transpose()?;
-        let patch_fingerprint = hex_digest(Sha256::digest(
-            serde_json::to_vec(&command.patch).map_err(|_| StoreError::InvalidInput)?,
-        ));
+        let patch_fingerprint = command_hash(&command.patch)?;
         let resource_attachment_operation = project_resource_attachment_operation(&command.patch)?;
         let mut identity = json!({
             "adapter_format": 1,
@@ -376,9 +372,7 @@ impl Metadata {
             identity["mutation_origin"] = json!("organization_import");
         }
         ensure_json_size(&identity, MAX_COMMAND_BYTES)?;
-        let fingerprint = hex_digest(Sha256::digest(
-            serde_json::to_vec(&identity).map_err(|_| StoreError::InvalidInput)?,
-        ));
+        let fingerprint = command_hash(&identity)?;
         if command.mutation_origin == ProjectPatchMutationOrigin::OrganizationImport
             && resource_attachment_operation.is_some()
         {
@@ -450,9 +444,7 @@ impl Metadata {
         ensure_json_size(&identity, MAX_COMMAND_BYTES)?;
         signed(command.expected_version)?;
         signed(command.fence_epoch)?;
-        let fingerprint = hex_digest(Sha256::digest(
-            serde_json::to_vec(&identity).map_err(|_| StoreError::InvalidInput)?,
-        ));
+        let fingerprint = command_hash(&identity)?;
 
         Ok(Self {
             org,
@@ -534,6 +526,45 @@ pub(crate) struct Effect {
     pub activity_action: Option<&'static str>,
     pub activity_entity_type: Option<&'static str>,
     pub details: Value,
+}
+
+pub(crate) async fn read_snapshot(pool: &PgPool) -> Result<Tx<'static>, sqlx::Error> {
+    let mut tx = pool.begin().await?;
+    sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
+        .execute(&mut *tx)
+        .await?;
+    Ok(tx)
+}
+
+pub(crate) fn invalid_timezone(zone: Option<&str>) -> bool {
+    zone.is_some_and(|s| s.is_empty() || s.len() > 256 || s.chars().any(char::is_control))
+}
+
+pub(crate) async fn set_legacy_timezone(
+    connection: &mut sqlx::PgConnection,
+    timezone: Option<&str>,
+) -> Result<(), sqlx::Error> {
+    if let Some(zone) = timezone {
+        sqlx::query("SELECT set_config('TimeZone',$1,true)")
+            .bind(zone)
+            .execute(connection)
+            .await?;
+    }
+    Ok(())
+}
+
+/// These callers surface a failed rollback as a database error. Fenced
+/// mutations instead retain the original command error in `finish`.
+pub(crate) async fn finish_checked<T, E: From<sqlx::Error>>(
+    tx: Tx<'_>,
+    result: Result<T, E>,
+) -> Result<T, E> {
+    if result.is_ok() {
+        tx.commit().await?;
+    } else {
+        tx.rollback().await?;
+    }
+    result
 }
 
 pub(crate) async fn begin(pool: &PgPool) -> Result<Tx<'_>, StoreError> {
@@ -841,6 +872,57 @@ pub(crate) async fn lock_branding_scope(
     })
 }
 
+/// Reject both incomplete receipts and noncanonical stored JSON. Only project
+/// commands admit a separately validated resource-attachment response.
+pub(crate) fn decode_receipt(
+    row: &sqlx::postgres::PgRow,
+    format: i32,
+    project: bool,
+) -> Result<(Receipt, Option<Value>), StoreError> {
+    if row.try_get::<i32, _>("receipt_format")? != format {
+        return Err(StoreError::InvalidReceipt);
+    }
+    let result_text = row
+        .try_get::<Option<String>, _>("result_text")?
+        .ok_or(StoreError::InvalidReceipt)?;
+    let mut value: Value =
+        serde_json::from_str(&result_text).map_err(|_| StoreError::InvalidReceipt)?;
+    let attachment = if project {
+        value
+            .as_object_mut()
+            .and_then(|object| object.remove("resource_attachment_response"))
+    } else {
+        None
+    };
+    let receipt: Receipt =
+        serde_json::from_value(value.clone()).map_err(|_| StoreError::InvalidReceipt)?;
+    if serde_json::to_value(&receipt).map_err(|_| StoreError::InvalidReceipt)? != value {
+        return Err(StoreError::InvalidReceipt);
+    }
+    Ok((receipt, attachment))
+}
+
+fn check_replay_scope(
+    row: &sqlx::postgres::PgRow,
+    receipt: &Receipt,
+    metadata: &Metadata,
+    fingerprint: &str,
+) -> Result<(), StoreError> {
+    let resulting_version = unsigned(row.try_get("resulting_version")?)?;
+    let fence_epoch = unsigned(row.try_get("fence_epoch")?)?;
+    let row_outcome = row.try_get::<String, _>("outcome")?;
+    if receipt.organization_id != metadata.org
+        || receipt.fingerprint != fingerprint
+        || receipt.version != resulting_version
+        || receipt.fence_epoch != fence_epoch
+        || receipt.activity_id != row.try_get::<Option<String>, _>("activity_id")?
+        || receipt.outcome.as_str() != row_outcome
+    {
+        return Err(StoreError::InvalidReceipt);
+    }
+    Ok(())
+}
+
 pub(crate) async fn replay(
     tx: &mut Tx<'_>,
     metadata: &Metadata,
@@ -871,37 +953,9 @@ pub(crate) async fn replay(
     {
         return Err(StoreError::IdempotencyConflict);
     }
-    if row.try_get::<i32, _>("receipt_format")? != metadata.receipt_format {
-        return Err(StoreError::InvalidReceipt);
-    }
-    let result_text: Option<String> = row.try_get("result_text")?;
-    let Some(result_text) = result_text else {
-        return Err(StoreError::InvalidReceipt);
-    };
-    let stored_value: Value =
-        serde_json::from_str(&result_text).map_err(|_| StoreError::InvalidReceipt)?;
-    let mut receipt_value = stored_value.clone();
-    let resource_attachment_response = receipt_value
-        .as_object_mut()
-        .and_then(|object| object.remove("resource_attachment_response"));
-    let receipt: Receipt =
-        serde_json::from_value(receipt_value.clone()).map_err(|_| StoreError::InvalidReceipt)?;
-    let canonical_value = serde_json::to_value(&receipt).map_err(|_| StoreError::InvalidReceipt)?;
-    if canonical_value != receipt_value {
-        return Err(StoreError::InvalidReceipt);
-    }
-    let resulting_version = unsigned(row.try_get::<i64, _>("resulting_version")?)?;
-    let fence_epoch = unsigned(row.try_get::<i64, _>("fence_epoch")?)?;
-    let row_outcome = row.try_get::<String, _>("outcome")?;
-    if receipt.organization_id != metadata.org
-        || receipt.fingerprint != metadata.fingerprint
-        || receipt.version != resulting_version
-        || receipt.fence_epoch != fence_epoch
-        || receipt.activity_id != row.try_get::<Option<String>, _>("activity_id")?
-        || receipt.outcome.as_str() != row_outcome
-    {
-        return Err(StoreError::InvalidReceipt);
-    }
+    let (receipt, resource_attachment_response) =
+        decode_receipt(&row, metadata.receipt_format, true)?;
+    check_replay_scope(&row, &receipt, metadata, &metadata.fingerprint)?;
     let mut replay_metadata = metadata.clone();
     if matches!(
         &metadata.expected_receipt,
@@ -911,10 +965,11 @@ pub(crate) async fn replay(
         // the matching receipt is the only surviving copy of the response.
         // Its command fingerprint is independent of these optimistic scope
         // values, so validate the receipt against the persisted result scope.
-        replay_metadata.expected_version = resulting_version
+        replay_metadata.expected_version = receipt
+            .version
             .checked_sub(1)
             .ok_or(StoreError::InvalidReceipt)?;
-        replay_metadata.fence_epoch = fence_epoch;
+        replay_metadata.fence_epoch = receipt.fence_epoch;
     }
     validate_receipt_result(&replay_metadata, &receipt)?;
     validate_project_resource_attachment_response(metadata, resource_attachment_response.as_ref())?;
@@ -959,38 +1014,138 @@ pub(crate) async fn branding_replay(
     {
         return Err(StoreError::IdempotencyConflict);
     }
-    if row.try_get::<i32, _>("receipt_format")? != metadata.receipt_format {
-        return Err(StoreError::InvalidReceipt);
-    }
-    let result_text: Option<String> = row.try_get("result_text")?;
-    let Some(result_text) = result_text else {
-        return Err(StoreError::InvalidReceipt);
-    };
-    let stored_value: Value =
-        serde_json::from_str(&result_text).map_err(|_| StoreError::InvalidReceipt)?;
-    let receipt: Receipt =
-        serde_json::from_value(stored_value.clone()).map_err(|_| StoreError::InvalidReceipt)?;
-    let canonical_value = serde_json::to_value(&receipt).map_err(|_| StoreError::InvalidReceipt)?;
-    if canonical_value != stored_value {
-        return Err(StoreError::InvalidReceipt);
-    }
-    let resulting_version = unsigned(row.try_get::<i64, _>("resulting_version")?)?;
-    let fence_epoch = unsigned(row.try_get::<i64, _>("fence_epoch")?)?;
-    let row_outcome = row.try_get::<String, _>("outcome")?;
-    if receipt.organization_id != metadata.org
-        || receipt.fingerprint != command_fingerprint
-        || receipt.version != resulting_version
-        || receipt.fence_epoch != fence_epoch
-        || receipt.activity_id != row.try_get::<Option<String>, _>("activity_id")?
-        || receipt.outcome.as_str() != row_outcome
-    {
-        return Err(StoreError::InvalidReceipt);
-    }
+    let (receipt, _) = decode_receipt(&row, metadata.receipt_format, false)?;
+    check_replay_scope(&row, &receipt, metadata, &command_fingerprint)?;
     validate_receipt_result_with_fingerprint(metadata, &receipt, &command_fingerprint)?;
     Ok(Some(CommittedMutation {
         replayed: true,
         receipt,
     }))
+}
+
+/// A fenced mutation writes its audit row before the receipt and its outbox
+/// row after it. Both rows use the same attribution and unmodified details.
+pub(crate) struct MutationActivity<'a> {
+    pub org: &'a str,
+    pub actor_type: &'a str,
+    pub actor_id: &'a str,
+    pub action: &'a str,
+    pub entity_type: &'a str,
+    pub entity_id: &'a str,
+    pub agent_id: Option<&'a str>,
+    pub run_id: Option<&'a str>,
+    pub details: &'a Value,
+}
+
+impl<'a> MutationActivity<'a> {
+    fn new(
+        metadata: &'a Metadata,
+        action: &'a str,
+        entity_type: &'a str,
+        entity_id: &'a str,
+        details: &'a Value,
+    ) -> Self {
+        Self {
+            org: &metadata.org,
+            actor_type: if metadata.actor.kind == "board" {
+                "user"
+            } else {
+                "agent"
+            },
+            actor_id: &metadata.actor.principal_id,
+            agent_id: metadata.actor.agent_id.as_deref(),
+            run_id: metadata.run_id.as_deref(),
+            action,
+            entity_type,
+            entity_id,
+            details,
+        }
+    }
+
+    pub(crate) async fn insert(&self, tx: &mut Tx<'_>, key: &str) -> Result<String, StoreError> {
+        Ok(sqlx::query_scalar(
+            "INSERT INTO activity_log
+              (org_id, actor_type, actor_id, action, entity_type, entity_id,
+               agent_id, run_id, details, idempotency_key)
+             VALUES ($1::uuid, $2, $3, $4, $5, $6, $7::uuid, $8::uuid, $9::jsonb, $10)
+             RETURNING id::text",
+        )
+        .bind(self.org)
+        .bind(self.actor_type)
+        .bind(self.actor_id)
+        .bind(self.action)
+        .bind(self.entity_type)
+        .bind(self.entity_id)
+        .bind(self.agent_id)
+        .bind(self.run_id)
+        .bind(serde_json::to_string(self.details).map_err(|_| StoreError::InvalidReceipt)?)
+        .bind(activity_idempotency_key(key))
+        .fetch_one(&mut **tx)
+        .await?)
+    }
+
+    pub(crate) async fn publish(
+        &self,
+        tx: &mut Tx<'_>,
+        activity_id: &str,
+        max_bytes: Option<usize>,
+    ) -> Result<(), StoreError> {
+        let payload = json!({
+            "actorType": self.actor_type,
+            "actorId": self.actor_id,
+            "action": self.action,
+            "entityType": self.entity_type,
+            "entityId": self.entity_id,
+            "agentId": self.agent_id,
+            "runId": self.run_id,
+            "details": self.details,
+        });
+        let encoded = serde_json::to_string(&payload).map_err(|_| StoreError::InvalidReceipt)?;
+        if max_bytes.is_some_and(|limit| encoded.len() > limit) {
+            return Err(StoreError::InvalidInput);
+        }
+        sqlx::query(
+            "INSERT INTO organization_mutation_outbox
+              (org_id, activity_id, event_type, payload)
+             VALUES ($1::uuid, $2::uuid, 'activity.logged', $3::jsonb)",
+        )
+        .bind(self.org)
+        .bind(activity_id)
+        .bind(encoded)
+        .execute(&mut **tx)
+        .await?;
+        Ok(())
+    }
+}
+
+pub(crate) async fn insert_receipt(
+    tx: &mut Tx<'_>,
+    key: &str,
+    kind: &str,
+    format: i32,
+    receipt: &Receipt,
+    encoded: &str,
+) -> Result<(), StoreError> {
+    sqlx::query(
+        "INSERT INTO organization_mutation_receipts
+          (org_id, idempotency_key, command_kind, command_fingerprint,
+           receipt_format, outcome, resulting_version, fence_epoch,
+           activity_id, result)
+         VALUES ($1::uuid, $2, $3, $4, $5, $6, $7, $8, $9::uuid, $10::jsonb)",
+    )
+    .bind(&receipt.organization_id)
+    .bind(key)
+    .bind(kind)
+    .bind(&receipt.fingerprint)
+    .bind(format)
+    .bind(receipt.outcome.as_str())
+    .bind(signed(receipt.version)?)
+    .bind(signed(receipt.fence_epoch)?)
+    .bind(receipt.activity_id.as_deref())
+    .bind(encoded)
+    .execute(&mut **tx)
+    .await?;
+    Ok(())
 }
 
 pub(crate) async fn persist(
@@ -1090,36 +1245,16 @@ async fn persist_with_resource_attachment_response(
         return Err(StoreError::StaleFence);
     }
 
-    let activity_action = effect.activity_action.unwrap_or("project.updated");
-    let activity_entity_type = effect.activity_entity_type.unwrap_or("project");
+    let activity = MutationActivity::new(
+        metadata,
+        effect.activity_action.unwrap_or("project.updated"),
+        effect.activity_entity_type.unwrap_or("project"),
+        &effect.entity_id,
+        &effect.details,
+    );
     let mut receipt = receipt;
     if !is_organization_import_project_patch(metadata) {
-        let details =
-            serde_json::to_string(&effect.details).map_err(|_| StoreError::InvalidReceipt)?;
-        let activity_id: String = sqlx::query_scalar(
-            "INSERT INTO activity_log
-              (org_id, actor_type, actor_id, action, entity_type, entity_id,
-               agent_id, run_id, details, idempotency_key)
-             VALUES ($1::uuid, $2, $3, $4, $5, $6, $7::uuid, $8::uuid, $9::jsonb, $10)
-             RETURNING id::text",
-        )
-        .bind(&metadata.org)
-        .bind(if metadata.actor.kind == "board" {
-            "user"
-        } else {
-            "agent"
-        })
-        .bind(&metadata.actor.principal_id)
-        .bind(activity_action)
-        .bind(activity_entity_type)
-        .bind(&effect.entity_id)
-        .bind(metadata.actor.agent_id.as_deref())
-        .bind(metadata.run_id.as_deref())
-        .bind(details)
-        .bind(activity_idempotency_key(&metadata.key))
-        .fetch_one(&mut **tx)
-        .await?;
-        receipt.activity_id = Some(activity_id);
+        receipt.activity_id = Some(activity.insert(tx, &metadata.key).await?);
     }
     let mut receipt_value =
         serde_json::to_value(&receipt).map_err(|_| StoreError::InvalidReceipt)?;
@@ -1132,53 +1267,19 @@ async fn persist_with_resource_attachment_response(
     ensure_json_size(&receipt_value, MAX_RESULT_BYTES)?;
     let receipt_json =
         serde_json::to_string(&receipt_value).map_err(|_| StoreError::InvalidReceipt)?;
-    sqlx::query(
-        "INSERT INTO organization_mutation_receipts
-          (org_id, idempotency_key, command_kind, command_fingerprint,
-           receipt_format, outcome, resulting_version, fence_epoch,
-           activity_id, result)
-         VALUES ($1::uuid, $2, $3, $4, $5, $6, $7, $8, $9::uuid, $10::jsonb)",
+    insert_receipt(
+        tx,
+        &metadata.key,
+        metadata.kind,
+        metadata.receipt_format,
+        &receipt,
+        &receipt_json,
     )
-    .bind(&metadata.org)
-    .bind(&metadata.key)
-    .bind(metadata.kind)
-    .bind(&metadata.fingerprint)
-    .bind(metadata.receipt_format)
-    .bind(receipt.outcome.as_str())
-    .bind(signed(receipt.version)?)
-    .bind(signed(receipt.fence_epoch)?)
-    .bind(receipt.activity_id.as_deref())
-    .bind(receipt_json)
-    .execute(&mut **tx)
     .await?;
-
     if let Some(activity_id) = receipt.activity_id.as_deref() {
-        let actor_type = if metadata.actor.kind == "board" {
-            "user"
-        } else {
-            "agent"
-        };
-        let event_payload = json!({
-            "actorType": actor_type,
-            "actorId": metadata.actor.principal_id,
-            "action": activity_action,
-            "entityType": activity_entity_type,
-            "entityId": effect.entity_id,
-            "agentId": metadata.actor.agent_id,
-            "runId": metadata.run_id,
-            "details": effect.details,
-        });
-        ensure_json_size(&event_payload, MAX_RESULT_BYTES)?;
-        sqlx::query(
-            "INSERT INTO organization_mutation_outbox
-              (org_id, activity_id, event_type, payload)
-             VALUES ($1::uuid, $2::uuid, 'activity.logged', $3::jsonb)",
-        )
-        .bind(&metadata.org)
-        .bind(activity_id)
-        .bind(serde_json::to_string(&event_payload).map_err(|_| StoreError::InvalidReceipt)?)
-        .execute(&mut **tx)
-        .await?;
+        activity
+            .publish(tx, activity_id, Some(MAX_RESULT_BYTES))
+            .await?;
     }
 
     Ok(CommittedMutation {
@@ -1239,37 +1340,20 @@ pub(crate) async fn persist_branding(
         return Err(StoreError::StaleFence);
     }
 
-    let details = serde_json::to_string(&effect.details).map_err(|_| StoreError::InvalidReceipt)?;
-    let actor_type = if metadata.actor.kind == "board" {
-        "user"
-    } else {
-        "agent"
-    };
     let activity_action = match &metadata.expected_receipt {
         ExpectedReceipt::OrganizationBranding {
             activity_action, ..
         } => activity_action.as_str(),
         _ => return Err(StoreError::InvalidReceipt),
     };
-    let activity_id: String = sqlx::query_scalar(
-        "INSERT INTO activity_log
-          (org_id, actor_type, actor_id, action, entity_type, entity_id,
-           agent_id, run_id, details, idempotency_key)
-         VALUES ($1::uuid, $2, $3, $4,
-                 'organization', $5, $6::uuid, $7::uuid, $8::jsonb, $9)
-         RETURNING id::text",
-    )
-    .bind(&metadata.org)
-    .bind(actor_type)
-    .bind(&metadata.actor.principal_id)
-    .bind(activity_action)
-    .bind(&effect.entity_id)
-    .bind(metadata.actor.agent_id.as_deref())
-    .bind(metadata.run_id.as_deref())
-    .bind(&details)
-    .bind(activity_idempotency_key(&metadata.key))
-    .fetch_one(&mut **tx)
-    .await?;
+    let activity = MutationActivity::new(
+        metadata,
+        activity_action,
+        "organization",
+        &effect.entity_id,
+        &effect.details,
+    );
+    let activity_id = activity.insert(tx, &metadata.key).await?;
 
     let mut receipt = receipt;
     receipt.activity_id = Some(activity_id.clone());
@@ -1295,27 +1379,9 @@ pub(crate) async fn persist_branding(
     .execute(&mut **tx)
     .await?;
 
-    let event_payload = json!({
-        "actorType": actor_type,
-        "actorId": metadata.actor.principal_id,
-        "action": activity_action,
-        "entityType": "organization",
-        "entityId": effect.entity_id,
-        "agentId": metadata.actor.agent_id,
-        "runId": metadata.run_id,
-        "details": effect.details,
-    });
-    ensure_json_size(&event_payload, MAX_RESULT_BYTES)?;
-    sqlx::query(
-        "INSERT INTO organization_mutation_outbox
-          (org_id, activity_id, event_type, payload)
-         VALUES ($1::uuid, $2::uuid, 'activity.logged', $3::jsonb)",
-    )
-    .bind(&metadata.org)
-    .bind(&activity_id)
-    .bind(serde_json::to_string(&event_payload).map_err(|_| StoreError::InvalidReceipt)?)
-    .execute(&mut **tx)
-    .await?;
+    activity
+        .publish(tx, &activity_id, Some(MAX_RESULT_BYTES))
+        .await?;
 
     Ok(CommittedMutation {
         replayed: false,
@@ -1395,84 +1461,30 @@ async fn persist_project_lifecycle(
         },
     };
     validate_receipt_result(metadata, &receipt)?;
-    let activity_type = if metadata.actor.kind == "board" {
-        "user"
-    } else {
-        "agent"
-    };
     let action = if creating {
         "project.created"
     } else {
         "project.deleted"
     };
-    let activity_id: String = sqlx::query_scalar(
-        "INSERT INTO activity_log
-          (org_id, actor_type, actor_id, action, entity_type, entity_id,
-           agent_id, run_id, details, idempotency_key)
-         VALUES ($1::uuid, $2, $3, $9, 'project', $4, $5::uuid,
-                 $6::uuid, $7::jsonb, $8)
-         RETURNING id::text",
-    )
-    .bind(&metadata.org)
-    .bind(activity_type)
-    .bind(&metadata.actor.principal_id)
-    .bind(project_id)
-    .bind(metadata.actor.agent_id.as_deref())
-    .bind(metadata.run_id.as_deref())
-    .bind(serde_json::to_string(&details).map_err(|_| StoreError::InvalidReceipt)?)
-    .bind(activity_idempotency_key(&metadata.key))
-    .bind(action)
-    .fetch_one(&mut **tx)
-    .await?;
-
-    receipt.activity_id = Some(activity_id);
+    let activity = MutationActivity::new(metadata, action, "project", project_id, &details);
+    let activity_id = activity.insert(tx, &metadata.key).await?;
+    receipt.activity_id = Some(activity_id.clone());
     // Lifecycle responses contain complete Projects without a new application
     // byte cap. Serialize and persist before commit so storage failure rolls
     // every business effect back.
     let receipt_json = serde_json::to_string(&receipt).map_err(|_| StoreError::InvalidReceipt)?;
-    sqlx::query(
-        "INSERT INTO organization_mutation_receipts
-          (org_id, idempotency_key, command_kind, command_fingerprint,
-           receipt_format, outcome, resulting_version, fence_epoch,
-           activity_id, result)
-         VALUES ($1::uuid, $2, $3, $4, $5, $6, $7, $8, $9::uuid, $10::jsonb)",
+    insert_receipt(
+        tx,
+        &metadata.key,
+        metadata.kind,
+        metadata.receipt_format,
+        &receipt,
+        &receipt_json,
     )
-    .bind(&metadata.org)
-    .bind(&metadata.key)
-    .bind(metadata.kind)
-    .bind(&metadata.fingerprint)
-    .bind(metadata.receipt_format)
-    .bind(receipt.outcome.as_str())
-    .bind(signed(receipt.version)?)
-    .bind(signed(receipt.fence_epoch)?)
-    .bind(receipt.activity_id.as_deref())
-    .bind(&receipt_json)
-    .execute(&mut **tx)
     .await?;
-
-    let event_payload = json!({
-        "actorType": activity_type,
-        "actorId": metadata.actor.principal_id,
-        "action": action,
-        "entityType": "project",
-        "entityId": project_id,
-        "agentId": metadata.actor.agent_id,
-        "runId": metadata.run_id,
-        "details": details,
-    });
-    if !creating {
-        ensure_json_size(&event_payload, MAX_RESULT_BYTES)?;
-    }
-    sqlx::query(
-        "INSERT INTO organization_mutation_outbox
-          (org_id, activity_id, event_type, payload)
-         VALUES ($1::uuid, $2::uuid, 'activity.logged', $3::jsonb)",
-    )
-    .bind(&metadata.org)
-    .bind(receipt.activity_id.as_deref())
-    .bind(serde_json::to_string(&event_payload).map_err(|_| StoreError::InvalidReceipt)?)
-    .execute(&mut **tx)
-    .await?;
+    activity
+        .publish(tx, &activity_id, (!creating).then_some(MAX_RESULT_BYTES))
+        .await?;
 
     Ok(CommittedMutation {
         replayed: false,
@@ -2026,9 +2038,7 @@ pub(crate) fn adapter_fingerprint(
         "primary_goal_after": primary_goal_after,
     });
     ensure_json_size(&identity, MAX_COMMAND_BYTES)?;
-    Ok(hex_digest(Sha256::digest(
-        serde_json::to_vec(&identity).map_err(|_| StoreError::InvalidInput)?,
-    )))
+    command_hash(&identity)
 }
 
 fn branding_fingerprint(
@@ -2046,9 +2056,7 @@ fn branding_fingerprint(
         "activity_action": activity_action.as_str(),
     });
     ensure_json_size(&identity, MAX_COMMAND_BYTES)?;
-    Ok(hex_digest(Sha256::digest(
-        serde_json::to_vec(&identity).map_err(|_| StoreError::InvalidInput)?,
-    )))
+    command_hash(&identity)
 }
 
 pub(crate) fn branding_state_integrity(
@@ -2081,6 +2089,11 @@ pub(crate) fn project_patch_state_integrity(
     Ok(hex_digest(Sha256::digest(
         serde_json::to_vec(&value).map_err(|_| StoreError::InvalidReceipt)?,
     )))
+}
+
+pub(crate) fn command_hash(value: &Value) -> Result<String, StoreError> {
+    let encoded = serde_json::to_vec(value).map_err(|_| StoreError::InvalidInput)?;
+    Ok(hex_digest(Sha256::digest(encoded)))
 }
 
 fn activity_idempotency_key(key: &str) -> String {
@@ -2122,7 +2135,7 @@ pub(crate) fn bounded_text(value: &str, allow_empty: bool) -> Result<String, Sto
     Ok(value.to_owned())
 }
 
-fn ensure_json_size(value: &Value, max_bytes: usize) -> Result<(), StoreError> {
+pub(crate) fn ensure_json_size(value: &Value, max_bytes: usize) -> Result<(), StoreError> {
     let encoded = serde_json::to_vec(value).map_err(|_| StoreError::InvalidInput)?;
     if encoded.len() > max_bytes {
         return Err(StoreError::InvalidInput);

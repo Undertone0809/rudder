@@ -71,7 +71,7 @@ Use precise statements:
   `opencode/mimo-v2.5-free` failed before emitting JSON."
 - "Pi is blocked by provider 429 after managed extension setup, before any tool
   execution."
-- "This proves model-visible tool usage, not full execution of all 69 tools."
+- "This proves model-visible tool use. Report execution coverage against the manifest captured for this run."
 - "Availability probe passed; issue workflow not covered."
 
 Avoid:
