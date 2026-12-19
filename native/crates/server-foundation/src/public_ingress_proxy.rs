@@ -27,7 +27,7 @@ pub const PRIVATE_LLM_REFLECTION_AUTH_ADAPTER_PATH: &str =
     "/api/_internal/rudder-ingress/authorize-llm-reflection";
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(3);
-const RESPONSE_HEADERS_TIMEOUT: Duration = Duration::from_secs(120);
+pub(super) const RESPONSE_HEADERS_TIMEOUT: Duration = Duration::from_secs(120);
 const MAX_UPSTREAM_CONNECTIONS: usize = 32;
 
 const HOP_BY_HOP_HEADERS: &[&str] = &[
@@ -264,7 +264,7 @@ fn is_unsupported_upgrade(method: &Method, headers: &HeaderMap) -> bool {
         || connection_nominated_headers(headers).contains(&header::UPGRADE)
 }
 
-fn proxy_error(status: StatusCode, body: &'static str) -> HttpResponse {
+pub(super) fn proxy_error(status: StatusCode, body: &'static str) -> HttpResponse {
     HttpResponse::build(status)
         .insert_header((header::CONTENT_TYPE, "text/plain; charset=utf-8"))
         .body(body)

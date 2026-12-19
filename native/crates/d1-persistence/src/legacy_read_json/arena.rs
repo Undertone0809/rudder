@@ -23,6 +23,20 @@ impl JsString {
     fn is_empty(&self) -> bool {
         self.0.is_empty()
     }
+
+    fn array_index(&self) -> Option<u32> {
+        let (first, rest) = self.0.split_first()?;
+        if *first == u16::from(b'0') && !rest.is_empty() {
+            return None;
+        }
+        let index = self.0.iter().try_fold(0_u32, |index, unit| {
+            let digit = unit
+                .checked_sub(u16::from(b'0'))
+                .filter(|digit| *digit <= 9)?;
+            index.checked_mul(10)?.checked_add(u32::from(digit))
+        })?;
+        (index != u32::MAX).then_some(index)
+    }
 }
 
 impl From<&str> for JsString {
@@ -120,7 +134,7 @@ fn redact(raw: &str, redaction: Redaction<'_>) -> Result<String, serde_json::Err
             Some(mask)
         }
     };
-    Ok(render(&normalized, &nodes, &actions, mask))
+    Ok(render(&normalized, &nodes, &actions, mask, false))
 }
 
 /// postgres-js decodes JSONB, then Drizzle attempts JSON.parse once more when
@@ -497,9 +511,28 @@ enum Emit<'a> {
     Key(&'a JsString),
 }
 
-fn render(raw: &str, nodes: &[Node], actions: &[Action], mask: Option<StringMask<'_>>) -> String {
+/// Match JSON.stringify when clipping an already-redacted payload for display.
+/// Integer keys precede other properties at every depth, including nested objects.
+pub fn stringify_event_preview(raw: &str) -> Result<String, serde_json::Error> {
+    let normalized = super::stringify_legacy_read_json(raw)?;
+    let nodes = parse_validated(&normalized)?;
+    let actions = vec![Action::Keep; nodes.len()];
+    Ok(render(&normalized, &nodes, &actions, None, true))
+}
+
+pub fn write_quoted_utf16(output: &mut String, units: impl IntoIterator<Item = u16>) {
+    write_string(output, &units.into_iter().collect::<Vec<_>>(), true);
+}
+
+fn render(
+    raw: &str,
+    nodes: &[Node],
+    actions: &[Action],
+    mask: Option<StringMask<'_>>,
+    preview: bool,
+) -> String {
     let mut output = String::with_capacity(raw.len());
-    let short_escapes = mask.is_some();
+    let short_escapes = preview || mask.is_some();
     let mut pending = vec![Emit::Node(0, mask.is_none())];
     while let Some(task) = pending.pop() {
         let (id, inherited_opaque) = match task {
@@ -555,10 +588,13 @@ fn render(raw: &str, nodes: &[Node], actions: &[Action], mask: Option<StringMask
                     pending.push(Emit::Literal("}"));
                     // An assignment to the legacy __proto__ setter never creates an own key.
                     let rebuilt = matches!(action, Action::Rebuilt | Action::RebuiltOpaque);
-                    let fields: Vec<_> = fields
+                    let mut fields: Vec<_> = fields
                         .iter()
                         .filter(|field| !field.name.eq_str("__proto__") || (skip_mask && !rebuilt))
                         .collect();
+                    if preview {
+                        fields.sort_by_key(|field| field.name.array_index().unwrap_or(u32::MAX));
+                    }
                     for (index, field) in fields.iter().enumerate().rev() {
                         pending.push(Emit::Node(field.value, skip_mask));
                         pending.push(Emit::Literal(":"));
