@@ -134,6 +134,8 @@ export async function preparePublicIngressStartup(
       authorizationKey,
       ...(effectiveRuntimeOwnerKind ? { runtimeReadinessId: randomUUID() } : {}),
       deploymentMode: config.deploymentMode,
+      publicApiUrl,
+      ...(config.authPublicBaseUrl ? { authPublicBaseUrl: config.authPublicBaseUrl } : {}),
       privateHostGate: {
         enabled: config.deploymentMode === "authenticated" && config.deploymentExposure === "private",
         allowedHostnames: config.allowedHostnames,
