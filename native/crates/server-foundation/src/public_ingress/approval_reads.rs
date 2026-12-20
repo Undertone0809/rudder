@@ -136,22 +136,29 @@ pub(super) async fn dispatch_alias(
 }
 
 fn endpoint_for_path(path: &str) -> Option<Endpoint> {
+    match_endpoint(path, |path, index| path.decode(index))
+}
+
+fn match_endpoint(
+    path: &str,
+    capture: impl Fn(&ApiPath<'_>, usize) -> Option<String>,
+) -> Option<Endpoint> {
     let path = ApiPath::parse(path)?;
     Some(match path.segments().as_slice() {
         ["orgs", _, "approvals"] => Endpoint::List {
-            organization_id: path.decode(1)?,
+            organization_id: capture(&path, 1)?,
         },
         ["orgs", _, "labels"] => Endpoint::Labels {
-            organization_id: path.decode(1)?,
+            organization_id: capture(&path, 1)?,
         },
         ["approvals", _, "issues"] => Endpoint::Issues {
-            approval_id: path.decode(1)?,
+            approval_id: capture(&path, 1)?,
         },
         ["issues", _, "approvals"] => Endpoint::IssueApprovals {
-            issue_reference: path.decode(1)?,
+            issue_reference: capture(&path, 1)?,
         },
         ["approvals", _] => Endpoint::Detail {
-            approval_id: path.decode(1)?,
+            approval_id: capture(&path, 1)?,
         },
         _ => return None,
     })
@@ -159,15 +166,7 @@ fn endpoint_for_path(path: &str) -> Option<Endpoint> {
 
 // Reserve the raw route even when the captured id fails UTF-8 decoding.
 fn endpoint_path_shape(path: &str) -> bool {
-    ApiPath::parse(path).is_some_and(|path| {
-        matches!(
-            path.segments().as_slice(),
-            ["orgs", _, "approvals" | "labels"]
-                | ["approvals", _]
-                | ["approvals", _, "issues"]
-                | ["issues", _, "approvals"]
-        )
-    })
+    match_endpoint(path, |path, index| path.raw(index).map(str::to_owned)).is_some()
 }
 
 fn status_query(query: &str) -> Option<String> {
@@ -369,9 +368,7 @@ fn short_issue_reference(value: &str) -> Option<(String, String, String)> {
     Some((kind.clone(), prefix.clone(), format!("{kind}_{prefix}")))
 }
 
-fn not_found(message: &str) -> HttpResponse {
-    HttpResponse::NotFound().json(json!({"error":message}))
-}
+use super::not_found;
 
 #[cfg(test)]
 mod tests {

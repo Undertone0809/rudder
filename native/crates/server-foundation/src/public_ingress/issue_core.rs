@@ -767,17 +767,13 @@ fn configured_pool(state: &IngressState) -> Result<&sqlx::PgPool, HttpResponse> 
     }
 }
 
-fn not_found(message: &str) -> HttpResponse {
-    HttpResponse::NotFound().json(json!({"error":message}))
-}
+use super::not_found;
 
 fn unavailable() -> HttpResponse {
     HttpResponse::ServiceUnavailable().json(json!({"error":"Rust Issue API is unavailable"}))
 }
 
-fn internal_error() -> HttpResponse {
-    HttpResponse::InternalServerError().json(json!({"error":"Internal server error"}))
-}
+use crate::signed_read::internal_error;
 
 #[cfg(test)]
 mod tests {

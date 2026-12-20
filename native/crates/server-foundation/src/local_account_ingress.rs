@@ -154,7 +154,7 @@ pub(super) async fn handle(
                 Err(error) => service_error(error, endpoint),
             }
         }
-        LocalAccountEndpoint::Claim => {
+        LocalAccountEndpoint::Claim | LocalAccountEndpoint::SignoutAll => {
             if !valid_ignored_json_body(&request, &body) {
                 return validation_error();
             }
@@ -166,31 +166,21 @@ pub(super) async fn handle(
             if requires_origin && !has_trusted_board_origin(&request) {
                 return api_error(StatusCode::FORBIDDEN, BOARD_ORIGIN_ERROR);
             }
-            match service.claim_legacy_installation(&user_id).await {
-                Ok(result) => HttpResponse::Ok().json(result),
-                Err(error) => service_error(error, endpoint),
-            }
-        }
-        LocalAccountEndpoint::SignoutAll => {
-            if !valid_ignored_json_body(&request, &body) {
-                return validation_error();
-            }
-            let (user_id, requires_origin) =
-                match require_local_board_identity(&state, &request).await {
-                    Ok(identity) => identity,
-                    Err(response) => return *response,
-                };
-            if requires_origin && !has_trusted_board_origin(&request) {
-                return api_error(StatusCode::FORBIDDEN, BOARD_ORIGIN_ERROR);
-            }
-            match service
-                .revoke_all_sessions_owned(user_id, state.foundation.session_revocation.clone())
-                .await
-            {
-                Ok(result) => HttpResponse::Ok().json(json!({
-                    "revokedSessionCount": result.revoked_session_count,
-                })),
-                Err(error) => service_error(error, endpoint),
+            if endpoint == LocalAccountEndpoint::Claim {
+                match service.claim_legacy_installation(&user_id).await {
+                    Ok(result) => HttpResponse::Ok().json(result),
+                    Err(error) => service_error(error, endpoint),
+                }
+            } else {
+                match service
+                    .revoke_all_sessions_owned(user_id, state.foundation.session_revocation.clone())
+                    .await
+                {
+                    Ok(result) => HttpResponse::Ok().json(json!({
+                        "revokedSessionCount": result.revoked_session_count,
+                    })),
+                    Err(error) => service_error(error, endpoint),
+                }
             }
         }
     }

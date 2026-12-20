@@ -74,23 +74,25 @@ pub(super) async fn dispatch_alias(
 }
 
 fn endpoint_for_path(path: &str) -> Option<Endpoint> {
+    match_endpoint(path, |path, index| path.decode(index))
+}
+
+fn match_endpoint(
+    path: &str,
+    capture: impl Fn(&ApiPath<'_>, usize) -> Option<String>,
+) -> Option<Endpoint> {
     let path = ApiPath::parse(path)?;
     Some(match path.segments().as_slice() {
-        ["projects", _, "resources"] => Endpoint::Resources(path.decode(1)?),
-        ["orgs", _, "projects"] => Endpoint::Collection(path.decode(1)?),
-        ["projects", _] => Endpoint::Detail(path.decode(1)?),
+        ["projects", _, "resources"] => Endpoint::Resources(capture(&path, 1)?),
+        ["orgs", _, "projects"] => Endpoint::Collection(capture(&path, 1)?),
+        ["projects", _] => Endpoint::Detail(capture(&path, 1)?),
         _ => return None,
     })
 }
 
 // Reserve the raw route even when the captured id fails UTF-8 decoding.
 fn endpoint_path_shape(path: &str) -> bool {
-    ApiPath::parse(path).is_some_and(|path| {
-        matches!(
-            path.segments().as_slice(),
-            ["orgs", _, "projects"] | ["projects", _, "resources"] | ["projects", _]
-        )
-    })
+    match_endpoint(path, |path, index| path.raw(index).map(str::to_owned)).is_some()
 }
 
 fn route_not_found() -> HttpResponse {

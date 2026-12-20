@@ -185,7 +185,3 @@ pub(super) fn check_origin(
     }
     Ok(())
 }
-
-fn unauthorized() -> HttpResponse {
-    HttpResponse::Unauthorized().json(json!({"error":"Unauthorized"}))
-}

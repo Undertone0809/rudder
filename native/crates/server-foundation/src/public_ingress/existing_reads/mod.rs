@@ -57,14 +57,7 @@ pub(super) async fn dispatch(
 }
 #[allow(clippy::result_large_err)]
 fn decode(raw: &str) -> Result<String, HttpResponse> {
-    percent_encoding::percent_decode_str(raw)
-        .decode_utf8()
-        .map(|s| s.into_owned())
-        .map_err(|_| error(StatusCode::BAD_REQUEST, "Invalid request path"))
+    crate::public_ingress::read_request::decode_path_parameter(raw, "Invalid request path")
 }
-fn error(status: StatusCode, message: &str) -> HttpResponse {
-    HttpResponse::build(status).json(json!({"error":message}))
-}
-fn internal_error() -> HttpResponse {
-    error(StatusCode::INTERNAL_SERVER_ERROR, "Internal server error")
-}
+use crate::public_ingress::api_error as error;
+use crate::signed_read::internal_error;

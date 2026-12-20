@@ -69,48 +69,12 @@ async fn execute(
             json!({"error":"Not found"}),
         );
     }
-    if state.config.forwarding_policy.identity(&request).is_err() {
-        return foundation_error(
-            &state,
-            &request,
-            StatusCode::BAD_REQUEST,
-            "invalid_forwarding_identity",
-        );
-    }
-    let _permit = match state.foundation.admission.acquire().await {
-        Ok(permit) => permit,
-        Err(AdmissionError::QueueFull) => {
-            return foundation_error(
-                &state,
-                &request,
-                StatusCode::SERVICE_UNAVAILABLE,
-                "request_queue_full",
-            );
-        }
-    };
-    if state.config.identity_auth.is_none() {
-        return foundation_error(
-            &state,
-            &request,
-            StatusCode::SERVICE_UNAVAILABLE,
-            "native_identity_unavailable",
-        );
-    }
-    let DatabaseState::Configured(pool) = &state.foundation.database else {
-        return foundation_error(
-            &state,
-            &request,
-            StatusCode::SERVICE_UNAVAILABLE,
-            "database_disabled",
-        );
-    };
-    let identity = match resolve_public_http_identity(&state, &request).await {
-        Ok(identity) => identity,
-        Err((status, reason)) => return foundation_error(&state, &request, status, reason),
-    };
-    if let Some(response) = agent_run_context_mismatch_response(&request, &identity) {
-        return response;
-    }
+    let (_permit, pool, identity) = try_response!(
+        read_request::admitted_read_identity(&state, &request, |status, reason| {
+            foundation_error(&state, &request, status, reason)
+        })
+        .await
+    );
 
     let mut tx = match pool.begin().await {
         Ok(tx) => tx,
