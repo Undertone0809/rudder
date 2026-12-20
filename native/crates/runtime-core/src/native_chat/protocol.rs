@@ -96,12 +96,7 @@ pub struct ClaudeSessionSelector(String);
 impl ClaudeSessionSelector {
     pub fn from_persisted(value: &str) -> Result<Self, RuntimeError> {
         validate_opaque_session(value, "invalid Claude Code session selector")?;
-        let uuid_shape = value.len() == 36
-            && value.bytes().enumerate().all(|(index, byte)| match index {
-                8 | 13 | 18 | 23 => byte == b'-',
-                _ => byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte),
-            });
-        if !uuid_shape {
+        if !canonical_lowercase_uuid(value) {
             return Err(RuntimeError::invalid(
                 "invalid Claude Code session selector",
             ));
@@ -180,6 +175,14 @@ impl fmt::Debug for CursorSessionSelector {
     }
 }
 
+fn canonical_lowercase_uuid(value: &str) -> bool {
+    value.len() == 36
+        && value.bytes().enumerate().all(|(index, byte)| match index {
+            8 | 13 | 18 | 23 => byte == b'-',
+            _ => byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte),
+        })
+}
+
 fn validate_opaque_session(value: &str, message: &'static str) -> Result<(), RuntimeError> {
     if value.trim().is_empty()
         || value.len() > MAX_NATIVE_CHAT_PROVIDER_ID_BYTES
@@ -198,12 +201,7 @@ pub struct HermesSessionSelector(String);
 
 impl HermesSessionSelector {
     pub fn from_persisted(value: &str) -> Result<Self, RuntimeError> {
-        let valid = value.len() == 36
-            && value.bytes().enumerate().all(|(index, byte)| match index {
-                8 | 13 | 18 | 23 => byte == b'-',
-                _ => byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte),
-            });
-        if !valid {
+        if !canonical_lowercase_uuid(value) {
             return Err(RuntimeError::invalid("invalid Hermes ACP session UUID"));
         }
         Ok(Self(value.to_owned()))
@@ -332,13 +330,9 @@ macro_rules! native_session_methods {
         }
 
         pub fn $existing(selector: $selector) -> Result<Self, RuntimeError> {
-            Self::new_native_existing(NativeChatProvider::$provider, selector.as_str()).and_then(
-                |mut state| {
-                    state.$session = Some(selector);
-                    state.validate()?;
-                    Ok(state)
-                },
-            )
+            Self::new_native_existing(NativeChatProvider::$provider, |state| {
+                state.$session = Some(selector);
+            })
         }
 
         pub fn $session(&self) -> Option<&$selector> {
@@ -354,15 +348,8 @@ macro_rules! native_session_methods {
             expected_revision: u64,
             selector: $selector,
         ) -> Result<Self, RuntimeError> {
-            self.record_native_session(
-                expected_revision,
-                NativeChatProvider::$provider,
-                selector.as_str(),
-            )
-            .and_then(|mut next| {
+            self.record_native_session(expected_revision, NativeChatProvider::$provider, |next| {
                 next.$session = Some(selector);
-                next.validate()?;
-                Ok(next)
             })
         }
 
@@ -441,10 +428,7 @@ impl NativeChatProtocolCheckpoint {
     }
 
     pub fn new_pi_fresh_session() -> Result<Self, RuntimeError> {
-        let mut state = Self::new(NativeChatProtocolStart::FreshThread)?;
-        state.provider = Some(NativeChatProvider::PiLocal);
-        state.validate()?;
-        Ok(state)
+        Self::new_native_fresh(NativeChatProvider::PiLocal)
     }
 
     pub fn new_pi_existing_session(selector: PiSessionSelector) -> Result<Self, RuntimeError> {
@@ -454,31 +438,22 @@ impl NativeChatProtocolCheckpoint {
                 "existing Pi session has no exact leaf",
             ));
         }
-        let mut state = Self::new(NativeChatProtocolStart::FreshThread)?;
-        state.phase = NativeChatProtocolPhase::ThreadKnown;
-        state.provider = Some(NativeChatProvider::PiLocal);
-        state.pi_session = Some(selector);
-        state.validate()?;
-        Ok(state)
+        Self::new_native_existing(NativeChatProvider::PiLocal, |state| {
+            state.pi_session = Some(selector);
+        })
     }
 
     pub fn new_hermes_fresh_session() -> Result<Self, RuntimeError> {
-        let mut state = Self::new(NativeChatProtocolStart::FreshThread)?;
-        state.provider = Some(NativeChatProvider::HermesLocal);
-        state.validate()?;
-        Ok(state)
+        Self::new_native_fresh(NativeChatProvider::HermesLocal)
     }
 
     pub fn new_hermes_existing_session(
         selector: HermesSessionSelector,
     ) -> Result<Self, RuntimeError> {
         selector.validate()?;
-        let mut state = Self::new(NativeChatProtocolStart::FreshThread)?;
-        state.phase = NativeChatProtocolPhase::ThreadKnown;
-        state.provider = Some(NativeChatProvider::HermesLocal);
-        state.hermes_session = Some(selector);
-        state.validate()?;
-        Ok(state)
+        Self::new_native_existing(NativeChatProvider::HermesLocal, |state| {
+            state.hermes_session = Some(selector);
+        })
     }
 
     native_session_methods! {
@@ -514,11 +489,13 @@ impl NativeChatProtocolCheckpoint {
 
     fn new_native_existing(
         provider: NativeChatProvider,
-        _selector: &str,
+        set_session: impl FnOnce(&mut Self),
     ) -> Result<Self, RuntimeError> {
         let mut state = Self::new(NativeChatProtocolStart::FreshThread)?;
         state.phase = NativeChatProtocolPhase::ThreadKnown;
         state.provider = Some(provider);
+        set_session(&mut state);
+        state.validate()?;
         Ok(state)
     }
 
@@ -592,6 +569,64 @@ impl NativeChatProtocolCheckpoint {
         Ok(next)
     }
 
+    fn string_request_identity(
+        &self,
+        provider: NativeChatProvider,
+    ) -> (Option<&str>, Option<&str>) {
+        match provider {
+            NativeChatProvider::ClaudeLocal => (
+                self.claude_session
+                    .as_ref()
+                    .map(ClaudeSessionSelector::as_str),
+                self.claude_prompt_request_id(),
+            ),
+            NativeChatProvider::OpenCodeLocal => (
+                self.opencode_session
+                    .as_ref()
+                    .map(OpenCodeSessionSelector::as_str),
+                self.opencode_prompt_request_id(),
+            ),
+            NativeChatProvider::CursorLocal => (
+                self.cursor_session
+                    .as_ref()
+                    .map(CursorSessionSelector::as_str),
+                self.cursor_prompt_request_id(),
+            ),
+            _ => (None, None),
+        }
+    }
+
+    fn identity_present(&self, provider: NativeChatProvider) -> (bool, bool) {
+        match provider {
+            NativeChatProvider::CodexLocal => (self.thread_id.is_some(), self.turn_id.is_some()),
+            NativeChatProvider::PiLocal => {
+                (self.pi_session.is_some(), self.pi_turn_entry_id.is_some())
+            }
+            NativeChatProvider::HermesLocal => (
+                self.hermes_session.is_some(),
+                self.hermes_prompt_request_id.is_some(),
+            ),
+            provider => {
+                let (session, request) = self.string_request_identity(provider);
+                (session.is_some(), request.is_some())
+            }
+        }
+    }
+
+    fn foreign_identity_present(&self) -> bool {
+        [
+            NativeChatProvider::CodexLocal,
+            NativeChatProvider::PiLocal,
+            NativeChatProvider::HermesLocal,
+            NativeChatProvider::ClaudeLocal,
+            NativeChatProvider::OpenCodeLocal,
+            NativeChatProvider::CursorLocal,
+        ]
+        .into_iter()
+        .filter(|provider| *provider != self.provider())
+        .any(|provider| self.identity_present(provider) != (false, false))
+    }
+
     pub fn validate(&self) -> Result<(), RuntimeError> {
         if self.claude_combined_input && self.provider != Some(NativeChatProvider::ClaudeLocal) {
             return Err(RuntimeError::invalid(
@@ -632,65 +667,20 @@ impl NativeChatProtocolCheckpoint {
         if let Some(selector) = &self.cursor_session {
             selector.validate()?;
         }
-        if self.provider == Some(NativeChatProvider::HermesLocal) {
-            use NativeChatProtocolPhase::*;
-            // A fenced, pre-submission cancellation may terminalize before
-            // this attempt creates a session, or while resuming an existing
-            // session before allocating its prompt request ID. Persistence
-            // authenticates terminal edges through its fenced finalizer;
-            // pre-submission cancellation additionally requires the exact
-            // Stop and same-owner cleanup receipt. Provider-side phases still
-            // require their original identity.
-            let session_required = !matches!(
-                self.phase,
-                NoThreadRequest | ThreadStartIndeterminate | ExecutionTerminalCommitted
-            );
-            let terminal = self.phase == ExecutionTerminalCommitted;
-            let request_required = matches!(
-                self.phase,
-                InputIndeterminate | TurnKnown | ProviderTerminalObserved
-            );
-            if self.thread_id.is_some()
-                || self.turn_id.is_some()
-                || self.pi_session.is_some()
-                || self.pi_turn_entry_id.is_some()
-                || self.claude_session.is_some()
-                || self.claude_prompt_request_id.is_some()
-                || self.opencode_session.is_some()
-                || self.opencode_prompt_request_id.is_some()
-                || self.cursor_session.is_some()
-                || self.cursor_prompt_request_id.is_some()
-                || self.observation_only
-                || (!terminal && self.hermes_session.is_some() != session_required)
-                || (!terminal && self.hermes_prompt_request_id.is_some() != request_required)
-                || (self.hermes_prompt_request_id.is_some() && self.hermes_session.is_none())
-            {
-                return Err(RuntimeError::invalid(
-                    "Hermes ACP checkpoint contains a mismatched provider identity",
-                ));
-            }
-            return Ok(());
-        }
-        if self.provider == Some(NativeChatProvider::PiLocal) {
+        use NativeChatProtocolPhase::*;
+        let provider = self.provider();
+        let (session, request) = self.identity_present(provider);
+        let foreign_identity = self.foreign_identity_present();
+        let terminal = self.phase == ExecutionTerminalCommitted;
+        if provider == NativeChatProvider::PiLocal {
             // A fenced pre-input Stop may finish without a Pi session or
             // turn. D1 requires the exact Stop and owned cleanup; a request
             // identity, when present, must still have its native session.
-            let terminal = self.phase == ExecutionTerminalCommitted;
-            if self.thread_id.is_some()
-                || self.turn_id.is_some()
-                || self.hermes_session.is_some()
-                || self.hermes_prompt_request_id.is_some()
-                || self.claude_session.is_some()
-                || self.claude_prompt_request_id.is_some()
-                || self.opencode_session.is_some()
-                || self.opencode_prompt_request_id.is_some()
-                || self.cursor_session.is_some()
-                || self.cursor_prompt_request_id.is_some()
+            if foreign_identity
                 || self.observation_only
                 || (!terminal
-                    && matches!(self.phase, NoThreadRequest | ThreadStartIndeterminate)
-                        != self.pi_session.is_none())
-                || (self.pi_turn_entry_id.is_some() && self.pi_session.is_none())
+                    && matches!(self.phase, NoThreadRequest | ThreadStartIndeterminate) == session)
+                || (request && !session)
             {
                 return Err(RuntimeError::invalid(
                     "Pi protocol checkpoint contains Codex or incomplete session identity",
@@ -700,7 +690,7 @@ impl NativeChatProtocolCheckpoint {
                 self.phase,
                 TurnKnown | ProviderTerminalObserved | ExecutionTerminalCommitted
             );
-            if !terminal && self.pi_turn_entry_id.is_some() != pi_turn_required {
+            if !terminal && request != pi_turn_required {
                 return Err(RuntimeError::invalid(
                     "Pi protocol phase and session-tree turn identity disagree",
                 ));
@@ -714,50 +704,7 @@ impl NativeChatProtocolCheckpoint {
             }
             return Ok(());
         }
-        if matches!(
-            self.provider,
-            Some(
-                NativeChatProvider::ClaudeLocal
-                    | NativeChatProvider::OpenCodeLocal
-                    | NativeChatProvider::CursorLocal
-            )
-        ) {
-            let (session, request) = match self.provider {
-                Some(NativeChatProvider::ClaudeLocal) => (
-                    self.claude_session.is_some(),
-                    self.claude_prompt_request_id.is_some(),
-                ),
-                Some(NativeChatProvider::OpenCodeLocal) => (
-                    self.opencode_session.is_some(),
-                    self.opencode_prompt_request_id.is_some(),
-                ),
-                Some(NativeChatProvider::CursorLocal) => (
-                    self.cursor_session.is_some(),
-                    self.cursor_prompt_request_id.is_some(),
-                ),
-                _ => unreachable!(),
-            };
-            let has_foreign_native_identity = match self.provider {
-                Some(NativeChatProvider::ClaudeLocal) => {
-                    self.opencode_session.is_some()
-                        || self.opencode_prompt_request_id.is_some()
-                        || self.cursor_session.is_some()
-                        || self.cursor_prompt_request_id.is_some()
-                }
-                Some(NativeChatProvider::OpenCodeLocal) => {
-                    self.claude_session.is_some()
-                        || self.claude_prompt_request_id.is_some()
-                        || self.cursor_session.is_some()
-                        || self.cursor_prompt_request_id.is_some()
-                }
-                Some(NativeChatProvider::CursorLocal) => {
-                    self.claude_session.is_some()
-                        || self.claude_prompt_request_id.is_some()
-                        || self.opencode_session.is_some()
-                        || self.opencode_prompt_request_id.is_some()
-                }
-                _ => false,
-            };
+        if provider != NativeChatProvider::CodexLocal {
             let combined_pending = self.claude_combined_input
                 && matches!(self.phase, ThreadStartIndeterminate | InputIndeterminate);
             if combined_pending
@@ -769,51 +716,40 @@ impl NativeChatProtocolCheckpoint {
                     "Claude combined input checkpoint is invalid",
                 ));
             }
+            // A fenced, pre-submission cancellation may terminalize before
+            // this attempt creates a session, or while resuming an existing
+            // session before allocating its prompt request ID. Persistence
+            // authenticates terminal edges through its fenced finalizer;
+            // pre-submission cancellation additionally requires the exact
+            // Stop and same-owner cleanup receipt. Provider-side phases still
+            // require their original identity.
             let session_required =
                 !matches!(self.phase, NoThreadRequest | ThreadStartIndeterminate);
             let request_required = !combined_pending
                 && matches!(
                     self.phase,
-                    InputIndeterminate
-                        | TurnKnown
-                        | ProviderTerminalObserved
-                        | ExecutionTerminalCommitted
+                    InputIndeterminate | TurnKnown | ProviderTerminalObserved
                 );
-            if self.thread_id.is_some()
-                || self.turn_id.is_some()
-                || self.pi_session.is_some()
-                || self.pi_turn_entry_id.is_some()
-                || self.hermes_session.is_some()
-                || self.hermes_prompt_request_id.is_some()
+            if foreign_identity
                 || self.observation_only
-                || has_foreign_native_identity
-                || (self.phase != ExecutionTerminalCommitted && session != session_required)
-                || (self.phase != ExecutionTerminalCommitted && request != request_required)
+                || (!terminal && session != session_required)
+                || (!terminal && request != request_required)
                 || (request && !session)
             {
-                return Err(RuntimeError::invalid(
-                    "native provider checkpoint contains a mismatched session identity",
-                ));
+                let message = if provider == NativeChatProvider::HermesLocal {
+                    "Hermes ACP checkpoint contains a mismatched provider identity"
+                } else {
+                    "native provider checkpoint contains a mismatched session identity"
+                };
+                return Err(RuntimeError::invalid(message));
             }
             return Ok(());
         }
-        if self.pi_session.is_some()
-            || self.pi_turn_entry_id.is_some()
-            || self.hermes_session.is_some()
-            || self.hermes_prompt_request_id.is_some()
-            || self.claude_session.is_some()
-            || self.claude_prompt_request_id.is_some()
-            || self.opencode_session.is_some()
-            || self.opencode_prompt_request_id.is_some()
-            || self.cursor_session.is_some()
-            || self.cursor_prompt_request_id.is_some()
-        {
+        if foreign_identity {
             return Err(RuntimeError::invalid(
                 "Codex protocol checkpoint contains Pi session identity",
             ));
         }
-        use NativeChatProtocolPhase::*;
-        let terminal = self.phase == ExecutionTerminalCommitted;
         let thread_required = !matches!(self.phase, NoThreadRequest | ThreadStartIndeterminate);
         let turn_required = matches!(self.phase, TurnKnown | ProviderTerminalObserved);
         let mismatched_phase = !terminal
@@ -934,7 +870,14 @@ impl NativeChatProtocolCheckpoint {
             ));
         }
         selector.validate()?;
-        self.advance_pi_session(expected_revision, selector)
+        self.validate()?;
+        if self.revision != expected_revision {
+            return Err(RuntimeError::fence("stale Pi session checkpoint"));
+        }
+        let mut next = self.advanced_revision(NativeChatProtocolPhase::ThreadKnown)?;
+        next.pi_session = Some(selector);
+        next.validate()?;
+        Ok(next)
     }
 
     pub fn record_hermes_session(
@@ -963,12 +906,7 @@ impl NativeChatProtocolCheckpoint {
         // Populate it before validation of the ThreadKnown phase; routing it
         // through the generic Codex advance helper would validate an invalid
         // intermediate state with no thread locator.
-        let mut next = self.clone();
-        next.phase = NativeChatProtocolPhase::ThreadKnown;
-        next.revision = self
-            .revision
-            .checked_add(1)
-            .ok_or_else(|| RuntimeError::invalid("provider checkpoint revision exhausted"))?;
+        let mut next = self.advanced_revision(NativeChatProtocolPhase::ThreadKnown)?;
         next.hermes_session = Some(selector);
         next.validate()?;
         Ok(next)
@@ -998,12 +936,7 @@ impl NativeChatProtocolCheckpoint {
         // The request id is part of the valid InputIndeterminate identity, so
         // set it before the phase validator runs instead of validating an
         // impossible intermediate state with a missing prompt locator.
-        let mut next = self.clone();
-        next.phase = NativeChatProtocolPhase::InputIndeterminate;
-        next.revision = self
-            .revision
-            .checked_add(1)
-            .ok_or_else(|| RuntimeError::invalid("provider checkpoint revision exhausted"))?;
+        let mut next = self.advanced_revision(NativeChatProtocolPhase::InputIndeterminate)?;
         next.hermes_prompt_request_id = Some(request_id);
         next.validate()?;
         Ok(next)
@@ -1054,7 +987,7 @@ impl NativeChatProtocolCheckpoint {
         &self,
         expected_revision: u64,
         provider: NativeChatProvider,
-        _session_id: &str,
+        set_session: impl FnOnce(&mut Self),
     ) -> Result<Self, RuntimeError> {
         if self.provider != Some(provider)
             || self.phase != NativeChatProtocolPhase::ThreadStartIndeterminate
@@ -1065,12 +998,9 @@ impl NativeChatProtocolCheckpoint {
             ));
         }
         self.validate()?;
-        let mut next = self.clone();
-        next.phase = NativeChatProtocolPhase::ThreadKnown;
-        next.revision = self
-            .revision
-            .checked_add(1)
-            .ok_or_else(|| RuntimeError::invalid("provider checkpoint revision exhausted"))?;
+        let mut next = self.advanced_revision(NativeChatProtocolPhase::ThreadKnown)?;
+        set_session(&mut next);
+        next.validate()?;
         Ok(next)
     }
 
@@ -1094,21 +1024,10 @@ impl NativeChatProtocolCheckpoint {
                 "native provider prompt cannot be recorded here",
             ));
         }
-        let has_session = match provider {
-            NativeChatProvider::ClaudeLocal => self.claude_session.is_some(),
-            NativeChatProvider::OpenCodeLocal => self.opencode_session.is_some(),
-            NativeChatProvider::CursorLocal => self.cursor_session.is_some(),
-            _ => false,
-        };
-        if !has_session {
+        if self.string_request_identity(provider).0.is_none() {
             return Err(RuntimeError::fence("native provider session is missing"));
         }
-        let mut next = self.clone();
-        next.phase = NativeChatProtocolPhase::InputIndeterminate;
-        next.revision = self
-            .revision
-            .checked_add(1)
-            .ok_or_else(|| RuntimeError::invalid("provider checkpoint revision exhausted"))?;
+        let mut next = self.advanced_revision(NativeChatProtocolPhase::InputIndeterminate)?;
         match provider {
             NativeChatProvider::ClaudeLocal => next.claude_prompt_request_id = Some(request_id),
             NativeChatProvider::OpenCodeLocal => next.opencode_prompt_request_id = Some(request_id),
@@ -1132,12 +1051,7 @@ impl NativeChatProtocolCheckpoint {
         {
             return Err(RuntimeError::fence("native provider turn receipt is stale"));
         }
-        let mut next = self.clone();
-        next.phase = NativeChatProtocolPhase::TurnKnown;
-        next.revision = self
-            .revision
-            .checked_add(1)
-            .ok_or_else(|| RuntimeError::invalid("provider checkpoint revision exhausted"))?;
+        let next = self.advanced_revision(NativeChatProtocolPhase::TurnKnown)?;
         next.validate()?;
         Ok(next)
     }
@@ -1154,40 +1068,8 @@ impl NativeChatProtocolCheckpoint {
                 "native provider terminal receipt is stale",
             ));
         }
-        let session_matches = match provider {
-            NativeChatProvider::ClaudeLocal => {
-                self.claude_session
-                    .as_ref()
-                    .map(ClaudeSessionSelector::as_str)
-                    == Some(session_id)
-            }
-            NativeChatProvider::OpenCodeLocal => {
-                self.opencode_session
-                    .as_ref()
-                    .map(OpenCodeSessionSelector::as_str)
-                    == Some(session_id)
-            }
-            NativeChatProvider::CursorLocal => {
-                self.cursor_session
-                    .as_ref()
-                    .map(CursorSessionSelector::as_str)
-                    == Some(session_id)
-            }
-            _ => false,
-        };
-        let request_matches = match provider {
-            NativeChatProvider::ClaudeLocal => {
-                self.claude_prompt_request_id.as_deref() == Some(request_id)
-            }
-            NativeChatProvider::OpenCodeLocal => {
-                self.opencode_prompt_request_id.as_deref() == Some(request_id)
-            }
-            NativeChatProvider::CursorLocal => {
-                self.cursor_prompt_request_id.as_deref() == Some(request_id)
-            }
-            _ => false,
-        };
-        if !session_matches || !request_matches {
+        let (session, request) = self.string_request_identity(provider);
+        if session != Some(session_id) || request != Some(request_id) {
             return Err(RuntimeError::fence(
                 "native provider terminal belongs to another prompt",
             ));
@@ -1213,7 +1095,17 @@ impl NativeChatProtocolCheckpoint {
         {
             return Err(RuntimeError::fence("Pi turn belongs to another session"));
         }
-        let mut next = self.advance_pi_turn(expected_revision)?;
+        self.validate()?;
+        if self.revision != expected_revision {
+            return Err(RuntimeError::fence("stale Pi turn checkpoint"));
+        }
+        if !self
+            .phase
+            .permits_transition(NativeChatProtocolPhase::TurnKnown)
+        {
+            return Err(RuntimeError::transition("Pi turn cannot be recorded here"));
+        }
+        let mut next = self.advanced_revision(NativeChatProtocolPhase::TurnKnown)?;
         next.pi_turn_entry_id = Some(entry_id);
         next.validate()?;
         Ok(next)
@@ -1246,6 +1138,16 @@ impl NativeChatProtocolCheckpoint {
         Ok(next)
     }
 
+    fn advanced_revision(&self, phase: NativeChatProtocolPhase) -> Result<Self, RuntimeError> {
+        let mut next = self.clone();
+        next.phase = phase;
+        next.revision = self
+            .revision
+            .checked_add(1)
+            .ok_or_else(|| RuntimeError::invalid("provider checkpoint revision exhausted"))?;
+        Ok(next)
+    }
+
     // Execution-terminal transition is deliberately absent from the provider
     // API. Persistence uses the phase graph only after its own terminal checks.
     fn advance(
@@ -1264,64 +1166,13 @@ impl NativeChatProtocolCheckpoint {
                 "provider effect cannot repeat, skip or move backwards",
             ));
         }
-        let mut next = self.clone();
-        next.phase = phase;
-        next.revision = self
-            .revision
-            .checked_add(1)
-            .ok_or_else(|| RuntimeError::invalid("provider checkpoint revision exhausted"))?;
+        let mut next = self.advanced_revision(phase)?;
         if let Some(thread_id) = thread_id {
             next.thread_id = Some(thread_id);
         }
         if let Some(turn_id) = turn_id {
             next.turn_id = Some(turn_id);
         }
-        next.validate()?;
-        Ok(next)
-    }
-
-    fn advance_pi_turn(&self, expected_revision: u64) -> Result<Self, RuntimeError> {
-        self.validate()?;
-        if self.provider != Some(NativeChatProvider::PiLocal) || self.revision != expected_revision
-        {
-            return Err(RuntimeError::fence("stale Pi turn checkpoint"));
-        }
-        if !self
-            .phase
-            .permits_transition(NativeChatProtocolPhase::TurnKnown)
-        {
-            return Err(RuntimeError::transition("Pi turn cannot be recorded here"));
-        }
-        let mut next = self.clone();
-        next.phase = NativeChatProtocolPhase::TurnKnown;
-        next.revision = self
-            .revision
-            .checked_add(1)
-            .ok_or_else(|| RuntimeError::invalid("provider checkpoint revision exhausted"))?;
-        Ok(next)
-    }
-
-    fn advance_pi_session(
-        &self,
-        expected_revision: u64,
-        selector: PiSessionSelector,
-    ) -> Result<Self, RuntimeError> {
-        self.validate()?;
-        if self.provider != Some(NativeChatProvider::PiLocal)
-            || self.revision != expected_revision
-            || self.phase != NativeChatProtocolPhase::ThreadStartIndeterminate
-            || self.pi_session.is_some()
-        {
-            return Err(RuntimeError::fence("stale Pi session checkpoint"));
-        }
-        selector.validate()?;
-        let mut next = self.clone();
-        next.phase = NativeChatProtocolPhase::ThreadKnown;
-        next.revision = self
-            .revision
-            .checked_add(1)
-            .ok_or_else(|| RuntimeError::invalid("provider checkpoint revision exhausted"))?;
-        next.pi_session = Some(selector);
         next.validate()?;
         Ok(next)
     }

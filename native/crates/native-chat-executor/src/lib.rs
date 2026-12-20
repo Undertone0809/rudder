@@ -286,6 +286,105 @@ fn db<T>(
     })
 }
 
+/// Keep the principal and fence from one successful D1 claim paired for
+/// every continuation. The one-use effect permits remain in the receipts.
+#[derive(Clone, Copy)]
+struct ClaimDb<'a> {
+    handle: &'a Handle,
+    pool: &'a PgPool,
+    actor: &'a NativeChatExecutionPrincipal,
+    fence: &'a ExecutionFence,
+    deadline: Instant,
+}
+
+impl ClaimDb<'_> {
+    fn wait<T>(self, future: impl Future<Output = execution::Result<T>>) -> Result<T> {
+        db(self.handle, self.deadline, future)
+    }
+
+    fn validate_source(self) -> Result<()> {
+        self.wait(execution::validate_submission_source(
+            self.pool, self.actor, self.fence,
+        ))
+    }
+
+    fn current(self) -> Result<CheckpointSnapshot> {
+        self.validate_source()?;
+        self.wait(execution::current_checkpoint(
+            self.pool, self.actor, self.fence,
+        ))
+    }
+
+    fn input(self) -> Result<execution::SubmissionInput> {
+        self.wait(execution::load_submission(
+            self.pool, self.actor, self.fence,
+        ))
+    }
+
+    fn authorize(
+        self,
+        receipt: &mut execution::CheckpointReceipt,
+        input: Option<execution::SubmissionInput>,
+    ) -> Result<execution::AuthorizedEffect> {
+        let permit = receipt
+            .take_effect_permit()
+            .ok_or(Error::InvalidProviderObservation)?;
+        self.wait(execution::authorize_effect(
+            self.pool, self.actor, permit, input,
+        ))
+    }
+
+    fn advance(
+        self,
+        snapshot: &mut CheckpointSnapshot,
+        transition: CheckpointTransition,
+    ) -> Result<execution::CheckpointReceipt> {
+        let receipt = self.wait(execution::advance_checkpoint(
+            self.pool,
+            self.actor,
+            self.fence,
+            snapshot.phase,
+            snapshot.revision,
+            transition,
+        ))?;
+        *snapshot = receipt.snapshot().clone();
+        Ok(receipt)
+    }
+
+    fn observe_stop(self) -> Result<Option<execution::StopIntent>> {
+        self.wait(execution::observe_stop(self.pool, self.actor, self.fence))
+    }
+
+    fn bind_stop(
+        self,
+        stop: &execution::StopIntent,
+        connection: &rudder_codex_app_server::ConnectionReceipt,
+    ) -> Result<()> {
+        self.wait(execution::bind_stopping_connection(
+            self.pool, self.actor, self.fence, stop, connection,
+        ))
+    }
+
+    fn renew(self, stop: Option<&execution::StopIntent>) -> Result<()> {
+        match stop {
+            Some(stop) => self.wait(execution::renew_stopping_lease(
+                self.pool, self.actor, self.fence, stop,
+            ))?,
+            None => self.wait(execution::renew_lease(self.pool, self.actor, self.fence))?,
+        };
+        Ok(())
+    }
+}
+
+fn remaining_timeout(deadline: Instant, max: Duration) -> Result<Duration> {
+    let remaining = deadline.saturating_duration_since(Instant::now()).min(max);
+    if remaining.is_zero() {
+        Err(Error::Deadline)
+    } else {
+        Ok(remaining)
+    }
+}
+
 /// Validate the admitted source and read the prelaunch checkpoint in normal
 /// execution state. A Stop can commit between claim and either read; only a
 /// 409 accompanied by the exact active Stop fence may use the read-only
@@ -297,27 +396,16 @@ fn prelaunch_checkpoint(
     fence: &ExecutionFence,
     deadline: Instant,
 ) -> Result<CheckpointSnapshot> {
-    let normal = (|| {
-        db(
-            handle,
-            deadline,
-            execution::validate_submission_source(pool, actor, fence),
-        )?;
-        db(
-            handle,
-            deadline,
-            execution::current_checkpoint(pool, actor, fence),
-        )
-    })();
-    match normal {
-        Ok(snapshot) => Ok(snapshot),
+    let claim = ClaimDb {
+        handle,
+        pool,
+        actor,
+        fence,
+        deadline,
+    };
+    match claim.current() {
         Err(error @ Error::Persistence(runtime_bindings::Error::Http(409, _))) => {
-            let Some(stop) = db(
-                handle,
-                deadline,
-                execution::observe_stop(pool, actor, fence),
-            )?
-            else {
+            let Some(stop) = claim.observe_stop()? else {
                 return Err(error);
             };
             db(
@@ -326,7 +414,7 @@ fn prelaunch_checkpoint(
                 execution::current_stopping_checkpoint(pool, actor, fence, &stop),
             )
         }
-        Err(error) => Err(error),
+        other => other,
     }
 }
 
@@ -1136,15 +1224,17 @@ fn run_codex_claimed(
         }
     };
     let mut driver = Driver {
-        handle,
-        pool,
-        actor: &execution_principal,
-        fence: claimed_fence,
+        claim: ClaimDb {
+            handle,
+            pool,
+            actor: &execution_principal,
+            fence: &claimed_fence,
+            deadline,
+        },
         config: claimed_config,
         transport,
         snapshot,
         cancelled,
-        deadline,
         paths,
         renewed: Instant::now(),
         notifications: VecDeque::new(),
@@ -1176,7 +1266,7 @@ fn run_codex_claimed(
     let turn_receipt = match receipt {
         Ok(receipt) => receipt,
         Err(error) => {
-            let fence = driver.fence.clone();
+            let fence = driver.claim.fence.clone();
             drop(driver);
             return Err(ExecutionFailure::after_claim(
                 error,
@@ -1188,8 +1278,8 @@ fn run_codex_claimed(
     };
     let cleanup_proven = cleanup_receipt
         .as_ref()
-        .is_some_and(|cleanup| cleanup_proves_owned_execution(&driver.fence, cleanup));
-    let fence = driver.fence.clone();
+        .is_some_and(|cleanup| cleanup_proves_owned_execution(driver.claim.fence, cleanup));
+    let fence = driver.claim.fence.clone();
     let stop = driver.stop.take();
     drop(driver);
     Ok(NativeExecutionObservation::Codex(ExecutionObservation {
@@ -1266,16 +1356,12 @@ fn process_launch(
 }
 
 struct Driver<'a> {
-    handle: &'a Handle,
-    pool: &'a PgPool,
-    actor: &'a NativeChatExecutionPrincipal,
-    fence: ExecutionFence,
+    claim: ClaimDb<'a>,
     config: ResolvedCodexConfig,
     paths: &'a HostPaths,
     transport: OwnedTransport,
     snapshot: CheckpointSnapshot,
     cancelled: &'a AtomicBool,
-    deadline: Instant,
     renewed: Instant,
     notifications: VecDeque<(String, Value)>,
     stop: Option<execution::StopIntent>,
@@ -1313,33 +1399,19 @@ impl Driver<'_> {
         if self.cancelled.load(Ordering::Acquire) || self.stop.is_some() {
             return Err(Error::Cancelled);
         }
-        if Instant::now() >= self.deadline {
+        if Instant::now() >= self.claim.deadline {
             return Err(Error::Deadline);
         }
         Ok(())
     }
 
     fn poll_stop(&mut self) -> Result<()> {
-        self.stop = db(
-            self.handle,
-            self.deadline,
-            execution::observe_stop(self.pool, self.actor, &self.fence),
-        )?;
+        self.stop = self.claim.observe_stop()?;
         if let Some(stop) = &self.stop
             && !self.connection_registered
         {
             let connection = self.transport.connection_receipt();
-            db(
-                self.handle,
-                self.deadline,
-                execution::bind_stopping_connection(
-                    self.pool,
-                    self.actor,
-                    &self.fence,
-                    stop,
-                    &connection,
-                ),
-            )?;
+            self.claim.bind_stop(stop, &connection)?;
             self.connection_registered = true;
         }
         self.stop_checked = Instant::now();
@@ -1368,11 +1440,13 @@ impl Driver<'_> {
             .turn_response
             .as_ref()
             .ok_or(Error::InvalidProviderObservation)?;
-        let permit = db(
-            self.handle,
-            self.deadline,
-            execution::reserve_interrupt(self.pool, self.actor, &self.fence, stop, response),
-        )?;
+        let permit = self.claim.wait(execution::reserve_interrupt(
+            self.claim.pool,
+            self.claim.actor,
+            self.claim.fence,
+            stop,
+            response,
+        ))?;
         self.interrupt_attempted = true;
         if let Some(permit) = permit {
             self.interrupt_request = Some(
@@ -1389,7 +1463,7 @@ impl Driver<'_> {
             if self.cancelled.load(Ordering::Acquire) {
                 return Err(Error::Cancelled);
             }
-            if Instant::now() >= self.deadline {
+            if Instant::now() >= self.claim.deadline {
                 return Err(Error::Deadline);
             }
             let output_flush_due = self.visible_output_flush_checked.elapsed()
@@ -1406,40 +1480,21 @@ impl Driver<'_> {
             }
             self.interrupt_if_ready()?;
             if self.renewed.elapsed() >= Duration::from_secs(5) {
-                if let Some(stop) = &self.stop {
-                    db(
-                        self.handle,
-                        self.deadline,
-                        execution::renew_stopping_lease(self.pool, self.actor, &self.fence, stop),
-                    )?;
-                } else {
-                    let result = db(
-                        self.handle,
-                        self.deadline,
-                        execution::renew_lease(self.pool, self.actor, &self.fence),
-                    );
-                    if matches!(
-                        &result,
+                let renewal = self.claim.renew(self.stop.as_ref());
+                if self.stop.is_none()
+                    && matches!(
+                        &renewal,
                         Err(Error::Persistence(runtime_bindings::Error::Http(409, _)))
-                    ) {
-                        self.poll_stop()?;
-                        if let Some(stop) = &self.stop {
-                            db(
-                                self.handle,
-                                self.deadline,
-                                execution::renew_stopping_lease(
-                                    self.pool,
-                                    self.actor,
-                                    &self.fence,
-                                    stop,
-                                ),
-                            )?;
-                        } else {
-                            result?;
-                        }
+                    )
+                {
+                    self.poll_stop()?;
+                    if let Some(stop) = &self.stop {
+                        self.claim.renew(Some(stop))?;
                     } else {
-                        result?;
+                        renewal?;
                     }
+                } else {
+                    renewal?;
                 }
                 self.renewed = Instant::now();
             }
@@ -1518,11 +1573,12 @@ impl Driver<'_> {
                 // owned cleanup is proven.
                 return Err(Error::VisibleOutputLimitExceeded);
             }
-            match db(
-                self.handle,
-                self.deadline,
-                execution::record_visible_output(self.pool, self.actor, &self.fence, &receipt),
-            ) {
+            match self.claim.wait(execution::record_visible_output(
+                self.claim.pool,
+                self.claim.actor,
+                self.claim.fence,
+                &receipt,
+            )) {
                 Ok(_) => (),
                 Err(error @ Error::Persistence(runtime_bindings::Error::Http(409, _))) => {
                     self.poll_stop()?;
@@ -1575,20 +1631,7 @@ impl Driver<'_> {
         &mut self,
         transition: CheckpointTransition,
     ) -> Result<execution::CheckpointReceipt> {
-        let receipt = db(
-            self.handle,
-            self.deadline,
-            execution::advance_checkpoint(
-                self.pool,
-                self.actor,
-                &self.fence,
-                self.snapshot.phase,
-                self.snapshot.revision,
-                transition,
-            ),
-        )?;
-        self.snapshot = receipt.snapshot().clone();
-        Ok(receipt)
+        self.claim.advance(&mut self.snapshot, transition)
     }
 
     fn record_response(
@@ -1612,19 +1655,15 @@ impl Driver<'_> {
             .stop
             .as_ref()
             .ok_or(Error::InvalidProviderObservation)?;
-        let receipt = db(
-            self.handle,
-            self.deadline,
-            execution::advance_stopping_checkpoint(
-                self.pool,
-                self.actor,
-                &self.fence,
-                stop,
-                self.snapshot.phase,
-                self.snapshot.revision,
-                response,
-            ),
-        )?;
+        let receipt = self.claim.wait(execution::advance_stopping_checkpoint(
+            self.claim.pool,
+            self.claim.actor,
+            self.claim.fence,
+            stop,
+            self.snapshot.phase,
+            self.snapshot.revision,
+            response,
+        ))?;
         self.snapshot = receipt.snapshot().clone();
         Ok(())
     }
@@ -1677,20 +1716,9 @@ impl Driver<'_> {
         self.validate_configuration()?;
         match self.snapshot.phase {
             NativeChatProtocolPhase::NoThreadRequest => {
-                db(
-                    self.handle,
-                    self.deadline,
-                    execution::validate_submission_source(self.pool, self.actor, &self.fence),
-                )?;
+                self.claim.validate_source()?;
                 let mut receipt = self.transition(CheckpointTransition::PrepareThreadStart)?;
-                let permit = receipt
-                    .take_effect_permit()
-                    .ok_or(Error::InvalidProviderObservation)?;
-                let authorized = db(
-                    self.handle,
-                    self.deadline,
-                    execution::authorize_effect(self.pool, self.actor, permit, None),
-                )?;
+                let authorized = self.claim.authorize(&mut receipt, None)?;
                 self.validate_configuration()?;
                 let params = wire::thread_params(&self.config);
                 self.check_cancelled()?;
@@ -1723,11 +1751,7 @@ impl Driver<'_> {
                 let mut params = wire::thread_params(&self.config);
                 params["threadId"] = json!(thread);
                 params["excludeTurns"] = json!(true);
-                db(
-                    self.handle,
-                    self.deadline,
-                    execution::validate_submission_source(self.pool, self.actor, &self.fence),
-                )?;
+                self.claim.validate_source()?;
                 self.validate_configuration()?;
                 let response = self.rpc("thread/resume", params)?;
                 if wire::locator(&response["thread"]["id"])? != thread {
@@ -1737,20 +1761,9 @@ impl Driver<'_> {
             _ => return Err(Error::InvalidProviderObservation),
         }
         self.transition(CheckpointTransition::PrepareInput)?;
-        let input = db(
-            self.handle,
-            self.deadline,
-            execution::load_submission(self.pool, self.actor, &self.fence),
-        )?;
+        let input = self.claim.input()?;
         let mut receipt = self.transition(CheckpointTransition::MarkInputIndeterminate)?;
-        let permit = receipt
-            .take_effect_permit()
-            .ok_or(Error::InvalidProviderObservation)?;
-        let authorized = db(
-            self.handle,
-            self.deadline,
-            execution::authorize_effect(self.pool, self.actor, permit, Some(input)),
-        )?;
+        let authorized = self.claim.authorize(&mut receipt, Some(input))?;
         self.validate_configuration()?;
         self.check_cancelled()?;
         let id = authorized
