@@ -217,7 +217,7 @@ export function ApprovalDetailDialog({
         }
       : linkedAgentId
         ? {
-            label: "Open hired agent",
+            label: approval?.type === "hire_agent" ? "Open hired agent" : "Open agent",
             to: `/agents/${linkedAgentId}`,
           }
         : null;
@@ -268,7 +268,7 @@ export function ApprovalDetailDialog({
                           <p className="text-xs text-green-700 dark:text-green-200/90">
                             {isGoalChangeApproval
                               ? "The approved Goal update was applied."
-                              : "Requesting agent was notified to review this approval and linked issues."}
+                              : "Your decision was recorded."}
                           </p>
                         </div>
                       </div>
