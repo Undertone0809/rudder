@@ -1,4 +1,3 @@
-import { issuesApi } from "@/api/issues";
 import { messengerApi } from "@/api/messenger";
 import { useOptionalSavedViewPromotion } from "@/context/SavedViewPromotionContext";
 import { useToast } from "@/context/ToastContext";
@@ -7,6 +6,8 @@ import {
   savedViewPlacementForSidePanelContext,
   type MessengerSavedViewKeepInput,
 } from "@/lib/messenger-saved-views";
+import { issueDetailOptions } from "@/lib/query-options/issues";
+import { messengerCustomGroupsOptions } from "@/lib/query-options/messenger";
 import { queryKeys } from "@/lib/queryKeys";
 import {
   sidePanelTargetSupportsSavedView,
@@ -97,16 +98,14 @@ export function KeepSidePanelViewButton({
     ? contextKey.slice("issue:".length).trim() || null
     : null;
   const anchorPlacement = contextKey.startsWith("chat:") || Boolean(hostIssueRef);
-  const hostIssueQuery = useQuery({
-    queryKey: queryKeys.issues.detail(hostIssueRef ?? "__none__"),
-    queryFn: () => issuesApi.get(hostIssueRef!),
-    enabled: eligible && Boolean(hostIssueRef),
-  });
-  const groupsQuery = useQuery({
-    queryKey: queryKeys.messenger.customGroups(organizationId ?? "__none__"),
-    queryFn: () => messengerApi.listCustomGroups(organizationId!),
-    enabled: eligible && Boolean(organizationId),
-  });
+  const hostIssueQuery = useQuery(
+    issueDetailOptions(hostIssueRef!, { enabled: eligible && Boolean(hostIssueRef) }, hostIssueRef ?? "__none__"),
+  );
+  const groupsQuery = useQuery(messengerCustomGroupsOptions(
+    organizationId!,
+    { enabled: eligible && Boolean(organizationId) },
+    organizationId ?? "__none__",
+  ));
   const groups = groupsQuery.data?.groups ?? [];
   const targetInstanceId = target && sidePanelTargetSupportsSavedView(target)
     ? target.kind === "browser"

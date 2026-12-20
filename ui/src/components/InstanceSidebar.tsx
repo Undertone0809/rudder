@@ -1,11 +1,10 @@
-import { accessApi } from "@/api/access";
 import { Button } from "@/components/ui/button";
 import { useI18n } from "@/context/I18nContext";
 import { useScrollbarActivityRef } from "@/hooks/useScrollbarActivityRef";
 import { readDesktopShell } from "@/lib/desktop-shell";
 import { DEFAULT_ORGANIZATION_HOME_PATH } from "@/lib/organization-routes";
 import { RUDDER_DOCS_URL } from "@/lib/product-links";
-import { queryKeys } from "@/lib/queryKeys";
+import { currentBoardAccessOptions } from "@/lib/query-options/access";
 import { Link, NavLink } from "@/lib/router";
 import { cn } from "@/lib/utils";
 import { useQuery } from "@tanstack/react-query";
@@ -85,11 +84,7 @@ function SettingsExternalLink({ href, label }: { href: string; label: string }) 
 export function InstanceSidebar() {
   const sidebarNavScrollRef = useScrollbarActivityRef("rudder:sidebar-scroll:instance-settings");
   const { t } = useI18n();
-  const { data: currentBoardAccess } = useQuery({
-    queryKey: queryKeys.access.currentBoardAccess,
-    queryFn: () => accessApi.getCurrentBoardAccess(),
-    retry: false,
-  });
+  const { data: currentBoardAccess } = useQuery(currentBoardAccessOptions({ retry: false }));
   const canManageAdminSettings = currentBoardAccess?.isInstanceAdmin === true;
 
   return (

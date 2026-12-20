@@ -1,8 +1,10 @@
 import { instanceSettingsApi } from "@/api/instanceSettings";
 import { SettingsPageSkeleton } from "@/components/settings/SettingsPageSkeleton";
 import {
+  SettingsActionError,
   SettingsGroup,
   SettingsItem,
+  settingsLoadError,
   SettingsPage,
   SettingsPageHeader,
   SettingsSection,
@@ -11,12 +13,14 @@ import {
 import { Button } from "@/components/ui/button";
 import { useI18n } from "@/context/I18nContext";
 import { readDesktopShell } from "@/lib/desktop-shell";
+import { instanceGeneralSettingsOptions } from "@/lib/query-options/instanceSettings";
 import { queryKeys } from "@/lib/queryKeys";
 import { SETTINGS_PREFETCH_STALE_TIME_MS } from "@/lib/settings-prefetch";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Beaker, FlaskConical, MonitorUp, Target } from "lucide-react";
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import { useBreadcrumbs } from "../context/BreadcrumbContext";
+import { useSettingsBreadcrumb } from "../hooks/usePageBreadcrumbs";
 
 export function InstanceExperimentalSettings() {
   const { t } = useI18n();
@@ -25,18 +29,9 @@ export function InstanceExperimentalSettings() {
   const [actionError, setActionError] = useState<string | null>(null);
   const desktopComputerUse = readDesktopShell()?.computerUse;
 
-  useEffect(() => {
-    setBreadcrumbs([
-      { label: t("common.systemSettings") },
-      { label: t("common.experimental") },
-    ]);
-  }, [setBreadcrumbs, t]);
+  useSettingsBreadcrumb(setBreadcrumbs, t, "common.experimental");
 
-  const settingsQuery = useQuery({
-    queryKey: queryKeys.instance.generalSettings,
-    queryFn: () => instanceSettingsApi.getGeneral(),
-    staleTime: SETTINGS_PREFETCH_STALE_TIME_MS,
-  });
+  const settingsQuery = useQuery(instanceGeneralSettingsOptions({ staleTime: SETTINGS_PREFETCH_STALE_TIME_MS }));
   const pluginsUpdateMutation = useMutation({
     mutationFn: (enabled: boolean) => instanceSettingsApi.updateGeneral({
       experimentalPluginsEnabled: enabled,
@@ -100,15 +95,7 @@ export function InstanceExperimentalSettings() {
   });
 
   if (settingsQuery.isLoading) return <SettingsPageSkeleton />;
-  if (settingsQuery.error) {
-    return (
-      <div className="text-sm text-destructive">
-        {settingsQuery.error instanceof Error
-          ? settingsQuery.error.message
-          : t("experimental.loadFailed")}
-      </div>
-    );
-  }
+  if (settingsQuery.error) return settingsLoadError(settingsQuery.error, () => t("experimental.loadFailed"));
 
   const pluginsEnabled = (settingsQuery.data?.experimentalPluginsEnabled
     ?? settingsQuery.data?.experimentalSitesEnabled) === true;
@@ -134,14 +121,7 @@ export function InstanceExperimentalSettings() {
         description={t("experimental.description")}
       />
 
-      {actionError ? (
-        <div
-          className="rounded-[var(--radius-md)] border border-destructive/30 bg-destructive/8 px-4 py-3 text-sm text-destructive"
-          role="alert"
-        >
-          {actionError}
-        </div>
-      ) : null}
+      <SettingsActionError message={actionError} role="alert" />
 
       <SettingsSection title={t("experimental.sites.section")}>
         <SettingsGroup>

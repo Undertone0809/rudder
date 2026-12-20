@@ -1,11 +1,13 @@
 import { instanceSettingsApi } from "@/api/instanceSettings";
 import { SettingsPageSkeleton } from "@/components/settings/SettingsPageSkeleton";
 import {
+  SettingsActionError,
   SettingsGroup,
   SettingsPage,
   SettingsPageHeader,
   SettingsSection,
   SettingsToggle,
+  settingsLoadError,
 } from "@/components/settings/SettingsScaffold";
 import { Button } from "@/components/ui/button";
 import { useBreadcrumbs } from "@/context/BreadcrumbContext";
@@ -24,6 +26,7 @@ import {
   type DesktopSystemPermissions,
 } from "@/lib/desktop-shell";
 import { getKeyboardShortcutPlatform } from "@/lib/keyboard-shortcuts";
+import { instanceNotificationSettingsOptions } from "@/lib/query-options/instanceSettings";
 import { queryKeys } from "@/lib/queryKeys";
 import { SETTINGS_PREFETCH_STALE_TIME_MS } from "@/lib/settings-prefetch";
 import { cn } from "@/lib/utils";
@@ -40,6 +43,7 @@ import {
   type LucideIcon,
 } from "lucide-react";
 import { useEffect, useState } from "react";
+import { useSettingsBreadcrumb } from "../hooks/usePageBreadcrumbs";
 
 const DEFAULT_NOTIFICATION_SETTINGS = {
   desktopInboxNotifications: true,
@@ -272,12 +276,7 @@ export function InstanceNotificationsSettings() {
   );
   const [notificationPermissionPending, setNotificationPermissionPending] = useState(false);
 
-  useEffect(() => {
-    setBreadcrumbs([
-      { label: t("common.systemSettings") },
-      { label: t("common.systemPermissions") },
-    ]);
-  }, [setBreadcrumbs, t]);
+  useSettingsBreadcrumb(setBreadcrumbs, t, "common.systemPermissions");
 
   useEffect(() => {
     const desktopShell = readDesktopShell();
@@ -309,11 +308,7 @@ export function InstanceNotificationsSettings() {
     };
   }, []);
 
-  const notificationsQuery = useQuery({
-    queryKey: queryKeys.instance.notificationSettings,
-    queryFn: () => instanceSettingsApi.getNotifications(),
-    staleTime: SETTINGS_PREFETCH_STALE_TIME_MS,
-  });
+  const notificationsQuery = useQuery(instanceNotificationSettingsOptions({ staleTime: SETTINGS_PREFETCH_STALE_TIME_MS }));
 
   const toggleMutation = useMutation({
     mutationFn: async (patch: {
@@ -372,15 +367,7 @@ export function InstanceNotificationsSettings() {
     return <SettingsPageSkeleton dense />;
   }
 
-  if (notificationsQuery.error) {
-    return (
-      <div className="text-sm text-destructive">
-        {notificationsQuery.error instanceof Error
-          ? notificationsQuery.error.message
-          : t("notifications.loadFailed")}
-      </div>
-    );
-  }
+  if (notificationsQuery.error) return settingsLoadError(notificationsQuery.error, () => t("notifications.loadFailed"));
 
   const settings = notificationsQuery.data ?? DEFAULT_NOTIFICATION_SETTINGS;
   const issueNotificationsEnabled =
@@ -411,11 +398,7 @@ export function InstanceNotificationsSettings() {
         description={t("systemPermissions.description")}
       />
 
-      {actionError ? (
-        <div className="rounded-[var(--radius-md)] border border-destructive/30 bg-destructive/8 px-4 py-3 text-sm text-destructive">
-          {actionError}
-        </div>
-      ) : null}
+      <SettingsActionError message={actionError} />
 
       <SettingsSection
         title={t("systemPermissions.section.title")}

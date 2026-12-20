@@ -1,4 +1,3 @@
-import { instanceSettingsApi } from "@/api/instanceSettings";
 import { resolvedWebsiteIconUrl } from "@/components/MarkdownBody";
 import { useOptionalLiveSurfaceRuntime } from "@/context/LiveSurfaceRuntimeContext";
 import { useOptionalOrganization } from "@/context/OrganizationContext";
@@ -7,7 +6,7 @@ import { useOptionalToast } from "@/context/ToastContext";
 import { routeDesktopWebLink } from "@/lib/desktop-browser-link-router";
 import { readDesktopShell } from "@/lib/desktop-shell";
 import { MAIN_WORKBENCH_BROWSER_CAPACITY } from "@/lib/main-workbench-state";
-import { queryKeys } from "@/lib/queryKeys";
+import { instanceBrowserSettingsOptions } from "@/lib/query-options/instanceSettings";
 import { useQueryClient } from "@tanstack/react-query";
 import { useEffect, useRef } from "react";
 
@@ -63,11 +62,7 @@ export function DesktopBrowserLinkBridge() {
       const routing = linkRoutingRef.current;
       void routeDesktopWebLink({
         request,
-        getSettings: () => routing.queryClient.fetchQuery({
-          queryKey: queryKeys.instance.browserSettings,
-          queryFn: () => instanceSettingsApi.getBrowser(),
-          staleTime: 0,
-        }),
+        getSettings: () => routing.queryClient.fetchQuery(instanceBrowserSettingsOptions({ staleTime: 0 })),
         openBuiltIn: (target) => {
           if (
             request.sourceWebContentsId

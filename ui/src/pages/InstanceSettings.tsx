@@ -1,6 +1,7 @@
 import { HeartbeatEnabledButtons } from "@/components/HeartbeatEnabledButtons";
 import { SettingsPageSkeleton } from "@/components/settings/SettingsPageSkeleton";
 import {
+  settingsLoadError,
   SettingsPage,
   SettingsPageHeader,
   SettingsSection,
@@ -13,13 +14,14 @@ import { SETTINGS_PREFETCH_STALE_TIME_MS } from "@/lib/settings-prefetch";
 import type { InstanceSchedulerHeartbeatAgent } from "@rudderhq/shared";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Clock3 } from "lucide-react";
-import { useEffect, useMemo, useState } from "react";
+import { useMemo, useState } from "react";
 import { agentsApi } from "../api/agents";
 import { schedulerHeartbeatsApi } from "../api/heartbeats";
 import { EmptyState } from "../components/EmptyState";
 import { useBreadcrumbs } from "../context/BreadcrumbContext";
 import { useDialog } from "../context/DialogContext";
 import { useI18n } from "../context/I18nContext";
+import { useSettingsBreadcrumb } from "../hooks/usePageBreadcrumbs";
 import { queryKeys } from "../lib/queryKeys";
 import { cn, formatDateTime, relativeTime } from "../lib/utils";
 
@@ -65,12 +67,7 @@ export function InstanceSettings() {
   const queryClient = useQueryClient();
   const [actionError, setActionError] = useState<string | null>(null);
 
-  useEffect(() => {
-    setBreadcrumbs([
-      { label: t("common.systemSettings") },
-      { label: t("common.heartbeats") },
-    ]);
-  }, [setBreadcrumbs, t]);
+  useSettingsBreadcrumb(setBreadcrumbs, t, "common.heartbeats");
 
   const heartbeatsQuery = useQuery({
     queryKey: queryKeys.instance.schedulerHeartbeats,
@@ -194,15 +191,7 @@ export function InstanceSettings() {
     return <SettingsPageSkeleton dense />;
   }
 
-  if (heartbeatsQuery.error) {
-    return (
-      <div className="text-sm text-destructive">
-        {heartbeatsQuery.error instanceof Error
-          ? heartbeatsQuery.error.message
-          : t("heartbeats.loadFailed")}
-      </div>
-    );
-  }
+  if (heartbeatsQuery.error) return settingsLoadError(heartbeatsQuery.error, () => t("heartbeats.loadFailed"));
 
   return (
     <SettingsPage width="wide">

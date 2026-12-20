@@ -18,6 +18,13 @@ import { Input } from "@/components/ui/input";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { Separator } from "@/components/ui/separator";
+import { currentBoardAccessOptions } from "@/lib/query-options/access";
+import { agentsListOptions } from "@/lib/query-options/agents";
+import { authSessionOptions } from "@/lib/query-options/auth";
+import { issueDetailOptions, issuesListOptions } from "@/lib/query-options/issues";
+import { organizationSkillsOptions } from "@/lib/query-options/organizationSkills";
+import { libraryDocumentsOptions, workspaceFilesOptions } from "@/lib/query-options/orgs";
+import { projectsListOptions } from "@/lib/query-options/projects";
 import { Link, useLocation, useNavigate, useParams } from "@/lib/router";
 import type { Agent, AssistanceRequest, Issue, IssueAttachment, LibraryDocumentSummary, OrganizationWorkspaceFileEntry } from "@rudderhq/shared";
 import { extractLibraryDirectoryMentionPaths, extractLibraryDocMentionIds, extractLibraryFileMentionPaths, isLowSignalIssueContentOnlyUpdate, issueUpdatedChangedKeys as sharedIssueUpdatedChangedKeys, summarizeTokenUsage, type ActivityEvent } from "@rudderhq/shared";
@@ -45,13 +52,9 @@ import {
   Upload
 } from "lucide-react";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ChangeEvent, type DragEvent, type ReactNode } from "react";
-import { accessApi } from "../api/access";
 import { agentsApi } from "../api/agents";
-import { authApi } from "../api/auth";
 import { issuesApi } from "../api/issues";
-import { organizationSkillsApi } from "../api/organizationSkills";
 import { organizationsApi } from "../api/orgs";
-import { projectsApi } from "../api/projects";
 import { requestsApi } from "../api/requests";
 import { AgentIdentity } from "../components/AgentAvatar";
 import { AssistanceRequestPanel } from "../components/AssistanceRequestPanel";
@@ -416,12 +419,12 @@ function WorkspaceAttachDialog({
     setSelectedPath(null);
   }, [open, orgId]);
 
-  const filesQuery = useQuery({
-    queryKey: queryKeys.organizations.workspaceFiles(orgId ?? "__none__", directoryPath),
-    queryFn: () => organizationsApi.listWorkspaceFiles(orgId!, directoryPath),
-    enabled: open && !!orgId,
-    refetchOnWindowFocus: false,
-  });
+  const filesQuery = useQuery(workspaceFilesOptions(
+    orgId!,
+    directoryPath,
+    { enabled: open && !!orgId, refetchOnWindowFocus: false },
+    orgId ?? "__none__",
+  ));
 
   const entries = filesQuery.data?.entries ?? [];
   const canGoUp = directoryPath.length > 0;
@@ -1053,8 +1056,7 @@ export function IssueDetail({ embeddedIssueId = null, embedded = false }: IssueD
     isLoading,
     refetch: refetchIssue,
   } = useQuery({
-    queryKey: queryKeys.issues.detail(issueId!),
-    queryFn: () => issuesApi.get(issueId!),
+    ...issueDetailOptions(issueId!),
     enabled: !!issueId,
     ...ISSUE_REFRESH_QUERY_OPTIONS,
   });
@@ -1114,17 +1116,13 @@ export function IssueDetail({ embeddedIssueId = null, embedded = false }: IssueD
     return (linkedRuns ?? []).filter((r) => !liveIds.has(r.runId));
   }, [linkedRuns, liveRuns, activeRun]);
 
-  const { data: allIssues } = useQuery({
-    queryKey: queryKeys.issues.list(resolvedCompanyId ?? "__none__"),
-    queryFn: () => issuesApi.list(resolvedCompanyId!),
-    enabled: !!resolvedCompanyId,
-  });
+  const { data: allIssues } = useQuery(
+    issuesListOptions(resolvedCompanyId!, { enabled: !!resolvedCompanyId }, resolvedCompanyId ?? "__none__"),
+  );
 
-  const { data: libraryDocuments } = useQuery({
-    queryKey: queryKeys.organizations.libraryDocuments(resolvedCompanyId ?? "__none__"),
-    queryFn: () => organizationsApi.listLibraryDocuments(resolvedCompanyId!),
-    enabled: !!resolvedCompanyId,
-  });
+  const { data: libraryDocuments } = useQuery(
+    libraryDocumentsOptions(resolvedCompanyId!, { enabled: !!resolvedCompanyId }, resolvedCompanyId ?? "__none__"),
+  );
 
   const normalizedLibraryFileMentionQuery = libraryFileMentionQuery?.trim() ?? "";
   const { data: libraryMentionFiles } = useQuery({
@@ -1147,17 +1145,15 @@ export function IssueDetail({ embeddedIssueId = null, embedded = false }: IssueD
     enabled: !!resolvedCompanyId && !!issue?.id,
   });
 
-  const { data: agents } = useQuery({
-    queryKey: queryKeys.agents.list(resolvedCompanyId ?? "__none__"),
-    queryFn: () => agentsApi.list(resolvedCompanyId!),
-    enabled: !!resolvedCompanyId,
-  });
+  const { data: agents } = useQuery(
+    agentsListOptions(resolvedCompanyId!, { enabled: !!resolvedCompanyId }, resolvedCompanyId ?? "__none__"),
+  );
 
-  const { data: assigneeOrganizationSkills } = useQuery({
-    queryKey: queryKeys.organizationSkills.list(resolvedCompanyId ?? "__none__"),
-    queryFn: () => organizationSkillsApi.list(resolvedCompanyId!),
-    enabled: Boolean(resolvedCompanyId) && Boolean(issue?.assigneeAgentId),
-  });
+  const { data: assigneeOrganizationSkills } = useQuery(organizationSkillsOptions(
+    resolvedCompanyId!,
+    { enabled: Boolean(resolvedCompanyId) && Boolean(issue?.assigneeAgentId) },
+    resolvedCompanyId ?? "__none__",
+  ));
 
   const { data: assigneeSkillSnapshot } = useQuery({
     queryKey: queryKeys.agents.skills(issue?.assigneeAgentId ?? "__none__"),
@@ -1165,21 +1161,12 @@ export function IssueDetail({ embeddedIssueId = null, embedded = false }: IssueD
     enabled: Boolean(resolvedCompanyId) && Boolean(issue?.assigneeAgentId),
   });
 
-  const { data: session } = useQuery({
-    queryKey: queryKeys.auth.session,
-    queryFn: () => authApi.getSession(),
-  });
+  const { data: session } = useQuery(authSessionOptions());
 
-  const { data: projects } = useQuery({
-    queryKey: queryKeys.projects.list(resolvedCompanyId ?? "__none__"),
-    queryFn: () => projectsApi.list(resolvedCompanyId!),
-    enabled: !!resolvedCompanyId,
-  });
-  const { data: currentBoardAccess } = useQuery({
-    queryKey: queryKeys.access.currentBoardAccess,
-    queryFn: () => accessApi.getCurrentBoardAccess(),
-    enabled: !!issueId,
-  });
+  const { data: projects } = useQuery(
+    projectsListOptions(resolvedCompanyId!, { enabled: !!resolvedCompanyId }, resolvedCompanyId ?? "__none__"),
+  );
+  const { data: currentBoardAccess } = useQuery(currentBoardAccessOptions({ enabled: !!issueId }));
   const currentUserId = session?.user?.id ?? session?.session?.userId ?? null;
   const currentBoardUserId = currentBoardAccess?.user?.id ?? currentBoardAccess?.userId ?? currentUserId;
   const currentOrganization = (organizations ?? []).find((organization) => organization.id === resolvedCompanyId) ?? selectedOrganization;

@@ -9,10 +9,10 @@ import {
   SettingsToggle,
 } from "@/components/settings/SettingsScaffold";
 import { Palette } from "lucide-react";
-import { useEffect } from "react";
 import { useBreadcrumbs } from "../context/BreadcrumbContext";
 import { useI18n } from "../context/I18nContext";
 import { useTheme } from "../context/ThemeContext";
+import { useSettingsBreadcrumb } from "../hooks/usePageBreadcrumbs";
 import { useThemeWave } from "../lib/use-theme-wave";
 
 type DesignStyle = "default" | "mira" | "luma";
@@ -394,12 +394,7 @@ export function InstanceAppearanceSettings() {
   } = useTheme();
   const selectTheme = useThemeWave(setTheme);
 
-  useEffect(() => {
-    setBreadcrumbs([
-      { label: t("common.systemSettings") },
-      { label: t("general.appearance.title") },
-    ]);
-  }, [setBreadcrumbs, t]);
+  useSettingsBreadcrumb(setBreadcrumbs, t, "general.appearance.title");
 
   return (
     <SettingsPage>

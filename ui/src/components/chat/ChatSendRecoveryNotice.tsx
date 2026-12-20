@@ -57,3 +57,30 @@ export function ChatSendRecoveryProblem({ message, onRetry }: { message: string;
     </div>
   );
 }
+
+/** Side panel recovery feedback is immediate; full Chat keeps its delayed checking notice. */
+export function SidePanelChatRecoveryStatus({
+  checking,
+  problem,
+  completedNotice,
+  retry,
+}: {
+  checking: boolean;
+  problem: string | null;
+  completedNotice: string | null;
+  retry: () => void;
+}) {
+  return (
+    <>
+      {checking ? (
+        <div role="status" className="px-4 pb-2 text-sm text-muted-foreground">
+          Checking the previous message before sending. Your current draft is preserved.
+        </div>
+      ) : null}
+      {problem ? <ChatSendRecoveryProblem message={problem} onRetry={retry} /> : null}
+      {completedNotice ? (
+        <div role="status" className="px-4 pb-2 text-sm text-muted-foreground">{completedNotice}</div>
+      ) : null}
+    </>
+  );
+}

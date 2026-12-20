@@ -1,10 +1,6 @@
-import { agentRunsApi } from "@/api/agent-runs";
-import { agentsApi } from "@/api/agents";
-import { authApi } from "@/api/auth";
 import { calendarApi } from "@/api/calendar";
 import { chatsApi } from "@/api/chats";
 import { issuesApi } from "@/api/issues";
-import { projectsApi } from "@/api/projects";
 import { AgentActionsMenu } from "@/components/AgentActionsMenu";
 import { AgentIcon } from "@/components/AgentIconPicker";
 import { AppsContextSidebar } from "@/components/AppsContextSidebar";
@@ -45,6 +41,10 @@ import {
 import { toOrganizationRelativePath } from "@/lib/organization-routes";
 import { readRememberedPrimaryRailPath } from "@/lib/primary-rail-memory";
 import { buildProjectsContextItems } from "@/lib/projects-context-navigation";
+import { organizationLiveRunsOptions } from "@/lib/query-options/agent-runs";
+import { agentsListOptions } from "@/lib/query-options/agents";
+import { authSessionOptions } from "@/lib/query-options/auth";
+import { projectsListOptions } from "@/lib/query-options/projects";
 import { queryKeys } from "@/lib/queryKeys";
 import {
   RECENT_ISSUES_CHANGED_EVENT,
@@ -747,20 +747,15 @@ export function ThreeColumnContextSidebar() {
     setGoogleCalendarModalOpen,
   } = useCalendarWorkspace();
 
-  const { data: session } = useQuery({
-    queryKey: queryKeys.auth.session,
-    queryFn: () => authApi.getSession(),
-  });
-  const { data: projects } = useQuery({
-    queryKey: queryKeys.projects.list(selectedOrganizationId ?? "__none__"),
-    queryFn: () => projectsApi.list(selectedOrganizationId!),
-    enabled: !!selectedOrganizationId,
-  });
-  const { data: agents } = useQuery({
-    queryKey: queryKeys.agents.list(selectedOrganizationId ?? "__none__"),
-    queryFn: () => agentsApi.list(selectedOrganizationId!),
-    enabled: !!selectedOrganizationId,
-  });
+  const { data: session } = useQuery(authSessionOptions());
+  const { data: projects } = useQuery(projectsListOptions(
+    selectedOrganizationId!,
+    { enabled: !!selectedOrganizationId },
+    selectedOrganizationId ?? "__none__",
+  ));
+  const { data: agents } = useQuery(
+    agentsListOptions(selectedOrganizationId!, { enabled: !!selectedOrganizationId }, selectedOrganizationId ?? "__none__"),
+  );
   const { data: chats } = useQuery({
     queryKey: queryKeys.chats.listPreview(selectedOrganizationId ?? "__none__", "active", 40),
     queryFn: () => chatsApi.list(selectedOrganizationId!, "active", { limit: 40 }),
@@ -789,12 +784,11 @@ export function ThreeColumnContextSidebar() {
       });
     },
   });
-  const { data: liveRuns } = useQuery({
-    queryKey: queryKeys.liveRuns(selectedOrganizationId ?? "__none__"),
-    queryFn: () => agentRunsApi.liveRunsForCompany(selectedOrganizationId!),
-    enabled: !!selectedOrganizationId && (isAgentRoute || isIssuesRoute),
-    refetchInterval: 10_000,
-  });
+  const { data: liveRuns } = useQuery(organizationLiveRunsOptions(
+    selectedOrganizationId!,
+    { enabled: !!selectedOrganizationId && (isAgentRoute || isIssuesRoute), refetchInterval: 10_000 },
+    selectedOrganizationId ?? "__none__",
+  ));
   const { data: allIssues } = useQuery({
     queryKey: queryKeys.issues.listPreview(selectedOrganizationId ?? "__none__", 80),
     queryFn: () => issuesApi.list(selectedOrganizationId!, { limit: 80 }),

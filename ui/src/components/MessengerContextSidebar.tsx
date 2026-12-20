@@ -1,10 +1,6 @@
-import { agentsApi } from "@/api/agents";
-import { authApi } from "@/api/auth";
 import { chatsApi } from "@/api/chats";
 import { ApiError } from "@/api/client";
 import { messengerApi } from "@/api/messenger";
-import { organizationsApi } from "@/api/orgs";
-import { projectsApi } from "@/api/projects";
 import { AgentIcon } from "@/components/AgentAvatar";
 import {
   composeCustomGroupIconValue,
@@ -149,6 +145,11 @@ import {
   readProjectOrder,
   writeProjectOrder,
 } from "@/lib/project-order";
+import { agentsListOptions } from "@/lib/query-options/agents";
+import { authSessionOptions } from "@/lib/query-options/auth";
+import { messengerCustomGroupsOptions } from "@/lib/query-options/messenger";
+import { intelligenceProfilesOptions } from "@/lib/query-options/orgs";
+import { projectsListOptions } from "@/lib/query-options/projects";
 import { queryKeys } from "@/lib/queryKeys";
 import { Link, useLocation, useNavigate } from "@/lib/router";
 import { resolveSourceBadge } from "@/lib/source-badge";
@@ -822,10 +823,7 @@ export function MessengerContextSidebar() {
   const collapsedThreadGroupEntryKeysRef = useRef<Set<string>>(collapsedThreadGroupEntryKeys);
   collapsedThreadGroupEntryKeysRef.current = collapsedThreadGroupEntryKeys;
   const [visibleThreadGroupEntryLimits, setVisibleThreadGroupEntryLimits] = useState<Record<string, number>>({});
-  const sessionQuery = useQuery({
-    queryKey: queryKeys.auth.session,
-    queryFn: () => authApi.getSession(),
-  });
+  const sessionQuery = useQuery(authSessionOptions());
   const currentUserId = useRecoveredMessengerPreferenceUserId(model.selectedOrganizationId, sessionQuery.data);
   const projectOrderStorageKey = useMemo(() => {
     if (!model.selectedOrganizationId) return null;
@@ -981,26 +979,26 @@ export function MessengerContextSidebar() {
     enabled: !!model.selectedOrganizationId && shouldLoadSidebarConversations,
   });
 
-  const agentsQuery = useQuery({
-    queryKey: queryKeys.agents.list(model.selectedOrganizationId ?? "__none__"),
-    queryFn: () => agentsApi.list(model.selectedOrganizationId!),
-    enabled: !!model.selectedOrganizationId,
-  });
-  const projectsQuery = useQuery({
-    queryKey: queryKeys.projects.list(model.selectedOrganizationId ?? "__none__"),
-    queryFn: () => projectsApi.list(model.selectedOrganizationId!),
-    enabled: !!model.selectedOrganizationId && threadOrganizationRule === "project",
-  });
-  const intelligenceProfilesQuery = useQuery({
-    queryKey: queryKeys.organizations.intelligenceProfiles(model.selectedOrganizationId ?? "__none__"),
-    queryFn: () => organizationsApi.listIntelligenceProfiles(model.selectedOrganizationId!),
-    enabled: !!model.selectedOrganizationId,
-  });
-  const customGroupsQuery = useQuery({
-    queryKey: queryKeys.messenger.customGroups(model.selectedOrganizationId ?? "__none__"),
-    queryFn: () => messengerApi.listCustomGroups(model.selectedOrganizationId!),
-    enabled: !!model.selectedOrganizationId,
-  });
+  const agentsQuery = useQuery(agentsListOptions(
+    model.selectedOrganizationId!,
+    { enabled: !!model.selectedOrganizationId },
+    model.selectedOrganizationId ?? "__none__",
+  ));
+  const projectsQuery = useQuery(projectsListOptions(
+    model.selectedOrganizationId!,
+    { enabled: !!model.selectedOrganizationId && threadOrganizationRule === "project" },
+    model.selectedOrganizationId ?? "__none__",
+  ));
+  const intelligenceProfilesQuery = useQuery(intelligenceProfilesOptions(
+    model.selectedOrganizationId!,
+    { enabled: !!model.selectedOrganizationId },
+    model.selectedOrganizationId ?? "__none__",
+  ));
+  const customGroupsQuery = useQuery(messengerCustomGroupsOptions(
+    model.selectedOrganizationId!,
+    { enabled: !!model.selectedOrganizationId },
+    model.selectedOrganizationId ?? "__none__",
+  ));
   const savedViewsQuery = useQuery({
     queryKey: queryKeys.messenger.savedViews(
       model.selectedOrganizationId ?? "__none__",

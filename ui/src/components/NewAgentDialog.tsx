@@ -3,6 +3,7 @@ import {
   Dialog,
   DialogContent,
 } from "@/components/ui/dialog";
+import { agentsListOptions } from "@/lib/query-options/agents";
 import { useNavigate } from "@/lib/router";
 import { cn } from "@/lib/utils";
 import { useQuery } from "@tanstack/react-query";
@@ -15,10 +16,8 @@ import {
   Terminal,
 } from "lucide-react";
 import { useState, type ComponentType } from "react";
-import { agentsApi } from "../api/agents";
 import { useDialog } from "../context/DialogContext";
 import { useOrganization } from "../context/OrganizationContext";
-import { queryKeys } from "../lib/queryKeys";
 import { OpenCodeLogoIcon } from "./OpenCodeLogoIcon";
 
 type AdvancedAdapterType =
@@ -89,11 +88,9 @@ export function NewAgentDialog() {
   const navigate = useNavigate();
   const [showAdvancedCards, setShowAdvancedCards] = useState(false);
 
-  const { data: agents } = useQuery({
-    queryKey: queryKeys.agents.list(selectedOrganizationId!),
-    queryFn: () => agentsApi.list(selectedOrganizationId!),
-    enabled: !!selectedOrganizationId && newAgentOpen,
-  });
+  const { data: agents } = useQuery(
+    agentsListOptions(selectedOrganizationId!, { enabled: !!selectedOrganizationId && newAgentOpen }),
+  );
 
   const ceoAgent = (agents ?? []).find((a) => a.role === "ceo");
 

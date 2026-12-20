@@ -9,6 +9,8 @@ import { useBreadcrumbs } from "@/context/BreadcrumbContext";
 import { useToast } from "@/context/ToastContext";
 import { useViewedOrganization } from "@/hooks/useViewedOrganization";
 import { buildAgentSchedulerState, humanizeUnderscore, isHeartbeatToggleOn } from "@/lib/heartbeat-scheduler";
+import { organizationLiveRunsOptions } from "@/lib/query-options/agent-runs";
+import { agentsListOptions } from "@/lib/query-options/agents";
 import { queryKeys } from "@/lib/queryKeys";
 import { Link } from "@/lib/router";
 import { getRunFailureDisplay } from "@/lib/run-detail-display";
@@ -16,7 +18,8 @@ import { agentRouteRef, agentUrl, cn, formatDateTime, relativeTime } from "@/lib
 import type { Agent, HeartbeatRun } from "@rudderhq/shared";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Activity, ArrowUpRight, Clock3, Play } from "lucide-react";
-import { useEffect, useMemo } from "react";
+import { useMemo } from "react";
+import { useSingleBreadcrumb } from "../hooks/usePageBreadcrumbs";
 
 function asRecord(value: unknown): Record<string, unknown> | null {
   if (typeof value !== "object" || value === null || Array.isArray(value)) return null;
@@ -128,15 +131,11 @@ export function OrganizationHeartbeats() {
   const queryClient = useQueryClient();
   const { viewedOrganization, viewedOrganizationId } = useViewedOrganization();
 
-  useEffect(() => {
-    setBreadcrumbs([{ label: "Heartbeats" }]);
-  }, [setBreadcrumbs]);
+  useSingleBreadcrumb(setBreadcrumbs, "Heartbeats");
 
-  const agentsQuery = useQuery({
-    queryKey: queryKeys.agents.list(viewedOrganizationId ?? "__none__"),
-    queryFn: () => agentsApi.list(viewedOrganizationId!),
-    enabled: !!viewedOrganizationId,
-  });
+  const agentsQuery = useQuery(
+    agentsListOptions(viewedOrganizationId!, { enabled: !!viewedOrganizationId }, viewedOrganizationId ?? "__none__"),
+  );
 
   const overviewQuery = useQuery({
     queryKey: queryKeys.agentRunsOverview(viewedOrganizationId ?? "__none__"),
@@ -145,12 +144,11 @@ export function OrganizationHeartbeats() {
     refetchInterval: 15_000,
   });
 
-  const liveRunsQuery = useQuery({
-    queryKey: queryKeys.liveRuns(viewedOrganizationId ?? "__none__"),
-    queryFn: () => agentRunsApi.liveRunsForCompany(viewedOrganizationId!),
-    enabled: !!viewedOrganizationId,
-    refetchInterval: 10_000,
-  });
+  const liveRunsQuery = useQuery(organizationLiveRunsOptions(
+    viewedOrganizationId!,
+    { enabled: !!viewedOrganizationId, refetchInterval: 10_000 },
+    viewedOrganizationId ?? "__none__",
+  ));
 
   const setHeartbeatEnabledMutation = useMutation({
     mutationFn: async ({ agent, enabled }: { agent: Agent; enabled: boolean }) =>

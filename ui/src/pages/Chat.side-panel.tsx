@@ -1,5 +1,3 @@
-import { agentsApi } from "@/api/agents";
-import { authApi } from "@/api/auth";
 import { chatsApi } from "@/api/chats";
 import { ApiError } from "@/api/client";
 import { issuesApi } from "@/api/issues";
@@ -73,6 +71,10 @@ import { IssueProposalSidePanelContent } from "@/lib/issue-proposal-side-panel-r
 import { MAIN_WORKBENCH_BROWSER_CAPACITY } from "@/lib/main-workbench-state";
 import { openChatFileAnnotation } from "@/lib/open-chat-file-annotation";
 import { applyOrganizationPrefix, extractOrganizationPrefixFromPath, getOrganizationRouteKey } from "@/lib/organization-routes";
+import { agentsListOptions } from "@/lib/query-options/agents";
+import { authSessionOptions } from "@/lib/query-options/auth";
+import { issueDetailOptions } from "@/lib/query-options/issues";
+import { workspaceFileOptions, workspaceFilesOptions } from "@/lib/query-options/orgs";
 import { queryKeys } from "@/lib/queryKeys";
 import { useLocation, useNavigate } from "@/lib/router";
 import {
@@ -236,11 +238,7 @@ function ChatSidePanelIssueTabIcon({
   enabled: boolean;
   issueId: string;
 }) {
-  const issueQuery = useQuery({
-    queryKey: queryKeys.issues.detail(issueId),
-    queryFn: () => issuesApi.get(issueId),
-    enabled,
-  });
+  const issueQuery = useQuery(issueDetailOptions(issueId, { enabled }));
 
   if (issueQuery.isPending) {
     return (
@@ -822,12 +820,12 @@ function ChatSidePanelLibraryTreeNode({
   const [expanded, setExpanded] = useState(false);
   const primaryLabel = displayChatSidePanelWorkspaceEntryLabel(entry);
   const isSelected = selectedPath === entry.path;
-  const childrenQuery = useQuery({
-    queryKey: queryKeys.organizations.workspaceFiles(selectedOrganizationId ?? "__none__", entry.path),
-    queryFn: () => organizationsApi.listWorkspaceFiles(selectedOrganizationId!, entry.path),
-    enabled: Boolean(selectedOrganizationId && entry.isDirectory && expanded),
-    refetchOnWindowFocus: false,
-  });
+  const childrenQuery = useQuery(workspaceFilesOptions(
+    selectedOrganizationId!,
+    entry.path,
+    { enabled: Boolean(selectedOrganizationId && entry.isDirectory && expanded), refetchOnWindowFocus: false },
+    selectedOrganizationId ?? "__none__",
+  ));
   const childEntries = childrenQuery.data?.entries ?? [];
 
   if (entry.isDirectory) {
@@ -1752,16 +1750,12 @@ export function ChatSidePanel({
     queryFn: () => issuesApi.listComments(issueTarget!.issueId),
     enabled: targetQueriesEnabled && !!issueTarget,
   });
-  const agentsQuery = useQuery({
-    queryKey: queryKeys.agents.list(selectedOrganizationId ?? "__none__"),
-    queryFn: () => agentsApi.list(selectedOrganizationId!),
-    enabled: targetQueriesEnabled && !!selectedOrganizationId && !!issueTarget,
-  });
-  const sessionQuery = useQuery({
-    queryKey: queryKeys.auth.session,
-    queryFn: () => authApi.getSession(),
-    enabled: targetQueriesEnabled && !!issueTarget,
-  });
+  const agentsQuery = useQuery(agentsListOptions(
+    selectedOrganizationId!,
+    { enabled: targetQueriesEnabled && !!selectedOrganizationId && !!issueTarget },
+    selectedOrganizationId ?? "__none__",
+  ));
+  const sessionQuery = useQuery(authSessionOptions({ enabled: targetQueriesEnabled && !!issueTarget }));
   const updateIssueMutation = useMutation({
     mutationFn: ({ issueId, data }: { issueId: string; data: Record<string, unknown> }) =>
       issuesApi.update(issueId, data),
@@ -1799,11 +1793,13 @@ export function ChatSidePanel({
     queryFn: () => chatsApi.listMessages(selectedOrganizationId!, chatTarget!.conversationId),
     enabled: targetQueriesEnabled && !!selectedOrganizationId && !!chatTarget,
   });
-  const libraryFileQuery = useQuery({
-    queryKey: queryKeys.organizations.workspaceFile(selectedOrganizationId ?? "__none__", libraryFilePreviewPath ?? ""),
-    queryFn: () => organizationsApi.readWorkspaceFile(selectedOrganizationId!, libraryFilePreviewPath!),
-    enabled: targetQueriesEnabled && !!selectedOrganizationId && !!libraryFilePreviewPath,
-  });
+  const libraryFileQuery = useQuery(workspaceFileOptions(
+    selectedOrganizationId!,
+    libraryFilePreviewPath!,
+    { enabled: targetQueriesEnabled && !!selectedOrganizationId && !!libraryFilePreviewPath },
+    selectedOrganizationId ?? "__none__",
+    libraryFilePreviewPath ?? "",
+  ));
   const organizationSkillFileQuery = useQuery({
     queryKey: queryKeys.organizationSkills.file(
       selectedOrganizationId ?? "__none__",

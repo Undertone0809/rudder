@@ -1,5 +1,6 @@
 import { organizationsApi } from "@/api/orgs";
 import { useLibraryFileLaunch } from "@/components/workbench/useLibraryFileLaunch";
+import { workspaceFileOptions, workspaceFilesOptions } from "@/lib/query-options/orgs";
 
 import { MarkdownBody } from "@/components/MarkdownBody";
 import { MarkdownEditor } from "@/components/MarkdownEditor";
@@ -292,21 +293,16 @@ export function LibraryLiveSurface({
         ? entryQuery.data.currentPath
         : null
     );
-  const fileQuery = useQuery({
-    queryKey: queryKeys.organizations.workspaceFile(
-      organizationId,
-      filePath ?? "",
-    ),
-    queryFn: () => organizationsApi.readWorkspaceFile(
-      organizationId,
-      filePath!,
-    ),
-    enabled: Boolean(
+  const fileQuery = useQuery(workspaceFileOptions(
+    organizationId,
+    filePath!,
+    { enabled: Boolean(
       target.kind === "library_file"
       || target.kind === "library_entry",
-    ) && Boolean(filePath),
-    refetchOnWindowFocus: false,
-  });
+    ) && Boolean(filePath), refetchOnWindowFocus: false },
+    undefined,
+    filePath ?? "",
+  ));
   const documentQuery = useQuery({
     queryKey: queryKeys.organizations.libraryDocument(
       organizationId,
@@ -319,15 +315,9 @@ export function LibraryLiveSurface({
     enabled: Boolean(documentTarget),
     refetchOnWindowFocus: false,
   });
-  const directoryQuery = useQuery({
-    queryKey: queryKeys.organizations.workspaceFiles(
-      organizationId,
-      directoryPath,
-    ),
-    queryFn: () => organizationsApi.listWorkspaceFiles(organizationId, directoryPath),
-    enabled: Boolean(directoryTarget),
-    refetchOnWindowFocus: false,
-  });
+  const directoryQuery = useQuery(
+    workspaceFilesOptions(organizationId, directoryPath, { enabled: Boolean(directoryTarget), refetchOnWindowFocus: false }),
+  );
   const file = fileQuery.data;
   const previewFirstFile = file
     ? isWorkspaceHtmlPreviewFile(file) || isWorkspaceCsvPreviewFile(file)

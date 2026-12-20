@@ -10,6 +10,7 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
+import { workspaceFilesOptions } from "@/lib/query-options/orgs";
 import { cn } from "@/lib/utils";
 import type { OrganizationSkillListItem, OrganizationWorkspaceFileEntry, Project, ProjectResourceAttachment } from "@rudderhq/shared";
 import { useQuery } from "@tanstack/react-query";
@@ -40,12 +41,10 @@ import {
   UserRound
 } from "lucide-react";
 import { useEffect, useMemo, useState, type DragEvent, type MouseEvent, type KeyboardEvent as ReactKeyboardEvent } from "react";
-import { organizationsApi } from "../../api/orgs";
 import { AgentIcon } from "../../components/AgentIconPicker";
 import { ProjectIcon } from "../../components/ProjectIdentity";
 import { WorkspaceLaunchTargetIcon } from "../../components/workspaces/WorkspaceLaunchControls";
 import type { DesktopWorkspaceLaunchTarget } from "../../lib/desktop-shell";
-import { queryKeys } from "../../lib/queryKeys";
 import {
   isWorkspaceAudioFilePath,
   isWorkspaceImageFilePath,
@@ -453,12 +452,9 @@ function DirectoryChildren({
   projectResourceGroupsByLibraryPath: Map<string, ProjectResourceTreeGroup>;
   depth: number;
 }) {
-  const { data } = useQuery({
-    queryKey: queryKeys.organizations.workspaceFiles(orgId, directoryPath),
-    queryFn: () => organizationsApi.listWorkspaceFiles(orgId, directoryPath),
-    enabled: !!orgId,
-    refetchOnWindowFocus: false,
-  });
+  const { data } = useQuery(
+    workspaceFilesOptions(orgId, directoryPath, { enabled: !!orgId, refetchOnWindowFocus: false }),
+  );
 
   const entries = useMemo(
     () => mergeWorkspaceAndVirtualSkillEntries(directoryPath, data?.entries ?? [], organizationSkills),

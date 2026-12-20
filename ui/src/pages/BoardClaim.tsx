@@ -1,9 +1,9 @@
 import { Button } from "@/components/ui/button";
+import { authSessionOptions } from "@/lib/query-options/auth";
 import { Link, useParams, useSearchParams } from "@/lib/router";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useMemo } from "react";
 import { accessApi } from "../api/access";
-import { authApi } from "../api/auth";
 import { useI18n } from "../context/I18nContext";
 import { queryKeys } from "../lib/queryKeys";
 
@@ -19,11 +19,7 @@ export function BoardClaimPage() {
     [token, code],
   );
 
-  const sessionQuery = useQuery({
-    queryKey: queryKeys.auth.session,
-    queryFn: () => authApi.getSession(),
-    retry: false,
-  });
+  const sessionQuery = useQuery(authSessionOptions({ retry: false }));
   const statusQuery = useQuery({
     queryKey: ["board-claim", token, code],
     queryFn: () => accessApi.getBoardClaimStatus(token, code),

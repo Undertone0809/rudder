@@ -1,3 +1,4 @@
+import { instanceGeneralSettingsOptions } from "@/lib/query-options/instanceSettings";
 import type { LiveEvent } from "@rudderhq/shared";
 import { useQuery } from "@tanstack/react-query";
 import { useEffect, useMemo, useRef, useState } from "react";
@@ -10,9 +11,7 @@ import {
   type TranscriptBuildOptions,
 } from "../../agent-runtimes/transcript";
 import { agentRunsApi, type LiveRunForIssue } from "../../api/agent-runs";
-import { instanceSettingsApi } from "../../api/instanceSettings";
 import { useActivityCoordinator } from "../../context/ActivityCoordinatorContext";
-import { queryKeys } from "../../lib/queryKeys";
 import { heartbeatRunEventTranscriptEntry } from "../../lib/run-detail-events";
 
 const LOG_POLL_INTERVAL_MS = 2000;
@@ -246,10 +245,7 @@ export function useLiveRunTranscripts({
   const activityCoordinator = useActivityCoordinator();
   const [chunksByRun, setChunksByRun] = useState<Map<string, LiveTranscriptChunk[]>>(new Map());
   const seenChunkKeysRef = useRef(new Set<string>());
-  const { data: generalSettings } = useQuery({
-    queryKey: queryKeys.instance.generalSettings,
-    queryFn: () => instanceSettingsApi.getGeneral(),
-  });
+  const { data: generalSettings } = useQuery(instanceGeneralSettingsOptions());
 
   const runById = useMemo(() => new Map(runs.map((run) => [run.id, run])), [runs]);
   const activeRunIds = useMemo(
