@@ -36,7 +36,7 @@ pub async fn read_recovery_state(
     let mut tx = crate::transaction::chat_read_snapshot(pool).await?;
     auth::preauthorize_org(&mut tx, actor, org).await?;
 
-    let row = sqlx::query(
+    let row = pg_query!(
         "SELECT g.id::text AS generation_id,g.attempt_epoch,g.native_admission_hold AS generation_hold,
                 g.runtime_terminal_at IS NULL AS no_runtime_terminal,
                 g.completed_at IS NULL AS not_completed,
@@ -52,10 +52,8 @@ pub async fn read_recovery_state(
            AND g.execution_authority='native_rust' AND g.status='interrupted_unverified'
            AND g.control_state='control_lost' AND g.terminal_reason=$3
          ORDER BY g.created_at DESC,g.id DESC LIMIT 1",
+        [org, conversation_id, OWNER_LOSS_CODE],
     )
-    .bind(org)
-    .bind(conversation_id)
-    .bind(OWNER_LOSS_CODE)
     .fetch_optional(&mut *tx)
     .await?;
 
@@ -63,24 +61,14 @@ pub async fn read_recovery_state(
         let agent_id: Option<String> = row.try_get("agent_id")?;
         // Authorize before returning either the incident or an inconsistent-
         // state error. Historical access follows the incident's actual Agent.
-        if let Some(agent_id) = agent_id.as_deref() {
-            runtime_bindings::preauthorize_chat_target_read_tx(
-                &mut tx,
-                actor,
-                org,
-                conversation_id,
-                agent_id,
-            )
-            .await?;
-        } else {
-            runtime_bindings::authorize_chat_target_read_without_agent_tx(
-                &mut tx,
-                actor,
-                org,
-                conversation_id,
-            )
-            .await?;
-        }
+        runtime_bindings::authorize_chat_history_tx(
+            &mut tx,
+            actor,
+            org,
+            conversation_id,
+            agent_id.as_deref(),
+        )
+        .await?;
         let run_id: Option<String> = row.try_get("run_id")?;
         let epoch: i32 = row.try_get("attempt_epoch")?;
         if !row.try_get::<bool, _>("generation_hold")?
@@ -105,34 +93,23 @@ pub async fn read_recovery_state(
     } else {
         // Even an empty result must enforce organization and private-Chat
         // ownership, including conversations without any selected Agent.
-        let selected: Option<String> = sqlx::query_scalar(
+        let selected: Option<String> = pg_scalar!(
             "SELECT COALESCE(preferred_agent_id,routed_agent_id)::text
              FROM chat_conversations WHERE org_id=$1::uuid AND id=$2::uuid
                AND conversation_kind='chat'",
+            [org, conversation_id],
         )
-        .bind(org)
-        .bind(conversation_id)
         .fetch_optional(&mut *tx)
         .await?
         .ok_or_else(|| http(404, "Chat conversation not found"))?;
-        if let Some(agent) = selected.as_deref() {
-            runtime_bindings::preauthorize_chat_target_read_tx(
-                &mut tx,
-                actor,
-                org,
-                conversation_id,
-                agent,
-            )
-            .await?;
-        } else {
-            runtime_bindings::authorize_chat_target_read_without_agent_tx(
-                &mut tx,
-                actor,
-                org,
-                conversation_id,
-            )
-            .await?;
-        }
+        runtime_bindings::authorize_chat_history_tx(
+            &mut tx,
+            actor,
+            org,
+            conversation_id,
+            selected.as_deref(),
+        )
+        .await?;
         None
     };
     auth::preauthorize_org(&mut tx, actor, org).await?;

@@ -1,5 +1,6 @@
 use crate::{
-    CommittedMutation, Outcome, ProjectPatchCommand, ResultState, StoreError, transaction,
+    CommittedMutation, Outcome, ProjectPatchCommand, ResultState, StoreError, goal_sets,
+    transaction,
 };
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
@@ -152,12 +153,6 @@ const EXECUTION_WORKSPACE_MODES: &[&str] = &[
     "operator_branch",
     "adapter_default",
 ];
-const EXECUTION_WORKSPACE_STRATEGIES: &[&str] = &[
-    "project_primary",
-    "git_worktree",
-    "adapter_managed",
-    "cloud_sandbox",
-];
 
 impl Patch {
     pub(crate) fn parse(value: &Value) -> Result<Self, StoreError> {
@@ -184,13 +179,7 @@ impl Patch {
 
         let goal_ids_field = parse_field::<Vec<String>>(object, "goalIds")?;
         let goal_id_field = parse_field::<Option<String>>(object, "goalId")?;
-        let goal_ids = if object.contains_key("goalIds") {
-            Some(goal_ids_field.ok_or(StoreError::InvalidInput)?)
-        } else if object.contains_key("goalId") {
-            Some(goal_id_field.flatten().into_iter().collect())
-        } else {
-            None
-        };
+        let goal_ids = goal_ids_field.or_else(|| goal_id_field.map(|id| id.into_iter().collect()));
 
         let name = parse_field(object, "name")?;
         let status: Option<String> = parse_field(object, "status")?;
@@ -211,30 +200,9 @@ impl Patch {
             validate_execution_workspace_policy(policy)?;
         }
 
-        let color: Option<Option<String>> = parse_field(object, "color")?;
-        if color.as_ref().is_some_and(|value| {
-            value
-                .as_ref()
-                .is_some_and(|value| !valid_project_color(value))
-        }) {
-            return Err(StoreError::InvalidInput);
-        }
-        let icon: Option<Option<String>> = parse_field(object, "icon")?;
-        if icon.as_ref().is_some_and(|value| {
-            value
-                .as_ref()
-                .is_some_and(|value| !PROJECT_ICONS.contains(&value.as_str()))
-        }) {
-            return Err(StoreError::InvalidInput);
-        }
-        let archived_at: Option<Option<String>> = parse_field(object, "archivedAt")?;
-        if archived_at.as_ref().is_some_and(|value| {
-            value
-                .as_ref()
-                .is_some_and(|value| !valid_project_datetime(value))
-        }) {
-            return Err(StoreError::InvalidInput);
-        }
+        let color = checked_string(object, "color", valid_project_color)?;
+        let icon = checked_string(object, "icon", |icon| PROJECT_ICONS.contains(&icon))?;
+        let archived_at = checked_string(object, "archivedAt", valid_project_datetime)?;
 
         let resource_attachments: Option<Vec<ResourceAttachmentInput>> =
             parse_field(object, "resourceAttachments")?;
@@ -252,16 +220,10 @@ impl Patch {
             return Err(StoreError::InvalidInput);
         }
         for attachment in resource_attachments.iter().flatten() {
-            validate_attachment_role(attachment.role.as_deref())?;
-            if attachment
-                .sort_order
-                .is_some_and(|value| value > i32::MAX as u64)
-            {
-                return Err(StoreError::InvalidInput);
-            }
+            validate_attachment(attachment.role.as_deref(), attachment.sort_order)?;
         }
         for resource in new_resources.iter().flatten() {
-            validate_resource_role(resource.role.as_deref())?;
+            validate_attachment(resource.role.as_deref(), resource.sort_order)?;
             validate_resource_input(resource)?;
         }
 
@@ -327,89 +289,37 @@ fn valid_project_uuid(value: &str) -> bool {
 
 fn validate_execution_workspace_policy(value: &Value) -> Result<(), StoreError> {
     let object = value.as_object().ok_or(StoreError::InvalidInput)?;
-    const ALLOWED: &[&str] = &[
-        "enabled",
-        "defaultMode",
-        "allowIssueOverride",
-        "defaultProjectWorkspaceId",
-        "workspaceStrategy",
-        "workspaceRuntime",
-        "branchPolicy",
-        "pullRequestPolicy",
-        "runtimePolicy",
-        "cleanupPolicy",
-    ];
-    if object.keys().any(|key| !ALLOWED.contains(&key.as_str()))
-        || !object.get("enabled").is_some_and(Value::is_boolean)
-        || object.get("defaultMode").is_some_and(|value| {
-            value
+    let valid = object.contains_key("enabled")
+        && object.iter().all(|(key, value)| match key.as_str() {
+            "enabled" | "allowIssueOverride" => value.is_boolean(),
+            "defaultMode" => value
                 .as_str()
-                .is_none_or(|value| !EXECUTION_WORKSPACE_MODES.contains(&value))
-        })
-        || object
-            .get("allowIssueOverride")
-            .is_some_and(|value| !value.is_boolean())
+                .is_some_and(|mode| EXECUTION_WORKSPACE_MODES.contains(&mode)),
+            "defaultProjectWorkspaceId" => {
+                value.is_null() || value.as_str().is_some_and(valid_project_uuid)
+            }
+            "workspaceStrategy" => {
+                value.is_null() || crate::issue_input_validation::workspace_strategy(value)
+            }
+            "workspaceRuntime" | "branchPolicy" | "pullRequestPolicy" | "runtimePolicy"
+            | "cleanupPolicy" => value.is_null() || value.is_object(),
+            _ => false,
+        });
+    valid.then_some(()).ok_or(StoreError::InvalidInput)
+}
+
+fn checked_string(
+    object: &Map<String, Value>,
+    key: &str,
+    valid: impl FnOnce(&str) -> bool,
+) -> Result<Option<Option<String>>, StoreError> {
+    let field = parse_field::<Option<String>>(object, key)?;
+    if let Some(Some(value)) = &field
+        && !valid(value)
     {
         return Err(StoreError::InvalidInput);
     }
-    if let Some(workspace_id) = object.get("defaultProjectWorkspaceId")
-        && !workspace_id.is_null()
-        && !workspace_id.as_str().is_some_and(valid_project_uuid)
-    {
-        return Err(StoreError::InvalidInput);
-    }
-    if let Some(strategy) = object.get("workspaceStrategy")
-        && !strategy.is_null()
-    {
-        let strategy = strategy.as_object().ok_or(StoreError::InvalidInput)?;
-        const STRATEGY_FIELDS: &[&str] = &[
-            "type",
-            "baseRef",
-            "branchTemplate",
-            "worktreeParentDir",
-            "provisionCommand",
-            "teardownCommand",
-        ];
-        if strategy
-            .keys()
-            .any(|key| !STRATEGY_FIELDS.contains(&key.as_str()))
-            || strategy.get("type").is_some_and(|value| {
-                value
-                    .as_str()
-                    .is_none_or(|value| !EXECUTION_WORKSPACE_STRATEGIES.contains(&value))
-            })
-            || [
-                "baseRef",
-                "branchTemplate",
-                "worktreeParentDir",
-                "provisionCommand",
-                "teardownCommand",
-            ]
-            .iter()
-            .any(|key| {
-                strategy
-                    .get(*key)
-                    .is_some_and(|value| !value.is_null() && !value.is_string())
-            })
-        {
-            return Err(StoreError::InvalidInput);
-        }
-    }
-    for key in [
-        "workspaceRuntime",
-        "branchPolicy",
-        "pullRequestPolicy",
-        "runtimePolicy",
-        "cleanupPolicy",
-    ] {
-        if object
-            .get(key)
-            .is_some_and(|value| !value.is_null() && !value.is_object())
-        {
-            return Err(StoreError::InvalidInput);
-        }
-    }
-    Ok(())
+    Ok(field)
 }
 
 fn parse_field<T: DeserializeOwned>(
@@ -432,89 +342,55 @@ fn parse_resource_attachment_operation(
         .get("kind")
         .and_then(Value::as_str)
         .ok_or(StoreError::InvalidInput)?;
-    match kind {
-        "attach" => {
-            const ALLOWED: &[&str] = &[
-                "kind",
-                "resourceId",
-                "role",
-                "note",
-                "sortOrder",
-                "isPrimary",
-            ];
-            if object.keys().any(|key| !ALLOWED.contains(&key.as_str())) {
-                return Err(StoreError::InvalidInput);
-            }
-            let mut input = object.clone();
-            input.remove("kind");
-            let input: ResourceAttachmentInput = serde_json::from_value(Value::Object(input))
-                .map_err(|_| StoreError::InvalidInput)?;
-            validate_attachment_role(input.role.as_deref())?;
-            if input
-                .sort_order
-                .is_some_and(|value| value > i32::MAX as u64)
-            {
-                return Err(StoreError::InvalidInput);
-            }
-            Ok(ResourceAttachmentOperation::Attach(input))
-        }
-        "update" => {
-            const ALLOWED: &[&str] = &[
-                "kind",
-                "attachmentId",
-                "role",
-                "note",
-                "sortOrder",
-                "isPrimary",
-            ];
-            if object.keys().any(|key| !ALLOWED.contains(&key.as_str())) {
-                return Err(StoreError::InvalidInput);
-            }
-            let attachment_id =
-                parse_field::<String>(object, "attachmentId")?.ok_or(StoreError::InvalidInput)?;
-            let role = parse_field::<String>(object, "role")?;
-            let note = parse_field::<Option<String>>(object, "note")?;
-            let sort_order = parse_field::<u64>(object, "sortOrder")?;
-            let is_primary = parse_field::<bool>(object, "isPrimary")?;
-            validate_attachment_role(role.as_deref())?;
-            if sort_order.is_some_and(|value| value > i32::MAX as u64) {
-                return Err(StoreError::InvalidInput);
-            }
-            Ok(ResourceAttachmentOperation::Update {
-                attachment_id,
-                role,
-                note,
-                sort_order,
-                is_primary,
-            })
-        }
-        "remove" => {
-            const ALLOWED: &[&str] = &["kind", "attachmentId"];
-            if object.keys().any(|key| !ALLOWED.contains(&key.as_str())) {
-                return Err(StoreError::InvalidInput);
-            }
-            let attachment_id =
-                parse_field::<String>(object, "attachmentId")?.ok_or(StoreError::InvalidInput)?;
-            Ok(ResourceAttachmentOperation::Remove { attachment_id })
-        }
-        _ => Err(StoreError::InvalidInput),
+    if kind == "attach" {
+        // ResourceAttachmentInput rejects unknown fields.
+        let mut input = object.clone();
+        input.remove("kind");
+        let input: ResourceAttachmentInput =
+            serde_json::from_value(Value::Object(input)).map_err(|_| StoreError::InvalidInput)?;
+        validate_attachment(input.role.as_deref(), input.sort_order)?;
+        return Ok(ResourceAttachmentOperation::Attach(input));
     }
+    let attachment_id =
+        parse_field::<String>(object, "attachmentId")?.ok_or(StoreError::InvalidInput)?;
+    if kind == "remove" && object.len() == 2 {
+        return Ok(ResourceAttachmentOperation::Remove { attachment_id });
+    }
+    if kind != "update"
+        || object.keys().any(|key| {
+            !matches!(
+                key.as_str(),
+                "kind" | "attachmentId" | "role" | "note" | "sortOrder" | "isPrimary"
+            )
+        })
+    {
+        return Err(StoreError::InvalidInput);
+    }
+    let role = parse_field::<String>(object, "role")?;
+    let note = parse_field::<Option<String>>(object, "note")?;
+    let sort_order = parse_field::<u64>(object, "sortOrder")?;
+    let is_primary = parse_field::<bool>(object, "isPrimary")?;
+    validate_attachment(role.as_deref(), sort_order)?;
+    Ok(ResourceAttachmentOperation::Update {
+        attachment_id,
+        role,
+        note,
+        sort_order,
+        is_primary,
+    })
 }
 
-fn validate_attachment_role(role: Option<&str>) -> Result<(), StoreError> {
+fn validate_attachment(role: Option<&str>, sort_order: Option<u64>) -> Result<(), StoreError> {
     if role.is_some_and(|role| {
         !matches!(
             role,
             "working_set" | "reference" | "tracking" | "deliverable" | "background"
         )
-    }) {
+    }) || sort_order.is_some_and(|value| value > i32::MAX as u64)
+    {
         return Err(StoreError::InvalidInput);
     }
     Ok(())
-}
-
-fn validate_resource_role(role: Option<&str>) -> Result<(), StoreError> {
-    validate_attachment_role(role)
 }
 
 fn validate_resource_input(resource: &InlineResourceInput) -> Result<(), StoreError> {
@@ -529,9 +405,6 @@ fn validate_resource_input(resource: &InlineResourceInput) -> Result<(), StoreEr
             .as_deref()
             .is_some_and(|source| !matches!(source, "external" | "library"))
         || resource
-            .sort_order
-            .is_some_and(|value| value > i32::MAX as u64)
-        || resource
             .metadata
             .as_ref()
             .is_some_and(|value| !value.is_object())
@@ -539,33 +412,11 @@ fn validate_resource_input(resource: &InlineResourceInput) -> Result<(), StoreEr
         return Err(StoreError::InvalidInput);
     }
     let source_type = resource.source_type.as_deref().unwrap_or("external");
-    if source_type == "library" {
-        let locator = resource.locator.trim();
-        let parts: Vec<&str> = locator.split('/').collect();
-        let has_scheme = locator.split_once(':').is_some_and(|(prefix, _)| {
-            !prefix.is_empty()
-                && prefix
-                    .chars()
-                    .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '+' | '.' | '-'))
-        });
-        if !matches!(resource.kind.as_str(), "file" | "directory")
-            || locator.is_empty()
-            || has_scheme
-            || locator.starts_with('/')
-            || locator.starts_with('\\')
-            || locator.starts_with('~')
-            || locator.contains('\\')
-            || parts
-                .iter()
-                .any(|part| part.is_empty() || *part == "." || *part == "..")
-            || parts.first() != Some(&"projects")
-            || (resource.kind == "directory" && parts.len() < 2)
-            || (resource.kind == "file" && parts.len() < 3)
-        {
-            return Err(StoreError::InvalidResource);
-        }
-    }
-    Ok(())
+    crate::organization_resources::validate_library_resource(
+        source_type,
+        &resource.kind,
+        &resource.locator,
+    )
 }
 
 pub(crate) async fn apply(
@@ -661,25 +512,8 @@ pub(crate) async fn apply(
     .await?;
 
     if let Some(goal_ids) = patch.goal_ids.as_deref() {
-        sqlx::query(
-            "DELETE FROM project_goals
-             WHERE project_id=$1::uuid AND org_id=$2::uuid",
-        )
-        .bind(&command.project_id)
-        .bind(&command.organization_id)
-        .execute(&mut **tx)
-        .await?;
-        for goal_id in goal_ids {
-            sqlx::query(
-                "INSERT INTO project_goals (project_id, goal_id, org_id)
-                 VALUES ($1::uuid, $2::uuid, $3::uuid)",
-            )
-            .bind(&command.project_id)
-            .bind(goal_id)
-            .bind(&command.organization_id)
-            .execute(&mut **tx)
+        goal_sets::replace_goals(tx, &command.project_id, &command.organization_id, goal_ids)
             .await?;
-        }
     }
 
     let resource_activity = if let Some(operation) = patch.resource_attachment_operation.as_ref() {
@@ -756,17 +590,9 @@ async fn read_project_goals(
     .bind(&command.project_id)
     .fetch_all(&mut **tx)
     .await?;
-    let mut goal_ids = Vec::with_capacity(rows.len());
-    for row in rows {
-        let row_org: String = row.try_get("org_id")?;
-        let goal_id: String = row.try_get("goal_id")?;
-        if row_org != command.organization_id {
-            return Err(StoreError::InvalidProjection);
-        }
-        transaction::uuid(&goal_id)?;
-        goal_ids.push(goal_id);
-    }
-    Ok(goal_ids)
+    rows.into_iter()
+        .map(|row| goal_sets::checked_goal_id(row, &command.organization_id))
+        .collect()
 }
 
 async fn validate_project_patch_targets(
@@ -779,22 +605,13 @@ async fn validate_project_patch_targets(
         if unique_goal_ids.len() != goal_ids.len() {
             return Err(StoreError::InvalidInput);
         }
-        if !goal_ids.is_empty() {
-            let found: Vec<String> = sqlx::query_scalar(
-                "SELECT id::text
-                 FROM goals
-                 WHERE org_id=$1::uuid AND id=ANY($2::text[]::uuid[])
-                 ORDER BY id
-                 FOR UPDATE",
-            )
-            .bind(&command.organization_id)
-            .bind(goal_ids)
-            .fetch_all(&mut **tx)
-            .await?;
-            if found.len() != goal_ids.len() {
-                return Err(StoreError::InvalidInput);
-            }
-        }
+        goal_sets::lock_goals(
+            tx,
+            &command.organization_id,
+            goal_ids,
+            StoreError::InvalidInput,
+        )
+        .await?;
     }
     if let Some(Some(agent_id)) = patch.lead_agent_id.as_ref() {
         let belongs: bool = sqlx::query_scalar(

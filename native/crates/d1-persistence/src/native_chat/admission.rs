@@ -98,13 +98,12 @@ pub async fn lookup_submission(
         .await?;
     auth::authorize_org(&mut tx, actor, &organization_id).await?;
 
-    let target_hint = sqlx::query(
+    let target_hint = pg_query!(
         "SELECT conversation_kind, preferred_agent_id::text AS preferred_agent_id,
                 routed_agent_id::text AS routed_agent_id
          FROM chat_conversations WHERE org_id=$1::uuid AND id=$2::uuid",
+        [&organization_id, &conversation_id],
     )
-    .bind(&organization_id)
-    .bind(&conversation_id)
     .fetch_optional(&mut *tx)
     .await?
     .ok_or_else(|| http(404, "Chat conversation not found"))?;
@@ -161,15 +160,14 @@ pub async fn record_dispatch_unavailable(
     auth::preauthorize_org(&mut tx, actor, &org).await?;
     runtime_bindings::lock_native_chat_target_tx(&mut tx, &org, &conversation).await?;
     auth::authorize_org(&mut tx, actor, &org).await?;
-    let hint = sqlx::query(
+    let hint = pg_query!(
         "SELECT preferred_agent_id::text AS preferred_agent_id,
                 routed_agent_id::text AS routed_agent_id,
                 primary_issue_id::text AS primary_issue_id
          FROM chat_conversations WHERE org_id=$1::uuid AND id=$2::uuid
            AND conversation_kind='chat'",
+        [&org, &conversation],
     )
-    .bind(&org)
-    .bind(&conversation)
     .fetch_optional(&mut *tx)
     .await?
     .ok_or_else(|| http(404, "Chat conversation not found"))?;
@@ -188,42 +186,37 @@ pub async fn record_dispatch_unavailable(
     }
     authorize_agent_read(&mut tx, actor, &org, &conversation, selected_agent).await?;
 
-    let generation = sqlx::query(
+    let generation = pg_query!(
         "SELECT status,execution_authority,native_admission_hold,attempt_epoch,
                 control_state,control_owner_token,
                 control_lease_expires_at IS NOT NULL AS control_lease_exists,
                 provider_turn_id,runtime_terminal_at IS NOT NULL AS runtime_terminal
          FROM chat_generations WHERE org_id=$1::uuid AND id=$2::uuid
            AND conversation_id=$3::uuid FOR UPDATE",
+        [&org, &generation_id, &conversation],
     )
-    .bind(&org)
-    .bind(&generation_id)
-    .bind(&conversation)
     .fetch_optional(&mut *tx)
     .await?
     .ok_or_else(|| http(404, "Native Chat generation not found"))?;
-    let run = sqlx::query(
+    let run = pg_query!(
         "SELECT status,execution_authority,native_admission_hold,agent_id::text AS agent_id,
                 chat_conversation_id::text AS conversation_id,
                 chat_generation_id::text AS generation_id,process_pid,
                 process_started_at IS NOT NULL AS process_started,
                 process_exited_at IS NOT NULL AS process_exited,session_id_after
          FROM heartbeat_runs WHERE org_id=$1::uuid AND id=$2::uuid FOR UPDATE",
+        [&org, &run_id],
     )
-    .bind(&org)
-    .bind(&run_id)
     .fetch_optional(&mut *tx)
     .await?
     .ok_or_else(|| http(404, "Native Chat Run not found"))?;
-    let attempt = sqlx::query(
+    let attempt = pg_query!(
         "SELECT attempt_index,attempt_epoch,generation_attempt_epoch,connection_epoch,
                 protocol_phase,checkpoint_json,runtime_type,provider_turn_id
          FROM heartbeat_run_attempts WHERE org_id=$1::uuid AND run_id=$2::uuid AND id=$3::uuid
          FOR UPDATE",
+        [&org, &run_id, &attempt_id],
     )
-    .bind(&org)
-    .bind(&run_id)
-    .bind(&attempt_id)
     .fetch_optional(&mut *tx)
     .await?
     .ok_or_else(|| http(404, "Native Chat Attempt not found"))?;
@@ -304,33 +297,27 @@ pub async fn record_dispatch_unavailable(
         .bind(NATIVE_WRITE_MARKER)
         .execute(&mut *tx)
         .await?;
-    let generation_updated = sqlx::query(
+    let generation_updated = pg_query!(
         "UPDATE chat_generations SET native_admission_hold=true,updated_at=clock_timestamp()
          WHERE org_id=$1::uuid AND id=$2::uuid AND conversation_id=$3::uuid
            AND execution_authority='native_rust' AND native_admission_hold=false
            AND status='starting' AND attempt_epoch=1 AND control_state='unregistered'
            AND control_owner_token IS NULL AND control_lease_expires_at IS NULL
            AND provider_turn_id IS NULL AND runtime_terminal_at IS NULL",
+        [&org, &generation_id, &conversation],
     )
-    .bind(&org)
-    .bind(&generation_id)
-    .bind(&conversation)
     .execute(&mut *tx)
     .await?
     .rows_affected();
-    let run_updated = sqlx::query(
+    let run_updated = pg_query!(
         "UPDATE heartbeat_runs SET native_admission_hold=true,updated_at=clock_timestamp()
          WHERE org_id=$1::uuid AND id=$2::uuid AND agent_id=$3::uuid
            AND chat_conversation_id=$4::uuid AND chat_generation_id=$5::uuid
            AND execution_authority='native_rust' AND native_admission_hold=false
            AND status='running' AND process_pid IS NULL AND process_started_at IS NULL
            AND process_exited_at IS NULL AND session_id_after IS NULL",
+        [&org, &run_id, selected_agent, &conversation, &generation_id],
     )
-    .bind(&org)
-    .bind(&run_id)
-    .bind(selected_agent)
-    .bind(&conversation)
-    .bind(&generation_id)
     .execute(&mut *tx)
     .await?
     .rows_affected();
@@ -338,30 +325,27 @@ pub async fn record_dispatch_unavailable(
         return Err(http(409, "Native Chat dispatch state changed"));
     }
     let event_payload = json!({"code":"dispatch_unavailable"});
-    sqlx::query(
+    pg_query!(
         "INSERT INTO chat_generation_events(org_id,generation_id,generation_seq,attempt_epoch,
           event_kind,payload,run_id)
          SELECT $1::uuid,$2::uuid,COALESCE(max(generation_seq),0)+1,1,
           'dispatch_unavailable',$3::jsonb,$4::uuid
          FROM chat_generation_events WHERE org_id=$1::uuid AND generation_id=$2::uuid",
+        [&org, &generation_id, event_payload.to_string(), &run_id],
     )
-    .bind(&org)
-    .bind(&generation_id)
-    .bind(event_payload.to_string())
-    .bind(&run_id)
     .execute(&mut *tx)
     .await?;
-    sqlx::query(
+    pg_query!(
         "INSERT INTO heartbeat_run_events(org_id,run_id,agent_id,seq,event_type,stream,level,message,payload)
          SELECT $1::uuid,$2::uuid,$3::uuid,COALESCE(max(seq),0)+1,
            'runtime.native_chat_dispatch_unavailable','system','error',
            'Native Chat dispatch unavailable',$4::jsonb
          FROM heartbeat_run_events WHERE org_id=$1::uuid AND run_id=$2::uuid",
+        [
+            &org, &run_id, selected_agent,
+            json!({"generationId":generation_id,"code":"dispatch_unavailable"}).to_string(),
+        ],
     )
-    .bind(&org)
-    .bind(&run_id)
-    .bind(selected_agent)
-    .bind(json!({"generationId":generation_id,"code":"dispatch_unavailable"}).to_string())
     .execute(&mut *tx)
     .await?;
     let audit = ActivityActor::chat_run(actor.actor(), run_id.clone());
@@ -498,14 +482,13 @@ pub(super) async fn submit_in_transaction<'a>(
     // Read only enough target state to authorize a safe idempotency lookup.
     // Duplicate requests return before resolving current config so a retry
     // remains exact even when the Agent's settings changed after admission.
-    let target_hint = sqlx::query(
+    let target_hint = pg_query!(
         "SELECT conversation_kind, preferred_agent_id::text AS preferred_agent_id,
                 routed_agent_id::text AS routed_agent_id,
                 primary_issue_id::text AS primary_issue_id
          FROM chat_conversations WHERE org_id=$1::uuid AND id=$2::uuid",
+        [organization_id, conversation_id],
     )
-    .bind(organization_id)
-    .bind(conversation_id)
     .fetch_optional(&mut *tx)
     .await?
     .ok_or_else(|| http(404, "Chat conversation not found"))?;
@@ -650,7 +633,8 @@ pub(super) async fn submit_in_transaction<'a>(
             .native_session_id
             .as_deref()
             .ok_or_else(|| http(409, "Native Chat Pi session locator is missing"))?;
-        let checkpoint = sqlx::query_scalar::<_, Value>(
+        let checkpoint = pg_scalar!(
+            Value,
             "SELECT a.checkpoint_json
              FROM heartbeat_run_attempts a
              JOIN heartbeat_runs r ON r.org_id=a.org_id AND r.id=a.run_id
@@ -664,11 +648,13 @@ pub(super) async fn submit_in_transaction<'a>(
                AND a.checkpoint_json->'piSession'->>'leafId' IS NOT NULL
              ORDER BY COALESCE(a.finished_at, a.created_at) DESC, a.created_at DESC, a.id DESC
              LIMIT 1",
+            [
+                organization_id,
+                selected_agent_id,
+                &binding.segment_id,
+                session_id
+            ],
         )
-        .bind(organization_id)
-        .bind(selected_agent_id)
-        .bind(&binding.segment_id)
-        .bind(session_id)
         .fetch_optional(&mut *tx)
         .await?;
         checkpoint
@@ -796,24 +782,26 @@ pub(super) async fn submit_in_transaction<'a>(
         _ => return Err(http(409, "Native Chat segment cannot admit new input")),
     };
 
-    let message = sqlx::query(
+    let message = pg_query!(
         "INSERT INTO chat_messages
            (org_id, conversation_id, role, kind, status, body,
             client_mutation_id, client_mutation_fingerprint, turn_variant)
          VALUES ($1::uuid, $2::uuid, 'user', 'message', 'completed', $3, $4, $5, 0)
          RETURNING id::text AS id, turn_variant",
+        [
+            organization_id,
+            conversation_id,
+            body,
+            client_mutation_id,
+            fingerprint
+        ],
     )
-    .bind(organization_id)
-    .bind(conversation_id)
-    .bind(body)
-    .bind(client_mutation_id)
-    .bind(fingerprint)
     .fetch_one(&mut *tx)
     .await?;
     let message_id: String = message.try_get("id")?;
     let turn_variant: i32 = message.try_get("turn_variant")?;
 
-    let generation_id: String = sqlx::query_scalar(
+    let generation_id: String = pg_scalar!(
         "INSERT INTO chat_generations
            (org_id, conversation_id, execution_authority, source_message_id,
             source_turn_variant, native_admission_hold, status, attempt_epoch,
@@ -821,12 +809,14 @@ pub(super) async fn submit_in_transaction<'a>(
          VALUES ($1::uuid, $2::uuid, 'native_rust', $3::uuid, $4, false,
                  'starting', 1, 'unregistered', $5)
          RETURNING id::text",
+        [
+            organization_id,
+            conversation_id,
+            &message_id,
+            turn_variant,
+            runtime_type
+        ],
     )
-    .bind(organization_id)
-    .bind(conversation_id)
-    .bind(&message_id)
-    .bind(turn_variant)
-    .bind(runtime_type)
     .fetch_one(&mut *tx)
     .await?;
 
@@ -893,7 +883,7 @@ pub(super) async fn submit_in_transaction<'a>(
             .expect("context snapshot is an object")
             .insert("nativeChatInitialDraft".into(), snapshot);
     }
-    let run_id: String = sqlx::query_scalar(
+    let run_id: String = pg_scalar!(
         "INSERT INTO heartbeat_runs
            (org_id, agent_id, invocation_source, trigger_detail, status,
             started_at, session_reuse_scope, session_id_before, execution_owner_token,
@@ -905,17 +895,19 @@ pub(super) async fn submit_in_transaction<'a>(
                  $6::uuid, $7::uuid, 'native_rust', false, $8::jsonb, 'chat',
                  'chat_conversation', $6, $9, $10::jsonb)
          RETURNING id::text",
+        [
+            organization_id,
+            selected_agent_id,
+            &owner_token,
+            reuse_scope,
+            Option::<&str>::None,
+            conversation_id,
+            &generation_id,
+            context_snapshot.to_string(),
+            format!("native-chat:{generation_id}"),
+            session_intent.to_string(),
+        ],
     )
-    .bind(organization_id)
-    .bind(selected_agent_id)
-    .bind(&owner_token)
-    .bind(reuse_scope)
-    .bind(Option::<&str>::None)
-    .bind(conversation_id)
-    .bind(&generation_id)
-    .bind(context_snapshot.to_string())
-    .bind(format!("native-chat:{generation_id}"))
-    .bind(session_intent.to_string())
     .fetch_one(&mut *tx)
     .await?;
 
@@ -965,27 +957,31 @@ pub(super) async fn submit_in_transaction<'a>(
         .execute(&mut *tx)
         .await?;
 
-    sqlx::query(
+    pg_query!(
         "INSERT INTO chat_generation_events
            (org_id, generation_id, generation_seq, attempt_epoch, event_kind, payload, run_id)
          VALUES ($1::uuid, $2::uuid, 1, 1, 'generation_started', $3::jsonb, $4::uuid)",
+        [
+            organization_id,
+            &generation_id,
+            json!({ "runId": run_id, "attemptId": attempt_id }).to_string(),
+            &run_id,
+        ],
     )
-    .bind(organization_id)
-    .bind(&generation_id)
-    .bind(json!({ "runId": run_id, "attemptId": attempt_id }).to_string())
-    .bind(&run_id)
     .execute(&mut *tx)
     .await?;
-    sqlx::query(
+    pg_query!(
         "INSERT INTO heartbeat_run_events
            (org_id, run_id, agent_id, seq, event_type, stream, level, message, payload)
          VALUES ($1::uuid, $2::uuid, $3::uuid, 1, 'runtime.native_chat_admitted',
                  'system', 'info', 'Native Chat turn admitted', $4::jsonb)",
+        [
+            organization_id,
+            &run_id,
+            selected_agent_id,
+            json!({ "generationId": generation_id, "attemptId": attempt_id }).to_string(),
+        ],
     )
-    .bind(organization_id)
-    .bind(&run_id)
-    .bind(selected_agent_id)
-    .bind(json!({ "generationId": generation_id, "attemptId": attempt_id }).to_string())
     .execute(&mut *tx)
     .await?;
 
@@ -1056,14 +1052,12 @@ pub(super) async fn lookup_existing_receipt(
     client_mutation_id: &str,
     fingerprint: &str,
 ) -> Result<Option<AdmissionReceipt>> {
-    let message = sqlx::query(
+    let message = pg_query!(
         "SELECT id::text AS id, turn_variant, client_mutation_fingerprint
          FROM chat_messages
          WHERE org_id=$1::uuid AND conversation_id=$2::uuid AND client_mutation_id=$3",
+        [organization_id, conversation_id, client_mutation_id],
     )
-    .bind(organization_id)
-    .bind(conversation_id)
-    .bind(client_mutation_id)
     .fetch_optional(&mut **tx)
     .await?;
     let Some(message) = message else {
@@ -1096,7 +1090,7 @@ async fn replay_receipt(
     message_id: &str,
     turn_variant: i32,
 ) -> Result<AdmissionReceipt> {
-    let row = sqlx::query(
+    let row = pg_query!(
         "SELECT g.id::text AS generation_id, g.status AS generation_status,
                 g.attempt_epoch,
                 CASE
@@ -1120,11 +1114,8 @@ async fn replay_receipt(
            AND g.execution_authority='native_rust'
            AND g.source_message_id=$3::uuid AND g.source_turn_variant=$4
          ORDER BY a.attempt_index ASC LIMIT 1",
+        [organization_id, conversation_id, message_id, turn_variant],
     )
-    .bind(organization_id)
-    .bind(conversation_id)
-    .bind(message_id)
-    .bind(turn_variant)
     .fetch_optional(&mut **tx)
     .await?
     .ok_or_else(|| {
@@ -1177,7 +1168,7 @@ async fn persisted_user_message(
     generation_id: &str,
     run_id: &str,
 ) -> Result<Value> {
-    let value: Option<Value> = sqlx::query_scalar(
+    let value: Option<Value> = pg_scalar!(
         "SELECT CASE WHEN octet_length(m.body)<=262144
            AND m.role='user' AND m.kind='message' AND m.status='completed'
            AND m.approval_id IS NULL
@@ -1195,12 +1186,14 @@ async fn persisted_user_message(
          FROM chat_messages m
          WHERE m.org_id=$1::uuid AND m.conversation_id=$2::uuid AND m.id=$3::uuid
            AND m.run_id=$5::uuid",
+        [
+            organization_id,
+            conversation_id,
+            message_id,
+            generation_id,
+            run_id
+        ],
     )
-    .bind(organization_id)
-    .bind(conversation_id)
-    .bind(message_id)
-    .bind(generation_id)
-    .bind(run_id)
     .fetch_optional(&mut **tx)
     .await?;
     value.ok_or_else(|| http(409, "Native Chat source message projection is unavailable"))
@@ -1245,7 +1238,7 @@ async fn has_unresolved_legacy_input(
     organization_id: &str,
     conversation_id: &str,
 ) -> Result<bool> {
-    sqlx::query_scalar(
+    pg_scalar!(
         "WITH terminal_replies AS MATERIALIZED (
            SELECT chat_turn_id,turn_variant,max(created_at) AS terminal_at
            FROM chat_messages
@@ -1270,9 +1263,8 @@ async fn has_unresolved_legacy_input(
                AND g.source_turn_variant=source.turn_variant
            )
          )",
+        [organization_id, conversation_id],
     )
-    .bind(organization_id)
-    .bind(conversation_id)
     .fetch_one(&mut **tx)
     .await
     .map_err(Error::from)
@@ -1287,7 +1279,7 @@ async fn has_unresolved_legacy_queue(
     organization_id: &str,
     conversation_id: &str,
 ) -> Result<bool> {
-    sqlx::query_scalar(
+    pg_scalar!(
         "SELECT EXISTS (
            SELECT 1 FROM chat_queued_messages q
            WHERE q.org_id=$1::uuid AND q.conversation_id=$2::uuid
@@ -1318,9 +1310,8 @@ async fn has_unresolved_legacy_queue(
                ))
              ),false)
          )",
+        [organization_id, conversation_id],
     )
-    .bind(organization_id)
-    .bind(conversation_id)
     .fetch_one(&mut **tx)
     .await
     .map_err(Error::from)

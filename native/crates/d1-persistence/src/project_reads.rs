@@ -312,11 +312,7 @@ pub fn is_project_uuid_like(value: &str) -> bool {
 }
 
 fn project_short_ref_prefix(value: &str) -> Option<String> {
-    let (kind, prefix) = trim_ecmascript_whitespace(value).split_once('_')?;
-    (kind.eq_ignore_ascii_case("prj")
-        && (8..=32).contains(&prefix.len())
-        && prefix.bytes().all(|byte| byte.is_ascii_hexdigit()))
-    .then(|| prefix.to_ascii_lowercase())
+    crate::short_ref_prefix(trim_ecmascript_whitespace(value), "prj")
 }
 
 fn normalize_project_url_key(value: &str) -> Option<String> {

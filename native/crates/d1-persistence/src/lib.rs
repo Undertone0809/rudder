@@ -6,6 +6,24 @@
 //! to the newly inserted Project under the shared organization mutex. Project
 //! reads are pure, organization-scoped projections independent of ownership.
 
+// Keep positional parameters beside the SQL. Each expression is bound once,
+// in order, with its own SQLx type. The caller selects the executor and keeps
+// control of fetching, locking and error handling.
+macro_rules! pg_query {
+    ($sql:expr, [$($arg:expr),+ $(,)?] $(,)?) => {
+        sqlx::query($sql)$(.bind($arg))+
+    };
+}
+
+macro_rules! pg_scalar {
+    ($out:ty, $sql:expr, [$($arg:expr),+ $(,)?] $(,)?) => {
+        sqlx::query_scalar::<_, $out>($sql)$(.bind($arg))+
+    };
+    ($sql:expr, [$($arg:expr),+ $(,)?] $(,)?) => {
+        sqlx::query_scalar($sql)$(.bind($arg))+
+    };
+}
+
 mod activity;
 pub mod activity_link_reads;
 pub mod activity_reads;
@@ -106,6 +124,23 @@ fn is_legacy_uuid(value: &str) -> bool {
             .iter()
             .enumerate()
             .all(|(index, byte)| [8, 13, 18, 23].contains(&index) || byte.is_ascii_hexdigit())
+}
+
+/// The caller chooses the appropriate whitespace semantics before parsing.
+/// Short references use 8 to 32 ASCII hex digits and an entity-specific tag.
+fn short_ref_prefix(reference: &str, expected: &str) -> Option<String> {
+    let (kind, prefix) = reference.split_once('_')?;
+    (kind.eq_ignore_ascii_case(expected)
+        && (8..=32).contains(&prefix.len())
+        && prefix.bytes().all(|byte| byte.is_ascii_hexdigit()))
+    .then(|| prefix.to_ascii_lowercase())
+}
+
+fn empty_string_issue(path: Value) -> Value {
+    serde_json::json!({
+        "code":"too_small", "minimum":1, "type":"string", "inclusive":true,
+        "exact":false, "path":path, "message":"String must contain at least 1 character(s)"
+    })
 }
 
 fn invalid_type(expected: &str, value: Option<&Value>, path: Value) -> Value {

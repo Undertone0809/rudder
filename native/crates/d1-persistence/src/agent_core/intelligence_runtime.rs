@@ -1007,23 +1007,37 @@ fn path_env(config: &Value) -> String {
     let host_path = host_path.or(env::var("Path").ok().filter(|value| !value.is_empty()));
     match configured_path {
         Some(value) if !value.is_empty() => value,
-        Some(_) => default_path(),
-        None => host_path.unwrap_or_else(default_path),
+        Some(_) => default_path().to_owned(),
+        None => host_path.unwrap_or_else(|| default_path().to_owned()),
     }
 }
 
-fn default_path() -> String {
-    #[cfg(windows)]
-    {
-        "C:\\Windows\\System32;C:\\Windows;C:\\Windows\\System32\\Wbem".to_owned()
-    }
-    #[cfg(not(windows))]
-    {
-        "/usr/local/bin:/opt/homebrew/bin:/usr/local/sbin:/usr/bin:/bin:/usr/sbin:/sbin".to_owned()
-    }
+#[cfg(windows)]
+fn default_path() -> &'static str {
+    r"C:\Windows\System32;C:\Windows;C:\Windows\System32\Wbem"
+}
+
+#[cfg(not(windows))]
+fn default_path() -> &'static str {
+    "/usr/local/bin:/opt/homebrew/bin:/usr/local/sbin:/usr/bin:/bin:/usr/sbin:/sbin"
+}
+
+#[derive(Clone, Copy, Eq, PartialEq)]
+enum CommandLookup {
+    Provider,
+    Process,
 }
 
 fn resolve_command(command: &str, cwd: &Path, config: &Value) -> Option<PathBuf> {
+    resolve_command_with(command, cwd, config, CommandLookup::Provider)
+}
+
+fn resolve_command_with(
+    command: &str,
+    cwd: &Path,
+    config: &Value,
+    mode: CommandLookup,
+) -> Option<PathBuf> {
     if command.trim().is_empty() {
         return None;
     }
@@ -1037,15 +1051,28 @@ fn resolve_command(command: &str, cwd: &Path, config: &Value) -> Option<PathBuf>
         return executable_file(&candidate).then_some(candidate);
     }
     for directory in env::split_paths(OsStr::new(&path_env(config))) {
-        let candidate = directory.join(command);
-        if executable_file(&candidate) {
-            return Some(candidate);
+        if mode == CommandLookup::Process && directory.as_os_str().is_empty() {
+            continue;
         }
         #[cfg(windows)]
-        for extension in command_path_extensions(config) {
-            let candidate = directory.join(format!("{command}{extension}"));
+        let try_literal = mode == CommandLookup::Provider || command_path.extension().is_some();
+        #[cfg(not(windows))]
+        let try_literal = true;
+        if try_literal {
+            let candidate = directory.join(command);
             if executable_file(&candidate) {
                 return Some(candidate);
+            }
+        }
+        // Windows Process resolution appends PATHEXT only to bare names;
+        // provider probes retain their literal-first lookup and extension order.
+        #[cfg(windows)]
+        if mode == CommandLookup::Provider || command_path.extension().is_none() {
+            for extension in command_path_extensions(config) {
+                let candidate = directory.join(format!("{command}{extension}"));
+                if executable_file(&candidate) {
+                    return Some(candidate);
+                }
             }
         }
     }
@@ -1063,8 +1090,10 @@ fn executable_file(path: &Path) -> bool {
         // a regular file; keep the same preflight boundary before CLI spawn.
         unsafe { libc::access(path.as_ptr(), libc::X_OK) == 0 }
     }
-    #[cfg(windows)]
+    #[cfg(not(unix))]
     {
+        // Node's Windows path probe uses fs.access(F_OK), so extension and
+        // existence are checked without a POSIX executable-bit requirement.
         std::fs::metadata(path).is_ok()
     }
 }
@@ -1135,7 +1164,16 @@ fn ensure_cwd(path: &Path, create_if_missing: bool) -> Result<(), String> {
 }
 
 fn command_error(command: &str, cwd: &Path, config: &Value) -> Option<String> {
-    if resolve_command(command, cwd, config).is_some() {
+    command_error_with(command, cwd, config, CommandLookup::Provider)
+}
+
+fn command_error_with(
+    command: &str,
+    cwd: &Path,
+    config: &Value,
+    mode: CommandLookup,
+) -> Option<String> {
+    if resolve_command_with(command, cwd, config, mode).is_some() {
         None
     } else if command.contains('/') || command.contains('\\') {
         let absolute = if Path::new(command).is_absolute() {
@@ -1779,7 +1817,7 @@ async fn test_opencode(config: &Value) -> Result<Option<String>, String> {
     };
     warned |= discovery_warning;
     let model = nonempty(config, "model").unwrap_or_default();
-    if !provider_model_format(&model) {
+    if !super::validation::provider_model_format(&model) {
         return Ok(Some(
             "OpenCode requires a configured model in provider/model format.".to_owned(),
         ));
@@ -1833,7 +1871,7 @@ async fn test_pi(org_id: &str, config: &Value) -> Result<Option<String>, String>
         }
         _ => true,
     };
-    if !provider_model_format(&configured_model) {
+    if !super::validation::provider_model_format(&configured_model) {
         return Ok(Some(
             "Pi requires a configured model in provider/model format.".to_owned(),
         ));
@@ -1987,13 +2025,6 @@ fn nonempty(config: &Value, key: &str) -> Option<String> {
         .map(str::trim)
         .filter(|value| !value.is_empty())
         .map(str::to_owned)
-}
-
-fn provider_model_format(model: &str) -> bool {
-    let Some((provider, model)) = model.split_once('/') else {
-        return false;
-    };
-    !provider.trim().is_empty() && !model.trim().is_empty()
 }
 
 fn opencode_model_ids(stdout: &str) -> Vec<String> {
