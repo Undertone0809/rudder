@@ -30,11 +30,12 @@ impl AppState {
         match read_requests(pool, org_id, &input).await {
             Ok(response) => json_body(response),
             Err(RequestReadError::Store(StoreError::NotFound)) => {
-                HttpResponse::NotFound().json(serde_json::json!({"error":"Request not found"}))
+                public_error!(NotFound, "Request not found")
             }
             Err(RequestReadError::Store(StoreError::InvalidInput)) => READ.invalid(),
-            Err(RequestReadError::NotAssistance) => HttpResponse::UnprocessableEntity().json(
-                serde_json::json!({"error":"Only Assistance Requests have Block Audit attempts"}),
+            Err(RequestReadError::NotAssistance) => public_error!(
+                UnprocessableEntity,
+                "Only Assistance Requests have Block Audit attempts"
             ),
             Err(_) => READ.error(StatusCode::INTERNAL_SERVER_ERROR, "request_read_failed"),
         }

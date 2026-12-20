@@ -81,10 +81,10 @@ pub(super) async fn reconcile(
     }
     let input: ReconcileInput =
         try_response!(read_input(&request, &body).map_err(|response| *response));
-    let command = match input::submit_command(&chat, input.body, input.client_mutation_id) {
-        Ok(command) => command,
-        Err(error_) => return send::input_error(error_),
-    };
+    let command = try_response!(
+        input::submit_command(&chat, input.body, input.client_mutation_id),
+        |error_| send::input_error(error_)
+    );
     let Request::SubmitNativeChatTurn {
         client_mutation_id, ..
     } = &command;
@@ -94,10 +94,7 @@ pub(super) async fn reconcile(
     // concurrent public database work; it cannot reserve or dispatch a job.
     let _request_permit = try_response!(admit(&state).await);
     let (pool, authenticated, organization_id) =
-        match browser_actor(&state, &request, &chat, true).await {
-            Ok(value) => value,
-            Err(response) => return *response,
-        };
+        try_response!(boxed browser_actor(&state, &request, &chat, true).await);
     let actor = try_response!(
         reconcile_actor(&authenticated, &organization_id).map_err(|response| *response)
     );
@@ -128,16 +125,10 @@ pub(super) async fn first_send_reconcile(
     let input: FirstSendInput =
         try_response!(read_input(&request, &body).map_err(|response| *response));
     let client_mutation_id = input.client_mutation_id().to_owned();
-    let command = match input.into_command() {
-        Ok(command) => command,
-        Err(error_) => return send::input_error(error_),
-    };
+    let command = try_response!(input.into_command(), |error_| send::input_error(error_));
     let _request_permit = try_response!(admit(&state).await);
     let (pool, authenticated, organization_id) =
-        match browser_actor_for_org(&state, &request, &organization_id, true).await {
-            Ok(value) => value,
-            Err(response) => return *response,
-        };
+        try_response!(boxed browser_actor_for_org(&state, &request, &organization_id, true).await);
     let actor = try_response!(
         reconcile_actor(&authenticated, &organization_id).map_err(|response| *response)
     );

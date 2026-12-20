@@ -31,9 +31,7 @@ pub(super) fn parse(raw: &str) -> Result<BrowserAuthConfig, crate::ConfigError> 
         )
     };
     // Do not expose serde errors: they may contain secret-bearing input.
-    if raw.len() > 16384 {
-        return Err(invalid());
-    }
+    reject_if! { raw.len() > 16384, invalid() }
     let issuer: Issuer = serde_json::from_str(raw).map_err(|_| invalid())?;
     let (secret, secure, policy, email_config) = match issuer {
         Issuer::LocalAccount {

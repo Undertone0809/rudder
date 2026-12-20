@@ -33,7 +33,7 @@ pub(super) async fn dispatch_alias(
     mut payload: web::Payload,
 ) -> HttpResponse {
     let Some(endpoint) = endpoint_for_path(request.uri().path()) else {
-        return HttpResponse::BadRequest().json(json!({"error":"Invalid Approval read request"}));
+        return public_error!(BadRequest, "Invalid Approval read request");
     };
     let read_identity =
         try_response!(read_request::resolve_identity(&state, &request, &mut payload).await);
@@ -79,9 +79,10 @@ pub(super) async fn dispatch_alias(
                 ),
                 Ok(None) => return not_found("Issue not found"),
                 Err(IssueReferenceError::Invalid) => {
-                    return HttpResponse::UnprocessableEntity().json(json!({
-                        "error":"Issue ID must be a UUID, issue identifier, or typed iss_<prefix> reference"
-                    }));
+                    return public_error!(
+                        UnprocessableEntity,
+                        "Issue ID must be a UUID, issue identifier, or typed iss_<prefix> reference"
+                    );
                 }
                 Err(IssueReferenceError::NotFound(message)) => {
                     return not_found(&message);
@@ -128,8 +129,7 @@ pub(super) async fn dispatch_alias(
             })
         }
         Err(ApprovalReadError::Store(StoreError::InvalidInput)) => {
-            HttpResponse::UnprocessableEntity()
-                .json(json!({"error":"Invalid Approval read request"}))
+            public_error!(UnprocessableEntity, "Invalid Approval read request")
         }
         Err(_) => internal_error(),
     }
@@ -251,9 +251,7 @@ async fn resolve_issue_reference(
     }
 
     if let Some((kind, prefix, normalized)) = short_issue_reference(raw_reference) {
-        if kind != "iss" {
-            return Err(IssueReferenceError::Invalid);
-        }
+        reject_if! { kind != "iss", IssueReferenceError::Invalid }
         let organization_ids = authorized_issue_organization_scope(connection, identity).await?;
         let rows = match organization_ids {
             Some(organizations) if organizations.is_empty() => Vec::new(),
@@ -286,9 +284,7 @@ async fn resolve_issue_reference(
         };
     }
 
-    if has_short_reference_prefix(raw_reference) {
-        return Err(IssueReferenceError::Invalid);
-    }
+    reject_if! { has_short_reference_prefix(raw_reference), IssueReferenceError::Invalid }
 
     // This matches the legacy fallback to `getById(raw_reference)` for path
     // strings that are neither UUIDs nor recognized references.

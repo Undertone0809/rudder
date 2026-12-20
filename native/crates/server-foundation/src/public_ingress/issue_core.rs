@@ -208,25 +208,21 @@ pub(super) async fn dispatch_alias(
     mut payload: web::Payload,
 ) -> HttpResponse {
     let Some(endpoint) = endpoint_for_path(request.uri().path(), request.method()) else {
-        return HttpResponse::NotFound().json(json!({"error":"Not found"}));
+        return public_error!(NotFound, "Not found");
     };
     if let Endpoint::AttachmentUpload {
         organization_id,
         issue_id,
     } = &endpoint
     {
-        if let Some(response) = private_host_rejection(&state, &request) {
-            return response;
-        }
+        check_response! { private_host_rejection(&state, &request) }
         return attachments::upload(state, request, payload, organization_id, issue_id).await;
     }
     let body = match read_request::load_body(&state, &mut payload).await {
         Ok(body) => web::Bytes::from(body),
         Err(response) => return response,
     };
-    if let Some(response) = read_request::body_or_host_rejection(&state, &request, &body) {
-        return response;
-    }
+    check_response! { read_request::body_or_host_rejection(&state, &request, &body) }
 
     match endpoint {
         Endpoint::Read(target) => read_issue(state, request, target).await,
@@ -289,12 +285,14 @@ impl RequestActor {
         match lookup {
             IssuePathLookup::Found { issue_id, org_id } => Ok((issue_id, org_id)),
             IssuePathLookup::Missing => Err(not_found("Issue not found")),
-            IssuePathLookup::Ambiguous => Err(HttpResponse::Conflict().json(json!({
-                "error":"Issue ID short reference is ambiguous in this organization. Use a longer typed ref."
-            }))),
-            IssuePathLookup::Invalid => Err(HttpResponse::UnprocessableEntity().json(json!({
-                "error":"Issue ID must be a UUID, issue identifier, or typed iss_<prefix> reference"
-            }))),
+            IssuePathLookup::Ambiguous => Err(public_error!(
+                Conflict,
+                "Issue ID short reference is ambiguous in this organization. Use a longer typed ref."
+            )),
+            IssuePathLookup::Invalid => Err(public_error!(
+                UnprocessableEntity,
+                "Issue ID must be a UUID, issue identifier, or typed iss_<prefix> reference"
+            )),
         }
     }
 }
@@ -306,9 +304,7 @@ async fn read_issue(
 ) -> HttpResponse {
     // Collection reads reject malformed organization IDs before authentication.
     if let IssueTarget::Organization(id) = &mut target {
-        let Some(canonical) = canonical_org_id(id) else {
-            return not_found("Organization not found");
-        };
+        require_some! { canonical = canonical_org_id(id), not_found("Organization not found") }
         *id = canonical;
     }
     let (access, _) = try_response!(public_issue_actor(&state, &request).await);
@@ -358,7 +354,7 @@ async fn write_issue(
     let (access, run_id) = try_response!(public_issue_actor(&state, &request).await);
     let actor = &access.actor;
     if operation == IssueCoreWriteOperation::Reorder && actor.kind != "user" {
-        return HttpResponse::Forbidden().json(json!({"error":"Board authentication required"}));
+        return public_error!(Forbidden, "Board authentication required");
     }
     let authorizer = try_response!(access.authorizer(&state));
     let pool = try_response!(configured_pool(&state));
@@ -381,7 +377,7 @@ async fn write_issue(
     } else if let Some(input) = parse_json_object(body) {
         input
     } else {
-        return HttpResponse::UnprocessableEntity().json(json!({"error":"Invalid Issue request"}));
+        return public_error!(UnprocessableEntity, "Invalid Issue request");
     };
     let write_actor = IssueCoreWriteActor {
         kind: &actor.kind,
@@ -443,14 +439,14 @@ fn issue_core_read_error(error: IssueCoreReadError) -> HttpResponse {
     match error {
         IssueCoreReadError::Store(StoreError::NotFound) => not_found("Issue not found"),
         IssueCoreReadError::Store(StoreError::PublicIdentityUnauthorized) => {
-            HttpResponse::Unauthorized().json(json!({"error":"Unauthorized"}))
+            public_error!(Unauthorized, "Unauthorized")
         }
         IssueCoreReadError::Store(StoreError::PublicIdentityForbidden) => {
-            HttpResponse::Forbidden().json(json!({"error":"Forbidden"}))
+            public_error!(Forbidden, "Forbidden")
         }
         IssueCoreReadError::Store(StoreError::InvalidInput)
         | IssueCoreReadError::InvalidReference => {
-            HttpResponse::UnprocessableEntity().json(json!({"error":"Invalid Issue request"}))
+            public_error!(UnprocessableEntity, "Invalid Issue request")
         }
         IssueCoreReadError::Http(status, message) => HttpResponse::build(
             StatusCode::from_u16(status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR),
@@ -471,13 +467,13 @@ fn issue_core_write_error(error: IssueCoreWriteError) -> HttpResponse {
         .json(json!({"error":message})),
         IssueCoreWriteError::Store(StoreError::NotFound) => not_found("Issue not found"),
         IssueCoreWriteError::Store(StoreError::PublicIdentityUnauthorized) => {
-            HttpResponse::Unauthorized().json(json!({"error":"Unauthorized"}))
+            public_error!(Unauthorized, "Unauthorized")
         }
         IssueCoreWriteError::Store(StoreError::PublicIdentityForbidden) => {
-            HttpResponse::Forbidden().json(json!({"error":"Forbidden"}))
+            public_error!(Forbidden, "Forbidden")
         }
         IssueCoreWriteError::Store(StoreError::InvalidInput) => {
-            HttpResponse::UnprocessableEntity().json(json!({"error":"Invalid Issue request"}))
+            public_error!(UnprocessableEntity, "Invalid Issue request")
         }
         error => {
             tracing::warn!(error = %error, "public Issue write failed");
@@ -517,9 +513,7 @@ async fn read_follows(
     request: HttpRequest,
     org_id: &str,
 ) -> HttpResponse {
-    if Uuid::parse_str(org_id).is_err() {
-        return not_found("Issue not found");
-    }
+    check_response! { if Uuid::parse_str(org_id).is_err() => not_found("Issue not found") }
     read_metadata_for_identity(
         state,
         request,
@@ -543,12 +537,10 @@ async fn read_metadata_for_identity(
     try_response!(state.check_forwarding(&request));
     let identity = try_response!(state.checked_identity(&request).await);
     if actor_org_id(&identity).is_some_and(|actor_org| actor_org != org_id) {
-        return HttpResponse::Forbidden().json(json!({
-            "error":"Agent key cannot access another organization"
-        }));
+        return public_error!(Forbidden, "Agent key cannot access another organization");
     }
     if matches!(identity, NativeIngressIdentity::None) {
-        return HttpResponse::Unauthorized().json(json!({"error":"Unauthorized"}));
+        return public_error!(Unauthorized, "Unauthorized");
     }
     if matches!(input.operation, IssueMetadataReadOperation::Follows)
         && !matches!(
@@ -558,15 +550,14 @@ async fn read_metadata_for_identity(
                 | NativeIngressIdentity::LocalImplicit
         )
     {
-        return HttpResponse::Forbidden().json(json!({"error":"Board authentication required"}));
+        return public_error!(Forbidden, "Board authentication required");
     }
     let access = try_response!(RequestActor::authenticated(identity));
     let actor = &access.actor;
     let authorizer = try_response!(access.authorizer(&state));
     let user_id = if input.operation == IssueMetadataReadOperation::Follows {
         if actor.kind != "user" {
-            return HttpResponse::Forbidden()
-                .json(json!({"error":"Board authentication required"}));
+            return public_error!(Forbidden, "Board authentication required");
         }
         Some(actor.id.as_str())
     } else {
@@ -579,15 +570,14 @@ async fn read_metadata_for_identity(
             .body(body),
         Err(IssueMetadataReadError::Store(StoreError::NotFound)) => not_found("Issue not found"),
         Err(IssueMetadataReadError::Store(StoreError::PublicIdentityUnauthorized)) => {
-            HttpResponse::Unauthorized().json(json!({"error":"Unauthorized"}))
+            public_error!(Unauthorized, "Unauthorized")
         }
         Err(IssueMetadataReadError::Store(StoreError::PublicIdentityForbidden)) => {
             HttpResponse::Forbidden()
                 .json(json!({"error":"User does not have access to this organization"}))
         }
         Err(IssueMetadataReadError::Store(StoreError::InvalidInput)) => {
-            HttpResponse::UnprocessableEntity()
-                .json(json!({"error":"Invalid Issue metadata request"}))
+            public_error!(UnprocessableEntity, "Invalid Issue metadata request")
         }
         Err(error) => {
             tracing::warn!(error = %error, org_id, "Issue metadata read failed");
@@ -608,8 +598,7 @@ async fn checkout(
         ..
     }) = parse_json_object(body).and_then(|value| serde_json::from_value(value).ok())
     else {
-        return HttpResponse::UnprocessableEntity()
-            .json(json!({"error":"Invalid issue checkout request"}));
+        return public_error!(UnprocessableEntity, "Invalid issue checkout request");
     };
 
     try_response!(state.check_forwarding(&request));
@@ -618,7 +607,7 @@ async fn checkout(
         && matches!(&identity, NativeIngressIdentity::AgentJwt(_))
         && agent_run_id_header(&request).is_none()
     {
-        return HttpResponse::Unauthorized().json(json!({"error":"Agent run id required"}));
+        return public_error!(Unauthorized, "Agent run id required");
     }
     let access = try_response!(RequestActor::authenticated(identity));
     let actor = &access.actor;
@@ -770,7 +759,7 @@ fn configured_pool(state: &IngressState) -> Result<&sqlx::PgPool, HttpResponse> 
 use super::not_found;
 
 fn unavailable() -> HttpResponse {
-    HttpResponse::ServiceUnavailable().json(json!({"error":"Rust Issue API is unavailable"}))
+    public_error!(ServiceUnavailable, "Rust Issue API is unavailable")
 }
 
 use crate::signed_read::internal_error;

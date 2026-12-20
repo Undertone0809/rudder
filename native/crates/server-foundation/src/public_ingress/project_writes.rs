@@ -174,9 +174,7 @@ async fn execute(
     body: web::Bytes,
     endpoint: Endpoint,
 ) -> HttpResponse {
-    if let Some(response) = read_request::body_or_host_rejection(&state, &request, &body) {
-        return response;
-    }
+    check_response! { read_request::body_or_host_rejection(&state, &request, &body) }
     let (access, _permit) = try_response!(RequestActor::admitted(&state, &request).await);
     let authorizer = try_response!(access.authorizer(&state));
     let actor = &access.actor;
@@ -185,12 +183,8 @@ async fn execute(
 
     match endpoint {
         Endpoint::Create { organization_id } => {
-            let Some(data) = parse_project_body(&request, &body, false) else {
-                return invalid_project();
-            };
-            let Some(data) = filtered_project_data(data) else {
-                return invalid_project();
-            };
+            require_some! { data = parse_project_body(&request, &body, false), invalid_project() }
+            require_some! { data = filtered_project_data(data), invalid_project() }
             let organization_id = match Uuid::parse_str(&organization_id) {
                 Ok(id) => id.to_string(),
                 Err(_) => return not_found(),
@@ -238,12 +232,8 @@ async fn execute(
             }
         }
         Endpoint::Patch { project_ref } => {
-            let Some(patch) = parse_project_body(&request, &body, false) else {
-                return invalid_project();
-            };
-            let Some(patch) = filtered_project_data(patch) else {
-                return invalid_project();
-            };
+            require_some! { patch = parse_project_body(&request, &body, false), invalid_project() }
+            require_some! { patch = filtered_project_data(patch), invalid_project() }
             let (organization_id, project_id) = try_response!(resolve_project_target(
                 pool,
                 &request,
@@ -484,9 +474,10 @@ async fn resolve_project_target(
             Ok(ProjectReferenceResolution::Found(project_id)) => project_id,
             Ok(ProjectReferenceResolution::NotFound) => return Err(not_found()),
             Ok(ProjectReferenceResolution::Ambiguous) => {
-                return Err(HttpResponse::Conflict().json(json!({
-                    "error":"Project shortname is ambiguous in this organization. Use the project ID."
-                })));
+                return Err(public_error!(
+                    Conflict,
+                    "Project shortname is ambiguous in this organization. Use the project ID."
+                ));
             }
             Err(_) => return Err(internal_error()),
         }
@@ -521,8 +512,10 @@ async fn resolve_delete_target(
         .map_err(|_| internal_error())?;
         let unique: std::collections::HashSet<_> = receipt_org_id.into_iter().collect();
         if unique.len() > 1 {
-            return Err(HttpResponse::Conflict()
-                .json(json!({"error":"Project deletion receipt scope is ambiguous"})));
+            return Err(public_error!(
+                Conflict,
+                "Project deletion receipt scope is ambiguous"
+            ));
         }
         if let Some(org_id) = unique.into_iter().next() {
             let mut tx = read_snapshot(pool).await.map_err(|_| internal_error())?;
@@ -603,15 +596,15 @@ fn project_attachment_error(state: &IngressState, error: StoreError) -> HttpResp
 }
 
 fn not_found() -> HttpResponse {
-    HttpResponse::NotFound().json(json!({"error":"Project not found"}))
+    public_error!(NotFound, "Project not found")
 }
 
 fn invalid_project() -> HttpResponse {
-    HttpResponse::BadRequest().json(json!({"error":"Invalid project"}))
+    public_error!(BadRequest, "Invalid project")
 }
 
 fn invalid_project_resource() -> HttpResponse {
-    HttpResponse::BadRequest().json(json!({"error":"Invalid project resource attachment"}))
+    public_error!(BadRequest, "Invalid project resource attachment")
 }
 
 fn unavailable_error(code: &'static str) -> HttpResponse {

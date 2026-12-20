@@ -31,8 +31,7 @@ impl AppState {
         if input.operation == OrganizationCatalogReadOperation::IntelligenceProfiles
             && actor.actor().kind != "user"
         {
-            return HttpResponse::Forbidden()
-                .json(serde_json::json!({"error":"Board access required"}));
+            return public_error!(Forbidden, "Board access required");
         }
         let pool = try_response!(READ.pool(self));
         match read_organization_catalog(pool, org_id, &input).await {

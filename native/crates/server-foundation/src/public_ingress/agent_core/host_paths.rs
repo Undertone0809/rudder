@@ -86,9 +86,7 @@ impl AgentHostFacts {
             .map(str::trim)
             .filter(|value| !value.is_empty())
             .unwrap_or("default");
-        if !valid_path_segment(instance_id) {
-            return Err(());
-        }
+        reject_if! { !valid_path_segment(instance_id), () }
         let instance_root = normalize(rudder_home.join("instances").join(instance_id));
         let workspace_home = match organization_home_env {
             Some(value) => resolve_configured_path(&home, &process_working_directory, value)?,
@@ -109,9 +107,7 @@ impl AgentHostFacts {
                 .join(org_storage_key)
                 .join("workspaces"),
         );
-        if environment.hostname.trim().is_empty() {
-            return Err(());
-        }
+        reject_if! { environment.hostname.trim().is_empty(), () }
 
         Ok(Self {
             home_directory,
@@ -196,9 +192,7 @@ fn valid_path_segment(value: &str) -> bool {
 
 fn organization_storage_key(org_id: &str) -> Result<String, ()> {
     let normalized = org_id.trim();
-    if !valid_path_segment(normalized) {
-        return Err(());
-    }
+    reject_if! { !valid_path_segment(normalized), () }
     let bytes = normalized.as_bytes();
     let is_uuid = bytes.len() == 36
         && bytes[8] == b'-'

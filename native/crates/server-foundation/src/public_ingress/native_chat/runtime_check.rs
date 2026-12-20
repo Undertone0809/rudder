@@ -107,10 +107,7 @@ pub(super) async fn check(
     // Scope the browser credential to this organization before checking Agent
     // configuration access or inspecting any runtime details.
     let (pool, actor, organization_id) =
-        match browser_actor_for_org(&state, &request, &organization_id, true).await {
-            Ok(value) => value,
-            Err(response) => return *response,
-        };
+        try_response!(boxed browser_actor_for_org(&state, &request, &organization_id, true).await);
     match rudder_d1_persistence::agent_core::browser_user_can_read_configs(
         &pool,
         &organization_id,
@@ -124,10 +121,10 @@ pub(super) async fn check(
         Err(_) => return unavailable(),
     }
 
-    let input: RuntimeCheckInput = match serde_json::from_slice(&body) {
-        Ok(input) => input,
-        Err(_) => return error(StatusCode::BAD_REQUEST, "invalid_runtime_check"),
-    };
+    let input: RuntimeCheckInput = try_response!(serde_json::from_slice(&body), |_| error(
+        StatusCode::BAD_REQUEST,
+        "invalid_runtime_check"
+    ));
     if input.agent_runtime_type.trim().is_empty()
         || input.agent_runtime_type.len() > 128
         || input.agent_runtime_type.chars().any(char::is_control)

@@ -80,14 +80,8 @@ pub(super) async fn send(
         return error(StatusCode::PAYLOAD_TOO_LARGE, "chat_send_too_large");
     }
     let (pool, authenticated, organization_id) =
-        match browser_actor(&state, &request, &chat, true).await {
-            Ok(value) => value,
-            Err(response) => return *response,
-        };
-    let actor = match native_principal(&authenticated, &organization_id) {
-        Ok(actor) => actor,
-        Err(response) => return *response,
-    };
+        try_response!(boxed browser_actor(&state, &request, &chat, true).await);
+    let actor = try_response!(boxed native_principal(&authenticated, &organization_id));
     match native_chat::classify_existing_send(&pool, &actor, &organization_id, &chat).await {
         Ok(native_chat::SendAuthority::Legacy) => {
             return forward_legacy_body(state, proxy, request, body).await;
@@ -109,14 +103,11 @@ pub(super) async fn send(
     if !is_json_content_type(&request) {
         return error(StatusCode::UNSUPPORTED_MEDIA_TYPE, "json_required");
     }
-    let input: SendInput = match serde_json::from_slice(&body) {
-        Ok(input) => input,
-        Err(_) => return error(StatusCode::BAD_REQUEST, "invalid_chat_send"),
-    };
-    let command = match input.into_command(&chat) {
-        Ok(command) => command,
-        Err(error_) => return input_error(error_),
-    };
+    let input: SendInput = try_response!(serde_json::from_slice(&body), |_| error(
+        StatusCode::BAD_REQUEST,
+        "invalid_chat_send"
+    ));
+    let command = try_response!(input.into_command(&chat), |error_| input_error(error_));
     let _request_permit = try_response!(admit(&state).await);
     send_admission(
         state,
@@ -173,14 +164,8 @@ pub(super) async fn first_send(
         return error(StatusCode::PAYLOAD_TOO_LARGE, "chat_send_too_large");
     }
     let (pool, authenticated, organization_id) =
-        match browser_actor_for_org(&state, &request, &organization_id, true).await {
-            Ok(value) => value,
-            Err(response) => return *response,
-        };
-    let actor = match native_principal(&authenticated, &organization_id) {
-        Ok(actor) => actor,
-        Err(response) => return *response,
-    };
+        try_response!(boxed browser_actor_for_org(&state, &request, &organization_id, true).await);
+    let actor = try_response!(boxed native_principal(&authenticated, &organization_id));
     let routing = match first_send_routing_fields(&request, &body) {
         Ok(fields) => fields,
         Err(status) => {
@@ -216,14 +201,11 @@ pub(super) async fn first_send(
             "native_chat_multipart_unsupported",
         );
     }
-    let input: FirstSendInput = match serde_json::from_slice(&body) {
-        Ok(input) => input,
-        Err(_) => return error(StatusCode::BAD_REQUEST, "invalid_chat_send"),
-    };
-    let command = match input.into_command() {
-        Ok(command) => command,
-        Err(error_) => return input_error(error_),
-    };
+    let input: FirstSendInput = try_response!(serde_json::from_slice(&body), |_| error(
+        StatusCode::BAD_REQUEST,
+        "invalid_chat_send"
+    ));
+    let command = try_response!(input.into_command(), |error_| input_error(error_));
     let _request_permit = try_response!(admit(&state).await);
     send_admission(
         state,
@@ -262,9 +244,7 @@ fn first_send_routing_fields(
 ) -> std::result::Result<FirstSendRoutingFields, StatusCode> {
     if is_json_content_type(request) {
         let value: Value = serde_json::from_slice(body).map_err(|_| StatusCode::BAD_REQUEST)?;
-        let Some(object) = value.as_object() else {
-            return Err(StatusCode::BAD_REQUEST);
-        };
+        require_some! { object = value.as_object(), Err(StatusCode::BAD_REQUEST) }
         let routing_field = |name: &str| -> std::result::Result<Option<String>, StatusCode> {
             match object.get(name) {
                 None | Some(Value::Null) => Ok(None),
@@ -495,10 +475,10 @@ async fn forward_legacy_body(
     body: web::Bytes,
 ) -> HttpResponse {
     let mut buffered = actix_web::dev::Payload::from(body);
-    let payload = match web::Payload::from_request(&request, &mut buffered).await {
-        Ok(payload) => payload,
-        Err(_) => return unavailable(),
-    };
+    let payload = try_response!(
+        web::Payload::from_request(&request, &mut buffered).await,
+        |_| unavailable()
+    );
     super::super::forward_compatibility(state, proxy, request, payload).await
 }
 
@@ -512,18 +492,12 @@ async fn send_admission(
 ) -> HttpResponse {
     // Build separate proof objects for each operation. They contain the same
     // Foundation-verified credential digest; D1 revalidates every transaction.
-    let lookup_actor = match native_principal(&authenticated, &organization_id) {
-        Ok(actor) => actor,
-        Err(response) => return *response,
-    };
-    let admission_actor = match native_principal(&authenticated, &organization_id) {
-        Ok(actor) => actor,
-        Err(response) => return *response,
-    };
-    let preflight = match lookup_admission(&pool, &lookup_actor, &organization_id, &command).await {
-        Ok(receipt) => receipt,
-        Err(error_) => return result::<Value>(Err(error_)),
-    };
+    let lookup_actor = try_response!(boxed native_principal(&authenticated, &organization_id));
+    let admission_actor = try_response!(boxed native_principal(&authenticated, &organization_id));
+    let preflight = try_response!(
+        lookup_admission(&pool, &lookup_actor, &organization_id, &command).await,
+        |error_| result::<Value>(Err(error_))
+    );
 
     let (receipt, ticket_receiver) = if let Some(receipt) = preflight {
         let Some(receipt) =
@@ -531,30 +505,21 @@ async fn send_admission(
         else {
             return unavailable();
         };
-        if !receipt.idempotent_replay {
-            return unavailable();
-        }
+        check_response! { if !receipt.idempotent_replay => unavailable() }
         (receipt, None)
     } else {
         // Exact durable retries need neither a host configuration nor a live
         // process supervisor. Only a real admission miss may reserve capacity.
-        let Some(host_runtime) = state.config.native_chat_runtime.as_ref() else {
-            return unavailable();
-        };
-        let Some(worker) = state.foundation.native_chat_worker.as_ref() else {
-            return unavailable();
-        };
+        require_some! { host_runtime = state.config.native_chat_runtime.as_ref(), unavailable() }
+        require_some! { worker = state.foundation.native_chat_worker.as_ref(), unavailable() }
         // Duplicate recovery above requires no available worker. A miss is
         // followed by an idempotent transaction that handles the race where a
         // concurrent first send commits between preflight and reservation.
-        let reservation = match worker.reserve_before_admission() {
-            Ok(value) => value,
-            Err(_) => return error(StatusCode::SERVICE_UNAVAILABLE, "native_chat_busy"),
-        };
-        let marker_actor = match native_principal(&authenticated, &organization_id) {
-            Ok(actor) => actor,
-            Err(response) => return *response,
-        };
+        let reservation = try_response!(worker.reserve_before_admission(), |_| error(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "native_chat_busy"
+        ));
+        let marker_actor = try_response!(boxed native_principal(&authenticated, &organization_id));
         let pool_for_task = pool.clone();
         let organization_for_task = organization_id.clone();
         let host = host_runtime.host.clone();
@@ -611,9 +576,7 @@ async fn send_admission(
                 else {
                     return unavailable();
                 };
-                if !receipt.idempotent_replay {
-                    return unavailable();
-                }
+                check_response! { if !receipt.idempotent_replay => unavailable() }
                 (receipt, None)
             }
         }

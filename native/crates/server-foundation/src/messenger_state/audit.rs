@@ -3,9 +3,7 @@ use serde_json::Value;
 
 fn mask(value: &str) -> String {
     let mut chars = value.chars();
-    let Some(first) = chars.next() else {
-        return "*".into();
-    };
+    require_some! { first = chars.next(), "*".into() }
     format!("{first}{}", "*".repeat(chars.count().max(1)))
 }
 fn word_byte(b: u8) -> bool {

@@ -30,12 +30,10 @@ impl AppState {
         let (actor, input) = try_response!(READ.authenticated_input(self, request, org_id, body));
         let user_id = if input.operation == IssueMetadataReadOperation::Follows {
             if actor.actor().kind != "user" {
-                return HttpResponse::Forbidden()
-                    .json(serde_json::json!({"error":"Board authentication required"}));
+                return public_error!(Forbidden, "Board authentication required");
             }
             if input.board_user_context != Some(true) {
-                return HttpResponse::Forbidden()
-                    .json(serde_json::json!({"error":"Board user context required"}));
+                return public_error!(Forbidden, "Board user context required");
             }
             Some(actor.actor().id.as_str())
         } else {
@@ -45,7 +43,7 @@ impl AppState {
         match read_issue_metadata(pool, org_id, &input, user_id).await {
             Ok(response) => json_body(response),
             Err(IssueMetadataReadError::Store(StoreError::NotFound)) => {
-                HttpResponse::NotFound().json(serde_json::json!({"error":"Issue not found"}))
+                public_error!(NotFound, "Issue not found")
             }
             Err(IssueMetadataReadError::Store(StoreError::InvalidInput)) => READ.invalid(),
             Err(_) => READ.error(

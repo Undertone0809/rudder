@@ -24,8 +24,7 @@ pub(super) async fn command(
         Some("public_current") => "runtime.binding.public_current",
         Some("public_read") => "runtime.binding.public_read",
         _ => {
-            return HttpResponse::UnprocessableEntity()
-                .json(json!({"error":"Invalid runtime binding operation"}));
+            return public_error!(UnprocessableEntity, "Invalid runtime binding operation");
         }
     };
     let actor = match state.verify_actor_envelope(&request, &org_id, action, None, &body) {
@@ -34,14 +33,13 @@ pub(super) async fn command(
             return unavailable();
         }
         Err(ActorEnvelopeVerificationError::Invalid) => {
-            return HttpResponse::Unauthorized().json(json!({"error":"Unauthorized"}));
+            return public_error!(Unauthorized, "Unauthorized");
         }
     };
     let input = match serde_json::from_slice::<Request>(&body) {
         Ok(input) => input,
         Err(_) => {
-            return HttpResponse::UnprocessableEntity()
-                .json(json!({"error":"Invalid runtime binding request"}));
+            return public_error!(UnprocessableEntity, "Invalid runtime binding request");
         }
     };
     let DatabaseState::Configured(pool) = &state.database else {
@@ -55,14 +53,16 @@ pub(super) async fn command(
         .json(json!({"error":message})),
         Err(error) => {
             tracing::warn!(error = %error, "Rust runtime binding authority failed");
-            HttpResponse::InternalServerError().json(json!({"error":"Internal server error"}))
+            public_error!(InternalServerError, "Internal server error")
         }
     }
 }
 
 fn unavailable() -> HttpResponse {
-    HttpResponse::ServiceUnavailable()
-        .json(json!({"error":"Rust runtime binding authority is unavailable"}))
+    public_error!(
+        ServiceUnavailable,
+        "Rust runtime binding authority is unavailable"
+    )
 }
 
 #[cfg(test)]

@@ -80,10 +80,7 @@ pub(super) async fn private_create(
         }
         _ => return error(StatusCode::UNAUTHORIZED, "Unauthorized"),
     };
-    let input = match validate(command.event.as_deref()) {
-        Ok(input) => input,
-        Err(issues) => return invalid(issues),
-    };
+    let input = try_response!(validate(command.event.as_deref()), |issues| invalid(issues));
     create_response(state.get_ref(), &org, &input, &authorization).await
 }
 
@@ -179,9 +176,7 @@ pub(super) fn validate(event: Option<&RawValue>) -> Result<ActivityCreateInput, 
     {
         issues.push(type_issue(Some(raw), "object", json!(["details"])));
     }
-    if !issues.is_empty() {
-        return Err(issues);
-    }
+    reject_if! { !issues.is_empty(), issues }
     Ok(ActivityCreateInput {
         actor_type,
         actor_id,

@@ -48,12 +48,8 @@ fn invalid_at(stage: &'static str) -> ConfigError {
 pub(crate) fn configure(
     mut config: PublicIngressConfig,
 ) -> Result<PublicIngressConfig, ConfigError> {
-    let Some(raw) = crate::optional_env("RUDDER_NATIVE_CHAT_HOST")? else {
-        return Ok(config);
-    };
-    if raw.len() > 64 * 1024 {
-        return Err(invalid_at("invalid native runtime installation"));
-    }
+    require_some! { raw = crate::optional_env("RUDDER_NATIVE_CHAT_HOST")?, Ok(config) }
+    reject_if! { raw.len() > 64 * 1024, invalid_at("invalid native runtime installation") }
     let installation: Installation =
         serde_json::from_str(&raw).map_err(|_| invalid_at("invalid installation shape"))?;
     // The transitional launcher also supplies its original workspace setting.
@@ -277,15 +273,11 @@ fn canonical_executable(path: &Path) -> Option<PathBuf> {
 }
 
 fn canonical_directory(path: &Path) -> Result<PathBuf, ConfigError> {
-    if !path.is_absolute() {
-        return Err(invalid_at("invalid native runtime installation"));
-    }
+    reject_if! { !path.is_absolute(), invalid_at("invalid native runtime installation") }
     let canonical = path
         .canonicalize()
         .map_err(|_| invalid_at("invalid native runtime installation"))?;
-    if !canonical.is_dir() {
-        return Err(invalid_at("invalid native runtime installation"));
-    }
+    reject_if! { !canonical.is_dir(), invalid_at("invalid native runtime installation") }
     Ok(canonical)
 }
 
@@ -318,9 +310,7 @@ fn validate_workspace_shape(path: &Path) -> Result<(), ConfigError> {
 }
 
 fn validate_workspace_input(input: Option<&str>, operator_home: &Path) -> Result<(), ConfigError> {
-    let Some(input) = input.map(str::trim).filter(|value| !value.is_empty()) else {
-        return Ok(());
-    };
+    require_some! { input = input.map(str::trim).filter(|value| !value.is_empty()), Ok(()) }
     // Joining onto a verbatim Windows home would otherwise remove `..`.
     if contains_parent_component(Path::new(input)) {
         return Err(invalid_at(

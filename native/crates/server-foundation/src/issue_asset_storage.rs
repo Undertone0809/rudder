@@ -152,9 +152,7 @@ impl NativeIssueAssetStorage {
                 let metadata = file.metadata().await.map_err(|error| {
                     format!("failed to read local storage object metadata: {error}")
                 })?;
-                if !metadata.is_file() {
-                    return Err("local storage object is not a file".to_owned());
-                }
+                reject_if! { !metadata.is_file(), "local storage object is not a file".to_owned() }
                 Ok(NativeAssetObject {
                     reader: Box::pin(file),
                     content_type: None,
@@ -304,9 +302,7 @@ fn ensure_org_object_key(org_id: &str, object_key: &str) -> Result<(), String> {
     if !object_key.starts_with(&format!("{org_id}/")) {
         return Err("Object does not belong to organization".to_owned());
     }
-    if object_key.contains("..") {
-        return Err("Invalid object key".to_owned());
-    }
+    reject_if! { object_key.contains(".."), "Invalid object key".to_owned() }
     Ok(())
 }
 

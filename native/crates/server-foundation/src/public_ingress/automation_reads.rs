@@ -78,14 +78,9 @@ pub(super) async fn dispatch_alias(
                 Ok(None) => return not_found(),
                 Err(_) => return internal_error(),
             };
-            let organization_id = match row.try_get::<String, _>("org_id") {
-                Ok(organization_id) => organization_id,
-                Err(_) => return internal_error(),
-            };
-            let status = match row.try_get::<String, _>("status") {
-                Ok(status) => status,
-                Err(_) => return internal_error(),
-            };
+            let organization_id =
+                try_response!(row.try_get::<String, _>("org_id"), |_| internal_error());
+            let status = try_response!(row.try_get::<String, _>("status"), |_| internal_error());
             if matches!(&endpoint, Endpoint::Detail { .. }) && status == "archived" {
                 return not_found();
             }

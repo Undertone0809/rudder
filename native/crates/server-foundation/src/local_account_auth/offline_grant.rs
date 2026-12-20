@@ -235,13 +235,9 @@ pub(super) fn verify_grant_and_proof(
     }
 
     let device_key = parse_ed25519_spki(device_public_key_spki)?;
-    if ed25519_thumbprint(&device_key)? != claims.public_key_thumbprint() {
-        return Err(());
-    }
+    reject_if! { ed25519_thumbprint(&device_key)? != claims.public_key_thumbprint(), () }
     let expected_grant_hash = sha256_base64url(grant.as_bytes());
-    if proof.payload.grant_hash != expected_grant_hash {
-        return Err(());
-    }
+    reject_if! { proof.payload.grant_hash != expected_grant_hash, () }
     let proof_payload = serde_json::json!({
         "version": proof.payload.version,
         "grantHash": proof.payload.grant_hash,
@@ -310,9 +306,7 @@ fn policy_epochs(policy: &OfflineGrantConfig) -> Result<PolicyEpochs, ()> {
 fn parse_claims(value: Value) -> Result<GrantClaims, ()> {
     let record = value.as_object().ok_or(())?;
     let version = integer(record, "version")?;
-    if string(record, "audience")? != "rudder-local-board" {
-        return Err(());
-    }
+    reject_if! { string(record, "audience")? != "rudder-local-board", () }
     let issuer = string(record, "issuer")?;
     let account_id = string(record, "accountId")?;
     let device_id = string(record, "deviceId")?;
@@ -325,9 +319,7 @@ fn parse_claims(value: Value) -> Result<GrantClaims, ()> {
     match version {
         1 => {
             let sign_out_epoch = integer(record, "signOutEpoch")?;
-            if sign_out_epoch < 0 {
-                return Err(());
-            }
+            reject_if! { sign_out_epoch < 0, () }
             Ok(GrantClaims::V1 {
                 issuer,
                 account_id,
@@ -411,9 +403,7 @@ fn parse_ed25519_spki(encoded: &str) -> Result<Vec<u8>, ()> {
 }
 
 fn ed25519_thumbprint(raw_public_key: &[u8]) -> Result<String, ()> {
-    if raw_public_key.len() != 32 {
-        return Err(());
-    }
+    reject_if! { raw_public_key.len() != 32, () }
     let x = URL_SAFE_NO_PAD.encode(raw_public_key);
     let jwk = serde_json::json!({"crv": "Ed25519", "kty": "OKP", "x": x});
     Ok(sha256_base64url(&canonical_json(&jwk)?))
@@ -461,9 +451,7 @@ fn append_canonical_json(value: &Value, output: &mut String) -> Result<(), ()> {
 
 fn canonical_number(value: &Number) -> Result<String, ()> {
     if let Some(integer) = value.as_i64() {
-        if !is_safe_integer(integer) {
-            return Err(());
-        }
+        reject_if! { !is_safe_integer(integer), () }
         return Ok(integer.to_string());
     }
     let float = value.as_f64().ok_or(())?;
@@ -475,17 +463,13 @@ fn canonical_number(value: &Number) -> Result<String, ()> {
 
 fn integer(record: &Map<String, Value>, key: &str) -> Result<i64, ()> {
     let value = record.get(key).and_then(Value::as_i64).ok_or(())?;
-    if !is_safe_integer(value) {
-        return Err(());
-    }
+    reject_if! { !is_safe_integer(value), () }
     Ok(value)
 }
 
 fn string(record: &Map<String, Value>, key: &str) -> Result<String, ()> {
     let value = record.get(key).and_then(Value::as_str).ok_or(())?;
-    if value.is_empty() || value.len() > 512 {
-        return Err(());
-    }
+    reject_if! { value.is_empty() || value.len() > 512, () }
     Ok(value.to_owned())
 }
 

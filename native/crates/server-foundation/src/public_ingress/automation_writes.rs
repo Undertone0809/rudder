@@ -398,9 +398,7 @@ async fn private_write(
     let Some(authorization) = credential.authorizer(&envelope, run_id.as_deref()) else {
         return error(401, "Unauthorized");
     };
-    let Some(id) = legacy_automation_id(&id) else {
-        return error(500, "Internal server error");
-    };
+    require_some! { id = legacy_automation_id(&id), error(500, "Internal server error") }
     let id = id.to_string();
     let (organization_id, id) = if matches!(operation, Operation::Create) {
         (Some(id.as_str()), None)
@@ -514,9 +512,7 @@ pub(super) async fn dispatch_alias(
         return error(404, "Automation route not found");
     };
     let body = try_response!(read_request::load_write_body(&state, &mut payload).await);
-    if let Some(response) = read_request::body_or_host_rejection(&state, &request, &body) {
-        return response;
-    }
+    check_response! { read_request::body_or_host_rejection(&state, &request, &body) }
     let has_json = has_json_content_type(request.headers()) && !body.is_empty();
     let input = if has_json {
         match std::str::from_utf8(&body)

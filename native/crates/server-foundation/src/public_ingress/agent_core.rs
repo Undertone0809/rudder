@@ -97,9 +97,7 @@ pub(super) async fn dispatch_alias(
     request: HttpRequest,
     mut payload: web::Payload,
 ) -> HttpResponse {
-    let Some(endpoint) = endpoint_for_path(request.uri().path()) else {
-        return not_found();
-    };
+    require_some! { endpoint = endpoint_for_path(request.uri().path()), not_found() }
     let body = try_response!(
         super::read_request::load_foundation_body(&state, &mut payload, "invalid_request_body")
             .await
@@ -183,7 +181,7 @@ fn method_matches(method: &Method, endpoint: &Endpoint) -> bool {
 }
 
 fn not_found() -> HttpResponse {
-    HttpResponse::NotFound().json(json!({"error":"API route not found"}))
+    public_error!(NotFound, "API route not found")
 }
 
 async fn execute(
@@ -207,16 +205,11 @@ async fn execute(
         // SyntaxErrors, so malformed JSON and strict-parser scalar values are
         // surfaced as the generic 500 response despite body-parser's 400 tag.
         Err(()) => {
-            return HttpResponse::InternalServerError()
-                .json(json!({"error":"Internal server error"}));
+            return public_error!(InternalServerError, "Internal server error");
         }
     };
-    if let Some(response) = super::private_host_rejection(&state, &request) {
-        return response;
-    }
-    if !method_matches(request.method(), &endpoint) {
-        return not_found();
-    }
+    check_response! { super::private_host_rejection(&state, &request) }
+    check_response! { if !method_matches(request.method(), &endpoint) => not_found() }
     try_response!(state.check_forwarding(&request));
     let public_agent_create = is_agent_create_endpoint(&endpoint, &request);
     let public_agent_update =
@@ -260,15 +253,13 @@ async fn execute(
         let body = match serde_json::to_vec(&command) {
             Ok(body) => body,
             Err(_) => {
-                return HttpResponse::InternalServerError()
-                    .json(json!({"error":"Internal server error"}));
+                return public_error!(InternalServerError, "Internal server error");
             }
         };
         let command = match AgentCoreRequest::parse(&body) {
             Ok(command) => command,
             Err(_) => {
-                return HttpResponse::InternalServerError()
-                    .json(json!({"error":"Internal server error"}));
+                return public_error!(InternalServerError, "Internal server error");
             }
         };
         if let Err(error) = command.validate_static_input() {
@@ -276,16 +267,14 @@ async fn execute(
         }
     }
     let identity = try_response!(state.checked_identity(&request).await);
-    if let Some(response) = agent_cli_context_mismatch_response(&request, &identity) {
-        return response;
-    }
+    check_response! { agent_cli_context_mismatch_response(&request, &identity) }
     if matches!(&identity, NativeIngressIdentity::None)
         && matches!(
             &endpoint,
             Endpoint::Keys(_) | Endpoint::KeyRevoke { .. } | Endpoint::ResetSession(_)
         )
     {
-        return HttpResponse::Forbidden().json(json!({"error":"Board access required"}));
+        return public_error!(Forbidden, "Board access required");
     }
     // This is the Rust equivalent of boardMutationGuard(): cookie-backed
     // board actors need a same-host browser origin; local-implicit and bearer
@@ -313,16 +302,12 @@ async fn execute(
     }
     let _permit = try_response!(state.foundation.admit().await);
     let Some((actor, session_id)) = identity.actor_and_session() else {
-        return state
-            .foundation
-            .json_error(StatusCode::UNAUTHORIZED, "unauthorized");
+        return ingress_error!(state, UNAUTHORIZED, "unauthorized");
     };
     let native_auth = match native_authorizer(&identity, &actor, &session_id, &state) {
         Some(authorizer) => authorizer,
         None => {
-            return state
-                .foundation
-                .json_error(StatusCode::UNAUTHORIZED, "unauthorized");
+            return ingress_error!(state, UNAUTHORIZED, "unauthorized");
         }
     };
     let mut command = request_command(&state, &request, endpoint, parsed_body);
@@ -332,15 +317,17 @@ async fn execute(
     }
     if public_agent_create && command["input"]["nodeOwned"]["instructionsBundle"].is_object() {
         let Some(org_id) = command["orgId"].as_str() else {
-            return state.foundation.json_error(
-                StatusCode::SERVICE_UNAVAILABLE,
-                "agent_core_host_context_unavailable",
+            return ingress_error!(
+                state,
+                SERVICE_UNAVAILABLE,
+                "agent_core_host_context_unavailable"
             );
         };
         let Ok(facts) = host_paths::AgentHostFacts::resolve(org_id) else {
-            return state.foundation.json_error(
-                StatusCode::SERVICE_UNAVAILABLE,
-                "agent_core_host_context_unavailable",
+            return ingress_error!(
+                state,
+                SERVICE_UNAVAILABLE,
+                "agent_core_host_context_unavailable"
             );
         };
         command["homeDirectory"] = json!(facts.home_directory);
@@ -355,10 +342,7 @@ async fn execute(
     }
     let pool = try_response!(state.foundation.database_pool());
     let Some(key) = state.foundation.config.actor_envelope_key.as_ref() else {
-        return state.foundation.json_error(
-            StatusCode::SERVICE_UNAVAILABLE,
-            "actor_envelope_unconfigured",
-        );
+        return ingress_error!(state, SERVICE_UNAVAILABLE, "actor_envelope_unconfigured");
     };
     let request_target = request.uri().to_string();
     let request_id = Uuid::new_v4().to_string();
@@ -367,9 +351,7 @@ async fn execute(
     let command_bytes = match serde_json::to_vec(&command) {
         Ok(bytes) => bytes,
         Err(_) => {
-            return state
-                .foundation
-                .json_error(StatusCode::INTERNAL_SERVER_ERROR, "internal_server_error");
+            return ingress_error!(state, INTERNAL_SERVER_ERROR, "internal_server_error");
         }
     };
     let envelope = ActorEnvelope::new(
@@ -405,16 +387,13 @@ async fn execute(
     }) {
         Some(actor) => actor,
         None => {
-            return state.foundation.json_error(
-                StatusCode::SERVICE_UNAVAILABLE,
-                "actor_envelope_unavailable",
-            );
+            return ingress_error!(state, SERVICE_UNAVAILABLE, "actor_envelope_unavailable");
         }
     };
     let parsed = match AgentCoreRequest::parse(&command_bytes) {
         Ok(command) => command,
         Err(_) => {
-            return HttpResponse::BadRequest().json(json!({"error":"Invalid Agent command"}));
+            return public_error!(BadRequest, "Invalid Agent command");
         }
     };
     if let Err(error) = admit_agent(&actor, &parsed) {
@@ -431,15 +410,13 @@ async fn execute(
         let resolve_bytes = match serde_json::to_vec(&command) {
             Ok(bytes) => bytes,
             Err(_) => {
-                return state
-                    .foundation
-                    .json_error(StatusCode::INTERNAL_SERVER_ERROR, "internal_server_error");
+                return ingress_error!(state, INTERNAL_SERVER_ERROR, "internal_server_error");
             }
         };
         let resolve_command = match AgentCoreRequest::parse(&resolve_bytes) {
             Ok(command) => command,
             Err(_) => {
-                return HttpResponse::BadRequest().json(json!({"error":"Invalid Agent command"}));
+                return public_error!(BadRequest, "Invalid Agent command");
             }
         };
         let resolved = match execute_agent_with_native_auth(
@@ -453,9 +430,10 @@ async fn execute(
             Ok((200, body)) => match serde_json::from_str::<Value>(&body) {
                 Ok(value) => value,
                 Err(_) => {
-                    return state.foundation.json_error(
-                        StatusCode::SERVICE_UNAVAILABLE,
-                        "agent_core_resolution_unavailable",
+                    return ingress_error!(
+                        state,
+                        SERVICE_UNAVAILABLE,
+                        "agent_core_resolution_unavailable"
                     );
                 }
             },
@@ -463,9 +441,10 @@ async fn execute(
             Err(error) => return response_error(error),
         };
         let Some(org_id) = resolved["orgId"].as_str() else {
-            return state.foundation.json_error(
-                StatusCode::SERVICE_UNAVAILABLE,
-                "agent_core_resolution_unavailable",
+            return ingress_error!(
+                state,
+                SERVICE_UNAVAILABLE,
+                "agent_core_resolution_unavailable"
             );
         };
         if requested_org
@@ -474,18 +453,20 @@ async fn execute(
         {
             // Keep the organization-scoped Express route's 404 boundary: a
             // valid Agent id must not be usable through another org's URL.
-            return HttpResponse::NotFound().json(json!({"error":"Agent not found"}));
+            return public_error!(NotFound, "Agent not found");
         }
         let Some(agent_id) = resolved["id"].as_str() else {
-            return state.foundation.json_error(
-                StatusCode::SERVICE_UNAVAILABLE,
-                "agent_core_resolution_unavailable",
+            return ingress_error!(
+                state,
+                SERVICE_UNAVAILABLE,
+                "agent_core_resolution_unavailable"
             );
         };
         let Ok(facts) = host_paths::AgentHostFacts::resolve(org_id) else {
-            return state.foundation.json_error(
-                StatusCode::SERVICE_UNAVAILABLE,
-                "agent_core_host_context_unavailable",
+            return ingress_error!(
+                state,
+                SERVICE_UNAVAILABLE,
+                "agent_core_host_context_unavailable"
             );
         };
         command["id"] = json!(agent_id);
@@ -504,15 +485,13 @@ async fn execute(
     let command_bytes = match serde_json::to_vec(&command) {
         Ok(bytes) => bytes,
         Err(_) => {
-            return state
-                .foundation
-                .json_error(StatusCode::INTERNAL_SERVER_ERROR, "internal_server_error");
+            return ingress_error!(state, INTERNAL_SERVER_ERROR, "internal_server_error");
         }
     };
     let command = match AgentCoreRequest::parse(&command_bytes) {
         Ok(command) => command,
         Err(_) => {
-            return HttpResponse::BadRequest().json(json!({"error":"Invalid Agent command"}));
+            return public_error!(BadRequest, "Invalid Agent command");
         }
     };
     if let Err(error) = admit_agent(&actor, &command) {
@@ -720,9 +699,7 @@ fn parse_public_json_body(
     // Express's default express.json() parser is strict: JSON values must be
     // objects or arrays. Explicit null therefore stays a parser error, while
     // a missing body remains omitted from AgentCoreRequest.input.
-    if !body.is_object() && !body.is_array() {
-        return Err(());
-    }
+    reject_if! { !body.is_object() && !body.is_array(), () }
     Ok(Some(body))
 }
 

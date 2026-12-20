@@ -102,10 +102,10 @@ impl PublicIngressWebSocketProxy {
                 .insert_header((header::ALLOW, "GET"))
                 .finish();
         }
-        let identity = match self.forwarding_policy.identity(&request) {
-            Ok(identity) => identity,
-            Err(_) => return proxy_error(StatusCode::BAD_REQUEST, "invalid_forwarding_identity"),
-        };
+        let identity = try_response!(self.forwarding_policy.identity(&request), |_| proxy_error(
+            StatusCode::BAD_REQUEST,
+            "invalid_forwarding_identity"
+        ));
 
         let Some(host) = request.headers().get(header::HOST).cloned() else {
             return proxy_error(StatusCode::BAD_REQUEST, "missing_host");
@@ -130,11 +130,10 @@ impl PublicIngressWebSocketProxy {
             }
         };
 
-        let (mut downstream_response, downstream_session, downstream_stream) =
-            match actix_ws::handle(&request, payload) {
-                Ok(connection) => connection,
-                Err(_) => return proxy_error(StatusCode::BAD_REQUEST, "invalid_websocket_upgrade"),
-            };
+        let (mut downstream_response, downstream_session, downstream_stream) = try_response!(
+            actix_ws::handle(&request, payload),
+            |_| proxy_error(StatusCode::BAD_REQUEST, "invalid_websocket_upgrade")
+        );
 
         let upstream_url = format!("ws://{}{}", self.upstream_authority, raw_target);
         let client = ClientBuilder::new()
@@ -171,10 +170,8 @@ impl PublicIngressWebSocketProxy {
         } else {
             connect.await
         };
-        let (upstream_response, upstream_socket) = match connection {
-            Ok(connection) => connection,
-            Err(error) => return upstream_handshake_error(error),
-        };
+        let (upstream_response, upstream_socket) =
+            try_response!(connection, |error| upstream_handshake_error(error));
         let selected_protocol = match selected_protocol(upstream_response.headers(), &protocols) {
             Ok(protocol) => protocol,
             Err(()) => return proxy_error(StatusCode::BAD_GATEWAY, "invalid_upstream_subprotocol"),
@@ -462,9 +459,7 @@ fn offered_protocols(headers: &HeaderMap) -> Result<Vec<String>, ()> {
     for value in headers.get_all(header::SEC_WEBSOCKET_PROTOCOL) {
         let value = value.to_str().map_err(|_| ())?;
         for protocol in value.split(',').map(str::trim) {
-            if protocol.is_empty() || !is_http_token(protocol) {
-                return Err(());
-            }
+            reject_if! { protocol.is_empty() || !is_http_token(protocol), () }
             protocols.push(protocol.to_owned());
         }
     }
@@ -473,12 +468,8 @@ fn offered_protocols(headers: &HeaderMap) -> Result<Vec<String>, ()> {
 
 fn selected_protocol(headers: &HeaderMap, offered: &[String]) -> Result<Option<HeaderValue>, ()> {
     let mut values = headers.get_all(header::SEC_WEBSOCKET_PROTOCOL);
-    let Some(value) = values.next() else {
-        return Ok(None);
-    };
-    if values.next().is_some() {
-        return Err(());
-    }
+    require_some! { value = values.next(), Ok(None) }
+    reject_if! { values.next().is_some(), () }
     let protocol = value.to_str().map_err(|_| ())?;
     if !is_http_token(protocol) || !offered.iter().any(|offered| offered == protocol) {
         return Err(());

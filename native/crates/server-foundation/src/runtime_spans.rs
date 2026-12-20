@@ -39,8 +39,7 @@ pub(super) async fn command(
         Some("read_message_transcript") => "runtime.span.read_message_transcript",
         Some("read_conversation_messages") => "runtime.span.read_conversation_messages",
         _ => {
-            return HttpResponse::UnprocessableEntity()
-                .json(json!({"error":"Invalid runtime span operation"}));
+            return public_error!(UnprocessableEntity, "Invalid runtime span operation");
         }
     };
     let actor = match state.verify_actor_envelope(&request, &org_id, action, None, &body) {
@@ -49,14 +48,13 @@ pub(super) async fn command(
             return unavailable();
         }
         Err(ActorEnvelopeVerificationError::Invalid) => {
-            return HttpResponse::Unauthorized().json(json!({"error":"Unauthorized"}));
+            return public_error!(Unauthorized, "Unauthorized");
         }
     };
     let input = match serde_json::from_slice::<Request>(&body) {
         Ok(input) => input,
         Err(_) => {
-            return HttpResponse::UnprocessableEntity()
-                .json(json!({"error":"Invalid runtime span request"}));
+            return public_error!(UnprocessableEntity, "Invalid runtime span request");
         }
     };
     let DatabaseState::Configured(pool) = &state.database else {
@@ -70,7 +68,7 @@ pub(super) async fn command(
         .json(json!({"error":message})),
         Err(error) => {
             tracing::warn!(error = %error, "Rust runtime span authority failed");
-            HttpResponse::InternalServerError().json(json!({"error":"Internal server error"}))
+            public_error!(InternalServerError, "Internal server error")
         }
     }
 }
@@ -221,9 +219,7 @@ fn codex_reader_launch(
 ) -> Result<(ProcessLaunch, String), &'static str> {
     let host = &runtime.host;
     let paths = &runtime.paths;
-    if !host.has_trusted_executable_search_path() {
-        return Err("trusted_executable_path_unavailable");
-    }
+    reject_if! { !host.has_trusted_executable_search_path(), "trusted_executable_path_unavailable" }
     let profile_home = historical_codex_profile_home(
         host,
         plan.organization_id(),
@@ -281,8 +277,10 @@ fn codex_reader_owner_token(attempt_id: &str) -> String {
 }
 
 fn unavailable() -> HttpResponse {
-    HttpResponse::ServiceUnavailable()
-        .json(json!({"error":"Rust runtime span authority is unavailable"}))
+    public_error!(
+        ServiceUnavailable,
+        "Rust runtime span authority is unavailable"
+    )
 }
 
 #[cfg(test)]

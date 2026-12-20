@@ -174,10 +174,10 @@ pub(super) async fn handle(
             );
         }
     };
-    let body = match super::read_request::load_auth_body(&mut payload).await {
-        Ok(body) => body,
-        Err(response) => return no_store(response),
-    };
+    let body = try_response!(
+        super::read_request::load_auth_body(&mut payload).await,
+        |response| no_store(response)
+    );
     let json_body = match parse_json_body(&request, &body) {
         Ok(body) => body,
         Err(ParseBodyError::InvalidJson) => {
@@ -206,14 +206,11 @@ pub(super) async fn handle(
                 .json_error(StatusCode::SERVICE_UNAVAILABLE, "database_disabled"),
         );
     };
-    let mut transaction = match pool.begin().await {
-        Ok(transaction) => transaction,
-        Err(_) => return no_store(unavailable(&state)),
-    };
-    let actor = match authenticate_optional(&state, &request, &mut transaction).await {
-        Ok(actor) => actor,
-        Err(response) => return no_store(response),
-    };
+    let mut transaction = try_response!(pool.begin().await, |_| no_store(unavailable(&state)));
+    let actor = try_response!(
+        authenticate_optional(&state, &request, &mut transaction).await,
+        |response| no_store(response)
+    );
 
     let response = match endpoint {
         Endpoint::Create => create(&state, &request, &mut transaction, json_body).await,
@@ -297,9 +294,7 @@ async fn authenticate_optional(
     request: &HttpRequest,
     transaction: &mut Transaction<'_, Postgres>,
 ) -> Result<Option<CliActor>, HttpResponse> {
-    let Some(config) = state.cli_auth_browser_auth.as_ref() else {
-        return Ok(None);
-    };
+    require_some! { config = state.cli_auth_browser_auth.as_ref(), Ok(None) }
     match browser_auth::authenticate(config, request, transaction, None).await {
         Ok(actor) => Ok(Some(actor.into())),
         Err(BrowserAuthError::Unauthorized | BrowserAuthError::Forbidden)
@@ -404,9 +399,7 @@ async fn poll(
     actor: Option<&CliActor>,
     id: &str,
 ) -> Result<HttpResponse, HttpResponse> {
-    let Some(token) = query_token(request.query_string()) else {
-        return Err(challenge_not_found(state));
-    };
+    require_some! { token = query_token(request.query_string()), Err(challenge_not_found(state)) }
     let Some(challenge) = persistence::describe_challenge(
         transaction,
         id,
@@ -470,9 +463,7 @@ async fn approve(
         Some(body) => serde_json::from_value(body).map_err(|_| validation_error())?,
         None => return Err(validation_error()),
     };
-    if !(16..=256).contains(&utf16_len(&input.token)) {
-        return Err(validation_error());
-    }
+    reject_if! { !(16..=256).contains(&utf16_len(&input.token)), validation_error() }
     let access = persistence::board_access(transaction, &actor.user_id)
         .await
         .map_err(|_| unavailable_response(state))?;
@@ -538,9 +529,7 @@ async fn cancel(
         Some(body) => serde_json::from_value(body).map_err(|_| validation_error())?,
         None => return Err(validation_error()),
     };
-    if !(16..=256).contains(&utf16_len(&input.token)) {
-        return Err(validation_error());
-    }
+    reject_if! { !(16..=256).contains(&utf16_len(&input.token)), validation_error() }
     let status = persistence::cancel_challenge(
         transaction,
         id,

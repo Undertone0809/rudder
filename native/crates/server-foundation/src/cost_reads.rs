@@ -30,7 +30,7 @@ impl AppState {
         match read_costs(pool, org_id, &input).await {
             Ok(response) => json_body(response),
             Err(StoreError::NotFound) => {
-                HttpResponse::NotFound().json(serde_json::json!({"error":"Organization not found"}))
+                public_error!(NotFound, "Organization not found")
             }
             Err(StoreError::InvalidInput) => READ.invalid(),
             Err(_) => READ.error(StatusCode::INTERNAL_SERVER_ERROR, "cost_read_failed"),

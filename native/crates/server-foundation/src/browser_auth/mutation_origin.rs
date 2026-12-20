@@ -21,9 +21,7 @@ impl BrowserMutationPolicy {
     /// session and local-implicit actors, while explicit bearer actors remain
     /// usable. Loopback binding alone does not prevent cross-origin requests.
     pub fn new(origins: &[String]) -> Result<Self, BrowserMutationPolicyError> {
-        if origins.len() > 64 {
-            return Err(BrowserMutationPolicyError);
-        }
+        reject_if! { origins.len() > 64, BrowserMutationPolicyError }
         let trusted_origins = origins
             .iter()
             .map(|value| parse_origin(value, false).ok_or(BrowserMutationPolicyError))
@@ -65,9 +63,7 @@ fn one_header(
 ) -> Result<Option<&str>, BrowserAuthError> {
     let mut values = request.headers().get_all(name);
     let first = values.next();
-    if values.next().is_some() {
-        return Err(BrowserAuthError::Forbidden);
-    }
+    reject_if! { values.next().is_some(), BrowserAuthError::Forbidden }
     first
         .map(|value| value.to_str().map_err(|_| BrowserAuthError::Forbidden))
         .transpose()

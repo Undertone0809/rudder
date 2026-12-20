@@ -48,9 +48,7 @@ pub(super) async fn dispatch(
         super::read_request::load_foundation_body(&state, &mut payload, "request_body_invalid")
             .await
     );
-    if let Some(response) = super::read_request::body_or_host_rejection(&state, &request, &body) {
-        return response;
-    }
+    check_response! { super::read_request::body_or_host_rejection(&state, &request, &body) }
     let identity = try_response!(state.checked_identity(&request).await);
     let _permit = try_response!(state.foundation.admit().await);
     let paged = matches!(view, GoalReadView::History | GoalReadView::Timeline);

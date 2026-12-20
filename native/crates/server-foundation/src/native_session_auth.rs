@@ -311,9 +311,7 @@ fn decode_cookie_component(value: &str) -> Result<String, ()> {
             index += 1;
             continue;
         }
-        if index + 2 >= source.len() {
-            return Err(());
-        }
+        reject_if! { index + 2 >= source.len(), () }
         let high = hex_digit(source[index + 1]).ok_or(())?;
         let low = hex_digit(source[index + 2]).ok_or(())?;
         decoded.push((high << 4) | low);

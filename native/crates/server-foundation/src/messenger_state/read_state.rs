@@ -32,9 +32,7 @@ pub(super) async fn read(
         return encode(&json!({"threadKey":key,"lastReadAt":stamp}));
     }
     if let Some(id) = key.strip_prefix("issue:") {
-        if !can_issue(tx, s, id).await? {
-            return Err(Error::Http(404, "Messenger thread not found"));
-        }
+        reject_if! { !can_issue(tx, s, id).await?, Error::Http(404, "Messenger thread not found") }
         let attention =
             mutation_snapshot::issue_attention(tx, s.org, s.user, &locale(), Some(id)).await?;
         effective=sqlx::query_scalar("SELECT greatest(coalesce($1::timestamptz,current_setting('rudder.messenger_now')::timestamptz),$2::timestamptz,(SELECT updated_at FROM issues WHERE org_id=$3::uuid AND id=$4::uuid))::text").bind(effective).bind(attention).bind(s.org).bind(id).fetch_one(&mut **tx).await?;
@@ -65,9 +63,7 @@ pub(super) async fn issue(tx: &mut Tx<'_>, s: &Scope<'_>, id: &str) -> Result<St
     .bind(id)
     .fetch_optional(&mut **tx)
     .await?;
-    if exists.is_none() {
-        return Err(Error::Http(404, "Issue not found"));
-    }
+    reject_if! { exists.is_none(), Error::Http(404, "Issue not found") }
     let raw:String=sqlx::query_scalar(&format!("INSERT INTO issue_read_states(org_id,issue_id,user_id,last_read_at,updated_at) VALUES($1::uuid,$2::uuid,$3,current_setting('rudder.messenger_now')::timestamptz,current_setting('rudder.messenger_now')::timestamptz) ON CONFLICT(org_id,issue_id,user_id) DO UPDATE SET last_read_at=EXCLUDED.last_read_at,updated_at=EXCLUDED.updated_at RETURNING jsonb_build_object('id',id,'orgId',org_id,'issueId',issue_id,'userId',user_id,'lastReadAt',to_char(last_read_at AT TIME ZONE 'UTC','{STAMP}'),'createdAt',to_char(created_at AT TIME ZONE 'UTC','{STAMP}'),'updatedAt',to_char(updated_at AT TIME ZONE 'UTC','{STAMP}'))::text")).bind(s.org).bind(id).bind(s.user).fetch_one(&mut **tx).await?;
     // The public Issue alias records a read even if the user does not track it;
     // the legacy Messenger update returned null in that case and was ignored.

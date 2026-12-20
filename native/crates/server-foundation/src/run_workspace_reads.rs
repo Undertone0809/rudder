@@ -29,8 +29,7 @@ impl AppState {
         let (pool, _, input) = try_response!(READ.prepare(self, request, org_id, body));
         match read_run_workspaces(pool, org_id, &input).await {
             Ok(response) => json_body(response),
-            Err(StoreError::NotFound) => HttpResponse::NotFound()
-                .json(serde_json::json!({"error":"Run workspace not found"})),
+            Err(StoreError::NotFound) => public_error!(NotFound, "Run workspace not found"),
             Err(StoreError::InvalidInput) => READ.invalid(),
             Err(_) => internal_error(),
         }

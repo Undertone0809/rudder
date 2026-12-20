@@ -41,40 +41,30 @@ async fn resolve(
     body: web::Bytes,
 ) -> HttpResponse {
     if request.uri().path() != "/api/auth/get-session" {
-        return state
-            .foundation
-            .json_error(StatusCode::NOT_FOUND, "route_not_found");
+        return ingress_error!(state, NOT_FOUND, "route_not_found");
     }
     if request.method() != Method::GET {
-        return state
-            .foundation
-            .json_error(StatusCode::NOT_FOUND, "route_not_found");
+        return ingress_error!(state, NOT_FOUND, "route_not_found");
     }
     if !body.is_empty() {
-        return state
-            .foundation
-            .json_error(StatusCode::BAD_REQUEST, "session_read_body_not_allowed");
+        return ingress_error!(state, BAD_REQUEST, "session_read_body_not_allowed");
     }
     try_response!(state.check_forwarding(&request));
     let Some(config) = &state.config.browser_auth else {
-        return state.foundation.json_error(
-            StatusCode::SERVICE_UNAVAILABLE,
-            "native_browser_auth_not_configured",
+        return ingress_error!(
+            state,
+            SERVICE_UNAVAILABLE,
+            "native_browser_auth_not_configured"
         );
     };
     let _permit = try_response!(state.foundation.admit().await);
     let DatabaseState::Configured(pool) = &state.foundation.database else {
-        return state
-            .foundation
-            .json_error(StatusCode::SERVICE_UNAVAILABLE, "database_disabled");
+        return ingress_error!(state, SERVICE_UNAVAILABLE, "database_disabled");
     };
     let mut connection = match pool.acquire().await {
         Ok(connection) => connection,
         Err(_) => {
-            return state.foundation.json_error(
-                StatusCode::SERVICE_UNAVAILABLE,
-                "authentication_unavailable",
-            );
+            return ingress_error!(state, SERVICE_UNAVAILABLE, "authentication_unavailable");
         }
     };
     match authenticate(config, &request, &mut connection, None).await {
