@@ -221,7 +221,7 @@ type CustomIntegrationFormState = {
 function defaultCustomIntegrationForm(kind: CustomIntegrationKind): CustomIntegrationFormState {
   return {
     kind,
-    displayName: kind === "mcp_server" ? "MCP Server" : "Custom API",
+    displayName: customIntegrationKindLabel(kind),
     description: "",
     scope: "agent",
     endpointUrl: "",
@@ -301,6 +301,27 @@ export function AgentIntegrationsTab({ agent, orgId }: AgentIntegrationsTabProps
     setManagedProviderAccess(status.agent?.access ?? "none");
     setManagedProviderConflict("");
   };
+  function showError(title: string, error: unknown) {
+    pushToast({ title, body: error instanceof Error ? error.message : undefined, tone: "error" });
+  }
+
+  function integrationFeedback(
+    list: "integrations" | "customIntegrations",
+    successTitle: string,
+    failureTitle: string,
+    onSuccess?: () => void,
+  ) {
+    return {
+      onSuccess: async () => {
+        pushToast({ title: successTitle, tone: "success" });
+        onSuccess?.();
+        await queryClient.invalidateQueries({ queryKey: queryKeys.agents[list](agent.id) });
+        await queryClient.invalidateQueries({ queryKey: queryKeys.agents.detail(agent.id) });
+      },
+      onError: (error: unknown) => showError(failureTitle, error),
+    };
+  }
+
   const updateManagedProviderAccess = useMutation({
     mutationFn: async () => {
       const effectiveConnectionId = managedProvider?.agent?.effectiveConnectionId;
@@ -345,11 +366,7 @@ export function AgentIntegrationsTab({ agent, orgId }: AgentIntegrationsTabProps
         }
         return;
       }
-      pushToast({
-        title: "Could not update agent access",
-        body: error instanceof Error ? error.message : undefined,
-        tone: "error",
-      });
+      showError("Could not update agent access", error);
     },
   });
   const connectManagedProvider = useMutation({
@@ -400,13 +417,10 @@ export function AgentIntegrationsTab({ agent, orgId }: AgentIntegrationsTabProps
         managedMcpProviderStatusQuery.refetch(),
       ]);
     },
-    onError: (error) => pushToast({
-      title: connectionTargetProvider?.provider === "github"
-        ? "Could not connect GitHub"
-        : "Could not start authorization",
-      body: error instanceof Error ? error.message : undefined,
-      tone: "error",
-    }),
+    onError: (error) => showError(
+      connectionTargetProvider?.provider === "github" ? "Could not connect GitHub" : "Could not start authorization",
+      error,
+    ),
   });
   const openSetup = useMutation({
     mutationFn: () => agentsApi.startFeishuSetupSession(agent.id, {
@@ -426,11 +440,7 @@ export function AgentIntegrationsTab({ agent, orgId }: AgentIntegrationsTabProps
       pushToast({ title: `Opened setup for ${result.suggestedBotName}`, tone: "success" });
     },
     onError: (error) => {
-      pushToast({
-        title: "Failed to open integration setup",
-        body: error instanceof Error ? error.message : undefined,
-        tone: "error",
-      });
+      showError("Failed to open integration setup", error);
     },
   });
 
@@ -462,11 +472,7 @@ export function AgentIntegrationsTab({ agent, orgId }: AgentIntegrationsTabProps
         timeoutId = setTimeout(poll, 2500);
       } catch (error) {
         if (cancelled) return;
-        pushToast({
-          title: "Failed to check Feishu setup",
-          body: error instanceof Error ? error.message : undefined,
-          tone: "error",
-        });
+        showError("Failed to check Feishu setup", error);
         timeoutId = setTimeout(poll, 5000);
       }
     };
@@ -479,18 +485,11 @@ export function AgentIntegrationsTab({ agent, orgId }: AgentIntegrationsTabProps
   }, [agent.id, orgId, pushToast, queryClient, setupSession]);
   const revokeIntegration = useMutation({
     mutationFn: (integrationId: string) => agentsApi.revokeIntegration(agent.id, integrationId, orgId),
-    onSuccess: async () => {
-      pushToast({ title: "Integration disconnected", tone: "success" });
-      await queryClient.invalidateQueries({ queryKey: queryKeys.agents.integrations(agent.id) });
-      await queryClient.invalidateQueries({ queryKey: queryKeys.agents.detail(agent.id) });
-    },
-    onError: (error) => {
-      pushToast({
-        title: "Failed to disconnect integration",
-        body: error instanceof Error ? error.message : undefined,
-        tone: "error",
-      });
-    },
+    ...integrationFeedback(
+      "integrations",
+      "Integration disconnected",
+      "Failed to disconnect integration",
+    ),
   });
   const updateIntegrationSettings = useMutation({
     mutationFn: (input: { integrationId: string; notifyFeishu: boolean }) =>
@@ -503,18 +502,11 @@ export function AgentIntegrationsTab({ agent, orgId }: AgentIntegrationsTabProps
           },
         },
       }, orgId),
-    onSuccess: async () => {
-      pushToast({ title: "Feishu settings updated", tone: "success" });
-      await queryClient.invalidateQueries({ queryKey: queryKeys.agents.integrations(agent.id) });
-      await queryClient.invalidateQueries({ queryKey: queryKeys.agents.detail(agent.id) });
-    },
-    onError: (error) => {
-      pushToast({
-        title: "Failed to update Feishu settings",
-        body: error instanceof Error ? error.message : undefined,
-        tone: "error",
-      });
-    },
+    ...integrationFeedback(
+      "integrations",
+      "Feishu settings updated",
+      "Failed to update Feishu settings",
+    ),
   });
   const createCustomIntegration = useMutation({
     mutationFn: (form: CustomIntegrationFormState) => {
@@ -541,34 +533,20 @@ export function AgentIntegrationsTab({ agent, orgId }: AgentIntegrationsTabProps
       };
       return agentsApi.createCustomIntegration(agent.id, payload, orgId);
     },
-    onSuccess: async () => {
-      pushToast({ title: "Custom integration connected", tone: "success" });
-      setCustomForm(null);
-      await queryClient.invalidateQueries({ queryKey: queryKeys.agents.customIntegrations(agent.id) });
-      await queryClient.invalidateQueries({ queryKey: queryKeys.agents.detail(agent.id) });
-    },
-    onError: (error) => {
-      pushToast({
-        title: "Failed to connect custom integration",
-        body: error instanceof Error ? error.message : undefined,
-        tone: "error",
-      });
-    },
+    ...integrationFeedback(
+      "customIntegrations",
+      "Custom integration connected",
+      "Failed to connect custom integration",
+      () => setCustomForm(null),
+    ),
   });
   const revokeCustomIntegration = useMutation({
     mutationFn: (integrationId: string) => agentsApi.revokeCustomIntegration(agent.id, integrationId, orgId),
-    onSuccess: async () => {
-      pushToast({ title: "Custom integration disconnected", tone: "success" });
-      await queryClient.invalidateQueries({ queryKey: queryKeys.agents.customIntegrations(agent.id) });
-      await queryClient.invalidateQueries({ queryKey: queryKeys.agents.detail(agent.id) });
-    },
-    onError: (error) => {
-      pushToast({
-        title: "Failed to disconnect custom integration",
-        body: error instanceof Error ? error.message : undefined,
-        tone: "error",
-      });
-    },
+    ...integrationFeedback(
+      "customIntegrations",
+      "Custom integration disconnected",
+      "Failed to disconnect custom integration",
+    ),
   });
   const canSubmitCustomForm = customForm
     ? customForm.displayName.trim().length > 0
@@ -617,67 +595,34 @@ export function AgentIntegrationsTab({ agent, orgId }: AgentIntegrationsTabProps
               sectionTitle="Organization MCPs"
               hideWhenEmpty
             />
-            <IntegrationCategorySection title="Message">
-              <FeishuIntegrationCard
-                state={state}
-                disabled={openSetup.isPending || integrationsQuery.isLoading}
-                onConfigure={() => setFeishuDialogOpen(true)}
-              />
-              {UPCOMING_INTEGRATIONS
-                .filter((integration) => integration.category === "message")
-                .map((integration) => (
-                  <UpcomingIntegrationCard
-                    key={integration.id}
-                    integration={integration}
+            {(["message", "productivity", "developer"] as const).map((category) => (
+              <IntegrationCategorySection key={category} title={INTEGRATION_CATEGORY_LABELS[category]}>
+                {category === "message" ? (
+                  <FeishuIntegrationCard
+                    state={state}
+                    disabled={openSetup.isPending || integrationsQuery.isLoading}
+                    onConfigure={() => setFeishuDialogOpen(true)}
                   />
-                ))}
-            </IntegrationCategorySection>
-            <IntegrationCategorySection title="Productivity">
-              {MANAGED_MCP_PROVIDER_INTEGRATIONS
-                .filter((integration) => integration.category === "productivity")
-                .map((integration) => (
-                  <ManagedMcpProviderCard
-                    key={integration.id}
-                    integration={integration}
-                    status={managedMcpProviderStatuses.find((status) => status.provider === integration.id)}
-                    loading={managedMcpProviderStatusQuery.isLoading}
-                    loadFailed={managedMcpProviderStatusQuery.isError}
-                    onManage={openManagedProvider}
-                    onRetry={() => void managedMcpProviderStatusQuery.refetch()}
-                  />
-                ))}
-              {UPCOMING_INTEGRATIONS
-                .filter((integration) => integration.category === "productivity")
-                .map((integration) => (
-                  <UpcomingIntegrationCard
-                    key={integration.id}
-                    integration={integration}
-                  />
-                ))}
-            </IntegrationCategorySection>
-            <IntegrationCategorySection title="Developer">
-              {MANAGED_MCP_PROVIDER_INTEGRATIONS
-                .filter((integration) => integration.category === "developer")
-                .map((integration) => (
-                  <ManagedMcpProviderCard
-                    key={integration.id}
-                    integration={integration}
-                    status={managedMcpProviderStatuses.find((status) => status.provider === integration.id)}
-                    loading={managedMcpProviderStatusQuery.isLoading}
-                    loadFailed={managedMcpProviderStatusQuery.isError}
-                    onManage={openManagedProvider}
-                    onRetry={() => void managedMcpProviderStatusQuery.refetch()}
-                  />
-                ))}
-              {UPCOMING_INTEGRATIONS
-                .filter((integration) => integration.category === "developer")
-                .map((integration) => (
-                  <UpcomingIntegrationCard
-                    key={integration.id}
-                    integration={integration}
-                  />
-                ))}
-            </IntegrationCategorySection>
+                ) : MANAGED_MCP_PROVIDER_INTEGRATIONS
+                  .filter((integration) => integration.category === category)
+                  .map((integration) => (
+                    <ManagedMcpProviderCard
+                      key={integration.id}
+                      integration={integration}
+                      status={managedMcpProviderStatuses.find((status) => status.provider === integration.id)}
+                      loading={managedMcpProviderStatusQuery.isLoading}
+                      loadFailed={managedMcpProviderStatusQuery.isError}
+                      onManage={openManagedProvider}
+                      onRetry={() => void managedMcpProviderStatusQuery.refetch()}
+                    />
+                  ))}
+                {UPCOMING_INTEGRATIONS
+                  .filter((integration) => integration.category === category)
+                  .map((integration) => (
+                    <UpcomingIntegrationCard key={integration.id} integration={integration} />
+                  ))}
+              </IntegrationCategorySection>
+            ))}
           </div>
       </TabsContent>
       <TabsContent value="manage">
@@ -953,9 +898,53 @@ function IntegrationBrandIcon({
   );
 }
 
+function IntegrationSummary({
+  icon,
+  name,
+  tags,
+  state,
+  description,
+  details,
+  metadata,
+}: {
+  icon: ReactNode;
+  name: string;
+  tags: string[];
+  state?: { label: string; tone: string };
+  description?: string;
+  details?: string | null;
+  metadata?: ReactNode;
+}) {
+  return (
+    <div className="flex min-w-0 items-start gap-3">
+      {icon}
+      <div className={metadata ? "min-w-0 space-y-2" : "min-w-0 space-y-1"}>
+        <div className="flex flex-wrap items-center gap-2">
+          <p className="text-sm font-semibold text-foreground">{name}</p>
+          {tags.map((tag) => (
+            <span key={tag} className="rounded-md border border-border px-1.5 py-0.5 text-xs text-muted-foreground">
+              {tag}
+            </span>
+          ))}
+          {state && (
+            <span className={cn("rounded-md border px-1.5 py-0.5 text-xs", state.tone)}>
+              {state.label}
+            </span>
+          )}
+        </div>
+        {description && <p className="text-sm text-muted-foreground">{description}</p>}
+        {details && <p className="text-xs text-muted-foreground">{details}</p>}
+        {metadata}
+      </div>
+    </div>
+  );
+}
+
 function IntegrationActionButton({ className, ...props }: ComponentProps<typeof Button>) {
   return (
     <Button
+      variant="outline"
+      size="sm"
       className={cn("rounded-[var(--radius-md)]", className)}
       {...props}
     />
@@ -975,22 +964,14 @@ function FeishuIntegrationCard({
 
   return (
     <div className="grid gap-3 rounded-md border border-border bg-background/40 p-3 sm:grid-cols-[minmax(0,1fr)_auto] sm:items-center">
-      <div className="flex min-w-0 items-start gap-3">
-        <IntegrationBrandIcon src="/brands/feishu-logo.svg" name="Feishu / Lark" />
-        <div className="min-w-0 space-y-1">
-          <div className="flex flex-wrap items-center gap-2">
-            <p className="text-sm font-semibold text-foreground">Feishu / Lark</p>
-            <span className="rounded-md border border-border px-1.5 py-0.5 text-xs text-muted-foreground">
-              Personal
-            </span>
-            <span className={cn("rounded-md border px-1.5 py-0.5 text-xs", stateCopy.tone)}>
-              {stateCopy.label}
-            </span>
-          </div>
-          <p className="text-sm text-muted-foreground">Chat with this agent through a Feishu or Lark bot.</p>
-        </div>
-      </div>
-      <IntegrationActionButton variant="outline" size="sm" onClick={onConfigure} disabled={disabled}>
+      <IntegrationSummary
+        icon={<IntegrationBrandIcon src="/brands/feishu-logo.svg" name="Feishu / Lark" />}
+        name="Feishu / Lark"
+        tags={["Personal"]}
+        state={stateCopy}
+        description="Chat with this agent through a Feishu or Lark bot."
+      />
+      <IntegrationActionButton onClick={onConfigure} disabled={disabled}>
         {state === "active" ? "Manage" : "Set up"}
       </IntegrationActionButton>
     </div>
@@ -1002,19 +983,13 @@ function UpcomingIntegrationCard({ integration }: UpcomingIntegrationCardProps) 
 
   return (
     <div className="grid gap-3 rounded-md border border-border bg-background/40 p-3 sm:grid-cols-[minmax(0,1fr)_auto] sm:items-center">
-      <div className="flex min-w-0 items-start gap-3">
-        <IntegrationBrandIcon src={integration.logoSrc} name={integration.name} Icon={Icon} />
-        <div className="min-w-0 space-y-1">
-          <div className="flex flex-wrap items-center gap-2">
-            <p className="text-sm font-semibold text-foreground">{integration.name}</p>
-            <span className="rounded-md border border-border px-1.5 py-0.5 text-xs text-muted-foreground">
-              {integration.connectionScope}
-            </span>
-          </div>
-          <p className="text-sm text-muted-foreground">{integration.description}</p>
-        </div>
-      </div>
-      <IntegrationActionButton variant="outline" size="sm" disabled aria-label={`${integration.name} coming soon`}>
+      <IntegrationSummary
+        icon={<IntegrationBrandIcon src={integration.logoSrc} name={integration.name} Icon={Icon} />}
+        name={integration.name}
+        tags={[integration.connectionScope]}
+        description={integration.description}
+      />
+      <IntegrationActionButton disabled aria-label={`${integration.name} coming soon`}>
         {integration.actionLabel}
       </IntegrationActionButton>
     </div>
@@ -1084,37 +1059,27 @@ function ManagedMcpProviderCard({
       data-testid={`managed-mcp-provider-${integration.id}`}
       className="grid gap-3 rounded-md border border-border bg-background/40 p-3 sm:grid-cols-[minmax(0,1fr)_auto] sm:items-center"
     >
-      <div className="flex min-w-0 items-start gap-3">
-        <McpProviderIcon provider={integration.id} />
-        <div className="min-w-0 space-y-1">
-          <div className="flex flex-wrap items-center gap-2">
-            <p className="text-sm font-semibold text-foreground">{integration.name}</p>
-            <span className="rounded-md border border-border px-1.5 py-0.5 text-xs text-muted-foreground">
-              Organization MCP
-            </span>
-            <span className={cn("rounded-md border px-1.5 py-0.5 text-xs", statusTone)}>
-              {displayStatus}
-            </span>
-          </div>
-          <p className="text-sm text-muted-foreground">{integration.description}</p>
-          {details ? <p className="text-xs text-muted-foreground">{details}</p> : null}
-        </div>
-      </div>
+      <IntegrationSummary
+        icon={<McpProviderIcon provider={integration.id} />}
+        name={integration.name}
+        tags={["Organization MCP"]}
+        state={{ label: displayStatus, tone: statusTone }}
+        description={integration.description}
+        details={details}
+      />
       {loadFailed ? (
-        <IntegrationActionButton variant="outline" size="sm" onClick={onRetry}>
+        <IntegrationActionButton onClick={onRetry}>
           Retry
         </IntegrationActionButton>
       ) : status ? (
         <IntegrationActionButton
-          variant="outline"
-          size="sm"
           onClick={() => onManage(status)}
           aria-label={`Manage ${integration.name}`}
         >
           Manage
         </IntegrationActionButton>
       ) : (
-        <IntegrationActionButton variant="outline" size="sm" disabled>
+        <IntegrationActionButton disabled>
           Manage
         </IntegrationActionButton>
       )}
@@ -1241,28 +1206,16 @@ function RudderRuntimeManageRow({ integration }: { integration: RudderRuntimeInt
       className="grid gap-3 rounded-md border border-border bg-background/40 p-3 md:grid-cols-[minmax(0,1fr)_auto] md:items-center"
       aria-label={`${integration.displayName} integration`}
     >
-      <div className="flex min-w-0 items-start gap-3">
-        <IntegrationBrandIcon src="/rudder-logo.png" name="Rudder" />
-        <div className="min-w-0 space-y-1">
-          <div className="flex flex-wrap items-center gap-2">
-            <p className="text-sm font-semibold text-foreground">{integration.displayName}</p>
-            <span className="rounded-md border border-border px-1.5 py-0.5 text-xs text-muted-foreground">
-              Built-in
-            </span>
-            <span className={cn(
-              "rounded-md border px-1.5 py-0.5 text-xs",
-              available
-                ? "border-emerald-500/25 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300"
-                : "border-border bg-muted text-muted-foreground",
-            )}>
-              {available ? "Available" : "Disabled"}
-            </span>
-          </div>
-          <p className="text-xs text-muted-foreground">
-            Managed automatically by the Rudder runtime.
-          </p>
-        </div>
-      </div>
+      <IntegrationSummary
+        icon={<IntegrationBrandIcon src="/rudder-logo.png" name="Rudder" />}
+        name={integration.displayName}
+        tags={["Built-in"]}
+        state={{
+          label: available ? "Available" : "Disabled",
+          tone: integrationStateCopy(available ? "active" : "revoked").tone,
+        }}
+        details="Managed automatically by the Rudder runtime."
+      />
       <div className="flex flex-wrap items-center gap-2 md:justify-end">
         <span className="inline-flex h-8 items-center gap-1.5 rounded-md border border-border bg-muted px-2.5 text-xs font-medium text-muted-foreground">
           <KeyRound className="h-3.5 w-3.5" />
@@ -1288,30 +1241,24 @@ function FeishuManageRow({
 
   return (
     <div className="grid gap-3 rounded-md border border-border bg-background/40 p-3 md:grid-cols-[minmax(0,1fr)_auto] md:items-center">
-      <div className="flex min-w-0 items-start gap-3">
-        <IntegrationBrandIcon src="/brands/feishu-logo.svg" name="Feishu / Lark" />
-        <div className="min-w-0 space-y-2">
-          <div className="flex flex-wrap items-center gap-2">
-            <p className="text-sm font-semibold text-foreground">Feishu / Lark</p>
-            <span className="rounded-md border border-border px-1.5 py-0.5 text-xs text-muted-foreground">
-              {regionLabel(integration.providerRegion)}
-            </span>
-            <span className={cn("rounded-md border px-1.5 py-0.5 text-xs", stateCopy.tone)}>
-              {stateCopy.label}
-            </span>
-          </div>
+      <IntegrationSummary
+        icon={<IntegrationBrandIcon src="/brands/feishu-logo.svg" name="Feishu / Lark" />}
+        name="Feishu / Lark"
+        tags={[regionLabel(integration.providerRegion)]}
+        state={stateCopy}
+        metadata={
           <dl className="grid gap-2 text-xs text-muted-foreground sm:grid-cols-3">
             <IntegrationMeta label="App ID" value={integration.externalAppId} />
             <IntegrationMeta label="Bot" value={integration.externalBotOpenId ?? "Any bot"} />
             <IntegrationMeta label="Installed" value={formatDateTime(integration.installedAt)} />
           </dl>
-        </div>
-      </div>
+        }
+      />
       <div className="flex flex-wrap items-center gap-2 md:justify-end">
-        <IntegrationActionButton variant="outline" size="sm" onClick={onConfigure} disabled={disabled}>
+        <IntegrationActionButton onClick={onConfigure} disabled={disabled}>
           Manage
         </IntegrationActionButton>
-        <IntegrationActionButton variant="outline" size="sm" onClick={onDisconnect} disabled={disabled || integration.status !== "active"}>
+        <IntegrationActionButton onClick={onDisconnect} disabled={disabled || integration.status !== "active"}>
           <Trash2 className="h-3.5 w-3.5" />
           Disconnect
         </IntegrationActionButton>
@@ -1341,25 +1288,15 @@ function CustomIntegrationSetupCard({ kind, active, onConfigure }: CustomIntegra
       "grid gap-3 rounded-md border border-dashed bg-background/30 p-3 sm:grid-cols-[minmax(0,1fr)_auto] sm:items-center",
       active ? "border-primary/55 bg-primary/5" : "border-border",
     )}>
-      <div className="flex min-w-0 items-start gap-3">
-        <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-md border border-border bg-muted">
-          <Icon className="h-5 w-5" />
-        </div>
-        <div className="min-w-0 space-y-1">
-          <div className="flex flex-wrap items-center gap-2">
-            <p className="text-sm font-semibold text-foreground">{customIntegrationKindLabel(kind)}</p>
-            <span className="rounded-md border border-border px-1.5 py-0.5 text-xs text-muted-foreground">
-              Agent tools
-            </span>
-          </div>
-          <p className="text-sm text-muted-foreground">
-            {kind === "mcp_server"
-              ? "Expose a remote MCP server to this agent or the organization."
-              : "Register an internal or external HTTP API as a Rudder-mediated tool."}
-          </p>
-        </div>
-      </div>
-      <IntegrationActionButton variant="outline" size="sm" onClick={onConfigure}>
+      <IntegrationSummary
+        icon={<IntegrationBrandIcon name={customIntegrationKindLabel(kind)} Icon={Icon} />}
+        name={customIntegrationKindLabel(kind)}
+        tags={["Agent tools"]}
+        description={kind === "mcp_server"
+          ? "Expose a remote MCP server to this agent or the organization."
+          : "Register an internal or external HTTP API as a Rudder-mediated tool."}
+      />
+      <IntegrationActionButton onClick={onConfigure}>
         Configure
       </IntegrationActionButton>
     </div>
@@ -1385,6 +1322,29 @@ function CustomIntegrationForm({
 }: CustomIntegrationFormProps) {
   const endpointLabel = form.kind === "mcp_server" ? "Server URL" : "Base URL";
   const fieldPrefix = `custom-integration-${form.kind}`;
+
+  function textInput(
+    field: keyof Omit<CustomIntegrationFormState, "kind" | "scope" | "description">,
+    suffix: string,
+    label: string,
+    placeholder?: string,
+  ) {
+    const id = `${fieldPrefix}-${suffix}`;
+    return (
+      <div className="space-y-1 text-xs font-medium text-muted-foreground">
+        <label htmlFor={id}>{label}</label>
+        <Input
+          id={id}
+          type={field === "credentialValue" ? "password" : undefined}
+          value={form[field]}
+          disabled={disabled}
+          placeholder={placeholder}
+          onChange={(event) => onChange({ ...form, [field]: event.target.value })}
+        />
+      </div>
+    );
+  }
+
   return (
     <div className="space-y-4">
       <div className="flex flex-wrap items-center justify-between gap-2">
@@ -1409,63 +1369,17 @@ function CustomIntegrationForm({
         </div>
       </div>
       <div className="space-y-3">
-        <div className="space-y-1 text-xs font-medium text-muted-foreground">
-          <label htmlFor={`${fieldPrefix}-display-name`}>Display name</label>
-          <Input
-            id={`${fieldPrefix}-display-name`}
-            value={form.displayName}
-            disabled={disabled}
-            onChange={(event) => onChange({ ...form, displayName: event.target.value })}
-          />
-        </div>
-        <div className="space-y-1 text-xs font-medium text-muted-foreground">
-          <label htmlFor={`${fieldPrefix}-endpoint`}>{endpointLabel}</label>
-          <Input
-            id={`${fieldPrefix}-endpoint`}
-            value={form.endpointUrl}
-            disabled={disabled}
-            placeholder={form.kind === "mcp_server" ? "https://mcp.example.com" : "https://api.example.com"}
-            onChange={(event) => onChange({ ...form, endpointUrl: event.target.value })}
-          />
-        </div>
-        <div className="space-y-1 text-xs font-medium text-muted-foreground">
-          <label htmlFor={`${fieldPrefix}-auth-header`}>Auth header</label>
-          <Input
-            id={`${fieldPrefix}-auth-header`}
-            value={form.authHeaderName}
-            disabled={disabled}
-            onChange={(event) => onChange({ ...form, authHeaderName: event.target.value })}
-          />
-        </div>
-        <div className="space-y-1 text-xs font-medium text-muted-foreground">
-          <label htmlFor={`${fieldPrefix}-credential`}>Credential value</label>
-          <Input
-            id={`${fieldPrefix}-credential`}
-            type="password"
-            value={form.credentialValue}
-            disabled={disabled}
-            placeholder="Optional token or API key"
-            onChange={(event) => onChange({ ...form, credentialValue: event.target.value })}
-          />
-        </div>
-        <div className="space-y-1 text-xs font-medium text-muted-foreground">
-          <label htmlFor={`${fieldPrefix}-tool-name`}>Tool name</label>
-          <Input
-            id={`${fieldPrefix}-tool-name`}
-            value={form.toolName}
-            disabled={disabled}
-            onChange={(event) => onChange({ ...form, toolName: event.target.value })}
-          />
-        </div>
-        <div className="space-y-1 text-xs font-medium text-muted-foreground">
-          <label htmlFor={`${fieldPrefix}-tool-description`}>Tool description</label>
-          <Input
-            id={`${fieldPrefix}-tool-description`}
-            value={form.toolDescription}
-            disabled={disabled}
-            onChange={(event) => onChange({ ...form, toolDescription: event.target.value })}
-          />
-        </div>
+        {textInput("displayName", "display-name", "Display name")}
+        {textInput(
+          "endpointUrl",
+          "endpoint",
+          endpointLabel,
+          form.kind === "mcp_server" ? "https://mcp.example.com" : "https://api.example.com",
+        )}
+        {textInput("authHeaderName", "auth-header", "Auth header")}
+        {textInput("credentialValue", "credential", "Credential value", "Optional token or API key")}
+        {textInput("toolName", "tool-name", "Tool name")}
+        {textInput("toolDescription", "tool-description", "Tool description")}
         <div className="space-y-1 text-xs font-medium text-muted-foreground">
           <label htmlFor={`${fieldPrefix}-description`}>Notes</label>
           <Textarea
@@ -1504,37 +1418,21 @@ function CustomIntegrationRow({ integration, disabled, onDisconnect }: CustomInt
   const Icon = integration.kind === "mcp_server" ? PlugZap : Braces;
   return (
     <div className="grid gap-3 rounded-md border border-border bg-background/40 p-3 md:grid-cols-[minmax(0,1fr)_auto] md:items-center">
-      <div className="flex min-w-0 items-start gap-3">
-        <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-md border border-border bg-muted">
-          <Icon className="h-5 w-5" />
-        </div>
-        <div className="min-w-0 space-y-2">
-          <div className="flex flex-wrap items-center gap-2">
-            <p className="text-sm font-semibold text-foreground">{integration.displayName}</p>
-            <span className="rounded-md border border-border px-1.5 py-0.5 text-xs text-muted-foreground">
-              {customIntegrationKindLabel(integration.kind)}
-            </span>
-            <span className="rounded-md border border-border px-1.5 py-0.5 text-xs text-muted-foreground">
-              {customIntegrationScopeLabel(integration.scope)}
-            </span>
-            <span className={cn(
-              "rounded-md border px-1.5 py-0.5 text-xs",
-              integration.binding?.status === "active" && integration.status === "active"
-                ? "border-emerald-500/25 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300"
-                : "border-border bg-muted text-muted-foreground",
-            )}>
-              {integration.binding?.status === "active" && integration.status === "active" ? "Connected" : "Disconnected"}
-            </span>
-          </div>
+      <IntegrationSummary
+        icon={<IntegrationBrandIcon name={integration.displayName} Icon={Icon} />}
+        name={integration.displayName}
+        tags={[customIntegrationKindLabel(integration.kind), customIntegrationScopeLabel(integration.scope)]}
+        state={integrationStateCopy(integration.binding?.status === "active" && integration.status === "active"
+          ? "active"
+          : "revoked")}
+        metadata={
           <dl className="grid gap-2 text-xs text-muted-foreground sm:grid-cols-2">
             <IntegrationMeta label="Credentials" value={integration.hasCredentialSecret ? "Credential stored" : "No credential"} />
             <IntegrationMeta label="Updated" value={formatDateTime(integration.updatedAt)} />
           </dl>
-        </div>
-      </div>
+        }
+      />
       <IntegrationActionButton
-        variant="outline"
-        size="sm"
         onClick={onDisconnect}
         disabled={disabled || integration.binding?.status !== "active"}
       >
@@ -1578,34 +1476,23 @@ function FeishuSetupPrompt({
         role="group"
         aria-label="Feishu or Lark region"
       >
-        <button
-          type="button"
-          aria-pressed={providerRegion === "feishu_cn"}
-          className={cn(
-            "h-7 rounded-[var(--control-radius)] px-2.5 text-xs font-medium transition-colors",
-            providerRegion === "feishu_cn"
-              ? "bg-background text-foreground shadow-sm"
-              : "text-muted-foreground hover:text-foreground",
-          )}
-          disabled={disabled}
-          onClick={() => onProviderRegionChange("feishu_cn")}
-        >
-          Feishu CN
-        </button>
-        <button
-          type="button"
-          aria-pressed={providerRegion === "lark_global"}
-          className={cn(
-            "h-7 rounded-[var(--control-radius)] px-2.5 text-xs font-medium transition-colors",
-            providerRegion === "lark_global"
-              ? "bg-background text-foreground shadow-sm"
-              : "text-muted-foreground hover:text-foreground",
-          )}
-          disabled={disabled}
-          onClick={() => onProviderRegionChange("lark_global")}
-        >
-          Lark Global
-        </button>
+        {(["feishu_cn", "lark_global"] as const).map((region) => (
+          <button
+            key={region}
+            type="button"
+            aria-pressed={providerRegion === region}
+            className={cn(
+              "h-7 rounded-[var(--control-radius)] px-2.5 text-xs font-medium transition-colors",
+              providerRegion === region
+                ? "bg-background text-foreground shadow-sm"
+                : "text-muted-foreground hover:text-foreground",
+            )}
+            disabled={disabled}
+            onClick={() => onProviderRegionChange(region)}
+          >
+            {regionLabel(region)}
+          </button>
+        ))}
       </div>
       {setupSession && setupSession.status !== "completed" ? (
         <div className="rounded-md border border-border bg-muted/25 px-3 py-2 text-xs text-muted-foreground">

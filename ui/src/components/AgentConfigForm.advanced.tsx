@@ -15,17 +15,17 @@ import { ChevronDown } from "lucide-react";
 import { useState } from "react";
 import { getUIAdapter } from "../agent-runtimes";
 import { ClaudeLocalAdvancedFields } from "../agent-runtimes/claude-local/config-fields";
+import { renderCommandFields } from "../agent-runtimes/process/config-fields";
 import type { AgentRuntimeConfigFieldsProps } from "../agent-runtimes/types";
 import { cn } from "../lib/utils";
 import {
-  DraftInput,
   DraftNumberInput,
   Field,
   adapterLabels,
   help
 } from "./agent-config-primitives";
 import { EnvVarEditor } from "./AgentConfigForm.env-editor";
-import { EMPTY_ENV, defaultCommandForRuntime, formatArgList, inputClass, parseCommaArgs } from "./AgentConfigForm.helpers";
+import { EMPTY_ENV, defaultCommandForRuntime, inputClass } from "./AgentConfigForm.helpers";
 import { RuntimeLogoIcon } from "./RuntimeLogoIcon";
 
 /* ---- Create mode values ---- */
@@ -49,6 +49,20 @@ export function RuntimeAdvancedOptions({
 }) {
   const { isCreate, values, set, config, eff, mark, disabled } = fieldProps;
   const ConfigFields = adapter.ConfigFields;
+  function numberField(field: "timeoutSec" | "graceSec", label: string, fallback: number) {
+    return (
+      <Field label={label} hint={help[field]}>
+        <DraftNumberInput
+          value={eff("agentRuntimeConfig", field, Number(config[field] ?? fallback))}
+          onCommit={(value) => mark("agentRuntimeConfig", field, value)}
+          immediate
+          className={inputClass}
+          disabled={disabled}
+        />
+      </Field>
+    );
+  }
+
   // Native Hermes selects its installed executable and launch policy in Rust.
   if (runtimeType === "hermes_local") return <ConfigFields {...fieldProps} />;
   return (
@@ -57,42 +71,7 @@ export function RuntimeAdvancedOptions({
       {runtimeType === "claude_local" && (
         <ClaudeLocalAdvancedFields {...fieldProps} />
       )}
-      <Field label="Command" hint={help.localCommand}>
-        <DraftInput
-          value={
-            isCreate
-              ? values!.command
-              : eff("agentRuntimeConfig", "command", String(config.command ?? ""))
-          }
-          onCommit={(value) =>
-            isCreate
-              ? set!({ command: value })
-              : mark("agentRuntimeConfig", "command", value || undefined)
-          }
-          immediate
-          className={inputClass}
-          placeholder={defaultCommandForRuntime(runtimeType)}
-          disabled={disabled}
-        />
-      </Field>
-      <Field label="Extra args (comma-separated)" hint={help.extraArgs}>
-        <DraftInput
-          value={
-            isCreate
-              ? values!.extraArgs
-              : eff("agentRuntimeConfig", "extraArgs", formatArgList(config.extraArgs))
-          }
-          onCommit={(value) =>
-            isCreate
-              ? set!({ extraArgs: value })
-              : mark("agentRuntimeConfig", "extraArgs", value ? parseCommaArgs(value) : undefined)
-          }
-          immediate
-          className={inputClass}
-          placeholder="e.g. --verbose, --foo=bar"
-          disabled={disabled}
-        />
-      </Field>
+      {renderCommandFields(fieldProps, defaultCommandForRuntime(runtimeType))}
       <Field label="Environment variables" hint={help.envVars}>
         <EnvVarEditor
           value={
@@ -112,24 +91,8 @@ export function RuntimeAdvancedOptions({
       </Field>
       {!isCreate && (
         <>
-          <Field label="Timeout (sec)" hint={help.timeoutSec}>
-            <DraftNumberInput
-              value={eff("agentRuntimeConfig", "timeoutSec", Number(config.timeoutSec ?? 0))}
-              onCommit={(value) => mark("agentRuntimeConfig", "timeoutSec", value)}
-              immediate
-              className={inputClass}
-              disabled={disabled}
-            />
-          </Field>
-          <Field label="Interrupt grace period (sec)" hint={help.graceSec}>
-            <DraftNumberInput
-              value={eff("agentRuntimeConfig", "graceSec", Number(config.graceSec ?? 15))}
-              onCommit={(value) => mark("agentRuntimeConfig", "graceSec", value)}
-              immediate
-              className={inputClass}
-              disabled={disabled}
-            />
-          </Field>
+          {numberField("timeoutSec", "Timeout (sec)", 0)}
+          {numberField("graceSec", "Interrupt grace period (sec)", 15)}
         </>
       )}
     </div>

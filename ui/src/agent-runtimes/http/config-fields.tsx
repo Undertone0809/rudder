@@ -2,22 +2,17 @@ import {
   DraftInput,
   Field,
   help,
+  inputClass,
 } from "../../components/agent-config-primitives";
 import type { AgentRuntimeConfigFieldsProps } from "../types";
 
-const inputClass =
-  "w-full rounded-md border border-border px-2.5 py-1.5 bg-transparent outline-none text-sm font-mono placeholder:text-muted-foreground/40";
-
-export function HttpConfigFields({
-  isCreate,
-  values,
-  set,
-  config,
-  eff,
-  mark,
-}: AgentRuntimeConfigFieldsProps) {
+export function renderRuntimeUrl(
+  { isCreate, values, set, config, eff, mark }: AgentRuntimeConfigFieldsProps,
+  label: string,
+  placeholder: string,
+) {
   return (
-    <Field label="Webhook URL" hint={help.webhookUrl}>
+    <Field label={label} hint={help.webhookUrl}>
       <DraftInput
         value={
           isCreate
@@ -31,8 +26,12 @@ export function HttpConfigFields({
         }
         immediate
         className={inputClass}
-        placeholder="https://..."
+        placeholder={placeholder}
       />
     </Field>
   );
+}
+
+export function HttpConfigFields(props: AgentRuntimeConfigFieldsProps) {
+  return renderRuntimeUrl(props, "Webhook URL", "https://...");
 }

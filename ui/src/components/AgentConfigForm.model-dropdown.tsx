@@ -102,6 +102,25 @@ export function ModelDropdown({
       }));
   }, [filteredModels, groupByProvider, preserveModelOrder]);
 
+  function selectModel(id: string) {
+    onChange(id);
+    onOpenChange(false);
+  }
+
+  function emptyOption(label: string) {
+    return (
+      <button
+        className={cn(
+          "flex items-center gap-2 w-full px-2 py-1.5 text-sm rounded hover:bg-accent/50",
+          !value && "bg-accent",
+        )}
+        onClick={() => selectModel("")}
+      >
+        {label}
+      </button>
+    );
+  }
+
   return (
     <Field label={label} hint={hint}>
       <Popover
@@ -135,41 +154,12 @@ export function ModelDropdown({
             autoFocus
           />
           <div className="max-h-[240px] overflow-y-auto">
-            {allowDefault && (
-              <button
-                className={cn(
-                  "flex items-center gap-2 w-full px-2 py-1.5 text-sm rounded hover:bg-accent/50",
-                  !value && "bg-accent",
-                )}
-                onClick={() => {
-                  onChange("");
-                  onOpenChange(false);
-                }}
-              >
-                Default
-              </button>
-            )}
-            {allowClear && (
-              <button
-                className={cn(
-                  "flex items-center gap-2 w-full px-2 py-1.5 text-sm rounded hover:bg-accent/50",
-                  !value && "bg-accent",
-                )}
-                onClick={() => {
-                  onChange("");
-                  onOpenChange(false);
-                }}
-              >
-                No fallback model
-              </button>
-            )}
+            {allowDefault && emptyOption("Default")}
+            {allowClear && emptyOption("No fallback model")}
             {canUseCustomModel && (
               <button
                 className="flex items-center gap-2 w-full px-2 py-1.5 text-sm rounded hover:bg-accent/50"
-                onClick={() => {
-                  onChange(customModel);
-                  onOpenChange(false);
-                }}
+                onClick={() => selectModel(customModel)}
               >
                 <span className="block w-full text-left truncate" title={customModel}>
                   Use "{customModel}"
@@ -190,10 +180,7 @@ export function ModelDropdown({
                       "flex items-center w-full px-2 py-1.5 text-sm rounded hover:bg-accent/50",
                       m.id === value && "bg-accent",
                     )}
-                    onClick={() => {
-                      onChange(m.id);
-                      onOpenChange(false);
-                    }}
+                    onClick={() => selectModel(m.id)}
                   >
                     <span className="block w-full text-left truncate" title={m.id}>
                       {groupByProvider ? extractModelName(m.id) : m.label}

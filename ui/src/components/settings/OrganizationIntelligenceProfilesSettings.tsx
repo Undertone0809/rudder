@@ -1,50 +1,36 @@
-import { type AgentRuntimeModel, agentsApi } from "@/api/agents";
+import type { AgentRuntimeModel } from "@/api/agents";
 import { organizationsApi } from "@/api/orgs";
 import { secretsApi } from "@/api/secrets";
-import { AdapterEnvironmentError, AdapterEnvironmentResult, SortableRuntimeProviderCard } from "@/components/AgentConfigForm.environment";
 import {
-  type RuntimeEnvironmentStatus,
   type RuntimeEnvironmentTestItemResult,
   type RuntimeEnvironmentTestTarget,
-  applyRuntimeChainOrder,
   defaultConfigForRuntime,
   defaultFallbackItemForChain,
   defaultModelForRuntime,
-  formatRuntimeEnvironmentLabel,
   normalizeModelFallbacksForEditor,
   primaryModelFallbackKey,
   runtimeChainItemsFromConfig,
-  runtimeProviderItemClassName,
-  runtimeProviderRailClassName,
 } from "@/components/AgentConfigForm.helpers";
+import {
+  renderEnvironmentResults,
+  RuntimeChain,
+  runtimeEnvironmentTargets,
+  testRuntimeTargets,
+  useRuntimeChainSensors,
+} from "@/components/AgentConfigForm.runtime-chain";
 import { Button } from "@/components/ui/button";
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/components/ui/tooltip";
 import { queryKeys } from "@/lib/queryKeys";
 import { blockingRuntimeEnvironmentMessage } from "@/lib/runtime-models";
 import { cn } from "@/lib/utils";
-import {
-  type DragEndEvent,
-  closestCenter,
-  DndContext,
-  KeyboardSensor,
-  PointerSensor,
-  useSensor,
-  useSensors,
-} from "@dnd-kit/core";
-import {
-  horizontalListSortingStrategy,
-  SortableContext,
-  sortableKeyboardCoordinates,
-} from "@dnd-kit/sortable";
 import type { ModelFallbackConfig } from "@rudderhq/agent-runtime-utils";
 import {
   type OrganizationIntelligenceProfile,
   type OrganizationIntelligenceProfilePurpose,
-  type OrganizationSecret,
   DEFAULT_ORGANIZATION_INTELLIGENCE_CODEX_MODEL,
 } from "@rudderhq/shared";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { CircleHelp, FlaskConical, LoaderCircle, Plus } from "lucide-react";
+import { CircleHelp, FlaskConical, LoaderCircle } from "lucide-react";
 import { type Dispatch, type SetStateAction, useEffect, useMemo, useState } from "react";
 
 type ProfileDraft = {
@@ -139,25 +125,14 @@ function buildRuntimeEnvironmentTestTargets(
 ): RuntimeEnvironmentTestTarget[] {
   const primaryConfig: Record<string, unknown> = { ...draft.agentRuntimeConfig, model };
   delete primaryConfig.modelFallbacks;
-  return [
-    {
-      key: "primary",
-      title: "Primary",
-      runtimeType: draft.agentRuntimeType,
-      model,
-      config: primaryConfig,
-    },
-    ...fallbacks.map((fallback, index) => ({
-      key: `fallback-${index}`,
-      title: `Fallback ${index + 1}`,
-      runtimeType: fallback.agentRuntimeType,
-      model: fallback.model,
-      config: {
-        ...(fallback.config ?? {}),
-        ...(fallback.model ? { model: fallback.model } : {}),
-      },
-    })),
-  ];
+  return runtimeEnvironmentTargets(draft.agentRuntimeType, model, primaryConfig, fallbacks);
+}
+
+// Organization profiles only clear an incompatible Codex effort.
+function clearEffort(runtimeType: string) {
+  return runtimeType === "codex_local"
+    ? { modelReasoningEffort: undefined, reasoningEffort: undefined }
+    : {};
 }
 
 function sameRuntimeTarget(left: RuntimeEnvironmentTestTarget, right: RuntimeEnvironmentTestTarget) {
@@ -205,26 +180,6 @@ export function OrganizationIntelligenceProfilesSettings({ orgId }: { orgId: str
     mutationFn: (input: { name: string; value: string }) => secretsApi.create(orgId, input),
     onSuccess: () => queryClient.invalidateQueries({ queryKey: queryKeys.secrets.list(orgId) }),
   });
-  async function runRuntimeChainTest(
-    purpose: OrganizationIntelligenceProfilePurpose,
-    targets: RuntimeEnvironmentTestTarget[],
-  ) {
-    const results: RuntimeEnvironmentTestItemResult[] = [];
-    for (const target of targets) {
-      try {
-        const result = await agentsApi.testEnvironment(orgId, target.runtimeType, {
-          agentRuntimeConfig: target.config,
-        });
-        results.push({ ...target, result });
-      } catch (error) {
-        results.push({
-          ...target,
-          error: error instanceof Error ? error : new Error(String(error)),
-        });
-      }
-    }
-    return { purpose, results };
-  }
   const [runtimeEnvironmentResults, setRuntimeEnvironmentResults] = useState<
     Partial<Record<OrganizationIntelligenceProfilePurpose, RuntimeEnvironmentTestItemResult[]>>
   >({});
@@ -249,10 +204,7 @@ export function OrganizationIntelligenceProfilesSettings({ orgId }: { orgId: str
   }, [profilesQuery.data, serverDrafts]);
 
   const currentDrafts = drafts ?? serverDrafts;
-  const runtimeChainSensors = useSensors(
-    useSensor(PointerSensor, { activationConstraint: { distance: 6 } }),
-    useSensor(KeyboardSensor, { coordinateGetter: sortableKeyboardCoordinates }),
-  );
+  const runtimeChainSensors = useRuntimeChainSensors();
 
   function setDraft(purpose: OrganizationIntelligenceProfilePurpose, updater: (draft: ProfileDraft) => ProfileDraft) {
     setRuntimeEnvironmentResults((current) => {
@@ -324,12 +276,12 @@ export function OrganizationIntelligenceProfilesSettings({ orgId }: { orgId: str
   ) {
     setPurposePending(setTestingPurposes, purpose, true);
     try {
-      const tested = await runRuntimeChainTest(purpose, targets);
+      const results = await testRuntimeTargets(orgId, targets);
       setRuntimeEnvironmentResults((current) => ({
         ...current,
-        [purpose]: tested.results,
+        [purpose]: results,
       }));
-      return tested.results;
+      return results;
     } finally {
       setPurposePending(setTestingPurposes, purpose, false);
     }
@@ -346,11 +298,10 @@ export function OrganizationIntelligenceProfilesSettings({ orgId }: { orgId: str
     try {
       let results = existingResults;
       if (!runtimeChainPassed(targets, results)) {
-        const tested = await runRuntimeChainTest(draft.purpose, targets);
-        results = tested.results;
+        results = await testRuntimeTargets(orgId, targets);
         setRuntimeEnvironmentResults((current) => ({
           ...current,
-          [draft.purpose]: tested.results,
+          [draft.purpose]: results,
         }));
       }
 
@@ -409,29 +360,10 @@ export function OrganizationIntelligenceProfilesSettings({ orgId }: { orgId: str
               : isSavingProfile && isEnabled
                 ? "Saving..."
                 : null;
-          const runtimeEnvironmentStatusFor = (key: string): RuntimeEnvironmentStatus | undefined => {
-            if (isTestingRuntimeChain || isActivationTesting) return "testing";
-            const item = testResultsByKey.get(key);
-            if (!item) return undefined;
-            if (item.error) return "error";
-            return item.result?.status;
-          };
-          const handleRuntimeChainDragEnd = (event: DragEndEvent) => {
-            const overId = event.over?.id;
-            if (!overId || event.active.id === overId) return;
-            const nextRuntimeChain = applyRuntimeChainOrder(
-              runtimeChainItems,
-              String(event.active.id),
-              String(overId),
-            );
+          const patchConfig = (patch: Record<string, unknown>) => {
             setDraft(purpose, (current) => ({
               ...current,
-              agentRuntimeType: nextRuntimeChain.primary.agentRuntimeType,
-              agentRuntimeConfig: {
-                ...nextRuntimeChain.primary.config,
-                model: nextRuntimeChain.primary.model,
-                modelFallbacks: nextRuntimeChain.fallbacks,
-              },
+              agentRuntimeConfig: { ...current.agentRuntimeConfig, ...patch },
               status: "disabled",
             }));
           };
@@ -525,227 +457,71 @@ export function OrganizationIntelligenceProfilesSettings({ orgId }: { orgId: str
                     {isTestingRuntimeChain ? "Testing" : "Test"}
                   </Button>
                 </div>
-                {testResults.length > 0 ? (
-                  testResults.map((item) =>
-                    item.result ? (
-                      <AdapterEnvironmentResult
-                        key={item.key}
-                        result={item.result}
-                        label={formatRuntimeEnvironmentLabel(item)}
-                      />
-                    ) : (
-                      <AdapterEnvironmentError
-                        key={item.key}
-                        label={formatRuntimeEnvironmentLabel(item)}
-                        message={item.error?.message ?? "Environment test failed"}
-                      />
-                    ),
-                  )
-                ) : null}
+                {testResults.length > 0 ? renderEnvironmentResults(testResults) : null}
               </div>
 
-              <DndContext
+              <RuntimeChain
+                items={runtimeChainItems}
                 sensors={runtimeChainSensors}
-                collisionDetection={closestCenter}
-                onDragEnd={handleRuntimeChainDragEnd}
-              >
-                <SortableContext
-                  items={runtimeChainItems.map((item) => item.id)}
-                  strategy={horizontalListSortingStrategy}
-                >
-                  <div className={runtimeProviderRailClassName}>
-                    {runtimeChainItems.map((item, chainIndex) => {
-                      if (chainIndex === 0) {
-                        return (
-                          <SortableRuntimeProviderCard
-                            key={item.id}
-                            sortableId={item.id}
-                            canDrag={runtimeChainItems.length > 1}
-                            title="Primary"
-                            className={runtimeProviderItemClassName}
-                            runtimeType={draft.agentRuntimeType}
-                            model={model}
-                            config={primaryConfig}
-                            selectedOrganizationId={orgId}
-                            externalModels={
-                              draft.agentRuntimeType === "codex_local" ? organizationCodexModelOptions : undefined
-                            }
-                            availableSecrets={availableSecrets as OrganizationSecret[]}
-                            onCreateSecret={(name, value) => createSecret.mutateAsync({ name, value })}
-                            hideInstructionsFile
-                            runtimeTypeLabel="Provider"
-                            runtimeTypeHint={providerHint}
-                            onRuntimeTypeChange={(nextRuntimeType) => {
-                              setDraft(purpose, () => ({
-                                ...draft,
-                                agentRuntimeType: nextRuntimeType,
-                                agentRuntimeConfig: {
-                                  ...defaultConfigForProfileRuntime(purpose, nextRuntimeType),
-                                  modelFallbacks: [],
-                                },
-                                status: "disabled",
-                              }));
-                            }}
-                            onModelChange={(nextModel, clearThinkingEffort) => {
-                              const nextFallbacks = normalizeModelFallbacksForEditor(
-                                fallbacks,
-                                primaryModelFallbackKey(draft.agentRuntimeType, nextModel),
-                              );
-                              setDraft(purpose, (current) => ({
-                                ...current,
-                                agentRuntimeConfig: {
-                                  ...current.agentRuntimeConfig,
-                                  model: nextModel,
-                                  modelFallbacks: nextFallbacks,
-                                  ...(clearThinkingEffort && draft.agentRuntimeType === "codex_local"
-                                    ? { modelReasoningEffort: undefined, reasoningEffort: undefined }
-                                    : {}),
-                                },
-                                status: "disabled",
-                              }));
-                            }}
-                            onConfigFieldChange={(field, value) => {
-                              setDraft(purpose, (current) => ({
-                                ...current,
-                                agentRuntimeConfig: {
-                                  ...current.agentRuntimeConfig,
-                                  [field]: value,
-                                },
-                                status: "disabled",
-                              }));
-                            }}
-                            onConfigPatchChange={(patch) => {
-                              setDraft(purpose, (current) => ({
-                                ...current,
-                                agentRuntimeConfig: {
-                                  ...current.agentRuntimeConfig,
-                                  ...patch,
-                                },
-                                status: "disabled",
-                              }));
-                            }}
-                            environmentStatus={runtimeEnvironmentStatusFor("primary")}
-                            disabled={isProfileBusy}
-                          />
-                        );
-                      }
-                      const fallbackIndex = chainIndex - 1;
-                      const fallback = fallbacks[fallbackIndex];
-                      if (!fallback) return null;
-                      return (
-                        <SortableRuntimeProviderCard
-                          key={item.id}
-                          sortableId={item.id}
-                          canDrag={runtimeChainItems.length > 1}
-                          title={`Fallback ${fallbackIndex + 1}`}
-                          className={runtimeProviderItemClassName}
-                          runtimeType={fallback.agentRuntimeType}
-                          model={fallback.model}
-                          config={{ ...(fallback.config ?? {}), model: fallback.model }}
-                          selectedOrganizationId={orgId}
-                          externalModels={
-                            fallback.agentRuntimeType === "codex_local" ? organizationCodexModelOptions : undefined
-                          }
-                          availableSecrets={availableSecrets as OrganizationSecret[]}
-                          onCreateSecret={(name, value) => createSecret.mutateAsync({ name, value })}
-                          hideInstructionsFile
-                          runtimeTypeLabel="Provider"
-                          runtimeTypeHint={providerHint}
-                          onRemove={() => setDraft(purpose, (current) => ({
-                            ...updateFallbackModels(current, fallbacks.filter((_, itemIndex) => itemIndex !== fallbackIndex)),
-                            status: "disabled",
-                          }))}
-                          onRuntimeTypeChange={(nextRuntimeType) => {
-                            const nextConfig = defaultConfigForRuntime(nextRuntimeType);
-                            const next = [...fallbacks];
-                            next[fallbackIndex] = {
-                              agentRuntimeType: nextRuntimeType,
-                              model: typeof nextConfig.model === "string" ? nextConfig.model : defaultModelForRuntime(nextRuntimeType),
-                              config: nextConfig,
-                            };
-                            setDraft(purpose, (current) => ({
-                              ...updateFallbackModels(current, next),
-                              status: "disabled",
-                            }));
-                          }}
-                          onModelChange={(nextModel, clearThinkingEffort) => {
-                            const next = [...fallbacks];
-                            next[fallbackIndex] = {
-                              ...fallback,
-                              model: nextModel,
-                              config: {
-                                ...(fallback.config ?? {}),
-                                model: nextModel,
-                                ...(clearThinkingEffort && fallback.agentRuntimeType === "codex_local"
-                                  ? { modelReasoningEffort: undefined, reasoningEffort: undefined }
-                                  : {}),
-                              },
-                            };
-                            setDraft(purpose, (current) => ({
-                              ...updateFallbackModels(current, next),
-                              status: "disabled",
-                            }));
-                          }}
-                          onConfigFieldChange={(field, value) => {
-                            const next = [...fallbacks];
-                            next[fallbackIndex] = {
-                              ...fallback,
-                              config: {
-                                ...(fallback.config ?? {}),
-                                [field]: value,
-                              },
-                            };
-                            setDraft(purpose, (current) => ({
-                              ...updateFallbackModels(current, next),
-                              status: "disabled",
-                            }));
-                          }}
-                          onConfigPatchChange={(patch) => {
-                            const next = [...fallbacks];
-                            next[fallbackIndex] = {
-                              ...fallback,
-                              config: {
-                                ...(fallback.config ?? {}),
-                                ...patch,
-                              },
-                            };
-                            setDraft(purpose, (current) => ({
-                              ...updateFallbackModels(current, next),
-                              status: "disabled",
-                            }));
-                          }}
-                          environmentStatus={runtimeEnvironmentStatusFor(`fallback-${fallbackIndex}`)}
-                          disabled={isProfileBusy}
-                        />
-                      );
-                    })}
-
-                    <button
-                      type="button"
-                      className={cn(
-                        runtimeProviderItemClassName,
-                        "min-h-[180px] rounded-lg border border-dashed border-border/80 px-4 py-4 text-left transition-colors hover:border-primary/50 hover:bg-accent/30",
-                        isProfileBusy && "cursor-not-allowed opacity-50 hover:border-border/80 hover:bg-transparent",
-                      )}
-                      disabled={isProfileBusy}
-                      onClick={() => setDraft(purpose, (current) => ({
-                        ...updateFallbackModels(current, [
-                          ...fallbackModels(current),
-                          defaultFallbackItemForChain(current.agentRuntimeType, fallbackModels(current)),
-                        ]),
-                        status: "disabled",
-                      }))}
-                    >
-                      <div className="flex h-full min-h-[140px] flex-col items-center justify-center gap-2 text-sm text-muted-foreground">
-                        <span className="rounded-full border border-border p-2">
-                          <Plus className="h-4 w-4" />
-                        </span>
-                        <span>Add fallback model</span>
-                      </div>
-                    </button>
-                  </div>
-                </SortableContext>
-              </DndContext>
+                onReorder={({ primary, fallbacks: reordered }) => setDraft(purpose, (current) => ({
+                  ...current,
+                  agentRuntimeType: primary.agentRuntimeType,
+                  agentRuntimeConfig: { ...primary.config, model: primary.model, modelFallbacks: reordered },
+                  status: "disabled",
+                }))}
+                results={testResultsByKey}
+                testing={isTestingRuntimeChain || isActivationTesting}
+                disabled={isProfileBusy}
+                clearEffort={clearEffort}
+                cardContext={(runtimeType) => ({
+                  selectedOrganizationId: orgId,
+                  externalModels: runtimeType === "codex_local" ? organizationCodexModelOptions : undefined,
+                  availableSecrets,
+                  onCreateSecret: (name, value) => createSecret.mutateAsync({ name, value }),
+                  hideInstructionsFile: true,
+                  runtimeTypeLabel: "Provider",
+                  runtimeTypeHint: providerHint,
+                })}
+                primary={{
+                  runtimeType: draft.agentRuntimeType,
+                  model,
+                  config: primaryConfig,
+                  onRuntimeTypeChange: (runtimeType) => setDraft(purpose, () => ({
+                    ...draft,
+                    agentRuntimeType: runtimeType,
+                    agentRuntimeConfig: {
+                      ...defaultConfigForProfileRuntime(purpose, runtimeType),
+                      modelFallbacks: [],
+                    },
+                    status: "disabled",
+                  })),
+                  onModelChange: (nextModel, clearThinkingEffort) => patchConfig({
+                    model: nextModel,
+                    modelFallbacks: normalizeModelFallbacksForEditor(
+                      fallbacks,
+                      primaryModelFallbackKey(draft.agentRuntimeType, nextModel),
+                    ),
+                    ...(clearThinkingEffort ? clearEffort(draft.agentRuntimeType) : {}),
+                  }),
+                  onConfigFieldChange: (field, value) => patchConfig({ [field]: value }),
+                  onConfigPatchChange: patchConfig,
+                }}
+                fallbacks={fallbacks}
+                onFallbacksChange={(next) => setDraft(purpose, (current) => ({
+                  ...updateFallbackModels(current, next),
+                  status: "disabled",
+                }))}
+                onAddFallback={() => setDraft(purpose, (current) => {
+                  const existing = fallbackModels(current);
+                  return {
+                    ...updateFallbackModels(current, [
+                      ...existing,
+                      defaultFallbackItemForChain(current.agentRuntimeType, existing),
+                    ]),
+                    status: "disabled",
+                  };
+                })}
+              />
             </div>
           );
         })}

@@ -3,16 +3,17 @@ import { useState } from "react";
 import {
   DraftInput,
   Field,
-  help,
+  formatArgList,
+  inputClass,
+  parseCommaArgs,
 } from "../../components/agent-config-primitives";
+import { renderRuntimeUrl } from "../http/config-fields";
 import {
   PayloadTemplateJsonField,
+  renderGatewayTextField,
   RuntimeServicesJsonField,
 } from "../runtime-json-fields";
 import type { AgentRuntimeConfigFieldsProps } from "../types";
-
-const inputClass =
-  "w-full rounded-md border border-border px-2.5 py-1.5 bg-transparent outline-none text-sm font-mono placeholder:text-muted-foreground/40";
 
 function SecretField({
   label,
@@ -49,21 +50,8 @@ function SecretField({
   );
 }
 
-function parseScopes(value: unknown): string {
-  if (Array.isArray(value)) {
-    return value.filter((entry): entry is string => typeof entry === "string").join(", ");
-  }
-  return typeof value === "string" ? value : "";
-}
-
-export function OpenClawGatewayConfigFields({
-  isCreate,
-  values,
-  set,
-  config,
-  eff,
-  mark,
-}: AgentRuntimeConfigFieldsProps) {
+export function OpenClawGatewayConfigFields(props: AgentRuntimeConfigFieldsProps) {
+  const { isCreate, values, set, config, eff, mark } = props;
   const configuredHeaders =
     config.headers && typeof config.headers === "object" && !Array.isArray(config.headers)
       ? (config.headers as Record<string, unknown>)
@@ -80,13 +68,9 @@ export function OpenClawGatewayConfigFields({
   const commitGatewayToken = (rawValue: string) => {
     const nextValue = rawValue.trim();
     const nextHeaders: Record<string, unknown> = { ...effectiveHeaders };
-    if (nextValue) {
-      nextHeaders["x-openclaw-token"] = nextValue;
-      delete nextHeaders["x-openclaw-auth"];
-    } else {
-      delete nextHeaders["x-openclaw-token"];
-      delete nextHeaders["x-openclaw-auth"];
-    }
+    if (nextValue) nextHeaders["x-openclaw-token"] = nextValue;
+    else delete nextHeaders["x-openclaw-token"];
+    delete nextHeaders["x-openclaw-auth"];
     mark("agentRuntimeConfig", "headers", Object.keys(nextHeaders).length > 0 ? nextHeaders : undefined);
   };
 
@@ -102,23 +86,7 @@ export function OpenClawGatewayConfigFields({
 
   return (
     <>
-      <Field label="Gateway URL" hint={help.webhookUrl}>
-        <DraftInput
-          value={
-            isCreate
-              ? values!.url
-              : eff("agentRuntimeConfig", "url", String(config.url ?? ""))
-          }
-          onCommit={(v) =>
-            isCreate
-              ? set!({ url: v })
-              : mark("agentRuntimeConfig", "url", v || undefined)
-          }
-          immediate
-          className={inputClass}
-          placeholder="ws://127.0.0.1:18789"
-        />
-      </Field>
+      {renderRuntimeUrl(props, "Gateway URL", "ws://127.0.0.1:18789")}
 
       {isCreate && (
         <SecretField
@@ -129,39 +97,12 @@ export function OpenClawGatewayConfigFields({
         />
       )}
 
-      <PayloadTemplateJsonField
-        isCreate={isCreate}
-        values={values}
-        set={set}
-        config={config}
-        mark={mark}
-      />
-
-      <RuntimeServicesJsonField
-        isCreate={isCreate}
-        values={values}
-        set={set}
-        config={config}
-        mark={mark}
-      />
+      <PayloadTemplateJsonField {...props} />
+      <RuntimeServicesJsonField {...props} />
 
       {!isCreate && (
         <>
-          <Field label="Rudder API URL override">
-            <DraftInput
-              value={
-                eff(
-                  "agentRuntimeConfig",
-                  "rudderApiUrl",
-                  String(config.rudderApiUrl ?? ""),
-                )
-              }
-              onCommit={(v) => mark("agentRuntimeConfig", "rudderApiUrl", v || undefined)}
-              immediate
-              className={inputClass}
-              placeholder="https://rudder.example"
-            />
-          </Field>
+          {renderGatewayTextField(props, "rudderApiUrl", "Rudder API URL override", "https://rudder.example")}
 
           <Field label="Session strategy">
             <select
@@ -175,17 +116,8 @@ export function OpenClawGatewayConfigFields({
             </select>
           </Field>
 
-          {sessionStrategy === "fixed" && (
-            <Field label="Session key">
-              <DraftInput
-                value={eff("agentRuntimeConfig", "sessionKey", String(config.sessionKey ?? "rudder"))}
-                onCommit={(v) => mark("agentRuntimeConfig", "sessionKey", v || undefined)}
-                immediate
-                className={inputClass}
-                placeholder="rudder"
-              />
-            </Field>
-          )}
+          {sessionStrategy === "fixed" &&
+            renderGatewayTextField(props, "sessionKey", "Session key", "rudder", "rudder")}
 
           <SecretField
             label="Gateway auth token (x-openclaw-token)"
@@ -194,24 +126,13 @@ export function OpenClawGatewayConfigFields({
             placeholder="OpenClaw gateway token"
           />
 
-          <Field label="Role">
-            <DraftInput
-              value={eff("agentRuntimeConfig", "role", String(config.role ?? "operator"))}
-              onCommit={(v) => mark("agentRuntimeConfig", "role", v || undefined)}
-              immediate
-              className={inputClass}
-              placeholder="operator"
-            />
-          </Field>
+          {renderGatewayTextField(props, "role", "Role", "operator", "operator")}
 
           <Field label="Scopes (comma-separated)">
             <DraftInput
-              value={eff("agentRuntimeConfig", "scopes", parseScopes(config.scopes ?? ["operator.read", "operator.write"]))}
+              value={eff("agentRuntimeConfig", "scopes", formatArgList(config.scopes ?? ["operator.read", "operator.write"]))}
               onCommit={(v) => {
-                const parsed = v
-                  .split(",")
-                  .map((entry) => entry.trim())
-                  .filter(Boolean);
+                const parsed = parseCommaArgs(v);
                 mark("agentRuntimeConfig", "scopes", parsed.length > 0 ? parsed : undefined);
               }}
               immediate
