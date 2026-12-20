@@ -1,7 +1,7 @@
 import type { Db } from "@rudderhq/db";
 import { workspaceOperations } from "@rudderhq/db";
 import type { WorkspaceOperation, WorkspaceOperationPhase, WorkspaceOperationStatus } from "@rudderhq/shared";
-import { and, asc, desc, eq, inArray, isNull, or } from "drizzle-orm";
+import { eq, inArray } from "drizzle-orm";
 import { randomUUID } from "node:crypto";
 import { notFound } from "../errors.js";
 import { redactCurrentUserText, redactCurrentUserValue } from "../log-redaction.js";
@@ -203,34 +203,6 @@ export function workspaceOperationService(db: Db) {
           }
         },
       };
-    },
-
-    listForRun: async (runId: string, executionWorkspaceId?: string | null) => {
-      const conditions = [eq(workspaceOperations.heartbeatRunId, runId)];
-      if (executionWorkspaceId) {
-        const cleanupCondition = and(
-          eq(workspaceOperations.executionWorkspaceId, executionWorkspaceId)!,
-          isNull(workspaceOperations.heartbeatRunId),
-        )!;
-        if (cleanupCondition) conditions.push(cleanupCondition);
-      }
-
-      const rows = await db
-        .select()
-        .from(workspaceOperations)
-        .where(conditions.length === 1 ? conditions[0]! : or(...conditions)!)
-        .orderBy(asc(workspaceOperations.startedAt), asc(workspaceOperations.createdAt), asc(workspaceOperations.id));
-
-      return rows.map(toWorkspaceOperation);
-    },
-
-    listForExecutionWorkspace: async (executionWorkspaceId: string) => {
-      const rows = await db
-        .select()
-        .from(workspaceOperations)
-        .where(eq(workspaceOperations.executionWorkspaceId, executionWorkspaceId))
-        .orderBy(desc(workspaceOperations.startedAt), desc(workspaceOperations.createdAt));
-      return rows.map(toWorkspaceOperation);
     },
 
     readLog: async (operationId: string, opts?: { offset?: number; limitBytes?: number }) => {

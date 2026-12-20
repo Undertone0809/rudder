@@ -27,6 +27,8 @@
       "include": ["packages/agent-runtime-utils/src/**/*.ts"],
       "publicEntrypoints": [
         "packages/agent-runtime-utils/src/index.ts",
+        "packages/agent-runtime-utils/src/model-fallbacks.ts",
+        "packages/agent-runtime-utils/src/log-redaction.ts",
         "packages/agent-runtime-utils/src/git-identity.ts",
         "packages/agent-runtime-utils/src/gemini-cli-history.ts",
         "packages/agent-runtime-utils/src/rudder-mcp-fingerprint.ts",
@@ -40,6 +42,8 @@
       },
       "entrypoints": {
         "@rudderhq/agent-runtime-utils": "packages/agent-runtime-utils/src/index.ts",
+        "@rudderhq/agent-runtime-utils/config-inputs": "packages/agent-runtime-utils/src/model-fallbacks.ts",
+        "@rudderhq/agent-runtime-utils/transcript-values": "packages/agent-runtime-utils/src/log-redaction.ts",
         "@rudderhq/agent-runtime-utils/git-identity": "packages/agent-runtime-utils/src/git-identity.ts",
         "@rudderhq/agent-runtime-utils/gemini-cli-history": "packages/agent-runtime-utils/src/gemini-cli-history.ts",
         "@rudderhq/agent-runtime-utils/rudder-mcp-fingerprint": "packages/agent-runtime-utils/src/rudder-mcp-fingerprint.ts",

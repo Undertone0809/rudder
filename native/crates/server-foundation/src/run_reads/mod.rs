@@ -492,10 +492,7 @@ pub(super) async fn read_with_native_auth(
     native_auth: &MemberDirectoryNativeAuth<'_>,
     input: serde_json::Value,
 ) -> HttpResponse {
-    let owner = match native_run_owner(identity) {
-        Ok(owner) => owner,
-        Err(response) => return response,
-    };
+    let owner = try_response!(native_run_owner(identity));
     let mut tx = match pool.begin().await {
         Ok(tx) => tx,
         Err(error) => return db_error(error),

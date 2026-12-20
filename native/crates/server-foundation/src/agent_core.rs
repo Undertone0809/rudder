@@ -34,7 +34,7 @@ pub(super) async fn agent_core(
         Err(error) => response_error(error),
     }
 }
-fn response_error(error: AgentCoreError) -> HttpResponse {
+pub(super) fn response_error(error: AgentCoreError) -> HttpResponse {
     match error {
         AgentCoreError::Http(status, message, details) => {
             let mut value = json!({"error":message});

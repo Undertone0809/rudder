@@ -17,17 +17,11 @@ import {
   createCustomIntegrationToolCallSchema,
   isUuidLike,
   organizationSkillCreateSchema,
-  RUDDER_AGENT_V1_MCP_SERVER_NAME,
-  RUDDER_BROWSER_MCP_SERVER_NAME,
-  RUDDER_BROWSER_MCP_TOOL_NAMES,
-  RUDDER_CORE_MCP_TOOL_NAMES,
   testAgentRuntimeEnvironmentSchema,
   updateAgentIntegrationSettingsSchema,
   updateCustomIntegrationBindingSchema,
-  type AgentBrowserToolSummary,
   type AgentIntegrationProviderRegion,
   type AgentIntegrationSetupSession,
-  type AgentRudderToolSummary,
   type AgentSkillAnalytics,
   type AgentSkillSnapshot
 } from "@rudderhq/shared";
@@ -36,7 +30,6 @@ import multer from "multer";
 import path from "node:path";
 import sharp from "sharp";
 import { findServerAdapter, listAgentRuntimeModels } from "../agent-runtimes/index.js";
-import { resolveStoredOrDerivedAgentWorkspaceKey } from "../agent-workspace-key.js";
 import { MAX_ATTACHMENT_BYTES } from "../attachment-types.js";
 import { conflict, forbidden, notFound, unprocessable } from "../errors.js";
 import { logger } from "../middleware/logger.js";
@@ -44,10 +37,7 @@ import { validate } from "../middleware/validate.js";
 import { omitSecretPayloadFields, redactEventPayload } from "../redaction.js";
 import { listAgentRuntimeAvailability } from "../services/agent-runtime-availability.js";
 import { assetService } from "../services/assets.js";
-import {
-  resolveBrowserCapability,
-  resolveBrowserCapabilityDeployment,
-} from "../services/browser-capability.js";
+import { resolveBrowserCapabilityDeployment } from "../services/browser-capability.js";
 import {
   loadDefaultAgentInstructionsBundle,
   resolveDefaultAgentInstructionsBundleRole,
@@ -156,37 +146,6 @@ function normalizeFeishuProviderRegion(value: unknown): AgentIntegrationProvider
   return value === "lark_global" ? "lark_global" : "feishu_cn";
 }
 
-function buildAgentRudderTools(browserAvailable: boolean): Array<AgentRudderToolSummary | AgentBrowserToolSummary> {
-  return [
-    {
-      id: RUDDER_AGENT_V1_MCP_SERVER_NAME,
-      displayName: "Rudder MCP tools",
-      kind: "rudder_mcp",
-      status: "available",
-      scope: "runtime",
-      serverName: RUDDER_AGENT_V1_MCP_SERVER_NAME,
-      contract: "agent-v1",
-      toolCount: RUDDER_CORE_MCP_TOOL_NAMES.length,
-      tools: [...RUDDER_CORE_MCP_TOOL_NAMES],
-      authMode: "runtime_managed",
-      cliFallbackAvailable: true,
-    },
-    {
-      id: RUDDER_BROWSER_MCP_SERVER_NAME,
-      displayName: "Rudder Browser",
-      kind: "rudder_browser_mcp",
-      status: browserAvailable ? "available" : "disabled",
-      scope: "runtime",
-      serverName: RUDDER_BROWSER_MCP_SERVER_NAME,
-      contract: "browser-v1",
-      toolCount: browserAvailable ? RUDDER_BROWSER_MCP_TOOL_NAMES.length : 0,
-      tools: browserAvailable ? [...RUDDER_BROWSER_MCP_TOOL_NAMES] : [],
-      authMode: "runtime_managed",
-      cliFallbackAvailable: false,
-    },
-  ];
-}
-
 const FEISHU_SUGGESTED_BOT_NAME_MAX_LENGTH = 32;
 const FEISHU_SUGGESTED_BOT_NAME_SUFFIX = " - Rudder";
 
@@ -248,20 +207,6 @@ export function agentRoutes(db: Db, storage?: StorageService, rustFoundationBrid
     delete next.rudderRuntimeSkills;
     delete next.paperclipRuntimeSkills;
     return next;
-  }
-
-  function withRuntimeSkillEntries(
-    config: Record<string, unknown>,
-    runtimeSkillEntries: unknown[],
-    desiredSkills: string[],
-  ) {
-    return {
-      ...config,
-      rudderSkillSync: { desiredSkills },
-      paperclipSkillSync: { desiredSkills },
-      rudderRuntimeSkills: runtimeSkillEntries,
-      paperclipRuntimeSkills: runtimeSkillEntries,
-    };
   }
 
   const DEFAULT_INSTRUCTIONS_PATH_KEYS: Record<string, string> = {
@@ -475,20 +420,6 @@ export function agentRoutes(db: Db, storage?: StorageService, rustFoundationBrid
     res.json(completed.session);
   }
 
-  async function persistReconciledInstructionsBundle(
-    agent: NonNullable<Awaited<ReturnType<typeof svc.getInternalById>>>,
-    result: { agentRuntimeConfig: Record<string, unknown>; changed: boolean },
-  ) {
-    if (!result.changed) return agent;
-    const normalizedAdapterConfig = await secretsSvc.normalizeAdapterConfigForPersistence(
-      agent.orgId,
-      result.agentRuntimeConfig,
-      { strictMode: strictSecretsMode },
-    );
-    const updated = await svc.update(agent.id, { agentRuntimeConfig: normalizedAdapterConfig });
-    return updated ?? { ...agent, agentRuntimeConfig: normalizedAdapterConfig };
-  }
-
   async function getCurrentUserRedactionOptions() {
     return {
       enabled: (await instanceSettings.getGeneral()).censorUsernameInLogs,
@@ -510,88 +441,6 @@ export function agentRoutes(db: Db, storage?: StorageService, rustFoundationBrid
     if (hasExplicitAgentCreationDeny(agent)) return false;
     const allowedByGrant = await access.hasPermission(orgId, "agent", agent.id, "agents:create");
     return allowedByGrant || canCreateAgents(agent);
-  }
-
-  async function buildAgentAccessState(agent: NonNullable<Awaited<ReturnType<typeof svc.getById>>>) {
-    const membership = await access.getMembership(agent.orgId, "agent", agent.id);
-    const grants = membership
-      ? await access.listPrincipalGrants(agent.orgId, "agent", agent.id)
-      : [];
-    const hasExplicitTaskAssignGrant = grants.some((grant) => grant.permissionKey === "tasks:assign");
-
-    if (agent.role === "ceo") {
-      return {
-        canAssignTasks: true,
-        taskAssignSource: "ceo_role" as const,
-        membership,
-        grants,
-      };
-    }
-
-    if (canCreateAgents(agent)) {
-      return {
-        canAssignTasks: true,
-        taskAssignSource: "agent_creator" as const,
-        membership,
-        grants,
-      };
-    }
-
-    if (hasExplicitTaskAssignGrant) {
-      return {
-        canAssignTasks: true,
-        taskAssignSource: "explicit_grant" as const,
-        membership,
-        grants,
-      };
-    }
-
-    return {
-      canAssignTasks: false,
-      taskAssignSource: "none" as const,
-      membership,
-      grants,
-    };
-  }
-
-  async function buildAgentDetail(
-    agent: NonNullable<Awaited<ReturnType<typeof svc.getById>>>,
-    options?: { restricted?: boolean },
-  ) {
-    const [accessState, integrations, browserSettings] = await Promise.all([
-      buildAgentAccessState(agent),
-      options?.restricted ? Promise.resolve([]) : integrationsSvc.listForAgent(agent.orgId, agent.id),
-      options?.restricted ? Promise.resolve(null) : instanceSettings.getBrowser(),
-    ]);
-    const internalAgent = options?.restricted || typeof svc.getInternalById !== "function"
-      ? null
-      : await svc.getInternalById(agent.id);
-    const publicAgent = internalAgent
-      ? (({ workspaceKey: _workspaceKey, ...rest }) => rest)(internalAgent)
-      : agent;
-    const instructionsBundle = options?.restricted
-      ? null
-      : await instructions.getBundle(internalAgent ?? agent);
-    const instructionsLibraryPath = instructionsBundle?.mode === "managed"
-      ? `agents/${resolveStoredOrDerivedAgentWorkspaceKey(internalAgent ?? agent)}/instructions`
-      : null;
-    const browserAvailable = browserSettings
-      ? resolveBrowserCapability({
-          deploymentMode: resolveBrowserCapabilityDeployment(db),
-          browserEnabled: browserSettings.enabled,
-          agentRuntimeType: agent.agentRuntimeType,
-        }).runEligible
-      : false;
-
-    return {
-      ...(options?.restricted ? redactForRestrictedAgentView(agent) : redactAgentForResponse(publicAgent)),
-      access: accessState,
-      instructionsLibraryPath,
-      ...(options?.restricted ? {} : {
-        rudderTools: buildAgentRudderTools(browserAvailable),
-        integrations,
-      }),
-    };
   }
 
   async function applyDefaultAgentTaskAssignGrant(
@@ -974,15 +823,6 @@ export function agentRoutes(db: Db, storage?: StorageService, rustFoundationBrid
     return snapshot;
   }
 
-  function redactForRestrictedAgentView(agent: Awaited<ReturnType<typeof svc.getById>>) {
-    if (!agent) return null;
-    return {
-      ...agent,
-      agentRuntimeConfig: {},
-      runtimeConfig: {},
-    };
-  }
-
   function redactRuntimeConfigForResponse(value: Record<string, unknown> | null | undefined): Record<string, unknown> {
     const redacted = redactEventPayload(value ?? {}) ?? {};
     return omitSecretPayloadFields(redacted) as Record<string, unknown>;
@@ -994,23 +834,6 @@ export function agentRoutes(db: Db, storage?: StorageService, rustFoundationBrid
       ...agent,
       agentRuntimeConfig: redactRuntimeConfigForResponse(agent.agentRuntimeConfig),
       runtimeConfig: redactRuntimeConfigForResponse(agent.runtimeConfig),
-    };
-  }
-
-  function redactAgentConfiguration(agent: Awaited<ReturnType<typeof svc.getById>>) {
-    if (!agent) return null;
-    return {
-      id: agent.id,
-      orgId: agent.orgId,
-      name: agent.name,
-      role: agent.role,
-      title: agent.title,
-      status: agent.status,
-      agentRuntimeType: agent.agentRuntimeType,
-      agentRuntimeConfig: redactRuntimeConfigForResponse(agent.agentRuntimeConfig),
-      runtimeConfig: redactRuntimeConfigForResponse(agent.runtimeConfig),
-      permissions: agent.permissions,
-      updatedAt: agent.updatedAt,
     };
   }
 
@@ -1590,13 +1413,9 @@ export function agentRoutes(db: Db, storage?: StorageService, rustFoundationBrid
     intelligenceProfiles,
     intelligenceRuntimeChain,
     workspaceOperations,
-    instanceSettings,
     avatarUpload,
     strictSecretsMode,
-    persistReconciledInstructionsBundle,
     getCurrentUserRedactionOptions,
-    canCreateAgents,
-    buildAgentAccessState,
     assertCanCreateAgentsForCompany,
     parseSourceIssueIds,
     applyCreateDefaultsByAdapterType,
@@ -1605,7 +1424,6 @@ export function agentRoutes(db: Db, storage?: StorageService, rustFoundationBrid
     assertAgentAvatarAssetBelongsToOrg,
     materializeDefaultInstructionsBundleForNewAgent,
     applyDefaultAgentTaskAssignGrant,
-    buildAgentDetail,
     assertCanUpdateAgent,
     runSingleFileUpload,
     AGENT_AVATAR_CONTENT_TYPES,
@@ -1617,10 +1435,8 @@ export function agentRoutes(db: Db, storage?: StorageService, rustFoundationBrid
     assertCanReadAgent,
     preserveInstructionsBundleConfig,
     summarizeAgentUpdateDetails,
-    redactAgentConfiguration,
     redactAgentForResponse,
     stripPersistedSkillSyncConfig,
-    withRuntimeSkillEntries,
     DEFAULT_INSTRUCTIONS_PATH_KEYS,
     DEFAULT_MANAGED_INSTRUCTIONS_ADAPTER_TYPES,
     KNOWN_INSTRUCTIONS_PATH_KEYS,

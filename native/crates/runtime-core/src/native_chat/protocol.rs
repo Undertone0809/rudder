@@ -315,6 +315,76 @@ pub struct NativeChatProtocolCheckpoint {
     cursor_prompt_request_id: Option<String>,
 }
 
+// Keep the public, provider-specific selector types and method names while
+// sharing the checkpoint transitions for providers with opaque request IDs.
+macro_rules! native_session_methods {
+    (
+        $provider:ident, $selector:ident,
+        $fresh:ident, $existing:ident,
+        $session:ident, $request:ident,
+        $record_session:ident, $mark_input:ident,
+        $record_turn:ident, $record_terminal:ident
+    ) => {
+        pub fn $fresh() -> Result<Self, RuntimeError> {
+            Self::new_native_fresh(NativeChatProvider::$provider)
+        }
+
+        pub fn $existing(selector: $selector) -> Result<Self, RuntimeError> {
+            Self::new_native_existing(NativeChatProvider::$provider, |state| {
+                state.$session = Some(selector);
+            })
+        }
+
+        pub fn $session(&self) -> Option<&$selector> {
+            self.$session.as_ref()
+        }
+
+        pub fn $request(&self) -> Option<&str> {
+            self.$request.as_deref()
+        }
+
+        pub fn $record_session(
+            &self,
+            expected_revision: u64,
+            selector: $selector,
+        ) -> Result<Self, RuntimeError> {
+            self.record_native_session(expected_revision, NativeChatProvider::$provider, |next| {
+                next.$session = Some(selector);
+            })
+        }
+
+        pub fn $mark_input(
+            &self,
+            expected_revision: u64,
+            request_id: String,
+        ) -> Result<Self, RuntimeError> {
+            self.mark_native_input_indeterminate(
+                expected_revision,
+                NativeChatProvider::$provider,
+                request_id,
+            )
+        }
+
+        pub fn $record_turn(&self, expected_revision: u64) -> Result<Self, RuntimeError> {
+            self.record_native_turn(expected_revision, NativeChatProvider::$provider)
+        }
+
+        pub fn $record_terminal(
+            &self,
+            expected_revision: u64,
+            session_id: &str,
+            request_id: &str,
+        ) -> Result<Self, RuntimeError> {
+            self.record_native_provider_terminal(
+                expected_revision,
+                NativeChatProvider::$provider,
+                session_id,
+                request_id,
+            )
+        }
+    };
+}
+
 impl NativeChatProtocolCheckpoint {
     pub fn new(start: NativeChatProtocolStart) -> Result<Self, RuntimeError> {
         let (phase, observation_only, thread_id, turn_id) = match start {
@@ -386,40 +456,28 @@ impl NativeChatProtocolCheckpoint {
         })
     }
 
-    pub fn new_claude_fresh_session() -> Result<Self, RuntimeError> {
-        Self::new_native_fresh(NativeChatProvider::ClaudeLocal)
+    native_session_methods! {
+        ClaudeLocal, ClaudeSessionSelector,
+        new_claude_fresh_session, new_claude_existing_session,
+        claude_session, claude_prompt_request_id,
+        record_claude_session, mark_claude_input_indeterminate,
+        record_claude_turn, record_claude_provider_terminal
     }
 
-    pub fn new_claude_existing_session(
-        selector: ClaudeSessionSelector,
-    ) -> Result<Self, RuntimeError> {
-        Self::new_native_existing(NativeChatProvider::ClaudeLocal, |state| {
-            state.claude_session = Some(selector);
-        })
+    native_session_methods! {
+        OpenCodeLocal, OpenCodeSessionSelector,
+        new_opencode_fresh_session, new_opencode_existing_session,
+        opencode_session, opencode_prompt_request_id,
+        record_opencode_session, mark_opencode_input_indeterminate,
+        record_opencode_turn, record_opencode_provider_terminal
     }
 
-    pub fn new_opencode_fresh_session() -> Result<Self, RuntimeError> {
-        Self::new_native_fresh(NativeChatProvider::OpenCodeLocal)
-    }
-
-    pub fn new_opencode_existing_session(
-        selector: OpenCodeSessionSelector,
-    ) -> Result<Self, RuntimeError> {
-        Self::new_native_existing(NativeChatProvider::OpenCodeLocal, |state| {
-            state.opencode_session = Some(selector);
-        })
-    }
-
-    pub fn new_cursor_fresh_session() -> Result<Self, RuntimeError> {
-        Self::new_native_fresh(NativeChatProvider::CursorLocal)
-    }
-
-    pub fn new_cursor_existing_session(
-        selector: CursorSessionSelector,
-    ) -> Result<Self, RuntimeError> {
-        Self::new_native_existing(NativeChatProvider::CursorLocal, |state| {
-            state.cursor_session = Some(selector);
-        })
+    native_session_methods! {
+        CursorLocal, CursorSessionSelector,
+        new_cursor_fresh_session, new_cursor_existing_session,
+        cursor_session, cursor_prompt_request_id,
+        record_cursor_session, mark_cursor_input_indeterminate,
+        record_cursor_turn, record_cursor_provider_terminal
     }
 
     fn new_native_fresh(provider: NativeChatProvider) -> Result<Self, RuntimeError> {
@@ -477,14 +535,6 @@ impl NativeChatProtocolCheckpoint {
         self.hermes_prompt_request_id
     }
 
-    pub fn claude_session(&self) -> Option<&ClaudeSessionSelector> {
-        self.claude_session.as_ref()
-    }
-
-    pub fn claude_prompt_request_id(&self) -> Option<&str> {
-        self.claude_prompt_request_id.as_deref()
-    }
-
     pub fn claude_combined_input(&self) -> bool {
         self.claude_combined_input
     }
@@ -517,22 +567,6 @@ impl NativeChatProtocolCheckpoint {
         next.claude_combined_input = true;
         next.validate()?;
         Ok(next)
-    }
-
-    pub fn opencode_session(&self) -> Option<&OpenCodeSessionSelector> {
-        self.opencode_session.as_ref()
-    }
-
-    pub fn opencode_prompt_request_id(&self) -> Option<&str> {
-        self.opencode_prompt_request_id.as_deref()
-    }
-
-    pub fn cursor_session(&self) -> Option<&CursorSessionSelector> {
-        self.cursor_session.as_ref()
-    }
-
-    pub fn cursor_prompt_request_id(&self) -> Option<&str> {
-        self.cursor_prompt_request_id.as_deref()
     }
 
     fn string_request_identity(
@@ -946,130 +980,6 @@ impl NativeChatProtocolCheckpoint {
             NativeChatProtocolPhase::ProviderTerminalObserved,
             None,
             None,
-        )
-    }
-
-    pub fn record_claude_session(
-        &self,
-        expected_revision: u64,
-        selector: ClaudeSessionSelector,
-    ) -> Result<Self, RuntimeError> {
-        self.record_native_session(expected_revision, NativeChatProvider::ClaudeLocal, |next| {
-            next.claude_session = Some(selector);
-        })
-    }
-
-    pub fn mark_claude_input_indeterminate(
-        &self,
-        expected_revision: u64,
-        request_id: String,
-    ) -> Result<Self, RuntimeError> {
-        self.mark_native_input_indeterminate(
-            expected_revision,
-            NativeChatProvider::ClaudeLocal,
-            request_id,
-        )
-    }
-
-    pub fn record_claude_turn(&self, expected_revision: u64) -> Result<Self, RuntimeError> {
-        self.record_native_turn(expected_revision, NativeChatProvider::ClaudeLocal)
-    }
-
-    pub fn record_claude_provider_terminal(
-        &self,
-        expected_revision: u64,
-        session_id: &str,
-        request_id: &str,
-    ) -> Result<Self, RuntimeError> {
-        self.record_native_provider_terminal(
-            expected_revision,
-            NativeChatProvider::ClaudeLocal,
-            session_id,
-            request_id,
-        )
-    }
-
-    pub fn record_opencode_session(
-        &self,
-        expected_revision: u64,
-        selector: OpenCodeSessionSelector,
-    ) -> Result<Self, RuntimeError> {
-        self.record_native_session(
-            expected_revision,
-            NativeChatProvider::OpenCodeLocal,
-            |next| {
-                next.opencode_session = Some(selector);
-            },
-        )
-    }
-
-    pub fn mark_opencode_input_indeterminate(
-        &self,
-        expected_revision: u64,
-        request_id: String,
-    ) -> Result<Self, RuntimeError> {
-        self.mark_native_input_indeterminate(
-            expected_revision,
-            NativeChatProvider::OpenCodeLocal,
-            request_id,
-        )
-    }
-
-    pub fn record_opencode_turn(&self, expected_revision: u64) -> Result<Self, RuntimeError> {
-        self.record_native_turn(expected_revision, NativeChatProvider::OpenCodeLocal)
-    }
-
-    pub fn record_opencode_provider_terminal(
-        &self,
-        expected_revision: u64,
-        session_id: &str,
-        request_id: &str,
-    ) -> Result<Self, RuntimeError> {
-        self.record_native_provider_terminal(
-            expected_revision,
-            NativeChatProvider::OpenCodeLocal,
-            session_id,
-            request_id,
-        )
-    }
-
-    pub fn record_cursor_session(
-        &self,
-        expected_revision: u64,
-        selector: CursorSessionSelector,
-    ) -> Result<Self, RuntimeError> {
-        self.record_native_session(expected_revision, NativeChatProvider::CursorLocal, |next| {
-            next.cursor_session = Some(selector);
-        })
-    }
-
-    pub fn mark_cursor_input_indeterminate(
-        &self,
-        expected_revision: u64,
-        request_id: String,
-    ) -> Result<Self, RuntimeError> {
-        self.mark_native_input_indeterminate(
-            expected_revision,
-            NativeChatProvider::CursorLocal,
-            request_id,
-        )
-    }
-
-    pub fn record_cursor_turn(&self, expected_revision: u64) -> Result<Self, RuntimeError> {
-        self.record_native_turn(expected_revision, NativeChatProvider::CursorLocal)
-    }
-
-    pub fn record_cursor_provider_terminal(
-        &self,
-        expected_revision: u64,
-        session_id: &str,
-        request_id: &str,
-    ) -> Result<Self, RuntimeError> {
-        self.record_native_provider_terminal(
-            expected_revision,
-            NativeChatProvider::CursorLocal,
-            session_id,
-            request_id,
         )
     }
 
