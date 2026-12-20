@@ -1,10 +1,10 @@
 import {
   agentApiKeys, agents, applyPendingMigrations, approvals, authUsers, boardApiKeys, createDb,
-  createLocalPostgresInstance, ensurePostgresDatabase, organizationMemberships, organizations, requests,
+  createLocalPostgresInstance, ensurePostgresDatabase, issueBlockAuditAttempts, organizationMemberships, organizations, requests,
   type LocalPostgresInstance,
 } from "@rudderhq/db";
 import { listRequestsQuerySchema } from "@rudderhq/shared";
-import { and, desc, eq, sql } from "drizzle-orm";
+import { and, asc, desc, eq, sql } from "drizzle-orm";
 import express from "express";
 import { createHash, randomUUID } from "node:crypto";
 import { once } from "node:events";
@@ -22,41 +22,57 @@ import { redactApprovalPayload } from "../redaction.js";
 import { assertCompanyAccess } from "../routes/authz.js";
 import { requestRoutes } from "../routes/requests.js";
 import { requestRequestRead } from "../services/request-read-bridge.js";
-import { requestService } from "../services/requests.js";
 import { createRustFoundationBridge, type RustFoundationBridge } from "../services/rust-foundation-bridge.js";
 import { nativeIdentityIngressFixture } from "./helpers/native-identity-ingress.js";
 
-vi.mock("../services/index.js", async (original) => {
-  const services = await original<typeof import("../services/index.js")>();
-  const forbidden = () => { throw new Error("Node Request GET business reader must not execute"); };
-  return { ...services, requestService: (...args: Parameters<typeof requestService>) => ({
-    ...services.requestService(...args), getById: forbidden, list: forbidden, attemptsForRequest: forbidden,
-  }) };
-});
-
-// Frozen Node GET oracle, copied from the three routes exercised before cutover.
-// Its service and redactor remain the real unchanged implementations.
+// Keep the pre-cutover Drizzle projection in the differential test only.
 function legacyRoutes(db: ReturnType<typeof createDb>) {
-  const router = express.Router(), svc = requestService(db);
+  const router = express.Router();
+  function projectApproval(row: typeof approvals.$inferSelect) {
+    const requestStatus = row.status === "cancelled" ? "cancelled"
+      : row.status === "approved" || row.status === "rejected" ? "resolved" : "open";
+    return { ...row, kind: "approval", subtype: row.type, requestStatus };
+  }
+  async function detail(id: string) {
+    const [row] = await db.select().from(requests).where(eq(requests.id, id));
+    if (row) return row;
+    const [approval] = await db.select().from(approvals).where(eq(approvals.id, id));
+    return approval && projectApproval(approval);
+  }
   router.get("/orgs/:orgId/requests", async (req, res) => {
     const orgId = req.params.orgId as string;
     assertCompanyAccess(req, orgId);
     const query = listRequestsQuerySchema.parse(req.query);
-    const result = await svc.list(orgId, query);
+    const result: Array<Record<string, unknown>> = [];
+    if (query.kind !== "approval") {
+      result.push(...await db.select().from(requests).where(and(
+        eq(requests.orgId, orgId), query.status && eq(requests.status, query.status),
+      )).orderBy(desc(requests.updatedAt), desc(requests.id)));
+    }
+    if (query.kind !== "assistance") {
+      const rows = await db.select().from(approvals).where(eq(approvals.orgId, orgId));
+      result.push(...rows.map(projectApproval).filter((row) => !query.status || row.requestStatus === query.status));
+    }
+    result.sort((left, right) => {
+      const delta = Date.parse(String(right.updatedAt)) - Date.parse(String(left.updatedAt));
+      return delta === 0 ? String(right.id).localeCompare(String(left.id)) : delta;
+    });
     res.json(result.map((row) => row.kind === "approval" ? redactApprovalPayload(row as typeof row & { payload: Record<string, unknown> }) : row));
   });
   router.get("/requests/:id", async (req, res) => {
-    const row = await svc.getById(req.params.id as string);
+    const row = await detail(req.params.id as string);
     if (!row) { res.status(404).json({ error: "Request not found" }); return; }
     assertCompanyAccess(req, row.orgId as string);
     res.json(row.kind === "approval" ? redactApprovalPayload(row as typeof row & { payload: Record<string, unknown> }) : row);
   });
   router.get("/requests/:id/block-audit-attempts", async (req, res) => {
-    const row = await svc.getById(req.params.id as string);
+    const row = await detail(req.params.id as string);
     if (!row) { res.status(404).json({ error: "Request not found" }); return; }
     assertCompanyAccess(req, row.orgId as string);
     if (row.kind !== "assistance") { res.status(422).json({ error: "Only Assistance Requests have Block Audit attempts" }); return; }
-    res.json(await svc.attemptsForRequest(row.orgId as string, row.id as string));
+    res.json(await db.select().from(issueBlockAuditAttempts).where(and(
+      eq(issueBlockAuditAttempts.orgId, row.orgId), eq(issueBlockAuditAttempts.requestId, row.id),
+    )).orderBy(asc(issueBlockAuditAttempts.attemptNumber)));
   });
   return router;
 }
@@ -90,7 +106,7 @@ function canonicalUtcTimestamp(timestamp: string): string | null {
 
 // These cases first ran against the unchanged Node public route. They pin the
 // ordering and authorization traps before the Rust implementation is exercised.
-const modes = process.env.RUDDER_REQUEST_NODE_ORACLE_ONLY === "1" ? ["node"] as const : ["off", "required"] as const;
+const modes = ["off", "required"] as const;
 describe.each(modes)("Request read real public contract (ingress %s)", (mode) => {
   let db: ReturnType<typeof createDb>;
   let postgres: LocalPostgresInstance | undefined;
@@ -196,7 +212,6 @@ describe.each(modes)("Request read real public contract (ingress %s)", (mode) =>
     }
     oracleServer = app(true).listen(0, "127.0.0.1");
     await once(oracleServer, "listening");
-    if (mode === "node") { target = oracleServer; return; }
     const listenPort = await freePort();
     const repoRoot = fileURLToPath(new URL("../../../", import.meta.url));
     const binaryTarget = path.resolve(repoRoot, process.env.CARGO_TARGET_DIR ?? "native/target");
@@ -265,7 +280,7 @@ describe.each(modes)("Request read real public contract (ingress %s)", (mode) =>
     const actual = await get(`/requests/${id}`, payloadToken);
     const oracle = await request(oracleServer!).get(`/api/requests/${id}`).set("authorization", `Bearer ${payloadToken}`);
     expect(actual.status).toBe(oracle.status);
-    const expected = mode === "node" ? oracle.body : {
+    const expected = {
       ...oracle.body,
       createdAt: canonicalUtcTimestamp(timestamp),
       decidedAt: canonicalUtcTimestamp(timestamp),
@@ -296,13 +311,12 @@ describe.each(modes)("Request read real public contract (ingress %s)", (mode) =>
     const rawRows = [...await db.select().from(requests).where(eq(requests.orgId, selectedOrg)).orderBy(desc(requests.updatedAt), desc(requests.id)), ...await db.select().from(approvals).where(eq(approvals.orgId, selectedOrg))];
     console.info("Legacy Request before-sort dates", _name, rawRows.map((row) => [timestamps[ids.indexOf(row.id)], String(row.updatedAt), new Date(String(row.updatedAt)).getTime()]));
     const expected = await request(oracleServer!).get(`/api/orgs/${selectedOrg}/requests`).set("authorization", `Bearer ${credential}`);
-    console.info("Legacy Request date order", _name, expected.body.map((row: { id: string }) => timestamps[ids.indexOf(row.id)]));
     const actual = await get(`/orgs/${selectedOrg}/requests`, credential);
     expect(actual.status).toBe(expected.status);
     const values = new Map(expected.body.map((row: { id: string }) => {
       const dateIndex = ids.indexOf(row.id);
       const timestamp = timestamps[dateIndex];
-      return [row.id, mode === "node" ? row : { ...row, updatedAt: canonicalUtcTimestamp(timestamp) }];
+      return [row.id, { ...row, updatedAt: canonicalUtcTimestamp(timestamp) }];
     }));
     const ordered = [...rawRows].sort((a, b) => {
       const aMs = canonicalUtcMilliseconds(timestamps[ids.indexOf(a.id)]!), bMs = canonicalUtcMilliseconds(timestamps[ids.indexOf(b.id)]!);
@@ -311,7 +325,7 @@ describe.each(modes)("Request read real public contract (ingress %s)", (mode) =>
       if (aMs !== null && bMs !== null && Math.floor(aMs / 1000) !== Math.floor(bMs / 1000)) return Math.floor(bMs / 1000) - Math.floor(aMs / 1000);
       return b.id.localeCompare(a.id);
     });
-    expect(actual.body).toEqual(mode === "node" ? expected.body : ordered.map((row) => values.get(row.id)));
+    expect(actual.body).toEqual(ordered.map((row) => values.get(row.id)));
   });
   it("preserves malformed UUID failures and requests-table approval projection", async () => {
     for (const suffix of ["", "/block-audit-attempts"]) {
@@ -339,7 +353,7 @@ describe.each(modes)("Request read real public contract (ingress %s)", (mode) =>
     expect(actual.status).toBe(expected.status);
     // The accepted canonical UTC contract also applies when historical rows
     // occur in lists. Keep every other field and the legacy row order intact.
-    const expectedBody = mode !== "node" && Array.isArray(expected.body)
+    const expectedBody = Array.isArray(expected.body)
       ? expected.body.map((row: Record<string, unknown>) => {
         const fixture = dates.find(({ id }) => id === row.id);
         return fixture ? { ...row, createdAt: canonicalUtcTimestamp(fixture.timestamp), decidedAt: canonicalUtcTimestamp(fixture.timestamp) } : row;
@@ -413,7 +427,7 @@ describe.each(modes)("Request read real public contract (ingress %s)", (mode) =>
     expect((await pair(`/orgs/${payloadOrg}/requests?kind=assistance`)).text.length).toBeGreaterThan(300_000);
     expect(await snapshot()).toEqual(before);
   });
-  it.runIf(mode !== "node")("retains both same-ID rows and uses table rank only after whole-second ties", async () => {
+  it("retains both same-ID rows and uses table rank only after whole-second ties", async () => {
     await db.insert(requests).values({id:high,orgId:orderingOrg,kind:"assistance",subtype:"issue_blocker",title:"Same ID Request",prompt:"Input",updatedAt:new Date("2026-10-12T01:00:00.950Z")});
     const equal=await get(`/orgs/${orderingOrg}/requests`,orderingToken);
     expect(equal.body.map((row:{id:string;kind:string})=>[row.id,row.kind])).toEqual([[high,"assistance"],[high,"approval"],[low,"assistance"]]);

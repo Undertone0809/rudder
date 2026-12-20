@@ -9,7 +9,7 @@ import {
   issues,
   requests,
 } from "@rudderhq/db";
-import { and, asc, desc, eq, inArray, sql } from "drizzle-orm";
+import { and, asc, eq, inArray, sql } from "drizzle-orm";
 import { createHash } from "node:crypto";
 import { notFound, unprocessable } from "../errors.js";
 import { redactSensitiveText } from "../redaction.js";
@@ -44,12 +44,6 @@ export function blockerFingerprint(
     .digest("hex");
 }
 
-function approvalRequestStatus(status: string) {
-  if (status === "cancelled") return "cancelled" as const;
-  if (status === "approved" || status === "rejected") return "resolved" as const;
-  return "open" as const;
-}
-
 export function requestService(db: Db) {
   return {
     // Authentication needs only the winning row's organization. Preserve the
@@ -60,43 +54,6 @@ export function requestService(db: Db) {
       if (assistance) return assistance;
       return db.select({ id: approvals.id, orgId: approvals.orgId })
         .from(approvals).where(eq(approvals.id, id)).then((rows) => rows[0] ?? null);
-    },
-
-    list: async (orgId: string, filters: { status?: string; kind?: string } = {}) => {
-      const result: Array<Record<string, unknown>> = [];
-      if (!filters.kind || filters.kind === "assistance") {
-        const conditions = [eq(requests.orgId, orgId)];
-        if (filters.status) conditions.push(eq(requests.status, filters.status));
-        result.push(...await db.select().from(requests).where(and(...conditions)).orderBy(
-          desc(requests.updatedAt),
-          desc(requests.id),
-        ));
-      }
-      if (!filters.kind || filters.kind === "approval") {
-        const approvalRows = await db.select().from(approvals).where(eq(approvals.orgId, orgId));
-        result.push(...approvalRows
-          .map((approval) => ({
-            ...approval,
-            kind: "approval" as const,
-            subtype: approval.type,
-            requestStatus: approvalRequestStatus(approval.status),
-          }))
-          .filter((approval) => !filters.status || approval.requestStatus === filters.status));
-      }
-      return result.sort((left, right) => {
-        const updatedDelta = new Date(String(right.updatedAt)).getTime() - new Date(String(left.updatedAt)).getTime();
-        if (updatedDelta !== 0) return updatedDelta;
-        return String(right.id).localeCompare(String(left.id));
-      });
-    },
-
-    getById: async (id: string) => {
-      const assistance = await db.select().from(requests).where(eq(requests.id, id)).then((rows) => rows[0] ?? null);
-      if (assistance) return assistance;
-      const approval = await db.select().from(approvals).where(eq(approvals.id, id)).then((rows) => rows[0] ?? null);
-      return approval
-        ? { ...approval, kind: "approval" as const, subtype: approval.type, requestStatus: approvalRequestStatus(approval.status) }
-        : null;
     },
 
     claimIssueBlock: async (input: {
@@ -607,13 +564,6 @@ export function requestService(db: Db) {
       }
       return { request: cancelled, applied: true };
     }),
-
-    attemptsForRequest: (orgId: string, requestId: string) => db.select().from(issueBlockAuditAttempts)
-      .where(and(
-        eq(issueBlockAuditAttempts.orgId, orgId),
-        eq(issueBlockAuditAttempts.requestId, requestId),
-      ))
-      .orderBy(asc(issueBlockAuditAttempts.attemptNumber)),
 
     supersedeOpenAssistance: async (orgId: string, issueId: string, reason: string) => db.transaction(async (tx) => {
       const superseded = await tx.update(requests).set({

@@ -231,7 +231,6 @@ export function registerIssueMutationRoutes(ctx: IssueMutationRouteContext) {
     commitSubject,
     agentIssueCreationSvc,
   } = ctx;
-  const requestsSvc = requestService(db);
 
   router.post(
     "/orgs/:orgId/agent-runs/:runId/debug-issue",
