@@ -234,9 +234,7 @@ fn public_payload(
             "delta" | "body" => value.is_string(),
             _ => false,
         };
-        if !valid {
-            return Err(http(409, "Native Chat event projection is invalid"));
-        }
+        reject_if! { !valid, http(409, "Native Chat event projection is invalid") }
         payload[*key] = value.clone();
     }
     if matches!(kind, "runtime_terminal" | "terminal_projected")

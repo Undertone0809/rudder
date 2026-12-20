@@ -51,9 +51,7 @@ fn field(token: &str, spec: (i64, i64, &str)) -> Result<BTreeSet<i64>> {
     let mut values = BTreeSet::new();
     for raw in token.split(',') {
         let part = trim(raw);
-        if part.is_empty() {
-            return Err(fail(format!("Empty element in cron {name} field")));
-        }
+        reject_if! { part.is_empty(), fail(format!("Empty element in cron {name} field")) }
         if let Some((base, step)) = part.split_once('/') {
             let step = integer(step)
                 .filter(|n| *n > 0)
@@ -126,9 +124,7 @@ fn field(token: &str, spec: (i64, i64, &str)) -> Result<BTreeSet<i64>> {
 }
 fn parse(expression: &str) -> Result<Vec<BTreeSet<i64>>> {
     let expression = trim(expression);
-    if expression.is_empty() {
-        return Err(fail("Cron expression must not be empty"));
-    }
+    reject_if! { expression.is_empty(), fail("Cron expression must not be empty") }
     let tokens = expression
         .split(space)
         .filter(|s| !s.is_empty())
@@ -158,9 +154,7 @@ fn zone(raw: &str) -> Result<Zone> {
         .map(|value| (1, value))
         .or_else(|| raw.strip_prefix(['-', '−']).map(|value| (-1, value)))
     {
-        if !value.is_ascii() {
-            return Err(invalid());
-        }
+        reject_if! { !value.is_ascii(), invalid() }
         let parts = value.split(':').collect::<Vec<_>>();
         let (hour, minute) = match parts.as_slice() {
             [v] if v.len() == 2 => (*v, "00"),
@@ -174,9 +168,7 @@ fn zone(raw: &str) -> Result<Zone> {
         }
         let hour: i32 = hour.parse().map_err(|_| invalid())?;
         let minute: i32 = minute.parse().map_err(|_| invalid())?;
-        if hour > 23 || minute > 59 {
-            return Err(invalid());
-        }
+        reject_if! { hour > 23 || minute > 59, invalid() }
         return FixedOffset::east_opt(sign * (hour * 3600 + minute * 60))
             .map(Zone::Fixed)
             .ok_or_else(invalid);

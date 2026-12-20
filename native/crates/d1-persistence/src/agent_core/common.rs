@@ -74,10 +74,7 @@ pub(super) async fn update(tx: &mut Tx<'_>, org: &str, id: &str, patch: &Value) 
             .join(",")
     );
     decode(
-        &sqlx::query_scalar::<_, String>(&sql)
-            .bind(org)
-            .bind(id)
-            .bind(object.to_string())
+        &pg_scalar!(as String, &sql, [org, id, object.to_string()],)
             .fetch_one(&mut **tx)
             .await?,
     )

@@ -70,10 +70,7 @@ pub fn browser_enabled(value: &Value) -> bool {
     {
         return true;
     }
-    object
-        .get("enabled")
-        .and_then(Value::as_bool)
-        .unwrap_or(true)
+    json_field!(object, "enabled", Value::as_bool).unwrap_or(true)
 }
 
 pub fn supports_browser(adapter: &str) -> bool {

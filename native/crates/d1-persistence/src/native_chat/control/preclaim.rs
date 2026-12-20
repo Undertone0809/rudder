@@ -154,7 +154,7 @@ pub async fn finalize_unclaimed_stop(
         .await?;
         if proof["receipt"] != value
             || proof["checkpointHash"].as_str() != Some(&current_pin.checkpoint_hash)
-            || action.try_get::<String, _>("local_disposition")? != "stopped"
+            || pg_text!(action, "local_disposition")? != "stopped"
             || !terminal_matches(&mut tx, org, request, &receipt, version, &value).await?
         {
             return Err(conflict());
@@ -165,7 +165,7 @@ pub async fn finalize_unclaimed_stop(
         receipt.idempotent = true;
         return Ok(receipt);
     }
-    if pin != current_pin || action.try_get::<String, _>("local_disposition")? != "stop_requested" {
+    if pin != current_pin || pg_text!(action, "local_disposition")? != "stop_requested" {
         return Err(conflict());
     }
     hint.authorize_run_mutation(&mut tx, actor, org, &request.conversation_id)
@@ -192,12 +192,8 @@ pub async fn finalize_unclaimed_stop(
     )
     .fetch_one(&mut *tx)
     .await?;
-    let binding: String = state
-        .try_get::<Option<String>, _>("binding")?
-        .ok_or_else(conflict)?;
-    let segment: String = state
-        .try_get::<Option<String>, _>("segment")?
-        .ok_or_else(conflict)?;
+    let binding: String = pg_text!(state, "binding", nullable)?.ok_or_else(conflict)?;
+    let segment: String = pg_text!(state, "segment", nullable)?.ok_or_else(conflict)?;
     let runtime_type: String = state.try_get("runtime_type")?;
     let provider = super::super::execution::runtime_provider(&runtime_type).ok_or_else(conflict)?;
     canonical_id(&binding, "binding id").map_err(|_| conflict())?;

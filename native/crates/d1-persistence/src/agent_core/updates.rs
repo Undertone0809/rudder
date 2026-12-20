@@ -50,19 +50,12 @@ pub(super) async fn execute(
     let touches_adapter_config =
         patch.contains_key("agentRuntimeType") || patch.contains_key("agentRuntimeConfig");
     if touches_adapter_config {
-        let requested_runtime_type = patch
-            .get("agentRuntimeType")
-            .and_then(Value::as_str)
+        let requested_runtime_type = json_field!(patch, "agentRuntimeType", Value::as_str)
             .unwrap_or_else(|| text(row, "agentRuntimeType"))
             .to_owned();
-        let changing_runtime_type = patch
-            .get("agentRuntimeType")
-            .and_then(Value::as_str)
+        let changing_runtime_type = json_field!(patch, "agentRuntimeType", Value::as_str)
             .is_some_and(|runtime_type| runtime_type != text(row, "agentRuntimeType"));
-        let requested_config = patch
-            .get("agentRuntimeConfig")
-            .and_then(Value::as_object)
-            .cloned();
+        let requested_config = json_field!(patch, "agentRuntimeConfig", Value::as_object).cloned();
 
         if let Some(requested) = &requested_config {
             if requested
@@ -118,7 +111,7 @@ pub(super) async fn execute(
         super::writes::assert_avatar_asset_belongs_to_org(tx, ctx.org, icon).await?;
     }
 
-    if let Some(status) = patch.get("status").and_then(Value::as_str) {
+    if let Some(status) = json_field!(patch, "status", Value::as_str) {
         if row["status"] == "terminated" && status != "terminated" {
             return Err(http(409, "Terminated agents cannot be resumed"));
         }
@@ -133,7 +126,7 @@ pub(super) async fn execute(
         }
     }
 
-    if let Some(name) = patch.get("name").and_then(Value::as_str)
+    if let Some(name) = json_field!(patch, "name", Value::as_str)
         && slug(text(row, "name")) != slug(name)
     {
         let existing = sqlx::query_as::<_, (String, String)>(
@@ -258,9 +251,7 @@ fn sync_bundle_config_from_file_path(
     let Some(config) = config.as_object_mut() else {
         return Err(http(422, "agentRuntimeConfig must be an object"));
     };
-    let Some(file_path) = config
-        .get("instructionsFilePath")
-        .and_then(Value::as_str)
+    let Some(file_path) = json_field!(config, "instructionsFilePath", Value::as_str)
         .map(js_trim)
         .filter(|value| !value.is_empty())
     else {
@@ -316,9 +307,7 @@ fn resolve_legacy_instructions_path(
     if Path::new(candidate).is_absolute() {
         return Ok(candidate.to_owned());
     }
-    let cwd = config
-        .get("cwd")
-        .and_then(Value::as_str)
+    let cwd = json_field!(config, "cwd", Value::as_str)
         .map(js_trim)
         .filter(|cwd| !cwd.is_empty() && Path::new(cwd).is_absolute())
         .ok_or_else(|| {
@@ -358,12 +347,12 @@ fn update_activity_details(patch: &Map<String, Value>) -> Value {
     let mut top_level = patch.keys().cloned().collect::<Vec<_>>();
     top_level.sort();
     let mut details = json!({"changedTopLevelKeys":top_level});
-    if let Some(config) = patch.get("agentRuntimeConfig").and_then(Value::as_object) {
+    if let Some(config) = json_field!(patch, "agentRuntimeConfig", Value::as_object) {
         let mut keys = config.keys().cloned().collect::<Vec<_>>();
         keys.sort();
         details["changedAdapterConfigKeys"] = json!(keys);
     }
-    if let Some(config) = patch.get("runtimeConfig").and_then(Value::as_object) {
+    if let Some(config) = json_field!(patch, "runtimeConfig", Value::as_object) {
         let mut keys = config.keys().cloned().collect::<Vec<_>>();
         keys.sort();
         details["changedRuntimeConfigKeys"] = json!(keys);

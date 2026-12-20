@@ -40,9 +40,8 @@ async fn authorize_hint(
     conversation_id: &str,
     hint: &sqlx::postgres::PgRow,
 ) -> Result<String> {
-    let agent = hint
-        .try_get::<Option<String>, _>("preferred_agent_id")?
-        .or(hint.try_get::<Option<String>, _>("routed_agent_id")?)
+    let agent = pg_text!(hint, "preferred_agent_id", nullable)?
+        .or(pg_text!(hint, "routed_agent_id", nullable)?)
         .ok_or_else(|| http(409, "Chat conversation has no selected Agent"))?;
     authorize_agent_read(tx, actor, organization_id, conversation_id, &agent).await?;
     Ok(agent)
@@ -107,7 +106,7 @@ pub async fn lookup_submission(
     .fetch_optional(&mut *tx)
     .await?
     .ok_or_else(|| http(404, "Chat conversation not found"))?;
-    if target_hint.try_get::<String, _>("conversation_kind")? != "chat" {
+    if pg_text!(target_hint, "conversation_kind")? != "chat" {
         return Err(http(404, "Ordinary Chat conversation not found"));
     }
     authorize_hint(
@@ -222,37 +221,31 @@ pub async fn record_dispatch_unavailable(
     .ok_or_else(|| http(404, "Native Chat Attempt not found"))?;
     let phase: String = attempt.try_get("protocol_phase")?;
     let checkpoint: Value = attempt.try_get("checkpoint_json")?;
-    if generation.try_get::<String, _>("execution_authority")? != "native_rust"
+    if pg_text!(generation, "execution_authority")? != "native_rust"
         || generation.try_get::<bool, _>("native_admission_hold")?
-        || generation.try_get::<String, _>("status")? != "starting"
+        || pg_text!(generation, "status")? != "starting"
         || generation.try_get::<i32, _>("attempt_epoch")? != 1
-        || generation.try_get::<String, _>("control_state")? != "unregistered"
-        || generation
-            .try_get::<Option<String>, _>("control_owner_token")?
-            .is_some()
+        || pg_text!(generation, "control_state")? != "unregistered"
+        || pg_text!(generation, "control_owner_token", nullable)?.is_some()
         || generation.try_get::<bool, _>("control_lease_exists")?
-        || generation
-            .try_get::<Option<String>, _>("provider_turn_id")?
-            .is_some()
+        || pg_text!(generation, "provider_turn_id", nullable)?.is_some()
         || generation.try_get::<bool, _>("runtime_terminal")?
-        || run.try_get::<String, _>("execution_authority")? != "native_rust"
+        || pg_text!(run, "execution_authority")? != "native_rust"
         || run.try_get::<bool, _>("native_admission_hold")?
-        || run.try_get::<String, _>("status")? != "running"
-        || run.try_get::<String, _>("agent_id")? != selected_agent
-        || run.try_get::<String, _>("conversation_id")? != conversation
-        || run.try_get::<String, _>("generation_id")? != generation_id
+        || pg_text!(run, "status")? != "running"
+        || pg_text!(run, "agent_id")? != selected_agent
+        || pg_text!(run, "conversation_id")? != conversation
+        || pg_text!(run, "generation_id")? != generation_id
         || run.try_get::<Option<i32>, _>("process_pid")?.is_some()
         || run.try_get::<bool, _>("process_started")?
         || run.try_get::<bool, _>("process_exited")?
-        || run
-            .try_get::<Option<String>, _>("session_id_after")?
-            .is_some()
+        || pg_text!(run, "session_id_after", nullable)?.is_some()
         || attempt.try_get::<i32, _>("attempt_index")? != 1
         || attempt.try_get::<i32, _>("attempt_epoch")? != 1
         || attempt.try_get::<i32, _>("generation_attempt_epoch")? != 1
         || attempt.try_get::<i32, _>("connection_epoch")? != 1
         || !matches!(
-            attempt.try_get::<String, _>("runtime_type")?.as_str(),
+            pg_text!(attempt, "runtime_type")?.as_str(),
             "codex_local"
                 | "hermes_local"
                 | "pi_local"
@@ -262,30 +255,26 @@ pub async fn record_dispatch_unavailable(
                 | "opencode_local"
         )
         || !matches!(phase.as_str(), "no_thread_request" | "thread_known")
-        || checkpoint.get("phase").and_then(Value::as_str) != Some(phase.as_str())
-        || match attempt.try_get::<String, _>("runtime_type")?.as_str() {
-            "codex_local" => checkpoint
-                .get("provider")
-                .and_then(Value::as_str)
+        || json_field!(checkpoint, "phase", Value::as_str) != Some(phase.as_str())
+        || match pg_text!(attempt, "runtime_type")?.as_str() {
+            "codex_local" => json_field!(checkpoint, "provider", Value::as_str)
                 .is_some_and(|provider| provider != "codex_local"),
             "hermes_local" => {
-                checkpoint.get("provider").and_then(Value::as_str) != Some("hermes_local")
+                json_field!(checkpoint, "provider", Value::as_str) != Some("hermes_local")
             }
-            "pi_local" => checkpoint.get("provider").and_then(Value::as_str) != Some("pi_local"),
+            "pi_local" => json_field!(checkpoint, "provider", Value::as_str) != Some("pi_local"),
             "claude_local" => {
-                checkpoint.get("provider").and_then(Value::as_str) != Some("claude_local")
+                json_field!(checkpoint, "provider", Value::as_str) != Some("claude_local")
             }
             "opencode_local" => {
-                checkpoint.get("provider").and_then(Value::as_str) != Some("open_code_local")
+                json_field!(checkpoint, "provider", Value::as_str) != Some("open_code_local")
             }
             "cursor" | "cursor_local" => {
-                checkpoint.get("provider").and_then(Value::as_str) != Some("cursor_local")
+                json_field!(checkpoint, "provider", Value::as_str) != Some("cursor_local")
             }
             _ => true,
         }
-        || attempt
-            .try_get::<Option<String>, _>("provider_turn_id")?
-            .is_some()
+        || pg_text!(attempt, "provider_turn_id", nullable)?.is_some()
     {
         return Err(http(
             409,
@@ -634,7 +623,7 @@ pub(super) async fn submit_in_transaction<'a>(
             .as_deref()
             .ok_or_else(|| http(409, "Native Chat Pi session locator is missing"))?;
         let checkpoint = pg_scalar!(
-            Value,
+            as Value,
             "SELECT a.checkpoint_json
              FROM heartbeat_run_attempts a
              JOIN heartbeat_runs r ON r.org_id=a.org_id AND r.id=a.run_id

@@ -62,15 +62,14 @@ pub(crate) async fn resolve_native_config(
     host: &LocalHostContext,
 ) -> std::result::Result<ResolvedCodexConfig, Error> {
     use sqlx::Row;
-    let row = sqlx::query(
+    let row = pg_query!(
         "SELECT a.agent_runtime_type
          FROM chat_conversations c
          JOIN agents a ON a.org_id=c.org_id
            AND a.id=COALESCE(c.preferred_agent_id,c.routed_agent_id)
          WHERE c.org_id=$1::uuid AND c.id=$2::uuid",
+        [organization_id, conversation_id],
     )
-    .bind(organization_id)
-    .bind(conversation_id)
     .fetch_optional(&mut **tx)
     .await?
     .ok_or_else(|| invalid("selected Agent is unavailable"))?;

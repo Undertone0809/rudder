@@ -38,7 +38,7 @@ pub async fn recover_expired_claimed_stop(
     )
     .await?;
 
-    let generation = sqlx::query(
+    let generation = pg_query!(
         "SELECT status,attempt_epoch,control_version,control_state,control_owner_token,
                 control_lease_expires_at IS NOT NULL
                   AND control_lease_expires_at <= clock_timestamp() AS lease_expired,
@@ -48,14 +48,12 @@ pub async fn recover_expired_claimed_stop(
          WHERE org_id=$1::uuid AND conversation_id=$2::uuid AND id=$3::uuid
            AND execution_authority='native_rust'
          FOR UPDATE",
+        [org, &request.conversation_id, &request.generation_id],
     )
-    .bind(org)
-    .bind(&request.conversation_id)
-    .bind(&request.generation_id)
     .fetch_optional(&mut *tx)
     .await?
     .ok_or_else(|| http(404, "Native Chat generation not found"))?;
-    let run = sqlx::query(
+    let run = pg_query!(
         "SELECT id::text,agent_id::text,status,execution_owner_token,
                 execution_lease_expires_at IS NOT NULL
                   AND execution_lease_expires_at <= clock_timestamp() AS lease_expired,
@@ -66,11 +64,9 @@ pub async fn recover_expired_claimed_stop(
            AND chat_conversation_id=$4::uuid AND execution_authority='native_rust'
            AND scene='chat' AND target_type='chat_conversation' AND target_id=$4
          FOR UPDATE",
+        [org, &hint.run_id],
+        [&request.generation_id, &request.conversation_id],
     )
-    .bind(org)
-    .bind(&hint.run_id)
-    .bind(&request.generation_id)
-    .bind(&request.conversation_id)
     .fetch_optional(&mut *tx)
     .await?
     .ok_or_else(|| http(409, "Native Chat Run association changed"))?;
@@ -78,15 +74,14 @@ pub async fn recover_expired_claimed_stop(
         .await?;
 
     // The newest Attempt is locked after Conversation, Generation, and Run.
-    let attempt = sqlx::query(
+    let attempt = pg_query!(
         "SELECT id::text,status,owner_token,attempt_epoch,generation_attempt_epoch,
                 protocol_phase,finished_at IS NULL AS not_finished
          FROM heartbeat_run_attempts
          WHERE org_id=$1::uuid AND run_id=$2::uuid
          ORDER BY attempt_index DESC LIMIT 1 FOR UPDATE",
+        [org, &hint.run_id],
     )
-    .bind(org)
-    .bind(&hint.run_id)
     .fetch_optional(&mut *tx)
     .await?
     .ok_or_else(|| http(409, "Native Chat Run attempt is missing"))?;
@@ -122,7 +117,7 @@ pub async fn recover_expired_claimed_stop(
     // request recorded its Stop. Re-read its action rather than returning a
     // stale `stopping` receipt or duplicating audit/status/event side effects.
     if generation_status == "interrupted_unverified"
-        && generation.try_get::<String, _>("control_state")? == "control_lost"
+        && pg_text!(generation, "control_state")? == "control_lost"
     {
         let incident = current_owner_loss_incident(
             &mut tx,
@@ -136,40 +131,33 @@ pub async fn recover_expired_claimed_stop(
         )
         .await?;
         if incident.is_some() {
-            let action = sqlx::query(
+            let action = pg_query!(
                 "SELECT expected_generation_id::text,expected_attempt_epoch,expected_control_version,
                         action_kind,local_disposition,last_error,resolved_at IS NOT NULL AS resolved,
                         requested_render_seq,requested_body_hash,accepted_through_seq,frozen_body_hash,
                         CASE WHEN octet_length(provider_evidence::text)<=65536 THEN provider_evidence END AS evidence
                  FROM chat_control_actions WHERE org_id=$1::uuid AND id=$2::uuid FOR UPDATE",
+                [org, &request.control_action_id],
             )
-            .bind(org)
-            .bind(&request.control_action_id)
             .fetch_optional(&mut *tx)
             .await?;
             if let Some(action) = action {
                 let evidence: Option<Value> = action.try_get("evidence")?;
                 if let Some(evidence) = evidence {
-                    let matches = action
-                        .try_get::<Option<String>, _>("expected_generation_id")?
-                        .as_deref()
+                    let matches = pg_text!(action, "expected_generation_id", nullable)?.as_deref()
                         == Some(request.generation_id.as_str())
                         && action.try_get::<Option<i32>, _>("expected_attempt_epoch")?
                             == Some(request.expected_attempt_epoch)
                         && action.try_get::<Option<i32>, _>("expected_control_version")?
                             == Some(request.expected_control_version)
-                        && action.try_get::<String, _>("action_kind")? == "stop"
-                        && action.try_get::<String, _>("local_disposition")? == "control_lost"
-                        && action
-                            .try_get::<Option<String>, _>("last_error")?
-                            .as_deref()
+                        && pg_text!(action, "action_kind")? == "stop"
+                        && pg_text!(action, "local_disposition")? == "control_lost"
+                        && pg_text!(action, "last_error", nullable)?.as_deref()
                             == Some(OWNER_LOSS_CODE)
                         && action.try_get::<bool, _>("resolved")?
                         && action.try_get::<Option<i32>, _>("requested_render_seq")?
                             == Some(request.requested_render_seq)
-                        && action
-                            .try_get::<Option<String>, _>("requested_body_hash")?
-                            .as_deref()
+                        && pg_text!(action, "requested_body_hash", nullable)?.as_deref()
                             == Some(requested_hash.as_str())
                         && action_matches_owner_loss(
                             &mut tx,
@@ -239,7 +227,7 @@ pub async fn recover_expired_claimed_stop(
         return Ok(None);
     }
 
-    let pending_actions = sqlx::query(
+    let pending_actions = pg_query!(
         "SELECT id::text,org_id::text,expected_generation_id::text,
                 expected_attempt_epoch,expected_control_version,applied_control_version,
                 action_kind,local_disposition,control_owner_token,requested_render_seq,
@@ -251,11 +239,10 @@ pub async fn recover_expired_claimed_stop(
            AND expected_attempt_epoch=$3 AND action_kind='stop'
            AND resolved_at IS NULL AND local_disposition IN ('stop_requested','stopping')
          ORDER BY requested_at,id LIMIT $4 FOR UPDATE",
+        [org, &request.generation_id],
+        [request.expected_attempt_epoch],
+        [MAX_PENDING_STOP_ACTIONS + 1],
     )
-    .bind(org)
-    .bind(&request.generation_id)
-    .bind(request.expected_attempt_epoch)
-    .bind(MAX_PENDING_STOP_ACTIONS + 1)
     .fetch_all(&mut *tx)
     .await?;
     if pending_actions.len() as i64 > MAX_PENDING_STOP_ACTIONS {
@@ -293,16 +280,14 @@ pub async fn recover_expired_claimed_stop(
         let cutoff: Option<i32> = action.try_get("accepted_through_seq")?;
         let frozen_hash: Option<String> = action.try_get("frozen_body_hash")?;
         let action_owner: Option<String> = action.try_get("control_owner_token")?;
-        if action.try_get::<String, _>("org_id")? != org
-            || action
-                .try_get::<Option<String>, _>("expected_generation_id")?
-                .as_deref()
+        if pg_text!(action, "org_id")? != org
+            || pg_text!(action, "expected_generation_id", nullable)?.as_deref()
                 != Some(request.generation_id.as_str())
             || action.try_get::<Option<i32>, _>("expected_attempt_epoch")?
                 != Some(request.expected_attempt_epoch)
-            || action.try_get::<String, _>("action_kind")? != "stop"
+            || pg_text!(action, "action_kind")? != "stop"
             || !matches!(
-                action.try_get::<String, _>("local_disposition")?.as_str(),
+                pg_text!(action, "local_disposition")?.as_str(),
                 "stop_requested" | "stopping"
             )
             || action_owner.as_deref() != generation_owner.as_deref()
@@ -319,9 +304,7 @@ pub async fn recover_expired_claimed_stop(
             requested_action_found = expected_version == Some(request.expected_control_version)
                 && action.try_get::<Option<i32>, _>("requested_render_seq")?
                     == Some(request.requested_render_seq)
-                && action
-                    .try_get::<Option<String>, _>("requested_body_hash")?
-                    .as_deref()
+                && pg_text!(action, "requested_body_hash", nullable)?.as_deref()
                     == Some(requested_hash.as_str());
         }
         exact_action_ids.push(action_id);
@@ -342,18 +325,15 @@ pub async fn recover_expired_claimed_stop(
     sqlx::query("SELECT set_config('rudder.native_chat_write','native_chat:control_lost',true)")
         .execute(&mut *tx)
         .await?;
-    let actions_updated = sqlx::query(
+    let actions_updated = pg_query!(
         "UPDATE chat_control_actions
          SET local_disposition='control_lost',last_error=$3,
              resolved_at=clock_timestamp(),provider_evidence=provider_evidence || jsonb_build_object('ownerLoss',$4::jsonb),
              updated_at=clock_timestamp()
          WHERE org_id=$1::uuid AND id=ANY($2::uuid[]) AND resolved_at IS NULL
            AND local_disposition IN ('stop_requested','stopping')",
+        [org, &exact_action_ids, OWNER_LOSS_CODE, &incident],
     )
-    .bind(org)
-    .bind(&exact_action_ids)
-    .bind(OWNER_LOSS_CODE)
-    .bind(&incident)
     .execute(&mut *tx)
     .await?
     .rows_affected();
@@ -363,7 +343,7 @@ pub async fn recover_expired_claimed_stop(
             "Native Chat Stop ledger changed during owner-loss recovery",
         ));
     }
-    let generation_updated = sqlx::query(
+    let generation_updated = pg_query!(
         "UPDATE chat_generations
          SET status='interrupted_unverified',control_state='control_lost',
              terminal_reason=$4,updated_at=clock_timestamp()
@@ -374,16 +354,13 @@ pub async fn recover_expired_claimed_stop(
            AND control_owner_token IS NOT NULL
            AND control_lease_expires_at IS NOT NULL
            AND control_lease_expires_at<=clock_timestamp()",
+        [org, &request.conversation_id, &request.generation_id],
+        [OWNER_LOSS_CODE, request.expected_attempt_epoch],
     )
-    .bind(org)
-    .bind(&request.conversation_id)
-    .bind(&request.generation_id)
-    .bind(OWNER_LOSS_CODE)
-    .bind(request.expected_attempt_epoch)
     .execute(&mut *tx)
     .await?
     .rows_affected();
-    let run_updated = sqlx::query(
+    let run_updated = pg_query!(
         "UPDATE heartbeat_runs
          SET status='failed',error=$4,error_code=$5,finished_at=clock_timestamp(),
              running_substate=NULL,updated_at=clock_timestamp()
@@ -392,28 +369,23 @@ pub async fn recover_expired_claimed_stop(
            AND execution_owner_token IS NOT NULL AND execution_lease_expires_at IS NOT NULL
            AND execution_lease_expires_at<=clock_timestamp()
            AND process_exited_at IS NULL AND finished_at IS NULL",
+        [org, &hint.run_id, &request.generation_id],
+        ["Native Chat control owner expired; provider cleanup is unverified"],
+        [OWNER_LOSS_CODE],
     )
-    .bind(org)
-    .bind(&hint.run_id)
-    .bind(&request.generation_id)
-    .bind("Native Chat control owner expired; provider cleanup is unverified")
-    .bind(OWNER_LOSS_CODE)
     .execute(&mut *tx)
     .await?
     .rows_affected();
-    let attempt_updated = sqlx::query(
+    let attempt_updated = pg_query!(
         "UPDATE heartbeat_run_attempts
          SET status='failed',error=$4,error_code=$5,finished_at=clock_timestamp()
          WHERE org_id=$1::uuid AND run_id=$2::uuid AND id=$3::uuid
            AND status IN ('started','waiting_for_network') AND finished_at IS NULL
            AND owner_token IS NOT NULL AND generation_attempt_epoch=$6",
+        [org, &hint.run_id, &attempt_id],
+        ["Native Chat control owner expired; provider cleanup is unverified"],
+        [OWNER_LOSS_CODE, request.expected_attempt_epoch],
     )
-    .bind(org)
-    .bind(&hint.run_id)
-    .bind(&attempt_id)
-    .bind("Native Chat control owner expired; provider cleanup is unverified")
-    .bind(OWNER_LOSS_CODE)
-    .bind(request.expected_attempt_epoch)
     .execute(&mut *tx)
     .await?
     .rows_affected();
@@ -426,19 +398,16 @@ pub async fn recover_expired_claimed_stop(
         "controlState": "control_lost",
         "cleanupState": "unknown",
     });
-    sqlx::query(
+    pg_query!(
         "INSERT INTO chat_generation_events(org_id,generation_id,generation_seq,attempt_epoch,
              event_kind,payload,control_action_id,run_id)
          SELECT $1::uuid,$2::uuid,COALESCE(max(generation_seq),0)+1,$3,
              'control_lost',$4,$5::uuid,$6::uuid
          FROM chat_generation_events WHERE org_id=$1::uuid AND generation_id=$2::uuid",
+        [org, &request.generation_id],
+        [request.expected_attempt_epoch, &generation_payload],
+        [&request.control_action_id, &hint.run_id],
     )
-    .bind(org)
-    .bind(&request.generation_id)
-    .bind(request.expected_attempt_epoch)
-    .bind(&generation_payload)
-    .bind(&request.control_action_id)
-    .bind(&hint.run_id)
     .execute(&mut *tx)
     .await?;
     let run_payload = json!({
@@ -446,16 +415,13 @@ pub async fn recover_expired_claimed_stop(
         "errorCode": OWNER_LOSS_CODE,
         "cleanupState": "unknown",
     });
-    sqlx::query(
+    pg_query!(
         "INSERT INTO heartbeat_run_events(org_id,run_id,agent_id,seq,event_type,payload,idempotency_key)
          SELECT $1::uuid,$2::uuid,$3::uuid,COALESCE(max(seq),0)+1,'status',$4,$5
          FROM heartbeat_run_events WHERE org_id=$1::uuid AND run_id=$2::uuid",
+        [org, &hint.run_id, &hint.agent_id, &run_payload],
+        [format!("native-chat-control-lost:{attempt_id}")],
     )
-    .bind(org)
-    .bind(&hint.run_id)
-    .bind(&hint.agent_id)
-    .bind(&run_payload)
-    .bind(format!("native-chat-control-lost:{attempt_id}"))
     .execute(&mut *tx)
     .await?;
     let audit = ActivityActor {
@@ -510,7 +476,7 @@ pub(super) async fn current_owner_loss_incident(
     attempt_epoch: i32,
     current_pin: &pin::ExecutionPin,
 ) -> Result<Option<String>> {
-    let state = sqlx::query(
+    let state = pg_query!(
         "SELECT g.status AS generation_status,g.control_state,g.attempt_epoch,
                 g.native_admission_hold AS generation_hold,
                 g.runtime_terminal_at IS NULL AS no_runtime_terminal,
@@ -556,14 +522,9 @@ pub(super) async fn current_owner_loss_incident(
            AND r.chat_conversation_id=$2::uuid AND r.chat_generation_id=g.id
            AND r.execution_authority='native_rust' AND r.scene='chat'
            AND r.target_type='chat_conversation' AND r.target_id=$2::text",
+        [org, conversation_id, generation_id, attempt_epoch],
+        [run_id, attempt_id, attempt_id],
     )
-    .bind(org)
-    .bind(conversation_id)
-    .bind(generation_id)
-    .bind(attempt_epoch)
-    .bind(run_id)
-    .bind(attempt_id)
-    .bind(attempt_id)
     .fetch_optional(&mut **tx)
     .await?;
     let Some(state) = state else { return Ok(None) };
@@ -599,7 +560,7 @@ pub(super) async fn current_owner_loss_incident(
     let Some(run_event_payload) = run_event_payload else {
         return Ok(None);
     };
-    let incident_action_valid: bool = sqlx::query_scalar(
+    let incident_action_valid: bool = pg_scalar!(
         "SELECT EXISTS(SELECT 1 FROM chat_control_actions c
          WHERE c.org_id=$1::uuid AND c.id=$2::uuid AND c.expected_generation_id=$3::uuid
            AND c.expected_attempt_epoch=$4 AND c.action_kind='stop'
@@ -612,14 +573,9 @@ pub(super) async fn current_owner_loss_incident(
            AND (c.provider_evidence->'ownerLoss'->>'generationAttemptEpoch')::integer=$4
            AND c.provider_evidence->'ownerLoss'->>'disposition'='control_lost'
            AND c.provider_evidence->'ownerLoss'->>'cleanupState'='unknown')",
+        [org, &incident_action_id, generation_id, attempt_epoch],
+        [OWNER_LOSS_CODE, run_id, attempt_id],
     )
-    .bind(org)
-    .bind(&incident_action_id)
-    .bind(generation_id)
-    .bind(attempt_epoch)
-    .bind(OWNER_LOSS_CODE)
-    .bind(run_id)
-    .bind(attempt_id)
     .fetch_one(&mut **tx)
     .await?;
     let valid = incident_action_valid

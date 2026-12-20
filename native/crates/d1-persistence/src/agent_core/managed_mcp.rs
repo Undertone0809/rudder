@@ -101,18 +101,16 @@ pub(super) async fn ensure_default_bindings_for_agent(
         let enabled_tool_ids = serde_json::to_string(&tool_ids)
             .map_err(|_| AgentCoreError::Http(500, "Internal server error".into(), None))?;
         let access_mode = default_access(&connection.provider, &connection.access_mode);
-        let binding_id = sqlx::query_scalar::<_, String>(
+        let binding_id = pg_scalar!(
+            as String,
             "INSERT INTO agent_custom_integration_bindings
                (org_id, agent_id, connection_id, status, access_mode, enabled_tool_ids)
              VALUES ($1::uuid, $2::uuid, $3::uuid, 'active', $4, $5::jsonb)
              ON CONFLICT DO NOTHING
              RETURNING id::text",
+            [org_id, agent_id, &connection.id],
+            [access_mode, &enabled_tool_ids],
         )
-        .bind(org_id)
-        .bind(agent_id)
-        .bind(&connection.id)
-        .bind(access_mode)
-        .bind(&enabled_tool_ids)
         .fetch_optional(&mut **tx)
         .await?;
         let Some(binding_id) = binding_id else {

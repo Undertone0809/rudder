@@ -30,9 +30,7 @@ pub(super) async fn get_source(
         "SELECT {} AS value FROM calendar_sources s WHERE s.id=$1::uuid AND s.org_id=$2::uuid",
         source_json("s")
     );
-    let row = sqlx::query(&sql)
-        .bind(id)
-        .bind(org)
+    let row = pg_query!(&sql, [id, org],)
         .fetch_optional(connection)
         .await?;
     row.map(list_value).transpose()
@@ -71,9 +69,7 @@ pub(super) fn source_input(value: &Value, partial: bool) -> Result<Map<String, V
                     "externalCalendarId" => 512,
                     _ => usize::MAX,
                 };
-                if length < 1 || length > max {
-                    return Err(http(400, "Validation error"));
-                }
+                reject_if! { length < 1 || length > max, http(400, "Validation error") }
             }
             out.insert(key.into(), v.map(Value::String).unwrap_or(Value::Null));
         }
@@ -105,7 +101,7 @@ pub(super) async fn source_create(
     validate_owner_agent(
         &mut tx,
         org,
-        data.get("ownerAgentId").and_then(Value::as_str),
+        json_field!(data, "ownerAgentId", Value::as_str),
     )
     .await?;
     let cursor = data
@@ -116,9 +112,9 @@ pub(super) async fn source_create(
         .map_err(|_| http(400, "Validation error"))?;
     let row = sqlx::query("INSERT INTO calendar_sources (org_id,type,name,owner_type,owner_user_id,owner_agent_id,external_provider,external_calendar_id,visibility_default,status,sync_cursor_json) VALUES ($1::uuid,$2,$3,$4,$5,$6::uuid,$7,$8,$9,$10,$11::jsonb) RETURNING id::text")
         .bind(org).bind(data["type"].as_str()).bind(data["name"].as_str()).bind(data["ownerType"].as_str())
-        .bind(data.get("ownerUserId").and_then(Value::as_str).or(Some(audit_ctx.actor_id.as_str())))
-        .bind(data.get("ownerAgentId").and_then(Value::as_str))
-        .bind(data.get("externalProvider").and_then(Value::as_str)).bind(data.get("externalCalendarId").and_then(Value::as_str))
+        .bind(json_field!(data, "ownerUserId", Value::as_str).or(Some(audit_ctx.actor_id.as_str())))
+        .bind(json_field!(data, "ownerAgentId", Value::as_str))
+        .bind(json_field!(data, "externalProvider", Value::as_str)).bind(json_field!(data, "externalCalendarId", Value::as_str))
         .bind(data["visibilityDefault"].as_str()).bind(data["status"].as_str()).bind(cursor)
         .fetch_one(&mut *tx).await?;
     let id: String = row.try_get("id")?;
@@ -157,12 +153,10 @@ pub(super) async fn source_update(
     validate_owner_agent(
         &mut tx,
         org,
-        data.get("ownerAgentId").and_then(Value::as_str),
+        json_field!(data, "ownerAgentId", Value::as_str),
     )
     .await?;
-    let owner_user = data
-        .get("ownerUserId")
-        .and_then(Value::as_str)
+    let owner_user = json_field!(data, "ownerUserId", Value::as_str)
         .or_else(|| existing["ownerUserId"].as_str())
         .or(Some(audit_ctx.actor_id.as_str()));
     // Preserve nullable fields exactly: null clears the external values/cursor, while null ownerUserId falls back to the stored owner.

@@ -34,18 +34,12 @@ impl OrganizationCatalogReadInput {
         Ok(())
     }
 }
-#[derive(Debug, thiserror::Error)]
-pub enum OrganizationCatalogReadError {
+persistence_error! {
+    OrganizationCatalogReadError, Sql;
     #[error("the current identity is unauthorized")]
     Unauthorized,
     #[error("the current identity is forbidden from this organization")]
     Forbidden,
-    #[error(transparent)]
-    Store(#[from] StoreError),
-    #[error(transparent)]
-    Sql(#[from] sqlx::Error),
-    #[error(transparent)]
-    Json(#[from] serde_json::Error),
 }
 
 fn key_is(key: &[u16], name: &str) -> bool {

@@ -106,8 +106,7 @@ pub(super) async fn assign_desired_skills(
     let catalog = rows
         .into_iter()
         .map(|row| {
-            let metadata = row
-                .try_get::<String, _>("metadata")
+            let metadata = pg_text!(row, "metadata")
                 .ok()
                 .and_then(|value| serde_json::from_str(&value).ok())
                 .unwrap_or_else(|| serde_json::json!({}));
@@ -207,17 +206,15 @@ pub(super) async fn assign_desired_skills(
 
     // The organization and Agent scope are enforced by the SELECT itself;
     // callers cannot smuggle a cross-org Agent id into this table.
-    sqlx::query(
+    pg_query!(
         "INSERT INTO agent_enabled_skills (org_id,agent_id,skill_key)
          SELECT $1::uuid,a.id,v.skill_key
          FROM agents a
          CROSS JOIN unnest($3::text[]) AS v(skill_key)
          WHERE a.id=$2::uuid AND a.org_id=$1::uuid
          ON CONFLICT (agent_id,skill_key) DO NOTHING",
+        [org_id, agent_id, &keys],
     )
-    .bind(org_id)
-    .bind(agent_id)
-    .bind(&keys)
     .execute(&mut **tx)
     .await?;
 

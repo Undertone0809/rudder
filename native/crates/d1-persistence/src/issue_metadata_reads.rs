@@ -40,15 +40,7 @@ impl IssueMetadataReadInput {
         }
     }
 }
-#[derive(Debug, thiserror::Error)]
-pub enum IssueMetadataReadError {
-    #[error(transparent)]
-    Store(#[from] StoreError),
-    #[error(transparent)]
-    Sql(#[from] sqlx::Error),
-    #[error(transparent)]
-    Json(#[from] serde_json::Error),
-}
+persistence_error!(IssueMetadataReadError, Sql);
 
 pub(crate) fn timestamp_value(column: &str) -> String {
     format!(
@@ -173,9 +165,7 @@ pub(crate) async fn project_work_product_for_write(
         "SELECT {} AS value,t.metadata::text AS metadata FROM issue_work_products t WHERE t.org_id=$1::uuid AND t.id=$2::uuid",
         work_product_projection()
     );
-    let Some(row) = sqlx::query(&query)
-        .bind(org_id)
-        .bind(work_product_id)
+    let Some(row) = pg_query!(&query, [org_id, work_product_id],)
         .fetch_optional(&mut **tx)
         .await?
     else {
@@ -260,9 +250,7 @@ async fn read_issue_metadata_inner(
                 "SELECT {} FROM issue_follows t JOIN issues i ON i.id=t.issue_id AND i.org_id=t.org_id WHERE t.org_id=$1::uuid AND t.user_id=$2 AND i.hidden_at IS NULL ORDER BY t.created_at DESC",
                 follows_projection()
             );
-            sqlx::query_scalar::<_, String>(&query)
-                .bind(org)
-                .bind(user)
+            pg_scalar!(as String, &query, [org, user],)
                 .fetch_all(&mut *tx)
                 .await?
                 .into_iter()
@@ -286,9 +274,7 @@ async fn read_issue_metadata_inner(
                     "SELECT {} FROM issue_attachments t JOIN assets a ON a.id=t.asset_id AND a.org_id=t.org_id WHERE t.org_id=$1::uuid AND t.issue_id=$2::uuid AND t.usage='issue' ORDER BY t.created_at DESC",
                     attachment_projection()
                 );
-                sqlx::query_scalar::<_, String>(&query)
-                    .bind(org)
-                    .bind(id)
+                pg_scalar!(as String, &query, [org, id],)
                     .fetch_all(&mut *tx)
                     .await?
                     .into_iter()
@@ -300,12 +286,7 @@ async fn read_issue_metadata_inner(
                     work_product_projection()
                 );
                 let mut values = Vec::new();
-                for row in sqlx::query(&query)
-                    .bind(org)
-                    .bind(id)
-                    .fetch_all(&mut *tx)
-                    .await?
-                {
+                for row in pg_query!(&query, [org, id],).fetch_all(&mut *tx).await? {
                     let metadata: Option<String> = row.try_get("metadata")?;
                     let raw: String = row.try_get("value")?;
                     values.push(append_field(

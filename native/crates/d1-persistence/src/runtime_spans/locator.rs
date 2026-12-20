@@ -54,15 +54,14 @@ pub(super) async fn bind(
     )
     .await?;
 
-    let span = sqlx::query(
+    let span = pg_query!(
         "SELECT run_id::text AS run_id, binding_id::text AS binding_id,
                 segment_id::text AS segment_id, attempt_id::text AS attempt_id,
                 attempt_epoch, owner_token, ordinal, relation, state,
                 (closed_at IS NULL) AS is_open
          FROM run_runtime_spans WHERE org_id=$1::uuid AND id=$2::uuid FOR UPDATE",
+        [organization_id, &span_id],
     )
-    .bind(organization_id)
-    .bind(&span_id)
     .fetch_optional(&mut *tx)
     .await?
     .ok_or_else(|| http(404, "Run span not found"))?;
@@ -96,20 +95,16 @@ pub(super) async fn bind(
         return Err(http(409, "Native session locator is already bound"));
     }
 
-    let updated = sqlx::query(
+    let updated = pg_query!(
         "UPDATE native_segments
          SET native_session_id=$4, root_session_id=$5, leaf_id=$6,
              state='open', updated_at=clock_timestamp()
          WHERE org_id=$1::uuid AND binding_id=$2::uuid AND id=$3::uuid
            AND native_session_id IS NULL AND root_session_id IS NULL AND leaf_id IS NULL
            AND state IN ('pending','open')",
+        [organization_id, &context.binding_id, &context.segment_id],
+        [&native_session_id, &root_session_id, &leaf_id],
     )
-    .bind(organization_id)
-    .bind(&context.binding_id)
-    .bind(&context.segment_id)
-    .bind(&native_session_id)
-    .bind(&root_session_id)
-    .bind(&leaf_id)
     .execute(&mut *tx)
     .await?;
     if updated.rows_affected() != 1 {

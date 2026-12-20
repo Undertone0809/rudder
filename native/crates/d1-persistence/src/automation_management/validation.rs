@@ -291,10 +291,8 @@ fn normalize(operation: Operation, input: Value, preserve_title: bool) -> Result
             let create = operation == Operation::TriggerCreate;
             let kind = if create {
                 let options = ["schedule", "webhook", "api"];
-                let Some(kind) = body
-                    .get("kind")
-                    .and_then(Value::as_str)
-                    .filter(|s| options.contains(s))
+                let Some(kind) =
+                    json_field!(body, "kind", Value::as_str).filter(|s| options.contains(s))
                 else {
                     return Err(Error::Validation(json!([{
                         "code":"invalid_union_discriminator","options":options,"path":["kind"],

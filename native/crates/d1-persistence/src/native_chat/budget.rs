@@ -34,7 +34,7 @@ pub(super) async fn ensure_not_blocked(
         return Err(http(409, "Agent is not available for Chat"));
     }
 
-    let policies = sqlx::query(
+    let policies = pg_query!(
         "SELECT scope_type, scope_id::text AS scope_id, window_kind, amount
          FROM budget_policies
          WHERE org_id=$1::uuid AND is_active=true AND metric='billed_cents'
@@ -43,9 +43,8 @@ pub(super) async fn ensure_not_blocked(
              OR (scope_type='agent' AND scope_id=$2::uuid))
          ORDER BY CASE scope_type WHEN 'organization' THEN 0 ELSE 1 END,
                   scope_id, window_kind",
+        [organization_id, agent_id],
     )
-    .bind(organization_id)
-    .bind(agent_id)
     .fetch_all(&mut **tx)
     .await?;
 
@@ -145,15 +144,14 @@ pub(super) async fn has_unsettleable_policy(
     organization_id: &str,
     agent_id: &str,
 ) -> Result<bool> {
-    let governed: bool = sqlx::query_scalar(
+    let governed: bool = pg_scalar!(
         "SELECT EXISTS(SELECT 1 FROM budget_policies
          WHERE org_id=$1::uuid AND is_active=true AND hard_stop_enabled=true
            AND metric='billed_cents'
            AND ((scope_type='organization' AND scope_id=$1::uuid)
              OR (scope_type='agent' AND scope_id=$2::uuid)))",
+        [organization_id, agent_id],
     )
-    .bind(organization_id)
-    .bind(agent_id)
     .fetch_one(&mut **tx)
     .await?;
     Ok(governed)

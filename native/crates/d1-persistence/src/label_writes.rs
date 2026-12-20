@@ -137,9 +137,7 @@ pub async fn execute(pool: &PgPool, write: Write<'_>) -> Result<(u16, Value), Er
         let sql = format!(
             "SELECT {projection}::text FROM labels t WHERE t.org_id=$1::uuid AND t.id=$2::uuid FOR UPDATE"
         );
-        let row: Option<String> = sqlx::query_scalar(&sql)
-            .bind(org_id)
-            .bind(label_id)
+        let row: Option<String> = pg_scalar!(&sql, [org_id, label_id],)
             .fetch_optional(&mut *tx)
             .await?;
         Some(serde_json::from_str::<Value>(
@@ -190,11 +188,7 @@ pub async fn execute(pool: &PgPool, write: Write<'_>) -> Result<(u16, Value), Er
         let sql = format!(
             "SELECT {projection}::text FROM labels t WHERE t.org_id=$1::uuid AND t.id=$2::uuid"
         );
-        let row: String = sqlx::query_scalar(&sql)
-            .bind(org_id)
-            .bind(&id)
-            .fetch_one(&mut *tx)
-            .await?;
+        let row: String = pg_scalar!(&sql, [org_id, &id],).fetch_one(&mut *tx).await?;
         serde_json::from_str::<Value>(&row)?
     };
     let action = match operation {

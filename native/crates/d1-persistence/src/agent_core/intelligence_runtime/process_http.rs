@@ -33,9 +33,7 @@ pub(super) async fn test_process(config: &Value) -> Result<Option<String>, Strin
 
 fn config_with_runtime_path(config: &Value) -> Value {
     let mut normalized = config.as_object().cloned().unwrap_or_default();
-    let mut runtime_env = config
-        .get("env")
-        .and_then(Value::as_object)
+    let mut runtime_env = json_field!(config, "env", Value::as_object)
         .cloned()
         .unwrap_or_default();
     let mut inherited_path = None;
@@ -47,14 +45,10 @@ fn config_with_runtime_path(config: &Value) -> Value {
             inherited_path_alias = Some(value.to_string_lossy().into_owned());
         }
     }
-    let primary_path = runtime_env
-        .get("PATH")
-        .and_then(Value::as_str)
+    let primary_path = json_field!(runtime_env, "PATH", Value::as_str)
         .map(str::to_owned)
         .or(inherited_path);
-    let alias_path = runtime_env
-        .get("Path")
-        .and_then(Value::as_str)
+    let alias_path = json_field!(runtime_env, "Path", Value::as_str)
         .map(str::to_owned)
         .or(inherited_path_alias);
     let path = primary_path

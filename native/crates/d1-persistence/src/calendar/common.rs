@@ -383,9 +383,7 @@ pub(super) async fn validate_event_shape(
     if event_kind == "human_event" && owner_type != "user" {
         return Err(http(422, "Human calendar events must be owned by a user"));
     }
-    if input
-        .get("sourceMode")
-        .and_then(Value::as_str)
+    if json_field!(input, "sourceMode", Value::as_str)
         .is_some_and(|v| v != "manual" && v != "imported")
     {
         return Err(http(403, "Derived calendar events are read-only"));
@@ -436,9 +434,7 @@ pub(super) async fn validate_event_shape(
                 .map_err(|_| http(400, "Validation error"))?;
         let end = time::OffsetDateTime::parse(end, &time::format_description::well_known::Rfc3339)
             .map_err(|_| http(400, "Validation error"))?;
-        if end <= start {
-            return Err(http(422, "End time must be after start time"));
-        }
+        reject_if! { end <= start, http(422, "End time must be after start time") }
     }
     Ok(())
 }

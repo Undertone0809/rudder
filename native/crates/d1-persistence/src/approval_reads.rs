@@ -43,15 +43,7 @@ impl ApprovalReadInput {
     }
 }
 
-#[derive(Debug, thiserror::Error)]
-pub enum ApprovalReadError {
-    #[error(transparent)]
-    Store(#[from] StoreError),
-    #[error(transparent)]
-    Sql(#[from] sqlx::Error),
-    #[error(transparent)]
-    Json(#[from] serde_json::Error),
-}
+persistence_error!(ApprovalReadError, Sql);
 
 pub(crate) fn projection(table: &str) -> String {
     let fields: &[&str] = match table {
@@ -118,10 +110,7 @@ pub async fn read_approvals(
                 "SELECT {}::text FROM approvals t WHERE t.org_id=$1::uuid AND ($2::uuid IS NULL OR t.id=$2::uuid) AND ($3::text IS NULL OR $3='' OR t.status=$3)",
                 projection("approvals")
             );
-            let rows = sqlx::query_scalar::<_, String>(&query)
-                .bind(org)
-                .bind(target)
-                .bind(input.status.as_deref())
+            let rows = pg_scalar!(as String, &query, [org, target, input.status.as_deref()],)
                 .fetch_all(&mut *tx)
                 .await?;
             let mut values = rows
@@ -159,9 +148,7 @@ pub async fn read_approvals(
                 projection("approvals"),
                 link
             );
-            let rows = sqlx::query_scalar::<_, String>(&query)
-                .bind(org)
-                .bind(target)
+            let rows = pg_scalar!(as String, &query, [org, target],)
                 .fetch_all(&mut *tx)
                 .await?;
             // Node's association projection uses redactEventPayload(...) ?? {};
@@ -177,9 +164,7 @@ pub async fn read_approvals(
                 "SELECT t.id::text,{}::text value FROM issue_approvals l JOIN issues t ON t.id=l.issue_id WHERE l.approval_id=$2::uuid AND l.org_id=$1::uuid AND t.org_id=$1::uuid ORDER BY l.created_at DESC",
                 projection("issues")
             );
-            let rows = sqlx::query(&query)
-                .bind(org)
-                .bind(target)
+            let rows = pg_query!(&query, [org, target],)
                 .fetch_all(&mut *tx)
                 .await?;
             let ids: Vec<String> = rows
@@ -190,21 +175,18 @@ pub async fn read_approvals(
                 "SELECT l.issue_id::text,t.id::text,{}::text value FROM issue_labels l JOIN labels t ON t.id=l.label_id WHERE l.issue_id=ANY($2::text[]::uuid[]) AND l.org_id=$1::uuid AND t.org_id=$1::uuid ORDER BY t.name ASC,t.id ASC",
                 projection("labels")
             );
-            let label_rows = sqlx::query(&label_query)
-                .bind(org)
-                .bind(&ids)
+            let label_rows = pg_query!(&label_query, [org, &ids],)
                 .fetch_all(&mut *tx)
                 .await?;
             let mut grouped: HashMap<String, (Vec<String>, Vec<String>)> = HashMap::new();
             for label in label_rows {
                 let group = grouped.entry(label.try_get("issue_id")?).or_default();
-                group.0.push(redaction::row(
-                    &label.try_get::<String, _>("value")?,
-                    false,
-                )?);
+                group
+                    .0
+                    .push(redaction::row(&pg_text!(label, "value")?, false)?);
                 group
                     .1
-                    .push(serde_json::to_string(&label.try_get::<String, _>("id")?)?);
+                    .push(serde_json::to_string(&pg_text!(label, "id")?)?);
             }
             let grouped: HashMap<String, (String, String)> = grouped
                 .into_iter()
@@ -215,7 +197,7 @@ pub async fn read_approvals(
             for row in rows {
                 let id: String = row.try_get("id")?;
                 let (labels, label_ids) = grouped.get(&id).unwrap_or(&empty);
-                let mut value = redaction::row(&row.try_get::<String, _>("value")?, false)?;
+                let mut value = redaction::row(&pg_text!(row, "value")?, false)?;
                 value.pop();
                 value.push_str(&format!(
                     ",\"labels\":{},\"labelIds\":{}}}",

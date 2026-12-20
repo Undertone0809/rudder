@@ -82,9 +82,7 @@ fn build_targets(runtime_type: &str, config: &Value) -> Vec<Target> {
     };
     let mut primary_config = primary.clone();
     let fallback_value = primary_config.remove("modelFallbacks");
-    let primary_model = primary
-        .get("model")
-        .and_then(Value::as_str)
+    let primary_model = json_field!(primary, "model", Value::as_str)
         .map(str::trim)
         .filter(|value| !value.is_empty());
     let mut targets = vec![Target {
@@ -136,7 +134,7 @@ fn build_targets(runtime_type: &str, config: &Value) -> Vec<Target> {
                     merged.insert(key.clone(), value.clone());
                 }
             }
-            if let Some(config) = record.get("config").and_then(Value::as_object) {
+            if let Some(config) = json_field!(record, "config", Value::as_object) {
                 for (key, value) in config {
                     if !matches!(
                         key.as_str(),
@@ -177,16 +175,13 @@ async fn resolve_runtime_config(
                 env.insert(key, json!(value));
             }
             Value::Object(binding)
-                if binding.get("type").and_then(Value::as_str) == Some("plain") =>
+                if json_field!(binding, "type", Value::as_str) == Some("plain") =>
             {
-                let value = binding
-                    .get("value")
-                    .and_then(Value::as_str)
-                    .unwrap_or_default();
+                let value = json_field!(binding, "value", Value::as_str).unwrap_or_default();
                 env.insert(key, json!(value));
             }
             Value::Object(binding)
-                if binding.get("type").and_then(Value::as_str) == Some("secret_ref") =>
+                if json_field!(binding, "type", Value::as_str) == Some("secret_ref") =>
             {
                 let value = super::super::secrets::resolve_local_runtime_secret_reference(
                     tx,
@@ -231,18 +226,14 @@ async fn test_environment(
 }
 
 fn config_string(config: &Value, key: &str, default: &str) -> String {
-    config
-        .get(key)
-        .and_then(Value::as_str)
+    json_field!(config, key, Value::as_str)
         .filter(|value| !value.is_empty())
         .map(str::to_owned)
         .unwrap_or_else(|| default.to_owned())
 }
 
 fn configured_env(config: &Value) -> Map<String, Value> {
-    config
-        .get("env")
-        .and_then(Value::as_object)
+    json_field!(config, "env", Value::as_object)
         .cloned()
         .unwrap_or_default()
 }
@@ -709,9 +700,7 @@ fn prepare_claude_probe_environment(
     prune_legacy_credential_entries(&managed_home);
 
     let source_settings = read_json_object(&operator_home.join(".claude/settings.json"));
-    let source_env = source_settings
-        .get("env")
-        .and_then(Value::as_object)
+    let source_env = json_field!(source_settings, "env", Value::as_object)
         .cloned()
         .unwrap_or_default();
     let settings_env = source_env
@@ -895,19 +884,13 @@ fn prepare_pi_opencode_anonymous_config(
         fs::remove_file(&models_path).map_err(|error| error.to_string())?;
     }
     let mut root = read_json_object(&models_path);
-    let mut providers = root
-        .get("providers")
-        .and_then(Value::as_object)
+    let mut providers = json_field!(root, "providers", Value::as_object)
         .cloned()
         .unwrap_or_default();
-    let mut opencode = providers
-        .get("opencode")
-        .and_then(Value::as_object)
+    let mut opencode = json_field!(providers, "opencode", Value::as_object)
         .cloned()
         .unwrap_or_default();
-    let mut headers = opencode
-        .get("headers")
-        .and_then(Value::as_object)
+    let mut headers = json_field!(opencode, "headers", Value::as_object)
         .cloned()
         .unwrap_or_default();
     opencode
@@ -983,9 +966,7 @@ fn config_strings(config: &Value) -> Vec<String> {
 }
 
 fn env_strings(config: &Value) -> Vec<(String, String)> {
-    config
-        .get("env")
-        .and_then(Value::as_object)
+    json_field!(config, "env", Value::as_object)
         .into_iter()
         .flat_map(|values| values.iter())
         .filter_map(|(key, value)| value.as_str().map(|value| (key.clone(), value.to_owned())))
@@ -1100,9 +1081,7 @@ fn executable_file(path: &Path) -> bool {
 
 #[cfg(windows)]
 fn command_path_extensions(config: &Value) -> Vec<String> {
-    config
-        .get("env")
-        .and_then(Value::as_object)
+    json_field!(config, "env", Value::as_object)
         .and_then(|env| env.get("PATHEXT"))
         .and_then(Value::as_str)
         .map(str::to_owned)
@@ -1299,13 +1278,13 @@ fn json_lines(stdout: &str) -> impl Iterator<Item = Value> + '_ {
 }
 
 fn string_field<'a>(value: &'a Value, key: &str) -> &'a str {
-    value.get(key).and_then(Value::as_str).unwrap_or_default()
+    json_field!(value, key, Value::as_str).unwrap_or_default()
 }
 
 fn error_message(value: &Value) -> Option<&str> {
     value
         .as_str()
-        .or_else(|| value.get("message").and_then(Value::as_str))
+        .or_else(|| json_field!(value, "message", Value::as_str))
 }
 
 fn claude_summary(output: &ProcessOutput) -> (String, String) {
@@ -1322,7 +1301,7 @@ fn claude_summary(output: &ProcessOutput) -> (String, String) {
                 {
                     for block in content {
                         if string_field(block, "type") == "text"
-                            && let Some(text) = block.get("text").and_then(Value::as_str)
+                            && let Some(text) = json_field!(block, "text", Value::as_str)
                         {
                             assistant_texts.push(text.to_owned());
                         }
@@ -1331,7 +1310,7 @@ fn claude_summary(output: &ProcessOutput) -> (String, String) {
             }
             "result" => {
                 result_text = string_field(&event, "result").trim().to_owned();
-                if let Some(values) = event.get("errors").and_then(Value::as_array) {
+                if let Some(values) = json_field!(event, "errors", Value::as_array) {
                     for value in values {
                         if let Some(message) = error_message(value).filter(|s| !s.trim().is_empty())
                         {
@@ -1418,7 +1397,7 @@ fn opencode_summary(output: &ProcessOutput) -> (String, String) {
             && let Some(message) = event
                 .get("error")
                 .and_then(error_message)
-                .or_else(|| event.get("message").and_then(Value::as_str))
+                .or_else(|| json_field!(event, "message", Value::as_str))
                 .filter(|s| !s.is_empty())
         {
             errors.push(message.to_owned());
@@ -1434,7 +1413,7 @@ fn pi_summary(output: &ProcessOutput) -> (String, String) {
     for event in json_lines(&output.stdout) {
         let event_type = string_field(&event, "type");
         if event_type == "agent_end"
-            && let Some(items) = event.get("messages").and_then(Value::as_array)
+            && let Some(items) = json_field!(event, "messages", Value::as_array)
             && let Some(last) = items.last()
             && string_field(last, "role") == "assistant"
         {
@@ -1485,7 +1464,7 @@ fn json_content_text(value: &Value) -> String {
         .into_iter()
         .flatten()
         .filter(|block| matches!(string_field(block, "type"), "text" | "output_text"))
-        .filter_map(|block| block.get("text").and_then(Value::as_str))
+        .filter_map(|block| json_field!(block, "text", Value::as_str))
         .collect::<Vec<_>>()
         .join("")
 }
@@ -1501,7 +1480,7 @@ fn cursor_summary(output: &ProcessOutput) -> (String, String) {
                     if !text.trim().is_empty() {
                         messages.push(text.trim().to_owned());
                     }
-                    if let Some(content) = message.get("content").and_then(Value::as_array) {
+                    if let Some(content) = json_field!(message, "content", Value::as_array) {
                         messages.extend(content.iter().filter_map(|part| {
                             matches!(string_field(part, "type"), "text" | "output_text")
                                 .then(|| string_field(part, "text").trim().to_owned())
@@ -1659,10 +1638,8 @@ async fn test_claude(org_id: &str, config: &Value) -> Result<Option<String>, Str
         "stream-json".into(),
         "--verbose".into(),
     ];
-    let dangerously_skip_permissions = config
-        .get("dangerouslySkipPermissions")
-        .and_then(Value::as_bool)
-        .unwrap_or(false);
+    let dangerously_skip_permissions =
+        json_field!(config, "dangerouslySkipPermissions", Value::as_bool).unwrap_or(false);
     if dangerously_skip_permissions {
         args.push("--dangerously-skip-permissions".into());
     } else {
@@ -1682,10 +1659,7 @@ async fn test_claude(org_id: &str, config: &Value) -> Result<Option<String>, Str
     if let Some(effort) = nonempty(config, "effort") {
         args.extend(["--effort".into(), effort]);
     }
-    if let Some(max_turns) = config
-        .get("maxTurnsPerRun")
-        .and_then(Value::as_u64)
-        .filter(|v| *v > 0)
+    if let Some(max_turns) = json_field!(config, "maxTurnsPerRun", Value::as_u64).filter(|v| *v > 0)
     {
         args.extend(["--max-turns".into(), max_turns.to_string()]);
     }
@@ -1732,9 +1706,7 @@ async fn test_codex(org_id: &str, config: &Value) -> Result<Option<String>, Stri
     }
     let (_, probe_config) = prepare_codex_home(org_id, config)?;
     let args = codex_probe_args(config);
-    let seconds = config
-        .get("helloProbeTimeoutSec")
-        .and_then(Value::as_u64)
+    let seconds = json_field!(config, "helloProbeTimeoutSec", Value::as_u64)
         .unwrap_or(180)
         .max(1);
     let mut args = args;
@@ -1761,15 +1733,17 @@ fn codex_probe_args(config: &Value) -> Vec<String> {
     if config.get("search") == Some(&Value::Bool(true)) {
         args.insert(0, "--search".into());
     }
-    let bypass = config
-        .get("dangerouslyBypassApprovalsAndSandbox")
-        .and_then(Value::as_bool)
-        .or_else(|| {
-            config
-                .get("dangerouslyBypassSandbox")
-                .and_then(Value::as_bool)
-        })
-        .unwrap_or(false);
+    let bypass = json_field!(
+        config,
+        "dangerouslyBypassApprovalsAndSandbox",
+        Value::as_bool
+    )
+    .or_else(|| {
+        config
+            .get("dangerouslyBypassSandbox")
+            .and_then(Value::as_bool)
+    })
+    .unwrap_or(false);
     if bypass {
         args.push("--dangerously-bypass-approvals-and-sandbox".into());
     }
@@ -1936,9 +1910,7 @@ async fn test_cursor(config: &Value) -> Result<Option<String>, String> {
     }
     args.extend(extra_args);
     args.push("Respond with hello.".into());
-    let seconds = config
-        .get("helloProbeTimeoutSec")
-        .and_then(Value::as_u64)
+    let seconds = json_field!(config, "helloProbeTimeoutSec", Value::as_u64)
         .unwrap_or(90)
         .max(1);
     let output = run_command(&command, &args, &cwd, config, None, seconds).await?;
@@ -2019,9 +1991,7 @@ fn claude_auth_required(evidence: &str) -> bool {
 }
 
 fn nonempty(config: &Value, key: &str) -> Option<String> {
-    config
-        .get(key)
-        .and_then(Value::as_str)
+    json_field!(config, key, Value::as_str)
         .map(str::trim)
         .filter(|value| !value.is_empty())
         .map(str::to_owned)
@@ -2148,9 +2118,7 @@ async fn test_openclaw_gateway(config: &Value) -> Result<Option<String>, String>
         return Ok(Some(format!("Unsupported URL protocol: {}", url.scheme())));
     }
     let mut warned = url.scheme() == "ws" && !loopback_host(url.host_str().unwrap_or_default());
-    let mut headers = config
-        .get("headers")
-        .and_then(Value::as_object)
+    let mut headers = json_field!(config, "headers", Value::as_object)
         .into_iter()
         .flat_map(|headers| headers.iter())
         .filter_map(|(key, value)| {
@@ -2323,7 +2291,7 @@ async fn test_hermes_gateway(config: &Value) -> Result<Option<String>, String> {
         reqwest::header::ACCEPT,
         reqwest::header::HeaderValue::from_static("application/json"),
     );
-    if let Some(configured_headers) = config.get("headers").and_then(Value::as_object) {
+    if let Some(configured_headers) = json_field!(config, "headers", Value::as_object) {
         for (key, value) in configured_headers {
             if let Some(value) = value.as_str().filter(|value| !value.trim().is_empty()) {
                 let name = reqwest::header::HeaderName::from_bytes(key.as_bytes())
@@ -2377,10 +2345,7 @@ async fn test_hermes_gateway(config: &Value) -> Result<Option<String>, String> {
     let health = hermes_get(&client, &base, "/health").await;
     match health {
         Ok((status, body)) if status.is_success() => {
-            let version = body
-                .get("version")
-                .and_then(Value::as_str)
-                .unwrap_or_default();
+            let version = json_field!(body, "version", Value::as_str).unwrap_or_default();
             if !["0.18.2", "0.19.1"].contains(&version) {
                 errors.push(format!(
                     "Hermes version {} is not in the supported compatibility matrix.",
@@ -2585,9 +2550,9 @@ async fn test_hermes_local(config: &Value) -> Result<Option<String>, String> {
         return Ok(Some(blocking_warn()));
     }
 
-    let model = config.get("model").and_then(Value::as_str);
+    let model = json_field!(config, "model", Value::as_str);
     if let Some(model) = model.filter(|model| !model.is_empty()) {
-        let explicit_provider = config.get("provider").and_then(Value::as_str);
+        let explicit_provider = json_field!(config, "provider", Value::as_str);
         let detected =
             detect_hermes_model_config(&home_directory(config, false).join(".hermes/config.yaml"));
         if hermes_provider_warning(explicit_provider, detected.as_ref(), model) {

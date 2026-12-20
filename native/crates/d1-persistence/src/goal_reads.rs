@@ -481,9 +481,7 @@ pub async fn read_goals_for_actor_in_transaction(
             ]
         )
     );
-    let raw_goals = sqlx::query(&sql)
-        .bind(&org)
-        .bind(&goal_id)
+    let raw_goals = pg_query!(&sql, [&org, &goal_id],)
         .fetch_all(&mut **tx)
         .await?;
     let mut goals = Vec::new();
@@ -503,9 +501,7 @@ pub async fn read_goals_for_actor_in_transaction(
                     "{} WHERE t.org_id=$1::uuid AND t.goal_id=$2::uuid ORDER BY t.occurred_at DESC,t.created_at DESC LIMIT 100",
                     row_sql("goal_activities", &["created_at", "occurred_at"])
                 );
-                let activities = sqlx::query_scalar::<_, String>(&sql)
-                    .bind(&org)
-                    .bind(&id)
+                let activities = pg_scalar!(as String, &sql, [&org, &id],)
                     .fetch_all(&mut **tx)
                     .await?
                     .iter()
@@ -518,9 +514,7 @@ pub async fn read_goals_for_actor_in_transaction(
                         "{} WHERE t.org_id=$1::uuid AND t.goal_id=$2::uuid AND t.ends_at IS NULL LIMIT 1",
                         row_sql("goal_owner_assignments", &["starts_at", "ends_at"])
                     );
-                    let assignment = sqlx::query_scalar::<_, String>(&sql)
-                        .bind(&org)
-                        .bind(&id)
+                    let assignment = pg_scalar!(as String, &sql, [&org, &id],)
                         .fetch_optional(&mut **tx)
                         .await?
                         .map(|s| row(&s))
@@ -691,11 +685,10 @@ async fn history(
         .map(str::to_owned)
         .collect::<Vec<_>>();
     if !agent_ids.is_empty() {
-        for row in sqlx::query(
+        for row in pg_query!(
             "SELECT id::text,name FROM agents WHERE org_id=$1::uuid AND id=ANY($2::text[]::uuid[])",
+            [org, &agent_ids],
         )
-        .bind(org)
-        .bind(&agent_ids)
         .fetch_all(&mut **tx)
         .await?
         {
@@ -864,11 +857,7 @@ async fn dependencies(
             "SELECT id::text,title,event_status AS subtitle FROM calendar_events WHERE org_id=$1::uuid AND goal_id=$2::uuid AND deleted_at IS NULL ORDER BY created_at",
         ),
     ] {
-        let rows = sqlx::query(sql)
-            .bind(org)
-            .bind(&id)
-            .fetch_all(&mut **tx)
-            .await?;
+        let rows = pg_query!(sql, [org, &id],).fetch_all(&mut **tx).await?;
         counts.insert(key.to_owned(), json!(rows.len()));
         if !rows.is_empty() {
             blockers.push(blocker);

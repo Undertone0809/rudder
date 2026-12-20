@@ -332,9 +332,9 @@ pub async fn recover_expired_with_cleanup_receipt(
         tx.rollback().await?;
         return Ok(false);
     };
-    if attempt.try_get::<String, _>("owner_token")? != expired.owner_token
+    if pg_text!(attempt, "owner_token")? != expired.owner_token
         || attempt.try_get::<i32, _>("attempt_epoch")? != expired.attempt_epoch
-        || attempt.try_get::<String, _>("status")? != "started"
+        || pg_text!(attempt, "status")? != "started"
     {
         tx.rollback().await?;
         return Ok(false);
@@ -343,12 +343,10 @@ pub async fn recover_expired_with_cleanup_receipt(
     let agent_id: String = run.try_get("agent_id")?;
     let current_error: Option<String> = run.try_get("error")?;
     let current_error_code: Option<String> = run.try_get("error_code")?;
-    let existing_result = run
-        .try_get::<Option<String>, _>("result_json")?
+    let existing_result = pg_text!(run, "result_json", nullable)?
         .and_then(|value| serde_json::from_str::<Value>(&value).ok())
         .filter(|value| !value.is_null());
-    let existing_usage = run
-        .try_get::<Option<String>, _>("usage_json")?
+    let existing_usage = pg_text!(run, "usage_json", nullable)?
         .and_then(|value| serde_json::from_str::<Value>(&value).ok())
         .filter(|value| !value.is_null());
     let provider_result_observed = existing_result.is_some();
@@ -563,10 +561,10 @@ pub async fn claim_wakeup(
         tx.rollback().await?;
         return Ok(None);
     };
-    if wakeup.try_get::<String, _>("execution_authority")? != "native_rust"
-        || wakeup.try_get::<Option<String>, _>("run_id")?.is_some()
+    if pg_text!(wakeup, "execution_authority")? != "native_rust"
+        || pg_text!(wakeup, "run_id", nullable)?.is_some()
         || !matches!(
-            wakeup.try_get::<String, _>("status")?.as_str(),
+            pg_text!(wakeup, "status")?.as_str(),
             "queued" | "deferred_goal_focus" | "deferred_goal_blocked" | "deferred_agent_paused"
         )
     {
@@ -579,42 +577,33 @@ pub async fn claim_wakeup(
         return Ok(None);
     }
 
-    let organization_id = wakeup.try_get::<String, _>("org_id")?;
-    let agent_id = wakeup.try_get::<String, _>("agent_id")?;
-    let reason = wakeup
-        .try_get::<Option<String>, _>("reason")?
-        .ok_or(GoalRunError::InvalidWakeup)?;
+    let organization_id = pg_text!(wakeup, "org_id")?;
+    let agent_id = pg_text!(wakeup, "agent_id")?;
+    let reason = pg_text!(wakeup, "reason", nullable)?.ok_or(GoalRunError::InvalidWakeup)?;
     if !GOAL_WAKE_REASONS.contains(&reason.as_str()) {
         tx.rollback().await?;
         return Ok(None);
     }
-    let source = wakeup.try_get::<String, _>("source")?;
-    let trigger_detail = wakeup.try_get::<Option<String>, _>("trigger_detail")?;
-    let wake_payload = wakeup
-        .try_get::<Option<String>, _>("payload")?
+    let source = pg_text!(wakeup, "source")?;
+    let trigger_detail = pg_text!(wakeup, "trigger_detail", nullable)?;
+    let wake_payload = pg_text!(wakeup, "payload", nullable)?
         .and_then(|payload| serde_json::from_str(&payload).ok())
         .unwrap_or_else(|| json!({}));
     if source != "on_demand"
         || trigger_detail.as_deref() != Some("system")
-        || wake_payload.get("event").and_then(Value::as_str) != Some("goal_started")
+        || json_field!(wake_payload, "event", Value::as_str) != Some("goal_started")
     {
         tx.rollback().await?;
         return Err(GoalRunError::InvalidWakeup);
     }
-    let goal_start_request_id = wake_payload
-        .get("goalStartRequestId")
-        .and_then(Value::as_str)
+    let goal_start_request_id = json_field!(wake_payload, "goalStartRequestId", Value::as_str)
         .filter(|value| !value.trim().is_empty())
         .ok_or(GoalRunError::InvalidWakeup)?;
-    let wake_context = wake_payload
-        .get("_paperclipWakeContext")
-        .and_then(Value::as_object)
+    let wake_context = json_field!(wake_payload, "_paperclipWakeContext", Value::as_object)
         .cloned()
         .unwrap_or_default();
-    let goal_id = wake_payload
-        .get("goalId")
-        .and_then(Value::as_str)
-        .or_else(|| wake_context.get("goalId").and_then(Value::as_str))
+    let goal_id = json_field!(wake_payload, "goalId", Value::as_str)
+        .or_else(|| json_field!(wake_context, "goalId", Value::as_str))
         .or_else(|| {
             wake_context
                 .get("goal")
@@ -625,7 +614,7 @@ pub async fn claim_wakeup(
         .map(|value| value.to_string())
         .ok_or(GoalRunError::InvalidWakeup)?;
     let expected_task_key = format!("goal:{goal_id}:goal_started:{goal_start_request_id}");
-    if wake_payload.get("taskKey").and_then(Value::as_str) != Some(expected_task_key.as_str()) {
+    if json_field!(wake_payload, "taskKey", Value::as_str) != Some(expected_task_key.as_str()) {
         tx.rollback().await?;
         return Err(GoalRunError::InvalidWakeup);
     }
@@ -703,12 +692,9 @@ pub async fn claim_wakeup(
     .fetch_optional(&mut *tx)
     .await?
     .ok_or(GoalRunError::Ineligible)?;
-    if goal.try_get::<String, _>("status")? != "active"
-        || goal.try_get::<String, _>("lifecycle")? != "active"
-        || goal
-            .try_get::<Option<String>, _>("owner_agent_id")?
-            .as_deref()
-            != Some(agent_id.as_str())
+    if pg_text!(goal, "status")? != "active"
+        || pg_text!(goal, "lifecycle")? != "active"
+        || pg_text!(goal, "owner_agent_id", nullable)?.as_deref() != Some(agent_id.as_str())
     {
         tx.rollback().await?;
         return Err(GoalRunError::Ineligible);
@@ -946,7 +932,7 @@ pub(crate) async fn goal_invocation_budget_blocked(
 }
 
 fn wake_on_demand_enabled(runtime_config: &Value) -> bool {
-    let Some(heartbeat) = runtime_config.get("heartbeat").and_then(Value::as_object) else {
+    let Some(heartbeat) = json_field!(runtime_config, "heartbeat", Value::as_object) else {
         return true;
     };
     let configured = [
@@ -998,9 +984,7 @@ pub async fn record_process_started(
     claim: &GoalRunClaim,
     process_id: i32,
 ) -> Result<bool, GoalRunError> {
-    if process_id <= 0 {
-        return Err(GoalRunError::InvalidWakeup);
-    }
+    reject_if! { process_id <= 0, GoalRunError::InvalidWakeup }
     let mut tx = pool.begin().await?;
     mark_native_goal_write(&mut tx).await?;
     let result = pg_query!(
@@ -1051,7 +1035,7 @@ pub async fn cancellation_requested(
     let Some(row) = row else {
         return Ok(true);
     };
-    if row.try_get::<Option<String>, _>("error_code")?.as_deref() == Some("cancel_requested") {
+    if pg_text!(row, "error_code", nullable)?.as_deref() == Some("cancel_requested") {
         return Ok(true);
     }
 
@@ -1118,15 +1102,14 @@ async fn renew_live_lease(
              WHERE a.org_id=r.org_id AND a.run_id=r.id AND a.id=$4::uuid
                AND a.owner_token=$3 AND a.attempt_epoch=$6 AND a.status='started')",
     );
-    let result = sqlx::query(&sql)
-        .bind(&claim.organization_id)
-        .bind(&claim.run_id)
-        .bind(&claim.owner_token)
-        .bind(&claim.attempt_id)
-        .bind(seconds)
-        .bind(claim.attempt_epoch)
-        .execute(&mut *tx)
-        .await?;
+    let result = pg_query!(
+        &sql,
+        [&claim.organization_id, &claim.run_id],
+        [&claim.owner_token, &claim.attempt_id],
+        [seconds, claim.attempt_epoch],
+    )
+    .execute(&mut *tx)
+    .await?;
     let renewed = result.rows_affected() == 1;
     tx.commit().await?;
     Ok(renewed)
@@ -1157,7 +1140,7 @@ pub async fn finalize(
     {
         return Ok(false);
     }
-    let session_id_after = result.get("sessionId").and_then(Value::as_str);
+    let session_id_after = json_field!(result, "sessionId", Value::as_str);
     let session_params_after = result.get("sessionParamsAfter").map(Value::to_string);
     let mut persisted_result = result.clone();
     if let Some(fields) = persisted_result.as_object_mut() {
@@ -1333,7 +1316,7 @@ async fn finish_claimed_wakeup(
 fn summarize_result_json(result: &Value, usage: &Value) -> Option<Value> {
     let mut summary = Map::new();
     for key in ["summary", "result", "message", "error", "userMessage"] {
-        if let Some(value) = result.get(key).and_then(Value::as_str) {
+        if let Some(value) = json_field!(result, key, Value::as_str) {
             let value = value.trim();
             if !value.is_empty() {
                 summary.insert(
@@ -1344,10 +1327,8 @@ fn summarize_result_json(result: &Value, usage: &Value) -> Option<Value> {
         }
     }
     for key in ["provider", "biller", "model", "billingType"] {
-        let value = result
-            .get(key)
-            .and_then(Value::as_str)
-            .or_else(|| usage.get(key).and_then(Value::as_str));
+        let value = json_field!(result, key, Value::as_str)
+            .or_else(|| json_field!(usage, key, Value::as_str));
         if let Some(value) = value {
             summary.insert(
                 key.to_owned(),
@@ -1360,9 +1341,7 @@ fn summarize_result_json(result: &Value, usage: &Value) -> Option<Value> {
         .or_else(|| usage.get("costUsd"))
         .cloned()
         .or_else(|| {
-            result
-                .get("totalCostUsdMicros")
-                .and_then(Value::as_u64)
+            json_field!(result, "totalCostUsdMicros", Value::as_u64)
                 .map(|micros| json!(micros as f64 / 1_000_000.0))
         });
     if let Some(cost) = cost {

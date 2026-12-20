@@ -51,7 +51,7 @@ fn http(status: u16, message: impl Into<String>) -> SecretsError {
 }
 
 fn text<'a>(value: &'a Value, key: &str) -> Option<&'a str> {
-    value.get(key).and_then(Value::as_str)
+    json_field!(value, key, Value::as_str)
 }
 
 fn object(value: &Value) -> Result<&serde_json::Map<String, Value>, SecretsError> {
@@ -99,18 +99,18 @@ fn is_unique_violation(error: &sqlx::Error) -> bool {
 
 fn secret_json(row: &PgRow) -> Result<Value, SecretsError> {
     Ok(json!({
-        "id": row.try_get::<String, _>("id")?,
-        "orgId": row.try_get::<String, _>("org_id")?,
-        "name": row.try_get::<String, _>("name")?,
-        "provider": row.try_get::<String, _>("provider")?,
-        "purpose": row.try_get::<String, _>("purpose")?,
-        "externalRef": row.try_get::<Option<String>, _>("external_ref")?,
+        "id": pg_text!(row, "id")?,
+        "orgId": pg_text!(row, "org_id")?,
+        "name": pg_text!(row, "name")?,
+        "provider": pg_text!(row, "provider")?,
+        "purpose": pg_text!(row, "purpose")?,
+        "externalRef": pg_text!(row, "external_ref", nullable)?,
         "latestVersion": row.try_get::<i32, _>("latest_version")?,
-        "description": row.try_get::<Option<String>, _>("description")?,
-        "createdByAgentId": row.try_get::<Option<String>, _>("created_by_agent_id")?,
-        "createdByUserId": row.try_get::<Option<String>, _>("created_by_user_id")?,
-        "createdAt": row.try_get::<String, _>("created_at")?,
-        "updatedAt": row.try_get::<String, _>("updated_at")?,
+        "description": pg_text!(row, "description", nullable)?,
+        "createdByAgentId": pg_text!(row, "created_by_agent_id", nullable)?,
+        "createdByUserId": pg_text!(row, "created_by_user_id", nullable)?,
+        "createdAt": pg_text!(row, "created_at")?,
+        "updatedAt": pg_text!(row, "updated_at")?,
     }))
 }
 
@@ -281,13 +281,11 @@ fn decrypt_material_with_key(
     material: &Value,
     key_bytes: &[u8; 32],
 ) -> Result<String, SecretsError> {
-    if material.get("scheme").and_then(Value::as_str) != Some("local_encrypted_v1") {
+    if json_field!(material, "scheme", Value::as_str) != Some("local_encrypted_v1") {
         return Err(http(400, "Invalid local_encrypted secret material"));
     }
     let decode_field = |key: &str| -> Result<Vec<u8>, SecretsError> {
-        material
-            .get(key)
-            .and_then(Value::as_str)
+        json_field!(material, key, Value::as_str)
             .and_then(|encoded| general_purpose::STANDARD.decode(encoded).ok())
             .ok_or_else(|| http(400, "Invalid local_encrypted secret material"))
     };
@@ -358,21 +356,19 @@ pub async fn resolve_product_intelligence_secret_reference(
     }
     // Preserve the legacy required-reference errors. The Agent resolver above
     // remains optional and continues excluding managed credentials.
-    let id = binding
-        .get("secretId")
-        .and_then(Value::as_str)
+    let id = json_field!(binding, "secretId", Value::as_str)
         .ok_or_else(|| http(422, "Invalid secret reference"))?;
     let latest = binding
         .get("version")
         .is_none_or(|v| v.as_str() == Some("latest"));
-    let version = binding.get("version").and_then(Value::as_i64).unwrap_or(0);
+    let version = json_field!(binding, "version", Value::as_i64).unwrap_or(0);
     let row = sqlx::query("SELECT s.org_id::text AS org_id, v.version, v.revoked_at IS NOT NULL AS revoked
         FROM organization_secrets s LEFT JOIN organization_secret_versions v
           ON v.secret_id=s.id AND v.version=CASE WHEN $2::boolean THEN s.latest_version ELSE $3::bigint END
         WHERE s.id=$1::uuid")
         .bind(id).bind(latest).bind(version).fetch_optional(&mut **tx).await?;
     let row = row.ok_or_else(|| http(404, "Secret not found"))?;
-    if row.try_get::<String, _>("org_id")? != org_id {
+    if pg_text!(row, "org_id")? != org_id {
         return Err(http(422, "Secret must belong to same organization"));
     }
     if row.try_get::<Option<i32>, _>("version")?.is_none() {
@@ -390,7 +386,7 @@ async fn resolve_runtime_secret_reference(
     binding: &Value,
     allow_managed: bool,
 ) -> Result<Option<String>, SecretsError> {
-    let Some(secret_id) = binding.get("secretId").and_then(Value::as_str) else {
+    let Some(secret_id) = json_field!(binding, "secretId", Value::as_str) else {
         return Ok(None);
     };
     let (latest, version) = match binding.get("version") {
@@ -430,16 +426,15 @@ async fn resolve_runtime_secret_reference(
             format!("{provider} provider is not configured in this deployment"),
         ));
     }
-    if (!allow_managed && row.try_get::<String, _>("purpose")? != "user_managed")
+    if (!allow_managed && pg_text!(row, "purpose")? != "user_managed")
         || row.try_get::<bool, _>("revoked")?
     {
         return Ok(None);
     }
-    let material = row
-        .try_get::<String, _>("material")
+    let material = pg_text!(row, "material")
         .ok()
         .and_then(|value| serde_json::from_str::<Value>(&value).ok());
-    let hash = row.try_get::<String, _>("value_sha256").ok();
+    let hash = pg_text!(row, "value_sha256").ok();
     Ok(material
         .zip(hash)
         .and_then(|(material, hash)| decrypt_runtime_secret(&material, &hash)))
@@ -505,7 +500,7 @@ async fn create_secret(
     }
     let (material, value_sha256) = encrypt_value(value)?;
     let secret_id = match pg_scalar!(
-        String,
+        as String,
         "INSERT INTO organization_secrets (org_id,name,provider,purpose,external_ref,latest_version,description,created_by_user_id) VALUES ($1::uuid,$2,$3,'user_managed',$4,1,$5,$6) RETURNING id::text",
         [
             org, name, provider, Option::<String>::None,
@@ -522,11 +517,10 @@ async fn create_secret(
         }
         Err(error) => return Err(error.into()),
     };
-    sqlx::query("INSERT INTO organization_secret_versions (secret_id,version,material,value_sha256,created_by_user_id) VALUES ($1::uuid,1,$2::jsonb,$3,$4)")
-        .bind(&secret_id)
-        .bind(material.to_string())
-        .bind(value_sha256)
-        .bind(actor_id)
+    pg_query!(
+        "INSERT INTO organization_secret_versions (secret_id,version,material,value_sha256,created_by_user_id) VALUES ($1::uuid,1,$2::jsonb,$3,$4)",
+        [&secret_id, material.to_string(), value_sha256, actor_id],
+    )
         .execute(&mut *tx)
         .await?;
     finish_secret_write(
@@ -551,9 +545,7 @@ async fn finish_secret_write(
     let query = format!(
         "SELECT {SECRET_COLUMNS} FROM organization_secrets WHERE id=$1::uuid AND org_id=$2::uuid"
     );
-    let row = sqlx::query(&query)
-        .bind(secret_id)
-        .bind(org)
+    let row = pg_query!(&query, [secret_id, org],)
         .fetch_one(&mut *tx)
         .await?;
     let response = secret_json(&row)?;
@@ -578,9 +570,7 @@ async fn lock_user_secret(
     let query = format!(
         "SELECT {SECRET_COLUMNS} FROM organization_secrets WHERE id=$1::uuid AND org_id=$2::uuid AND purpose='user_managed' FOR UPDATE"
     );
-    Ok(sqlx::query(&query)
-        .bind(id)
-        .bind(org)
+    Ok(pg_query!(&query, [id, org],)
         .fetch_optional(&mut **tx)
         .await?)
 }
@@ -622,11 +612,10 @@ async fn rotate_secret(
         .bind(actor_id)
         .execute(&mut *tx)
         .await?;
-    sqlx::query("UPDATE organization_secrets SET latest_version=$3,external_ref=$4,updated_at=now() WHERE id=$1::uuid AND org_id=$2::uuid AND purpose='user_managed'")
-        .bind(&secret_id)
-        .bind(org)
-        .bind(next_version)
-        .bind(Option::<String>::None)
+    pg_query!(
+        "UPDATE organization_secrets SET latest_version=$3,external_ref=$4,updated_at=now() WHERE id=$1::uuid AND org_id=$2::uuid AND purpose='user_managed'",
+        [&secret_id, org, next_version, Option::<String>::None],
+    )
         .execute(&mut *tx)
         .await?;
     finish_secret_write(
@@ -666,7 +655,7 @@ async fn update_secret(
     let name = name.unwrap_or(&current_name);
     if name != current_name {
         let duplicate = pg_scalar!(
-            String,
+            as String,
             "SELECT id::text FROM organization_secrets WHERE org_id=$1::uuid AND name=$2 AND id<>$3::uuid LIMIT 1",
             [org, name, &secret_id],
         )
@@ -680,14 +669,12 @@ async fn update_secret(
     let updated_external_ref = external_ref.as_ref().and_then(|value| value.as_ref());
     let update_description = description.is_some();
     let update_external_ref = external_ref.is_some();
-    if let Err(error) = sqlx::query("UPDATE organization_secrets SET name=$3, description=CASE WHEN $4 THEN $5 ELSE description END, external_ref=CASE WHEN $6 THEN $7 ELSE external_ref END, updated_at=now() WHERE id=$1::uuid AND org_id=$2::uuid AND purpose='user_managed'")
-        .bind(&secret_id)
-        .bind(org)
-        .bind(name)
-        .bind(update_description)
-        .bind(updated_description)
-        .bind(update_external_ref)
-        .bind(updated_external_ref)
+    if let Err(error) = pg_query!(
+        "UPDATE organization_secrets SET name=$3, description=CASE WHEN $4 THEN $5 ELSE description END, external_ref=CASE WHEN $6 THEN $7 ELSE external_ref END, updated_at=now() WHERE id=$1::uuid AND org_id=$2::uuid AND purpose='user_managed'",
+        [&secret_id, org, name],
+        [update_description, updated_description],
+        [update_external_ref, updated_external_ref],
+    )
         .execute(&mut *tx)
         .await
     {
@@ -808,9 +795,7 @@ async fn execute_secrets_with_authorizer(
             (200, list_secrets(pool, &organization_id).await?)
         }
         "create" => {
-            if request.get("id").is_some() {
-                return Err(http(400, "Validation error"));
-            }
+            reject_if! { request.get("id").is_some(), http(400, "Validation error") }
             let input = request
                 .get("input")
                 .ok_or_else(|| http(400, "Validation error"))?;
@@ -840,9 +825,7 @@ async fn execute_secrets_with_authorizer(
             )
         }
         "delete" => {
-            if request.get("input").is_some() {
-                return Err(http(400, "Validation error"));
-            }
+            reject_if! { request.get("input").is_some(), http(400, "Validation error") }
             let id = parse_uuid(text(request, "id").ok_or_else(|| http(400, "Validation error"))?)?;
             (
                 200,

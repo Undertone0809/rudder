@@ -45,16 +45,10 @@ impl RequestReadInput {
         Ok(())
     }
 }
-#[derive(Debug, thiserror::Error)]
-pub enum RequestReadError {
+persistence_error! {
+    RequestReadError, Sql;
     #[error("Only Assistance Requests have Block Audit attempts")]
     NotAssistance,
-    #[error(transparent)]
-    Store(#[from] StoreError),
-    #[error(transparent)]
-    Sql(#[from] sqlx::Error),
-    #[error(transparent)]
-    Json(#[from] serde_json::Error),
 }
 pub(crate) fn timestamp(column: &str) -> String {
     utc_date_text(&utc_stamp(column))
@@ -190,16 +184,12 @@ pub async fn read_requests(
         }
         let kind: String = winner.try_get("kind")?;
         if input.operation == RequestReadOperation::BlockAuditAttempts {
-            if kind != "assistance" {
-                return Err(RequestReadError::NotAssistance);
-            }
+            reject_if! { kind != "assistance", RequestReadError::NotAssistance }
             let query = format!(
                 "SELECT {} value FROM issue_block_audit_attempts t WHERE t.org_id=$1::uuid AND t.request_id=$2::uuid ORDER BY t.attempt_number ASC",
                 projection("attempts")
             );
-            let rows = sqlx::query_scalar::<_, String>(&query)
-                .bind(org)
-                .bind(id)
+            let rows = pg_scalar!(as String, &query, [org, id],)
                 .fetch_all(&mut *tx)
                 .await?;
             array(
@@ -217,9 +207,7 @@ pub async fn read_requests(
                 "SELECT {} FROM {table} t WHERE t.org_id=$1::uuid AND t.id=$2::uuid",
                 projection(table)
             );
-            let raw = sqlx::query_scalar::<_, String>(&query)
-                .bind(org)
-                .bind(id)
+            let raw = pg_scalar!(as String, &query, [org, id],)
                 .fetch_optional(&mut *tx)
                 .await?
                 .ok_or(StoreError::NotFound)?;

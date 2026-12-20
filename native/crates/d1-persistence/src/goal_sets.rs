@@ -116,9 +116,7 @@ pub(super) fn checked_goal_id(
 ) -> Result<String, StoreError> {
     let row_org: String = row.try_get("org_id")?;
     let goal_id: String = row.try_get("goal_id")?;
-    if row_org != org_id {
-        return Err(StoreError::InvalidProjection);
-    }
+    reject_if! { row_org != org_id, StoreError::InvalidProjection }
     transaction::uuid(&goal_id)?;
     Ok(goal_id)
 }
@@ -169,8 +167,6 @@ pub(super) async fn lock_goals(
     )
     .fetch_all(&mut **tx)
     .await?;
-    if found.len() != goal_ids.len() {
-        return Err(missing);
-    }
+    reject_if! { found.len() != goal_ids.len(), missing }
     Ok(())
 }

@@ -112,15 +112,14 @@ pub async fn record_hermes_progress(
     sqlx::query("SELECT set_config('rudder.native_chat_write','native_chat:execution',true)")
         .execute(&mut *tx)
         .await?;
-    let assistant_rows = sqlx::query(
+    let assistant_rows = pg_query!(
         "SELECT id::text,status,kind,body,
            (structured_payload IS NULL OR structured_payload IN ('null'::jsonb,'{}'::jsonb)) AS plain
          FROM chat_messages WHERE org_id=$1::uuid AND conversation_id=$2::uuid
            AND run_id=$3::uuid AND role='assistant' ORDER BY id LIMIT 2 FOR UPDATE",
+        [identity.organization_id, identity.conversation_id],
+        [identity.run_id],
     )
-    .bind(identity.organization_id)
-    .bind(identity.conversation_id)
-    .bind(identity.run_id)
     .fetch_all(&mut *tx)
     .await?;
     if assistant_rows.len() > 1 {
@@ -141,7 +140,7 @@ pub async fn record_hermes_progress(
         // Hermes produces no final answer row at prompt admission time. Create
         // it with the first actual public progress event, atomically with that
         // event, so early Stop/no-output turns remain row-free.
-        let message_id: Option<String> = sqlx::query_scalar(
+        let message_id: Option<String> = pg_scalar!(
             "INSERT INTO chat_messages (org_id,conversation_id,role,kind,status,body,run_id,
              replying_agent_id,chat_turn_id,turn_variant)
              SELECT $1::uuid,$2::uuid,'assistant','message','streaming','',$3::uuid,$5::uuid,
@@ -151,13 +150,10 @@ pub async fn record_hermes_progress(
              WHERE g.org_id=$1::uuid AND g.id=$4::uuid
                AND g.conversation_id=$2::uuid AND g.source_message_id=$6::uuid
              RETURNING id::text",
+            [identity.organization_id, identity.conversation_id],
+            [identity.run_id, identity.generation_id],
+            [&locked.agent_id, observation.source_message_id()],
         )
-        .bind(identity.organization_id)
-        .bind(identity.conversation_id)
-        .bind(identity.run_id)
-        .bind(identity.generation_id)
-        .bind(&locked.agent_id)
-        .bind(observation.source_message_id())
         .fetch_optional(&mut *tx)
         .await?;
         message_id.ok_or_else(|| http(409, "Hermes assistant source message is missing"))?
@@ -172,7 +168,7 @@ pub async fn record_hermes_progress(
         normalized.item_digest.clone(),
         normalized.content_digest.clone(),
     );
-    let prior = sqlx::query(
+    let prior = pg_query!(
         "SELECT count(*)::bigint AS event_count,
                 COALESCE(sum(octet_length(payload::text)),0)::bigint AS payload_bytes,
                 COALESCE(sum(octet_length(COALESCE(payload#>>'{entry,text}',''))
@@ -192,16 +188,14 @@ pub async fn record_hermes_progress(
          FROM chat_generation_events
          WHERE org_id=$1::uuid AND generation_id=$2::uuid AND attempt_epoch=$3
            AND run_id=$9::uuid AND event_kind='transcript'",
+        [identity.organization_id, identity.generation_id],
+        [identity.generation_attempt_epoch],
+        [observation.connection_receipt_id()],
+        [hash(observation.session().as_str())],
+        [observation.request_id().to_string()],
+        [hash(&fence.connection_claim_id)],
+        [TRUNCATED_TEXT, identity.run_id],
     )
-    .bind(identity.organization_id)
-    .bind(identity.generation_id)
-    .bind(identity.generation_attempt_epoch)
-    .bind(observation.connection_receipt_id())
-    .bind(hash(observation.session().as_str()))
-    .bind(observation.request_id().to_string())
-    .bind(hash(&fence.connection_claim_id))
-    .bind(TRUNCATED_TEXT)
-    .bind(identity.run_id)
     .fetch_one(&mut *tx)
     .await?;
     let event_count: i64 = prior.try_get("event_count")?;
@@ -217,18 +211,16 @@ pub async fn record_hermes_progress(
         ));
     }
     if observation.ordinal() as i64 <= event_count {
-        let existing = sqlx::query(
+        let existing = pg_query!(
             "SELECT generation_seq,payload FROM chat_generation_events
              WHERE org_id=$1::uuid AND generation_id=$2::uuid AND attempt_epoch=$3
                AND run_id=$4::uuid AND event_kind='transcript'
                AND payload#>>'{nativeSource,ordinal}'=$5
              ORDER BY generation_seq LIMIT 2",
+            [identity.organization_id, identity.generation_id],
+            [identity.generation_attempt_epoch, identity.run_id],
+            [observation.ordinal().to_string()],
         )
-        .bind(identity.organization_id)
-        .bind(identity.generation_id)
-        .bind(identity.generation_attempt_epoch)
-        .bind(identity.run_id)
-        .bind(observation.ordinal().to_string())
         .fetch_all(&mut *tx)
         .await?;
         if let [row] = existing.as_slice() {
@@ -303,20 +295,18 @@ pub async fn record_hermes_progress(
 
     let body_hash = hash("");
     payload["bodyHash"] = json!(body_hash);
-    let generation_seq = sqlx::query_scalar::<_, i32>(
+    let generation_seq = pg_scalar!(
+        as i32,
         "INSERT INTO chat_generation_events(org_id,generation_id,generation_seq,attempt_epoch,
           event_kind,payload,assistant_message_id,run_id)
          SELECT $1::uuid,$2::uuid,COALESCE(max(generation_seq),0)+1,$3,'transcript',$4,
                 $5::uuid,$6::uuid
          FROM chat_generation_events WHERE org_id=$1::uuid AND generation_id=$2::uuid
          RETURNING generation_seq",
+        [identity.organization_id, identity.generation_id],
+        [identity.generation_attempt_epoch, &payload],
+        [&assistant_message_id, identity.run_id],
     )
-    .bind(identity.organization_id)
-    .bind(identity.generation_id)
-    .bind(identity.generation_attempt_epoch)
-    .bind(&payload)
-    .bind(&assistant_message_id)
-    .bind(identity.run_id)
     .fetch_one(&mut *tx)
     .await?;
 

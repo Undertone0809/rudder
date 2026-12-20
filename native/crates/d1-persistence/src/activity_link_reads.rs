@@ -60,16 +60,10 @@ impl ActivityLinkReadInput {
         Ok(())
     }
 }
-#[derive(Debug, thiserror::Error)]
-pub enum ActivityLinkReadError {
+persistence_error! {
+    ActivityLinkReadError, Sql;
     #[error("{0}")]
     BadRequest(String),
-    #[error(transparent)]
-    Store(#[from] StoreError),
-    #[error(transparent)]
-    Sql(#[from] sqlx::Error),
-    #[error(transparent)]
-    Json(#[from] serde_json::Error),
 }
 type Object = BTreeMap<JsString, String>;
 fn value<'a>(row: &'a Object, key: &str) -> Option<&'a str> {
@@ -176,10 +170,7 @@ async fn issue_runs(
       FROM heartbeat_runs r WHERE r.org_id=$1::uuid AND {visibility} AND (r.context_snapshot->>'issueId'=$2 OR EXISTS(
         SELECT 1 FROM activity_log a WHERE a.org_id=$1::uuid AND a.entity_type='issue' AND a.entity_id=$2 AND a.run_id=r.id)) ORDER BY r.created_at DESC,r.id DESC"#
     );
-    let rows = sqlx::query_scalar::<_, String>(&query)
-        .bind(org)
-        .bind(issue)
-        .bind(owner)
+    let rows = pg_scalar!(as String, &query, [org, issue, owner],)
         .fetch_all(&mut **tx)
         .await?;
     Ok(array(

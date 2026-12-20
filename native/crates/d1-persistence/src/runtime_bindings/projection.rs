@@ -32,15 +32,14 @@ pub(super) fn binding_matches(
     row: &sqlx::postgres::PgRow,
     identity: &CanonicalIdentity,
 ) -> Result<bool> {
-    Ok(row.try_get::<String, _>("agent_id")? == identity.agent_id
-        && row.try_get::<String, _>("runtime_type")? == identity.runtime_type
-        && row.try_get::<String, _>("host_id")? == identity.host_id
-        && row.try_get::<String, _>("profile_id")? == identity.profile_id
-        && row.try_get::<Option<String>, _>("workspace_binding_id")?
-            == identity.workspace_binding_id
-        && row.try_get::<String, _>("instructions_revision")? == identity.instructions_revision
-        && row.try_get::<String, _>("capability_revision")? == identity.capability_revision
-        && row.try_get::<String, _>("principal_scope_ref")? == identity.principal_scope_ref)
+    Ok(pg_text!(row, "agent_id")? == identity.agent_id
+        && pg_text!(row, "runtime_type")? == identity.runtime_type
+        && pg_text!(row, "host_id")? == identity.host_id
+        && pg_text!(row, "profile_id")? == identity.profile_id
+        && pg_text!(row, "workspace_binding_id", nullable)? == identity.workspace_binding_id
+        && pg_text!(row, "instructions_revision")? == identity.instructions_revision
+        && pg_text!(row, "capability_revision")? == identity.capability_revision
+        && pg_text!(row, "principal_scope_ref")? == identity.principal_scope_ref)
 }
 
 pub(super) async fn binding_json(

@@ -193,7 +193,7 @@ async fn create(
     // Generate the id in PostgreSQL so the same transaction owns the id,
     // workspace key, row, membership, grant, activity, and budget policy.
     let id = pg_scalar!(
-        String,
+        as String,
         "INSERT INTO agents
            (org_id,name,role,title,icon,capabilities,agent_runtime_type,agent_runtime_config,runtime_config,
             budget_monthly_cents,spent_monthly_cents,permissions,metadata,status,last_heartbeat_at)
@@ -535,9 +535,7 @@ async fn rollback(tx: &mut Tx<'_>, ctx: &Context<'_>, row: &Value) -> Result<Val
                 "Cannot roll back a revision that contains redacted secret values",
             ));
         }
-        if !snapshot.is_object() {
-            return Err(http(422, "Invalid revision snapshot"));
-        }
+        reject_if! { !snapshot.is_object(), http(422, "Invalid revision snapshot") }
         for k in ["name", "role", "agentRuntimeType"] {
             if snapshot[k].as_str().is_none_or(str::is_empty) {
                 return Err(http(422, format!("Invalid revision snapshot: {k}")));

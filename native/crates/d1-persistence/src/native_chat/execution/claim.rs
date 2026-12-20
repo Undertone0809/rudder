@@ -387,14 +387,18 @@ pub async fn claim_with_preflight(
         .validate()
         .map_err(|_| http(409, "Native Chat checkpoint is invalid"))?;
 
-    let binding_id = context_snapshot
-        .get("runtimeBindingId")
-        .and_then(serde_json::Value::as_str)
-        .ok_or_else(|| http(409, "Native Chat Run has no binding association"))?;
-    let segment_id = context_snapshot
-        .get("nativeSegmentId")
-        .and_then(serde_json::Value::as_str)
-        .ok_or_else(|| http(409, "Native Chat Run has no segment association"))?;
+    let binding_id = json_field!(
+        context_snapshot,
+        "runtimeBindingId",
+        serde_json::Value::as_str
+    )
+    .ok_or_else(|| http(409, "Native Chat Run has no binding association"))?;
+    let segment_id = json_field!(
+        context_snapshot,
+        "nativeSegmentId",
+        serde_json::Value::as_str
+    )
+    .ok_or_else(|| http(409, "Native Chat Run has no segment association"))?;
     let binding_identity = super::super::binding_identity(&config);
     let binding = runtime_bindings::read_native_chat_binding_tx(
         &mut tx,
@@ -411,23 +415,14 @@ pub async fn claim_with_preflight(
         ("pending", None) => {
             checkpoint.phase() == NativeChatProtocolPhase::NoThreadRequest
                 && session_reuse_scope == "none"
-                && session_intent
-                    .get("kind")
-                    .and_then(serde_json::Value::as_str)
-                    == Some("fresh")
+                && json_field!(session_intent, "kind", serde_json::Value::as_str) == Some("fresh")
                 && session_intent.get("sessionId") == Some(&serde_json::Value::Null)
         }
         ("open", Some(id)) => {
             checkpoint.phase() == NativeChatProtocolPhase::ThreadKnown
                 && session_reuse_scope == "explicit"
-                && session_intent
-                    .get("kind")
-                    .and_then(serde_json::Value::as_str)
-                    == Some("resume")
-                && session_intent
-                    .get("sessionId")
-                    .and_then(serde_json::Value::as_str)
-                    == Some(id)
+                && json_field!(session_intent, "kind", serde_json::Value::as_str) == Some("resume")
+                && json_field!(session_intent, "sessionId", serde_json::Value::as_str) == Some(id)
         }
         _ => false,
     };
@@ -435,9 +430,7 @@ pub async fn claim_with_preflight(
         || !intent_matches
         || phase.as_deref() != Some(checkpoint.phase().as_str())
         || session_id_before.is_some()
-        || session_intent
-            .get("reuseScope")
-            .and_then(serde_json::Value::as_str)
+        || json_field!(session_intent, "reuseScope", serde_json::Value::as_str)
             != Some(session_reuse_scope.as_str())
         || session_intent.get("sourceRunId") != Some(&serde_json::Value::Null)
         || session_intent.get("sessionParams") != Some(&serde_json::Value::Null)
@@ -750,10 +743,12 @@ fn ensure_admitted_hermes_adapter_revision(
     context_snapshot: &serde_json::Value,
     config: &ResolvedCodexConfig,
 ) -> Result<()> {
-    let admitted_revision = context_snapshot
-        .get("hermesInstructionAdapterRevision")
-        .and_then(serde_json::Value::as_str)
-        .filter(|revision| !revision.is_empty());
+    let admitted_revision = json_field!(
+        context_snapshot,
+        "hermesInstructionAdapterRevision",
+        serde_json::Value::as_str
+    )
+    .filter(|revision| !revision.is_empty());
     let resolved_revision = config
         .hermes
         .as_ref()

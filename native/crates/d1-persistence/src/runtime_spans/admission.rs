@@ -45,7 +45,7 @@ pub(super) async fn open(
     )
     .await?;
 
-    let existing = sqlx::query(
+    let existing = pg_query!(
         "SELECT id::text AS id, attempt_id::text AS attempt_id, attempt_ref,
                 attempt_epoch, owner_token, binding_id::text AS binding_id,
                 segment_id::text AS segment_id, ordinal, relation, state,
@@ -53,27 +53,23 @@ pub(super) async fn open(
          FROM run_runtime_spans
          WHERE org_id=$1::uuid AND run_id=$2::uuid AND ordinal=$3
          FOR UPDATE",
+        [organization_id, &context.run_id, context.attempt_index],
     )
-    .bind(organization_id)
-    .bind(&context.run_id)
-    .bind(context.attempt_index)
     .fetch_optional(&mut *tx)
     .await?;
 
     if let Some(existing) = existing {
         let span_id: String = existing.try_get("id")?;
-        let matches = existing
-            .try_get::<Option<String>, _>("attempt_id")?
-            .as_deref()
+        let matches = pg_text!(existing, "attempt_id", nullable)?.as_deref()
             == Some(context.attempt_id.as_str())
-            && existing.try_get::<String, _>("attempt_ref")? == context.attempt_id
+            && pg_text!(existing, "attempt_ref")? == context.attempt_id
             && existing.try_get::<i32, _>("attempt_epoch")? == context.attempt_epoch
-            && existing.try_get::<String, _>("owner_token")? == context.owner_token
-            && existing.try_get::<String, _>("binding_id")? == context.binding_id
-            && existing.try_get::<String, _>("segment_id")? == context.segment_id
+            && pg_text!(existing, "owner_token")? == context.owner_token
+            && pg_text!(existing, "binding_id")? == context.binding_id
+            && pg_text!(existing, "segment_id")? == context.segment_id
             && existing.try_get::<i32, _>("ordinal")? == context.attempt_index
-            && existing.try_get::<String, _>("relation")? == "primary"
-            && existing.try_get::<String, _>("state")? == "open"
+            && pg_text!(existing, "relation")? == "primary"
+            && pg_text!(existing, "state")? == "open"
             && existing.try_get::<bool, _>("is_open")?;
         if !matches {
             return Err(http(409, "Run span conflicts with the current attempt"));
@@ -81,23 +77,19 @@ pub(super) async fn open(
         return context.commit_live(tx, organization_id, &span_id).await;
     }
 
-    let span_id: String = sqlx::query_scalar(
+    let span_id: String = pg_scalar!(
         "INSERT INTO run_runtime_spans
            (org_id, run_id, binding_id, segment_id, attempt_id, attempt_ref,
             attempt_epoch, owner_token, ordinal, relation, state)
          VALUES ($1::uuid, $2::uuid, $3::uuid, $4::uuid, $5::uuid, $6,
                  $7, $8, $9, 'primary', 'open')
          RETURNING id::text",
+        [organization_id, &context.run_id],
+        [&context.binding_id, &context.segment_id],
+        [&context.attempt_id, &context.attempt_id],
+        [context.attempt_epoch, &context.owner_token],
+        [context.attempt_index],
     )
-    .bind(organization_id)
-    .bind(&context.run_id)
-    .bind(&context.binding_id)
-    .bind(&context.segment_id)
-    .bind(&context.attempt_id)
-    .bind(&context.attempt_id)
-    .bind(context.attempt_epoch)
-    .bind(&context.owner_token)
-    .bind(context.attempt_index)
     .fetch_one(&mut *tx)
     .await?;
 

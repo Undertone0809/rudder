@@ -40,15 +40,12 @@ pub(super) async fn list_derived_events(
         run_visibility::predicate("r", 6)
     );
     let run = run_id.map(str::to_owned);
-    let rows = sqlx::query(&query)
-        .bind(org)
-        .bind(start)
-        .bind(end)
-        .bind(agent_ids)
-        .bind(run.as_deref())
-        .bind(owner_id)
-        .fetch_all(pool)
-        .await?;
+    let rows = pg_query!(
+        &query,
+        [org, start, end, agent_ids, run.as_deref(), owner_id],
+    )
+    .fetch_all(pool)
+    .await?;
     let mut events = vec![];
     for row in rows {
         let run_id: String = row.try_get("run_id")?;
@@ -134,13 +131,8 @@ pub(super) async fn list_projected_events(
             .get("heartbeat")
             .filter(|v| v.is_object())
             .unwrap_or(&Value::Null);
-        let enabled = heartbeat
-            .get("enabled")
-            .and_then(Value::as_bool)
-            .unwrap_or(true);
-        let interval = heartbeat
-            .get("intervalSec")
-            .and_then(Value::as_f64)
+        let enabled = json_field!(heartbeat, "enabled", Value::as_bool).unwrap_or(true);
+        let interval = json_field!(heartbeat, "intervalSec", Value::as_f64)
             .filter(|v| v.is_finite())
             .unwrap_or(0.0)
             .max(0.0);

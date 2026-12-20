@@ -363,9 +363,7 @@ fn validate_effort(value: &str) -> Result<()> {
 }
 
 fn validate_mode(value: &str) -> Result<()> {
-    if !["plan", "ask"].contains(&value) {
-        return Err(invalid("Cursor mode is invalid"));
-    }
+    reject_if! { !["plan", "ask"].contains(&value), invalid("Cursor mode is invalid") }
     Ok(())
 }
 
