@@ -62,6 +62,7 @@ import {
 import { logger } from "./middleware/logger.js";
 import { resolveRudderConfigPath, resolveRudderEnvPath } from "./paths.js";
 import { setupLiveEventsWebSocketServer } from "./realtime/live-events-ws.js";
+import { resolveRuntimeHealthIdentity } from "./routes/health.js";
 import { createHttpServerShutdown } from "./runtime/http-server-shutdown.js";
 import { disposeAfterPostgresOwnerExit } from "./runtime/postgres-owner-exit.js";
 import { RuntimeSupervisor, supervisedStart } from "./runtime/runtime-supervisor.js";
@@ -917,6 +918,18 @@ async function startServerRuntime(
     publicBindHost,
   );
   const publicIngress = ingress.appOptions.rustPublicIngress;
+  if (publicIngress) {
+    const previewOrigin = config.workspacePreviewOrigin ?? `http://preview.localhost:${listenPort}`;
+    const devServerStatusFile = process.env.RUDDER_DEV_SERVER_STATUS_FILE?.trim();
+    publicIngress.runtimeHealth = {
+      ...resolveRuntimeHealthIdentity({ instanceId, localEnv, runtimeOwnerKind }),
+      deploymentExposure: config.deploymentExposure,
+      authReady,
+      companyDeletionEnabled: config.companyDeletionEnabled,
+      previewHost: new URL(previewOrigin).host.toLowerCase(),
+      ...(devServerStatusFile ? { devServerStatusFile: resolve(devServerStatusFile) } : {}),
+    };
+  }
   if (config.heartbeatSchedulerEnabled && publicIngress?.identityAuth) {
     publicIngress.issueScheduleIntervalMs = Math.trunc(config.heartbeatSchedulerIntervalMs);
   }

@@ -11,6 +11,9 @@ use crate::local_account_auth::{
     LocalAccountAuthError, LocalAccountAuthService, NativeLocalAccountAuthConfig,
 };
 use crate::native_agent_jwt::NativeAgentJwtConfig;
+use crate::public_ingress::runtime_health::{
+    CONFIG_ENV as RUNTIME_HEALTH_ENV, RuntimeHealthConfig,
+};
 
 #[derive(Clone)]
 pub struct PublicIngressConfig {
@@ -30,6 +33,7 @@ pub struct PublicIngressConfig {
     pub(crate) websocket_cookie_fallback: NativeWebSocketCookieFallback,
     pub(crate) private_host_gate: Option<crate::private_host_gate::NativePrivateHostGate>,
     pub(crate) issue_asset_storage: Option<Arc<NativeIssueAssetStorage>>,
+    pub(crate) runtime_health: Option<RuntimeHealthConfig>,
     pub(crate) managed_mcp_host: Option<Arc<crate::managed_mcp_runtime::Host>>,
     pub(crate) agent_run_host: Option<Arc<crate::agent_run_context::AgentRunContextHost>>,
 }
@@ -207,8 +211,15 @@ impl PublicIngressConfig {
         let private_host_gate_raw = crate::optional_env("RUDDER_NATIVE_PRIVATE_HOST_GATE")?;
         let issue_asset_storage_raw =
             crate::optional_env("RUDDER_NATIVE_ISSUE_ASSET_STORAGE_CONFIG")?;
+        let runtime_health_raw = crate::optional_env(RUNTIME_HEALTH_ENV)?;
         match (listen, upstream, key) {
             (None, None, None) => {
+                if runtime_health_raw.is_some() {
+                    return Err(crate::ConfigError::invalid(
+                        RUNTIME_HEALTH_ENV,
+                        "requires public ingress to be configured",
+                    ));
+                }
                 if local_account_auth_raw.is_some() {
                     return Err(crate::ConfigError::invalid(
                         "RUDDER_NATIVE_LOCAL_ACCOUNT_AUTH_CONFIG",
@@ -481,6 +492,10 @@ impl PublicIngressConfig {
                 config.private_host_gate = private_host_gate;
                 config.browser_auth = browser_auth;
                 config.issue_asset_storage = issue_asset_storage;
+                config.runtime_health = runtime_health_raw
+                    .as_deref()
+                    .map(RuntimeHealthConfig::parse)
+                    .transpose()?;
                 crate::native_chat_startup::configure(config).map(Some)
             }
             _ => Err(crate::ConfigError::invalid(
@@ -538,6 +553,7 @@ impl PublicIngressConfig {
             websocket_cookie_fallback: NativeWebSocketCookieFallback::SessionCookie,
             private_host_gate: None,
             issue_asset_storage: None,
+            runtime_health: None,
             managed_mcp_host: None,
             agent_run_host: None,
         })

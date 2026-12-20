@@ -79,6 +79,15 @@ and Host authorization. `local_trusted` remains loopback-only, including when
 public URL and the configured authentication issuer. The private Node listener
 binds to `127.0.0.1` on a separate, unpublished port.
 
+With the Actix listener selected, Rust serves public `GET /api/health` and
+`HEAD /api/health`. It reads bootstrap and feature state directly from
+PostgreSQL. The private Node listener answers an authenticated, empty readiness
+probe for `/api/health` while it still serves compatibility routes. If that
+listener goes down, the public health and readiness endpoints report the
+instance unavailable. Rust's `/healthz` continues to report process liveness.
+
+The explicit `off` mode continues to serve the existing Node health response.
+
 The HTTP listener derives client IP and protocol from the actual socket and
 ignores client-supplied forwarding assertions by default, including loopback
 clients. When a reverse proxy terminates TLS, explicitly configure

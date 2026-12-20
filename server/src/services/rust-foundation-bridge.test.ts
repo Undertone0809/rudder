@@ -963,6 +963,25 @@ describe("rust foundation bridge lifecycle", () => {
     }
   });
 
+  it("rejects a public listener that has not confirmed native runtime health", async () => {
+    const fixture = await createFixture("public-ready");
+    const bridge = createBridge(fixture, { publicIngress: {
+      listenAddr: "127.0.0.1:0", nodeUpstream: "http://127.0.0.1:3101",
+      authorizationKey: "0123456789abcdef0123456789abcdef",
+      runtimeHealth: {
+        version: "1.2.3", instanceId: "default", localEnv: "prod_local",
+        runtimeOwnerKind: "cli", deploymentExposure: "private", authReady: true,
+        companyDeletionEnabled: false, previewHost: "preview.localhost:3100",
+      },
+    } });
+    await expect(bridge.start()).rejects.toMatchObject({
+      code: "startup_failed",
+      message: "Rust public runtime health authority was not confirmed",
+    });
+    expect(bridge.publicIngressBaseUrl).toBeNull();
+    await bridge.close();
+  });
+
   it("rejects an older public Foundation before turning off the Node outbox", async () => {
     const fixture = await createFixture("old-outbox-public");
     const bridge = createBridge(fixture, { publicIngress: {

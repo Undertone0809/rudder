@@ -164,6 +164,18 @@ export type RustPublicIngressOptions = {
   nodeUpstream: string;
   authorizationKey: string;
   runtimeReadinessId?: string;
+  /** Installation facts for native public health. Live state stays in Rust. */
+  runtimeHealth?: {
+    version: string;
+    instanceId: string;
+    localEnv: string | null;
+    runtimeOwnerKind: string | null;
+    deploymentExposure: "private" | "public";
+    authReady: boolean;
+    companyDeletionEnabled: boolean;
+    previewHost: string;
+    devServerStatusFile?: string;
+  };
   issueScheduleIntervalMs?: number;
   /** Runtime mode used by Rust-owned Agent capability projection. */
   deploymentMode?: "local_trusted" | "authenticated";
@@ -187,6 +199,7 @@ export type RustPublicIngressOptions = {
 export type RustPublicIngressReceipt = {
   boundAddr?: unknown;
   publicListener?: unknown;
+  runtimeHealth?: { authority?: unknown; protocolVersion?: unknown };
   approvalLifecycleWrites?: unknown;
   automationIssueDispatch?: unknown;
   localAccountLifecycle?: { authority?: unknown; protocolVersion?: unknown; routes?: unknown };
@@ -223,6 +236,9 @@ export function verifiedPublicIngressAddress(
     throw new RustFoundationBridgeError("startup_failed", "Rust public ingress binding did not match the requested listener");
   }
 
+  if (options.runtimeHealth && (receipt.runtimeHealth?.authority !== "rust" || receipt.runtimeHealth.protocolVersion !== 1)) {
+    throw new RustFoundationBridgeError("startup_failed", "Rust public runtime health authority was not confirmed");
+  }
   if (options.identityAuth && receipt.approvalLifecycleWrites !== true) {
     throw new RustFoundationBridgeError("startup_failed", "Rust public Approval lifecycle authority was not confirmed");
   }
@@ -438,6 +454,9 @@ export function createFoundationChildEnvironment(input: {
         ? { RUDDER_NATIVE_INGRESS_RUNTIME_READINESS_ID: input.publicIngress.runtimeReadinessId }
         : {}),
       RUDDER_NATIVE_DEPLOYMENT_MODE: input.publicIngress.deploymentMode ?? "authenticated",
+      ...(input.publicIngress.runtimeHealth
+        ? { RUDDER_NATIVE_PUBLIC_RUNTIME_HEALTH: JSON.stringify(input.publicIngress.runtimeHealth) }
+        : {}),
       ...(input.publicIngress.privateHostGate
         ? { RUDDER_NATIVE_PRIVATE_HOST_GATE: JSON.stringify(input.publicIngress.privateHostGate) }
         : {}),
