@@ -3,17 +3,15 @@
 //! in-process value only.
 
 use super::resolve::{
-    ChatWorkspace, load_chat_agent, resolve_chat_workspace, resolve_managed_profile_home,
+    LocalBinding, load_chat_agent, resolve_chat_workspace, resolve_managed_profile_home,
 };
 use super::{LocalHostContext, Result, fingerprint, invalid, runtime, unsupported};
 use crate::secrets;
 use rudder_hermes_acp::{MAX_EPHEMERAL_INSTRUCTION_BYTES, resolve_instruction_bootstrap};
 use serde_json::{Value, json};
-use sha2::{Digest, Sha256};
 use sqlx::{Postgres, Row, Transaction};
 use std::{
     collections::BTreeMap,
-    fs,
     path::{Path, PathBuf},
 };
 
@@ -49,27 +47,16 @@ pub(crate) async fn resolve_hermes_config(
     conversation_id: &str,
     host: &LocalHostContext,
 ) -> std::result::Result<super::ResolvedCodexConfig, super::Error> {
-    let organization_id =
-        super::super::validation::canonical_uuid(organization_id, "organization id")?;
-    let conversation_id =
-        super::super::validation::canonical_uuid(conversation_id, "conversation id")?;
+    let (organization_id, conversation_id) =
+        super::resolve::chat_ids(organization_id, conversation_id)?;
     let row = load_chat_agent(tx, &organization_id, &conversation_id).await?;
 
-    let selected_agent_id = row
-        .try_get::<Option<String>, _>("preferred_agent_id")?
-        .or(row.try_get::<Option<String>, _>("routed_agent_id")?);
-    let resolved_agent_id: String = row.try_get("agent_id")?;
-    if row.try_get::<String, _>("conversation_kind")? != "chat"
-        || row.try_get::<String, _>("conversation_status")? != "active"
-        || row.try_get::<String, _>("agent_runtime_type")? != "hermes_local"
-        || matches!(
-            row.try_get::<String, _>("agent_status")?.as_str(),
-            "terminated" | "pending_approval"
-        )
-        || selected_agent_id.as_deref() != Some(resolved_agent_id.as_str())
-    {
-        return Err(invalid("selected Hermes Agent is unavailable"));
-    }
+    let agent_id = super::resolve::selected_agent(
+        &row,
+        "hermes_local",
+        &["terminated", "pending_approval"],
+        "selected Hermes Agent is unavailable",
+    )?;
     if host.hermes_executable().is_none()
         || host.hermes_profiles_root().is_none()
         || !host.has_trusted_executable_search_path()
@@ -96,17 +83,12 @@ pub(crate) async fn resolve_hermes_config(
     // Hermes ACP gains a verified setter mapping.
     let effort: Option<String> = None;
     let env = resolve_agent_env(tx, &organization_id, settings.env.as_ref()).await?;
-    let env_facts: Vec<Value> = env
-        .iter()
-        .map(|(key, value)| json!({"name":key,"sha256":digest(value.as_bytes())}))
-        .collect();
-    let agent_id = resolved_agent_id;
-    let ChatWorkspace {
-        cwd,
-        workspace_binding_id,
-        instructions,
-        ..
-    } = resolve_chat_workspace(tx, &organization_id, &row, host, &agent_id, &config, None).await?;
+    let env_facts = fingerprint::env_facts(&env, fingerprint::hex_digest);
+    let workspace =
+        resolve_chat_workspace(tx, &organization_id, &row, host, &agent_id, &config, None).await?;
+    let cwd = &workspace.cwd;
+    let workspace_binding_id = &workspace.workspace_binding_id;
+    let instructions = &workspace.instructions;
     let instruction_requires_bootstrap = instructions
         .entry_content
         .as_ref()
@@ -146,60 +128,38 @@ pub(crate) async fn resolve_hermes_config(
     revision["profileConfigRevision"] = json!(profile_config_revision);
     let capability_revision = fingerprint::json_revision(&revision);
     let profile_ref = format!("hermes-local:{}:{}", agent_id, profile_id);
-    let identity = super::RuntimeBindingIdentity {
-        agent_id: agent_id.clone(),
-        runtime_type: "hermes_local".into(),
-        host_id: host.host_id().to_owned(),
-        profile_id: profile_ref,
-        workspace_binding_id,
-        instructions_revision: instructions.revision,
-        capability_revision,
-    };
-    Ok(super::ResolvedCodexConfig {
-        identity,
-        executable: host
-            .hermes_executable()
-            .expect("checked above")
-            .to_path_buf(),
-        cwd,
-        model,
-        reasoning_effort: effort,
-        plan_mode: false,
-        search_enabled: false,
-        bypass_approvals_and_sandbox: false,
-        count_subscription_usage_as_cost: false,
-        executable_search_path: host.executable_search_path().to_owned(),
-        profile: super::ManagedCodexProfile {
-            id: profile_id.clone(),
+    let mut resolved = workspace.into_local(
+        host,
+        LocalBinding {
+            profile_ref,
+            agent_id,
+            runtime_type: "hermes_local".into(),
+            capability_revision,
+            executable: executable.to_path_buf(),
+            model,
+            reasoning_effort: effort,
+            profile_id: profile_id.clone(),
             home: home.clone(),
-            native_managed: true,
         },
-        operator_home: host.operator_home().to_path_buf(),
-        instruction_source_path: instructions.source_path,
-        instruction_entry_file: instructions.entry_file,
-        instruction_content: instructions.entry_content,
-        hermes: Some(HermesLocalConfig {
-            home,
-            profile_id,
-            env,
-            executable_search_path: host.executable_search_path().to_owned(),
-            instruction_python_executable: instruction_bootstrap
-                .as_ref()
-                .map(|adapter| adapter.python_executable().to_path_buf()),
-            instruction_python_source_root: instruction_bootstrap
-                .as_ref()
-                .map(|adapter| adapter.source_root().to_path_buf()),
-            instruction_adapter_revision: instruction_bootstrap
-                .as_ref()
-                .map(|adapter| adapter.revision().to_owned()),
-            profile_config_revision,
-            env_revision: fingerprint::json_revision(&json!(env_facts)),
-        }),
-        pi: None,
-        claude: None,
-        cursor: None,
-        opencode: None,
-    })
+    );
+    resolved.hermes = Some(HermesLocalConfig {
+        home,
+        profile_id,
+        env,
+        executable_search_path: host.executable_search_path().to_owned(),
+        instruction_python_executable: instruction_bootstrap
+            .as_ref()
+            .map(|adapter| adapter.python_executable().to_path_buf()),
+        instruction_python_source_root: instruction_bootstrap
+            .as_ref()
+            .map(|adapter| adapter.source_root().to_path_buf()),
+        instruction_adapter_revision: instruction_bootstrap
+            .as_ref()
+            .map(|adapter| adapter.revision().to_owned()),
+        profile_config_revision,
+        env_revision: fingerprint::json_revision(&Value::Array(env_facts)),
+    });
+    Ok(resolved)
 }
 
 impl HermesLocalConfig {
@@ -302,10 +262,7 @@ pub(super) fn parse_runtime_settings(
             "configured Hermes model fallbacks are not enabled for native Chat",
         ));
     }
-    let profile_id =
-        runtime::bounded_runtime_string(object.get("profileId"), "Hermes profileId is invalid")?
-            .unwrap_or_else(|| "default".to_owned());
-    runtime::validate_profile_id(&profile_id, 128, "Hermes profileId is invalid")?;
+    let profile_id = runtime::local_profile_id(object, "Hermes profileId is invalid")?;
     let model = model_override.filter(|value| !value.trim().is_empty()).or(
         runtime::bounded_runtime_string(object.get("model"), "Hermes model is invalid")?,
     );
@@ -365,31 +322,13 @@ pub(super) fn resolve_profile_home(root: &Path, profile_id: &str) -> Result<Path
 }
 
 pub(super) fn hermes_profile_revision(home: &Path) -> Result<String> {
-    const MAX: u64 = 1024 * 1024;
-    let mut facts = Vec::new();
-    for name in ["config.yaml", "config.yml"] {
-        let path = home.join(name);
-        match fs::symlink_metadata(&path) {
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
-            Err(_) => {
-                return Err(invalid(
-                    "selected Hermes profile configuration is unavailable",
-                ));
-            }
-            Ok(meta) if !meta.is_file() || meta.file_type().is_symlink() || meta.len() > MAX => {
-                return Err(invalid("selected Hermes profile configuration is invalid"));
-            }
-            Ok(meta) => {
-                let bytes = fs::read(&path)
-                    .map_err(|_| invalid("selected Hermes profile configuration is unavailable"))?;
-                if bytes.len() as u64 != meta.len() || bytes.len() as u64 > MAX {
-                    return Err(invalid("Hermes profile changed during resolution"));
-                }
-                facts.push(json!({"name":name,"sha256":digest(&bytes)}));
-            }
-        }
-    }
-    Ok(fingerprint::json_revision(&json!(facts)))
+    fingerprint::profile_revision(
+        home,
+        "Hermes",
+        &["config.yaml", "config.yml"],
+        fingerprint::hex_digest,
+        "Hermes profile changed during resolution",
+    )
 }
 
 pub(crate) async fn resolve_agent_env(
@@ -473,7 +412,7 @@ async fn resolve_secret_ref(
         ),
         _ => return Err(invalid("Hermes Secret version selector is invalid")),
     };
-    let row = sqlx::query(
+    let row = pg_query!(
         "SELECT s.provider,s.purpose,s.latest_version,v.version,v.material::text AS material,
                 v.value_sha256,v.revoked_at IS NOT NULL AS revoked
          FROM organization_secrets s
@@ -481,11 +420,8 @@ async fn resolve_secret_ref(
          WHERE s.org_id=$1::uuid AND s.id=$2::uuid
            AND v.version=CASE WHEN $3::boolean THEN s.latest_version ELSE $4::integer END
          FOR SHARE OF s,v",
+        [org, &id, selector.is_none(), selector.unwrap_or(0)],
     )
-    .bind(org)
-    .bind(&id)
-    .bind(selector.is_none())
-    .bind(selector.unwrap_or(0))
     .fetch_optional(&mut **tx)
     .await?
     .ok_or_else(|| invalid("Hermes Secret reference is unavailable"))?;
@@ -539,13 +475,6 @@ fn protected_env_name(value: &str) -> bool {
             upper == *prefix
         }
     })
-}
-
-fn digest(bytes: &[u8]) -> String {
-    Sha256::digest(bytes)
-        .iter()
-        .map(|b| format!("{b:02x}"))
-        .collect()
 }
 
 #[cfg(test)]

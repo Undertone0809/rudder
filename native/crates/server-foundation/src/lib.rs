@@ -45,6 +45,17 @@ use tokio::{
 use tokio_util::io::ReaderStream;
 use tracing::{info, warn};
 
+// Actix handlers return a complete response on either path. Propagate a
+// rejection as-is, including any route-specific headers and response body.
+macro_rules! try_response {
+    ($result:expr $(,)?) => {
+        match $result {
+            Ok(value) => value,
+            Err(response) => return response,
+        }
+    };
+}
+
 mod messenger_state;
 mod runtime_bindings;
 mod runtime_spans;
@@ -82,11 +93,11 @@ mod member_directory_auth;
 mod native_bearer_auth;
 mod native_session_auth;
 mod native_session_revocation;
-use member_directory_auth::{MemberDirectoryNativeAccess, MemberDirectoryNativeAuth};
+use member_directory_auth::{
+    MemberDirectoryNativeAccess, MemberDirectoryNativeAuth, read_snapshot,
+};
 use native_agent_jwt::NativeAgentJwtIdentity;
-use native_session_auth::NativeSessionIdentity;
 pub use native_session_revocation::NativeSessionRevocationRegistry;
-use public_ingress_config::NativeSessionAuthKind;
 mod goal_run_worker;
 pub mod native_chat_worker;
 
@@ -107,6 +118,8 @@ pub mod public_ingress_proxy;
 pub mod public_ingress_websocket;
 mod request_reads;
 mod run_workspace_reads;
+mod signed_command;
+mod signed_read;
 pub use public_ingress::PublicIngressRuntime;
 mod workspace_backup_files;
 mod workspace_backup_reads;
@@ -547,7 +560,7 @@ fn parse_member_directory_query(
     let limit = match query.limit.as_deref().map(str::trim) {
         None | Some("") => DEFAULT_MEMBER_DIRECTORY_LIMIT,
         Some(value) => {
-            let parsed = parse_member_directory_number(value)
+            let parsed = parse_query_number(value)
                 .filter(|parsed| parsed.is_finite() && parsed.fract() == 0.0)
                 .filter(|parsed| (1.0..=MAX_MEMBER_DIRECTORY_LIMIT as f64).contains(parsed))
                 .ok_or(MemberDirectoryQueryError::Limit)?;
@@ -576,28 +589,26 @@ fn parse_member_directory_query(
     })
 }
 
-fn parse_member_directory_number(value: &str) -> Option<f64> {
-    let (radix, digits) = if let Some(value) = value
-        .strip_prefix("0x")
-        .or_else(|| value.strip_prefix("0X"))
-    {
-        (16, value)
-    } else if let Some(value) = value
-        .strip_prefix("0b")
-        .or_else(|| value.strip_prefix("0B"))
-    {
-        (2, value)
-    } else if let Some(value) = value
-        .strip_prefix("0o")
-        .or_else(|| value.strip_prefix("0O"))
-    {
-        (8, value)
-    } else {
-        return value.parse::<f64>().ok();
+fn radix_digits(value: &str) -> Option<(&str, u32)> {
+    let rest = value.strip_prefix('0')?;
+    let radix = match rest.as_bytes().first()?.to_ascii_lowercase() {
+        b'x' => 16,
+        b'b' => 2,
+        b'o' => 8,
+        _ => return None,
     };
-    u64::from_str_radix(digits, radix)
-        .ok()
-        .map(|value| value as f64)
+    Some((&rest[1..], radix))
+}
+
+// These limits accept only radix-prefixed values representable by u64.
+// Run and Automation queries accumulate their digits directly into f64.
+fn parse_query_number(value: &str) -> Option<f64> {
+    match radix_digits(value) {
+        Some((digits, radix)) => u64::from_str_radix(digits, radix)
+            .ok()
+            .map(|value| value as f64),
+        None => value.parse().ok(),
+    }
 }
 
 fn decode_member_cursor(value: &str) -> Result<MemberCursor, MemberDirectoryQueryError> {
@@ -696,63 +707,49 @@ impl ServerConfig {
                 .parse()
                 .map_err(|_| ConfigError::invalid("RUDDER_NATIVE_LISTEN", "socket address"))?;
         }
-        config.max_request_bytes = bounded_usize(
+        config.max_request_bytes = bounded_integer(
             "RUDDER_NATIVE_MAX_REQUEST_BYTES",
-            optional_env("RUDDER_NATIVE_MAX_REQUEST_BYTES")?,
             DEFAULT_REQUEST_BYTES,
             1,
             MAX_REQUEST_BYTES,
         )?;
-        config.max_response_bytes = bounded_usize(
+        config.max_response_bytes = bounded_integer(
             "RUDDER_NATIVE_MAX_RESPONSE_BYTES",
-            optional_env("RUDDER_NATIVE_MAX_RESPONSE_BYTES")?,
             DEFAULT_RESPONSE_BYTES,
             1,
             MAX_RESPONSE_BYTES,
         )?;
-        config.max_websocket_message_bytes = bounded_usize(
+        config.max_websocket_message_bytes = bounded_integer(
             "RUDDER_NATIVE_MAX_WEBSOCKET_MESSAGE_BYTES",
-            optional_env("RUDDER_NATIVE_MAX_WEBSOCKET_MESSAGE_BYTES")?,
             DEFAULT_WEBSOCKET_MESSAGE_BYTES,
             1,
             MAX_WEBSOCKET_MESSAGE_BYTES,
         )?;
-        config.max_queue_depth = bounded_usize(
+        config.max_queue_depth = bounded_integer(
             "RUDDER_NATIVE_MAX_QUEUE_DEPTH",
-            optional_env("RUDDER_NATIVE_MAX_QUEUE_DEPTH")?,
             DEFAULT_QUEUE_DEPTH,
             1,
             MAX_QUEUE_DEPTH,
         )?;
-        config.max_database_connections = bounded_u32(
+        config.max_database_connections = bounded_integer(
             "RUDDER_NATIVE_MAX_DATABASE_CONNECTIONS",
-            optional_env("RUDDER_NATIVE_MAX_DATABASE_CONNECTIONS")?,
             DEFAULT_DATABASE_CONNECTIONS,
             1,
             MAX_DATABASE_CONNECTIONS,
         )?;
-        config.workers = bounded_usize(
-            "RUDDER_NATIVE_WORKERS",
-            optional_env("RUDDER_NATIVE_WORKERS")?,
-            DEFAULT_WORKERS,
-            1,
-            MAX_WORKERS,
-        )?;
+        config.workers = bounded_integer("RUDDER_NATIVE_WORKERS", DEFAULT_WORKERS, 1, MAX_WORKERS)?;
         config.database_acquire_timeout = duration_millis(
             "RUDDER_NATIVE_DATABASE_ACQUIRE_TIMEOUT_MS",
-            optional_env("RUDDER_NATIVE_DATABASE_ACQUIRE_TIMEOUT_MS")?,
             DEFAULT_DATABASE_ACQUIRE_TIMEOUT,
             MAX_DATABASE_ACQUIRE_TIMEOUT,
         )?;
         config.readiness_timeout = duration_millis(
             "RUDDER_NATIVE_READINESS_TIMEOUT_MS",
-            optional_env("RUDDER_NATIVE_READINESS_TIMEOUT_MS")?,
             DEFAULT_READINESS_TIMEOUT,
             MAX_READINESS_TIMEOUT,
         )?;
         config.shutdown_grace = duration_millis(
             "RUDDER_NATIVE_SHUTDOWN_GRACE_MS",
-            optional_env("RUDDER_NATIVE_SHUTDOWN_GRACE_MS")?,
             DEFAULT_SHUTDOWN_GRACE,
             MAX_SHUTDOWN_GRACE,
         )?;
@@ -841,40 +838,17 @@ fn optional_env(name: &str) -> Result<Option<String>, ConfigError> {
     })
 }
 
-fn bounded_usize(
+fn bounded_integer<T: std::str::FromStr + PartialOrd>(
     name: &str,
-    value: Option<String>,
-    default: usize,
-    minimum: usize,
-    maximum: usize,
-) -> Result<usize, ConfigError> {
-    let Some(value) = value else {
+    default: T,
+    minimum: T,
+    maximum: T,
+) -> Result<T, ConfigError> {
+    let Some(value) = optional_env(name)? else {
         return Ok(default);
     };
     let parsed = value
-        .parse::<usize>()
-        .map_err(|_| ConfigError::invalid(name, "positive integer"))?;
-    if !(minimum..=maximum).contains(&parsed) {
-        return Err(ConfigError::invalid(
-            name,
-            "value is outside the bounded range",
-        ));
-    }
-    Ok(parsed)
-}
-
-fn bounded_u32(
-    name: &str,
-    value: Option<String>,
-    default: u32,
-    minimum: u32,
-    maximum: u32,
-) -> Result<u32, ConfigError> {
-    let Some(value) = value else {
-        return Ok(default);
-    };
-    let parsed = value
-        .parse::<u32>()
+        .parse::<T>()
         .map_err(|_| ConfigError::invalid(name, "positive integer"))?;
     if !(minimum..=maximum).contains(&parsed) {
         return Err(ConfigError::invalid(
@@ -887,11 +861,10 @@ fn bounded_u32(
 
 fn duration_millis(
     name: &str,
-    value: Option<String>,
     default: Duration,
     maximum: Duration,
 ) -> Result<Duration, ConfigError> {
-    let Some(value) = value else {
+    let Some(value) = optional_env(name)? else {
         return Ok(default);
     };
     let millis = value
@@ -1034,6 +1007,23 @@ struct AppState {
     download_admission: Arc<Semaphore>,
     actor_envelope_replay: Arc<Mutex<NonceReplayGuard>>,
     started_at: Instant,
+}
+
+#[derive(Clone, Copy)]
+enum BackupRead {
+    List,
+    File,
+    Download,
+}
+
+impl BackupRead {
+    fn failure(self) -> &'static str {
+        match self {
+            Self::List => "workspace_backup_files_list_failed",
+            Self::File => "workspace_backup_file_read_failed",
+            Self::Download => "workspace_backup_download_failed",
+        }
+    }
 }
 
 struct DownloadCancellation(Arc<AtomicBool>);
@@ -1229,6 +1219,43 @@ impl AppState {
             "reason": reason,
         });
         bounded_json(status, &body, self.config.max_response_bytes)
+    }
+
+    #[allow(clippy::result_large_err)]
+    fn database_pool(&self) -> Result<&sqlx::PgPool, HttpResponse> {
+        match &self.database {
+            DatabaseState::Configured(pool) => Ok(pool),
+            DatabaseState::Disabled => {
+                Err(self.json_error(StatusCode::SERVICE_UNAVAILABLE, "database_disabled"))
+            }
+        }
+    }
+
+    #[allow(clippy::result_large_err)]
+    fn mutation_store(&self) -> Result<&MutationStore, HttpResponse> {
+        self.d1_mutations
+            .as_ref()
+            .ok_or_else(|| self.json_error(StatusCode::SERVICE_UNAVAILABLE, "database_disabled"))
+    }
+
+    #[allow(clippy::result_large_err)]
+    async fn revalidate_organization(
+        &self,
+        auth: &MemberDirectoryNativeAuth<'_>,
+        connection: &mut PgConnection,
+        org: &str,
+        failure: &'static str,
+    ) -> Result<(), HttpResponse> {
+        match auth.revalidate(connection, org).await {
+            Ok(MemberDirectoryNativeAccess::Authorized) => Ok(()),
+            Ok(MemberDirectoryNativeAccess::Unauthorized) => {
+                Err(self.json_error(StatusCode::UNAUTHORIZED, "unauthorized"))
+            }
+            Ok(MemberDirectoryNativeAccess::Forbidden) => {
+                Err(self.json_error(StatusCode::FORBIDDEN, "forbidden"))
+            }
+            Err(_) => Err(self.json_error(StatusCode::INTERNAL_SERVER_ERROR, failure)),
+        }
     }
 
     fn mutation_error(&self, error: StoreError) -> HttpResponse {
@@ -1475,6 +1502,50 @@ impl AppState {
             .map_err(|_| ActorEnvelopeVerificationError::Invalid)
     }
 
+    #[allow(clippy::result_large_err)]
+    async fn admit(&self) -> Result<RequestPermit, HttpResponse> {
+        self.admission
+            .acquire()
+            .await
+            .map_err(|AdmissionError::QueueFull| {
+                self.json_error(StatusCode::SERVICE_UNAVAILABLE, "request_queue_full")
+            })
+    }
+
+    fn envelope_error(&self, error: ActorEnvelopeVerificationError) -> HttpResponse {
+        match error {
+            ActorEnvelopeVerificationError::Unconfigured => self.json_error(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "actor_envelope_unconfigured",
+            ),
+            ActorEnvelopeVerificationError::Invalid => {
+                self.json_error(StatusCode::UNAUTHORIZED, "actor_envelope_invalid")
+            }
+        }
+    }
+
+    // The trimmed key is both the signed value and the store's idempotency key.
+    #[allow(clippy::result_large_err)]
+    fn signed_mutation<'a>(
+        &self,
+        request: &'a HttpRequest,
+        org_id: &str,
+        action: &str,
+        body: &[u8],
+    ) -> Result<(&'a str, VerifiedActor), HttpResponse> {
+        let key = request
+            .headers()
+            .get(IDEMPOTENCY_KEY_HEADER)
+            .and_then(|value| value.to_str().ok())
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .ok_or_else(|| self.json_error(StatusCode::BAD_REQUEST, "idempotency_key_required"))?;
+        let actor = self
+            .verify_actor_envelope(request, org_id, action, Some(key), body)
+            .map_err(|error| self.envelope_error(error))?;
+        Ok((key, actor))
+    }
+
     fn verify_member_directory_actor(
         &self,
         request: &HttpRequest,
@@ -1492,91 +1563,14 @@ impl AppState {
         query: MemberDirectoryQuery,
         body: &[u8],
     ) -> HttpResponse {
-        match self.verify_member_directory_actor(request, org_id, body) {
-            Ok(()) => {}
-            Err(ActorEnvelopeVerificationError::Unconfigured) => {
-                return self.json_error(
-                    StatusCode::SERVICE_UNAVAILABLE,
-                    "actor_envelope_unconfigured",
-                );
-            }
-            Err(ActorEnvelopeVerificationError::Invalid) => {
-                return self.json_error(StatusCode::UNAUTHORIZED, "actor_envelope_invalid");
-            }
-        }
-        self.organization_member_directory_authorized(org_id, query)
-            .await
+        try_response!(
+            self.verify_member_directory_actor(request, org_id, body)
+                .map_err(|error| self.envelope_error(error))
+        );
+        self.member_directory_response(org_id, query, None).await
     }
 
-    async fn organization_member_directory_authorized(
-        &self,
-        org_id: &str,
-        query: MemberDirectoryQuery,
-    ) -> HttpResponse {
-        self.organization_member_directory_with_native_auth(org_id, query, None)
-            .await
-    }
-
-    async fn organization_member_directory_with_native_auth(
-        &self,
-        org_id: &str,
-        query: MemberDirectoryQuery,
-        native_identity: Option<(&ActorIdentity, &str, &str)>,
-    ) -> HttpResponse {
-        let native_auth = native_identity.map(|(actor, session_id, token_hash)| {
-            MemberDirectoryNativeAuth::Bearer {
-                actor,
-                session_id,
-                token_hash,
-            }
-        });
-        self.organization_member_directory_with_native_identity(org_id, query, native_auth)
-            .await
-    }
-
-    async fn organization_member_directory_with_native_agent_jwt(
-        &self,
-        org_id: &str,
-        query: MemberDirectoryQuery,
-        identity: &NativeAgentJwtIdentity,
-    ) -> HttpResponse {
-        self.organization_member_directory_with_native_identity(
-            org_id,
-            query,
-            Some(MemberDirectoryNativeAuth::AgentJwt { identity }),
-        )
-        .await
-    }
-
-    async fn organization_member_directory_with_native_implicit_board(
-        &self,
-        org_id: &str,
-        query: MemberDirectoryQuery,
-    ) -> HttpResponse {
-        self.organization_member_directory_with_native_identity(
-            org_id,
-            query,
-            Some(MemberDirectoryNativeAuth::LocalImplicit),
-        )
-        .await
-    }
-
-    async fn organization_member_directory_with_native_session(
-        &self,
-        org_id: &str,
-        query: MemberDirectoryQuery,
-        identity: &NativeSessionIdentity,
-        kind: NativeSessionAuthKind,
-    ) -> HttpResponse {
-        self.organization_member_directory_with_native_identity(
-            org_id,
-            query,
-            Some(MemberDirectoryNativeAuth::Session { identity, kind }),
-        )
-        .await
-    }
-
-    async fn organization_member_directory_with_native_identity(
+    async fn member_directory_response(
         &self,
         org_id: &str,
         query: MemberDirectoryQuery,
@@ -1600,67 +1594,25 @@ impl AppState {
                 return self.json_error(StatusCode::BAD_REQUEST, "member_directory_invalid_cursor");
             }
         };
-        let DatabaseState::Configured(pool) = &self.database else {
-            return self.json_error(StatusCode::SERVICE_UNAVAILABLE, "database_disabled");
-        };
-        let mut transaction = match pool.begin().await {
-            Ok(transaction) => transaction,
-            Err(_) => {
-                return self.json_error(
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    "member_directory_query_failed",
-                );
-            }
-        };
-        if let Some(native_auth) = native_auth {
-            if sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
-                .execute(&mut *transaction)
-                .await
-                .is_err()
-            {
-                return self.json_error(
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    "member_directory_query_failed",
-                );
-            }
-            let access = match native_auth.revalidate(&mut transaction, org_id).await {
-                Ok(access) => access,
-                Err(_) => {
-                    return self.json_error(
-                        StatusCode::INTERNAL_SERVER_ERROR,
-                        "member_directory_query_failed",
-                    );
-                }
-            };
-            match access {
-                MemberDirectoryNativeAccess::Authorized => {}
-                MemberDirectoryNativeAccess::Unauthorized => {
-                    return self.json_error(StatusCode::UNAUTHORIZED, "unauthorized");
-                }
-                MemberDirectoryNativeAccess::Forbidden => {
-                    return self.json_error(StatusCode::FORBIDDEN, "forbidden");
-                }
-            }
-        }
-
-        let page = match self
-            .member_directory_page(&mut transaction, org_id, &options)
-            .await
-        {
-            Ok(page) => page,
-            Err(_) => {
-                return self.json_error(
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    "member_directory_query_failed",
-                );
-            }
-        };
-        if transaction.commit().await.is_err() {
-            return self.json_error(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "member_directory_query_failed",
+        let pool = try_response!(self.database_pool());
+        const FAILURE: &str = "member_directory_query_failed";
+        let failed = |_| self.json_error(StatusCode::INTERNAL_SERVER_ERROR, FAILURE);
+        let mut transaction = if let Some(auth) = native_auth {
+            let mut tx = try_response!(read_snapshot(pool).await.map_err(failed));
+            try_response!(
+                self.revalidate_organization(&auth, &mut tx, org_id, FAILURE)
+                    .await
             );
-        }
+            tx
+        } else {
+            try_response!(pool.begin().await.map_err(failed))
+        };
+        let page = try_response!(
+            self.member_directory_page(&mut transaction, org_id, &options)
+                .await
+                .map_err(failed)
+        );
+        try_response!(transaction.commit().await.map_err(failed));
         bounded_json(StatusCode::OK, &page, self.config.max_response_bytes)
     }
 
@@ -1754,33 +1706,12 @@ impl AppState {
         body: &[u8],
         activity_action: OrganizationBrandingActivityAction,
     ) -> HttpResponse {
-        let Some(idempotency_key) = request
-            .headers()
-            .get(IDEMPOTENCY_KEY_HEADER)
-            .and_then(|value| value.to_str().ok())
-            .map(str::trim)
-            .filter(|value| !value.is_empty())
-        else {
-            return self.json_error(StatusCode::BAD_REQUEST, "idempotency_key_required");
-        };
-        let actor = match self.verify_actor_envelope(
+        let (idempotency_key, actor) = try_response!(self.signed_mutation(
             request,
             org_id,
             ORGANIZATION_BRANDING_ACTION,
-            Some(idempotency_key),
-            body,
-        ) {
-            Ok(actor) => actor,
-            Err(ActorEnvelopeVerificationError::Unconfigured) => {
-                return self.json_error(
-                    StatusCode::SERVICE_UNAVAILABLE,
-                    "actor_envelope_unconfigured",
-                );
-            }
-            Err(ActorEnvelopeVerificationError::Invalid) => {
-                return self.json_error(StatusCode::UNAUTHORIZED, "actor_envelope_invalid");
-            }
-        };
+            body
+        ));
         let patch = match serde_json::from_slice::<OrganizationBrandingPatch>(body) {
             Ok(patch) => patch,
             Err(_) => return self.json_error(StatusCode::UNPROCESSABLE_ENTITY, "branding_invalid"),
@@ -1794,9 +1725,7 @@ impl AppState {
                 "branding_color_or_logo_required",
             );
         }
-        let Some(store) = self.d1_mutations.as_ref() else {
-            return self.json_error(StatusCode::SERVICE_UNAVAILABLE, "database_disabled");
-        };
+        let store = try_response!(self.mutation_store());
         let scope = match store
             .organization_branding_scope_for_idempotency(org_id, idempotency_key)
             .await
@@ -1841,6 +1770,49 @@ impl AppState {
         }
     }
 
+    #[allow(clippy::result_large_err)]
+    async fn project_run_id(
+        &self,
+        pool: &sqlx::PgPool,
+        actor: &VerifiedActor,
+        org_id: &str,
+        run_id: Option<&str>,
+    ) -> Result<Option<String>, HttpResponse> {
+        let Some(run_id) = run_id else {
+            return Ok(None);
+        };
+        let valid = if actor.actor().kind == "agent" {
+            sqlx::query_scalar::<_, bool>(
+                "SELECT EXISTS(
+                   SELECT 1 FROM heartbeat_runs
+                   WHERE id=$1::uuid AND org_id=$2::uuid AND agent_id=$3::uuid
+                 )",
+            )
+            .bind(run_id)
+            .bind(org_id)
+            .bind(&actor.actor().id)
+            .fetch_one(pool)
+            .await
+        } else {
+            sqlx::query_scalar::<_, bool>(
+                "SELECT EXISTS(
+                   SELECT 1 FROM heartbeat_runs
+                   WHERE id=$1::uuid AND org_id=$2::uuid
+                 )",
+            )
+            .bind(run_id)
+            .bind(org_id)
+            .fetch_one(pool)
+            .await
+        };
+        match valid {
+            Ok(true) => Ok(Some(run_id.to_owned())),
+            Ok(false) | Err(_) => {
+                Err(self.json_error(StatusCode::UNPROCESSABLE_ENTITY, "project_goal_set_invalid"))
+            }
+        }
+    }
+
     async fn project_goal_set(
         &self,
         request: &HttpRequest,
@@ -1848,33 +1820,8 @@ impl AppState {
         project_id: &str,
         body: &[u8],
     ) -> HttpResponse {
-        let Some(idempotency_key) = request
-            .headers()
-            .get(IDEMPOTENCY_KEY_HEADER)
-            .and_then(|value| value.to_str().ok())
-            .map(str::trim)
-            .filter(|value| !value.is_empty())
-        else {
-            return self.json_error(StatusCode::BAD_REQUEST, "idempotency_key_required");
-        };
-        let actor = match self.verify_actor_envelope(
-            request,
-            org_id,
-            PROJECT_GOAL_SET_ACTION,
-            Some(idempotency_key),
-            body,
-        ) {
-            Ok(actor) => actor,
-            Err(ActorEnvelopeVerificationError::Unconfigured) => {
-                return self.json_error(
-                    StatusCode::SERVICE_UNAVAILABLE,
-                    "actor_envelope_unconfigured",
-                );
-            }
-            Err(ActorEnvelopeVerificationError::Invalid) => {
-                return self.json_error(StatusCode::UNAUTHORIZED, "actor_envelope_invalid");
-            }
-        };
+        let (idempotency_key, actor) =
+            try_response!(self.signed_mutation(request, org_id, PROJECT_GOAL_SET_ACTION, body));
         let input = match serde_json::from_slice::<ProjectGoalSetRequest>(body) {
             Ok(input) => input,
             Err(_) => {
@@ -1897,9 +1844,7 @@ impl AppState {
         {
             return self.json_error(StatusCode::UNPROCESSABLE_ENTITY, "project_goal_set_invalid");
         }
-        let Some(store) = self.d1_mutations.as_ref() else {
-            return self.json_error(StatusCode::SERVICE_UNAVAILABLE, "database_disabled");
-        };
+        let store = try_response!(self.mutation_store());
         let scope = match store
             .project_scope_for_idempotency(project_id, idempotency_key)
             .await
@@ -1913,47 +1858,12 @@ impl AppState {
         if scope.owner != "rust" {
             return self.json_error(StatusCode::CONFLICT, "mutation_not_owned");
         }
-        let DatabaseState::Configured(pool) = &self.database else {
-            return self.json_error(StatusCode::SERVICE_UNAVAILABLE, "database_disabled");
-        };
+        let pool = try_response!(self.database_pool());
         if let Some(patch) = input.project_patch {
-            let run_id = if let Some(run_id) = input.run_id.as_deref() {
-                let valid = if actor.actor().kind == "agent" {
-                    sqlx::query_scalar::<_, bool>(
-                        "SELECT EXISTS(
-                           SELECT 1 FROM heartbeat_runs
-                           WHERE id=$1::uuid AND org_id=$2::uuid AND agent_id=$3::uuid
-                         )",
-                    )
-                    .bind(run_id)
-                    .bind(org_id)
-                    .bind(&actor.actor().id)
-                    .fetch_one(pool)
+            let run_id = try_response!(
+                self.project_run_id(pool, &actor, org_id, input.run_id.as_deref())
                     .await
-                } else {
-                    sqlx::query_scalar::<_, bool>(
-                        "SELECT EXISTS(
-                           SELECT 1 FROM heartbeat_runs
-                           WHERE id=$1::uuid AND org_id=$2::uuid
-                         )",
-                    )
-                    .bind(run_id)
-                    .bind(org_id)
-                    .fetch_one(pool)
-                    .await
-                };
-                match valid {
-                    Ok(true) => Some(run_id.to_owned()),
-                    Ok(false) | Err(_) => {
-                        return self.json_error(
-                            StatusCode::UNPROCESSABLE_ENTITY,
-                            "project_goal_set_invalid",
-                        );
-                    }
-                }
-            } else {
-                None
-            };
+            );
             let command = ProjectPatchCommand {
                 organization_id: org_id.to_owned(),
                 project_id: project_id.to_owned(),
@@ -2035,41 +1945,10 @@ impl AppState {
                     .json_error(StatusCode::UNPROCESSABLE_ENTITY, "project_goal_set_invalid");
             }
         };
-        let run_id = if let Some(run_id) = input.run_id.as_deref() {
-            let valid = if actor.actor().kind == "agent" {
-                sqlx::query_scalar::<_, bool>(
-                    "SELECT EXISTS(
-                       SELECT 1 FROM heartbeat_runs
-                       WHERE id=$1::uuid AND org_id=$2::uuid AND agent_id=$3::uuid
-                     )",
-                )
-                .bind(run_id)
-                .bind(org_id)
-                .bind(&actor.actor().id)
-                .fetch_one(pool)
+        let run_id = try_response!(
+            self.project_run_id(pool, &actor, org_id, input.run_id.as_deref())
                 .await
-            } else {
-                sqlx::query_scalar::<_, bool>(
-                    "SELECT EXISTS(
-                       SELECT 1 FROM heartbeat_runs
-                       WHERE id=$1::uuid AND org_id=$2::uuid
-                     )",
-                )
-                .bind(run_id)
-                .bind(org_id)
-                .fetch_one(pool)
-                .await
-            };
-            match valid {
-                Ok(true) => Some(run_id.to_owned()),
-                Ok(false) | Err(_) => {
-                    return self
-                        .json_error(StatusCode::UNPROCESSABLE_ENTITY, "project_goal_set_invalid");
-                }
-            }
-        } else {
-            None
-        };
+        );
         let command = ProjectGoalSetReplacementCommand::from_validated_context(
             context,
             scope.version,
@@ -2100,42 +1979,15 @@ impl AppState {
         project_id: &str,
         body: &[u8],
     ) -> HttpResponse {
-        let Some(idempotency_key) = request
-            .headers()
-            .get(IDEMPOTENCY_KEY_HEADER)
-            .and_then(|value| value.to_str().ok())
-            .map(str::trim)
-            .filter(|value| !value.is_empty())
-        else {
-            return self.json_error(StatusCode::BAD_REQUEST, "idempotency_key_required");
-        };
-        let actor = match self.verify_actor_envelope(
-            request,
-            org_id,
-            PROJECT_DELETE_ACTION,
-            Some(idempotency_key),
-            body,
-        ) {
-            Ok(actor) => actor,
-            Err(ActorEnvelopeVerificationError::Unconfigured) => {
-                return self.json_error(
-                    StatusCode::SERVICE_UNAVAILABLE,
-                    "actor_envelope_unconfigured",
-                );
-            }
-            Err(ActorEnvelopeVerificationError::Invalid) => {
-                return self.json_error(StatusCode::UNAUTHORIZED, "actor_envelope_invalid");
-            }
-        };
+        let (idempotency_key, actor) =
+            try_response!(self.signed_mutation(request, org_id, PROJECT_DELETE_ACTION, body));
         let input = match serde_json::from_slice::<ProjectDeleteRequest>(body) {
             Ok(input) => input,
             Err(_) => {
                 return self.json_error(StatusCode::UNPROCESSABLE_ENTITY, "project_delete_invalid");
             }
         };
-        let Some(store) = self.d1_mutations.as_ref() else {
-            return self.json_error(StatusCode::SERVICE_UNAVAILABLE, "database_disabled");
-        };
+        let store = try_response!(self.mutation_store());
 
         // A durable delete receipt supplies the original fence/version even
         // after the Project and its fence row have been removed or recreated.
@@ -2190,33 +2042,12 @@ impl AppState {
             actix_web::http::Method::DELETE => OrganizationResourceOperation::Delete,
             _ => return self.json_error(StatusCode::METHOD_NOT_ALLOWED, "resource_method_invalid"),
         };
-        let Some(key) = request
-            .headers()
-            .get(IDEMPOTENCY_KEY_HEADER)
-            .and_then(|value| value.to_str().ok())
-            .map(str::trim)
-            .filter(|value| !value.is_empty())
-        else {
-            return self.json_error(StatusCode::BAD_REQUEST, "idempotency_key_required");
-        };
-        let actor = match self.verify_actor_envelope(
+        let (key, actor) = try_response!(self.signed_mutation(
             request,
             org_id,
             ORGANIZATION_RESOURCE_ACTION,
-            Some(key),
-            body,
-        ) {
-            Ok(actor) => actor,
-            Err(ActorEnvelopeVerificationError::Unconfigured) => {
-                return self.json_error(
-                    StatusCode::SERVICE_UNAVAILABLE,
-                    "actor_envelope_unconfigured",
-                );
-            }
-            Err(ActorEnvelopeVerificationError::Invalid) => {
-                return self.json_error(StatusCode::UNAUTHORIZED, "actor_envelope_invalid");
-            }
-        };
+            body
+        ));
         // The existing organization resource mutation API is Board-only.
         if actor.actor().kind != "user" {
             return self.json_error(StatusCode::FORBIDDEN, "Board access required");
@@ -2230,9 +2061,7 @@ impl AppState {
                 );
             }
         };
-        let Some(store) = self.d1_mutations.as_ref() else {
-            return self.json_error(StatusCode::SERVICE_UNAVAILABLE, "database_disabled");
-        };
+        let store = try_response!(self.mutation_store());
         let command = OrganizationResourceCommand {
             organization_id: org_id.to_owned(),
             resource_id: resource_id.to_owned(),
@@ -2277,33 +2106,8 @@ impl AppState {
         org_id: &str,
         body: &[u8],
     ) -> HttpResponse {
-        let Some(idempotency_key) = request
-            .headers()
-            .get(IDEMPOTENCY_KEY_HEADER)
-            .and_then(|value| value.to_str().ok())
-            .map(str::trim)
-            .filter(|value| !value.is_empty())
-        else {
-            return self.json_error(StatusCode::BAD_REQUEST, "idempotency_key_required");
-        };
-        let actor = match self.verify_actor_envelope(
-            request,
-            org_id,
-            PROJECT_CREATE_ACTION,
-            Some(idempotency_key),
-            body,
-        ) {
-            Ok(actor) => actor,
-            Err(ActorEnvelopeVerificationError::Unconfigured) => {
-                return self.json_error(
-                    StatusCode::SERVICE_UNAVAILABLE,
-                    "actor_envelope_unconfigured",
-                );
-            }
-            Err(ActorEnvelopeVerificationError::Invalid) => {
-                return self.json_error(StatusCode::UNAUTHORIZED, "actor_envelope_invalid");
-            }
-        };
+        let (idempotency_key, actor) =
+            try_response!(self.signed_mutation(request, org_id, PROJECT_CREATE_ACTION, body));
         let input = match serde_json::from_slice::<ProjectCreateRequest>(body) {
             Ok(input) => input,
             Err(_) => {
@@ -2319,9 +2123,7 @@ impl AppState {
         {
             return self.json_error(StatusCode::UNPROCESSABLE_ENTITY, "project_create_invalid");
         }
-        let Some(store) = self.d1_mutations.as_ref() else {
-            return self.json_error(StatusCode::SERVICE_UNAVAILABLE, "database_disabled");
-        };
+        let store = try_response!(self.mutation_store());
         let actor_kind = match actor.actor().kind.as_str() {
             "user" => "board",
             "agent" => "agent",
@@ -2366,24 +2168,10 @@ impl AppState {
         org_id: &str,
         body: &[u8],
     ) -> HttpResponse {
-        let actor = match self.verify_actor_envelope(
-            request,
-            org_id,
-            WORKSPACE_BACKUP_LIST_ACTION,
-            None,
-            body,
-        ) {
-            Ok(actor) => actor,
-            Err(ActorEnvelopeVerificationError::Unconfigured) => {
-                return self.json_error(
-                    StatusCode::SERVICE_UNAVAILABLE,
-                    "actor_envelope_unconfigured",
-                );
-            }
-            Err(ActorEnvelopeVerificationError::Invalid) => {
-                return self.json_error(StatusCode::UNAUTHORIZED, "actor_envelope_invalid");
-            }
-        };
+        let actor = try_response!(
+            self.verify_actor_envelope(request, org_id, WORKSPACE_BACKUP_LIST_ACTION, None, body,)
+                .map_err(|error| self.envelope_error(error))
+        );
         if actor.actor().kind != "user" {
             return self.json_error(StatusCode::FORBIDDEN, "board_actor_required");
         }
@@ -2395,9 +2183,7 @@ impl AppState {
     }
 
     async fn workspace_backups_response(&self, org_id: &str, public: bool) -> HttpResponse {
-        let DatabaseState::Configured(pool) = &self.database else {
-            return self.json_error(StatusCode::SERVICE_UNAVAILABLE, "database_disabled");
-        };
+        let pool = try_response!(self.database_pool());
 
         let organization_exists = sqlx::query_scalar::<_, bool>(
             "SELECT EXISTS(SELECT 1 FROM organizations WHERE id::text = $1)",
@@ -2494,86 +2280,89 @@ impl AppState {
             .streaming(stream)
     }
 
+    #[allow(clippy::result_large_err)]
+    async fn backup_artifact(
+        &self,
+        pool: &sqlx::PgPool,
+        org_id: &str,
+        backup_id: &str,
+        operation: BackupRead,
+    ) -> Result<(PathBuf, Option<String>), HttpResponse> {
+        let (path, digest, status) =
+            sqlx::query_as::<_, (String, Option<String>, String)>(WORKSPACE_BACKUP_FILES_SQL)
+                .bind(org_id)
+                .bind(backup_id)
+                .fetch_optional(pool)
+                .await
+                .map_err(|_| {
+                    self.json_error(StatusCode::INTERNAL_SERVER_ERROR, operation.failure())
+                })?
+                .ok_or_else(|| {
+                    self.json_error(StatusCode::NOT_FOUND, "workspace_backup_not_found")
+                })?;
+        match status.as_str() {
+            "running" => Err(self.json_error(StatusCode::CONFLICT, "workspace_backup_running")),
+            "failed" => {
+                Err(self.json_error(StatusCode::UNPROCESSABLE_ENTITY, "workspace_backup_failed"))
+            }
+            _ => Ok((PathBuf::from(path), digest)),
+        }
+    }
+
+    #[allow(clippy::result_large_err)]
+    fn backup_result<T>(
+        &self,
+        operation: BackupRead,
+        result: Result<Result<T, BackupArtifactError>, tokio::task::JoinError>,
+    ) -> Result<T, HttpResponse> {
+        use BackupArtifactError::*;
+        let (status, reason) = match result {
+            Ok(Ok(value)) => return Ok(value),
+            Ok(Err(NotFound)) => (StatusCode::NOT_FOUND, "workspace_backup_artifact_not_found"),
+            Ok(Err(FileNotFound)) if matches!(operation, BackupRead::File) => {
+                (StatusCode::NOT_FOUND, "workspace_backup_file_not_found")
+            }
+            Ok(Err(Cancelled)) if matches!(operation, BackupRead::Download) => (
+                StatusCode::SERVICE_UNAVAILABLE,
+                "workspace_backup_download_cancelled",
+            ),
+            Ok(Err(Cancelled)) | Err(_) => (StatusCode::INTERNAL_SERVER_ERROR, operation.failure()),
+            Ok(Err(
+                FileNotFound
+                | Invalid
+                | ArchiveChecksumMismatch
+                | OrganizationMismatch
+                | FileChecksumMismatch,
+            )) => (
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "workspace_backup_artifact_invalid",
+            ),
+        };
+        Err(self.json_error(status, reason))
+    }
+
     async fn workspace_backup_files(
         &self,
         org_id: &str,
         backup_id: &str,
         directory_path: &str,
     ) -> HttpResponse {
-        let DatabaseState::Configured(pool) = &self.database else {
-            return self.json_error(StatusCode::SERVICE_UNAVAILABLE, "database_disabled");
-        };
+        let pool = try_response!(self.database_pool());
 
         let normalized_directory = match normalize_directory_path(directory_path) {
             Ok(path) => path,
             Err(reason) => return self.json_error(StatusCode::UNPROCESSABLE_ENTITY, reason),
         };
-        let row = sqlx::query_as::<_, (String, Option<String>, String)>(WORKSPACE_BACKUP_FILES_SQL)
-            .bind(org_id)
-            .bind(backup_id)
-            .fetch_optional(pool)
-            .await;
-        let (artifact_ref, archive_sha256, status) = match row {
-            Ok(Some(row)) => row,
-            Ok(None) => {
-                return self.json_error(StatusCode::NOT_FOUND, "workspace_backup_not_found");
-            }
-            Err(_) => {
-                return self.json_error(
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    "workspace_backup_files_list_failed",
-                );
-            }
-        };
-        if status == "running" {
-            return self.json_error(StatusCode::CONFLICT, "workspace_backup_running");
-        }
-        if status == "failed" {
-            return self.json_error(StatusCode::UNPROCESSABLE_ENTITY, "workspace_backup_failed");
-        }
-
+        let (artifact_path, archive_sha256) = try_response!(
+            self.backup_artifact(pool, org_id, backup_id, BackupRead::List)
+                .await
+        );
         let org_id = org_id.to_owned();
-        let artifact_path = PathBuf::from(artifact_ref);
         let entries = tokio::task::spawn_blocking(move || {
             load_entries(&artifact_path, &org_id, archive_sha256.as_deref())
         })
         .await;
-        let entries = match entries {
-            Ok(Ok(entries)) => entries,
-            Ok(Err(BackupArtifactError::NotFound)) => {
-                return self
-                    .json_error(StatusCode::NOT_FOUND, "workspace_backup_artifact_not_found");
-            }
-            Ok(Err(BackupArtifactError::FileNotFound)) => {
-                return self.json_error(
-                    StatusCode::UNPROCESSABLE_ENTITY,
-                    "workspace_backup_artifact_invalid",
-                );
-            }
-            Ok(Err(
-                BackupArtifactError::Invalid
-                | BackupArtifactError::ArchiveChecksumMismatch
-                | BackupArtifactError::OrganizationMismatch
-                | BackupArtifactError::FileChecksumMismatch,
-            )) => {
-                return self.json_error(
-                    StatusCode::UNPROCESSABLE_ENTITY,
-                    "workspace_backup_artifact_invalid",
-                );
-            }
-            Ok(Err(BackupArtifactError::Cancelled)) => {
-                return self.json_error(
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    "workspace_backup_files_list_failed",
-                );
-            }
-            Err(_) => {
-                return self.json_error(
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    "workspace_backup_files_list_failed",
-                );
-            }
-        };
+        let entries = try_response!(self.backup_result(BackupRead::List, entries));
         let receipt = file_list_receipt(&entries, normalized_directory, backup_id);
         bounded_json(StatusCode::OK, &receipt, self.config.max_response_bytes)
     }
@@ -2584,41 +2373,18 @@ impl AppState {
         backup_id: &str,
         file_path: &str,
     ) -> HttpResponse {
-        let DatabaseState::Configured(pool) = &self.database else {
-            return self.json_error(StatusCode::SERVICE_UNAVAILABLE, "database_disabled");
-        };
+        let pool = try_response!(self.database_pool());
 
         let normalized_file_path = match normalize_directory_path(file_path) {
             Ok(path) => path,
             Err(reason) => return self.json_error(StatusCode::UNPROCESSABLE_ENTITY, reason),
         };
-        let row = sqlx::query_as::<_, (String, Option<String>, String)>(WORKSPACE_BACKUP_FILES_SQL)
-            .bind(org_id)
-            .bind(backup_id)
-            .fetch_optional(pool)
-            .await;
-        let (artifact_ref, archive_sha256, status) = match row {
-            Ok(Some(row)) => row,
-            Ok(None) => {
-                return self.json_error(StatusCode::NOT_FOUND, "workspace_backup_not_found");
-            }
-            Err(_) => {
-                return self.json_error(
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    "workspace_backup_file_read_failed",
-                );
-            }
-        };
-        if status == "running" {
-            return self.json_error(StatusCode::CONFLICT, "workspace_backup_running");
-        }
-        if status == "failed" {
-            return self.json_error(StatusCode::UNPROCESSABLE_ENTITY, "workspace_backup_failed");
-        }
-
+        let (artifact_path, archive_sha256) = try_response!(
+            self.backup_artifact(pool, org_id, backup_id, BackupRead::File)
+                .await
+        );
         let org_id = org_id.to_owned();
         let backup_id = backup_id.to_owned();
-        let artifact_path = PathBuf::from(artifact_ref);
         let read_path = normalized_file_path.clone();
         let bytes = tokio::task::spawn_blocking(move || {
             read_backup_file(
@@ -2629,72 +2395,17 @@ impl AppState {
             )
         })
         .await;
-        let bytes = match bytes {
-            Ok(Ok(bytes)) => bytes,
-            Ok(Err(BackupArtifactError::NotFound)) => {
-                return self
-                    .json_error(StatusCode::NOT_FOUND, "workspace_backup_artifact_not_found");
-            }
-            Ok(Err(BackupArtifactError::FileNotFound)) => {
-                return self.json_error(StatusCode::NOT_FOUND, "workspace_backup_file_not_found");
-            }
-            Ok(Err(
-                BackupArtifactError::Invalid
-                | BackupArtifactError::ArchiveChecksumMismatch
-                | BackupArtifactError::OrganizationMismatch
-                | BackupArtifactError::FileChecksumMismatch,
-            )) => {
-                return self.json_error(
-                    StatusCode::UNPROCESSABLE_ENTITY,
-                    "workspace_backup_artifact_invalid",
-                );
-            }
-            Ok(Err(BackupArtifactError::Cancelled)) => {
-                return self.json_error(
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    "workspace_backup_file_read_failed",
-                );
-            }
-            Err(_) => {
-                return self.json_error(
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    "workspace_backup_file_read_failed",
-                );
-            }
-        };
+        let bytes = try_response!(self.backup_result(BackupRead::File, bytes));
         let receipt = file_read_receipt(&bytes, normalized_file_path, &backup_id);
         bounded_json(StatusCode::OK, &receipt, self.config.max_response_bytes)
     }
 
     async fn workspace_backup_download(&self, org_id: &str, backup_id: &str) -> HttpResponse {
-        let DatabaseState::Configured(pool) = &self.database else {
-            return self.json_error(StatusCode::SERVICE_UNAVAILABLE, "database_disabled");
-        };
-        let row = sqlx::query_as::<_, (String, Option<String>, String)>(WORKSPACE_BACKUP_FILES_SQL)
-            .bind(org_id)
-            .bind(backup_id)
-            .fetch_optional(pool)
-            .await;
-        let (artifact_ref, archive_sha256, status) = match row {
-            Ok(Some(row)) => row,
-            Ok(None) => {
-                return self.json_error(StatusCode::NOT_FOUND, "workspace_backup_not_found");
-            }
-            Err(_) => {
-                return self.json_error(
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    "workspace_backup_download_failed",
-                );
-            }
-        };
-        if status == "running" {
-            return self.json_error(StatusCode::CONFLICT, "workspace_backup_running");
-        }
-        if status == "failed" {
-            return self.json_error(StatusCode::UNPROCESSABLE_ENTITY, "workspace_backup_failed");
-        }
-
-        let artifact_path = PathBuf::from(&artifact_ref);
+        let pool = try_response!(self.database_pool());
+        let (artifact_path, archive_sha256) = try_response!(
+            self.backup_artifact(pool, org_id, backup_id, BackupRead::Download)
+                .await
+        );
         let path_for_validation = artifact_path.clone();
         let org_id = org_id.to_owned();
         let permit = match self.download_admission.clone().acquire_owned().await {
@@ -2719,37 +2430,7 @@ impl AppState {
         })
         .await;
         drop(cancellation);
-        let download = match download {
-            Ok(Ok(download)) => download,
-            Ok(Err(BackupArtifactError::NotFound)) => {
-                return self
-                    .json_error(StatusCode::NOT_FOUND, "workspace_backup_artifact_not_found");
-            }
-            Ok(Err(
-                BackupArtifactError::FileNotFound
-                | BackupArtifactError::Invalid
-                | BackupArtifactError::ArchiveChecksumMismatch
-                | BackupArtifactError::OrganizationMismatch
-                | BackupArtifactError::FileChecksumMismatch,
-            )) => {
-                return self.json_error(
-                    StatusCode::UNPROCESSABLE_ENTITY,
-                    "workspace_backup_artifact_invalid",
-                );
-            }
-            Ok(Err(BackupArtifactError::Cancelled)) => {
-                return self.json_error(
-                    StatusCode::SERVICE_UNAVAILABLE,
-                    "workspace_backup_download_cancelled",
-                );
-            }
-            Err(_) => {
-                return self.json_error(
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    "workspace_backup_download_failed",
-                );
-            }
-        };
+        let download = try_response!(self.backup_result(BackupRead::Download, download));
         let stem = artifact_path
             .file_stem()
             .and_then(|value| value.to_str())
@@ -2965,15 +2646,19 @@ async fn organization_resource_mutate(
         .await
 }
 
-async fn project_create(
-    state: web::Data<AppState>,
-    request: HttpRequest,
-    body: web::Bytes,
-    org_id: web::Path<String>,
-) -> HttpResponse {
-    state
-        .project_create(&request, org_id.as_str(), body.as_ref())
-        .await
+// Actix extraction order is part of the private transport. The handler still
+// owns signature verification over the original request and exact body bytes.
+fn organization_post(
+    handler: impl AsyncFn(&AppState, &HttpRequest, &str, &[u8]) -> HttpResponse + Copy + 'static,
+) -> actix_web::Route {
+    web::post().to(
+        move |state: web::Data<AppState>,
+              request: HttpRequest,
+              body: web::Bytes,
+              org: web::Path<String>| async move {
+            handler(&state, &request, &org, &body).await
+        },
+    )
 }
 
 async fn workspace_backups(
@@ -3067,15 +2752,15 @@ impl ServerRuntime {
                 )
                 .route(
                     "/internal/orgs/{org_id}/calendar",
-                    web::post().to(calendar::calendar),
+                    organization_post(AppState::calendar),
                 )
                 .route(
                     "/internal/orgs/{org_id}/secrets",
-                    web::post().to(secrets::secrets),
+                    organization_post(AppState::secrets),
                 )
                 .route(
                     "/internal/orgs/{org_id}/messenger-state",
-                    web::post().to(messenger_state::messenger_state),
+                    organization_post(AppState::messenger_state),
                 )
                 .route(
                     "/internal/orgs/{org_id}/runtime-bindings",
@@ -3087,98 +2772,29 @@ impl ServerRuntime {
                 )
                 .route(
                     "/internal/orgs/{org_id}/run-reads",
-                    web::post().to(run_reads::run_reads),
+                    organization_post(AppState::run_read),
                 )
                 .route(
                     "/internal/orgs/{org_id}/live-run-reads",
-                    web::post().to(live_run_reads::live_run_reads),
+                    organization_post(AppState::live_run_read),
                 )
                 .route(
                     "/internal/orgs/{org_id}/cost-reads",
-                    web::post().to(cost_reads::cost_reads),
+                    organization_post(AppState::cost_read),
                 )
                 .route(
                     "/internal/orgs/{org_id}/request-reads",
-                    web::post().to(request_reads::request_reads),
+                    organization_post(AppState::request_read),
                 )
                 .route(
                     "/internal/orgs/{org_id}/activity-reads",
-                    web::post().to(activity_reads::activity_reads),
+                    organization_post(AppState::activity_read),
                 )
                 .route(
                     browser_liveness::PRIVATE_PATH,
                     web::post().to(browser_liveness::private_probe),
                 )
-                .service(
-                    web::resource(public_ingress::automation_writes::PRIVATE_CREATE_PATH)
-                        .app_data(web::PayloadConfig::new(
-                            public_ingress::automation_writes::PRIVATE_CREATE_BODY_LIMIT,
-                        ))
-                        .route(web::post().to(public_ingress::automation_writes::private_create)),
-                )
-                .service(
-                    web::resource(public_ingress::automation_writes::PRIVATE_CREATE_HOST_PATH)
-                        .app_data(web::PayloadConfig::new(
-                            public_ingress::automation_writes::PRIVATE_CREATE_BODY_LIMIT,
-                        ))
-                        .route(
-                            web::post()
-                                .to(public_ingress::automation_writes::private_create_from_host),
-                        ),
-                )
-                .service(
-                    web::resource(public_ingress::automation_writes::PRIVATE_UPDATE_PATH)
-                        .app_data(web::PayloadConfig::new(
-                            public_ingress::automation_writes::PRIVATE_UPDATE_BODY_LIMIT,
-                        ))
-                        .route(web::post().to(public_ingress::automation_writes::private_update)),
-                )
-                .route(
-                    public_ingress::automation_writes::PRIVATE_DELETE_PATH,
-                    web::post().to(public_ingress::automation_writes::private_delete),
-                )
-                .service(
-                    web::resource(public_ingress::automation_writes::PRIVATE_TRIGGER_CREATE_PATH)
-                        .app_data(web::PayloadConfig::new(
-                            public_ingress::automation_writes::PRIVATE_TRIGGER_CREATE_BODY_LIMIT,
-                        ))
-                        .route(
-                            web::post()
-                                .to(public_ingress::automation_writes::private_trigger_create),
-                        ),
-                )
-                .service(
-                    web::resource(
-                        public_ingress::automation_writes::PRIVATE_TRIGGER_CREATE_HOST_PATH,
-                    )
-                    .app_data(web::PayloadConfig::new(
-                        public_ingress::automation_writes::PRIVATE_TRIGGER_CREATE_BODY_LIMIT,
-                    ))
-                    .route(
-                        web::post().to(
-                            public_ingress::automation_writes::private_trigger_create_from_host,
-                        ),
-                    ),
-                )
-                .route(
-                    public_ingress::automation_writes::PRIVATE_TRIGGER_DELETE_PATH,
-                    web::post().to(public_ingress::automation_writes::private_trigger_delete),
-                )
-                .route(
-                    public_ingress::automation_writes::PRIVATE_TRIGGER_ROTATE_SECRET_PATH,
-                    web::post()
-                        .to(public_ingress::automation_writes::private_trigger_rotate_secret),
-                )
-                .service(
-                    web::resource(public_ingress::automation_writes::PRIVATE_TRIGGER_UPDATE_PATH)
-                        .app_data(web::PayloadConfig::new(
-                            public_ingress::automation_writes::PRIVATE_TRIGGER_UPDATE_BODY_LIMIT,
-                        ))
-                        .route(
-                            web::post()
-                                .to(public_ingress::automation_writes::private_trigger_update),
-                        ),
-                )
+                .configure(public_ingress::automation_writes::configure_private)
                 .service(
                     web::resource("/internal/orgs/{org_id}/activity-create")
                         .app_data(web::PayloadConfig::new(activity_create::PRIVATE_BODY_LIMIT))
@@ -3186,27 +2802,27 @@ impl ServerRuntime {
                 )
                 .route(
                     "/internal/orgs/{org_id}/approval-reads",
-                    web::post().to(approval_reads::approval_reads),
+                    organization_post(AppState::approval_read),
                 )
                 .route(
                     "/internal/orgs/{org_id}/overview-reads",
-                    web::post().to(overview_reads::overview_reads),
+                    organization_post(AppState::overview_read),
                 )
                 .route(
                     "/internal/orgs/{org_id}/run-workspace-reads",
-                    web::post().to(run_workspace_reads::run_workspace_reads),
+                    organization_post(AppState::run_workspace_read),
                 )
                 .route(
                     "/internal/orgs/{org_id}/issue-metadata-reads",
-                    web::post().to(issue_metadata_reads::issue_metadata_reads),
+                    organization_post(AppState::issue_metadata_read),
                 )
                 .route(
                     "/internal/orgs/{org_id}/issue-checkout",
-                    web::post().to(issue_checkout::issue_checkout),
+                    organization_post(AppState::issue_checkout),
                 )
                 .route(
                     "/internal/orgs/{org_id}/organization-catalog-reads",
-                    web::post().to(organization_catalog_reads::organization_catalog_reads),
+                    organization_post(AppState::organization_catalog_read),
                 )
                 .route(
                     "/internal/orgs/{org_id}/automation-reads",
@@ -3218,11 +2834,11 @@ impl ServerRuntime {
                 )
                 .route(
                     "/internal/orgs/{org_id}/goal-reads",
-                    web::post().to(goal_reads::goal_reads),
+                    organization_post(AppState::goal_read),
                 )
                 .route(
                     "/internal/orgs/{org_id}/project-reads",
-                    web::post().to(project_reads::project_reads),
+                    organization_post(AppState::project_read),
                 )
                 .route(
                     "/internal/orgs/{org_id}/workspace/backup-reads",
@@ -3266,7 +2882,7 @@ impl ServerRuntime {
                 )
                 .route(
                     "/api/orgs/{org_id}/projects",
-                    web::post().to(project_create),
+                    organization_post(AppState::project_create),
                 )
                 .service(
                     web::resource("/api/orgs/{org_id}/resources/{resource_id}")

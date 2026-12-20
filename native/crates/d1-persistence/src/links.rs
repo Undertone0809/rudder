@@ -1,4 +1,4 @@
-use crate::{CommittedMutation, Outcome, ResultState, StoreError, transaction};
+use crate::{CommittedMutation, Outcome, ResultState, StoreError, goal_sets, transaction};
 use rudder_project_goal_link_core::LinkMutationOutcome;
 use rudder_project_goal_link_core::{
     LinkMutationError, Operation, ProjectGoalLinkCommand, ProjectGoalLinkState,
@@ -47,50 +47,35 @@ pub(crate) async fn apply(
     let context = view.context();
     let project_id = context.project_id();
     let goal_id = context.goal_id();
-    let project = sqlx::query(
-        "SELECT goal_id::text
-         FROM projects
-         WHERE id=$1::uuid AND org_id=$2::uuid
-         FOR UPDATE",
-    )
-    .bind(project_id)
-    .bind(&metadata.org)
-    .fetch_optional(&mut **tx)
-    .await?
-    .ok_or(StoreError::NotFound)?;
-    let primary_before: Option<String> = project.try_get("goal_id")?;
+    let primary_before = goal_sets::lock_primary_goal(tx, project_id, &metadata.org).await?;
     if let Some(primary) = &primary_before {
         transaction::uuid(primary)?;
     }
     goal(tx, &metadata.org, goal_id).await?;
 
-    let rows = sqlx::query(
+    let rows = pg_query!(
         "SELECT org_id::text, goal_id::text
          FROM project_goals
          WHERE project_id=$1::uuid
          ORDER BY goal_id
          LIMIT $2
          FOR UPDATE",
+        [
+            project_id,
+            i64::try_from(transaction::MAX_PROJECT_GOALS + 1).expect("goal limit fits BIGINT"),
+        ],
     )
-    .bind(project_id)
-    .bind(i64::try_from(transaction::MAX_PROJECT_GOALS + 1).expect("goal limit fits BIGINT"))
     .fetch_all(&mut **tx)
     .await?;
     if rows.len() > transaction::MAX_PROJECT_GOALS {
         return Err(StoreError::InvalidInput);
     }
 
-    let mut goal_ids = Vec::with_capacity(rows.len());
-    for row in rows {
-        let row_org: String = row.try_get("org_id")?;
-        let row_goal: String = row.try_get("goal_id")?;
-        if row_org != metadata.org {
-            return Err(StoreError::InvalidProjection);
-        }
-        transaction::uuid(&row_goal)?;
-        goal_ids.push(row_goal);
-    }
-    validate_goal_set(tx, &metadata.org, &goal_ids).await?;
+    let goal_ids = rows
+        .into_iter()
+        .map(|row| goal_sets::checked_goal_id(row, &metadata.org))
+        .collect::<Result<Vec<_>, _>>()?;
+    goal_sets::lock_goals(tx, &metadata.org, &goal_ids, StoreError::NotFound).await?;
     let mut goals: BTreeSet<String> = goal_ids.into_iter().collect();
     validate_primary_projection(&goals, primary_before.as_deref())?;
 
@@ -164,38 +149,32 @@ pub(crate) async fn apply(
     if outcome == Outcome::Applied {
         match operation {
             Operation::Attach => {
-                sqlx::query(
+                pg_query!(
                     "INSERT INTO project_goals (project_id, goal_id, org_id)
                      VALUES ($1::uuid, $2::uuid, $3::uuid)",
+                    [project_id, goal_id, &metadata.org],
                 )
-                .bind(project_id)
-                .bind(goal_id)
-                .bind(&metadata.org)
                 .execute(&mut **tx)
                 .await?;
             }
             Operation::Detach => {
-                sqlx::query(
+                pg_query!(
                     "DELETE FROM project_goals
                      WHERE project_id=$1::uuid AND goal_id=$2::uuid AND org_id=$3::uuid",
+                    [project_id, goal_id, &metadata.org],
                 )
-                .bind(project_id)
-                .bind(goal_id)
-                .bind(&metadata.org)
                 .execute(&mut **tx)
                 .await?;
             }
             Operation::Cancel => {}
         }
         if operation != Operation::Cancel {
-            sqlx::query(
+            pg_query!(
                 "UPDATE projects
                  SET goal_id=$3::uuid, updated_at=now()
                  WHERE id=$1::uuid AND org_id=$2::uuid",
+                [project_id, &metadata.org, primary_goal_after.as_deref()],
             )
-            .bind(project_id)
-            .bind(&metadata.org)
-            .bind(primary_goal_after.as_deref())
             .execute(&mut **tx)
             .await?;
         }
@@ -246,16 +225,15 @@ async fn load_link_state(
     fence_epoch: u64,
     linked: bool,
 ) -> Result<ProjectGoalLinkState, StoreError> {
-    let rows = sqlx::query(
+    let rows = pg_query!(
         "SELECT idempotency_key, command_fingerprint, receipt_format, outcome,
                 resulting_version, fence_epoch, activity_id::text, result::text
          FROM organization_mutation_receipts
          WHERE org_id=$1::uuid
            AND command_kind=$2
          ORDER BY resulting_version, fence_epoch, created_at, idempotency_key",
+        [&metadata.org, crate::project_goal_kind()],
     )
-    .bind(&metadata.org)
-    .bind(crate::project_goal_kind())
     .fetch_all(&mut **tx)
     .await?;
 
@@ -513,16 +491,14 @@ async fn validate_project_goal_replay(
         .goal_id
         .as_deref()
         .ok_or(StoreError::InvalidReceipt)?;
-    let linked: bool = sqlx::query_scalar(
+    let linked: bool = pg_scalar!(
         "SELECT EXISTS(
              SELECT 1
              FROM project_goals
              WHERE org_id=$1::uuid AND project_id=$2::uuid AND goal_id=$3::uuid
          )",
+        [&metadata.org, project_id, goal_id],
     )
-    .bind(&metadata.org)
-    .bind(project_id)
-    .bind(goal_id)
     .fetch_one(&mut **tx)
     .await?;
 
@@ -537,44 +513,18 @@ async fn validate_project_goal_replay(
     Ok(())
 }
 
-async fn validate_goal_set(
-    tx: &mut transaction::Tx<'_>,
-    organization_id: &str,
-    goal_ids: &[String],
-) -> Result<(), StoreError> {
-    if goal_ids.is_empty() {
-        return Ok(());
-    }
-    let found: Vec<String> = sqlx::query_scalar(
-        "SELECT id::text
-         FROM goals
-         WHERE org_id=$1::uuid AND id=ANY($2::text[]::uuid[])
-         ORDER BY id
-         FOR UPDATE",
-    )
-    .bind(organization_id)
-    .bind(goal_ids)
-    .fetch_all(&mut **tx)
-    .await?;
-    if found.len() != goal_ids.len() {
-        return Err(StoreError::NotFound);
-    }
-    Ok(())
-}
-
 async fn goal(
     tx: &mut transaction::Tx<'_>,
     organization_id: &str,
     goal_id: &str,
 ) -> Result<(), StoreError> {
-    let found = sqlx::query(
+    let found = pg_query!(
         "SELECT id
          FROM goals
          WHERE id=$1::uuid AND org_id=$2::uuid
          FOR UPDATE",
+        [goal_id, organization_id],
     )
-    .bind(goal_id)
-    .bind(organization_id)
     .fetch_optional(&mut **tx)
     .await?;
     if found.is_none() {

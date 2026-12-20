@@ -1,10 +1,9 @@
-use crate::activity::ActivityActor;
 use rudder_auth_core::VerifiedActor;
 use serde_json::{Value, json};
 use sqlx::{PgPool, Row};
 
-use super::context::{assert_current_lease_tx, lock_current_context};
-use super::projection::span_and_segment;
+use super::context::lock_current_context;
+use super::lifecycle::write_span_activity;
 use super::validation::{
     Result, canonical_uuid, http, opaque_locator, optional_locator, owner_token,
 };
@@ -35,19 +34,7 @@ pub(super) async fn bind(
     let leaf_id = optional_locator(raw_leaf_id.as_deref(), "leaf id")?;
 
     let mut tx = pool.begin().await?;
-    // Read the identifiers needed for the common lock order without locking the
-    // span first. Both operations then lock Conversation -> Run -> attempt ->
-    // binding/segment -> span, avoiding lifecycle lock-order cycles.
-    let hint = sqlx::query(
-        "SELECT run_id::text AS run_id, binding_id::text AS binding_id,
-                segment_id::text AS segment_id
-         FROM run_runtime_spans WHERE org_id=$1::uuid AND id=$2::uuid",
-    )
-    .bind(organization_id)
-    .bind(&span_id)
-    .fetch_optional(&mut *tx)
-    .await?
-    .ok_or_else(|| http(404, "Run span not found"))?;
+    let hint = super::lifecycle::span_hint(&mut tx, organization_id, &span_id).await?;
     let run_id: String = hint.try_get("run_id")?;
     let binding_id: String = hint.try_get("binding_id")?;
     let segment_id: String = hint.try_get("segment_id")?;
@@ -80,18 +67,15 @@ pub(super) async fn bind(
     .await?
     .ok_or_else(|| http(404, "Run span not found"))?;
 
-    let matches_current = span.try_get::<String, _>("run_id")? == context.run_id
-        && span.try_get::<String, _>("binding_id")? == context.binding_id
-        && span.try_get::<String, _>("segment_id")? == context.segment_id
-        && span.try_get::<Option<String>, _>("attempt_id")?.as_deref()
-            == Some(context.attempt_id.as_str())
-        && span.try_get::<i32, _>("attempt_epoch")? == context.attempt_epoch
-        && span.try_get::<String, _>("owner_token")? == context.owner_token
-        && span.try_get::<i32, _>("ordinal")? == context.attempt_index
-        && span.try_get::<String, _>("relation")? == "primary"
-        && span.try_get::<String, _>("state")? == "open"
-        && span.try_get::<bool, _>("is_open")?;
-    if !matches_current {
+    super::lifecycle::ensure_span_fence(
+        &span,
+        &context,
+        &context.run_id,
+        &context.attempt_id,
+        context.attempt_epoch,
+        &context.owner_token,
+    )?;
+    if span.try_get::<String, _>("state")? != "open" || !span.try_get::<bool, _>("is_open")? {
         return Err(http(409, "Run span does not match the current attempt"));
     }
 
@@ -106,23 +90,7 @@ pub(super) async fn bind(
         leaf_id.as_deref(),
     );
     if stored_locator == requested_locator {
-        let result = span_and_segment(
-            &mut tx,
-            organization_id,
-            &span_id,
-            &context.binding_id,
-            &context.segment_id,
-        )
-        .await?;
-        assert_current_lease_tx(
-            &mut tx,
-            organization_id,
-            &context.run_id,
-            &context.owner_token,
-        )
-        .await?;
-        tx.commit().await?;
-        return Ok(result);
+        return context.commit_live(tx, organization_id, &span_id).await;
     }
     if stored_locator != (None, None, None) {
         return Err(http(409, "Native session locator is already bound"));
@@ -148,40 +116,21 @@ pub(super) async fn bind(
         return Err(http(409, "Native segment locator changed concurrently"));
     }
 
-    let audit = ActivityActor::from_identity(actor.actor(), Some(&context.run_id));
     let details = json!({
         "spanId": span_id,
         "bindingId": context.binding_id,
         "segmentId": context.segment_id,
         "attemptEpoch": context.attempt_epoch
     });
-    audit
-        .event(
-            organization_id,
-            "runtime.span.locator_bound",
-            "run_runtime_span",
-            &span_id,
-            Some(&details),
-        )
-        .with_agent(audit.agent_id())
-        .write(&mut tx)
-        .await?;
-
-    let result = span_and_segment(
+    write_span_activity(
         &mut tx,
-        organization_id,
-        &span_id,
-        &context.binding_id,
-        &context.segment_id,
-    )
-    .await?;
-    assert_current_lease_tx(
-        &mut tx,
+        actor,
         organization_id,
         &context.run_id,
-        &context.owner_token,
+        "runtime.span.locator_bound",
+        &span_id,
+        details,
     )
     .await?;
-    tx.commit().await?;
-    Ok(result)
+    context.commit_live(tx, organization_id, &span_id).await
 }

@@ -117,10 +117,7 @@ pub(super) async fn send(
         Ok(command) => command,
         Err(error_) => return input_error(error_),
     };
-    let _request_permit = match state.foundation.admission.acquire().await {
-        Ok(permit) => permit,
-        Err(_) => return unavailable(),
-    };
+    let _request_permit = try_response!(admit(&state).await);
     send_admission(
         state,
         pool,
@@ -227,10 +224,7 @@ pub(super) async fn first_send(
         Ok(command) => command,
         Err(error_) => return input_error(error_),
     };
-    let _request_permit = match state.foundation.admission.acquire().await {
-        Ok(permit) => permit,
-        Err(_) => return unavailable(),
-    };
+    let _request_permit = try_response!(admit(&state).await);
     send_admission(
         state,
         pool,
@@ -242,7 +236,7 @@ pub(super) async fn first_send(
     .await
 }
 
-fn is_json_content_type(request: &HttpRequest) -> bool {
+pub(super) fn is_json_content_type(request: &HttpRequest) -> bool {
     request
         .headers()
         .get(header::CONTENT_TYPE)

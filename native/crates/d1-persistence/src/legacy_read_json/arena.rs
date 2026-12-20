@@ -177,6 +177,10 @@ pub fn decode_postgres_text(raw: &serde_json::value::RawValue) -> Option<String>
 /// enclosing document is already validated by IgnoredAny. Keeping each \u
 /// escape as its original unit preserves both pairs and lone surrogates.
 fn decode_string_token(token: &str) -> Result<JsString, serde_json::Error> {
+    decode_string_units(token).map(JsString)
+}
+
+pub(crate) fn decode_string_units(token: &str) -> Result<Vec<u16>, serde_json::Error> {
     let fail = || serde_json::Error::custom("invalid JSON string token");
     if token.len() < 2 || !token.starts_with('"') || !token.ends_with('"') {
         return Err(fail());
@@ -216,7 +220,7 @@ fn decode_string_token(token: &str) -> Result<JsString, serde_json::Error> {
             units.extend_from_slice(character.encode_utf16(&mut [0; 2]));
         }
     }
-    Ok(JsString(units))
+    Ok(units)
 }
 
 // Input is validated iteratively by IgnoredAny, including the normalizer's
@@ -466,6 +470,12 @@ fn sanitize(nodes: &[Node], actions: &mut [Action], root: NodeId, mask_user: boo
             _ => (),
         }
     }
+}
+
+pub(crate) fn encoded_string_units(units: &[u16]) -> String {
+    let mut value = String::new();
+    write_string(&mut value, units, false);
+    value
 }
 
 fn write_string(output: &mut String, units: &[u16], short_escapes: bool) {

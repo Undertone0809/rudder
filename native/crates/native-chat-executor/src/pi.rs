@@ -10,7 +10,9 @@
 //! prove an idle, non-compacting state with an empty pending queue. If neither
 //! proof is available the adapter returns an explicit `Unknown` phase.
 
-use super::{Error, ExecutionFailure, HostPaths, PiNativeExecutionObservation, db};
+use super::{
+    ClaimDb, Error, ExecutionFailure, HostPaths, PiNativeExecutionObservation, remaining_timeout,
+};
 use rudder_d1_persistence::native_chat::{
     NativeChatExecutionPrincipal,
     config::{LocalHostContext, ResolvedCodexConfig},
@@ -103,21 +105,19 @@ pub(super) fn run_claimed(
         .pi
         .as_ref()
         .map_or(CLEANUP_TIMEOUT, |local| local.cleanup_grace);
+    let claim = ClaimDb {
+        handle,
+        pool,
+        actor: &execution_principal,
+        fence: &fence,
+        deadline,
+    };
     let prepared = (|| -> ExecResult<_> {
         if cancelled.load(Ordering::Acquire) {
             return Err(Error::Cancelled);
         }
         let local = config.pi.as_ref().ok_or(Error::UnsupportedConfiguration)?;
-        db(
-            handle,
-            deadline,
-            execution::validate_submission_source(pool, &execution_principal, &fence),
-        )?;
-        let snapshot = db(
-            handle,
-            deadline,
-            execution::current_checkpoint(pool, &execution_principal, &fence),
-        )?;
+        let snapshot = claim.current()?;
         if snapshot.provider != NativeChatProvider::PiLocal
             || !matches!(
                 snapshot.phase,
@@ -199,28 +199,12 @@ pub(super) fn run_claimed(
             ));
         }
     };
-    let result = execute_pi_turn(
-        handle,
-        pool,
-        &execution_principal,
-        &fence,
-        &config,
-        &mut execution,
-        snapshot,
-        cancelled,
-        deadline,
-    );
+    let result = execute_pi_turn(claim, &mut execution, snapshot, cancelled);
     // Host cleanup has its own bounded deadline. Continue observing Stop and
     // renewing the exact run/generation leases while waiting, even when the
     // provider execution deadline has elapsed. The cleanup hook never sends a
     // provider interrupt; all provider terminal evidence is already fixed.
-    let mut cleanup_authority = PiStopPoll::new_for_cleanup(
-        handle,
-        pool,
-        &execution_principal,
-        &fence,
-        execution.connection_receipt(),
-    );
+    let mut cleanup_authority = PiStopPoll::new_for_cleanup(claim, execution.connection_receipt());
     if let Ok(Some(stop)) = &result {
         // A Stop returned by execute_pi_turn has already been durably observed
         // and bound to this exact connection.
@@ -266,61 +250,27 @@ pub(super) fn run_claimed(
     })
 }
 
-#[allow(clippy::too_many_arguments)]
 fn execute_pi_turn(
-    handle: &Handle,
-    pool: &PgPool,
-    actor: &NativeChatExecutionPrincipal,
-    fence: &ExecutionFence,
-    _config: &ResolvedCodexConfig,
+    claim: ClaimDb<'_>,
     execution: &mut PiExecution,
     mut snapshot: CheckpointSnapshot,
     cancelled: &AtomicBool,
-    deadline: Instant,
 ) -> ExecResult<Option<StopIntent>> {
-    let connection = execution.connection_receipt();
-    let mut stop_poll = PiStopPoll::new(handle, pool, actor, fence, connection);
-    let advance = |snapshot: &CheckpointSnapshot, transition| {
-        db(
-            handle,
-            deadline,
-            execution::advance_checkpoint(
-                pool,
-                actor,
-                fence,
-                snapshot.phase,
-                snapshot.revision,
-                transition,
-            ),
-        )
-    };
+    let deadline = claim.deadline;
+    let mut stop_poll = PiStopPoll::new(claim, execution.connection_receipt());
 
     // A Stop observed before any input is dispatched remains a no-submit
     // finalization. The worker validates the empty frozen prefix and exact
     // cleanup receipt; this adapter does not fabricate a provider turn.
-    let preflight_stopped = stop_poll.poll(deadline, true);
-    stop_poll.take_poll_error()?;
-    if preflight_stopped {
+    if stop_poll.poll_now(deadline)? {
         return Ok(stop_poll.stop().cloned());
     }
     if snapshot.phase == NativeChatProtocolPhase::NoThreadRequest {
-        let prepared = advance(&snapshot, CheckpointTransition::PreparePiSessionStart);
+        let prepared = claim.advance(&mut snapshot, CheckpointTransition::PreparePiSessionStart);
         let Some(mut prepared) = resolve_stop_race(prepared, &mut stop_poll, deadline)? else {
             return Ok(stop_poll.stop().cloned());
         };
-        snapshot = prepared.snapshot().clone();
-        let effect = db(
-            handle,
-            deadline,
-            execution::authorize_effect(
-                pool,
-                actor,
-                prepared
-                    .take_effect_permit()
-                    .ok_or(Error::InvalidProviderObservation)?,
-                None,
-            ),
-        );
+        let effect = claim.authorize(&mut prepared, None);
         let Some(effect) = resolve_stop_race(effect, &mut stop_poll, deadline)? else {
             return Ok(stop_poll.stop().cloned());
         };
@@ -328,7 +278,9 @@ fn execute_pi_turn(
         effect
             .dispatch(|payload| match payload {
                 EffectDispatch::StartPiSession => execution
-                    .new_session_with_hook(timeout, &mut || stop_poll.poll(deadline, false))
+                    .select_session_with_hook(None, timeout, &mut || {
+                        stop_poll.poll(deadline, false)
+                    })
                     .map(|_| ())
                     .map_err(Error::PiTransport),
                 _ => Err(Error::InvalidProviderObservation),
@@ -338,8 +290,7 @@ fn execute_pi_turn(
         // The session-start RPC may take long enough for Stop to arrive. It
         // has no user input, so retain the exact no-submit checkpoint and let
         // the stopped finalizer close the owned process without advancing it.
-        if stop_poll.poll(deadline, true) {
-            stop_poll.take_poll_error()?;
+        if stop_poll.poll_now(deadline)? {
             return Ok(stop_poll.stop().cloned());
         }
         let state = execution.state().ok_or(Error::InvalidProviderObservation)?;
@@ -348,14 +299,13 @@ fn execute_pi_turn(
             session_file: state.session_file().to_string_lossy().into_owned(),
             leaf_id: None,
         };
-        let recorded = advance(
-            &snapshot,
+        let recorded = claim.advance(
+            &mut snapshot,
             CheckpointTransition::RecordPiSession { selector },
         );
-        let Some(recorded) = resolve_stop_race(recorded, &mut stop_poll, deadline)? else {
+        let Some(_) = resolve_stop_race(recorded, &mut stop_poll, deadline)? else {
             return Ok(stop_poll.stop().cloned());
         };
-        snapshot = recorded.snapshot().clone();
     } else {
         let stored = snapshot
             .pi_session
@@ -376,15 +326,14 @@ fn execute_pi_turn(
             return Err(Error::InvalidProviderObservation);
         }
         execution
-            .resume_session_with_hook(
-                Path::new(&stored.session_file),
+            .select_session_with_hook(
+                Some(Path::new(&stored.session_file)),
                 remaining_timeout(deadline, RPC_TIMEOUT)?,
                 &mut || stop_poll.poll(deadline, false),
             )
             .map_err(Error::PiTransport)?;
         stop_poll.take_poll_error()?;
-        if stop_poll.poll(deadline, true) {
-            stop_poll.take_poll_error()?;
+        if stop_poll.poll_now(deadline)? {
             return Ok(stop_poll.stop().cloned());
         }
         let state = execution.state().ok_or(Error::InvalidProviderObservation)?;
@@ -394,9 +343,7 @@ fn execute_pi_turn(
             return Err(Error::InvalidProviderObservation);
         }
     }
-    let pre_input_stopped = stop_poll.poll(deadline, true);
-    stop_poll.take_poll_error()?;
-    if pre_input_stopped {
+    if stop_poll.poll_now(deadline)? {
         return Ok(stop_poll.stop().cloned());
     }
     if cancelled.load(Ordering::Acquire) || Instant::now() >= deadline {
@@ -406,37 +353,23 @@ fn execute_pi_turn(
             Error::Deadline
         });
     }
-    let prepared = advance(&snapshot, CheckpointTransition::PrepareInput);
-    let Some(prepared) = resolve_stop_race(prepared, &mut stop_poll, deadline)? else {
+    let prepared = claim.advance(&mut snapshot, CheckpointTransition::PrepareInput);
+    let Some(_) = resolve_stop_race(prepared, &mut stop_poll, deadline)? else {
         return Ok(stop_poll.stop().cloned());
     };
-    snapshot = prepared.snapshot().clone();
-    let input = db(
-        handle,
-        deadline,
-        execution::load_submission(pool, actor, fence),
-    );
+    let input = claim.input();
     let Some(input) = resolve_stop_race(input, &mut stop_poll, deadline)? else {
         return Ok(stop_poll.stop().cloned());
     };
     let input_body = input.body().to_owned();
-    let marked = advance(&snapshot, CheckpointTransition::MarkPiInputIndeterminate);
+    let marked = claim.advance(
+        &mut snapshot,
+        CheckpointTransition::MarkPiInputIndeterminate,
+    );
     let Some(mut marked) = resolve_stop_race(marked, &mut stop_poll, deadline)? else {
         return Ok(stop_poll.stop().cloned());
     };
-    snapshot = marked.snapshot().clone();
-    let effect = db(
-        handle,
-        deadline,
-        execution::authorize_effect(
-            pool,
-            actor,
-            marked
-                .take_effect_permit()
-                .ok_or(Error::InvalidProviderObservation)?,
-            Some(input),
-        ),
-    );
+    let effect = claim.authorize(&mut marked, Some(input));
     let Some(effect) = resolve_stop_race(effect, &mut stop_poll, deadline)? else {
         return Ok(stop_poll.stop().cloned());
     };
@@ -486,18 +419,14 @@ fn execute_pi_turn(
         stop_poll.take_poll_error()?;
         if stop_poll.stop().is_some() && !abort_reserved && !execution.agent_ended() {
             let stop = stop_poll.stop().ok_or(Error::InvalidProviderObservation)?;
-            let permit = db(
-                handle,
-                deadline,
-                execution::reserve_native_interrupt(
-                    pool,
-                    actor,
-                    fence,
-                    stop,
-                    &stop_poll.connection,
-                    &target,
-                ),
-            )?;
+            let permit = claim.wait(execution::reserve_native_interrupt(
+                claim.pool,
+                claim.actor,
+                claim.fence,
+                stop,
+                &stop_poll.connection,
+                &target,
+            ))?;
             abort_reserved = true;
             if let Some(permit) = permit {
                 let timeout = remaining_timeout(deadline, INTERRUPT_TIMEOUT)?;
@@ -533,8 +462,7 @@ fn execute_pi_turn(
     }
     // Re-read Stop before changing any normal checkpoint. A Stop owns its
     // stopping checkpoint and the Pi finalizer commits the terminal result.
-    let _ = stop_poll.poll(deadline, true);
-    stop_poll.take_poll_error()?;
+    stop_poll.poll_now(deadline)?;
     let stop = stop_poll.stop().cloned();
     execution
         .take_turn_receipt(prior_leaf_id.as_deref(), &input_body)
@@ -548,19 +476,18 @@ fn execute_pi_turn(
     if stop.is_some() {
         return Ok(stop);
     }
-    let recorded = advance(
-        &snapshot,
+    let recorded = claim.advance(
+        &mut snapshot,
         CheckpointTransition::RecordPiTurn {
             session_id: receipt.session_id().to_owned(),
             entry_id: receipt.input_entry_id().to_owned(),
         },
     );
-    let Some(recorded) = resolve_stop_race(recorded, &mut stop_poll, deadline)? else {
+    let Some(_) = resolve_stop_race(recorded, &mut stop_poll, deadline)? else {
         return Ok(stop_poll.stop().cloned());
     };
-    snapshot = recorded.snapshot().clone();
-    let terminal = advance(
-        &snapshot,
+    let terminal = claim.advance(
+        &mut snapshot,
         CheckpointTransition::ObservePiProviderTerminal {
             session_id: receipt.session_id().to_owned(),
             entry_id: receipt.input_entry_id().to_owned(),
@@ -583,15 +510,7 @@ fn resolve_stop_race<T>(
 ) -> ExecResult<Option<T>> {
     match result {
         Ok(value) => Ok(Some(value)),
-        Err(error) if is_conflict(&error) => {
-            if stop_poll.poll(deadline, true) {
-                stop_poll.take_poll_error()?;
-                if stop_poll.stop().is_some() {
-                    return Ok(None);
-                }
-            }
-            Err(error)
-        }
+        Err(error) if is_conflict(&error) && stop_poll.poll_now(deadline)? => Ok(None),
         Err(error) => Err(error),
     }
 }
@@ -604,10 +523,7 @@ fn is_conflict(error: &Error) -> bool {
 }
 
 struct PiStopPoll<'a> {
-    handle: &'a Handle,
-    pool: &'a PgPool,
-    actor: &'a NativeChatExecutionPrincipal,
-    fence: &'a ExecutionFence,
+    claim: ClaimDb<'a>,
     connection: ConnectionReceipt,
     stop: Option<StopIntent>,
     stop_checked: Option<Instant>,
@@ -616,18 +532,9 @@ struct PiStopPoll<'a> {
 }
 
 impl<'a> PiStopPoll<'a> {
-    fn new(
-        handle: &'a Handle,
-        pool: &'a PgPool,
-        actor: &'a NativeChatExecutionPrincipal,
-        fence: &'a ExecutionFence,
-        connection: ConnectionReceipt,
-    ) -> Self {
+    fn new(claim: ClaimDb<'a>, connection: ConnectionReceipt) -> Self {
         Self {
-            handle,
-            pool,
-            actor,
-            fence,
+            claim,
             connection,
             stop: None,
             stop_checked: None,
@@ -636,14 +543,8 @@ impl<'a> PiStopPoll<'a> {
         }
     }
 
-    fn new_for_cleanup(
-        handle: &'a Handle,
-        pool: &'a PgPool,
-        actor: &'a NativeChatExecutionPrincipal,
-        fence: &'a ExecutionFence,
-        connection: ConnectionReceipt,
-    ) -> Self {
-        let mut poll = Self::new(handle, pool, actor, fence, connection);
+    fn new_for_cleanup(claim: ClaimDb<'a>, connection: ConnectionReceipt) -> Self {
+        let mut poll = Self::new(claim, connection);
         // Cleanup starts with a renewal due immediately: the provider turn may
         // have consumed most of either lease before host shutdown begins.
         poll.lease_renewed = Instant::now()
@@ -674,64 +575,57 @@ impl<'a> PiStopPoll<'a> {
         if force || now.saturating_duration_since(self.lease_renewed) >= LEASE_RENEW_INTERVAL {
             // Throttle failed lease renewals to the cleanup polling interval;
             // do not let a transient D1 error turn this into a request loop.
-            let result = if let Some(stop) = &self.stop {
-                db(
-                    self.handle,
-                    operation_deadline,
-                    execution::renew_stopping_lease(self.pool, self.actor, self.fence, stop),
-                )
-            } else {
-                db(
-                    self.handle,
-                    operation_deadline,
-                    execution::renew_lease(self.pool, self.actor, self.fence),
-                )
-            };
-            match result {
-                Ok(_) => self.lease_renewed = Instant::now(),
-                Err(error) if self.stop.is_none() && is_conflict(&error) => {
-                    self.observe_cleanup_stop(operation_deadline);
-                    if let Some(stop) = &self.stop {
-                        match db(
-                            self.handle,
-                            operation_deadline,
-                            execution::renew_stopping_lease(
-                                self.pool, self.actor, self.fence, stop,
-                            ),
-                        ) {
-                            Ok(_) => self.lease_renewed = Instant::now(),
-                            Err(error) => {
-                                self.remember_cleanup_error(error);
-                                self.retry_cleanup_renewal_soon();
-                            }
-                        }
-                    } else {
-                        self.remember_cleanup_error(error);
-                        self.retry_cleanup_renewal_soon();
-                    }
-                }
-                Err(error) => {
-                    self.remember_cleanup_error(error);
-                    self.retry_cleanup_renewal_soon();
-                }
+            if let Err(error) = self.renew(operation_deadline, Self::observe_cleanup_stop) {
+                self.remember_error(error);
+                self.retry_cleanup_renewal_soon();
             }
         }
     }
 
+    fn renew(&mut self, deadline: Instant, observe_stop: fn(&mut Self, Instant)) -> ExecResult<()> {
+        let result = self.renew_current(deadline);
+        if let Err(error) = result {
+            if self.stop.is_some() || !is_conflict(&error) {
+                return Err(error);
+            }
+            // A normal lease may have raced Stop. Retry once only after
+            // observing and binding that Stop to this connection.
+            observe_stop(self, deadline);
+            if self.stop.is_none() {
+                return Err(error);
+            }
+            self.renew_current(deadline)?;
+        }
+        self.lease_renewed = Instant::now();
+        Ok(())
+    }
+
+    fn renew_current(&self, deadline: Instant) -> ExecResult<()> {
+        ClaimDb {
+            deadline,
+            ..self.claim
+        }
+        .renew(self.stop.as_ref())
+    }
+
     fn observe_cleanup_stop(&mut self, deadline: Instant) {
         self.stop_checked = Some(Instant::now());
-        match db(
-            self.handle,
+        self.observe_stop(deadline);
+    }
+
+    fn observe_stop(&mut self, deadline: Instant) {
+        let claim = ClaimDb {
             deadline,
-            execution::observe_stop(self.pool, self.actor, self.fence),
-        ) {
+            ..self.claim
+        };
+        match claim.observe_stop() {
             Ok(Some(stop)) => self.register_stop(stop, deadline),
             Ok(None) => (),
-            Err(error) => self.remember_cleanup_error(error),
+            Err(error) => self.remember_error(error),
         }
     }
 
-    fn remember_cleanup_error(&mut self, error: Error) {
+    fn remember_error(&mut self, error: Error) {
         if self.poll_error.is_none() {
             self.poll_error = Some(error);
         }
@@ -759,87 +653,33 @@ impl<'a> PiStopPoll<'a> {
                 .is_none_or(|last| now.saturating_duration_since(last) >= STOP_POLL_INTERVAL)
         {
             if self.stop.is_none() {
-                match db(
-                    self.handle,
-                    deadline,
-                    execution::observe_stop(self.pool, self.actor, self.fence),
-                ) {
-                    Ok(Some(stop)) => self.register_stop(stop, deadline),
-                    Ok(None) => (),
-                    Err(error) => self.poll_error = Some(error),
-                }
+                self.observe_stop(deadline);
             }
             self.stop_checked = Some(now);
         }
         if self.poll_error.is_none()
             && Instant::now().saturating_duration_since(self.lease_renewed) >= LEASE_RENEW_INTERVAL
+            && let Err(error) = self.renew(deadline, Self::observe_stop)
         {
-            let renewal = if let Some(stop) = &self.stop {
-                db(
-                    self.handle,
-                    deadline,
-                    execution::renew_stopping_lease(self.pool, self.actor, self.fence, stop),
-                )
-            } else {
-                db(
-                    self.handle,
-                    deadline,
-                    execution::renew_lease(self.pool, self.actor, self.fence),
-                )
-            };
-            match renewal {
-                Ok(_) => self.lease_renewed = Instant::now(),
-                Err(error)
-                    if self.stop.is_none()
-                        && matches!(
-                            &error,
-                            Error::Persistence(runtime_bindings::Error::Http(409, _))
-                        ) =>
-                {
-                    match db(
-                        self.handle,
-                        deadline,
-                        execution::observe_stop(self.pool, self.actor, self.fence),
-                    ) {
-                        Ok(Some(stop)) => {
-                            self.register_stop(stop, deadline);
-                            if let Some(stop) = &self.stop {
-                                match db(
-                                    self.handle,
-                                    deadline,
-                                    execution::renew_stopping_lease(
-                                        self.pool, self.actor, self.fence, stop,
-                                    ),
-                                ) {
-                                    Ok(_) => self.lease_renewed = Instant::now(),
-                                    Err(error) => self.poll_error = Some(error),
-                                }
-                            }
-                        }
-                        Ok(None) => self.poll_error = Some(error),
-                        Err(observe_error) => self.poll_error = Some(observe_error),
-                    }
-                }
-                Err(error) => self.poll_error = Some(error),
-            }
+            self.remember_error(error);
         }
         self.stop.is_some() || self.poll_error.is_some()
     }
 
+    fn poll_now(&mut self, deadline: Instant) -> ExecResult<bool> {
+        self.poll(deadline, true);
+        self.take_poll_error()?;
+        Ok(self.stop.is_some())
+    }
+
     fn register_stop(&mut self, stop: StopIntent, deadline: Instant) {
-        match db(
-            self.handle,
+        let claim = ClaimDb {
             deadline,
-            execution::bind_stopping_connection(
-                self.pool,
-                self.actor,
-                self.fence,
-                &stop,
-                &self.connection,
-            ),
-        ) {
+            ..self.claim
+        };
+        match claim.bind_stop(&stop, &self.connection) {
             Ok(()) => self.stop = Some(stop),
-            Err(error) => self.remember_cleanup_error(error),
+            Err(error) => self.remember_error(error),
         }
     }
 
@@ -852,15 +692,6 @@ impl<'a> PiStopPoll<'a> {
             Some(error) => Err(error),
             None => Ok(()),
         }
-    }
-}
-
-fn remaining_timeout(deadline: Instant, max: Duration) -> ExecResult<Duration> {
-    let remaining = deadline.saturating_duration_since(Instant::now()).min(max);
-    if remaining.is_zero() {
-        Err(Error::Deadline)
-    } else {
-        Ok(remaining)
     }
 }
 
@@ -1114,23 +945,7 @@ impl PiExecution {
     /// Read and validate the exact native state. A rejected command is an
     /// explicit Unknown observation instead of a fabricated empty Session.
     pub fn get_state(&mut self, timeout: Duration) -> Result<PiExecutionPhase, PiAdapterError> {
-        self.read_state(timeout, false)
-    }
-
-    fn get_state_with_hook(
-        &mut self,
-        timeout: Duration,
-        hook: &mut impl FnMut() -> bool,
-    ) -> Result<(PiExecutionPhase, bool), PiAdapterError> {
-        self.read_state_with_hook(timeout, false, hook)
-    }
-
-    fn read_state(
-        &mut self,
-        timeout: Duration,
-        newly_created: bool,
-    ) -> Result<PiExecutionPhase, PiAdapterError> {
-        self.read_state_with_hook(timeout, newly_created, &mut || false)
+        self.read_state_with_hook(timeout, false, &mut || false)
             .map(|(phase, _)| phase)
     }
 
@@ -1183,50 +998,38 @@ impl PiExecution {
         session_file: &Path,
         timeout: Duration,
     ) -> Result<PiExecutionPhase, PiAdapterError> {
-        self.resume_session_with_hook(session_file, timeout, &mut || false)
+        self.select_session_with_hook(Some(session_file), timeout, &mut || false)
             .map(|(phase, _)| phase)
-    }
-
-    fn resume_session_with_hook(
-        &mut self,
-        session_file: &Path,
-        timeout: Duration,
-        hook: &mut impl FnMut() -> bool,
-    ) -> Result<(PiExecutionPhase, bool), PiAdapterError> {
-        let session_file = validate_session_file(session_file, &self.session_dir)?;
-        let (response, stop_observed) = self.command_response_with_hook(
-            PiCommand::SwitchSession(&session_file.to_string_lossy()),
-            timeout,
-            hook,
-        )?;
-        if !response.success() {
-            self.mark_unknown(PiUnknownReason::CommandRejected);
-            return Ok((self.phase, stop_observed));
-        }
-        let (phase, state_stop_observed) = self.get_state_with_hook(timeout, hook)?;
-        Ok((phase, stop_observed || state_stop_observed))
     }
 
     /// Ask Pi to create a native Session and re-read its identity. This is
     /// intentionally separate from `launch`: a process may already have a
     /// provider-created Session that must be resumed instead.
     pub fn new_session(&mut self, timeout: Duration) -> Result<PiExecutionPhase, PiAdapterError> {
-        self.new_session_with_hook(timeout, &mut || false)
+        self.select_session_with_hook(None, timeout, &mut || false)
             .map(|(phase, _)| phase)
     }
 
-    fn new_session_with_hook(
+    fn select_session_with_hook(
         &mut self,
+        session_file: Option<&Path>,
         timeout: Duration,
         hook: &mut impl FnMut() -> bool,
     ) -> Result<(PiExecutionPhase, bool), PiAdapterError> {
-        let (response, stop_observed) =
-            self.command_response_with_hook(PiCommand::NewSession, timeout, hook)?;
+        let session_file = session_file
+            .map(|path| validate_session_file(path, &self.session_dir))
+            .transpose()?;
+        let path = session_file.as_ref().map(|file| file.to_string_lossy());
+        let command = path
+            .as_deref()
+            .map_or(PiCommand::NewSession, PiCommand::SwitchSession);
+        let (response, stop_observed) = self.command_response_with_hook(command, timeout, hook)?;
         if !response.success() {
             self.mark_unknown(PiUnknownReason::CommandRejected);
             return Ok((self.phase, stop_observed));
         }
-        let (phase, state_stop_observed) = self.read_state_with_hook(timeout, true, hook)?;
+        let (phase, state_stop_observed) =
+            self.read_state_with_hook(timeout, session_file.is_none(), hook)?;
         Ok((phase, stop_observed || state_stop_observed))
     }
 
@@ -1265,7 +1068,6 @@ impl PiExecution {
             self.response_for_request_with_hook(&request_id, timeout, hook)?;
         if !response.success() {
             self.mark_unknown(PiUnknownReason::CommandRejected);
-            return Ok((self.phase, stop_observed));
         }
         Ok((self.phase, stop_observed))
     }
@@ -1284,7 +1086,9 @@ impl PiExecution {
         {
             return Err(PiAdapterError::InvalidPhase);
         }
-        let response = self.command_response(PiCommand::Abort, timeout)?;
+        let response = self
+            .command_response_with_hook(PiCommand::Abort, timeout, &mut || false)?
+            .0;
         if !response.success() {
             return Err(PiAdapterError::CommandRejected {
                 command: "abort".to_owned(),
@@ -1341,30 +1145,8 @@ impl PiExecution {
                 // provider terminal observation.
                 return Ok((self.phase, true));
             }
-            if self.agent_settled {
-                if !self.agent_ended {
-                    self.mark_unknown(PiUnknownReason::AgentSettledBeforeAgentEnd);
-                    return Ok((self.phase, stop_observed));
-                }
-                // The pre-prompt state may name an unflushed session. Require
-                // a new strict observation after terminal events, which also
-                // binds the same native file as persisted in the transport.
-                let (state_phase, state_stop) =
-                    self.get_state_with_hook(remaining(deadline), hook)?;
-                stop_observed |= state_stop;
-                if state_phase == PiExecutionPhase::Unknown {
-                    return Ok((self.phase, stop_observed));
-                }
-                if self
-                    .state
-                    .as_ref()
-                    .is_some_and(PiStateSnapshot::proves_idle_queue)
-                    && self.phase != PiExecutionPhase::Unknown
-                {
-                    self.phase = PiExecutionPhase::Settled;
-                    return Ok((self.phase, stop_observed));
-                }
-                self.mark_unknown(PiUnknownReason::MalformedState);
+            if self.agent_settled && !self.agent_ended {
+                self.mark_unknown(PiUnknownReason::AgentSettledBeforeAgentEnd);
                 return Ok((self.phase, stop_observed));
             }
             if self.agent_ended {
@@ -1374,8 +1156,14 @@ impl PiExecution {
                 // wait for another event can therefore lose the wakeup. Poll
                 // only the read-only state command until idle proof or the
                 // existing execution deadline; never resubmit the prompt.
-                let (state_phase, state_stop) =
-                    self.get_state_with_hook(remaining(deadline).min(RPC_TIMEOUT), hook)?;
+                // After agent_settled, require one final strict state read
+                // under the full remaining execution deadline.
+                let timeout = if self.agent_settled {
+                    remaining(deadline)
+                } else {
+                    remaining(deadline).min(RPC_TIMEOUT)
+                };
+                let (state_phase, state_stop) = self.read_state_with_hook(timeout, false, hook)?;
                 stop_observed |= state_stop;
                 if state_phase == PiExecutionPhase::Unknown {
                     return Ok((state_phase, stop_observed));
@@ -1509,15 +1297,6 @@ impl PiExecution {
             turn_receipt: self.turn_receipt,
             cleanup_receipt: self.cleanup_receipt,
         }
-    }
-
-    fn command_response(
-        &mut self,
-        command: PiCommand<'_>,
-        timeout: Duration,
-    ) -> Result<PiResponse, PiAdapterError> {
-        self.command_response_with_hook(command, timeout, &mut || false)
-            .map(|(response, _)| response)
     }
 
     fn command_response_with_hook(

@@ -1,5 +1,6 @@
 //! Organization-scoped Goal GET authority. All projections are public allowlists;
 //! persisted contract, runtime and evidence internals never cross the bridge.
+use crate::row_projection::read_row as row;
 use crate::{
     StoreError,
     legacy_read_json::{normalize_legacy_read_json, parse_legacy_read_json},
@@ -176,27 +177,6 @@ fn serialize_goal(goal: &Value, overrides: Option<&str>) -> Result<String, Store
     Ok(response)
 }
 
-fn row(raw: &str) -> Result<Value, StoreError> {
-    let Value::Object(source) =
-        parse_legacy_read_json(raw).map_err(|_| StoreError::InvalidReceipt)?
-    else {
-        return Err(StoreError::InvalidReceipt);
-    };
-    let mut result = serde_json::Map::new();
-    for (key, value) in source {
-        let mut parts = key.split('_');
-        let mut camel = parts.next().unwrap_or_default().to_owned();
-        for part in parts {
-            let mut chars = part.chars();
-            if let Some(first) = chars.next() {
-                camel.extend(first.to_uppercase());
-            }
-            camel.extend(chars);
-        }
-        result.insert(camel, value);
-    }
-    Ok(Value::Object(result))
-}
 fn pick(row: &Value, keys: &[&str]) -> Value {
     Value::Object(
         keys.iter()

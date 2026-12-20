@@ -4,7 +4,7 @@
 //! owns public identity and organization revalidation for the three read paths.
 
 use super::*;
-use crate::member_directory_auth::MemberDirectoryNativeAccess;
+use crate::signed_read::internal_error;
 use actix_web::http::Method;
 use rudder_d1_persistence::{
     StoreError,
@@ -23,40 +23,19 @@ fn endpoint_for_path(path: &str, method: &Method) -> Option<Endpoint> {
     if !matches!(*method, Method::GET | Method::HEAD) {
         return None;
     }
-    let path = path.strip_prefix('/')?;
-    let path = path.strip_suffix('/').unwrap_or(path);
-    let parts = path.split('/').collect::<Vec<_>>();
-    if parts.iter().any(|part| part.is_empty()) {
-        return None;
-    }
-    match parts.as_slice() {
-        [api, orgs, raw_organization_id, requests]
-            if api.eq_ignore_ascii_case("api")
-                && orgs.eq_ignore_ascii_case("orgs")
-                && requests.eq_ignore_ascii_case("requests") =>
-        {
-            Some(Endpoint::List {
-                raw_organization_id: (*raw_organization_id).to_owned(),
-            })
-        }
-        [api, requests, raw_request_id, attempts]
-            if api.eq_ignore_ascii_case("api")
-                && requests.eq_ignore_ascii_case("requests")
-                && attempts.eq_ignore_ascii_case("block-audit-attempts") =>
-        {
-            Some(Endpoint::BlockAuditAttempts {
-                raw_request_id: (*raw_request_id).to_owned(),
-            })
-        }
-        [api, requests, raw_request_id]
-            if api.eq_ignore_ascii_case("api") && requests.eq_ignore_ascii_case("requests") =>
-        {
-            Some(Endpoint::Detail {
-                raw_request_id: (*raw_request_id).to_owned(),
-            })
-        }
-        _ => None,
-    }
+    let path = ApiPath::parse(path)?;
+    Some(match path.segments().as_slice() {
+        ["orgs", _, "requests"] => Endpoint::List {
+            raw_organization_id: path.raw(1)?.to_owned(),
+        },
+        ["requests", _, "block-audit-attempts"] => Endpoint::BlockAuditAttempts {
+            raw_request_id: path.raw(1)?.to_owned(),
+        },
+        ["requests", _] => Endpoint::Detail {
+            raw_request_id: path.raw(1)?.to_owned(),
+        },
+        _ => return None,
+    })
 }
 
 pub(super) fn is_reserved_path(path: &str, method: &Method) -> bool {
@@ -75,69 +54,12 @@ pub(super) async fn dispatch_alias(
         Ok(endpoint) => endpoint,
         Err(()) => return HttpResponse::BadRequest().json(json!({"error":"Invalid request path"})),
     };
-    let body = match read_request::load_body(&state, &mut payload).await {
-        Ok(body) => body,
-        Err(response) => return response,
-    };
-    execute(state, request, web::Bytes::from(body), endpoint).await
-}
+    let read_identity =
+        try_response!(read_request::resolve_identity(&state, &request, &mut payload).await);
+    let auth = try_response!(read_identity.authorizer());
+    let pool = read_identity.pool;
 
-fn decode_endpoint(endpoint: Endpoint) -> Result<Endpoint, ()> {
-    match endpoint {
-        Endpoint::List {
-            raw_organization_id,
-        } => Ok(Endpoint::List {
-            raw_organization_id: decode_capture(&raw_organization_id)?,
-        }),
-        Endpoint::Detail { raw_request_id } => Ok(Endpoint::Detail {
-            raw_request_id: decode_capture(&raw_request_id)?,
-        }),
-        Endpoint::BlockAuditAttempts { raw_request_id } => Ok(Endpoint::BlockAuditAttempts {
-            raw_request_id: decode_capture(&raw_request_id)?,
-        }),
-    }
-}
-
-fn decode_capture(value: &str) -> Result<String, ()> {
-    percent_encoding::percent_decode_str(value)
-        .decode_utf8()
-        .map(|value| value.into_owned())
-        .map_err(|_| ())
-}
-
-async fn execute(
-    state: web::Data<IngressState>,
-    request: HttpRequest,
-    body: web::Bytes,
-    endpoint: Endpoint,
-) -> HttpResponse {
-    if let Some(response) = read_request::body_or_host_rejection(&state, &request, &body) {
-        return response;
-    }
-    if !matches!(*request.method(), Method::GET | Method::HEAD) {
-        return HttpResponse::NotFound().json(json!({"error":"Not found"}));
-    }
-    let read_identity = match read_request::resolve_identity(&state, &request).await {
-        Ok(identity) => identity,
-        Err(response) => return response,
-    };
-    let native_auth = match read_identity.authorizer() {
-        Ok(auth) => auth,
-        Err(response) => return response,
-    };
-    let (pool, identity) = (read_identity.pool, &read_identity.identity);
-
-    let mut authorization = match pool.begin().await {
-        Ok(tx) => tx,
-        Err(_) => return internal_error(),
-    };
-    if sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
-        .execute(&mut *authorization)
-        .await
-        .is_err()
-    {
-        return internal_error();
-    }
+    let mut authorization = try_response!(read_identity.snapshot().await);
     let (organization_id, operation, request_id) = match endpoint {
         Endpoint::List {
             raw_organization_id,
@@ -169,22 +91,11 @@ async fn execute(
             )
         }
     };
-    match native_auth
-        .revalidate(&mut authorization, &organization_id)
-        .await
-    {
-        Ok(MemberDirectoryNativeAccess::Authorized) => (),
-        Ok(MemberDirectoryNativeAccess::Unauthorized) => {
-            return HttpResponse::Unauthorized().json(json!({"error":"Unauthorized"}));
-        }
-        Ok(MemberDirectoryNativeAccess::Forbidden) => {
-            return project_reads::forbidden_response(identity);
-        }
-        Err(_) => return internal_error(),
-    }
-    if authorization.commit().await.is_err() {
-        return internal_error();
-    }
+    try_response!(
+        read_identity
+            .authorize(auth, authorization, &organization_id)
+            .await
+    );
 
     // The legacy detail route queried target identity before asserting access,
     // so anonymous missing IDs returned 404 and malformed UUIDs returned 500.
@@ -218,9 +129,7 @@ async fn execute(
     }
 
     match read_requests(pool, &organization_id, &input).await {
-        Ok(response) => HttpResponse::Ok()
-            .content_type("application/json")
-            .body(response),
+        Ok(response) => crate::signed_read::json_body(response),
         Err(RequestReadError::Store(StoreError::NotFound)) => not_found(),
         Err(RequestReadError::Store(StoreError::InvalidInput)) => {
             HttpResponse::UnprocessableEntity()
@@ -230,6 +139,29 @@ async fn execute(
             .json(json!({"error":"Only Assistance Requests have Block Audit attempts"})),
         Err(_) => internal_error(),
     }
+}
+
+fn decode_endpoint(endpoint: Endpoint) -> Result<Endpoint, ()> {
+    match endpoint {
+        Endpoint::List {
+            raw_organization_id,
+        } => Ok(Endpoint::List {
+            raw_organization_id: decode_capture(&raw_organization_id)?,
+        }),
+        Endpoint::Detail { raw_request_id } => Ok(Endpoint::Detail {
+            raw_request_id: decode_capture(&raw_request_id)?,
+        }),
+        Endpoint::BlockAuditAttempts { raw_request_id } => Ok(Endpoint::BlockAuditAttempts {
+            raw_request_id: decode_capture(&raw_request_id)?,
+        }),
+    }
+}
+
+fn decode_capture(value: &str) -> Result<String, ()> {
+    percent_encoding::percent_decode_str(value)
+        .decode_utf8()
+        .map(|value| value.into_owned())
+        .map_err(|_| ())
 }
 
 async fn target_organization(
@@ -280,10 +212,6 @@ fn list_filter(
 
 fn not_found() -> HttpResponse {
     HttpResponse::NotFound().json(json!({"error":"Request not found"}))
-}
-
-fn internal_error() -> HttpResponse {
-    HttpResponse::InternalServerError().json(json!({"error":"Internal server error"}))
 }
 
 #[cfg(test)]

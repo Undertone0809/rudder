@@ -9,7 +9,7 @@
 
 use crate::native_agent_jwt::NativeAgentJwtIdentity;
 use crate::public_ingress_config::{NativeSessionAuthConfig, NativeSessionAuthKind};
-use crate::{AppState, DatabaseState};
+use crate::{ActorIdentity, AppState, DatabaseState};
 use actix_web::http::header::{COOKIE, HeaderMap};
 use base64::{Engine, engine::general_purpose::STANDARD};
 use hmac::{Hmac, Mac};
@@ -54,6 +54,38 @@ pub(super) enum NativeIngressIdentity {
         token_hash: String,
     },
     AgentJwt(NativeAgentJwtIdentity),
+}
+
+impl NativeIngressIdentity {
+    pub(super) fn actor_and_session(&self) -> Option<(ActorIdentity, String)> {
+        match self {
+            Self::None => None,
+            Self::LocalImplicit => Some((
+                ActorIdentity::new("user", "local-board").ok()?,
+                "local-implicit".to_owned(),
+            )),
+            Self::Session(identity) => Some((
+                ActorIdentity::new("user", &identity.user_id).ok()?,
+                identity.session_id.clone(),
+            )),
+            Self::BoardKey {
+                user_id, key_id, ..
+            } => Some((
+                ActorIdentity::new("user", user_id).ok()?,
+                format!("board-key:{key_id}"),
+            )),
+            Self::AgentKey {
+                agent_id, key_id, ..
+            } => Some((
+                ActorIdentity::new("agent", agent_id).ok()?,
+                format!("agent-key:{key_id}"),
+            )),
+            Self::AgentJwt(identity) => Some((
+                ActorIdentity::new("agent", &identity.agent_id).ok()?,
+                format!("agent-jwt:{}", identity.agent_id),
+            )),
+        }
+    }
 }
 
 pub(super) enum NativeSessionResolution {
@@ -166,12 +198,7 @@ pub(super) fn issue_assertion(
     Ok(format!("{encoded}.{signature}"))
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum NativeSessionAccess {
-    Authorized,
-    Unauthorized,
-    Forbidden,
-}
+pub(super) use rudder_d1_persistence::agent_core::NativeAgentAccess as NativeSessionAccess;
 
 impl AppState {
     pub(super) async fn resolve_public_session(
@@ -492,13 +519,12 @@ async fn revalidate_session_scope_in_snapshot(
     })
 }
 
-/// Revalidate a board session and require current instance-admin authority on
-/// the same connection that will create the organization.
-pub(super) async fn revalidate_instance_admin_in_snapshot(
+// Keep the concrete cookie token query distinct from signed-session lookup.
+async fn current_session_in_snapshot(
     connection: &mut PgConnection,
     identity: &NativeSessionIdentity,
     kind: NativeSessionAuthKind,
-) -> Result<NativeSessionAccess, sqlx::Error> {
+) -> Result<bool, sqlx::Error> {
     let rows = sqlx::query_as::<_, (String, String)>(
         r#"
         SELECT s.id, s.user_id
@@ -516,19 +542,21 @@ pub(super) async fn revalidate_instance_admin_in_snapshot(
     .bind(kind == NativeSessionAuthKind::BetterAuth)
     .fetch_all(&mut *connection)
     .await?;
-    if rows.len() != 1 || rows[0].0 != identity.session_id || rows[0].1 != identity.user_id {
+    Ok(rows.len() == 1 && rows[0].0 == identity.session_id && rows[0].1 == identity.user_id)
+}
+
+/// Revalidate a board session and require current instance-admin authority on
+/// the same connection that will create the organization.
+pub(super) async fn revalidate_instance_admin_in_snapshot(
+    connection: &mut PgConnection,
+    identity: &NativeSessionIdentity,
+    kind: NativeSessionAuthKind,
+) -> Result<NativeSessionAccess, sqlx::Error> {
+    if !current_session_in_snapshot(connection, identity, kind).await? {
         return Ok(NativeSessionAccess::Unauthorized);
     }
 
-    let is_instance_admin = sqlx::query_scalar::<_, bool>(
-        r#"SELECT EXISTS (
-             SELECT 1 FROM instance_user_roles
-             WHERE user_id = $1 AND role = 'instance_admin'
-           )"#,
-    )
-    .bind(&identity.user_id)
-    .fetch_one(&mut *connection)
-    .await?;
+    let is_instance_admin = instance_admin_in_snapshot(connection, &identity.user_id).await?;
     Ok(if is_instance_admin {
         NativeSessionAccess::Authorized
     } else {
@@ -549,35 +577,18 @@ pub(super) async fn organization_scope_in_snapshot(
     identity: &NativeSessionIdentity,
     kind: NativeSessionAuthKind,
 ) -> Result<NativeOrganizationScope, sqlx::Error> {
-    let rows = sqlx::query_as::<_, (String, String)>(
-        r#"
-        SELECT s.id, s.user_id
-        FROM session AS s
-        INNER JOIN "user" AS u ON u.id = s.user_id
-        WHERE s.id = $1
-          AND s.token = $2
-          AND CASE WHEN $3 THEN s.expires_at >= clock_timestamp()
-                   ELSE s.expires_at > clock_timestamp() END
-        LIMIT 2
-        "#,
-    )
-    .bind(&identity.session_id)
-    .bind(&identity.token)
-    .bind(kind == NativeSessionAuthKind::BetterAuth)
-    .fetch_all(&mut *connection)
-    .await?;
-    if rows.len() != 1 || rows[0].0 != identity.session_id || rows[0].1 != identity.user_id {
+    if !current_session_in_snapshot(connection, identity, kind).await? {
         return Ok(NativeOrganizationScope::Unauthorized);
     }
 
     organization_scope_for_user_in_snapshot(connection, &identity.user_id).await
 }
 
-pub(super) async fn organization_scope_for_user_in_snapshot(
+async fn instance_admin_in_snapshot(
     connection: &mut PgConnection,
     user_id: &str,
-) -> Result<NativeOrganizationScope, sqlx::Error> {
-    let is_instance_admin: bool = sqlx::query_scalar(
+) -> Result<bool, sqlx::Error> {
+    sqlx::query_scalar::<_, bool>(
         r#"SELECT EXISTS (
              SELECT 1 FROM instance_user_roles
              WHERE user_id = $1 AND role = 'instance_admin'
@@ -585,7 +596,14 @@ pub(super) async fn organization_scope_for_user_in_snapshot(
     )
     .bind(user_id)
     .fetch_one(&mut *connection)
-    .await?;
+    .await
+}
+
+pub(super) async fn organization_scope_for_user_in_snapshot(
+    connection: &mut PgConnection,
+    user_id: &str,
+) -> Result<NativeOrganizationScope, sqlx::Error> {
+    let is_instance_admin = instance_admin_in_snapshot(connection, user_id).await?;
     if is_instance_admin {
         return Ok(NativeOrganizationScope::Unrestricted);
     }

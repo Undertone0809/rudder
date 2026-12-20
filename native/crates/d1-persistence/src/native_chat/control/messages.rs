@@ -43,13 +43,7 @@ pub async fn read_turn(
 ) -> Result<TurnView> {
     validate_ids(actor, &request.conversation_id, &request.generation_id)?;
     let org = actor.organization_id();
-    let mut tx = pool.begin().await?;
-    sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
-        .execute(&mut *tx)
-        .await?;
-    sqlx::query("SET LOCAL statement_timeout = '5s'")
-        .execute(&mut *tx)
-        .await?;
+    let mut tx = crate::transaction::chat_read_snapshot(pool).await?;
     let target = target(
         &mut tx,
         actor,
@@ -192,13 +186,7 @@ async fn read_legacy_turn_authority(
 ) -> Result<Value> {
     validate_ids(actor, &request.conversation_id, &request.generation_id)?;
     let organization_id = actor.organization_id();
-    let mut tx = pool.begin().await?;
-    sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
-        .execute(&mut *tx)
-        .await?;
-    sqlx::query("SET LOCAL statement_timeout = '5s'")
-        .execute(&mut *tx)
-        .await?;
+    let mut tx = crate::transaction::chat_read_snapshot(pool).await?;
     auth::preauthorize_org(&mut tx, actor, organization_id).await?;
 
     let row = sqlx::query(

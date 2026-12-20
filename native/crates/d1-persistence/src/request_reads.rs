@@ -1,6 +1,7 @@
 //! Requests GET authority: legacy table selection, combined projection and
 //! payload redaction. Mutation handlers keep their existing owners.
 pub(crate) mod redaction;
+use crate::row_projection::{APPROVAL_COLUMNS, array, columns, json_object};
 use crate::{
     StoreError,
     activity_reads::{utc_date_text, utc_stamp},
@@ -60,93 +61,65 @@ pub(crate) fn timestamp(column: &str) -> String {
 }
 
 pub(crate) fn projection(table: &str) -> String {
-    let fields: &[(&str, &str)] = match table {
+    let fields: &[&str] = match table {
         "requests" => &[
-            ("id", "id"),
-            ("orgId", "org_id"),
-            ("kind", "kind"),
-            ("subtype", "subtype"),
-            ("status", "status"),
-            ("issueId", "issue_id"),
-            ("requestedByAgentId", "requested_by_agent_id"),
-            ("requestedByUserId", "requested_by_user_id"),
-            ("originRunId", "origin_run_id"),
-            ("assigneeAgentId", "assignee_agent_id"),
-            ("blockerFingerprint", "blocker_fingerprint"),
-            ("supersededByRequestId", "superseded_by_request_id"),
-            ("title", "title"),
-            ("prompt", "prompt"),
-            ("resolution", "resolution"),
-            ("response", "response"),
-            ("resolvedByUserId", "resolved_by_user_id"),
-            ("metadata", "metadata"),
+            "id",
+            "org_id",
+            "kind",
+            "subtype",
+            "status",
+            "issue_id",
+            "requested_by_agent_id",
+            "requested_by_user_id",
+            "origin_run_id",
+            "assignee_agent_id",
+            "blocker_fingerprint",
+            "superseded_by_request_id",
+            "title",
+            "prompt",
+            "resolution",
+            "response",
+            "resolved_by_user_id",
+            "metadata",
+            "resolved_at",
+            "created_at",
+            "updated_at",
         ],
-        "approvals" => &[
-            ("id", "id"),
-            ("orgId", "org_id"),
-            ("type", "type"),
-            ("requestedByAgentId", "requested_by_agent_id"),
-            ("requestedByUserId", "requested_by_user_id"),
-            ("status", "status"),
-            ("payload", "payload"),
-            ("decisionNote", "decision_note"),
-            ("decidedByUserId", "decided_by_user_id"),
-        ],
+        "approvals" => APPROVAL_COLUMNS,
         _ => &[
-            ("id", "id"),
-            ("orgId", "org_id"),
-            ("issueId", "issue_id"),
-            ("requestId", "request_id"),
-            ("runId", "run_id"),
-            ("rootRunId", "root_run_id"),
-            ("previousRunId", "previous_run_id"),
-            ("agentId", "agent_id"),
-            ("continuationKind", "continuation_kind"),
-            ("eligible", "eligible"),
-            ("failureClass", "failure_class"),
-            ("blockerFingerprint", "blocker_fingerprint"),
-            ("attemptNumber", "attempt_number"),
-            ("requiredAttempts", "required_attempts"),
-            ("statusBefore", "status_before"),
-            ("statusAfter", "status_after"),
-            ("resetReason", "reset_reason"),
-            ("blockerReason", "blocker_reason"),
-            ("requestedAction", "requested_action"),
+            "id",
+            "org_id",
+            "issue_id",
+            "request_id",
+            "run_id",
+            "root_run_id",
+            "previous_run_id",
+            "agent_id",
+            "continuation_kind",
+            "eligible",
+            "failure_class",
+            "blocker_fingerprint",
+            "attempt_number",
+            "required_attempts",
+            "status_before",
+            "status_after",
+            "reset_reason",
+            "blocker_reason",
+            "requested_action",
+            "created_at",
         ],
     };
-    let mut parts: Vec<String> = fields
-        .iter()
-        .map(|(key, col)| format!("'{key}',t.{col}"))
-        .collect();
-    let dates: &[(&str, &str)] = match table {
-        "requests" => &[
-            ("resolvedAt", "resolved_at"),
-            ("createdAt", "created_at"),
-            ("updatedAt", "updated_at"),
-        ],
-        "approvals" => &[
-            ("decidedAt", "decided_at"),
-            ("createdAt", "created_at"),
-            ("updatedAt", "updated_at"),
-        ],
-        _ => &[("createdAt", "created_at")],
-    };
-    for (key, col) in dates {
-        parts.push(format!("'{key}',{}", timestamp(&format!("t.{col}"))));
-    }
+    let mut parts = columns("t", fields);
     if table == "approvals" {
         parts.push(format!(
             "'kind','approval','subtype',t.type,'requestStatus',{}",
             approval_status()
         ));
     }
-    format!("jsonb_build_object({})::text", parts.join(","))
+    format!("{}::text", json_object(&parts))
 }
 fn approval_status() -> &'static str {
     "CASE WHEN t.status='cancelled' THEN 'cancelled' WHEN t.status IN ('approved','rejected') THEN 'resolved' ELSE 'open' END"
-}
-fn array(rows: Vec<String>) -> String {
-    format!("[{}]", rows.join(","))
 }
 
 // Explicit total order: use canonical UTC milliseconds, floor to a whole

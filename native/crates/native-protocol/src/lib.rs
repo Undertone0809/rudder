@@ -8,22 +8,7 @@ pub const PROTOCOL_VERSION: &str = "1.0";
 pub const MAX_INTERACTIVE_STDIN_WRITE_BYTES: usize = 64 * 1024;
 pub const MAX_INTERACTIVE_STDIN_QUEUE_WRITES: usize = 16;
 pub const MAX_INTERACTIVE_STDIN_WRITE_IDS: usize = 4_096;
-#[cfg(unix)]
-pub const CAPABILITIES: &[&str] = &[
-    "process_spawn",
-    "process_group_cleanup",
-    "parent_eof_cleanup",
-    "listener_owner_attestation",
-    "owner_receipt",
-    "output_order_index",
-    "pty",
-    "pty_input",
-    "pty_resize",
-    "stdout_relay",
-    "stderr_relay",
-    "interactive_process_stdin",
-];
-#[cfg(windows)]
+#[cfg(any(unix, windows))]
 pub const CAPABILITIES: &[&str] = &[
     "process_spawn",
     "process_group_cleanup",
@@ -56,12 +41,16 @@ impl Default for ProtocolVersion {
 }
 
 #[derive(Debug, Deserialize, Serialize, PartialEq, Eq)]
-#[serde(tag = "type", rename_all = "camelCase")]
+#[serde(
+    tag = "type",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase"
+)]
 pub enum Command {
     Start {
-        #[serde(rename = "protocolVersion", default)]
+        #[serde(default)]
         protocol_version: Option<ProtocolVersion>,
-        #[serde(rename = "requestId", default)]
+        #[serde(default)]
         request_id: Option<String>,
         executable: String,
         #[serde(default)]
@@ -70,17 +59,16 @@ pub enum Command {
         #[serde(default)]
         env: std::collections::BTreeMap<String, String>,
         #[serde(default)]
-        #[serde(rename = "ownerToken")]
         owner_token: Option<String>,
         #[serde(default)]
         port: Option<u16>,
-        #[serde(rename = "runtimeRoot", default)]
+        #[serde(default)]
         runtime_root: Option<String>,
     },
     StartProcess {
-        #[serde(rename = "protocolVersion", default)]
+        #[serde(default)]
         protocol_version: Option<ProtocolVersion>,
-        #[serde(rename = "requestId", default)]
+        #[serde(default)]
         request_id: Option<String>,
         executable: String,
         #[serde(default)]
@@ -89,50 +77,49 @@ pub enum Command {
         #[serde(default)]
         env: std::collections::BTreeMap<String, String>,
         #[serde(default)]
-        #[serde(rename = "ownerToken")]
         owner_token: Option<String>,
-        #[serde(rename = "runtimeRoot", default)]
+        #[serde(default)]
         runtime_root: Option<String>,
         #[serde(default)]
         stdin: Option<String>,
-        #[serde(rename = "interactiveStdin", default)]
+        #[serde(default)]
         interactive_stdin: bool,
-        #[serde(rename = "graceMs", default)]
+        #[serde(default)]
         grace_ms: Option<u64>,
     },
     WriteStdin {
-        #[serde(rename = "protocolVersion", default)]
+        #[serde(default)]
         protocol_version: Option<ProtocolVersion>,
-        #[serde(rename = "requestId", default)]
+        #[serde(default)]
         request_id: Option<String>,
-        #[serde(rename = "ownerToken", default)]
+        #[serde(default)]
         owner_token: Option<String>,
-        #[serde(rename = "writeId", default)]
+        #[serde(default)]
         write_id: Option<String>,
         data: String,
     },
     CloseStdin {
-        #[serde(rename = "protocolVersion", default)]
+        #[serde(default)]
         protocol_version: Option<ProtocolVersion>,
-        #[serde(rename = "requestId", default)]
+        #[serde(default)]
         request_id: Option<String>,
-        #[serde(rename = "ownerToken", default)]
+        #[serde(default)]
         owner_token: Option<String>,
-        #[serde(rename = "closeId", default)]
+        #[serde(default)]
         close_id: Option<String>,
     },
     Stop {
-        #[serde(rename = "protocolVersion", default)]
+        #[serde(default)]
         protocol_version: Option<ProtocolVersion>,
-        #[serde(rename = "requestId", default)]
+        #[serde(default)]
         request_id: Option<String>,
-        #[serde(rename = "graceMs", default)]
+        #[serde(default)]
         grace_ms: Option<u64>,
     },
     StartTerminal {
-        #[serde(rename = "protocolVersion", default)]
+        #[serde(default)]
         protocol_version: Option<ProtocolVersion>,
-        #[serde(rename = "requestId", default)]
+        #[serde(default)]
         request_id: Option<String>,
         executable: String,
         #[serde(default)]
@@ -141,22 +128,21 @@ pub enum Command {
         #[serde(default)]
         env: std::collections::BTreeMap<String, String>,
         #[serde(default)]
-        #[serde(rename = "ownerToken")]
         owner_token: Option<String>,
         cols: u16,
         rows: u16,
     },
     Input {
-        #[serde(rename = "protocolVersion", default)]
+        #[serde(default)]
         protocol_version: Option<ProtocolVersion>,
-        #[serde(rename = "requestId", default)]
+        #[serde(default)]
         request_id: Option<String>,
         data: String,
     },
     Resize {
-        #[serde(rename = "protocolVersion", default)]
+        #[serde(default)]
         protocol_version: Option<ProtocolVersion>,
-        #[serde(rename = "requestId", default)]
+        #[serde(default)]
         request_id: Option<String>,
         cols: u16,
         rows: u16,
@@ -178,75 +164,19 @@ impl Command {
                 runtime_root,
                 ..
             } => {
-                if protocol_version.is_none() {
-                    return Err("protocol_version_required");
-                }
-                if request_id.is_none() {
-                    return Err("request_id_required");
-                }
-                if protocol_version.as_ref().is_some_and(|version| {
-                    version.major != PROTOCOL_MAJOR || version.minor > PROTOCOL_MINOR
-                }) {
-                    return Err("protocol_version_mismatch");
-                }
-                if request_id
-                    .as_ref()
-                    .is_some_and(|id| id.is_empty() || id.len() > 256)
-                {
-                    return Err("invalid_request_id");
-                }
-                if executable.is_empty() || executable.len() > 4_096 {
-                    return Err("invalid_executable");
-                }
-                if cwd.is_empty() || cwd.len() > 4_096 {
-                    return Err("invalid_cwd");
-                }
-                if !std::path::Path::new(executable).is_absolute()
-                    || !std::path::Path::new(cwd).is_absolute()
-                {
-                    return Err("paths_must_be_absolute");
-                }
+                validate_protocol_identity(protocol_version, request_id)?;
+                validate_launch_paths(executable, cwd)?;
                 if argv.len() > 64 || argv.iter().any(|item| item.len() > 4_096) {
                     return Err("invalid_arguments");
                 }
-                if env.len() > 64
-                    || env.iter().any(|(name, value)| {
-                        name.is_empty()
-                            || name.len() > 256
-                            || value.len() > 16_384
-                            || name.contains('=')
-                            || name.contains('\0')
-                            || value.contains('\0')
-                    })
-                {
+                if env.len() > 64 || env.iter().any(invalid_environment_entry) {
                     return Err("invalid_environment");
                 }
-                let Some(owner_token) = owner_token.as_ref() else {
-                    return Err("owner_token_required");
-                };
-                if owner_token.is_empty()
-                    || owner_token.len() > 256
-                    || owner_token == "."
-                    || owner_token == ".."
-                    || owner_token.contains('/')
-                    || owner_token.contains('\\')
-                    || owner_token.contains('\0')
-                {
-                    return Err("invalid_owner_token");
-                }
+                validate_owner_token(owner_token)?;
                 if port.is_none() {
                     return Err("port_required");
                 }
-                let Some(runtime_root) = runtime_root.as_ref() else {
-                    return Err("runtime_root_required");
-                };
-                if runtime_root.is_empty()
-                    || runtime_root.len() > 4_096
-                    || !std::path::Path::new(runtime_root).is_absolute()
-                {
-                    return Err("invalid_runtime_root");
-                }
-                Ok(())
+                validate_runtime_root(runtime_root)
             }
             Self::StartTerminal {
                 protocol_version,
@@ -278,15 +208,7 @@ impl Command {
             } => {
                 validate_protocol_identity(protocol_version, request_id)?;
                 validate_launch(executable, argv, cwd, env, owner_token)?;
-                let Some(runtime_root) = runtime_root.as_ref() else {
-                    return Err("runtime_root_required");
-                };
-                if runtime_root.is_empty()
-                    || runtime_root.len() > 4_096
-                    || !std::path::Path::new(runtime_root).is_absolute()
-                {
-                    return Err("invalid_runtime_root");
-                }
+                validate_runtime_root(runtime_root)?;
                 if stdin
                     .as_ref()
                     .is_some_and(|value| value.len() > 4 * 1024 * 1024)
@@ -299,10 +221,7 @@ impl Command {
                 if *interactive_stdin {
                     validate_owner_token(owner_token)?;
                 }
-                if grace_ms.is_some_and(|value| value > 60_000) {
-                    return Err("invalid_grace_ms");
-                }
-                Ok(())
+                validate_grace_ms(*grace_ms)
             }
             Self::WriteStdin {
                 protocol_version,
@@ -335,10 +254,7 @@ impl Command {
                 grace_ms,
             } => {
                 validate_protocol_identity(protocol_version, request_id)?;
-                if grace_ms.is_some_and(|value| value > 60_000) {
-                    return Err("invalid_grace_ms");
-                }
-                Ok(())
+                validate_grace_ms(*grace_ms)
             }
             Self::Input {
                 protocol_version,
@@ -368,25 +284,59 @@ fn validate_protocol_identity(
     protocol_version: &Option<ProtocolVersion>,
     request_id: &Option<String>,
 ) -> Result<(), &'static str> {
-    if protocol_version.is_none() {
-        return Err("protocol_version_required");
-    }
-    if request_id.is_none() {
-        return Err("request_id_required");
-    }
-    if protocol_version
+    let version = protocol_version
         .as_ref()
-        .is_some_and(|version| version.major != PROTOCOL_MAJOR || version.minor > PROTOCOL_MINOR)
-    {
+        .ok_or("protocol_version_required")?;
+    let id = request_id.as_deref().ok_or("request_id_required")?;
+    if version.major != PROTOCOL_MAJOR || version.minor > PROTOCOL_MINOR {
         return Err("protocol_version_mismatch");
     }
-    if request_id
-        .as_ref()
-        .is_some_and(|id| id.is_empty() || id.len() > 256)
-    {
+    if id.is_empty() || id.len() > 256 {
         return Err("invalid_request_id");
     }
     Ok(())
+}
+
+fn validate_runtime_root(runtime_root: &Option<String>) -> Result<(), &'static str> {
+    let Some(runtime_root) = runtime_root.as_ref() else {
+        return Err("runtime_root_required");
+    };
+    if runtime_root.is_empty()
+        || runtime_root.len() > 4_096
+        || !std::path::Path::new(runtime_root).is_absolute()
+    {
+        return Err("invalid_runtime_root");
+    }
+    Ok(())
+}
+
+fn validate_grace_ms(grace_ms: Option<u64>) -> Result<(), &'static str> {
+    if grace_ms.is_some_and(|value| value > 60_000) {
+        return Err("invalid_grace_ms");
+    }
+    Ok(())
+}
+
+fn validate_launch_paths(executable: &str, cwd: &str) -> Result<(), &'static str> {
+    if executable.is_empty() || executable.len() > 4_096 {
+        return Err("invalid_executable");
+    }
+    if cwd.is_empty() || cwd.len() > 4_096 {
+        return Err("invalid_cwd");
+    }
+    if !std::path::Path::new(executable).is_absolute() || !std::path::Path::new(cwd).is_absolute() {
+        return Err("paths_must_be_absolute");
+    }
+    Ok(())
+}
+
+fn invalid_environment_entry((name, value): (&String, &String)) -> bool {
+    name.is_empty()
+        || name.len() > 256
+        || value.len() > 16_384
+        || name.contains('=')
+        || name.contains('\0')
+        || value.contains('\0')
 }
 
 fn validate_launch(
@@ -399,15 +349,7 @@ fn validate_launch(
     const MAX_ARGUMENT_BYTES: usize = 256 * 1024;
     const MAX_ARGUMENT_TOTAL_BYTES: usize = 1024 * 1024;
     const MAX_ENV_TOTAL_BYTES: usize = 2 * 1024 * 1024;
-    if executable.is_empty() || executable.len() > 4_096 {
-        return Err("invalid_executable");
-    }
-    if cwd.is_empty() || cwd.len() > 4_096 {
-        return Err("invalid_cwd");
-    }
-    if !std::path::Path::new(executable).is_absolute() || !std::path::Path::new(cwd).is_absolute() {
-        return Err("paths_must_be_absolute");
-    }
+    validate_launch_paths(executable, cwd)?;
     if argv.len() > 64
         || argv.iter().any(|item| item.len() > MAX_ARGUMENT_BYTES)
         || argv.iter().map(String::len).sum::<usize>() > MAX_ARGUMENT_TOTAL_BYTES
@@ -420,33 +362,24 @@ fn validate_launch(
             .map(|(name, value)| name.len() + value.len())
             .sum::<usize>()
             > MAX_ENV_TOTAL_BYTES
-        || env.iter().any(|(name, value)| {
-            name.is_empty()
-                || name.len() > 256
-                || value.len() > 16_384
-                || name.contains('=')
-                || name.contains('\0')
-                || value.contains('\0')
-        })
+        || env.iter().any(invalid_environment_entry)
     {
         return Err("invalid_environment");
     }
-    let Some(owner_token) = owner_token.as_ref() else {
-        return Err("owner_token_required");
-    };
-    if owner_token.is_empty() || owner_token.len() > 256 {
+    required_owner_token(owner_token).map(|_| ())
+}
+
+fn required_owner_token(owner_token: &Option<String>) -> Result<&str, &'static str> {
+    let token = owner_token.as_deref().ok_or("owner_token_required")?;
+    if token.is_empty() || token.len() > 256 {
         return Err("invalid_owner_token");
     }
-    Ok(())
+    Ok(token)
 }
 
 fn validate_owner_token(owner_token: &Option<String>) -> Result<(), &'static str> {
-    let Some(owner_token) = owner_token.as_ref() else {
-        return Err("owner_token_required");
-    };
-    if owner_token.is_empty()
-        || owner_token.len() > 256
-        || owner_token == "."
+    let owner_token = required_owner_token(owner_token)?;
+    if owner_token == "."
         || owner_token == ".."
         || owner_token.contains('/')
         || owner_token.contains('\\')

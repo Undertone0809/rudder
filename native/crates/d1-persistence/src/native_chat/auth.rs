@@ -13,21 +13,10 @@ pub(super) struct Conversation {
     pub primary_issue_id: Option<String>,
 }
 
-pub(super) async fn authorize_org(
-    tx: &mut Tx<'_>,
-    actor: &impl NativeChatActor,
-    organization_id: &str,
-) -> Result<()> {
-    crate::runtime_bindings::authorize_native_chat_actor_org_tx(tx, actor, organization_id).await
-}
-
-pub(super) async fn preauthorize_org(
-    tx: &mut Tx<'_>,
-    actor: &impl NativeChatActor,
-    organization_id: &str,
-) -> Result<()> {
-    crate::runtime_bindings::preauthorize_native_chat_actor_org_tx(tx, actor, organization_id).await
-}
+pub(super) use crate::runtime_bindings::{
+    authorize_native_chat_actor_org_tx as authorize_org,
+    preauthorize_native_chat_actor_org_tx as preauthorize_org,
+};
 
 pub(super) async fn authorize_execution_org(
     tx: &mut Tx<'_>,

@@ -23,12 +23,7 @@ pub(super) enum NativeBearerResolution {
     Unavailable,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum NativeBearerAccess {
-    Authorized,
-    Unauthorized,
-    Forbidden,
-}
+pub(super) use rudder_d1_persistence::agent_core::NativeAgentAccess as NativeBearerAccess;
 
 pub(super) fn is_native_bearer(token: &str) -> bool {
     token.starts_with("pcp_")
@@ -205,47 +200,14 @@ async fn resolve_board_key(
         return Ok(Some(NativeBearerResolution::Unauthorized));
     }
 
-    let actor = match ActorIdentity::new("user", &user_id) {
-        Ok(actor) => actor,
-        Err(_) => return Ok(Some(NativeBearerResolution::Unauthorized)),
-    };
-    // Start the authorization snapshot only after the guarded key touch has
-    // completed. A revoke that committed while that UPDATE waited must be
-    // visible in the later snapshot.
-    let mut transaction = pool.begin().await?;
-    sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
-        .execute(&mut *transaction)
-        .await?;
-    match revalidate_native_bearer_in_snapshot(
-        &mut transaction,
-        token_hash,
-        requested_org_id,
-        &actor,
-        &format!("board-key:{key_id}"),
-    )
-    .await?
-    {
-        NativeBearerAccess::Authorized => {}
-        NativeBearerAccess::Unauthorized => {
-            transaction.commit().await?;
-            return Ok(Some(NativeBearerResolution::Unauthorized));
-        }
-        NativeBearerAccess::Forbidden => {
-            transaction.commit().await?;
-            return Ok(Some(NativeBearerResolution::Forbidden));
-        }
-    }
-    transaction.commit().await?;
-    Ok(Some(NativeBearerResolution::Authorized {
-        actor,
-        session_id: format!("board-key:{key_id}"),
+    let identity = NativeIngressIdentity::BoardKey {
+        user_id,
+        key_id,
         token_hash: token_hash.to_owned(),
-        proof_identity: Box::new(NativeIngressIdentity::BoardKey {
-            user_id,
-            key_id,
-            token_hash: token_hash.to_owned(),
-        }),
-    }))
+    };
+    authorize_touched_key(pool, token_hash, requested_org_id, identity)
+        .await
+        .map(Some)
 }
 
 async fn resolve_agent_key(
@@ -286,49 +248,51 @@ async fn resolve_agent_key(
         return Ok(Some(NativeBearerResolution::Unauthorized));
     }
 
-    let actor = match ActorIdentity::new("agent", &agent_id) {
-        Ok(actor) => actor,
-        Err(_) => return Ok(Some(NativeBearerResolution::Unauthorized)),
+    let identity = NativeIngressIdentity::AgentKey {
+        agent_id,
+        org_id: key_org_id,
+        key_id,
+        token_hash: token_hash.to_owned(),
     };
-    // As with Board keys, establish the repeatable-read snapshot after the
-    // guarded touch completes so a concurrent revoke cannot be hidden by a
-    // snapshot opened before its lock wait.
+    authorize_touched_key(pool, token_hash, requested_org_id, identity)
+        .await
+        .map(Some)
+}
+
+// Both key kinds open their authorization snapshot only after the guarded
+// touch. A revoke committed while the UPDATE waited must remain visible.
+async fn authorize_touched_key(
+    pool: &Pool<Postgres>,
+    token_hash: &str,
+    requested_org_id: Option<&str>,
+    identity: NativeIngressIdentity,
+) -> Result<NativeBearerResolution, sqlx::Error> {
+    let Some((actor, session_id)) = identity.actor_and_session() else {
+        return Ok(NativeBearerResolution::Unauthorized);
+    };
     let mut transaction = pool.begin().await?;
     sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
         .execute(&mut *transaction)
         .await?;
-    let session_id = format!("agent-key:{key_id}");
-    match revalidate_native_bearer_in_snapshot(
+    let access = revalidate_native_bearer_in_snapshot(
         &mut transaction,
         token_hash,
         requested_org_id,
         &actor,
         &session_id,
     )
-    .await?
-    {
-        NativeBearerAccess::Authorized => {}
-        NativeBearerAccess::Unauthorized => {
-            transaction.commit().await?;
-            return Ok(Some(NativeBearerResolution::Unauthorized));
-        }
-        NativeBearerAccess::Forbidden => {
-            transaction.commit().await?;
-            return Ok(Some(NativeBearerResolution::Forbidden));
-        }
-    }
+    .await?;
     transaction.commit().await?;
-    Ok(Some(NativeBearerResolution::Authorized {
-        actor,
-        session_id,
-        token_hash: token_hash.to_owned(),
-        proof_identity: Box::new(NativeIngressIdentity::AgentKey {
-            agent_id,
-            org_id: key_org_id,
-            key_id,
+    Ok(match access {
+        NativeBearerAccess::Authorized => NativeBearerResolution::Authorized {
+            actor,
+            session_id,
             token_hash: token_hash.to_owned(),
-        }),
-    }))
+            proof_identity: Box::new(identity),
+        },
+        NativeBearerAccess::Unauthorized => NativeBearerResolution::Unauthorized,
+        NativeBearerAccess::Forbidden => NativeBearerResolution::Forbidden,
+    })
 }
 
 /// Revalidate the touched API key and its current actor scope on the supplied

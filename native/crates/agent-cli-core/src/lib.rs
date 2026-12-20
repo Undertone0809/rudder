@@ -109,40 +109,23 @@ pub fn execute(
     stdout: &mut dyn Write,
     stderr: &mut dyn Write,
 ) -> i32 {
-    match parse_command(args) {
-        Ok(Command::Help) => {
-            let _ = writeln!(stdout, "{}", usage());
+    let output = parse_command(args).and_then(|command| match command {
+        Command::Help => Ok(usage().to_owned()),
+        Command::Version => Ok(format!("rudder-cli {}", env!("CARGO_PKG_VERSION"))),
+        Command::Auth(command) => command.run(environment, stderr).map(|value| {
+            if command.json() {
+                value.to_string()
+            } else {
+                serde_json::to_string_pretty(&value).unwrap_or_else(|_| value.to_string())
+            }
+        }),
+        Command::Members(options) => run_members(*options, environment),
+    });
+    match output {
+        Ok(output) => {
+            let _ = writeln!(stdout, "{output}");
             0
         }
-        Ok(Command::Version) => {
-            let _ = writeln!(stdout, "rudder-cli {}", env!("CARGO_PKG_VERSION"));
-            0
-        }
-        Ok(Command::Auth(command)) => match command.run(environment, stderr) {
-            Ok(value) => {
-                let output = if command.json() {
-                    value.to_string()
-                } else {
-                    serde_json::to_string_pretty(&value).unwrap_or_else(|_| value.to_string())
-                };
-                let _ = writeln!(stdout, "{output}");
-                0
-            }
-            Err(error) => {
-                write_error(&error, options_json_requested(args), stderr);
-                1
-            }
-        },
-        Ok(Command::Members(options)) => match run_members(*options, environment) {
-            Ok(output) => {
-                let _ = writeln!(stdout, "{output}");
-                0
-            }
-            Err(error) => {
-                write_error(&error, options_json_requested(args), stderr);
-                1
-            }
-        },
         Err(error) => {
             write_error(&error, options_json_requested(args), stderr);
             1
@@ -184,56 +167,66 @@ fn parse_command(args: &[String]) -> Result<Command, CliError> {
     }
 
     let mut options = Options::default();
-    let mut index = 2;
-    while index < args.len() {
-        let argument = &args[index];
-        if argument == "--help" || argument == "-h" {
-            return Ok(Command::Help);
+    let mut args = args[2..].iter().map(String::as_str);
+    while let Some(argument) = args.next() {
+        match argument {
+            "--help" | "-h" => return Ok(Command::Help),
+            "--version" | "-V" => return Ok(Command::Version),
+            "--json" => options.json = true,
+            "--full-ids" => options.full_ids = true,
+            _ => {
+                let (flag, value) = split_option(argument);
+                let target = match flag {
+                    "--org-id" | "-O" => &mut options.org_id,
+                    "--query" => &mut options.query,
+                    "--type" => &mut options.member_type,
+                    "--limit" => &mut options.limit,
+                    "--cursor" => &mut options.cursor,
+                    _ => options.client_option(flag)?,
+                };
+                *target = Some(option_value(flag, value, &mut args)?.to_owned());
+            }
         }
-        if argument == "--version" || argument == "-V" {
-            return Ok(Command::Version);
-        }
-        if argument == "--json" {
-            options.json = true;
-            index += 1;
-            continue;
-        }
-        if argument == "--full-ids" {
-            options.full_ids = true;
-            index += 1;
-            continue;
-        }
-
-        let (flag, inline_value) = argument
-            .split_once('=')
-            .map_or((argument.as_str(), None), |(name, value)| {
-                (name, Some(value))
-            });
-        let target = match flag {
-            "--api-base" => &mut options.api_base,
-            "--api-key" => &mut options.api_key,
-            "--org-id" | "-O" => &mut options.org_id,
-            "--query" => &mut options.query,
-            "--type" => &mut options.member_type,
-            "--limit" => &mut options.limit,
-            "--cursor" => &mut options.cursor,
-            "--context" => &mut options.context_path,
-            "--profile" => &mut options.profile,
-            "--config" | "-c" => &mut options.config_path,
-            _ => return Err(CliError::cli(format!("unknown argument: {flag}"))),
-        };
-        let value = if let Some(value) = inline_value {
-            value.to_owned()
-        } else {
-            index += 1;
-            args.get(index)
-                .ok_or_else(|| CliError::cli(format!("{flag} requires a value")))?
-                .clone()
-        };
-        *target = Some(value);
-        index += 1;
     }
     Ok(Command::Members(Box::new(options)))
+}
+
+impl Options {
+    fn client_option(&mut self, flag: &str) -> Result<&mut Option<String>, CliError> {
+        match flag {
+            "--api-base" => Ok(&mut self.api_base),
+            "--api-key" => Ok(&mut self.api_key),
+            "--context" => Ok(&mut self.context_path),
+            "--profile" => Ok(&mut self.profile),
+            "--config" | "-c" => Ok(&mut self.config_path),
+            _ => Err(CliError::cli(format!("unknown argument: {flag}"))),
+        }
+    }
+
+    fn api_base(&self, environment: &BTreeMap<String, String>, profile: &Profile) -> String {
+        nonempty(self.api_base.as_deref())
+            .or_else(|| env_value(environment, "RUDDER_API_URL"))
+            .or(profile.api_base.as_deref())
+            .map(str::to_owned)
+            .unwrap_or_else(|| infer_api_base(self, environment))
+    }
+}
+
+fn split_option(argument: &str) -> (&str, Option<&str>) {
+    match argument.split_once('=') {
+        Some((flag, value)) => (flag, Some(value)),
+        None => (argument, None),
+    }
+}
+
+fn option_value<'a>(
+    flag: &str,
+    inline: Option<&'a str>,
+    args: &mut impl Iterator<Item = &'a str>,
+) -> Result<&'a str, CliError> {
+    inline
+        .or_else(|| args.next())
+        .ok_or_else(|| CliError::cli(format!("{flag} requires a value")))
 }
 
 fn options_json_requested(args: &[String]) -> bool {
@@ -265,11 +258,7 @@ fn run_members(
     environment: &BTreeMap<String, String>,
 ) -> Result<String, CliError> {
     let profile = load_profile(&options, environment)?;
-    let api_base = nonempty(options.api_base.as_deref())
-        .or_else(|| env_value(environment, "RUDDER_API_URL"))
-        .or(profile.api_base.as_deref())
-        .map(str::to_owned)
-        .unwrap_or_else(|| infer_api_base(&options, environment));
+    let api_base = options.api_base(environment, &profile);
     let explicit_key = nonempty(options.api_key.as_deref())
         .or_else(|| env_value(environment, "RUDDER_API_KEY"))
         .or_else(|| {
@@ -351,36 +340,16 @@ fn run_members(
         query.push_str("fullIds=true");
     }
     let url = build_request_url(identity.api_url(), &request.path, &query)?;
-    let timeout = request_timeout(environment)?;
-    let client = Client::builder()
-        .timeout(timeout)
-        .redirect(Policy::none())
-        .build()
-        .map_err(|_| {
-            CliError::transport("api_transport_error", "could not initialize API client")
-        })?;
-    let authorization =
-        HeaderValue::from_str(&format!("Bearer {}", identity.api_key())).map_err(|_| {
-            CliError::cli("API key contains characters that are invalid in an HTTP header")
-        })?;
+    let client = api_client(environment)?;
     let response = client
         .get(url)
         .header(ACCEPT, "application/json")
-        .header(AUTHORIZATION, authorization)
+        .header(AUTHORIZATION, bearer_header(identity.api_key())?)
         .send()
-        .map_err(|error| {
-            if error.is_timeout() {
-                CliError::transport("request_timeout", "API request timed out")
-            } else {
-                CliError::transport(
-                    "api_transport_error",
-                    "API request failed before receiving a response",
-                )
-            }
-        })?;
+        .map_err(transport_error)?;
 
     let status = response.status().as_u16();
-    let body = read_bounded(response)?;
+    let body = read_bounded(response, MAX_RESPONSE_BYTES)?;
     if !(200..300).contains(&status) {
         return Err(api_response_error(status, &body, identity.api_key()));
     }
@@ -453,6 +422,31 @@ fn build_request_url(api_base: &str, path: &str, query: &str) -> Result<Url, Cli
     Ok(url)
 }
 
+fn api_client(environment: &BTreeMap<String, String>) -> Result<Client, CliError> {
+    Client::builder()
+        .timeout(request_timeout(environment)?)
+        .redirect(Policy::none())
+        .build()
+        .map_err(|_| CliError::transport("api_transport_error", "could not initialize API client"))
+}
+
+fn bearer_header(token: &str) -> Result<HeaderValue, CliError> {
+    HeaderValue::from_str(&format!("Bearer {token}")).map_err(|_| {
+        CliError::cli("API key contains characters that are invalid in an HTTP header")
+    })
+}
+
+fn transport_error(error: reqwest::Error) -> CliError {
+    if error.is_timeout() {
+        CliError::transport("request_timeout", "API request timed out")
+    } else {
+        CliError::transport(
+            "api_transport_error",
+            "API request failed before receiving a response",
+        )
+    }
+}
+
 fn request_timeout(environment: &BTreeMap<String, String>) -> Result<Duration, CliError> {
     let Some(raw) = env_value(environment, "RUDDER_CLI_HTTP_TIMEOUT_MS") else {
         return Ok(Duration::from_millis(DEFAULT_HTTP_TIMEOUT_MS));
@@ -468,16 +462,16 @@ fn request_timeout(environment: &BTreeMap<String, String>) -> Result<Duration, C
     Ok(Duration::from_millis(millis))
 }
 
-fn read_bounded(response: Response) -> Result<Vec<u8>, CliError> {
+fn read_bounded(response: Response, limit: usize) -> Result<Vec<u8>, CliError> {
     if response
         .content_length()
-        .is_some_and(|length| length > MAX_RESPONSE_BYTES as u64)
+        .is_some_and(|length| length > limit as u64)
     {
         return Err(CliError::response_too_large());
     }
     let mut bytes = Vec::new();
     response
-        .take(MAX_RESPONSE_BYTES as u64 + 1)
+        .take(limit as u64 + 1)
         .read_to_end(&mut bytes)
         .map_err(|error| {
             if error.kind() == io::ErrorKind::TimedOut {
@@ -489,7 +483,7 @@ fn read_bounded(response: Response) -> Result<Vec<u8>, CliError> {
                 CliError::transport("api_transport_error", "API response could not be read")
             }
         })?;
-    if bytes.len() > MAX_RESPONSE_BYTES {
+    if bytes.len() > limit {
         return Err(CliError::response_too_large());
     }
     Ok(bytes)
@@ -673,7 +667,10 @@ fn load_profile(
     options: &Options,
     environment: &BTreeMap<String, String>,
 ) -> Result<Profile, CliError> {
-    let Some(context_path) = resolve_context_path(options, environment) else {
+    let context_path = nonempty(options.context_path.as_deref())
+        .or_else(|| env_value(environment, "RUDDER_CONTEXT"));
+    let Some(context_path) = settings_path(context_path, "context.json", environment, |home| home)
+    else {
         return Ok(Profile::default());
     };
     let text = match fs::read_to_string(&context_path) {
@@ -719,27 +716,22 @@ fn load_profile(
     })
 }
 
-fn resolve_context_path(
-    options: &Options,
+fn settings_path(
+    path: Option<&str>,
+    filename: &str,
     environment: &BTreeMap<String, String>,
+    fallback_directory: impl FnOnce(PathBuf) -> PathBuf,
 ) -> Option<PathBuf> {
-    if let Some(path) = nonempty(options.context_path.as_deref()) {
+    if let Some(path) = path {
         return Some(PathBuf::from(path));
     }
-    if let Some(path) = env_value(environment, "RUDDER_CONTEXT") {
-        return Some(PathBuf::from(path));
-    }
-    let mut directory = env::current_dir().ok()?;
-    loop {
-        let candidate = directory.join(".rudder").join("context.json");
+    for directory in env::current_dir().ok()?.ancestors() {
+        let candidate = directory.join(".rudder").join(filename);
         if candidate.is_file() {
             return Some(candidate);
         }
-        if !directory.pop() {
-            break;
-        }
     }
-    board_auth::rudder_home(environment).map(|home| home.join("context.json"))
+    Some(fallback_directory(board_auth::rudder_home(environment)?).join(filename))
 }
 
 fn infer_api_base(options: &Options, environment: &BTreeMap<String, String>) -> String {
@@ -753,37 +745,15 @@ fn infer_api_base(options: &Options, environment: &BTreeMap<String, String>) -> 
 }
 
 fn read_config_port(options: &Options, environment: &BTreeMap<String, String>) -> Option<u16> {
-    let path = resolve_config_path(options, environment)?;
+    let path = nonempty(options.config_path.as_deref())
+        .or_else(|| env_value(environment, "RUDDER_CONFIG"));
+    let path = settings_path(path, "config.json", environment, |home| {
+        let instance = env_value(environment, "RUDDER_INSTANCE_ID").unwrap_or("default");
+        home.join("instances").join(instance)
+    })?;
     let value: Value = serde_json::from_slice(&fs::read(path).ok()?).ok()?;
     let port = value.pointer("/server/port")?.as_u64()?;
     u16::try_from(port).ok().filter(|port| *port > 0)
-}
-
-fn resolve_config_path(
-    options: &Options,
-    environment: &BTreeMap<String, String>,
-) -> Option<PathBuf> {
-    if let Some(path) = nonempty(options.config_path.as_deref()) {
-        return Some(PathBuf::from(path));
-    }
-    if let Some(path) = env_value(environment, "RUDDER_CONFIG") {
-        return Some(PathBuf::from(path));
-    }
-    let mut directory = env::current_dir().ok()?;
-    loop {
-        let candidate = directory.join(".rudder").join("config.json");
-        if candidate.is_file() {
-            return Some(candidate);
-        }
-        if !directory.pop() {
-            break;
-        }
-    }
-    let home = board_auth::rudder_home(environment)?;
-    let instance = env_value(environment, "RUDDER_INSTANCE_ID")
-        .map(str::to_owned)
-        .unwrap_or_else(|| "default".to_owned());
-    Some(home.join("instances").join(instance).join("config.json"))
 }
 
 fn positive_port(value: &str) -> Option<u16> {

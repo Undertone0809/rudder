@@ -80,10 +80,7 @@ pub(crate) async fn resolve_codex_config(
     conversation_id: &str,
     host: &LocalHostContext,
 ) -> std::result::Result<ResolvedCodexConfig, super::Error> {
-    let organization_id =
-        super::super::validation::canonical_uuid(organization_id, "organization id")?;
-    let conversation_id =
-        super::super::validation::canonical_uuid(conversation_id, "conversation id")?;
+    let (organization_id, conversation_id) = chat_ids(organization_id, conversation_id)?;
     if host.uses_native_codex_profile() && !host.has_trusted_executable_search_path() {
         return Err(invalid(
             "selected native Codex profile requires trusted executable paths",
@@ -440,12 +437,41 @@ fn ensure_regular_config_file(file: &File) -> io::Result<()> {
     Ok(())
 }
 
+pub(super) fn chat_ids(organization_id: &str, conversation_id: &str) -> Result<(String, String)> {
+    use super::super::validation::canonical_uuid;
+    Ok((
+        canonical_uuid(organization_id, "organization id")?,
+        canonical_uuid(conversation_id, "conversation id")?,
+    ))
+}
+
+pub(super) fn selected_agent(
+    row: &PgRow,
+    runtime: &str,
+    forbidden_statuses: &[&str],
+    unavailable: &'static str,
+) -> Result<String> {
+    let selected = row
+        .try_get::<Option<String>, _>("preferred_agent_id")?
+        .or(row.try_get::<Option<String>, _>("routed_agent_id")?);
+    let agent_id: String = row.try_get("agent_id")?;
+    if row.try_get::<String, _>("conversation_kind")? != "chat"
+        || row.try_get::<String, _>("conversation_status")? != "active"
+        || row.try_get::<String, _>("agent_runtime_type")? != runtime
+        || forbidden_statuses.contains(&row.try_get::<String, _>("agent_status")?.as_str())
+        || selected.as_deref() != Some(agent_id.as_str())
+    {
+        return Err(invalid(unavailable));
+    }
+    Ok(agent_id)
+}
+
 pub(super) async fn load_chat_agent(
     tx: &mut Transaction<'_, Postgres>,
     organization_id: &str,
     conversation_id: &str,
 ) -> Result<PgRow> {
-    sqlx::query(
+    pg_query!(
         "/* native_chat_config_agent_lock */
          SELECT c.status AS conversation_status, c.conversation_kind,
                 c.preferred_agent_id::text AS preferred_agent_id,
@@ -460,9 +486,8 @@ pub(super) async fn load_chat_agent(
                       AND a.id=COALESCE(c.preferred_agent_id,c.routed_agent_id)
          WHERE c.org_id=$1::uuid AND c.id=$2::uuid
          FOR UPDATE OF c FOR SHARE OF a NOWAIT",
+        [organization_id, conversation_id],
     )
-    .bind(organization_id)
-    .bind(conversation_id)
     .fetch_optional(&mut **tx)
     .await
     .map_err(|error| match error {
@@ -480,6 +505,64 @@ pub(super) struct ChatWorkspace {
     pub(super) instructions: instructions::RuntimeInstructionRevision,
     pub(super) agent_home: PathBuf,
     pub(super) uses_agent_workspace: bool,
+}
+
+/// Provider fields in the historical Codex carrier are inert until the
+/// corresponding extension is set. The profile reference identifies the
+/// binding, while the local profile id may use a provider-specific namespace.
+pub(super) struct LocalBinding {
+    pub agent_id: String,
+    pub runtime_type: String,
+    pub profile_ref: String,
+    pub profile_id: String,
+    pub home: PathBuf,
+    pub capability_revision: String,
+    pub executable: PathBuf,
+    pub model: Option<String>,
+    pub reasoning_effort: Option<String>,
+}
+
+impl ChatWorkspace {
+    pub(super) fn into_local(
+        self,
+        host: &LocalHostContext,
+        binding: LocalBinding,
+    ) -> ResolvedCodexConfig {
+        ResolvedCodexConfig {
+            identity: RuntimeBindingIdentity {
+                agent_id: binding.agent_id,
+                runtime_type: binding.runtime_type,
+                host_id: host.host_id().to_owned(),
+                profile_id: binding.profile_ref,
+                workspace_binding_id: self.workspace_binding_id,
+                instructions_revision: self.instructions.revision,
+                capability_revision: binding.capability_revision,
+            },
+            executable: binding.executable,
+            cwd: self.cwd,
+            model: binding.model,
+            reasoning_effort: binding.reasoning_effort,
+            plan_mode: false,
+            search_enabled: false,
+            bypass_approvals_and_sandbox: false,
+            count_subscription_usage_as_cost: false,
+            profile: ManagedCodexProfile {
+                id: binding.profile_id,
+                home: binding.home,
+                native_managed: true,
+            },
+            operator_home: host.operator_home().to_path_buf(),
+            executable_search_path: host.executable_search_path().to_owned(),
+            instruction_source_path: self.instructions.source_path,
+            instruction_entry_file: self.instructions.entry_file,
+            instruction_content: self.instructions.entry_content,
+            hermes: None,
+            pi: None,
+            claude: None,
+            cursor: None,
+            opencode: None,
+        }
+    }
 }
 
 pub(super) async fn resolve_chat_workspace(
@@ -552,13 +635,12 @@ async fn resolve_issue_workspace(
     let Some(issue_id) = issue_id else {
         return Ok(None);
     };
-    let issue = sqlx::query(
+    let issue = pg_query!(
         "SELECT project_id::text AS project_id,
                 project_workspace_id::text AS project_workspace_id
          FROM issues WHERE org_id=$1::uuid AND id=$2::uuid FOR SHARE",
+        [organization_id, issue_id],
     )
-    .bind(organization_id)
-    .bind(issue_id)
     .fetch_optional(&mut **tx)
     .await?
     .ok_or_else(|| invalid("Chat primary issue is outside the organization"))?;
@@ -577,7 +659,7 @@ async fn resolve_issue_workspace(
     let Some(project_id) = project_id else {
         return Ok(None);
     };
-    let rows = sqlx::query(
+    let rows = pg_query!(
         "SELECT w.id::text AS id, w.project_id::text AS project_id, w.cwd,
                 w.source_type, w.visibility, w.setup_command, w.cleanup_command,
                 w.remote_provider, w.remote_workspace_ref, w.shared_workspace_key,
@@ -587,9 +669,8 @@ async fn resolve_issue_workspace(
          WHERE w.org_id=$1::uuid AND w.project_id=$2::uuid AND w.is_primary=true
          ORDER BY w.id
          FOR SHARE OF w, p",
+        [organization_id, project_id],
     )
-    .bind(organization_id)
-    .bind(project_id)
     .fetch_all(&mut **tx)
     .await?;
     if rows.len() != 1 {
@@ -608,7 +689,7 @@ async fn workspace_rows(
     workspace_id: &str,
     project_id: Option<&str>,
 ) -> Result<Vec<sqlx::postgres::PgRow>> {
-    Ok(sqlx::query(
+    Ok(pg_query!(
         "SELECT w.id::text AS id, w.project_id::text AS project_id, w.cwd,
                 w.source_type, w.visibility, w.setup_command, w.cleanup_command,
                 w.remote_provider, w.remote_workspace_ref, w.shared_workspace_key,
@@ -618,10 +699,8 @@ async fn workspace_rows(
          WHERE w.org_id=$1::uuid AND w.id=$2::uuid
            AND ($3::uuid IS NULL OR w.project_id=$3::uuid)
          FOR SHARE OF w, p",
+        [organization_id, workspace_id, project_id],
     )
-    .bind(organization_id)
-    .bind(workspace_id)
-    .bind(project_id)
     .fetch_all(&mut **tx)
     .await?)
 }

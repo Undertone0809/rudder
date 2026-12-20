@@ -4,11 +4,10 @@
 //! projections. Resource writes claim the individual legacy resource row in
 //! the same transaction as the mutation; they do not claim attached Projects.
 
+use super::agent_core::native_authorizer;
 use super::*;
-use crate::member_directory_auth::MemberDirectoryNativeAuth;
 use crate::native_session_auth::NativeIngressIdentity;
 use actix_web::http::Method;
-use futures_util::StreamExt;
 use rudder_d1_persistence::{
     OrganizationResourceCommand, OrganizationResourceCreateCommand, OrganizationResourceOperation,
     PublicOrganizationResourceError, ResultState, StoreError,
@@ -19,9 +18,6 @@ use rudder_d1_persistence::{
     },
 };
 use serde_json::{Value, json};
-use uuid::Uuid;
-
-const MAX_BODY_BYTES: usize = 10 * 1024 * 1024;
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(super) enum Endpoint {
@@ -113,26 +109,12 @@ pub(super) fn reserved_path(path: &str) -> bool {
 }
 
 fn path_parts(path: &str) -> Vec<String> {
-    let decoded = decode_path(path);
+    let decoded = decoded_path(path);
     decoded
         .split('/')
         .filter(|segment| !segment.is_empty())
         .map(str::to_owned)
         .collect()
-}
-
-fn decode_path(path: &str) -> String {
-    let mut decoded = path.to_owned();
-    for _ in 0..4 {
-        let next = percent_encoding::percent_decode_str(&decoded)
-            .decode_utf8_lossy()
-            .into_owned();
-        if next == decoded {
-            break;
-        }
-        decoded = next;
-    }
-    decoded
 }
 
 pub(super) async fn handle(
@@ -144,14 +126,7 @@ pub(super) async fn handle(
     if let Some(response) = private_host_rejection(&state, &request) {
         return response;
     }
-    let _admission = match state.foundation.admission.acquire().await {
-        Ok(permit) => permit,
-        Err(_) => {
-            return state
-                .foundation
-                .json_error(StatusCode::SERVICE_UNAVAILABLE, "request_queue_full");
-        }
-    };
+    let _admission = try_response!(state.foundation.admit().await);
     let identity = match resolve_public_http_identity(&state, &request).await {
         Ok(identity) => identity,
         Err((status, reason)) => return state.foundation.json_error(status, reason),
@@ -162,20 +137,8 @@ pub(super) async fn handle(
         return HttpResponse::Forbidden()
             .json(json!({"error":crate::local_account_ingress::BOARD_ORIGIN_ERROR}));
     }
-    let body = match read_body(
-        &mut payload,
-        state
-            .foundation
-            .config
-            .max_request_bytes
-            .min(MAX_BODY_BYTES),
-    )
-    .await
-    {
-        Ok(body) => body,
-        Err(response) => return *response,
-    };
-    let Some((actor, session_id)) = actor_and_session(&identity) else {
+    let body = try_response!(read_request::load_write_body(&state, &mut payload).await);
+    let Some((actor, session_id)) = identity.actor_and_session() else {
         return state
             .foundation
             .json_error(StatusCode::UNAUTHORIZED, "unauthorized");
@@ -222,16 +185,8 @@ pub(super) async fn handle(
                 }
                 Err(response) => return response,
             };
-            let DatabaseState::Configured(_) = &state.foundation.database else {
-                return state
-                    .foundation
-                    .json_error(StatusCode::SERVICE_UNAVAILABLE, "database_disabled");
-            };
-            let Some(store) = state.foundation.d1_mutations.as_ref() else {
-                return state
-                    .foundation
-                    .json_error(StatusCode::SERVICE_UNAVAILABLE, "database_disabled");
-            };
+            try_response!(state.foundation.database_pool());
+            let store = try_response!(state.foundation.mutation_store());
             let command = OrganizationResourceCreateCommand {
                 organization_id: organization_id.clone(),
                 actor_kind: "board".to_owned(),
@@ -283,16 +238,8 @@ pub(super) async fn handle(
                     Err(response) => return response,
                 }
             };
-            let DatabaseState::Configured(_) = &state.foundation.database else {
-                return state
-                    .foundation
-                    .json_error(StatusCode::SERVICE_UNAVAILABLE, "database_disabled");
-            };
-            let Some(store) = state.foundation.d1_mutations.as_ref() else {
-                return state
-                    .foundation
-                    .json_error(StatusCode::SERVICE_UNAVAILABLE, "database_disabled");
-            };
+            try_response!(state.foundation.database_pool());
+            let store = try_response!(state.foundation.mutation_store());
             let expected_resource_id = resource_id.clone();
             let command = OrganizationResourceCommand {
                 organization_id: organization_id.clone(),
@@ -356,67 +303,6 @@ fn endpoint_organization_id(endpoint: &Endpoint) -> &str {
     }
 }
 
-fn actor_and_session(identity: &NativeIngressIdentity) -> Option<(ActorIdentity, String)> {
-    match identity {
-        NativeIngressIdentity::None => None,
-        NativeIngressIdentity::LocalImplicit => Some((
-            ActorIdentity::new("user", "local-board").ok()?,
-            "local-implicit".to_owned(),
-        )),
-        NativeIngressIdentity::Session(identity) => Some((
-            ActorIdentity::new("user", &identity.user_id).ok()?,
-            identity.session_id.clone(),
-        )),
-        NativeIngressIdentity::BoardKey {
-            user_id, key_id, ..
-        } => Some((
-            ActorIdentity::new("user", user_id).ok()?,
-            format!("board-key:{key_id}"),
-        )),
-        NativeIngressIdentity::AgentKey {
-            agent_id, key_id, ..
-        } => Some((
-            ActorIdentity::new("agent", agent_id).ok()?,
-            format!("agent-key:{key_id}"),
-        )),
-        NativeIngressIdentity::AgentJwt(identity) => Some((
-            ActorIdentity::new("agent", &identity.agent_id).ok()?,
-            format!("agent-jwt:{}", identity.agent_id),
-        )),
-    }
-}
-
-fn native_authorizer<'a>(
-    identity: &'a NativeIngressIdentity,
-    actor: &'a ActorIdentity,
-    session_id: &'a str,
-    state: &'a IngressState,
-) -> Option<MemberDirectoryNativeAuth<'a>> {
-    match identity {
-        NativeIngressIdentity::None => None,
-        NativeIngressIdentity::LocalImplicit => Some(MemberDirectoryNativeAuth::LocalImplicit),
-        NativeIngressIdentity::Session(identity) => Some(MemberDirectoryNativeAuth::Session {
-            identity,
-            kind: state
-                .config
-                .session_auth
-                .as_ref()
-                .map_or(NativeSessionAuthKind::BetterAuth, |config| config.kind),
-        }),
-        NativeIngressIdentity::BoardKey { token_hash, .. }
-        | NativeIngressIdentity::AgentKey { token_hash, .. } => {
-            Some(MemberDirectoryNativeAuth::Bearer {
-                actor,
-                session_id,
-                token_hash,
-            })
-        }
-        NativeIngressIdentity::AgentJwt(identity) => {
-            Some(MemberDirectoryNativeAuth::AgentJwt { identity })
-        }
-    }
-}
-
 async fn catalog_read(
     state: &IngressState,
     organization_id: &str,
@@ -424,16 +310,8 @@ async fn catalog_read(
     identity: &NativeIngressIdentity,
     authorizer: &dyn NativeAgentAuthorizer,
 ) -> HttpResponse {
-    let DatabaseState::Configured(_) = &state.foundation.database else {
-        return state
-            .foundation
-            .json_error(StatusCode::SERVICE_UNAVAILABLE, "database_disabled");
-    };
-    let Some(store) = state.foundation.d1_mutations.as_ref() else {
-        return state
-            .foundation
-            .json_error(StatusCode::SERVICE_UNAVAILABLE, "database_disabled");
-    };
+    try_response!(state.foundation.database_pool());
+    let store = try_response!(state.foundation.mutation_store());
     match store
         .organization_catalog_read_public(organization_id, input, authorizer)
         .await
@@ -494,36 +372,6 @@ fn mutation_error(state: &IngressState, error: PublicOrganizationResourceError) 
     }
 }
 
-fn request_idempotency_key(request: &HttpRequest) -> String {
-    request
-        .headers()
-        .get("x-rudder-idempotency-key")
-        .and_then(|value| value.to_str().ok())
-        .map(str::trim)
-        .filter(|value| !value.is_empty() && value.len() <= 256)
-        .map(ToOwned::to_owned)
-        .unwrap_or_else(|| Uuid::new_v4().to_string())
-}
-
-async fn read_body(
-    payload: &mut web::Payload,
-    max_bytes: usize,
-) -> Result<Vec<u8>, Box<HttpResponse>> {
-    let mut body = Vec::new();
-    while let Some(chunk) = payload.next().await {
-        let chunk = chunk.map_err(|_| {
-            Box::new(HttpResponse::BadRequest().json(json!({"error":"Invalid request body"})))
-        })?;
-        if body.len().saturating_add(chunk.len()) > max_bytes {
-            return Err(Box::new(
-                HttpResponse::PayloadTooLarge().json(json!({"error":"Request body too large"})),
-            ));
-        }
-        body.extend_from_slice(&chunk);
-    }
-    Ok(body)
-}
-
 // Keep the ready-to-send transport error at this narrow ingress boundary.
 #[allow(clippy::result_large_err)]
 fn parse_json(request: &HttpRequest, body: &[u8]) -> Result<Option<Value>, HttpResponse> {
@@ -534,14 +382,7 @@ fn parse_json(request: &HttpRequest, body: &[u8]) -> Result<Option<Value>, HttpR
         .headers()
         .get(header::CONTENT_TYPE)
         .and_then(|value| value.to_str().ok())
-        .is_some_and(|value| {
-            !value
-                .split(';')
-                .next()
-                .unwrap_or_default()
-                .trim()
-                .eq_ignore_ascii_case("application/json")
-        })
+        .is_some_and(|value| !is_json_media_type(value))
     {
         return Ok(None);
     }

@@ -1,11 +1,11 @@
 //! Board CLI challenge orchestration and credential persistence. No Node process.
 use super::{
-    CliError, Options, api_response_error, build_request_url, env_value, infer_api_base,
-    load_profile, nonempty, read_bounded, redact_json, request_timeout,
+    CliError, MAX_RESPONSE_BYTES, Options, api_client, api_response_error, bearer_header,
+    build_request_url, env_value, load_profile, nonempty, read_bounded, redact_json,
+    transport_error,
 };
 use reqwest::blocking::Client;
-use reqwest::header::{ACCEPT, AUTHORIZATION, CONTENT_TYPE, HeaderValue};
-use reqwest::redirect::Policy;
+use reqwest::header::{ACCEPT, AUTHORIZATION, CONTENT_TYPE};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::io::Write;
@@ -49,66 +49,29 @@ pub(super) fn parse(args: &[String]) -> Result<AuthCommand, CliError> {
         no_browser: false,
         data_dir: None,
     };
-    let mut index = 2;
-    while index < args.len() {
-        match args[index].as_str() {
-            "--json" => {
-                command.options.json = true;
-                index += 1;
-                continue;
+    let login = matches!(operation, Operation::Login);
+    let mut args = args[2..].iter().map(String::as_str);
+    while let Some(argument) = args.next() {
+        match argument {
+            "--json" => command.options.json = true,
+            "--full-ids" => command.options.full_ids = true,
+            "--instance-admin" if login => command.instance_admin = true,
+            "--no-browser" if login => command.no_browser = true,
+            _ => {
+                let (flag, value) = super::split_option(argument);
+                let target = match flag {
+                    "--org-id" | "-O" if login => &mut command.options.org_id,
+                    "--data-dir" | "-d" => &mut command.data_dir,
+                    // Accepted client metadata. Auth commands never submit agent runs.
+                    "--run-id" => {
+                        super::option_value(flag, value, &mut args)?;
+                        continue;
+                    }
+                    _ => command.options.client_option(flag)?,
+                };
+                *target = Some(super::option_value(flag, value, &mut args)?.to_owned());
             }
-            "--full-ids" => {
-                command.options.full_ids = true;
-                index += 1;
-                continue;
-            }
-            "--instance-admin" if matches!(operation, Operation::Login) => {
-                command.instance_admin = true;
-                index += 1;
-                continue;
-            }
-            "--no-browser" if matches!(operation, Operation::Login) => {
-                command.no_browser = true;
-                index += 1;
-                continue;
-            }
-            _ => {}
         }
-        let (flag, inline) = args[index]
-            .split_once('=')
-            .map_or((args[index].as_str(), None), |(flag, value)| {
-                (flag, Some(value))
-            });
-        let target = match flag {
-            "--api-base" => &mut command.options.api_base,
-            "--api-key" => &mut command.options.api_key,
-            "--org-id" | "-O" if matches!(operation, Operation::Login) => {
-                &mut command.options.org_id
-            }
-            "--context" => &mut command.options.context_path,
-            "--profile" => &mut command.options.profile,
-            "--config" | "-c" => &mut command.options.config_path,
-            "--data-dir" | "-d" => &mut command.data_dir,
-            // Accepted common client metadata; these auth operations do not submit agent runs.
-            "--run-id" => {
-                index += if inline.is_some() { 1 } else { 2 };
-                if index > args.len() {
-                    return Err(CliError::cli("--run-id requires a value"));
-                }
-                continue;
-            }
-            _ => return Err(CliError::cli(format!("unknown argument: {flag}"))),
-        };
-        let value = if let Some(value) = inline {
-            value.to_owned()
-        } else {
-            index += 1;
-            args.get(index)
-                .cloned()
-                .ok_or_else(|| CliError::cli(format!("{flag} requires a value")))?
-        };
-        *target = Some(value);
-        index += 1;
     }
     Ok(command)
 }
@@ -143,21 +106,11 @@ impl AuthCommand {
             environment.insert("RUDDER_HOME".to_owned(), directory.to_owned());
         }
         let profile = load_profile(&self.options, &environment)?;
-        let base = nonempty(self.options.api_base.as_deref())
-            .or_else(|| env_value(&environment, "RUDDER_API_URL"))
-            .or(profile.api_base.as_deref())
-            .map(str::to_owned)
-            .unwrap_or_else(|| infer_api_base(&self.options, &environment));
+        let base = self.options.api_base(&environment, &profile);
         let base = base.trim().trim_end_matches('/');
         build_request_url(base, "/api/cli-auth/me", "")?;
         let path = store::path(&environment)?;
-        let client = Client::builder()
-            .timeout(request_timeout(&environment)?)
-            .redirect(Policy::none())
-            .build()
-            .map_err(|_| {
-                CliError::transport("api_transport_error", "could not initialize API client")
-            })?;
+        let client = api_client(&environment)?;
         match self.operation {
             Operation::Login => {
                 // Fail before issuing a new challenge if an existing store cannot be read safely.
@@ -379,23 +332,11 @@ fn request(
             .body(body.to_string());
     }
     if let Some(token) = token {
-        let header = HeaderValue::from_str(&format!("Bearer {token}")).map_err(|_| {
-            CliError::cli("API key contains characters that are invalid in an HTTP header")
-        })?;
-        builder = builder.header(AUTHORIZATION, header);
+        builder = builder.header(AUTHORIZATION, bearer_header(token)?);
     }
-    let response = builder.send().map_err(|error| {
-        if error.is_timeout() {
-            CliError::transport("request_timeout", "API request timed out")
-        } else {
-            CliError::transport(
-                "api_transport_error",
-                "API request failed before receiving a response",
-            )
-        }
-    })?;
+    let response = builder.send().map_err(transport_error)?;
     let status = response.status().as_u16();
-    let bytes = read_bounded(response)?;
+    let bytes = read_bounded(response, MAX_RESPONSE_BYTES)?;
     if !(200..300).contains(&status) {
         return Err(api_response_error(status, &bytes, token.unwrap_or("")));
     }

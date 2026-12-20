@@ -1,11 +1,12 @@
 //! Automation GET authority. Mutation, trigger and coalescing services keep their owners.
 mod projection;
+use crate::row_projection::array;
 use crate::{
     StoreError,
     activity_reads::{JsString, utc_date_text, utc_stamp},
     legacy_read_json::normalize_legacy_read_json,
 };
-use projection::{Object, array, encode, projection, record, text};
+use projection::{Object, encode, projection, record, text};
 use serde::Deserialize;
 use sqlx::{PgPool, Postgres, Row, Transaction};
 use std::collections::BTreeMap;

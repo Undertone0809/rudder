@@ -31,62 +31,14 @@ impl Context<'_> {
             && self.request.local_implicit
     }
 }
-pub(super) fn now() -> String {
-    timestamp(time::OffsetDateTime::now_utc())
-}
-fn timestamp(t: time::OffsetDateTime) -> String {
-    let t = t.to_offset(time::UtcOffset::UTC);
-    format!(
-        "{}.{:03}Z",
-        t.format(
-            &time::format_description::parse_borrowed::<2>(
-                "[year]-[month]-[day]T[hour]:[minute]:[second]"
-            )
-            .expect("constant format")
-        )
-        .expect("timestamp"),
-        t.millisecond()
-    )
-}
+pub(super) use crate::row_projection::now;
+use crate::row_projection::{column, command_row};
+
 pub(super) fn decode(raw: &str) -> Result<Value> {
     let value = super::json_boundary::parse(raw).map_err(|_| http(500, "Internal server error"))?;
-    let mut result = serde_json::Map::new();
-    for (key, value) in value
-        .as_object()
-        .ok_or_else(|| http(500, "Invalid database record"))?
-    {
-        let mut parts = key.split('_');
-        let mut key = parts.next().unwrap_or("").to_owned();
-        for part in parts {
-            let mut chars = part.chars();
-            if let Some(c) = chars.next() {
-                key.extend(c.to_uppercase());
-            }
-            key.extend(chars);
-        }
-        let mut value = value.clone();
-        if key.ends_with("At")
-            && let Some(v) = value.as_str()
-            && let Ok(t) =
-                time::OffsetDateTime::parse(v, &time::format_description::well_known::Rfc3339)
-        {
-            value = json!(timestamp(t));
-        }
-        result.insert(key, value);
-    }
-    Ok(Value::Object(result))
-}
-fn column(key: &str) -> String {
-    let mut result = String::new();
-    for c in key.chars() {
-        if c.is_ascii_uppercase() {
-            result.push('_');
-            result.push(c.to_ascii_lowercase())
-        } else {
-            result.push(c)
-        }
-    }
-    result
+    command_row(value)
+        .map(Value::Object)
+        .ok_or_else(|| http(500, "Invalid database record"))
 }
 pub(super) async fn insert(tx: &mut Tx<'_>, table: &'static str, record: &Value) -> Result<Value> {
     assert!(["agent_config_revisions", "agent_api_keys",].contains(&table));

@@ -52,94 +52,35 @@ fn endpoint_for_path(path: &str, method: &Method) -> Option<Endpoint> {
     if !matches!(*method, Method::GET | Method::HEAD) {
         return None;
     }
-    let path = path.strip_prefix('/')?;
-    let path = path.strip_suffix('/').unwrap_or(path);
-    let parts = path.split('/').collect::<Vec<_>>();
-    if parts.iter().any(|part| part.is_empty()) {
-        return None;
-    }
-    match parts.as_slice() {
-        [api, orgs, raw_org_id, heartbeat_runs]
-            if api.eq_ignore_ascii_case("api")
-                && orgs.eq_ignore_ascii_case("orgs")
-                && heartbeat_runs.eq_ignore_ascii_case("heartbeat-runs") =>
-        {
-            Some(Endpoint::List {
-                organization_id: decode_capture(raw_org_id)?,
-                surface: Surface::Heartbeat,
-            })
-        }
-        [api, orgs, raw_org_id, agent_runs]
-            if api.eq_ignore_ascii_case("api")
-                && orgs.eq_ignore_ascii_case("orgs")
-                && agent_runs.eq_ignore_ascii_case("agent-runs") =>
-        {
-            Some(Endpoint::List {
-                organization_id: decode_capture(raw_org_id)?,
-                surface: Surface::Agent,
-            })
-        }
-        [api, orgs, raw_org_id, agent_runs, overview]
-            if api.eq_ignore_ascii_case("api")
-                && orgs.eq_ignore_ascii_case("orgs")
-                && agent_runs.eq_ignore_ascii_case("agent-runs")
-                && overview.eq_ignore_ascii_case("overview") =>
-        {
-            Some(Endpoint::Overview {
-                organization_id: decode_capture(raw_org_id)?,
-            })
-        }
-        [api, surface, raw_reference]
-            if api.eq_ignore_ascii_case("api")
-                && (surface.eq_ignore_ascii_case("heartbeat-runs")
-                    || surface.eq_ignore_ascii_case("agent-runs")) =>
-        {
-            Some(Endpoint::Run {
-                reference: decode_capture(raw_reference)?,
-                surface: run_surface(surface),
-                operation: RunOperation::Detail,
-            })
-        }
-        [api, surface, raw_reference, leaf]
-            if api.eq_ignore_ascii_case("api")
-                && (surface.eq_ignore_ascii_case("heartbeat-runs")
-                    || surface.eq_ignore_ascii_case("agent-runs"))
-                && (leaf.eq_ignore_ascii_case("events")
-                    || leaf.eq_ignore_ascii_case("workspace-operations")
-                    || leaf.eq_ignore_ascii_case("log")) =>
-        {
-            Some(Endpoint::Run {
-                reference: decode_capture(raw_reference)?,
-                surface: run_surface(surface),
-                operation: if leaf.eq_ignore_ascii_case("log") {
-                    RunOperation::Log
-                } else if leaf.eq_ignore_ascii_case("events") {
-                    RunOperation::Events
-                } else {
-                    RunOperation::WorkspaceOperations
-                },
-            })
-        }
-        [api, operations, raw_id, log]
-            if api.eq_ignore_ascii_case("api")
-                && operations.eq_ignore_ascii_case("workspace-operations")
-                && log.eq_ignore_ascii_case("log") =>
-        {
-            Some(Endpoint::WorkspaceLog {
-                operation_id: decode_capture(raw_id)?,
-            })
-        }
-        [api, issues, raw_issue_reference, active_run]
-            if api.eq_ignore_ascii_case("api")
-                && issues.eq_ignore_ascii_case("issues")
-                && active_run.eq_ignore_ascii_case("active-run") =>
-        {
-            Some(Endpoint::Active {
-                issue_reference: decode_capture(raw_issue_reference)?,
-            })
-        }
-        _ => None,
-    }
+
+    let path = ApiPath::parse(path)?;
+    Some(match path.segments().as_slice() {
+        ["orgs", _, surface @ ("heartbeat-runs" | "agent-runs")] => Endpoint::List {
+            organization_id: path.decode(1)?,
+            surface: run_surface(surface),
+        },
+        ["orgs", _, "agent-runs", "overview"] => Endpoint::Overview {
+            organization_id: path.decode(1)?,
+        },
+        [surface @ ("heartbeat-runs" | "agent-runs"), _, tail @ ..] => Endpoint::Run {
+            reference: path.decode(1)?,
+            surface: run_surface(surface),
+            operation: match tail {
+                [] => RunOperation::Detail,
+                ["events"] => RunOperation::Events,
+                ["log"] => RunOperation::Log,
+                ["workspace-operations"] => RunOperation::WorkspaceOperations,
+                _ => return None,
+            },
+        },
+        ["workspace-operations", _, "log"] => Endpoint::WorkspaceLog {
+            operation_id: path.decode(1)?,
+        },
+        ["issues", _, "active-run"] => Endpoint::Active {
+            issue_reference: path.decode(1)?,
+        },
+        _ => return None,
+    })
 }
 
 fn run_surface(value: &str) -> Surface {
@@ -162,10 +103,7 @@ pub(super) async fn dispatch_alias(
     let Some(endpoint) = endpoint_for_path(request.uri().path(), request.method()) else {
         return HttpResponse::NotFound().json(json!({"error":"Run route not found"}));
     };
-    let body = match read_request::load_body(&state, &mut payload).await {
-        Ok(body) => body,
-        Err(response) => return response,
-    };
+    let body = try_response!(read_request::load_body(&state, &mut payload).await);
     if let Some(response) = malformed_public_json_response(&request, &body) {
         return response;
     }
@@ -180,35 +118,9 @@ async fn execute(
     if let Some(response) = private_host_rejection(&state, &request) {
         return response;
     }
-    if state.config.forwarding_policy.identity(&request).is_err() {
-        return json_error(StatusCode::BAD_REQUEST, "invalid_forwarding_identity");
-    }
-    let _permit = match state.foundation.admission.acquire().await {
-        Ok(permit) => permit,
-        Err(AdmissionError::QueueFull) => {
-            return json_error(StatusCode::SERVICE_UNAVAILABLE, "request_queue_full");
-        }
-    };
-    if state.config.identity_auth.is_none() {
-        return json_error(
-            StatusCode::SERVICE_UNAVAILABLE,
-            "native_identity_unavailable",
-        );
-    }
-    let DatabaseState::Configured(pool) = &state.foundation.database else {
-        return json_error(StatusCode::SERVICE_UNAVAILABLE, "database_disabled");
-    };
-    let identity = match resolve_public_http_identity(&state, &request).await {
-        Ok(identity) => identity,
-        Err((status, code)) => return json_error(status, code),
-    };
-    if let Some(response) = agent_run_context_mismatch_response(&request, &identity) {
-        return response;
-    }
-    if matches!(&identity, NativeIngressIdentity::None) {
-        return json_error(StatusCode::UNAUTHORIZED, "Unauthorized");
-    }
-    let Some((actor, session_id)) = agent_core::actor_and_session(&identity) else {
+    let (_permit, pool, identity) =
+        try_response!(read_request::admitted_read_identity(&state, &request, json_error).await);
+    let Some((actor, session_id)) = identity.actor_and_session() else {
         return json_error(StatusCode::UNAUTHORIZED, "Unauthorized");
     };
     let Some(native_auth) = agent_core::native_authorizer(&identity, &actor, &session_id, &state)
@@ -250,7 +162,7 @@ async fn execute(
             operation,
         } => {
             let not_found = not_found_run_message(surface);
-            let (run_id, organization_id) = match resolve_run_reference(
+            let (run_id, organization_id) = try_response!(resolve_run_reference(
                 pool,
                 &state,
                 &identity,
@@ -258,11 +170,7 @@ async fn execute(
                 &reference,
                 not_found,
             )
-            .await
-            {
-                Ok(resolution) => resolution,
-                Err(response) => return response,
-            };
+            .await);
             if operation == RunOperation::Log {
                 return logs::read(
                     pool,
@@ -419,18 +327,7 @@ fn not_found_run_message(surface: Surface) -> &'static str {
     }
 }
 
-type QueryValues = std::collections::HashMap<String, Vec<String>>;
-
-fn query_values(query: &str) -> QueryValues {
-    let mut values = QueryValues::new();
-    for (key, value) in url::form_urlencoded::parse(query.as_bytes()) {
-        values
-            .entry(key.into_owned())
-            .or_default()
-            .push(value.into_owned());
-    }
-    values
-}
+use super::read_request::{QueryValues, query_values};
 
 fn first_or_joined(values: Option<&Vec<String>>) -> Option<String> {
     values.filter(|values| !values.is_empty()).map(|values| {
@@ -462,60 +359,19 @@ fn number_query(query: &QueryValues, key: &str, default: f64) -> f64 {
 }
 
 pub(super) fn js_number(raw: &str) -> Option<f64> {
-    let raw = raw.trim();
-    if raw.is_empty() {
+    let value = raw.trim();
+    if value.is_empty() {
         return Some(0.0);
     }
-    let (negative, unsigned) = if let Some(value) = raw.strip_prefix('-') {
-        (true, value)
-    } else if let Some(value) = raw.strip_prefix('+') {
-        (false, value)
-    } else {
-        (false, raw)
+    let Some((digits, radix)) = radix_digits(value) else {
+        return value.parse().ok();
     };
-    let prefix = unsigned.as_bytes().get(..2);
-    let has_radix_prefix = prefix.is_some_and(|prefix| {
-        prefix.eq_ignore_ascii_case(b"0x")
-            || prefix.eq_ignore_ascii_case(b"0b")
-            || prefix.eq_ignore_ascii_case(b"0o")
-    });
-    if (negative || raw.starts_with('+')) && has_radix_prefix {
-        return None;
-    }
-    let radix = if !negative && !raw.starts_with('+') {
-        if prefix.is_some_and(|prefix| prefix.eq_ignore_ascii_case(b"0x")) {
-            Some(16)
-        } else if prefix.is_some_and(|prefix| prefix.eq_ignore_ascii_case(b"0b")) {
-            Some(2)
-        } else if prefix.is_some_and(|prefix| prefix.eq_ignore_ascii_case(b"0o")) {
-            Some(8)
-        } else {
-            None
-        }
-    } else {
-        None
-    };
-    let Some(radix) = radix else {
-        return raw.parse::<f64>().ok();
-    };
-    let digits = &unsigned[2..];
     if digits.is_empty() {
         return None;
     }
-    let mut number = 0.0;
-    for digit in digits.bytes() {
-        let digit = match digit {
-            b'0'..=b'9' => usize::from(digit - b'0'),
-            b'a'..=b'f' => usize::from(digit - b'a' + 10),
-            b'A'..=b'F' => usize::from(digit - b'A' + 10),
-            _ => return None,
-        };
-        if digit >= radix {
-            return None;
-        }
-        number = number * radix as f64 + digit as f64;
-    }
-    Some(number)
+    digits.chars().try_fold(0.0, |number, digit| {
+        Some(number * f64::from(radix) + f64::from(digit.to_digit(radix)?))
+    })
 }
 
 fn js_parse_int(raw: &str) -> Option<f64> {
@@ -870,15 +726,7 @@ pub(super) async fn resolve_issue_reference(
 }
 
 fn legacy_issue_identifier(reference: &str) -> Option<String> {
-    let (prefix, number) = reference.split_once('-')?;
-    if prefix.is_empty()
-        || !prefix.as_bytes()[0].is_ascii_alphabetic()
-        || !prefix.bytes().all(|byte| byte.is_ascii_alphanumeric())
-        || number.is_empty()
-        || !number.bytes().all(|byte| byte.is_ascii_digit())
-    {
-        return None;
-    }
+    issue_identifier(reference)?;
     Some(reference.to_ascii_uppercase())
 }
 
@@ -890,22 +738,8 @@ fn short_run_reference(reference: &str) -> Option<String> {
             && prefix.bytes().all(|byte| byte.is_ascii_hexdigit()))
         .then(|| prefix.to_owned());
     }
-    (!is_uuid_like(&normalized)
-        && normalized.len() >= 8
-        && normalized.bytes().all(|byte| byte.is_ascii_hexdigit()))
-    .then_some(normalized)
-}
-
-fn is_uuid_like(value: &str) -> bool {
-    let bytes = value.as_bytes();
-    bytes.len() == 36
-        && [8, 13, 18, 23].iter().all(|index| bytes[*index] == b'-')
-        && matches!(bytes[14], b'1'..=b'5')
-        && matches!(bytes[19].to_ascii_lowercase(), b'8' | b'9' | b'a' | b'b')
-        && bytes
-            .iter()
-            .enumerate()
-            .all(|(index, byte)| [8, 13, 18, 23].contains(&index) || byte.is_ascii_hexdigit())
+    (normalized.len() >= 8 && normalized.bytes().all(|byte| byte.is_ascii_hexdigit()))
+        .then_some(normalized)
 }
 
 fn unique_short_run_ids(run_ids: Vec<String>) -> Vec<String> {
@@ -934,13 +768,6 @@ fn unique_short_run_ids(run_ids: Vec<String>) -> Vec<String> {
         .into_iter()
         .map(|id| format!("run_{id}"))
         .collect()
-}
-
-fn decode_capture(value: &str) -> Option<String> {
-    percent_encoding::percent_decode_str(value)
-        .decode_utf8()
-        .ok()
-        .map(|value| value.into_owned())
 }
 
 fn invalid_run_request() -> HttpResponse {
@@ -1082,6 +909,25 @@ mod tests {
         );
         assert_eq!(legacy_issue_identifier("old-14"), Some("OLD-14".to_owned()));
         assert_eq!(legacy_issue_identifier("bad-prefix"), None);
+        assert_eq!(legacy_issue_identifier("x1-000"), Some("X1-000".to_owned()));
+        for invalid in ["1A-2", "Å-1", "X-１", "a--1", "a-", " a-3", "a-2/"] {
+            assert_eq!(legacy_issue_identifier(invalid), None, "{invalid}");
+        }
+    }
+
+    #[test]
+    fn number_coercion_preserves_the_two_limit_contracts() {
+        for raw in [
+            "0XFF", "0o13", "0B10", "1.2e3", "-1.5", "0Ȳ", "0b22", "-0x1",
+        ] {
+            assert_eq!(crate::parse_query_number(raw), js_number(raw), "{raw}");
+        }
+        assert_eq!(crate::parse_query_number("0x+1"), Some(1.0));
+        assert_eq!(js_number("0x+1"), None);
+        assert_eq!(crate::parse_query_number("0x10000000000000000"), None);
+        assert_eq!(js_number("0x10000000000000000"), Some(2.0_f64.powi(64)));
+        assert_eq!(crate::parse_query_number(""), None);
+        assert_eq!(js_number(" "), Some(0.0));
     }
 
     #[test]

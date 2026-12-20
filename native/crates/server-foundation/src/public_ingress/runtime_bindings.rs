@@ -48,10 +48,7 @@ async fn read(
     org_id: String,
     input: Request,
 ) -> HttpResponse {
-    if let Some(response) = malformed_public_json_response(&request, &body) {
-        return response;
-    }
-    if let Some(response) = private_host_rejection(&state, &request) {
+    if let Some(response) = super::read_request::body_or_host_rejection(&state, &request, &body) {
         return response;
     }
     let foundation = &state.foundation;
@@ -117,17 +114,7 @@ async fn read(
     let DatabaseState::Configured(pool) = &foundation.database else {
         return unavailable();
     };
-    let mut tx = match pool.begin().await {
-        Ok(tx) => tx,
-        Err(_) => return unavailable(),
-    };
-    if sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
-        .execute(&mut *tx)
-        .await
-        .is_err()
-    {
-        return unavailable();
-    }
+    let mut tx = try_response!(read_snapshot(pool).await.map_err(|_| unavailable()));
     // Membership/revocation and every target/binding row share one snapshot.
     match native_bearer_auth::revalidate_native_bearer_in_snapshot(
         &mut tx,
@@ -230,6 +217,4 @@ pub(super) fn reserved_path(path: &str) -> bool {
                 && parts[5].eq_ignore_ascii_case("runtime-binding")))
 }
 
-fn error(status: StatusCode, message: &str) -> HttpResponse {
-    HttpResponse::build(status).json(serde_json::json!({"error": message}))
-}
+use crate::public_ingress::api_error as error;

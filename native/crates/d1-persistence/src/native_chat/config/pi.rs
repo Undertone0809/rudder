@@ -4,7 +4,7 @@
 //! credentials remain in the operator/provider profile and are never copied
 //! into a Rudder profile or persisted in the resolved carrier.
 
-use super::resolve::{ChatWorkspace, load_chat_agent, resolve_chat_workspace};
+use super::resolve::{LocalBinding, load_chat_agent, resolve_chat_workspace};
 use super::{LocalHostContext, Result, fingerprint, invalid, runtime, unsupported};
 use serde_json::{Value, json};
 use sqlx::{Postgres, Row, Transaction};
@@ -43,10 +43,8 @@ pub(crate) async fn resolve_pi_config(
     conversation_id: &str,
     host: &LocalHostContext,
 ) -> std::result::Result<super::ResolvedCodexConfig, super::Error> {
-    let organization_id =
-        super::super::validation::canonical_uuid(organization_id, "organization id")?;
-    let conversation_id =
-        super::super::validation::canonical_uuid(conversation_id, "conversation id")?;
+    let (organization_id, conversation_id) =
+        super::resolve::chat_ids(organization_id, conversation_id)?;
 
     let (pi_node_executable, pi_cli_entry, pi_profiles_root) = host
         .pi_runtime()
@@ -80,35 +78,24 @@ pub(crate) async fn resolve_pi_config(
     let raw_config: String = row.try_get("agent_runtime_config")?;
     let config: Value = serde_json::from_str(&raw_config)
         .map_err(|_| invalid("Agent runtime configuration is malformed"))?;
-    let object = config
-        .as_object()
-        .ok_or_else(|| invalid("Pi Agent runtime configuration must be an object"))?;
-    const ALLOWED: &[&str] = &[
-        "profileId",
-        "cwd",
-        "command",
-        "model",
-        "modelFallbacks",
-        "thinking",
-        "env",
-        "instructionsBundleMode",
-        "instructionsRootPath",
-        "instructionsEntryFile",
-        "instructionsFilePath",
-        "skills",
-        "enabledSkills",
-        "mcpServers",
-        "capabilities",
-        "browser",
-        "computer",
-        "timeoutSec",
-        "graceSec",
-        "heartbeat",
-        "promptTemplate",
-    ];
-    if object.keys().any(|key| !ALLOWED.contains(&key.as_str())) {
-        return Err(unsupported("an unrecognized Pi runtime setting is present"));
-    }
+    let object = runtime::local_settings(
+        &config,
+        &[
+            "cwd",
+            "modelFallbacks",
+            "thinking",
+            "env",
+            "skills",
+            "enabledSkills",
+            "mcpServers",
+            "capabilities",
+            "browser",
+            "computer",
+            "promptTemplate",
+        ],
+        "Pi Agent runtime configuration must be an object",
+        "an unrecognized Pi runtime setting is present",
+    )?;
     if let Some(command) =
         runtime::bounded_runtime_string(object.get("command"), "Pi runtime setting is invalid")?
         && command != "pi"
@@ -159,17 +146,9 @@ pub(crate) async fn resolve_pi_config(
     }
 
     let env = super::hermes::resolve_agent_env(tx, &organization_id, object.get("env")).await?;
-    let env_facts: Vec<Value> = env
-        .iter()
-        .map(|(key, value)| json!({"name":key,"sha256":digest(value.as_bytes())}))
-        .collect();
+    let env_facts = fingerprint::env_facts(&env, fingerprint::hex_digest);
 
-    let ChatWorkspace {
-        cwd,
-        workspace_binding_id,
-        instructions,
-        ..
-    } = resolve_chat_workspace(
+    let workspace = resolve_chat_workspace(
         tx,
         &organization_id,
         &row,
@@ -179,11 +158,11 @@ pub(crate) async fn resolve_pi_config(
         object.get("cwd").and_then(Value::as_str).map(Path::new),
     )
     .await?;
+    let cwd = &workspace.cwd;
+    let workspace_binding_id = &workspace.workspace_binding_id;
+    let instructions = &workspace.instructions;
 
-    let profile_id =
-        runtime::bounded_runtime_string(object.get("profileId"), "Pi profileId is invalid")?
-            .unwrap_or_else(|| "default".to_owned());
-    runtime::validate_profile_id(&profile_id, 128, "Pi profileId is invalid")?;
+    let profile_id = runtime::local_profile_id(object, "Pi profileId is invalid")?;
     let (profile_home, agent_dir, session_dir) = resolve_profile_paths(
         pi_profiles_root,
         host.operator_home(),
@@ -212,7 +191,7 @@ pub(crate) async fn resolve_pi_config(
         "managed-pi"
     };
     let profile_ref = format!("{profile_kind}:{agent_id}:{profile_id}");
-    let env_revision = fingerprint::json_revision(&json!(env_facts));
+    let env_revision = fingerprint::json_revision(&Value::Array(env_facts));
 
     let pi = PiLocalConfig {
         home: profile_home.clone(),
@@ -230,42 +209,24 @@ pub(crate) async fn resolve_pi_config(
         profile_config_revision,
         env_revision,
     };
-    Ok(super::ResolvedCodexConfig {
-        identity: super::RuntimeBindingIdentity {
+    let mut resolved = workspace.into_local(
+        host,
+        LocalBinding {
             agent_id,
             runtime_type,
-            host_id: host.host_id().to_owned(),
-            profile_id: profile_ref,
-            workspace_binding_id,
-            instructions_revision: instructions.revision,
             capability_revision,
-        },
-        // The common carrier keeps these fields for source compatibility. Pi
-        // execution must use `pi`; its IDs never enter Codex request fields.
-        executable: pi.node_executable.clone(),
-        cwd,
-        model: Some(model),
-        reasoning_effort: thinking,
-        plan_mode: false,
-        search_enabled: false,
-        bypass_approvals_and_sandbox: false,
-        count_subscription_usage_as_cost: false,
-        profile: super::ManagedCodexProfile {
-            id: format!("{profile_kind}:{}", pi.profile_id),
+            // The common carrier keeps these fields for source compatibility. Pi
+            // execution must use `pi`; its IDs never enter Codex request fields.
+            profile_ref,
+            executable: pi.node_executable.clone(),
+            model: Some(model),
+            reasoning_effort: thinking,
+            profile_id: format!("{profile_kind}:{}", pi.profile_id),
             home: pi.home.clone(),
-            native_managed: true,
         },
-        operator_home: host.operator_home().to_path_buf(),
-        executable_search_path: host.executable_search_path().to_owned(),
-        instruction_source_path: instructions.source_path,
-        instruction_entry_file: instructions.entry_file,
-        instruction_content: instructions.entry_content,
-        hermes: None,
-        pi: Some(pi),
-        claude: None,
-        cursor: None,
-        opencode: None,
-    })
+    );
+    resolved.pi = Some(pi);
+    Ok(resolved)
 }
 
 fn numeric_policy(object: &serde_json::Map<String, Value>) -> Result<(Option<Duration>, Duration)> {
@@ -385,35 +346,13 @@ fn checked_profile_directory(path: &Path) -> Result<PathBuf> {
 /// Hash only non-secret Pi configuration files. `auth.json` is deliberately
 /// excluded; provider credentials remain in the operator/provider profile.
 fn pi_profile_revision(agent_dir: &Path) -> Result<String> {
-    const MAX: u64 = 1024 * 1024;
-    let mut facts = Vec::new();
-    for name in ["settings.json", "models.json"] {
-        let path = agent_dir.join(name);
-        match fs::symlink_metadata(&path) {
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
-            Err(_) => return Err(invalid("selected Pi profile configuration is unavailable")),
-            Ok(meta) if !meta.is_file() || meta.file_type().is_symlink() || meta.len() > MAX => {
-                return Err(invalid("selected Pi profile configuration is invalid"));
-            }
-            Ok(meta) => {
-                let bytes = fs::read(&path)
-                    .map_err(|_| invalid("selected Pi profile configuration is unavailable"))?;
-                if bytes.len() as u64 != meta.len() || bytes.len() as u64 > MAX {
-                    return Err(invalid("selected Pi profile changed during resolution"));
-                }
-                facts.push(json!({"name":name,"sha256":digest(&bytes)}));
-            }
-        }
-    }
-    Ok(fingerprint::json_revision(&json!(facts)))
-}
-
-fn digest(bytes: &[u8]) -> String {
-    use sha2::{Digest, Sha256};
-    Sha256::digest(bytes)
-        .iter()
-        .map(|byte| format!("{byte:02x}"))
-        .collect()
+    fingerprint::profile_revision(
+        agent_dir,
+        "Pi",
+        &["settings.json", "models.json"],
+        fingerprint::hex_digest,
+        "selected Pi profile changed during resolution",
+    )
 }
 
 #[cfg(test)]

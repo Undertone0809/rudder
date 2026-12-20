@@ -74,6 +74,63 @@ struct Target {
     agent_id: String,
 }
 
+impl Target {
+    async fn authorize_run_mutation(
+        &self,
+        tx: &mut auth::Tx<'_>,
+        actor: &impl NativeChatActor,
+        org: &str,
+        conversation: &str,
+    ) -> Result<String> {
+        runtime_bindings::authorize_chat_target_run_mutation_tx(
+            tx,
+            actor,
+            org,
+            conversation,
+            &self.agent_id,
+            &self.run_id,
+        )
+        .await
+    }
+}
+
+// The target lookup is a nonlocking hint. Every caller still reauthorizes
+// after serialization and checks the exact generation and Run associations.
+async fn lock_control_target(
+    pool: &PgPool,
+    actor: &impl NativeChatActor,
+    org: &str,
+    conversation: &str,
+    generation: &str,
+) -> Result<(auth::Tx<'static>, Target)> {
+    let mut tx = pool.begin().await?;
+    sqlx::query("SET LOCAL statement_timeout = '5s'")
+        .execute(&mut *tx)
+        .await?;
+    let hint = target(&mut tx, actor, conversation, generation).await?;
+    runtime_bindings::lock_native_chat_target_tx(&mut tx, org, conversation).await?;
+    Ok((tx, hint))
+}
+
+async fn lock_stop_target(
+    pool: &PgPool,
+    actor: &impl NativeChatActor,
+    org: &str,
+    conversation: &str,
+    generation: &str,
+) -> Result<(auth::Tx<'static>, Target, String)> {
+    let (mut tx, hint) = lock_control_target(pool, actor, org, conversation, generation).await?;
+    let principal = runtime_bindings::authorize_chat_target_read_locked_tx(
+        &mut tx,
+        actor,
+        org,
+        conversation,
+        &hint.agent_id,
+    )
+    .await?;
+    Ok((tx, hint, principal))
+}
+
 async fn target(
     tx: &mut auth::Tx<'_>,
     actor: &impl NativeChatActor,

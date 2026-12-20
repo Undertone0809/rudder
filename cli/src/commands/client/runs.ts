@@ -2,6 +2,7 @@ import type { HeartbeatRun, HeartbeatRunEvent, RunInspectionHeader, RunSummary, 
 import { Command } from "commander";
 import { getAgentCliCapabilityById } from "../../agent-v1-registry.js";
 import {
+  addClientAction,
   addCommonClientOptions,
   formatCliAgentId,
   formatCliRunId,
@@ -210,26 +211,21 @@ interface RunErrorsResponse {
 export function registerRunsCommands(program: Command): void {
   const runs = program.command("runs").description("Run debugging operations");
 
-  addCommonClientOptions(
+  addClientAction(
     runs
       .command("create")
       .description(getAgentCliCapabilityById("runs.create").description)
       .requiredOption("--task <text>", "Delegation task text")
       .option("--target-agent-id <id>", "Same-organization target Agent; defaults to the current Agent")
-      .requiredOption("--idempotency-key <key>", "Stable key for safe replay")
-      .action(async (opts: RunsCreateOptions) => {
-        try {
-          const ctx = resolveCommandContext(opts);
-          const row = await ctx.api.post("/api/agent-runs/delegation", {
-            task: opts.task,
-            ...(opts.targetAgentId ? { targetAgentId: opts.targetAgentId } : {}),
-            idempotencyKey: opts.idempotencyKey,
-          });
-          printOutput(row, { json: ctx.json });
-        } catch (err) {
-          handleCommandError(err);
-        }
-      }),
+      .requiredOption("--idempotency-key <key>", "Stable key for safe replay"),
+    async (ctx, opts: RunsCreateOptions) => {
+      const row = await ctx.api.post("/api/agent-runs/delegation", {
+        task: opts.task,
+        ...(opts.targetAgentId ? { targetAgentId: opts.targetAgentId } : {}),
+        idempotencyKey: opts.idempotencyKey,
+      });
+      printOutput(row, { json: ctx.json });
+    },
   );
 
   addCommonClientOptions(
@@ -319,27 +315,22 @@ export function registerRunsCommands(program: Command): void {
     { includeCompany: false },
   );
 
-  addCommonClientOptions(
+  addClientAction(
     runs
       .command("get")
       .description(getAgentCliCapabilityById("runs.get").description)
       .argument("<runId>", "Run ID or short run ID")
-      .option("--full", "Include raw run result, context, excerpts, and session fields")
-      .action(async (runId: string, opts: RunGetOptions) => {
-        try {
-          const ctx = resolveCommandContext(opts);
-          const projection = opts.full ? "full" : "summary";
-          const row = await ctx.api.get<RunExportRow | RunSummary>(
-            `/api/run-intelligence/runs/${encodeURIComponent(runId)}?projection=${projection}`,
-          );
-          printOutput(row, { json: ctx.json });
-        } catch (err) {
-          handleCommandError(err);
-        }
-      }),
+      .option("--full", "Include raw run result, context, excerpts, and session fields"),
+    async (ctx, runId: string, opts: RunGetOptions) => {
+      const projection = opts.full ? "full" : "summary";
+      const row = await ctx.api.get<RunExportRow | RunSummary>(
+        `/api/run-intelligence/runs/${encodeURIComponent(runId)}?projection=${projection}`,
+      );
+      printOutput(row, { json: ctx.json });
+    },
   );
 
-  addCommonClientOptions(
+  addClientAction(
     runs
       .command("events")
       .description(getAgentCliCapabilityById("runs.events").description)
@@ -348,57 +339,47 @@ export function registerRunsCommands(program: Command): void {
       .option("--after-seq <n>", "Legacy sequence-only cursor; prefer --cursor", "0")
       .option("--limit <n>", "Maximum events to return", "200")
       .option("--max-chars <n>", "Maximum payload preview characters per event", "1200")
-      .option("--full", "Include raw event payloads; unavailable through MCP")
-      .action(async (runId: string, opts: RunEventsOptions) => {
-        try {
-          const ctx = resolveCommandContext(opts);
-          const params = new URLSearchParams({
-            afterSeq: String(parseNonNegativeInteger(opts.afterSeq, 0)),
-            limit: String(parseLimit(opts.limit, 200)),
-            maxChars: String(parseLimit(opts.maxChars, 1200)),
-            projection: opts.full ? "full" : "compact",
-          });
-          if (opts.cursor) params.set("cursor", opts.cursor);
-          const page = await ctx.api.get<{ items: HeartbeatRunEvent[]; page: Record<string, unknown> }>(
-            `/api/run-intelligence/runs/${encodeURIComponent(runId)}/events?${params}`,
-          );
-          printOutput(ctx.json ? page : (page?.items ?? []).map(formatRunEvent), { json: ctx.json });
-        } catch (err) {
-          handleCommandError(err);
-        }
-      }),
+      .option("--full", "Include raw event payloads; unavailable through MCP"),
+    async (ctx, runId: string, opts: RunEventsOptions) => {
+      const params = new URLSearchParams({
+        afterSeq: String(parseNonNegativeInteger(opts.afterSeq, 0)),
+        limit: String(parseLimit(opts.limit, 200)),
+        maxChars: String(parseLimit(opts.maxChars, 1200)),
+        projection: opts.full ? "full" : "compact",
+      });
+      if (opts.cursor) params.set("cursor", opts.cursor);
+      const page = await ctx.api.get<{ items: HeartbeatRunEvent[]; page: Record<string, unknown> }>(
+        `/api/run-intelligence/runs/${encodeURIComponent(runId)}/events?${params}`,
+      );
+      printOutput(ctx.json ? page : (page?.items ?? []).map(formatRunEvent), { json: ctx.json });
+    },
   );
 
-  addCommonClientOptions(
+  addClientAction(
     runs
       .command("log")
       .description(getAgentCliCapabilityById("runs.log").description)
       .argument("<runId>", "Run ID or short run ID")
       .option("--max-chars <n>", "Maximum log characters for human output", "12000")
       .option("--offset <n>", "Start reading at this byte offset", "0")
-      .option("--limit-bytes <n>", "Maximum log bytes to return", "256000")
-      .action(async (runId: string, opts: RunLogOptions) => {
-        try {
-          const ctx = resolveCommandContext(opts);
-          const params = new URLSearchParams({
-            offset: String(parseNonNegativeInteger(opts.offset, 0)),
-            limitBytes: String(parseLimit(opts.limitBytes, 256000)),
-          });
-          const row = await ctx.api.get<{ content: string }>(
-            `/api/run-intelligence/runs/${encodeURIComponent(runId)}/log?${params}`,
-          );
-          if (ctx.json) {
-            printOutput(row, { json: true });
-          } else {
-            process.stdout.write(clip(row?.content ?? "", parseLimit(opts.maxChars, 12000)) + "\n");
-          }
-        } catch (err) {
-          handleCommandError(err);
-        }
-      }),
+      .option("--limit-bytes <n>", "Maximum log bytes to return", "256000"),
+    async (ctx, runId: string, opts: RunLogOptions) => {
+      const params = new URLSearchParams({
+        offset: String(parseNonNegativeInteger(opts.offset, 0)),
+        limitBytes: String(parseLimit(opts.limitBytes, 256000)),
+      });
+      const row = await ctx.api.get<{ content: string }>(
+        `/api/run-intelligence/runs/${encodeURIComponent(runId)}/log?${params}`,
+      );
+      if (ctx.json) {
+        printOutput(row, { json: true });
+      } else {
+        process.stdout.write(clip(row?.content ?? "", parseLimit(opts.maxChars, 12000)) + "\n");
+      }
+    },
   );
 
-  addCommonClientOptions(
+  addClientAction(
     runs
       .command("transcript")
       .description(getAgentCliCapabilityById("runs.transcript").description)
@@ -431,27 +412,22 @@ export function registerRunsCommands(program: Command): void {
           "Use --full only from a direct trusted CLI when lossless provider entries are required.",
           "Use --around-error from runs errors when investigating a failure instead of reading the entire run first.",
         ],
-      }))
-      .action(async (runId: string, opts: RunTranscriptOptions) => {
-        try {
-          const ctx = resolveCommandContext(opts);
-          const payload = await ctx.api.get<RunTranscriptResponse>(
-            `/api/run-intelligence/runs/${encodeURIComponent(runId)}/transcript?${buildTranscriptQuery(opts)}`,
-          );
-          if (ctx.json) {
-            printOutput(payload, { json: true });
-          } else if (opts.narrative) {
-            printOutput((payload?.rows ?? []).map(formatRunTranscriptNarrative), { json: false });
-          } else {
-            printOutput((payload?.rows ?? []).map(formatRunTranscriptRow), { json: false });
-          }
-        } catch (err) {
-          handleCommandError(err);
-        }
-      }),
+      })),
+    async (ctx, runId: string, opts: RunTranscriptOptions) => {
+      const payload = await ctx.api.get<RunTranscriptResponse>(
+        `/api/run-intelligence/runs/${encodeURIComponent(runId)}/transcript?${buildTranscriptQuery(opts)}`,
+      );
+      if (ctx.json) {
+        printOutput(payload, { json: true });
+      } else if (opts.narrative) {
+        printOutput((payload?.rows ?? []).map(formatRunTranscriptNarrative), { json: false });
+      } else {
+        printOutput((payload?.rows ?? []).map(formatRunTranscriptRow), { json: false });
+      }
+    },
   );
 
-  addCommonClientOptions(
+  addClientAction(
     runs
       .command("errors")
       .description(getAgentCliCapabilityById("runs.errors").description)
@@ -473,53 +449,38 @@ export function registerRunsCommands(program: Command): void {
           "Start here for failed runs, then follow the transcript context command returned for the relevant step.",
           "Increase --max-chars deliberately; large tool outputs can be noisy and expensive to inspect.",
         ],
-      }))
-      .action(async (runId: string, opts: RunErrorsOptions) => {
-        try {
-          const ctx = resolveCommandContext(opts);
-          const params = new URLSearchParams();
-          params.set("maxChars", String(parseLimit(opts.maxChars, 1200)));
-          if (opts.cursor) params.set("cursor", opts.cursor);
-          const payload = await ctx.api.get<RunErrorsResponse>(
-            `/api/run-intelligence/runs/${encodeURIComponent(runId)}/errors?${params.toString()}`,
-          );
-          printOutput(ctx.json ? payload : (payload?.errors ?? []).map(formatRunError), { json: ctx.json });
-        } catch (err) {
-          handleCommandError(err);
-        }
-      }),
+      })),
+    async (ctx, runId: string, opts: RunErrorsOptions) => {
+      const params = new URLSearchParams();
+      params.set("maxChars", String(parseLimit(opts.maxChars, 1200)));
+      if (opts.cursor) params.set("cursor", opts.cursor);
+      const payload = await ctx.api.get<RunErrorsResponse>(
+        `/api/run-intelligence/runs/${encodeURIComponent(runId)}/errors?${params.toString()}`,
+      );
+      printOutput(ctx.json ? payload : (payload?.errors ?? []).map(formatRunError), { json: ctx.json });
+    },
   );
 
-  addCommonClientOptions(
+  addClientAction(
     runs
       .command("cancel")
       .description(getAgentCliCapabilityById("runs.cancel").description)
-      .argument("<runId>", "Run ID or short run ID")
-      .action(async (runId: string, opts: BaseClientOptions) => {
-        try {
-          const ctx = resolveCommandContext(opts);
-          const row = await ctx.api.post<HeartbeatRun>(`/api/heartbeat-runs/${encodeURIComponent(runId)}/cancel`, {});
-          printOutput(row, { json: ctx.json });
-        } catch (err) {
-          handleCommandError(err);
-        }
-      }),
+      .argument("<runId>", "Run ID or short run ID"),
+    async (ctx, runId: string) => {
+      const row = await ctx.api.post<HeartbeatRun>(`/api/heartbeat-runs/${encodeURIComponent(runId)}/cancel`, {});
+      printOutput(row, { json: ctx.json });
+    },
   );
 
-  addCommonClientOptions(
+  addClientAction(
     runs
       .command("retry")
       .description(getAgentCliCapabilityById("runs.retry").description)
-      .argument("<runId>", "Run ID or short run ID")
-      .action(async (runId: string, opts: BaseClientOptions) => {
-        try {
-          const ctx = resolveCommandContext(opts);
-          const row = await ctx.api.post<HeartbeatRun>(`/api/heartbeat-runs/${encodeURIComponent(runId)}/retry`, {});
-          printOutput(row, { json: ctx.json });
-        } catch (err) {
-          handleCommandError(err);
-        }
-      }),
+      .argument("<runId>", "Run ID or short run ID"),
+    async (ctx, runId: string) => {
+      const row = await ctx.api.post<HeartbeatRun>(`/api/heartbeat-runs/${encodeURIComponent(runId)}/retry`, {});
+      printOutput(row, { json: ctx.json });
+    },
   );
 }
 

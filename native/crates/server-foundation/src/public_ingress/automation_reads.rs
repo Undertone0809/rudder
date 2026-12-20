@@ -5,7 +5,7 @@
 //! selected ingress does not resolve targets or execute read projections in Node.
 
 use super::*;
-use crate::member_directory_auth::MemberDirectoryNativeAccess;
+use crate::signed_read::internal_error;
 use actix_web::http::Method;
 use rudder_d1_persistence::{
     StoreError,
@@ -27,41 +27,19 @@ fn endpoint_for_path(path: &str, method: &Method) -> Option<Endpoint> {
     if !matches!(*method, Method::GET | Method::HEAD) {
         return None;
     }
-    let path = path.strip_prefix('/')?;
-    let path = path.strip_suffix('/').unwrap_or(path);
-    let parts = path.split('/').collect::<Vec<_>>();
-    if parts.iter().any(|part| part.is_empty()) {
-        return None;
-    }
-    match parts.as_slice() {
-        [api, orgs, raw_org_id, automations]
-            if api.eq_ignore_ascii_case("api")
-                && orgs.eq_ignore_ascii_case("orgs")
-                && automations.eq_ignore_ascii_case("automations") =>
-        {
-            Some(Endpoint::List {
-                organization_id: decode_capture(raw_org_id)?,
-            })
-        }
-        [api, automations, raw_automation_id, runs]
-            if api.eq_ignore_ascii_case("api")
-                && automations.eq_ignore_ascii_case("automations")
-                && runs.eq_ignore_ascii_case("runs") =>
-        {
-            Some(Endpoint::Runs {
-                automation_id: decode_capture(raw_automation_id)?,
-            })
-        }
-        [api, automations, raw_automation_id]
-            if api.eq_ignore_ascii_case("api")
-                && automations.eq_ignore_ascii_case("automations") =>
-        {
-            Some(Endpoint::Detail {
-                automation_id: decode_capture(raw_automation_id)?,
-            })
-        }
-        _ => None,
-    }
+    let path = ApiPath::parse(path)?;
+    Some(match path.segments().as_slice() {
+        ["orgs", _, "automations"] => Endpoint::List {
+            organization_id: path.decode(1)?,
+        },
+        ["automations", _, "runs"] => Endpoint::Runs {
+            automation_id: path.decode(1)?,
+        },
+        ["automations", _] => Endpoint::Detail {
+            automation_id: path.decode(1)?,
+        },
+        _ => return None,
+    })
 }
 
 pub(super) fn is_reserved_path(path: &str, method: &Method) -> bool {
@@ -76,50 +54,16 @@ pub(super) async fn dispatch_alias(
     let Some(endpoint) = endpoint_for_path(request.uri().path(), request.method()) else {
         return HttpResponse::NotFound().json(json!({"error":"Automation route not found"}));
     };
-    let body = match read_request::load_body(&state, &mut payload).await {
-        Ok(body) => body,
-        Err(response) => return response,
-    };
-    execute(state, request, web::Bytes::from(body), endpoint).await
-}
-
-async fn execute(
-    state: web::Data<IngressState>,
-    request: HttpRequest,
-    body: web::Bytes,
-    endpoint: Endpoint,
-) -> HttpResponse {
-    if let Some(response) = read_request::body_or_host_rejection(&state, &request, &body) {
-        return response;
-    }
-    if !matches!(*request.method(), Method::GET | Method::HEAD) {
-        return HttpResponse::NotFound().json(json!({"error":"Not found"}));
-    }
-    let read_identity = match read_request::resolve_identity(&state, &request).await {
-        Ok(identity) => identity,
-        Err(response) => return response,
-    };
-    let native_auth = match read_identity.authorizer() {
-        Ok(auth) => auth,
-        Err(response) => return response,
-    };
-    let (pool, identity) = (read_identity.pool, &read_identity.identity);
+    let read_identity =
+        try_response!(read_request::resolve_identity(&state, &request, &mut payload).await);
+    let auth = try_response!(read_identity.authorizer());
+    let pool = read_identity.pool;
 
     // Detail and runs have no organization path segment. Resolve the
     // resource's scope before authorizing, matching the existing route's
     // missing/foreign/archived response order. The D1 read rechecks the same
     // org and returns 404 if the row moved or disappeared in between.
-    let mut authorization = match pool.begin().await {
-        Ok(tx) => tx,
-        Err(_) => return internal_error(),
-    };
-    if sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
-        .execute(&mut *authorization)
-        .await
-        .is_err()
-    {
-        return internal_error();
-    }
+    let mut authorization = try_response!(read_identity.snapshot().await);
     let organization_id = match &endpoint {
         Endpoint::List { organization_id } => organization_id.clone(),
         Endpoint::Detail { automation_id } | Endpoint::Runs { automation_id } => {
@@ -149,22 +93,11 @@ async fn execute(
         }
     };
 
-    match native_auth
-        .revalidate(&mut authorization, &organization_id)
-        .await
-    {
-        Ok(MemberDirectoryNativeAccess::Authorized) => (),
-        Ok(MemberDirectoryNativeAccess::Unauthorized) => {
-            return HttpResponse::Unauthorized().json(json!({"error":"Unauthorized"}));
-        }
-        Ok(MemberDirectoryNativeAccess::Forbidden) => {
-            return project_reads::forbidden_response(identity);
-        }
-        Err(_) => return internal_error(),
-    }
-    if authorization.commit().await.is_err() {
-        return internal_error();
-    }
+    try_response!(
+        read_identity
+            .authorize(auth, authorization, &organization_id)
+            .await
+    );
 
     // Board and session identities carry the verified user ID used by the
     // legacy side-chat owner filter. Agents intentionally have no user owner.
@@ -188,9 +121,7 @@ async fn execute(
         },
     };
     match read_automations(pool, &organization_id, owner, &input).await {
-        Ok(response) => HttpResponse::Ok()
-            .content_type("application/json")
-            .body(response),
+        Ok(response) => crate::signed_read::json_body(response),
         Err(AutomationReadError::Store(StoreError::NotFound)) => not_found(),
         Err(AutomationReadError::Store(StoreError::InvalidInput)) => {
             HttpResponse::UnprocessableEntity()
@@ -200,64 +131,19 @@ async fn execute(
     }
 }
 
-fn decode_capture(value: &str) -> Option<String> {
-    percent_encoding::percent_decode_str(value)
-        .decode_utf8()
-        .ok()
-        .map(|value| value.into_owned())
-}
-
 fn runs_limit(request: &HttpRequest) -> f64 {
-    let values = url::form_urlencoded::parse(request.query_string().as_bytes())
-        .filter(|(key, _)| key == "limit")
-        .map(|(_, value)| value.into_owned())
-        .collect::<Vec<_>>();
-    match values.as_slice() {
-        [] => 50.0,
-        [value] => {
-            let limit = javascript_number(value);
-            if limit.is_finite() { limit } else { 50.0 }
-        }
+    let mut limits = url::form_urlencoded::parse(request.query_string().as_bytes())
+        .filter(|(key, _)| key == "limit");
+    match (limits.next(), limits.next()) {
+        (Some((_, value)), None) => run_reads::js_number(&value)
+            .filter(|n| n.is_finite())
+            .unwrap_or(50.0),
         _ => 50.0,
     }
 }
 
-fn javascript_number(raw: &str) -> f64 {
-    let value = raw.trim();
-    if value.is_empty() {
-        return 0.0;
-    }
-    for (prefix, radix) in [
-        ("0x", 16),
-        ("0X", 16),
-        ("0b", 2),
-        ("0B", 2),
-        ("0o", 8),
-        ("0O", 8),
-    ] {
-        if let Some(digits) = value.strip_prefix(prefix) {
-            if digits.is_empty() {
-                return f64::NAN;
-            }
-            let mut result = 0.0;
-            for character in digits.chars() {
-                let Some(digit) = character.to_digit(radix) else {
-                    return f64::NAN;
-                };
-                result = result * f64::from(radix) + f64::from(digit);
-            }
-            return result;
-        }
-    }
-    value.parse::<f64>().unwrap_or(f64::NAN)
-}
-
 fn not_found() -> HttpResponse {
     HttpResponse::NotFound().json(json!({"error":"Automation not found"}))
-}
-
-fn internal_error() -> HttpResponse {
-    HttpResponse::InternalServerError().json(json!({"error":"Internal server error"}))
 }
 
 #[cfg(test)]

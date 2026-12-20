@@ -143,6 +143,31 @@ pub(crate) struct Reservation {
     generation: u64,
 }
 
+impl Reservation {
+    fn cleanup_body(&self) {
+        cleanup_owned_comment_body_file(&self.file_path, self.scope.fallback_body_file.as_deref());
+    }
+
+    // The caller holds the state-file lock. A stale completion can retire
+    // only its own body file, never the reservations of a newer generation.
+    fn take_active(&self) -> io::Result<Option<State>> {
+        let Some(mut state) = read_state(&self.file_path)? else {
+            self.cleanup_body();
+            return Err(invalid_data("Missing Issue transport budget state"));
+        };
+        if state.generation != self.generation
+            || !state.active_reservations.contains(&self.reservation_id)
+        {
+            self.cleanup_body();
+            return Ok(None);
+        }
+        state
+            .active_reservations
+            .retain(|id| id != &self.reservation_id);
+        Ok(Some(state))
+    }
+}
+
 #[derive(Clone, Debug)]
 pub(crate) struct IssueTransportBudget {
     run_id: Option<String>,
@@ -152,20 +177,16 @@ pub(crate) struct IssueTransportBudget {
 }
 
 #[derive(Clone, Debug)]
-pub(crate) struct BudgetFailure {
+pub(crate) struct BudgetFailure<Details = Value> {
     pub status: u16,
     pub code: String,
     pub message: String,
-    pub details: Value,
+    pub details: Details,
 }
 
-#[derive(Clone, Debug)]
-pub(crate) struct FailureOutcome {
-    pub status: u16,
-    pub code: String,
-    pub message: String,
-    pub details: Option<Value>,
-}
+// Storage and reservation failures always carry a diagnostic. An upstream
+// failure can be forwarded without details when there is no tracked scope.
+pub(crate) type FailureOutcome = BudgetFailure<Option<Value>>;
 
 #[derive(Clone, Debug)]
 pub(crate) enum ReserveOutcome {
@@ -175,10 +196,28 @@ pub(crate) enum ReserveOutcome {
 }
 
 #[derive(Clone, Debug)]
-struct FallbackAction {
-    surface: TransportSurface,
-    command: Option<String>,
-    tool: Option<String>,
+enum FallbackAction {
+    Cli(String),
+    Mcp(String),
+}
+
+impl FallbackAction {
+    fn message(&self, base: &str) -> String {
+        let (label, target) = match self {
+            Self::Cli(command) => ("Rudder CLI", command),
+            Self::Mcp(tool) => ("Rudder MCP", tool),
+        };
+        format!("{base}; use the equivalent {label} fallback once: {target}")
+    }
+
+    fn into_json(self) -> Value {
+        match self {
+            Self::Cli(command) => {
+                json!({"surface": TransportSurface::Cli.as_str(), "command": command})
+            }
+            Self::Mcp(tool) => json!({"surface": TransportSurface::Mcp.as_str(), "tool": tool}),
+        }
+    }
 }
 
 impl IssueTransportBudget {
@@ -234,6 +273,28 @@ impl IssueTransportBudget {
             return Ok(ReserveOutcome::Untracked);
         };
         let file_path = self.state_file_path(run_id, &scope);
+        let unavailable = |error| storage_unavailable(&scope, self.surface, error);
+        let register = |mut state: State, scope: Scope, attempt, reservation_id: String| {
+            state.active_reservations.push(reservation_id.clone());
+            if let Err(error) = write_state(&file_path, &state) {
+                // An alternate surface reuses the original request's file.
+                if attempt == Attempt::Initial {
+                    cleanup_owned_comment_body_file(
+                        &file_path,
+                        scope.fallback_body_file.as_deref(),
+                    );
+                }
+                return Err(error);
+            }
+            Ok(InternalReserve::Allowed(Reservation {
+                file_path: file_path.clone(),
+                scope,
+                surface: self.surface,
+                attempt,
+                reservation_id,
+                generation: state.generation,
+            }))
+        };
 
         loop {
             let result = self.with_lock(&file_path, || {
@@ -253,11 +314,9 @@ impl IssueTransportBudget {
                     }
                 }
 
-                if state
-                    .as_ref()
-                    .is_none_or(|current| current.phase == Phase::Healthy)
-                {
-                    let generation = state.as_ref().map_or(1, |current| current.generation + 1);
+                if state.as_ref().is_none_or(|current| {
+                    matches!(current.phase, Phase::Healthy | Phase::RequestInFlight)
+                }) {
                     let reservation_id = next_reservation_id();
                     let prepared = prepare_initial_scope(
                         &scope,
@@ -266,76 +325,35 @@ impl IssueTransportBudget {
                         &reservation_id,
                         request_body,
                     )?;
-                    let phase = if should_gate_concurrent(&prepared) {
-                        Phase::ProbeInFlight
-                    } else {
-                        Phase::RequestInFlight
+                    let expires_at = now + PROBE_TIMEOUT_MS as f64;
+                    let next = match state {
+                        Some(mut current) if current.phase == Phase::RequestInFlight => {
+                            current.observed_at = now;
+                            current.expires_at = expires_at;
+                            current
+                        }
+                        previous => {
+                            let generation = previous.map_or(1, |current| current.generation + 1);
+                            let phase = if should_gate_concurrent(&prepared) {
+                                Phase::ProbeInFlight
+                            } else {
+                                Phase::RequestInFlight
+                            };
+                            state_from_scope(
+                                &prepared,
+                                generation,
+                                Vec::new(),
+                                phase,
+                                self.surface,
+                                now,
+                                expires_at,
+                            )
+                        }
                     };
-                    let current = State {
-                        operation: prepared.operation.clone(),
-                        scope_key: prepared.scope_key.clone(),
-                        issue_id: prepared.issue_id.clone(),
-                        fallback_command: prepared.fallback_command.clone(),
-                        fallback_body_file: prepared.fallback_body_file.clone(),
-                        generation,
-                        active_reservations: vec![reservation_id.clone()],
-                        phase,
-                        initial_surface: self.surface,
-                        probe_backoff: false,
-                        fallback_surface: None,
-                        fallback_matched_fingerprint: None,
-                        failure: None,
-                        observed_at: now,
-                        expires_at: now + PROBE_TIMEOUT_MS as f64,
-                    };
-                    if let Err(error) = write_state(&file_path, &current) {
-                        cleanup_owned_comment_body_file(
-                            &file_path,
-                            prepared.fallback_body_file.as_deref(),
-                        );
-                        return Err(error);
-                    }
-                    return Ok(InternalReserve::Allowed(Reservation {
-                        file_path: file_path.clone(),
-                        scope: prepared,
-                        surface: self.surface,
-                        attempt: Attempt::Initial,
-                        reservation_id,
-                        generation,
-                    }));
+                    return register(next, prepared, Attempt::Initial, reservation_id);
                 }
 
                 let current = state.expect("state is present after healthy-state branch");
-                if current.phase == Phase::RequestInFlight {
-                    let reservation_id = next_reservation_id();
-                    let prepared = prepare_initial_scope(
-                        &scope,
-                        self.surface,
-                        &file_path,
-                        &reservation_id,
-                        request_body,
-                    )?;
-                    let mut next = current.clone();
-                    next.active_reservations.push(reservation_id.clone());
-                    next.observed_at = now;
-                    next.expires_at = now + PROBE_TIMEOUT_MS as f64;
-                    if let Err(error) = write_state(&file_path, &next) {
-                        cleanup_owned_comment_body_file(
-                            &file_path,
-                            prepared.fallback_body_file.as_deref(),
-                        );
-                        return Err(error);
-                    }
-                    return Ok(InternalReserve::Allowed(Reservation {
-                        file_path: file_path.clone(),
-                        scope: prepared,
-                        surface: self.surface,
-                        attempt: Attempt::Initial,
-                        reservation_id,
-                        generation: current.generation,
-                    }));
-                }
-
                 if current.phase == Phase::ProbeInFlight {
                     return Ok(InternalReserve::WaitForProbe(current.expires_at));
                 }
@@ -344,27 +362,18 @@ impl IssueTransportBudget {
                     && current.initial_surface != self.surface
                 {
                     let reservation_id = next_reservation_id();
-                    let mut next = current.clone();
-                    next.active_reservations.push(reservation_id.clone());
+                    let mut next = current;
                     next.phase = Phase::FallbackInFlight;
                     next.fallback_surface = Some(self.surface);
                     next.observed_at = now;
-                    write_state(&file_path, &next)?;
                     let mut fallback_scope = scope.clone();
                     if fallback_scope.fallback_command.is_none() {
-                        fallback_scope.fallback_command = current.fallback_command.clone();
+                        fallback_scope.fallback_command = next.fallback_command.clone();
                     }
                     if fallback_scope.fallback_body_file.is_none() {
-                        fallback_scope.fallback_body_file = current.fallback_body_file.clone();
+                        fallback_scope.fallback_body_file = next.fallback_body_file.clone();
                     }
-                    return Ok(InternalReserve::Allowed(Reservation {
-                        file_path: file_path.clone(),
-                        scope: fallback_scope,
-                        surface: self.surface,
-                        attempt: Attempt::Fallback,
-                        reservation_id,
-                        generation: current.generation,
-                    }));
+                    return register(next, fallback_scope, Attempt::Fallback, reservation_id);
                 }
 
                 Ok(InternalReserve::Blocked(issue_transport_unavailable(
@@ -372,19 +381,14 @@ impl IssueTransportBudget {
                 )))
             });
 
-            match result {
-                Ok(InternalReserve::Allowed(reservation)) => {
+            match result.map_err(unavailable)? {
+                InternalReserve::Allowed(reservation) => {
                     return Ok(ReserveOutcome::Allowed(reservation));
                 }
-                Ok(InternalReserve::Blocked(error)) => {
-                    return Ok(ReserveOutcome::Blocked(error));
-                }
-                Ok(InternalReserve::WaitForProbe(expires_at)) => {
-                    if let Err(error) = self.wait_for_probe(&file_path, expires_at) {
-                        return Err(storage_unavailable(&scope, self.surface, error));
-                    }
-                }
-                Err(error) => return Err(storage_unavailable(&scope, self.surface, error)),
+                InternalReserve::Blocked(error) => return Ok(ReserveOutcome::Blocked(error)),
+                InternalReserve::WaitForProbe(expires_at) => self
+                    .wait_for_probe(&file_path, expires_at)
+                    .map_err(unavailable)?,
             }
         }
     }
@@ -394,66 +398,33 @@ impl IssueTransportBudget {
             return Ok(());
         };
         let result = self.with_lock(&reservation.file_path, || {
-            let Some(state) = read_state(&reservation.file_path)? else {
-                cleanup_owned_comment_body_file(
-                    &reservation.file_path,
-                    reservation.scope.fallback_body_file.as_deref(),
-                );
-                return Err(invalid_data("Missing Issue transport budget state"));
-            };
-            if state.generation != reservation.generation
-                || !state
-                    .active_reservations
-                    .contains(&reservation.reservation_id)
-            {
-                cleanup_owned_comment_body_file(
-                    &reservation.file_path,
-                    reservation.scope.fallback_body_file.as_deref(),
-                );
+            let Some(mut state) = reservation.take_active()? else {
                 return Ok(());
-            }
-
-            let active =
-                without_reservation(&state.active_reservations, &reservation.reservation_id);
+            };
             let recovered_on_alternate_surface = reservation.attempt == Attempt::Initial
                 && state.initial_surface != reservation.surface
                 && matches!(
                     state.phase,
                     Phase::FallbackAvailable | Phase::FallbackInFlight | Phase::Blocked
                 );
-            if reservation.attempt == Attempt::Fallback || recovered_on_alternate_surface {
+            let recovered =
+                reservation.attempt == Attempt::Fallback || recovered_on_alternate_surface;
+            if recovered {
                 cleanup_owned_comment_body_file(
                     &reservation.file_path,
                     state.fallback_body_file.as_deref(),
                 );
-                cleanup_owned_comment_body_file(
-                    &reservation.file_path,
-                    reservation.scope.fallback_body_file.as_deref(),
-                );
-                write_state(
-                    &reservation.file_path,
-                    &healthy_state(&state, now_ms(), state.generation + 1),
-                )?;
-                return Ok(());
             }
-
-            cleanup_owned_comment_body_file(
-                &reservation.file_path,
-                reservation.scope.fallback_body_file.as_deref(),
-            );
-            if active.is_empty()
-                && matches!(state.phase, Phase::RequestInFlight | Phase::ProbeInFlight)
+            reservation.cleanup_body();
+            if recovered
+                || (state.active_reservations.is_empty()
+                    && matches!(state.phase, Phase::RequestInFlight | Phase::ProbeInFlight))
             {
-                write_state(
-                    &reservation.file_path,
-                    &healthy_state(&state, now_ms(), state.generation + 1),
-                )?;
-                return Ok(());
+                state = healthy_state(&state, now_ms(), state.generation + 1);
+            } else {
+                state.observed_at = now_ms();
             }
-            let mut next = state;
-            next.active_reservations = active;
-            next.observed_at = now_ms();
-            write_state(&reservation.file_path, &next)
+            write_state(&reservation.file_path, &state)
         });
         result.map_err(|error| storage_unavailable(&reservation.scope, self.surface, error))
     }
@@ -482,88 +453,47 @@ impl IssueTransportBudget {
 
         let failure = build_fingerprint(&reservation.scope, status, code, message);
         let result = self.with_lock(&reservation.file_path, || {
-            let Some(current) = read_state(&reservation.file_path)? else {
-                cleanup_owned_comment_body_file(
-                    &reservation.file_path,
-                    reservation.scope.fallback_body_file.as_deref(),
-                );
-                return Err(invalid_data("Missing Issue transport budget state"));
-            };
-            if current.generation != reservation.generation
-                || !current
-                    .active_reservations
-                    .contains(&reservation.reservation_id)
-            {
-                cleanup_owned_comment_body_file(
-                    &reservation.file_path,
-                    reservation.scope.fallback_body_file.as_deref(),
-                );
+            let Some(mut next) = reservation.take_active()? else {
                 return Ok(None);
-            }
-
-            let active =
-                without_reservation(&current.active_reservations, &reservation.reservation_id);
-            let matches_current = current
+            };
+            let matches_current = next
                 .failure
                 .as_ref()
-                .is_some_and(|existing| fingerprints_match(&reservation.scope, existing, &failure));
+                .map(|existing| fingerprints_match(&reservation.scope, existing, &failure));
             let now = now_ms();
-            let next = if reservation.attempt == Attempt::Fallback {
-                let mut next = current.clone();
-                next.phase = Phase::Blocked;
-                next.fallback_surface = Some(reservation.surface);
-                next.fallback_matched_fingerprint =
-                    current.failure.as_ref().map(|_| matches_current);
-                next.failure = Some(failure.clone());
-                next.active_reservations = active;
-                next.observed_at = now;
-                next.expires_at = now + self.backoff_ms as f64;
-                next
-            } else if current.phase == Phase::Healthy {
-                cleanup_owned_comment_body_file(
-                    &reservation.file_path,
-                    reservation.scope.fallback_body_file.as_deref(),
-                );
-                return Ok(None);
-            } else if current.failure.is_none()
-                || matches!(current.phase, Phase::RequestInFlight | Phase::ProbeInFlight)
-            {
-                let mut next = state_from_scope(
-                    &reservation.scope,
-                    current.generation,
-                    active,
-                    Phase::FallbackAvailable,
-                    current.initial_surface,
-                    now,
-                    now + self.backoff_ms as f64,
-                );
-                next.failure = Some(failure.clone());
-                next
-            } else if reservation.attempt == Attempt::Initial && matches_current {
-                let mut next = current.clone();
-                next.active_reservations = active;
-                next.observed_at = now;
-                next
-            } else if matches_current {
-                let mut next = current.clone();
-                next.phase = Phase::Blocked;
-                next.active_reservations = active;
-                next.fallback_matched_fingerprint = Some(true);
-                next.observed_at = now;
-                next.expires_at = now + self.backoff_ms as f64;
-                next
-            } else {
-                let mut next = current.clone();
-                next.active_reservations = active;
-                next.observed_at = now;
-                next
-            };
-
+            next.observed_at = now;
+            match reservation.attempt {
+                Attempt::Fallback => {
+                    next.phase = Phase::Blocked;
+                    next.fallback_surface = Some(reservation.surface);
+                    next.fallback_matched_fingerprint = matches_current;
+                    next.failure = Some(failure);
+                    next.expires_at = now + self.backoff_ms as f64;
+                }
+                Attempt::Initial if next.phase == Phase::Healthy => {
+                    reservation.cleanup_body();
+                    return Ok(None);
+                }
+                Attempt::Initial
+                    if next.failure.is_none()
+                        || matches!(next.phase, Phase::RequestInFlight | Phase::ProbeInFlight) =>
+                {
+                    next = state_from_scope(
+                        &reservation.scope,
+                        next.generation,
+                        next.active_reservations,
+                        Phase::FallbackAvailable,
+                        next.initial_surface,
+                        now,
+                        now + self.backoff_ms as f64,
+                    );
+                    next.failure = Some(failure);
+                }
+                // Further initial failures leave the original fallback intact.
+                Attempt::Initial => {}
+            }
             if next.fallback_body_file != reservation.scope.fallback_body_file {
-                cleanup_owned_comment_body_file(
-                    &reservation.file_path,
-                    reservation.scope.fallback_body_file.as_deref(),
-                );
+                reservation.cleanup_body();
             }
             write_state(&reservation.file_path, &next)?;
             Ok(Some(next))
@@ -574,12 +504,7 @@ impl IssueTransportBudget {
             let diagnostic = transport_diagnostic(&state, now_ms(), &reservation.scope);
             outcome.details = Some(attach_diagnostic(upstream_details, diagnostic));
             if let Some(fallback) = fallback_action(&state, &reservation.scope) {
-                outcome.message = format!(
-                    "{}; use the equivalent {} fallback once: {}",
-                    outcome.message,
-                    fallback_surface_label(fallback.surface),
-                    fallback_target(&fallback)
-                );
+                outcome.message = fallback.message(&outcome.message);
             }
             if state.phase == Phase::Blocked {
                 outcome.code = "issue_transport_unavailable".to_owned();
@@ -689,107 +614,68 @@ fn request_scope(method: Option<&str>, request_path: &str) -> Option<Scope> {
     let url = Url::parse(&format!("http://rudder.local{normalized_path}")).ok()?;
     let segments = url.path().split('/').collect::<Vec<_>>();
 
-    if segments.len() >= 4 && segments[1] == "api" && segments[2] == "issues" {
-        let issue_id = decode_scope_value(segments[3])?;
-        if issue_id.is_empty() {
-            return None;
-        }
-        let (operation, comment_id) = match segments.as_slice() {
-            ["", "api", "issues", _] if method == "GET" => ("issue.get", None),
-            ["", "api", "issues", _, "heartbeat-context"] if method == "GET" => {
-                ("issue.context", None)
+    let id = |value: &str| decode_scope_value(value).filter(|value| !value.is_empty());
+    let query = |key| query_value(&url, key).and_then(normalize_scope_value);
+    let (operation, scope_key, issue_id, fallback_command) =
+        match (method.as_str(), segments.as_slice()) {
+            (method, ["", "api", "issues", issue, rest @ ..]) => {
+                let issue = id(issue)?;
+                let (operation, comment) = match (method, rest) {
+                    ("GET", []) => ("issue.get", None),
+                    ("GET", ["heartbeat-context"]) => ("issue.context", None),
+                    ("GET", ["comments"]) => ("issue.comments.list", None),
+                    ("GET", ["comments", comment]) => {
+                        ("issue.comments.get", Some(decode_scope_value(comment)?))
+                    }
+                    ("POST", ["comments"]) => ("issue.comment", None),
+                    _ => return None,
+                };
+                let command = (operation != "issue.comment").then(|| {
+                    build_cli_fallback_command(
+                        operation,
+                        Some(&issue),
+                        comment.as_deref(),
+                        &url,
+                        None,
+                    )
+                });
+                (operation, format!("issue:{issue}"), Some(issue), command)
             }
-            ["", "api", "issues", _, "comments"] if method == "GET" => {
-                ("issue.comments.list", None)
+            ("GET", ["", "api", "orgs", org, "issues"]) => {
+                let org = id(org)?;
+                let project = query("projectId");
+                let operation = if query("q").is_some() {
+                    "issue.search"
+                } else {
+                    "issue.list"
+                };
+                let key = format!("org:{org}|project:{}", project.as_deref().unwrap_or("*"));
+                let command = build_cli_fallback_command(operation, None, None, &url, Some(&org));
+                (operation, key, None, Some(command))
             }
-            ["", "api", "issues", _, "comments", comment] if method == "GET" => {
-                ("issue.comments.get", Some(decode_scope_value(comment)?))
+            ("GET", ["", "api", "run-intelligence", "orgs", org, "runs"]) => {
+                let org = id(org)?;
+                let issue = query("issueId");
+                let mut key = format!("org:{org}");
+                if let Some(issue) = &issue {
+                    key.push_str(&format!("|issue:{issue}"));
+                }
+                (
+                    "runs.list",
+                    key,
+                    issue,
+                    Some(build_runs_fallback_command(&url, &org)),
+                )
             }
-            ["", "api", "issues", _, "comments"] if method == "POST" => ("issue.comment", None),
             _ => return None,
         };
-        let mut scope = Scope {
-            operation: operation.to_owned(),
-            scope_key: format!("issue:{issue_id}"),
-            issue_id: Some(issue_id),
-            fallback_command: None,
-            fallback_body_file: None,
-        };
-        if operation != "issue.comment" {
-            scope.fallback_command = Some(build_cli_fallback_command(
-                operation,
-                scope.issue_id.as_deref(),
-                comment_id.as_deref(),
-                &url,
-                None,
-            ));
-        }
-        return Some(scope);
-    }
-
-    if segments.len() == 5
-        && segments[1] == "api"
-        && segments[2] == "orgs"
-        && segments[4] == "issues"
-        && method == "GET"
-    {
-        let org_id = decode_scope_value(segments[3])?;
-        if org_id.is_empty() {
-            return None;
-        }
-        let project_id = query_value(&url, "projectId").and_then(normalize_scope_value);
-        let operation = if query_value(&url, "q")
-            .and_then(normalize_scope_value)
-            .is_some()
-        {
-            "issue.search"
-        } else {
-            "issue.list"
-        };
-        return Some(Scope {
-            operation: operation.to_owned(),
-            scope_key: format!(
-                "org:{org_id}|project:{}",
-                project_id.as_deref().unwrap_or("*")
-            ),
-            issue_id: None,
-            fallback_command: Some(build_cli_fallback_command(
-                operation,
-                None,
-                None,
-                &url,
-                Some(&org_id),
-            )),
-            fallback_body_file: None,
-        });
-    }
-
-    if segments.len() == 6
-        && segments[1] == "api"
-        && segments[2] == "run-intelligence"
-        && segments[3] == "orgs"
-        && segments[5] == "runs"
-        && method == "GET"
-    {
-        let org_id = decode_scope_value(segments[4])?;
-        if org_id.is_empty() {
-            return None;
-        }
-        let issue_id = query_value(&url, "issueId").and_then(normalize_scope_value);
-        let scope_key = if let Some(issue_id) = issue_id.as_deref() {
-            format!("org:{org_id}|issue:{issue_id}")
-        } else {
-            format!("org:{org_id}")
-        };
-        return Some(Scope {
-            operation: "runs.list".to_owned(),
-            scope_key,
-            issue_id,
-            fallback_command: Some(build_runs_fallback_command(&url, &org_id)),
-            fallback_body_file: None,
-        });
-    }
-    None
+    Some(Scope {
+        operation: operation.into(),
+        scope_key,
+        issue_id,
+        fallback_command,
+        fallback_body_file: None,
+    })
 }
 
 fn query_value(url: &Url, name: &str) -> Option<String> {
@@ -905,16 +791,8 @@ fn issue_transport_unavailable(state: &State, now: f64, scope: &Scope) -> Budget
     } else {
         "Issue transport unavailable"
     };
-    let message = fallback_action(state, scope).map_or_else(
-        || base.to_owned(),
-        |fallback| {
-            format!(
-                "{base}; use the equivalent {} fallback once: {}",
-                fallback_surface_label(fallback.surface),
-                fallback_target(&fallback)
-            )
-        },
-    );
+    let message = fallback_action(state, scope)
+        .map_or_else(|| base.to_owned(), |fallback| fallback.message(base));
     BudgetFailure {
         status: 503,
         code: "issue_transport_unavailable".to_owned(),
@@ -947,7 +825,7 @@ fn transport_diagnostic(state: &State, now: f64, scope: &Scope) -> Value {
         "fallbackSurface": state.fallback_surface.map(TransportSurface::as_str),
         "fallbackMatchedFingerprint": state.fallback_matched_fingerprint,
         "fallbackBudgetRemaining": if state.phase == Phase::FallbackAvailable { 1 } else { 0 },
-        "fallbackAction": fallback_action(state, scope).map(fallback_action_json),
+        "fallbackAction": fallback_action(state, scope).map(FallbackAction::into_json),
         "retryAfterMs": (state.expires_at - now).max(0.0),
         "checkpoint": "Issue transport unavailable"
     })
@@ -957,65 +835,29 @@ fn fallback_action(state: &State, scope: &Scope) -> Option<FallbackAction> {
     if state.phase != Phase::FallbackAvailable {
         return None;
     }
-    if state.initial_surface == TransportSurface::Mcp {
-        if let Some(command) = scope
-            .fallback_command
-            .as_ref()
-            .or(state.fallback_command.as_ref())
-        {
-            return Some(FallbackAction {
-                surface: TransportSurface::Cli,
-                command: Some(command.clone()),
-                tool: None,
-            });
-        }
-        if state.operation == "issue.comment" || !is_legacy_issue_state(state) {
-            return None;
-        }
-        return Some(FallbackAction {
-            surface: TransportSurface::Cli,
-            command: Some(build_cli_fallback_command(
-                &state.operation,
-                state.issue_id.as_deref(),
-                None,
-                &Url::parse("http://rudder.local/").expect("valid fixed URL"),
-                None,
-            )),
-            tool: None,
-        });
+    if state.initial_surface == TransportSurface::Cli {
+        return Some(FallbackAction::Mcp(format!(
+            "rudder_{}",
+            scope.operation.replace('.', "_")
+        )));
     }
-    Some(FallbackAction {
-        surface: TransportSurface::Mcp,
-        command: None,
-        tool: Some(format!("rudder_{}", scope.operation.replace('.', "_"))),
-    })
-}
-
-fn fallback_action_json(fallback: FallbackAction) -> Value {
-    let mut value = Map::new();
-    value.insert("surface".to_owned(), json!(fallback.surface.as_str()));
-    if let Some(command) = fallback.command {
-        value.insert("command".to_owned(), json!(command));
+    if let Some(command) = scope
+        .fallback_command
+        .as_ref()
+        .or(state.fallback_command.as_ref())
+    {
+        return Some(FallbackAction::Cli(command.clone()));
     }
-    if let Some(tool) = fallback.tool {
-        value.insert("tool".to_owned(), json!(tool));
+    if state.operation == "issue.comment" || !is_legacy_issue_state(state) {
+        return None;
     }
-    Value::Object(value)
-}
-
-fn fallback_surface_label(surface: TransportSurface) -> &'static str {
-    match surface {
-        TransportSurface::Cli => "Rudder CLI",
-        TransportSurface::Mcp => "Rudder MCP",
-    }
-}
-
-fn fallback_target(fallback: &FallbackAction) -> &str {
-    fallback
-        .command
-        .as_deref()
-        .or(fallback.tool.as_deref())
-        .unwrap_or("the alternate Rudder transport")
+    Some(FallbackAction::Cli(build_cli_fallback_command(
+        &state.operation,
+        state.issue_id.as_deref(),
+        None,
+        &Url::parse("http://rudder.local/").expect("valid fixed URL"),
+        None,
+    )))
 }
 
 fn build_cli_fallback_command(
@@ -1028,29 +870,16 @@ fn build_cli_fallback_command(
     let issue = shell_quote(issue_id.unwrap_or("<issue-id>"));
     match operation {
         "issue.get" => format!("rudder issue get {issue} --json"),
-        "issue.context" => {
-            let mut command = format!("rudder issue context {issue}");
-            append_cli_option(
-                &mut command,
-                "--wake-comment-id",
-                query_value(url, "wakeCommentId").as_deref(),
-            );
-            format!("{command} --json")
-        }
-        "issue.comments.list" => {
-            let mut command = format!("rudder issue comments list {issue}");
-            append_cli_option(
-                &mut command,
-                "--after",
-                query_value(url, "after").as_deref(),
-            );
-            append_cli_option(
-                &mut command,
-                "--order",
-                query_value(url, "order").as_deref(),
-            );
-            format!("{command} --json")
-        }
+        "issue.context" => with_query_options(
+            format!("rudder issue context {issue}"),
+            url,
+            &[("wakeCommentId", "--wake-comment-id")],
+        ),
+        "issue.comments.list" => with_query_options(
+            format!("rudder issue comments list {issue}"),
+            url,
+            &[("after", "--after"), ("order", "--order")],
+        ),
         "issue.comments.get" => format!(
             "rudder issue comments get {issue} {} --json",
             shell_quote(comment_id.unwrap_or("<comment-id>"))
@@ -1069,22 +898,15 @@ fn build_cli_fallback_command(
                 "rudder issue list".to_owned()
             };
             append_cli_option(&mut command, "--org-id", Some(org_id));
-            append_cli_option(
-                &mut command,
-                "--status",
-                query_value(url, "status").as_deref(),
-            );
-            append_cli_option(
-                &mut command,
-                "--assignee-agent-id",
-                query_value(url, "assigneeAgentId").as_deref(),
-            );
-            append_cli_option(
-                &mut command,
-                "--project-id",
-                query_value(url, "projectId").as_deref(),
-            );
-            format!("{command} --json")
+            with_query_options(
+                command,
+                url,
+                &[
+                    ("status", "--status"),
+                    ("assigneeAgentId", "--assignee-agent-id"),
+                    ("projectId", "--project-id"),
+                ],
+            )
         }
         _ => format!("rudder issue {} {issue} --json", shell_quote(operation)),
     }
@@ -1096,19 +918,27 @@ fn build_runs_fallback_command(url: &Url, org_id: &str) -> String {
     if query_value(url, "projection").as_deref() == Some("full") {
         command.push_str(" --full");
     }
-    for (name, option) in [
-        ("updatedAfter", "--updated-after"),
-        ("runIdPrefix", "--run-id-prefix"),
-        ("agentId", "--agent-id"),
-        ("status", "--status"),
-        ("runtime", "--runtime"),
-        ("issueId", "--issue-id"),
-        ("usedSkill", "--used-skill"),
-        ("loadedSkill", "--loaded-skill"),
-        ("createdBefore", "--created-before"),
-        ("cursor", "--cursor"),
-        ("limit", "--limit"),
-    ] {
+    with_query_options(
+        command,
+        url,
+        &[
+            ("updatedAfter", "--updated-after"),
+            ("runIdPrefix", "--run-id-prefix"),
+            ("agentId", "--agent-id"),
+            ("status", "--status"),
+            ("runtime", "--runtime"),
+            ("issueId", "--issue-id"),
+            ("usedSkill", "--used-skill"),
+            ("loadedSkill", "--loaded-skill"),
+            ("createdBefore", "--created-before"),
+            ("cursor", "--cursor"),
+            ("limit", "--limit"),
+        ],
+    )
+}
+
+fn with_query_options(mut command: String, url: &Url, options: &[(&str, &str)]) -> String {
+    for &(name, option) in options {
         append_cli_option(&mut command, option, query_value(url, name).as_deref());
     }
     format!("{command} --json")
@@ -1154,19 +984,17 @@ fn normalize_state(value: &Value) -> Option<State> {
     if operation.is_empty() {
         return None;
     }
-    let issue_id = object
-        .get("issueId")
-        .and_then(Value::as_str)
-        .map(js_trim)
-        .filter(|value| !value.is_empty())
-        .map(str::to_owned);
-    let scope_key = object
-        .get("scopeKey")
-        .and_then(Value::as_str)
-        .map(js_trim)
-        .filter(|value| !value.is_empty())
-        .map(str::to_owned)
-        .or_else(|| issue_id.as_ref().map(|id| format!("issue:{id}")))?;
+    let text = |key: &str| {
+        object
+            .get(key)
+            .and_then(Value::as_str)
+            .map(js_trim)
+            .filter(|value| !value.is_empty())
+            .map(str::to_owned)
+    };
+    let issue_id = text("issueId");
+    let scope_key =
+        text("scopeKey").or_else(|| issue_id.as_ref().map(|id| format!("issue:{id}")))?;
     let phase = Phase::parse(object.get("phase")?.as_str()?)?;
     let initial_surface = TransportSurface::parse(object.get("initialSurface")?.as_str()?)?;
     let observed_at = object.get("observedAt")?.as_f64()?;
@@ -1248,52 +1076,35 @@ fn normalize_fingerprint(value: &Value) -> Option<Fingerprint> {
 }
 
 fn state_to_value(state: &State) -> Value {
-    let mut value = Map::new();
-    value.insert("operation".to_owned(), json!(state.operation));
-    value.insert("scopeKey".to_owned(), json!(state.scope_key));
-    if let Some(issue_id) = &state.issue_id {
-        value.insert("issueId".to_owned(), json!(issue_id));
+    let mut value = json!({
+        "operation": state.operation,
+        "scopeKey": state.scope_key,
+        "issueId": state.issue_id,
+        "fallbackCommand": state.fallback_command,
+        "fallbackBodyFile": state.fallback_body_file.as_ref().map(|path| path.to_string_lossy()),
+        "generation": state.generation,
+        "activeReservations": state.active_reservations,
+        "phase": state.phase.as_str(),
+        "initialSurface": state.initial_surface.as_str(),
+        "probeBackoff": state.probe_backoff,
+        "fallbackSurface": state.fallback_surface.map(TransportSurface::as_str),
+        "fallbackMatchedFingerprint": state.fallback_matched_fingerprint,
+        "failure": state.failure.as_ref().map(|failure| json!({
+            "fingerprint": failure.fingerprint,
+            "status": failure.status,
+            "code": failure.code,
+            "normalizedMessage": failure.normalized_message,
+        })),
+        "observedAt": state.observed_at,
+        "expiresAt": state.expires_at,
+    });
+    // The on-disk format omits absent optional fields.
+    if let Some(fields) = value.as_object_mut() {
+        fields.retain(|key, value| {
+            !value.is_null() || matches!(key.as_str(), "observedAt" | "expiresAt")
+        });
     }
-    if let Some(command) = &state.fallback_command {
-        value.insert("fallbackCommand".to_owned(), json!(command));
-    }
-    if let Some(body_file) = &state.fallback_body_file {
-        value.insert(
-            "fallbackBodyFile".to_owned(),
-            json!(body_file.to_string_lossy()),
-        );
-    }
-    value.insert("generation".to_owned(), json!(state.generation));
-    value.insert(
-        "activeReservations".to_owned(),
-        json!(state.active_reservations),
-    );
-    value.insert("phase".to_owned(), json!(state.phase.as_str()));
-    value.insert(
-        "initialSurface".to_owned(),
-        json!(state.initial_surface.as_str()),
-    );
-    value.insert("probeBackoff".to_owned(), json!(state.probe_backoff));
-    if let Some(surface) = state.fallback_surface {
-        value.insert("fallbackSurface".to_owned(), json!(surface.as_str()));
-    }
-    if let Some(matched) = state.fallback_matched_fingerprint {
-        value.insert("fallbackMatchedFingerprint".to_owned(), json!(matched));
-    }
-    if let Some(failure) = &state.failure {
-        value.insert(
-            "failure".to_owned(),
-            json!({
-                "fingerprint": failure.fingerprint,
-                "status": failure.status,
-                "code": failure.code,
-                "normalizedMessage": failure.normalized_message,
-            }),
-        );
-    }
-    value.insert("observedAt".to_owned(), json!(state.observed_at));
-    value.insert("expiresAt".to_owned(), json!(state.expires_at));
-    Value::Object(value)
+    value
 }
 
 fn write_state(file_path: &Path, state: &State) -> io::Result<()> {
@@ -1448,14 +1259,6 @@ fn state_from_scope(
     }
 }
 
-fn without_reservation(reservations: &[String], reservation_id: &str) -> Vec<String> {
-    reservations
-        .iter()
-        .filter(|id| id.as_str() != reservation_id)
-        .cloned()
-        .collect()
-}
-
 fn cleanup_owned_comment_body_file(state_file_path: &Path, body_file: Option<&Path>) {
     let Some(body_file) = body_file else {
         return;
@@ -1549,13 +1352,7 @@ fn now_ms() -> f64 {
 }
 
 fn sha256_hex(bytes: &[u8]) -> String {
-    let digest = Sha256::digest(bytes);
-    let mut result = String::with_capacity(digest.len() * 2);
-    for byte in digest {
-        use std::fmt::Write as _;
-        let _ = write!(&mut result, "{byte:02x}");
-    }
-    result
+    format!("{:x}", Sha256::digest(bytes))
 }
 
 fn append_suffix(path: &Path, suffix: &str) -> PathBuf {

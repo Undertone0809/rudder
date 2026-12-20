@@ -47,62 +47,49 @@ pub async fn finalize_unclaimed_stop(
     validate_ids(actor, &request.conversation_id, &request.generation_id)?;
     canonical_id(&request.control_action_id, "control action id")?;
     let org = actor.organization_id();
-    let mut tx = pool.begin().await?;
-    sqlx::query("SET LOCAL statement_timeout = '5s'")
-        .execute(&mut *tx)
-        .await?;
-    let hint = target(
-        &mut tx,
+    let (mut tx, hint, principal) = lock_stop_target(
+        pool,
         actor,
+        org,
         &request.conversation_id,
         &request.generation_id,
     )
     .await?;
-    runtime_bindings::lock_native_chat_target_tx(&mut tx, org, &request.conversation_id).await?;
-    let principal = runtime_bindings::authorize_chat_target_read_locked_tx(
-        &mut tx,
-        actor,
-        org,
-        &request.conversation_id,
-        &hint.agent_id,
-    )
-    .await?;
     // Do not trust the pre-lock hint. Lock exact associations, then reauthorize.
-    sqlx::query(
+    pg_query!(
         "SELECT id FROM chat_generations WHERE org_id=$1::uuid AND id=$2::uuid
       AND conversation_id=$3::uuid AND execution_authority='native_rust' FOR UPDATE",
+        [org, &request.generation_id, &request.conversation_id],
     )
-    .bind(org)
-    .bind(&request.generation_id)
-    .bind(&request.conversation_id)
     .fetch_optional(&mut *tx)
     .await?
     .ok_or_else(conflict)?;
-    sqlx::query(
+    pg_query!(
         "SELECT id FROM heartbeat_runs WHERE org_id=$1::uuid AND id=$2::uuid
       AND chat_generation_id=$3::uuid AND chat_conversation_id=$4::uuid AND agent_id=$5::uuid
       AND execution_authority='native_rust' AND scene='chat' AND target_type='chat_conversation'
       AND target_id=$4 FOR UPDATE",
+        [
+            org,
+            &hint.run_id,
+            &request.generation_id,
+            &request.conversation_id,
+            &hint.agent_id
+        ],
     )
-    .bind(org)
-    .bind(&hint.run_id)
-    .bind(&request.generation_id)
-    .bind(&request.conversation_id)
-    .bind(&hint.agent_id)
     .fetch_optional(&mut *tx)
     .await?
     .ok_or_else(conflict)?;
-    let attempt_id: String = sqlx::query_scalar(
+    let attempt_id: String = pg_scalar!(
         "SELECT id::text FROM heartbeat_run_attempts
       WHERE org_id=$1::uuid AND run_id=$2::uuid ORDER BY attempt_index DESC LIMIT 1 FOR UPDATE",
+        [org, &hint.run_id],
     )
-    .bind(org)
-    .bind(&hint.run_id)
     .fetch_optional(&mut *tx)
     .await?
     .ok_or_else(conflict)?;
     auth::authorize_org(&mut tx, actor, org).await?;
-    let action = sqlx::query(
+    let action = pg_query!(
         "SELECT applied_control_version,local_disposition,
       CASE WHEN octet_length(provider_evidence::text)<=65536 THEN provider_evidence END AS evidence,
       (action_kind='stop' AND expected_generation_id=$3::uuid
@@ -110,11 +97,13 @@ pub async fn finalize_unclaimed_stop(
         AND applied_control_version=expected_control_version+1 AND last_error IS NULL
         AND provider_disposition='not_sent' AND control_owner_token IS NULL) IS TRUE AS valid
       FROM chat_control_actions WHERE org_id=$1::uuid AND id=$2::uuid FOR UPDATE",
+        [
+            org,
+            &request.control_action_id,
+            &request.generation_id,
+            EMPTY_HASH
+        ],
     )
-    .bind(org)
-    .bind(&request.control_action_id)
-    .bind(&request.generation_id)
-    .bind(EMPTY_HASH)
     .fetch_optional(&mut *tx)
     .await?
     .ok_or_else(conflict)?;
@@ -179,15 +168,8 @@ pub async fn finalize_unclaimed_stop(
     if pin != current_pin || action.try_get::<String, _>("local_disposition")? != "stop_requested" {
         return Err(conflict());
     }
-    runtime_bindings::authorize_chat_target_run_mutation_tx(
-        &mut tx,
-        actor,
-        org,
-        &request.conversation_id,
-        &hint.agent_id,
-        &hint.run_id,
-    )
-    .await?;
+    hint.authorize_run_mutation(&mut tx, actor, org, &request.conversation_id)
+        .await?;
     let dispatch_proof =
         verify_dispatch_unavailable_marker(&mut tx, org, request, &receipt, None, false).await?;
     let dispatch_unavailable = dispatch_proof.is_some();
@@ -200,16 +182,14 @@ pub async fn finalize_unclaimed_stop(
         dispatch_unavailable,
     )
     .await?;
-    let state = sqlx::query(
+    let state = pg_query!(
         "SELECT r.context_snapshot->>'runtimeBindingId' AS binding,
         r.context_snapshot->>'nativeSegmentId' AS segment,
         a.checkpoint_json,a.runtime_type
       FROM heartbeat_runs r JOIN heartbeat_run_attempts a ON a.org_id=r.org_id AND a.run_id=r.id
       WHERE r.org_id=$1::uuid AND r.id=$2::uuid AND a.id=$3::uuid",
+        [org, &hint.run_id, &attempt_id],
     )
-    .bind(org)
-    .bind(&hint.run_id)
-    .bind(&attempt_id)
     .fetch_one(&mut *tx)
     .await?;
     let binding: String = state
@@ -224,31 +204,23 @@ pub async fn finalize_unclaimed_stop(
     canonical_id(&segment, "segment id").map_err(|_| conflict())?;
     // Validate the admitted binding identity without resolving today's selected
     // Agent config. Cancellation does not need new execution configuration.
-    sqlx::query(
+    pg_query!(
         "SELECT id FROM runtime_bindings WHERE org_id=$1::uuid AND id=$2::uuid
       AND conversation_id=$3::uuid AND target_type='chat_conversation' AND target_id=$3
       AND agent_id=$4::uuid AND principal_scope_ref=$5
       AND runtime_type IN ('codex_local','hermes_local','pi_local','claude_local','cursor','cursor_local','opencode_local')
       AND status='active' AND continuity='native' AND current_segment_id=$6::uuid FOR UPDATE",
+        [org, &binding, &request.conversation_id, &hint.agent_id, &principal, &segment],
     )
-    .bind(org)
-    .bind(&binding)
-    .bind(&request.conversation_id)
-    .bind(&hint.agent_id)
-    .bind(&principal)
-    .bind(&segment)
     .fetch_optional(&mut *tx)
     .await?
     .ok_or_else(conflict)?;
-    let segment_row = sqlx::query(
+    let segment_row = pg_query!(
         "SELECT state,native_session_id FROM native_segments
       WHERE org_id=$1::uuid AND id=$2::uuid AND binding_id=$3::uuid
         AND runtime_type=$4 AND sealed_at IS NULL FOR UPDATE",
+        [org, &segment, &binding, &runtime_type],
     )
-    .bind(org)
-    .bind(&segment)
-    .bind(&binding)
-    .bind(&runtime_type)
     .fetch_optional(&mut *tx)
     .await?
     .ok_or_else(conflict)?;
@@ -309,32 +281,28 @@ pub async fn finalize_unclaimed_stop(
     sqlx::query("SELECT set_config('rudder.native_chat_write','native_chat:preclaim_stop',true)")
         .execute(&mut *tx)
         .await?;
-    sqlx::query(
+    pg_query!(
         "UPDATE heartbeat_run_attempts SET status='cancelled',finished_at=clock_timestamp(),
       protocol_phase='execution_terminal_committed',checkpoint_json=$3
       WHERE org_id=$1::uuid AND id=$2::uuid",
+        [org, &attempt_id, terminal_checkpoint],
     )
-    .bind(org)
-    .bind(&attempt_id)
-    .bind(terminal_checkpoint)
     .execute(&mut *tx)
     .await?;
     if dispatch_unavailable {
-        let run_updated = sqlx::query(
+        let run_updated = pg_query!(
             "UPDATE heartbeat_runs SET native_admission_hold=false
              WHERE org_id=$1::uuid AND id=$2::uuid AND native_admission_hold=true",
+            [org, &hint.run_id],
         )
-        .bind(org)
-        .bind(&hint.run_id)
         .execute(&mut *tx)
         .await?
         .rows_affected();
-        let generation_updated = sqlx::query(
+        let generation_updated = pg_query!(
             "UPDATE chat_generations SET native_admission_hold=false
              WHERE org_id=$1::uuid AND id=$2::uuid AND native_admission_hold=true",
+            [org, &request.generation_id],
         )
-        .bind(org)
-        .bind(&request.generation_id)
         .execute(&mut *tx)
         .await?
         .rows_affected();
@@ -360,13 +328,11 @@ pub async fn finalize_unclaimed_stop(
             serde_json::to_value(dispatch_proof).map_err(|_| conflict())?;
     }
     evidence["terminalization"] = terminalization;
-    sqlx::query(
+    pg_query!(
         "UPDATE chat_control_actions SET local_disposition='stopped',resolved_at=clock_timestamp(),
       provider_evidence=$3 WHERE org_id=$1::uuid AND id=$2::uuid",
+        [org, &request.control_action_id, evidence],
     )
-    .bind(org)
-    .bind(&request.control_action_id)
-    .bind(evidence)
     .execute(&mut *tx)
     .await?;
     let event_payload = json!({"status":"cancelled","inputDisposition":"not_submitted"});
@@ -424,7 +390,7 @@ async fn verify_dispatch_unavailable_marker(
     let generation = request.generation_id.as_str();
     let run = receipt.run_id.as_str();
     let attempt = receipt.attempt_id.as_str();
-    let state = sqlx::query(
+    let state = pg_query!(
         "SELECT g.native_admission_hold AS generation_hold,
                 r.native_admission_hold AS run_hold
          FROM chat_generations g JOIN heartbeat_runs r
@@ -432,19 +398,15 @@ async fn verify_dispatch_unavailable_marker(
          JOIN heartbeat_run_attempts a ON a.org_id=r.org_id AND a.run_id=r.id
          WHERE g.org_id=$1::uuid AND g.id=$2::uuid AND g.conversation_id=$3::uuid
            AND r.id=$4::uuid AND a.id=$5::uuid",
+        [org, generation, conversation, run, attempt],
     )
-    .bind(org)
-    .bind(generation)
-    .bind(conversation)
-    .bind(run)
-    .bind(attempt)
     .fetch_optional(&mut **tx)
     .await?
     .ok_or_else(conflict)?;
     let generation_hold: bool = state.try_get("generation_hold")?;
     let run_hold: bool = state.try_get("run_hold")?;
 
-    let generation_event = sqlx::query(
+    let generation_event = pg_query!(
         "SELECT count(*)::bigint AS count, min(id::text) AS id, min(generation_seq) AS seq,
           COALESCE(bool_and(attempt_epoch=1 AND run_id=$3::uuid
             AND body_offset IS NULL AND body_length IS NULL AND assistant_message_id IS NULL
@@ -452,10 +414,8 @@ async fn verify_dispatch_unavailable_marker(
             AND payload='{\"code\":\"dispatch_unavailable\"}'::jsonb),false) AS exact
          FROM chat_generation_events WHERE org_id=$1::uuid AND generation_id=$2::uuid
            AND event_kind='dispatch_unavailable'",
+        [org, generation, run],
     )
-    .bind(org)
-    .bind(generation)
-    .bind(run)
     .fetch_one(&mut **tx)
     .await?;
     let generation_count: i64 = generation_event.try_get("count")?;
@@ -463,7 +423,7 @@ async fn verify_dispatch_unavailable_marker(
     let generation_seq: Option<i32> = generation_event.try_get("seq")?;
     let generation_exact: bool = generation_event.try_get("exact")?;
 
-    let run_event = sqlx::query(
+    let run_event = pg_query!(
         "SELECT count(*)::bigint AS count, min(id) AS id, min(seq) AS seq,
           COALESCE(bool_and(agent_id=(SELECT agent_id FROM heartbeat_runs
               WHERE org_id=$1::uuid AND id=$2::uuid) AND stream='system' AND level='error'
@@ -472,10 +432,12 @@ async fn verify_dispatch_unavailable_marker(
             AND idempotency_key IS NULL),false) AS exact
          FROM heartbeat_run_events WHERE org_id=$1::uuid AND run_id=$2::uuid
            AND event_type='runtime.native_chat_dispatch_unavailable'",
+        [
+            org,
+            run,
+            json!({"generationId":generation,"code":"dispatch_unavailable"}).to_string(),
+        ],
     )
-    .bind(org)
-    .bind(run)
-    .bind(json!({"generationId":generation,"code":"dispatch_unavailable"}).to_string())
     .fetch_one(&mut **tx)
     .await?;
     let run_event_count: i64 = run_event.try_get("count")?;
@@ -483,7 +445,7 @@ async fn verify_dispatch_unavailable_marker(
     let run_event_seq: Option<i32> = run_event.try_get("seq")?;
     let run_event_exact: bool = run_event.try_get("exact")?;
 
-    let activity = sqlx::query(
+    let activity = pg_query!(
         "SELECT count(*)::bigint AS count, min(id::text) AS id,
           COALESCE(bool_and(entity_type='chat' AND entity_id=$3 AND run_id=$4::uuid
             AND agent_id IS NULL AND idempotency_key IS NULL
@@ -492,12 +454,8 @@ async fn verify_dispatch_unavailable_marker(
               'attemptId',$5::text,'producer','native_rust','code','dispatch_unavailable')),false) AS exact
          FROM activity_log WHERE org_id=$1::uuid AND action='chat.native_dispatch_unavailable'
            AND (details->>'generationId'=$2::text OR details->>'runId'=$4::text)",
+        [org, generation, conversation, run, attempt],
     )
-    .bind(org)
-    .bind(generation)
-    .bind(conversation)
-    .bind(run)
-    .bind(attempt)
     .fetch_one(&mut **tx)
     .await?;
     let activity_count: i64 = activity.try_get("count")?;

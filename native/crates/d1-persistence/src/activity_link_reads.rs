@@ -1,6 +1,7 @@
 //! User Activity and Run/Issue link GET authority, with current target and Run visibility checks.
 mod ledger;
 mod ledger_query;
+use crate::row_projection::array;
 use crate::{
     StoreError,
     activity_reads::{JsString, details, encode_object, object, utc_date_text, utc_stamp},
@@ -71,9 +72,6 @@ pub enum ActivityLinkReadError {
     Json(#[from] serde_json::Error),
 }
 type Object = BTreeMap<JsString, String>;
-fn array(rows: Vec<String>) -> String {
-    format!("[{}]", rows.join(","))
-}
 fn value<'a>(row: &'a Object, key: &str) -> Option<&'a str> {
     row.get(&JsString::from(key)).map(String::as_str)
 }

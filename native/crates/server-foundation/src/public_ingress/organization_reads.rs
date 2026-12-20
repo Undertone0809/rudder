@@ -8,11 +8,8 @@ use crate::{
     native_session_auth::{NativeIngressIdentity, NativeOrganizationScope},
 };
 use actix_web::http::Method;
-use futures_util::StreamExt;
 use rudder_d1_persistence::organization_reads::{read_organization, read_organizations};
 use serde_json::{Value, json};
-
-const MAX_BODY_BYTES: usize = 10 * 1024 * 1024;
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 enum Endpoint {
@@ -24,24 +21,12 @@ fn endpoint_for_path(path: &str, method: &Method) -> Option<Endpoint> {
     if !matches!(*method, Method::GET | Method::HEAD) {
         return None;
     }
-    let path = path.strip_prefix('/')?;
-    let path = path.strip_suffix('/').unwrap_or(path);
-    let parts = path.split('/').collect::<Vec<_>>();
-    if parts.iter().any(|part| part.is_empty()) {
-        return None;
-    }
-    match parts.as_slice() {
-        [api, orgs] if api.eq_ignore_ascii_case("api") && orgs.eq_ignore_ascii_case("orgs") => {
-            Some(Endpoint::Collection)
-        }
-        [api, orgs, raw_org_id]
-            if api.eq_ignore_ascii_case("api")
-                && orgs.eq_ignore_ascii_case("orgs")
-                && !raw_org_id.eq_ignore_ascii_case("stats")
-                && !raw_org_id.eq_ignore_ascii_case("issues") =>
-        {
-            decode_capture(raw_org_id).map(Endpoint::Detail)
-        }
+
+    let path = ApiPath::parse(path)?;
+    match path.segments().as_slice() {
+        ["orgs"] => Some(Endpoint::Collection),
+        ["orgs", "stats" | "issues"] => None,
+        ["orgs", _] => path.decode(1).map(Endpoint::Detail),
         _ => None,
     }
 }
@@ -62,30 +47,9 @@ pub(super) async fn dispatch_alias(
             json!({"error":"Organization route not found"}),
         );
     };
-    let mut body = Vec::new();
-    while let Some(chunk) = payload.next().await {
-        let Ok(chunk) = chunk else {
-            return json_response(
-                &request,
-                StatusCode::BAD_REQUEST,
-                json!({"error":"Invalid request body"}),
-            );
-        };
-        if body.len().saturating_add(chunk.len())
-            > state
-                .foundation
-                .config
-                .max_request_bytes
-                .min(MAX_BODY_BYTES)
-        {
-            return json_response(
-                &request,
-                StatusCode::PAYLOAD_TOO_LARGE,
-                json!({"error":"Request body is too large"}),
-            );
-        }
-        body.extend_from_slice(&chunk);
-    }
+    let body = try_response!(
+        super::read_request::load_organization_body(&state, &request, &mut payload).await
+    );
     execute(state, request, web::Bytes::from(body), endpoint).await
 }
 
@@ -95,10 +59,7 @@ async fn execute(
     body: web::Bytes,
     endpoint: Endpoint,
 ) -> HttpResponse {
-    if let Some(response) = malformed_public_json_response(&request, &body) {
-        return response;
-    }
-    if let Some(response) = private_host_rejection(&state, &request) {
+    if let Some(response) = super::read_request::body_or_host_rejection(&state, &request, &body) {
         return response;
     }
     if !matches!(*request.method(), Method::GET | Method::HEAD) {
@@ -108,48 +69,12 @@ async fn execute(
             json!({"error":"Not found"}),
         );
     }
-    if state.config.forwarding_policy.identity(&request).is_err() {
-        return foundation_error(
-            &state,
-            &request,
-            StatusCode::BAD_REQUEST,
-            "invalid_forwarding_identity",
-        );
-    }
-    let _permit = match state.foundation.admission.acquire().await {
-        Ok(permit) => permit,
-        Err(AdmissionError::QueueFull) => {
-            return foundation_error(
-                &state,
-                &request,
-                StatusCode::SERVICE_UNAVAILABLE,
-                "request_queue_full",
-            );
-        }
-    };
-    if state.config.identity_auth.is_none() {
-        return foundation_error(
-            &state,
-            &request,
-            StatusCode::SERVICE_UNAVAILABLE,
-            "native_identity_unavailable",
-        );
-    }
-    let DatabaseState::Configured(pool) = &state.foundation.database else {
-        return foundation_error(
-            &state,
-            &request,
-            StatusCode::SERVICE_UNAVAILABLE,
-            "database_disabled",
-        );
-    };
-    let identity = match resolve_public_http_identity(&state, &request).await {
-        Ok(identity) => identity,
-        Err((status, reason)) => return foundation_error(&state, &request, status, reason),
-    };
-    if let Some(response) = agent_run_context_mismatch_response(&request, &identity) {
-        return response;
-    }
+    let (_permit, pool, identity) = try_response!(
+        read_request::admitted_read_identity(&state, &request, |status, reason| {
+            foundation_error(&state, &request, status, reason)
+        })
+        .await
+    );
 
     let mut tx = match pool.begin().await {
         Ok(tx) => tx,
@@ -185,29 +110,13 @@ async fn execute(
             }
         }
         Endpoint::Detail(organization_id) => {
-            if matches!(&identity, NativeIngressIdentity::None) {
-                return json_response(
-                    &request,
-                    StatusCode::UNAUTHORIZED,
-                    json!({"error":"Unauthorized"}),
-                );
-            }
-            let Some((actor, session_id)) = agent_core::actor_and_session(&identity) else {
-                return json_response(
-                    &request,
-                    StatusCode::UNAUTHORIZED,
-                    json!({"error":"Unauthorized"}),
-                );
-            };
-            let Some(native_auth) =
-                agent_core::native_authorizer(&identity, &actor, &session_id, &state)
-            else {
-                return json_response(
-                    &request,
-                    StatusCode::UNAUTHORIZED,
-                    json!({"error":"Unauthorized"}),
-                );
-            };
+            let pair = identity.actor_and_session();
+            let (_, native_auth) = try_response!(organization_authorizer(
+                &state,
+                &request,
+                &identity,
+                pair.as_ref()
+            ));
             match native_auth.revalidate(&mut tx, &organization_id).await {
                 Ok(MemberDirectoryNativeAccess::Authorized) => {}
                 Ok(MemberDirectoryNativeAccess::Unauthorized) => {
@@ -247,6 +156,28 @@ async fn execute(
     response
 }
 
+// Use the organization response encoder, including its HEAD length, for
+// both a missing actor and a failed authorizer construction.
+#[allow(clippy::result_large_err)]
+pub(super) fn organization_authorizer<'a>(
+    state: &'a IngressState,
+    request: &HttpRequest,
+    identity: &'a NativeIngressIdentity,
+    pair: Option<&'a (ActorIdentity, String)>,
+) -> Result<(&'a ActorIdentity, MemberDirectoryNativeAuth<'a>), HttpResponse> {
+    let unauthorized = || {
+        json_response(
+            request,
+            StatusCode::UNAUTHORIZED,
+            json!({"error":"Unauthorized"}),
+        )
+    };
+    let (actor, session_id) = pair.ok_or_else(unauthorized)?;
+    let auth = agent_core::native_authorizer(identity, actor, session_id, state)
+        .ok_or_else(unauthorized)?;
+    Ok((actor, auth))
+}
+
 pub(super) async fn organization_list_scope(
     state: &IngressState,
     identity: &NativeIngressIdentity,
@@ -255,11 +186,7 @@ pub(super) async fn organization_list_scope(
     match identity {
         NativeIngressIdentity::LocalImplicit => Ok(None),
         NativeIngressIdentity::Session(session) => {
-            let kind = state
-                .config
-                .session_auth
-                .as_ref()
-                .map_or(NativeSessionAuthKind::BetterAuth, |config| config.kind);
+            let kind = state.session_kind();
             match crate::native_session_auth::organization_scope_in_snapshot(tx, session, kind)
                 .await
             {
@@ -347,13 +274,6 @@ fn forbidden_response(request: &HttpRequest, identity: &NativeIngressIdentity) -
     json_response(request, StatusCode::FORBIDDEN, json!({"error":message}))
 }
 
-fn decode_capture(value: &str) -> Option<String> {
-    percent_encoding::percent_decode_str(value)
-        .decode_utf8()
-        .ok()
-        .map(|value| value.into_owned())
-}
-
 fn internal_error(_state: &IngressState, request: &HttpRequest) -> HttpResponse {
     foundation_error(
         _state,
@@ -386,18 +306,6 @@ fn foundation_error(
             "reason": reason,
         }),
     )
-}
-
-fn json_response(request: &HttpRequest, status: StatusCode, body: Value) -> HttpResponse {
-    if request.method() == Method::HEAD {
-        let encoded = serde_json::to_vec(&body).unwrap_or_default();
-        HttpResponse::build(status)
-            .content_type("application/json")
-            .insert_header((header::CONTENT_LENGTH, encoded.len().to_string()))
-            .finish()
-    } else {
-        HttpResponse::build(status).json(body)
-    }
 }
 
 #[cfg(test)]

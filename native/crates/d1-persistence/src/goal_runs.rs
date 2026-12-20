@@ -210,7 +210,7 @@ pub async fn record_cleanup_unknown(
             _ => GoalRunError::Ineligible,
         })?;
     mark_native_goal_write(&mut tx).await?;
-    let row = sqlx::query(
+    let row = pg_query!(
         "UPDATE heartbeat_runs SET
            error=COALESCE(error,'Previous native Goal owner lease expired, but the exact process-host cleanup receipt is not available. No provider retry was started.'),
            error_code=CASE WHEN error_code IS NULL THEN 'goal_owner_cleanup_unknown' ELSE error_code END,
@@ -226,28 +226,26 @@ pub async fn record_cleanup_unknown(
                AND e.idempotency_key='goal-run-owner-cleanup-unknown:' || heartbeat_runs.id::text
            )
          RETURNING agent_id::text AS agent_id,error_code",
+        [&expired.organization_id, &expired.run_id, &expired.owner_token],
     )
-    .bind(&expired.organization_id)
-    .bind(&expired.run_id)
-    .bind(&expired.owner_token)
     .fetch_optional(&mut *tx)
     .await?;
     if let Some(row) = row {
         let agent_id: String = row.try_get("agent_id")?;
         let error_code: String = row.try_get("error_code")?;
-        sqlx::query(
+        pg_query!(
             "INSERT INTO heartbeat_run_events
                (org_id,run_id,agent_id,seq,event_type,stream,level,message,idempotency_key)
              SELECT $1::uuid,$2::uuid,$3::uuid,
                coalesce((SELECT max(seq) FROM heartbeat_run_events WHERE org_id=$1::uuid AND run_id=$2::uuid),0)+1,
                'lifecycle','system','warn',$4,$5
              ON CONFLICT (run_id,idempotency_key) WHERE idempotency_key IS NOT NULL DO NOTHING",
+            [
+                &expired.organization_id, &expired.run_id, agent_id,
+                "Native Goal owner was lost; waiting for its matching process-host cleanup receipt",
+                format!("goal-run-owner-cleanup-unknown:{}", expired.run_id),
+            ],
         )
-        .bind(&expired.organization_id)
-        .bind(&expired.run_id)
-        .bind(agent_id)
-        .bind("Native Goal owner was lost; waiting for its matching process-host cleanup receipt")
-        .bind(format!("goal-run-owner-cleanup-unknown:{}", expired.run_id))
         .execute(&mut *tx)
         .await?;
         tracing::warn!(
@@ -295,7 +293,7 @@ pub async fn recover_expired_with_cleanup_receipt(
             _ => GoalRunError::Ineligible,
         })?;
     mark_native_goal_write(&mut tx).await?;
-    let run = sqlx::query(
+    let run = pg_query!(
         "SELECT agent_id::text AS agent_id,error,error_code,
                 result_json::text AS result_json,usage_json::text AS usage_json
          FROM heartbeat_runs
@@ -305,25 +303,29 @@ pub async fn recover_expired_with_cleanup_receipt(
            AND execution_lease_expires_at <= statement_timestamp()
            AND process_exited_at IS NULL AND terminal_effects_pending=false
          FOR UPDATE",
+        [
+            &expired.organization_id,
+            &expired.run_id,
+            &expired.owner_token
+        ],
     )
-    .bind(&expired.organization_id)
-    .bind(&expired.run_id)
-    .bind(&expired.owner_token)
     .fetch_optional(&mut *tx)
     .await?;
     let Some(run) = run else {
         tx.rollback().await?;
         return Ok(false);
     };
-    let attempt = sqlx::query(
+    let attempt = pg_query!(
         "SELECT id::text AS id,owner_token,attempt_epoch,status
          FROM heartbeat_run_attempts
          WHERE org_id=$1::uuid AND run_id=$2::uuid AND id=$3::uuid
          FOR UPDATE",
+        [
+            &expired.organization_id,
+            &expired.run_id,
+            &expired.attempt_id
+        ],
     )
-    .bind(&expired.organization_id)
-    .bind(&expired.run_id)
-    .bind(&expired.attempt_id)
     .fetch_optional(&mut *tx)
     .await?;
     let Some(attempt) = attempt else {
@@ -424,7 +426,7 @@ pub async fn recover_expired_with_cleanup_receipt(
         .as_ref()
         .and_then(|usage| summarize_result_json(&result, usage))
         .map(|value| value.to_string());
-    let run_update = sqlx::query(
+    let run_update = pg_query!(
         "UPDATE heartbeat_runs SET
            process_pid=COALESCE(process_pid,$4),
            process_exited_at=statement_timestamp(),
@@ -442,40 +444,44 @@ pub async fn recover_expired_with_cleanup_receipt(
          WHERE org_id=$1::uuid AND id=$2::uuid AND execution_owner_token=$3
            AND status='running' AND execution_lease_expires_at <= statement_timestamp()
            AND process_exited_at IS NULL RETURNING id",
+        [
+            &expired.organization_id,
+            &expired.run_id,
+            &expired.owner_token,
+            receipt.process_id(),
+            final_status,
+            &error_code,
+            cancelled,
+            recovery_error.as_deref(),
+            result.to_string(),
+            existing_usage.as_ref().map(Value::to_string),
+            summary,
+            json!({"version":1,"goalRunCostSettlement":true}).to_string(),
+        ],
     )
-    .bind(&expired.organization_id)
-    .bind(&expired.run_id)
-    .bind(&expired.owner_token)
-    .bind(receipt.process_id())
-    .bind(final_status)
-    .bind(&error_code)
-    .bind(cancelled)
-    .bind(recovery_error.as_deref())
-    .bind(result.to_string())
-    .bind(existing_usage.as_ref().map(Value::to_string))
-    .bind(summary)
-    .bind(json!({"version":1,"goalRunCostSettlement":true}).to_string())
     .fetch_optional(&mut *tx)
     .await?;
     if run_update.is_none() {
         tx.rollback().await?;
         return Ok(false);
     }
-    sqlx::query(
+    pg_query!(
         "UPDATE heartbeat_run_attempts SET status=$4,usage_delta_json=$5::jsonb,
            error=$6,error_code=NULLIF($7,''),finished_at=statement_timestamp()
          WHERE org_id=$1::uuid AND run_id=$2::uuid AND id=$3::uuid
            AND owner_token=$8 AND attempt_epoch=$9 AND status='started'",
+        [
+            &expired.organization_id,
+            &expired.run_id,
+            &expired.attempt_id,
+            final_status,
+            existing_usage.as_ref().map(Value::to_string),
+            recovery_error.as_deref(),
+            &error_code,
+            &expired.owner_token,
+            expired.attempt_epoch,
+        ],
     )
-    .bind(&expired.organization_id)
-    .bind(&expired.run_id)
-    .bind(&expired.attempt_id)
-    .bind(final_status)
-    .bind(existing_usage.as_ref().map(Value::to_string))
-    .bind(recovery_error.as_deref())
-    .bind(&error_code)
-    .bind(&expired.owner_token)
-    .bind(expired.attempt_epoch)
     .execute(&mut *tx)
     .await?;
     sqlx::query(
@@ -541,7 +547,7 @@ pub async fn claim_wakeup(
             _ => GoalRunError::Ineligible,
         })?;
 
-    let wakeup = sqlx::query(
+    let wakeup = pg_query!(
         "SELECT id::text AS id, org_id::text AS org_id, agent_id::text AS agent_id,
                 source, trigger_detail, reason, payload::text AS payload, status,
                 run_id::text AS run_id, requested_at <= statement_timestamp() AS due,
@@ -549,9 +555,8 @@ pub async fn claim_wakeup(
          FROM agent_wakeup_requests
          WHERE org_id=$1::uuid AND id=$2::uuid
          FOR UPDATE",
+        [&organization_id, &wakeup_request_id],
     )
-    .bind(&organization_id)
-    .bind(&wakeup_request_id)
     .fetch_optional(&mut *tx)
     .await?;
     let Some(wakeup) = wakeup else {
@@ -628,7 +633,7 @@ pub async fn claim_wakeup(
     // Serialize claims for one Agent with its existing row lock. Do not create
     // an overlapping native Goal run while a legacy or native execution is
     // still active.
-    let agent = sqlx::query(
+    let agent = pg_query!(
         "SELECT a.name, a.status, a.pause_reason, a.runtime_config, a.agent_runtime_type,
                 jsonb_build_object(
                     'id', a.id::text,
@@ -657,9 +662,8 @@ pub async fn claim_wakeup(
                     'updatedAt', a.updated_at
                 ) AS agent_context
          FROM agents a WHERE a.org_id=$1::uuid AND a.id=$2::uuid FOR UPDATE",
+        [&organization_id, &agent_id],
     )
-    .bind(&organization_id)
-    .bind(&agent_id)
     .fetch_optional(&mut *tx)
     .await?
     .ok_or(GoalRunError::Ineligible)?;
@@ -676,15 +680,14 @@ pub async fn claim_wakeup(
     // Goal Runs now write and settle their own durable cost event. Keep the
     // same invocation hard-stop preflight as the existing heartbeat owner,
     // without applying Native Chat's unknown-cost gate to Goal execution.
-    let active: bool = sqlx::query_scalar(
+    let active: bool = pg_scalar!(
         "SELECT EXISTS(
            SELECT 1 FROM heartbeat_runs
            WHERE org_id=$1::uuid AND agent_id=$2::uuid
              AND (status IN ('queued','running') OR terminal_effects_pending=true)
          )",
+        [&organization_id, &agent_id],
     )
-    .bind(&organization_id)
-    .bind(&agent_id)
     .fetch_one(&mut *tx)
     .await?;
     if active {
@@ -692,12 +695,11 @@ pub async fn claim_wakeup(
         return Ok(None);
     }
 
-    let goal = sqlx::query(
+    let goal = pg_query!(
         "SELECT status, lifecycle, owner_agent_id::text AS owner_agent_id
          FROM goals WHERE org_id=$1::uuid AND id=$2::uuid FOR UPDATE",
+        [&organization_id, &goal_id],
     )
-    .bind(&organization_id)
-    .bind(&goal_id)
     .fetch_optional(&mut *tx)
     .await?
     .ok_or(GoalRunError::Ineligible)?;
@@ -711,42 +713,21 @@ pub async fn claim_wakeup(
         tx.rollback().await?;
         return Err(GoalRunError::Ineligible);
     }
-    let another_goal_focused: bool = sqlx::query_scalar(
+    let another_goal_focused: bool = pg_scalar!(
         "SELECT EXISTS(
            SELECT 1 FROM goals
            WHERE org_id=$1::uuid AND lifecycle='active' AND status='active'
              AND focus=true AND id<>$2::uuid
          )",
+        [&organization_id, &goal_id],
     )
-    .bind(&organization_id)
-    .bind(&goal_id)
     .fetch_one(&mut *tx)
     .await?;
-    if another_goal_focused {
-        defer_unclaimed_wakeup(
-            &mut tx,
-            &organization_id,
-            &wakeup_request_id,
-            "deferred_goal_focus",
-            Some("goal.focused_elsewhere"),
-        )
-        .await?;
-        tx.commit().await?;
-        return Ok(None);
-    }
-    if matches!(agent_status.as_str(), "terminated" | "pending_approval") {
-        defer_unclaimed_wakeup(
-            &mut tx,
-            &organization_id,
-            &wakeup_request_id,
-            "deferred_goal_blocked",
-            Some("agent.unavailable"),
-        )
-        .await?;
-        tx.commit().await?;
-        return Ok(None);
-    }
-    if goal_invocation_budget_blocked(
+    let deferred = if another_goal_focused {
+        Some(("deferred_goal_focus", Some("goal.focused_elsewhere")))
+    } else if matches!(agent_status.as_str(), "terminated" | "pending_approval") {
+        Some(("deferred_goal_blocked", Some("agent.unavailable")))
+    } else if goal_invocation_budget_blocked(
         &mut tx,
         &organization_id,
         &agent_id,
@@ -755,36 +736,24 @@ pub async fn claim_wakeup(
     )
     .await?
     {
-        defer_unclaimed_wakeup(
-            &mut tx,
-            &organization_id,
-            &wakeup_request_id,
-            "deferred_goal_blocked",
-            Some("budget.blocked"),
-        )
-        .await?;
-        tx.commit().await?;
-        return Ok(None);
-    }
-    if agent_status == "paused" {
-        defer_unclaimed_wakeup(
-            &mut tx,
-            &organization_id,
-            &wakeup_request_id,
-            "deferred_agent_paused",
-            None,
-        )
-        .await?;
-        tx.commit().await?;
-        return Ok(None);
-    }
-    if !wake_on_demand_enabled(&runtime_config) {
-        defer_unclaimed_wakeup(
-            &mut tx,
-            &organization_id,
-            &wakeup_request_id,
+        Some(("deferred_goal_blocked", Some("budget.blocked")))
+    } else if agent_status == "paused" {
+        Some(("deferred_agent_paused", None))
+    } else if !wake_on_demand_enabled(&runtime_config) {
+        Some((
             "deferred_goal_blocked",
             Some("heartbeat.wakeOnDemand.disabled"),
+        ))
+    } else {
+        None
+    };
+    if let Some((status, reason)) = deferred {
+        defer_unclaimed_wakeup(
+            &mut tx,
+            &organization_id,
+            &wakeup_request_id,
+            status,
+            reason,
         )
         .await?;
         tx.commit().await?;
@@ -818,7 +787,7 @@ pub async fn claim_wakeup(
     });
     let idempotency_key = format!("goal-wakeup:{wakeup_request_id}");
 
-    let run = sqlx::query(
+    let run = pg_query!(
         "INSERT INTO heartbeat_runs
            (org_id, agent_id, invocation_source, trigger_detail, status,
             running_substate, started_at, wakeup_request_id, session_reuse_scope,
@@ -830,45 +799,36 @@ pub async fn claim_wakeup(
             'heartbeat','wakeup_request',$5,$8,$9::jsonb,$10,statement_timestamp()+interval '30 seconds',
             statement_timestamp(),statement_timestamp())
          RETURNING id::text AS id",
+        [
+            &organization_id, &agent_id, &source, &trigger_detail, &wakeup_request_id,
+            &goal_id,
+            context_snapshot.to_string(), &idempotency_key,
+            session_intent.to_string(), &owner_token,
+        ],
     )
-    .bind(&organization_id)
-    .bind(&agent_id)
-    .bind(&source)
-    .bind(&trigger_detail)
-    .bind(&wakeup_request_id)
-    .bind(&goal_id)
-    .bind(context_snapshot.to_string())
-    .bind(&idempotency_key)
-    .bind(session_intent.to_string())
-    .bind(&owner_token)
     .fetch_one(&mut *tx)
     .await?;
     let run_id: String = run.try_get("id")?;
-    let attempt = sqlx::query(
+    let attempt = pg_query!(
         "INSERT INTO heartbeat_run_attempts
            (org_id,run_id,agent_id,attempt_index,runtime_type,status,owner_token,attempt_epoch,started_at)
          VALUES($1::uuid,$2::uuid,$3::uuid,1,'claude_local','started',$4,1,statement_timestamp())
          RETURNING id::text,attempt_epoch",
+        [&organization_id, &run_id, &agent_id, &owner_token],
     )
-    .bind(&organization_id)
-    .bind(&run_id)
-    .bind(&agent_id)
-    .bind(&owner_token)
     .fetch_one(&mut *tx)
     .await?;
     let attempt_id: String = attempt.try_get("id")?;
     let attempt_epoch: i32 = attempt.try_get("attempt_epoch")?;
-    let linked = sqlx::query(
+    let linked = pg_query!(
         "UPDATE agent_wakeup_requests
          SET status='claimed', run_id=$3::uuid, claimed_at=statement_timestamp(),
              updated_at=statement_timestamp()
          WHERE org_id=$1::uuid AND id=$2::uuid AND execution_authority='native_rust'
            AND run_id IS NULL AND status IN ('queued','deferred_goal_focus','deferred_goal_blocked','deferred_agent_paused')
          RETURNING id",
+        [&organization_id, &wakeup_request_id, &run_id],
     )
-    .bind(&organization_id)
-    .bind(&wakeup_request_id)
-    .bind(&run_id)
     .fetch_optional(&mut *tx)
     .await?;
     if linked.is_none() {
@@ -880,15 +840,17 @@ pub async fn claim_wakeup(
         .bind(&agent_id)
         .execute(&mut *tx)
         .await?;
-    sqlx::query(
+    pg_query!(
         "INSERT INTO heartbeat_run_events
            (org_id,run_id,agent_id,seq,event_type,stream,level,message,idempotency_key)
          VALUES($1::uuid,$2::uuid,$3::uuid,1,'lifecycle','system','info','run started',$4)",
+        [
+            &organization_id,
+            &run_id,
+            &agent_id,
+            format!("goal-run-start:{run_id}")
+        ],
     )
-    .bind(&organization_id)
-    .bind(&run_id)
-    .bind(&agent_id)
-    .bind(format!("goal-run-start:{run_id}"))
     .execute(&mut *tx)
     .await?;
     tx.commit().await?;
@@ -933,7 +895,7 @@ async fn defer_unclaimed_wakeup(
     error: Option<&str>,
 ) -> Result<(), GoalRunError> {
     mark_native_goal_write(tx).await?;
-    sqlx::query(
+    pg_query!(
         "UPDATE agent_wakeup_requests
          SET status=$3,error=$4,run_id=NULL,claimed_at=NULL,finished_at=NULL,
              updated_at=statement_timestamp()
@@ -941,11 +903,8 @@ async fn defer_unclaimed_wakeup(
            AND run_id IS NULL
            AND status IN ('queued','deferred_goal_focus','deferred_goal_blocked','deferred_agent_paused')
            AND (status IS DISTINCT FROM $3 OR error IS DISTINCT FROM $4)",
+        [organization_id, wakeup_request_id, status, error],
     )
-    .bind(organization_id)
-    .bind(wakeup_request_id)
-    .bind(status)
-    .bind(error)
     .execute(&mut **tx)
     .await?;
     Ok(())
@@ -958,7 +917,7 @@ pub(crate) async fn goal_invocation_budget_blocked(
     agent_status: &str,
     pause_reason: Option<&str>,
 ) -> std::result::Result<bool, sqlx::Error> {
-    let blocked: bool = sqlx::query_scalar(
+    let blocked: bool = pg_scalar!(
         "SELECT (
            o.status='paused'
            OR ($3='paused' AND $4 IS NOT DISTINCT FROM 'budget')
@@ -979,11 +938,8 @@ pub(crate) async fn goal_invocation_budget_blocked(
            )
          )
          FROM organizations o WHERE o.id=$1::uuid",
+        [organization_id, agent_id, agent_status, pause_reason],
     )
-    .bind(organization_id)
-    .bind(agent_id)
-    .bind(agent_status)
-    .bind(pause_reason)
     .fetch_one(&mut **tx)
     .await?;
     Ok(blocked)
@@ -1031,35 +987,7 @@ pub async fn renew_lease(
     claim: &GoalRunClaim,
     lease_for: Duration,
 ) -> Result<bool, GoalRunError> {
-    if lease_for.is_zero() || lease_for > Duration::from_secs(120) {
-        return Err(GoalRunError::InvalidWakeup);
-    }
-    let seconds = i64::try_from(lease_for.as_secs()).map_err(|_| GoalRunError::InvalidWakeup)?;
-    let mut tx = pool.begin().await?;
-    mark_native_goal_write(&mut tx).await?;
-    let result = sqlx::query(
-        "UPDATE heartbeat_runs r
-         SET execution_lease_expires_at=statement_timestamp()+($5::bigint * interval '1 second'),
-             updated_at=statement_timestamp()
-         WHERE r.org_id=$1::uuid AND r.id=$2::uuid AND r.execution_authority='native_rust'
-           AND r.status='running' AND r.error_code IS DISTINCT FROM 'cancel_requested'
-           AND COALESCE(r.execution_lease_expires_at > statement_timestamp(), false)
-           AND r.execution_owner_token=$3
-           AND EXISTS (SELECT 1 FROM heartbeat_run_attempts a
-             WHERE a.org_id=r.org_id AND a.run_id=r.id AND a.id=$4::uuid
-               AND a.owner_token=$3 AND a.attempt_epoch=$6 AND a.status='started')",
-    )
-    .bind(&claim.organization_id)
-    .bind(&claim.run_id)
-    .bind(&claim.owner_token)
-    .bind(&claim.attempt_id)
-    .bind(seconds)
-    .bind(claim.attempt_epoch)
-    .execute(&mut *tx)
-    .await?;
-    let renewed = result.rows_affected() == 1;
-    tx.commit().await?;
-    Ok(renewed)
+    renew_live_lease(pool, claim, lease_for, LeasePurpose::Execution).await
 }
 
 /// Record the provider process identity only while the same owner still has a
@@ -1075,7 +1003,7 @@ pub async fn record_process_started(
     }
     let mut tx = pool.begin().await?;
     mark_native_goal_write(&mut tx).await?;
-    let result = sqlx::query(
+    let result = pg_query!(
         "UPDATE heartbeat_runs r
          SET process_pid=$4, process_started_at=statement_timestamp(),
              updated_at=statement_timestamp()
@@ -1087,13 +1015,15 @@ pub async fn record_process_started(
            AND EXISTS (SELECT 1 FROM heartbeat_run_attempts a
              WHERE a.org_id=r.org_id AND a.run_id=r.id AND a.id=$5::uuid
                AND a.owner_token=$3 AND a.attempt_epoch=$6 AND a.status='started')",
+        [
+            &claim.organization_id,
+            &claim.run_id,
+            &claim.owner_token,
+            process_id,
+            &claim.attempt_id,
+            claim.attempt_epoch,
+        ],
     )
-    .bind(&claim.organization_id)
-    .bind(&claim.run_id)
-    .bind(&claim.owner_token)
-    .bind(process_id)
-    .bind(&claim.attempt_id)
-    .bind(claim.attempt_epoch)
     .execute(&mut *tx)
     .await?;
     let recorded = result.rows_affected() == 1;
@@ -1107,17 +1037,15 @@ pub async fn cancellation_requested(
     pool: &PgPool,
     claim: &GoalRunClaim,
 ) -> Result<bool, GoalRunError> {
-    let row = sqlx::query(
+    let row = pg_query!(
         "SELECT r.error_code,a.status AS agent_status,o.status AS organization_status
          FROM heartbeat_runs r
          JOIN agents a ON a.org_id=r.org_id AND a.id=r.agent_id
          JOIN organizations o ON o.id=r.org_id
          WHERE r.org_id=$1::uuid AND r.id=$2::uuid AND r.execution_authority='native_rust'
            AND r.execution_owner_token=$3",
+        [&claim.organization_id, &claim.run_id, &claim.owner_token],
     )
-    .bind(&claim.organization_id)
-    .bind(&claim.run_id)
-    .bind(&claim.owner_token)
     .fetch_optional(pool)
     .await?;
     let Some(row) = row else {
@@ -1154,32 +1082,51 @@ pub async fn renew_cleanup_lease(
     claim: &GoalRunClaim,
     lease_for: Duration,
 ) -> Result<bool, GoalRunError> {
+    renew_live_lease(pool, claim, lease_for, LeasePurpose::Cleanup).await
+}
+
+enum LeasePurpose {
+    Execution,
+    Cleanup,
+}
+
+async fn renew_live_lease(
+    pool: &PgPool,
+    claim: &GoalRunClaim,
+    lease_for: Duration,
+    purpose: LeasePurpose,
+) -> Result<bool, GoalRunError> {
     if lease_for.is_zero() || lease_for > Duration::from_secs(120) {
         return Err(GoalRunError::InvalidWakeup);
     }
     let seconds = i64::try_from(lease_for.as_secs()).map_err(|_| GoalRunError::InvalidWakeup)?;
     let mut tx = pool.begin().await?;
     mark_native_goal_write(&mut tx).await?;
-    let result = sqlx::query(
+    let cancellation_check = match purpose {
+        LeasePurpose::Execution => "r.error_code IS DISTINCT FROM 'cancel_requested'",
+        LeasePurpose::Cleanup => "r.error_code='cancel_requested'",
+    };
+    let sql = format!(
         "UPDATE heartbeat_runs r
          SET execution_lease_expires_at=statement_timestamp()+($5::bigint * interval '1 second'),
              updated_at=statement_timestamp()
          WHERE r.org_id=$1::uuid AND r.id=$2::uuid AND r.execution_authority='native_rust'
-           AND r.status='running' AND r.error_code='cancel_requested'
+           AND r.status='running' AND {cancellation_check}
            AND COALESCE(r.execution_lease_expires_at > statement_timestamp(), false)
            AND r.execution_owner_token=$3
            AND EXISTS (SELECT 1 FROM heartbeat_run_attempts a
              WHERE a.org_id=r.org_id AND a.run_id=r.id AND a.id=$4::uuid
                AND a.owner_token=$3 AND a.attempt_epoch=$6 AND a.status='started')",
-    )
-    .bind(&claim.organization_id)
-    .bind(&claim.run_id)
-    .bind(&claim.owner_token)
-    .bind(&claim.attempt_id)
-    .bind(seconds)
-    .bind(claim.attempt_epoch)
-    .execute(&mut *tx)
-    .await?;
+    );
+    let result = sqlx::query(&sql)
+        .bind(&claim.organization_id)
+        .bind(&claim.run_id)
+        .bind(&claim.owner_token)
+        .bind(&claim.attempt_id)
+        .bind(seconds)
+        .bind(claim.attempt_epoch)
+        .execute(&mut *tx)
+        .await?;
     let renewed = result.rows_affected() == 1;
     tx.commit().await?;
     Ok(renewed)
@@ -1220,7 +1167,7 @@ pub async fn finalize(
     let summary = summarize_result_json(&persisted_result, usage).map(|value| value.to_string());
     let mut tx = pool.begin().await?;
     mark_native_goal_write(&mut tx).await?;
-    let run = sqlx::query(
+    let run = pg_query!(
         "UPDATE heartbeat_runs
          SET error_code=CASE WHEN error_code='cancel_requested' OR $4='cancelled' THEN 'cancelled' WHEN $4='timed_out' THEN 'timeout' ELSE NULL END,
              exit_code=$6, signal=$7, usage_json=$8::jsonb, result_json=$9::jsonb,
@@ -1244,20 +1191,13 @@ pub async fn finalize(
              WHERE a.org_id=heartbeat_runs.org_id AND a.run_id=heartbeat_runs.id
                AND a.id=$10::uuid AND a.owner_token=$3 AND a.attempt_epoch=$11 AND a.status='started')
          RETURNING status",
+        [
+            &claim.organization_id, &claim.run_id, &claim.owner_token, status, error,
+            exit_code, signal, usage.to_string(),
+            persisted_result.to_string(), &claim.attempt_id, claim.attempt_epoch, summary,
+            json!({"version":1,"goalRunCostSettlement":true}).to_string(),
+        ],
     )
-    .bind(&claim.organization_id)
-    .bind(&claim.run_id)
-    .bind(&claim.owner_token)
-    .bind(status)
-    .bind(error)
-    .bind(exit_code)
-    .bind(signal)
-    .bind(usage.to_string())
-    .bind(persisted_result.to_string())
-    .bind(&claim.attempt_id)
-    .bind(claim.attempt_epoch)
-    .bind(summary)
-    .bind(json!({"version":1,"goalRunCostSettlement":true}).to_string())
     .fetch_optional(&mut *tx)
     .await?;
     let Some(run) = run else {
@@ -1265,7 +1205,7 @@ pub async fn finalize(
         return Ok(false);
     };
     let final_status: String = run.try_get("status")?;
-    sqlx::query(
+    pg_query!(
         "UPDATE heartbeat_run_attempts
          SET status=$4, usage_delta_json=$5::jsonb, error=$6,
              session_display_id=$9, session_params_json=$10::jsonb,
@@ -1273,37 +1213,16 @@ pub async fn finalize(
              finished_at=statement_timestamp()
          WHERE org_id=$1::uuid AND run_id=$2::uuid AND id=$3::uuid
            AND owner_token=$7 AND attempt_epoch=$8 AND status='started'",
+        [
+            &claim.organization_id, &claim.run_id, &claim.attempt_id, &final_status,
+            usage.to_string(), error, &claim.owner_token, claim.attempt_epoch,
+            session_id_after, session_params_after,
+        ],
     )
-    .bind(&claim.organization_id)
-    .bind(&claim.run_id)
-    .bind(&claim.attempt_id)
-    .bind(&final_status)
-    .bind(usage.to_string())
-    .bind(error)
-    .bind(&claim.owner_token)
-    .bind(claim.attempt_epoch)
-    .bind(session_id_after)
-    .bind(session_params_after)
     .execute(&mut *tx)
     .await?;
     append_terminal_event(&mut tx, claim, &final_status).await?;
-    sqlx::query(
-        "UPDATE agent_wakeup_requests
-         SET status=$3, finished_at=statement_timestamp(), error=$4,
-             updated_at=statement_timestamp()
-         WHERE org_id=$1::uuid AND id=$2::uuid AND execution_authority='native_rust' AND run_id=$5::uuid",
-    )
-    .bind(&claim.organization_id)
-    .bind(&claim.wakeup_request_id)
-    .bind(match final_status.as_str() {
-        "succeeded" => "completed",
-        "cancelled" => "cancelled",
-        _ => "failed",
-    })
-    .bind(error)
-    .bind(&claim.run_id)
-    .execute(&mut *tx)
-    .await?;
+    finish_claimed_wakeup(&mut tx, claim, &final_status, error).await?;
     tx.commit().await?;
     Ok(true)
 }
@@ -1328,7 +1247,7 @@ pub async fn finalize_unlaunched(
     let summary = summarize_result_json(result, usage).map(|value| value.to_string());
     let mut tx = pool.begin().await?;
     mark_native_goal_write(&mut tx).await?;
-    let run = sqlx::query(
+    let run = pg_query!(
         "UPDATE heartbeat_runs
          SET error_code=CASE WHEN error_code='cancel_requested' OR $4='cancelled' THEN 'cancelled' WHEN $4='timed_out' THEN 'timeout' ELSE NULL END,
              usage_json=$5::jsonb, result_json=$6::jsonb, result_summary_json=$10::jsonb,
@@ -1351,18 +1270,13 @@ pub async fn finalize_unlaunched(
              WHERE a.org_id=heartbeat_runs.org_id AND a.run_id=heartbeat_runs.id
                AND a.id=$8::uuid AND a.owner_token=$3 AND a.attempt_epoch=$9 AND a.status='started')
          RETURNING status",
+        [
+            &claim.organization_id, &claim.run_id, &claim.owner_token, status,
+            usage.to_string(), result.to_string(), error, &claim.attempt_id,
+            claim.attempt_epoch, summary,
+            json!({"version":1,"goalRunCostSettlement":true}).to_string(),
+        ],
     )
-    .bind(&claim.organization_id)
-    .bind(&claim.run_id)
-    .bind(&claim.owner_token)
-    .bind(status)
-    .bind(usage.to_string())
-    .bind(result.to_string())
-    .bind(error)
-    .bind(&claim.attempt_id)
-    .bind(claim.attempt_epoch)
-    .bind(summary)
-    .bind(json!({"version":1,"goalRunCostSettlement":true}).to_string())
     .fetch_optional(&mut *tx)
     .await?;
     let Some(run) = run else {
@@ -1370,24 +1284,32 @@ pub async fn finalize_unlaunched(
         return Ok(false);
     };
     let final_status: String = run.try_get("status")?;
-    sqlx::query(
+    pg_query!(
         "UPDATE heartbeat_run_attempts
          SET status=$4, usage_delta_json=$5::jsonb, error=$6,
              error_code=CASE WHEN $4='cancelled' THEN 'cancelled' WHEN $4='timed_out' THEN 'timeout' ELSE NULL END,
              finished_at=statement_timestamp()
          WHERE org_id=$1::uuid AND run_id=$2::uuid AND id=$3::uuid
            AND owner_token=$7 AND attempt_epoch=$8 AND status='started'",
+        [
+            &claim.organization_id, &claim.run_id, &claim.attempt_id, &final_status,
+            usage.to_string(), error, &claim.owner_token, claim.attempt_epoch,
+        ],
     )
-    .bind(&claim.organization_id)
-    .bind(&claim.run_id)
-    .bind(&claim.attempt_id)
-    .bind(&final_status)
-    .bind(usage.to_string())
-    .bind(error)
-    .bind(&claim.owner_token)
-    .bind(claim.attempt_epoch)
     .execute(&mut *tx)
     .await?;
+    finish_claimed_wakeup(&mut tx, claim, &final_status, error).await?;
+    append_terminal_event(&mut tx, claim, &final_status).await?;
+    tx.commit().await?;
+    Ok(true)
+}
+
+async fn finish_claimed_wakeup(
+    tx: &mut Transaction<'_, Postgres>,
+    claim: &GoalRunClaim,
+    final_status: &str,
+    error: Option<&str>,
+) -> Result<(), GoalRunError> {
     sqlx::query(
         "UPDATE agent_wakeup_requests
          SET status=$3, finished_at=statement_timestamp(), error=$4,
@@ -1396,18 +1318,16 @@ pub async fn finalize_unlaunched(
     )
     .bind(&claim.organization_id)
     .bind(&claim.wakeup_request_id)
-    .bind(match final_status.as_str() {
+    .bind(match final_status {
         "succeeded" => "completed",
         "cancelled" => "cancelled",
         _ => "failed",
     })
     .bind(error)
     .bind(&claim.run_id)
-    .execute(&mut *tx)
+    .execute(&mut **tx)
     .await?;
-    append_terminal_event(&mut tx, claim, &final_status).await?;
-    tx.commit().await?;
-    Ok(true)
+    Ok(())
 }
 
 fn summarize_result_json(result: &Value, usage: &Value) -> Option<Value> {
@@ -1462,20 +1382,18 @@ async fn append_terminal_event(
         "timed_out" => "run timed out",
         _ => "run failed",
     };
-    sqlx::query(
+    pg_query!(
         "INSERT INTO heartbeat_run_events
            (org_id,run_id,agent_id,seq,event_type,stream,level,message,idempotency_key)
          SELECT $1::uuid,$2::uuid,$3::uuid,
            coalesce((SELECT max(seq) FROM heartbeat_run_events WHERE org_id=$1::uuid AND run_id=$2::uuid),0)+1,
            'lifecycle','system',CASE WHEN $4='succeeded' THEN 'info' ELSE 'warn' END,$5,$6
          ON CONFLICT (run_id,idempotency_key) WHERE idempotency_key IS NOT NULL DO NOTHING",
+        [
+            &claim.organization_id, &claim.run_id, &claim.agent_id, status, message,
+            format!("goal-run-terminal:{}", claim.run_id),
+        ],
     )
-    .bind(&claim.organization_id)
-    .bind(&claim.run_id)
-    .bind(&claim.agent_id)
-    .bind(status)
-    .bind(message)
-    .bind(format!("goal-run-terminal:{}", claim.run_id))
     .execute(&mut **tx)
     .await?;
     Ok(())
@@ -1514,35 +1432,30 @@ pub(crate) async fn request_cancel_in_transaction(
     reason: &str,
 ) -> Result<bool, GoalRunError> {
     mark_native_goal_write(tx).await?;
-    let run = sqlx::query(
+    let run = pg_query!(
         "UPDATE heartbeat_runs SET error=CASE WHEN error_code='cancel_requested' THEN error ELSE $3 END,
            error_code='cancel_requested', updated_at=statement_timestamp()
          WHERE org_id=$1::uuid AND id=$2::uuid AND execution_authority='native_rust'
            AND goal_id IS NOT NULL AND scene='heartbeat' AND target_type='wakeup_request'
            AND status='running'
          RETURNING agent_id::text AS agent_id",
+        [organization_id, run_id, reason],
     )
-    .bind(organization_id)
-    .bind(run_id)
-    .bind(reason)
     .fetch_optional(&mut **tx)
     .await?;
     let Some(run) = run else {
         return Ok(false);
     };
     let agent_id: String = run.try_get("agent_id")?;
-    sqlx::query(
+    pg_query!(
         "INSERT INTO heartbeat_run_events
            (org_id,run_id,agent_id,seq,event_type,stream,level,message,idempotency_key)
          SELECT $1::uuid,$2::uuid,$3::uuid,
            coalesce((SELECT max(seq) FROM heartbeat_run_events WHERE org_id=$1::uuid AND run_id=$2::uuid),0)+1,
            'lifecycle','system','warn','run cancellation requested',$4
          ON CONFLICT (run_id,idempotency_key) WHERE idempotency_key IS NOT NULL DO NOTHING",
+        [organization_id, run_id, &agent_id, format!("goal-run-cancel:{run_id}")],
     )
-    .bind(organization_id)
-    .bind(run_id)
-    .bind(&agent_id)
-    .bind(format!("goal-run-cancel:{run_id}"))
     .execute(&mut **tx)
     .await?;
     Ok(true)

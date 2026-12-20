@@ -5,6 +5,7 @@ use crate::{
     agent_core::NativeAgentAuthorizer,
     goal_reads::{GoalReadRequest, GoalReadView, read_goals_for_actor_in_transaction},
     issue_checkout::project_issue,
+    issue_core_writes::IssueReference,
     project_reads::read_projects_in_snapshot,
 };
 use regex_lite::Regex;
@@ -147,25 +148,17 @@ async fn read_issue_collection(
             .push("::text[])");
     }
 
-    for (key, column) in [
-        ("assigneeAgentId", "assignee_agent_id"),
-        ("reviewerAgentId", "reviewer_agent_id"),
-        ("projectId", "project_id"),
-        ("parentId", "parent_id"),
+    for (reference, column) in [
+        (IssueReference::Assignee, "assignee_agent_id"),
+        (IssueReference::Reviewer, "reviewer_agent_id"),
+        (IssueReference::Project, "project_id"),
+        (IssueReference::Parent, "parent_id"),
     ] {
-        if let Some(value) = filters.get(key).and_then(value_as_query_string) {
-            let (table, prefix, label) = match key {
-                "assigneeAgentId" => ("agents", "agt", "Assignee agent ID"),
-                "reviewerAgentId" => ("agents", "agt", "Reviewer agent ID"),
-                "projectId" => ("projects", "prj", "Project ID"),
-                "parentId" => ("issues", "iss", "Parent issue ID"),
-                _ => unreachable!("filter reference mapping is exhaustive"),
-            };
-            let value = crate::issue_core_writes::resolve_entity_reference(
-                tx, org, value, table, prefix, label,
-            )
-            .await
-            .map_err(map_reference_error)?;
+        if let Some(value) = filters.get(reference.key()).and_then(value_as_query_string) {
+            let value = reference
+                .resolve(tx, org, value)
+                .await
+                .map_err(map_reference_error)?;
             query
                 .push(" AND i.")
                 .push(column)
@@ -182,16 +175,10 @@ async fn read_issue_collection(
             .get("reviewerAgentId")
             .and_then(value_as_query_string)
     {
-        let reviewer_id = crate::issue_core_writes::resolve_entity_reference(
-            tx,
-            org,
-            value,
-            "agents",
-            "agt",
-            "Reviewer agent ID",
-        )
-        .await
-        .map_err(map_reference_error)?;
+        let reviewer_id = IssueReference::Reviewer
+            .resolve(tx, org, value)
+            .await
+            .map_err(map_reference_error)?;
         query.push(
                 " AND NOT (i.status='blocked' AND EXISTS(SELECT 1 FROM activity_log confirmed_blocked_review
                  WHERE confirmed_blocked_review.org_id=",
@@ -942,18 +929,7 @@ fn camelize_keys(value: &mut Value) {
             let old = std::mem::take(object);
             for (key, mut value) in old {
                 camelize_keys(&mut value);
-                let mut next = String::new();
-                let mut upper = false;
-                for character in key.chars() {
-                    if character == '_' {
-                        upper = true;
-                    } else if upper {
-                        next.extend(character.to_uppercase());
-                        upper = false;
-                    } else {
-                        next.push(character);
-                    }
-                }
+                let next = crate::row_projection::camel(&key);
                 object.insert(next, value);
             }
         }

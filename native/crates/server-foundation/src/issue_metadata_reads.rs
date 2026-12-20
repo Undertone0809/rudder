@@ -1,6 +1,9 @@
 //! Signed read transport for issue metadata; no mutation ownership or fallback.
-use crate::{ActorEnvelopeVerificationError, AppState, DatabaseState};
-use actix_web::{HttpRequest, HttpResponse, http::StatusCode, web};
+use crate::{
+    AppState,
+    signed_read::{SignedRead, json_body},
+};
+use actix_web::{HttpRequest, HttpResponse, http::StatusCode};
 use rudder_d1_persistence::{
     StoreError,
     issue_metadata_reads::{
@@ -10,59 +13,21 @@ use rudder_d1_persistence::{
 };
 
 pub const ISSUE_METADATA_READ_ACTION: &str = "issue_metadata.read";
-fn read_error(status: StatusCode, code: &str) -> HttpResponse {
-    let error = match status {
-        StatusCode::UNAUTHORIZED => "Unauthorized",
-        StatusCode::UNPROCESSABLE_ENTITY => "Invalid Issue metadata read request",
-        StatusCode::SERVICE_UNAVAILABLE => "Rust Issue metadata reads are unavailable",
-        _ => "Internal server error",
-    };
-    HttpResponse::build(status).json(serde_json::json!({"error":error,"code":code}))
-}
-pub(super) async fn issue_metadata_reads(
-    state: web::Data<AppState>,
-    request: HttpRequest,
-    body: web::Bytes,
-    org_id: web::Path<String>,
-) -> HttpResponse {
-    state
-        .issue_metadata_read(&request, org_id.as_str(), body.as_ref())
-        .await
-}
+const READ: SignedRead<IssueMetadataReadInput> = SignedRead {
+    action: ISSUE_METADATA_READ_ACTION,
+    label: "Issue metadata",
+    invalid_code: "issue_metadata_read_invalid",
+    validate: IssueMetadataReadInput::validate,
+};
+
 impl AppState {
-    async fn issue_metadata_read(
+    pub(super) async fn issue_metadata_read(
         &self,
         request: &HttpRequest,
         org_id: &str,
         body: &[u8],
     ) -> HttpResponse {
-        let actor = match self.verify_actor_envelope(
-            request,
-            org_id,
-            ISSUE_METADATA_READ_ACTION,
-            None,
-            body,
-        ) {
-            Ok(actor) => actor,
-            Err(ActorEnvelopeVerificationError::Unconfigured) => {
-                return read_error(
-                    StatusCode::SERVICE_UNAVAILABLE,
-                    "actor_envelope_unconfigured",
-                );
-            }
-            Err(ActorEnvelopeVerificationError::Invalid) => {
-                return read_error(StatusCode::UNAUTHORIZED, "actor_envelope_invalid");
-            }
-        };
-        let input = match serde_json::from_slice::<IssueMetadataReadInput>(body) {
-            Ok(input) if input.validate().is_ok() => input,
-            _ => {
-                return read_error(
-                    StatusCode::UNPROCESSABLE_ENTITY,
-                    "issue_metadata_read_invalid",
-                );
-            }
-        };
+        let (actor, input) = try_response!(READ.authenticated_input(self, request, org_id, body));
         let user_id = if input.operation == IssueMetadataReadOperation::Follows {
             if actor.actor().kind != "user" {
                 return HttpResponse::Forbidden()
@@ -76,21 +41,14 @@ impl AppState {
         } else {
             None
         };
-        let DatabaseState::Configured(pool) = &self.database else {
-            return read_error(StatusCode::SERVICE_UNAVAILABLE, "database_disabled");
-        };
+        let pool = try_response!(READ.pool(self));
         match read_issue_metadata(pool, org_id, &input, user_id).await {
-            Ok(response) => HttpResponse::Ok()
-                .content_type("application/json")
-                .body(response),
+            Ok(response) => json_body(response),
             Err(IssueMetadataReadError::Store(StoreError::NotFound)) => {
                 HttpResponse::NotFound().json(serde_json::json!({"error":"Issue not found"}))
             }
-            Err(IssueMetadataReadError::Store(StoreError::InvalidInput)) => read_error(
-                StatusCode::UNPROCESSABLE_ENTITY,
-                "issue_metadata_read_invalid",
-            ),
-            Err(_) => read_error(
+            Err(IssueMetadataReadError::Store(StoreError::InvalidInput)) => READ.invalid(),
+            Err(_) => READ.error(
                 StatusCode::INTERNAL_SERVER_ERROR,
                 "issue_metadata_read_failed",
             ),

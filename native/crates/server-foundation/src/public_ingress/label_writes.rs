@@ -1,7 +1,7 @@
 //! Label mutations through public ingress and the signed legacy transport.
+use super::api_error_response as response;
 use super::*;
 use crate::native_session_auth::NativeIngressIdentity;
-use futures_util::StreamExt;
 use rudder_d1_persistence::label_writes::{self as domain, Operation};
 use serde_json::{Value, json};
 
@@ -19,7 +19,7 @@ struct PrivateWrite {
     reference: String,
     #[serde(default, deserialize_with = "present_body")]
     body: Option<Value>,
-    credential: Credential,
+    credential: SignedCredential,
     run_id: Option<String>,
 }
 
@@ -27,26 +27,6 @@ fn present_body<'de, D: serde::Deserializer<'de>>(
     deserializer: D,
 ) -> Result<Option<Value>, D::Error> {
     Value::deserialize(deserializer).map(Some)
-}
-
-#[derive(Deserialize)]
-#[serde(
-    tag = "kind",
-    rename_all = "camelCase",
-    rename_all_fields = "camelCase",
-    deny_unknown_fields
-)]
-enum Credential {
-    BearerKey {
-        token_hash: String,
-    },
-    Session,
-    LocalImplicit,
-    AgentJwt {
-        org_id: String,
-        adapter_type: String,
-        expires_at: f64,
-    },
 }
 
 pub(crate) async fn private_write(
@@ -68,51 +48,11 @@ pub(crate) async fn private_write(
     }
 
     let actor = envelope.actor();
-    let session_id = envelope.session_id();
-    let jwt_identity;
-    let authorizer = match &input.credential {
-        Credential::BearerKey { token_hash }
-            if token_hash.len() == 64
-                && token_hash.bytes().all(|byte| byte.is_ascii_hexdigit()) =>
-        {
-            MemberDirectoryNativeAuth::Bearer {
-                actor,
-                session_id,
-                token_hash,
-            }
-        }
-        Credential::Session if actor.kind == "user" => MemberDirectoryNativeAuth::SignedSession {
-            user_id: &actor.id,
-            session_id,
-        },
-        Credential::LocalImplicit
-            if actor.kind == "user"
-                && actor.id == "local-board"
-                && session_id == "local-implicit" =>
-        {
-            MemberDirectoryNativeAuth::LocalImplicit
-        }
-        Credential::AgentJwt {
-            org_id,
-            adapter_type,
-            expires_at,
-        } if actor.kind == "agent" && session_id == format!("agent-jwt:{}", actor.id) => {
-            let Some(run_id) = input.run_id.as_ref() else {
-                return response(401, "Unauthorized");
-            };
-            jwt_identity = NativeAgentJwtIdentity {
-                agent_id: actor.id.clone(),
-                org_id: org_id.clone(),
-                adapter_type: adapter_type.clone(),
-                run_id: run_id.clone(),
-                expires_at: *expires_at,
-                token_id: None,
-            };
-            MemberDirectoryNativeAuth::AgentJwt {
-                identity: &jwt_identity,
-            }
-        }
-        _ => return response(401, "Unauthorized"),
+    let Some(authorizer) = input
+        .credential
+        .authorizer(&envelope, input.run_id.as_deref())
+    else {
+        return response(401, "Unauthorized");
     };
 
     execute(
@@ -132,35 +72,17 @@ struct Endpoint {
     reference: String,
 }
 fn endpoint(path: &str, method: &Method) -> Option<Endpoint> {
-    let path = path.strip_prefix('/')?;
-    let parts: Vec<_> = path.strip_suffix('/').unwrap_or(path).split('/').collect();
-    if parts.iter().any(|s| s.is_empty()) || !parts.first()?.eq_ignore_ascii_case("api") {
-        return None;
-    }
-    match parts.as_slice() {
-        [_, orgs, id, labels]
-            if orgs.eq_ignore_ascii_case("orgs")
-                && labels.eq_ignore_ascii_case("labels")
-                && *method == Method::POST =>
-        {
-            Some(Endpoint {
-                operation: Operation::Create,
-                reference: (*id).into(),
-            })
-        }
-        [_, labels, id] if labels.eq_ignore_ascii_case("labels") => match *method {
-            Method::PATCH => Some(Endpoint {
-                operation: Operation::Update,
-                reference: (*id).into(),
-            }),
-            Method::DELETE => Some(Endpoint {
-                operation: Operation::Delete,
-                reference: (*id).into(),
-            }),
-            _ => None,
-        },
-        _ => None,
-    }
+    let path = ApiPath::parse(path)?;
+    let operation = match (path.segments().as_slice(), method.as_str()) {
+        (["orgs", _, "labels"], "POST") => Operation::Create,
+        (["labels", _], "PATCH") => Operation::Update,
+        (["labels", _], "DELETE") => Operation::Delete,
+        _ => return None,
+    };
+    Some(Endpoint {
+        operation,
+        reference: path.raw(1)?.into(),
+    })
 }
 pub(super) fn is_reserved_path(path: &str, method: &Method) -> bool {
     endpoint(path, method).is_some()
@@ -173,40 +95,11 @@ pub(super) async fn handle(
     let Some(endpoint) = endpoint(request.uri().path(), request.method()) else {
         return response(404, "Label route not found");
     };
-    let mut bytes = Vec::new();
-    while let Some(chunk) = payload.next().await {
-        let Ok(chunk) = chunk else {
-            return response(400, "Invalid request body");
-        };
-        if bytes.len().saturating_add(chunk.len())
-            > state
-                .foundation
-                .config
-                .max_request_bytes
-                .min(10 * 1024 * 1024)
-        {
-            return response(413, "Request body too large");
-        }
-        bytes.extend_from_slice(&chunk);
-    }
-    if let Some(response) = malformed_public_json_response(&request, &bytes) {
+    let bytes = try_response!(read_request::load_write_body(&state, &mut payload).await);
+    if let Some(response) = read_request::body_or_host_rejection(&state, &request, &bytes) {
         return response;
     }
-    if let Some(response) = private_host_rejection(&state, &request) {
-        return response;
-    }
-    let input = if !bytes.is_empty()
-        && request
-            .headers()
-            .get(header::CONTENT_TYPE)
-            .and_then(|v| v.to_str().ok())
-            .is_some_and(|v| {
-                v.split(';')
-                    .next()
-                    .unwrap_or_default()
-                    .trim()
-                    .eq_ignore_ascii_case("application/json")
-            }) {
+    let input = if !bytes.is_empty() && has_json_content_type(request.headers()) {
         match serde_json::from_slice::<Value>(&bytes) {
             Ok(value) => Some(value),
             Err(_) => return response(400, "Invalid request body"),
@@ -218,46 +111,16 @@ pub(super) async fn handle(
     if let Err(error) = domain::validate_public(input.as_ref(), endpoint.operation) {
         return domain_error(error);
     }
-    if state.config.forwarding_policy.identity(&request).is_err() {
-        return state
-            .foundation
-            .json_error(StatusCode::BAD_REQUEST, "invalid_forwarding_identity");
-    }
-    if state.config.identity_auth.is_none() {
-        return response(503, UNAVAILABLE);
-    }
-    let identity = match resolve_public_http_identity(&state, &request).await {
-        Ok(identity) => identity,
-        Err((status, code)) => return state.foundation.json_error(status, code),
-    };
-    if let Some(response) = agent_run_context_mismatch_response(&request, &identity) {
-        return response;
-    }
-    let Some((actor, session_id)) = agent_core::actor_and_session(&identity) else {
-        return response(401, "Unauthorized");
-    };
-    if matches!(&identity, NativeIngressIdentity::Session(_))
-        && !crate::local_account_ingress::has_trusted_board_origin(&request)
-    {
-        return response(403, crate::local_account_ingress::BOARD_ORIGIN_ERROR);
-    }
-    let Some(authorizer) = agent_core::native_authorizer(&identity, &actor, &session_id, &state)
-    else {
-        return response(401, "Unauthorized");
-    };
+    let access = try_response!(
+        RequestActor::resolve(&state, &request, WriteScope::BoardOrAgent, UNAVAILABLE).await
+    );
+    let authorizer = try_response!(access.authorizer(&state));
     let reference = match percent_encoding::percent_decode_str(&endpoint.reference).decode_utf8() {
         Ok(value) => value.into_owned(),
         Err(_) => return response(400, "Invalid path parameter"),
     };
-    let _permit = match state.foundation.admission.acquire().await {
-        Ok(permit) => permit,
-        Err(_) => {
-            return state
-                .foundation
-                .json_error(StatusCode::SERVICE_UNAVAILABLE, "request_queue_full");
-        }
-    };
-    let run_id = match &identity {
+    let _permit = try_response!(state.foundation.admit().await);
+    let run_id = match &access.identity {
         NativeIngressIdentity::AgentJwt(identity) => Some(identity.run_id.clone()),
         NativeIngressIdentity::AgentKey { .. } => agent_run_id_header(&request),
         _ => None,
@@ -267,7 +130,7 @@ pub(super) async fn handle(
         endpoint.operation,
         &reference,
         input.as_ref(),
-        &actor,
+        &access.actor,
         run_id,
         &authorizer,
     )
@@ -319,10 +182,6 @@ async fn execute(
         .json(value),
         Err(error) => domain_error(error),
     }
-}
-fn response(status: u16, message: &str) -> HttpResponse {
-    HttpResponse::build(StatusCode::from_u16(status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR))
-        .json(json!({"error":message}))
 }
 fn domain_error(error: domain::Error) -> HttpResponse {
     match error {

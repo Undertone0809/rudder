@@ -1,11 +1,11 @@
 //! Standalone Assets use the same native storage, auth, audit, and rows as Issues.
+use super::api_error_response as error;
 use super::*;
 use actix_multipart::Multipart;
 use actix_web::body::SizedStream;
 use futures_util::{StreamExt, stream};
 use rudder_d1_persistence::{
-    StoreError, assets as domain,
-    issue_attachments::{IssueAttachmentActor, IssueAttachmentError},
+    StoreError, assets as domain, issue_attachments::IssueAttachmentError,
 };
 use serde_json::json;
 use tokio_util::io::ReaderStream;
@@ -19,40 +19,13 @@ enum Endpoint {
     Content(String),
 }
 fn endpoint(path: &str, method: &Method) -> Option<Endpoint> {
-    let path = path.strip_prefix('/')?;
-    let parts = path
-        .strip_suffix('/')
-        .unwrap_or(path)
-        .split('/')
-        .collect::<Vec<_>>();
-    if parts.iter().any(|p| p.is_empty()) || !parts.first()?.eq_ignore_ascii_case("api") {
-        return None;
-    }
-    match parts.as_slice() {
-        [_, orgs, org, assets, images]
-            if orgs.eq_ignore_ascii_case("orgs")
-                && assets.eq_ignore_ascii_case("assets")
-                && images.eq_ignore_ascii_case("images")
-                && *method == Method::POST =>
-        {
-            Some(Endpoint::Image((*org).into()))
-        }
-        [_, orgs, org, logo]
-            if orgs.eq_ignore_ascii_case("orgs")
-                && logo.eq_ignore_ascii_case("logo")
-                && *method == Method::POST =>
-        {
-            Some(Endpoint::Logo((*org).into()))
-        }
-        [_, assets, id, content]
-            if assets.eq_ignore_ascii_case("assets")
-                && content.eq_ignore_ascii_case("content")
-                && matches!(*method, Method::GET | Method::HEAD) =>
-        {
-            Some(Endpoint::Content((*id).into()))
-        }
-        _ => None,
-    }
+    let path = ApiPath::parse(path)?;
+    Some(match (path.segments().as_slice(), method.as_str()) {
+        (["orgs", _, "assets", "images"], "POST") => Endpoint::Image(path.raw(1)?.into()),
+        (["orgs", _, "logo"], "POST") => Endpoint::Logo(path.raw(1)?.into()),
+        (["assets", _, "content"], "GET" | "HEAD") => Endpoint::Content(path.raw(1)?.into()),
+        _ => return None,
+    })
 }
 pub(super) fn is_reserved_path(path: &str, method: &Method) -> bool {
     endpoint(path, method).is_some()
@@ -65,21 +38,14 @@ pub(super) async fn handle(
     let Some(endpoint) = endpoint(request.uri().path(), request.method()) else {
         return error(404, "Asset not found");
     };
-    let (identity, actor, session_id, run_id) =
-        match issue_core::public_issue_actor(&state, &request).await {
-            Ok(actor) => actor,
-            Err(response) => return response,
-        };
+    let (access, run_id) = try_response!(issue_core::public_issue_actor(&state, &request).await);
     if !matches!(endpoint, Endpoint::Content(_))
-        && matches!(&identity, NativeIngressIdentity::Session(_))
+        && matches!(&access.identity, NativeIngressIdentity::Session(_))
         && !crate::local_account_ingress::has_trusted_board_origin(&request)
     {
         return error(403, crate::local_account_ingress::BOARD_ORIGIN_ERROR);
     }
-    let Some(authorizer) = agent_core::native_authorizer(&identity, &actor, &session_id, &state)
-    else {
-        return error(401, "Unauthorized");
-    };
+    let authorizer = try_response!(access.authorizer(&state));
     let DatabaseState::Configured(pool) = &state.foundation.database else {
         return error(503, "Rust assets are unavailable");
     };
@@ -172,16 +138,12 @@ pub(super) async fn handle(
         return error(503, "Rust asset storage is unavailable");
     };
     let max = max_bytes();
-    let mut body = Vec::new();
-    while let Some(chunk) = payload.next().await {
-        let Ok(chunk) = chunk else {
-            return error(400, "Invalid request body");
-        };
-        if body.len().saturating_add(chunk.len()) > max.saturating_add(1024 * 1024) {
-            return too_large(logo);
-        }
-        body.extend_from_slice(&chunk);
-    }
+    let body = match read_request::collect_body(&mut payload, max.saturating_add(1024 * 1024)).await
+    {
+        Ok(body) => body,
+        Err(read_request::BodyReadError::Invalid) => return error(400, "Invalid request body"),
+        Err(read_request::BodyReadError::TooLarge) => return too_large(logo),
+    };
     if let Some(response) = malformed_public_json_response(&request, &body) {
         return response;
     }
@@ -285,13 +247,7 @@ pub(super) async fn handle(
     } else {
         format!("assets/{}", namespace.as_deref().unwrap_or("general"))
     };
-    let write_actor = IssueAttachmentActor {
-        kind: &actor.kind,
-        id: &actor.id,
-        agent_id: (actor.kind == "agent").then_some(actor.id.as_str()),
-        run_id: run_id.as_deref(),
-        authorizer: &authorizer,
-    };
+    let write_actor = access.attachment_actor(run_id.as_deref(), &authorizer);
     match domain::create(
         pool,
         &write_actor,
@@ -338,10 +294,6 @@ fn too_large(logo: bool) -> HttpResponse {
 }
 fn invalid_metadata(details: Vec<serde_json::Value>) -> HttpResponse {
     HttpResponse::BadRequest().json(json!({"error":"Invalid image metadata","details":details}))
-}
-fn error(status: u16, message: &str) -> HttpResponse {
-    HttpResponse::build(StatusCode::from_u16(status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR))
-        .json(json!({"error":message}))
 }
 fn domain_error(err: IssueAttachmentError) -> HttpResponse {
     match err {

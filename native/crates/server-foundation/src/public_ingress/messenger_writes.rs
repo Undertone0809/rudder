@@ -1,9 +1,8 @@
 //! Complete public Messenger personal-state write entrypoints. The existing
 //! Foundation writer owns transactions; Rust also owns the eight former Node
 //! workflows. Every selected native failure is terminal, never proxied.
+use super::api_error_response as error;
 use super::*;
-use crate::native_session_auth::NativeIngressIdentity;
-use futures_util::StreamExt;
 use serde_json::json;
 #[cfg(test)]
 mod http_tests;
@@ -17,105 +16,55 @@ struct Endpoint {
     operation: &'static str,
 }
 fn endpoint(path: &str, method: &Method) -> Option<Endpoint> {
-    let path = path.strip_prefix('/')?;
-    let path = path.strip_suffix('/').unwrap_or(path);
-    let raw = path.split('/').collect::<Vec<_>>();
-    if raw.iter().any(|s| s.is_empty()) {
-        return None;
-    }
-    let lower = raw
-        .iter()
-        .map(|s| s.to_ascii_lowercase())
-        .collect::<Vec<_>>();
-    let parts = lower.iter().map(String::as_str).collect::<Vec<_>>();
-    let (org, id, op) = match (parts.as_slice(), method.as_str()) {
-        (["api", "orgs", _, "messenger", "saved-views", "keep"], "POST") => {
-            (Some(raw[2]), None, "savedViewKeep")
+    let path = ApiPath::parse(path)?;
+    let parts = path.segments();
+    let method = method.as_str();
+    let (org, id, operation) = match parts.as_slice() {
+        ["issues", _, action] => {
+            let operation = match (*action, method) {
+                ("read", "POST") => "issueRead",
+                ("follow", "POST") => "issueFollow",
+                ("follow", "DELETE") => "issueUnfollow",
+                _ => return None,
+            };
+            (None, path.raw(1), operation)
         }
-        (["api", "orgs", _, "messenger", "saved-views"], "POST") => (Some(raw[2]), None, "retired"),
-        (["api", "orgs", _, "messenger", "saved-views", "reorder"], "PATCH") => {
-            (Some(raw[2]), None, "savedViewReorder")
+        ["orgs", _, "messenger", tail @ ..] => {
+            let (id, operation) = match (tail, method) {
+                (["saved-views", "keep"], "POST") => (None, "savedViewKeep"),
+                (["saved-views"], "POST") => (None, "retired"),
+                (["saved-views", "reorder"], "PATCH") => (None, "savedViewReorder"),
+                (["saved-views", _], "PATCH") => (path.raw(4), "savedViewUpdate"),
+                (["saved-views", _], "DELETE") => (path.raw(4), "savedViewDelete"),
+                (["groups"], "POST") => (None, "groupCreate"),
+                (["groups", "merge"], "POST") => (None, "groupMerge"),
+                (["groups", "reorder"], "PATCH") => (None, "groupReorder"),
+                (["groups", _], "PATCH") => (path.raw(4), "groupUpdate"),
+                (["groups", _], "DELETE") => (path.raw(4), "groupDelete"),
+                (["groups", _, "separate"], "POST") => (path.raw(4), "groupSeparate"),
+                (["groups", _, "title", "regenerate"], "POST") => (path.raw(4), "groupRegenerate"),
+                (["groups", _, "entries"], "POST") => (path.raw(4), "groupEntryAssign"),
+                (["groups", _, "entries", "reorder"], "PATCH") => {
+                    (path.raw(4), "groupEntryReorder")
+                }
+                (["groups", "entries", _], "DELETE") => (path.raw(5), "groupEntryRemove"),
+                (["threads", _, "read"], "POST") => (path.raw(4), "threadRead"),
+                (["threads", _, "user-state"], "POST") => (path.raw(4), "threadUserState"),
+                (["unreads", "dismiss"], "POST") => (None, "dismissUnreads"),
+                _ => return None,
+            };
+            (path.raw(1), id, operation)
         }
-        (["api", "orgs", _, "messenger", "saved-views", _], "PATCH") => {
-            (Some(raw[2]), Some(raw[5]), "savedViewUpdate")
-        }
-        (["api", "orgs", _, "messenger", "saved-views", _], "DELETE") => {
-            (Some(raw[2]), Some(raw[5]), "savedViewDelete")
-        }
-        (["api", "orgs", _, "messenger", "groups"], "POST") => (Some(raw[2]), None, "groupCreate"),
-        (["api", "orgs", _, "messenger", "groups", "merge"], "POST") => {
-            (Some(raw[2]), None, "groupMerge")
-        }
-        (["api", "orgs", _, "messenger", "groups", "reorder"], "PATCH") => {
-            (Some(raw[2]), None, "groupReorder")
-        }
-        (["api", "orgs", _, "messenger", "groups", _], "PATCH") => {
-            (Some(raw[2]), Some(raw[5]), "groupUpdate")
-        }
-        (["api", "orgs", _, "messenger", "groups", _], "DELETE") => {
-            (Some(raw[2]), Some(raw[5]), "groupDelete")
-        }
-        (["api", "orgs", _, "messenger", "groups", _, "separate"], "POST") => {
-            (Some(raw[2]), Some(raw[5]), "groupSeparate")
-        }
-        (
-            [
-                "api",
-                "orgs",
-                _,
-                "messenger",
-                "groups",
-                _,
-                "title",
-                "regenerate",
-            ],
-            "POST",
-        ) => (Some(raw[2]), Some(raw[5]), "groupRegenerate"),
-        (["api", "orgs", _, "messenger", "groups", _, "entries"], "POST") => {
-            (Some(raw[2]), Some(raw[5]), "groupEntryAssign")
-        }
-        (
-            [
-                "api",
-                "orgs",
-                _,
-                "messenger",
-                "groups",
-                _,
-                "entries",
-                "reorder",
-            ],
-            "PATCH",
-        ) => (Some(raw[2]), Some(raw[5]), "groupEntryReorder"),
-        (["api", "orgs", _, "messenger", "groups", "entries", _], "DELETE") => {
-            (Some(raw[2]), Some(raw[6]), "groupEntryRemove")
-        }
-        (["api", "orgs", _, "messenger", "threads", _, "read"], "POST") => {
-            (Some(raw[2]), Some(raw[5]), "threadRead")
-        }
-        (["api", "orgs", _, "messenger", "threads", _, "user-state"], "POST") => {
-            (Some(raw[2]), Some(raw[5]), "threadUserState")
-        }
-        (["api", "orgs", _, "messenger", "unreads", "dismiss"], "POST") => {
-            (Some(raw[2]), None, "dismissUnreads")
-        }
-        (["api", "issues", _, "read"], "POST") => (None, Some(raw[2]), "issueRead"),
-        (["api", "issues", _, "follow"], "POST") => (None, Some(raw[2]), "issueFollow"),
-        (["api", "issues", _, "follow"], "DELETE") => (None, Some(raw[2]), "issueUnfollow"),
         _ => return None,
     };
     Some(Endpoint {
         org: org.map(str::to_owned),
         id: id.map(str::to_owned),
-        operation: op,
+        operation,
     })
 }
 pub(super) fn is_reserved_path(path: &str, method: &Method) -> bool {
     endpoint(path, method).is_some()
-}
-fn error(status: u16, message: &str) -> HttpResponse {
-    HttpResponse::build(StatusCode::from_u16(status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR))
-        .json(json!({"error":message}))
 }
 #[allow(clippy::result_large_err)]
 fn decode(raw: &str) -> Result<String, HttpResponse> {
@@ -132,39 +81,11 @@ pub(super) async fn handle(
     let Some(mut route) = endpoint(request.uri().path(), request.method()) else {
         return error(404, "Not found");
     };
-    let mut body = Vec::new();
-    while let Some(chunk) = payload.next().await {
-        let Ok(chunk) = chunk else {
-            return error(400, "Invalid request body");
-        };
-        if body.len() + chunk.len()
-            > state
-                .foundation
-                .config
-                .max_request_bytes
-                .min(10 * 1024 * 1024)
-        {
-            return error(413, "Request body is too large");
-        }
-        body.extend_from_slice(&chunk);
-    }
-    if let Some(response) = malformed_public_json_response(&request, &body) {
+    let body = try_response!(super::read_request::load_body(&state, &mut payload).await);
+    if let Some(response) = super::read_request::body_or_host_rejection(&state, &request, &body) {
         return response;
     }
-    if let Some(response) = private_host_rejection(&state, &request) {
-        return response;
-    }
-    let json_body = request
-        .headers()
-        .get(header::CONTENT_TYPE)
-        .and_then(|v| v.to_str().ok())
-        .is_some_and(|v| {
-            v.split(';')
-                .next()
-                .unwrap_or("")
-                .trim()
-                .eq_ignore_ascii_case("application/json")
-        });
+    let json_body = has_json_content_type(request.headers());
     let raw = if body.is_empty() || !json_body {
         None
     } else {
@@ -211,40 +132,18 @@ pub(super) async fn handle(
     } else {
         json!({})
     };
-    if state.config.forwarding_policy.identity(&request).is_err() {
-        return state
-            .foundation
-            .json_error(StatusCode::BAD_REQUEST, "invalid_forwarding_identity");
-    }
+    try_response!(state.check_forwarding(&request));
     if state.config.identity_auth.is_none() {
         return error(503, "Rust Messenger state is unavailable");
     }
-    let identity = match resolve_public_http_identity(&state, &request).await {
-        Ok(identity) => identity,
-        Err((status, code)) => return state.foundation.json_error(status, code),
-    };
-    if let Some(response) = agent_run_context_mismatch_response(&request, &identity) {
-        return response;
-    }
-    let Some((actor, session)) = agent_core::actor_and_session(&identity) else {
-        return error(401, "Unauthorized");
-    };
-    if actor.kind != "user" {
+    let identity = try_response!(state.checked_identity(&request).await);
+    let access = try_response!(RequestActor::authenticated(identity));
+    if access.actor.kind != "user" {
         return error(403, "Board access required");
     }
-    if matches!(&identity, NativeIngressIdentity::Session(_))
-        && !crate::local_account_ingress::has_trusted_board_origin(&request)
-    {
-        return error(403, crate::local_account_ingress::BOARD_ORIGIN_ERROR);
-    }
-    let Some(auth) = agent_core::native_authorizer(&identity, &actor, &session, &state) else {
-        return error(401, "Unauthorized");
-    };
-    let user = match crate::run_reads::native_run_owner(&identity) {
-        Ok(Some(user)) => user,
-        Ok(None) => return error(403, "Board access required"),
-        Err(response) => return response,
-    };
+    try_response!(write_request::check_origin(&request, &access.identity));
+    let auth = try_response!(access.authorizer(&state));
+    let user = try_response!(access.board_user());
     let _permit = match state.foundation.admission.acquire().await {
         Ok(permit) => permit,
         Err(_) => return error(503, "Request queue is full"),
@@ -258,35 +157,13 @@ pub(super) async fn handle(
             Err(_) => return error(500, "Internal server error"),
         }
     } else {
-        use super::issue_core::{IssuePathLookup, resolve_issue_path_reference};
-        match resolve_issue_path_reference(
-            pool,
-            route.id.as_deref().unwrap(),
-            None,
-            Some(user),
-            matches!(&identity, NativeIngressIdentity::LocalImplicit),
-        )
-        .await
-        {
-            Ok(IssuePathLookup::Found { issue_id, org_id }) => {
-                route.id = Some(issue_id);
-                org_id
-            }
-            Ok(IssuePathLookup::Missing) => return error(404, "Issue not found"),
-            Ok(IssuePathLookup::Ambiguous) => {
-                return error(
-                    409,
-                    "Issue ID short reference is ambiguous in this organization. Use a longer typed ref.",
-                );
-            }
-            Ok(IssuePathLookup::Invalid) => {
-                return error(
-                    422,
-                    "Issue ID must be a UUID, issue identifier, or typed iss_<prefix> reference",
-                );
-            }
-            Err(_) => return error(500, "Internal server error"),
-        }
+        let (issue_id, org_id) = try_response!(
+            access
+                .resolve_issue(pool, route.id.as_deref().unwrap(), |_| {},)
+                .await
+        );
+        route.id = Some(issue_id);
+        org_id
     };
     let id = route.id.as_deref().unwrap_or("");
     if matches!(route.operation, "savedViewUpdate" | "savedViewDelete")
