@@ -98,16 +98,10 @@ pub struct IssueCoreWriteRequest<'a> {
     pub comment_reopen_wakeup: Option<&'a crate::issue_comments::ReopenCommentWakeup<'a>>,
 }
 
-#[derive(Debug, thiserror::Error)]
-pub enum IssueCoreWriteError {
+persistence_error! {
+    IssueCoreWriteError, Database;
     #[error("{1}")]
     Http(u16, String),
-    #[error(transparent)]
-    Store(#[from] StoreError),
-    #[error(transparent)]
-    Database(#[from] sqlx::Error),
-    #[error(transparent)]
-    Json(#[from] serde_json::Error),
 }
 
 type Result<T> = std::result::Result<T, IssueCoreWriteError>;
@@ -210,9 +204,7 @@ pub async fn apply_issue_core_write(
     if actor_kind == "agent" && actor_agent_id != Some(actor_id) {
         return Err(http(401, "Unauthorized"));
     }
-    if !input.is_object() {
-        return Err(http(422, "Invalid Issue request"));
-    }
+    reject_if! { !input.is_object(), http(422, "Invalid Issue request") }
 
     let mut tx = pool.begin().await?;
     let result = async {
@@ -406,9 +398,7 @@ async fn create_issue(tx: &mut Tx<'_>, context: IssueCreateContext<'_>) -> Resul
         None
     };
     let title = required_text(input, "title")?;
-    if title.trim().is_empty() {
-        return Err(http(422, "Issue title is required"));
-    }
+    reject_if! { title.trim().is_empty(), http(422, "Issue title is required") }
     let mut status = text_or(input, "status", "backlog")?;
     if agent_issue_creation_request_id.is_some() {
         status = "todo".to_owned();
@@ -659,7 +649,7 @@ async fn create_issue(tx: &mut Tx<'_>, context: IssueCreateContext<'_>) -> Resul
     let (issue_number, prefix) = counter;
     let identifier = format!("{prefix}-{issue_number}");
     let board_order = pg_scalar!(
-        i32,
+        as i32,
         "SELECT COALESCE(MAX(board_order),0)+$2 FROM issues WHERE org_id=$1::uuid AND status=$3",
         [org, BOARD_ORDER_STEP, &status],
     )
@@ -894,7 +884,7 @@ async fn stage_issue_description_assets(
         })?;
         let sha256 = format!("{:x}", Sha256::digest(&object.body));
         let copied_asset_id = pg_scalar!(
-            String,
+            as String,
             "INSERT INTO assets (org_id,provider,object_key,content_type,byte_size,sha256,original_filename,created_by_agent_id,created_by_user_id) VALUES ($1::uuid,$2,$3,$4,$5,$6,$7,$8::uuid,$9) RETURNING id::text",
             [
                 org, storage.provider(), &copied_object_key, &content_type, byte_size, sha256,
@@ -1277,9 +1267,7 @@ async fn update_issue(
                 "Parent issue must belong to the same organization",
             ));
         }
-        if parent == id {
-            return Err(http(422, "Issue cannot be its own parent"));
-        }
+        reject_if! { parent == id, http(422, "Issue cannot be its own parent") }
         let mut visited = Vec::new();
         let mut ancestor = parent_parent_id;
         while let Some(ancestor_id) = ancestor {
@@ -1569,7 +1557,7 @@ async fn update_issue(
     }
     let comment = if let Some(body) = comment_body.as_deref() {
         let raw = pg_scalar!(
-            String,
+            as String,
             "INSERT INTO issue_comments (org_id,issue_id,author_agent_id,author_user_id,body) VALUES ($1::uuid,$2::uuid,$3::uuid,$4,$5) RETURNING jsonb_build_object('id',id,'issueId',issue_id,'body',body,'authorAgentId',author_agent_id,'authorUserId',author_user_id,'createdAt',created_at)::text",
             [org, id, actor_agent_id, (actor_kind == "user").then_some(actor_id), body],
         )
@@ -1605,9 +1593,7 @@ async fn update_issue(
     }
     let details = issue_update_activity_details(&current_issue, &issue, metadata);
     let has_material_changes = issue_update_has_material_changes(&details);
-    let has_field_changes = details
-        .get("_previous")
-        .and_then(Value::as_object)
+    let has_field_changes = json_field!(details, "_previous", Value::as_object)
         .is_some_and(|previous| !previous.is_empty());
     let audit = ActivityActor::issue_actor(actor_kind, actor_id, run_id);
     if has_material_changes || has_field_changes || reopened || reviewed_completion_normalized {
@@ -1791,7 +1777,7 @@ fn is_assignee_agent_block_claim(
         && actor_agent_id.is_some()
         && actor_agent_id == current_assignee_agent_id
         && review_decision.is_none()
-        && input.get("status").and_then(Value::as_str) == Some("blocked")
+        && json_field!(input, "status", Value::as_str) == Some("blocked")
 }
 
 fn has_material_issue_update_input(input: &Value) -> bool {
@@ -1944,7 +1930,7 @@ async fn claim_issue_block(
     .fetch_all(&mut **tx)
     .await?;
     let mut request_id = pg_scalar!(
-        String,
+        as String,
         "SELECT id::text FROM requests WHERE org_id=$1::uuid AND issue_id=$2::uuid AND kind='assistance' AND status='open' AND blocker_fingerprint=$3 LIMIT 1",
         [org, issue_id, &fingerprint],
     )
@@ -1974,7 +1960,7 @@ async fn claim_issue_block(
         .await?;
         if request_id.is_none() {
             request_id = pg_scalar!(
-                String,
+                as String,
                 "SELECT id::text FROM requests WHERE org_id=$1::uuid AND issue_id=$2::uuid AND kind='assistance' AND status='open' AND blocker_fingerprint=$3 LIMIT 1",
                 [org, issue_id, &fingerprint],
             )
@@ -2224,9 +2210,7 @@ async fn request_json(tx: &mut Tx<'_>, org: &str, request_id: &str) -> Result<Op
         "SELECT {} FROM requests t WHERE t.org_id=$1::uuid AND t.id=$2::uuid",
         crate::request_reads::projection("requests")
     );
-    let raw = sqlx::query_scalar::<_, String>(&query)
-        .bind(org)
-        .bind(request_id)
+    let raw = pg_scalar!(as String, &query, [org, request_id],)
         .fetch_optional(&mut **tx)
         .await?;
     raw.map(|raw| {
@@ -2467,7 +2451,7 @@ async fn request_issue_run_cancellation(
     // to a run already owned by the native Goal worker, use its existing
     // cancellation primitive so that worker can stop and finalize the run.
     let native_run_ids = pg_scalar!(
-        String,
+        as String,
         "SELECT r.id::text FROM heartbeat_runs r
          JOIN issues i ON i.org_id=r.org_id AND i.id=$2::uuid
          WHERE r.org_id=$1::uuid AND r.execution_authority='native_rust'
@@ -2506,11 +2490,7 @@ enum FieldValue {
 fn field_value_matches_current(current: &Value, column: &str, value: &FieldValue) -> bool {
     match value {
         FieldValue::Text(value) | FieldValue::Uuid(value) => {
-            current
-                .get(column)
-                .and_then(Value::as_str)
-                .map(ToOwned::to_owned)
-                == *value
+            json_field!(current, column, Value::as_str).map(ToOwned::to_owned) == *value
                 || (value.is_none() && current.get(column).is_some_and(Value::is_null))
         }
         FieldValue::Json(value) => {
@@ -2518,7 +2498,7 @@ fn field_value_matches_current(current: &Value, column: &str, value: &FieldValue
                 == value.clone().unwrap_or(Value::Null)
         }
         FieldValue::Timestamp(value) => {
-            let current = current.get(column).and_then(Value::as_str);
+            let current = json_field!(current, column, Value::as_str);
             match (current, value.as_deref()) {
                 (None, None) => true,
                 (Some(current), Some(next)) => {
@@ -2530,7 +2510,7 @@ fn field_value_matches_current(current: &Value, column: &str, value: &FieldValue
             }
         }
         FieldValue::Integer(value) => {
-            current.get(column).and_then(Value::as_i64) == value.map(i64::from)
+            json_field!(current, column, Value::as_i64) == value.map(i64::from)
         }
     }
 }
@@ -2765,9 +2745,7 @@ async fn validate_reference(
     id: Option<&str>,
 ) -> Result<()> {
     let Some(id) = id else { return Ok(()) };
-    if Uuid::parse_str(id).is_err() {
-        return Err(http(422, "Invalid reference ID"));
-    }
+    reject_if! { Uuid::parse_str(id).is_err(), http(422, "Invalid reference ID") }
     let label = match table {
         "projects" => "Project",
         "goals" => "Goal",
@@ -3017,9 +2995,7 @@ fn required_issue_id(id: Option<&str>) -> Result<String> {
     canonical_uuid(id.ok_or_else(|| http(404, "Issue not found"))?)
 }
 fn required_text(input: &Value, key: &str) -> Result<String> {
-    input
-        .get(key)
-        .and_then(Value::as_str)
+    json_field!(input, key, Value::as_str)
         .map(ToOwned::to_owned)
         .ok_or_else(|| http(422, &format!("{key} is required")))
 }
@@ -3133,9 +3109,7 @@ pub(crate) async fn resolve_entity_reference(
     label: &str,
 ) -> std::result::Result<String, IssueCoreWriteError> {
     let value = raw.trim();
-    if value.is_empty() {
-        return Err(http(422, &format!("{label} must not be empty")));
-    }
+    reject_if! { value.is_empty(), http(422, &format!("{label} must not be empty")) }
     if let Ok(id) = Uuid::parse_str(value) {
         return Ok(id.to_string());
     }
@@ -3153,9 +3127,7 @@ pub(crate) async fn resolve_entity_reference(
     let query = format!(
         "SELECT id::text FROM {table} WHERE org_id=$1::uuid AND replace(lower(id::text),'-','') LIKE $2 || '%' ORDER BY id LIMIT 2"
     );
-    let matches = sqlx::query_scalar::<_, String>(&query)
-        .bind(org)
-        .bind(short_prefix)
+    let matches = pg_scalar!(as String, &query, [org, short_prefix],)
         .fetch_all(&mut **tx)
         .await?;
     unique_reference(&matches, label)

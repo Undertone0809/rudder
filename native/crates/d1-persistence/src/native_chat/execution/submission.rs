@@ -20,21 +20,7 @@ pub struct SubmissionInput {
 }
 
 impl SubmissionInput {
-    pub fn message_id(&self) -> &str {
-        &self.message_id
-    }
-
-    pub fn body(&self) -> &str {
-        &self.body
-    }
-
-    pub fn run_id(&self) -> &str {
-        &self.run_id
-    }
-
-    pub fn attempt_id(&self) -> &str {
-        &self.attempt_id
-    }
+    string_getters!(message_id, body, run_id, attempt_id);
 
     /// Stable digest of the exact admitted UTF-8 body. This is safe to compare
     /// against provider-owned receipts; it does not expose the body itself.
@@ -161,7 +147,7 @@ async fn lock_validated_source(
     tx: &mut Transaction<'_, Postgres>,
     fence: &ExecutionFence,
 ) -> Result<ValidatedSource> {
-    let row = sqlx::query(
+    let row = pg_query!(
         "SELECT m.id::text AS message_id,
                 CASE WHEN octet_length(m.body) <= 80000 THEN m.body END AS body,
                 m.client_mutation_fingerprint,
@@ -181,10 +167,9 @@ async fn lock_validated_source(
            AND m.role='user' AND m.kind='message' AND m.status='completed'
            AND m.turn_variant=g.source_turn_variant
          FOR UPDATE OF m NOWAIT",
+        [&fence.organization_id, &fence.run_id],
+        [&fence.generation_id],
     )
-    .bind(&fence.organization_id)
-    .bind(&fence.run_id)
-    .bind(&fence.generation_id)
     .fetch_optional(&mut **tx)
     .await
     .map_err(|error| match error {

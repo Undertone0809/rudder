@@ -35,15 +35,7 @@ impl AutomationReadInput {
         Ok(())
     }
 }
-#[derive(Debug, thiserror::Error)]
-pub enum AutomationReadError {
-    #[error(transparent)]
-    Store(#[from] StoreError),
-    #[error(transparent)]
-    Sql(#[from] sqlx::Error),
-    #[error(transparent)]
-    Json(#[from] serde_json::Error),
-}
+persistence_error!(AutomationReadError, Sql);
 fn id(row: &Object) -> Result<String, StoreError> {
     text(row, "id")?.ok_or(StoreError::InvalidReceipt)
 }
@@ -113,8 +105,8 @@ async fn active_issues(
             .bind(org).bind(&remaining).fetch_all(&mut **tx).await?;
         for row in rows {
             found.insert(
-                row.try_get::<String, _>("origin_id")?,
-                record("issues", &row.try_get::<String, _>("payload")?)?,
+                pg_text!(row, "origin_id")?,
+                record("issues", &pg_text!(row, "payload")?)?,
             );
         }
     }
@@ -139,7 +131,7 @@ async fn list(
         .bind(org).bind(&ids).fetch_all(&mut **tx).await?;
     let mut trigger_map: BTreeMap<String, Vec<String>> = BTreeMap::new();
     for row in triggers {
-        let trigger = record("automationTriggers", &row.try_get::<String, _>("payload")?)?;
+        let trigger = record("automationTriggers", &pg_text!(row, "payload")?)?;
         trigger_map
             .entry(row.try_get("owner")?)
             .or_default()
@@ -161,11 +153,8 @@ async fn list(
     let mut last_map = BTreeMap::new();
     for row in latest {
         last_map.insert(
-            row.try_get::<String, _>("owner")?,
-            encode(record(
-                "automationRuns",
-                &row.try_get::<String, _>("payload")?,
-            )?),
+            pg_text!(row, "owner")?,
+            encode(record("automationRuns", &pg_text!(row, "payload")?)?),
         );
     }
     let mut active = active_issues(tx, org, &ids).await?;

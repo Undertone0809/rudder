@@ -629,10 +629,7 @@ fn decode_durable_bundle(
             .collect::<io::Result<Vec<_>>>()?,
         Some(_) => return Err(invalid("Invalid persisted instruction deletion list")),
     };
-    let replace_existing = object
-        .get("__rudderReplace")
-        .and_then(Value::as_bool)
-        .unwrap_or(false);
+    let replace_existing = json_field!(object, "__rudderReplace", Value::as_bool).unwrap_or(false);
     for (path, body) in object {
         if path == "__rudderDeletes" || path == "__rudderReplace" {
             continue;
@@ -1389,9 +1386,7 @@ fn js_string_len(value: &str) -> usize {
 }
 
 fn legacy_prompt_summary(config: &serde_json::Map<String, Value>, files: &mut Vec<Value>) {
-    let Some(content) = config
-        .get("promptTemplate")
-        .and_then(Value::as_str)
+    let Some(content) = json_field!(config, "promptTemplate", Value::as_str)
         .map(js_trim)
         .filter(|value| !value.is_empty())
     else {
@@ -1421,10 +1416,7 @@ fn legacy_prompt_file_summary(content: &str) -> Value {
 }
 
 fn legacy_prompt_active(config: &serde_json::Map<String, Value>, key: &str) -> bool {
-    config
-        .get(key)
-        .and_then(Value::as_str)
-        .is_some_and(|value| !js_trim(value).is_empty())
+    json_field!(config, key, Value::as_str).is_some_and(|value| !js_trim(value).is_empty())
 }
 
 fn operation_path(
@@ -1442,9 +1434,7 @@ fn operation_path(
         text(row, "agentRuntimeType"),
         allow_unknown_fallback,
     )?;
-    let path = config
-        .get(&key)
-        .and_then(Value::as_str)
+    let path = json_field!(config, &key, Value::as_str)
         .map(js_trim)
         .filter(|v| !v.is_empty())
         .unwrap_or("")
@@ -1496,9 +1486,7 @@ fn sync_bundle_config_from_file_path(
     row: &Value,
     config: &mut serde_json::Map<String, Value>,
 ) -> Result<()> {
-    let Some(file_path) = config
-        .get("instructionsFilePath")
-        .and_then(Value::as_str)
+    let Some(file_path) = json_field!(config, "instructionsFilePath", Value::as_str)
         .map(js_trim)
         .filter(|value| !value.is_empty())
     else {
@@ -1543,9 +1531,7 @@ fn sync_bundle_config_from_file_path(
     } else {
         "external"
     };
-    if managed == "external" {
-        return Err(managed_only_error());
-    }
+    reject_if! { managed == "external", managed_only_error() }
     let parent = resolved_path
         .parent()
         .ok_or_else(|| http(422, "Invalid instructions path"))?;
@@ -1636,17 +1622,12 @@ pub(super) async fn read_operation(
         .cloned()
         .unwrap_or_default();
     require_managed_bundle(&Value::Object(config.clone()))?;
-    let entry = config
-        .get("instructionsEntryFile")
-        .and_then(Value::as_str)
+    let entry = json_field!(config, "instructionsEntryFile", Value::as_str)
         .filter(|v| !v.trim().is_empty())
         .unwrap_or("SOUL.md")
         .to_owned();
     if op == "instructions-bundle-get" {
-        let mode = config
-            .get("instructionsBundleMode")
-            .and_then(Value::as_str)
-            .map(str::to_owned);
+        let mode = json_field!(config, "instructionsBundleMode", Value::as_str).map(str::to_owned);
         let mut files = summary(&root, &entry)
             .map_err(|_| http(404, "Agent instructions bundle is not configured"))?;
         legacy_prompt_summary(&config, &mut files);
@@ -1660,9 +1641,7 @@ pub(super) async fn read_operation(
         .ok_or_else(|| http(422, "Query parameter 'path' is required"))?;
     let path = bundle_path(path).map_err(|e| http(422, e.to_string()))?;
     if path == "promptTemplate.legacy.md" {
-        let content = config
-            .get("promptTemplate")
-            .and_then(Value::as_str)
+        let content = json_field!(config, "promptTemplate", Value::as_str)
             .map(js_trim)
             .ok_or_else(|| http(404, "Instructions file not found"))?;
         let mut response = legacy_prompt_file_summary(content);
@@ -1699,11 +1678,7 @@ fn managed_bundle_config(
         "instructionsFilePath".into(),
         json!(root.join(entry).to_string_lossy()),
     );
-    if input
-        .get("clearLegacyPromptTemplate")
-        .and_then(Value::as_bool)
-        == Some(true)
-    {
+    if json_field!(input, "clearLegacyPromptTemplate", Value::as_bool) == Some(true) {
         config.remove("promptTemplate");
         config.remove("bootstrapPromptTemplate");
     }
@@ -1827,7 +1802,7 @@ pub(super) async fn write_operation(
     }
     if op == "instructions-bundle-patch" {
         let mut config = before.as_object().cloned().unwrap_or_default();
-        let requested_mode = input.get("mode").and_then(Value::as_str);
+        let requested_mode = json_field!(input, "mode", Value::as_str);
         let current_mode = before["instructionsBundleMode"]
             .as_str()
             .unwrap_or("managed");
@@ -1842,9 +1817,7 @@ pub(super) async fn write_operation(
         // External bundles remain a deliberate compatibility boundary. The
         // Rust authority exposes managed bundle materialization only; callers
         // receive a stable 503 until an external-root owner is available.
-        if mode == "external" {
-            return Err(managed_only_error());
-        }
+        reject_if! { mode == "external", managed_only_error() }
         let host = ctx
             .request
             .instructions_host
@@ -1858,10 +1831,7 @@ pub(super) async fn write_operation(
         )
         .map_err(|e| http(422, e.to_string()))?;
         preflight_root(&root, true).map_err(|error| http(422, error.to_string()))?;
-        let entry_file = input
-            .get("entryFile")
-            .and_then(Value::as_str)
-            .unwrap_or("SOUL.md");
+        let entry_file = json_field!(input, "entryFile", Value::as_str).unwrap_or("SOUL.md");
         let entry = bundle_path(entry_file).map_err(|error| http(422, error.to_string()))?;
         managed_bundle_config(&mut config, &root, mode, &entry, input);
         let mut bundle_files: serde_json::Map<String, Value> = read_text_files(&root)?
@@ -1878,7 +1848,7 @@ pub(super) async fn write_operation(
         legacy_prompt_summary(&config, &mut response_files);
         bundle_files.insert("__rudderReplace".into(), json!(true));
         sqlx::query("INSERT INTO agent_instruction_bundles (agent_id,org_id,entry_file,files,clear_legacy_prompt_template,state,attempts,next_attempt_at) VALUES ($1::uuid,$2::uuid,$3,$4::jsonb,$5,'pending',0,now()) ON CONFLICT(agent_id) DO UPDATE SET org_id=excluded.org_id,entry_file=excluded.entry_file,files=excluded.files,clear_legacy_prompt_template=excluded.clear_legacy_prompt_template,state='pending',attempts=0,next_attempt_at=now(),last_error=NULL,materialized_at=NULL,updated_at=now()")
-            .bind(id).bind(ctx.org).bind(&entry).bind(Value::Object(bundle_files).to_string()).bind(input.get("clearLegacyPromptTemplate").and_then(Value::as_bool).unwrap_or(false)).execute(&mut **tx).await?;
+            .bind(id).bind(ctx.org).bind(&entry).bind(Value::Object(bundle_files).to_string()).bind(json_field!(input, "clearLegacyPromptTemplate", Value::as_bool).unwrap_or(false)).execute(&mut **tx).await?;
         let _updated = super::update(
             tx,
             ctx.org,
@@ -1913,9 +1883,7 @@ pub(super) async fn write_operation(
     .map_err(|e| http(422, e.to_string()))?;
     preflight_root(&root, true).map_err(|error| http(422, error.to_string()))?;
     require_managed_bundle(&before)?;
-    let mut entry = before
-        .get("instructionsEntryFile")
-        .and_then(Value::as_str)
+    let mut entry = json_field!(before, "instructionsEntryFile", Value::as_str)
         .filter(|v| !v.is_empty())
         .unwrap_or("SOUL.md")
         .to_owned();
@@ -1944,10 +1912,8 @@ pub(super) async fn write_operation(
     .bind(id)
     .fetch_optional(&mut **tx)
     .await?;
-    let mut clear_legacy_prompt_template = input
-        .get("clearLegacyPromptTemplate")
-        .and_then(Value::as_bool)
-        .unwrap_or(false);
+    let mut clear_legacy_prompt_template =
+        json_field!(input, "clearLegacyPromptTemplate", Value::as_bool).unwrap_or(false);
     let mut desired = BTreeMap::<String, String>::new();
     if let Some((pending_entry, pending_files, pending_clear)) = pending {
         let pending_bundle =

@@ -101,10 +101,7 @@ pub(crate) async fn request_budget_stop_in_transaction(
     };
     let attempt_id: String = attempt.try_get("id")?;
     if attempt.try_get::<Option<i32>, _>("generation_attempt_epoch")? != Some(attempt_epoch)
-        || attempt
-            .try_get::<Option<String>, _>("owner_token")?
-            .as_deref()
-            != Some(run_owner_token.as_str())
+        || pg_text!(attempt, "owner_token", nullable)?.as_deref() != Some(run_owner_token.as_str())
     {
         return Ok(false);
     }
@@ -249,7 +246,7 @@ pub async fn request_stop(
     ).bind(org).bind(&request.conversation_id).bind(&request.generation_id)
         .fetch_optional(&mut *tx).await?.ok_or_else(|| http(404,"Native Chat generation not found"))?;
     let run = pg_scalar!(
-        String,
+        as String,
         "SELECT agent_id::text FROM heartbeat_runs WHERE org_id=$1::uuid AND id=$2::uuid
           AND chat_generation_id=$3::uuid AND chat_conversation_id=$4::uuid
           AND execution_authority='native_rust' AND scene='chat'
@@ -301,13 +298,13 @@ pub async fn request_stop(
         if !action.try_get::<bool, _>("native_receipt")? {
             return Err(http(409, "Control action id is not a native control-ledger receipt"));
         }
-        if action.try_get::<String,_>("org_id")? != org
-            || action.try_get::<Option<String>,_>("expected_generation_id")?.as_deref()!=Some(request.generation_id.as_str())
+        if pg_text!(action, "org_id")? != org
+            || pg_text!(action, "expected_generation_id", nullable)?.as_deref()!=Some(request.generation_id.as_str())
             || action.try_get::<Option<i32>,_>("expected_attempt_epoch")?!=Some(request.expected_attempt_epoch)
             || action.try_get::<Option<i32>,_>("expected_control_version")?!=Some(request.expected_control_version)
-            || action.try_get::<String,_>("action_kind")?!="stop"
+            || pg_text!(action, "action_kind")?!="stop"
             || action.try_get::<Option<i32>,_>("requested_render_seq")?!=Some(request.requested_render_seq)
-            || action.try_get::<Option<String>,_>("requested_body_hash")?.as_deref()!=Some(requested_hash.as_str()) {
+            || pg_text!(action, "requested_body_hash", nullable)?.as_deref()!=Some(requested_hash.as_str()) {
             return Err(http(409,"Control action id was already used for a different Stop request"));
         }
         let evidence: Option<serde_json::Value> = action.try_get("evidence")?;
@@ -483,10 +480,10 @@ pub async fn request_stop(
             [
                 &request.control_action_id, org, &request.generation_id,
                 request.expected_attempt_epoch, request.expected_control_version,
-                generation.try_get::<Option<String>, _>("control_owner_token")?,
+                pg_text!(generation, "control_owner_token", nullable)?,
                 request.requested_render_seq, &requested_hash,
                 generation.try_get::<Option<i32>, _>("accepted_through_seq")?,
-                generation.try_get::<Option<String>, _>("frozen_body_hash")?,
+                pg_text!(generation, "frozen_body_hash", nullable)?,
                 "native_chat_owner_lost_cleanup_unknown",
                 json!({"authority":"native_rust_control_v1","executionPin":pin,"ownerLoss":owner_loss}),
             ],

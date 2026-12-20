@@ -32,19 +32,18 @@ pub(super) async fn current_tx(
         .await?
         .ok_or_else(|| http(404, "Chat conversation not found"))?;
     ensure_conversation_readable(&conversation)?;
-    let row = sqlx::query(
+    let row = pg_query!(
         "SELECT id::text AS id, agent_id::text AS agent_id,
                 current_segment_id::text AS current_segment_id, principal_scope_ref
          FROM runtime_bindings
          WHERE org_id=$1::uuid AND target_type='chat_conversation' AND target_id=$2
                AND status='active'",
+        [organization_id, conversation_id],
     )
-    .bind(organization_id)
-    .bind(conversation_id)
     .fetch_optional(&mut **tx)
     .await?;
     let bound_agent = match &row {
-        Some(row) => Some(row.try_get::<String, _>("agent_id")?),
+        Some(row) => Some(pg_text!(row, "agent_id")?),
         None => None,
     };
     let scope = authorize_conversation(
@@ -56,11 +55,7 @@ pub(super) async fn current_tx(
     let Some(row) = row else {
         return Ok(json!({"binding": null, "segment": null}));
     };
-    if row
-        .try_get::<Option<String>, _>("principal_scope_ref")?
-        .as_deref()
-        != Some(scope.as_str())
-    {
+    if pg_text!(row, "principal_scope_ref", nullable)?.as_deref() != Some(scope.as_str()) {
         return Err(http(404, "Runtime binding not found"));
     }
     let binding_id: String = row.try_get("id")?;
@@ -94,15 +89,14 @@ pub(super) async fn read_tx(
     // Reads share the caller's authorization snapshot and must also work in a
     // READ ONLY transaction; mutation authorization deliberately retains row locks.
     preauthorize_org(tx, actor, organization_id).await?;
-    let row = sqlx::query(
+    let row = pg_query!(
         "SELECT id::text AS id, conversation_id::text AS conversation_id,
                 target_type, target_id, agent_id::text AS agent_id,
                 current_segment_id::text AS current_segment_id, principal_scope_ref
          FROM runtime_bindings
          WHERE org_id=$1::uuid AND id=$2::uuid",
+        [organization_id, binding_id],
     )
-    .bind(organization_id)
-    .bind(binding_id)
     .fetch_optional(&mut **tx)
     .await?
     .ok_or_else(|| http(404, "Runtime binding not found"))?;
@@ -121,11 +115,7 @@ pub(super) async fn read_tx(
         .ok_or_else(|| http(404, "Runtime binding not found"))?;
     ensure_conversation_readable(&conversation)?;
     let scope = authorize_conversation(actor, organization_id, &conversation, Some(&agent_id))?;
-    if row
-        .try_get::<Option<String>, _>("principal_scope_ref")?
-        .as_deref()
-        != Some(scope.as_str())
-    {
+    if pg_text!(row, "principal_scope_ref", nullable)?.as_deref() != Some(scope.as_str()) {
         return Err(http(404, "Runtime binding not found"));
     }
 

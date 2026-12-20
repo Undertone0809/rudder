@@ -132,8 +132,7 @@ pub(super) async fn freeze(
         })?;
         match kind.as_str() {
             "assistant_delta" | "runtime_output" => {
-                let message_id: String = row
-                    .try_get::<Option<String>, _>("assistant_message_id")?
+                let message_id: String = pg_text!(row, "assistant_message_id", nullable)?
                     .ok_or_else(|| http(409, "Native text event has no assistant projection"))?;
                 if projected_message_id
                     .as_ref()
@@ -165,8 +164,7 @@ pub(super) async fn freeze(
                 body.push_str(text);
             }
             "transcript" => {
-                let message_id: String = row
-                    .try_get::<Option<String>, _>("assistant_message_id")?
+                let message_id: String = pg_text!(row, "assistant_message_id", nullable)?
                     .ok_or_else(|| http(409, "Hermes transcript has no assistant projection"))?;
                 let projection =
                     super::super::execution::hermes_progress::validate_public_projection(
@@ -254,8 +252,8 @@ pub(super) async fn freeze(
         }
         let id: String = message.try_get("id")?;
         if ledger_message != Some(id.as_str())
-            || message.try_get::<String, _>("kind")? != "message"
-            || message.try_get::<String, _>("status")? != "streaming"
+            || pg_text!(message, "kind")? != "message"
+            || pg_text!(message, "status")? != "streaming"
             || projected_message_id
                 .as_ref()
                 .is_some_and(|projected| projected != &id)

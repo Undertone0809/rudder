@@ -94,9 +94,7 @@ impl Input {
         for attachment in patch.resource_attachments.iter_mut().flatten() {
             attachment.resource_id = input_uuid(&attachment.resource_id)?;
         }
-        if patch.name.is_none() {
-            return Err(StoreError::InvalidInput);
-        }
+        reject_if! { patch.name.is_none(), StoreError::InvalidInput }
         Ok(Self {
             patch,
             pause_reason,
@@ -165,21 +163,16 @@ pub(crate) async fn apply(
     }
     let goals = sqlx::query("SELECT id::text, title FROM goals WHERE org_id=$1::uuid AND id=ANY($2::text[]::uuid[]) ORDER BY id FOR UPDATE")
         .bind(&metadata.org).bind(goal_ids).fetch_all(&mut **tx).await?;
-    if goals.len() != goal_ids.len() {
-        return Err(StoreError::InvalidInput);
-    }
+    reject_if! { goals.len() != goal_ids.len(), StoreError::InvalidInput }
     if let Some(Some(agent)) = &patch.lead_agent_id {
         transaction::uuid(agent)?;
-        let found = sqlx::query(
+        let found = pg_query!(
             "SELECT id FROM agents WHERE org_id=$1::uuid AND id=$2::uuid FOR KEY SHARE",
+            [&metadata.org, agent],
         )
-        .bind(&metadata.org)
-        .bind(agent)
         .fetch_optional(&mut **tx)
         .await?;
-        if found.is_none() {
-            return Err(StoreError::InvalidInput);
-        }
+        reject_if! { found.is_none(), StoreError::InvalidInput }
     }
     let existing = sqlx::query("SELECT name, color FROM projects WHERE org_id=$1::uuid")
         .bind(&metadata.org)
@@ -215,42 +208,35 @@ pub(crate) async fn apply(
         .map(serde_json::to_string)
         .transpose()
         .map_err(|_| StoreError::InvalidInput)?;
-    sqlx::query(
+    pg_query!(
         "INSERT INTO projects (id, org_id, goal_id, name, description, status, lead_agent_id,
           target_date, color, icon, pause_reason, paused_at, execution_workspace_policy,
           archived_at, created_at, updated_at)
          VALUES ($1::uuid, $2::uuid, $3::uuid, $4, $5, $6, $7::uuid, $8::date, $9, $10,
           $11, $12::timestamptz, $13::jsonb, $14::timestamptz,
           COALESCE($15::timestamptz, now()), COALESCE($16::timestamptz, now()))",
+        [id, &metadata.org, goal_ids.first(), &name],
+        [patch.description.as_ref().and_then(Option::as_deref)],
+        [patch.status.as_deref().unwrap_or("backlog")],
+        [patch.lead_agent_id.as_ref().and_then(Option::as_deref)],
+        [patch.target_date.as_ref().and_then(Option::as_deref)],
+        [color, icon],
+        [&input.pause_reason, &input.paused_at],
+        [policy],
+        [patch.archived_at.as_ref().and_then(Option::as_deref)],
+        [&input.created_at, &input.updated_at],
     )
-    .bind(id)
-    .bind(&metadata.org)
-    .bind(goal_ids.first())
-    .bind(&name)
-    .bind(patch.description.as_ref().and_then(Option::as_deref))
-    .bind(patch.status.as_deref().unwrap_or("backlog"))
-    .bind(patch.lead_agent_id.as_ref().and_then(Option::as_deref))
-    .bind(patch.target_date.as_ref().and_then(Option::as_deref))
-    .bind(color)
-    .bind(icon)
-    .bind(&input.pause_reason)
-    .bind(&input.paused_at)
-    .bind(policy)
-    .bind(patch.archived_at.as_ref().and_then(Option::as_deref))
-    .bind(&input.created_at)
-    .bind(&input.updated_at)
     .execute(&mut **tx)
     .await?;
     // Only the newly inserted incarnation may be adopted. Never upsert a
     // Project or steal an existing component when an explicit UUID conflicts.
-    let adopted = sqlx::query(
+    let adopted = pg_query!(
         "UPDATE project_goal_mutation_state SET owner='rust', mutation_version=1,
          fence_epoch=1, fence_token=gen_random_uuid(), updated_at=now()
          WHERE org_id=$1::uuid AND project_id=$2::uuid AND owner='node'
            AND mutation_version=0 AND fence_epoch=0",
+        [&metadata.org, id],
     )
-    .bind(&metadata.org)
-    .bind(id)
     .execute(&mut **tx)
     .await?;
     if adopted.rows_affected() != 1 {
@@ -394,9 +380,7 @@ async fn create_resources(
         .collect::<Result<Vec<_>, _>>()?;
     let found = sqlx::query("SELECT id FROM organization_resources WHERE org_id=$1::uuid AND id=ANY($2::text[]::uuid[]) ORDER BY id FOR KEY SHARE")
         .bind(org).bind(&ids).fetch_all(&mut **tx).await?;
-    if found.len() != ids.len() {
-        return Err(StoreError::InvalidInput);
-    }
+    reject_if! { found.len() != ids.len(), StoreError::InvalidInput }
     for (index, attachment) in attachments.iter().enumerate() {
         let order = i32::try_from(attachment.sort_order.unwrap_or(index as u64))
             .map_err(|_| StoreError::InvalidInput)?;
@@ -460,8 +444,8 @@ pub(crate) fn normalize_policy(raw: &Value) -> Value {
         return Value::Null;
     };
     let mut result =
-        json!({"enabled": source.get("enabled").and_then(Value::as_bool).unwrap_or(false)});
-    if let Some(mode) = source.get("defaultMode").and_then(Value::as_str) {
+        json!({"enabled": json_field!(source, "enabled", Value::as_bool).unwrap_or(false)});
+    if let Some(mode) = json_field!(source, "defaultMode", Value::as_str) {
         let normalized = match mode {
             "project_primary" => "shared_workspace",
             "isolated" => "isolated_workspace",
@@ -497,16 +481,13 @@ pub(crate) fn normalize_policy(raw: &Value) -> Value {
             result[key] = value.clone();
         }
     }
-    if let Some(strategy) = source.get("workspaceStrategy").and_then(Value::as_object)
-        && strategy
-            .get("type")
-            .and_then(Value::as_str)
-            .is_some_and(|kind| {
-                matches!(
-                    kind,
-                    "project_primary" | "git_worktree" | "adapter_managed" | "cloud_sandbox"
-                )
-            })
+    if let Some(strategy) = json_field!(source, "workspaceStrategy", Value::as_object)
+        && json_field!(strategy, "type", Value::as_str).is_some_and(|kind| {
+            matches!(
+                kind,
+                "project_primary" | "git_worktree" | "adapter_managed" | "cloud_sandbox"
+            )
+        })
     {
         let mut normalized = json!({"type": strategy["type"]});
         for key in [

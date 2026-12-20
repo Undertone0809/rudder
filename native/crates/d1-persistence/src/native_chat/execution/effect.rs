@@ -182,7 +182,7 @@ async fn lock_effect_source(
     source_message_id: &str,
     input_fingerprint: &str,
 ) -> Result<()> {
-    let source = sqlx::query(
+    let source = pg_query!(
         "SELECT m.id::text AS message_id, m.client_mutation_fingerprint,
                 m.structured_payload IS NULL AS supported_payload,
                 NOT EXISTS (SELECT 1 FROM chat_attachments ca
@@ -194,11 +194,9 @@ async fn lock_effect_source(
          WHERE g.org_id=$1::uuid AND g.id=$2::uuid AND g.conversation_id=$3::uuid
            AND m.role='user' AND m.kind='message' AND m.status='completed'
            AND m.turn_variant=g.source_turn_variant FOR UPDATE OF m NOWAIT",
+        [&fence.organization_id, &fence.generation_id],
+        [&fence.conversation_id, &fence.run_id],
     )
-    .bind(&fence.organization_id)
-    .bind(&fence.generation_id)
-    .bind(&fence.conversation_id)
-    .bind(&fence.run_id)
     .fetch_optional(&mut **tx)
     .await
     .map_err(|error| match error {
@@ -225,10 +223,8 @@ async fn lock_effect_source(
             && supported_payload
             && has_no_attachments
     } else {
-        source.try_get::<String, _>("message_id")? == source_message_id
-            && source
-                .try_get::<Option<String>, _>("client_mutation_fingerprint")?
-                .as_deref()
+        pg_text!(source, "message_id")? == source_message_id
+            && pg_text!(source, "client_mutation_fingerprint", nullable)?.as_deref()
                 == Some(input_fingerprint)
             && source.try_get::<bool, _>("supported_payload")?
             && source.try_get::<bool, _>("has_no_attachments")?
@@ -470,7 +466,7 @@ pub async fn authorize_effect(
         }
     };
 
-    let remaining_ms: Option<i64> = sqlx::query_scalar(
+    let remaining_ms: Option<i64> = pg_scalar!(
         "WITH db_clock AS (SELECT clock_timestamp() AS now)
          SELECT floor(LEAST(
            EXTRACT(EPOCH FROM (g.control_lease_expires_at - db_clock.now)),
@@ -484,12 +480,10 @@ pub async fn authorize_effect(
            AND g.native_admission_hold=true AND r.native_admission_hold=true
            AND COALESCE(g.control_lease_expires_at > db_clock.now, false)
            AND COALESCE(r.execution_lease_expires_at > db_clock.now, false)",
+        [&fence.organization_id, &fence.generation_id],
+        [&fence.run_id],
+        [&fence.generation_owner_token, &fence.run_owner_token],
     )
-    .bind(&fence.organization_id)
-    .bind(&fence.generation_id)
-    .bind(&fence.run_id)
-    .bind(&fence.generation_owner_token)
-    .bind(&fence.run_owner_token)
     .fetch_optional(&mut *tx)
     .await?
     .flatten();

@@ -20,9 +20,7 @@ fn request_ids(context: &Value) -> Vec<&str> {
     if let Some(object) = context.as_object() {
         for value in [
             object.get("agentIssueCreationRequestId"),
-            object
-                .get("agentIssueCreationRequest")
-                .and_then(Value::as_object)
+            json_field!(object, "agentIssueCreationRequest", Value::as_object)
                 .and_then(|nested| nested.get("id")),
         ] {
             if let Some(id) = value.and_then(Value::as_str).map(str::trim)

@@ -103,14 +103,10 @@ pub async fn read_projects_in_snapshot(
     if let Some(id) = &project {
         transaction::uuid(id)?;
     }
-    if resources_only && project.is_none() {
-        return Err(StoreError::InvalidInput);
-    }
+    reject_if! { resources_only && project.is_none(), StoreError::InvalidInput }
     // The old public list has no ordering/filter/pagination contract. Do not
     // introduce one as part of moving the capability across the bridge.
-    let raw: Vec<String> = sqlx::query_scalar(PROJECTS_SQL)
-        .bind(&org)
-        .bind(&project)
+    let raw: Vec<String> = pg_scalar!(PROJECTS_SQL, [&org, &project],)
         .fetch_all(&mut *connection)
         .await?;
     if project.is_some() && raw.is_empty() {
@@ -128,9 +124,7 @@ pub async fn read_projects_in_snapshot(
         .map(|row| required_text(row, "id").map(str::to_owned))
         .collect::<Result<Vec<_>, _>>()?;
     let mut resources = HashMap::<String, Vec<Value>>::new();
-    for row in sqlx::query(RESOURCES_SQL)
-        .bind(&org)
-        .bind(&ids)
+    for row in pg_query!(RESOURCES_SQL, [&org, &ids],)
         .fetch_all(&mut *connection)
         .await?
     {
@@ -149,13 +143,12 @@ pub async fn read_projects_in_snapshot(
     let mut goals = HashMap::<String, Vec<Value>>::new();
     // Deliberately preserve join order instead of reordering the legacy goalIds
     // projection by primary goal or UUID. Do not read mutation state here.
-    for row in sqlx::query(
+    for row in pg_query!(
         "SELECT pg.project_id::text, g.id::text AS goal_id, g.title FROM project_goals pg
          JOIN goals g ON g.id=pg.goal_id AND g.org_id=pg.org_id
          WHERE pg.org_id=$1::uuid AND pg.project_id=ANY($2::text[]::uuid[])",
+        [&org, &ids],
     )
-    .bind(&org)
-    .bind(&ids)
     .fetch_all(&mut *connection)
     .await?
     {
@@ -164,9 +157,7 @@ pub async fn read_projects_in_snapshot(
             "id": id, "shortRef": format!("gol_{}", &id[..8]), "title": row.try_get::<String, _>("title")?,
         }));
     }
-    let workspace_rows: Vec<String> = sqlx::query_scalar(WORKSPACES_SQL)
-        .bind(&org)
-        .bind(&ids)
+    let workspace_rows: Vec<String> = pg_scalar!(WORKSPACES_SQL, [&org, &ids],)
         .fetch_all(&mut *connection)
         .await?;
     let mut workspace_values = workspace_rows
@@ -179,9 +170,7 @@ pub async fn read_projects_in_snapshot(
         .collect::<Result<Vec<_>, _>>()?;
     let mut services = HashMap::<String, Vec<Value>>::new();
     if !workspace_ids.is_empty() {
-        let rows: Vec<String> = sqlx::query_scalar(RUNTIME_SERVICES_SQL)
-            .bind(&org)
-            .bind(&workspace_ids)
+        let rows: Vec<String> = pg_scalar!(RUNTIME_SERVICES_SQL, [&org, &workspace_ids],)
             .fetch_all(&mut *connection)
             .await?;
         for raw in rows {
@@ -326,10 +315,7 @@ fn derive_project_url_key(name: &str, id: &str) -> Option<String> {
 }
 
 fn required_text<'a>(value: &'a Value, key: &str) -> Result<&'a str, StoreError> {
-    value
-        .get(key)
-        .and_then(Value::as_str)
-        .ok_or(StoreError::InvalidReceipt)
+    json_field!(value, key, Value::as_str).ok_or(StoreError::InvalidReceipt)
 }
 
 fn normalize_workspace(workspace: &mut Value, services: Vec<Value>) {

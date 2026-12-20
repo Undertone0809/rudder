@@ -469,9 +469,7 @@ pub async fn execute_public_agent_create_with_native_auth(
     r: &AgentCoreRequest,
     native_auth: &dyn NativeAgentAuthorizer,
 ) -> Result<(u16, String)> {
-    if r.operation != "create" {
-        return Err(common::http(400, "Invalid Agent command"));
-    }
+    reject_if! { r.operation != "create", common::http(400, "Invalid Agent command") }
     if let Some(prepared) = prepare_public_agent_seed(pool, actor, r, native_auth).await? {
         return execute_agent_inner(pool, actor, &prepared, Some(native_auth), true).await;
     }
@@ -520,9 +518,7 @@ async fn prepare_public_agent_seed(
         .await?;
     }
     let id = resolve_id(&mut tx, actor, r, admin).await?;
-    if id.is_some() {
-        return Err(common::http(400, "Invalid Agent command"));
-    }
+    reject_if! { id.is_some(), common::http(400, "Invalid Agent command") }
     let org = r
         .org_id
         .as_deref()

@@ -43,7 +43,7 @@ pub async fn read_control_state(
     let org = actor.organization_id();
     let mut tx = crate::transaction::chat_read_snapshot(pool).await?;
     auth::preauthorize_org(&mut tx, actor, org).await?;
-    let row = sqlx::query(
+    let row = pg_query!(
         "SELECT g.execution_authority,g.attempt_epoch,g.control_version,
                 g.last_client_checkpoint_seq,g.last_client_checkpoint_hash,
                 g.runtime_terminal_at IS NOT NULL AS terminal,
@@ -54,10 +54,8 @@ pub async fn read_control_state(
          JOIN chat_conversations c ON c.org_id=g.org_id AND c.id=g.conversation_id
          WHERE g.org_id=$1::uuid AND g.conversation_id=$2::uuid AND g.id=$3::uuid
            AND c.conversation_kind='chat'",
+        [org, &request.conversation_id, &request.generation_id],
     )
-    .bind(org)
-    .bind(&request.conversation_id)
-    .bind(&request.generation_id)
     .fetch_optional(&mut *tx)
     .await?
     .ok_or_else(|| http(404, "Chat generation not found"))?;

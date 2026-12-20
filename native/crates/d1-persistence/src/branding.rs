@@ -70,26 +70,24 @@ pub(crate) async fn apply(
     };
     transaction::signed(next.version)?;
 
-    sqlx::query(
+    pg_query!(
         "UPDATE organizations
          SET brand_color=$2, updated_at=now()
          WHERE id=$1::uuid",
+        [&metadata.org, &next.brand_color],
     )
-    .bind(&metadata.org)
-    .bind(&next.brand_color)
     .execute(&mut **tx)
     .await?;
 
     match requested_logo_asset_id.as_ref() {
         Some(Some(asset_id)) => {
-            sqlx::query(
+            pg_query!(
                 "INSERT INTO organization_logos (org_id, asset_id)
                  VALUES ($1::uuid, $2::uuid)
                  ON CONFLICT (org_id) DO UPDATE
                  SET asset_id=EXCLUDED.asset_id, updated_at=now()",
+                [&metadata.org, asset_id],
             )
-            .bind(&metadata.org)
-            .bind(asset_id)
             .execute(&mut **tx)
             .await?;
         }

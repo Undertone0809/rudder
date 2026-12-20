@@ -191,14 +191,10 @@ async fn lock_execution(
     let target_type: Option<String> = run.try_get("target_type")?;
     let target_id: Option<String> = run.try_get("target_id")?;
     let context_snapshot: Value = run.try_get("context_snapshot")?;
-    let admitted_message_id = context_snapshot
-        .get("userMessageId")
-        .and_then(Value::as_str)
-        .map(str::to_owned);
-    let admitted_input_fingerprint = context_snapshot
-        .get("inputFingerprint")
-        .and_then(Value::as_str)
-        .map(str::to_owned);
+    let admitted_message_id =
+        json_field!(context_snapshot, "userMessageId", Value::as_str).map(str::to_owned);
+    let admitted_input_fingerprint =
+        json_field!(context_snapshot, "inputFingerprint", Value::as_str).map(str::to_owned);
     if run_agent_id != id.agent_id
         || run_conversation_id.as_deref() != Some(id.conversation_id)
         || run_generation_id.as_deref() != Some(id.generation_id)
@@ -280,12 +276,8 @@ async fn lock_execution(
     if phase != checkpoint.phase().as_str()
         || checkpoint.phase() == NativeChatProtocolPhase::ExecutionTerminalCommitted
         || checkpoint.observation_only()
-        || run
-            .try_get::<Option<String>, _>("session_id_after")?
-            .is_some()
-        || run
-            .try_get::<Option<String>, _>("session_id_before")?
-            .is_some()
+        || pg_text!(run, "session_id_after", nullable)?.is_some()
+        || pg_text!(run, "session_id_before", nullable)?.is_some()
     {
         return Err(http(409, "Native Chat checkpoint identity is inconsistent"));
     }
@@ -489,9 +481,7 @@ pub(super) async fn require_source_message(
 }
 
 fn snapshot_uuid(snapshot: &Value, key: &str, label: &str) -> Result<String> {
-    let value = snapshot
-        .get(key)
-        .and_then(Value::as_str)
+    let value = json_field!(snapshot, key, Value::as_str)
         .ok_or_else(|| http(409, format!("Native Chat Run has no {label} association")))?;
     let canonical = super::super::validation::canonical_uuid(value, label).map_err(|_| {
         http(

@@ -202,9 +202,7 @@ pub async fn apply_goal_start(
     let org = canonical_uuid(context.organization_id)?;
     require_board(&context)?;
     let request_key = input.request_key.trim();
-    if request_key.is_empty() {
-        return Err(StoreError::InvalidInput.into());
-    }
+    reject_if! { request_key.is_empty(), StoreError::InvalidInput.into() }
     if input.packet_hash.len() != 64
         || !input
             .packet_hash
@@ -377,7 +375,7 @@ fn normalize_packet(packet: &Value) -> Result<(Value, ValidatedStartPacket), Goa
             "activation",
         ],
     )?;
-    if object.get("version").and_then(Value::as_f64) != Some(1.0) {
+    if json_field!(object, "version", Value::as_f64) != Some(1.0) {
         return Err(StoreError::InvalidInput.into());
     }
     let title = required_trimmed_string(object.get("title"))?;
@@ -388,18 +386,14 @@ fn normalize_packet(packet: &Value) -> Result<(Value, ValidatedStartPacket), Goa
     };
     let owner_input = required_string(object.get("ownerAgentId"))?;
     let owner_agent_id = goal_start_uuid(owner_input)?;
-    let raw_activation = object
-        .get("activation")
-        .and_then(Value::as_object)
-        .ok_or(StoreError::InvalidInput)?;
+    let raw_activation =
+        json_field!(object, "activation", Value::as_object).ok_or(StoreError::InvalidInput)?;
 
     // `activateGoalSchema` strips unknown object keys and materializes its
     // record/array defaults. Preserve those parsed values for hashing and
     // storage instead of hashing raw input while mutating different values.
     let confirmed = raw_activation.get("confirmed") == Some(&Value::Bool(true));
-    if !confirmed {
-        return Err(StoreError::InvalidInput.into());
-    }
+    reject_if! { !confirmed, StoreError::InvalidInput.into() }
     let activation_owner_input = required_string(raw_activation.get("ownerAgentId"))?;
     let _activation_owner = goal_start_uuid(activation_owner_input)?;
     if activation_owner_input != owner_input {
@@ -410,9 +404,7 @@ fn normalize_packet(packet: &Value) -> Result<(Value, ValidatedStartPacket), Goa
         raw_activation.get("objectiveMode"),
         &["target", "maximize", "maintain", "decide"],
     )?;
-    let criteria_value = raw_activation
-        .get("criteria")
-        .and_then(Value::as_array)
+    let criteria_value = json_field!(raw_activation, "criteria", Value::as_array)
         .filter(|criteria| !criteria.is_empty())
         .ok_or(StoreError::InvalidInput)?;
     let mut criteria = Vec::with_capacity(criteria_value.len());
@@ -459,9 +451,7 @@ fn normalize_packet(packet: &Value) -> Result<(Value, ValidatedStartPacket), Goa
         return Err(StoreError::InvalidInput.into());
     }
 
-    let raw_continuation = raw_activation
-        .get("initialContinuation")
-        .and_then(Value::as_object)
+    let raw_continuation = json_field!(raw_activation, "initialContinuation", Value::as_object)
         .ok_or(StoreError::InvalidInput)?;
     let continuation_kind = required_enum_value(
         raw_continuation.get("kind"),
@@ -474,18 +464,14 @@ fn normalize_packet(packet: &Value) -> Result<(Value, ValidatedStartPacket), Goa
             Value::Null => Value::Null,
             Value::String(value) => {
                 let trimmed = value.trim();
-                if trimmed.is_empty() {
-                    return Err(StoreError::InvalidInput.into());
-                }
+                reject_if! { trimmed.is_empty(), StoreError::InvalidInput.into() }
                 Value::String(trimmed.to_owned())
             }
             _ => return Err(StoreError::InvalidInput.into()),
         };
     }
 
-    let raw_plan = raw_activation
-        .get("initialPlan")
-        .and_then(Value::as_object)
+    let raw_plan = json_field!(raw_activation, "initialPlan", Value::as_object)
         .ok_or(StoreError::InvalidInput)?;
     let plan_summary = required_trimmed_string(raw_plan.get("summary"))?;
     let plan = json!({
@@ -551,9 +537,7 @@ fn required_string(value: Option<&Value>) -> Result<&str, StoreError> {
 
 fn required_trimmed_string(value: Option<&Value>) -> Result<String, StoreError> {
     let value = required_string(value)?.trim();
-    if value.is_empty() {
-        return Err(StoreError::InvalidInput);
-    }
+    reject_if! { value.is_empty(), StoreError::InvalidInput }
     Ok(value.to_owned())
 }
 

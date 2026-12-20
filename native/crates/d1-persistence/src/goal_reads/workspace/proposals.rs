@@ -58,9 +58,7 @@ pub(super) async fn fetch_change_proposals(
         status_clause,
         order
     );
-    sqlx::query_scalar::<_, String>(&sql)
-        .bind(org)
-        .bind(goal_id)
+    pg_scalar!(as String, &sql, [org, goal_id],)
         .fetch_all(&mut **tx)
         .await?
         .iter()
@@ -84,9 +82,7 @@ pub(super) async fn fetch_result_proposals(
         status_clause,
         order
     );
-    sqlx::query_scalar::<_, String>(&sql)
-        .bind(org)
-        .bind(goal_id)
+    pg_scalar!(as String, &sql, [org, goal_id],)
         .fetch_all(&mut **tx)
         .await?
         .iter()
@@ -108,9 +104,7 @@ pub(super) async fn fetch_progress(
         "{} WHERE t.org_id=$1::uuid AND t.goal_id=$2::uuid AND t.activity_kind IN ({kinds}) AND (t.run_ref IS NOT NULL OR t.idempotency_key LIKE 'goal-result-evidence:%') AND jsonb_array_length(t.evidence_refs)>0 ORDER BY t.occurred_at DESC,t.created_at DESC LIMIT 1",
         row_sql("goal_activities", &["created_at", "occurred_at"])
     );
-    sqlx::query_scalar::<_, String>(&sql)
-        .bind(org)
-        .bind(goal_id)
+    pg_scalar!(as String, &sql, [org, goal_id],)
         .fetch_optional(&mut **tx)
         .await?
         .map(|raw| row(&raw).map_err(Into::into))
@@ -122,11 +116,10 @@ pub(super) async fn fetch_wakeup_attention(
     org: &str,
     goal_id: &str,
 ) -> Result<(Option<String>, Option<String>), GoalReadError> {
-    let row = sqlx::query(
+    let row = pg_query!(
         "SELECT status,error FROM agent_wakeup_requests WHERE org_id=$1::uuid AND payload->>'goalId'=$2 AND status IN ('deferred_goal_focus','deferred_goal_blocked','deferred_agent_paused') AND run_id IS NULL ORDER BY requested_at DESC LIMIT 1",
+        [org, goal_id],
     )
-    .bind(org)
-    .bind(goal_id)
     .fetch_optional(&mut **tx)
     .await?;
     Ok(match row {

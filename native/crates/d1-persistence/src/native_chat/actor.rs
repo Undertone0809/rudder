@@ -260,9 +260,7 @@ impl BrowserPrincipal {
         let organization_id = Uuid::parse_str(organization_id)
             .map_err(|_| BrowserPrincipalError)?
             .to_string();
-        if !valid_ref(session_id) {
-            return Err(BrowserPrincipalError);
-        }
+        reject_if! { !valid_ref(session_id), BrowserPrincipalError }
         match credential.kind {
             BrowserCredentialKind::Session => {
                 let row_id = credential.row_id.as_deref().ok_or(BrowserPrincipalError)?;

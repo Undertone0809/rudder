@@ -187,7 +187,7 @@ async fn observed_amount(
         }
         ("agent", _) => {
             pg_scalar!(
-                i32,
+                as i32,
                 "SELECT COALESCE(sum(cost_cents),0)::int FROM cost_events
                  WHERE org_id=$1::uuid AND agent_id=$2::uuid
                    AND occurred_at >= $3::timestamptz AND occurred_at < $4::timestamptz",
@@ -208,7 +208,7 @@ async fn observed_amount(
             // Node's resolveWindow treats every non-lifetime value as the
             // current UTC calendar month. Preserve that existing behavior.
             pg_scalar!(
-                i32,
+                as i32,
                 "SELECT COALESCE(sum(cost_cents),0)::int FROM cost_events
                  WHERE org_id=$1::uuid AND occurred_at >= $2::timestamptz AND occurred_at < $3::timestamptz",
                 [org_id, window_start, window_end],

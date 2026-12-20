@@ -130,15 +130,14 @@ pub async fn create_public(
                 .execute(&mut *tx)
                 .await?;
         }
-        sqlx::query(
+        pg_query!(
             "INSERT INTO organization_memberships
            (org_id, principal_type, principal_id, status, membership_role)
          VALUES ($1::uuid, 'user', $2, 'active', 'owner')
          ON CONFLICT (org_id, principal_type, principal_id)
          DO UPDATE SET status='active', membership_role='owner', updated_at=now()",
+            [&organization_id, &actor.user_id],
         )
-        .bind(&organization_id)
-        .bind(&actor.user_id)
         .execute(&mut *tx)
         .await?;
 
@@ -297,16 +296,15 @@ pub async fn patch_public(
         // Match organization_branding_scope_for_idempotency while staying on
         // this already-authorized write connection: a replay binds the
         // receipt's predecessor version/fence; a new key binds current scope.
-        let scope = sqlx::query(
+        let scope = pg_query!(
             "SELECT state.owner, state.mutation_version, state.fence_epoch,
                     receipt.resulting_version, receipt.fence_epoch AS receipt_fence_epoch
              FROM organization_branding_mutation_state state
              LEFT JOIN organization_branding_mutation_receipts receipt
                ON receipt.org_id=state.org_id AND receipt.idempotency_key=$2
              WHERE state.org_id=$1::uuid",
+            [&organization_id, key],
         )
-        .bind(&organization_id)
-        .bind(key)
         .fetch_optional(&mut *tx)
         .await?
         .ok_or(StoreError::NotOwned)?;
@@ -628,21 +626,18 @@ async fn create_row(
         sqlx::query("SAVEPOINT organization_create_key_attempt")
             .execute(&mut **tx)
             .await?;
-        let row = sqlx::query(
+        let row = pg_query!(
             "INSERT INTO organizations
                (url_key,name,description,issue_prefix,budget_monthly_cents,
                 default_chat_issue_creation_mode,brand_color,require_board_approval_for_new_agents)
              VALUES ($1,$2,$3,$4,$5,$6,$7,COALESCE($8,true))
              RETURNING id::text",
+            [&url_key, &input.name, &input.description, &prefix],
+            [input.budget_monthly_cents],
+            [&input.default_chat_issue_creation_mode],
+            [&input.brand_color],
+            [input.require_board_approval_for_new_agents],
         )
-        .bind(&url_key)
-        .bind(&input.name)
-        .bind(&input.description)
-        .bind(&prefix)
-        .bind(input.budget_monthly_cents)
-        .bind(&input.default_chat_issue_creation_mode)
-        .bind(&input.brand_color)
-        .bind(input.require_board_approval_for_new_agents)
         .fetch_one(&mut **tx)
         .await;
         match row {
@@ -756,7 +751,7 @@ async fn apply_patch(
     .bind(org)
     .fetch_optional(&mut **tx)
     .await?;
-    let updated = sqlx::query(
+    let updated = pg_query!(
         "UPDATE organizations SET
            name=COALESCE($2,name),
            description=CASE WHEN $3 THEN $4 ELSE description END,
@@ -769,19 +764,17 @@ async fn apply_patch(
            brand_color=CASE WHEN $11 THEN $12 ELSE brand_color END,
            updated_at=now()
          WHERE id=$1::uuid",
+        [org, &patch.name],
+        [patch.description.is_some()],
+        [patch.description.as_ref().and_then(|value| value.as_deref())],
+        [requested_prefix],
+        [patch.budget_monthly_cents, patch.spent_monthly_cents],
+        [&patch.status],
+        [&patch.default_chat_issue_creation_mode],
+        [patch.require_board_approval_for_new_agents],
+        [patch.brand_color.is_some()],
+        [patch.brand_color.as_ref().and_then(|value| value.as_deref())],
     )
-    .bind(org)
-    .bind(&patch.name)
-    .bind(patch.description.is_some())
-    .bind(patch.description.as_ref().and_then(|value| value.as_deref()))
-    .bind(requested_prefix)
-    .bind(patch.budget_monthly_cents)
-    .bind(patch.spent_monthly_cents)
-    .bind(&patch.status)
-    .bind(&patch.default_chat_issue_creation_mode)
-    .bind(patch.require_board_approval_for_new_agents)
-    .bind(patch.brand_color.is_some())
-    .bind(patch.brand_color.as_ref().and_then(|value| value.as_deref()))
     .execute(&mut **tx).await?;
     if updated.rows_affected() == 0 {
         return Err(StoreError::NotFound);

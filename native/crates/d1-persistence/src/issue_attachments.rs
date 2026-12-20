@@ -51,16 +51,10 @@ pub struct IssueAttachmentContent {
     pub original_filename: Option<String>,
 }
 
-#[derive(Debug, thiserror::Error)]
-pub enum IssueAttachmentError {
+persistence_error! {
+    IssueAttachmentError, Database;
     #[error("{1}")]
     Http(u16, String),
-    #[error(transparent)]
-    Store(#[from] StoreError),
-    #[error(transparent)]
-    Database(#[from] sqlx::Error),
-    #[error(transparent)]
-    Json(#[from] serde_json::Error),
 }
 
 /// Validate the organization and Issue before consuming an upload body or
@@ -98,9 +92,7 @@ pub async fn create_with_native_auth(
     if actor.kind == "agent" && actor.agent_id != Some(actor.id) {
         return Err(http(401, "Unauthorized"));
     }
-    if input.body.is_empty() {
-        return Err(http(422, "Attachment is empty"));
-    }
+    reject_if! { input.body.is_empty(), http(422, "Attachment is empty") }
     if !USAGES.contains(&input.usage) {
         return Err(http(400, "Invalid attachment metadata"));
     }
@@ -136,7 +128,7 @@ pub async fn create_with_native_auth(
         let created_by_agent_id = actor.agent_id.filter(|_| actor.kind == "agent");
         let created_by_user_id = (actor.kind == "user").then_some(actor.id);
         let asset_id = pg_scalar!(
-            String,
+            as String,
             "INSERT INTO assets (org_id,provider,object_key,content_type,byte_size,sha256,original_filename,created_by_agent_id,created_by_user_id) VALUES ($1::uuid,$2,$3,$4,$5,$6,$7,$8::uuid,$9) RETURNING id::text",
             [
                 &org, storage.provider(), &object_key, &content_type, byte_size, sha256,
@@ -147,7 +139,7 @@ pub async fn create_with_native_auth(
         .fetch_one(&mut *tx)
         .await?;
         let attachment_id = pg_scalar!(
-            String,
+            as String,
             "INSERT INTO issue_attachments (org_id,issue_id,asset_id,issue_comment_id,usage) VALUES ($1::uuid,$2::uuid,$3::uuid,$4::uuid,$5) RETURNING id::text",
             [&org, &issue, &asset_id, comment.as_deref(), input.usage],
         )

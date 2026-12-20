@@ -46,9 +46,7 @@ pub async fn apply_goal_write(
 ) -> Result<Value, StoreError> {
     let organization_id = canonical_uuid(context.organization_id)?;
     let goal_reference = goal_id.map(str::to_owned);
-    if !input.is_object() {
-        return Err(StoreError::InvalidInput);
-    }
+    reject_if! { !input.is_object(), StoreError::InvalidInput }
     let mut tx = pool.begin().await?;
     let result = async {
         lock_organization(&mut tx, &organization_id).await?;
@@ -277,9 +275,7 @@ async fn update(
     if actor_agent.is_some() && actor_agent != owner_current.as_deref() {
         return Err(StoreError::GoalForbidden);
     }
-    if lifecycle == "closed" {
-        return Err(StoreError::GoalConflict);
-    }
+    reject_if! { lifecycle == "closed", StoreError::GoalConflict }
     if lifecycle != "draft" && actor_agent.is_some() {
         return Err(StoreError::GoalForbidden);
     }
@@ -395,9 +391,7 @@ async fn activate_with_options(
 ) -> Result<(), StoreError> {
     ensure_actor_matches(context)?;
     let lifecycle: String = current.try_get("lifecycle")?;
-    if lifecycle != "draft" {
-        return Err(StoreError::GoalConflict);
-    }
+    reject_if! { lifecycle != "draft", StoreError::GoalConflict }
     if input.get("confirmed") != Some(&Value::Bool(true)) {
         return Err(StoreError::InvalidInput);
     }
@@ -425,17 +419,11 @@ async fn activate_with_options(
         let evaluation =
             time::OffsetDateTime::parse(evaluation, &time::format_description::well_known::Rfc3339)
                 .map_err(|_| StoreError::InvalidInput)?;
-        if evaluation < action {
-            return Err(StoreError::InvalidInput);
-        }
+        reject_if! { evaluation < action, StoreError::InvalidInput }
     }
-    let plan = input
-        .get("initialPlan")
-        .and_then(Value::as_object)
-        .ok_or(StoreError::InvalidInput)?;
-    let continuation = input
-        .get("initialContinuation")
-        .and_then(Value::as_object)
+    let plan =
+        json_field!(input, "initialPlan", Value::as_object).ok_or(StoreError::InvalidInput)?;
+    let continuation = json_field!(input, "initialContinuation", Value::as_object)
         .ok_or(StoreError::InvalidInput)?;
     let plan_summary = required_trimmed(plan, "summary")?;
     let continuation_kind = required_enum(
@@ -556,10 +544,7 @@ async fn set_focus(
     if context.actor_agent_id.is_some() && context.actor_agent_id != owner.as_deref() {
         return Err(StoreError::GoalForbidden);
     }
-    let focus = input
-        .get("focus")
-        .and_then(Value::as_bool)
-        .ok_or(StoreError::InvalidInput)?;
+    let focus = json_field!(input, "focus", Value::as_bool).ok_or(StoreError::InvalidInput)?;
     if focus {
         sqlx::query("UPDATE goals SET focus=false WHERE org_id=$1::uuid AND lifecycle='active' AND focus=true")
             .bind(org).execute(&mut **tx).await?;
@@ -609,9 +594,7 @@ async fn create_activity(
     if context.actor_agent_id.is_some() && run_ref.is_none() {
         return Err(StoreError::InvalidInput);
     }
-    if kind == "closeout" && run_ref.is_none() {
-        return Err(StoreError::InvalidInput);
-    }
+    reject_if! { kind == "closeout" && run_ref.is_none(), StoreError::InvalidInput }
     if let Some(run_id) = run_ref.as_deref() {
         let run = sqlx::query("SELECT org_id::text,agent_id::text,goal_id::text,status FROM heartbeat_runs WHERE id=$1::uuid FOR KEY SHARE")
             .bind(run_id).fetch_optional(&mut **tx).await?.ok_or(StoreError::NotFound)?;
@@ -641,9 +624,7 @@ async fn create_activity(
         Some(Value::Array(evidence)) => evidence.clone(),
         Some(_) => return Err(StoreError::InvalidInput),
     };
-    if evidence.len() > 100 {
-        return Err(StoreError::InvalidInput);
-    }
+    reject_if! { evidence.len() > 100, StoreError::InvalidInput }
     let evidence = evidence
         .into_iter()
         .map(|value| {
@@ -699,9 +680,7 @@ async fn require_deletable_draft(
       OR EXISTS(SELECT 1 FROM calendar_events WHERE org_id=$1::uuid AND goal_id=$2::uuid AND deleted_at IS NULL)
       OR EXISTS(SELECT 1 FROM cost_events WHERE org_id=$1::uuid AND goal_id=$2::uuid)
       OR EXISTS(SELECT 1 FROM finance_events WHERE org_id=$1::uuid AND goal_id=$2::uuid)";
-    let blocked = sqlx::query_scalar::<_, bool>(query)
-        .bind(org)
-        .bind(id)
+    let blocked = pg_scalar!(as bool, query, [org, id],)
         .fetch_one(&mut **tx)
         .await?;
     if blocked {
@@ -864,10 +843,7 @@ pub(super) fn canonical_uuid(value: &str) -> Result<String, StoreError> {
     Ok(value.to_ascii_lowercase())
 }
 fn required_trimmed<'a>(object: &'a impl AsObject, name: &str) -> Result<&'a str, StoreError> {
-    object
-        .object()
-        .get(name)
-        .and_then(Value::as_str)
+    json_field!(object.object(), name, Value::as_str)
         .map(str::trim)
         .filter(|value| !value.is_empty())
         .ok_or(StoreError::InvalidInput)
@@ -998,9 +974,7 @@ fn validate_owner_overrides(value: Option<&Value>) -> Result<(), StoreError> {
 
 fn normalize_criteria(value: &Value) -> Result<Value, StoreError> {
     let criteria = value.as_array().ok_or(StoreError::InvalidInput)?;
-    if criteria.is_empty() {
-        return Err(StoreError::InvalidInput);
-    }
+    reject_if! { criteria.is_empty(), StoreError::InvalidInput }
     let mut ids = std::collections::HashSet::with_capacity(criteria.len());
     let mut normalized = Vec::with_capacity(criteria.len());
     for criterion in criteria {

@@ -68,7 +68,7 @@ pub(crate) async fn resolve_goal_claude_config(
         super::super::validation::canonical_uuid(organization_id, "organization id")?;
     let goal_id = super::super::validation::canonical_uuid(goal_id, "Goal id")?;
     let agent_id = super::super::validation::canonical_uuid(agent_id, "Agent id")?;
-    let row = sqlx::query(
+    let row = pg_query!(
         "/* native_goal_config_agent_lock */
          SELECT 'active'::text AS conversation_status, 'chat'::text AS conversation_kind,
                 a.id::text AS preferred_agent_id, a.id::text AS routed_agent_id,
@@ -82,10 +82,8 @@ pub(crate) async fn resolve_goal_claude_config(
          WHERE g.org_id=$1::uuid AND g.id=$2::uuid AND g.owner_agent_id=$3::uuid
            AND g.lifecycle='active' AND g.status='active'
          FOR UPDATE OF g FOR SHARE OF a NOWAIT",
+        [&organization_id, &goal_id, &agent_id],
     )
-    .bind(&organization_id)
-    .bind(&goal_id)
-    .bind(&agent_id)
     .fetch_optional(&mut **tx)
     .await
     .map_err(|error| match error {

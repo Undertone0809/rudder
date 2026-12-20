@@ -16,20 +16,14 @@ use uuid::Uuid;
 type Tx<'a> = Transaction<'a, Postgres>;
 const MAX_COMMENT_PAGE_LIMIT: i64 = 500;
 
-#[derive(Debug, thiserror::Error)]
-pub enum IssueCommentError {
+persistence_error! {
+    IssueCommentError, Database;
     #[error("{1}")]
     Http(u16, String),
     #[error("{1}")]
     HttpDetails(u16, String, Value),
     #[error("{1}")]
     OwnershipRejected(u16, String, String),
-    #[error(transparent)]
-    Store(#[from] StoreError),
-    #[error(transparent)]
-    Database(#[from] sqlx::Error),
-    #[error(transparent)]
-    Json(#[from] serde_json::Error),
 }
 
 type Result<T> = std::result::Result<T, IssueCommentError>;
@@ -127,20 +121,15 @@ pub async fn read_issue_comments_with_native_auth(
             "SELECT {COMMENT_JSON} FROM issue_comments c WHERE c.org_id=$1::uuid AND c.issue_id=$2::uuid AND c.deleted_at IS NULL AND (c.created_at,c.id) {direction} ($3::timestamptz,$4::uuid) ORDER BY c.created_at {order},c.id {order}"
         );
         if let Some(limit) = valid_limit(limit) {
-            sqlx::query_scalar::<_, String>(&format!("{query} LIMIT $5"))
-                .bind(&org)
-                .bind(&issue)
-                .bind(cursor_created_at)
-                .bind(cursor_id)
-                .bind(limit)
-                .fetch_all(&mut *tx)
-                .await?
+            pg_scalar!(
+                as String,
+                &format!("{query} LIMIT $5"),
+                [&org, &issue, cursor_created_at, cursor_id, limit],
+            )
+            .fetch_all(&mut *tx)
+            .await?
         } else {
-            sqlx::query_scalar::<_, String>(&query)
-                .bind(&org)
-                .bind(&issue)
-                .bind(cursor_created_at)
-                .bind(cursor_id)
+            pg_scalar!(as String, &query, [&org, &issue, cursor_created_at, cursor_id],)
                 .fetch_all(&mut *tx)
                 .await?
         }
@@ -149,16 +138,11 @@ pub async fn read_issue_comments_with_native_auth(
             "SELECT {COMMENT_JSON} FROM issue_comments c WHERE c.org_id=$1::uuid AND c.issue_id=$2::uuid AND c.deleted_at IS NULL ORDER BY c.created_at {order},c.id {order}"
         );
         if let Some(limit) = valid_limit(limit) {
-            sqlx::query_scalar::<_, String>(&format!("{query} LIMIT $3"))
-                .bind(&org)
-                .bind(&issue)
-                .bind(limit)
+            pg_scalar!(as String, &format!("{query} LIMIT $3"), [&org, &issue, limit],)
                 .fetch_all(&mut *tx)
                 .await?
         } else {
-            sqlx::query_scalar::<_, String>(&query)
-                .bind(&org)
-                .bind(&issue)
+            pg_scalar!(as String, &query, [&org, &issue],)
                 .fetch_all(&mut *tx)
                 .await?
         }
@@ -186,7 +170,7 @@ pub async fn read_issue_comment_with_native_auth(
         .await?
         .ok_or_else(|| http(404, "Issue comment not found"))?;
     let raw = pg_scalar!(
-        String,
+        as String,
         &format!("SELECT {COMMENT_JSON} FROM issue_comments c WHERE c.org_id=$1::uuid AND c.issue_id=$2::uuid AND c.id=$3::uuid"),
         [&org, &issue, id],
     )
@@ -217,7 +201,7 @@ pub async fn apply_issue_comment_write_with_native_auth(
         CommentControl::default()
     };
     if operation == IssueCommentWrite::Create
-        && input.get("reopen").and_then(Value::as_bool) == Some(true)
+        && json_field!(input, "reopen", Value::as_bool) == Some(true)
         && let Some(comment) =
             reopen_with_comment(pool, &org, &issue, actor, input, &control, authorizer).await?
     {
@@ -257,9 +241,7 @@ pub async fn apply_issue_comment_write_with_native_auth(
             .await?;
         let comment = match operation {
             IssueCommentWrite::Create => {
-                let body = input
-                    .get("body")
-                    .and_then(Value::as_str)
+                let body = json_field!(input, "body", Value::as_str)
                     .filter(|value| !value.is_empty())
                     .ok_or_else(|| http(422, "Invalid comment body"))?;
                 validate_agent_comment_access(&mut tx, &org, &issue, &issue_row, actor).await?;
@@ -309,7 +291,7 @@ pub async fn apply_issue_comment_write_with_native_auth(
                     body
                 };
                 let raw = pg_scalar!(
-                    String,
+                    as String,
                     "INSERT INTO issue_comments (org_id,issue_id,author_agent_id,author_user_id,body) VALUES ($1::uuid,$2::uuid,$3::uuid,$4,$5) RETURNING jsonb_build_object('id',id::text,'orgId',org_id::text,'issueId',issue_id::text,'authorAgentId',author_agent_id::text,'authorUserId',author_user_id,'body',body,'deletedAt',deleted_at,'deletedByUserId',deleted_by_user_id,'createdAt',to_char(created_at AT TIME ZONE 'UTC','YYYY-MM-DD\"T\"HH24:MI:SS.MS\"Z\"'),'updatedAt',to_char(updated_at AT TIME ZONE 'UTC','YYYY-MM-DD\"T\"HH24:MI:SS.MS\"Z\"'))::text",
                     [
                         &org, &issue, actor.agent_id,
@@ -331,7 +313,7 @@ pub async fn apply_issue_comment_write_with_native_auth(
                     "bodySnippet": body_snippet(comment["body"].as_str().unwrap_or_default()),
                     "identifier": sqlx::query_scalar::<_, Option<String>>("SELECT identifier FROM issues WHERE org_id=$1::uuid AND id=$2::uuid")
                         .bind(&org).bind(&issue).fetch_one(&mut *tx).await?,
-                    "issueTitle": issue_row.try_get::<String,_>("title")?,
+                    "issueTitle": pg_text!(issue_row, "title")?,
                 });
                 let mut details = details;
                 if let Some(run_id) = interrupted_run_id.as_deref() {
@@ -404,9 +386,7 @@ pub async fn apply_issue_comment_write_with_native_auth(
                 if actor.kind != "user" {
                     return Err(http(403, "Board access required"));
                 }
-                let body = input
-                    .get("body")
-                    .and_then(Value::as_str)
+                let body = json_field!(input, "body", Value::as_str)
                     .map(str::trim)
                     .filter(|value| !value.is_empty())
                     .ok_or_else(|| http(422, "Invalid comment body"))?;
@@ -417,11 +397,11 @@ pub async fn apply_issue_comment_write_with_native_auth(
                 .fetch_optional(&mut *tx)
                 .await?
                 .ok_or_else(|| http(404, "Comment not found"))?;
-                if current.try_get::<Option<String>, _>("deleted_at")?.is_some() {
+                if pg_text!(current, "deleted_at", nullable)?.is_some() {
                     return Err(http(403, "Deleted comments cannot be modified"));
                 }
-                if current.try_get::<Option<String>, _>("author_agent_id")?.is_some()
-                    || current.try_get::<Option<String>, _>("author_user_id")?.as_deref()
+                if pg_text!(current, "author_agent_id", nullable)?.is_some()
+                    || pg_text!(current, "author_user_id", nullable)?.as_deref()
                         != Some(actor.id)
                 {
                     return Err(http(403, "Only the comment author can modify this comment"));
@@ -441,7 +421,7 @@ pub async fn apply_issue_comment_write_with_native_auth(
                     canonical_body
                 };
                 let raw = pg_scalar!(
-                    String,
+                    as String,
                     "UPDATE issue_comments SET body=$4,updated_at=$5::timestamptz WHERE org_id=$1::uuid AND issue_id=$2::uuid AND id=$3::uuid AND deleted_at IS NULL RETURNING jsonb_build_object('id',id::text,'orgId',org_id::text,'issueId',issue_id::text,'authorAgentId',author_agent_id::text,'authorUserId',author_user_id,'body',body,'deletedAt',deleted_at,'deletedByUserId',deleted_by_user_id,'createdAt',to_char(created_at AT TIME ZONE 'UTC','YYYY-MM-DD\"T\"HH24:MI:SS.MS\"Z\"'),'updatedAt',to_char(updated_at AT TIME ZONE 'UTC','YYYY-MM-DD\"T\"HH24:MI:SS.MS\"Z\"'))::text",
                     [&org, &issue, resolved_ref.as_deref().unwrap_or_default(), body, &now],
                 )
@@ -455,7 +435,7 @@ pub async fn apply_issue_comment_write_with_native_auth(
                     "commentId": comment["id"],
                     "identifier": sqlx::query_scalar::<_, Option<String>>("SELECT identifier FROM issues WHERE org_id=$1::uuid AND id=$2::uuid")
                         .bind(&org).bind(&issue).fetch_one(&mut *tx).await?,
-                    "issueTitle": issue_row.try_get::<String,_>("title")?,
+                    "issueTitle": pg_text!(issue_row, "title")?,
                 });
                 let audit = ActivityActor::user_or_agent(actor.kind, actor.id, actor.run_id);
                 audit
@@ -487,17 +467,17 @@ pub async fn apply_issue_comment_write_with_native_auth(
                 .fetch_optional(&mut *tx)
                 .await?
                 .ok_or_else(|| http(404, "Comment not found"))?;
-                if current.try_get::<Option<String>, _>("deleted_at")?.is_some() {
+                if pg_text!(current, "deleted_at", nullable)?.is_some() {
                     return Err(http(404, "Comment not found"));
                 }
-                if current.try_get::<Option<String>, _>("author_agent_id")?.is_none()
-                    && current.try_get::<Option<String>, _>("author_user_id")?.as_deref()
+                if pg_text!(current, "author_agent_id", nullable)?.is_none()
+                    && pg_text!(current, "author_user_id", nullable)?.as_deref()
                         != Some(actor.id)
                 {
                     return Err(http(403, "Only the comment author can delete this comment"));
                 }
                 let raw = pg_scalar!(
-                    String,
+                    as String,
                     "UPDATE issue_comments SET deleted_at=$4::timestamptz,deleted_by_user_id=$5,updated_at=$4::timestamptz WHERE org_id=$1::uuid AND issue_id=$2::uuid AND id=$3::uuid AND deleted_at IS NULL RETURNING jsonb_build_object('id',id::text,'orgId',org_id::text,'issueId',issue_id::text,'authorAgentId',author_agent_id::text,'authorUserId',author_user_id,'body',body,'deletedAt',deleted_at,'deletedByUserId',deleted_by_user_id,'createdAt',to_char(created_at AT TIME ZONE 'UTC','YYYY-MM-DD\"T\"HH24:MI:SS.MS\"Z\"'),'updatedAt',to_char(updated_at AT TIME ZONE 'UTC','YYYY-MM-DD\"T\"HH24:MI:SS.MS\"Z\"'))::text",
                     [
                         &org, &issue,
@@ -514,7 +494,7 @@ pub async fn apply_issue_comment_write_with_native_auth(
                     "commentId": comment["id"],
                     "identifier": sqlx::query_scalar::<_, Option<String>>("SELECT identifier FROM issues WHERE org_id=$1::uuid AND id=$2::uuid")
                         .bind(&org).bind(&issue).fetch_one(&mut *tx).await?,
-                    "issueTitle": issue_row.try_get::<String,_>("title")?,
+                    "issueTitle": pg_text!(issue_row, "title")?,
                 });
                 let audit = ActivityActor::user_or_agent(actor.kind, actor.id, actor.run_id);
                 audit
@@ -583,7 +563,7 @@ fn parse_comment_control(input: &Value) -> Result<CommentControl> {
     let steer_expected_run_id = match input.get("steer") {
         None => None,
         Some(Value::Object(steer)) => {
-            let Some(run_id) = steer.get("expectedRunId").and_then(Value::as_str) else {
+            let Some(run_id) = json_field!(steer, "expectedRunId", Value::as_str) else {
                 return Err(http(422, "Invalid steer request"));
             };
             Some(
@@ -628,7 +608,7 @@ async fn active_issue_run_for_comment(
                 )
             });
     }
-    let execution_run_id = issue_row.try_get::<Option<String>, _>("execution_run_id")?;
+    let execution_run_id = pg_text!(issue_row, "execution_run_id", nullable)?;
     if let Some(run_id) = execution_run_id
         && let Some((id, agent_id)) = sqlx::query_as::<_, (String, String)>(
             "SELECT id::text,agent_id::text FROM heartbeat_runs WHERE org_id=$1::uuid AND id=$2::uuid AND status='running'",
@@ -640,7 +620,7 @@ async fn active_issue_run_for_comment(
     {
         return Ok(Some(ActiveCommentRun { id, agent_id }));
     }
-    let assignee = issue_row.try_get::<Option<String>, _>("assignee_agent_id")?;
+    let assignee = pg_text!(issue_row, "assignee_agent_id", nullable)?;
     let Some(assignee) = assignee else {
         return Ok(None);
     };
@@ -773,8 +753,8 @@ async fn validate_agent_comment_access(
     let agent_id = actor
         .agent_id
         .ok_or_else(|| http(403, "Agent authentication required"))?;
-    let assignee = issue_row.try_get::<Option<String>, _>("assignee_agent_id")?;
-    let reviewer = issue_row.try_get::<Option<String>, _>("reviewer_agent_id")?;
+    let assignee = pg_text!(issue_row, "assignee_agent_id", nullable)?;
+    let reviewer = pg_text!(issue_row, "reviewer_agent_id", nullable)?;
     let status: String = issue_row.try_get("status")?;
     let checkout_run: Option<String> = issue_row.try_get("checkout_run_id")?;
     let execution_run: Option<String> = issue_row.try_get("execution_run_id")?;
@@ -803,7 +783,7 @@ async fn validate_agent_comment_access(
             return Err(http(403, "Run context is not valid for this issue"));
         };
         let valid = pg_scalar!(
-            bool,
+            as bool,
             "SELECT EXISTS(SELECT 1 FROM heartbeat_runs r WHERE r.org_id=$1::uuid AND r.id=$2::uuid AND r.agent_id=$3::uuid AND (r.context_snapshot->>'issueId'=$4 OR $5=$2 OR $6=$2))",
             [
                 org, run_uuid.to_string(), agent_id, issue,
@@ -847,7 +827,7 @@ async fn validate_agent_comment_access(
             ));
         }
         let adopted = pg_scalar!(
-            String,
+            as String,
             "UPDATE issues SET checkout_run_id=$4::uuid,execution_run_id=$4::uuid,
                execution_locked_at=clock_timestamp(),updated_at=clock_timestamp()
              WHERE org_id=$1::uuid AND id=$2::uuid AND status='in_progress'
@@ -895,7 +875,7 @@ async fn resolve_comment_reference(
     let reference = reference.trim();
     if let Ok(id) = Uuid::parse_str(reference) {
         return Ok(pg_scalar!(
-            String,
+            as String,
             "SELECT id::text FROM issue_comments WHERE org_id=$1::uuid AND issue_id=$2::uuid AND id=$3::uuid AND deleted_at IS NULL",
             [org, issue, id.to_string()],
         )
@@ -907,7 +887,7 @@ async fn resolve_comment_reference(
     };
     let pattern = format!("{prefix}%");
     let rows = pg_scalar!(
-        String,
+        as String,
         "SELECT id::text FROM issue_comments WHERE org_id=$1::uuid AND issue_id=$2::uuid AND deleted_at IS NULL AND replace(id::text,'-','') LIKE $3 ORDER BY id LIMIT 2",
         [org, issue, pattern],
     )
@@ -970,10 +950,10 @@ fn serialize_comment(raw: &str, censor_username: bool) -> Result<Value> {
     if !comment.get("deletedAt").is_none_or(Value::is_null) {
         comment["body"] = Value::String(String::new());
     }
-    if censor_username && let Some(body) = comment.get("body").and_then(Value::as_str) {
+    if censor_username && let Some(body) = json_field!(comment, "body", Value::as_str) {
         comment["body"] = Value::String(redact_current_user_text(body));
     }
-    if let Some(id) = comment.get("id").and_then(Value::as_str) {
+    if let Some(id) = json_field!(comment, "id", Value::as_str) {
         comment["shortRef"] = Value::String(format!(
             "cmt_{}",
             id.replace('-', "").chars().take(8).collect::<String>()
@@ -1167,8 +1147,8 @@ async fn enqueue_comment_mentions(
     } else {
         mentioned_agent_ids(tx, org, comment["body"].as_str().unwrap_or_default()).await?
     };
-    let assignee = issue_row.try_get::<Option<String>, _>("assignee_agent_id")?;
-    let reviewer = issue_row.try_get::<Option<String>, _>("reviewer_agent_id")?;
+    let assignee = pg_text!(issue_row, "assignee_agent_id", nullable)?;
+    let reviewer = pg_text!(issue_row, "reviewer_agent_id", nullable)?;
     let requested_by = IssueWakeupActor {
         kind: actor.kind,
         id: actor.id,
@@ -1212,15 +1192,11 @@ fn steer_relationship(
     issue_row: &sqlx::postgres::PgRow,
     steer: &ActiveCommentRun,
 ) -> Result<&'static str> {
-    let relationship = if issue_row
-        .try_get::<Option<String>, _>("assignee_agent_id")?
-        .as_deref()
+    let relationship = if pg_text!(issue_row, "assignee_agent_id", nullable)?.as_deref()
         == Some(steer.agent_id.as_str())
     {
         "assignee"
-    } else if issue_row
-        .try_get::<Option<String>, _>("reviewer_agent_id")?
-        .as_deref()
+    } else if pg_text!(issue_row, "reviewer_agent_id", nullable)?.as_deref()
         == Some(steer.agent_id.as_str())
     {
         "reviewer"
@@ -1282,7 +1258,7 @@ async fn reserve_steer(
         steer,
         actor,
         "issue_comment_steer",
-        comment.get("id").and_then(Value::as_str),
+        json_field!(comment, "id", Value::as_str),
     )
     .await?;
     Ok(())
@@ -1328,9 +1304,7 @@ async fn reopen_with_comment(
     control: &CommentControl,
     authorizer: &dyn NativeAgentAuthorizer,
 ) -> Result<Option<Value>> {
-    let body = input
-        .get("body")
-        .and_then(Value::as_str)
+    let body = json_field!(input, "body", Value::as_str)
         .filter(|value| !value.is_empty())
         .ok_or_else(|| http(422, "Invalid comment body"))?;
     let mut tx = pool.begin().await?;
@@ -1486,7 +1460,7 @@ async fn reopen_with_comment(
     };
     let censor_username = query_censor_username(pool).await?;
     let raw = pg_scalar!(
-        String,
+        as String,
         &format!("SELECT {COMMENT_JSON} FROM issue_comments c WHERE c.org_id=$1::uuid AND c.issue_id=$2::uuid AND c.id=$3::uuid"),
         [org, issue, comment_id],
     )
@@ -1650,11 +1624,11 @@ async fn record_comment_ownership_rejection(
     .await?;
     let status = issue_state
         .as_ref()
-        .and_then(|row| row.try_get::<String, _>("status").ok())
+        .and_then(|row| pg_text!(row, "status").ok())
         .unwrap_or_default();
     let assignee = issue_state
         .as_ref()
-        .and_then(|row| row.try_get::<Option<String>, _>("assignee_agent_id").ok())
+        .and_then(|row| pg_text!(row, "assignee_agent_id", nullable).ok())
         .flatten();
     let details = json!({
         "reason":reason,

@@ -316,10 +316,7 @@ fn normalize_ledger_receipt(run: &RunCostReceipt) -> Result<LedgerReceipt, GoalC
         .unwrap_or(&provider)
         .trim()
         .to_owned();
-    let raw_billing = usage
-        .get("billingType")
-        .and_then(Value::as_str)
-        .unwrap_or("unknown");
+    let raw_billing = json_field!(usage, "billingType", Value::as_str).unwrap_or("unknown");
     let billing_type = match raw_billing.trim() {
         "api" | "metered_api" => "metered_api",
         "subscription" | "subscription_included" => "subscription_included",
@@ -329,19 +326,13 @@ fn normalize_ledger_receipt(run: &RunCostReceipt) -> Result<LedgerReceipt, GoalC
         _ => "unknown",
     }
     .to_owned();
-    let cost_usd = usage
-        .get("costUsd")
-        .and_then(Value::as_f64)
+    let cost_usd = json_field!(usage, "costUsd", Value::as_f64)
         .or_else(|| {
-            run.result
-                .get("totalCostUsdMicros")
-                .and_then(Value::as_u64)
+            json_field!(run.result, "totalCostUsdMicros", Value::as_u64)
                 .map(|micros| micros as f64 / 1_000_000.0)
         })
         .unwrap_or_default();
-    if !cost_usd.is_finite() {
-        return Err(GoalCostError::InvalidReceipt);
-    }
+    reject_if! { !cost_usd.is_finite(), GoalCostError::InvalidReceipt }
     let cost_cents = if billing_type == "subscription_included" {
         0
     } else {
@@ -451,7 +442,7 @@ async fn insert_cost_event(
     }
 
     let inserted = pg_scalar!(
-        String,
+        as String,
         "INSERT INTO cost_events
            (org_id,agent_id,goal_id,heartbeat_run_id,idempotency_key,provider,biller,
             billing_type,model,input_tokens,cached_input_tokens,output_tokens,cost_cents,occurred_at)
@@ -518,7 +509,7 @@ async fn update_monthly_rollups(
         ("organization", run.organization_id.as_str()),
     ] {
         let inserted = pg_scalar!(
-            String,
+            as String,
             "INSERT INTO cost_monthly_spend_rollups
                (org_id,scope_type,scope_id,month_start,spend_cents)
              VALUES($1::uuid,$2,$3,$4::timestamptz,$5)
@@ -645,7 +636,7 @@ async fn update_agent_runtime_state(
     } else {
         0
     };
-    let session_id = run.result.get("sessionId").and_then(Value::as_str);
+    let session_id = json_field!(run.result, "sessionId", Value::as_str);
     let latest_terminal_error = run.error.as_deref();
     pg_query!(
         "INSERT INTO agent_runtime_state AS current

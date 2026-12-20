@@ -111,9 +111,7 @@ pub(crate) async fn apply(
     let primary_after_matches_before = primary_goal_after.as_deref() == primary_before.as_deref();
 
     if outcome == Outcome::Noop {
-        if !primary_after_matches_before {
-            return Err(StoreError::InvalidProjection);
-        }
+        reject_if! { !primary_after_matches_before, StoreError::InvalidProjection }
     } else {
         match operation {
             Operation::Attach => {
@@ -126,9 +124,7 @@ pub(crate) async fn apply(
                 goals.remove(goal_id);
             }
             Operation::Cancel => {
-                if !primary_after_matches_before {
-                    return Err(StoreError::InvalidProjection);
-                }
+                reject_if! { !primary_after_matches_before, StoreError::InvalidProjection }
             }
         }
         validate_primary_projection(&goals, primary_goal_after.as_deref())?;
@@ -374,13 +370,9 @@ async fn load_link_state(
     } else {
         fold_persisted_link_receipts(&metadata.org, project_id, goal_id, &receipts)?
     };
-    if state.linked != linked {
-        return Err(StoreError::InvalidReceipt);
-    }
+    reject_if! { state.linked != linked, StoreError::InvalidReceipt }
     let state = state.rebase_scope(version, fence_epoch)?;
-    if state.linked != linked {
-        return Err(StoreError::InvalidReceipt);
-    }
+    reject_if! { state.linked != linked, StoreError::InvalidReceipt }
     Ok(state)
 }
 

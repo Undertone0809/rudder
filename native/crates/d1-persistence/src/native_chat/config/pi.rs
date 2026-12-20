@@ -59,9 +59,8 @@ pub(crate) async fn resolve_pi_config(
 
     let conversation_kind: String = row.try_get("conversation_kind")?;
     let conversation_status: String = row.try_get("conversation_status")?;
-    let selected_agent = row
-        .try_get::<Option<String>, _>("preferred_agent_id")?
-        .or(row.try_get::<Option<String>, _>("routed_agent_id")?)
+    let selected_agent = pg_text!(row, "preferred_agent_id", nullable)?
+        .or(pg_text!(row, "routed_agent_id", nullable)?)
         .ok_or_else(|| invalid("Chat conversation has no selected Agent"))?;
     let agent_id: String = row.try_get("agent_id")?;
     let agent_status: String = row.try_get("agent_status")?;

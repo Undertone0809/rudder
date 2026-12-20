@@ -268,16 +268,15 @@ async fn authorize_browser_principal_org(
             // This is deliberately a separate statement after FOR SHARE returns
             // and after membership lookup. A credential query or membership scan
             // may wait; transaction-start `now()` would be stale after that wait.
-            let live = sqlx::query_scalar::<_, bool>(
+            let live = pg_scalar!(
+                as bool,
                 "SELECT EXISTS(
                    SELECT 1 FROM session
                    WHERE id=$1 AND user_id=$2 AND token=$3
                      AND expires_at > clock_timestamp()
                  )",
+                [row_id, &actor.actor().id, &token],
             )
-            .bind(row_id)
-            .bind(&actor.actor().id)
-            .bind(&token)
             .fetch_one(&mut **tx)
             .await?;
             if !live {
@@ -567,9 +566,7 @@ pub(super) async fn conversation(
          FROM chat_conversations
          WHERE org_id=$1::uuid AND id=$2::uuid{suffix}"
     );
-    let Some(row) = sqlx::query(&query)
-        .bind(organization_id)
-        .bind(conversation_id)
+    let Some(row) = pg_query!(&query, [organization_id, conversation_id],)
         .fetch_optional(&mut **tx)
         .await?
     else {

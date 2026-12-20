@@ -322,34 +322,24 @@ impl LocalHostContext {
 }
 
 fn canonical_directory(path: PathBuf, label: &'static str) -> Result<PathBuf> {
-    if !path.is_absolute() {
-        return Err(invalid("local host path must be absolute"));
-    }
+    reject_if! { !path.is_absolute(), invalid("local host path must be absolute") }
     let canonical = path
         .canonicalize()
         .map_err(|_| invalid("local host directory is unavailable"))?;
-    if !canonical.is_dir() {
-        return Err(invalid(label));
-    }
+    reject_if! { !canonical.is_dir(), invalid(label) }
     Ok(canonical)
 }
 
 fn canonical_file(path: PathBuf, label: &'static str) -> Result<PathBuf> {
-    if !path.is_absolute() {
-        return Err(invalid("Codex executable must be absolute"));
-    }
+    reject_if! { !path.is_absolute(), invalid("Codex executable must be absolute") }
     let canonical = path
         .canonicalize()
         .map_err(|_| invalid("Codex executable is unavailable"))?;
-    if !canonical.is_file() {
-        return Err(invalid(label));
-    }
+    reject_if! { !canonical.is_file(), invalid(label) }
     Ok(canonical)
 }
 
 fn absolute_path(path: PathBuf, _label: &'static str) -> Result<PathBuf> {
-    if !path.is_absolute() {
-        return Err(invalid("local host path must be absolute"));
-    }
+    reject_if! { !path.is_absolute(), invalid("local host path must be absolute") }
     Ok(path)
 }

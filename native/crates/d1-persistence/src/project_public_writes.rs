@@ -140,14 +140,13 @@ async fn adopt_legacy_project(
     project_id: &str,
 ) -> Result<(u64, u64), StoreError> {
     let project_id = transaction::uuid(project_id)?.to_ascii_lowercase();
-    let state = sqlx::query(
+    let state = pg_query!(
         "SELECT owner, mutation_version, fence_epoch, fence_token::text AS fence_token
          FROM project_goal_mutation_state
          WHERE org_id=$1::uuid AND project_id=$2::uuid
          FOR UPDATE",
+        [organization_id, &project_id],
     )
-    .bind(organization_id)
-    .bind(&project_id)
     .fetch_optional(&mut **tx)
     .await?
     .ok_or(StoreError::NotOwned)?;
@@ -160,11 +159,10 @@ async fn adopt_legacy_project(
     let token: String = state.try_get("fence_token")?;
     transaction::uuid(&token)?;
 
-    let project = sqlx::query(
+    let project = pg_query!(
         "SELECT id::text FROM projects WHERE org_id=$1::uuid AND id=$2::uuid FOR UPDATE",
+        [organization_id, &project_id],
     )
-    .bind(organization_id)
-    .bind(&project_id)
     .fetch_optional(&mut **tx)
     .await?
     .ok_or(StoreError::NotFound)?;
@@ -172,18 +170,16 @@ async fn adopt_legacy_project(
 
     if owner == "node" {
         let next_epoch = epoch.checked_add(1).ok_or(StoreError::VersionRange)?;
-        let updated = sqlx::query(
+        let updated = pg_query!(
             "UPDATE project_goal_mutation_state
              SET owner='rust', fence_epoch=$5, fence_token=gen_random_uuid(), updated_at=now()
              WHERE org_id=$1::uuid AND project_id=$2::uuid AND owner='node'
                AND mutation_version=$3 AND fence_epoch=$4 AND fence_token=$6::uuid",
+            [organization_id, &project_id],
+            [transaction::signed(version)?],
+            [transaction::signed(epoch)?],
+            [transaction::signed(next_epoch)?, &token],
         )
-        .bind(organization_id)
-        .bind(&project_id)
-        .bind(transaction::signed(version)?)
-        .bind(transaction::signed(epoch)?)
-        .bind(transaction::signed(next_epoch)?)
-        .bind(&token)
         .execute(&mut **tx)
         .await?;
         if updated.rows_affected() != 1 {

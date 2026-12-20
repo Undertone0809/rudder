@@ -41,33 +41,10 @@ pub struct CodexTranscriptReadPlan {
 }
 
 impl CodexTranscriptReadPlan {
-    pub fn organization_id(&self) -> &str {
-        &self.organization_id
-    }
-    pub fn conversation_id(&self) -> &str {
-        &self.conversation_id
-    }
-    pub fn message_id(&self) -> &str {
-        &self.message_id
-    }
-    pub fn run_id(&self) -> &str {
-        &self.run_id
-    }
-    pub fn generation_id(&self) -> &str {
-        &self.generation_id
-    }
-    pub fn span_id(&self) -> &str {
-        &self.span_id
-    }
-    pub fn binding_id(&self) -> &str {
-        &self.binding_id
-    }
-    pub fn segment_id(&self) -> &str {
-        &self.segment_id
-    }
-    pub fn attempt_id(&self) -> &str {
-        &self.attempt_id
-    }
+    string_getters!(organization_id, conversation_id, message_id);
+    string_getters!(run_id, generation_id, span_id);
+    string_getters!(binding_id, segment_id, attempt_id);
+
     pub fn span_attempt_epoch(&self) -> i32 {
         self.span_attempt_epoch
     }
@@ -80,24 +57,10 @@ impl CodexTranscriptReadPlan {
     pub fn connection_epoch(&self) -> i32 {
         self.connection_epoch
     }
-    pub fn agent_id(&self) -> &str {
-        &self.agent_id
-    }
-    pub fn host_id(&self) -> &str {
-        &self.host_id
-    }
-    pub fn profile_id(&self) -> &str {
-        &self.profile_id
-    }
-    pub fn thread_id(&self) -> &str {
-        &self.thread_id
-    }
-    pub fn turn_id(&self) -> &str {
-        &self.turn_id
-    }
-    pub fn message_timestamp(&self) -> &str {
-        &self.message_timestamp
-    }
+
+    string_getters!(agent_id, host_id, profile_id);
+    string_getters!(thread_id, turn_id, message_timestamp);
+
     pub fn limit(&self) -> i32 {
         self.limit
     }
@@ -198,9 +161,9 @@ pub async fn prepare(
     let conversation_kind: String = first.try_get("conversation_kind")?;
     let auth_agent = rows
         .iter()
-        .find_map(|row| row.try_get::<Option<String>, _>("agent_id").ok().flatten())
-        .or(first.try_get::<Option<String>, _>("preferred_agent_id")?)
-        .or(first.try_get::<Option<String>, _>("routed_agent_id")?);
+        .find_map(|row| pg_text!(row, "agent_id", nullable).ok().flatten())
+        .or(pg_text!(first, "preferred_agent_id", nullable)?)
+        .or(pg_text!(first, "routed_agent_id", nullable)?);
     let authorized_scope = runtime_bindings::authorize_chat_history_tx(
         &mut tx,
         actor,
@@ -213,19 +176,15 @@ pub async fn prepare(
         tx.commit().await?;
         return Ok(CodexTranscriptReadPreflight::NotApplicable);
     }
-    let Some(run_id) = first.try_get::<Option<String>, _>("run_id")? else {
+    let Some(run_id) = pg_text!(first, "run_id", nullable)? else {
         tx.commit().await?;
         return Ok(CodexTranscriptReadPreflight::NotApplicable);
     };
-    let Some(generation_id) = first.try_get::<Option<String>, _>("generation_id")? else {
+    let Some(generation_id) = pg_text!(first, "generation_id", nullable)? else {
         tx.commit().await?;
         return Ok(CodexTranscriptReadPreflight::NotApplicable);
     };
-    if first
-        .try_get::<Option<String>, _>("execution_authority")?
-        .as_deref()
-        != Some("native_rust")
-    {
+    if pg_text!(first, "execution_authority", nullable)?.as_deref() != Some("native_rust") {
         tx.commit().await?;
         return Ok(CodexTranscriptReadPreflight::NotApplicable);
     }
@@ -253,20 +212,14 @@ pub async fn prepare(
         || first
             .try_get::<Option<i32>, _>("accepted_through_seq")?
             .is_some()
-        || first
-            .try_get::<Option<String>, _>("terminal_reason")?
-            .as_deref()
-            == Some("operator_stop")
+        || pg_text!(first, "terminal_reason", nullable)?.as_deref() == Some("operator_stop")
     {
         Some("frozen_prefix")
-    } else if first
-        .try_get::<Option<String>, _>("generation_status")?
-        .as_deref()
-        != Some("completed")
+    } else if pg_text!(first, "generation_status", nullable)?.as_deref() != Some("completed")
         || !first.try_get::<bool, _>("runtime_terminal")?
     {
         Some("generation_not_terminal")
-    } else if first.try_get::<Option<String>, _>("run_status")?.as_deref() != Some("succeeded") {
+    } else if pg_text!(first, "run_status", nullable)?.as_deref() != Some("succeeded") {
         Some("run_not_successful")
     } else {
         None
@@ -308,62 +261,30 @@ pub async fn prepare(
     let checkpoint: Value = row.try_get("checkpoint_json")?;
     let selector: Value = row.try_get("selector_json")?;
     let accepted = row.try_get::<Option<i32>, _>("accepted_through_seq")?;
-    let eligible = row
-        .try_get::<Option<String>, _>("attempt_runtime_type")?
-        .as_deref()
+    let eligible = pg_text!(row, "attempt_runtime_type", nullable)?.as_deref()
         == Some("codex_local")
-        && row
-            .try_get::<Option<String>, _>("binding_runtime_type")?
-            .as_deref()
-            == Some("codex_local")
-        && row
-            .try_get::<Option<String>, _>("segment_runtime_type")?
-            .as_deref()
-            == Some("codex_local")
-        && row
-            .try_get::<Option<String>, _>("attempt_status")?
-            .as_deref()
-            == Some("succeeded")
-        && row
-            .try_get::<Option<String>, _>("protocol_phase")?
-            .as_deref()
+        && pg_text!(row, "binding_runtime_type", nullable)?.as_deref() == Some("codex_local")
+        && pg_text!(row, "segment_runtime_type", nullable)?.as_deref() == Some("codex_local")
+        && pg_text!(row, "attempt_status", nullable)?.as_deref() == Some("succeeded")
+        && pg_text!(row, "protocol_phase", nullable)?.as_deref()
             == Some("execution_terminal_committed")
-        && row.try_get::<Option<String>, _>("span_state")?.as_deref() == Some("sealed")
-        && row
-            .try_get::<Option<String>, _>("span_completeness")?
-            .as_deref()
-            == Some("terminal_only")
-        && row
-            .try_get::<Option<String>, _>("segment_state")?
+        && pg_text!(row, "span_state", nullable)?.as_deref() == Some("sealed")
+        && pg_text!(row, "span_completeness", nullable)?.as_deref() == Some("terminal_only")
+        && pg_text!(row, "segment_state", nullable)?
             .as_deref()
             .is_some_and(|state| matches!(state, "open" | "sealed"))
-        && row
-            .try_get::<Option<String>, _>("segment_thread_id")?
-            .as_deref()
-            == Some(thread_id.as_str())
-        && row.try_get::<Option<String>, _>("target_type")?.as_deref() == Some("chat_conversation")
-        && row.try_get::<Option<String>, _>("target_id")?.as_deref()
-            == Some(conversation_id.as_str())
-        && row
-            .try_get::<Option<String>, _>("run_conversation_id")?
-            .as_deref()
+        && pg_text!(row, "segment_thread_id", nullable)?.as_deref() == Some(thread_id.as_str())
+        && pg_text!(row, "target_type", nullable)?.as_deref() == Some("chat_conversation")
+        && pg_text!(row, "target_id", nullable)?.as_deref() == Some(conversation_id.as_str())
+        && pg_text!(row, "run_conversation_id", nullable)?.as_deref()
             == Some(conversation_id.as_str())
         && row.try_get::<Option<i32>, _>("generation_attempt_epoch")?
             == row.try_get::<Option<i32>, _>("generation_epoch")?
         && row.try_get::<Option<i32>, _>("span_attempt_epoch")?
             == row.try_get::<Option<i32>, _>("run_attempt_epoch")?
-        && row
-            .try_get::<Option<String>, _>("generation_thread_id")?
-            .as_deref()
-            == Some(thread_id.as_str())
-        && row
-            .try_get::<Option<String>, _>("generation_turn_id")?
-            .as_deref()
-            == Some(turn_id.as_str())
-        && row
-            .try_get::<Option<String>, _>("native_execution_ref")?
-            .as_deref()
-            == Some(turn_id.as_str())
+        && pg_text!(row, "generation_thread_id", nullable)?.as_deref() == Some(thread_id.as_str())
+        && pg_text!(row, "generation_turn_id", nullable)?.as_deref() == Some(turn_id.as_str())
+        && pg_text!(row, "native_execution_ref", nullable)?.as_deref() == Some(turn_id.as_str())
         && selector["kind"] == "codex_turn"
         && selector["threadId"].as_str() == Some(thread_id.as_str())
         && selector["turnId"].as_str() == Some(turn_id.as_str())
@@ -506,37 +427,32 @@ pub async fn complete(
     .await?;
     let checkpoint: Value = row.try_get("checkpoint_json")?;
     let selector: Value = row.try_get("selector_json")?;
-    let same_identity = row.try_get::<String, _>("conversation_kind")? == "chat"
-        && row.try_get::<String, _>("agent_id")? == plan.agent_id
-        && row.try_get::<String, _>("principal_scope_ref")? == plan.principal_scope_ref
-        && row.try_get::<String, _>("profile_id")? == plan.profile_id
-        && row.try_get::<String, _>("host_id")? == plan.host_id
-        && row.try_get::<String, _>("binding_runtime_type")? == "codex_local"
-        && row.try_get::<String, _>("segment_runtime_type")? == "codex_local"
-        && row.try_get::<String, _>("run_id")? == plan.run_id
-        && row.try_get::<String, _>("generation_id")? == plan.generation_id
-        && row.try_get::<String, _>("attempt_runtime_type")? == "codex_local"
-        && row.try_get::<String, _>("attempt_status")? == "succeeded"
-        && row.try_get::<String, _>("protocol_phase")? == "execution_terminal_committed"
-        && row.try_get::<String, _>("span_state")? == "sealed"
-        && row.try_get::<String, _>("span_completeness")? == "terminal_only"
-        && matches!(
-            row.try_get::<String, _>("segment_state")?.as_str(),
-            "open" | "sealed"
-        )
-        && row
-            .try_get::<Option<String>, _>("segment_thread_id")?
-            .as_deref()
+    let same_identity = pg_text!(row, "conversation_kind")? == "chat"
+        && pg_text!(row, "agent_id")? == plan.agent_id
+        && pg_text!(row, "principal_scope_ref")? == plan.principal_scope_ref
+        && pg_text!(row, "profile_id")? == plan.profile_id
+        && pg_text!(row, "host_id")? == plan.host_id
+        && pg_text!(row, "binding_runtime_type")? == "codex_local"
+        && pg_text!(row, "segment_runtime_type")? == "codex_local"
+        && pg_text!(row, "run_id")? == plan.run_id
+        && pg_text!(row, "generation_id")? == plan.generation_id
+        && pg_text!(row, "attempt_runtime_type")? == "codex_local"
+        && pg_text!(row, "attempt_status")? == "succeeded"
+        && pg_text!(row, "protocol_phase")? == "execution_terminal_committed"
+        && pg_text!(row, "span_state")? == "sealed"
+        && pg_text!(row, "span_completeness")? == "terminal_only"
+        && matches!(pg_text!(row, "segment_state")?.as_str(), "open" | "sealed")
+        && pg_text!(row, "segment_thread_id", nullable)?.as_deref()
             == Some(plan.thread_id.as_str())
-        && row.try_get::<String, _>("generation_status")? == "completed"
-        && row.try_get::<String, _>("run_status")? == "succeeded"
+        && pg_text!(row, "generation_status")? == "completed"
+        && pg_text!(row, "run_status")? == "succeeded"
         && row.try_get::<i64, _>("primary_span_count")? == 1
         && row.try_get::<i64, _>("run_attempt_count")? == 1
-        && row.try_get::<String, _>("attempt_thread_id")? == plan.thread_id
-        && row.try_get::<String, _>("attempt_turn_id")? == plan.turn_id
-        && row.try_get::<String, _>("generation_thread_id")? == plan.thread_id
-        && row.try_get::<String, _>("generation_turn_id")? == plan.turn_id
-        && row.try_get::<String, _>("native_execution_ref")? == plan.turn_id
+        && pg_text!(row, "attempt_thread_id")? == plan.thread_id
+        && pg_text!(row, "attempt_turn_id")? == plan.turn_id
+        && pg_text!(row, "generation_thread_id")? == plan.thread_id
+        && pg_text!(row, "generation_turn_id")? == plan.turn_id
+        && pg_text!(row, "native_execution_ref")? == plan.turn_id
         && row.try_get::<i32, _>("generation_attempt_epoch")? == plan.generation_epoch
         && selector["kind"] == "codex_turn"
         && selector["threadId"].as_str() == Some(plan.thread_id.as_str())
@@ -552,10 +468,7 @@ pub async fn complete(
         || row
             .try_get::<Option<i32>, _>("accepted_through_seq")?
             .is_some()
-        || row
-            .try_get::<Option<String>, _>("terminal_reason")?
-            .as_deref()
-            == Some("operator_stop")
+        || pg_text!(row, "terminal_reason", nullable)?.as_deref() == Some("operator_stop")
         || row.try_get::<bool, _>("has_event_source")?
     {
         tx.commit().await?;

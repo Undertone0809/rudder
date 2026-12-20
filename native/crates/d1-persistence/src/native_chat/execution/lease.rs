@@ -45,7 +45,7 @@ pub(super) async fn renew(
         .execute(&mut *tx)
         .await?;
 
-    let generation_updated = sqlx::query(
+    let generation_updated = pg_query!(
         "UPDATE chat_generations
          SET control_lease_expires_at=clock_timestamp() + make_interval(secs => $4),
              updated_at=clock_timestamp()
@@ -53,13 +53,12 @@ pub(super) async fn renew(
            AND execution_authority='native_rust' AND native_admission_hold=true
            AND control_owner_token=$5 AND attempt_epoch=$6
            AND COALESCE(control_lease_expires_at > clock_timestamp(), false)",
+        [&fence.organization_id, &fence.generation_id],
+        [&fence.conversation_id],
+        [super::GENERATION_CONTROL_LEASE_SECONDS],
+        [&fence.generation_owner_token],
+        [fence.generation_attempt_epoch],
     )
-    .bind(&fence.organization_id)
-    .bind(&fence.generation_id)
-    .bind(&fence.conversation_id)
-    .bind(super::GENERATION_CONTROL_LEASE_SECONDS)
-    .bind(&fence.generation_owner_token)
-    .bind(fence.generation_attempt_epoch)
     .execute(&mut *tx)
     .await?
     .rows_affected();
@@ -67,7 +66,7 @@ pub(super) async fn renew(
         return Err(super::http(409, "Native Chat generation lease is stale"));
     }
 
-    let run_updated = sqlx::query(
+    let run_updated = pg_query!(
         "UPDATE heartbeat_runs
          SET execution_lease_expires_at=clock_timestamp() + make_interval(secs => $4),
              updated_at=clock_timestamp()
@@ -75,12 +74,10 @@ pub(super) async fn renew(
            AND execution_authority='native_rust' AND native_admission_hold=true
            AND execution_owner_token=$5
            AND COALESCE(execution_lease_expires_at > clock_timestamp(), false)",
+        [&fence.organization_id, &fence.run_id],
+        [&fence.generation_id, super::RUN_EXECUTION_LEASE_SECONDS],
+        [&fence.run_owner_token],
     )
-    .bind(&fence.organization_id)
-    .bind(&fence.run_id)
-    .bind(&fence.generation_id)
-    .bind(super::RUN_EXECUTION_LEASE_SECONDS)
-    .bind(&fence.run_owner_token)
     .execute(&mut *tx)
     .await?
     .rows_affected();
@@ -88,7 +85,7 @@ pub(super) async fn renew(
         return Err(super::http(409, "Run execution lease is stale"));
     }
 
-    let row = sqlx::query(
+    let row = pg_query!(
         "SELECT floor(extract(epoch FROM g.control_lease_expires_at) * 1000)::bigint AS generation_expiry,
                 floor(extract(epoch FROM r.execution_lease_expires_at) * 1000)::bigint AS run_expiry,
                 COALESCE(g.control_lease_expires_at > clock_timestamp(), false)
@@ -98,12 +95,10 @@ pub(super) async fn renew(
          WHERE g.org_id=$1::uuid AND g.id=$2::uuid AND r.id=$3::uuid
            AND g.control_owner_token=$4 AND r.execution_owner_token=$5
            AND g.native_admission_hold=true AND r.native_admission_hold=true",
+        [&fence.organization_id, &fence.generation_id],
+        [&fence.run_id],
+        [&fence.generation_owner_token, &fence.run_owner_token],
     )
-    .bind(&fence.organization_id)
-    .bind(&fence.generation_id)
-    .bind(&fence.run_id)
-    .bind(&fence.generation_owner_token)
-    .bind(&fence.run_owner_token)
     .fetch_optional(&mut *tx)
     .await?
     .ok_or_else(|| super::http(409, "Native Chat execution fence changed"))?;

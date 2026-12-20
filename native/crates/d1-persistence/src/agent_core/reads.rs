@@ -273,10 +273,7 @@ pub(super) async fn task_sessions(
         "SELECT to_jsonb(s)::text FROM agent_task_sessions s WHERE s.org_id=$1::uuid AND s.agent_id=$2::uuid AND (s.last_run_id IS NULL OR EXISTS(SELECT 1 FROM heartbeat_runs r WHERE r.org_id=s.org_id AND r.id=s.last_run_id AND ({visibility}))) ORDER BY s.updated_at DESC,s.created_at DESC{}",
         if latest { " LIMIT 1" } else { "" }
     );
-    sqlx::query_scalar::<_, String>(&sql)
-        .bind(ctx.org)
-        .bind(id)
-        .bind(ctx.user())
+    pg_scalar!(as String, &sql, [ctx.org, id, ctx.user()],)
         .fetch_all(&mut **tx)
         .await?
         .iter()
@@ -321,10 +318,7 @@ pub(super) async fn protect_runtime_state(
         let sql = format!(
             "SELECT EXISTS(SELECT 1 FROM heartbeat_runs r WHERE r.org_id=$1::uuid AND r.id=$2::uuid AND ({predicate}))"
         );
-        let visible = sqlx::query_scalar::<_, bool>(&sql)
-            .bind(ctx.org)
-            .bind(run)
-            .bind(ctx.user())
+        let visible = pg_scalar!(as bool, &sql, [ctx.org, run, ctx.user()],)
             .fetch_one(&mut **tx)
             .await?;
         if !visible {
@@ -473,9 +467,7 @@ pub(super) async fn inbox(tx: &mut Tx<'_>, ctx: &Context<'_>) -> Result<Value> {
          OR (material.action='issue.comment_added' AND NOT (material.actor_type='agent' AND material.actor_id=$2::text))
         )),to_timestamp(0)))))
       ) ORDER BY CASE i.priority WHEN 'critical' THEN 0 WHEN 'high' THEN 1 WHEN 'medium' THEN 2 WHEN 'low' THEN 3 ELSE 9 END,i.updated_at ASC"#;
-    let rows = sqlx::query_scalar::<_, String>(query)
-        .bind(ctx.org)
-        .bind(id)
+    let rows = pg_scalar!(as String, query, [ctx.org, id],)
         .fetch_all(&mut **tx)
         .await?;
     let mut output = Vec::new();
@@ -486,9 +478,7 @@ pub(super) async fn inbox(tx: &mut Tx<'_>, ctx: &Context<'_>) -> Result<Value> {
         // Re-evaluate reviewer exclusion when the assignee branch retained the row.
         let reviewer = if reviewer && row["status"] == "blocked" {
             let q=query.replace("(i.assignee_agent_id=$2::uuid AND i.status IN ('todo','in_progress','blocked')) OR", "false OR").replace("SELECT to_jsonb(i)::text", "SELECT i.id::text");
-            sqlx::query_scalar::<_, String>(&q)
-                .bind(ctx.org)
-                .bind(id)
+            pg_scalar!(as String, &q, [ctx.org, id],)
                 .fetch_all(&mut **tx)
                 .await?
                 .contains(&text(&row, "id").to_owned())

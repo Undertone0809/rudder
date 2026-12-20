@@ -95,9 +95,7 @@ pub(super) async fn read_workspace_in_transaction(
             ]
         )
     );
-    let rows = sqlx::query(&sql)
-        .bind(org)
-        .bind(&goal_id)
+    let rows = pg_query!(&sql, [org, &goal_id],)
         .fetch_all(&mut **tx)
         .await?;
     let mut goals = Vec::with_capacity(rows.len());

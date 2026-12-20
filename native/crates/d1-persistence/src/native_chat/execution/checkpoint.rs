@@ -466,7 +466,7 @@ pub(super) async fn advance(
                 "Native Chat Segment already has a Thread locator",
             ));
         }
-        let segment_updated = sqlx::query(
+        let segment_updated = pg_query!(
             "UPDATE native_segments s
              SET native_session_id=$4, state='open', updated_at=clock_timestamp()
              FROM runtime_bindings b
@@ -476,11 +476,9 @@ pub(super) async fn advance(
                AND b.org_id=s.org_id AND b.id=s.binding_id
                AND b.current_segment_id=s.id AND b.status='active'
                AND b.continuity='native'",
+            [&fence.organization_id, &locked.binding_id],
+            [&locked.segment_id, session_id],
         )
-        .bind(&fence.organization_id)
-        .bind(&locked.binding_id)
-        .bind(&locked.segment_id)
-        .bind(session_id)
         .execute(&mut *tx)
         .await?
         .rows_affected();
@@ -495,7 +493,7 @@ pub(super) async fn advance(
     let checkpoint_json = serde_json::to_value(&next)
         .map_err(|_| super::http(500, "Failed to encode Native Chat checkpoint"))?;
     let expected_revision_text = expected_revision.to_string();
-    let attempt_updated = sqlx::query(
+    let attempt_updated = pg_query!(
         "UPDATE heartbeat_run_attempts
          SET checkpoint_json=$7::jsonb, protocol_phase=$8,
              provider_thread_id=$9, provider_turn_id=$10
@@ -514,21 +512,14 @@ pub(super) async fn advance(
                AND COALESCE(r.execution_lease_expires_at > clock_timestamp(), false)
                AND COALESCE(g.control_lease_expires_at > clock_timestamp(), false)
            )",
+        [&fence.organization_id, &fence.run_id, &fence.attempt_id],
+        [&fence.run_owner_token, fence.run_attempt_epoch],
+        [fence.generation_attempt_epoch],
+        [checkpoint_json.to_string(), next.phase().as_str()],
+        [next.thread_id(), next.turn_id()],
+        [expected_phase.as_str(), &expected_revision_text],
+        [&fence.generation_owner_token, fence.connection_epoch],
     )
-    .bind(&fence.organization_id)
-    .bind(&fence.run_id)
-    .bind(&fence.attempt_id)
-    .bind(&fence.run_owner_token)
-    .bind(fence.run_attempt_epoch)
-    .bind(fence.generation_attempt_epoch)
-    .bind(checkpoint_json.to_string())
-    .bind(next.phase().as_str())
-    .bind(next.thread_id())
-    .bind(next.turn_id())
-    .bind(expected_phase.as_str())
-    .bind(&expected_revision_text)
-    .bind(&fence.generation_owner_token)
-    .bind(fence.connection_epoch)
     .execute(&mut *tx)
     .await?
     .rows_affected();
@@ -539,21 +530,19 @@ pub(super) async fn advance(
         ));
     }
 
-    let generation_updated = sqlx::query(
+    let generation_updated = pg_query!(
         "UPDATE chat_generations
          SET provider_thread_id=$4, provider_turn_id=$5, updated_at=clock_timestamp()
          WHERE org_id=$1::uuid AND id=$2::uuid AND conversation_id=$3::uuid
            AND execution_authority='native_rust' AND native_admission_hold=true
            AND control_owner_token=$6 AND attempt_epoch=$7
            AND COALESCE(control_lease_expires_at > clock_timestamp(), false)",
+        [&fence.organization_id, &fence.generation_id],
+        [&fence.conversation_id],
+        [next.thread_id(), next.turn_id()],
+        [&fence.generation_owner_token],
+        [fence.generation_attempt_epoch],
     )
-    .bind(&fence.organization_id)
-    .bind(&fence.generation_id)
-    .bind(&fence.conversation_id)
-    .bind(next.thread_id())
-    .bind(next.turn_id())
-    .bind(&fence.generation_owner_token)
-    .bind(fence.generation_attempt_epoch)
     .execute(&mut *tx)
     .await?
     .rows_affected();
@@ -564,18 +553,16 @@ pub(super) async fn advance(
         ));
     }
 
-    let run_updated = sqlx::query(
+    let run_updated = pg_query!(
         "UPDATE heartbeat_runs
          SET updated_at=clock_timestamp()
          WHERE org_id=$1::uuid AND id=$2::uuid AND chat_generation_id=$3::uuid
            AND execution_authority='native_rust' AND native_admission_hold=true
            AND execution_owner_token=$4
            AND COALESCE(execution_lease_expires_at > clock_timestamp(), false)",
+        [&fence.organization_id, &fence.run_id],
+        [&fence.generation_id, &fence.run_owner_token],
     )
-    .bind(&fence.organization_id)
-    .bind(&fence.run_id)
-    .bind(&fence.generation_id)
-    .bind(&fence.run_owner_token)
     .execute(&mut *tx)
     .await?
     .rows_affected();
@@ -614,7 +601,7 @@ pub(super) async fn advance(
     .await?;
 
     // Do not allow a long audit write to commit after either owner lease died.
-    let live: bool = sqlx::query_scalar(
+    let live: bool = pg_scalar!(
         "SELECT COALESCE(g.control_lease_expires_at > clock_timestamp(), false)
                 AND COALESCE(r.execution_lease_expires_at > clock_timestamp(), false)
          FROM chat_generations g
@@ -622,12 +609,10 @@ pub(super) async fn advance(
          WHERE g.org_id=$1::uuid AND g.id=$2::uuid AND r.id=$3::uuid
            AND g.control_owner_token=$4 AND r.execution_owner_token=$5
            AND g.native_admission_hold=true AND r.native_admission_hold=true",
+        [&fence.organization_id, &fence.generation_id],
+        [&fence.run_id],
+        [&fence.generation_owner_token, &fence.run_owner_token],
     )
-    .bind(&fence.organization_id)
-    .bind(&fence.generation_id)
-    .bind(&fence.run_id)
-    .bind(&fence.generation_owner_token)
-    .bind(&fence.run_owner_token)
     .fetch_one(&mut *tx)
     .await?;
     if !live {

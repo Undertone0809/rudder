@@ -394,11 +394,10 @@ async fn read_issue(
     org_id: &str,
     issue_id: &str,
 ) -> Result<String, StoreError> {
-    let exists: bool = sqlx::query_scalar(
+    let exists: bool = pg_scalar!(
         "SELECT EXISTS(SELECT 1 FROM issues WHERE id=$2::uuid AND org_id=$1::uuid)",
+        [org_id, issue_id],
     )
-    .bind(org_id)
-    .bind(issue_id)
     .fetch_one(&mut **tx)
     .await?;
     if !exists {
@@ -406,9 +405,7 @@ async fn read_issue(
     }
     let mut merged = Vec::new();
     for (source, chat) in [false, true].into_iter().enumerate() {
-        let rows = sqlx::query(&issue_sql(chat))
-            .bind(org_id)
-            .bind(issue_id)
+        let rows = pg_query!(&issue_sql(chat), [org_id, issue_id],)
             .fetch_all(&mut **tx)
             .await?;
         for (raw_order, row) in rows.into_iter().enumerate() {

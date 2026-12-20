@@ -576,7 +576,7 @@ pub(super) async fn read(
         }
         let rows = query.bind((limit + 1) as i64).fetch_all(&mut **tx).await?;
         for row in rows {
-            let data = object(&row.try_get::<String, _>("payload")?)?;
+            let data = object(&pg_text!(row, "payload")?)?;
             // Missing/hidden issue and approval hydration is discarded before
             // Node calls toISOString; these rows still consumed the SQL cap.
             if source == Source::Activity {
@@ -592,9 +592,8 @@ pub(super) async fn read(
             }
             // Legacy toISOString throws for invalid Dates before sorting, so
             // surviving invalid rows are a 500, never an inconsistent comparator.
-            let stamp = row
-                .try_get::<Option<String>, _>("occurred_at")?
-                .ok_or(StoreError::InvalidReceipt)?;
+            let stamp =
+                pg_text!(row, "occurred_at", nullable)?.ok_or(StoreError::InvalidReceipt)?;
             let millis = row
                 .try_get::<Option<i64>, _>("millis")?
                 .ok_or(StoreError::InvalidReceipt)?;
