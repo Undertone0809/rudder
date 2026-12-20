@@ -20,9 +20,7 @@ pub(super) async fn eligible(tx: &mut Tx<'_>, s: &Scope<'_>, keys: &[String]) ->
             if !super::protocol::uuid(id) {
                 return Err(Error::Http(400, "Invalid Messenger Saved View item key"));
             }
-            if saved_views::find(&mut *tx, s, id).await?.is_none() {
-                return Err(missing_saved());
-            }
+            reject_if! { saved_views::find(&mut *tx, s, id).await?.is_none(), missing_saved() }
         } else if !summaries.iter().any(|v| field(v, "threadKey") == key) {
             return Err(Error::Http(404, "Messenger thread not found"));
         }
@@ -33,19 +31,13 @@ pub(super) async fn eligible(tx: &mut Tx<'_>, s: &Scope<'_>, keys: &[String]) ->
 /// state: Chat parent locks have already been acquired before the owner mutex.
 async fn current(tx: &mut Tx<'_>, s: &Scope<'_>, key: &str) -> Result<()> {
     if let Some(id) = key.strip_prefix("saved-view:") {
-        if saved_views::find(&mut *tx, s, id).await?.is_none() {
-            return Err(missing_saved());
-        }
+        reject_if! { saved_views::find(&mut *tx, s, id).await?.is_none(), missing_saved() }
     } else if let Some(id) = key.strip_prefix("chat:") {
         let allowed:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM chat_conversations WHERE org_id=$1::uuid AND id=$2::uuid AND status='active' AND messenger_visible AND (conversation_kind<>'side_chat' OR created_by_user_id=$3))").bind(s.org).bind(id).bind(s.user).fetch_one(&mut **tx).await?;
-        if !allowed {
-            return Err(Error::Http(404, "Messenger thread not found"));
-        }
+        reject_if! { !allowed, Error::Http(404, "Messenger thread not found") }
     } else if let Some(id) = key.strip_prefix("issue:") {
         let allowed:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM issues WHERE org_id=$1::uuid AND id=$2::uuid AND hidden_at IS NULL)").bind(s.org).bind(id).fetch_one(&mut **tx).await?;
-        if !allowed {
-            return Err(Error::Http(404, "Messenger thread not found"));
-        }
+        reject_if! { !allowed, Error::Http(404, "Messenger thread not found") }
     }
     Ok(())
 }
@@ -104,9 +96,7 @@ pub(super) async fn merge(
     anchor: Option<&str>,
 ) -> Result<String> {
     let keys = unique(keys);
-    if keys.is_empty() {
-        return Err(Error::Http(400, "At least one thread key is required"));
-    }
+    reject_if! { keys.is_empty(), Error::Http(400, "At least one thread key is required") }
     if let Some(anchor) = anchor {
         if !keys.iter().any(|key| key == anchor) {
             return Err(Error::Http(

@@ -28,9 +28,7 @@ pub(super) async fn handle(
     payload: web::Payload,
     org: String,
 ) -> HttpResponse {
-    if let Some(response) = private_host_rejection(&state, &request) {
-        return response;
-    }
+    check_response! { private_host_rejection(&state, &request) }
     if state.config.identity_auth.is_none() {
         return contract::unavailable();
     }
@@ -194,9 +192,7 @@ impl JsonCharset {
         let charset = charset.unwrap_or("utf-8").to_ascii_lowercase();
         // body-parser first requires the utf- prefix. Only then does iconv-lite
         // fold punctuation and the optional four-digit standards suffix.
-        if !charset.starts_with("utf-") {
-            return Err(());
-        }
+        reject_if! { !charset.starts_with("utf-"), () }
         let name = charset
             .rsplit_once(':')
             .filter(|(_, year)| year.len() == 4 && year.bytes().all(|byte| byte.is_ascii_digit()))
@@ -327,8 +323,6 @@ fn append_unpaired_surrogate(output: &mut String, unit: u32) -> Result<(), ()> {
         .rev()
         .take_while(|byte| *byte == b'\\')
         .count();
-    if !preceding_backslashes.is_multiple_of(2) {
-        return Err(());
-    }
+    reject_if! { !preceding_backslashes.is_multiple_of(2), () }
     write!(output, "\\u{unit:04x}").map_err(|_| ())
 }

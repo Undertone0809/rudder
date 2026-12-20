@@ -320,9 +320,7 @@ pub(super) async fn revalidate_native_bearer_in_snapshot(
         .bind(token_hash)
         .fetch_optional(&mut *connection)
         .await?;
-        let Some(user_id) = user_id else {
-            return Ok(NativeBearerAccess::Unauthorized);
-        };
+        require_some! { user_id = user_id, Ok(NativeBearerAccess::Unauthorized) }
         if actor.kind != "user" || actor.id != user_id {
             return Ok(NativeBearerAccess::Unauthorized);
         }

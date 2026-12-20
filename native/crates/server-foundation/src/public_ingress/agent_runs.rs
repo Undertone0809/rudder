@@ -72,17 +72,12 @@ pub(super) async fn cancel_native_goal_run(
     // malformed-body precedence only after D1 has established this native
     // route; legacy requests keep their original untouched Payload.
     let body = try_response!(read_request::load_write_body(&state, &mut payload).await);
-    if let Some(response) = read_request::body_or_host_rejection(&state, &request, &body) {
-        return response;
-    }
+    check_response! { read_request::body_or_host_rejection(&state, &request, &body) }
     let (access, permit) = try_response!(RequestActor::admitted(&state, &request).await);
     let authorizer = try_response!(access.authorizer(&state));
     let actor = &access.actor;
     let DatabaseState::Configured(pool) = &state.foundation.database else {
-        return state.foundation.json_error(
-            StatusCode::SERVICE_UNAVAILABLE,
-            "agent_run_cancel_unavailable",
-        );
+        return ingress_error!(state, SERVICE_UNAVAILABLE, "agent_run_cancel_unavailable");
     };
 
     // Keep admission held across the transaction and the response projection.

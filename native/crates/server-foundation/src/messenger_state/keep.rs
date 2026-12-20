@@ -37,9 +37,7 @@ async fn by_identity(
 async fn receipt(tx: &mut Tx<'_>, s: &Scope<'_>, k: &Keep, fp: &str) -> Result<Option<String>> {
     let receipt=sqlx::query_scalar::<_,String>("SELECT jsonb_build_object('savedViewId',saved_view_id::text,'groupId',group_id::text,'requestFingerprint',request_fingerprint)::text FROM messenger_saved_view_mutations WHERE org_id=$1::uuid AND user_id=$2 AND client_mutation_id=$3::uuid LIMIT 1")
         .bind(s.org).bind(s.user).bind(&k.client_mutation_id).fetch_optional(&mut **tx).await?;
-    let Some(receipt) = receipt else {
-        return Ok(None);
-    };
+    require_some! { receipt = receipt, Ok(None) }
     let receipt = decode(&receipt)?;
     if field(&receipt, "requestFingerprint") != fp {
         return Err(conflict(
@@ -52,15 +50,11 @@ async fn receipt(tx: &mut Tx<'_>, s: &Scope<'_>, k: &Keep, fp: &str) -> Result<O
         .ok_or_else(unavailable)?;
     let member = membership(&mut *tx, s, &format!("saved-view:{}", field(&view, "id"))).await?;
     let group = if receipt["groupId"].is_null() {
-        if member.is_some() {
-            return Err(unavailable());
-        }
+        reject_if! { member.is_some(), unavailable() }
         Value::Null
     } else {
         let id = field(&receipt, "groupId");
-        if member.as_deref() != Some(id) {
-            return Err(unavailable());
-        }
+        reject_if! { member.as_deref() != Some(id), unavailable() }
         let group = groups::find(&mut *tx, s, id).await.map_err(|e| match e {
             Error::Http(404, _) => unavailable(),
             e => e,

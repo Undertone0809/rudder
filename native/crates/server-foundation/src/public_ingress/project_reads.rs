@@ -60,7 +60,7 @@ pub(super) async fn dispatch_alias(
     mut payload: web::Payload,
 ) -> HttpResponse {
     let Some(endpoint) = endpoint_for_path(request.uri().path()) else {
-        return HttpResponse::BadRequest().json(json!({"error":"Invalid Project reference"}));
+        return public_error!(BadRequest, "Invalid Project reference");
     };
     let body = try_response!(
         super::read_request::load_api_body(
@@ -96,7 +96,7 @@ fn endpoint_path_shape(path: &str) -> bool {
 }
 
 fn route_not_found() -> HttpResponse {
-    HttpResponse::NotFound().json(json!({"error":"Project not found"}))
+    public_error!(NotFound, "Project not found")
 }
 
 async fn execute(
@@ -105,9 +105,7 @@ async fn execute(
     body: web::Bytes,
     endpoint: Endpoint,
 ) -> HttpResponse {
-    if let Some(response) = super::read_request::body_or_host_rejection(&state, &request, &body) {
-        return response;
-    }
+    check_response! { super::read_request::body_or_host_rejection(&state, &request, &body) }
     if !matches!(*request.method(), Method::GET | Method::HEAD) {
         return route_not_found();
     }
@@ -143,7 +141,7 @@ async fn execute(
         return if unscoped_alias {
             route_not_found()
         } else {
-            HttpResponse::Unauthorized().json(json!({"error":"Unauthorized"}))
+            public_error!(Unauthorized, "Unauthorized")
         };
     }
 
@@ -210,9 +208,10 @@ async fn execute(
             Ok(ProjectReferenceResolution::Found(project_id)) => Some(project_id),
             Ok(ProjectReferenceResolution::NotFound) => return route_not_found(),
             Ok(ProjectReferenceResolution::Ambiguous) => {
-                return HttpResponse::Conflict().json(json!({
-                    "error":"Project shortname is ambiguous in this organization. Use the project ID."
-                }));
+                return public_error!(
+                    Conflict,
+                    "Project shortname is ambiguous in this organization. Use the project ID."
+                );
             }
             Err(_) => return internal_error(),
         }
@@ -232,9 +231,7 @@ async fn execute(
         Err(rudder_d1_persistence::StoreError::NotFound) => return route_not_found(),
         Err(_) => return internal_error(),
     };
-    if tx.commit().await.is_err() {
-        return internal_error();
-    }
+    check_response! { if tx.commit().await.is_err() => internal_error() }
     HttpResponse::Ok().json(response)
 }
 

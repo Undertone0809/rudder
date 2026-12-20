@@ -89,9 +89,7 @@ impl PublicIngressProxy {
                 return Err(PublicIngressProxyConfigError::InvalidUpstream);
             }
         };
-        if !ip.is_loopback() {
-            return Err(PublicIngressProxyConfigError::InvalidUpstream);
-        }
+        reject_if! { !ip.is_loopback(), PublicIngressProxyConfigError::InvalidUpstream }
 
         let port = url
             .port_or_known_default()
@@ -143,10 +141,10 @@ impl PublicIngressProxy {
         if is_unsupported_upgrade(request.method(), request.headers()) {
             return proxy_error(StatusCode::NOT_IMPLEMENTED, "upgrade_not_supported");
         }
-        let identity = match self.forwarding_policy.identity(&request) {
-            Ok(identity) => identity,
-            Err(_) => return proxy_error(StatusCode::BAD_REQUEST, "invalid_forwarding_identity"),
-        };
+        let identity = try_response!(self.forwarding_policy.identity(&request), |_| proxy_error(
+            StatusCode::BAD_REQUEST,
+            "invalid_forwarding_identity"
+        ));
 
         let Some(path_and_query) = request.uri().path_and_query() else {
             return HttpResponse::BadRequest().finish();

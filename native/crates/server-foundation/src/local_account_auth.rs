@@ -117,9 +117,7 @@ impl IdentityServerExchangeVerifier {
         if origin.scheme() != "https" && !loopback_http {
             return Err(LocalAccountAuthError::InvalidConfiguration);
         }
-        if origin.host_str().is_none() {
-            return Err(LocalAccountAuthError::InvalidConfiguration);
-        }
+        reject_if! { origin.host_str().is_none(), LocalAccountAuthError::InvalidConfiguration }
         origin.set_path(IDENTITY_EXCHANGE_PATH);
         origin.set_query(None);
         origin.set_fragment(None);
@@ -167,12 +165,8 @@ impl ServerExchangeVerifier for IdentityServerExchangeVerifier {
             if status.is_server_error() || matches!(status.as_u16(), 408 | 425 | 429) {
                 return Err(ExchangeVerifierError::Unavailable);
             }
-            if status.is_client_error() {
-                return Err(ExchangeVerifierError::Rejected);
-            }
-            if !status.is_success() {
-                return Err(ExchangeVerifierError::InvalidResponse);
-            }
+            reject_if! { status.is_client_error(), ExchangeVerifierError::Rejected }
+            reject_if! { !status.is_success(), ExchangeVerifierError::InvalidResponse }
             const MAX_IDENTITY_RESPONSE_BYTES: usize = 64 * 1024;
             if response
                 .content_length()
@@ -457,9 +451,7 @@ impl LocalAccountAuthService {
         .bind(claims.expires_at_ms)
         .fetch_optional(&mut *transaction)
         .await?;
-        let Some(redemption_id) = redemption_id else {
-            return Err(LocalAccountAuthError::Conflict);
-        };
+        require_some! { redemption_id = redemption_id, Err(LocalAccountAuthError::Conflict) }
 
         sqlx::query("SELECT pg_advisory_xact_lock(hashtext($1), hashtext($2))")
             .bind(&issuer)
@@ -609,9 +601,7 @@ impl LocalAccountAuthService {
         .bind(verified.expires_at_ms)
         .fetch_optional(&mut *transaction)
         .await?;
-        let Some(redemption_id) = redemption_id else {
-            return Err(LocalAccountAuthError::Conflict);
-        };
+        require_some! { redemption_id = redemption_id, Err(LocalAccountAuthError::Conflict) }
         let binding: Option<String> = sqlx::query_scalar(
             r#"
             SELECT local_user_id FROM external_user_bindings
@@ -943,9 +933,7 @@ impl LocalAccountAuthService {
             .checked_add(LOCAL_SESSION_TTL_MS)
             .ok_or(LocalAccountAuthError::InvalidTime)?;
         let expires_at_ms = cap_expires_at_ms.map_or(default_expiry, |cap| cap.min(default_expiry));
-        if expires_at_ms <= now_ms {
-            return Err(LocalAccountAuthError::InvalidCredential);
-        }
+        reject_if! { expires_at_ms <= now_ms, LocalAccountAuthError::InvalidCredential }
         sqlx::query(
             r#"
             INSERT INTO session (id, token, user_id, expires_at, created_at, updated_at)

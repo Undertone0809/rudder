@@ -92,9 +92,7 @@ async fn execute(
     body: web::Bytes,
     endpoint: Endpoint,
 ) -> HttpResponse {
-    if let Some(response) = super::read_request::body_or_host_rejection(&state, &request, &body) {
-        return response;
-    }
+    check_response! { super::read_request::body_or_host_rejection(&state, &request, &body) }
     try_response!(state.require_identity_auth());
     let _permit = try_response!(state.foundation.admit().await);
     let pool = try_response!(state.foundation.database_pool());
@@ -293,9 +291,7 @@ impl organization_mutations::OrganizationCreateAuthorizer for CreateAuthorizer<'
                     .bind(user_id)
                     .fetch_one(&mut *connection)
                     .await?;
-                    if !is_admin {
-                        return Err(StoreError::PublicIdentityForbidden);
-                    }
+                    reject_if! { !is_admin, StoreError::PublicIdentityForbidden }
                     user_id.clone()
                 }
                 NativeIngressIdentity::AgentKey { .. }

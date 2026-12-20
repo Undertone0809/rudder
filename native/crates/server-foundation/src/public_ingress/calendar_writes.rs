@@ -43,9 +43,7 @@ pub(super) async fn dispatch_alias(
         return error(404, "Calendar route not found");
     };
     let body = try_response!(read_request::load_write_body(&state, &mut payload).await);
-    if let Some(response) = read_request::body_or_host_rejection(&state, &request, &body) {
-        return response;
-    }
+    check_response! { read_request::body_or_host_rejection(&state, &request, &body) }
     let access = try_response!(
         RequestActor::resolve(
             &state,
@@ -65,10 +63,10 @@ pub(super) async fn dispatch_alias(
     // represented as null here, which the existing validator rejects after
     // authorization just like an absent private-command input.
     let input = if !body.is_empty() && has_json_content_type(request.headers()) {
-        match serde_json::from_slice::<Value>(&body) {
-            Ok(value) => value,
-            Err(_) => return error(500, "Internal server error"),
-        }
+        try_response!(serde_json::from_slice::<Value>(&body), |_| error(
+            500,
+            "Internal server error"
+        ))
     } else {
         Value::Null
     };

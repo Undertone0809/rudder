@@ -48,11 +48,11 @@ pub(super) async fn dispatch_alias(
     mut payload: web::Payload,
 ) -> HttpResponse {
     let Some(raw_endpoint) = endpoint_for_path(request.uri().path(), request.method()) else {
-        return HttpResponse::NotFound().json(json!({"error":"Request route not found"}));
+        return public_error!(NotFound, "Request route not found");
     };
     let endpoint = match decode_endpoint(raw_endpoint) {
         Ok(endpoint) => endpoint,
-        Err(()) => return HttpResponse::BadRequest().json(json!({"error":"Invalid request path"})),
+        Err(()) => return public_error!(BadRequest, "Invalid request path"),
     };
     let read_identity =
         try_response!(read_request::resolve_identity(&state, &request, &mut payload).await);
@@ -132,11 +132,12 @@ pub(super) async fn dispatch_alias(
         Ok(response) => crate::signed_read::json_body(response),
         Err(RequestReadError::Store(StoreError::NotFound)) => not_found(),
         Err(RequestReadError::Store(StoreError::InvalidInput)) => {
-            HttpResponse::UnprocessableEntity()
-                .json(json!({"error":"Invalid Request read request"}))
+            public_error!(UnprocessableEntity, "Invalid Request read request")
         }
-        Err(RequestReadError::NotAssistance) => HttpResponse::UnprocessableEntity()
-            .json(json!({"error":"Only Assistance Requests have Block Audit attempts"})),
+        Err(RequestReadError::NotAssistance) => public_error!(
+            UnprocessableEntity,
+            "Only Assistance Requests have Block Audit attempts"
+        ),
         Err(_) => internal_error(),
     }
 }
@@ -211,7 +212,7 @@ fn list_filter(
 }
 
 fn not_found() -> HttpResponse {
-    HttpResponse::NotFound().json(json!({"error":"Request not found"}))
+    public_error!(NotFound, "Request not found")
 }
 
 #[cfg(test)]

@@ -118,9 +118,7 @@ impl NativeSessionAuthConfig {
         secure_cookie: bool,
         assertion_key: &str,
     ) -> Result<Self, PublicIngressConfigError> {
-        if secret.trim().is_empty() {
-            return Err(PublicIngressConfigError::InvalidSessionSecret);
-        }
+        reject_if! { secret.trim().is_empty(), PublicIngressConfigError::InvalidSessionSecret }
         validate_key(assertion_key)
             .map_err(|_| PublicIngressConfigError::InvalidSessionAssertionKey)?;
         if assertion_key == secret {
@@ -560,9 +558,7 @@ impl PublicIngressConfig {
         &self,
         pool: sqlx::Pool<sqlx::Postgres>,
     ) -> Result<Option<LocalAccountAuthService>, LocalAccountAuthError> {
-        let Some(local_account_auth) = self.local_account_auth.as_ref() else {
-            return Ok(None);
-        };
+        require_some! { local_account_auth = self.local_account_auth.as_ref(), Ok(None) }
         let Some(session_auth) = self.session_auth.as_ref() else {
             return Err(LocalAccountAuthError::InvalidConfiguration);
         };
@@ -599,9 +595,7 @@ fn parse_websocket_cookie_fallback(
 }
 
 fn validate_key(key: &str) -> Result<(), ()> {
-    if key.len() < 32 || key.bytes().any(|byte| !(0x21..=0x7e).contains(&byte)) {
-        return Err(());
-    }
+    reject_if! { key.len() < 32 || key.bytes().any(|byte| !(0x21..=0x7e).contains(&byte)), () }
     Ok(())
 }
 

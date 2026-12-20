@@ -114,9 +114,7 @@ fn credential(
 ) -> Result<Credential, BrowserAuthError> {
     let mut authorization = request.headers().get_all(header::AUTHORIZATION);
     let first = authorization.next();
-    if authorization.next().is_some() {
-        return Err(BrowserAuthError::Unauthorized);
-    }
+    reject_if! { authorization.next().is_some(), BrowserAuthError::Unauthorized }
     if let Some(value) = first {
         let value = value.to_str().map_err(|_| BrowserAuthError::Unauthorized)?;
         if value
@@ -171,17 +169,13 @@ fn cookie_value<'a>(
     let mut total = 0usize;
     for value in request.headers().get_all(header::COOKIE) {
         total += value.as_bytes().len();
-        if total > 16384 {
-            return Err(BrowserAuthError::Unauthorized);
-        }
+        reject_if! { total > 16384, BrowserAuthError::Unauthorized }
         let value = value.to_str().map_err(|_| BrowserAuthError::Unauthorized)?;
         for part in value.split(';') {
             if let Some((key, value)) = part.split_once('=')
                 && key.trim() == name
             {
-                if found.is_some() {
-                    return Err(BrowserAuthError::Unauthorized);
-                }
+                reject_if! { found.is_some(), BrowserAuthError::Unauthorized }
                 found = Some(value.trim());
             }
         }
@@ -271,9 +265,7 @@ async fn authenticate_with_refresh(
             ).bind(&token).bind(organization_id).fetch_all(&mut *connection).await.map_err(|_| BrowserAuthError::Unavailable)?;
             // Legacy schema does not enforce token uniqueness. Ambiguity must
             // not silently choose a user or a session.
-            if rows.len() != 1 {
-                return Err(BrowserAuthError::Unauthorized);
-            }
+            reject_if! { rows.len() != 1, BrowserAuthError::Unauthorized }
             let (session, user, allowed, needs_refresh) = rows.into_iter().next().unwrap();
             if allow_session_refresh && refresh && needs_refresh {
                 // Current Better Auth defaults: seven-day lifetime, one-day
@@ -284,9 +276,7 @@ async fn authenticate_with_refresh(
                      updated_at = CASE WHEN expires_at-interval '6 days'<=clock_timestamp() THEN clock_timestamp() ELSE updated_at END
                      WHERE id=$1 AND user_id=$2 AND token=$3 AND expires_at>clock_timestamp() RETURNING id"
                 ).bind(&session).bind(&user).bind(&token).fetch_optional(&mut *connection).await.map_err(|_| BrowserAuthError::Unavailable)?;
-                if refreshed.is_none() {
-                    return Err(BrowserAuthError::Unauthorized);
-                }
+                reject_if! { refreshed.is_none(), BrowserAuthError::Unauthorized }
             }
 
             let fingerprint: [u8; 32] = Sha256::digest(token.as_bytes()).into();
@@ -324,9 +314,7 @@ async fn authenticate_with_refresh(
             )
         }
     };
-    if !allowed {
-        return Err(BrowserAuthError::Forbidden);
-    }
+    reject_if! { !allowed, BrowserAuthError::Forbidden }
     Ok(BrowserActor {
         user_id,
         session_id,

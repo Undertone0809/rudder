@@ -64,25 +64,13 @@ pub(super) async fn read(
             // source tie; it never compares user content. Pin it independently
             // of the retired Node process's host-locale default.
             input.canonical_locale = Some("en".into());
-            input.since = match date(query, "since") {
-                Ok(date) => date,
-                Err(response) => return response,
-            };
-            input.until = match date(query, "until") {
-                Ok(date) => date,
-                Err(response) => return response,
-            };
-            input.include = match includes(query) {
-                Ok(includes) => includes,
-                Err(response) => return response,
-            };
+            input.since = try_response!(date(query, "since"));
+            input.until = try_response!(date(query, "until"));
+            input.include = try_response!(includes(query));
             input.agent_id = string(query, "agentId");
             input.project_id = string(query, "projectId");
             input.issue_id = string(query, "issueId");
-            input.limit = match positive_limit(query) {
-                Ok(limit) => limit,
-                Err(response) => return response,
-            };
+            input.limit = try_response!(positive_limit(query));
             input.cursor = string(query, "cursor");
             "Agent run not found"
         }
@@ -226,9 +214,7 @@ fn decode_cursor(raw: &str) -> Result<ActivityCursor, ()> {
 
 #[allow(clippy::result_large_err)]
 fn includes(query: &Query) -> Result<Option<Vec<String>>, HttpResponse> {
-    let Some(values) = query.get("include") else {
-        return Ok(None);
-    };
+    require_some! { values = query.get("include"), Ok(None) }
     let [value] = values.as_slice() else {
         return Err(error(StatusCode::BAD_REQUEST, "invalid 'include' value"));
     };
@@ -252,17 +238,13 @@ fn includes(query: &Query) -> Result<Option<Vec<String>>, HttpResponse> {
 
 #[allow(clippy::result_large_err)]
 fn date(query: &Query, key: &str) -> Result<Option<String>, HttpResponse> {
-    let Some(values) = query.get(key) else {
-        return Ok(None);
-    };
+    require_some! { values = query.get(key), Ok(None) }
     let invalid = || error(StatusCode::BAD_REQUEST, &format!("invalid '{key}' value"));
     let [raw] = values.as_slice() else {
         return Err(invalid());
     };
     let raw = raw.trim();
-    if raw.is_empty() {
-        return Err(invalid());
-    }
+    reject_if! { raw.is_empty(), invalid() }
     let normalized = raw.to_ascii_lowercase();
     let now = OffsetDateTime::now_utc();
     if normalized == "today" {

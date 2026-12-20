@@ -63,16 +63,12 @@ pub(super) async fn upload(
     {
         return attachment_error(error);
     }
-    let Some(storage) = state.config.issue_asset_storage.as_deref() else {
-        return storage_unavailable();
-    };
+    require_some! { storage = state.config.issue_asset_storage.as_deref(), storage_unavailable() }
     let body = try_response!(read_upload_body(&mut payload).await);
     let form = try_response!(parse_upload_form(&request, body).await);
-    let Some(form) = form else {
-        return HttpResponse::BadRequest().json(json!({"error":"Missing file field 'file'"}));
-    };
+    require_some! { form = form, public_error!(BadRequest, "Missing file field 'file'") }
     if form.body.is_empty() {
-        return HttpResponse::UnprocessableEntity().json(json!({"error":"Attachment is empty"}));
+        return public_error!(UnprocessableEntity, "Attachment is empty");
     }
     if !is_allowed_content_type(&form.content_type) {
         return HttpResponse::UnprocessableEntity().json(json!({
@@ -131,9 +127,7 @@ pub(super) async fn import_workspace_file(
     {
         return attachment_error(error);
     }
-    let Some(storage) = state.config.issue_asset_storage.as_deref() else {
-        return storage_unavailable();
-    };
+    require_some! { storage = state.config.issue_asset_storage.as_deref(), storage_unavailable() }
     let workspace_root = match super::agent_core::ensure_organization_workspace_root(&org_id) {
         Ok(path) => PathBuf::from(path),
         Err(()) => return super::internal_error(),
@@ -145,7 +139,7 @@ pub(super) async fn import_workspace_file(
         }
     };
     if workspace_file.body.is_empty() {
-        return HttpResponse::UnprocessableEntity().json(json!({"error":"Attachment is empty"}));
+        return public_error!(UnprocessableEntity, "Attachment is empty");
     }
     if workspace_file.body.len() > attachment_max_bytes() {
         return HttpResponse::UnprocessableEntity().json(json!({
@@ -182,15 +176,13 @@ pub(super) async fn content(
     let (access, _) = try_response!(super::public_issue_actor(&state, &request).await);
     let authorizer = try_response!(access.authorizer(&state));
     let pool = try_response!(super::configured_pool(&state));
-    let Some(attachment) = (match read_with_native_auth(pool, attachment_id, &authorizer).await {
-        Ok(attachment) => attachment,
-        Err(error) => return attachment_error(error),
-    }) else {
+    let Some(attachment) = try_response!(
+        read_with_native_auth(pool, attachment_id, &authorizer).await,
+        |error| attachment_error(error)
+    ) else {
         return super::not_found("Attachment not found");
     };
-    let Some(storage) = state.config.issue_asset_storage.as_deref() else {
-        return storage_unavailable();
-    };
+    require_some! { storage = state.config.issue_asset_storage.as_deref(), storage_unavailable() }
     let object = match storage
         .get_object(&attachment.org_id, &attachment.object_key)
         .await
@@ -264,7 +256,7 @@ async fn read_upload_body(payload: &mut web::Payload) -> Result<web::Bytes, Http
         .map(web::Bytes::from)
         .map_err(|error| match error {
             BodyReadError::Invalid => {
-                HttpResponse::BadRequest().json(json!({"error":"Invalid request body"}))
+                public_error!(BadRequest, "Invalid request body")
             }
             BodyReadError::TooLarge => HttpResponse::UnprocessableEntity().json(json!({
                 "error":format!("Attachment exceeds {} bytes", attachment_max_bytes())
@@ -288,7 +280,7 @@ async fn parse_upload_form(
     let mut usage = None;
     while let Some(field) = multipart.next().await {
         let Ok(mut field) = field else {
-            return Err(HttpResponse::BadRequest().json(json!({"error":"Invalid attachment form"})));
+            return Err(public_error!(BadRequest, "Invalid attachment form"));
         };
         let name = field.name().unwrap_or_default().to_owned();
         let field_filename = field
@@ -297,7 +289,7 @@ async fn parse_upload_form(
             .map(ToOwned::to_owned);
         if let Some(field_filename) = field_filename {
             if name != "file" || file_body.is_some() {
-                return Err(HttpResponse::BadRequest().json(json!({"error":"Unexpected field"})));
+                return Err(public_error!(BadRequest, "Unexpected field"));
             }
             let field_type = field
                 .content_type()
@@ -310,9 +302,7 @@ async fn parse_upload_form(
                     })));
                 }
                 Ok(Err(_)) => {
-                    return Err(
-                        HttpResponse::BadRequest().json(json!({"error":"Invalid attachment form"}))
-                    );
+                    return Err(public_error!(BadRequest, "Invalid attachment form"));
                 }
                 Ok(Ok(bytes)) => bytes,
             };
@@ -321,18 +311,15 @@ async fn parse_upload_form(
             file_body = Some(bytes.to_vec());
             continue;
         }
-        let bytes =
-            match field.bytes(MAX_METADATA_FIELD_BYTES).await {
-                Err(_) => {
-                    return Err(HttpResponse::BadRequest()
-                        .json(json!({"error":"Invalid attachment metadata"})));
-                }
-                Ok(Err(_)) => {
-                    return Err(HttpResponse::BadRequest()
-                        .json(json!({"error":"Invalid attachment metadata"})));
-                }
-                Ok(Ok(bytes)) => bytes,
-            };
+        let bytes = match field.bytes(MAX_METADATA_FIELD_BYTES).await {
+            Err(_) => {
+                return Err(public_error!(BadRequest, "Invalid attachment metadata"));
+            }
+            Ok(Err(_)) => {
+                return Err(public_error!(BadRequest, "Invalid attachment metadata"));
+            }
+            Ok(Ok(bytes)) => bytes,
+        };
         if !matches!(name.as_str(), "issueCommentId" | "usage") {
             continue;
         }
@@ -342,9 +329,7 @@ async fn parse_upload_form(
         } else {
             &mut usage
         };
-        if target.replace(value).is_some() {
-            return Err(invalid_attachment_metadata_response());
-        }
+        reject_if! { target.replace(value).is_some(), invalid_attachment_metadata_response() }
     }
     Ok(file_body.map(|body| UploadForm {
         filename: filename.filter(|value| !value.is_empty()),
@@ -655,7 +640,7 @@ fn attachment_error(error: IssueAttachmentError) -> HttpResponse {
             rudder_d1_persistence::StoreError::PublicIdentityUnauthorized,
         )
         | IssueAttachmentError::Store(rudder_d1_persistence::StoreError::Unauthorized) => {
-            HttpResponse::Unauthorized().json(json!({"error":"Unauthorized"}))
+            public_error!(Unauthorized, "Unauthorized")
         }
         IssueAttachmentError::Store(rudder_d1_persistence::StoreError::PublicIdentityForbidden)
         | IssueAttachmentError::Store(rudder_d1_persistence::StoreError::GoalForbidden) => {
@@ -670,6 +655,8 @@ fn attachment_error(error: IssueAttachmentError) -> HttpResponse {
 }
 
 fn storage_unavailable() -> HttpResponse {
-    HttpResponse::ServiceUnavailable()
-        .json(json!({"error":"Issue attachment storage is unavailable"}))
+    public_error!(
+        ServiceUnavailable,
+        "Issue attachment storage is unavailable"
+    )
 }

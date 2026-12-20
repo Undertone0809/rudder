@@ -205,12 +205,8 @@ pub(super) async fn handle(
     mut payload: web::Payload,
     endpoint: EmailAuthEndpoint,
 ) -> HttpResponse {
-    if request.method() != Method::POST {
-        return not_found();
-    }
-    if let Some(response) = crate::public_ingress::private_host_rejection(&state, &request) {
-        return response;
-    }
+    check_response! { if request.method() != Method::POST => not_found() }
+    check_response! { crate::public_ingress::private_host_rejection(&state, &request) }
     let Some(email_config) = state
         .config
         .browser_auth
@@ -264,10 +260,7 @@ pub(super) async fn handle(
         Map::new()
     } else {
         let body = try_response!(super::read_request::load_auth_body(&mut payload).await);
-        match parse_body(&request, &body) {
-            Ok(fields) => fields,
-            Err(error) => return error.into_response(),
-        }
+        try_response!(parse_body(&request, &body), |error| error.into_response())
     };
 
     match endpoint {
@@ -497,9 +490,7 @@ async fn sign_up_user(
             .fetch_optional(&mut *transaction)
             .await
             .map_err(|_| SignUpError::Unavailable)?;
-    if duplicate.is_some() {
-        return Err(SignUpError::Duplicate);
-    }
+    reject_if! { duplicate.is_some(), SignUpError::Duplicate }
     // Better Auth hashes before creating the user, inside its transaction.
     let password_kdf_permit = password_kdf_admission()
         .try_acquire()
@@ -596,9 +587,7 @@ async fn sign_in_user(
     let valid = verify_or_dummy(Some(&stored_password), password)
         .await
         .map_err(SignInError::from)?;
-    if !valid {
-        return Err(SignInError::InvalidCredentials);
-    }
+    reject_if! { !valid, SignInError::InvalidCredentials }
     let user = user_from_row(row).map_err(|_| SignInError::Unavailable)?;
     let user_id = user["id"].as_str().ok_or(SignInError::Unavailable)?;
     let session_id = generate_id().map_err(|_| SignInError::Unavailable)?;

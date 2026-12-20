@@ -368,9 +368,7 @@ pub(crate) fn malformed_public_json_response(
     }
     match serde_json::from_slice::<serde_json::Value>(body) {
         Ok(value) if value.is_object() || value.is_array() => None,
-        _ => Some(HttpResponse::InternalServerError().json(serde_json::json!({
-            "error": "Internal server error"
-        }))),
+        _ => Some(public_error!(InternalServerError, "Internal server error")),
     }
 }
 
@@ -403,9 +401,7 @@ async fn enforce_private_host_gate(
             };
             if !supported_encoding {
                 return Ok(request
-                    .into_response(HttpResponse::InternalServerError().json(serde_json::json!({
-                        "error": "Internal server error"
-                    })))
+                    .into_response(public_error!(InternalServerError, "Internal server error"))
                     .map_into_right_body());
             }
             let stream = actix_web::body::BodyStream::new(
@@ -415,9 +411,7 @@ async fn enforce_private_host_gate(
                 Ok(Ok(body)) => {
                     malformed_public_json_response(request.request(), &body).unwrap_or(rejection)
                 }
-                _ => HttpResponse::InternalServerError().json(serde_json::json!({
-                    "error": "Internal server error"
-                })),
+                _ => public_error!(InternalServerError, "Internal server error"),
             }
         } else {
             rejection
@@ -955,17 +949,15 @@ async fn proxy_request(
                 Ok(target) => target,
                 Err(error) => {
                     tracing::warn!(error = %error, "native Agent Run cancellation lookup failed");
-                    return state.foundation.json_error(
-                        StatusCode::SERVICE_UNAVAILABLE,
-                        "agent_run_cancel_unavailable",
+                    return ingress_error!(
+                        state,
+                        SERVICE_UNAVAILABLE,
+                        "agent_run_cancel_unavailable"
                     );
                 }
             },
             DatabaseState::Disabled => {
-                return state.foundation.json_error(
-                    StatusCode::SERVICE_UNAVAILABLE,
-                    "agent_run_cancel_unavailable",
-                );
+                return ingress_error!(state, SERVICE_UNAVAILABLE, "agent_run_cancel_unavailable");
             }
         };
         if let Some(target) = target {
@@ -989,53 +981,34 @@ async fn proxy_request(
     if let Some(org) = activity_create::organization_path(request.uri().path(), request.method()) {
         return activity_create::handle(state, request, payload, org).await;
     }
-    if calendar_writes::is_reserved_path(request.uri().path(), request.method()) {
-        return calendar_writes::dispatch_alias(state, request, payload).await;
+    // The first matching owner consumes the original request and payload.
+    // A proxy is passed only to handlers with an explicit fallback contract.
+    macro_rules! dispatch_reserved {
+        ($($owner:ident::$handler:ident $(with $fallback:ident)?),+ $(,)?) => {
+            $(
+                if $owner::is_reserved_path(request.uri().path(), request.method()) {
+                    return $owner::$handler(state, $($fallback,)? request, payload).await;
+                }
+            )+
+        };
     }
-    if secret_writes::is_reserved_path(request.uri().path(), request.method()) {
-        return secret_writes::dispatch_alias(state, request, payload).await;
-    }
-    if project_reads::is_reserved_path(request.uri().path(), request.method()) {
-        return project_reads::dispatch_alias(state, request, payload).await;
-    }
-    if assets::is_reserved_path(request.uri().path(), request.method()) {
-        return assets::handle(state, request, payload).await;
-    }
-    if label_writes::is_reserved_path(request.uri().path(), request.method()) {
-        return label_writes::handle(state, request, payload).await;
-    }
-    if issue_core::is_reserved_path(request.uri().path(), request.method()) {
-        return issue_core::dispatch_alias(state, proxy, request, payload).await;
-    }
-    if approval_reads::is_reserved_path(request.uri().path(), request.method()) {
-        return approval_reads::dispatch_alias(state, request, payload).await;
-    }
-    if cost_reads::is_reserved_path(request.uri().path(), request.method()) {
-        return cost_reads::dispatch_alias(state, request, payload).await;
-    }
-    if automation_writes::is_reserved_path(request.uri().path(), request.method()) {
-        return automation_writes::dispatch_alias(state, request, payload).await;
-    }
-    if automation_reads::is_reserved_path(request.uri().path(), request.method()) {
-        return automation_reads::dispatch_alias(state, request, payload).await;
-    }
-    if request_reads::is_reserved_path(request.uri().path(), request.method()) {
-        return request_reads::dispatch_alias(state, request, payload).await;
-    }
-    if messenger_writes::is_reserved_path(request.uri().path(), request.method()) {
-        return messenger_writes::handle(state, request, payload).await;
-    }
-    if messenger_reads::is_reserved_path(request.uri().path(), request.method()) {
-        return messenger_reads::dispatch(state, request, payload).await;
-    }
-    if existing_reads::is_reserved_path(request.uri().path(), request.method()) {
-        return existing_reads::dispatch(state, request, payload).await;
-    }
-    if observational_reads::is_reserved_path(request.uri().path(), request.method()) {
-        return observational_reads::dispatch_alias(state, request, payload).await;
-    }
-    if run_reads::is_reserved_path(request.uri().path(), request.method()) {
-        return run_reads::dispatch_alias(state, request, payload).await;
+    dispatch_reserved! {
+        calendar_writes::dispatch_alias,
+        secret_writes::dispatch_alias,
+        project_reads::dispatch_alias,
+        assets::handle,
+        label_writes::handle,
+        issue_core::dispatch_alias with proxy,
+        approval_reads::dispatch_alias,
+        cost_reads::dispatch_alias,
+        automation_writes::dispatch_alias,
+        automation_reads::dispatch_alias,
+        request_reads::dispatch_alias,
+        messenger_writes::handle,
+        messenger_reads::dispatch,
+        existing_reads::dispatch,
+        observational_reads::dispatch_alias,
+        run_reads::dispatch_alias,
     }
     if project_writes::is_reserved_path(request.uri().path()) {
         return project_writes::dispatch_alias(state, request, payload).await;
@@ -1062,11 +1035,9 @@ async fn proxy_request(
     {
         return email_auth::handle(state, request, payload, endpoint).await;
     }
-    if organization_reads::is_reserved_path(request.uri().path(), request.method()) {
-        return organization_reads::dispatch_alias(state, request, payload).await;
-    }
-    if organization_mutations::is_reserved_path(request.uri().path(), request.method()) {
-        return organization_mutations::dispatch_alias(state, request, payload).await;
+    dispatch_reserved! {
+        organization_reads::dispatch_alias,
+        organization_mutations::dispatch_alias,
     }
     if let Some(endpoint) =
         organization_resources::endpoint_for_path(request.uri().path(), request.method())
@@ -1103,9 +1074,7 @@ async fn proxy_request(
     if is_goal_collection_namespace(&request)
         && matches!(*request.method(), Method::GET | Method::HEAD)
     {
-        return state
-            .foundation
-            .json_error(StatusCode::NOT_FOUND, "route_not_found");
+        return ingress_error!(state, NOT_FOUND, "route_not_found");
     }
     // Express's compatibility router is case-insensitive and accepts an
     // optional trailing slash. Never let a near-match under this namespace
@@ -1139,16 +1108,12 @@ async fn proxy_request(
         if cli_auth::reserved_path(request.uri().path()) {
             return cli_auth::reserved_not_found(&state);
         }
-        return state
-            .foundation
-            .json_error(StatusCode::NOT_FOUND, "route_not_found");
+        return ingress_error!(state, NOT_FOUND, "route_not_found");
     }
 
     if has_websocket_upgrade(request.headers()) {
         if is_supported_websocket_upgrade_route(&request) {
-            if let Some(response) = private_host_rejection(&state, &request) {
-                return response;
-            }
+            check_response! { private_host_rejection(&state, &request) }
             if let Some(session_auth) = state.config.session_auth.as_ref()
                 && selected_local_account_websocket_session(
                     &request,
@@ -1174,9 +1139,7 @@ async fn proxy_request(
                         let registration = match pending.bind(&identity.user_id) {
                             Ok(registration) => registration,
                             Err(SessionRevocationUpgradeError::RevokedDuringAuthorization) => {
-                                return state
-                                    .foundation
-                                    .json_error(StatusCode::FORBIDDEN, "account_session_changed");
+                                return ingress_error!(state, FORBIDDEN, "account_session_changed");
                             }
                             Err(SessionRevocationUpgradeError::RevocationHistoryExpired) => {
                                 return state.foundation.json_error(
@@ -1205,9 +1168,7 @@ async fn proxy_request(
             }
             return websocket_proxy.forward(request, payload).await;
         }
-        return state
-            .foundation
-            .json_error(StatusCode::NOT_FOUND, "route_not_found");
+        return ingress_error!(state, NOT_FOUND, "route_not_found");
     }
     if is_node_owned_lifecycle_route(&request) {
         return proxy.forward(request, payload).await;
@@ -1270,9 +1231,7 @@ async fn forward_asserted(
     failure: &'static str,
 ) -> HttpResponse {
     let Some(path_and_query) = request.uri().path_and_query() else {
-        return state
-            .foundation
-            .json_error(StatusCode::BAD_REQUEST, "invalid_request_target");
+        return ingress_error!(state, BAD_REQUEST, "invalid_request_target");
     };
     let proof = try_response!(state.assertion(
         key,
@@ -1437,22 +1396,16 @@ fn authorization_bearer(request: &HttpRequest) -> Result<Option<&str>, ()> {
     if values.next().is_none() {
         return Ok(None);
     }
-    if request.headers().get_all(header::AUTHORIZATION).count() != 1 {
-        return Err(());
-    }
+    reject_if! { request.headers().get_all(header::AUTHORIZATION).count() != 1, () }
     let value = request
         .headers()
         .get(header::AUTHORIZATION)
         .and_then(|value| value.to_str().ok())
         .ok_or(())?;
     let (scheme, token) = value.split_once(' ').ok_or(())?;
-    if !scheme.eq_ignore_ascii_case("Bearer") {
-        return Err(());
-    }
+    reject_if! { !scheme.eq_ignore_ascii_case("Bearer"), () }
     let token = token.trim();
-    if token.is_empty() {
-        return Err(());
-    }
+    reject_if! { token.is_empty(), () }
     Ok(Some(token))
 }
 
@@ -1515,13 +1468,9 @@ fn selected_local_account_websocket_session(
 }
 
 async fn get_session(state: web::Data<IngressState>, request: HttpRequest) -> HttpResponse {
-    if let Some(response) = private_host_rejection(&state, &request) {
-        return response;
-    }
+    check_response! { private_host_rejection(&state, &request) }
     let Some(session_auth) = state.config.session_auth.as_ref() else {
-        return state
-            .foundation
-            .json_error(StatusCode::NOT_FOUND, "route_not_found");
+        return ingress_error!(state, NOT_FOUND, "route_not_found");
     };
     let mut response = match state.required_session(&request, session_auth).await {
         Ok(identity) => HttpResponse::Ok().json(native_get_session_body(&identity)),
@@ -1556,18 +1505,20 @@ fn goal_assigned_input(
 ) -> Result<GoalReadRequest, HttpResponse> {
     let lifecycle = goal_query_value(request, "lifecycle").unwrap_or_else(|| "active".into());
     if !matches!(lifecycle.as_str(), "draft" | "active" | "closed" | "all") {
-        return Err(HttpResponse::BadRequest().json(serde_json::json!({
-            "error":"Goal lifecycle must be draft, active, closed, or all"
-        })));
+        return Err(public_error!(
+            BadRequest,
+            "Goal lifecycle must be draft, active, closed, or all"
+        ));
     }
     let focus = match goal_query_value(request, "focus").as_deref() {
         None => None,
         Some("true") => Some(true),
         Some("false") => Some(false),
         Some(_) => {
-            return Err(HttpResponse::BadRequest().json(serde_json::json!({
-                "error":"Goal focus must be true or false"
-            })));
+            return Err(public_error!(
+                BadRequest,
+                "Goal focus must be true or false"
+            ));
         }
     };
     let facet = goal_query_value(request, "facet");
@@ -1582,9 +1533,7 @@ fn goal_assigned_input(
                 | "closed"
         )
     }) {
-        return Err(
-            HttpResponse::BadRequest().json(serde_json::json!({"error":"Goal facet is invalid"}))
-        );
+        return Err(public_error!(BadRequest, "Goal facet is invalid"));
     }
     let limit = match goal_query_value(request, "limit") {
         None => 20,
@@ -1595,9 +1544,10 @@ fn goal_assigned_input(
                 value as u16
             }
             _ => {
-                return Err(HttpResponse::BadRequest().json(serde_json::json!({
-                    "error":"Goal list limit must be between 1 and 100"
-                })));
+                return Err(public_error!(
+                    BadRequest,
+                    "Goal list limit must be between 1 and 100"
+                ));
             }
         },
     };
@@ -1626,23 +1576,21 @@ async fn goal_collection_read(
     org_id: String,
     view: GoalReadView,
 ) -> HttpResponse {
-    if let Some(response) = read_request::body_or_host_rejection(&state, &request, &body) {
-        return response;
-    }
+    check_response! { read_request::body_or_host_rejection(&state, &request, &body) }
     let _permit = try_response!(state.foundation.admit().await);
     let identity = try_response!(state.checked_identity(&request).await);
     if view == GoalReadView::Assigned && matches!(identity, NativeIngressIdentity::None) {
-        return state
-            .foundation
-            .json_error(StatusCode::UNAUTHORIZED, "unauthorized");
+        return ingress_error!(state, UNAUTHORIZED, "unauthorized");
     }
     let input = match (view, identity_agent_id(&identity)) {
         (GoalReadView::Assigned, Some(agent_id)) => {
             try_response!(goal_assigned_input(&request, agent_id.to_owned()))
         }
         (GoalReadView::Assigned, _) => {
-            return HttpResponse::Forbidden()
-                .json(serde_json::json!({"error":"Agent authentication required for Goal runtime context"}));
+            return public_error!(
+                Forbidden,
+                "Agent authentication required for Goal runtime context"
+            );
         }
         _ => GoalReadRequest {
             view,
@@ -1707,9 +1655,7 @@ async fn goal_collection_proxy_alias(
         {
             Ok(body) => body,
             Err(_) => {
-                return state
-                    .foundation
-                    .json_error(StatusCode::INTERNAL_SERVER_ERROR, "request_body_invalid");
+                return ingress_error!(state, INTERNAL_SERVER_ERROR, "request_body_invalid");
             }
         };
     goal_collection_read(state, request, body, org_id, view).await
@@ -1769,13 +1715,9 @@ async fn member_directory(
     org_id: web::Path<String>,
     query: web::Query<MemberDirectoryQuery>,
 ) -> HttpResponse {
-    if let Some(response) = read_request::body_or_host_rejection(&state, &request, &body) {
-        return response;
-    }
+    check_response! { read_request::body_or_host_rejection(&state, &request, &body) }
     if !body.is_empty() {
-        return state
-            .foundation
-            .json_error(StatusCode::BAD_REQUEST, "member_directory_body_not_allowed");
+        return ingress_error!(state, BAD_REQUEST, "member_directory_body_not_allowed");
     }
     let forwarding = try_response!(state.check_forwarding(&request));
     let _permit = try_response!(state.foundation.admit().await);
@@ -1912,22 +1854,16 @@ async fn llm_adapter_configuration(
         .strip_prefix("/llms/agent-configuration/")
         .and_then(|file| file.strip_suffix(".txt"))
     else {
-        return state
-            .foundation
-            .json_error(StatusCode::NOT_FOUND, "route_not_found");
+        return ingress_error!(state, NOT_FOUND, "route_not_found");
     };
     let adapter_type = match percent_encoding::percent_decode_str(raw_adapter_type).decode_utf8() {
         Ok(adapter_type) => adapter_type.into_owned(),
         Err(_) => {
-            return state
-                .foundation
-                .json_error(StatusCode::NOT_FOUND, "route_not_found");
+            return ingress_error!(state, NOT_FOUND, "route_not_found");
         }
     };
     if adapter_type.is_empty() {
-        return state
-            .foundation
-            .json_error(StatusCode::NOT_FOUND, "route_not_found");
+        return ingress_error!(state, NOT_FOUND, "route_not_found");
     }
     llm_reflection(
         state,
@@ -1942,9 +1878,7 @@ async fn llm_reflection(
     request: HttpRequest,
     document: LlmReflectionDocument<'_>,
 ) -> HttpResponse {
-    if let Some(response) = private_host_rejection(&state, &request) {
-        return response;
-    }
+    check_response! { private_host_rejection(&state, &request) }
     let forwarding = try_response!(state.check_forwarding(&request));
     let _permit = try_response!(state.foundation.admit().await);
 

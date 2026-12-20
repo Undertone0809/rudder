@@ -59,7 +59,7 @@ pub(super) async fn dispatch_alias(
     mut payload: web::Payload,
 ) -> HttpResponse {
     let Some(endpoint) = endpoint_for_path(request.uri().path(), request.method()) else {
-        return HttpResponse::NotFound().json(json!({"error":"Cost route not found"}));
+        return public_error!(NotFound, "Cost route not found");
     };
     let read_identity =
         try_response!(read_request::resolve_identity(&state, &request, &mut payload).await);
@@ -83,10 +83,10 @@ pub(super) async fn dispatch_alias(
     match read_costs(pool, &endpoint.organization_id, &input).await {
         Ok(response) => crate::signed_read::json_body(response),
         Err(rudder_d1_persistence::StoreError::NotFound) => {
-            HttpResponse::NotFound().json(json!({"error":"Organization not found"}))
+            public_error!(NotFound, "Organization not found")
         }
         Err(rudder_d1_persistence::StoreError::InvalidInput) => {
-            HttpResponse::UnprocessableEntity().json(json!({"error":"Invalid Cost read request"}))
+            public_error!(UnprocessableEntity, "Invalid Cost read request")
         }
         Err(_) => internal_error(),
     }
@@ -148,9 +148,7 @@ fn first_query_value(request: &HttpRequest, name: &str) -> Option<String> {
 }
 
 fn limit_query_value(request: &HttpRequest) -> Result<i64, &'static str> {
-    let Some(raw) = query_values(request, "limit").into_iter().next() else {
-        return Ok(100);
-    };
+    require_some! { raw = query_values(request, "limit").into_iter().next(), Ok(100) }
     if raw.is_empty() {
         return Ok(100);
     }
@@ -165,17 +163,13 @@ fn limit_query_value(request: &HttpRequest) -> Result<i64, &'static str> {
         magnitude = (magnitude * 10 + u16::from(*byte - b'0')).min(501);
         index += 1;
     }
-    if index == digits_start {
-        return Err("invalid 'limit' value");
-    }
+    reject_if! { index == digits_start, "invalid 'limit' value" }
     let parsed = if negative {
         -i64::from(magnitude)
     } else {
         i64::from(magnitude)
     };
-    if !(1..=500).contains(&parsed) {
-        return Err("invalid 'limit' value");
-    }
+    reject_if! { !(1..=500).contains(&parsed), "invalid 'limit' value" }
     Ok(parsed)
 }
 

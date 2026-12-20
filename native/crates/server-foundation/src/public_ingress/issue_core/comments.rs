@@ -33,7 +33,7 @@ pub(super) async fn execute(
     if matches!(action, CommentAction::Update(_) | CommentAction::Delete(_))
         && access.actor.kind != "user"
     {
-        return HttpResponse::Forbidden().json(json!({"error":"Board access required"}));
+        return public_error!(Forbidden, "Board access required");
     }
     let authorizer = try_response!(access.authorizer(&state));
     let (operation, comment_ref) = match action {
@@ -88,7 +88,7 @@ pub(super) async fn execute(
     } else if let Some(input) = parse_json_object(body) {
         input
     } else {
-        return HttpResponse::UnprocessableEntity().json(json!({"error":"Invalid comment body"}));
+        return public_error!(UnprocessableEntity, "Invalid comment body");
     };
     if operation == IssueCommentWrite::Create
         && access.actor.kind == "agent"
