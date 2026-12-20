@@ -1,4 +1,3 @@
-import { agentsApi } from "@/api/agents";
 import { appBuilderApi } from "@/api/app-builder";
 import { chatsApi } from "@/api/chats";
 import { Button } from "@/components/ui/button";
@@ -37,6 +36,7 @@ import {
 } from "@/lib/local-apps";
 import { invalidateMessengerThreadSummaryQueries } from "@/lib/messenger-query-cache";
 import { openApp, useOpenApps } from "@/lib/open-apps";
+import { agentsListOptions } from "@/lib/query-options/agents";
 import { queryKeys } from "@/lib/queryKeys";
 import { useLocation, useNavigate } from "@/lib/router";
 import type {
@@ -560,11 +560,11 @@ export function Apps() {
     entries,
     registryReady,
   } = useAppRegistry(true);
-  const agentsQuery = useQuery({
-    queryKey: queryKeys.agents.list(selectedOrganizationId ?? "__none__"),
-    queryFn: () => agentsApi.list(selectedOrganizationId!),
-    enabled: Boolean(selectedOrganizationId),
-  });
+  const agentsQuery = useQuery(agentsListOptions(
+    selectedOrganizationId!,
+    { enabled: Boolean(selectedOrganizationId) },
+    selectedOrganizationId ?? "__none__",
+  ));
   const entryByKey = useMemo(
     () => new Map(entries.map((entry) => [entry.key, entry])),
     [entries],

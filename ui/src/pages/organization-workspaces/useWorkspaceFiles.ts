@@ -1,3 +1,5 @@
+import { organizationSkillsOptions } from "@/lib/query-options/organizationSkills";
+import { workspaceFilesOptions } from "@/lib/query-options/orgs";
 import { useSearchParams } from "@/lib/router";
 import type {
   OrganizationWorkspaceEntryMutationResult,
@@ -8,7 +10,6 @@ import type {
 } from "@rudderhq/shared";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useCallback, useEffect, useMemo, useState, type DragEvent } from "react";
-import { organizationSkillsApi } from "../../api/organizationSkills";
 import { organizationsApi } from "../../api/orgs";
 import { projectsApi } from "../../api/projects";
 import { useDialog } from "../../context/DialogContext";
@@ -101,24 +102,23 @@ export function useWorkspaceFiles(
   const [activeEntryPath, setActiveEntryPath] = useState<string | null>(
     editor?.initialEntryPath ?? location.requestedFilePath ?? requestedDirectoryPath,
   );
-  const rootQuery = useQuery({
-    queryKey: queryKeys.organizations.workspaceFiles(viewedOrganizationId ?? "__none__", ""),
-    queryFn: () => organizationsApi.listWorkspaceFiles(viewedOrganizationId!, ""),
-    enabled: !!viewedOrganizationId && !requestedDocumentId,
-    refetchOnWindowFocus: false,
-  });
+  const rootQuery = useQuery(workspaceFilesOptions(
+    viewedOrganizationId!,
+    "",
+    { enabled: !!viewedOrganizationId && !requestedDocumentId, refetchOnWindowFocus: false },
+    viewedOrganizationId ?? "__none__",
+  ));
   const libraryEntryQuery = useQuery({
     queryKey: queryKeys.organizations.libraryEntry(viewedOrganizationId ?? "__none__", requestedEntryId ?? ""),
     queryFn: () => organizationsApi.getLibraryEntry(viewedOrganizationId!, requestedEntryId!),
     enabled: !!viewedOrganizationId && !!requestedEntryId && !requestedDocumentId,
     refetchOnWindowFocus: false,
   });
-  const organizationSkillsQuery = useQuery({
-    queryKey: queryKeys.organizationSkills.list(viewedOrganizationId ?? "__none__"),
-    queryFn: () => organizationSkillsApi.list(viewedOrganizationId!),
-    enabled: !!viewedOrganizationId && !requestedDocumentId,
-    refetchOnWindowFocus: false,
-  });
+  const organizationSkillsQuery = useQuery(organizationSkillsOptions(
+    viewedOrganizationId!,
+    { enabled: !!viewedOrganizationId && !requestedDocumentId, refetchOnWindowFocus: false },
+    viewedOrganizationId ?? "__none__",
+  ));
   const organizationSkills = organizationSkillsQuery.data ?? [];
   const selectedOrganizationSkill = organizationSkills.find((skill) => skill.id === requestedSkillId) ?? null;
   const selectedVirtualOrganizationSkill = selectedOrganizationSkill && !isWorkspaceBackedOrganizationSkill(selectedOrganizationSkill)

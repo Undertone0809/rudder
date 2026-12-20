@@ -1,16 +1,17 @@
-import { agentsApi } from "@/api/agents";
 import { automationsApi } from "@/api/automations";
 import { chatsApi } from "@/api/chats";
 import { issuesApi } from "@/api/issues";
-import { organizationSkillsApi } from "@/api/organizationSkills";
 import { organizationsApi } from "@/api/orgs";
-import { projectsApi } from "@/api/projects";
 import type { MentionOption } from "@/components/MarkdownEditor";
 import { useOrganization } from "@/context/OrganizationContext";
 import { useViewedOrganization } from "@/hooks/useViewedOrganization";
 import { buildOrganizationSkillMentionOptions } from "@/lib/agent-skill-mentions";
 import { buildMarkdownMentionOptions } from "@/lib/markdown-mention-options";
 import { usePluginMentionCatalog } from "@/lib/plugin-mentions";
+import { agentsListOptions } from "@/lib/query-options/agents";
+import { organizationSkillsOptions } from "@/lib/query-options/organizationSkills";
+import { libraryDocumentsOptions } from "@/lib/query-options/orgs";
+import { projectsListOptions } from "@/lib/query-options/projects";
 import { queryKeys } from "@/lib/queryKeys";
 import { useQuery } from "@tanstack/react-query";
 import {
@@ -46,17 +47,13 @@ export function MarkdownMentionsProvider({ children }: { children: ReactNode }) 
     ? SEARCH_MENTION_CATALOG_LIMIT
     : DEFAULT_MENTION_CATALOG_LIMIT;
 
-  const { data: agents } = useQuery({
-    queryKey: queryKeys.agents.list(organizationId ?? "__none__"),
-    queryFn: () => agentsApi.list(organizationId!),
-    enabled: Boolean(organizationId),
-  });
+  const { data: agents } = useQuery(
+    agentsListOptions(organizationId!, { enabled: Boolean(organizationId) }, organizationId ?? "__none__"),
+  );
 
-  const { data: projects } = useQuery({
-    queryKey: queryKeys.projects.list(organizationId ?? "__none__"),
-    queryFn: () => projectsApi.list(organizationId!),
-    enabled: Boolean(organizationId),
-  });
+  const { data: projects } = useQuery(
+    projectsListOptions(organizationId!, { enabled: Boolean(organizationId) }, organizationId ?? "__none__"),
+  );
 
   const { data: issues } = useQuery({
     queryKey: [
@@ -89,11 +86,9 @@ export function MarkdownMentionsProvider({ children }: { children: ReactNode }) 
     enabled: Boolean(organizationId),
   });
 
-  const { data: libraryDocuments } = useQuery({
-    queryKey: queryKeys.organizations.libraryDocuments(organizationId ?? "__none__"),
-    queryFn: () => organizationsApi.listLibraryDocuments(organizationId!),
-    enabled: Boolean(organizationId),
-  });
+  const { data: libraryDocuments } = useQuery(
+    libraryDocumentsOptions(organizationId!, { enabled: Boolean(organizationId) }, organizationId ?? "__none__"),
+  );
 
   const { data: libraryMentionFiles } = useQuery({
     queryKey: [
@@ -109,11 +104,9 @@ export function MarkdownMentionsProvider({ children }: { children: ReactNode }) 
     enabled: Boolean(organizationId),
   });
 
-  const { data: organizationSkills } = useQuery({
-    queryKey: queryKeys.organizationSkills.list(organizationId ?? "__none__"),
-    queryFn: () => organizationSkillsApi.list(organizationId!),
-    enabled: Boolean(organizationId),
-  });
+  const { data: organizationSkills } = useQuery(
+    organizationSkillsOptions(organizationId!, { enabled: Boolean(organizationId) }, organizationId ?? "__none__"),
+  );
   const pluginMentions = usePluginMentionCatalog(organizationId);
 
   const skillMentionOptions = useMemo(

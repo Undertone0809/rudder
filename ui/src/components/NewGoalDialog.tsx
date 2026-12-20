@@ -1,11 +1,11 @@
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
+import { agentsListOptions } from "@/lib/query-options/agents";
 import { useNavigate } from "@/lib/router";
 import type { GoalStartPreview } from "@rudderhq/shared";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { X } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
-import { agentsApi } from "../api/agents";
 import { assetsApi } from "../api/assets";
 import { goalsApi } from "../api/goals";
 import { useDialog, type NewGoalDefaults } from "../context/DialogContext";
@@ -69,11 +69,9 @@ export function NewGoalDialog() {
     newGoalOpen,
   ]);
 
-  const agentsQuery = useQuery({
-    queryKey: queryKeys.agents.list(selectedOrganizationId!),
-    queryFn: () => agentsApi.list(selectedOrganizationId!),
-    enabled: Boolean(newGoalOpen && selectedOrganizationId),
-  });
+  const agentsQuery = useQuery(
+    agentsListOptions(selectedOrganizationId!, { enabled: Boolean(newGoalOpen && selectedOrganizationId) }),
+  );
   const uploadContextImage = useMutation({
     mutationFn: async (file: File) => {
       if (!selectedOrganizationId) throw new Error("No organization selected");

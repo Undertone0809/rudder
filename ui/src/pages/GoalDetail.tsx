@@ -8,6 +8,9 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Textarea } from "@/components/ui/textarea";
+import { agentsListOptions } from "@/lib/query-options/agents";
+import { issuesListOptions } from "@/lib/query-options/issues";
+import { projectsListOptions } from "@/lib/query-options/projects";
 import { Link, Navigate, useLocation, useNavigate, useParams } from "@/lib/router";
 import {
   type GoalActivityTimelinePage,
@@ -37,8 +40,6 @@ import { agentsApi } from "../api/agents";
 import { assetsApi } from "../api/assets";
 import { authApi } from "../api/auth";
 import { goalsApi } from "../api/goals";
-import { issuesApi } from "../api/issues";
-import { projectsApi } from "../api/projects";
 import { AgentIdentity } from "../components/AgentAvatar";
 import { AgentMenuLabel } from "../components/AssigneeLabel";
 import { CommentComposer } from "../components/CommentComposer";
@@ -178,25 +179,13 @@ export function GoalDetail() {
     queryFn: () => authApi.getSession(),
   });
 
-  const agentsQuery = useQuery({
-    queryKey: queryKeys.agents.list(orgId!),
-    queryFn: () => agentsApi.list(orgId!),
-    enabled: Boolean(orgId),
-  });
+  const agentsQuery = useQuery(agentsListOptions(orgId!, { enabled: Boolean(orgId) }));
   const agentMap = useMemo(
     () => new Map((agentsQuery.data ?? []).map((agent) => [agent.id, agent])),
     [agentsQuery.data],
   );
-  const projectsQuery = useQuery({
-    queryKey: queryKeys.projects.list(orgId!),
-    queryFn: () => projectsApi.list(orgId!),
-    enabled: Boolean(orgId),
-  });
-  const issuesQuery = useQuery({
-    queryKey: queryKeys.issues.list(orgId!),
-    queryFn: () => issuesApi.list(orgId!),
-    enabled: Boolean(orgId),
-  });
+  const projectsQuery = useQuery(projectsListOptions(orgId!, { enabled: Boolean(orgId) }));
+  const issuesQuery = useQuery(issuesListOptions(orgId!, { enabled: Boolean(orgId) }));
   const dependenciesQuery = useQuery({
     queryKey: queryKeys.goals.dependencies(goalId!),
     queryFn: () => goalsApi.dependencies(goalId!),

@@ -1,7 +1,9 @@
 import { instanceSettingsApi } from "@/api/instanceSettings";
 import { SettingsPageSkeleton } from "@/components/settings/SettingsPageSkeleton";
 import {
+  SettingsActionError,
   SettingsActions,
+  settingsLoadError,
   SettingsPage,
   SettingsPageHeader,
   SettingsSection,
@@ -21,6 +23,7 @@ import {
   setShortcutPreference,
   shortcutEventToBinding,
 } from "@/lib/keyboard-shortcuts";
+import { instanceShortcutSettingsOptions } from "@/lib/query-options/instanceSettings";
 import { queryKeys } from "@/lib/queryKeys";
 import { SETTINGS_PREFETCH_STALE_TIME_MS } from "@/lib/settings-prefetch";
 import { cn } from "@/lib/utils";
@@ -29,6 +32,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Keyboard, Pencil, RotateCcw, Save, Search, Trash2, X } from "lucide-react";
 import type { ComponentProps, ReactNode } from "react";
 import { useEffect, useMemo, useState } from "react";
+import { useSettingsBreadcrumb } from "../hooks/usePageBreadcrumbs";
 
 const EMPTY_SHORTCUT_SETTINGS: KeyboardShortcutSettings = { shortcuts: [] };
 
@@ -108,19 +112,9 @@ export function InstanceShortcutsSettings() {
   const [actionError, setActionError] = useState<string | null>(null);
   const [searchQuery, setSearchQuery] = useState("");
 
-  useEffect(() => {
-    setBreadcrumbs([
-      { label: t("common.systemSettings") },
-      { label: t("common.shortcuts") },
-    ]);
-  }, [setBreadcrumbs, t]);
+  useSettingsBreadcrumb(setBreadcrumbs, t, "common.shortcuts");
 
-  const shortcutsQuery = useQuery({
-    queryKey: queryKeys.instance.shortcutSettings,
-    queryFn: () => instanceSettingsApi.getShortcuts(),
-    staleTime: SETTINGS_PREFETCH_STALE_TIME_MS,
-    retry: false,
-  });
+  const shortcutsQuery = useQuery(instanceShortcutSettingsOptions({ staleTime: SETTINGS_PREFETCH_STALE_TIME_MS, retry: false }));
 
   useEffect(() => {
     if (!shortcutsQuery.data) return;
@@ -203,13 +197,7 @@ export function InstanceShortcutsSettings() {
     return <SettingsPageSkeleton />;
   }
 
-  if (shortcutsQuery.error) {
-    return (
-      <div className="text-sm text-destructive">
-        {shortcutsQuery.error instanceof Error ? shortcutsQuery.error.message : "Failed to load shortcuts."}
-      </div>
-    );
-  }
+  if (shortcutsQuery.error) return settingsLoadError(shortcutsQuery.error, () => "Failed to load shortcuts.");
 
   return (
     <SettingsPage width="wide">
@@ -219,11 +207,7 @@ export function InstanceShortcutsSettings() {
         description="Configure personal global shortcuts. System Escape behavior is shown for reference and stays read-only in this version."
       />
 
-      {actionError ? (
-        <div className="rounded-[var(--radius-md)] border border-destructive/30 bg-destructive/8 px-4 py-3 text-sm text-destructive">
-          {actionError}
-        </div>
-      ) : null}
+      <SettingsActionError message={actionError} />
 
       <SettingsSection
         title="Global"

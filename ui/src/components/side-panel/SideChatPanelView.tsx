@@ -3,7 +3,6 @@ import { agentsApi } from "@/api/agents";
 import { chatsApi } from "@/api/chats";
 import { ApiError } from "@/api/client";
 import type { HealthStatus } from "@/api/health";
-import { organizationSkillsApi } from "@/api/organizationSkills";
 import { organizationsApi } from "@/api/orgs";
 import type { MarkdownSkillReferencePreview } from "@/components/SkillReferenceToken";
 import {
@@ -16,7 +15,7 @@ import {
   ChatComposerSurface,
   ChatComposerToolbar,
 } from "@/components/chat/ChatComposer";
-import { ChatSendRecoveryNotice, ChatSendRecoveryProblem, type ChatSendRecovery } from "@/components/chat/ChatSendRecoveryNotice";
+import { ChatSendRecoveryNotice, SidePanelChatRecoveryStatus, type ChatSendRecovery } from "@/components/chat/ChatSendRecoveryNotice";
 import {
   DraftResponseAnnotationsPopover,
   ResponseAnnotationEditor,
@@ -42,6 +41,9 @@ import {
 import { PendingChatSendAlreadyAcceptedError, preparePendingChatSendMutation } from "@/lib/chat-send-mutation-storage";
 import { buildChatSkillOptions, filterChatSkillOptions } from "@/lib/chat-skill-options";
 import { appendSkillReferencesToDraft } from "@/lib/organization-skill-picker";
+import { agentsListOptions } from "@/lib/query-options/agents";
+import { chatDetailOptions } from "@/lib/query-options/chats";
+import { organizationSkillsOptions } from "@/lib/query-options/organizationSkills";
 import { queryKeys } from "@/lib/queryKeys";
 import { latestSideChatAnchor, sideChatConversationMessages, sideChatIsReadOnly } from "@/lib/side-chat";
 import {
@@ -324,10 +326,7 @@ export function SideChatPanelView({
     return () => window.clearInterval(timer);
   }, [active, stream !== null]);
 
-  const sourceConversationQuery = useQuery({
-    queryKey: queryKeys.chats.detail(organizationId, target.sourceConversationId),
-    queryFn: () => chatsApi.get(target.sourceConversationId),
-  });
+  const sourceConversationQuery = useQuery(chatDetailOptions(organizationId, target.sourceConversationId));
   const sourceMessagesQuery = useQuery({
     queryKey: queryKeys.chats.messages(organizationId, target.sourceConversationId),
     queryFn: () => chatsApi.listMessages(organizationId, target.sourceConversationId),
@@ -359,18 +358,12 @@ export function SideChatPanelView({
     ),
     enabled: Boolean(target.conversationId),
   });
-  const agentsQuery = useQuery({
-    queryKey: queryKeys.agents.list(organizationId),
-    queryFn: () => agentsApi.list(organizationId),
-  });
+  const agentsQuery = useQuery(agentsListOptions(organizationId));
   const organizationQuery = useQuery({
     queryKey: queryKeys.organizations.detail(organizationId),
     queryFn: () => organizationsApi.get(organizationId),
   });
-  const organizationSkillsQuery = useQuery({
-    queryKey: queryKeys.organizationSkills.list(organizationId),
-    queryFn: () => organizationSkillsApi.list(organizationId),
-  });
+  const organizationSkillsQuery = useQuery(organizationSkillsOptions(organizationId));
 
   const conversation = conversationQuery.data ?? null;
   const displayConversation = conversation ?? sourceConversationQuery.data ?? null;
@@ -1094,17 +1087,7 @@ export function SideChatPanelView({
       </div>
 
       {sendError ? <div role="alert" className="px-4 pb-2 text-sm text-destructive">{sendError}</div> : null}
-      {recoveryDiscovery.checking ? (
-        <div role="status" className="px-4 pb-2 text-sm text-muted-foreground">
-          Checking the previous message before sending. Your current draft is preserved.
-        </div>
-      ) : null}
-      {recoveryDiscovery.problem ? (
-        <ChatSendRecoveryProblem message={recoveryDiscovery.problem} onRetry={recoveryDiscovery.retry} />
-      ) : null}
-      {recoveryDiscovery.completedNotice ? (
-        <div role="status" className="px-4 pb-2 text-sm text-muted-foreground">{recoveryDiscovery.completedNotice}</div>
-      ) : null}
+      <SidePanelChatRecoveryStatus {...recoveryDiscovery} />
       {activeSendRecovery ? (
         <ChatSendRecoveryNotice
           disabled={sending || isChatGenerationClosePending(streamScopeKey)}

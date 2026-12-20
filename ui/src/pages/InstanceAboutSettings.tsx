@@ -1,6 +1,6 @@
-import { healthApi } from "@/api/health";
 import { DesktopRuntimeRestart } from "@/components/DesktopRuntimeRestart";
 import {
+  SettingsActionError,
   SettingsGroup,
   SettingsItem,
   SettingsPage,
@@ -20,10 +20,11 @@ import {
   type DesktopUpdateProgressEvent,
   type DesktopUpdateProgressPhase,
 } from "@/lib/desktop-shell";
-import { queryKeys } from "@/lib/queryKeys";
+import { healthOptions } from "@/lib/query-options/health";
 import { useQuery } from "@tanstack/react-query";
 import { Info, Mail, RefreshCw } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
+import { useSettingsBreadcrumb } from "../hooks/usePageBreadcrumbs";
 
 const RELEASES_URL = "https://github.com/Undertone0809/rudder/releases";
 const FEEDBACK_MAILTO = "mailto:zeeland4work@gmail.com";
@@ -263,17 +264,9 @@ export function InstanceAboutSettings() {
   const [installUpdatePending, setInstallUpdatePending] = useState(false);
   const [actionError, setActionError] = useState<string | null>(null);
 
-  useEffect(() => {
-    setBreadcrumbs([
-      { label: t("common.systemSettings") },
-      { label: t("common.about") },
-    ]);
-  }, [setBreadcrumbs, t]);
+  useSettingsBreadcrumb(setBreadcrumbs, t, "common.about");
 
-  const healthQuery = useQuery({
-    queryKey: queryKeys.health,
-    queryFn: () => healthApi.get(),
-  });
+  const healthQuery = useQuery(healthOptions());
 
   useEffect(() => {
     const desktopShell = readDesktopShell();
@@ -461,11 +454,7 @@ export function InstanceAboutSettings() {
         title={t("about.title")}
       />
 
-      {actionError ? (
-        <div className="rounded-[var(--radius-md)] border border-destructive/30 bg-destructive/8 px-4 py-3 text-sm text-destructive">
-          {actionError}
-        </div>
-      ) : null}
+      <SettingsActionError message={actionError} />
 
       <SettingsSection
         title={t("about.version.title")}

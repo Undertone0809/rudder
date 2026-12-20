@@ -1,9 +1,9 @@
 import { Button } from "@/components/ui/button";
+import { authSessionOptions } from "@/lib/query-options/auth";
 import { Link, useParams, useSearchParams } from "@/lib/router";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useMemo } from "react";
 import { accessApi } from "../api/access";
-import { authApi } from "../api/auth";
 import { queryKeys } from "../lib/queryKeys";
 
 export function CliAuthPage() {
@@ -17,11 +17,7 @@ export function CliAuthPage() {
     [challengeId, token],
   );
 
-  const sessionQuery = useQuery({
-    queryKey: queryKeys.auth.session,
-    queryFn: () => authApi.getSession(),
-    retry: false,
-  });
+  const sessionQuery = useQuery(authSessionOptions({ retry: false }));
   const challengeQuery = useQuery({
     queryKey: ["cli-auth-challenge", challengeId, token],
     queryFn: () => accessApi.getCliAuthChallenge(challengeId, token),

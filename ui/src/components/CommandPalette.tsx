@@ -7,6 +7,11 @@ import {
   CommandList,
   CommandSeparator,
 } from "@/components/ui/command";
+import { agentsListOptions } from "@/lib/query-options/agents";
+import { instanceShortcutSettingsOptions } from "@/lib/query-options/instanceSettings";
+import { organizationSkillsOptions } from "@/lib/query-options/organizationSkills";
+import { intelligenceProfilesOptions } from "@/lib/query-options/orgs";
+import { projectsListOptions } from "@/lib/query-options/projects";
 import { useNavigate } from "@/lib/router";
 import type { Agent, AiSearchResponse, IssueSearchField, OrganizationSkillListItem, OrganizationWorkspaceFileEntry, Project } from "@rudderhq/shared";
 import { useQuery } from "@tanstack/react-query";
@@ -29,13 +34,9 @@ import {
   X,
 } from "lucide-react";
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from "react";
-import { agentsApi } from "../api/agents";
 import { chatsApi } from "../api/chats";
-import { instanceSettingsApi } from "../api/instanceSettings";
 import { issuesApi } from "../api/issues";
-import { organizationSkillsApi } from "../api/organizationSkills";
 import { organizationsApi } from "../api/orgs";
-import { projectsApi } from "../api/projects";
 import { useOrganization } from "../context/OrganizationContext";
 import { useSidebar } from "../context/SidebarContext";
 import { useExperimentalGoalsEnabled } from "../hooks/useExperimentalGoalsEnabled";
@@ -88,19 +89,15 @@ export function CommandPalette() {
   const { enabled: goalsEnabled } = useExperimentalGoalsEnabled();
   const searchQuery = query.trim();
   const [debouncedSearchQuery, setDebouncedSearchQuery] = useState("");
-  const shortcutSettingsQuery = useQuery({
-    queryKey: queryKeys.instance.shortcutSettings,
-    queryFn: () => instanceSettingsApi.getShortcuts(),
-    retry: false,
-  });
+  const shortcutSettingsQuery = useQuery(instanceShortcutSettingsOptions({ retry: false }));
   const shortcutSettings = shortcutSettingsQuery.data === undefined
     ? (shortcutSettingsQuery.isError ? null : undefined)
     : shortcutSettingsQuery.data;
-  const intelligenceProfilesQuery = useQuery({
-    queryKey: queryKeys.organizations.intelligenceProfiles(selectedOrganizationId ?? "__none__"),
-    queryFn: () => organizationsApi.listIntelligenceProfiles(selectedOrganizationId!),
-    enabled: !!selectedOrganizationId && open,
-  });
+  const intelligenceProfilesQuery = useQuery(intelligenceProfilesOptions(
+    selectedOrganizationId!,
+    { enabled: !!selectedOrganizationId && open },
+    selectedOrganizationId ?? "__none__",
+  ));
   const smartSearchEnabled = isOrganizationIntelligenceEnabled(intelligenceProfilesQuery.data, "reasoning");
 
   useEffect(() => {
@@ -229,30 +226,25 @@ export function CommandPalette() {
   });
   const librarySearch = librarySearchQuery.data ?? { entries: [] };
 
-  const agentsQuery = useQuery({
-    queryKey: queryKeys.agents.list(selectedOrganizationId!),
-    queryFn: () => agentsApi.list(selectedOrganizationId!),
-    enabled: !!selectedOrganizationId && open,
-  });
+  const agentsQuery = useQuery(
+    agentsListOptions(selectedOrganizationId!, { enabled: !!selectedOrganizationId && open }),
+  );
   const agents = agentsQuery.data ?? [];
   const agentById = useMemo(() => new Map(agents.map((agent) => [agent.id, agent])), [agents]);
 
-  const projectsQuery = useQuery({
-    queryKey: queryKeys.projects.list(selectedOrganizationId!),
-    queryFn: () => projectsApi.list(selectedOrganizationId!),
-    enabled: !!selectedOrganizationId && open,
-  });
+  const projectsQuery = useQuery(
+    projectsListOptions(selectedOrganizationId!, { enabled: !!selectedOrganizationId && open }),
+  );
   const allProjects = projectsQuery.data ?? [];
   const projects = useMemo(
     () => allProjects.filter((p) => !p.archivedAt),
     [allProjects],
   );
 
-  const skillsQuery = useQuery({
-    queryKey: queryKeys.organizationSkills.list(selectedOrganizationId!),
-    queryFn: () => organizationSkillsApi.list(selectedOrganizationId!),
-    enabled: !!selectedOrganizationId && open && (scope === null || scope === "skill"),
-  });
+  const skillsQuery = useQuery(organizationSkillsOptions(
+    selectedOrganizationId!,
+    { enabled: !!selectedOrganizationId && open && (scope === null || scope === "skill") },
+  ));
   const skills = skillsQuery.data ?? [];
 
   function go(path: string) {

@@ -1,5 +1,4 @@
 import type { TranscriptEntry } from "@/agent-runtimes";
-import { agentsApi } from "@/api/agents";
 import { chatsApi } from "@/api/chats";
 import { ApiError } from "@/api/client";
 import { AgentIdentity } from "@/components/AgentAvatar";
@@ -9,7 +8,7 @@ import {
   ChatComposerSurface,
   ChatComposerToolbar,
 } from "@/components/chat/ChatComposer";
-import { ChatSendRecoveryNotice, ChatSendRecoveryProblem, type ChatSendRecovery } from "@/components/chat/ChatSendRecoveryNotice";
+import { ChatSendRecoveryNotice, SidePanelChatRecoveryStatus, type ChatSendRecovery } from "@/components/chat/ChatSendRecoveryNotice";
 import { useChatSendRecoveryDiscovery } from "@/components/chat/useChatSendRecoveryDiscovery";
 import { Button } from "@/components/ui/button";
 import type { ChatStreamDraft } from "@/context/ChatGenerationContext";
@@ -36,6 +35,7 @@ import {
   savePendingChatStopRecovery,
   type PendingChatStopRecovery,
 } from "@/lib/chat-stop-recovery";
+import { agentsListOptions } from "@/lib/query-options/agents";
 import { queryKeys } from "@/lib/queryKeys";
 import { useNavigate } from "@/lib/router";
 import { sidePanelTargetKey, type SidePanelTarget } from "@/lib/side-panel-targets";
@@ -183,10 +183,7 @@ export function GoalChatPanel({
 
   useEffect(() => () => checkpointDispatcher.dispose(), [checkpointDispatcher]);
 
-  const agentsQuery = useQuery({
-    queryKey: queryKeys.agents.list(target.organizationId),
-    queryFn: () => agentsApi.list(target.organizationId),
-  });
+  const agentsQuery = useQuery(agentsListOptions(target.organizationId));
   const conversationQuery = useQuery({
     queryKey: queryKeys.chats.detail(target.organizationId, target.conversationId ?? "__goal-chat-draft__"),
     queryFn: () => chatsApi.get(target.conversationId!),
@@ -1030,17 +1027,7 @@ export function GoalChatPanel({
         </div>
       </div>
 
-      {recoveryDiscovery.checking ? (
-        <div role="status" className="px-4 pb-2 text-sm text-muted-foreground">
-          Checking the previous message before sending. Your current draft is preserved.
-        </div>
-      ) : null}
-      {recoveryDiscovery.problem ? (
-        <ChatSendRecoveryProblem message={recoveryDiscovery.problem} onRetry={recoveryDiscovery.retry} />
-      ) : null}
-      {recoveryDiscovery.completedNotice ? (
-        <div role="status" className="px-4 pb-2 text-sm text-muted-foreground">{recoveryDiscovery.completedNotice}</div>
-      ) : null}
+      <SidePanelChatRecoveryStatus {...recoveryDiscovery} />
       {activeSendRecovery && !ownerLost ? (
         <ChatSendRecoveryNotice
           disabled={sending}

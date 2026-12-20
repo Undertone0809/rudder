@@ -79,21 +79,21 @@ export function readAtomicInlineTokenElement(
   return readSkillToken(candidate) ?? readMentionToken(candidate);
 }
 
-function findAtomicInlineTokenElementInDomSubtree(
+function findInlineElementInSubtree<T>(
   node: Node | null | undefined,
   direction: "backward" | "forward",
-): AtomicInlineTokenElement | null {
-  const direct = readAtomicInlineTokenElement(node);
+  read: (node: Node | null | undefined) => T | null,
+): T | null {
+  const direct = read(node);
   if (direct) return direct;
   if (!node) return null;
 
   const childNodes = Array.from(node.childNodes);
   const candidates = direction === "backward" ? childNodes.reverse() : childNodes;
   for (const child of candidates) {
-    const match = findAtomicInlineTokenElementInDomSubtree(child, direction);
+    const match = findInlineElementInSubtree(child, direction, read);
     if (match) return match;
   }
-
   return null;
 }
 
@@ -110,69 +110,48 @@ function findNearestNodeAcrossBoundaries(
   return null;
 }
 
+export function findAdjacentInlineElement<T>(
+  selection: Selection | null,
+  direction: "backward" | "forward",
+  read: (node: Node | null | undefined) => T | null,
+): T | null {
+  if (!selection || !selection.isCollapsed) return null;
+  const anchorNode = selection.anchorNode;
+  if (!anchorNode) return null;
+  const direct = read(anchorNode);
+  if (direct) return direct;
+
+  const find = (node: Node | null | undefined) => findInlineElementInSubtree(node, direction, read);
+  const acrossBoundaries = () => find(findNearestNodeAcrossBoundaries(anchorNode, direction));
+  if (anchorNode.nodeType === Node.ELEMENT_NODE) {
+    const childIndex = direction === "backward" ? selection.anchorOffset - 1 : selection.anchorOffset;
+    if (childIndex >= 0 && childIndex < anchorNode.childNodes.length) {
+      const directMatch = find(anchorNode.childNodes[childIndex] ?? null);
+      if (directMatch) return directMatch;
+    }
+    return acrossBoundaries();
+  }
+  if (anchorNode.nodeType === Node.TEXT_NODE) {
+    const textContent = anchorNode.textContent ?? "";
+    const isWhitespaceSentinel = textContent.length > 0 && textContent.trim().length === 0;
+    if (direction === "backward" && (
+      selection.anchorOffset === 0 ||
+      (isWhitespaceSentinel && selection.anchorOffset === textContent.length)
+    )) {
+      return find(anchorNode.previousSibling) ?? acrossBoundaries();
+    }
+    if (direction === "forward" && selection.anchorOffset === textContent.length) {
+      return find(anchorNode.nextSibling) ?? acrossBoundaries();
+    }
+  }
+  return null;
+}
+
 export function findAdjacentAtomicInlineTokenElement(
   selection: Selection | null,
   direction: "backward" | "forward",
 ): AtomicInlineTokenElement | null {
-  if (!selection || !selection.isCollapsed) return null;
-
-  const anchorNode = selection.anchorNode;
-  if (!anchorNode) return null;
-
-  const direct = readAtomicInlineTokenElement(anchorNode);
-  if (direct) return direct;
-
-  if (anchorNode.nodeType === Node.ELEMENT_NODE) {
-    const childIndex = direction === "backward" ? selection.anchorOffset - 1 : selection.anchorOffset;
-    if (childIndex >= 0 && childIndex < anchorNode.childNodes.length) {
-      const directMatch = findAtomicInlineTokenElementInDomSubtree(anchorNode.childNodes[childIndex] ?? null, direction);
-      if (directMatch) return directMatch;
-    }
-
-    return findAtomicInlineTokenElementInDomSubtree(
-      findNearestNodeAcrossBoundaries(anchorNode, direction),
-      direction,
-    );
-  }
-
-  if (anchorNode.nodeType === Node.TEXT_NODE) {
-    const textContent = anchorNode.textContent ?? "";
-    const isWhitespaceSentinel = textContent.length > 0 && textContent.trim().length === 0;
-
-    if (direction === "backward" && selection.anchorOffset === 0) {
-      const directMatch = findAtomicInlineTokenElementInDomSubtree(anchorNode.previousSibling, direction);
-      if (directMatch) return directMatch;
-      return findAtomicInlineTokenElementInDomSubtree(
-        findNearestNodeAcrossBoundaries(anchorNode, direction),
-        direction,
-      );
-    }
-    if (
-      direction === "backward"
-      && isWhitespaceSentinel
-      && selection.anchorOffset === textContent.length
-    ) {
-      const directMatch = findAtomicInlineTokenElementInDomSubtree(anchorNode.previousSibling, direction);
-      if (directMatch) return directMatch;
-      return findAtomicInlineTokenElementInDomSubtree(
-        findNearestNodeAcrossBoundaries(anchorNode, direction),
-        direction,
-      );
-    }
-    if (
-      direction === "forward"
-      && selection.anchorOffset === textContent.length
-    ) {
-      const directMatch = findAtomicInlineTokenElementInDomSubtree(anchorNode.nextSibling, direction);
-      if (directMatch) return directMatch;
-      return findAtomicInlineTokenElementInDomSubtree(
-        findNearestNodeAcrossBoundaries(anchorNode, direction),
-        direction,
-      );
-    }
-  }
-
-  return null;
+  return findAdjacentInlineElement(selection, direction, readAtomicInlineTokenElement);
 }
 
 export function removeAtomicInlineTokenFromMarkdown(

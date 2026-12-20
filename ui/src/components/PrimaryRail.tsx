@@ -1,5 +1,3 @@
-import { healthApi } from "@/api/health";
-import { instanceSettingsApi } from "@/api/instanceSettings";
 import { messengerApi } from "@/api/messenger";
 import { LocalAppIdentityIcon } from "@/components/LocalAppIdentityIcon";
 import { Button } from "@/components/ui/button";
@@ -27,6 +25,9 @@ import { requestMessengerUnreadScroll } from "@/lib/messenger-unread-scroll";
 import { openApp, useOpenApps } from "@/lib/open-apps";
 import { toOrganizationRelativePath } from "@/lib/organization-routes";
 import { readRememberedPrimaryRailPath } from "@/lib/primary-rail-memory";
+import { healthOptions } from "@/lib/query-options/health";
+import { instanceNotificationSettingsOptions } from "@/lib/query-options/instanceSettings";
+import { messengerSavedViewOptions } from "@/lib/query-options/messenger";
 import { queryKeys } from "@/lib/queryKeys";
 import { Link, useLocation, useNavigate } from "@/lib/router";
 import { SETTINGS_PREFETCH_STALE_TIME_MS } from "@/lib/settings-prefetch";
@@ -209,16 +210,8 @@ export function PrimaryRail({
     left: number;
     top: number;
   } | null>(null);
-  const notificationsSettingsQuery = useQuery({
-    queryKey: queryKeys.instance.notificationSettings,
-    queryFn: () => instanceSettingsApi.getNotifications(),
-    staleTime: SETTINGS_PREFETCH_STALE_TIME_MS,
-  });
-  const healthQuery = useQuery({
-    queryKey: queryKeys.health,
-    queryFn: () => healthApi.get(),
-    staleTime: SETTINGS_PREFETCH_STALE_TIME_MS,
-  });
+  const notificationsSettingsQuery = useQuery(instanceNotificationSettingsOptions({ staleTime: SETTINGS_PREFETCH_STALE_TIME_MS }));
+  const healthQuery = useQuery(healthOptions({ staleTime: SETTINGS_PREFETCH_STALE_TIME_MS }));
   // The canonical flag wins so a stale legacy alias cannot undo an explicit disable.
   const pluginsEnabled = (healthQuery.data?.features?.experimentalPluginsEnabled
     ?? healthQuery.data?.features?.experimentalSitesEnabled) === true;
@@ -236,11 +229,13 @@ export function PrimaryRail({
   const navigate = useNavigate();
   const relativePath = toOrganizationRelativePath(location.pathname);
   const savedViewId = relativePath.match(/^\/apps\/saved\/([^/]+)$/)?.[1];
-  const activeSavedViewQuery = useQuery({
-    queryKey: queryKeys.messenger.savedView(selectedOrganizationId ?? "__none__", savedViewId ?? "__none__"),
-    queryFn: () => messengerApi.getSavedView(selectedOrganizationId!, savedViewId!),
-    enabled: Boolean(selectedOrganizationId && savedViewId),
-  });
+  const activeSavedViewQuery = useQuery(messengerSavedViewOptions(
+    selectedOrganizationId!,
+    savedViewId!,
+    { enabled: Boolean(selectedOrganizationId && savedViewId) },
+    selectedOrganizationId ?? "__none__",
+    savedViewId ?? "__none__",
+  ));
   useEffect(() => {
     const saved = activeSavedViewQuery.data;
     if (!selectedOrganizationId || !savedViewId || !saved || saved.id !== savedViewId || saved.targetPayload.kind !== "local_app") return;

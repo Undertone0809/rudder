@@ -1,14 +1,14 @@
-import { instanceSettingsApi } from "@/api/instanceSettings";
 import { useOperatorDisplayName } from "@/hooks/useOperatorDisplayName";
 import { resolveBoardActorLabel } from "@/lib/activity-actors";
 import { formatPriorityLabel } from "@/lib/priorities";
+import { authSessionOptions } from "@/lib/query-options/auth";
+import { instanceNotificationSettingsOptions } from "@/lib/query-options/instanceSettings";
 import { SETTINGS_PREFETCH_STALE_TIME_MS } from "@/lib/settings-prefetch";
 import { isLowSignalIssueContentOnlyUpdate, issueUpdatedChangedKeys as sharedIssueUpdatedChangedKeys, type Agent, type Issue, type LiveEvent } from "@rudderhq/shared";
 import { useQuery, useQueryClient, type QueryClient } from "@tanstack/react-query";
 import { useEffect, useRef, type ReactNode } from "react";
 import type { RunForIssue } from "../api/activity";
 import type { ActiveRunForIssue, LiveRunForIssue } from "../api/agent-runs";
-import { authApi } from "../api/auth";
 import { toOrganizationRelativePath } from "../lib/organization-routes";
 import { queryKeys } from "../lib/queryKeys";
 import { useLocation } from "../lib/router";
@@ -923,16 +923,8 @@ export function LiveUpdatesProvider({ children }: { children: ReactNode }) {
   const operatorDisplayName = useOperatorDisplayName();
   const gateRef = useRef<ToastGate>({ cooldownHits: new Map(), suppressUntil: 0 });
   const pathnameRef = useRef(location.pathname);
-  const { data: session } = useQuery({
-    queryKey: queryKeys.auth.session,
-    queryFn: () => authApi.getSession(),
-    retry: false,
-  });
-  const { data: notificationSettings } = useQuery({
-    queryKey: queryKeys.instance.notificationSettings,
-    queryFn: () => instanceSettingsApi.getNotifications(),
-    staleTime: SETTINGS_PREFETCH_STALE_TIME_MS,
-  });
+  const { data: session } = useQuery(authSessionOptions({ retry: false }));
+  const { data: notificationSettings } = useQuery(instanceNotificationSettingsOptions({ staleTime: SETTINGS_PREFETCH_STALE_TIME_MS }));
   const currentUserId = session?.user?.id ?? session?.session?.userId ?? null;
   const notificationPreferences: LiveNotificationPreferences = {
     issueNotifications:

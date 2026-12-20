@@ -1,4 +1,5 @@
 import { Button } from "@/components/ui/button";
+import { workspaceBackupsOptions } from "@/lib/query-options/orgs";
 import {
   WORKSPACE_BACKUP_DEFAULT_RETENTION_DAYS,
   WORKSPACE_BACKUP_OFFLINE_INTERVAL_HOURS,
@@ -23,6 +24,7 @@ import { PageSkeleton } from "../components/PageSkeleton";
 import { useBreadcrumbs } from "../context/BreadcrumbContext";
 import { useDialog } from "../context/DialogContext";
 import { useToast } from "../context/ToastContext";
+import { useSingleBreadcrumb } from "../hooks/usePageBreadcrumbs";
 import { useViewedOrganization } from "../hooks/useViewedOrganization";
 import { applyOrganizationPrefix, getOrganizationRouteKey } from "../lib/organization-routes";
 import { queryKeys } from "../lib/queryKeys";
@@ -134,9 +136,7 @@ export function OrganizationWorkspaceBackups() {
   const requestedBackupId = searchParams.get("backup");
   const selectedFilePath = searchParams.get("file");
 
-  useEffect(() => {
-    setBreadcrumbs([{ label: "Workspace backups" }]);
-  }, [setBreadcrumbs]);
+  useSingleBreadcrumb(setBreadcrumbs, "Workspace backups");
 
   const libraryHref = applyOrganizationPrefix(
     "/library",
@@ -160,12 +160,11 @@ export function OrganizationWorkspaceBackups() {
     return () => setHeaderActions(null);
   }, [libraryHref, setHeaderActions, viewedOrganization]);
 
-  const backupsQuery = useQuery({
-    queryKey: queryKeys.organizations.workspaceBackups(viewedOrganizationId ?? "__none__"),
-    queryFn: () => organizationsApi.listWorkspaceBackups(viewedOrganizationId!),
-    enabled: !!viewedOrganizationId,
-    refetchOnWindowFocus: false,
-  });
+  const backupsQuery = useQuery(workspaceBackupsOptions(
+    viewedOrganizationId!,
+    { enabled: !!viewedOrganizationId, refetchOnWindowFocus: false },
+    viewedOrganizationId ?? "__none__",
+  ));
 
   const backups = backupsQuery.data?.backups ?? [];
   const selectedBackup = backups.find((backup) => backup.id === requestedBackupId) ?? backups.find(canBrowseBackup) ?? backups[0] ?? null;

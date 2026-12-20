@@ -1,10 +1,11 @@
+import { issueActiveRunOptions, issueLiveRunsOptions } from "@/lib/query-options/agent-runs";
+import { agentsListOptions } from "@/lib/query-options/agents";
 import { Link } from "@/lib/router";
 import { shortRefFor } from "@rudderhq/shared";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { ExternalLink, LoaderCircle, Square } from "lucide-react";
 import { useMemo, useState } from "react";
 import { agentRunsApi, type LiveRunForIssue } from "../api/agent-runs";
-import { agentsApi } from "../api/agents";
 import { useToast } from "../context/ToastContext";
 import { queryKeys } from "../lib/queryKeys";
 import { cn, formatDateTime, formatRunElapsedDuration } from "../lib/utils";
@@ -33,19 +34,11 @@ export function LiveRunWidget({ issueId, orgId }: LiveRunWidgetProps) {
   const { pushToast } = useToast();
   const [cancellingRunIds, setCancellingRunIds] = useState(new Set<string>());
 
-  const { data: liveRuns } = useQuery({
-    queryKey: queryKeys.issues.liveRuns(issueId),
-    queryFn: () => agentRunsApi.liveRunsForIssue(issueId),
-    enabled: !!issueId,
-    refetchInterval: 3000,
-  });
+  const { data: liveRuns } = useQuery(issueLiveRunsOptions(issueId, { enabled: !!issueId, refetchInterval: 3000 }));
 
-  const { data: activeRun } = useQuery({
-    queryKey: queryKeys.issues.activeRun(issueId),
-    queryFn: () => agentRunsApi.activeRunForIssue(issueId),
-    enabled: !!issueId,
-    refetchInterval: 3000,
-  });
+  const { data: activeRun } = useQuery(
+    issueActiveRunOptions(issueId, { enabled: !!issueId, refetchInterval: 3000 }),
+  );
 
   const runs = useMemo(() => {
     const deduped = new Map<string, LiveRunForIssue>();
@@ -75,11 +68,9 @@ export function LiveRunWidget({ issueId, orgId }: LiveRunWidgetProps) {
 
   const { transcriptByRun, hasOutputForRun } = useLiveRunTranscripts({ runs, orgId });
   const hasActiveRun = runs.some(isRunActive);
-  const { data: agents } = useQuery({
-    queryKey: queryKeys.agents.list(orgId ?? "__none__"),
-    queryFn: () => agentsApi.list(orgId!),
-    enabled: Boolean(orgId) && runs.length > 0,
-  });
+  const { data: agents } = useQuery(
+    agentsListOptions(orgId!, { enabled: Boolean(orgId) && runs.length > 0 }, orgId ?? "__none__"),
+  );
   const agentById = useMemo(() => new Map((agents ?? []).map((agent) => [agent.id, agent])), [agents]);
 
   const handleCancelRun = async (runId: string) => {

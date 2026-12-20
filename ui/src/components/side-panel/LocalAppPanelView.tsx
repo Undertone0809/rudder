@@ -21,6 +21,7 @@ import {
   savedViewKeepInputFromSidePanelTarget,
   type MessengerSavedViewKeepInput,
 } from "@/lib/messenger-saved-views";
+import { messengerSavedViewOptions } from "@/lib/query-options/messenger";
 import { queryKeys } from "@/lib/queryKeys";
 import { useNavigate } from "@/lib/router";
 import type { SidePanelTarget } from "@/lib/side-panel-targets";
@@ -87,11 +88,13 @@ export function LocalAppPanelView({
     enabled: supported,
     staleTime: 1_000,
   });
-  const savedViewQuery = useQuery({
-    queryKey: queryKeys.messenger.savedView(selectedOrganizationId ?? "__none__", effectiveSavedViewId ?? "__none__"),
-    queryFn: () => messengerApi.getSavedView(selectedOrganizationId!, effectiveSavedViewId!),
-    enabled: Boolean(selectedOrganizationId && effectiveSavedViewId),
-  });
+  const savedViewQuery = useQuery(messengerSavedViewOptions(
+    selectedOrganizationId!,
+    effectiveSavedViewId!,
+    { enabled: Boolean(selectedOrganizationId && effectiveSavedViewId) },
+    selectedOrganizationId ?? "__none__",
+    effectiveSavedViewId ?? "__none__",
+  ));
   const pinMutation = useMutation({
     mutationFn: async (pinned: boolean) => {
       if (effectiveSavedViewId) {
