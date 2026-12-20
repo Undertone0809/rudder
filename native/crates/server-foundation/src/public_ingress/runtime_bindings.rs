@@ -48,9 +48,7 @@ async fn read(
     org_id: String,
     input: Request,
 ) -> HttpResponse {
-    if let Some(response) = super::read_request::body_or_host_rejection(&state, &request, &body) {
-        return response;
-    }
+    check_response! { super::read_request::body_or_host_rejection(&state, &request, &body) }
     let foundation = &state.foundation;
     let canonical_path = match &input {
         Request::PublicCurrent { target } => format!(
@@ -136,9 +134,7 @@ async fn read(
     }
     // Mint the existing opaque VerifiedActor only from DB-resolved identity.
     // Caller headers never provide claims, signature, session or request ID.
-    let Some(key) = foundation.config.actor_envelope_key.as_ref() else {
-        return unavailable();
-    };
+    require_some! { key = foundation.config.actor_envelope_key.as_ref(), unavailable() }
     let action = match &input {
         Request::PublicCurrent { .. } => "runtime.binding.public_current",
         Request::PublicRead { .. } => "runtime.binding.public_read",
@@ -183,9 +179,7 @@ async fn read(
         .await
     {
         Ok(value) => {
-            if tx.commit().await.is_err() {
-                return unavailable();
-            }
+            check_response! { if tx.commit().await.is_err() => unavailable() }
             HttpResponse::Ok().json(value)
         }
         Err(Error::Http(status, message)) => HttpResponse::build(

@@ -160,9 +160,7 @@ fn validate_instructions(operation: &str, value: Option<&Value>) -> Result<Value
         _ => {
             let path = nonempty(input.get("path"))
                 .ok_or_else(|| http(422, "Invalid instructions file path"))?;
-            let content = input
-                .get("content")
-                .and_then(Value::as_str)
+            let content = json_field!(input, "content", Value::as_str)
                 .ok_or_else(|| http(422, "Invalid instructions file content"))?;
             if instruction_relative_path(path).is_none()
                 || content.len() > MAX_INSTRUCTION_FILE_BYTES
@@ -174,9 +172,7 @@ fn validate_instructions(operation: &str, value: Option<&Value>) -> Result<Value
     };
     let mut optional = |key: &str, valid: fn(&Value) -> bool, message| {
         if let Some(value) = input.get(key) {
-            if !valid(value) {
-                return Err(http(422, message));
-            }
+            reject_if! { !valid(value), http(422, message) }
             output[key] = value.clone();
         }
         Ok(())
@@ -422,9 +418,7 @@ fn validate_create_model_format(agent_runtime_type: &str, config: &Value) -> Res
         _ => return Ok(()),
     };
 
-    let model = config
-        .get("model")
-        .and_then(Value::as_str)
+    let model = json_field!(config, "model", Value::as_str)
         .map(str::trim)
         .unwrap_or_default();
     if !provider_model_format(model) {
@@ -467,10 +461,12 @@ pub(super) fn normalize_public_agent_create(input: Option<Value>) -> Result<Valu
     if let Some(Value::Object(permissions)) = public.get_mut("permissions") {
         permissions.retain(|key, _| matches!(key.as_str(), "canCreateAgents" | "canManageSkills"));
     }
-    let seed_intelligence_defaults = source
-        .get("seedOrganizationIntelligenceDefaults")
-        .and_then(Value::as_bool)
-        .unwrap_or(false);
+    let seed_intelligence_defaults = json_field!(
+        source,
+        "seedOrganizationIntelligenceDefaults",
+        Value::as_bool
+    )
+    .unwrap_or(false);
 
     let icon = match source.get("icon") {
         None | Some(Value::Null) => None,
@@ -498,10 +494,7 @@ pub(super) fn normalize_public_agent_create(input: Option<Value>) -> Result<Valu
     };
 
     let mut config = config_or_default(&public, "agentRuntimeConfig")?;
-    let runtime_type = public
-        .get("agentRuntimeType")
-        .and_then(Value::as_str)
-        .unwrap_or("process");
+    let runtime_type = json_field!(public, "agentRuntimeType", Value::as_str).unwrap_or("process");
     // Public API runtime types are the shared contract. Older Rust-private
     // records may still contain gemini_local, but it is not a public create
     // option in this version of @rudderhq/shared.
@@ -770,7 +763,7 @@ impl<'a> EnvBinding<'a> {
         }
         let object = value.as_object()?;
         let strict_keys = mode == EnvBindingMode::Create;
-        match object.get("type").and_then(Value::as_str)? {
+        match json_field!(object, "type", Value::as_str)? {
             "plain" => {
                 if strict_keys
                     && object
@@ -830,9 +823,7 @@ fn validate_env<'a>(value: &'a Value, path: &str) -> Result<Vec<(&'a str, EnvBin
     let mut output = Vec::with_capacity(object.len());
     for (key, value) in object {
         let invalid = || unsupported_field(&format!("{path}.{key}"));
-        if !env_key(key) {
-            return Err(invalid());
-        }
+        reject_if! { !env_key(key), invalid() }
         let binding = EnvBinding::parse(value, EnvBindingMode::Create).ok_or_else(invalid)?;
         output.push((key.as_str(), binding));
     }
@@ -850,19 +841,13 @@ fn validate_model_fallbacks(value: &Value, path: &str) -> Result<()> {
     for (index, fallback) in fallbacks.iter().enumerate() {
         let item_path = format!("{path}[{index}]");
         if let Some(model) = fallback.as_str() {
-            if model.trim().is_empty() {
-                return Err(unsupported_field(&item_path));
-            }
+            reject_if! { model.trim().is_empty(), unsupported_field(&item_path) }
             continue;
         }
         let Some(record) = fallback.as_object() else {
             return Err(unsupported_field(&item_path));
         };
-        if !record
-            .get("agentRuntimeType")
-            .and_then(Value::as_str)
-            .is_some_and(valid_runtime_type)
-        {
+        if !json_field!(record, "agentRuntimeType", Value::as_str).is_some_and(valid_runtime_type) {
             return Err(unsupported_field(&format!("{item_path}.agentRuntimeType")));
         }
         if nonempty(record.get("model")).is_none() {
@@ -952,7 +937,7 @@ fn apply_runtime_defaults(
         .any(|key| object.get(*key).is_some_and(Value::is_boolean))
     {
         let bypass = public_agent_create
-            || object.get("profileId").and_then(Value::as_str) != Some("operator-default");
+            || json_field!(object, "profileId", Value::as_str) != Some("operator-default");
         object.insert(
             "dangerouslyBypassApprovalsAndSandbox".to_owned(),
             json!(bypass),
@@ -975,7 +960,7 @@ fn apply_runtime_defaults(
                 && nonempty(object.get("reasoningEffort")).is_none()
             {
                 let effort = if creating
-                    && object.get("model").and_then(Value::as_str).map(str::trim)
+                    && json_field!(object, "model", Value::as_str).map(str::trim)
                         == Some(NEW_CODEX_MODEL)
                 {
                     "high"
@@ -1290,9 +1275,7 @@ fn parse_instructions_bundle(value: &Value) -> Result<AgentCreateInstructionsBun
             &["nodeOwned", "instructionsBundle", "files"],
         )
     })?;
-    if files.len() > MAX_INSTRUCTION_FILES {
-        return Err(unsupported_field(FILES));
-    }
+    reject_if! { files.len() > MAX_INSTRUCTION_FILES, unsupported_field(FILES) }
     let mut output = BTreeMap::new();
     let mut casefolded = BTreeSet::from([entry_file.to_lowercase()]);
     let mut total = entry_file.len();
@@ -1309,15 +1292,11 @@ fn parse_instructions_bundle(value: &Value) -> Result<AgentCreateInstructionsBun
                 &["nodeOwned", "instructionsBundle", "files", path],
             )
         })?;
-        if body.len() > MAX_INSTRUCTION_FILE_BYTES {
-            return Err(invalid_path());
-        }
+        reject_if! { body.len() > MAX_INSTRUCTION_FILE_BYTES, invalid_path() }
         total = total
             .saturating_add(normalized.len())
             .saturating_add(body.len());
-        if total > MAX_INSTRUCTION_BUNDLE_BYTES {
-            return Err(unsupported_field(FILES));
-        }
+        reject_if! { total > MAX_INSTRUCTION_BUNDLE_BYTES, unsupported_field(FILES) }
         if output.insert(normalized, body.to_owned()).is_some() {
             return Err(invalid_path());
         }

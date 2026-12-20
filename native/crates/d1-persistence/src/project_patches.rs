@@ -338,10 +338,7 @@ fn parse_resource_attachment_operation(
     value: Value,
 ) -> Result<ResourceAttachmentOperation, StoreError> {
     let object = value.as_object().ok_or(StoreError::InvalidInput)?;
-    let kind = object
-        .get("kind")
-        .and_then(Value::as_str)
-        .ok_or(StoreError::InvalidInput)?;
+    let kind = json_field!(object, "kind", Value::as_str).ok_or(StoreError::InvalidInput)?;
     if kind == "attach" {
         // ResourceAttachmentInput rejects unknown fields.
         let mut input = object.clone();
@@ -431,14 +428,13 @@ pub(crate) async fn apply(
     }
     metadata.check_fresh(scope.version, scope.fence_epoch)?;
 
-    let project = sqlx::query(
+    let project = pg_query!(
         "SELECT name, goal_id::text AS goal_id
          FROM projects
          WHERE id=$1::uuid AND org_id=$2::uuid
          FOR UPDATE",
+        [&command.project_id, &command.organization_id],
     )
-    .bind(&command.project_id)
-    .bind(&command.organization_id)
     .fetch_optional(&mut **tx)
     .await?
     .ok_or(StoreError::NotFound)?;
@@ -602,9 +598,7 @@ async fn validate_project_patch_targets(
 ) -> Result<(), StoreError> {
     if let Some(goal_ids) = patch.goal_ids.as_deref() {
         let unique_goal_ids: HashSet<&str> = goal_ids.iter().map(String::as_str).collect();
-        if unique_goal_ids.len() != goal_ids.len() {
-            return Err(StoreError::InvalidInput);
-        }
+        reject_if! { unique_goal_ids.len() != goal_ids.len(), StoreError::InvalidInput }
         goal_sets::lock_goals(
             tx,
             &command.organization_id,
@@ -614,18 +608,15 @@ async fn validate_project_patch_targets(
         .await?;
     }
     if let Some(Some(agent_id)) = patch.lead_agent_id.as_ref() {
-        let belongs: bool = sqlx::query_scalar(
+        let belongs: bool = pg_scalar!(
             "SELECT EXISTS(
                SELECT 1 FROM agents WHERE id=$1::uuid AND org_id=$2::uuid
              )",
+            [agent_id, &command.organization_id],
         )
-        .bind(agent_id)
-        .bind(&command.organization_id)
         .fetch_one(&mut **tx)
         .await?;
-        if !belongs {
-            return Err(StoreError::InvalidInput);
-        }
+        reject_if! { !belongs, StoreError::InvalidInput }
     }
     Ok(())
 }
@@ -724,34 +715,28 @@ async fn replace_resources(
         .filter_map(|attachment| attachment.sort_order)
         .max()
         .unwrap_or(0);
-    if max_sort_order > i32::MAX as u64 {
-        return Err(StoreError::InvalidInput);
-    }
+    reject_if! { max_sort_order > i32::MAX as u64, StoreError::InvalidInput }
 
     if !attachments.is_empty() {
         let resource_ids: Vec<String> = attachments
             .iter()
             .map(|attachment| attachment.resource_id.clone())
             .collect();
-        let found: Vec<String> = sqlx::query_scalar(
+        let found: Vec<String> = pg_scalar!(
             "SELECT id::text FROM organization_resources
              WHERE org_id=$1::uuid AND id=ANY($2::text[]::uuid[])",
+            [&command.organization_id, &resource_ids],
         )
-        .bind(&command.organization_id)
-        .bind(&resource_ids)
         .fetch_all(&mut **tx)
         .await?;
-        if found.len() != resource_ids.len() {
-            return Err(StoreError::InvalidInput);
-        }
+        reject_if! { found.len() != resource_ids.len(), StoreError::InvalidInput }
     }
 
-    sqlx::query(
+    pg_query!(
         "DELETE FROM project_resource_attachments
          WHERE org_id=$1::uuid AND project_id=$2::uuid",
+        [&command.organization_id, &command.project_id],
     )
-    .bind(&command.organization_id)
-    .bind(&command.project_id)
     .execute(&mut **tx)
     .await?;
     for (index, attachment) in attachments.into_iter().enumerate() {
@@ -761,18 +746,14 @@ async fn replace_resources(
             .transpose()
             .map_err(|_| StoreError::InvalidInput)?
             .unwrap_or(i32::try_from(index).map_err(|_| StoreError::InvalidInput)?);
-        sqlx::query(
+        pg_query!(
             "INSERT INTO project_resource_attachments
                (org_id, project_id, resource_id, role, note, sort_order, is_primary)
              VALUES ($1::uuid, $2::uuid, $3::uuid, $4, $5, $6, $7)",
+            [&command.organization_id, &command.project_id],
+            [&attachment.resource_id, attachment.role, attachment.note],
+            [sort_order, attachment.is_primary],
         )
-        .bind(&command.organization_id)
-        .bind(&command.project_id)
-        .bind(&attachment.resource_id)
-        .bind(attachment.role)
-        .bind(attachment.note)
-        .bind(sort_order)
-        .bind(attachment.is_primary)
         .execute(&mut **tx)
         .await?;
     }
@@ -800,15 +781,14 @@ async fn apply_resource_attachment_operation(
                 return Err(StoreError::NotFound);
             }
 
-            let existing = sqlx::query(
+            let existing = pg_query!(
                 "SELECT id::text AS attachment_id, role, note, sort_order, is_primary
                  FROM project_resource_attachments
                  WHERE org_id=$1::uuid AND project_id=$2::uuid AND resource_id::text=$3
                  FOR UPDATE",
+                [&command.organization_id, &command.project_id],
+                [&input.resource_id],
             )
-            .bind(&command.organization_id)
-            .bind(&command.project_id)
-            .bind(&input.resource_id)
             .fetch_optional(&mut **tx)
             .await?;
 
@@ -828,30 +808,24 @@ async fn apply_resource_attachment_operation(
                     .unwrap_or(current_sort_order);
                 let is_primary = input.is_primary.unwrap_or(current_is_primary);
                 if is_primary {
-                    sqlx::query(
+                    pg_query!(
                         "UPDATE project_resource_attachments
                          SET is_primary=false, updated_at=now()
                          WHERE org_id=$1::uuid AND project_id=$2::uuid AND is_primary=true
                            AND id::text<>$3",
+                        [&command.organization_id, &command.project_id],
+                        [&attachment_id],
                     )
-                    .bind(&command.organization_id)
-                    .bind(&command.project_id)
-                    .bind(&attachment_id)
                     .execute(&mut **tx)
                     .await?;
                 }
-                sqlx::query(
+                pg_query!(
                     "UPDATE project_resource_attachments
                      SET role=$4, note=$5, sort_order=$6, is_primary=$7, updated_at=now()
                      WHERE org_id=$1::uuid AND project_id=$2::uuid AND id::text=$3",
+                    [&command.organization_id, &command.project_id],
+                    [&attachment_id, &role, &note, sort_order, is_primary],
                 )
-                .bind(&command.organization_id)
-                .bind(&command.project_id)
-                .bind(&attachment_id)
-                .bind(&role)
-                .bind(&note)
-                .bind(sort_order)
-                .bind(is_primary)
                 .execute(&mut **tx)
                 .await?;
                 (attachment_id, role, is_primary)
@@ -876,29 +850,23 @@ async fn apply_resource_attachment_operation(
                 let note = normalize_nullable_text(input.note.as_deref());
                 let is_primary = input.is_primary.unwrap_or(false);
                 if is_primary {
-                    sqlx::query(
+                    pg_query!(
                         "UPDATE project_resource_attachments
                          SET is_primary=false, updated_at=now()
                          WHERE org_id=$1::uuid AND project_id=$2::uuid AND is_primary=true",
+                        [&command.organization_id, &command.project_id],
                     )
-                    .bind(&command.organization_id)
-                    .bind(&command.project_id)
                     .execute(&mut **tx)
                     .await?;
                 }
-                let attachment_id: String = sqlx::query_scalar(
+                let attachment_id: String = pg_scalar!(
                     "INSERT INTO project_resource_attachments
                        (org_id, project_id, resource_id, role, note, sort_order, is_primary)
                      VALUES ($1::uuid, $2::uuid, $3::uuid, $4, $5, $6, $7)
                      RETURNING id::text",
+                    [&command.organization_id, &command.project_id],
+                    [&input.resource_id, &role, &note, sort_order, is_primary],
                 )
-                .bind(&command.organization_id)
-                .bind(&command.project_id)
-                .bind(&input.resource_id)
-                .bind(&role)
-                .bind(&note)
-                .bind(sort_order)
-                .bind(is_primary)
                 .fetch_one(&mut **tx)
                 .await?;
                 (attachment_id, role, is_primary)
@@ -925,15 +893,14 @@ async fn apply_resource_attachment_operation(
             sort_order,
             is_primary,
         } => {
-            let existing = sqlx::query(
+            let existing = pg_query!(
                 "SELECT role, note, sort_order, is_primary
                  FROM project_resource_attachments
                  WHERE org_id=$1::uuid AND project_id=$2::uuid AND id::text=$3
                  FOR UPDATE",
+                [&command.organization_id, &command.project_id],
+                [attachment_id],
             )
-            .bind(&command.organization_id)
-            .bind(&command.project_id)
-            .bind(attachment_id)
             .fetch_optional(&mut **tx)
             .await?
             .ok_or(StoreError::NotFound)?;
@@ -953,30 +920,25 @@ async fn apply_resource_attachment_operation(
                 .unwrap_or(current_sort_order);
             let next_is_primary = is_primary.unwrap_or(current_is_primary);
             if next_is_primary {
-                sqlx::query(
+                pg_query!(
                     "UPDATE project_resource_attachments
                      SET is_primary=false, updated_at=now()
                      WHERE org_id=$1::uuid AND project_id=$2::uuid AND is_primary=true
                        AND id::text<>$3",
+                    [&command.organization_id, &command.project_id],
+                    [attachment_id],
                 )
-                .bind(&command.organization_id)
-                .bind(&command.project_id)
-                .bind(attachment_id)
                 .execute(&mut **tx)
                 .await?;
             }
-            sqlx::query(
+            pg_query!(
                 "UPDATE project_resource_attachments
                  SET role=$4, note=$5, sort_order=$6, is_primary=$7, updated_at=now()
                  WHERE org_id=$1::uuid AND project_id=$2::uuid AND id::text=$3",
+                [&command.organization_id, &command.project_id],
+                [attachment_id, &next_role, &next_note],
+                [next_sort_order, next_is_primary],
             )
-            .bind(&command.organization_id)
-            .bind(&command.project_id)
-            .bind(attachment_id)
-            .bind(&next_role)
-            .bind(&next_note)
-            .bind(next_sort_order)
-            .bind(next_is_primary)
             .execute(&mut **tx)
             .await?;
             let response = read_resource_attachment_response(tx, command, attachment_id).await?;
@@ -1007,17 +969,14 @@ async fn apply_resource_attachment_operation(
         }
         ResourceAttachmentOperation::Remove { attachment_id } => {
             let response = read_resource_attachment_response(tx, command, attachment_id).await?;
-            let resource_id = response
-                .get("resourceId")
-                .and_then(Value::as_str)
+            let resource_id = json_field!(response, "resourceId", Value::as_str)
                 .ok_or(StoreError::InvalidProjection)?;
-            sqlx::query(
+            pg_query!(
                 "DELETE FROM project_resource_attachments
                  WHERE org_id=$1::uuid AND project_id=$2::uuid AND id::text=$3",
+                [&command.organization_id, &command.project_id],
+                [attachment_id],
             )
-            .bind(&command.organization_id)
-            .bind(&command.project_id)
-            .bind(attachment_id)
             .execute(&mut **tx)
             .await?;
             Ok(ResourceAttachmentActivity {
@@ -1036,7 +995,7 @@ async fn read_resource_attachment_response(
     command: &ProjectPatchCommand,
     attachment_id: &str,
 ) -> Result<Value, StoreError> {
-    let row = sqlx::query(
+    let row = pg_query!(
         "SELECT a.id::text AS attachment_id,
                 a.org_id::text AS attachment_org_id,
                 a.project_id::text AS project_id,
@@ -1061,10 +1020,9 @@ async fn read_resource_attachment_response(
            ON r.org_id=a.org_id AND r.id=a.resource_id
          WHERE a.org_id=$1::uuid AND a.project_id=$2::uuid AND a.id::text=$3
          FOR UPDATE OF a",
+        [&command.organization_id, &command.project_id],
+        [attachment_id],
     )
-    .bind(&command.organization_id)
-    .bind(&command.project_id)
-    .bind(attachment_id)
     .fetch_optional(&mut **tx)
     .await?
     .ok_or(StoreError::NotFound)?;
@@ -1104,15 +1062,14 @@ async fn read_existing_attachments(
     tx: &mut transaction::Tx<'_>,
     command: &ProjectPatchCommand,
 ) -> Result<Vec<Attachment>, StoreError> {
-    let rows = sqlx::query(
+    let rows = pg_query!(
         "SELECT resource_id::text, role, note, sort_order, is_primary
          FROM project_resource_attachments
          WHERE org_id=$1::uuid AND project_id=$2::uuid
          ORDER BY sort_order, created_at
          FOR UPDATE",
+        [&command.organization_id, &command.project_id],
     )
-    .bind(&command.organization_id)
-    .bind(&command.project_id)
     .fetch_all(&mut **tx)
     .await?;
     rows.into_iter()
@@ -1159,19 +1116,16 @@ pub(crate) async fn create_or_reuse_resource(
         .map(serde_json::to_string)
         .transpose()
         .map_err(|_| StoreError::InvalidInput)?;
-    let id = sqlx::query_scalar(
+    let id = pg_scalar!(
         "INSERT INTO organization_resources
            (org_id, name, kind, source_type, locator, description, metadata)
          VALUES ($1::uuid, $2, $3, $4, $5, $6, $7::jsonb)
          RETURNING id::text",
+        [organization_id, input.name.trim(), &input.kind],
+        [source_type, locator],
+        [normalize_nullable_text(input.description.as_deref())],
+        [metadata],
     )
-    .bind(organization_id)
-    .bind(input.name.trim())
-    .bind(&input.kind)
-    .bind(source_type)
-    .bind(locator)
-    .bind(normalize_nullable_text(input.description.as_deref()))
-    .bind(metadata)
     .fetch_one(&mut **tx)
     .await?;
     Ok((id, true))

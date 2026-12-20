@@ -22,9 +22,7 @@ pub(crate) struct NativePrivateHostGate {
 
 impl NativePrivateHostGate {
     pub(crate) fn parse(value: &str) -> Result<Self, &'static str> {
-        if value.len() > 16 * 1024 {
-            return Err("configuration is too large");
-        }
+        reject_if! { value.len() > 16 * 1024, "configuration is too large" }
         let gate: Self = serde_json::from_str(value).map_err(|_| "invalid JSON configuration")?;
         if gate.allowed_hostnames.len() > 256
             || gate.allowed_hostnames.iter().any(|host| host.len() > 255)

@@ -210,9 +210,7 @@ async fn control_read(
     body: &[u8],
 ) -> Result<(RequestPermit, PgPool, BrowserPrincipal), HttpResponse> {
     canonical(request, chat, suffix).map_err(|response| *response)?;
-    if !body.is_empty() {
-        return Err(error(StatusCode::BAD_REQUEST, "body_not_allowed"));
-    }
+    reject_if! { !body.is_empty(), error(StatusCode::BAD_REQUEST, "body_not_allowed") }
     control_principal(state, request, chat, false).await
 }
 
@@ -312,10 +310,10 @@ async fn checkpoint(
     if !request.query_string().is_empty() {
         return error(StatusCode::BAD_REQUEST, "query_not_allowed");
     }
-    let input: CheckpointInput = match serde_json::from_slice(&body) {
-        Ok(input) => input,
-        Err(_) => return error(StatusCode::BAD_REQUEST, "invalid_checkpoint"),
-    };
+    let input: CheckpointInput = try_response!(serde_json::from_slice(&body), |_| error(
+        StatusCode::BAD_REQUEST,
+        "invalid_checkpoint"
+    ));
     let (_permit, pool, actor) =
         try_response!(control_principal(&state, &request, &chat, true).await);
     result(
@@ -370,10 +368,10 @@ async fn stop(
     if !request.query_string().is_empty() {
         return error(StatusCode::BAD_REQUEST, "query_not_allowed");
     }
-    let target_input: StopTargetInput = match serde_json::from_slice(&body) {
-        Ok(input) => input,
-        Err(_) => return error(StatusCode::BAD_REQUEST, "complete_stop_fence_required"),
-    };
+    let target_input: StopTargetInput = try_response!(serde_json::from_slice(&body), |_| error(
+        StatusCode::BAD_REQUEST,
+        "complete_stop_fence_required"
+    ));
     let (_permit, pool, actor) =
         try_response!(control_principal(&state, &request, &chat, true).await);
     let authority = match control::read_stop_target_authority(
@@ -395,16 +393,16 @@ async fn stop(
         // fence. Never route a failed Native control operation through Node.
         use actix_web::FromRequest;
         let mut buffered = actix_web::dev::Payload::from(body);
-        let payload = match web::Payload::from_request(&request, &mut buffered).await {
-            Ok(payload) => payload,
-            Err(_) => return unavailable(),
-        };
+        let payload = try_response!(
+            web::Payload::from_request(&request, &mut buffered).await,
+            |_| unavailable()
+        );
         return super::forward_compatibility(state, proxy, request, payload).await;
     }
-    let input: StopInput = match serde_json::from_slice(&body) {
-        Ok(input) => input,
-        Err(_) => return error(StatusCode::BAD_REQUEST, "complete_stop_fence_required"),
-    };
+    let input: StopInput = try_response!(serde_json::from_slice(&body), |_| error(
+        StatusCode::BAD_REQUEST,
+        "complete_stop_fence_required"
+    ));
     let stop_request = control::StopRequest {
         conversation_id: chat.into_inner(),
         generation_id: input.expected_generation_id,
@@ -414,10 +412,10 @@ async fn stop(
         requested_render_seq: input.last_committed_render_seq,
         requested_body_hash: input.rendered_body_hash,
     };
-    let receipt = match control::request_stop(&pool, &actor, &stop_request).await {
-        Ok(receipt) => receipt,
-        Err(error) => return result::<serde_json::Value>(Err(error)),
-    };
+    let receipt = try_response!(
+        control::request_stop(&pool, &actor, &stop_request).await,
+        |error| result::<serde_json::Value>(Err(error))
+    );
     if matches!(
         receipt.outcome,
         control::StopOutcome::StopIntentRecorded | control::StopOutcome::StopInProgress

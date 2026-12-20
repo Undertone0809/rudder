@@ -419,9 +419,7 @@ fn library_key(command: &ProjectLibraryCommand) -> Result<String, ProjectLibrary
     };
     // The legacy sanitizer preserves dots; do not let '.' or '..' collapse a
     // directory level. Every other emitted byte is a safe ASCII component byte.
-    if key == "." || key == ".." {
-        return Err(ProjectLibraryError::InvalidPath);
-    }
+    reject_if! { key == "." || key == "..", ProjectLibraryError::InvalidPath }
     Ok(key)
 }
 

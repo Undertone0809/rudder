@@ -113,9 +113,7 @@ impl EventInput {
             let end =
                 time::OffsetDateTime::parse(end, &time::format_description::well_known::Rfc3339)
                     .map_err(|_| http(400, "Validation error"))?;
-            if end <= start {
-                return Err(http(400, "Validation error"));
-            }
+            reject_if! { end <= start, http(400, "Validation error") }
         }
         if let Some(all_day) =
             bool_field(value, "allDay", if partial { None } else { Some(false) })?
@@ -162,9 +160,7 @@ pub(super) fn parse_filters(value: &Value) -> Result<Value> {
         .map_err(|_| http(400, "Validation error"))?;
     let e = time::OffsetDateTime::parse(&end, &time::format_description::well_known::Rfc3339)
         .map_err(|_| http(400, "Validation error"))?;
-    if e <= s {
-        return Err(http(400, "Validation error"));
-    }
+    reject_if! { e <= s, http(400, "Validation error") }
     let mut out = Map::new();
     out.insert("start".into(), Value::String(start));
     out.insert("end".into(), Value::String(end));
@@ -204,19 +200,17 @@ pub(super) async fn list_events(
     let query = format!(
         "SELECT {ejson} AS value FROM calendar_events e LEFT JOIN calendar_sources j_source ON j_source.id=e.source_id AND j_source.org_id=e.org_id LEFT JOIN agents j_agent ON j_agent.id=e.owner_agent_id AND j_agent.org_id=e.org_id LEFT JOIN issues j_issue ON j_issue.id=e.issue_id AND j_issue.org_id=e.org_id LEFT JOIN automations j_automation ON j_automation.org_id=j_issue.org_id AND j_issue.origin_kind='automation_execution' AND j_issue.origin_id=j_automation.id::text WHERE e.org_id=$1::uuid AND e.deleted_at IS NULL AND e.start_at<$3::timestamptz AND e.end_at>$2::timestamptz AND (cardinality($4::text[])=0 OR e.owner_agent_id=ANY(($4::text[])::uuid[])) AND (cardinality($5::text[])=0 OR e.source_id=ANY(($5::text[])::uuid[])) AND (cardinality($6::text[])=0 OR e.event_kind=ANY($6::text[])) AND (cardinality($7::text[])=0 OR e.event_status=ANY($7::text[])) ORDER BY e.start_at,e.title"
     );
-    let persisted = sqlx::query(&query)
-        .bind(org)
-        .bind(start)
-        .bind(end)
-        .bind(agent_ids.clone())
-        .bind(source_ids.clone())
-        .bind(kinds.clone())
-        .bind(statuses.clone())
-        .fetch_all(pool)
-        .await?
-        .into_iter()
-        .map(list_value)
-        .collect::<Result<Vec<_>>>()?;
+    let persisted = pg_query!(
+        &query,
+        [org, start, end],
+        [agent_ids.clone(), source_ids.clone()],
+        [kinds.clone(), statuses.clone()],
+    )
+    .fetch_all(pool)
+    .await?
+    .into_iter()
+    .map(list_value)
+    .collect::<Result<Vec<_>>>()?;
     let projection_filters = ProjectionFilters {
         start,
         end,
@@ -256,9 +250,7 @@ pub(super) async fn get_persisted_event<'a>(
     let sql = format!(
         "SELECT {projection} AS value FROM calendar_events e LEFT JOIN calendar_sources j_source ON j_source.id=e.source_id AND j_source.org_id=e.org_id LEFT JOIN agents j_agent ON j_agent.id=e.owner_agent_id AND j_agent.org_id=e.org_id LEFT JOIN issues j_issue ON j_issue.id=e.issue_id AND j_issue.org_id=e.org_id LEFT JOIN automations j_automation ON j_automation.org_id=j_issue.org_id AND j_issue.origin_kind='automation_execution' AND j_issue.origin_id=j_automation.id::text WHERE e.id=$1::uuid AND e.org_id=$2::uuid AND e.deleted_at IS NULL"
     );
-    sqlx::query(&sql)
-        .bind(id)
-        .bind(org)
+    pg_query!(&sql, [id, org],)
         .fetch_optional(executor)
         .await?
         .map(list_value)

@@ -51,16 +51,15 @@ pub(super) async fn lock_conversation(
     organization_id: &str,
     conversation_id: &str,
 ) -> Result<Conversation> {
-    let row = sqlx::query(
+    let row = pg_query!(
         "SELECT status, conversation_kind, preferred_agent_id::text AS preferred_agent_id,
                 routed_agent_id::text AS routed_agent_id,
                 primary_issue_id::text AS primary_issue_id
          FROM chat_conversations
          WHERE org_id=$1::uuid AND id=$2::uuid
          FOR UPDATE",
+        [organization_id, conversation_id],
     )
-    .bind(organization_id)
-    .bind(conversation_id)
     .fetch_optional(&mut **tx)
     .await?
     .ok_or_else(|| http(404, "Chat conversation not found"))?;

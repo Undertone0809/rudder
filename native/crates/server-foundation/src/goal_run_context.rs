@@ -60,18 +60,10 @@ pub(crate) fn build_goal_run_invocation(
     identity: &NativeAgentJwtConfig,
     resources: &GoalStartedResources,
 ) -> Result<GoalRunInvocation, GoalRunContextError> {
-    if input.wake_reason != "goal_started" {
-        return Err(GoalRunContextError::UnsupportedWakeReason);
-    }
-    if !input.context_snapshot.is_object() {
-        return Err(GoalRunContextError::InvalidWakeContext);
-    }
-    if !input.agent_context.is_object() {
-        return Err(GoalRunContextError::InvalidAgentContext);
-    }
-    if !input.prompt_context.is_object() {
-        return Err(GoalRunContextError::InvalidPromptContext);
-    }
+    reject_if! { input.wake_reason != "goal_started", GoalRunContextError::UnsupportedWakeReason }
+    reject_if! { !input.context_snapshot.is_object(), GoalRunContextError::InvalidWakeContext }
+    reject_if! { !input.agent_context.is_object(), GoalRunContextError::InvalidAgentContext }
+    reject_if! { !input.prompt_context.is_object(), GoalRunContextError::InvalidPromptContext }
 
     // Node starts with the durable wake snapshot and then adds the resolved
     // runtime scene facts. Keep the snapshot as the base so the Goal packet
@@ -213,9 +205,7 @@ pub(crate) fn build_goal_run_invocation(
 }
 
 fn prepare_instruction_runtime_context(mut context: Value) -> (Value, Vec<String>) {
-    let Some(context_object) = context.as_object_mut() else {
-        return (context, Vec::new());
-    };
+    require_some! { context_object = context.as_object_mut(), (context, Vec::new()) }
     let workspace_resources = context_object
         .get("rudderWorkspace")
         .and_then(Value::as_object)
@@ -558,9 +548,7 @@ fn valid_template_path(value: &str) -> bool {
 }
 
 fn resolve_path_value(data: &Value, path: &str) -> String {
-    let Some(value) = value_at_path(data, path) else {
-        return missing_path_value(path);
-    };
+    require_some! { value = value_at_path(data, path), missing_path_value(path) }
     match value {
         Value::Null => missing_path_value(path),
         Value::String(value) if value.trim().is_empty() => missing_path_value(path),

@@ -84,21 +84,15 @@ pub(super) async fn handle(
         Err(BodyReadError::Invalid) => return validation_error(),
     };
 
-    if let Some(response) = crate::public_ingress::malformed_public_json_response(&request, &body) {
-        return response;
-    }
-    if let Some(response) = crate::public_ingress::private_host_rejection(&state, &request) {
-        return response;
-    }
+    check_response! { crate::public_ingress::malformed_public_json_response(&request, &body) }
+    check_response! { crate::public_ingress::private_host_rejection(&state, &request) }
     let Some(service) = state.local_account.as_ref() else {
         return api_error(
             StatusCode::SERVICE_UNAVAILABLE,
             "Service temporarily unavailable",
         );
     };
-    if let Some(response) = enforce_agent_context_if_present(&state, &request).await {
-        return response;
-    }
+    check_response! { enforce_agent_context_if_present(&state, &request).await }
 
     match endpoint {
         LocalAccountEndpoint::Exchange => {
@@ -111,9 +105,7 @@ pub(super) async fn handle(
                 Ok(input) => input,
                 Err(issues) => return validation_error_with(issues),
             };
-            if let Some(response) = enforce_selected_session_origin(&state, &request).await {
-                return response;
-            }
+            check_response! { enforce_selected_session_origin(&state, &request).await }
             match service.redeem_exchange(&input.exchange_code).await {
                 Ok(result) => HttpResponse::Ok()
                     .insert_header((header::SET_COOKIE, result.session.set_cookie))
@@ -137,9 +129,7 @@ pub(super) async fn handle(
                 Ok(input) => input,
                 Err(issues) => return validation_error_with(issues),
             };
-            if let Some(response) = enforce_selected_session_origin(&state, &request).await {
-                return response;
-            }
+            check_response! { enforce_selected_session_origin(&state, &request).await }
             match service.redeem_offline(input).await {
                 Ok(result) => HttpResponse::Ok()
                     .insert_header((header::SET_COOKIE, result.session.set_cookie))
@@ -155,14 +145,9 @@ pub(super) async fn handle(
             }
         }
         LocalAccountEndpoint::Claim | LocalAccountEndpoint::SignoutAll => {
-            if !valid_ignored_json_body(&request, &body) {
-                return validation_error();
-            }
+            check_response! { if !valid_ignored_json_body(&request, &body) => validation_error() }
             let (user_id, requires_origin) =
-                match require_local_board_identity(&state, &request).await {
-                    Ok(identity) => identity,
-                    Err(response) => return *response,
-                };
+                try_response!(boxed require_local_board_identity(&state, &request).await);
             if requires_origin && !has_trusted_board_origin(&request) {
                 return api_error(StatusCode::FORBIDDEN, BOARD_ORIGIN_ERROR);
             }
@@ -211,9 +196,7 @@ fn parse_json<T: DeserializeOwned>(
 ) -> Result<T, Vec<Value>> {
     let mut value = parse_json_value(request, body)?;
     let issues = validate(&value);
-    if !issues.is_empty() {
-        return Err(issues);
-    }
+    reject_if! { !issues.is_empty(), issues }
     normalize(&mut value);
     serde_json::from_value(value).map_err(|_| invalid_json_issues())
 }
@@ -748,9 +731,7 @@ async fn require_local_board_identity(
             _ => Err(Box::new(session_required())),
         };
     }
-    if !has_session_cookie(request.headers()) {
-        return Err(Box::new(session_required()));
-    }
+    reject_if! { !has_session_cookie(request.headers()), Box::new(session_required()) }
     let Some(session_auth) = state.config.session_auth.as_ref() else {
         return Err(Box::new(api_error(
             StatusCode::SERVICE_UNAVAILABLE,
@@ -904,7 +885,7 @@ fn validation_error_with(details: Vec<Value>) -> HttpResponse {
 }
 
 fn method_not_allowed() -> HttpResponse {
-    HttpResponse::NotFound().json(json!({ "error": "API route not found" }))
+    public_error!(NotFound, "API route not found")
 }
 
 fn api_error(status: StatusCode, message: &'static str) -> HttpResponse {

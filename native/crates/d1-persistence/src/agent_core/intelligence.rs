@@ -78,9 +78,7 @@ fn profile_config(agent_runtime_type: &str, source: &Value) -> Value {
             "modelReasoningEffort".to_owned(),
             json!(DEFAULT_CODEX_REASONING_EFFORT),
         );
-    } else if config
-        .get("model")
-        .and_then(Value::as_str)
+    } else if json_field!(config, "model", Value::as_str)
         .is_none_or(|model| model.trim().is_empty())
     {
         config.remove("model");

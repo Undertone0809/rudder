@@ -137,7 +137,7 @@ async fn read_issue_collection(
     filters: &Value,
     user_id: Option<&str>,
 ) -> Result<Value, IssueCoreReadError> {
-    let status_values = split_csv(filters.get("status").and_then(value_as_query_string));
+    let status_values = split_csv(json_field!(filters, "status", value_as_query_string));
     let mut query =
         QueryBuilder::<Postgres>::new("SELECT to_jsonb(i)::text FROM issues i WHERE i.org_id=");
     query.push_bind(org).push("::uuid AND i.hidden_at IS NULL");
@@ -154,7 +154,7 @@ async fn read_issue_collection(
         (IssueReference::Project, "project_id"),
         (IssueReference::Parent, "parent_id"),
     ] {
-        if let Some(value) = filters.get(reference.key()).and_then(value_as_query_string) {
+        if let Some(value) = json_field!(filters, reference.key(), value_as_query_string) {
             let value = reference
                 .resolve(tx, org, value)
                 .await
@@ -167,13 +167,12 @@ async fn read_issue_collection(
                 .push("::uuid");
         }
     }
-    if filters
-        .get("excludeReviewerRecordedBlockedDecision")
-        .and_then(Value::as_bool)
-        == Some(true)
-        && let Some(value) = filters
-            .get("reviewerAgentId")
-            .and_then(value_as_query_string)
+    if json_field!(
+        filters,
+        "excludeReviewerRecordedBlockedDecision",
+        Value::as_bool
+    ) == Some(true)
+        && let Some(value) = json_field!(filters, "reviewerAgentId", value_as_query_string)
     {
         let reviewer_id = IssueReference::Reviewer
             .resolve(tx, org, value)
@@ -221,10 +220,7 @@ async fn read_issue_collection(
     let followed_by_user_id =
         query_user_value(tx, org, filters, "followedByUserId", user_id).await?;
     let involved_user_id = query_user_value(tx, org, filters, "involvedUserId", user_id).await?;
-    if let Some(value) = filters
-        .get("participantAgentId")
-        .and_then(value_as_query_string)
-    {
+    if let Some(value) = json_field!(filters, "participantAgentId", value_as_query_string) {
         let agent_id = crate::issue_core_writes::resolve_entity_reference(
             tx,
             org,
@@ -237,7 +233,7 @@ async fn read_issue_collection(
         .map_err(map_reference_error)?;
         query.push(" AND (i.created_by_agent_id=").push_bind(agent_id.clone()).push("::uuid OR i.assignee_agent_id=").push_bind(agent_id.clone()).push("::uuid OR i.reviewer_agent_id=").push_bind(agent_id.clone()).push("::uuid OR EXISTS(SELECT 1 FROM issue_comments c WHERE c.org_id=i.org_id AND c.issue_id=i.id AND c.author_agent_id=").push_bind(agent_id.clone()).push("::uuid) OR EXISTS(SELECT 1 FROM activity_log a WHERE a.org_id=i.org_id AND a.entity_type='issue' AND a.entity_id=i.id::text AND a.agent_id=").push_bind(agent_id).push("::uuid))");
     }
-    if let Some(label_id) = filters.get("labelId").and_then(value_as_query_string) {
+    if let Some(label_id) = json_field!(filters, "labelId", value_as_query_string) {
         let label_id = crate::issue_core_writes::resolve_entity_reference(
             tx, org, label_id, "labels", "lbl", "Label ID",
         )
@@ -266,10 +262,7 @@ async fn read_issue_collection(
     if let Some(user_id) = unread_for_user_id.as_deref() {
         push_unread_filter(&mut query, user_id);
     }
-    if filters
-        .get("includeAutomationExecutions")
-        .and_then(Value::as_bool)
-        != Some(true)
+    if json_field!(filters, "includeAutomationExecutions", Value::as_bool) != Some(true)
         && filters.get("originKind").is_none()
         && filters.get("originId").is_none()
     {
@@ -287,13 +280,11 @@ async fn read_issue_collection(
         }
     }
 
-    let search = filters
-        .get("q")
-        .and_then(Value::as_str)
+    let search = json_field!(filters, "q", Value::as_str)
         .unwrap_or_default()
         .trim()
         .to_owned();
-    let mut search_fields = split_csv(filters.get("searchFields").and_then(value_as_query_string));
+    let mut search_fields = split_csv(json_field!(filters, "searchFields", value_as_query_string));
     search_fields.retain(|field| matches!(field.as_str(), "title" | "description" | "comment"));
     if search_fields.is_empty() {
         search_fields.push("title".to_owned());
@@ -317,11 +308,8 @@ async fn read_issue_collection(
         query.push(")");
     }
 
-    let sort_field = filters
-        .get("sortField")
-        .and_then(Value::as_str)
-        .unwrap_or("priority");
-    let sort_dir = if filters.get("sortDir").and_then(Value::as_str) == Some("desc") {
+    let sort_field = json_field!(filters, "sortField", Value::as_str).unwrap_or("priority");
+    let sort_dir = if json_field!(filters, "sortDir", Value::as_str) == Some("desc") {
         "DESC"
     } else {
         "ASC"
@@ -385,17 +373,10 @@ async fn read_issue_collection(
             .push(sort_dir)
             .push(", i.updated_at DESC, i.created_at DESC, COALESCE(i.identifier,i.id::text) COLLATE \"C\" ASC");
     }
-    if let Some(limit) = filters
-        .get("limit")
-        .and_then(Value::as_u64)
-        .filter(|limit| *limit > 0)
-    {
+    if let Some(limit) = json_field!(filters, "limit", Value::as_u64).filter(|limit| *limit > 0) {
         query.push(" LIMIT ").push_bind(limit.min(500) as i64);
     }
-    if let Some(offset) = filters
-        .get("offset")
-        .and_then(Value::as_u64)
-        .filter(|offset| *offset > 0)
+    if let Some(offset) = json_field!(filters, "offset", Value::as_u64).filter(|offset| *offset > 0)
     {
         query
             .push(" OFFSET ")
@@ -409,7 +390,7 @@ async fn read_issue_collection(
     let mut execution_ids = Vec::new();
     for raw in &rows {
         let mut issue = project_issue(tx, raw).await.map_err(project_error)?;
-        if let Some(id) = issue.get("executionRunId").and_then(Value::as_str) {
+        if let Some(id) = json_field!(issue, "executionRunId", Value::as_str) {
             execution_ids.push(id.to_owned());
         }
         issue["activeRun"] = Value::Null;
@@ -423,7 +404,7 @@ async fn read_issue_collection(
         .fetch_all(&mut **tx)
         .await?;
         for issue in &mut issues {
-            if let Some(run_id) = issue.get("executionRunId").and_then(Value::as_str)
+            if let Some(run_id) = json_field!(issue, "executionRunId", Value::as_str)
                 && let Some((
                     id,
                     status,
@@ -483,19 +464,10 @@ async fn attach_search_matches(
     };
     let needle = query.to_lowercase();
     for issue in issues {
-        let id = issue.get("id").and_then(Value::as_str).unwrap_or_default();
-        let identifier = issue
-            .get("identifier")
-            .and_then(Value::as_str)
-            .unwrap_or_default();
-        let title = issue
-            .get("title")
-            .and_then(Value::as_str)
-            .unwrap_or_default();
-        let description = issue
-            .get("description")
-            .and_then(Value::as_str)
-            .unwrap_or_default();
+        let id = json_field!(issue, "id", Value::as_str).unwrap_or_default();
+        let identifier = json_field!(issue, "identifier", Value::as_str).unwrap_or_default();
+        let title = json_field!(issue, "title", Value::as_str).unwrap_or_default();
+        let description = json_field!(issue, "description", Value::as_str).unwrap_or_default();
         let matched = if identifier.to_lowercase().contains(&needle) {
             Some(json!({"field":"identifier","snippet":identifier}))
         } else if fields.iter().any(|field| field == "title")
@@ -615,7 +587,7 @@ async fn attach_user_context(
     .fetch_all(&mut **tx)
     .await?;
     for issue in issues {
-        let id = issue.get("id").and_then(Value::as_str).unwrap_or_default();
+        let id = json_field!(issue, "id", Value::as_str).unwrap_or_default();
         let comments = comment_stats.iter().find(|row| row.0 == id);
         let my_comment = comments.and_then(|row| row.1.as_deref());
         let external_comment = comments.and_then(|row| row.2.as_deref());
@@ -669,7 +641,7 @@ async fn query_user_value(
     key: &str,
     user_id: Option<&str>,
 ) -> Result<Option<String>, IssueCoreReadError> {
-    let Some(value) = filters.get(key).and_then(value_as_query_string) else {
+    let Some(value) = json_field!(filters, key, value_as_query_string) else {
         return Ok(None);
     };
     let value = value.trim();
@@ -772,14 +744,9 @@ async fn read_ancestors(
     issue_raw: &str,
 ) -> Result<Value, IssueCoreReadError> {
     let issue: Value = serde_json::from_str(issue_raw)?;
-    let mut parent = issue
-        .get("parent_id")
-        .and_then(Value::as_str)
-        .map(ToOwned::to_owned);
+    let mut parent = json_field!(issue, "parent_id", Value::as_str).map(ToOwned::to_owned);
     let mut visited = vec![
-        issue
-            .get("id")
-            .and_then(Value::as_str)
+        json_field!(issue, "id", Value::as_str)
             .unwrap_or_default()
             .to_owned(),
     ];
@@ -798,10 +765,7 @@ async fn read_ancestors(
         .await?;
         let Some(raw) = raw else { break };
         let value: Value = serde_json::from_str(&raw)?;
-        parent = value
-            .get("parent_id")
-            .and_then(Value::as_str)
-            .map(ToOwned::to_owned);
+        parent = json_field!(value, "parent_id", Value::as_str).map(ToOwned::to_owned);
         let issue = project_issue(tx, &raw).await.map_err(project_error)?;
         rows.push(json!({"id":issue["id"],"identifier":issue["identifier"],"title":issue["title"],"description":issue["description"],"status":issue["status"],"priority":issue["priority"],"assigneeAgentId":issue["assigneeAgentId"],"assigneeUserId":issue["assigneeUserId"],"reviewerAgentId":issue["reviewerAgentId"],"reviewerUserId":issue["reviewerUserId"],"projectId":issue["projectId"],"goalId":issue["goalId"]}));
     }
@@ -857,11 +821,10 @@ async fn read_mentioned_projects(
         return Ok(json!([]));
     }
 
-    let same_org_ids: HashSet<String> = sqlx::query_scalar(
+    let same_org_ids: HashSet<String> = pg_scalar!(
         "SELECT id::text FROM projects WHERE org_id=$1::uuid AND id::text=ANY($2::text[])",
+        [org, &mentioned_ids],
     )
-    .bind(org)
-    .bind(&mentioned_ids)
     .fetch_all(&mut **tx)
     .await?
     .into_iter()

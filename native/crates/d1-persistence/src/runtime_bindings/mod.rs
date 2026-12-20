@@ -423,7 +423,7 @@ async fn ensure_run_mutable(
         && conversation.side_chat_expired
     {
         pg_scalar!(
-            bool,
+            as bool,
             "SELECT EXISTS(
                SELECT 1 FROM heartbeat_runs r
                JOIN chat_conversations c

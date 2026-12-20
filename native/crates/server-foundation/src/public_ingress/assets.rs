@@ -49,14 +49,12 @@ pub(super) async fn handle(
     let DatabaseState::Configured(pool) = &state.foundation.database else {
         return error(503, "Rust assets are unavailable");
     };
-    let _permit = match state.foundation.admission.acquire().await {
-        Ok(permit) => permit,
-        Err(_) => return error(503, "Request queue full"),
-    };
+    let _permit = try_response!(state.foundation.admission.acquire().await, |_| error(
+        503,
+        "Request queue full"
+    ));
     if let Endpoint::Content(id) = &endpoint {
-        let Some(id) = canonical(id) else {
-            return error(404, "Asset not found");
-        };
+        require_some! { id = canonical(id), error(404, "Asset not found") }
         let asset = match domain::content(pool, &id, &authorizer).await {
             Ok(Some(asset)) => asset,
             Ok(None) => return error(404, "Asset not found"),
@@ -128,9 +126,7 @@ pub(super) async fn handle(
         Endpoint::Image(org) | Endpoint::Logo(org) => org,
         Endpoint::Content(_) => unreachable!(),
     };
-    let Some(org) = canonical(&org) else {
-        return error(404, "Organization not found");
-    };
+    require_some! { org = canonical(&org), error(404, "Organization not found") }
     if let Err(err) = domain::validate_access(pool, &org, &authorizer).await {
         return domain_error(err);
     }
@@ -144,9 +140,7 @@ pub(super) async fn handle(
         Err(read_request::BodyReadError::Invalid) => return error(400, "Invalid request body"),
         Err(read_request::BodyReadError::TooLarge) => return too_large(logo),
     };
-    if let Some(response) = malformed_public_json_response(&request, &body) {
-        return response;
-    }
+    check_response! { malformed_public_json_response(&request, &body) }
     let mut multipart = Multipart::new(
         request.headers(),
         stream::once(
@@ -239,9 +233,7 @@ pub(super) async fn handle(
             _ => return error(422, "SVG could not be sanitized"),
         };
     }
-    if body.is_empty() {
-        return error(422, "Image is empty");
-    }
+    check_response! { if body.is_empty() => error(422, "Image is empty") }
     let namespace = if logo {
         "assets/orgs".into()
     } else {

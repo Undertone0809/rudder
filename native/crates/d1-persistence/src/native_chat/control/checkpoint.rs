@@ -43,28 +43,25 @@ pub async fn record_client_checkpoint(
     .await?;
     hint.authorize_run_mutation(&mut tx, actor, org, &request.conversation_id)
         .await?;
-    let generation = sqlx::query(
+    let generation = pg_query!(
         "SELECT status,attempt_epoch,control_state,runtime_terminal_at IS NOT NULL AS terminal,
            last_client_checkpoint_seq,last_client_checkpoint_hash
          FROM chat_generations WHERE org_id=$1::uuid AND conversation_id=$2::uuid AND id=$3::uuid
            AND execution_authority='native_rust' FOR UPDATE",
+        [org, &request.conversation_id, &request.generation_id],
     )
-    .bind(org)
-    .bind(&request.conversation_id)
-    .bind(&request.generation_id)
     .fetch_optional(&mut *tx)
     .await?
     .ok_or_else(|| http(404, "Native Chat generation not found"))?;
-    let run_agent = sqlx::query_scalar::<_, String>(
+    let run_agent = pg_scalar!(
+        as String,
         "SELECT agent_id::text FROM heartbeat_runs WHERE org_id=$1::uuid AND id=$2::uuid
           AND chat_generation_id=$3::uuid AND chat_conversation_id=$4::uuid
           AND execution_authority='native_rust' AND scene='chat'
           AND target_type='chat_conversation' AND target_id=$4::text FOR UPDATE",
+        [org, &hint.run_id],
+        [&request.generation_id, &request.conversation_id],
     )
-    .bind(org)
-    .bind(&hint.run_id)
-    .bind(&request.generation_id)
-    .bind(&request.conversation_id)
     .fetch_optional(&mut *tx)
     .await?;
     if run_agent.as_deref() != Some(hint.agent_id.as_str()) {

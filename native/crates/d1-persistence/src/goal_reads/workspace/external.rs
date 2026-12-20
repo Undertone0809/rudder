@@ -13,11 +13,10 @@ pub(super) async fn latest_external_fact(
 ) -> Result<Option<ExternalFact>, GoalReadError> {
     let id = text(&goal.public, "id");
     let mut related = Vec::new();
-    for row in sqlx::query(
+    for row in pg_query!(
         "SELECT id::text AS id,identifier,title,status,COALESCE(execution_run_id,checkout_run_id)::text AS run_id,to_char(updated_at AT TIME ZONE 'UTC','YYYY-MM-DD\"T\"HH24:MI:SS.MS\"Z\"') AS occurred_at FROM issues WHERE org_id=$1::uuid AND goal_id=$2::uuid",
+        [org, &id],
     )
-    .bind(org)
-    .bind(&id)
     .fetch_all(&mut **tx)
     .await?
     {
@@ -34,11 +33,10 @@ pub(super) async fn latest_external_fact(
             run_status: None,
         });
     }
-    for row in sqlx::query(
+    for row in pg_query!(
         "SELECT p.id::text AS id,p.name,p.status,to_char(p.updated_at AT TIME ZONE 'UTC','YYYY-MM-DD\"T\"HH24:MI:SS.MS\"Z\"') AS occurred_at FROM projects p LEFT JOIN project_goals pg ON pg.project_id=p.id AND pg.org_id=p.org_id WHERE p.org_id=$1::uuid AND (p.goal_id=$2::uuid OR pg.goal_id=$2::uuid)",
+        [org, &id],
     )
-    .bind(org)
-    .bind(&id)
     .fetch_all(&mut **tx)
     .await?
     {
@@ -64,11 +62,7 @@ pub(super) async fn latest_external_fact(
         let sql = format!(
             "SELECT r.id::text AS id,r.status,r.error,({summary_sql}) AS summary,to_char(r.updated_at AT TIME ZONE 'UTC','YYYY-MM-DD\"T\"HH24:MI:SS.MS\"Z\"') AS occurred_at FROM heartbeat_runs r WHERE r.org_id=$1::uuid AND r.agent_id=$2::uuid AND r.goal_id=$3::uuid AND ({visibility})"
         );
-        for row in sqlx::query(&sql)
-            .bind(org)
-            .bind(owner)
-            .bind(&id)
-            .bind(verified_run_owner)
+        for row in pg_query!(&sql, [org, owner, &id, verified_run_owner],)
             .fetch_all(&mut **tx)
             .await?
         {

@@ -153,20 +153,14 @@ fn value(query: &Query, key: &str) -> Option<Value> {
 }
 #[allow(clippy::result_large_err)]
 fn positive_limit(query: &Query) -> Result<Option<f64>, HttpResponse> {
-    let Some(values) = query.get("limit") else {
-        return Ok(None);
-    };
+    require_some! { values = query.get("limit"), Ok(None) }
     let invalid = || error(StatusCode::BAD_REQUEST, "invalid 'limit' value");
     let [raw] = values.as_slice() else {
         return Err(invalid());
     };
-    if raw.trim().is_empty() {
-        return Err(invalid());
-    }
+    reject_if! { raw.trim().is_empty(), invalid() }
     let parsed = run_reads::js_number(raw).ok_or_else(invalid)?;
-    if !parsed.is_finite() || parsed.fract() != 0.0 || parsed < 1.0 {
-        return Err(invalid());
-    }
+    reject_if! { !parsed.is_finite() || parsed.fract() != 0.0 || parsed < 1.0, invalid() }
     Ok(Some(parsed))
 }
 use crate::public_ingress::api_error as error;

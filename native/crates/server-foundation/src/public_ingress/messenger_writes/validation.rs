@@ -317,9 +317,7 @@ pub(super) fn normalize(operation: &str, raw: Option<&Value>) -> Result<Value, V
         _ => &[],
     };
     let mut map = c.object(raw, &[], allowed, strict);
-    if !raw.is_some_and(Value::is_object) {
-        return Err(json!(c.issues));
-    }
+    reject_if! { !raw.is_some_and(Value::is_object), json!(c.issues) }
     if strict {
         if operation == "savedViewReorder" {
             c.array(&mut map, "ids", 0, 500, true, false);

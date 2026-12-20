@@ -114,7 +114,7 @@ pub async fn record_visible_output(
         return Err(http(409, "Native Chat output has no exact durable Turn"));
     }
 
-    let duplicate = sqlx::query(
+    let duplicate = pg_query!(
         "SELECT generation_seq,assistant_message_id::text,payload->>'bodyHash' AS body_hash,
           payload->'nativeSource'->>'fingerprint' AS fingerprint
          FROM chat_generation_events WHERE org_id=$1::uuid AND generation_id=$2::uuid
@@ -124,15 +124,12 @@ pub async fn record_visible_output(
           AND payload->'nativeSource'->>'connectionEpoch'=$7
           AND payload->'nativeSource'->>'claimDigest'=$8
          ORDER BY generation_seq LIMIT 2",
+        [id.organization_id, id.generation_id],
+        [id.generation_attempt_epoch, id.run_id],
+        [observation.connection_receipt_id()],
+        [observation.ordinal().to_string()],
+        [id.connection_epoch.to_string(), &claim_digest],
     )
-    .bind(id.organization_id)
-    .bind(id.generation_id)
-    .bind(id.generation_attempt_epoch)
-    .bind(id.run_id)
-    .bind(observation.connection_receipt_id())
-    .bind(observation.ordinal().to_string())
-    .bind(id.connection_epoch.to_string())
-    .bind(&claim_digest)
     .fetch_all(&mut *tx)
     .await?;
     if !duplicate.is_empty() {
@@ -156,7 +153,7 @@ pub async fn record_visible_output(
         return Ok(receipt);
     }
 
-    let previous = sqlx::query(
+    let previous = pg_query!(
         "SELECT event_kind,
           CASE WHEN octet_length(payload::text)<=$5 THEN payload END AS payload,
           assistant_message_id::text
@@ -164,12 +161,9 @@ pub async fn record_visible_output(
           AND attempt_epoch=$3 AND run_id=$4::uuid
           AND event_kind IN ('assistant_delta','runtime_output')
          ORDER BY generation_seq DESC LIMIT 1",
+        [id.organization_id, id.generation_id],
+        [id.generation_attempt_epoch, id.run_id, MAX_PAYLOAD_BYTES],
     )
-    .bind(id.organization_id)
-    .bind(id.generation_id)
-    .bind(id.generation_attempt_epoch)
-    .bind(id.run_id)
-    .bind(MAX_PAYLOAD_BYTES)
     .fetch_optional(&mut *tx)
     .await?;
     let mut previous_message = None;
@@ -223,17 +217,15 @@ pub async fn record_visible_output(
         ));
     }
 
-    let messages = sqlx::query(
+    let messages = pg_query!(
         "SELECT id::text, status,kind,
           CASE WHEN octet_length(body)<=$4 THEN body END AS body,
           (structured_payload IS NULL OR structured_payload IN ('null'::jsonb,'{}'::jsonb)) AS plain
          FROM chat_messages WHERE org_id=$1::uuid AND conversation_id=$2::uuid
           AND run_id=$3::uuid AND role='assistant' ORDER BY id LIMIT 2 FOR UPDATE",
+        [id.organization_id, id.conversation_id, id.run_id],
+        [MAX_BODY_BYTES as i32],
     )
-    .bind(id.organization_id)
-    .bind(id.conversation_id)
-    .bind(id.run_id)
-    .bind(MAX_BODY_BYTES as i32)
     .fetch_all(&mut *tx)
     .await?;
     if messages.len() > 1 {
@@ -242,13 +234,12 @@ pub async fn record_visible_output(
     let (message_id, old_body) = match messages.first() {
         Some(message) => {
             let message_id: String = message.try_get("id")?;
-            let body: String = message
-                .try_get::<Option<String>, _>("body")?
+            let body: String = pg_text!(message, "body", nullable)?
                 .ok_or_else(|| http(409, "Native Chat assistant projection exceeds its bound"))?;
             if previous_message.as_deref() != Some(message_id.as_str())
                 || previous_hash.as_deref() != Some(hash(&body).as_str())
-                || message.try_get::<String, _>("status")? != "streaming"
-                || message.try_get::<String, _>("kind")? != "message"
+                || pg_text!(message, "status")? != "streaming"
+                || pg_text!(message, "kind")? != "message"
                 || !message.try_get::<bool, _>("plain")?
             {
                 return Err(http(409, "Native Chat assistant projection changed"));
@@ -409,19 +400,16 @@ async fn validate_projection(
             "Native Chat terminal projection exceeds its bound",
         ));
     }
-    let checkpoint_row = sqlx::query(
+    let checkpoint_row = pg_query!(
         "SELECT a.protocol_phase,a.checkpoint_json,a.attempt_epoch,
                 a.generation_attempt_epoch,a.connection_epoch
          FROM heartbeat_run_attempts a
          JOIN heartbeat_runs r ON r.org_id=a.org_id AND r.id=a.run_id
          WHERE a.org_id=$1::uuid AND a.run_id=$2::uuid AND a.id=$3::uuid
            AND r.chat_conversation_id=$4::uuid AND r.chat_generation_id=$5::uuid",
+        [id.organization_id, id.run_id, id.attempt_id],
+        [id.conversation_id, id.generation_id],
     )
-    .bind(id.organization_id)
-    .bind(id.run_id)
-    .bind(id.attempt_id)
-    .bind(id.conversation_id)
-    .bind(id.generation_id)
     .fetch_optional(&mut **tx)
     .await?
     .ok_or_else(|| http(409, "Native Chat terminal checkpoint is missing"))?;
@@ -449,7 +437,7 @@ async fn validate_projection(
         ));
     }
 
-    let summary = sqlx::query(
+    let summary = pg_query!(
         "SELECT count(*)::bigint AS output_count,
                 min(generation_seq) AS first_seq,
                 max(generation_seq) AS latest_seq,
@@ -457,11 +445,9 @@ async fn validate_projection(
          FROM chat_generation_events WHERE org_id=$1::uuid AND generation_id=$2::uuid
            AND attempt_epoch=$3 AND run_id=$4::uuid
            AND event_kind IN ('assistant_delta','runtime_output')",
+        [id.organization_id, id.generation_id],
+        [id.generation_attempt_epoch, id.run_id],
     )
-    .bind(id.organization_id)
-    .bind(id.generation_id)
-    .bind(id.generation_attempt_epoch)
-    .bind(id.run_id)
     .fetch_one(&mut **tx)
     .await?;
     let output_count: i64 = summary.try_get("output_count")?;
@@ -483,33 +469,27 @@ async fn validate_projection(
             "Native Chat terminal projection has no output provenance",
         )
     })?;
-    let ordinal_at_checkpoint: i64 = sqlx::query_scalar(
+    let ordinal_at_checkpoint: i64 = pg_scalar!(
         "SELECT count(*)::bigint FROM chat_generation_events
          WHERE org_id=$1::uuid AND generation_id=$2::uuid AND attempt_epoch=$3
            AND run_id=$4::uuid AND generation_seq <= $5
            AND event_kind IN ('assistant_delta','runtime_output')",
+        [id.organization_id, id.generation_id],
+        [id.generation_attempt_epoch, id.run_id, lower_seq],
     )
-    .bind(id.organization_id)
-    .bind(id.generation_id)
-    .bind(id.generation_attempt_epoch)
-    .bind(id.run_id)
-    .bind(lower_seq)
     .fetch_one(&mut **tx)
     .await?;
-    let events = sqlx::query(
+    let events = pg_query!(
         "SELECT generation_seq,event_kind,assistant_message_id::text,body_offset,body_length,
                 CASE WHEN octet_length(payload::text)<=$5 THEN payload END AS payload
          FROM chat_generation_events WHERE org_id=$1::uuid AND generation_id=$2::uuid
            AND attempt_epoch=$3 AND run_id=$4::uuid
            AND generation_seq >= $6 AND event_kind IN ('assistant_delta','runtime_output')
          ORDER BY generation_seq LIMIT 65",
+        [id.organization_id, id.generation_id],
+        [id.generation_attempt_epoch, id.run_id],
+        [MAX_PAYLOAD_BYTES, lower_seq],
     )
-    .bind(id.organization_id)
-    .bind(id.generation_id)
-    .bind(id.generation_attempt_epoch)
-    .bind(id.run_id)
-    .bind(MAX_PAYLOAD_BYTES)
-    .bind(lower_seq)
     .fetch_all(&mut **tx)
     .await?;
     if events.is_empty() || events.len() > 64 {
@@ -572,10 +552,7 @@ async fn validate_projection(
             || output_fingerprint(&source) != source.fingerprint
             || (!is_snapshot || source.kind == "snapshot")
                 && hash(text) != source.receipt_text_digest
-            || event
-                .try_get::<Option<String>, _>("assistant_message_id")?
-                .as_deref()
-                != Some(message_id)
+            || pg_text!(event, "assistant_message_id", nullable)?.as_deref() != Some(message_id)
         {
             return Err(http(
                 409,

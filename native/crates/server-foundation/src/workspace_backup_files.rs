@@ -161,9 +161,7 @@ pub(crate) enum ArtifactError {
 
 pub(crate) fn normalize_directory_path(value: &str) -> Result<String, &'static str> {
     let normalized = value.trim().trim_matches('/');
-    if normalized.split('/').any(|part| part == "..") {
-        return Err("workspace_backup_path_invalid");
-    }
+    reject_if! { normalized.split('/').any(|part| part == ".."), "workspace_backup_path_invalid" }
     Ok(normalized.to_owned())
 }
 
@@ -203,29 +201,21 @@ fn read_bounded_with_cancel(path: &Path, cancelled: &AtomicBool) -> Result<Vec<u
             ArtifactError::Invalid
         }
     })?;
-    if !metadata.is_file() || metadata.len() > limit {
-        return Err(ArtifactError::Invalid);
-    }
+    reject_if! { !metadata.is_file() || metadata.len() > limit, ArtifactError::Invalid }
     let capacity = usize::try_from(metadata.len()).map_err(|_| ArtifactError::Invalid)?;
     let mut file = File::open(path).map_err(|_| ArtifactError::Invalid)?;
     let mut bytes = Vec::with_capacity(capacity);
     let mut buffer = [0u8; 64 * 1024];
     loop {
-        if cancelled.load(AtomicOrdering::Relaxed) {
-            return Err(ArtifactError::Cancelled);
-        }
+        reject_if! { cancelled.load(AtomicOrdering::Relaxed), ArtifactError::Cancelled }
         let read = file.read(&mut buffer).map_err(|_| ArtifactError::Invalid)?;
         if read == 0 {
             break;
         }
-        if bytes.len().saturating_add(read) > limit as usize {
-            return Err(ArtifactError::Invalid);
-        }
+        reject_if! { bytes.len().saturating_add(read) > limit as usize, ArtifactError::Invalid }
         bytes.extend_from_slice(&buffer[..read]);
     }
-    if bytes.len() as u64 != metadata.len() {
-        return Err(ArtifactError::Invalid);
-    }
+    reject_if! { bytes.len() as u64 != metadata.len(), ArtifactError::Invalid }
     Ok(bytes)
 }
 
@@ -244,9 +234,7 @@ fn verify_sha256_file(path: &Path, expected: Option<&str>) -> Result<(), Artifac
             ArtifactError::Invalid
         }
     })?;
-    if !metadata.is_file() || metadata.len() > MAX_ARCHIVE_BYTES {
-        return Err(ArtifactError::Invalid);
-    }
+    reject_if! { !metadata.is_file() || metadata.len() > MAX_ARCHIVE_BYTES, ArtifactError::Invalid }
     let mut file = File::open(path).map_err(|_| ArtifactError::Invalid)?;
     let mut hash = Sha256::new();
     let mut total = 0u64;
@@ -259,14 +247,10 @@ fn verify_sha256_file(path: &Path, expected: Option<&str>) -> Result<(), Artifac
         total = total
             .checked_add(read as u64)
             .ok_or(ArtifactError::Invalid)?;
-        if total > MAX_ARCHIVE_BYTES {
-            return Err(ArtifactError::Invalid);
-        }
+        reject_if! { total > MAX_ARCHIVE_BYTES, ArtifactError::Invalid }
         hash.update(&buffer[..read]);
     }
-    if total != metadata.len() {
-        return Err(ArtifactError::Invalid);
-    }
+    reject_if! { total != metadata.len(), ArtifactError::Invalid }
     if expected.is_some_and(|expected| format!("{:x}", hash.finalize()) != expected) {
         return Err(ArtifactError::ArchiveChecksumMismatch);
     }
@@ -336,9 +320,7 @@ fn validate_manifest(
     archive_entries: &[ArchiveEntryInspection],
     org_id: &str,
 ) -> Result<Vec<ArtifactEntry>, ArtifactError> {
-    if manifest.identity.org_id != org_id {
-        return Err(ArtifactError::OrganizationMismatch);
-    }
+    reject_if! { manifest.identity.org_id != org_id, ArtifactError::OrganizationMismatch }
     if manifest.version != 2
         || manifest.policy_version != V2_POLICY_VERSION
         || [
@@ -382,9 +364,7 @@ fn validate_manifest(
             return Err(ArtifactError::Invalid);
         }
     }
-    if tree_sha256(&manifest.entries) != manifest.tree_sha256 {
-        return Err(ArtifactError::Invalid);
-    }
+    reject_if! { tree_sha256(&manifest.entries) != manifest.tree_sha256, ArtifactError::Invalid }
 
     let by_name: HashMap<_, _> = archive_entries
         .iter()
@@ -409,9 +389,7 @@ fn validate_manifest(
             if entry.kind == "directory" { "/" } else { "" }
         );
         expected.insert(archive_path.clone());
-        let Some(record) = by_name.get(archive_path.as_str()) else {
-            return Err(ArtifactError::Invalid);
-        };
+        require_some! { record = by_name.get(archive_path.as_str()), Err(ArtifactError::Invalid) }
         if record.is_directory != (entry.kind == "directory") || record.byte_size != entry.byte_size
         {
             return Err(ArtifactError::Invalid);
@@ -441,15 +419,11 @@ fn validate_v1_entries(entries: &[V1ArtifactEntry]) -> Result<(), ArtifactError>
     let mut decoded_file_bytes = 0u64;
     for entry in entries {
         validate_entry_path(&entry.path)?;
-        if entry.kind != "directory" && entry.kind != "file" {
-            return Err(ArtifactError::Invalid);
-        }
+        reject_if! { entry.kind != "directory" && entry.kind != "file", ArtifactError::Invalid }
         // V1 writers on case-sensitive systems legitimately recorded A/a.
         // Reads and ZIP export preserve both names without extracting either.
         // V2's stricter manifest case-collision invariant remains unchanged.
-        if !paths.insert(entry.path.clone()) {
-            return Err(ArtifactError::Invalid);
-        }
+        reject_if! { !paths.insert(entry.path.clone()), ArtifactError::Invalid }
         if entry.kind == "file" {
             let encoded = entry.data_base64.as_deref().unwrap_or("");
             let padding = encoded
@@ -499,9 +473,7 @@ fn validate_v1_entries(entries: &[V1ArtifactEntry]) -> Result<(), ArtifactError>
 
 fn load_v1_artifact(bytes: &[u8], org_id: &str) -> Result<V1Artifact, ArtifactError> {
     let artifact: V1Artifact = serde_json::from_slice(bytes).map_err(|_| ArtifactError::Invalid)?;
-    if artifact.version != 1 || artifact.org_id != org_id {
-        return Err(ArtifactError::Invalid);
-    }
+    reject_if! { artifact.version != 1 || artifact.org_id != org_id, ArtifactError::Invalid }
     validate_v1_entries(&artifact.entries)?;
     Ok(artifact)
 }
@@ -608,9 +580,7 @@ fn legacy_zip(artifact: &V1Artifact, cancelled: &AtomicBool) -> Result<Vec<u8>, 
     append(&format!("{root}/"), &[], true, created_at)?;
     let mut total_file_bytes = 0_u64;
     for entry in entries {
-        if cancelled.load(AtomicOrdering::Relaxed) {
-            return Err(ArtifactError::Cancelled);
-        }
+        reject_if! { cancelled.load(AtomicOrdering::Relaxed), ArtifactError::Cancelled }
         let directory = entry.kind == "directory";
         let name = format!("{root}/{}{}", entry.path, if directory { "/" } else { "" });
         // JavaScript Date truncates fractional milliseconds toward zero.
@@ -674,9 +644,7 @@ pub(crate) fn prepare_download(
             let mut hash = Sha256::new();
             let mut buffer = [0u8; 64 * 1024];
             loop {
-                if cancelled.load(AtomicOrdering::Relaxed) {
-                    return Err(ArtifactError::Cancelled);
-                }
+                reject_if! { cancelled.load(AtomicOrdering::Relaxed), ArtifactError::Cancelled }
                 let read = file.read(&mut buffer).map_err(|_| ArtifactError::Invalid)?;
                 if read == 0 {
                     break;
@@ -737,9 +705,7 @@ pub(crate) fn load_entries(
 
     for entry in &entries {
         validate_entry_path(&entry.path)?;
-        if entry.kind != "directory" && entry.kind != "file" {
-            return Err(ArtifactError::Invalid);
-        }
+        reject_if! { entry.kind != "directory" && entry.kind != "file", ArtifactError::Invalid }
     }
     Ok(entries)
 }
@@ -771,9 +737,7 @@ pub(crate) fn read_file(
         let (bytes, extracted) =
             read_archive_file(path, &archive_path, MAX_ARCHIVE_BYTES, MAX_FILE_BYTES)
                 .map_err(|_| ArtifactError::Invalid)?;
-        if extracted.byte_size != target.byte_size {
-            return Err(ArtifactError::Invalid);
-        }
+        reject_if! { extracted.byte_size != target.byte_size, ArtifactError::Invalid }
         if target.sha256.as_deref() != Some(extracted.sha256.as_str()) {
             return Err(ArtifactError::FileChecksumMismatch);
         }
@@ -796,9 +760,7 @@ pub(crate) fn read_file(
         return Err(ArtifactError::FileNotFound);
     };
     let max_base64_length = (MAX_FILE_BYTES as usize).div_ceil(3) * 4;
-    if data_base64.len() > max_base64_length {
-        return Err(ArtifactError::Invalid);
-    }
+    reject_if! { data_base64.len() > max_base64_length, ArtifactError::Invalid }
     let data = base64::engine::general_purpose::STANDARD
         .decode(data_base64)
         .map_err(|_| ArtifactError::Invalid)?;

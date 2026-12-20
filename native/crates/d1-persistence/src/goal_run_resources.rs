@@ -281,11 +281,7 @@ async fn load_recent_issues(
                 "assignee"
             } else if reviewer_agent.as_deref() == Some(agent) {
                 "reviewer"
-            } else if row
-                .try_get::<Option<String>, _>("created_by_agent_id")?
-                .as_deref()
-                == Some(agent)
-            {
+            } else if pg_text!(row, "created_by_agent_id", nullable)?.as_deref() == Some(agent) {
                 "creator"
             } else {
                 "linked"

@@ -342,9 +342,7 @@ pub(crate) async fn resolve_agent_env(
     let object = raw
         .as_object()
         .ok_or_else(|| invalid("Hermes env must be an object"))?;
-    if object.len() > 128 {
-        return Err(unsupported("Hermes env has too many entries"));
-    }
+    reject_if! { object.len() > 128, unsupported("Hermes env has too many entries") }
     let mut output = BTreeMap::new();
     let mut total = 0usize;
     for (name, binding) in object {
@@ -355,17 +353,15 @@ pub(crate) async fn resolve_agent_env(
         }
         let value = if let Some(text) = binding.as_str() {
             text.to_owned()
-        } else if binding.get("type").and_then(Value::as_str) == Some("plain")
+        } else if json_field!(binding, "type", Value::as_str) == Some("plain")
             && binding
                 .as_object()
                 .is_some_and(|m| m.len() == 2 && m.contains_key("value"))
         {
-            binding
-                .get("value")
-                .and_then(Value::as_str)
+            json_field!(binding, "value", Value::as_str)
                 .ok_or_else(|| invalid("Hermes plain env binding is invalid"))?
                 .to_owned()
-        } else if binding.get("type").and_then(Value::as_str) == Some("secret_ref") {
+        } else if json_field!(binding, "type", Value::as_str) == Some("secret_ref") {
             resolve_secret_ref(tx, org, binding).await?
         } else {
             return Err(invalid("Hermes env binding is invalid"));
@@ -395,9 +391,7 @@ async fn resolve_secret_ref(
     {
         return Err(invalid("Hermes Secret reference is invalid"));
     }
-    let id = binding
-        .get("secretId")
-        .and_then(Value::as_str)
+    let id = json_field!(binding, "secretId", Value::as_str)
         .ok_or_else(|| invalid("Hermes Secret reference is invalid"))?;
     let id = super::super::validation::canonical_uuid(id, "Secret id")?;
     let selector = match binding.get("version") {

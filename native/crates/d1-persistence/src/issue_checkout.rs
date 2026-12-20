@@ -263,7 +263,7 @@ async fn execute_inner(
     }
 
     let updated = pg_scalar!(
-        String,
+        as String,
         "UPDATE issues SET assignee_agent_id=$3::uuid, assignee_user_id=NULL, checkout_run_id=$4::uuid, execution_run_id=$4::uuid, status='in_progress', started_at=clock_timestamp(), updated_at=clock_timestamp() WHERE org_id=$1::uuid AND id=$2::uuid AND status = ANY($5::text[]) AND (assignee_agent_id IS NULL OR (assignee_agent_id=$3::uuid AND (checkout_run_id IS NULL OR checkout_run_id=$4::uuid))) AND (execution_run_id IS NULL OR execution_run_id=$4::uuid) RETURNING to_jsonb(issues)::text",
         [
             &request.org_id, &request.issue_id, &agent_id, actor_run_id,
@@ -285,7 +285,7 @@ async fn execute_inner(
             .is_none_or(|id| id == run_id)
     {
         pg_scalar!(
-            String,
+            as String,
             "UPDATE issues SET checkout_run_id=$3::uuid, execution_run_id=$3::uuid, updated_at=clock_timestamp() WHERE org_id=$1::uuid AND id=$2::uuid AND status='in_progress' AND assignee_agent_id=$4::uuid AND checkout_run_id IS NULL AND (execution_run_id IS NULL OR execution_run_id=$3::uuid) RETURNING to_jsonb(issues)::text",
             [&request.org_id, &request.issue_id, actor_run_id, &agent_id],
         )
@@ -302,7 +302,7 @@ async fn execute_inner(
         if let Some(previous_run) = current.checkout_run_id.as_deref() {
             if stale_run(&mut tx, previous_run).await? {
                 pg_scalar!(
-                    String,
+                    as String,
                     "UPDATE issues SET checkout_run_id=$4::uuid, execution_run_id=$4::uuid, execution_locked_at=clock_timestamp(), updated_at=clock_timestamp() WHERE org_id=$1::uuid AND id=$2::uuid AND status='in_progress' AND assignee_agent_id=$3::uuid AND checkout_run_id=$5::uuid RETURNING to_jsonb(issues)::text",
                     [
                         &request.org_id, &request.issue_id, &agent_id, actor_run_id,
@@ -388,9 +388,7 @@ async fn execute_inner(
 
 async fn resolve_agent_id(tx: &mut Tx<'_>, org: &str, raw: &str) -> Result<String> {
     let raw = raw.trim();
-    if raw.is_empty() {
-        return Err(http(422, "Agent ID is required"));
-    }
+    reject_if! { raw.is_empty(), http(422, "Agent ID is required") }
     if uuid::Uuid::parse_str(raw).is_ok() {
         return Ok(raw.to_owned());
     }
@@ -573,7 +571,7 @@ async fn enqueue_issue_wakeup_with_agent(
             && (assignee_agent_id.as_deref() == Some(wakeup.agent_id.as_str())
                 || reviewer_agent_id.as_deref() == Some(wakeup.agent_id.as_str()))
             && pg_scalar!(
-                bool,
+                as bool,
                 "SELECT EXISTS(SELECT 1 FROM heartbeat_runs WHERE org_id=$1::uuid AND id=$2::uuid AND agent_id=$3::uuid AND status='running')",
                 [org, expected_run_id, &wakeup.agent_id],
             )
@@ -810,7 +808,7 @@ async fn enqueue_issue_wakeup_with_agent(
     }
 
     let wakeup_id = pg_scalar!(
-        String,
+        as String,
         "INSERT INTO agent_wakeup_requests
            (org_id,agent_id,source,trigger_detail,reason,payload,status,execution_authority,
             requested_by_actor_type,requested_by_actor_id,run_id,finished_at)
@@ -874,7 +872,7 @@ async fn enqueue_issue_wakeup_with_agent(
             "none"
         };
         let run_id = pg_scalar!(
-            String,
+            as String,
             "INSERT INTO heartbeat_runs
                (org_id,agent_id,invocation_source,trigger_detail,status,wakeup_request_id,
                 execution_authority,goal_id,context_snapshot,session_reuse_scope,

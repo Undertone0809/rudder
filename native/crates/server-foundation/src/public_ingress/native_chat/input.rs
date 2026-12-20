@@ -102,17 +102,13 @@ pub(super) fn submit_command(
         .to_string();
     // Reject aliases at the authoritative path; never turn a malformed
     // Native request into a legacy-proxy request.
-    if conversation_id != conversation {
-        return Err(InputError::InvalidConversation);
-    }
+    reject_if! { conversation_id != conversation, InputError::InvalidConversation }
     let mutation = client_mutation_id.trim();
     if mutation.is_empty() || mutation.len() > 120 || mutation.chars().any(char::is_control) {
         return Err(InputError::InvalidMutationId);
     }
     let body = body.trim();
-    if body.is_empty() || body.chars().count() > 20_000 {
-        return Err(InputError::InvalidBody);
-    }
+    reject_if! { body.is_empty() || body.chars().count() > 20_000, InputError::InvalidBody }
     Ok(Request::SubmitNativeChatTurn {
         conversation_id,
         client_mutation_id: mutation.to_owned(),

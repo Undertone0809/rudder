@@ -48,9 +48,7 @@ pub(super) async fn dispatch(
             live::read(pool, &org, issue, owner, &request).await
         }
         Endpoint::Board(_, read) => {
-            let Some(user) = owner else {
-                return error(StatusCode::FORBIDDEN, "Board access required");
-            };
+            require_some! { user = owner, error(StatusCode::FORBIDDEN, "Board access required") }
             board::read(&state, &org, user, read, &request).await
         }
     }

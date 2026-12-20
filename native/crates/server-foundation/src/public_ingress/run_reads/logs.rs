@@ -19,10 +19,7 @@ pub(super) async fn read(
     missing_entity: &'static str,
 ) -> HttpResponse {
     let owner = try_response!(crate::run_reads::native_run_owner(identity));
-    let mut tx = match pool.begin().await {
-        Ok(tx) => tx,
-        Err(error) => return db_error(error),
-    };
+    let mut tx = try_response!(pool.begin().await, |error| db_error(error));
     match auth.revalidate(&mut tx, org).await {
         Ok(MemberDirectoryNativeAccess::Authorized) => {}
         Ok(MemberDirectoryNativeAccess::Unauthorized) => {
@@ -101,10 +98,10 @@ pub(super) async fn read(
             Ok(value) => value,
             Err(_) => return internal_error(),
         };
-    redaction.enabled = match crate::run_reads::log_redaction_enabled(pool).await {
-        Ok(enabled) => enabled,
-        Err(error) => return db_error(error),
-    };
+    redaction.enabled = try_response!(
+        crate::run_reads::log_redaction_enabled(pool).await,
+        |error| db_error(error)
+    );
     let mut result = json!({"store":store,"logRef":log_ref,"content":page.content,
         "endOffset":page.end_offset,"eof":page.eof});
     result[if workspace { "operationId" } else { "runId" }] = json!(id);
@@ -160,13 +157,9 @@ fn read_page(
         .join(reference)
         .canonicalize()
         .map_err(|_| LogError::Missing)?;
-    if !path.starts_with(&base) {
-        return Err(LogError::Invalid);
-    }
+    reject_if! { !path.starts_with(&base), LogError::Invalid }
     let metadata = path.metadata().map_err(|_| LogError::Missing)?;
-    if !metadata.is_file() {
-        return Err(LogError::Invalid);
-    }
+    reject_if! { !metadata.is_file(), LogError::Invalid }
     let size = metadata.len();
     let start = offset.max(0.0).min(size as f64);
     if size == 0 || start >= size as f64 {
@@ -181,9 +174,7 @@ fn read_page(
         .min((size - 1) as f64)
         .max(start);
     // Node's stream rejects fractional start/end after clamping to file size.
-    if start.fract() != 0.0 || end.fract() != 0.0 {
-        return Err(LogError::Invalid);
-    }
+    reject_if! { start.fract() != 0.0 || end.fract() != 0.0, LogError::Invalid }
     let start = start as u64;
     let count = end as u64 + 1 - start;
     if !workspace {

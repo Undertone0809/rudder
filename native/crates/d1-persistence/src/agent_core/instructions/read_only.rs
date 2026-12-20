@@ -51,9 +51,7 @@ pub(super) fn read_single(path: &Path, existing: &BundleContents) -> io::Result<
         .values()
         .try_fold(0usize, |total, value| total.checked_add(value.len()))
         .ok_or_else(limit_error)?;
-    if current_bytes > MAX_BUNDLE_BYTES {
-        return Err(limit_error());
-    }
+    reject_if! { current_bytes > MAX_BUNDLE_BYTES, limit_error() }
     let remaining = MAX_BUNDLE_BYTES - current_bytes;
     #[cfg(all(unix, any(target_os = "linux", target_os = "macos")))]
     {
@@ -417,9 +415,7 @@ mod unix {
         depth: usize,
         state: &mut ScanState<'_>,
     ) -> io::Result<()> {
-        if depth > MAX_DEPTH {
-            return Err(invalid("Instruction bundle nesting is too deep"));
-        }
+        reject_if! { depth > MAX_DEPTH, invalid("Instruction bundle nesting is too deep") }
         let mut entries = DirStream::open(directory)?;
         while let Some(raw_name) = entries.next_name(&mut state.entries)? {
             if raw_name.is_empty() || raw_name.contains(&0) || raw_name.contains(&b'/') {
@@ -568,9 +564,7 @@ mod unix {
         if !metadata.is_file() {
             return Err(invalid("Instruction bundle changed during read"));
         }
-        if metadata.len() > MAX_FILE_BYTES as u64 {
-            return Err(limit_error());
-        }
+        reject_if! { metadata.len() > MAX_FILE_BYTES as u64, limit_error() }
         let read_limit = MAX_FILE_BYTES.min(remaining_bundle_bytes);
         read_bounded(file, read_limit)
     }
@@ -581,9 +575,7 @@ mod unix {
             .by_ref()
             .take(limit.saturating_add(1) as u64)
             .read_to_end(&mut bytes)?;
-        if bytes.len() > limit {
-            return Err(limit_error());
-        }
+        reject_if! { bytes.len() > limit, limit_error() }
         Ok(bytes)
     }
 

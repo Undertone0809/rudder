@@ -289,9 +289,7 @@ pub(super) async fn placement_activity(
     key: &str,
     extra: Value,
 ) -> Result<()> {
-    let Some(id) = key.strip_prefix("saved-view:") else {
-        return Ok(());
-    };
+    require_some! { id = key.strip_prefix("saved-view:"), Ok(()) }
     if !super::protocol::uuid(id) {
         return Err(Error::Http(400, "Invalid Messenger Saved View item key"));
     }

@@ -320,9 +320,7 @@ pub(super) async fn generate(
     })?;
     let profile: Value = serde_json::from_str(&profile).map_err(storage)?;
     let profile = &profile[0];
-    if profile.is_null() {
-        return Err(failure("Default Intelligence is not configured"));
-    }
+    reject_if! { profile.is_null(), failure("Default Intelligence is not configured") }
     match profile["status"].as_str() {
         Some("disabled") => return Err(failure("Default Intelligence is disabled")),
         Some("configured") => (),

@@ -101,12 +101,10 @@ pub(super) async fn dispatch_alias(
     mut payload: web::Payload,
 ) -> HttpResponse {
     let Some(endpoint) = endpoint_for_path(request.uri().path(), request.method()) else {
-        return HttpResponse::NotFound().json(json!({"error":"Run route not found"}));
+        return public_error!(NotFound, "Run route not found");
     };
     let body = try_response!(read_request::load_body(&state, &mut payload).await);
-    if let Some(response) = malformed_public_json_response(&request, &body) {
-        return response;
-    }
+    check_response! { malformed_public_json_response(&request, &body) }
     execute(state, request, endpoint).await
 }
 
@@ -115,9 +113,7 @@ async fn execute(
     request: HttpRequest,
     endpoint: Endpoint,
 ) -> HttpResponse {
-    if let Some(response) = private_host_rejection(&state, &request) {
-        return response;
-    }
+    check_response! { private_host_rejection(&state, &request) }
     let (_permit, pool, identity) =
         try_response!(read_request::admitted_read_identity(&state, &request, json_error).await);
     let Some((actor, session_id)) = identity.actor_and_session() else {
@@ -134,9 +130,7 @@ async fn execute(
             surface,
         } => {
             let query = query_values(request.query_string());
-            let Some(input) = list_input(surface, &query) else {
-                return invalid_run_request();
-            };
+            require_some! { input = list_input(surface, &query), invalid_run_request() }
             crate::run_reads::read_with_native_auth(
                 pool,
                 &organization_id,
@@ -582,9 +576,7 @@ pub(super) async fn resolve_run_reference(
         let Some(scope) = scope else {
             unreachable!("short run references always resolve an organization scope")
         };
-        if scope.as_ref().is_some_and(Vec::is_empty) {
-            return Err(not_found(not_found_message));
-        }
+        reject_if! { scope.as_ref().is_some_and(Vec::is_empty), not_found(not_found_message) }
         let owner_parameter = if scope.is_some() { 3 } else { 2 };
         let visibility = rudder_d1_persistence::run_visibility::predicate("r", owner_parameter);
         if let Some(organization_ids) = scope {
@@ -771,7 +763,7 @@ fn unique_short_run_ids(run_ids: Vec<String>) -> Vec<String> {
 }
 
 fn invalid_run_request() -> HttpResponse {
-    HttpResponse::UnprocessableEntity().json(json!({"error":"Invalid run read request"}))
+    public_error!(UnprocessableEntity, "Invalid run read request")
 }
 
 fn json_error(status: StatusCode, message: &str) -> HttpResponse {

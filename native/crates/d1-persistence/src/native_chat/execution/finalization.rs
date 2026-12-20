@@ -51,19 +51,17 @@ async fn validate_hermes_progress_for_terminal(
     if connection != cleanup.connection_receipt_id() {
         return Err(http(409, "Hermes progress connection receipt changed"));
     }
-    let rows = sqlx::query(
+    let rows = pg_query!(
         "SELECT generation_seq,attempt_epoch,assistant_message_id::text,
                 payload,octet_length(payload::text)::bigint AS payload_bytes
          FROM chat_generation_events
          WHERE org_id=$1::uuid AND generation_id=$2::uuid AND run_id=$3::uuid
            AND attempt_epoch=$4 AND event_kind='transcript'
          ORDER BY generation_seq LIMIT $5",
+        [id.organization_id, id.generation_id, id.run_id],
+        [id.generation_attempt_epoch],
+        [MAX_HERMES_PROGRESS_EVENTS as i64 + 1],
     )
-    .bind(id.organization_id)
-    .bind(id.generation_id)
-    .bind(id.run_id)
-    .bind(id.generation_attempt_epoch)
-    .bind(MAX_HERMES_PROGRESS_EVENTS as i64 + 1)
     .fetch_all(&mut **tx)
     .await?;
     if rows.len() > MAX_HERMES_PROGRESS_EVENTS {
@@ -1061,9 +1059,9 @@ async fn finalize_inner(
         ).bind(id.organization_id).bind(id.generation_id).bind(id.attempt_id)
             .fetch_one(&mut *tx).await?;
         (
-            source.try_get::<Option<String>, _>("chat_turn_id")?,
+            pg_text!(source, "chat_turn_id", nullable)?,
             source.try_get::<i32, _>("turn_variant")?,
-            source.try_get::<Option<String>, _>("model")?,
+            pg_text!(source, "model", nullable)?,
         )
     };
     let increment = increment.map(|mut value| {
@@ -1131,7 +1129,7 @@ async fn finalize_inner(
         super::stopping::frozen_message(&mut tx, fence, stop).await?
     } else {
         let final_text = turn.and_then(ProviderTurn::final_text);
-        let existing = sqlx::query(
+        let existing = pg_query!(
             "SELECT id::text,status,kind,replying_agent_id::text AS replying_agent_id,
               chat_turn_id::text AS chat_turn_id,turn_variant,
               CASE WHEN octet_length(body)<=$4 THEN body END AS body,
@@ -1139,11 +1137,9 @@ async fn finalize_inner(
              FROM chat_messages WHERE org_id=$1::uuid AND conversation_id=$2::uuid
               AND run_id=$3::uuid AND role='assistant'
              ORDER BY id LIMIT 2 FOR UPDATE",
+            [id.organization_id, id.conversation_id, id.run_id],
+            [MAX_PROJECTED_BODY_BYTES],
         )
-        .bind(id.organization_id)
-        .bind(id.conversation_id)
-        .bind(id.run_id)
-        .bind(MAX_PROJECTED_BODY_BYTES)
         .fetch_all(&mut *tx)
         .await?;
         if existing.len() > 1 {
@@ -1151,18 +1147,12 @@ async fn finalize_inner(
         }
         if let Some(message) = existing.first() {
             let message_id: String = message.try_get("id")?;
-            let body: String = message
-                .try_get::<Option<String>, _>("body")?
+            let body: String = pg_text!(message, "body", nullable)?
                 .ok_or_else(|| http(409, "Native Chat assistant projection exceeds its bound"))?;
-            if message.try_get::<String, _>("status")? != "streaming"
-                || message.try_get::<String, _>("kind")? != "message"
-                || message
-                    .try_get::<Option<String>, _>("replying_agent_id")?
-                    .as_deref()
-                    != Some(id.agent_id)
-                || message
-                    .try_get::<Option<String>, _>("chat_turn_id")?
-                    .as_deref()
+            if pg_text!(message, "status")? != "streaming"
+                || pg_text!(message, "kind")? != "message"
+                || pg_text!(message, "replying_agent_id", nullable)?.as_deref() != Some(id.agent_id)
+                || pg_text!(message, "chat_turn_id", nullable)?.as_deref()
                     != chat_turn_id.as_deref()
                 || message.try_get::<i32, _>("turn_variant")? != turn_variant
                 || !message.try_get::<bool, _>("plain")?
@@ -1291,7 +1281,7 @@ async fn finalize_inner(
             json!({"kind":"native_pre_submission_stop","inputDisposition":"not_submitted"}),
         ),
     };
-    let span_id: String = sqlx::query_scalar(
+    let span_id: String = pg_scalar!(
         "UPDATE run_runtime_spans SET state='sealed',completeness=$8,
          native_execution_ref=$9,input_correlation_ref=$10,selector_json=$11,
          closed_at=clock_timestamp(),updated_at=clock_timestamp()
@@ -1299,18 +1289,12 @@ async fn finalize_inner(
            AND binding_id=$4::uuid AND segment_id=$5::uuid AND owner_token=$6
            AND attempt_epoch=$7 AND relation='primary' AND state='open' AND closed_at IS NULL
          RETURNING id::text",
+        [id.organization_id, id.run_id, id.attempt_id],
+        [&fence.binding_id, &fence.segment_id],
+        [fence.run_execution_owner_token(), id.run_attempt_epoch],
+        [span_completeness, native_execution_ref],
+        [input_correlation_ref, selector],
     )
-    .bind(id.organization_id)
-    .bind(id.run_id)
-    .bind(id.attempt_id)
-    .bind(&fence.binding_id)
-    .bind(&fence.segment_id)
-    .bind(fence.run_execution_owner_token())
-    .bind(id.run_attempt_epoch)
-    .bind(span_completeness)
-    .bind(native_execution_ref)
-    .bind(input_correlation_ref)
-    .bind(selector)
     .fetch_optional(&mut *tx)
     .await?
     .ok_or_else(|| http(409, "Native Chat primary span is not open for this owner"))?;
@@ -1348,16 +1332,14 @@ async fn finalize_inner(
                 ));
             }
         } else {
-            let updated = sqlx::query(
+            let updated = pg_query!(
                 "UPDATE native_segments
                  SET native_session_id=$4,state='open',updated_at=clock_timestamp()
                  WHERE org_id=$1::uuid AND binding_id=$2::uuid AND id=$3::uuid
                    AND state='pending' AND native_session_id IS NULL AND sealed_at IS NULL",
+                [id.organization_id, &fence.binding_id, &fence.segment_id],
+                [&turn.session_id],
             )
-            .bind(id.organization_id)
-            .bind(&fence.binding_id)
-            .bind(&fence.segment_id)
-            .bind(&turn.session_id)
             .execute(&mut *tx)
             .await?
             .rows_affected();
@@ -1518,20 +1500,16 @@ async fn finalize_inner(
         }
     }
     for event in ["runtime_terminal", "terminal_projected"] {
-        sqlx::query(
+        pg_query!(
             "INSERT INTO chat_generation_events (org_id,generation_id,generation_seq,attempt_epoch,
              event_kind,payload,assistant_message_id,run_id,control_action_id)
              SELECT $1::uuid,$2::uuid,COALESCE(max(generation_seq),0)+1,$3,$4,$5,$6::uuid,$7::uuid,$8::uuid
              FROM chat_generation_events WHERE org_id=$1::uuid AND generation_id=$2::uuid",
+            [id.organization_id, id.generation_id],
+            [id.generation_attempt_epoch],
+            [event, &result, message_id.as_deref()],
+            [id.run_id, stop.map(|s|s.action_id.as_str())],
         )
-        .bind(id.organization_id)
-        .bind(id.generation_id)
-        .bind(id.generation_attempt_epoch)
-        .bind(event)
-        .bind(&result)
-        .bind(message_id.as_deref())
-        .bind(id.run_id)
-        .bind(stop.map(|s|s.action_id.as_str()))
         .execute(&mut *tx)
         .await?;
     }

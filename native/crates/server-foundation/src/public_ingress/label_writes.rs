@@ -96,9 +96,7 @@ pub(super) async fn handle(
         return response(404, "Label route not found");
     };
     let bytes = try_response!(read_request::load_write_body(&state, &mut payload).await);
-    if let Some(response) = read_request::body_or_host_rejection(&state, &request, &bytes) {
-        return response;
-    }
+    check_response! { read_request::body_or_host_rejection(&state, &request, &bytes) }
     let input = if !bytes.is_empty() && has_json_content_type(request.headers()) {
         match serde_json::from_slice::<Value>(&bytes) {
             Ok(value) => Some(value),

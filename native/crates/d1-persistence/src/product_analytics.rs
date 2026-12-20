@@ -52,7 +52,8 @@ pub(crate) async fn write_product_analytics_event(
         None
     };
 
-    let event_id = sqlx::query_scalar::<_, String>(
+    let event_id = pg_scalar!(
+        as String,
         "INSERT INTO product_analytics_events
            (org_id,installation_id,event_name,schema_version,occurred_at,source_transition,
             confidence,actor_type,actor_id,local_user_id,environment,app_version,release_channel,
@@ -62,28 +63,17 @@ pub(crate) async fn write_product_analytics_event(
             $6,$7,$8,$9,$10,'unknown','stable','self_hosted',$11,$12,$13,$14,
             $15::uuid,$16::uuid,$17,$18,$19,$20,$21::jsonb,false)
          ON CONFLICT (dedupe_key) DO NOTHING RETURNING id::text",
+        [event.org_id, installation_id.as_deref()],
+        [event.event_name, event.occurred_at],
+        [event.source_transition, event.confidence],
+        [event.actor_type, event.actor_id, local_user_id],
+        [environment, event.origin, event.work_surface],
+        [event.work_id.or(event.entity_id), event.work_cycle_id],
+        [event.root_run_id, event.run_id],
+        [event.completion_revision],
+        [event.entity_type, event.entity_id],
+        [event.dedupe_key, event.properties.to_string()],
     )
-    .bind(event.org_id)
-    .bind(installation_id.as_deref())
-    .bind(event.event_name)
-    .bind(event.occurred_at)
-    .bind(event.source_transition)
-    .bind(event.confidence)
-    .bind(event.actor_type)
-    .bind(event.actor_id)
-    .bind(local_user_id)
-    .bind(environment)
-    .bind(event.origin)
-    .bind(event.work_surface)
-    .bind(event.work_id.or(event.entity_id))
-    .bind(event.work_cycle_id)
-    .bind(event.root_run_id)
-    .bind(event.run_id)
-    .bind(event.completion_revision)
-    .bind(event.entity_type)
-    .bind(event.entity_id)
-    .bind(event.dedupe_key)
-    .bind(event.properties.to_string())
     .fetch_optional(&mut **tx)
     .await?;
 
@@ -93,28 +83,24 @@ pub(crate) async fn write_product_analytics_event(
     if let Some(work_cycle_id) = event.work_cycle_id {
         match event.event_name {
             "output_ready" => {
-                sqlx::query(
+                pg_query!(
                     "UPDATE product_analytics_work_cycles
                      SET output_ready_at=COALESCE($3::timestamptz,clock_timestamp()),
                          updated_at=clock_timestamp()
                      WHERE org_id=$1::uuid AND work_cycle_id=$2",
+                    [event.org_id, work_cycle_id, event.occurred_at],
                 )
-                .bind(event.org_id)
-                .bind(work_cycle_id)
-                .bind(event.occurred_at)
                 .execute(&mut **tx)
                 .await?;
             }
             "review_decision_recorded" => {
                 let decision = event.properties.get("decision").and_then(Value::as_str);
-                sqlx::query(
+                pg_query!(
                     "UPDATE product_analytics_work_cycles
                      SET review_decision=$3,updated_at=clock_timestamp()
                      WHERE org_id=$1::uuid AND work_cycle_id=$2",
+                    [event.org_id, work_cycle_id, decision],
                 )
-                .bind(event.org_id)
-                .bind(work_cycle_id)
-                .bind(decision)
                 .execute(&mut **tx)
                 .await?;
             }
@@ -165,44 +151,38 @@ pub(crate) async fn write_product_analytics_event(
             state = json!({});
         }
         state["coverageGap"] = json!(true);
-        sqlx::query(
+        pg_query!(
             "UPDATE product_analytics_installations
              SET state=$2::jsonb,updated_at=clock_timestamp()
              WHERE installation_id=$1",
+            [&installation_id, state.to_string()],
         )
-        .bind(&installation_id)
-        .bind(state.to_string())
         .execute(&mut **tx)
         .await?;
         return Ok(Some(event_id));
     }
 
-    let consent = sqlx::query(
+    let consent = pg_query!(
         "SELECT policy_version,consent_epoch
          FROM product_analytics_consent_ledger
          WHERE installation_id=$1 AND scope=$2 AND decision='granted'
            AND local_user_id IS NOT DISTINCT FROM $3
          ORDER BY consent_epoch DESC LIMIT 1",
+        [&installation_id, scope, consent_user_id],
     )
-    .bind(&installation_id)
-    .bind(scope)
-    .bind(consent_user_id)
     .fetch_optional(&mut **tx)
     .await?;
     if let Some(consent) = consent {
-        sqlx::query(
+        pg_query!(
             "INSERT INTO product_analytics_outbox
                (event_id,installation_id,delivery_mode,consent_scope,consented_local_user_id,
                 consent_version,consent_epoch)
              VALUES ($1::uuid,$2,$3,$4,$5,$6,$7) ON CONFLICT DO NOTHING",
+            [&event_id, &installation_id, &mode, scope],
+            [consent_user_id],
+            [consent.try_get::<String, _>("policy_version")?],
+            [consent.try_get::<i32, _>("consent_epoch")?],
         )
-        .bind(&event_id)
-        .bind(&installation_id)
-        .bind(&mode)
-        .bind(scope)
-        .bind(consent_user_id)
-        .bind(consent.try_get::<String, _>("policy_version")?)
-        .bind(consent.try_get::<i32, _>("consent_epoch")?)
         .execute(&mut **tx)
         .await?;
     }

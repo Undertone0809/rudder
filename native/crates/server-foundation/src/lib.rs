@@ -48,11 +48,67 @@ use tracing::{info, warn};
 // Actix handlers return a complete response on either path. Propagate a
 // rejection as-is, including any route-specific headers and response body.
 macro_rules! try_response {
-    ($result:expr $(,)?) => {
+    (boxed $result:expr $(,)?) => {
+        try_response!($result, |response| *response)
+    };
+    ($result:expr, |$error:pat_param| $rejection:expr $(,)?) => {
         match $result {
             Ok(value) => value,
-            Err(response) => return response,
+            Err($error) => return $rejection,
         }
+    };
+    ($result:expr $(,)?) => {
+        try_response!($result, |response| response)
+    };
+}
+
+// Bind a required value. Evaluate the caller's fallback only when absent.
+macro_rules! require_some {
+    ($name:ident = $value:expr, $response:expr) => {
+        let Some($name) = $value else {
+            return $response;
+        };
+    };
+}
+
+// Keep the invalid predicate in source order. Construct the domain error
+// only on rejection, including when the error consumes the input.
+macro_rules! reject_if {
+    ($invalid:expr, $error:expr $(,)?) => {
+        if $invalid {
+            return Err($error);
+        }
+    };
+}
+
+// Request guards either supply their own response, or reject on an
+// explicit condition. Keep route-specific headers and error bodies intact.
+macro_rules! check_response {
+    (if $invalid:expr => $response:expr) => {
+        if $invalid {
+            return $response;
+        }
+    };
+    ($check:expr $(,)?) => {
+        if let Some(response) = $check {
+            return response;
+        }
+    };
+}
+
+// At the ingress boundary a foundation failure is always bounded by the
+// configured response cap and uses the versioned error schema.
+macro_rules! ingress_error {
+    ($state:ident, $status:ident, $reason:literal $(,)?) => {
+        $state.foundation.json_error(StatusCode::$status, $reason)
+    };
+}
+
+// Only the bare public error envelope. Bounded foundation errors, no-store
+// authentication responses and errors with details have separate contracts.
+macro_rules! public_error {
+    ($status:ident, $message:literal $(,)?) => {
+        HttpResponse::$status().json(serde_json::json!({"error": $message}))
     };
 }
 
@@ -844,9 +900,7 @@ fn bounded_integer<T: std::str::FromStr + PartialOrd>(
     minimum: T,
     maximum: T,
 ) -> Result<T, ConfigError> {
-    let Some(value) = optional_env(name)? else {
-        return Ok(default);
-    };
+    require_some! { value = optional_env(name)?, Ok(default) }
     let parsed = value
         .parse::<T>()
         .map_err(|_| ConfigError::invalid(name, "positive integer"))?;
@@ -864,9 +918,7 @@ fn duration_millis(
     default: Duration,
     maximum: Duration,
 ) -> Result<Duration, ConfigError> {
-    let Some(value) = optional_env(name)? else {
-        return Ok(default);
-    };
+    require_some! { value = optional_env(name)?, Ok(default) }
     let millis = value
         .parse::<u64>()
         .ok()
@@ -883,9 +935,7 @@ fn duration_millis(
 }
 
 fn optional_bool(name: &str) -> Result<Option<bool>, ConfigError> {
-    let Some(value) = optional_env(name)? else {
-        return Ok(None);
-    };
+    require_some! { value = optional_env(name)?, Ok(None) }
     match value.as_str() {
         "1" | "true" | "TRUE" | "yes" | "YES" => Ok(Some(true)),
         "0" | "false" | "FALSE" | "no" | "NO" => Ok(Some(false)),
@@ -1100,9 +1150,7 @@ impl RequestAdmission {
                     state.active += 1;
                     false
                 } else {
-                    if state.queued >= self.max_queue_depth {
-                        return Err(AdmissionError::QueueFull);
-                    }
+                    reject_if! { state.queued >= self.max_queue_depth, AdmissionError::QueueFull }
                     state.queued += 1;
                     true
                 }
@@ -1778,9 +1826,7 @@ impl AppState {
         org_id: &str,
         run_id: Option<&str>,
     ) -> Result<Option<String>, HttpResponse> {
-        let Some(run_id) = run_id else {
-            return Ok(None);
-        };
+        require_some! { run_id = run_id, Ok(None) }
         let valid = if actor.actor().kind == "agent" {
             sqlx::query_scalar::<_, bool>(
                 "SELECT EXISTS(
@@ -2349,10 +2395,9 @@ impl AppState {
     ) -> HttpResponse {
         let pool = try_response!(self.database_pool());
 
-        let normalized_directory = match normalize_directory_path(directory_path) {
-            Ok(path) => path,
-            Err(reason) => return self.json_error(StatusCode::UNPROCESSABLE_ENTITY, reason),
-        };
+        let normalized_directory =
+            try_response!(normalize_directory_path(directory_path), |reason| self
+                .json_error(StatusCode::UNPROCESSABLE_ENTITY, reason));
         let (artifact_path, archive_sha256) = try_response!(
             self.backup_artifact(pool, org_id, backup_id, BackupRead::List)
                 .await
@@ -2375,10 +2420,9 @@ impl AppState {
     ) -> HttpResponse {
         let pool = try_response!(self.database_pool());
 
-        let normalized_file_path = match normalize_directory_path(file_path) {
-            Ok(path) => path,
-            Err(reason) => return self.json_error(StatusCode::UNPROCESSABLE_ENTITY, reason),
-        };
+        let normalized_file_path =
+            try_response!(normalize_directory_path(file_path), |reason| self
+                .json_error(StatusCode::UNPROCESSABLE_ENTITY, reason));
         let (artifact_path, archive_sha256) = try_response!(
             self.backup_artifact(pool, org_id, backup_id, BackupRead::File)
                 .await

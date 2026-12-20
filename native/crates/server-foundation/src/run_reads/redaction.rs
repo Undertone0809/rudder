@@ -68,9 +68,7 @@ pub(super) fn js_trim(value: &str) -> &str {
 
 fn mask_name(value: &str, fallback: &str) -> Vec<u16> {
     let value = js_trim(value);
-    let Some(first) = value.encode_utf16().next() else {
-        return fallback.encode_utf16().collect();
-    };
+    require_some! { first = value.encode_utf16().next(), fallback.encode_utf16().collect() }
     let mut result = vec![first];
     result.extend(std::iter::repeat_n(
         b'*' as u16,

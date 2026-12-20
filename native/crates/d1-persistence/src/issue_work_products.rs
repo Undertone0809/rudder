@@ -101,9 +101,7 @@ pub async fn create_with_native_auth(
         .await?
         .ok_or(IssueWorkProductWriteError::IssueNotFound)?;
         validate_related_references(&mut tx, &org, &fields).await?;
-        let project_id = fields
-            .get("projectId")
-            .and_then(Value::as_str)
+        let project_id = json_field!(fields, "projectId", Value::as_str)
             .or(issue_project_id.as_deref());
         let work_product_id = Uuid::new_v4().to_string();
         let product_type = field_string(&fields, "type");
@@ -295,11 +293,7 @@ async fn validate_related_references(
         };
         let sql =
             format!("SELECT EXISTS(SELECT 1 FROM {table} WHERE org_id=$1::uuid AND id=$2::uuid)");
-        let belongs_to_org: bool = sqlx::query_scalar(&sql)
-            .bind(org)
-            .bind(&id)
-            .fetch_one(&mut **tx)
-            .await?;
+        let belongs_to_org: bool = pg_scalar!(&sql, [org, &id],).fetch_one(&mut **tx).await?;
         if !belongs_to_org {
             return Err(IssueWorkProductWriteError::InvalidReference(field));
         }
@@ -482,9 +476,7 @@ fn validate_payload(input: &Value, create: bool) -> Result<BTreeMap<String, Valu
             fields.insert(key.to_owned(), value.clone());
         }
     }
-    if !errors.is_empty() {
-        return Err(IssueWorkProductWriteError::Validation(errors));
-    }
+    reject_if! { !errors.is_empty(), IssueWorkProductWriteError::Validation(errors) }
     // Compare the original alias spellings before UUID canonicalization.
     if let (Some(current), Some(legacy)) = (
         input.get("runWorkspaceId"),
@@ -541,11 +533,11 @@ fn canonical_uuid(raw: &str) -> Option<String> {
 }
 
 fn field_string<'a>(fields: &'a BTreeMap<String, Value>, key: &str) -> &'a str {
-    fields.get(key).and_then(Value::as_str).unwrap_or_default()
+    json_field!(fields, key, Value::as_str).unwrap_or_default()
 }
 
 fn field_string_opt(fields: &BTreeMap<String, Value>, key: &str) -> Option<String> {
-    fields.get(key).and_then(Value::as_str).map(str::to_owned)
+    json_field!(fields, key, Value::as_str).map(str::to_owned)
 }
 
 fn field_bool(fields: &BTreeMap<String, Value>, key: &str) -> bool {
@@ -553,7 +545,7 @@ fn field_bool(fields: &BTreeMap<String, Value>, key: &str) -> bool {
 }
 
 fn field_bool_opt(fields: &BTreeMap<String, Value>, key: &str) -> Option<bool> {
-    fields.get(key).and_then(Value::as_bool)
+    json_field!(fields, key, Value::as_bool)
 }
 
 fn field_json_opt(fields: &BTreeMap<String, Value>, key: &str) -> Option<String> {

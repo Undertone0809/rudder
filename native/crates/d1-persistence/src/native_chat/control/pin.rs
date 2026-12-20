@@ -47,7 +47,7 @@ pub(in crate::native_chat) async fn capture(
     run: &str,
     attempt: &str,
 ) -> Result<ExecutionPin> {
-    let row = sqlx::query(
+    let row = pg_query!(
         "SELECT a.attempt_index,a.attempt_epoch,a.generation_attempt_epoch,a.connection_epoch,
           CASE WHEN octet_length(f.identity::text)<=65536 THEN f.identity END AS identity,
           CASE WHEN octet_length(f.checkpoint::text)<=16384 THEN f.checkpoint END AS checkpoint
@@ -61,10 +61,8 @@ pub(in crate::native_chat) async fn capture(
           jsonb_build_object('phase',a.protocol_phase,'checkpoint',a.checkpoint_json,
             'thread',a.provider_thread_id,'turn',a.provider_turn_id) AS checkpoint) f
          WHERE r.org_id=$1::uuid AND r.id=$2::uuid AND a.id=$3::uuid",
+        [org, run, attempt],
     )
-    .bind(org)
-    .bind(run)
-    .bind(attempt)
     .fetch_optional(&mut **tx)
     .await?
     .ok_or_else(|| http(409, "Native Chat action execution changed"))?;

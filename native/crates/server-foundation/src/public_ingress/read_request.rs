@@ -36,9 +36,7 @@ pub(crate) async fn collect_body(
     let mut body = Vec::new();
     while let Some(chunk) = payload.next().await {
         let chunk = chunk.map_err(|_| BodyReadError::Invalid)?;
-        if body.len().saturating_add(chunk.len()) > limit {
-            return Err(BodyReadError::TooLarge);
-        }
+        reject_if! { body.len().saturating_add(chunk.len()) > limit, BodyReadError::TooLarge }
         body.extend_from_slice(&chunk);
     }
     Ok(body)
@@ -215,7 +213,7 @@ pub(super) async fn resolve_identity<'a>(
         return Err(response);
     }
     if !matches!(*request.method(), Method::GET | Method::HEAD) {
-        return Err(HttpResponse::NotFound().json(json!({"error":"Not found"})));
+        return Err(public_error!(NotFound, "Not found"));
     }
     let (permit, pool, identity) = admitted_read_identity(state, request, |status, code| {
         state.foundation.json_error(status, code)

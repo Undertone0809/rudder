@@ -110,7 +110,7 @@ async fn locked_segment(
     let segment_id = value["segment"]["id"]
         .as_str()
         .ok_or_else(|| http(409, "Native Chat current segment is missing"))?;
-    let row = sqlx::query(
+    let row = pg_query!(
         "SELECT s.state, s.native_session_id, s.runtime_type,
                 s.sealed_at IS NOT NULL AS sealed, b.continuity
          FROM native_segments s
@@ -118,10 +118,8 @@ async fn locked_segment(
          WHERE s.org_id=$1::uuid AND s.binding_id=$2::uuid AND s.id=$3::uuid
            AND b.current_segment_id=s.id AND b.status='active'
          FOR UPDATE OF s",
+        [organization_id, binding_id, segment_id],
     )
-    .bind(organization_id)
-    .bind(binding_id)
-    .bind(segment_id)
     .fetch_optional(&mut **tx)
     .await?
     .ok_or_else(|| http(409, "Native Chat current segment changed"))?;

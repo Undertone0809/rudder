@@ -14,10 +14,10 @@ pub(super) async fn agent_core(
         Err(ActorEnvelopeVerificationError::Unconfigured)=>return HttpResponse::ServiceUnavailable().json(json!({"error":"Rust Agent core is unavailable","code":"actor_envelope_unconfigured"})),
         Err(_)=>return HttpResponse::Unauthorized().json(json!({"error":"Unauthorized","code":"actor_envelope_invalid"})),
     };
-    let command = match AgentCoreRequest::parse(&body) {
-        Ok(v) => v,
-        Err(_) => return HttpResponse::BadRequest().json(json!({"error":"Invalid Agent command"})),
-    };
+    let command = try_response!(AgentCoreRequest::parse(&body), |_| public_error!(
+        BadRequest,
+        "Invalid Agent command"
+    ));
     if let Err(error) = admit_agent(&actor, &command) {
         return response_error(error);
     }
@@ -48,7 +48,7 @@ pub(super) fn response_error(error: AgentCoreError) -> HttpResponse {
         }
         AgentCoreError::Database(error) => {
             tracing::warn!(error=?error,"Agent authority database command failed");
-            HttpResponse::InternalServerError().json(json!({"error":"Internal server error"}))
+            public_error!(InternalServerError, "Internal server error")
         }
     }
 }

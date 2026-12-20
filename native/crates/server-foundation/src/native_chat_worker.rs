@@ -249,16 +249,12 @@ impl Supervisor {
             .state
             .lock()
             .unwrap_or_else(|error| error.into_inner());
-        if state.closed {
-            return Err(StartError::Closed);
-        }
+        reject_if! { state.closed, StartError::Closed }
         reap(&mut state);
         let slot = Arc::clone(&self.0.slots)
             .try_acquire_owned()
             .map_err(|_| StartError::Busy)?;
-        if !make_retained_room(&mut state) {
-            return Err(StartError::Busy);
-        }
+        reject_if! { !make_retained_room(&mut state), StartError::Busy }
         state.reservations += 1;
         Ok(AdmissionReservation {
             inner: Arc::clone(&self.0),
@@ -290,17 +286,13 @@ impl Supervisor {
         F: FnOnce(AdmissionReservation) -> Fut + Send + 'static,
         Fut: Future<Output = T> + Send + 'static,
     {
-        if !Arc::ptr_eq(&self.0, &reservation.inner) {
-            return Err(StartError::Busy);
-        }
+        reject_if! { !Arc::ptr_eq(&self.0, &reservation.inner), StartError::Busy }
         let mut state = self
             .0
             .state
             .lock()
             .unwrap_or_else(|error| error.into_inner());
-        if state.closed {
-            return Err(StartError::Closed);
-        }
+        reject_if! { state.closed, StartError::Closed }
         let (sender, receiver) = oneshot::channel();
         let task = tokio::spawn(async move {
             let result = work(reservation).await;
@@ -320,19 +312,13 @@ impl Supervisor {
             .state
             .lock()
             .unwrap_or_else(|error| error.into_inner());
-        if state.closed {
-            return Err(StartError::Closed);
-        }
+        reject_if! { state.closed, StartError::Closed }
         reap(&mut state);
-        if state.jobs.contains_key(&key) {
-            return Err(StartError::Busy);
-        }
+        reject_if! { state.jobs.contains_key(&key), StartError::Busy }
         let slot = Arc::clone(&self.0.slots)
             .try_acquire_owned()
             .map_err(|_| StartError::Busy)?;
-        if !make_retained_room(&mut state) {
-            return Err(StartError::Busy);
-        }
+        reject_if! { !make_retained_room(&mut state), StartError::Busy }
         let cancelled = Arc::new(AtomicBool::new(false));
         let (status, receiver) = watch::channel(Status::Running);
         let completion = CompletionGuard {
@@ -386,9 +372,7 @@ impl Supervisor {
                     && state.jobs.values().all(|entry| entry.slot.is_none())
                     && state.admission_tasks.is_empty()
                 {
-                    if state.admission_failure {
-                        return Err(DrainIncomplete);
-                    }
+                    reject_if! { state.admission_failure, DrainIncomplete }
                     return Ok(());
                 }
                 // A joined but quarantined worker cannot establish clean drain.
@@ -400,9 +384,7 @@ impl Supervisor {
                     return Err(DrainIncomplete);
                 }
             }
-            if Instant::now() >= deadline {
-                return Err(DrainIncomplete);
-            }
+            reject_if! { Instant::now() >= deadline, DrainIncomplete }
             // Handles always remain in State, even if this future is dropped or
             // concurrent shutdown callers time out. No cancellation can detach
             // a worker by dropping a locally extracted handle.
@@ -440,16 +422,10 @@ impl AdmissionReservation {
             .state
             .lock()
             .unwrap_or_else(|error| error.into_inner());
-        if state.closed {
-            return Err(StartError::Closed);
-        }
+        reject_if! { state.closed, StartError::Closed }
         reap(&mut state);
-        if state.jobs.contains_key(&key) {
-            return Err(StartError::Busy);
-        }
-        if state.reservations == 0 {
-            return Err(StartError::Busy);
-        }
+        reject_if! { state.jobs.contains_key(&key), StartError::Busy }
+        reject_if! { state.reservations == 0, StartError::Busy }
 
         let slot = self.slot.take().ok_or(StartError::Busy)?;
         state.reservations -= 1;

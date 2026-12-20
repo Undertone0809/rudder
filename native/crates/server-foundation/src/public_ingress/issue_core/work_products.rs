@@ -107,7 +107,7 @@ fn write_error(
             super::not_found(missing_message)
         }
         IssueWorkProductWriteError::Store(StoreError::PublicIdentityUnauthorized) => {
-            HttpResponse::Unauthorized().json(json!({"error":"Unauthorized"}))
+            public_error!(Unauthorized, "Unauthorized")
         }
         IssueWorkProductWriteError::Store(StoreError::PublicIdentityForbidden) => {
             let message = if actor_kind == "agent" {
@@ -118,8 +118,7 @@ fn write_error(
             HttpResponse::Forbidden().json(json!({"error":message}))
         }
         IssueWorkProductWriteError::Store(StoreError::InvalidInput) => {
-            HttpResponse::UnprocessableEntity()
-                .json(json!({"error":"Invalid work product request"}))
+            public_error!(UnprocessableEntity, "Invalid work product request")
         }
         error => {
             tracing::warn!(error = %error, "public Issue Work Product write failed");

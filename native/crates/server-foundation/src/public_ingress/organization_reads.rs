@@ -59,9 +59,7 @@ async fn execute(
     body: web::Bytes,
     endpoint: Endpoint,
 ) -> HttpResponse {
-    if let Some(response) = super::read_request::body_or_host_rejection(&state, &request, &body) {
-        return response;
-    }
+    check_response! { super::read_request::body_or_host_rejection(&state, &request, &body) }
     if !matches!(*request.method(), Method::GET | Method::HEAD) {
         return json_response(
             &request,
@@ -76,10 +74,7 @@ async fn execute(
         .await
     );
 
-    let mut tx = match pool.begin().await {
-        Ok(tx) => tx,
-        Err(_) => return internal_error(&state, &request),
-    };
+    let mut tx = try_response!(pool.begin().await, |_| internal_error(&state, &request));
     if sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
         .execute(&mut *tx)
         .await
@@ -150,9 +145,7 @@ async fn execute(
             }
         }
     };
-    if tx.commit().await.is_err() {
-        return internal_error(&state, &request);
-    }
+    check_response! { if tx.commit().await.is_err() => internal_error(&state, &request) }
     response
 }
 

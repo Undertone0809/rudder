@@ -81,9 +81,7 @@ pub async fn resolve_native_goal_run_cancel_target(
             "{query} AND {} ORDER BY r.created_at DESC,r.id DESC",
             crate::run_visibility::predicate("r", 2)
         );
-        let candidates = sqlx::query(&visible_query)
-            .bind(value)
-            .bind(side_chat_owner_id)
+        let candidates = pg_query!(&visible_query, [value, side_chat_owner_id],)
             .fetch_all(&mut *tx)
             .await?;
         let mut org_access = HashMap::<String, bool>::new();
@@ -197,16 +195,15 @@ async fn request_in_transaction(
     actor_kind: &str,
     actor_id: &str,
 ) -> Result<(), NativeGoalRunCancelError> {
-    let row = sqlx::query(
+    let row = pg_query!(
         "SELECT r.agent_id::text AS agent_id,r.status
          FROM heartbeat_runs r
          WHERE r.org_id=$1::uuid AND r.id=$2::uuid
            AND r.execution_authority='native_rust' AND r.goal_id IS NOT NULL
            AND r.scene='heartbeat' AND r.target_type='wakeup_request'
          FOR UPDATE",
+        [organization_id, run_id],
     )
-    .bind(organization_id)
-    .bind(run_id)
     .fetch_optional(&mut **tx)
     .await?
     .ok_or(NativeGoalRunCancelError::NotFound)?;

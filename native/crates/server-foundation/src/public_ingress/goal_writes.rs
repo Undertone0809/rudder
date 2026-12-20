@@ -39,7 +39,7 @@ pub(super) async fn dispatch_alias(
     mut payload: web::Payload,
 ) -> HttpResponse {
     let Some(endpoint) = endpoint_for_path(request.uri().path(), request.method()) else {
-        return HttpResponse::NotFound().json(json!({"error":"Goal route not found"}));
+        return public_error!(NotFound, "Goal route not found");
     };
     let body = try_response!(read_request::load_write_body(&state, &mut payload).await);
     execute(state, proxy, request, web::Bytes::from(body), endpoint).await
@@ -86,19 +86,16 @@ async fn execute(
     body: web::Bytes,
     endpoint: Endpoint,
 ) -> HttpResponse {
-    if let Some(response) = read_request::body_or_host_rejection(&state, &request, &body) {
-        return response;
-    }
+    check_response! { read_request::body_or_host_rejection(&state, &request, &body) }
     let (operation, input, preview_input, start_input) = match &endpoint {
         Endpoint::Start { .. } => {
             let input = match normalized_start_body(&request, &body) {
                 Ok(value) => value,
                 Err(BodyNormalizationError::BadRequest) => {
-                    return HttpResponse::BadRequest().json(json!({"error":"Validation error"}));
+                    return public_error!(BadRequest, "Validation error");
                 }
                 Err(BodyNormalizationError::InvalidJson) => {
-                    return HttpResponse::InternalServerError()
-                        .json(json!({"error":"Internal server error"}));
+                    return public_error!(InternalServerError, "Internal server error");
                 }
             };
             (None, Value::Null, None, Some(input))
@@ -107,11 +104,10 @@ async fn execute(
             let input = match normalized_preview_body(&request, &body) {
                 Ok(value) => value,
                 Err(BodyNormalizationError::BadRequest) => {
-                    return HttpResponse::BadRequest().json(json!({"error":"Validation error"}));
+                    return public_error!(BadRequest, "Validation error");
                 }
                 Err(BodyNormalizationError::InvalidJson) => {
-                    return HttpResponse::InternalServerError()
-                        .json(json!({"error":"Internal server error"}));
+                    return public_error!(InternalServerError, "Internal server error");
                 }
             };
             (None, Value::Null, Some(input), None)
@@ -121,12 +117,10 @@ async fn execute(
             let input = match normalized_body(&request, &body, operation) {
                 Ok(value) => value,
                 Err(BodyNormalizationError::BadRequest) => {
-                    return HttpResponse::BadRequest()
-                        .json(json!({"error":"Invalid Goal request"}));
+                    return public_error!(BadRequest, "Invalid Goal request");
                 }
                 Err(BodyNormalizationError::InvalidJson) => {
-                    return HttpResponse::InternalServerError()
-                        .json(json!({"error":"Internal server error"}));
+                    return public_error!(InternalServerError, "Internal server error");
                 }
             };
             (Some(operation), input, None, None)
@@ -142,7 +136,7 @@ async fn execute(
 
     if let Endpoint::StartPreview { organization_id } = &endpoint {
         if actor.kind != "user" {
-            return HttpResponse::Forbidden().json(json!({"error":"Board access required"}));
+            return public_error!(Forbidden, "Board access required");
         }
         let context = GoalWriteContext {
             organization_id,
@@ -152,8 +146,7 @@ async fn execute(
             run_id: None,
         };
         let Some(preview_input) = preview_input.as_ref() else {
-            return HttpResponse::InternalServerError()
-                .json(json!({"error":"Internal server error"}));
+            return public_error!(InternalServerError, "Internal server error");
         };
         let _permit = permit;
         return match compile_goal_start_preview_for_actor(pool, &authorizer, context, preview_input)
@@ -166,7 +159,7 @@ async fn execute(
 
     if let Endpoint::Start { organization_id } = &endpoint {
         if actor.kind != "user" {
-            return HttpResponse::Forbidden().json(json!({"error":"Board access required"}));
+            return public_error!(Forbidden, "Board access required");
         }
         let context = GoalWriteContext {
             organization_id,
@@ -176,8 +169,7 @@ async fn execute(
             run_id: None,
         };
         let Some(start_input) = start_input.as_ref() else {
-            return HttpResponse::InternalServerError()
-                .json(json!({"error":"Internal server error"}));
+            return public_error!(InternalServerError, "Internal server error");
         };
         let _permit = permit;
         return match apply_goal_start(pool, &authorizer, context, start_input).await {
@@ -194,9 +186,7 @@ async fn execute(
         };
     }
 
-    let Some(operation) = operation else {
-        return HttpResponse::NotFound().json(json!({"error":"Goal route not found"}));
-    };
+    require_some! { operation = operation, public_error!(NotFound, "Goal route not found") }
     let (route_organization_id, goal_id, status) = match endpoint {
         Endpoint::Create { organization_id } => (Some(organization_id), None, StatusCode::CREATED),
         Endpoint::Start { .. } => unreachable!("Start endpoint returned above"),
@@ -219,19 +209,17 @@ async fn execute(
         .await
         {
             Ok(Some(organization_id)) => organization_id,
-            Ok(None) => return HttpResponse::NotFound().json(json!({"error":"Goal not found"})),
+            Ok(None) => return public_error!(NotFound, "Goal not found"),
             Err(_) => {
-                return state
-                    .foundation
-                    .json_error(StatusCode::INTERNAL_SERVER_ERROR, "goal_write_failed");
+                return ingress_error!(state, INTERNAL_SERVER_ERROR, "goal_write_failed");
             }
         }
     } else {
-        return HttpResponse::NotFound().json(json!({"error":"Goal not found"}));
+        return public_error!(NotFound, "Goal not found");
     };
     let organization_id = match Uuid::parse_str(&organization_id) {
         Ok(value) => value.to_string(),
-        Err(_) => return HttpResponse::NotFound().json(json!({"error":"Goal not found"})),
+        Err(_) => return public_error!(NotFound, "Goal not found"),
     };
     let run_id = identity_run_id(&access.identity);
     let context = GoalWriteContext {
@@ -284,9 +272,7 @@ async fn resolve_goal_organization(
             .fetch_optional(pool)
             .await;
     }
-    let Some(actor_agent_id) = actor_agent_id else {
-        return Ok(None);
-    };
+    require_some! { actor_agent_id = actor_agent_id, Ok(None) }
     sqlx::query_scalar("SELECT org_id::text FROM agents WHERE id=$1::uuid")
         .bind(actor_agent_id)
         .fetch_optional(pool)
@@ -316,9 +302,7 @@ fn normalized_body(
     if is_delete {
         return Ok(Value::Object(Map::new()));
     }
-    if !value.is_object() {
-        return Err(BodyNormalizationError::BadRequest);
-    }
+    reject_if! { !value.is_object(), BodyNormalizationError::BadRequest }
     let allowed: &[&str] = match operation {
         GoalWriteOperation::Create => &[
             "title",
@@ -374,9 +358,7 @@ fn normalized_body(
         GoalWriteOperation::AssignOwner => &["agentId", "authorityRef"],
         _ => &[],
     };
-    let Some(object) = value.as_object_mut() else {
-        return Err(BodyNormalizationError::BadRequest);
-    };
+    require_some! { object = value.as_object_mut(), Err(BodyNormalizationError::BadRequest) }
     if matches!(
         operation,
         GoalWriteOperation::Update
@@ -415,9 +397,7 @@ fn normalized_preview_body(
     body: &[u8],
 ) -> Result<GoalStartPreviewInput, BodyNormalizationError> {
     let value = goal_body(request, body)?;
-    let Some(object) = value.as_object() else {
-        return Err(BodyNormalizationError::BadRequest);
-    };
+    require_some! { object = value.as_object(), Err(BodyNormalizationError::BadRequest) }
     const REQUIRED: [&str; 4] = ["title", "context", "ownerAgentId", "targetTime"];
     if object.len() != REQUIRED.len() || REQUIRED.iter().any(|key| !object.contains_key(*key)) {
         return Err(BodyNormalizationError::BadRequest);
@@ -444,9 +424,7 @@ fn normalized_start_body(
     body: &[u8],
 ) -> Result<GoalStartInput, BodyNormalizationError> {
     let value = goal_body(request, body)?;
-    if !value.is_object() {
-        return Err(BodyNormalizationError::BadRequest);
-    }
+    reject_if! { !value.is_object(), BodyNormalizationError::BadRequest }
     let input: GoalStartInput =
         serde_json::from_value(value).map_err(|_| BodyNormalizationError::BadRequest)?;
     if input.request_key.trim().is_empty()
@@ -488,10 +466,7 @@ async fn forward_legacy_body(
     let payload = match web::Payload::from_request(&request, &mut buffered).await {
         Ok(payload) => payload,
         Err(_) => {
-            return state.foundation.json_error(
-                StatusCode::SERVICE_UNAVAILABLE,
-                "goal_start_forward_unavailable",
-            );
+            return ingress_error!(state, SERVICE_UNAVAILABLE, "goal_start_forward_unavailable");
         }
     };
     super::forward_compatibility(state, proxy, request, payload).await
@@ -556,18 +531,18 @@ fn normalize_activation(object: &mut Map<String, Value>) {
 
 fn goal_write_error(state: &IngressState, error: StoreError) -> HttpResponse {
     match error {
-        StoreError::NotFound => HttpResponse::NotFound().json(json!({"error":"Goal not found"})),
+        StoreError::NotFound => public_error!(NotFound, "Goal not found"),
         StoreError::PublicIdentityUnauthorized | StoreError::Unauthorized => {
-            HttpResponse::Unauthorized().json(json!({"error":"Unauthorized"}))
+            public_error!(Unauthorized, "Unauthorized")
         }
         StoreError::PublicIdentityForbidden | StoreError::GoalForbidden => {
-            HttpResponse::Forbidden().json(json!({"error":"Forbidden"}))
+            public_error!(Forbidden, "Forbidden")
         }
         StoreError::InvalidInput => {
-            HttpResponse::UnprocessableEntity().json(json!({"error":"Invalid Goal request"}))
+            public_error!(UnprocessableEntity, "Invalid Goal request")
         }
         StoreError::GoalConflict | StoreError::NotOwned => {
-            HttpResponse::Conflict().json(json!({"error":"Goal changed; reload and retry"}))
+            public_error!(Conflict, "Goal changed; reload and retry")
         }
         other => state.foundation.mutation_error(other),
     }
@@ -580,15 +555,15 @@ fn goal_start_preview_error(state: &IngressState, error: GoalStartError) -> Http
             "goal_start_ownership_unresolved",
         ),
         GoalStartError::Store(StoreError::InvalidInput) => {
-            HttpResponse::BadRequest().json(json!({"error":"Validation error"}))
+            public_error!(BadRequest, "Validation error")
         }
         GoalStartError::Store(
             StoreError::PublicIdentityUnauthorized | StoreError::Unauthorized,
-        ) => HttpResponse::Unauthorized().json(json!({"error":"Unauthorized"})),
+        ) => public_error!(Unauthorized, "Unauthorized"),
         GoalStartError::Store(StoreError::PublicIdentityForbidden) => HttpResponse::Forbidden()
             .json(json!({"error":"User does not have access to this organization"})),
         GoalStartError::Store(StoreError::GoalForbidden) => {
-            HttpResponse::Forbidden().json(json!({"error":"Board access required"}))
+            public_error!(Forbidden, "Board access required")
         }
         GoalStartError::Store(error) => goal_write_error(state, error),
         GoalStartError::Database(_) => state.foundation.json_error(
@@ -615,21 +590,21 @@ fn goal_start_error(state: &IngressState, error: GoalStartError) -> HttpResponse
             "goal_start_ownership_unresolved",
         ),
         GoalStartError::Store(StoreError::InvalidInput) => {
-            HttpResponse::BadRequest().json(json!({"error":"Validation error"}))
+            public_error!(BadRequest, "Validation error")
         }
         GoalStartError::Store(
             StoreError::PublicIdentityUnauthorized | StoreError::Unauthorized,
-        ) => HttpResponse::Unauthorized().json(json!({"error":"Unauthorized"})),
+        ) => public_error!(Unauthorized, "Unauthorized"),
         GoalStartError::Store(StoreError::PublicIdentityForbidden) => HttpResponse::Forbidden()
             .json(json!({"error":"User does not have access to this organization"})),
         GoalStartError::Store(StoreError::GoalForbidden) => {
-            HttpResponse::Forbidden().json(json!({"error":"Board access required"}))
+            public_error!(Forbidden, "Board access required")
         }
         GoalStartError::Store(StoreError::NotFound) => {
-            HttpResponse::NotFound().json(json!({"error":"Goal not found"}))
+            public_error!(NotFound, "Goal not found")
         }
         GoalStartError::Store(StoreError::GoalConflict | StoreError::NotOwned) => {
-            HttpResponse::Conflict().json(json!({"error":"Goal changed; reload and retry"}))
+            public_error!(Conflict, "Goal changed; reload and retry")
         }
         GoalStartError::Store(error) => state.foundation.mutation_error(error),
         GoalStartError::Database(_) => state

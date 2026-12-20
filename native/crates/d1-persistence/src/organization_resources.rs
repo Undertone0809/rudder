@@ -600,7 +600,7 @@ async fn apply_update(
     validate_library_resource(&source_type, &kind, &locator)?;
     if source_type == "library" {
         let duplicate = pg_scalar!(
-            bool,
+            as bool,
             "SELECT EXISTS (
                SELECT 1 FROM organization_resources
                WHERE org_id=$1::uuid AND source_type='library' AND locator=$2 AND id<>$3::uuid
@@ -609,9 +609,7 @@ async fn apply_update(
         )
         .fetch_one(&mut **tx)
         .await?;
-        if duplicate {
-            return Err(StoreError::ResourceConflict);
-        }
+        reject_if! { duplicate, StoreError::ResourceConflict }
     }
     let metadata_json = metadata
         .as_ref()
@@ -852,9 +850,7 @@ pub(crate) fn validate_library_resource(
     if source_type != "library" {
         return Ok(());
     }
-    if kind != "file" && kind != "directory" {
-        return Err(StoreError::InvalidResource);
-    }
+    reject_if! { kind != "file" && kind != "directory", StoreError::InvalidResource }
     let trimmed = locator.trim();
     let has_scheme = trimmed.split_once(':').is_some_and(|(scheme, _)| {
         !scheme.is_empty()

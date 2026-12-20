@@ -146,14 +146,11 @@ pub async fn bind_stopping_connection(
         || evidence
             .get("stoppingConnectionEpoch")
             .is_some_and(|value| value.as_i64() != Some(i64::from(id.connection_epoch)))
-        || evidence
-            .get("stoppingObservations")
-            .and_then(Value::as_array)
-            .is_some_and(|chain| {
-                chain
-                    .iter()
-                    .any(|entry| entry["connectionProof"].as_str() != Some(proof.as_str()))
-            })
+        || json_field!(evidence, "stoppingObservations", Value::as_array).is_some_and(|chain| {
+            chain
+                .iter()
+                .any(|entry| entry["connectionProof"].as_str() != Some(proof.as_str()))
+        })
     {
         return Err(http(409, "Stop connection registration changed"));
     }
@@ -197,29 +194,27 @@ pub(super) async fn validate_action(
     let applied: Option<i32> = row.try_get("applied_control_version")?;
     let cutoff: Option<i32> = row.try_get("accepted_through_seq")?;
     let hash: Option<String> = row.try_get("frozen_body_hash")?;
-    if row.try_get::<String, _>("action_kind")? != "stop"
+    if pg_text!(row, "action_kind")? != "stop"
         || row.try_get::<Option<i32>, _>("expected_attempt_epoch")?
             != Some(fence.generation_attempt_epoch)
         || expected.and_then(|v| v.checked_add(1)) != applied
         || applied.is_none()
         || applied != Some(row.try_get("control_version")?)
-        || row
-            .try_get::<Option<String>, _>("control_owner_token")?
-            .as_deref()
+        || pg_text!(row, "control_owner_token", nullable)?.as_deref()
             != Some(fence.generation_owner_token.as_str())
         || !matches!(
-            row.try_get::<String, _>("local_disposition")?.as_str(),
+            pg_text!(row, "local_disposition")?.as_str(),
             "stop_requested" | "stopping"
         )
         || !matches!(
-            row.try_get::<String, _>("provider_disposition")?.as_str(),
+            pg_text!(row, "provider_disposition")?.as_str(),
             "not_sent" | "unverified"
         )
-        || row.try_get::<Option<String>, _>("last_error")?.is_some()
+        || pg_text!(row, "last_error", nullable)?.is_some()
         || cutoff.is_none_or(|v| v < 0)
         || cutoff != row.try_get::<Option<i32>, _>("generation_cutoff")?
         || hash.as_ref().is_none_or(|v| v.len() != 64)
-        || hash != row.try_get::<Option<String>, _>("generation_hash")?
+        || hash != pg_text!(row, "generation_hash", nullable)?
     {
         return Err(http(409, "Native Chat Stop action fence is stale"));
     }
@@ -269,12 +264,8 @@ pub(super) async fn validate_action(
     } else if evidence.get("stoppingCheckpointHash").is_some() {
         return Err(http(409, "Stop checkpoint chain is missing"));
     }
-    let connection_proof = evidence
-        .get("stoppingConnectionProof")
-        .and_then(Value::as_str);
-    let connection_epoch = evidence
-        .get("stoppingConnectionEpoch")
-        .and_then(Value::as_i64);
+    let connection_proof = json_field!(evidence, "stoppingConnectionProof", Value::as_str);
+    let connection_epoch = json_field!(evidence, "stoppingConnectionEpoch", Value::as_i64);
     if connection_proof.is_some() != connection_epoch.is_some()
         || connection_proof.is_some_and(|proof| {
             proof.len() != 64
@@ -322,9 +313,7 @@ pub(super) async fn record_checkpoint(
     let list = chain
         .as_array_mut()
         .ok_or_else(|| http(409, "Stop observation chain is invalid"))?;
-    if list.len() >= 2 {
-        return Err(http(409, "Stop observation chain exceeds bound"));
-    }
+    reject_if! { list.len() >= 2, http(409, "Stop observation chain exceeds bound") }
     list.push(json!({"previousHash":before,"nextHash":current.checkpoint_hash,
         "previousRevision":previous.revision(),"nextRevision":next.revision(),
         "phase":next.phase().as_str(),"responseProof":pin::digest("stop_response_v1",&json!(observation.correlation())),
@@ -576,10 +565,9 @@ pub(super) async fn frozen_message(
     }
     use sha2::{Digest, Sha256};
     if let Some(row) = rows.first() {
-        let body: String = row
-            .try_get::<Option<String>, _>("body")?
+        let body: String = pg_text!(row, "body", nullable)?
             .ok_or_else(|| http(409, "Frozen assistant exceeds bound"))?;
-        if row.try_get::<String, _>("status")? != "stopped"
+        if pg_text!(row, "status")? != "stopped"
             || !row.try_get::<bool, _>("supported")?
             || format!("{:x}", Sha256::digest(body.as_bytes())) != hash
         {
@@ -623,13 +611,9 @@ pub(super) async fn require_empty_frozen_prefix(
     let expected_empty_hash = format!("{:x}", Sha256::digest(b""));
     if row.try_get::<Option<i32>, _>("accepted_through_seq")? != Some(0)
         || row.try_get::<Option<i32>, _>("generation_cutoff")? != Some(0)
-        || row
-            .try_get::<Option<String>, _>("frozen_body_hash")?
-            .as_deref()
+        || pg_text!(row, "frozen_body_hash", nullable)?.as_deref()
             != Some(expected_empty_hash.as_str())
-        || row
-            .try_get::<Option<String>, _>("generation_hash")?
-            .as_deref()
+        || pg_text!(row, "generation_hash", nullable)?.as_deref()
             != Some(expected_empty_hash.as_str())
         || row.try_get::<bool, _>("has_assistant_projection")?
     {
@@ -811,14 +795,11 @@ pub(super) async fn resolve_action_hermes(
     if evidence
         .get("interruptConnectionProof")
         .is_some_and(|value| value.as_str() != Some(connection.as_str()))
-        || evidence
-            .get("stoppingObservations")
-            .and_then(Value::as_array)
-            .is_some_and(|chain| {
-                chain
-                    .iter()
-                    .any(|entry| entry["connectionProof"].as_str() != Some(connection.as_str()))
-            })
+        || json_field!(evidence, "stoppingObservations", Value::as_array).is_some_and(|chain| {
+            chain
+                .iter()
+                .any(|entry| entry["connectionProof"].as_str() != Some(connection.as_str()))
+        })
     {
         return Err(http(409, "Hermes Stop cleanup connection changed"));
     }

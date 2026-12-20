@@ -37,7 +37,7 @@ pub(crate) async fn apply(
     let scope = transaction::lock_scope_for_project_delete(tx, metadata).await?;
     metadata.check_fresh(scope.version, scope.fence_epoch)?;
 
-    let row = sqlx::query(
+    let row = pg_query!(
         "SELECT id::text,
                 org_id::text,
                 goal_id::text AS goal_id,
@@ -61,9 +61,8 @@ pub(crate) async fn apply(
          FROM projects
          WHERE id=$1::uuid AND org_id=$2::uuid
          FOR UPDATE",
+        [&command.project_id, &command.organization_id],
     )
-    .bind(&command.project_id)
-    .bind(&command.organization_id)
     .fetch_optional(&mut **tx)
     .await?
     .ok_or(StoreError::NotFound)?;

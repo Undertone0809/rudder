@@ -139,7 +139,7 @@ async fn target(
 ) -> Result<Target> {
     let org = actor.organization_id();
     auth::preauthorize_org(tx, actor, org).await?;
-    let row = sqlx::query(
+    let row = pg_query!(
         "SELECT r.id::text AS run_id, r.agent_id::text AS agent_id
          FROM chat_generations g JOIN heartbeat_runs r
            ON r.org_id=g.org_id AND r.chat_generation_id=g.id
@@ -149,10 +149,8 @@ async fn target(
            AND g.execution_authority='native_rust' AND r.execution_authority='native_rust'
            AND c.conversation_kind='chat' AND r.scene='chat'
            AND r.target_type='chat_conversation' AND r.target_id=c.id::text",
+        [org, generation_id, conversation_id],
     )
-    .bind(org)
-    .bind(generation_id)
-    .bind(conversation_id)
     .fetch_optional(&mut **tx)
     .await?
     .ok_or_else(|| http(404, "Native Chat generation not found"))?;

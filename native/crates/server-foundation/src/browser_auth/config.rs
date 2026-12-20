@@ -71,9 +71,7 @@ impl BrowserAuthConfig {
         secure_cookie: bool,
         session_policy: SessionPolicy,
     ) -> Result<Self, BrowserAuthConfigError> {
-        if secret.len() < 32 {
-            return Err(BrowserAuthConfigError::InvalidSecret);
-        }
+        reject_if! { secret.len() < 32, BrowserAuthConfigError::InvalidSecret }
         Ok(Self {
             mode: Mode::Required {
                 secret: secret.to_vec(),

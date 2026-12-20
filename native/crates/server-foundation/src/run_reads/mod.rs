@@ -236,9 +236,7 @@ SELECT CASE WHEN jsonb_typeof(general)='object' THEN
  CASE WHEN jsonb_typeof(general->'censorUsernameInLogs')='boolean' THEN (general->>'censorUsernameInLogs')::boolean ELSE false END AS enabled,
  CASE WHEN jsonb_typeof(general->'productAnalyticsConsentEpoch')='number' THEN general->>'productAnalyticsConsentEpoch' END AS epoch
 FROM instance_settings WHERE singleton_key='default' LIMIT 1"#).fetch_optional(pool).await?;
-    let Some(row) = row else {
-        return Ok(false);
-    };
+    require_some! { row = row, Ok(false) }
     let epoch = row.try_get::<Option<String>, _>("epoch")?;
     let valid_epoch = epoch.as_deref().is_none_or(|value| {
         value
@@ -444,9 +442,7 @@ SELECT id::text, true AS pinned, NULL::text AS issue_id FROM pinned UNION ALL SE
                 .bind(owner)
                 .fetch_all(pool)
                 .await?;
-            let Some(selected) = selected.into_iter().next() else {
-                return Ok(response("null".into()));
-            };
+            require_some! { selected = selected.into_iter().next(), Ok(response("null".into())) }
             if !selected.try_get::<bool, _>("pinned")?
                 && selected
                     .try_get::<Option<String>, _>("issue_id")?
@@ -458,9 +454,7 @@ SELECT id::text, true AS pinned, NULL::text AS issue_id FROM pinned UNION ALL SE
             }
             let run_id: String = selected.try_get("id")?;
             let rows = runs(pool, org, "INNER JOIN agents a ON a.id=r.agent_id AND a.org_id=r.org_id WHERE r.org_id=$1::uuid AND r.id=$2::uuid",RunProjection {surface: Surface::Heartbeat,list:false,skills:false},&[Some(run_id.clone())],None,owner).await?;
-            let Some(raw) = rows.into_iter().next() else {
-                return Ok(response("null".into()));
-            };
+            require_some! { raw = rows.into_iter().next(), Ok(response("null".into())) }
             let mut raw = redact_json(&raw, &redaction, false).map_err(encode_error)?;
             let agent: String=sqlx::query_scalar("SELECT jsonb_build_object('agentId',a.id::text,'agentName',a.name,'agentRuntimeType',a.agent_runtime_type)::text FROM agents a INNER JOIN heartbeat_runs r ON r.agent_id=a.id AND r.org_id=a.org_id WHERE r.org_id=$1::uuid AND r.id=$2::uuid").bind(org).bind(run_id).fetch_one(pool).await?;
             projection::append_raw_fields(&mut raw, &agent);
@@ -480,10 +474,7 @@ pub(super) async fn read_with_native_auth(
     input: serde_json::Value,
 ) -> HttpResponse {
     let owner = try_response!(native_run_owner(identity));
-    let mut tx = match pool.begin().await {
-        Ok(tx) => tx,
-        Err(error) => return db_error(error),
-    };
+    let mut tx = try_response!(pool.begin().await, |error| db_error(error));
     if let Err(error) = sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
         .execute(&mut *tx)
         .await

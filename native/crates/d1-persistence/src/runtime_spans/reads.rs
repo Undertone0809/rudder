@@ -13,9 +13,7 @@ const MAX_TRANSCRIPT_LIMIT: i32 = 100;
 const MAX_MESSAGE_LIMIT: i32 = 200;
 
 fn transcript_from_payload(payload: &Value) -> Vec<Value> {
-    payload
-        .get("__chatTranscript")
-        .and_then(Value::as_array)
+    json_field!(payload, "__chatTranscript", Value::as_array)
         .cloned()
         .unwrap_or_default()
 }
@@ -27,7 +25,7 @@ fn transcript_summary(entries: &[Value]) -> Value {
     let mut started_at: Option<String> = None;
     let mut ended_at: Option<String> = None;
     for entry in entries {
-        let Some(ts) = entry.get("ts").and_then(Value::as_str) else {
+        let Some(ts) = json_field!(entry, "ts", Value::as_str) else {
             continue;
         };
         if started_at.as_deref().is_none_or(|value| ts < value) {
@@ -156,9 +154,7 @@ pub(super) async fn read_transcript(
     else {
         return Err(http(400, "Expected a Run transcript read request"));
     };
-    if *after_seq < 0 {
-        return Err(http(400, "Invalid transcript cursor"));
-    }
+    reject_if! { *after_seq < 0, http(400, "Invalid transcript cursor") }
     let limit = (*limit).clamp(1, MAX_TRANSCRIPT_LIMIT);
     let span_id = canonical_uuid(raw_span_id, "span id")?;
     let mut tx = pool.begin().await?;
@@ -225,8 +221,8 @@ pub(super) async fn read_transcript(
         "spanId": span_id,
         "source": "native_event_ledger",
         "revision": revision,
-        "availability": if row.try_get::<String, _>("state")? == "sealed" { "complete" } else { "partial" },
-        "completeness": row.try_get::<Option<String>, _>("completeness")?,
+        "availability": if pg_text!(row, "state")? == "sealed" { "complete" } else { "partial" },
+        "completeness": pg_text!(row, "completeness", nullable)?,
         "nextCursor": has_more.then(|| revision.to_string()),
         "items": items,
         "span": span,
@@ -317,9 +313,7 @@ pub(super) async fn read_message_transcript(
     else {
         return Err(http(400, "Expected a message transcript read request"));
     };
-    if *after_seq < 0 {
-        return Err(http(400, "Invalid transcript cursor"));
-    }
+    reject_if! { *after_seq < 0, http(400, "Invalid transcript cursor") }
     let limit = (*limit).clamp(1, MAX_TRANSCRIPT_LIMIT);
     let conversation_id = canonical_uuid(raw_conversation_id, "conversation id")?;
     let message_id = canonical_uuid(raw_message_id, "message id")?;
@@ -477,7 +471,7 @@ pub(super) async fn read_message_transcript(
     }
     let span =
         span_and_segment(&mut tx, organization_id, &span_id, &binding_id, &segment_id).await?;
-    let availability = if row.try_get::<String, _>("state")? == "sealed" {
+    let availability = if pg_text!(row, "state")? == "sealed" {
         "complete"
     } else {
         "partial"
@@ -512,7 +506,7 @@ async fn are_automation_outputs(
         return Ok(true);
     }
     let count = pg_scalar!(
-        i64,
+        as i64,
         "SELECT COUNT(DISTINCT output.id)
          FROM automation_runs run
          JOIN chat_messages output
@@ -622,11 +616,8 @@ pub(super) async fn read_conversation_messages(
     if conversation_kind == "chat" {
         let mut detached_assistant_ids = Vec::new();
         for row in rows.iter().take(limit as usize) {
-            if row.try_get::<String, _>("role")? == "assistant"
-                && row
-                    .try_get::<Option<String>, _>("execution_authority")?
-                    .as_deref()
-                    != Some("native_rust")
+            if pg_text!(row, "role")? == "assistant"
+                && pg_text!(row, "execution_authority", nullable)?.as_deref() != Some("native_rust")
             {
                 detached_assistant_ids.push(row.try_get("id")?);
             }
@@ -648,7 +639,7 @@ pub(super) async fn read_conversation_messages(
     let has_more = rows.len() > limit as usize;
     let next_cursor = rows
         .get(limit.saturating_sub(1) as usize)
-        .and_then(|row| row.try_get::<String, _>("id").ok());
+        .and_then(|row| pg_text!(row, "id").ok());
     let generation_ids = rows
         .iter()
         .filter_map(|row| {
@@ -659,7 +650,7 @@ pub(super) async fn read_conversation_messages(
         .collect::<Vec<_>>();
     let message_ids = rows
         .iter()
-        .filter_map(|row| row.try_get::<String, _>("id").ok())
+        .filter_map(|row| pg_text!(row, "id").ok())
         .collect::<Vec<_>>();
     let approval_ids = rows
         .iter()
@@ -794,8 +785,8 @@ pub(super) async fn read_conversation_messages(
                 row.try_get("message_id")?,
                 serde_json::json!({
                     "entryCount": row.try_get::<i64, _>("entry_count")?,
-                    "startedAt": row.try_get::<Option<String>, _>("started_at")?,
-                    "endedAt": row.try_get::<Option<String>, _>("ended_at")?,
+                    "startedAt": pg_text!(row, "started_at", nullable)?,
+                    "endedAt": pg_text!(row, "ended_at", nullable)?,
                 }),
             );
         }
@@ -886,8 +877,8 @@ pub(super) async fn read_conversation_messages(
                 if entry_count > 0 {
                     serde_json::json!({
                         "entryCount": entry_count,
-                        "startedAt": summary.try_get::<Option<String>, _>("started_at")?,
-                        "endedAt": summary.try_get::<Option<String>, _>("ended_at")?,
+                        "startedAt": pg_text!(summary, "started_at", nullable)?,
+                        "endedAt": pg_text!(summary, "ended_at", nullable)?,
                     })
                 } else {
                     Value::Null
@@ -1009,7 +1000,7 @@ pub(super) async fn read_conversation_messages(
                 value => Some(value),
             })
             .unwrap_or(Value::Null);
-        let approval_id = row.try_get::<Option<String>, _>("approval_id")?;
+        let approval_id = pg_text!(row, "approval_id", nullable)?;
         let approval = approval_id
             .as_ref()
             .and_then(|id| approval_by_id.get(id))
@@ -1021,11 +1012,11 @@ pub(super) async fn read_conversation_messages(
             .unwrap_or_default();
         messages.push(serde_json::json!({
             "id": id,
-            "orgId": row.try_get::<String, _>("org_id")?,
-            "conversationId": row.try_get::<String, _>("conversation_id")?,
+            "orgId": pg_text!(row, "org_id")?,
+            "conversationId": pg_text!(row, "conversation_id")?,
             "role": role,
-            "kind": row.try_get::<String, _>("kind")?,
-            "status": row.try_get::<String, _>("status")?,
+            "kind": pg_text!(row, "kind")?,
+            "status": pg_text!(row, "status")?,
             "body": body,
             "structuredPayload": structured_payload,
             "approvalId": approval_id,
@@ -1033,13 +1024,13 @@ pub(super) async fn read_conversation_messages(
             "attachments": attachments,
             "runId": run_id,
             "generationId": generation_id,
-            "generationTerminalReason": row.try_get::<Option<String>, _>("terminal_reason")?,
-            "replyingAgentId": row.try_get::<Option<String>, _>("replying_agent_id")?,
-            "chatTurnId": row.try_get::<Option<String>, _>("chat_turn_id")?,
+            "generationTerminalReason": pg_text!(row, "terminal_reason", nullable)?,
+            "replyingAgentId": pg_text!(row, "replying_agent_id", nullable)?,
+            "chatTurnId": pg_text!(row, "chat_turn_id", nullable)?,
             "turnVariant": row.try_get::<i32, _>("turn_variant")?,
-            "supersededAt": row.try_get::<Option<String>, _>("superseded_at")?,
-            "createdAt": row.try_get::<String, _>("created_at")?,
-            "updatedAt": row.try_get::<String, _>("updated_at")?,
+            "supersededAt": pg_text!(row, "superseded_at", nullable)?,
+            "createdAt": pg_text!(row, "created_at")?,
+            "updatedAt": pg_text!(row, "updated_at")?,
             "transcriptSummary": transcript_summary,
             "transcript": transcript,
         }));

@@ -82,7 +82,7 @@ impl<T: DeserializeOwned> SignedRead<T> {
 
 // Some legacy endpoints omit the code on internal errors.
 pub(super) fn internal_error() -> HttpResponse {
-    HttpResponse::InternalServerError().json(json!({"error":"Internal server error"}))
+    public_error!(InternalServerError, "Internal server error")
 }
 
 // A public JSON projection can exceed the generic private receipt cap. Forward

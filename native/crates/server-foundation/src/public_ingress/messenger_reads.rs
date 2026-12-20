@@ -46,9 +46,7 @@ pub(super) async fn dispatch(
         return error(StatusCode::NOT_FOUND, "Not found");
     };
     let body = try_response!(read_request::load_body(&state, &mut payload).await);
-    if let Some(response) = read_request::body_or_host_rejection(&state, &request, &body) {
-        return response;
-    }
+    check_response! { read_request::body_or_host_rejection(&state, &request, &body) }
     try_response!(state.check_forwarding(&request));
     let _permit = try_response!(state.foundation.admit().await);
     let identity = try_response!(state.checked_identity(&request).await);

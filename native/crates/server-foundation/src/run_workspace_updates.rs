@@ -18,24 +18,27 @@ pub(super) async fn update(
     ) {
         Ok(actor) => actor,
         Err(ActorEnvelopeVerificationError::Unconfigured) => {
-            return HttpResponse::ServiceUnavailable()
-                .json(json!({"error":"Rust run workspace update authority is unavailable"}));
+            return public_error!(
+                ServiceUnavailable,
+                "Rust run workspace update authority is unavailable"
+            );
         }
-        Err(_) => return HttpResponse::Unauthorized().json(json!({"error":"Unauthorized"})),
+        Err(_) => return public_error!(Unauthorized, "Unauthorized"),
     };
     let input = match Request::parse(&body) {
         Ok(input) => input,
         Err(_) => {
-            return HttpResponse::BadRequest()
-                .json(json!({"error":"Invalid run workspace update command"}));
+            return public_error!(BadRequest, "Invalid run workspace update command");
         }
     };
     if let Err(error) = run_workspace_updates::admit(&input) {
         return failure(error);
     }
     let DatabaseState::Configured(pool) = &state.database else {
-        return HttpResponse::ServiceUnavailable()
-            .json(json!({"error":"Rust run workspace update authority is unavailable"}));
+        return public_error!(
+            ServiceUnavailable,
+            "Rust run workspace update authority is unavailable"
+        );
     };
     match run_workspace_updates::execute(pool, &actor, &input).await {
         Ok(body) => HttpResponse::Ok()
@@ -59,7 +62,7 @@ fn failure(error: Error) -> HttpResponse {
         }
         error => {
             tracing::warn!(error=?error,"Ordinary run workspace update failed");
-            HttpResponse::InternalServerError().json(json!({"error":"Internal server error"}))
+            public_error!(InternalServerError, "Internal server error")
         }
     }
 }

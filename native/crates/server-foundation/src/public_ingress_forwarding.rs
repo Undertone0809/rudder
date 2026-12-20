@@ -40,22 +40,16 @@ impl ForwardingPolicy {
         if value.is_empty() {
             return Ok(Self::default());
         }
-        if value.len() > 2048 {
-            return Err("trusted proxy list is too large");
-        }
+        reject_if! { value.len() > 2048, "trusted proxy list is too large" }
         let entries: Vec<_> = value.split(',').collect();
-        if entries.len() > 32 {
-            return Err("too many trusted proxy addresses");
-        }
+        reject_if! { entries.len() > 32, "too many trusted proxy addresses" }
         let mut trusted_proxies = HashSet::new();
         for entry in entries {
             let ip = entry
                 .trim()
                 .parse::<IpAddr>()
                 .map_err(|_| "numeric trusted proxy IP required")?;
-            if ip.is_unspecified() || ip.is_multicast() {
-                return Err("invalid trusted proxy IP");
-            }
+            reject_if! { ip.is_unspecified() || ip.is_multicast(), "invalid trusted proxy IP" }
             trusted_proxies.insert(normalize_ip(ip));
         }
         Ok(Self { trusted_proxies })
@@ -99,13 +93,9 @@ impl ForwardingPolicy {
             {
                 let value = single_header(headers, "x-forwarded-for")?
                     .ok_or("trusted proxy must supply client identity")?;
-                if value.len() > 2048 {
-                    return Err("forwarded chain is too large");
-                }
+                reject_if! { value.len() > 2048, "forwarded chain is too large" }
                 let entries: Vec<_> = value.split(',').collect();
-                if entries.len() > 32 {
-                    return Err("forwarded chain is too long");
-                }
+                reject_if! { entries.len() > 32, "forwarded chain is too long" }
                 let ips = entries
                     .iter()
                     .map(|entry| {
@@ -145,12 +135,8 @@ impl ForwardingPolicy {
 
 fn single_header<'a>(headers: &'a HeaderMap, name: &str) -> Result<Option<&'a str>, &'static str> {
     let mut values = headers.get_all(name);
-    let Some(value) = values.next() else {
-        return Ok(None);
-    };
-    if values.next().is_some() {
-        return Err("duplicate forwarding header");
-    }
+    require_some! { value = values.next(), Ok(None) }
+    reject_if! { values.next().is_some(), "duplicate forwarding header" }
     value
         .to_str()
         .map(Some)

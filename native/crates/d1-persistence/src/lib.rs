@@ -6,21 +6,79 @@
 //! to the newly inserted Project under the shared organization mutex. Project
 //! reads are pure, organization-scoped projections independent of ownership.
 
-// Keep positional parameters beside the SQL. Each expression is bound once,
-// in order, with its own SQLx type. The caller selects the executor and keeps
-// control of fetching, locking and error handling.
+// Keep positional parameters beside the SQL. Group related parameters when
+// a statement is long. Each expression is bound once, left to right, with its
+// own SQLx type. Fetching, locking and error handling stay at the call site.
 macro_rules! pg_query {
-    ($sql:expr, [$($arg:expr),+ $(,)?] $(,)?) => {
-        sqlx::query($sql)$(.bind($arg))+
+    ($sql:expr, $([$($arg:expr),+ $(,)?]),+ $(,)?) => {
+        sqlx::query($sql)$($( .bind($arg) )+)+
     };
 }
 
+// Mark the output type explicitly. A SQL variable followed by two bind
+// groups must never be parsed as a type followed by an array expression.
 macro_rules! pg_scalar {
-    ($out:ty, $sql:expr, [$($arg:expr),+ $(,)?] $(,)?) => {
-        sqlx::query_scalar::<_, $out>($sql)$(.bind($arg))+
+    (as $out:ty, $sql:expr, $([$($arg:expr),+ $(,)?]),+ $(,)?) => {
+        sqlx::query_scalar::<_, $out>($sql)$($( .bind($arg) )+)+
     };
-    ($sql:expr, [$($arg:expr),+ $(,)?] $(,)?) => {
-        sqlx::query_scalar($sql)$(.bind($arg))+
+    ($sql:expr, $([$($arg:expr),+ $(,)?]),+ $(,)?) => {
+        sqlx::query_scalar($sql)$($( .bind($arg) )+)+
+    };
+}
+
+// Preserve each API's own error type and SQL variant name. Domain errors
+// precede the transparent storage conversions in these enums.
+macro_rules! persistence_error {
+    ($name:ident, $sql:ident $(; $($domain:tt)*)?) => {
+        #[derive(Debug, thiserror::Error)]
+        pub enum $name {
+            $($($domain)*)?
+            #[error(transparent)]
+            Store(#[from] StoreError),
+            #[error(transparent)]
+            $sql(#[from] sqlx::Error),
+            #[error(transparent)]
+            Json(#[from] serde_json::Error),
+        }
+    };
+}
+
+macro_rules! string_getters {
+    ($($field:ident),+ $(,)?) => {
+        $(
+            pub fn $field(&self) -> &str {
+                &self.$field
+            }
+        )+
+    };
+}
+
+// A failed validation returns its own domain error. Keep the predicate in
+// failure form and construct the error only on the rejected path.
+macro_rules! reject_if {
+    ($invalid:expr, $error:expr $(,)?) => {
+        if $invalid {
+            return Err($error);
+        }
+    };
+}
+
+// Value and Map have distinct get methods. Apply the requested decoder
+// only to a present key, leaving defaults and validation to the caller.
+macro_rules! json_field {
+    ($object:expr, $key:expr, $decode:path) => {
+        $object.get($key).and_then($decode)
+    };
+}
+
+// Decode owned Postgres text. A nullable column still propagates a missing
+// column or a type mismatch. Callers choose how to handle the Result.
+macro_rules! pg_text {
+    ($row:expr, $column:literal) => {
+        $row.try_get::<String, _>($column)
+    };
+    ($row:expr, $column:literal, nullable) => {
+        $row.try_get::<Option<String>, _>($column)
     };
 }
 
@@ -569,13 +627,12 @@ impl MutationStore {
                 .fetch_optional(&self.pool)
                 .await?
                 .ok_or(StoreError::NotFound)?;
-        let row = sqlx::query(
+        let row = pg_query!(
             "SELECT owner, mutation_version, fence_epoch, fence_token::text AS fence_token
              FROM project_goal_mutation_state
              WHERE project_id=$1::uuid AND org_id=$2::uuid",
+            [&project_id, &organization_id],
         )
-        .bind(&project_id)
-        .bind(&organization_id)
         .fetch_optional(&self.pool)
         .await?
         .ok_or(StoreError::NotOwned)?;
@@ -610,9 +667,7 @@ impl MutationStore {
         idempotency_key: &str,
         statement: &'static str,
     ) -> Result<MutationScope, StoreError> {
-        let row = sqlx::query(statement)
-            .bind(&scope.organization_id)
-            .bind(idempotency_key)
+        let row = pg_query!(statement, [&scope.organization_id, idempotency_key],)
             .fetch_optional(&self.pool)
             .await?;
         if let Some(row) = row {
@@ -716,13 +771,12 @@ impl MutationStore {
             return Err(StoreError::InvalidInput);
         }
 
-        let receipt = sqlx::query(
+        let receipt = pg_query!(
             "SELECT command_kind, resulting_version, fence_epoch
              FROM organization_mutation_receipts
              WHERE org_id=$1::uuid AND idempotency_key=$2",
+            [&organization_id, idempotency_key],
         )
-        .bind(&organization_id)
-        .bind(idempotency_key)
         .fetch_optional(&self.pool)
         .await?;
         if let Some(receipt) = receipt {

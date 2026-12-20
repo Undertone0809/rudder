@@ -57,7 +57,7 @@ impl AppState {
         {
             Ok(response) => HttpResponse::Ok().json(response),
             Err(StoreError::NotFound) => {
-                HttpResponse::NotFound().json(serde_json::json!({"error":"Project not found"}))
+                public_error!(NotFound, "Project not found")
             }
             Err(StoreError::InvalidInput) => READ.invalid(),
             Err(_) => READ.error(StatusCode::INTERNAL_SERVER_ERROR, "project_read_failed"),

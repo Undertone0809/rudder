@@ -123,9 +123,7 @@ pub(super) async fn handle(
     mut payload: web::Payload,
     endpoint: Endpoint,
 ) -> HttpResponse {
-    if let Some(response) = private_host_rejection(&state, &request) {
-        return response;
-    }
+    check_response! { private_host_rejection(&state, &request) }
     let _admission = try_response!(state.foundation.admit().await);
     let identity = match resolve_public_http_identity(&state, &request).await {
         Ok(identity) => identity,
@@ -139,14 +137,10 @@ pub(super) async fn handle(
     }
     let body = try_response!(read_request::load_write_body(&state, &mut payload).await);
     let Some((actor, session_id)) = identity.actor_and_session() else {
-        return state
-            .foundation
-            .json_error(StatusCode::UNAUTHORIZED, "unauthorized");
+        return ingress_error!(state, UNAUTHORIZED, "unauthorized");
     };
     let Some(authorizer) = native_authorizer(&identity, &actor, &session_id, &state) else {
-        return state
-            .foundation
-            .json_error(StatusCode::UNAUTHORIZED, "unauthorized");
+        return ingress_error!(state, UNAUTHORIZED, "unauthorized");
     };
     let organization_id = endpoint_organization_id(&endpoint).to_owned();
 
@@ -165,7 +159,7 @@ pub(super) async fn handle(
                 return super::project_reads::forbidden_response(&identity);
             }
             if actor.kind != "user" {
-                return HttpResponse::Forbidden().json(json!({"error":"Board access required"}));
+                return public_error!(Forbidden, "Board access required");
             }
             let input = OrganizationCatalogReadInput {
                 operation: OrganizationCatalogReadOperation::IntelligenceProfiles,
@@ -175,13 +169,12 @@ pub(super) async fn handle(
         }
         Endpoint::CreateResource { .. } => {
             if actor.kind != "user" {
-                return HttpResponse::Forbidden().json(json!({"error":"Board access required"}));
+                return public_error!(Forbidden, "Board access required");
             }
             let data = match parse_json(&request, &body) {
                 Ok(Some(value)) if value.is_object() => value,
                 Ok(_) => {
-                    return HttpResponse::UnprocessableEntity()
-                        .json(json!({"error":"Invalid resource"}));
+                    return public_error!(UnprocessableEntity, "Invalid resource");
                 }
                 Err(response) => return response,
             };
@@ -224,7 +217,7 @@ pub(super) async fn handle(
             ..
         } => {
             if actor.kind != "user" {
-                return HttpResponse::Forbidden().json(json!({"error":"Board access required"}));
+                return public_error!(Forbidden, "Board access required");
             }
             let data = if operation == OrganizationResourceOperation::Delete {
                 json!({})
@@ -232,8 +225,7 @@ pub(super) async fn handle(
                 match parse_json(&request, &body) {
                     Ok(Some(value)) if value.is_object() => value,
                     Ok(_) => {
-                        return HttpResponse::UnprocessableEntity()
-                            .json(json!({"error":"Invalid resource"}));
+                        return public_error!(UnprocessableEntity, "Invalid resource");
                     }
                     Err(response) => return response,
                 }
@@ -333,8 +325,7 @@ async fn catalog_read(
         }
         Err(PublicOrganizationResourceError::Catalog(OrganizationCatalogReadError::Store(
             StoreError::InvalidInput,
-        ))) => HttpResponse::UnprocessableEntity()
-            .json(json!({"error":"Invalid organization catalog request"})),
+        ))) => public_error!(UnprocessableEntity, "Invalid organization catalog request"),
         Err(_) => state.foundation.json_error(
             StatusCode::INTERNAL_SERVER_ERROR,
             "organization_catalog_read_failed",
@@ -350,21 +341,20 @@ fn mutation_error(state: &IngressState, error: PublicOrganizationResourceError) 
             .json_error(StatusCode::UNAUTHORIZED, "unauthorized"),
         PublicOrganizationResourceError::Forbidden
         | PublicOrganizationResourceError::Store(StoreError::PublicIdentityForbidden) => {
-            HttpResponse::Forbidden().json(json!({"error":"Organization access denied"}))
+            public_error!(Forbidden, "Organization access denied")
         }
         PublicOrganizationResourceError::Store(StoreError::NotFound) => {
-            HttpResponse::NotFound().json(json!({"error":"Resource not found"}))
+            public_error!(NotFound, "Resource not found")
         }
         PublicOrganizationResourceError::Store(StoreError::ResourceConflict) => {
-            HttpResponse::Conflict()
-                .json(json!({"error":"A Library resource already exists for this path."}))
+            public_error!(Conflict, "A Library resource already exists for this path.")
         }
         PublicOrganizationResourceError::Store(StoreError::NotOwned | StoreError::StaleFence) => {
-            HttpResponse::Conflict().json(json!({"error":"Resource mutation authority changed"}))
+            public_error!(Conflict, "Resource mutation authority changed")
         }
         PublicOrganizationResourceError::Store(
             StoreError::InvalidResource | StoreError::InvalidInput,
-        ) => HttpResponse::UnprocessableEntity().json(json!({"error":"Invalid resource"})),
+        ) => public_error!(UnprocessableEntity, "Invalid resource"),
         _ => state.foundation.json_error(
             StatusCode::INTERNAL_SERVER_ERROR,
             "resource_mutation_failed",

@@ -51,7 +51,7 @@ pub async fn read_turn(
         &request.generation_id,
     )
     .await?;
-    let generation = sqlx::query(
+    let generation = pg_query!(
         "SELECT source_message_id::text,status,attempt_epoch,control_version,
            last_client_checkpoint_seq,last_client_checkpoint_hash,
            runtime_terminal_at IS NOT NULL AS terminal,native_admission_hold,
@@ -70,11 +70,9 @@ pub async fn read_turn(
              WHERE e.org_id=g.org_id AND e.generation_id=g.id) AS last_sequence
          FROM chat_generations g WHERE org_id=$1::uuid AND conversation_id=$2::uuid
            AND id=$3::uuid AND execution_authority='native_rust'",
+        [org, &request.conversation_id],
+        [&request.generation_id, &target.run_id],
     )
-    .bind(org)
-    .bind(&request.conversation_id)
-    .bind(&request.generation_id)
-    .bind(&target.run_id)
     .fetch_optional(&mut *tx)
     .await?
     .ok_or_else(|| http(404, "Native Chat generation not found"))?;
@@ -189,17 +187,16 @@ async fn read_legacy_turn_authority(
     let mut tx = crate::transaction::chat_read_snapshot(pool).await?;
     auth::preauthorize_org(&mut tx, actor, organization_id).await?;
 
-    let row = sqlx::query(
+    let row = pg_query!(
         "SELECT g.id::text AS generation_id, g.attempt_epoch, g.control_version,
                 COALESCE(c.preferred_agent_id, c.routed_agent_id)::text AS selected_agent_id
          FROM chat_generations g
          JOIN chat_conversations c ON c.org_id=g.org_id AND c.id=g.conversation_id
          WHERE g.org_id=$1::uuid AND g.conversation_id=$2::uuid AND g.id=$3::uuid
            AND g.execution_authority='legacy_ts' AND c.conversation_kind='chat'",
+        [organization_id, &request.conversation_id],
+        [&request.generation_id],
     )
-    .bind(organization_id)
-    .bind(&request.conversation_id)
-    .bind(&request.generation_id)
     .fetch_optional(&mut *tx)
     .await?
     .ok_or_else(|| http(404, "Chat generation not found"))?;
