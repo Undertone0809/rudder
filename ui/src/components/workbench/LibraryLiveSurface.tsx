@@ -1,4 +1,5 @@
 import { organizationsApi } from "@/api/orgs";
+import { useLibraryFileLaunch } from "@/components/workbench/useLibraryFileLaunch";
 
 import { MarkdownBody } from "@/components/MarkdownBody";
 import { MarkdownEditor } from "@/components/MarkdownEditor";
@@ -15,11 +16,6 @@ import {
 } from "@/components/chat/FileAnnotationSelectionToolbar";
 import { WorkspaceFileOpenMenu } from "@/components/workspaces/WorkspaceLaunchControls";
 import type { LiveSurfaceTarget } from "@/context/LiveSurfaceRuntimeContext";
-import { useToast } from "@/context/ToastContext";
-import {
-  readDesktopShell,
-  type DesktopWorkspaceLaunchTarget,
-} from "@/lib/desktop-shell";
 import {
   applyOrganizationPrefix,
   extractOrganizationPrefixFromPath,
@@ -29,20 +25,14 @@ import { useLocation, useNavigate } from "@/lib/router";
 import type { SidePanelTarget } from "@/lib/side-panel-targets";
 import { cn } from "@/lib/utils";
 import {
-  isWorkspaceFileOpenTarget,
-  workspaceUnsupportedFileLaunchTargets,
-  type WorkspaceOpenTargetId,
-  type WorkspaceUnsupportedFileLaunchTarget,
+  workspaceUnsupportedFileLaunchTargets
 } from "@/lib/workspace-preferences";
 import {
-  clearChatSidePanelMarkdownDraft,
   joinChatSidePanelYamlFrontmatter,
-  restoreChatSidePanelMarkdownDraft,
   splitChatSidePanelYamlFrontmatter,
-  storeChatSidePanelMarkdownDraft,
 } from "@/pages/Chat.side-panel.helpers";
 import type { OrganizationWorkspaceFileDetail } from "@rudderhq/shared";
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useQuery } from "@tanstack/react-query";
 import {
   ChevronRight,
   FileCode2,
@@ -52,12 +42,12 @@ import {
   Table2,
 } from "lucide-react";
 import {
-  useCallback,
   useEffect,
   useRef,
   useState,
   type ReactNode,
 } from "react";
+import { useLibraryFileDraft } from "./useLibraryFileDraft";
 
 type LibraryTarget = Extract<
   LiveSurfaceTarget,
@@ -69,9 +59,6 @@ type LibraryTarget = Extract<
       | "library_file";
   }
 >;
-
-const LIBRARY_LIVE_SURFACE_CONFLICT =
-  "This file changed while you were editing it.";
 
 function fileLabel(path: string) {
   return path.split("/").filter(Boolean).at(-1) ?? path;
@@ -103,253 +90,12 @@ function LibraryTextEditor({
   organizationId: string;
   sourceToolbar?: ReactNode;
 }) {
-  const queryClient = useQueryClient();
-  const filePath = file.filePath;
-  const serverContent = file.content ?? "";
-  const restoredDraftRef = useRef(
-    restoreChatSidePanelMarkdownDraft(
-      organizationId,
-      filePath,
-      serverContent,
-    ),
-  );
-  const restoredDraft = restoredDraftRef.current;
-  const mountedRef = useRef(true);
-  const syncedContentRef = useRef(restoredDraft.baseContent);
-  const latestServerContentRef = useRef(serverContent);
-  const draftContentRef = useRef(restoredDraft.content);
-  const queuedSaveRef = useRef<string | null>(null);
-  const saveInFlightRef = useRef(false);
-  const conflictRef = useRef(restoredDraft.conflicted);
-  const resolutionVersionRef = useRef(0);
-  const [draft, setDraft] = useState(restoredDraft.content);
-  const [status, setStatus] = useState<"error" | "saved" | "saving">(
-    restoredDraft.conflicted
-      ? "error"
-      : restoredDraft.content === serverContent
-        ? "saved"
-        : "saving",
-  );
-  const [errorMessage, setErrorMessage] = useState<string | null>(
-    restoredDraft.conflicted ? LIBRARY_LIVE_SURFACE_CONFLICT : null,
-  );
+  const { filePath } = file;
+  const { draft, status, errorMessage, conflicted, saved, edit, keepMine, useLatest, retry } =
+    useLibraryFileDraft(organizationId, file, "workbench");
   const annotationContainerRef = useRef<HTMLDivElement | null>(null);
-  const [codeSelection, setCodeSelection] = useState<FileTextSelection | null>(
-    null,
-  );
+  const [codeSelection, setCodeSelection] = useState<FileTextSelection | null>(null);
   const markdown = markdownFile(file);
-
-  draftContentRef.current = draft;
-  latestServerContentRef.current = serverContent;
-
-  useEffect(() => {
-    mountedRef.current = true;
-    return () => {
-      mountedRef.current = false;
-      storeChatSidePanelMarkdownDraft(
-        organizationId,
-        filePath,
-        syncedContentRef.current,
-        draftContentRef.current,
-      );
-    };
-  }, [filePath, organizationId]);
-
-  useEffect(() => {
-    if (serverContent === syncedContentRef.current) return;
-    if (serverContent === draftContentRef.current) {
-      syncedContentRef.current = serverContent;
-      conflictRef.current = false;
-      setStatus("saved");
-      setErrorMessage(null);
-      clearChatSidePanelMarkdownDraft(organizationId, filePath);
-      return;
-    }
-    if (draftContentRef.current === syncedContentRef.current) {
-      syncedContentRef.current = serverContent;
-      draftContentRef.current = serverContent;
-      setDraft(serverContent);
-      conflictRef.current = false;
-      setStatus("saved");
-      setErrorMessage(null);
-      clearChatSidePanelMarkdownDraft(organizationId, filePath);
-      return;
-    }
-    queuedSaveRef.current = null;
-    resolutionVersionRef.current += 1;
-    conflictRef.current = true;
-    setStatus("error");
-    setErrorMessage(LIBRARY_LIVE_SURFACE_CONFLICT);
-    storeChatSidePanelMarkdownDraft(
-      organizationId,
-      filePath,
-      syncedContentRef.current,
-      draftContentRef.current,
-    );
-  }, [filePath, organizationId, serverContent]);
-
-  const acceptSavedDetail = useCallback((
-    detail: OrganizationWorkspaceFileDetail,
-    attemptedContent: string,
-  ) => {
-    const savedContent = detail.content ?? attemptedContent;
-    syncedContentRef.current = savedContent;
-    latestServerContentRef.current = savedContent;
-    conflictRef.current = false;
-    queryClient.setQueryData(
-      queryKeys.organizations.workspaceFile(organizationId, filePath),
-      detail,
-    );
-    storeChatSidePanelMarkdownDraft(
-      organizationId,
-      filePath,
-      savedContent,
-      draftContentRef.current,
-    );
-    if (draftContentRef.current !== savedContent) {
-      queuedSaveRef.current = draftContentRef.current;
-    }
-    if (mountedRef.current) {
-      setErrorMessage(null);
-      setStatus(
-        draftContentRef.current === savedContent ? "saved" : "saving",
-      );
-    }
-  }, [filePath, organizationId, queryClient]);
-
-  const drainSaveQueue = useCallback(async () => {
-    if (saveInFlightRef.current) return;
-    saveInFlightRef.current = true;
-    try {
-      while (queuedSaveRef.current !== null) {
-        const content = queuedSaveRef.current;
-        const resolutionVersion = resolutionVersionRef.current;
-        queuedSaveRef.current = null;
-        if (conflictRef.current) return;
-        if (content === syncedContentRef.current) continue;
-        if (mountedRef.current) {
-          setStatus("saving");
-          setErrorMessage(null);
-        }
-        try {
-          const saved = await organizationsApi.updateWorkspaceFile(
-            organizationId,
-            filePath,
-            {
-              content,
-              expectedContent: syncedContentRef.current,
-            },
-          );
-          if (resolutionVersion !== resolutionVersionRef.current) continue;
-          acceptSavedDetail(saved, content);
-        } catch (error) {
-          if (resolutionVersion !== resolutionVersionRef.current) continue;
-          let latest: OrganizationWorkspaceFileDetail | null = null;
-          try {
-            latest = await organizationsApi.readWorkspaceFile(
-              organizationId,
-              filePath,
-            );
-          } catch {
-            // Keep the original save failure when reconciliation also fails.
-          }
-          if (resolutionVersion !== resolutionVersionRef.current) continue;
-          if (latest) {
-            latestServerContentRef.current = latest.content ?? "";
-            queryClient.setQueryData(
-              queryKeys.organizations.workspaceFile(organizationId, filePath),
-              latest,
-            );
-          }
-          if (latest?.content === content) {
-            acceptSavedDetail(latest, content);
-            continue;
-          }
-          if (latest && latest.content !== syncedContentRef.current) {
-            queuedSaveRef.current = null;
-            conflictRef.current = true;
-            storeChatSidePanelMarkdownDraft(
-              organizationId,
-              filePath,
-              syncedContentRef.current,
-              draftContentRef.current,
-            );
-          }
-          if (mountedRef.current) {
-            setStatus("error");
-            setErrorMessage(
-              conflictRef.current
-                ? LIBRARY_LIVE_SURFACE_CONFLICT
-                : error instanceof Error
-                  ? error.message
-                  : "Could not save this file.",
-            );
-          }
-          return;
-        }
-      }
-      if (mountedRef.current) {
-        setStatus(
-          draftContentRef.current === syncedContentRef.current
-            ? "saved"
-            : "saving",
-        );
-      }
-    } finally {
-      saveInFlightRef.current = false;
-      if (queuedSaveRef.current !== null && !conflictRef.current) {
-        void drainSaveQueue();
-      }
-    }
-  }, [acceptSavedDetail, filePath, organizationId, queryClient]);
-
-  const enqueueSave = useCallback((content: string) => {
-    queuedSaveRef.current = content;
-    void drainSaveQueue();
-  }, [drainSaveQueue]);
-
-  useEffect(() => {
-    storeChatSidePanelMarkdownDraft(
-      organizationId,
-      filePath,
-      syncedContentRef.current,
-      draft,
-    );
-    if (conflictRef.current) return undefined;
-    if (draft === syncedContentRef.current) {
-      setStatus(
-        saveInFlightRef.current || queuedSaveRef.current !== null
-          ? "saving"
-          : "saved",
-      );
-      return undefined;
-    }
-    const timer = window.setTimeout(() => enqueueSave(draft), 700);
-    return () => window.clearTimeout(timer);
-  }, [draft, enqueueSave, filePath, organizationId]);
-
-  const useLatest = () => {
-    const content = latestServerContentRef.current;
-    resolutionVersionRef.current += 1;
-    syncedContentRef.current = content;
-    draftContentRef.current = content;
-    queuedSaveRef.current = null;
-    conflictRef.current = false;
-    setDraft(content);
-    setStatus("saved");
-    setErrorMessage(null);
-    clearChatSidePanelMarkdownDraft(organizationId, filePath);
-  };
-
-  const keepMine = () => {
-    resolutionVersionRef.current += 1;
-    syncedContentRef.current = latestServerContentRef.current;
-    conflictRef.current = false;
-    setStatus("saving");
-    setErrorMessage(null);
-    enqueueSave(draftContentRef.current);
-  };
-
   const markdownParts = markdown
     ? splitChatSidePanelYamlFrontmatter(draft)
     : { frontmatter: null, separator: "", body: draft };
@@ -385,17 +131,11 @@ function LibraryTextEditor({
                 </summary>
                 <textarea
                   value={markdownParts.frontmatter}
-                  onChange={(event) => {
-                    const content = joinChatSidePanelYamlFrontmatter(
-                      event.currentTarget.value,
-                      markdownParts.separator,
-                      markdownParts.body,
-                    );
-                    draftContentRef.current = content;
-                    setDraft(content);
-                    setStatus(conflictRef.current ? "error" : "saving");
-                    if (!conflictRef.current) setErrorMessage(null);
-                  }}
+                  onChange={(event) => edit(joinChatSidePanelYamlFrontmatter(
+                    event.currentTarget.value,
+                    markdownParts.separator,
+                    markdownParts.body,
+                  ))}
                   spellCheck={false}
                   className="block min-h-28 w-full resize-y border-t border-[color:var(--border-soft)] bg-transparent px-3 py-2 font-mono text-xs leading-5 text-foreground outline-none"
                   aria-label="Frontmatter"
@@ -407,17 +147,11 @@ function LibraryTextEditor({
               engine="codemirror"
               documentIdentity={`library-file:${filePath}`}
               value={markdownParts.body}
-              onChange={(body) => {
-                const content = joinChatSidePanelYamlFrontmatter(
-                  markdownParts.frontmatter,
-                  markdownParts.separator,
-                  body,
-                );
-                draftContentRef.current = content;
-                setDraft(content);
-                setStatus(conflictRef.current ? "error" : "saving");
-                if (!conflictRef.current) setErrorMessage(null);
-              }}
+              onChange={(body) => edit(joinChatSidePanelYamlFrontmatter(
+                markdownParts.frontmatter,
+                markdownParts.separator,
+                body,
+              ))}
               bordered={false}
               placeholder="Write in Markdown..."
               contentClassName="rudder-library-document-editor rudder-readable-document mx-auto min-h-[420px] w-full max-w-[880px] text-[15px] leading-7 text-foreground"
@@ -433,12 +167,7 @@ function LibraryTextEditor({
             ariaLabel={`${filePath} source editor`}
             filePath={filePath}
             value={draft}
-            onChange={(content) => {
-              draftContentRef.current = content;
-              setDraft(content);
-              setStatus(conflictRef.current ? "error" : "saving");
-              if (!conflictRef.current) setErrorMessage(null);
-            }}
+            onChange={edit}
             onSelectionChange={setCodeSelection}
           />
         )}
@@ -447,11 +176,7 @@ function LibraryTextEditor({
         containerRef={annotationContainerRef}
         conversationId={annotationConversationId}
         explicitSelection={markdown ? undefined : codeSelection}
-        saved={
-          status === "saved"
-          && !conflictRef.current
-          && draft === syncedContentRef.current
-        }
+        saved={saved}
         source={draft}
         sourceIdentity={{
           surface: "workspace_file",
@@ -478,7 +203,7 @@ function LibraryTextEditor({
               ? "Saving…"
               : errorMessage ?? "Save failed"}
         </span>
-        {conflictRef.current ? (
+        {conflicted ? (
           <>
             <button
               type="button"
@@ -499,7 +224,7 @@ function LibraryTextEditor({
           <button
             type="button"
             className="inline-flex items-center gap-1 font-medium text-foreground underline underline-offset-2"
-            onClick={() => enqueueSave(draftContentRef.current)}
+            onClick={retry}
           >
             <RotateCw className="h-3 w-3" aria-hidden />
             Retry
@@ -537,15 +262,8 @@ export function LibraryLiveSurface({
   target: LibraryTarget;
   onOpenTarget: (target: SidePanelTarget) => void;
 }) {
-  const { pushToast } = useToast();
   const location = useLocation();
   const navigate = useNavigate();
-  const desktopShell = readDesktopShell();
-  const [launchTargets, setLaunchTargets] = useState<
-    DesktopWorkspaceLaunchTarget[]
-  >([]);
-  const [openingTargetId, setOpeningTargetId] =
-    useState<WorkspaceOpenTargetId | null>(null);
   const [filePreviewMode, setFilePreviewMode] =
     useState<"preview" | "source">("preview");
   const entryTarget = target.kind === "library_entry" ? target : null;
@@ -618,76 +336,9 @@ export function LibraryLiveSurface({
   useEffect(() => {
     setFilePreviewMode("preview");
   }, [filePath]);
-  const fileOpenTargets = workspaceUnsupportedFileLaunchTargets(
-    launchTargets,
-    {
-      canOpenFile: Boolean(
-        file?.rootPath
-        && typeof desktopShell?.openWorkspaceFileInIde === "function"
-      ),
-      canOpenLocation: Boolean(
-        file?.rootPath
-        && typeof desktopShell?.openWorkspaceFileLocation === "function"
-      ),
-    },
-  );
-
-  useEffect(() => {
-    let cancelled = false;
-    if (
-      !file?.rootPath
-      || typeof desktopShell?.listWorkspaceLaunchTargets !== "function"
-    ) {
-      setLaunchTargets([]);
-      return undefined;
-    }
-    void desktopShell.listWorkspaceLaunchTargets()
-      .then((targets) => {
-        if (!cancelled) setLaunchTargets(targets);
-      })
-      .catch(() => {
-        if (!cancelled) setLaunchTargets([]);
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [desktopShell, file?.rootPath]);
-
-  const openFileTarget = async (
-    openTarget: WorkspaceUnsupportedFileLaunchTarget,
-  ) => {
-    if (!file?.rootPath || !desktopShell) return;
-    setOpeningTargetId(openTarget.id);
-    try {
-      if (isWorkspaceFileOpenTarget(openTarget)) {
-        await desktopShell.openWorkspaceFileInIde(
-          file.rootPath,
-          file.filePath,
-          openTarget.id,
-        );
-      } else {
-        await desktopShell.openWorkspaceFileLocation?.(
-          file.rootPath,
-          file.filePath,
-          openTarget.id,
-        );
-      }
-      pushToast({
-        title: `Opened in ${openTarget.label}`,
-        tone: "success",
-      });
-    } catch (openError) {
-      pushToast({
-        title: `Could not open in ${openTarget.label}`,
-        body: openError instanceof Error
-          ? openError.message
-          : "Try another app.",
-        tone: "error",
-      });
-    } finally {
-      setOpeningTargetId(null);
-    }
-  };
+  const { launchTargets, canOpenFile, canOpenLocation, openingTargetId, openTarget: openFileTarget } =
+    useLibraryFileLaunch(file, "workbench");
+  const fileOpenTargets = workspaceUnsupportedFileLaunchTargets(launchTargets, { canOpenFile, canOpenLocation });
 
   // Disabled TanStack queries report a pending state. Gate every pending/error
   // branch by the target kind so a Library file cannot be stuck behind a
