@@ -179,7 +179,7 @@ import {
   useSortable,
   verticalListSortingStrategy,
 } from "@dnd-kit/sortable";
-import { buildChatMentionHref, type Agent, type ChatConversation, type MessengerCustomGroupHydratedEntry, type MessengerCustomGroupHydratedSavedViewEntry, type MessengerCustomGroupHydratedThreadEntry, type MessengerCustomGroupWithEntries, type MessengerSavedView, type MessengerThreadSummary, type Project } from "@rudderhq/shared";
+import { buildChatMentionHref, type ChatConversation, type MessengerCustomGroupHydratedEntry, type MessengerCustomGroupHydratedSavedViewEntry, type MessengerCustomGroupHydratedThreadEntry, type MessengerCustomGroupWithEntries, type MessengerSavedView, type MessengerThreadSummary } from "@rudderhq/shared";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useVirtualizer, type Range } from "@tanstack/react-virtual";
 import {
@@ -707,6 +707,33 @@ function useMeasuredSortableNode(setNodeRef: ReturnType<typeof useSortable>["set
   return { measureNow, measuredRect, setMeasuredNodeRef };
 }
 
+function syncSidebarPreference<T>(
+  key: string | null,
+  read: (key: string) => T,
+  update: (value: T) => void,
+  empty: T,
+) {
+  if (!key) {
+    update(empty);
+    return;
+  }
+  update(read(key));
+  const onStorage = (event: StorageEvent) => {
+    if (event.key === key) update(read(key));
+  };
+  window.addEventListener("storage", onStorage);
+  return () => window.removeEventListener("storage", onStorage);
+}
+
+function useRowsById<T extends { id: string }>(rows: T[] | undefined) {
+  return useMemo(() => new Map(rows?.map((row) => [row.id, row])), [rows]);
+}
+
+type SavedViewPlacement = {
+  itemKey: string;
+  organizationId: string;
+};
+
 export function MessengerContextSidebar() {
   const { pushToast } = useToast();
   const location = useLocation();
@@ -930,50 +957,15 @@ export function MessengerContextSidebar() {
     };
   }, [projectOrderStorageKey]);
 
-  useEffect(() => {
-    if (!messengerThreadGroupOrderStorageKey) {
-      setThreadSectionOrderIds([]);
-      return;
-    }
-    setThreadSectionOrderIds(readStringList(messengerThreadGroupOrderStorageKey));
-
-    const onStorage = (event: StorageEvent) => {
-      if (event.key !== messengerThreadGroupOrderStorageKey) return;
-      setThreadSectionOrderIds(readStringList(messengerThreadGroupOrderStorageKey));
-    };
-    window.addEventListener("storage", onStorage);
-    return () => window.removeEventListener("storage", onStorage);
-  }, [messengerThreadGroupOrderStorageKey]);
-
-  useEffect(() => {
-    if (!defaultThreadOrderStorageKey) {
-      setDefaultThreadOrderKeys([]);
-      return;
-    }
-    setDefaultThreadOrderKeys(readStringList(defaultThreadOrderStorageKey));
-
-    const onStorage = (event: StorageEvent) => {
-      if (event.key !== defaultThreadOrderStorageKey) return;
-      setDefaultThreadOrderKeys(readStringList(defaultThreadOrderStorageKey));
-    };
-    window.addEventListener("storage", onStorage);
-    return () => window.removeEventListener("storage", onStorage);
-  }, [defaultThreadOrderStorageKey]);
-
-  useEffect(() => {
-    if (!hiddenIssueThreadsStorageKey) {
-      setHiddenIssueThreadWatermarks({});
-      return;
-    }
-    setHiddenIssueThreadWatermarks(readHiddenIssueThreadWatermarks(hiddenIssueThreadsStorageKey));
-
-    const onStorage = (event: StorageEvent) => {
-      if (event.key !== hiddenIssueThreadsStorageKey) return;
-      setHiddenIssueThreadWatermarks(readHiddenIssueThreadWatermarks(hiddenIssueThreadsStorageKey));
-    };
-    window.addEventListener("storage", onStorage);
-    return () => window.removeEventListener("storage", onStorage);
-  }, [hiddenIssueThreadsStorageKey]);
+  useEffect(() => syncSidebarPreference(
+    messengerThreadGroupOrderStorageKey, readStringList, setThreadSectionOrderIds, [],
+  ), [messengerThreadGroupOrderStorageKey]);
+  useEffect(() => syncSidebarPreference(
+    defaultThreadOrderStorageKey, readStringList, setDefaultThreadOrderKeys, [],
+  ), [defaultThreadOrderStorageKey]);
+  useEffect(() => syncSidebarPreference(
+    hiddenIssueThreadsStorageKey, readHiddenIssueThreadWatermarks, setHiddenIssueThreadWatermarks, {},
+  ), [hiddenIssueThreadsStorageKey]);
 
   useEffect(() => {
     if (!model.selectedOrganizationId) return;
@@ -1037,29 +1029,9 @@ export function MessengerContextSidebar() {
       return changed ? next : current;
     });
   }, [customGroupsQuery.data?.groups, pendingCustomGroupIcons]);
-  const conversationsById = useMemo(() => {
-    const map = new Map<string, ChatConversation>();
-    for (const conversation of chatsQuery.data ?? []) {
-      map.set(conversation.id, conversation);
-    }
-    return map;
-  }, [chatsQuery.data]);
-
-  const agentsById = useMemo(() => {
-    const map = new Map<string, Agent>();
-    for (const agent of agentsQuery.data ?? []) {
-      map.set(agent.id, agent);
-    }
-    return map;
-  }, [agentsQuery.data]);
-
-  const projectsById = useMemo(() => {
-    const map = new Map<string, Project>();
-    for (const project of projectsQuery.data ?? []) {
-      map.set(project.id, project);
-    }
-    return map;
-  }, [projectsQuery.data]);
+  const conversationsById = useRowsById(chatsQuery.data);
+  const agentsById = useRowsById(agentsQuery.data);
+  const projectsById = useRowsById(projectsQuery.data);
 
   const canRegenerateChatTitles =
     isOrganizationIntelligenceEnabled(intelligenceProfilesQuery.data, "lightweight");
@@ -1864,42 +1836,31 @@ export function MessengerContextSidebar() {
     onSuccess: refreshCustomGroups,
   });
 
-  const reorderSavedViewMutation = useMutation({
-    mutationFn: ({
-      groupId,
-      itemKey: _itemKey,
-      itemKeys,
-      organizationId,
-    }: {
-      groupId: string;
-      itemKey: string;
-      itemKeys: string[];
-      organizationId: string;
-    }) => {
-      return messengerApi.reorderCustomGroupEntries(
-        organizationId,
-        groupId,
-        itemKeys,
-      );
-    },
-    onSuccess: async (_data, { organizationId }) => {
-      await refreshSavedViewPlacements(organizationId);
-      pushToast({
-        title: "Saved View moved",
-        body: "The Messenger group order was updated.",
-        tone: "success",
-      });
-    },
-    onError: (error) => {
+  const savedViewMoveHandlers = {
+    onError(error: unknown) {
       pushToast({
         title: "Could not move Saved View",
         body: error instanceof Error ? error.message : "Try again.",
         tone: "error",
       });
     },
-    onSettled: (_data, _error, { itemKey }) => {
+    onSettled(_data: unknown, _error: unknown, { itemKey }: SavedViewPlacement) {
       finishSavedViewPlacement(itemKey);
     },
+  };
+
+  function savedViewMoveSuccess(body: string) {
+    return async (_data: unknown, { organizationId }: SavedViewPlacement) => {
+      await refreshSavedViewPlacements(organizationId);
+      pushToast({ title: "Saved View moved", body, tone: "success" });
+    };
+  }
+
+  const reorderSavedViewMutation = useMutation({
+    mutationFn: ({ organizationId, groupId, itemKeys }: SavedViewPlacement & { groupId: string; itemKeys: string[] }) =>
+      messengerApi.reorderCustomGroupEntries(organizationId, groupId, itemKeys),
+    onSuccess: savedViewMoveSuccess("The Messenger group order was updated."),
+    ...savedViewMoveHandlers,
   });
 
   const assignCustomGroupEntryMutation = useMutation({
@@ -1922,40 +1883,12 @@ export function MessengerContextSidebar() {
   });
 
   const moveSavedViewMutation = useMutation({
-    mutationFn: ({
-      groupId,
-      itemKey,
-      organizationId,
-    }: {
-      groupId: string;
-      itemKey: string;
-      organizationId: string;
-    }) => {
-      return messengerApi.assignCustomGroupEntry(
-        organizationId,
-        groupId,
-        itemKey,
-      );
-    },
-    onSuccess: async (_data, { organizationId }) => {
-      await refreshSavedViewPlacements(organizationId);
-      pushToast({
-        title: "Saved View moved",
-        body: "The Messenger group was updated.",
-        tone: "success",
-      });
-    },
-    onError: (error) => {
-      pushToast({
-        title: "Could not move Saved View",
-        body: error instanceof Error ? error.message : "Try again.",
-        tone: "error",
-      });
-    },
-    onSettled: (_data, _error, { itemKey }) => {
-      finishSavedViewPlacement(itemKey);
-    },
+    mutationFn: ({ groupId, itemKey, organizationId }: SavedViewPlacement & { groupId: string }) =>
+      messengerApi.assignCustomGroupEntry(organizationId, groupId, itemKey),
+    onSuccess: savedViewMoveSuccess("The Messenger group was updated."),
+    ...savedViewMoveHandlers,
   });
+
   const requestMoveSavedView = useCallback((
     groupId: string,
     itemKey: string,
@@ -1974,22 +1907,11 @@ export function MessengerContextSidebar() {
   ]);
 
   const releaseSavedViewMutation = useMutation({
-    mutationFn: ({
-      itemKey,
-      organizationId,
-      nextOrderKeys: _nextOrderKeys,
-      orderStorageKey: _orderStorageKey,
-    }: {
-      itemKey: string;
-      organizationId: string;
+    mutationFn: ({ itemKey, organizationId }: SavedViewPlacement & {
       nextOrderKeys?: string[];
       orderStorageKey?: string | null;
     }) => messengerApi.removeCustomGroupEntry(organizationId, itemKey),
-    onSuccess: async (_data, {
-      nextOrderKeys,
-      orderStorageKey,
-      organizationId,
-    }) => {
+    onSuccess: async (_data, { nextOrderKeys, orderStorageKey, organizationId }) => {
       await refreshSavedViewPlacements(organizationId);
       if (
         nextOrderKeys
@@ -2005,16 +1927,7 @@ export function MessengerContextSidebar() {
         tone: "success",
       });
     },
-    onError: (error) => {
-      pushToast({
-        title: "Could not move Saved View",
-        body: error instanceof Error ? error.message : "Try again.",
-        tone: "error",
-      });
-    },
-    onSettled: (_data, _error, { itemKey }) => {
-      finishSavedViewPlacement(itemKey);
-    },
+    ...savedViewMoveHandlers,
   });
   const requestReleaseSavedView = useCallback((itemKey: string) => {
     const organizationId = model.selectedOrganizationId;
@@ -3645,6 +3558,15 @@ export function MessengerContextSidebar() {
     },
   });
 
+  const clearPendingRename = (chatId: string) => {
+    setPendingChatRenameTitles((current) => {
+      if (!(chatId in current)) return current;
+      const next = { ...current };
+      delete next[chatId];
+      return next;
+    });
+  };
+
   const renameConversationMutation = useMutation({
     mutationFn: ({ chatId, title }: { chatId: string; title: string }) =>
       chatsApi.update(chatId, { title }),
@@ -3659,21 +3581,11 @@ export function MessengerContextSidebar() {
         renameMessengerChatInCache(queryClient, model.selectedOrganizationId, conversation.id, conversation.title);
       }
       await refreshChatViews(conversation.id);
-      setPendingChatRenameTitles((current) => {
-        if (!(conversation.id in current)) return current;
-        const next = { ...current };
-        delete next[conversation.id];
-        return next;
-      });
+      clearPendingRename(conversation.id);
     },
     onError: async (_error, variables) => {
       await refreshChatViews(variables.chatId);
-      setPendingChatRenameTitles((current) => {
-        if (!(variables.chatId in current)) return current;
-        const next = { ...current };
-        delete next[variables.chatId];
-        return next;
-      });
+      clearPendingRename(variables.chatId);
     },
   });
 
@@ -4072,6 +3984,45 @@ export function MessengerContextSidebar() {
 
   if (!model.selectedOrganizationId) return null;
 
+  function renderDirectory(renderItem: (item: (typeof topLevelDirectoryItems)[number]) => ReactNode) {
+    return performanceBaselineMode ? (
+      <div data-testid="messenger-directory-baseline" className="flex flex-col gap-1">
+        {topLevelDirectoryItems.map((item) => (
+          <div key={item.key}>
+            {renderItem(item)}
+          </div>
+        ))}
+      </div>
+    ) : (
+      <div
+        ref={directoryVirtualizer.containerRef}
+        data-testid="messenger-virtual-directory"
+        className="shrink-0"
+        style={{ position: "relative", width: "100%" }}
+      >
+        {virtualDirectoryItems.map((virtualItem) => {
+          const item = topLevelDirectoryItems[virtualItem.index];
+          if (!item) return null;
+          return (
+            <div
+              key={item.key}
+              ref={directoryVirtualizer.measureElement}
+              data-index={virtualItem.index}
+              style={{
+                left: 0,
+                position: "absolute",
+                top: 0,
+                width: "100%",
+              }}
+            >
+              {renderItem(item)}
+            </div>
+          );
+        })}
+      </div>
+    );
+  }
+
   return (
     <WorkspaceContextSidebar>
       <ContextColumnHeader
@@ -4194,45 +4145,7 @@ export function MessengerContextSidebar() {
                 items={sortableThreadSectionKeys}
                 strategy={verticalListSortingStrategy}
               >
-                {performanceBaselineMode ? (
-                  <div data-testid="messenger-directory-baseline" className="flex flex-col gap-1">
-                    {topLevelDirectoryItems.map((item) => (
-                      <div key={item.key}>
-                        {renderManagedDirectoryItem(item)}
-                      </div>
-                    ))}
-                  </div>
-                ) : (
-                  <div
-                    ref={directoryVirtualizer.containerRef}
-                    data-testid="messenger-virtual-directory"
-                    className="shrink-0"
-                    style={{
-                      position: "relative",
-                      width: "100%",
-                    }}
-                  >
-                  {virtualDirectoryItems.map((virtualItem) => {
-                    const item = topLevelDirectoryItems[virtualItem.index];
-                    if (!item) return null;
-                    return (
-                      <div
-                        key={item.key}
-                        ref={directoryVirtualizer.measureElement}
-                        data-index={virtualItem.index}
-                        style={{
-                          left: 0,
-                          position: "absolute",
-                          top: 0,
-                          width: "100%",
-                        }}
-                      >
-                        {renderManagedDirectoryItem(item)}
-                      </div>
-                    );
-                  })}
-                  </div>
-                )}
+                {renderDirectory(renderManagedDirectoryItem)}
               </SortableContext>
               <DragOverlay dropAnimation={null}>
                 {draggingOverlayLabel ? (
@@ -4247,45 +4160,7 @@ export function MessengerContextSidebar() {
             </DndContext>
           </>
         ) : (
-          performanceBaselineMode ? (
-            <div data-testid="messenger-directory-baseline" className="flex flex-col gap-1">
-              {topLevelDirectoryItems.map((item) => (
-                <div key={item.key}>
-                  {renderPlainDirectoryItem(item)}
-                </div>
-              ))}
-            </div>
-          ) : (
-            <div
-              ref={directoryVirtualizer.containerRef}
-              data-testid="messenger-virtual-directory"
-              className="shrink-0"
-              style={{
-                position: "relative",
-                width: "100%",
-              }}
-            >
-            {virtualDirectoryItems.map((virtualItem) => {
-              const item = topLevelDirectoryItems[virtualItem.index];
-              if (!item) return null;
-              return (
-                <div
-                  key={item.key}
-                  ref={directoryVirtualizer.measureElement}
-                  data-index={virtualItem.index}
-                  style={{
-                    left: 0,
-                    position: "absolute",
-                    top: 0,
-                    width: "100%",
-                  }}
-                >
-                  {renderPlainDirectoryItem(item)}
-                </div>
-              );
-            })}
-            </div>
-          )
+          renderDirectory(renderPlainDirectoryItem)
         )}
         {savedViewsQuery.data?.pageInfo?.hasMore ? (
           <div className="flex min-h-9 items-center justify-center px-3 py-1">

@@ -55,7 +55,7 @@ import {
 import { Link, useLocation, useNavigate } from "@/lib/router";
 import { statusBadge, statusBadgeDefault } from "@/lib/status-colors";
 import { agentUrl, cn, issueUrl, projectRouteRef, relativeTime } from "@/lib/utils";
-import type { Agent, CalendarEventStatus, CalendarSource, Issue } from "@rudderhq/shared";
+import type { Agent, CalendarEventStatus, CalendarSource, ChatConversation, Issue } from "@rudderhq/shared";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   Archive,
@@ -1396,6 +1396,119 @@ export function ThreeColumnContextSidebar() {
     const pinnedChats = (chats ?? []).filter((conversation) => conversation.isPinned);
     const recentChats = (chats ?? []).filter((conversation) => !conversation.isPinned);
 
+    function renderConversation(conversation: ChatConversation) {
+      const canEdit = !isFeishuBackedConversation(conversation);
+      const PinIcon = conversation.isPinned ? PinOff : Pin;
+      return (
+        <ExactTimestampTooltip key={conversation.id} date={conversation.lastMessageAt ?? conversation.updatedAt}>
+          <div
+            data-testid={`chat-sidebar-conversation-${conversation.id}`}
+            className={cn(
+              "group relative rounded-[calc(var(--radius-sm)-1px)] border px-3 py-1.5 transition-[background-color,border-color,color]",
+              activeConversationId === conversation.id
+                ? "chat-conversation-active border-[color:var(--border-strong)] bg-[color:color-mix(in_oklab,var(--surface-active)_86%,var(--surface-elevated))]"
+                : "border-transparent hover:border-[color:color-mix(in_oklab,var(--border-soft)_70%,transparent)] hover:bg-[color:color-mix(in_oklab,var(--surface-active)_62%,transparent)]",
+            )}
+          >
+            {renamingConversationId === conversation.id ? (
+              <input
+                autoFocus
+                value={renameDraft}
+                onChange={(event) => setRenameDraft(event.target.value)}
+                onBlur={submitRename}
+                onKeyDown={(event) => {
+                  if (event.key === "Enter") {
+                    event.preventDefault();
+                    submitRename();
+                  }
+                  if (event.key === "Escape") {
+                    event.preventDefault();
+                    setRenamingConversationId(null);
+                  }
+                }}
+                className="min-h-0 w-full rounded-[calc(var(--radius-sm)-1px)] border border-[color:var(--border-base)] bg-[color:var(--surface-elevated)] px-3 py-2 text-sm outline-none"
+              />
+            ) : (
+              <>
+                <Link
+                  to={`/messenger/chat/${conversation.id}`}
+                  onClick={closeMobileSidebar}
+                  className="block min-w-0 pr-12"
+                >
+                  <div className="flex items-center gap-2">
+                    <div className="min-w-0 flex-1">
+                      <div className="flex items-center gap-2 text-[13px] font-medium leading-tight text-foreground">
+                        <span className="truncate">{displayChatTitle(conversation)}</span>
+                        {conversation.isUnread ? (
+                          <span className="inline-flex h-2 w-2 shrink-0 rounded-full bg-red-500" aria-label="Unread chat" />
+                        ) : null}
+                      </div>
+                    </div>
+                    <span className="whitespace-nowrap text-[11px] tabular-nums text-muted-foreground transition-opacity duration-150 group-hover:opacity-0 group-focus-within:opacity-0">
+                      {relativeTime(conversation.lastMessageAt ?? conversation.updatedAt)}
+                    </span>
+                  </div>
+                </Link>
+
+                <DropdownMenu>
+                  <DropdownMenuTrigger asChild>
+                    <button
+                      type="button"
+                      className="absolute right-2 top-1/2 -translate-y-1/2 rounded-md p-1 text-muted-foreground opacity-0 transition-[opacity,background-color,color] duration-150 hover:bg-[color:var(--surface-page)] hover:text-foreground focus-visible:opacity-100 group-hover:opacity-100"
+                      aria-label="Chat actions"
+                    >
+                      <MoreHorizontal className="h-3.5 w-3.5" />
+                    </button>
+                  </DropdownMenuTrigger>
+                  <DropdownMenuContent align="end" className="surface-overlay text-foreground">
+                    {canEdit ? (
+                      <DropdownMenuItem
+                        onClick={() => {
+                          setRenamingConversationId(conversation.id);
+                          setRenameDraft(conversation.title);
+                        }}
+                      >
+                        <PencilLine className="h-4 w-4" />
+                        Rename
+                      </DropdownMenuItem>
+                    ) : null}
+                    <DropdownMenuItem
+                      onClick={() => {
+                        updateConversationUserStateMutation.mutate({
+                          chatId: conversation.id,
+                          pinned: !conversation.isPinned,
+                        });
+                      }}
+                    >
+                      <PinIcon className="h-4 w-4" />
+                      {conversation.isPinned ? "Unpin" : "Pin"}
+                    </DropdownMenuItem>
+                    <DropdownMenuItem onClick={() => void copyConversationId(conversation.id)}>
+                      <Copy className="h-4 w-4" />
+                      Copy chat ID
+                    </DropdownMenuItem>
+                    {canEdit ? (
+                      <DropdownMenuItem
+                        onClick={() => {
+                          updateConversationMutation.mutate({
+                            chatId: conversation.id,
+                            data: { status: "archived" },
+                          });
+                        }}
+                      >
+                        <Archive className="h-4 w-4" />
+                        Archive
+                      </DropdownMenuItem>
+                    ) : null}
+                  </DropdownMenuContent>
+                </DropdownMenu>
+              </>
+            )}
+          </div>
+        </ExactTimestampTooltip>
+      );
+    }
+
     return (
       <WorkspaceContextSidebar className="chat-sidebar">
         <ContextColumnHeader title={contextHeader.title} description={contextHeader.description} />
@@ -1423,227 +1536,13 @@ export function ThreeColumnContextSidebar() {
               Pinned
             </div>
           ) : null}
-          {pinnedChats.map((conversation) => (
-            <ExactTimestampTooltip key={conversation.id} date={conversation.lastMessageAt ?? conversation.updatedAt}>
-              <div
-                data-testid={`chat-sidebar-conversation-${conversation.id}`}
-                className={cn(
-                  "group relative rounded-[calc(var(--radius-sm)-1px)] border px-3 py-1.5 transition-[background-color,border-color,color]",
-                  activeConversationId === conversation.id
-                    ? "chat-conversation-active border-[color:var(--border-strong)] bg-[color:color-mix(in_oklab,var(--surface-active)_86%,var(--surface-elevated))]"
-                    : "border-transparent hover:border-[color:color-mix(in_oklab,var(--border-soft)_70%,transparent)] hover:bg-[color:color-mix(in_oklab,var(--surface-active)_62%,transparent)]",
-                )}
-              >
-              {renamingConversationId === conversation.id ? (
-                <input
-                  autoFocus
-                  value={renameDraft}
-                  onChange={(event) => setRenameDraft(event.target.value)}
-                  onBlur={submitRename}
-                  onKeyDown={(event) => {
-                    if (event.key === "Enter") {
-                      event.preventDefault();
-                      submitRename();
-                    }
-                    if (event.key === "Escape") {
-                      event.preventDefault();
-                      setRenamingConversationId(null);
-                    }
-                  }}
-                  className="min-h-0 w-full rounded-[calc(var(--radius-sm)-1px)] border border-[color:var(--border-base)] bg-[color:var(--surface-elevated)] px-3 py-2 text-sm outline-none"
-                />
-              ) : (
-                <>
-                  <Link
-                    to={`/messenger/chat/${conversation.id}`}
-                    onClick={closeMobileSidebar}
-                    className="block min-w-0 pr-12"
-                  >
-                    <div className="flex items-center gap-2">
-                      <div className="min-w-0 flex-1">
-                        <div className="flex items-center gap-2 text-[13px] font-medium leading-tight text-foreground">
-                          <span className="truncate">{displayChatTitle(conversation)}</span>
-                          {conversation.isUnread ? (
-                            <span className="inline-flex h-2 w-2 shrink-0 rounded-full bg-red-500" aria-label="Unread chat" />
-                          ) : null}
-                        </div>
-                      </div>
-                      <span className="whitespace-nowrap text-[11px] tabular-nums text-muted-foreground transition-opacity duration-150 group-hover:opacity-0 group-focus-within:opacity-0">
-                        {relativeTime(conversation.lastMessageAt ?? conversation.updatedAt)}
-                      </span>
-                    </div>
-                  </Link>
-
-                  <DropdownMenu>
-                    <DropdownMenuTrigger asChild>
-                      <button
-                        type="button"
-                        className="absolute right-2 top-1/2 -translate-y-1/2 rounded-md p-1 text-muted-foreground opacity-0 transition-[opacity,background-color,color] duration-150 hover:bg-[color:var(--surface-page)] hover:text-foreground focus-visible:opacity-100 group-hover:opacity-100"
-                        aria-label="Chat actions"
-                      >
-                        <MoreHorizontal className="h-3.5 w-3.5" />
-                      </button>
-                    </DropdownMenuTrigger>
-                    <DropdownMenuContent align="end" className="surface-overlay text-foreground">
-                      {!isFeishuBackedConversation(conversation) ? (
-                        <DropdownMenuItem
-                          onClick={() => {
-                            setRenamingConversationId(conversation.id);
-                            setRenameDraft(conversation.title);
-                          }}
-                        >
-                          <PencilLine className="h-4 w-4" />
-                          Rename
-                        </DropdownMenuItem>
-                      ) : null}
-                      <DropdownMenuItem
-                        onClick={() => {
-                          updateConversationUserStateMutation.mutate({
-                            chatId: conversation.id,
-                            pinned: false,
-                          });
-                        }}
-                      >
-                        <PinOff className="h-4 w-4" />
-                        Unpin
-                      </DropdownMenuItem>
-                      <DropdownMenuItem onClick={() => void copyConversationId(conversation.id)}>
-                        <Copy className="h-4 w-4" />
-                        Copy chat ID
-                      </DropdownMenuItem>
-                      {!isFeishuBackedConversation(conversation) ? (
-                        <DropdownMenuItem
-                          onClick={() => {
-                            updateConversationMutation.mutate({
-                              chatId: conversation.id,
-                              data: { status: "archived" },
-                            });
-                          }}
-                        >
-                          <Archive className="h-4 w-4" />
-                          Archive
-                        </DropdownMenuItem>
-                      ) : null}
-                    </DropdownMenuContent>
-                  </DropdownMenu>
-                </>
-              )}
-              </div>
-            </ExactTimestampTooltip>
-          ))}
+          {pinnedChats.map(renderConversation)}
           {recentChats.length > 0 ? (
             <div className="px-2 pb-1 pt-2 text-[10px] font-semibold tracking-[0.08em] text-muted-foreground/72">
               Recent
             </div>
           ) : null}
-          {recentChats.map((conversation) => (
-            <ExactTimestampTooltip key={conversation.id} date={conversation.lastMessageAt ?? conversation.updatedAt}>
-              <div
-                data-testid={`chat-sidebar-conversation-${conversation.id}`}
-                className={cn(
-                  "group relative rounded-[calc(var(--radius-sm)-1px)] border px-3 py-1.5 transition-[background-color,border-color,color]",
-                  activeConversationId === conversation.id
-                    ? "chat-conversation-active border-[color:var(--border-strong)] bg-[color:color-mix(in_oklab,var(--surface-active)_86%,var(--surface-elevated))]"
-                    : "border-transparent hover:border-[color:color-mix(in_oklab,var(--border-soft)_70%,transparent)] hover:bg-[color:color-mix(in_oklab,var(--surface-active)_62%,transparent)]",
-                )}
-              >
-              {renamingConversationId === conversation.id ? (
-                <input
-                  autoFocus
-                  value={renameDraft}
-                  onChange={(event) => setRenameDraft(event.target.value)}
-                  onBlur={submitRename}
-                  onKeyDown={(event) => {
-                    if (event.key === "Enter") {
-                      event.preventDefault();
-                      submitRename();
-                    }
-                    if (event.key === "Escape") {
-                      event.preventDefault();
-                      setRenamingConversationId(null);
-                    }
-                  }}
-                  className="min-h-0 w-full rounded-[calc(var(--radius-sm)-1px)] border border-[color:var(--border-base)] bg-[color:var(--surface-elevated)] px-3 py-2 text-sm outline-none"
-                />
-              ) : (
-                <>
-                  <Link
-                    to={`/messenger/chat/${conversation.id}`}
-                    onClick={closeMobileSidebar}
-                    className="block min-w-0 pr-12"
-                  >
-                    <div className="flex items-center gap-2">
-                      <div className="min-w-0 flex-1">
-                        <div className="flex items-center gap-2 text-[13px] font-medium leading-tight text-foreground">
-                          <span className="truncate">{displayChatTitle(conversation)}</span>
-                          {conversation.isUnread ? (
-                            <span className="inline-flex h-2 w-2 shrink-0 rounded-full bg-red-500" aria-label="Unread chat" />
-                          ) : null}
-                        </div>
-                      </div>
-                      <span className="whitespace-nowrap text-[11px] tabular-nums text-muted-foreground transition-opacity duration-150 group-hover:opacity-0 group-focus-within:opacity-0">
-                        {relativeTime(conversation.lastMessageAt ?? conversation.updatedAt)}
-                      </span>
-                    </div>
-                  </Link>
-
-                  <DropdownMenu>
-                    <DropdownMenuTrigger asChild>
-                      <button
-                        type="button"
-                        className="absolute right-2 top-1/2 -translate-y-1/2 rounded-md p-1 text-muted-foreground opacity-0 transition-[opacity,background-color,color] duration-150 hover:bg-[color:var(--surface-page)] hover:text-foreground focus-visible:opacity-100 group-hover:opacity-100"
-                        aria-label="Chat actions"
-                      >
-                        <MoreHorizontal className="h-3.5 w-3.5" />
-                      </button>
-                    </DropdownMenuTrigger>
-                    <DropdownMenuContent align="end" className="surface-overlay text-foreground">
-                      {!isFeishuBackedConversation(conversation) ? (
-                        <DropdownMenuItem
-                          onClick={() => {
-                            setRenamingConversationId(conversation.id);
-                            setRenameDraft(conversation.title);
-                          }}
-                        >
-                          <PencilLine className="h-4 w-4" />
-                          Rename
-                        </DropdownMenuItem>
-                      ) : null}
-                      <DropdownMenuItem
-                        onClick={() => {
-                          updateConversationUserStateMutation.mutate({
-                            chatId: conversation.id,
-                            pinned: true,
-                          });
-                        }}
-                      >
-                        <Pin className="h-4 w-4" />
-                        Pin
-                      </DropdownMenuItem>
-                      <DropdownMenuItem onClick={() => void copyConversationId(conversation.id)}>
-                        <Copy className="h-4 w-4" />
-                        Copy chat ID
-                      </DropdownMenuItem>
-                      {!isFeishuBackedConversation(conversation) ? (
-                        <DropdownMenuItem
-                          onClick={() => {
-                            updateConversationMutation.mutate({
-                              chatId: conversation.id,
-                              data: { status: "archived" },
-                            });
-                          }}
-                        >
-                          <Archive className="h-4 w-4" />
-                          Archive
-                        </DropdownMenuItem>
-                      ) : null}
-                    </DropdownMenuContent>
-                  </DropdownMenu>
-                </>
-              )}
-              </div>
-            </ExactTimestampTooltip>
-          ))}
+          {recentChats.map(renderConversation)}
         </nav>
       </WorkspaceContextSidebar>
     );
