@@ -150,7 +150,9 @@ pub(super) async fn apply(
             .await?;
         }
     }
-    if let Some(agent) = approval.value()["requestedByAgentId"].as_str() {
+    if let Some(agent) = approval.value()["requestedByAgentId"].as_str()
+        && !runtime_consumes_decision(tx, approval).await?
+    {
         let primary = ids.first();
         let issue = if let Some(id) = primary {
             let raw = sqlx::query_scalar::<_, String>(
@@ -171,6 +173,38 @@ pub(super) async fn apply(
     // Record the same association evidence on the terminal decision activity.
     audit(tx,context,org,"approval.approved","approval",approval.id(),json!({"type":approval.value()["type"],"requestedByAgentId":approval.value()["requestedByAgentId"],"linkedIssueIds":ids,"reactivatedIssueIds":reactivated}),Some(&format!("approval-approved:{}",approval.id()))).await?;
     Ok(())
+}
+
+/// A native runtime polls its own approval. Waking the requester would start
+/// another run. Caller-supplied payload fields alone do not establish ownership.
+pub(super) async fn runtime_consumes_decision(
+    tx: &mut Tx<'_>,
+    approval: &LockedApproval,
+) -> Result<bool> {
+    if approval.value()["type"] != "agent_runtime" {
+        return Ok(false);
+    }
+    let payload = &approval.value()["payload"];
+    let (Some(agent), Some(run), Some(attempt), Some(key)) = (
+        approval.value()["requestedByAgentId"].as_str(),
+        payload["runId"]
+            .as_str()
+            .filter(|id| Uuid::parse_str(id).is_ok()),
+        payload["nativeAttemptId"].as_str(),
+        payload["nativeApprovalRequestKey"].as_str(),
+    ) else {
+        return Ok(false);
+    };
+    let requested = crate::agent_execution::runtime_approval_for_request(
+        tx,
+        approval.organization_id(),
+        agent,
+        run,
+        attempt,
+        key,
+    )
+    .await?;
+    Ok(requested.is_some_and(|row| row.id == approval.id()))
 }
 
 #[allow(clippy::too_many_arguments)] // One existing domain wake intent and its audit identity.

@@ -2,14 +2,6 @@
 //! this provider transport only submits the returned explicit decision.
 use super::*;
 
-fn choice(value: &str) -> Option<AgentRunApprovalChoice> {
-    match value.trim().to_ascii_lowercase().as_str() {
-        "approved" | "approve" | "allow" | "once" => Some(AgentRunApprovalChoice::Once),
-        "deny" | "denied" | "rejected" | "reject" => Some(AgentRunApprovalChoice::Deny),
-        _ => None,
-    }
-}
-
 #[allow(clippy::too_many_arguments)] // Bind the provider approval to this Run/session/event.
 pub(super) async fn resolve(
     client: &awc::Client,
@@ -24,10 +16,9 @@ pub(super) async fn resolve(
     if let Ok(mut observed) = request.observed_approval.lock() {
         *observed = json!({"pending":true,"resolved":false,"decision":null,"rudderApprovalId":null,"error":null});
     }
-    let configured = request.context["approvalStatus"].as_str().and_then(choice);
-    let (choice, approval_id) = if let Some(choice) = configured {
-        (choice, None)
-    } else {
+    // A wakeup may describe a past decision. Each new tool request needs
+    // its own operator response from the durable approval bridge.
+    let (choice, approval_id) = {
         let Some(output) = &request.output else {
             return unresolved(
                 request,
@@ -128,17 +119,4 @@ fn unresolved<T>(request: &Request, message: &str) -> Result<T, Error> {
         observed["error"] = json!(message);
     }
     Err(Error::Failed(message.into()))
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn a_pending_or_absent_decision_never_authorizes_provider_work() {
-        assert_eq!(choice("approved"), Some(AgentRunApprovalChoice::Once));
-        assert_eq!(choice("rejected"), Some(AgentRunApprovalChoice::Deny));
-        for status in ["pending", "revision_requested", "", "success", "true"] {
-            assert_eq!(choice(status), None);
-        }
-    }
 }

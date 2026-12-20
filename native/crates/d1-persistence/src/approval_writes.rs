@@ -406,6 +406,9 @@ async fn revise(
         .get("payload")
         .cloned()
         .unwrap_or_else(|| locked.value["payload"].clone());
+    if payload != locked.value["payload"] && effects::runtime_consumes_decision(tx, locked).await? {
+        return Err(http(422, "Runtime tool requests cannot be rewritten"));
+    }
     if resubmit && locked.value["type"] == "hire_agent" {
         crate::agent_core::normalize_hire_approval_payload(tx, org, &mut payload).await?;
     }

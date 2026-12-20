@@ -96,7 +96,8 @@ async fn hermes_durable_approval_once_deny_and_cancel_preserve_continuation_and_
         let run = claim.run_id.clone();
         let observer = claim.owned.observer();
         let (output, mut incoming) = tokio::sync::mpsc::channel(32);
-        let mut request = workspace.request(config, json!({}));
+        // A prior approval in a wakeup snapshot may not answer this request.
+        let mut request = workspace.request(config, json!({"approvalStatus":"approved"}));
         request.output = Some(output);
         let mut worker = tokio::spawn(execute_agent_run(database.pool.clone(), claim, request));
         let mut approval_id = None;
@@ -108,14 +109,20 @@ async fn hermes_durable_approval_once_deny_and_cancel_preserve_continuation_and_
                 Some(output)=incoming.recv()=>match output {
                     AgentRunOutput::ApprovalRequest {offset,provider_run_id,session_id,event,reply,..}=>{
                         assert_eq!(provider_run_id,UPSTREAM);assert_eq!(session_id,SESSION);assert!(peer.choice.lock().unwrap().is_none(),"provider must not receive an implicit decision");
-                        let approval=agent_execution::create_runtime_approval(&database.pool,&observer,"hermes_gateway",&format!("{}:{offset}",observer.attempt_id()),&json!({"provider":"hermes","runtimeType":"hermes_gateway","upstreamRunId":provider_run_id,"sessionId":session_id,"event":event,"choices":["once","deny"]})).await.unwrap();
+                        let key=format!("{}:{offset}",observer.attempt_id());
+                        if expected==Some(AgentRunApprovalChoice::Deny) {
+                            let other=ordinary_approval(&database.pool,&observer,&key).await;
+                            assert!(agent_execution::read_runtime_approval(&database.pool,&observer,&other).await.is_err());
+                        }
+                        let payload=json!({"provider":"hermes","runtimeType":"hermes_gateway","upstreamRunId":provider_run_id,"sessionId":session_id,"event":event,"choices":["once","deny"]});
+                        let approval=agent_execution::create_runtime_approval(&database.pool,&observer,"hermes_gateway",&key,&payload).await.unwrap();
+                        let retry=agent_execution::create_runtime_approval(&database.pool,&observer,"hermes_gateway",&key,&payload).await.unwrap();
+                        assert_eq!(retry.id,approval.id);
                         assert_eq!(approval.status,"pending");assert_eq!(agent_execution::read_runtime_approval(&database.pool,&observer,&approval.id).await.unwrap().status,"pending");approval_id=Some(approval.id.clone());
                         let before=snapshot(&database.pool,&run).await;assert_eq!(before["status"],"running");assert!(before["process_pid"].is_null());
                         if let Some(choice)=expected {
-                            // Disposable operator decision fixture. Public approval ingress is a
-                            // separate Foundation acceptance case; this is a real persisted row.
                             let status=if choice==AgentRunApprovalChoice::Once{"approved"}else{"rejected"};
-                            sqlx::query("UPDATE approvals SET status=$3,decision_note='Synthetic operator decision',decided_at=statement_timestamp() WHERE org_id=$1::uuid AND id=$2::uuid").bind(ORG).bind(&approval.id).bind(status).execute(&database.pool).await.unwrap();
+                            decide_tool(&database.pool,&approval.id,status).await;
                             assert_eq!(agent_execution::read_runtime_approval(&database.pool,&observer,&approval.id).await.unwrap().status,status);
                             reply.send(AgentRunApprovalDecision {approval_id:Some(approval.id),choice:Some(choice),error:None}).unwrap_or_else(|_|panic!("provider approval receiver ended before the actual decision"));
                         }else{cancel(&database,&run).await;withheld=Some(reply);}

@@ -1,13 +1,13 @@
 #![allow(dead_code)]
 #[path = "../../../d1-persistence/tests/support/mod.rs"]
 pub mod support;
-use rudder_d1_persistence::agent_core::{NativeAgentAccess, NativeAgentAuthorizer};
 pub use rudder_d1_persistence::agent_execution::{
     self, AgentExecutionActor, AgentRunClaim, AgentWakeRequest,
 };
 pub use rudder_native_chat_executor::agent_run::*;
 pub use serde_json::{Value, json};
-use sqlx::{PgConnection, Row};
+use sqlx::Row;
+use std::path::PathBuf;
 pub use std::{
     collections::BTreeMap,
     sync::{
@@ -16,25 +16,11 @@ pub use std::{
     },
     time::Duration,
 };
-use std::{future::Future, path::PathBuf, pin::Pin};
 pub use support::{Database, ORG};
 
-pub struct Board;
-impl NativeAgentAuthorizer for Board {
-    fn revalidate<'a>(
-        &'a self,
-        _connection: &'a mut PgConnection,
-        org: &'a str,
-    ) -> Pin<Box<dyn Future<Output = Result<NativeAgentAccess, sqlx::Error>> + Send + 'a>> {
-        Box::pin(async move {
-            Ok(if org == ORG {
-                NativeAgentAccess::Authorized
-            } else {
-                NativeAgentAccess::Forbidden
-            })
-        })
-    }
-}
+#[path = "../fixtures/board.rs"]
+mod board;
+pub(crate) use board::{Board, decide_tool, ordinary_approval};
 pub fn actor() -> AgentExecutionActor {
     AgentExecutionActor {
         actor_type: "user",

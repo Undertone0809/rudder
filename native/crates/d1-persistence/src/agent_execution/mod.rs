@@ -9,6 +9,7 @@ mod analytics;
 mod approvals;
 pub(crate) use admission::admit_in_transaction;
 pub use admission::{AgentExecutionActor, AgentRunAdmission, AgentWakeRequest, admit};
+pub(crate) use approvals::runtime_approval_for_request;
 pub use approvals::{RuntimeApproval, create_runtime_approval, read_runtime_approval};
 pub mod attempts;
 mod budget;

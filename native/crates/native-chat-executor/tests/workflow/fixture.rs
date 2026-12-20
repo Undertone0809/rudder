@@ -1,9 +1,7 @@
 #![cfg(unix)]
 #![allow(dead_code)]
 
-use rudder_auth_core::{
-    ActorEnvelope, ActorIdentity, NonceReplayGuard, RequestContext, VerifiedActor,
-};
+use rudder_auth_core::VerifiedActor;
 use rudder_d1_persistence::native_chat::config::LocalHostContext;
 pub(crate) use rudder_d1_persistence::native_chat::execution::claim;
 pub(crate) use rudder_d1_persistence::native_chat::{
@@ -30,9 +28,10 @@ pub(crate) use support::{CEO, Database, ORG};
 use tempfile::TempDir;
 use tokio::runtime::Handle;
 
-const USER: &str = "native-chat-executor-owner";
+#[path = "../fixtures/board.rs"]
+mod board;
+pub(crate) use board::{USER, verified_actor};
 pub(crate) const CHAT: &str = "21000000-0000-4000-8000-000000000301";
-const SECRET: &[u8] = b"native-chat-executor-test-key";
 pub(crate) const BODY: &str = "Keep only this admitted input: 雪🧭\nsecond line";
 pub(crate) const THREAD: &str = " 线程-native-thread== ";
 pub(crate) const TURN: &str = " turn/δ-native-turn== ";
@@ -479,47 +478,6 @@ fn hermes_fixture_uses_the_resolved_python_under_the_trusted_search_path() {
         actual, expected,
         "Hermes must use the same resolved interpreter as the other synthetic providers"
     );
-}
-
-pub(crate) fn verified_actor() -> VerifiedActor {
-    let actor = ActorIdentity::new("user", USER).expect("valid test user");
-    let path = format!("/internal/orgs/{ORG}/native-chat-executor-test");
-    let body = b"{}";
-    let request_id = "native-chat-executor-owner-request";
-    let envelope = ActorEnvelope::new(
-        actor.clone(),
-        ORG,
-        "session-native-chat-executor-test",
-        1,
-        "rudder-server-foundation",
-        "POST",
-        &path,
-        "runtime.native_chat.executor_test",
-        body,
-        request_id,
-        "executor-owner-nonce",
-        1_000,
-        1_100,
-    )
-    .expect("unsigned signed-actor fixture")
-    .sign(SECRET)
-    .expect("sign actor fixture");
-    let request = RequestContext::new(
-        &actor,
-        ORG,
-        "session-native-chat-executor-test",
-        1,
-        "rudder-server-foundation",
-        "POST",
-        &path,
-        "runtime.native_chat.executor_test",
-        body,
-        request_id,
-        1_050,
-    );
-    envelope
-        .verify_to_actor(SECRET, &request, &mut NonceReplayGuard::new())
-        .expect("verified test actor")
 }
 
 pub(crate) async fn admitted(
