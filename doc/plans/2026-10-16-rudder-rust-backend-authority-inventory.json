@@ -5542,7 +5542,7 @@
     },
     {
       "path": "server/src/services/chat-assistant.helpers.ts",
-      "sha256": "1f1cf3cf671f4ed58db10864d2e61402f75a7dfe2732c85947e5c5afab8ad10a",
+      "sha256": "e3175d4787e870327a12f45b165178ce3cb7baef3e00e0d3c9cc6cac7bf59393",
       "families": [
         "server_lifecycle_and_workers"
       ]
@@ -5577,7 +5577,7 @@
     },
     {
       "path": "server/src/services/chat-assistant.ts",
-      "sha256": "4cfa4c0d5f586d65bb58d8e9622f906975c03aa017a6391ab7de33c4e90f560a",
+      "sha256": "b5b52fe73b456d8da1a69242ea04ad19718ab9b21dacb2b76b7d205f88a82f8d",
       "families": [
         "server_lifecycle_and_workers"
       ]
@@ -57605,13 +57605,26 @@
       "path": "server/src/services/chat-assistant.ts",
       "change_kind": "modified_node_compatibility",
       "node_role": "compatibility_adapter",
-      "base_sha256": "8053d917e84fcfd2c93deff0494c2c4cc85616a9ffcecfa3156d42e01f1b684f",
-      "head_sha256": "4cfa4c0d5f586d65bb58d8e9622f906975c03aa017a6391ab7de33c4e90f560a",
+      "base_sha256": "4cfa4c0d5f586d65bb58d8e9622f906975c03aa017a6391ab7de33c4e90f560a",
+      "head_sha256": "b5b52fe73b456d8da1a69242ea04ad19718ab9b21dacb2b76b7d205f88a82f8d",
       "rust_authority": "native/crates/d1-persistence/src/automation_chat_terminal.rs and native/crates/d1-persistence/src/native_chat/control",
-      "compatibility_boundary": "Do not restart, repair or publish a cancelled legacy Chat provider response. Hand persisted Automation results to the Rust settlement boundary.",
+      "compatibility_boundary": "Record progress without result markers and keep the visible stop cutoff for legacy Chat. Rust still settles persisted Automation outcomes.",
       "retirement_criterion": "Remove the legacy provider owner once Rust runs Automation Chat through native Chat generation control.",
       "reviewer": "/root/terminal_review20",
-      "review_reference": "Independent cancellation and settlement stage acceptance against c6ae525daf72d3fafca3898cd81772b623a078dd, source diff 375b9192409cb2a88192534d709141cf4e3ca51c01202c5cacfc1ab08602a623.",
+      "review_reference": "Independent stopped Chat text stage acceptance against e503e7164df7ad96dcadad561117d167c1357b1b, source diff b9cfdda9fa67a60e96552b6e1fa2c61f8d833acf3744310875dc6d90f8599b59.",
+      "review_status": "reviewed"
+    },
+    {
+      "path": "server/src/services/chat-assistant.helpers.ts",
+      "change_kind": "modified_node_compatibility",
+      "node_role": "compatibility_adapter",
+      "base_sha256": "1f1cf3cf671f4ed58db10864d2e61402f75a7dfe2732c85947e5c5afab8ad10a",
+      "head_sha256": "e3175d4787e870327a12f45b165178ce3cb7baef3e00e0d3c9cc6cac7bf59393",
+      "rust_authority": "native/crates/d1-persistence/src/automation_chat_terminal.rs and native/crates/d1-persistence/src/native_chat/control",
+      "compatibility_boundary": "Separate visible progress from stopped text and private result frames across streamed and standalone provider events.",
+      "retirement_criterion": "Remove the legacy provider owner once Rust runs Automation Chat through native Chat generation control.",
+      "reviewer": "/root/terminal_review20",
+      "review_reference": "Independent stopped Chat text stage acceptance against e503e7164df7ad96dcadad561117d167c1357b1b, source diff b9cfdda9fa67a60e96552b6e1fa2c61f8d833acf3744310875dc6d90f8599b59.",
       "review_status": "reviewed"
     }
   ],

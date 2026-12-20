@@ -18,7 +18,7 @@ import type { StorageService } from "../storage/types.js";
 import { agentRunContextService } from "./agent-run-context.js";
 import { agentService } from "./agents.js";
 import { chatAgentRunService } from "./chat-agent-runs.js";
-import { asRecord, asString, buildConversationPrompt, buildMissingResultSentinelRepairPrompt, CHAT_RESULT_SENTINEL_PREFIX, CHAT_UNSUPPORTED_ADAPTER_TYPES, ChatAssistantResult, ChatAssistantStreamError, ChatAttachmentPromptReference, chatExecutionConfig, createAssistantTextAccumulator, createSentinelStream, extractCodexInlineVisualArtifacts, extractGeneratedAttachments, extractRudderInlineVisualArtifacts, finalBodyFromRawAssistantText, GenerateChatAssistantReplyInput, linkedGoalIdForChat, linkedIssueIdsForChat, linkedProjectIdForChat, maybeEmitAssistantDelta, maybeEmitAssistantState, maybeEmitObservedTranscriptEntry, maybeEmitTranscriptEntry, modelLabel, parseAssistantTextBlock, parseCompletedAssistantReply, partialBodyFromRawAssistantText, prepareChatAttachmentReferences, recoverableFailureMessage, redactChatInlineVisualDiagnosticText, ResolvedChatRuntimeSource, resultText, safeTrim, shouldSuppressChatTranscriptEntry, StreamChatAssistantReplyInput, StreamChatAssistantReplyResult, stubAgent, summarizeRuntimeSkills, unavailableAgentDescriptor, unconfiguredDescriptor, type ChatRecoverableFailureCode } from "./chat-assistant.helpers.js";
+import { asRecord, asString, buildConversationPrompt, buildMissingResultSentinelRepairPrompt, CHAT_RESULT_SENTINEL_PREFIX, CHAT_UNSUPPORTED_ADAPTER_TYPES, ChatAssistantResult, ChatAssistantStreamError, ChatAttachmentPromptReference, chatExecutionConfig, createAssistantTextAccumulator, createSentinelStream, extractCodexInlineVisualArtifacts, extractGeneratedAttachments, extractRudderInlineVisualArtifacts, finalBodyFromRawAssistantText, GenerateChatAssistantReplyInput, linkedGoalIdForChat, linkedIssueIdsForChat, linkedProjectIdForChat, maybeEmitAssistantDelta, modelLabel, parseCompletedAssistantReply, partialBodyFromRawAssistantText, prepareChatAttachmentReferences, recoverableFailureMessage, redactChatInlineVisualDiagnosticText, ResolvedChatRuntimeSource, resultText, safeTrim, shouldSuppressChatTranscriptEntry, StreamChatAssistantReplyInput, StreamChatAssistantReplyResult, stubAgent, summarizeRuntimeSkills, unavailableAgentDescriptor, unconfiguredDescriptor, type ChatRecoverableFailureCode } from "./chat-assistant.helpers.js";
 import { userImageContentPathsFromMessages } from "./chat-assistant.proposal-validation.js";
 import { enrichConversationRuntimeDescriptors } from "./chat-assistant.runtime-batch.js";
 import {
@@ -590,10 +590,7 @@ export function chatAssistantService(
     let stopCutoffPartialBody: string | null = null;
     const freezeStopCutoff = () => {
       if (stopCutoffPartialBody !== null) return;
-      stopCutoffPartialBody = redactRudderInlineVisualSources(
-        partialBodyFromRawAssistantText(assistantTextAccumulator.fullText, resultSentinel)
-        || (safeTrim(sentinelStream.visibleText) ?? ""),
-      );
+      stopCutoffPartialBody = redactRudderInlineVisualSources(sentinelStream.stoppedText);
     };
     const isStopped = () => signal.aborted || cancelled;
     if (signal.aborted) freezeStopCutoff();
@@ -605,7 +602,7 @@ export function chatAssistantService(
       freezeStopCutoff();
       const partialBody = stopCutoffPartialBody ?? "";
       stoppedReplyPromise = (async () => {
-        await maybeEmitAssistantState(input.onAssistantState, "stopped");
+        await input.onAssistantState?.("stopped");
         if (!runFinalized) {
           await finalizeChatRun({
             status: "cancelled",
@@ -687,7 +684,7 @@ export function chatAssistantService(
         for (const entry of entries) {
           if (isStopped()) return;
           if (entry.kind === "tool_call") {
-            await maybeEmitAssistantState(input.onAssistantState, "tool_busy");
+            await input.onAssistantState?.("tool_busy");
             if (isStopped()) return;
           }
           if (entry.kind === "assistant") {
@@ -707,27 +704,27 @@ export function chatAssistantService(
                 phase: "commentary",
                 ...(entry.segmentId ? { segmentId: entry.segmentId } : {}),
               };
-              await maybeEmitObservedTranscriptEntry(input.onObservedTranscriptEntry, commentaryEntry);
+              await input.onObservedTranscriptEntry?.(commentaryEntry);
               if (isStopped()) return;
-              await maybeEmitTranscriptEntry(input.onTranscriptEntry, commentaryEntry);
+              await input.onTranscriptEntry?.(commentaryEntry);
               if (isStopped()) return;
               await chatRunsSvc.appendTranscriptEntry(chatRun, commentaryEntry);
               continue;
             }
             const delta = assistantTextAccumulator.push(entry.text, entry.delta === true);
             if (!delta) continue;
-            const visibleDelta = inlineVisualStream.push(sentinelStream.push(delta));
-            const textBlock = parseAssistantTextBlock(assistantTextAccumulator.fullText);
-            if (visibleDelta && !textBlock) {
+            const entryStart = entry.delta !== true && delta === entry.text;
+            const visibleDelta = inlineVisualStream.push(sentinelStream.push(delta, entryStart));
+            if (visibleDelta) {
               const assistantTranscriptEntry: TranscriptEntry = {
                 kind: "assistant",
                 ts: entry.ts,
                 text: visibleDelta,
                 delta: true,
               };
-              await maybeEmitObservedTranscriptEntry(input.onObservedTranscriptEntry, assistantTranscriptEntry);
+              await input.onObservedTranscriptEntry?.(assistantTranscriptEntry);
               if (isStopped()) return;
-              await maybeEmitTranscriptEntry(input.onTranscriptEntry, assistantTranscriptEntry);
+              await input.onTranscriptEntry?.(assistantTranscriptEntry);
               if (isStopped()) return;
               await chatRunsSvc.appendTranscriptEntry(chatRun, assistantTranscriptEntry);
             }
@@ -909,7 +906,7 @@ export function chatAssistantService(
             const safeResultEntry = safeEntry.kind === "result" ? safeEntry : null;
             const observedText = partialBodyFromRawAssistantText(safeResultEntry?.text ?? "", resultSentinel);
             if (observedText) {
-              await maybeEmitObservedTranscriptEntry(input.onObservedTranscriptEntry, {
+              await input.onObservedTranscriptEntry?.({
                 ...safeResultEntry!,
                 text: observedText,
               });
@@ -921,7 +918,7 @@ export function chatAssistantService(
               || (safeEntry.kind === "tool_result" && safeEntry.content.length === 0)
             )
           ) {
-            await maybeEmitObservedTranscriptEntry(input.onObservedTranscriptEntry, safeEntry);
+            await input.onObservedTranscriptEntry?.(safeEntry);
           }
           if (isStopped()) return;
           const suppressVisibleEntry = shouldSuppressChatTranscriptEntry(entry, resultSentinel)
@@ -930,12 +927,12 @@ export function chatAssistantService(
             || (safeEntry.kind === "tool_result" && safeEntry.content.length === 0)
             );
           if (!suppressVisibleEntry) {
-            await maybeEmitTranscriptEntry(input.onTranscriptEntry, safeEntry);
+            await input.onTranscriptEntry?.(safeEntry);
             if (isStopped()) return;
             await chatRunsSvc.appendTranscriptEntry(chatRun, safeEntry);
           }
           if (entry.kind === "tool_result") {
-            await maybeEmitAssistantState(input.onAssistantState, "streaming");
+            await input.onAssistantState?.("streaming");
             if (isStopped()) return;
           }
         }
@@ -963,7 +960,7 @@ export function chatAssistantService(
       };
 
       if (isStopped()) return finalizeStoppedReply();
-      await guardActiveRun(() => maybeEmitAssistantState(input.onAssistantState, "streaming"));
+      await guardActiveRun(() => input.onAssistantState?.("streaming"));
       if (isStopped()) return finalizeStoppedReply();
 
       const { chatAttachments, media } = await guardActiveRun(() => {
@@ -1281,7 +1278,7 @@ export function chatAssistantService(
       }
 
       if (isStopped()) return finalizeStoppedReply();
-      await guardActiveRun(() => maybeEmitAssistantState(input.onAssistantState, "finalizing"));
+      await guardActiveRun(() => input.onAssistantState?.("finalizing"));
       if (isStopped()) return finalizeStoppedReply();
 
       const raw = resultText(result) || assistantTextAccumulator.fullText;
