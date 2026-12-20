@@ -89,6 +89,34 @@ export function collectAllPaths(
   return paths;
 }
 
+export function togglePackageItem(values: Set<string>, key: string, checked = !values.has(key)) {
+  const next = new Set(values);
+  if (checked) next.add(key);
+  else next.delete(key);
+  return next;
+}
+
+function findPackageNode(nodes: FileTreeNode[], path: string): FileTreeNode | undefined {
+  for (const node of nodes) {
+    if (node.path === path) return node;
+    const match = findPackageNode(node.children, path);
+    if (match) return match;
+  }
+}
+
+export function togglePackageDirectory(values: Set<string>, nodes: FileTreeNode[], path: string) {
+  const next = new Set(values);
+  const directory = findPackageNode(nodes, path);
+  if (!directory) return next;
+  const files = collectAllPaths(directory.children, "file");
+  const allChecked = [...files].every((file) => next.has(file));
+  for (const file of files) {
+    if (allChecked) next.delete(file);
+    else next.add(file);
+  }
+  return next;
+}
+
 function fileIcon(name: string) {
   if (name.endsWith(".yaml") || name.endsWith(".yml")) return FileCode2;
   return FileText;
