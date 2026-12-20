@@ -3,7 +3,7 @@
 use super::read_request::query;
 use super::*;
 use rudder_d1_persistence::messenger_reads::{self as domain, Read};
-use serde_json::{Value, json};
+use serde_json::Value;
 
 #[derive(Debug, PartialEq, Eq)]
 enum Endpoint {
@@ -119,10 +119,7 @@ fn normalize_cursor(raw: &str) -> String {
 }
 #[allow(clippy::result_large_err)]
 fn decode(raw: &str) -> Result<String, HttpResponse> {
-    percent_encoding::percent_decode_str(raw)
-        .decode_utf8()
-        .map(|s| s.into_owned())
-        .map_err(|_| error(StatusCode::BAD_REQUEST, "Invalid path parameter"))
+    crate::public_ingress::read_request::decode_path_parameter(raw, "Invalid path parameter")
 }
 /// Express Number.parseInt(value,10), followed by the existing bounded limit.
 fn parse_limit(raw: &str) -> Option<u32> {
@@ -149,9 +146,7 @@ fn parse_limit(raw: &str) -> Option<u32> {
         number.min(u32::MAX as f64) as u32
     })
 }
-fn error(status: StatusCode, message: &str) -> HttpResponse {
-    HttpResponse::build(status).json(json!({"error":message}))
-}
+use crate::public_ingress::api_error as error;
 #[cfg(test)]
 mod tests {
     use super::*;

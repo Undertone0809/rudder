@@ -1770,6 +1770,49 @@ impl AppState {
         }
     }
 
+    #[allow(clippy::result_large_err)]
+    async fn project_run_id(
+        &self,
+        pool: &sqlx::PgPool,
+        actor: &VerifiedActor,
+        org_id: &str,
+        run_id: Option<&str>,
+    ) -> Result<Option<String>, HttpResponse> {
+        let Some(run_id) = run_id else {
+            return Ok(None);
+        };
+        let valid = if actor.actor().kind == "agent" {
+            sqlx::query_scalar::<_, bool>(
+                "SELECT EXISTS(
+                   SELECT 1 FROM heartbeat_runs
+                   WHERE id=$1::uuid AND org_id=$2::uuid AND agent_id=$3::uuid
+                 )",
+            )
+            .bind(run_id)
+            .bind(org_id)
+            .bind(&actor.actor().id)
+            .fetch_one(pool)
+            .await
+        } else {
+            sqlx::query_scalar::<_, bool>(
+                "SELECT EXISTS(
+                   SELECT 1 FROM heartbeat_runs
+                   WHERE id=$1::uuid AND org_id=$2::uuid
+                 )",
+            )
+            .bind(run_id)
+            .bind(org_id)
+            .fetch_one(pool)
+            .await
+        };
+        match valid {
+            Ok(true) => Ok(Some(run_id.to_owned())),
+            Ok(false) | Err(_) => {
+                Err(self.json_error(StatusCode::UNPROCESSABLE_ENTITY, "project_goal_set_invalid"))
+            }
+        }
+    }
+
     async fn project_goal_set(
         &self,
         request: &HttpRequest,
@@ -1817,43 +1860,10 @@ impl AppState {
         }
         let pool = try_response!(self.database_pool());
         if let Some(patch) = input.project_patch {
-            let run_id = if let Some(run_id) = input.run_id.as_deref() {
-                let valid = if actor.actor().kind == "agent" {
-                    sqlx::query_scalar::<_, bool>(
-                        "SELECT EXISTS(
-                           SELECT 1 FROM heartbeat_runs
-                           WHERE id=$1::uuid AND org_id=$2::uuid AND agent_id=$3::uuid
-                         )",
-                    )
-                    .bind(run_id)
-                    .bind(org_id)
-                    .bind(&actor.actor().id)
-                    .fetch_one(pool)
+            let run_id = try_response!(
+                self.project_run_id(pool, &actor, org_id, input.run_id.as_deref())
                     .await
-                } else {
-                    sqlx::query_scalar::<_, bool>(
-                        "SELECT EXISTS(
-                           SELECT 1 FROM heartbeat_runs
-                           WHERE id=$1::uuid AND org_id=$2::uuid
-                         )",
-                    )
-                    .bind(run_id)
-                    .bind(org_id)
-                    .fetch_one(pool)
-                    .await
-                };
-                match valid {
-                    Ok(true) => Some(run_id.to_owned()),
-                    Ok(false) | Err(_) => {
-                        return self.json_error(
-                            StatusCode::UNPROCESSABLE_ENTITY,
-                            "project_goal_set_invalid",
-                        );
-                    }
-                }
-            } else {
-                None
-            };
+            );
             let command = ProjectPatchCommand {
                 organization_id: org_id.to_owned(),
                 project_id: project_id.to_owned(),
@@ -1935,41 +1945,10 @@ impl AppState {
                     .json_error(StatusCode::UNPROCESSABLE_ENTITY, "project_goal_set_invalid");
             }
         };
-        let run_id = if let Some(run_id) = input.run_id.as_deref() {
-            let valid = if actor.actor().kind == "agent" {
-                sqlx::query_scalar::<_, bool>(
-                    "SELECT EXISTS(
-                       SELECT 1 FROM heartbeat_runs
-                       WHERE id=$1::uuid AND org_id=$2::uuid AND agent_id=$3::uuid
-                     )",
-                )
-                .bind(run_id)
-                .bind(org_id)
-                .bind(&actor.actor().id)
-                .fetch_one(pool)
+        let run_id = try_response!(
+            self.project_run_id(pool, &actor, org_id, input.run_id.as_deref())
                 .await
-            } else {
-                sqlx::query_scalar::<_, bool>(
-                    "SELECT EXISTS(
-                       SELECT 1 FROM heartbeat_runs
-                       WHERE id=$1::uuid AND org_id=$2::uuid
-                     )",
-                )
-                .bind(run_id)
-                .bind(org_id)
-                .fetch_one(pool)
-                .await
-            };
-            match valid {
-                Ok(true) => Some(run_id.to_owned()),
-                Ok(false) | Err(_) => {
-                    return self
-                        .json_error(StatusCode::UNPROCESSABLE_ENTITY, "project_goal_set_invalid");
-                }
-            }
-        } else {
-            None
-        };
+        );
         let command = ProjectGoalSetReplacementCommand::from_validated_context(
             context,
             scope.version,
@@ -2815,76 +2794,7 @@ impl ServerRuntime {
                     browser_liveness::PRIVATE_PATH,
                     web::post().to(browser_liveness::private_probe),
                 )
-                .service(
-                    web::resource(public_ingress::automation_writes::PRIVATE_CREATE_PATH)
-                        .app_data(web::PayloadConfig::new(
-                            public_ingress::automation_writes::PRIVATE_CREATE_BODY_LIMIT,
-                        ))
-                        .route(web::post().to(public_ingress::automation_writes::private_create)),
-                )
-                .service(
-                    web::resource(public_ingress::automation_writes::PRIVATE_CREATE_HOST_PATH)
-                        .app_data(web::PayloadConfig::new(
-                            public_ingress::automation_writes::PRIVATE_CREATE_BODY_LIMIT,
-                        ))
-                        .route(
-                            web::post()
-                                .to(public_ingress::automation_writes::private_create_from_host),
-                        ),
-                )
-                .service(
-                    web::resource(public_ingress::automation_writes::PRIVATE_UPDATE_PATH)
-                        .app_data(web::PayloadConfig::new(
-                            public_ingress::automation_writes::PRIVATE_UPDATE_BODY_LIMIT,
-                        ))
-                        .route(web::post().to(public_ingress::automation_writes::private_update)),
-                )
-                .route(
-                    public_ingress::automation_writes::PRIVATE_DELETE_PATH,
-                    web::post().to(public_ingress::automation_writes::private_delete),
-                )
-                .service(
-                    web::resource(public_ingress::automation_writes::PRIVATE_TRIGGER_CREATE_PATH)
-                        .app_data(web::PayloadConfig::new(
-                            public_ingress::automation_writes::PRIVATE_TRIGGER_CREATE_BODY_LIMIT,
-                        ))
-                        .route(
-                            web::post()
-                                .to(public_ingress::automation_writes::private_trigger_create),
-                        ),
-                )
-                .service(
-                    web::resource(
-                        public_ingress::automation_writes::PRIVATE_TRIGGER_CREATE_HOST_PATH,
-                    )
-                    .app_data(web::PayloadConfig::new(
-                        public_ingress::automation_writes::PRIVATE_TRIGGER_CREATE_BODY_LIMIT,
-                    ))
-                    .route(
-                        web::post().to(
-                            public_ingress::automation_writes::private_trigger_create_from_host,
-                        ),
-                    ),
-                )
-                .route(
-                    public_ingress::automation_writes::PRIVATE_TRIGGER_DELETE_PATH,
-                    web::post().to(public_ingress::automation_writes::private_trigger_delete),
-                )
-                .route(
-                    public_ingress::automation_writes::PRIVATE_TRIGGER_ROTATE_SECRET_PATH,
-                    web::post()
-                        .to(public_ingress::automation_writes::private_trigger_rotate_secret),
-                )
-                .service(
-                    web::resource(public_ingress::automation_writes::PRIVATE_TRIGGER_UPDATE_PATH)
-                        .app_data(web::PayloadConfig::new(
-                            public_ingress::automation_writes::PRIVATE_TRIGGER_UPDATE_BODY_LIMIT,
-                        ))
-                        .route(
-                            web::post()
-                                .to(public_ingress::automation_writes::private_trigger_update),
-                        ),
-                )
+                .configure(public_ingress::automation_writes::configure_private)
                 .service(
                     web::resource("/internal/orgs/{org_id}/activity-create")
                         .app_data(web::PayloadConfig::new(activity_create::PRIVATE_BODY_LIMIT))

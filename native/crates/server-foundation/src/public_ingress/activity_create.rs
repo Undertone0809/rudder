@@ -34,48 +34,13 @@ pub(super) async fn handle(
     if state.config.identity_auth.is_none() {
         return contract::unavailable();
     }
-    let identity = {
-        let Ok(_permit) = state.foundation.admission.acquire().await else {
-            return state
-                .foundation
-                .json_error(StatusCode::SERVICE_UNAVAILABLE, "request_queue_full");
-        };
-        match resolve_public_http_identity(&state, &request).await {
-            Ok(identity) => identity,
-            Err((status, code)) => return state.foundation.json_error(status, code),
-        }
-    };
-    if let Some(response) = agent_run_context_mismatch_response(&request, &identity) {
-        return response;
-    }
+    let identity = try_response!(identity_before_upload(&state, &request).await);
     try_response!(state.check_forwarding(&request));
 
     // The existing proxy checked identity before forwarding to express.json().
     // Do not retain database admission during the bounded client upload.
-    let body = match tokio::time::timeout(Duration::from_secs(120), parsed_body(&request, payload))
-        .await
-    {
-        Ok(Ok(body)) => body,
-        Ok(Err(())) => {
-            return contract::error(StatusCode::INTERNAL_SERVER_ERROR, "Internal server error");
-        }
-        Err(_) => {
-            return state
-                .foundation
-                .json_error(StatusCode::GATEWAY_TIMEOUT, "upstream_timeout");
-        }
-    };
-    if matches!(identity, NativeIngressIdentity::None) {
-        return crate::local_account_ingress::session_required();
-    }
-    if matches!(&identity, NativeIngressIdentity::Session(_))
-        && !crate::local_account_ingress::has_trusted_board_origin(&request)
-    {
-        return contract::error(
-            StatusCode::FORBIDDEN,
-            crate::local_account_ingress::BOARD_ORIGIN_ERROR,
-        );
-    }
+    let body = try_response!(upload_body(&state, &request, payload).await);
+    try_response!(require_session_and_origin(&request, &identity));
     let input = match contract::validate(body.as_deref()) {
         Ok(input) => input,
         Err(issues) => return contract::invalid(issues),
@@ -93,12 +58,62 @@ pub(super) async fn handle(
     let Ok(org) = percent_encoding::percent_decode_str(&org).decode_utf8() else {
         return contract::error(StatusCode::INTERNAL_SERVER_ERROR, "Internal server error");
     };
-    let Ok(_permit) = state.foundation.admission.acquire().await else {
-        return state
-            .foundation
-            .json_error(StatusCode::SERVICE_UNAVAILABLE, "request_queue_full");
-    };
+    let _permit = try_response!(state.foundation.admit().await);
     contract::create_response(&state.foundation, &org, &input, &authorization).await
+}
+
+#[allow(clippy::result_large_err)]
+pub(super) async fn identity_before_upload(
+    state: &IngressState,
+    request: &HttpRequest,
+) -> Result<NativeIngressIdentity, HttpResponse> {
+    let identity = {
+        let _permit = state.foundation.admit().await?;
+        resolve_public_http_identity(state, request)
+            .await
+            .map_err(|(status, code)| state.foundation.json_error(status, code))?
+    };
+    if let Some(response) = agent_run_context_mismatch_response(request, &identity) {
+        return Err(response);
+    }
+    Ok(identity)
+}
+
+#[allow(clippy::result_large_err)]
+pub(super) async fn upload_body(
+    state: &IngressState,
+    request: &HttpRequest,
+    payload: web::Payload,
+) -> Result<Option<Box<RawValue>>, HttpResponse> {
+    match tokio::time::timeout(Duration::from_secs(120), parsed_body(request, payload)).await {
+        Ok(Ok(body)) => Ok(body),
+        Ok(Err(())) => Err(contract::error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "Internal server error",
+        )),
+        Err(_) => Err(state
+            .foundation
+            .json_error(StatusCode::GATEWAY_TIMEOUT, "upstream_timeout")),
+    }
+}
+
+#[allow(clippy::result_large_err)]
+pub(super) fn require_session_and_origin(
+    request: &HttpRequest,
+    identity: &NativeIngressIdentity,
+) -> Result<(), HttpResponse> {
+    if matches!(identity, NativeIngressIdentity::None) {
+        return Err(crate::local_account_ingress::session_required());
+    }
+    if matches!(identity, NativeIngressIdentity::Session(_))
+        && !crate::local_account_ingress::has_trusted_board_origin(request)
+    {
+        return Err(contract::error(
+            StatusCode::FORBIDDEN,
+            crate::local_account_ingress::BOARD_ORIGIN_ERROR,
+        ));
+    }
+    Ok(())
 }
 
 pub(super) async fn parsed_body(

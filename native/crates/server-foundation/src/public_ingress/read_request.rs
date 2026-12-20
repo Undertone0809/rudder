@@ -217,12 +217,10 @@ pub(super) async fn resolve_identity<'a>(
     if !matches!(*request.method(), Method::GET | Method::HEAD) {
         return Err(HttpResponse::NotFound().json(json!({"error":"Not found"})));
     }
-    let foundation = &state.foundation;
-    state.check_forwarding(request)?;
-    let permit = foundation.admit().await?;
-    state.require_identity_auth()?;
-    let pool = foundation.database_pool()?;
-    let identity = state.checked_identity(request).await?;
+    let (permit, pool, identity) = admitted_read_identity(state, request, |status, code| {
+        state.foundation.json_error(status, code)
+    })
+    .await?;
     let (actor, session_id) = identity.actor_and_session().ok_or_else(unauthorized)?;
     Ok(ReadIdentity {
         pool,
@@ -232,6 +230,68 @@ pub(super) async fn resolve_identity<'a>(
         state,
         _permit: permit,
     })
+}
+
+// Preserve the shared admission/identity order, with each surface selecting
+// the existing HTTP error body and headers (including organization HEAD).
+#[allow(clippy::result_large_err)]
+pub(super) async fn admitted_read_identity<'a>(
+    state: &'a IngressState,
+    request: &HttpRequest,
+    error: impl Fn(StatusCode, &'static str) -> HttpResponse,
+) -> Result<(RequestPermit, &'a PgPool, NativeIngressIdentity), HttpResponse> {
+    state
+        .config
+        .forwarding_policy
+        .identity(request)
+        .map_err(|_| error(StatusCode::BAD_REQUEST, "invalid_forwarding_identity"))?;
+    let permit =
+        state
+            .foundation
+            .admission
+            .acquire()
+            .await
+            .map_err(|AdmissionError::QueueFull| {
+                error(StatusCode::SERVICE_UNAVAILABLE, "request_queue_full")
+            })?;
+    if state.config.identity_auth.is_none() {
+        return Err(error(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "native_identity_unavailable",
+        ));
+    }
+    let DatabaseState::Configured(pool) = &state.foundation.database else {
+        return Err(error(StatusCode::SERVICE_UNAVAILABLE, "database_disabled"));
+    };
+    let identity = resolve_public_http_identity(state, request)
+        .await
+        .map_err(|(status, code)| error(status, code))?;
+    if let Some(response) = agent_run_context_mismatch_response(request, &identity) {
+        return Err(response);
+    }
+    Ok((permit, pool, identity))
+}
+
+// Express retains duplicate raw query values in arrival order.
+pub(super) type QueryValues = std::collections::HashMap<String, Vec<String>>;
+
+pub(super) fn query_values(raw: &str) -> QueryValues {
+    let mut result = QueryValues::new();
+    for (key, value) in url::form_urlencoded::parse(raw.as_bytes()) {
+        result
+            .entry(key.into_owned())
+            .or_default()
+            .push(value.into_owned());
+    }
+    result
+}
+
+#[allow(clippy::result_large_err)]
+pub(super) fn decode_path_parameter(raw: &str, message: &str) -> Result<String, HttpResponse> {
+    percent_encoding::percent_decode_str(raw)
+        .decode_utf8()
+        .map(|value| value.into_owned())
+        .map_err(|_| super::api_error(StatusCode::BAD_REQUEST, message))
 }
 
 // Express's simple query parser preserves each repeated value in order.
@@ -258,19 +318,17 @@ pub(super) fn query_object(query: &str, decode: impl Fn(&str, String) -> Value) 
 }
 
 pub(super) fn query(request: &HttpRequest) -> std::collections::HashMap<String, Value> {
-    let mut query = std::collections::HashMap::new();
-    for (key, value) in url::form_urlencoded::parse(request.query_string().as_bytes()) {
-        query
-            .entry(key.into_owned())
-            .and_modify(|old| match old {
-                Value::Array(values) => values.push(json!(value)),
-                old => *old = json!([old.clone(), value]),
-            })
-            .or_insert_with(|| json!(value));
-    }
-    query
+    query_values(request.query_string())
+        .into_iter()
+        .map(|(key, values)| {
+            let value = if values.len() == 1 {
+                json!(values[0])
+            } else {
+                json!(values)
+            };
+            (key, value)
+        })
+        .collect()
 }
 
-fn unauthorized() -> HttpResponse {
-    HttpResponse::Unauthorized().json(json!({"error":"Unauthorized"}))
-}
+use super::unauthorized;

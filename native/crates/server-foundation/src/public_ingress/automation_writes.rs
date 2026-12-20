@@ -146,6 +146,7 @@ struct TriggerUpdateRequest {
     patch: Box<RawValue>,
 }
 
+#[derive(Clone, Copy)]
 enum PrivateWrite {
     Create,
     Update,
@@ -156,12 +157,65 @@ enum PrivateWrite {
     TriggerUpdate,
 }
 
-pub(crate) async fn private_create(
-    state: web::Data<AppState>,
-    request: HttpRequest,
-    body: web::Bytes,
-) -> HttpResponse {
-    private_write(state, request, body, PrivateWrite::Create).await
+pub(crate) fn configure_private(routes: &mut web::ServiceConfig) {
+    use PrivateWrite::*;
+    for (path, limit, route) in [
+        (
+            PRIVATE_CREATE_PATH,
+            Some(PRIVATE_CREATE_BODY_LIMIT),
+            private_route(Create),
+        ),
+        (
+            PRIVATE_CREATE_HOST_PATH,
+            Some(PRIVATE_CREATE_BODY_LIMIT),
+            web::post().to(private_create_from_host),
+        ),
+        (
+            PRIVATE_UPDATE_PATH,
+            Some(PRIVATE_UPDATE_BODY_LIMIT),
+            private_route(Update),
+        ),
+        (PRIVATE_DELETE_PATH, None, private_route(Delete)),
+        (
+            PRIVATE_TRIGGER_CREATE_PATH,
+            Some(PRIVATE_TRIGGER_CREATE_BODY_LIMIT),
+            private_route(TriggerCreate),
+        ),
+        (
+            PRIVATE_TRIGGER_CREATE_HOST_PATH,
+            Some(PRIVATE_TRIGGER_CREATE_BODY_LIMIT),
+            web::post().to(private_trigger_create_from_host),
+        ),
+        (
+            PRIVATE_TRIGGER_DELETE_PATH,
+            None,
+            private_route(TriggerDelete),
+        ),
+        (
+            PRIVATE_TRIGGER_ROTATE_SECRET_PATH,
+            None,
+            private_route(TriggerRotateSecret),
+        ),
+        (
+            PRIVATE_TRIGGER_UPDATE_PATH,
+            Some(PRIVATE_TRIGGER_UPDATE_BODY_LIMIT),
+            private_route(TriggerUpdate),
+        ),
+    ] {
+        if let Some(limit) = limit {
+            routes.service(
+                web::resource(path)
+                    .app_data(web::PayloadConfig::new(limit))
+                    .route(route),
+            );
+        } else {
+            routes.route(path, route);
+        }
+    }
+}
+
+fn private_route(write: PrivateWrite) -> actix_web::Route {
+    web::post().to(move |state, request, body| private_write(state, request, body, write))
 }
 
 pub(crate) async fn private_create_from_host(
@@ -191,30 +245,6 @@ pub(crate) async fn private_create_from_host(
     response(execute_host_create(pool, command).await)
 }
 
-pub(crate) async fn private_update(
-    state: web::Data<AppState>,
-    request: HttpRequest,
-    body: web::Bytes,
-) -> HttpResponse {
-    private_write(state, request, body, PrivateWrite::Update).await
-}
-
-pub(crate) async fn private_delete(
-    state: web::Data<AppState>,
-    request: HttpRequest,
-    body: web::Bytes,
-) -> HttpResponse {
-    private_write(state, request, body, PrivateWrite::Delete).await
-}
-
-pub(crate) async fn private_trigger_create(
-    state: web::Data<AppState>,
-    request: HttpRequest,
-    body: web::Bytes,
-) -> HttpResponse {
-    private_write(state, request, body, PrivateWrite::TriggerCreate).await
-}
-
 pub(crate) async fn private_trigger_create_from_host(
     state: web::Data<AppState>,
     request: HttpRequest,
@@ -238,30 +268,6 @@ pub(crate) async fn private_trigger_create_from_host(
         return unavailable();
     };
     response(execute_host_trigger_create(pool, command).await)
-}
-
-pub(crate) async fn private_trigger_delete(
-    state: web::Data<AppState>,
-    request: HttpRequest,
-    body: web::Bytes,
-) -> HttpResponse {
-    private_write(state, request, body, PrivateWrite::TriggerDelete).await
-}
-
-pub(crate) async fn private_trigger_rotate_secret(
-    state: web::Data<AppState>,
-    request: HttpRequest,
-    body: web::Bytes,
-) -> HttpResponse {
-    private_write(state, request, body, PrivateWrite::TriggerRotateSecret).await
-}
-
-pub(crate) async fn private_trigger_update(
-    state: web::Data<AppState>,
-    request: HttpRequest,
-    body: web::Bytes,
-) -> HttpResponse {
-    private_write(state, request, body, PrivateWrite::TriggerUpdate).await
 }
 
 /// The adapter sends current, signed authentication evidence only. Automation

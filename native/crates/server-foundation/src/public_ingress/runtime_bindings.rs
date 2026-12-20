@@ -217,6 +217,4 @@ pub(super) fn reserved_path(path: &str) -> bool {
                 && parts[5].eq_ignore_ascii_case("runtime-binding")))
 }
 
-fn error(status: StatusCode, message: &str) -> HttpResponse {
-    HttpResponse::build(status).json(serde_json::json!({"error": message}))
-}
+use crate::public_ingress::api_error as error;

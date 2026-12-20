@@ -271,8 +271,22 @@ fn has_json_content_type(headers: &HeaderMap) -> bool {
 }
 
 fn api_error_response(status: u16, message: &str) -> HttpResponse {
-    HttpResponse::build(StatusCode::from_u16(status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR))
-        .json(serde_json::json!({"error":message}))
+    api_error(
+        StatusCode::from_u16(status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR),
+        message,
+    )
+}
+
+fn api_error(status: StatusCode, message: &str) -> HttpResponse {
+    HttpResponse::build(status).json(serde_json::json!({"error":message}))
+}
+
+fn unauthorized() -> HttpResponse {
+    api_error(StatusCode::UNAUTHORIZED, "Unauthorized")
+}
+
+fn not_found(message: &str) -> HttpResponse {
+    api_error(StatusCode::NOT_FOUND, message)
 }
 
 mod activity_create;

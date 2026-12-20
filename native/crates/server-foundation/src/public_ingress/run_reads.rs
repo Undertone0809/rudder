@@ -118,34 +118,8 @@ async fn execute(
     if let Some(response) = private_host_rejection(&state, &request) {
         return response;
     }
-    if state.config.forwarding_policy.identity(&request).is_err() {
-        return json_error(StatusCode::BAD_REQUEST, "invalid_forwarding_identity");
-    }
-    let _permit = match state.foundation.admission.acquire().await {
-        Ok(permit) => permit,
-        Err(AdmissionError::QueueFull) => {
-            return json_error(StatusCode::SERVICE_UNAVAILABLE, "request_queue_full");
-        }
-    };
-    if state.config.identity_auth.is_none() {
-        return json_error(
-            StatusCode::SERVICE_UNAVAILABLE,
-            "native_identity_unavailable",
-        );
-    }
-    let DatabaseState::Configured(pool) = &state.foundation.database else {
-        return json_error(StatusCode::SERVICE_UNAVAILABLE, "database_disabled");
-    };
-    let identity = match resolve_public_http_identity(&state, &request).await {
-        Ok(identity) => identity,
-        Err((status, code)) => return json_error(status, code),
-    };
-    if let Some(response) = agent_run_context_mismatch_response(&request, &identity) {
-        return response;
-    }
-    if matches!(&identity, NativeIngressIdentity::None) {
-        return json_error(StatusCode::UNAUTHORIZED, "Unauthorized");
-    }
+    let (_permit, pool, identity) =
+        try_response!(read_request::admitted_read_identity(&state, &request, json_error).await);
     let Some((actor, session_id)) = identity.actor_and_session() else {
         return json_error(StatusCode::UNAUTHORIZED, "Unauthorized");
     };
@@ -353,18 +327,7 @@ fn not_found_run_message(surface: Surface) -> &'static str {
     }
 }
 
-type QueryValues = std::collections::HashMap<String, Vec<String>>;
-
-fn query_values(query: &str) -> QueryValues {
-    let mut values = QueryValues::new();
-    for (key, value) in url::form_urlencoded::parse(query.as_bytes()) {
-        values
-            .entry(key.into_owned())
-            .or_default()
-            .push(value.into_owned());
-    }
-    values
-}
+use super::read_request::{QueryValues, query_values};
 
 fn first_or_joined(values: Option<&Vec<String>>) -> Option<String> {
     values.filter(|values| !values.is_empty()).map(|values| {

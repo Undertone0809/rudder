@@ -10,7 +10,6 @@ use crate::native_session_auth::NativeIngressIdentity;
 use actix_web::http::Method;
 use serde_json::{Value, json};
 use sqlx::Row;
-use std::collections::HashMap;
 
 enum Endpoint {
     Activity(String),
@@ -27,36 +26,25 @@ fn endpoint(path: &str, method: &Method) -> Option<Endpoint> {
     if !matches!(*method, Method::GET | Method::HEAD) {
         return None;
     }
-    let path = path.strip_prefix('/')?;
-    let path = path.strip_suffix('/').unwrap_or(path);
-    let parts = path.split('/').collect::<Vec<_>>();
-    if parts.iter().any(|p| p.is_empty()) || !parts.first()?.eq_ignore_ascii_case("api") {
-        return None;
-    }
-    let is = |at: usize, value: &str| parts.get(at).is_some_and(|p| p.eq_ignore_ascii_case(value));
-    let raw = |at: usize| parts[at].to_owned();
-    match parts.len() {
-        4 if is(1, "orgs") && is(3, "activity") => Some(Endpoint::Activity(raw(2))),
-        4 if is(1, "issues") && is(3, "activity") => Some(Endpoint::IssueActivity(raw(2))),
-        4 if is(1, "issues") && is(3, "runs") => Some(Endpoint::IssueRuns(raw(2))),
-        4 if (is(1, "heartbeat-runs") || is(1, "agent-runs")) && is(3, "issues") => {
-            Some(Endpoint::RunIssues(raw(2), is(1, "heartbeat-runs")))
+    let path = ApiPath::parse(path)?;
+    Some(match path.segments().as_slice() {
+        ["orgs", _, "activity"] => Endpoint::Activity(path.raw(1)?.into()),
+        ["issues", _, "activity"] => Endpoint::IssueActivity(path.raw(1)?.into()),
+        ["issues", _, "runs"] => Endpoint::IssueRuns(path.raw(1)?.into()),
+        [surface @ ("heartbeat-runs" | "agent-runs"), _, "issues"] => {
+            Endpoint::RunIssues(path.raw(1)?.into(), *surface == "heartbeat-runs")
         }
-        6 if is(1, "orgs") && is(3, "users") && is(5, "activity-ledger") => {
-            Some(Endpoint::Ledger(raw(2), raw(4)))
+        ["orgs", _, "users", _, "activity-ledger"] => {
+            Endpoint::Ledger(path.raw(1)?.into(), path.raw(3)?.into())
         }
-        4 if is(1, "orgs") && is(3, "dashboard") => Some(Endpoint::Overview(raw(2), false)),
-        5 if is(1, "orgs") && is(3, "budgets") && is(4, "overview") => {
-            Some(Endpoint::Overview(raw(2), true))
+        ["orgs", _, "dashboard"] => Endpoint::Overview(path.raw(1)?.into(), false),
+        ["orgs", _, "budgets", "overview"] => Endpoint::Overview(path.raw(1)?.into(), true),
+        ["orgs", _, "run-workspaces" | "execution-workspaces"] => {
+            Endpoint::WorkspaceList(path.raw(1)?.into())
         }
-        4 if is(1, "orgs") && (is(3, "run-workspaces") || is(3, "execution-workspaces")) => {
-            Some(Endpoint::WorkspaceList(raw(2)))
-        }
-        3 if is(1, "run-workspaces") || is(1, "execution-workspaces") => {
-            Some(Endpoint::Workspace(raw(2)))
-        }
-        _ => None,
-    }
+        ["run-workspaces" | "execution-workspaces", _] => Endpoint::Workspace(path.raw(1)?.into()),
+        _ => return None,
+    })
 }
 
 pub(super) fn is_reserved_path(path: &str, method: &Method) -> bool {
@@ -99,10 +87,7 @@ pub(super) async fn dispatch_alias(
 
 #[allow(clippy::result_large_err)]
 fn decode(raw: &str) -> Result<String, HttpResponse> {
-    percent_encoding::percent_decode_str(raw)
-        .decode_utf8()
-        .map(|value| value.into_owned())
-        .map_err(|_| error(StatusCode::BAD_REQUEST, "Invalid request path"))
+    crate::public_ingress::read_request::decode_path_parameter(raw, "Invalid request path")
 }
 
 #[allow(clippy::result_large_err)]
@@ -154,17 +139,7 @@ async fn resolve_target(
     }
 }
 
-type Query = HashMap<String, Vec<String>>;
-fn query_values(raw: &str) -> Query {
-    let mut result = Query::new();
-    for (key, value) in url::form_urlencoded::parse(raw.as_bytes()) {
-        result
-            .entry(key.into_owned())
-            .or_default()
-            .push(value.into_owned());
-    }
-    result
-}
+use super::read_request::{QueryValues as Query, query_values};
 fn string(query: &Query, key: &str) -> Option<String> {
     match query.get(key)?.as_slice() {
         [value] if !value.trim().is_empty() => Some(value.clone()),
@@ -194,17 +169,9 @@ fn positive_limit(query: &Query) -> Result<Option<f64>, HttpResponse> {
     }
     Ok(Some(parsed))
 }
-fn error(status: StatusCode, message: &str) -> HttpResponse {
-    HttpResponse::build(status).json(json!({"error":message}))
-}
-fn internal_error() -> HttpResponse {
-    error(StatusCode::INTERNAL_SERVER_ERROR, "Internal server error")
-}
-fn success(body: String) -> HttpResponse {
-    HttpResponse::Ok()
-        .content_type("application/json")
-        .body(body)
-}
+use crate::public_ingress::api_error as error;
+use crate::signed_read::internal_error;
+use crate::signed_read::json_body as success;
 
 #[cfg(test)]
 mod tests {
