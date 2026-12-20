@@ -21,7 +21,7 @@ import {
   coalesceChatTranscriptTextEntries,
   withChatTranscriptGenerationProvenance,
 } from "@rudderhq/shared/chat-transcript-provenance";
-import type { Request } from "express";
+import type { Request, Response } from "express";
 import multer from "multer";
 import { randomUUID } from "node:crypto";
 import { isAllowedContentType, MAX_ATTACHMENT_BYTES } from "../attachment-types.js";
@@ -41,7 +41,7 @@ import {
   setActiveChatGenerationId,
 } from "../services/chat-generation-locks.js";
 import { hashChatGenerationBody } from "../services/chat-generation-protocol.js";
-import { replayChatStreamMessage } from "../services/chat-message-mutation-fingerprint.js";
+import { chatMessageMutationFingerprint, replayChatStreamMessage, writeChatStreamReplay } from "../services/chat-message-mutation-fingerprint.js";
 import { logActivity } from "../services/index.js";
 import { assertCompanyAccess, getActorInfo } from "./authz.js";
 import { wakeIssueAssigneeAfterChatConversion } from "./chat-issue-assignment-wakeup.js";
@@ -115,31 +115,28 @@ export function registerChatStreamRoutes(ctx: ChatStreamRouteContext) {
     wakeServerQueue,
     wakeTerminalProjector,
   } = ctx;
+  async function receiveFiles(req: Request, res: Response, receive = runMessageFileUpload) {
+    try {
+      await receive(req, res);
+      return true;
+    } catch (err) {
+      if (!(err instanceof multer.MulterError)) throw err;
+      if (err.code === "LIMIT_FILE_SIZE") {
+        res.status(422).json({ error: `Attachment exceeds ${MAX_ATTACHMENT_BYTES} bytes` });
+      } else {
+        res.status(400).json({ error: err.message });
+      }
+      return false;
+    }
+  }
+
   const handleChatMessageStream = async (req: Request, res: any) => {
     const atomicFirstTurn = (req as any).atomicFirstTurn as AtomicChatFirstTurn | undefined;
-    if (isMultipartRequest(req) && !atomicFirstTurn?.uploadPrepared) {
-      try {
-        await runMessageFileUpload(req, res);
-      } catch (err) {
-        if (err instanceof multer.MulterError) {
-          if (err.code === "LIMIT_FILE_SIZE") {
-            res.status(422).json({ error: `Attachment exceeds ${MAX_ATTACHMENT_BYTES} bytes` });
-            return;
-          }
-          res.status(400).json({ error: err.message });
-          return;
-        }
-        throw err;
-      }
-    }
-
+    if (isMultipartRequest(req) && !atomicFirstTurn?.uploadPrepared && !await receiveFiles(req, res)) return;
     const normalizedBody = isMultipartRequest(req)
       ? normalizeMultipartMessageBody(req.body as Record<string, unknown> | undefined)
       : (req.body ?? {});
-    const inlineAnnotationsProvided = Object.hasOwn(
-      normalizedBody,
-      "inlineAnnotations",
-    );
+    const inlineAnnotationsProvided = Object.hasOwn(normalizedBody, "inlineAnnotations");
     const parsedBody = addChatMessageSchema.safeParse(normalizedBody);
     if (!parsedBody.success) {
       res.status(400).json({ error: "Invalid chat message", details: parsedBody.error.issues });
@@ -1107,25 +1104,10 @@ export function registerChatStreamRoutes(ctx: ChatStreamRouteContext) {
   router.post("/chats/:id/messages/stream", handleChatMessageStream);
 
   router.post("/orgs/:orgId/chats/messages/stream", async (req, res) => {
-    let uploadPrepared = false;
-    if (isMultipartRequest(req)) {
-      try {
-        await runMessageFileUpload(req, res);
-        uploadPrepared = true;
-      } catch (err) {
-        if (err instanceof multer.MulterError) {
-          if (err.code === "LIMIT_FILE_SIZE") {
-            res.status(422).json({ error: `Attachment exceeds ${MAX_ATTACHMENT_BYTES} bytes` });
-            return;
-          }
-          res.status(400).json({ error: err.message });
-          return;
-        }
-        throw err;
-      }
-    }
+    const uploadPrepared = isMultipartRequest(req);
+    if (uploadPrepared && !await receiveFiles(req, res)) return;
     const parsed = createChatFirstTurnSchema.safeParse(
-      isMultipartRequest(req)
+      uploadPrepared
         ? normalizeMultipartFirstTurnBody(req.body as Record<string, unknown> | undefined)
         : (req.body ?? {}),
     );
@@ -1171,6 +1153,9 @@ export function registerChatStreamRoutes(ctx: ChatStreamRouteContext) {
       createdByUserId: actor.actorId,
       contextLinks: draft.contextLinks,
       initialClientMutationId: parsed.data.clientMutationId ?? null,
+      initialClientMutationFingerprint: parsed.data.clientMutationId
+        ? chatMessageMutationFingerprint({ firstTurn: parsed.data, files: messageFiles })
+        : null,
       initialMessage: {
         role: "user",
         kind: "message",
@@ -1182,7 +1167,22 @@ export function registerChatStreamRoutes(ctx: ChatStreamRouteContext) {
       },
       activity: actor,
     });
-    const conversation = await assistantSvc.enrichConversation(accepted.conversation) as ChatConversation;
+    const current = accepted.replayed
+      ? await svc.getById(accepted.conversation.id, actor.actorId)
+      : accepted.conversation;
+    if (!current) throw conflict("Initial chat conversation is unavailable");
+    const conversation = await assistantSvc.enrichConversation(current) as ChatConversation;
+    if (accepted.replayed && parsed.data.clientMutationId) {
+      const replay = await svc.getUserMessageMutationByClientMutationId(
+        draft.orgId, conversation.id, parsed.data.clientMutationId,
+      );
+      const message = replay?.message ?? await svc.getMessage(conversation.id, accepted.message.id);
+      if (!message || message.id !== accepted.message.id) throw conflict("Initial chat message is unavailable");
+      return writeChatStreamReplay({ response: res, writeStreamEvent, conversation }, {
+        message,
+        failure: replay?.failure,
+      });
+    }
     (req.params as Record<string, string>).id = conversation.id;
     (req as any).atomicFirstTurn = {
       conversation,
@@ -1248,19 +1248,7 @@ export function registerChatStreamRoutes(ctx: ChatStreamRouteContext) {
     assertChatLocalMutationAllowed(conversation as ChatConversation);
     await assertSideChatMutationAllowed(req, conversation as ChatConversation);
 
-    try {
-      await runSingleFileUpload(req, res);
-    } catch (err) {
-      if (err instanceof multer.MulterError) {
-        if (err.code === "LIMIT_FILE_SIZE") {
-          res.status(422).json({ error: `Attachment exceeds ${MAX_ATTACHMENT_BYTES} bytes` });
-          return;
-        }
-        res.status(400).json({ error: err.message });
-        return;
-      }
-      throw err;
-    }
+    if (!await receiveFiles(req, res, runSingleFileUpload)) return;
 
     const file = (req as Request & { file?: { mimetype: string; buffer: Buffer; originalname: string } }).file;
     if (!file) {

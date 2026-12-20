@@ -1666,6 +1666,29 @@ describe("chat routes", { retry: 2 }, () => {
     expect(mockChatService.createWithInitialMessage).not.toHaveBeenCalled();
   });
 
+  it("replays the original first turn and its failure without dispatching a second reply", async () => {
+    const conversation = createConversation();
+    const message = createMessage("message-user", "user", "message", "Replay");
+    const failure = createMessage("message-error", "assistant", "message", "Stopped upstream");
+    mockChatService.createWithInitialMessage.mockResolvedValue({ conversation: { id: conversation.id }, message, replayed: true });
+    mockChatService.getById.mockResolvedValue({ ...conversation, isPinned: true, contextLinks: [] });
+    mockChatService.getUserMessageMutationByClientMutationId.mockResolvedValue({ message, failure });
+
+    const res = await request(createApp())
+      .post("/api/orgs/organization-1/chats/messages/stream")
+      .send({ body: "Replay", clientMutationId: "  first-key  ", planMode: true });
+    expect(res.status).toBe(200);
+    expect(mockChatService.getUserMessageMutationByClientMutationId).toHaveBeenCalledWith(
+      "organization-1", conversation.id, "first-key",
+    );
+    expect(res.text.trim().split("\n").map((line: string) => JSON.parse(line))).toMatchObject([
+      { type: "ack", conversation: { id: conversation.id, isPinned: true, contextLinks: [] }, userMessage: { id: message.id } },
+      { type: "error", error: failure.body, messageId: failure.id },
+    ]);
+    expect(mockChatAssistantService.streamChatAssistantReply).not.toHaveBeenCalled();
+    expect(mockChatService.addMessage).not.toHaveBeenCalled();
+  });
+
   it("atomically accepts a first turn and includes the conversation in the stream ack", async () => {
     const conversation = createConversation({
       title: "Start atomically",

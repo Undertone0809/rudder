@@ -1,4 +1,4 @@
-import type { ChatInlineAnnotationInput, ChatMessage } from "@rudderhq/shared";
+import type { ChatConversation, ChatInlineAnnotationInput, ChatMessage, CreateChatFirstTurn } from "@rudderhq/shared";
 import { createHash } from "node:crypto";
 import { conflict } from "../errors.js";
 
@@ -23,16 +23,17 @@ export function chatMessageMutationFingerprint(input: {
   modelOverride?: string | null;
   effortOverride?: string | null;
   files: readonly MutationFile[];
-}) {
+  firstTurn?: never;
+} | { firstTurn: CreateChatFirstTurn; files: readonly MutationFile[] }) {
   return createHash("sha256")
     .update(JSON.stringify({
-      body: input.body,
-      editUserMessageId: input.editUserMessageId ?? null,
-      inlineAnnotations: input.inlineAnnotationsProvided
-        ? (input.inlineAnnotations ?? [])
-        : null,
-      modelOverride: input.modelOverride ?? null,
-      effortOverride: input.effortOverride ?? null,
+      ...(input.firstTurn ? { firstTurn: input.firstTurn } : {
+        body: input.body,
+        editUserMessageId: input.editUserMessageId ?? null,
+        inlineAnnotations: input.inlineAnnotationsProvided ? (input.inlineAnnotations ?? []) : null,
+        modelOverride: input.modelOverride ?? null,
+        effortOverride: input.effortOverride ?? null,
+      }),
       files: input.files.map((file, index) => ({
         index,
         contentType: file.mimetype.toLowerCase(),
@@ -89,6 +90,7 @@ export async function replayChatStreamMessage(input: {
   response: any;
   writeStreamEvent: (response: any, event: any) => void;
 }) {
+  if (input.atomicFirstTurn) return null;
   const fingerprint = input.clientMutationId
     ? chatMessageMutationFingerprint({
       body: input.body,
@@ -100,7 +102,7 @@ export async function replayChatStreamMessage(input: {
       files: input.files,
     })
     : null;
-  if (input.atomicFirstTurn || !input.clientMutationId) return fingerprint;
+  if (!input.clientMutationId) return fingerprint;
   const replayedMutation = await input.lookup(
     input.orgId,
     input.conversationId,
@@ -116,12 +118,26 @@ export async function replayChatStreamMessage(input: {
   ) {
     throw conflict("Chat mutation key was already used for different content");
   }
-  const replayedUserMessage = replayedMutation.message;
+  return writeChatStreamReplay(input, replayedMutation);
+}
+
+export function writeChatStreamReplay(
+  input: {
+    response: any;
+    writeStreamEvent: (response: any, event: any) => void;
+    conversation?: ChatConversation;
+  },
+  replayedMutation: Pick<ChatMessageMutationLookupResult, "message" | "failure">,
+) {
   input.response.status(200);
   input.response.setHeader("Content-Type", "application/x-ndjson; charset=utf-8");
   input.response.setHeader("Cache-Control", "no-cache, no-transform");
   input.response.setHeader("X-Accel-Buffering", "no");
-  input.writeStreamEvent(input.response, { type: "ack", userMessage: replayedUserMessage });
+  input.writeStreamEvent(input.response, {
+    type: "ack",
+    ...(input.conversation ? { conversation: input.conversation } : {}),
+    userMessage: replayedMutation.message,
+  });
   if (replayedMutation.failure) {
     input.writeStreamEvent(input.response, {
       type: "error",

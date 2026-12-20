@@ -1,9 +1,9 @@
 import type { Db } from "@rudderhq/db";
 import { chatContextLinks, chatConversations, chatMessages } from "@rudderhq/db";
 import { normalizeChatInlineAnnotations, sanitizeChatStructuredPayload, type ChatConversation, type ChatInlineAnnotationInput, type ChatMessage } from "@rudderhq/shared";
-import { and, eq } from "drizzle-orm";
+import { and, asc, eq } from "drizzle-orm";
 import { randomUUID } from "node:crypto";
-import { unprocessable } from "../errors.js";
+import { conflict, unprocessable } from "../errors.js";
 import { logActivity } from "./activity-log.js";
 import { assignChatToExistingMessengerGroup } from "./chat-family-groups.js";
 import { asChatInlineAnnotationValidationQuery, validateCanonicalChatInlineAnnotations } from "./chat-inline-annotation-validation.js";
@@ -90,6 +90,7 @@ export async function createChatConversation(db: Db, orgId: string, data: Create
 
 export type CreateChatWithInitialMessageInput = {
   initialClientMutationId?: string | null;
+  initialClientMutationFingerprint?: string | null;
   messengerGroupId?: string | null;
   messengerGroupUserId?: string | null;
   title?: string;
@@ -127,7 +128,7 @@ export async function createChatWithInitialMessage(
   orgId: string,
   data: CreateChatWithInitialMessageInput,
   executor?: Db,
-): Promise<{ conversation: ChatConversation; message: ChatMessage }> {
+): Promise<{ conversation: ChatConversation; message: ChatMessage; replayed?: boolean }> {
   const persist = async (client: Db) => {
     const now = new Date();
     const normalizedBody = data.initialMessage.body.trim();
@@ -141,30 +142,6 @@ export async function createChatWithInitialMessage(
     const hasInlineAnnotations = initialAnnotations.length > 0;
     if (!normalizedBody && !hasInlineAnnotations) throw unprocessable("Initial chat message body is required");
     const deterministicTitle = normalizedBody.replace(/\s+/g, " ").slice(0, 200) || "Run feedback";
-    if (data.initialClientMutationId && data.createdByUserId) {
-      const existing = await client
-        .select()
-        .from(chatConversations)
-        .where(and(
-          eq(chatConversations.orgId, orgId),
-          eq(chatConversations.createdByUserId, data.createdByUserId),
-          eq(chatConversations.initialClientMutationId, data.initialClientMutationId),
-        ))
-        .then((rows) => rows[0] ?? null);
-      if (existing) {
-        const existingMessage = await client
-          .select()
-          .from(chatMessages)
-          .where(eq(chatMessages.conversationId, existing.id))
-          .then((rows) => rows[0] ?? null);
-        if (existingMessage) {
-          return {
-            conversation: existing as unknown as ChatConversation,
-            message: existingMessage as unknown as ChatMessage,
-          };
-        }
-      }
-    }
     const conversationId = randomUUID();
     const [conversationRow] = await client
       .insert(chatConversations)
@@ -183,8 +160,42 @@ export async function createChatWithInitialMessage(
         lastMessageAt: now,
         updatedAt: now,
       })
+      .onConflictDoNothing()
       .returning();
-    if (!conversationRow) throw new Error("Failed to create chat conversation");
+    // The owner-scoped unique index also serializes simultaneous first sends
+    // from the Rust ingress. Only the transaction that inserted may dispatch.
+    if (!conversationRow) {
+      if (!data.initialClientMutationId || !data.createdByUserId) {
+        throw new Error("Failed to create chat conversation");
+      }
+      const [existing] = await client
+        .select({ conversation: chatConversations, message: chatMessages })
+        .from(chatConversations)
+        .innerJoin(chatMessages, and(
+          eq(chatMessages.orgId, chatConversations.orgId),
+          eq(chatMessages.conversationId, chatConversations.id),
+          eq(chatMessages.role, "user"),
+        ))
+        .where(and(
+          eq(chatConversations.orgId, orgId),
+          eq(chatConversations.createdByUserId, data.createdByUserId),
+          eq(chatConversations.initialClientMutationId, data.initialClientMutationId),
+        ))
+        .orderBy(asc(chatMessages.createdAt), asc(chatMessages.id))
+        .limit(1);
+      // Older first turns stored the key only on the conversation.
+      if (!existing || existing.message.body !== normalizedBody
+        || (existing.message.clientMutationId !== null && existing.message.clientMutationId !== data.initialClientMutationId)
+        || (existing.message.clientMutationFingerprint !== null
+          && existing.message.clientMutationFingerprint !== data.initialClientMutationFingerprint)) {
+        throw conflict("Chat mutation key was already used for different content");
+      }
+      return {
+        conversation: existing.conversation as unknown as ChatConversation,
+        message: existing.message as unknown as ChatMessage,
+        replayed: true,
+      };
+    }
 
     const contextLinks = data.contextLinks ?? [];
     let contextRows: ContextLinkRow[] = [];
@@ -226,6 +237,8 @@ export async function createChatWithInitialMessage(
         kind: data.initialMessage.kind,
         status: data.initialMessage.status,
         body: normalizedBody,
+        clientMutationId: data.initialClientMutationId ?? null,
+        clientMutationFingerprint: data.initialClientMutationFingerprint ?? null,
         structuredPayload: persistedStructuredPayload,
         replyingAgentId: data.initialMessage.replyingAgentId ?? null,
         chatTurnId: data.initialMessage.chatTurnId ?? (data.initialMessage.role === "user" ? randomUUID() : null),
@@ -348,8 +361,9 @@ export async function createChatWithInitialMessage(
       unreadCount: 0,
       needsAttention: false,
     } as ChatConversation;
+    const { clientMutationId: _key, clientMutationFingerprint: _fingerprint, ...publicMessage } = messageRow;
     const message = {
-      ...messageRow,
+      ...publicMessage,
       role: messageRow.role as ChatMessage["role"],
       kind: messageRow.kind as ChatMessage["kind"],
       status: messageRow.status as ChatMessage["status"],

@@ -210,6 +210,19 @@ pub(super) async fn read_transcript(
     }))
 }
 
+fn legacy_page(message_id: &str, entries: &[Value], after: i32, limit: i32) -> Value {
+    let offset = (after as usize).min(entries.len());
+    let end = (offset + limit as usize).min(entries.len());
+    serde_json::json!({
+        "messageId": message_id, "messageRef": message_id,
+        "transcript": &entries[offset..end],
+        "reader": {
+            "source": "legacy_compatibility", "revision": after.max(end as i32), "availability": "complete",
+            "nextCursor": (end < entries.len()).then(|| end.to_string()),
+        },
+    })
+}
+
 /// Resolve a user-visible assistant message to its exact Native Run span and
 /// return the same bounded ledger projection used by the internal span reader.
 /// The message lookup is only an index into the native Run; authorization and
@@ -236,6 +249,12 @@ pub(super) async fn read_message_transcript(
     let conversation_id = canonical_uuid(raw_conversation_id, "conversation id")?;
     let message_id = canonical_uuid(raw_message_id, "message id")?;
     let mut tx = pool.begin().await?;
+    sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
+        .execute(&mut *tx)
+        .await?;
+    sqlx::query("SET LOCAL statement_timeout = '5s'")
+        .execute(&mut *tx)
+        .await?;
     let native_row = sqlx::query(
         "SELECT m.id::text AS message_id, m.conversation_id::text AS conversation_id,
                 m.run_id::text AS run_id,
@@ -259,8 +278,6 @@ pub(super) async fn read_message_transcript(
     .fetch_optional(&mut *tx)
     .await?;
     let Some(row) = native_row else {
-        // Detached transcripts belong to Side Chat or to an exact Automation
-        // output message. Both must pass the conversation's read authorization.
         let message = sqlx::query(
             "SELECT m.id::text AS message_id, m.structured_payload,
                     COALESCE(c.preferred_agent_id, c.routed_agent_id)::text AS agent_id,
@@ -277,18 +294,6 @@ pub(super) async fn read_message_transcript(
         .await?
         .ok_or_else(|| http(404, "Chat message not found"))?;
         let conversation_kind: String = message.try_get("conversation_kind")?;
-        if conversation_kind != "side_chat"
-            && (conversation_kind != "chat"
-                || !are_automation_outputs(
-                    &mut tx,
-                    organization_id,
-                    &conversation_id,
-                    std::slice::from_ref(&message_id),
-                )
-                .await?)
-        {
-            return Err(http(404, "Native transcript message not found"));
-        }
         let agent_id: Option<String> = message.try_get("agent_id")?;
         if let Some(agent_id) = agent_id.as_deref() {
             runtime_bindings::authorize_chat_target_read_tx(
@@ -310,6 +315,31 @@ pub(super) async fn read_message_transcript(
         } else {
             return Err(http(409, "Native Chat conversation has no selected Agent"));
         }
+        if conversation_kind != "side_chat" {
+            let ids = std::slice::from_ref(&message_id);
+            let legacy =
+                legacy_chat_owner(&mut tx, actor, organization_id, &conversation_id).await?;
+            if conversation_kind != "chat"
+                || !readable_outputs(&mut tx, legacy, organization_id, &conversation_id, ids)
+                    .await?
+            {
+                return Err(http(404, "Native transcript message not found"));
+            }
+            if legacy
+                && let Some(ledger) = legacy_ledger(&mut tx, organization_id, &conversation_id, ids)
+                    .await?
+                    .remove(&message_id)
+                && !ledger.transcript.is_empty()
+            {
+                tx.commit().await?;
+                return Ok(legacy_page(
+                    &message_id,
+                    &ledger.transcript,
+                    *after_seq,
+                    limit,
+                ));
+            }
+        }
         let detached = sqlx::query(
             "SELECT entry_seq + 1 AS entry_seq, payload
              FROM chat_message_transcript_entries
@@ -324,18 +354,28 @@ pub(super) async fn read_message_transcript(
         .await?;
         let has_more = detached.len() > limit as usize;
         let visible = detached.into_iter().take(limit as usize);
-        let mut transcript = Vec::new();
+        let mut transcript: Vec<Value> = Vec::new();
         let mut revision = *after_seq;
         for entry in visible {
             revision = entry.try_get("entry_seq")?;
             transcript.push(entry.try_get("payload")?);
         }
-        if transcript.is_empty() && *after_seq == 0 {
-            let payload: Option<Value> = message.try_get("structured_payload")?;
-            transcript = payload
-                .as_ref()
-                .map(transcript_from_payload)
-                .unwrap_or_default();
+        // Exhausting a detached page must not restart a stale embedded copy.
+        if transcript.is_empty()
+            && let Some(payload) = message.try_get::<Option<Value>, _>("structured_payload")?
+            && let Some(entries) = payload.get("__chatTranscript").and_then(Value::as_array)
+            && (*after_seq == 0
+                || !sqlx::query_scalar::<_, bool>(
+                    "SELECT EXISTS(SELECT FROM chat_message_transcript_entries
+                 WHERE org_id=$1::uuid AND message_id=$2::uuid)",
+                )
+                .bind(organization_id)
+                .bind(&message_id)
+                .fetch_one(&mut *tx)
+                .await?)
+        {
+            tx.commit().await?;
+            return Ok(legacy_page(&message_id, entries, *after_seq, limit));
         }
         tx.commit().await?;
         return Ok(serde_json::json!({
@@ -483,8 +523,42 @@ pub(super) async fn read_message_transcript(
 
 /// Match the run's exact output, then verify either its source turn or the
 /// result event stored by older issue-backed runs.
-async fn are_automation_outputs(
+// Classify before pagination. A page consisting only of user messages must
+// observe the same ownership check as the page containing the old reply.
+async fn legacy_chat_owner(
     tx: &mut Transaction<'_, Postgres>,
+    actor: &VerifiedActor,
+    organization_id: &str,
+    conversation_id: &str,
+) -> Result<bool> {
+    let owner = sqlx::query_scalar::<_, Option<String>>(
+        "SELECT c.created_by_user_id FROM chat_conversations c
+         WHERE c.org_id=$1::uuid AND c.id=$2::uuid AND c.conversation_kind='chat'
+           AND NOT EXISTS (SELECT FROM automation_runs a WHERE a.org_id=c.org_id
+                           AND a.linked_chat_conversation_id=c.id)
+           AND NOT EXISTS (SELECT FROM chat_generations g WHERE g.org_id=c.org_id
+                           AND g.conversation_id=c.id AND g.execution_authority='native_rust')
+           AND NOT EXISTS (SELECT FROM heartbeat_runs h WHERE h.org_id=c.org_id
+                           AND h.chat_conversation_id=c.id AND h.execution_authority='native_rust')
+           AND NOT EXISTS (SELECT FROM runtime_bindings b WHERE b.org_id=c.org_id
+                           AND (b.conversation_id=c.id OR
+                                (b.target_type='chat_conversation' AND b.target_id=$2)))",
+    )
+    .bind(organization_id)
+    .bind(conversation_id)
+    .fetch_optional(&mut **tx)
+    .await?;
+    match owner {
+        None => Ok(false),
+        Some(Some(owner)) if actor.actor().kind == "user" && actor.actor().id == owner => Ok(true),
+        _ => Err(http(404, "Chat conversation not found")),
+    }
+}
+
+// A missing native span never grants access to a compatibility transcript.
+async fn readable_outputs(
+    tx: &mut Transaction<'_, Postgres>,
+    legacy: bool,
     organization_id: &str,
     conversation_id: &str,
     message_ids: &[String],
@@ -493,7 +567,8 @@ async fn are_automation_outputs(
         return Ok(true);
     }
     let count = sqlx::query_scalar::<_, i64>(
-        "SELECT COUNT(DISTINCT output.id)
+        "SELECT COUNT(*) FROM (
+         SELECT output.id
          FROM automation_runs run
          JOIN chat_messages output
            ON output.org_id=run.org_id AND output.conversation_id=run.linked_chat_conversation_id
@@ -514,14 +589,81 @@ async fn are_automation_outputs(
                AND (run.linked_issue_id IS NULL
                     OR output.structured_payload->>'issueId'=run.linked_issue_id::text)
              )
-           )",
+           )
+         UNION
+         SELECT m.id
+         FROM chat_messages m
+         LEFT JOIN heartbeat_runs r ON r.org_id=m.org_id AND r.id=m.run_id
+         WHERE m.org_id=$1::uuid AND m.conversation_id=$2::uuid AND m.id=ANY($3::text[]::uuid[])
+           AND $4 AND m.role='assistant'
+           AND ((r.execution_authority='legacy_ts' AND r.invocation_source='chat'
+                 AND r.chat_conversation_id=m.conversation_id AND r.chat_generation_id IS NULL)
+             OR (m.run_id IS NULL AND (
+                  EXISTS (SELECT FROM chat_message_transcript_entries d
+                          WHERE d.org_id=m.org_id AND d.message_id=m.id)
+                  OR jsonb_typeof(m.structured_payload->'__chatTranscript')='array'
+                  OR (m.status='failed' AND EXISTS (
+                      SELECT FROM chat_messages u WHERE u.org_id=m.org_id AND u.conversation_id=m.conversation_id
+                        AND u.role='user' AND u.chat_turn_id=m.chat_turn_id AND u.turn_variant=m.turn_variant))
+                  OR EXISTS (SELECT FROM chat_generation_events e
+                             JOIN chat_generations g ON g.id=e.generation_id AND g.org_id=e.org_id
+                             WHERE e.org_id=m.org_id AND g.conversation_id=m.conversation_id
+                               AND e.assistant_message_id=m.id AND g.execution_authority='legacy_ts')
+             )))
+        ) visible",
     )
     .bind(organization_id)
     .bind(conversation_id)
     .bind(message_ids)
+    .bind(legacy)
     .fetch_one(&mut **tx)
     .await?;
     Ok(count == message_ids.len() as i64)
+}
+
+struct LegacyGeneration {
+    id: String,
+    terminal_reason: Value,
+    transcript: Vec<Value>,
+}
+
+// Reuse Messenger's exact message and accepted-through boundary. Historical
+// TypeScript runs deliberately have no heartbeat_runs.chat_generation_id.
+async fn legacy_ledger(
+    tx: &mut Transaction<'_, Postgres>,
+    organization_id: &str,
+    conversation_id: &str,
+    message_ids: &[String],
+) -> Result<HashMap<String, LegacyGeneration>> {
+    let mut ledger = HashMap::new();
+    if message_ids.is_empty() {
+        return Ok(ledger);
+    }
+    let projections = sqlx::query_scalar::<_, String>(concat!(
+        include_str!("../messenger_reads/chat/generations.sql"),
+        " AND m.id=ANY($3::text[]::uuid[]) AND g.execution_authority='legacy_ts'"
+    ))
+    .bind(organization_id)
+    .bind(conversation_id)
+    .bind(message_ids)
+    .fetch_all(&mut **tx)
+    .await?;
+    for raw in projections {
+        let mut row: Value =
+            serde_json::from_str(&raw).map_err(|_| http(500, "Invalid stored Chat generation"))?;
+        ledger.insert(
+            row["messageId"].as_str().unwrap_or_default().to_owned(),
+            LegacyGeneration {
+                id: row["generationId"].as_str().unwrap_or_default().to_owned(),
+                terminal_reason: row["terminalReason"].take(),
+                transcript: match row["transcript"].take() {
+                    Value::Array(entries) => entries,
+                    _ => Vec::new(),
+                },
+            },
+        );
+    }
+    Ok(ledger)
 }
 
 /// Read the bounded user-visible message projection for a Native Chat
@@ -594,6 +736,8 @@ pub(super) async fn read_conversation_messages(
         return Err(http(409, "Native Chat conversation has no selected Agent"));
     }
 
+    let is_legacy = conversation_kind == "chat"
+        && legacy_chat_owner(&mut tx, actor, organization_id, &conversation_id).await?;
     let rows = sqlx::query(
         "SELECT m.id::text AS id, m.org_id::text AS org_id,
                 m.conversation_id::text AS conversation_id, m.role, m.kind,
@@ -622,8 +766,8 @@ pub(super) async fn read_conversation_messages(
     .bind(limit + 1)
     .fetch_all(&mut *tx)
     .await?;
+    let mut detached_assistant_ids = Vec::new();
     if conversation_kind == "chat" {
-        let mut detached_assistant_ids = Vec::new();
         for row in rows.iter().take(limit as usize) {
             if row.try_get::<String, _>("role")? == "assistant"
                 && row
@@ -634,8 +778,9 @@ pub(super) async fn read_conversation_messages(
                 detached_assistant_ids.push(row.try_get("id")?);
             }
         }
-        if !are_automation_outputs(
+        if !readable_outputs(
             &mut tx,
+            is_legacy,
             organization_id,
             &conversation_id,
             &detached_assistant_ids,
@@ -660,6 +805,17 @@ pub(super) async fn read_conversation_messages(
                 .flatten()
         })
         .collect::<Vec<_>>();
+    let mut legacy = if is_legacy {
+        legacy_ledger(
+            &mut tx,
+            organization_id,
+            &conversation_id,
+            &detached_assistant_ids,
+        )
+        .await?
+    } else {
+        HashMap::new()
+    };
     let message_ids = rows
         .iter()
         .filter_map(|row| row.try_get::<String, _>("id").ok())
@@ -1001,11 +1157,21 @@ pub(super) async fn read_conversation_messages(
             return Err(http(422, "Native Chat message exceeds the read bound"));
         }
         let id: String = row.try_get("id")?;
-        let generation_id: Option<String> = row.try_get("generation_id")?;
+        let historical = legacy.remove(&id);
+        let generation_id = row
+            .try_get::<Option<String>, _>("generation_id")?
+            .or_else(|| historical.as_ref().map(|g| g.id.clone()));
+        let terminal_reason = historical
+            .as_ref()
+            .map(|g| g.terminal_reason.clone())
+            .unwrap_or(serde_json::json!(
+                row.try_get::<Option<String>, _>("terminal_reason")?
+            ));
         let ledger_transcript = generation_id
             .as_ref()
             .and_then(|id| transcript_by_generation.get(id))
             .cloned()
+            .or_else(|| historical.map(|g| g.transcript))
             .unwrap_or_default();
         let detached_summary = detached_summary_by_message_id.remove(&id);
         let selected_transcript = if !ledger_transcript.is_empty() {
@@ -1088,7 +1254,7 @@ pub(super) async fn read_conversation_messages(
             "attachments": attachments,
             "runId": run_id,
             "generationId": generation_id,
-            "generationTerminalReason": row.try_get::<Option<String>, _>("terminal_reason")?,
+            "generationTerminalReason": terminal_reason,
             "replyingAgentId": row.try_get::<Option<String>, _>("replying_agent_id")?,
             "chatTurnId": row.try_get::<Option<String>, _>("chat_turn_id")?,
             "turnVariant": row.try_get::<i32, _>("turn_variant")?,

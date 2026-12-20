@@ -4820,7 +4820,7 @@
     },
     {
       "path": "server/src/routes/chats.stream-routes.ts",
-      "sha256": "99e17476fc3340ea9ef2d5557fdb40469e689c6fad3d4d42485caf75824de5cc",
+      "sha256": "703fc1064f863a745b0cf9d7443745c0c1ef0aa90d1ed0718ce6ee23c0b24d53",
       "families": [
         "identity_and_sessions",
         "public_http_and_routes",
@@ -5658,7 +5658,7 @@
     },
     {
       "path": "server/src/services/chat-message-mutation-fingerprint.ts",
-      "sha256": "ca7fd7fceba4bf01a2da151e2fc564ffd8dc59f8d8a305c8dd6394b9fe342eba",
+      "sha256": "353c970a0a4e328e52d8b14ed5162d18bf853d41a0188db31ce376c79569227a",
       "families": [
         "server_lifecycle_and_workers"
       ]
@@ -5734,7 +5734,7 @@
     },
     {
       "path": "server/src/services/chats.create.ts",
-      "sha256": "8be01e8e18135419745b46594936277afa79936cfc856ad87d61e254a042b67f",
+      "sha256": "00a254664f6f5387d42de5be838e85954ed0db3894177859beb04de7c43c5c7a",
       "families": [
         "database_queries_and_writers",
         "server_lifecycle_and_workers"
@@ -18075,7 +18075,7 @@
       "type": "http_route",
       "family": "public_http_and_routes",
       "source": "server/src/routes/chats.stream-routes.ts",
-      "line": 1329,
+      "line": 1317,
       "signature": "server/src/routes/chats.stream-routes.ts|http-route|router|POST|/chats/:id/context-links",
       "receiver": "router",
       "method": "POST",
@@ -18085,7 +18085,7 @@
       "type": "http_route",
       "family": "public_http_and_routes",
       "source": "server/src/routes/chats.stream-routes.ts",
-      "line": 1395,
+      "line": 1383,
       "signature": "server/src/routes/chats.stream-routes.ts|http-route|router|POST|/chats/:id/convert-to-issue",
       "receiver": "router",
       "method": "POST",
@@ -18095,7 +18095,7 @@
       "type": "http_route",
       "family": "public_http_and_routes",
       "source": "server/src/routes/chats.stream-routes.ts",
-      "line": 1460,
+      "line": 1448,
       "signature": "server/src/routes/chats.stream-routes.ts|http-route|router|POST|/chats/:id/messages/:messageId/operation-proposal/resolve",
       "receiver": "router",
       "method": "POST",
@@ -18105,7 +18105,7 @@
       "type": "http_route",
       "family": "public_http_and_routes",
       "source": "server/src/routes/chats.stream-routes.ts",
-      "line": 1107,
+      "line": 1104,
       "signature": "server/src/routes/chats.stream-routes.ts|http-route|router|POST|/chats/:id/messages/stream",
       "receiver": "router",
       "method": "POST",
@@ -18125,7 +18125,7 @@
       "type": "http_route",
       "family": "public_http_and_routes",
       "source": "server/src/routes/chats.stream-routes.ts",
-      "line": 1354,
+      "line": 1342,
       "signature": "server/src/routes/chats.stream-routes.ts|http-route|router|POST|/chats/:id/project-context",
       "receiver": "router",
       "method": "POST",
@@ -18135,7 +18135,7 @@
       "type": "http_route",
       "family": "public_http_and_routes",
       "source": "server/src/routes/chats.stream-routes.ts",
-      "line": 1484,
+      "line": 1472,
       "signature": "server/src/routes/chats.stream-routes.ts|http-route|router|POST|/chats/:id/resolve",
       "receiver": "router",
       "method": "POST",
@@ -18155,7 +18155,7 @@
       "type": "http_route",
       "family": "public_http_and_routes",
       "source": "server/src/routes/chats.stream-routes.ts",
-      "line": 1109,
+      "line": 1106,
       "signature": "server/src/routes/chats.stream-routes.ts|http-route|router|POST|/orgs/:orgId/chats/messages/stream",
       "receiver": "router",
       "method": "POST",
@@ -28938,7 +28938,7 @@
       "type": "database_call_candidate",
       "family": "database_queries_and_writers",
       "source": "server/src/services/chats.create.ts",
-      "line": 365,
+      "line": 379,
       "signature": "server/src/services/chats.create.ts|db-call|db|transaction|async (tx) => persist(tx as unknown as Db)",
       "receiver": "db",
       "method": "transaction",
@@ -57642,6 +57642,48 @@
       "head_sha256": "26ebf74be9f9165a8419a767109405edeca88216b20447e56892c7892bd2fb0c",
       "reviewer": "/root/terminal_review20",
       "review_reference": "Independent Request read retirement stage review against 9476be50524d9dd717c25b88b17ebe0844df500e, source diff 4c14a2dee47b41aa4b7dbc19927a704174dc469cd4f7fa74349921e21d043d74."
+    },
+    {
+      "path": "server/src/routes/chats.stream-routes.ts",
+      "change_kind": "modified_node_compatibility",
+      "node_role": "compatibility_adapter",
+      "rust_authority": "native/crates/d1-persistence/src/native_chat/first_send.rs and native/crates/d1-persistence/src/runtime_spans/reads.rs",
+      "scope": "Return the existing public acknowledgement for a replay on the compatibility first-send path and consolidate the existing multipart error mapping.",
+      "compatibility_boundary": "Only an admitted legacy first-send reaches this handler. It reloads the public conversation and returns before dispatch on a duplicate. Rust keeps execution ownership and historical reads.",
+      "retirement_criterion": "Remove when Rust accepts first messages with legacy options, existing historical conversations and attachments, and can replay these deliveries without the compatibility stream.",
+      "review_status": "reviewed",
+      "base_sha256": "99e17476fc3340ea9ef2d5557fdb40469e689c6fad3d4d42485caf75824de5cc",
+      "head_sha256": "703fc1064f863a745b0cf9d7443745c0c1ef0aa90d1ed0718ce6ee23c0b24d53",
+      "reviewer": "/root/issue_review20",
+      "review_reference": "Independent Historical Chat compatibility stage review against b56073212155a5b31c9becd682e7b4b8bab47c94, source diff ef76a5068b6c7aa974e93aef22597c482f9287e5dbd2bc12ee24d973a854f3dc."
+    },
+    {
+      "path": "server/src/services/chat-message-mutation-fingerprint.ts",
+      "change_kind": "modified_node_compatibility",
+      "node_role": "compatibility_adapter",
+      "rust_authority": "native/crates/d1-persistence/src/native_chat/first_send.rs and native/crates/d1-persistence/src/runtime_spans/reads.rs",
+      "scope": "Apply the existing attachment-aware digest and replay response to compatibility first turns.",
+      "compatibility_boundary": "Compute the compatibility input digest and write the old stream response. No storage calls or native message admission.",
+      "retirement_criterion": "Remove when Rust accepts first messages with legacy options, existing historical conversations and attachments, and can replay these deliveries without the compatibility stream.",
+      "review_status": "reviewed",
+      "base_sha256": "ca7fd7fceba4bf01a2da151e2fc564ffd8dc59f8d8a305c8dd6394b9fe342eba",
+      "head_sha256": "353c970a0a4e328e52d8b14ed5162d18bf853d41a0188db31ce376c79569227a",
+      "reviewer": "/root/issue_review20",
+      "review_reference": "Independent Historical Chat compatibility stage review against b56073212155a5b31c9becd682e7b4b8bab47c94, source diff ef76a5068b6c7aa974e93aef22597c482f9287e5dbd2bc12ee24d973a854f3dc."
+    },
+    {
+      "path": "server/src/services/chats.create.ts",
+      "change_kind": "modified_node_compatibility",
+      "node_role": "compatibility_adapter",
+      "rust_authority": "native/crates/d1-persistence/src/native_chat/first_send.rs and native/crates/d1-persistence/src/runtime_spans/reads.rs",
+      "scope": "Use the existing scoped first-turn index to return the original user message to losing legacy senders.",
+      "compatibility_boundary": "The existing legacy insert uses its existing PostgreSQL uniqueness boundary. Do not overwrite native state or re-execute a matching key. The original lookup is consolidated to a scoped join.",
+      "retirement_criterion": "Remove when Rust accepts first messages with legacy options, existing historical conversations and attachments, and can replay these deliveries without the compatibility stream.",
+      "review_status": "reviewed",
+      "base_sha256": "8be01e8e18135419745b46594936277afa79936cfc856ad87d61e254a042b67f",
+      "head_sha256": "00a254664f6f5387d42de5be838e85954ed0db3894177859beb04de7c43c5c7a",
+      "reviewer": "/root/issue_review20",
+      "review_reference": "Independent Historical Chat compatibility stage review against b56073212155a5b31c9becd682e7b4b8bab47c94, source diff ef76a5068b6c7aa974e93aef22597c482f9287e5dbd2bc12ee24d973a854f3dc."
     }
   ],
   "reviewed_legacy_fence_changes": [],
