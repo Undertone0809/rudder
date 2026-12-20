@@ -1,11 +1,15 @@
-//! Automation definitions, triggers, and scheduled Issue admission.
+//! Automation definitions, triggers, and transactional Issue admission.
 mod definitions;
 mod host;
+mod issue_dispatch;
 mod projection;
 mod schedule;
 mod scheduled_issues;
-pub(crate) use scheduled_issues::ScheduledIssue;
+mod webhook;
+pub(crate) use issue_dispatch::AutomationIssue;
+pub use issue_dispatch::{DispatchResult, run_manual};
 pub use scheduled_issues::tick_scheduled_issues;
+pub use webhook::{PublicFireInput, fire_public};
 mod secrets;
 mod triggers;
 mod validation;
@@ -118,6 +122,36 @@ fn random_hex(size: usize) -> Result<String> {
     Ok(bytes.iter().map(|b| format!("{b:02x}")).collect())
 }
 
+async fn authorize_actor(
+    tx: &mut Tx<'_>,
+    authorizer: &dyn NativeAgentAuthorizer,
+    org: &str,
+    actor: &Actor<'_>,
+    assignee: Option<&str>,
+) -> Result<()> {
+    match authorizer.revalidate(tx, org).await? {
+        NativeAgentAccess::Authorized => (),
+        NativeAgentAccess::Unauthorized => return Err(http(401, "Unauthorized")),
+        NativeAgentAccess::Forbidden => {
+            return Err(http(
+                403,
+                if actor.kind == "agent" {
+                    "Agent cannot access this organization"
+                } else {
+                    "User does not have access to this organization"
+                },
+            ));
+        }
+    }
+    if actor.kind == "agent" && assignee != Some(actor.id) {
+        return Err(http(
+            403,
+            "Agents can only manage automations assigned to themselves",
+        ));
+    }
+    Ok(())
+}
+
 pub async fn execute(
     pool: &PgPool,
     authorizer: &dyn NativeAgentAuthorizer,
@@ -180,30 +214,11 @@ pub async fn execute(
             )
         }
     };
-    match authorizer.revalidate(&mut tx, &org).await? {
-        NativeAgentAccess::Authorized => (),
-        NativeAgentAccess::Unauthorized => return Err(http(401, "Unauthorized")),
-        NativeAgentAccess::Forbidden => {
-            return Err(http(
-                403,
-                if actor.kind == "agent" {
-                    "Agent cannot access this organization"
-                } else {
-                    "User does not have access to this organization"
-                },
-            ));
-        }
-    }
     let assignee = current
         .as_ref()
         .and_then(|v| text(v, "assigneeAgentId"))
         .or_else(|| text(&input, "assigneeAgentId"));
-    if actor.kind == "agent" && assignee != Some(actor.id) {
-        return Err(http(
-            403,
-            "Agents can only manage automations assigned to themselves",
-        ));
-    }
+    authorize_actor(&mut tx, authorizer, &org, &actor, assignee).await?;
     if actor.kind == "agent" && text(&input, "assigneeAgentId").is_some_and(|id| id != actor.id) {
         return Err(http(
             403,

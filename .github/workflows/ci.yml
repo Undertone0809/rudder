@@ -610,6 +610,7 @@ jobs:
         env:
           RUDDER_TEST_PROCESS_HOST: ${{ github.workspace }}/native/target/debug/rudder-process-host
           RUN_LOG_BASE_PATH: ${{ runner.temp }}/native-agent-execution-logs
+          RUDDER_SECRETS_MASTER_KEY_FILE: ${{ runner.temp }}/native-agent-execution-logs/automation-fixture.key
         run: |
           set -euo pipefail
           mkdir -p "$RUN_LOG_BASE_PATH"

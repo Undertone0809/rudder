@@ -13,8 +13,8 @@ import { requestIssueCheckout } from "./issue-checkout-rust-bridge.js";
 import { subscribeRustLiveEvents } from "./live-events.js";
 import { expireMcpOAuthSessions } from "./mcp-oauth-expiry-bridge.js";
 import { createRustActorEnvelope, type RustFoundationActor } from "./rust-actor-envelope.js";
-import { childHasExited, relayFoundationWorkerWarnings, stopChild, type RustFoundationChild } from "./rust-foundation-child.js";
 import { RustFoundationBridgeError } from "./rust-foundation-bridge-error.js";
+import { childHasExited, relayFoundationWorkerWarnings, stopChild, type RustFoundationChild } from "./rust-foundation-child.js";
 export { buildRustAgentCreateCommand, type RustAgentCreateCommand, type RustAgentCreateInput, type RustAgentCreateInstructionsBundle, type RustAgentCreateIntelligenceDefaults, type RustAgentCreateNodeOwned } from "./agent-create-bridge.js";
 export type { CostReadInput, CostReadOperation } from "./cost-read-bridge.js";
 export { createRustActorEnvelope, type RustFoundationActor } from "./rust-actor-envelope.js";
@@ -667,7 +667,7 @@ export function createRustFoundationBridge(options: RustFoundationBridgeOptions)
     projectGoalSetMode,
     requiresStartup,
     publicIngressEnabled: Boolean(options.publicIngress),
-    nativeChatHostEnabled: Boolean(options.publicIngress?.nativeChatHost),
+    nativeChatHostEnabled: Boolean(options.publicIngress?.identityAuth && options.publicIngress.nativeChatHost),
     get publicIngressBaseUrl() { return publicIngressBaseUrl; },
     async waitForPublicIngressReady() {
       if (!options.publicIngress || !publicIngressBaseUrl || !child || childHasExited(child)) {

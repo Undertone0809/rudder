@@ -1,5 +1,5 @@
-//! Automation management writes. Run/fire and the scheduler retain their
-//! existing owner; selected writes have no Node callback or fallback.
+//! Automation management and execution writes. Only the explicit Chat
+//! selection can reach the existing Chat service under a native execution host.
 use super::*;
 use crate::{
     ActorEnvelopeVerificationError, AppState, member_directory_auth::MemberDirectoryNativeAuth,
@@ -8,8 +8,9 @@ use crate::{
 use actix_web::http::Method;
 use futures_util::StreamExt;
 use rudder_d1_persistence::automation_management::{
-    Actor, Command, Error, HostCreate, HostTriggerCreate, Operation, execute, execute_host_create,
-    execute_host_trigger_create, normalize_input,
+    Actor, Command, DispatchResult, Error, HostCreate, HostTriggerCreate, Operation,
+    PublicFireInput, execute, execute_host_create, execute_host_trigger_create, fire_public,
+    normalize_input, run_manual,
 };
 use serde::Deserialize;
 use serde_json::{Value, json, value::RawValue};
@@ -532,12 +533,16 @@ fn legacy_automation_id(raw: &str) -> Option<Uuid> {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-struct Endpoint {
-    operation: Operation,
-    organization_id: Option<String>,
-    id: Option<String>,
+pub(super) enum Endpoint {
+    Management {
+        operation: Operation,
+        organization_id: Option<String>,
+        id: Option<String>,
+    },
+    Manual(String),
+    Webhook(String),
 }
-fn endpoint_for_path(path: &str, method: &Method) -> Option<Endpoint> {
+pub(super) fn endpoint_for_path(path: &str, method: &Method, execution: bool) -> Option<Endpoint> {
     let parts = path
         .strip_prefix('/')?
         .strip_suffix('/')
@@ -553,6 +558,23 @@ fn endpoint_for_path(path: &str, method: &Method) -> Option<Endpoint> {
             .into_owned()
     };
     let (operation, organization_id, id) = match parts.as_slice() {
+        [_, automations, id, run]
+            if execution
+                && *method == Method::POST
+                && automations.eq_ignore_ascii_case("automations")
+                && run.eq_ignore_ascii_case("run") =>
+        {
+            return Some(Endpoint::Manual(decode(id)));
+        }
+        [_, triggers, public, id, fire]
+            if execution
+                && *method == Method::POST
+                && triggers.eq_ignore_ascii_case("automation-triggers")
+                && public.eq_ignore_ascii_case("public")
+                && fire.eq_ignore_ascii_case("fire") =>
+        {
+            return Some(Endpoint::Webhook(decode(id)));
+        }
         [_, orgs, org, automations]
             if orgs.eq_ignore_ascii_case("orgs")
                 && automations.eq_ignore_ascii_case("automations")
@@ -588,35 +610,38 @@ fn endpoint_for_path(path: &str, method: &Method) -> Option<Endpoint> {
         }
         _ => return None,
     };
-    Some(Endpoint {
+    Some(Endpoint::Management {
         operation,
         organization_id,
         id,
     })
 }
-pub(super) fn is_reserved_path(path: &str, method: &Method) -> bool {
-    endpoint_for_path(path, method).is_some()
-}
 pub(super) async fn dispatch_alias(
     state: web::Data<IngressState>,
+    proxy: web::Data<PublicIngressProxy>,
     request: HttpRequest,
     mut payload: web::Payload,
+    endpoint: Endpoint,
 ) -> HttpResponse {
-    let Some(endpoint) = endpoint_for_path(request.uri().path(), request.method()) else {
-        return error(404, "Automation route not found");
+    // Execution requests previously streamed to Express with a 10 MiB JSON limit.
+    // Keep a smaller operator limit when explicitly configured.
+    let execution = !matches!(endpoint, Endpoint::Management { .. });
+    let configured = state.foundation.config.max_request_bytes;
+    const JSON_LIMIT: usize = 10 * 1024 * 1024;
+    let limit = if execution
+        && configured == crate::DEFAULT_REQUEST_BYTES
+        && std::env::var_os("RUDDER_NATIVE_MAX_REQUEST_BYTES").is_none()
+    {
+        JSON_LIMIT
+    } else {
+        configured.min(JSON_LIMIT)
     };
     let mut body = Vec::new();
     while let Some(chunk) = payload.next().await {
         let Ok(chunk) = chunk else {
             return error(400, "Invalid request body");
         };
-        if body.len().saturating_add(chunk.len())
-            > state
-                .foundation
-                .config
-                .max_request_bytes
-                .min(10 * 1024 * 1024)
-        {
+        if body.len().saturating_add(chunk.len()) > limit {
             return error(413, "Request body too large");
         }
         body.extend_from_slice(&chunk);
@@ -637,9 +662,11 @@ pub(super) async fn dispatch_alias(
                 .unwrap_or_default()
                 .trim()
                 .eq_ignore_ascii_case("application/json")
-        })
-        && !body.is_empty();
-    let input = if has_json {
+        });
+    // Express treats a zero-length JSON body as {}, but signs the exact empty bytes.
+    let input = if execution && has_json && body.is_empty() {
+        json!({})
+    } else if has_json && !body.is_empty() {
         match std::str::from_utf8(&body)
             .ok()
             .and_then(|raw| rudder_d1_persistence::agent_core::parse_public_json_value(raw).ok())
@@ -648,14 +675,21 @@ pub(super) async fn dispatch_alias(
             None => return error(400, "Invalid request body"),
         }
     } else if matches!(
-        endpoint.operation,
-        Operation::Delete | Operation::TriggerDelete
+        endpoint,
+        Endpoint::Management {
+            operation: Operation::Delete | Operation::TriggerDelete,
+            ..
+        }
     ) {
         json!({})
+    } else if matches!(endpoint, Endpoint::Webhook(_)) {
+        Value::Null
     } else {
         return HttpResponse::BadRequest().json(json!({"error":"Validation error","details":[{"code":"invalid_type","expected":"object","received":"undefined","path":[],"message":"Required"}]}));
     };
-    if let Err(error) = normalize_input(endpoint.operation, input.clone()) {
+    if let Endpoint::Management { operation, .. } = endpoint
+        && let Err(error) = normalize_input(operation, input.clone())
+    {
         return failure(error);
     }
     if state.config.forwarding_policy.identity(&request).is_err() {
@@ -666,24 +700,19 @@ pub(super) async fn dispatch_alias(
     if state.config.identity_auth.is_none() {
         return error(503, "Rust Automation management is unavailable");
     }
-    let identity = match resolve_public_http_identity(&state, &request).await {
-        Ok(identity) => identity,
-        Err((status, code)) => return state.foundation.json_error(status, code),
-    };
-    if let Some(response) = agent_run_context_mismatch_response(&request, &identity) {
-        return response;
-    }
-    let Some((actor, session_id)) = agent_core::actor_and_session(&identity) else {
-        return error(401, "Unauthorized");
-    };
-    if matches!(&identity, NativeIngressIdentity::Session(_))
-        && !crate::local_account_ingress::has_trusted_board_origin(&request)
-    {
-        return error(403, crate::local_account_ingress::BOARD_ORIGIN_ERROR);
-    }
-    let Some(authorizer) = agent_core::native_authorizer(&identity, &actor, &session_id, &state)
-    else {
-        return error(401, "Unauthorized");
+    // Webhook authorization belongs to the trigger. A bearer secret must never
+    // be interpreted as a board or agent credential when forwarding Chat.
+    let identity = if matches!(endpoint, Endpoint::Webhook(_)) {
+        NativeIngressIdentity::None
+    } else {
+        let identity = match resolve_public_http_identity(&state, &request).await {
+            Ok(identity) => identity,
+            Err((status, code)) => return state.foundation.json_error(status, code),
+        };
+        if let Some(response) = agent_run_context_mismatch_response(&request, &identity) {
+            return response;
+        }
+        identity
     };
     let _permit = match state.foundation.admission.acquire().await {
         Ok(p) => p,
@@ -696,36 +725,92 @@ pub(super) async fn dispatch_alias(
     let DatabaseState::Configured(pool) = &state.foundation.database else {
         return error(503, "Rust Automation management is unavailable");
     };
-    let api_url = std::env::var("RUDDER_NATIVE_HOST_API_URL")
-        .or_else(|_| std::env::var("RUDDER_API_URL"))
-        .unwrap_or_else(|_| "undefined".to_owned());
-    let run_id = match &identity {
-        NativeIngressIdentity::AgentJwt(jwt) => Some(jwt.run_id.as_str()),
-        _ => request
-            .headers()
-            .get("x-rudder-run-id")
-            .and_then(|v| v.to_str().ok()),
-    };
-    response(
-        execute(
+    let result = if let Endpoint::Webhook(public_id) = &endpoint {
+        // Public triggers use their own credential, never the board session.
+        let header_value = |key: &str| request.headers().get(key).and_then(|v| v.to_str().ok());
+        fire_public(
             pool,
-            &authorizer,
-            Actor {
-                kind: &actor.kind,
-                id: &actor.id,
-                run_id,
-                local_implicit: matches!(&identity, NativeIngressIdentity::LocalImplicit),
-            },
-            Command {
-                operation: endpoint.operation,
-                organization_id: endpoint.organization_id.as_deref(),
-                id: endpoint.id.as_deref(),
-                input: &input,
-                api_url: &api_url,
+            public_id,
+            PublicFireInput {
+                authorization: header_value("authorization"),
+                signature: header_value("x-rudder-signature"),
+                timestamp: header_value("x-rudder-timestamp"),
+                idempotency_key: header_value("idempotency-key"),
+                raw_body: if has_json { &body } else { b"{}" },
+                payload: (input.is_object() || input.is_array()).then_some(&input),
             },
         )
-        .await,
-    )
+        .await
+    } else {
+        let Some((actor, session_id)) = agent_core::actor_and_session(&identity) else {
+            return error(401, "Unauthorized");
+        };
+        if matches!(&identity, NativeIngressIdentity::Session(_))
+            && !crate::local_account_ingress::has_trusted_board_origin(&request)
+        {
+            return error(403, crate::local_account_ingress::BOARD_ORIGIN_ERROR);
+        }
+        let Some(authorizer) =
+            agent_core::native_authorizer(&identity, &actor, &session_id, &state)
+        else {
+            return error(401, "Unauthorized");
+        };
+        let run_id = match &identity {
+            NativeIngressIdentity::AgentJwt(jwt) => Some(jwt.run_id.as_str()),
+            _ => request
+                .headers()
+                .get("x-rudder-run-id")
+                .and_then(|v| v.to_str().ok()),
+        };
+        let actor = Actor {
+            kind: &actor.kind,
+            id: &actor.id,
+            run_id,
+            local_implicit: matches!(&identity, NativeIngressIdentity::LocalImplicit),
+        };
+        if let Endpoint::Management {
+            operation,
+            organization_id,
+            id,
+        } = endpoint
+        {
+            let api_url = std::env::var("RUDDER_NATIVE_HOST_API_URL")
+                .or_else(|_| std::env::var("RUDDER_API_URL"))
+                .unwrap_or_else(|_| "undefined".to_owned());
+            return response(
+                execute(
+                    pool,
+                    &authorizer,
+                    actor,
+                    Command {
+                        operation,
+                        organization_id: organization_id.as_deref(),
+                        id: id.as_deref(),
+                        input: &input,
+                        api_url: &api_url,
+                    },
+                )
+                .await,
+            );
+        }
+        let Endpoint::Manual(id) = endpoint else {
+            unreachable!()
+        };
+        run_manual(pool, &authorizer, actor, &id, input).await
+    };
+    drop(_permit);
+    match result {
+        Ok(DispatchResult::Accepted(value)) => HttpResponse::Accepted().json(value),
+        Err(err) => failure(err),
+        Ok(DispatchResult::Chat) => {
+            use actix_web::FromRequest;
+            let mut buffered = actix_web::dev::Payload::from(web::Bytes::from(body));
+            let Ok(payload) = web::Payload::from_request(&request, &mut buffered).await else {
+                return unavailable();
+            };
+            super::forward_with_identity(state, proxy, request, payload, &identity).await
+        }
+    }
 }
 
 fn response(result: Result<(u16, Value), Error>) -> HttpResponse {
@@ -791,25 +876,33 @@ mod tests {
     }
 
     #[test]
-    fn reserves_only_management_writes_and_decodes_express_captures() {
-        assert_eq!(
-            endpoint_for_path("/API/Orgs/%61/Automations/", &Method::POST)
-                .unwrap()
-                .organization_id
-                .as_deref(),
-            Some("a")
+    fn execution_requires_a_worker_and_matches_express_captures() {
+        assert!(
+            matches!(endpoint_for_path("/API/Orgs/%61/Automations/", &Method::POST, false),
+            Some(Endpoint::Management{organization_id:Some(org),..}) if org=="a")
         );
         for path in [
             "/api/automations/a/run",
             "/api/automation-triggers/public/p/fire",
         ] {
-            assert!(!is_reserved_path(path, &Method::POST));
+            assert!(endpoint_for_path(path, &Method::POST, false).is_none());
+            assert!(endpoint_for_path(path, &Method::POST, true).is_some());
+            assert!(endpoint_for_path(path, &Method::GET, true).is_none());
+            assert!(endpoint_for_path(&format!("{path}/extra"), &Method::POST, true).is_none());
         }
-        assert!(!is_reserved_path("/api/automations/a", &Method::GET));
-        assert!(is_reserved_path(
-            "/api/AUTOMATION-TRIGGERS/%61/ROTATE-SECRET",
-            &Method::POST
-        ));
+        assert_eq!(
+            endpoint_for_path("/API/Automations/%61/RUN/", &Method::POST, true),
+            Some(Endpoint::Manual("a".to_owned()))
+        );
+        assert!(endpoint_for_path("/api/automations/a", &Method::GET, true).is_none());
+        assert!(
+            endpoint_for_path(
+                "/api/AUTOMATION-TRIGGERS/%61/ROTATE-SECRET",
+                &Method::POST,
+                false
+            )
+            .is_some()
+        );
     }
     #[test]
     fn matches_public_zod_validation_oracle() {

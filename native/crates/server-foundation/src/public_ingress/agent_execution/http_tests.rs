@@ -1,4 +1,5 @@
 //! Public listener -> native admission -> real owned process -> durable effects.
+mod automation;
 use super::*;
 use crate::postgres_test_support as support;
 use crate::{agent_run_context::AgentRunContextHost, native_bearer_auth::hash_token};
@@ -598,6 +599,12 @@ async fn public_goal_and_generic_execution_stream_stop_retry_and_failures_are_na
     .await;
     assert_eq!(code, StatusCode::FORBIDDEN, "{denied}");
     assert_eq!(hits.load(Ordering::SeqCst), 0);
+    automation::issue_dispatch(&database.pool, &client, &base, user, token, &agent).await;
+    assert_eq!(
+        hits.load(Ordering::SeqCst),
+        0,
+        "Issue dispatch must never reach Node"
+    );
     database.pool.close().await;
     let (code, _) = call(
         &client,

@@ -1,7 +1,51 @@
 mod support;
-use rudder_d1_persistence::automation_management::tick_scheduled_issues as tick;
+use rudder_d1_persistence::{
+    agent_core::{NativeAgentAccess, NativeAgentAuthorizer},
+    automation_management::{
+        Actor, DispatchResult, Error, PublicFireInput, fire_public, run_manual,
+        tick_scheduled_issues as tick,
+    },
+};
 use serde_json::json;
+use std::{future::Future, pin::Pin};
 use support::{Database, ORG, OTHER};
+
+struct Scope(&'static str);
+impl NativeAgentAuthorizer for Scope {
+    fn revalidate<'a>(
+        &'a self,
+        _: &'a mut sqlx::PgConnection,
+        org: &'a str,
+    ) -> Pin<Box<dyn Future<Output = Result<NativeAgentAccess, sqlx::Error>> + Send + 'a>> {
+        Box::pin(std::future::ready(Ok(if org == self.0 {
+            NativeAgentAccess::Authorized
+        } else {
+            NativeAgentAccess::Forbidden
+        })))
+    }
+}
+
+fn agent_actor(id: &str) -> Actor<'_> {
+    Actor {
+        kind: "agent",
+        id,
+        run_id: None,
+        local_implicit: false,
+    }
+}
+
+async fn effects(db: &Database) -> (i64, i64, i64, i64) {
+    sqlx::query_as(
+        "SELECT (SELECT count(*) FROM automation_runs),
+                (SELECT count(*) FROM issues WHERE origin_kind='automation_execution'),
+                (SELECT count(*) FROM agent_wakeup_requests),
+                (SELECT count(*) FROM activity_log WHERE action='automation.run_triggered')",
+    )
+    .fetch_one(&db.pool)
+    .await
+    .unwrap()
+}
+
 async fn definition(db: &Database, runtime: &str, mode: &str) -> (String, String) {
     let agent = uuid::Uuid::new_v4().to_string();
     sqlx::query("INSERT INTO agents(id,org_id,name,role,status,agent_runtime_type,agent_runtime_config) VALUES($1::uuid,$2::uuid,'Automation fixture','general','idle',$3,$4::jsonb)")
@@ -69,7 +113,7 @@ async fn schedule_claim_and_admission_commit_once_and_catch_up_uses_existing_cap
 #[tokio::test]
 async fn rollback_keeps_the_trigger_due_and_excludes_foreign_or_chat_triggers() {
     let db = Database::start().await;
-    let (automation, agent) = definition(&db, "process", "track_issue").await;
+    let (automation, _) = definition(&db, "process", "track_issue").await;
     let (chat, _) = definition(&db, "process", "chat_output").await;
     for (id, org) in [(&automation, ORG), (&automation, OTHER), (&chat, ORG)] {
         sqlx::query("INSERT INTO automation_triggers(org_id,automation_id,kind,enabled,cron_expression,timezone,next_run_at)
@@ -78,22 +122,12 @@ async fn rollback_keeps_the_trigger_due_and_excludes_foreign_or_chat_triggers() 
     }
     db.sql("ALTER TABLE automation_triggers ADD CONSTRAINT fail_cursor CHECK (next_run_at=to_timestamp(0))").await;
     assert!(tick(&db.pool, 60_000).await.is_err());
-    let counts = || {
-        sqlx::query_as::<_, (i64, i64, i64, i64)>(
-            "SELECT (SELECT count(*) FROM automation_runs),
-                (SELECT count(*) FROM issues WHERE origin_kind='automation_execution'),
-                (SELECT count(*) FROM agent_wakeup_requests WHERE agent_id=$1::uuid),
-                (SELECT count(*) FROM activity_log WHERE action='automation.run_triggered')",
-        )
-        .bind(&agent)
-        .fetch_one(&db.pool)
-    };
-    assert_eq!(counts().await.unwrap(), (0, 0, 0, 0));
+    assert_eq!(effects(&db).await, (0, 0, 0, 0));
     db.sql("ALTER TABLE automation_triggers DROP CONSTRAINT fail_cursor")
         .await;
     assert_eq!(tick(&db.pool, 60_000).await.unwrap(), 1);
     assert_eq!(tick(&db.pool, 60_000).await.unwrap(), 0);
-    assert_eq!(counts().await.unwrap(), (1, 1, 1, 1));
+    assert_eq!(effects(&db).await, (1, 1, 1, 1));
     let linked:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM automation_runs r JOIN issues i ON i.org_id=r.org_id AND i.id=r.linked_issue_id
         WHERE i.origin_run_id=r.id::text AND i.origin_id=$1 AND r.status='issue_created' AND r.source='schedule')")
         .bind(&automation).fetch_one(&db.pool).await.unwrap();
@@ -107,10 +141,104 @@ async fn rollback_keeps_the_trigger_due_and_excludes_foreign_or_chat_triggers() 
     assert_eq!(untouched, 2);
 }
 
-async fn due(db: &Database, id: &str) {
-    sqlx::query("INSERT INTO automation_triggers(org_id,automation_id,kind,enabled,cron_expression,timezone,next_run_at)
-        VALUES($1::uuid,$2::uuid,'schedule',true,'* * * * *','UTC',to_timestamp(0))")
-        .bind(ORG).bind(id).execute(&db.pool).await.unwrap();
+async fn due(db: &Database, id: &str) -> String {
+    sqlx::query_scalar("INSERT INTO automation_triggers(org_id,automation_id,kind,enabled,cron_expression,timezone,next_run_at)
+        VALUES($1::uuid,$2::uuid,'schedule',true,'* * * * *','UTC',to_timestamp(0)) RETURNING id::text")
+        .bind(ORG).bind(id).fetch_one(&db.pool).await.unwrap()
+}
+
+#[tokio::test]
+async fn concurrent_deliveries_reauthorize_replays_and_preserve_the_due_occurrence() {
+    let db = Database::start().await;
+    let (id, agent) = definition(&db, "process", "track_issue").await;
+    let trigger = due(&db, &id).await;
+    let actor = agent_actor(&agent);
+    let submit = async |input| match run_manual(&db.pool, &Scope(ORG), actor, &id, input)
+        .await
+        .unwrap()
+    {
+        DispatchResult::Accepted(receipt) => receipt,
+        DispatchResult::Chat => panic!("Issue delivery selected Chat"),
+    };
+    let input = json!({"triggerId":trigger,"idempotencyKey":"delivery","payload":{"batch":1}});
+    let (run, replay) = tokio::join!(submit(input.clone()), submit(input.clone()));
+    assert_eq!(run, replay);
+    assert_eq!(run["status"], "issue_created");
+    assert_eq!(run["triggerId"], trigger);
+    assert_eq!(run["triggerPayload"], input["payload"]);
+    for (scope, caller) in [(OTHER, actor), (ORG, agent_actor(support::CEO))] {
+        assert!(matches!(
+            run_manual(&db.pool, &Scope(scope), caller, &id, input.clone()).await,
+            Err(Error::Http(403, _))
+        ));
+    }
+    assert_eq!(effects(&db).await, (1, 1, 1, 1));
+
+    // The delivery key belongs to its source. Both the API and scheduler
+    // still record their own run against the live Issue without waking twice.
+    let mut api = input;
+    api["source"] = json!("api");
+    let api = submit(api).await;
+    assert_eq!(api["source"], "api");
+    assert_eq!(api["coalescedIntoRunId"], run["id"]);
+    // Direct API deliveries have a NULL trigger. Replaying one must find its
+    // own receipt, even with the same key as a trigger-bound API request.
+    let direct = json!({"source":"api","idempotencyKey":"delivery"});
+    let receipt = submit(direct.clone()).await;
+    assert!(receipt["triggerId"].is_null());
+    assert_ne!(receipt["id"], api["id"]);
+    assert_eq!(submit(direct).await, receipt);
+    assert_eq!(tick(&db.pool, 0).await.unwrap(), 1);
+    assert_eq!(tick(&db.pool, 0).await.unwrap(), 0);
+    assert_eq!(effects(&db).await, (4, 1, 1, 4));
+}
+
+#[tokio::test]
+async fn dispatch_rejects_unowned_triggers_and_leaves_chat_to_its_owner() {
+    let db = Database::start().await;
+    let (id, agent) = definition(&db, "process", "track_issue").await;
+    let (chat, chat_agent) = definition(&db, "process", "chat_output").await;
+    let chat_trigger = due(&db, &chat).await;
+    // Ownership must be checked before the disabled status is disclosed.
+    let foreign: String = sqlx::query_scalar(
+        "INSERT INTO automation_triggers(org_id,automation_id,kind,enabled,public_id)
+         VALUES ($1::uuid,$2::uuid,'webhook',false,'foreign') RETURNING id::text",
+    )
+    .bind(OTHER)
+    .bind(&id)
+    .fetch_one(&db.pool)
+    .await
+    .unwrap();
+    for (trigger, expected) in [
+        (&chat_trigger, 403),
+        (&foreign, 403),
+        (&uuid::Uuid::new_v4().to_string(), 404),
+    ] {
+        let input = json!({"triggerId":trigger});
+        assert!(matches!(
+            run_manual(&db.pool, &Scope(ORG), agent_actor(&agent), &id, input).await,
+            Err(Error::Http(status, _)) if status == expected
+        ));
+    }
+    let request = PublicFireInput {
+        authorization: None,
+        signature: None,
+        timestamp: None,
+        idempotency_key: None,
+        raw_body: b"{}",
+        payload: None,
+    };
+    assert!(matches!(
+        fire_public(&db.pool, "foreign", request).await,
+        Err(Error::Http(404, _))
+    ));
+    let input = json!({"triggerId":chat_trigger});
+    let caller = agent_actor(&chat_agent);
+    assert!(matches!(
+        run_manual(&db.pool, &Scope(ORG), caller, &chat, input).await,
+        Ok(DispatchResult::Chat)
+    ));
+    assert_eq!(effects(&db).await, (0, 0, 0, 0));
 }
 
 #[tokio::test]
