@@ -1,10 +1,12 @@
 import { instanceSettingsApi } from "@/api/instanceSettings";
 import { SettingsPageSkeleton } from "@/components/settings/SettingsPageSkeleton";
 import {
+  SettingsActionError,
   SettingsChoiceCard,
   SettingsChoiceGrid,
   SettingsGroup,
   SettingsItem,
+  settingsLoadError,
   SettingsPage,
   SettingsPageHeader,
   SettingsSection,
@@ -16,6 +18,7 @@ import {
   type DesktopUpdateChannel,
 } from "@/lib/desktop-shell";
 import { DEFAULT_ORGANIZATION_HOME_PATH } from "@/lib/organization-routes";
+import { instanceGeneralSettingsOptions } from "@/lib/query-options/instanceSettings";
 import { useNavigate } from "@/lib/router";
 import { SETTINGS_PREFETCH_STALE_TIME_MS } from "@/lib/settings-prefetch";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
@@ -24,6 +27,7 @@ import { useEffect, useState } from "react";
 import { useBreadcrumbs } from "../context/BreadcrumbContext";
 import { useDialog } from "../context/DialogContext";
 import { useI18n } from "../context/I18nContext";
+import { useSettingsBreadcrumb } from "../hooks/usePageBreadcrumbs";
 import { queryKeys } from "../lib/queryKeys";
 
 function LanguagePreview({
@@ -54,18 +58,9 @@ export function InstanceGeneralSettings() {
   const [updateChannel, setUpdateChannel] = useState<DesktopUpdateChannel>("stable");
   const [updateChannelPending, setUpdateChannelPending] = useState(false);
 
-  useEffect(() => {
-    setBreadcrumbs([
-      { label: t("common.systemSettings") },
-      { label: t("common.general") },
-    ]);
-  }, [setBreadcrumbs, t]);
+  useSettingsBreadcrumb(setBreadcrumbs, t, "common.general");
 
-  const generalQuery = useQuery({
-    queryKey: queryKeys.instance.generalSettings,
-    queryFn: () => instanceSettingsApi.getGeneral(),
-    staleTime: SETTINGS_PREFETCH_STALE_TIME_MS,
-  });
+  const generalQuery = useQuery(instanceGeneralSettingsOptions({ staleTime: SETTINGS_PREFETCH_STALE_TIME_MS }));
   useEffect(() => {
     const desktopShell = readDesktopShell();
     const supported = Boolean(desktopShell?.getUpdateChannel && desktopShell?.setUpdateChannel);
@@ -111,15 +106,7 @@ export function InstanceGeneralSettings() {
     return <SettingsPageSkeleton />;
   }
 
-  if (generalQuery.error) {
-    return (
-      <div className="text-sm text-destructive">
-        {generalQuery.error instanceof Error
-          ? generalQuery.error.message
-          : t("general.loadFailed")}
-      </div>
-    );
-  }
+  if (generalQuery.error) return settingsLoadError(generalQuery.error, () => t("general.loadFailed"));
 
   const censorUsernameInLogs = generalQuery.data?.censorUsernameInLogs === true;
   const showDeveloperDiagnostics = generalQuery.data?.showDeveloperDiagnostics === true;
@@ -153,11 +140,7 @@ export function InstanceGeneralSettings() {
         description={t("general.description")}
       />
 
-      {actionError ? (
-        <div className="rounded-[var(--radius-md)] border border-destructive/30 bg-destructive/8 px-4 py-3 text-sm text-destructive">
-          {actionError}
-        </div>
-      ) : null}
+      <SettingsActionError message={actionError} />
 
       <SettingsSection title={t("general.basics.title")}>
         <div className="flex flex-col gap-3">

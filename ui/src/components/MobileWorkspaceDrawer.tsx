@@ -1,6 +1,7 @@
-import { healthApi } from "@/api/health";
 import { Button } from "@/components/ui/button";
 import { useScrollbarActivityRef } from "@/hooks/useScrollbarActivityRef";
+import { organizationLiveRunsOptions } from "@/lib/query-options/agent-runs";
+import { healthOptions } from "@/lib/query-options/health";
 import { useQuery } from "@tanstack/react-query";
 import {
   CircleDot,
@@ -12,11 +13,9 @@ import {
   SquarePen,
   Target,
 } from "lucide-react";
-import { agentRunsApi } from "../api/agent-runs";
 import { useDialog } from "../context/DialogContext";
 import { useOrganization } from "../context/OrganizationContext";
 import { useInboxBadge } from "../hooks/useInboxBadge";
-import { queryKeys } from "../lib/queryKeys";
 import { OrganizationSwitcher } from "./OrganizationSwitcher";
 import { SidebarAgents } from "./SidebarAgents";
 import { SidebarChatSessions } from "./SidebarChatSessions";
@@ -31,17 +30,11 @@ export function MobileWorkspaceDrawer() {
     selectedOrganizationId ? `rudder:sidebar-scroll:${selectedOrganizationId}` : undefined,
   );
   const inboxBadge = useInboxBadge(selectedOrganizationId);
-  const healthQuery = useQuery({
-    queryKey: queryKeys.health,
-    queryFn: () => healthApi.get(),
-  });
+  const healthQuery = useQuery(healthOptions());
   const goalsEnabled = healthQuery.data?.features?.experimentalGoalsEnabled === true;
-  const { data: liveRuns } = useQuery({
-    queryKey: queryKeys.liveRuns(selectedOrganizationId!),
-    queryFn: () => agentRunsApi.liveRunsForCompany(selectedOrganizationId!),
-    enabled: !!selectedOrganizationId,
-    refetchInterval: 10_000,
-  });
+  const { data: liveRuns } = useQuery(
+    organizationLiveRunsOptions(selectedOrganizationId!, { enabled: !!selectedOrganizationId, refetchInterval: 10_000 }),
+  );
   const liveRunCount = liveRuns?.length ?? 0;
 
   function openSearch() {

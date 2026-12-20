@@ -16,6 +16,7 @@ import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import { useDialog } from "@/context/DialogContext";
 import { useToast } from "@/context/ToastContext";
+import { organizationResourcesOptions } from "@/lib/query-options/orgs";
 import { queryKeys } from "@/lib/queryKeys";
 import {
   organizationResourceKindLabel,
@@ -99,11 +100,9 @@ export function ProjectResourcesPanel({ project }: { project: Project }) {
     [project.resources],
   );
 
-  const { data: organizationResources } = useQuery({
-    queryKey: queryKeys.organizations.resources(project.orgId),
-    queryFn: () => organizationsApi.listResources(project.orgId),
-    enabled: !!project.orgId,
-  });
+  const { data: organizationResources } = useQuery(
+    organizationResourcesOptions(project.orgId, { enabled: !!project.orgId }),
+  );
 
   const libraryResourceByLocator = useMemo(
     () => new Map(

@@ -1,8 +1,8 @@
+import { projectsListOptions } from "@/lib/query-options/projects";
 import { Navigate } from "@/lib/router";
 import { useQuery } from "@tanstack/react-query";
 import { Hexagon } from "lucide-react";
-import { useEffect, useMemo } from "react";
-import { projectsApi } from "../api/projects";
+import { useMemo } from "react";
 import { EmptyState } from "../components/EmptyState";
 import { EntityRow } from "../components/EntityRow";
 import { PageSkeleton } from "../components/PageSkeleton";
@@ -11,7 +11,7 @@ import { StatusBadge } from "../components/StatusBadge";
 import { useBreadcrumbs } from "../context/BreadcrumbContext";
 import { useDialog } from "../context/DialogContext";
 import { useOrganization } from "../context/OrganizationContext";
-import { queryKeys } from "../lib/queryKeys";
+import { useSingleBreadcrumb } from "../hooks/usePageBreadcrumbs";
 import { formatDate, projectUrl } from "../lib/utils";
 
 export function Projects() {
@@ -19,15 +19,11 @@ export function Projects() {
   const { openNewProject } = useDialog();
   const { setBreadcrumbs } = useBreadcrumbs();
 
-  useEffect(() => {
-    setBreadcrumbs([{ label: "Projects" }]);
-  }, [setBreadcrumbs]);
+  useSingleBreadcrumb(setBreadcrumbs, "Projects");
 
-  const { data: allProjects, isLoading, error } = useQuery({
-    queryKey: queryKeys.projects.list(selectedOrganizationId!),
-    queryFn: () => projectsApi.list(selectedOrganizationId!),
-    enabled: !!selectedOrganizationId,
-  });
+  const { data: allProjects, isLoading, error } = useQuery(
+    projectsListOptions(selectedOrganizationId!, { enabled: !!selectedOrganizationId }),
+  );
   const projects = useMemo(
     () => (allProjects ?? []).filter((p) => !p.archivedAt),
     [allProjects],

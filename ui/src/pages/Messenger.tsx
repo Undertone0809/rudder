@@ -1,11 +1,9 @@
 import { accessApi } from "@/api/access";
 import { agentRunsApi } from "@/api/agent-runs";
-import { agentsApi } from "@/api/agents";
 import { approvalsApi } from "@/api/approvals";
 import { chatsApi } from "@/api/chats";
 import { issuesApi } from "@/api/issues";
 import { messengerApi } from "@/api/messenger";
-import { projectsApi } from "@/api/projects";
 import { AgentIcon } from "@/components/AgentAvatar";
 import { ApprovalCard } from "@/components/ApprovalCard";
 import { ApprovalDetailDialog } from "@/components/ApprovalDetailDialog";
@@ -37,6 +35,9 @@ import { getRememberedMessengerPath, rememberMessengerPath, resolveRememberedMes
 import { invalidateMessengerThreadSummaryQueries } from "@/lib/messenger-query-cache";
 import { toOrganizationRelativePath } from "@/lib/organization-routes";
 import { formatPriorityLabel } from "@/lib/priorities";
+import { agentsListOptions } from "@/lib/query-options/agents";
+import { issueLabelsOptions } from "@/lib/query-options/issues";
+import { projectsListOptions } from "@/lib/query-options/projects";
 import { queryKeys } from "@/lib/queryKeys";
 import { Link, useLocation, useNavigate, useParams, useSearchParams } from "@/lib/router";
 import { cn, relativeTime } from "@/lib/utils";
@@ -861,21 +862,15 @@ export function MessengerApprovalsView() {
   const { selectedOrganizationId, approvalThreadDetail, currentUserId } = useMessengerModel();
   const { approvalId } = useParams<{ approvalId?: string }>();
   const navigate = useNavigate();
-  const { data: agents } = useQuery({
-    queryKey: queryKeys.agents.list(selectedOrganizationId ?? ""),
-    queryFn: () => agentsApi.list(selectedOrganizationId ?? ""),
-    enabled: Boolean(selectedOrganizationId),
-  });
-  const { data: projects } = useQuery({
-    queryKey: queryKeys.projects.list(selectedOrganizationId ?? ""),
-    queryFn: () => projectsApi.list(selectedOrganizationId ?? ""),
-    enabled: Boolean(selectedOrganizationId),
-  });
-  const { data: labels } = useQuery({
-    queryKey: queryKeys.issues.labels(selectedOrganizationId ?? ""),
-    queryFn: () => issuesApi.listLabels(selectedOrganizationId ?? ""),
-    enabled: Boolean(selectedOrganizationId),
-  });
+  const { data: agents } = useQuery(
+    agentsListOptions(selectedOrganizationId ?? "", { enabled: Boolean(selectedOrganizationId) }),
+  );
+  const { data: projects } = useQuery(
+    projectsListOptions(selectedOrganizationId ?? "", { enabled: Boolean(selectedOrganizationId) }),
+  );
+  const { data: labels } = useQuery(
+    issueLabelsOptions(selectedOrganizationId ?? "", { enabled: Boolean(selectedOrganizationId) }),
+  );
   const { data: chatConversations } = useQuery({
     queryKey: queryKeys.chats.listPreview(selectedOrganizationId ?? "", "all", MESSENGER_CHAT_LOOKUP_LIMIT),
     queryFn: () => chatsApi.list(selectedOrganizationId ?? "", "all", { limit: MESSENGER_CHAT_LOOKUP_LIMIT }),

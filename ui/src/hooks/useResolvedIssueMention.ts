@@ -1,5 +1,6 @@
 import { issuesApi } from "@/api/issues";
 import type { ParsedMentionChip } from "@/lib/mention-chips";
+import { issueDetailOptions } from "@/lib/query-options/issues";
 import { queryKeys } from "@/lib/queryKeys";
 import type { Issue } from "@rudderhq/shared";
 import { useQueries, useQuery } from "@tanstack/react-query";
@@ -8,12 +9,7 @@ import { useCallback, useMemo } from "react";
 type IssueMention = Extract<ParsedMentionChip, { kind: "issue" }>;
 
 export function useResolvedIssueMention(mention: IssueMention): IssueMention {
-  const issueQuery = useQuery({
-    queryKey: queryKeys.issues.detail(mention.issueId),
-    queryFn: () => issuesApi.get(mention.issueId),
-    enabled: !mention.status,
-    retry: false,
-  });
+  const issueQuery = useQuery(issueDetailOptions(mention.issueId, { enabled: !mention.status, retry: false }));
 
   return {
     ...mention,

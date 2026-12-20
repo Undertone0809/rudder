@@ -18,6 +18,10 @@ import {
 } from "@/components/ui/select";
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { ToggleSwitch } from "@/components/ui/toggle-switch";
+import { agentsListOptions } from "@/lib/query-options/agents";
+import { issuesListOptions } from "@/lib/query-options/issues";
+import { organizationSkillsOptions } from "@/lib/query-options/organizationSkills";
+import { projectsListOptions } from "@/lib/query-options/projects";
 import { useNavigate, useParams } from "@/lib/router";
 import type { InstanceLocale, IssueAssigneeAgentRuntimeOverrides } from "@rudderhq/shared";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
@@ -44,9 +48,6 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { agentsApi } from "../api/agents";
 import { assetsApi } from "../api/assets";
 import { automationsApi } from "../api/automations";
-import { issuesApi } from "../api/issues";
-import { organizationSkillsApi } from "../api/organizationSkills";
-import { projectsApi } from "../api/projects";
 import { AgentIcon } from "../components/AgentIconPicker";
 import { EmptyState } from "../components/EmptyState";
 import { InlineEntitySelector, type InlineEntityOption } from "../components/InlineEntitySelector";
@@ -60,6 +61,7 @@ import { useDialog } from "../context/DialogContext";
 import { useI18n } from "../context/I18nContext";
 import { useOrganization } from "../context/OrganizationContext";
 import { useToast } from "../context/ToastContext";
+import { useSingleBreadcrumb } from "../hooks/usePageBreadcrumbs";
 import { useScrollbarActivityRef } from "../hooks/useScrollbarActivityRef";
 import { formatChatAgentLabel } from "../lib/agent-labels";
 import { buildAgentSkillMentionOptions } from "../lib/agent-skill-mentions";
@@ -436,9 +438,7 @@ export function Automations() {
     }));
   }, []);
 
-  useEffect(() => {
-    setBreadcrumbs([{ label: "Automations" }]);
-  }, [setBreadcrumbs]);
+  useSingleBreadcrumb(setBreadcrumbs, "Automations");
 
   useEffect(() => {
     if (typeof window.matchMedia !== "function") return;
@@ -493,26 +493,20 @@ export function Automations() {
       navigate("/automations");
     }
   }, [automationId, automations, navigate, statusFilter]);
-  const { data: agents } = useQuery({
-    queryKey: queryKeys.agents.list(selectedOrganizationId!),
-    queryFn: () => agentsApi.list(selectedOrganizationId!),
-    enabled: !!selectedOrganizationId,
-  });
-  const { data: projects } = useQuery({
-    queryKey: queryKeys.projects.list(selectedOrganizationId!),
-    queryFn: () => projectsApi.list(selectedOrganizationId!),
-    enabled: !!selectedOrganizationId,
-  });
-  const { data: issues } = useQuery({
-    queryKey: queryKeys.issues.list(selectedOrganizationId!),
-    queryFn: () => issuesApi.list(selectedOrganizationId!),
-    enabled: !!selectedOrganizationId && composerOpen,
-  });
-  const { data: assigneeOrganizationSkills } = useQuery({
-    queryKey: queryKeys.organizationSkills.list(selectedOrganizationId ?? "__none__"),
-    queryFn: () => organizationSkillsApi.list(selectedOrganizationId!),
-    enabled: Boolean(selectedOrganizationId) && composerOpen && Boolean(draft.assigneeAgentId),
-  });
+  const { data: agents } = useQuery(
+    agentsListOptions(selectedOrganizationId!, { enabled: !!selectedOrganizationId }),
+  );
+  const { data: projects } = useQuery(
+    projectsListOptions(selectedOrganizationId!, { enabled: !!selectedOrganizationId }),
+  );
+  const { data: issues } = useQuery(
+    issuesListOptions(selectedOrganizationId!, { enabled: !!selectedOrganizationId && composerOpen }),
+  );
+  const { data: assigneeOrganizationSkills } = useQuery(organizationSkillsOptions(
+    selectedOrganizationId!,
+    { enabled: Boolean(selectedOrganizationId) && composerOpen && Boolean(draft.assigneeAgentId) },
+    selectedOrganizationId ?? "__none__",
+  ));
   const { data: assigneeSkillSnapshot } = useQuery({
     queryKey: queryKeys.agents.skills(draft.assigneeAgentId || "__none__"),
     queryFn: () => agentsApi.skills(draft.assigneeAgentId, selectedOrganizationId!),

@@ -8,16 +8,16 @@ import {
   useSidePanel,
   type DisplayedSidePanelContextHold,
 } from "@/context/SidePanelContext";
+import { currentBoardAccessOptions } from "@/lib/query-options/access";
+import { healthOptions } from "@/lib/query-options/health";
+import { instanceShortcutSettingsOptions } from "@/lib/query-options/instanceSettings";
 import { Link, Outlet, useLocation, useNavigate, useNavigationType, useParams } from "@/lib/router";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { ArrowLeft, BookOpen, PanelLeft, PanelRight, Settings, X } from "lucide-react";
 import { Dialog as DialogPrimitive } from "radix-ui";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent, type ReactNode, type PointerEvent as ReactPointerEvent } from "react";
 import { flushSync } from "react-dom";
-import { accessApi } from "../api/access";
 import { chatsApi } from "../api/chats";
-import { healthApi } from "../api/health";
-import { instanceSettingsApi } from "../api/instanceSettings";
 import { projectsApi } from "../api/projects";
 import { useDialog } from "../context/DialogContext";
 import { preserveFirstChatTurnOwnerState } from "../context/FirstChatTurnContext";
@@ -974,11 +974,7 @@ export function Layout() {
   const [resizingColumn, setResizingColumn] = useState(false);
   const [desktopSidePanelExpanded, setDesktopSidePanelExpanded] = useState(false);
   const mainScrollRef = useScrollbarActivityRef(`workspace-main:${relativeBoardPath}`);
-  const { data: currentBoardAccess } = useQuery({
-    queryKey: queryKeys.access.currentBoardAccess,
-    queryFn: () => accessApi.getCurrentBoardAccess(),
-    retry: false,
-  });
+  const { data: currentBoardAccess } = useQuery(currentBoardAccessOptions({ retry: false }));
   const canManageAdminSettings = currentBoardAccess?.isInstanceAdmin === true;
   const [settingsTarget, setSettingsTarget] = useState<string>(() =>
     readRememberedSettingsPath(false),
@@ -1015,8 +1011,7 @@ export function Layout() {
   const hasUnknownOrganizationPrefix =
     Boolean(orgPrefix) && !organizationsLoading && organizations.length > 0 && !matchedOrganization;
   const { data: health } = useQuery({
-    queryKey: queryKeys.health,
-    queryFn: () => healthApi.get(),
+    ...healthOptions(),
     retry: false,
     refetchInterval: (query) => {
       const data = query.state.data as { devServer?: { enabled?: boolean } } | undefined;
@@ -1407,11 +1402,7 @@ export function Layout() {
     navigate("/messenger/chat");
   }, [navigate, pushToast, selectedOrganizationId]);
 
-  const shortcutSettingsQuery = useQuery({
-    queryKey: queryKeys.instance.shortcutSettings,
-    queryFn: () => instanceSettingsApi.getShortcuts(),
-    retry: false,
-  });
+  const shortcutSettingsQuery = useQuery(instanceShortcutSettingsOptions({ retry: false }));
   const shortcutSettings = shortcutSettingsQuery.data === undefined
     ? (shortcutSettingsQuery.isError ? null : undefined)
     : shortcutSettingsQuery.data;

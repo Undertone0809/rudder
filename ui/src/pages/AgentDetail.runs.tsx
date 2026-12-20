@@ -10,6 +10,7 @@ import {
   PopoverContent,
   PopoverTrigger,
 } from "@/components/ui/popover";
+import { healthOptions } from "@/lib/query-options/health";
 import { Link, useNavigate, useSearchParams } from "@/lib/router";
 import {
   shortRefFor,
@@ -47,7 +48,6 @@ import {
   agentsApi,
   type ClaudeLoginResult
 } from "../api/agents";
-import { healthApi } from "../api/health";
 import { issuesApi } from "../api/issues";
 import { CopyText } from "../components/CopyText";
 import { RunIssueReportDialog } from "../components/RunIssueReportDialog";
@@ -989,10 +989,7 @@ export function RunDetail({
   const [sessionOpen, setSessionOpen] = useState(false);
   const [issueReportOpen, setIssueReportOpen] = useState(false);
   const [claudeLoginResult, setClaudeLoginResult] = useState<ClaudeLoginResult | null>(null);
-  const { data: health } = useQuery({
-    queryKey: queryKeys.health,
-    queryFn: () => healthApi.get(),
-  });
+  const { data: health } = useQuery(healthOptions());
 
   useEffect(() => {
     setClaudeLoginResult(null);

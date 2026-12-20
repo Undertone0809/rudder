@@ -3,18 +3,14 @@ import {
   addImportVisitor$,
   addLexicalNode$,
   realmPlugin,
-  type LexicalVisitor,
   type MdastImportVisitor,
 } from "@mdxeditor/editor";
 import {
-  $createParagraphNode,
-  $isElementNode,
-  TextNode,
-  type EditorConfig,
   type LexicalNode,
   type NodeKey,
   type SerializedTextNode,
 } from "lexical";
+import { HrefTokenNode, appendHrefToken, getLinkLabel, hrefTokenExportVisitor } from "./href-token-node";
 import {
   applyMentionChipDecoration,
   parseMentionChipHref,
@@ -25,13 +21,6 @@ export interface SerializedMentionTokenNode extends SerializedTextNode {
   href: string;
   type: "mention-token";
   version: 1;
-}
-
-function getLinkLabel(node: { children: Array<{ type: string; value?: string }> }) {
-  return node.children
-    .map((child) => (child.type === "text" ? child.value : ""))
-    .join("")
-    .trim();
 }
 
 function normalizeMentionLabel(label: string) {
@@ -45,9 +34,7 @@ function applyMentionTokenDecoration(element: HTMLElement, href: string) {
   element.dataset.mentionHref = href;
 }
 
-export class MentionTokenNode extends TextNode {
-  __href: string;
-
+export class MentionTokenNode extends HrefTokenNode {
   static getType(): string {
     return "mention-token";
   }
@@ -61,58 +48,15 @@ export class MentionTokenNode extends TextNode {
   }
 
   constructor(text: string, href: string, key?: NodeKey) {
-    super(normalizeMentionLabel(text), key);
-    this.__href = href;
+    super(normalizeMentionLabel(text), href, key);
   }
 
-  createDOM(config: EditorConfig): HTMLElement {
-    const element = super.createDOM(config);
+  protected decorate(element: HTMLElement): void {
     applyMentionTokenDecoration(element, this.__href);
-    return element;
-  }
-
-  updateDOM(prevNode: this, dom: HTMLElement, config: EditorConfig): boolean {
-    const didUpdate = super.updateDOM(prevNode, dom, config);
-    applyMentionTokenDecoration(dom, this.__href);
-    return didUpdate;
   }
 
   exportJSON(): SerializedMentionTokenNode {
-    return {
-      ...super.exportJSON(),
-      href: this.__href,
-      type: "mention-token",
-      version: 1,
-    };
-  }
-
-  updateFromJSON(serializedNode: SerializedMentionTokenNode): this {
-    return super
-      .updateFromJSON(serializedNode)
-      .setHref(serializedNode.href)
-      .setMode("token");
-  }
-
-  canInsertTextBefore(): boolean {
-    return false;
-  }
-
-  canInsertTextAfter(): boolean {
-    return false;
-  }
-
-  isTextEntity(): boolean {
-    return true;
-  }
-
-  getHref(): string {
-    return this.getLatest().__href;
-  }
-
-  setHref(href: string): this {
-    const writable = this.getWritable();
-    writable.__href = href;
-    return writable;
+    return this.exportTokenJSON("mention-token");
   }
 }
 
@@ -135,35 +79,11 @@ const mentionTokenImportVisitor: MdastImportVisitor<any> = {
 
     const label = normalizeMentionLabel(getLinkLabel(mdastNode));
     const mentionToken = $createMentionTokenNode(label, mdastNode.url);
-    if ($isElementNode(lexicalParent)) {
-      lexicalParent.append(mentionToken);
-      return;
-    }
-
-    const paragraph = $createParagraphNode();
-    paragraph.append(mentionToken);
-    actions.addAndStepInto(paragraph);
+    appendHrefToken(mentionToken, lexicalParent, actions);
   },
 };
 
-const mentionTokenExportVisitor: LexicalVisitor = {
-  priority: 110,
-  testLexicalNode: $isMentionTokenNode,
-  visitLexicalNode({ lexicalNode, mdastParent, actions }) {
-    const mentionToken = lexicalNode as MentionTokenNode;
-    actions.appendToParent(mdastParent, {
-      type: "link",
-      title: null,
-      url: mentionToken.getHref(),
-      children: [
-        {
-          type: "text",
-          value: mentionToken.getTextContent(),
-        },
-      ],
-    });
-  },
-};
+const mentionTokenExportVisitor = hrefTokenExportVisitor(110, $isMentionTokenNode);
 
 export const mentionTokenPlugin = realmPlugin({
   init(realm) {

@@ -1,5 +1,3 @@
-import { accessApi } from "@/api/access";
-import { healthApi } from "@/api/health";
 import { Button } from "@/components/ui/button";
 import { useI18n } from "@/context/I18nContext";
 import { useOrganization } from "@/context/OrganizationContext";
@@ -10,7 +8,8 @@ import { sortOrganizationsByStoredOrder } from "@/lib/organization-order";
 import { DEFAULT_ORGANIZATION_HOME_PATH, getOrganizationRouteKey } from "@/lib/organization-routes";
 import { getOrganizationSettingsPath } from "@/lib/organization-settings-path";
 import { RUDDER_DOCS_URL } from "@/lib/product-links";
-import { queryKeys } from "@/lib/queryKeys";
+import { currentBoardAccessOptions } from "@/lib/query-options/access";
+import { healthOptions } from "@/lib/query-options/health";
 import { Link, useLocation, useNavigate } from "@/lib/router";
 import { preserveSettingsOverlayState } from "@/lib/settings-overlay-state";
 import { cn } from "@/lib/utils";
@@ -91,16 +90,8 @@ export function SettingsSidebar({
   const { isMobile, setSidebarOpen } = useSidebar();
   const { organizations } = useOrganization();
   const { viewedOrganizationId } = useViewedOrganization();
-  const { data: currentBoardAccess } = useQuery({
-    queryKey: queryKeys.access.currentBoardAccess,
-    queryFn: () => accessApi.getCurrentBoardAccess(),
-    retry: false,
-  });
-  const { data: health } = useQuery({
-    queryKey: queryKeys.health,
-    queryFn: () => healthApi.get(),
-    retry: false,
-  });
+  const { data: currentBoardAccess } = useQuery(currentBoardAccessOptions({ retry: false }));
+  const { data: health } = useQuery(healthOptions({ retry: false }));
   const canManageAdminSettings = currentBoardAccess?.isInstanceAdmin === true;
   const canManageLocalBrowser = health?.deploymentMode === "local_trusted";
   const overlayState = preserveSettingsOverlayState(location.state);

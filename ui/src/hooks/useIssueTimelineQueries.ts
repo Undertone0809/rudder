@@ -1,7 +1,7 @@
+import { issueActiveRunOptions, issueLiveRunsOptions } from "@/lib/query-options/agent-runs";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { activityApi } from "../api/activity";
-import { agentRunsApi } from "../api/agent-runs";
 import { issuesApi } from "../api/issues";
 import { ISSUE_REFRESH_QUERY_OPTIONS } from "../lib/issue-refresh";
 import { queryKeys } from "../lib/queryKeys";
@@ -35,15 +35,13 @@ export function useIssueTimelineQueries(issueId: string | undefined, issueFindOp
     ...ISSUE_REFRESH_QUERY_OPTIONS,
   });
   const liveRunsQuery = useQuery({
-    queryKey: queryKeys.issues.liveRuns(issueId!),
-    queryFn: () => agentRunsApi.liveRunsForIssue(issueId!),
+    ...issueLiveRunsOptions(issueId!),
     enabled: !!issueId,
     ...ISSUE_REFRESH_QUERY_OPTIONS,
     refetchInterval: 3000,
   });
   const activeRunQuery = useQuery({
-    queryKey: queryKeys.issues.activeRun(issueId!),
-    queryFn: () => agentRunsApi.activeRunForIssue(issueId!),
+    ...issueActiveRunOptions(issueId!),
     enabled: !!issueId,
     ...ISSUE_REFRESH_QUERY_OPTIONS,
     refetchInterval: 3000,

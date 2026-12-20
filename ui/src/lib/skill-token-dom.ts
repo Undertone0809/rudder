@@ -1,4 +1,4 @@
-import { findAdjacentAtomicInlineTokenElement } from "./inline-token-dom";
+import { findAdjacentAtomicInlineTokenElement, findAdjacentInlineElement } from "./inline-token-dom";
 import { parseSkillReference } from "./skill-reference";
 
 function getSkillReferenceLabelFromElement(node: Node | null | undefined): string | null {
@@ -24,38 +24,6 @@ function isSkillReferenceElement(node: Node | null | undefined): node is HTMLEle
   return getSkillReferenceLabelFromElement(node) !== null;
 }
 
-function findSkillReferenceElementInDomSubtree(
-  node: Node | null | undefined,
-  direction: "backward" | "forward",
-): HTMLElement | null {
-  if (!node) return null;
-  if (isSkillReferenceElement(node)) {
-    return node;
-  }
-
-  const childNodes = Array.from(node.childNodes);
-  const candidates = direction === "backward" ? childNodes.reverse() : childNodes;
-  for (const child of candidates) {
-    const match = findSkillReferenceElementInDomSubtree(child, direction);
-    if (match) return match;
-  }
-
-  return null;
-}
-
-function findNearestNodeAcrossBoundaries(
-  node: Node | null | undefined,
-  direction: "backward" | "forward",
-): Node | null {
-  let current = node;
-  while (current) {
-    const sibling = direction === "backward" ? current.previousSibling : current.nextSibling;
-    if (sibling) return sibling;
-    current = current.parentNode;
-  }
-  return null;
-}
-
 export function findAdjacentSkillTokenElement(
   selection: Selection | null,
   direction: "backward" | "forward",
@@ -64,64 +32,9 @@ export function findAdjacentSkillTokenElement(
   if (atomicToken?.kind === "skill") return atomicToken.element;
   if (atomicToken) return null;
 
-  if (!selection || !selection.isCollapsed) return null;
-
-  const anchorNode = selection.anchorNode;
-  if (!anchorNode) return null;
-
-  if (isSkillReferenceElement(anchorNode)) {
-    return anchorNode;
-  }
-
-  if (anchorNode.nodeType === Node.ELEMENT_NODE) {
-    const childIndex = direction === "backward" ? selection.anchorOffset - 1 : selection.anchorOffset;
-    if (childIndex >= 0 && childIndex < anchorNode.childNodes.length) {
-      const directMatch = findSkillReferenceElementInDomSubtree(anchorNode.childNodes[childIndex] ?? null, direction);
-      if (directMatch) return directMatch;
-    }
-
-    return findSkillReferenceElementInDomSubtree(
-      findNearestNodeAcrossBoundaries(anchorNode, direction),
-      direction,
-    );
-  }
-
-  if (anchorNode.nodeType === Node.TEXT_NODE) {
-    const textContent = anchorNode.textContent ?? "";
-    const isWhitespaceSentinel = textContent.length > 0 && textContent.trim().length === 0;
-
-    if (direction === "backward" && selection.anchorOffset === 0) {
-      const directMatch = findSkillReferenceElementInDomSubtree(anchorNode.previousSibling, direction);
-      if (directMatch) return directMatch;
-      return findSkillReferenceElementInDomSubtree(
-        findNearestNodeAcrossBoundaries(anchorNode, direction),
-        direction,
-      );
-    }
-    if (
-      direction === "backward"
-      && isWhitespaceSentinel
-      && selection.anchorOffset === textContent.length
-    ) {
-      const directMatch = findSkillReferenceElementInDomSubtree(anchorNode.previousSibling, direction);
-      if (directMatch) return directMatch;
-      return findSkillReferenceElementInDomSubtree(
-        findNearestNodeAcrossBoundaries(anchorNode, direction),
-        direction,
-      );
-    }
-    if (
-      direction === "forward"
-      && selection.anchorOffset === textContent.length
-    ) {
-      const directMatch = findSkillReferenceElementInDomSubtree(anchorNode.nextSibling, direction);
-      if (directMatch) return directMatch;
-      return findSkillReferenceElementInDomSubtree(
-        findNearestNodeAcrossBoundaries(anchorNode, direction),
-        direction,
-      );
-    }
-  }
-
-  return null;
+  // Legacy skill elements without a parseable href still support adjacency;
+  // an atomic mention selected by the first pass must never become a skill.
+  return findAdjacentInlineElement(selection, direction, (node) =>
+    node && isSkillReferenceElement(node) ? node : null,
+  );
 }

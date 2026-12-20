@@ -1,7 +1,7 @@
-import { authApi } from "@/api/auth";
 import { messengerApi } from "@/api/messenger";
 import { useOrganization } from "@/context/OrganizationContext";
 import { toOrganizationRelativePath } from "@/lib/organization-routes";
+import { authSessionOptions } from "@/lib/query-options/auth";
 import { queryKeys } from "@/lib/queryKeys";
 import { useLocation } from "@/lib/router";
 import type {
@@ -113,10 +113,7 @@ export function useMessengerModel(options: { splitIssues?: boolean } = {}) {
   const { selectedOrganizationId } = useOrganization();
   const route = resolveMessengerRoute(toOrganizationRelativePath(location.pathname));
 
-  const { data: session } = useQuery({
-    queryKey: queryKeys.auth.session,
-    queryFn: () => authApi.getSession(),
-  });
+  const { data: session } = useQuery(authSessionOptions());
   const currentUserId = session?.user?.id ?? session?.session?.userId ?? null;
 
   const threadsQuery = useInfiniteQuery({
