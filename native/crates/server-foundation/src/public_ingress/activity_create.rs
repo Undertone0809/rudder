@@ -105,6 +105,10 @@ pub(super) async fn handle(
     contract::create_response(&state.foundation, &org, &input, &authorization).await
 }
 
+#[allow(
+    clippy::result_large_err,
+    reason = "Return the Actix 413, 500 or 504 response directly to each JSON route"
+)]
 pub(super) async fn parsed_body(
     state: &IngressState,
     request: &HttpRequest,
