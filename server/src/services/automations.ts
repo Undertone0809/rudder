@@ -27,7 +27,6 @@ import type {
   AutomationListItem,
   AutomationRunSummary,
   AutomationTrigger,
-  ChatAttachment,
   ChatConversation,
   ChatMessage,
   RunAutomation,
@@ -41,6 +40,7 @@ import { logger } from "../middleware/logger.js";
 import { getStorageService } from "../storage/index.js";
 import type { StorageService } from "../storage/types.js";
 import { logActivity, type LogActivityInput } from "./activity-log.js";
+import type { SettleAutomationChatTerminal } from "./automation-chat-terminal-bridge.js";
 import {
   LIVE_HEARTBEAT_RUN_STATUSES,
   MAX_CATCH_UP_RUNS,
@@ -68,6 +68,7 @@ type AutomationServiceDeps = {
   chatAssistant?: Pick<ChatAssistantService, "enrichConversation" | "streamChatAssistantReply">;
   storage?: StorageService;
   autoStartChatOutputRuns?: boolean;
+  settleChatTerminal?: SettleAutomationChatTerminal;
   nativeIssueDispatch?: boolean;
 };
 
@@ -314,10 +315,7 @@ export function automationService(db: Db, deps: AutomationServiceDeps = {}) {
     generatedAttachments?: ChatGeneratedAttachment[];
     replyingAgentId?: string | null;
   }) {
-    if (!input.message || !input.generatedAttachments || input.generatedAttachments.length === 0) {
-      return input.message;
-    }
-    const attachments: ChatAttachment[] = [];
+    if (!input.message || !input.generatedAttachments?.length) return;
     for (const generated of input.generatedAttachments) {
       if (generated.body.length > MAX_ATTACHMENT_BYTES) {
         throw new ChatAssistantStreamError(
@@ -334,7 +332,7 @@ export function automationService(db: Db, deps: AutomationServiceDeps = {}) {
         contentType: generated.contentType,
         body: generated.body,
       });
-      const attachment = await chatSvc.createAttachment({
+      await chatSvc.createAttachment({
         orgId: input.conversation.orgId,
         conversationId: input.conversation.id,
         messageId: input.message.id,
@@ -347,12 +345,7 @@ export function automationService(db: Db, deps: AutomationServiceDeps = {}) {
         createdByAgentId: input.replyingAgentId ?? null,
         createdByUserId: null,
       });
-      attachments.push(attachment as ChatAttachment);
     }
-    return {
-      ...input.message,
-      attachments: [...(input.message.attachments ?? []), ...attachments],
-    } as ChatMessage;
   }
 
   async function automationAssistantReplyPersistence(input: {
@@ -458,7 +451,7 @@ export function automationService(db: Db, deps: AutomationServiceDeps = {}) {
           completedAt: new Date(),
           updatedAt: new Date(),
         })
-        .where(eq(automationRuns.id, staleRun.id));
+        .where(and(eq(automationRuns.id, staleRun.id), inArray(automationRuns.status, ["received", "running"]), lte(automationRuns.updatedAt, staleBefore)));
     }
   }
 
@@ -529,12 +522,12 @@ export function automationService(db: Db, deps: AutomationServiceDeps = {}) {
     const transcript: TranscriptEntry[] = [];
     let assistantDraftBody = "";
     let assistantProgressMessage: ChatMessage | null = null;
-    let assistantProgressMessageId: string | null = null;
+    const currentProgressMessageId = () => assistantProgressMessage?.id ?? null;
     let userMessage: ChatMessage | null = run.startedChatMessageId
       ? await chatSvc.getMessage(conversation.id, run.startedChatMessageId)
       : null;
     let lastRunProgressTouchMs = 0;
-
+    let terminal: { status: "completed" | "failed"; terminalChatMessageId: string | null; failureReason?: string } | undefined;
     const touchRunChatProgress = async (messageId: string | null) => {
       const nowMs = Date.now();
       if (nowMs - lastRunProgressTouchMs < 15_000) return;
@@ -545,7 +538,7 @@ export function automationService(db: Db, deps: AutomationServiceDeps = {}) {
           lastChatMessageId: messageId,
           updatedAt: new Date(nowMs),
         })
-        .where(eq(automationRuns.id, run.id));
+        .where(and(eq(automationRuns.id, run.id), eq(automationRuns.status, "running")));
     };
 
     const persistProgress = async (
@@ -571,7 +564,6 @@ export function automationService(db: Db, deps: AutomationServiceDeps = {}) {
         const updated = await chatSvc.updateMessage(progressConversation.id, assistantProgressMessage.id, input);
         if (updated) {
           assistantProgressMessage = updated as ChatMessage;
-          assistantProgressMessageId = assistantProgressMessage.id;
           notifyChatChanged(progressConversation.orgId, progressConversation.id, {
             messageId: assistantProgressMessage.id,
             status,
@@ -593,7 +585,6 @@ export function automationService(db: Db, deps: AutomationServiceDeps = {}) {
         chatTurnId: userMessage.chatTurnId,
         turnVariant: userMessage.turnVariant,
       }) as ChatMessage;
-      assistantProgressMessageId = assistantProgressMessage.id;
       await logChatMessageAdded({
         orgId: progressConversation.orgId,
         conversationId: progressConversation.id,
@@ -665,6 +656,15 @@ export function automationService(db: Db, deps: AutomationServiceDeps = {}) {
           approvalId: null,
           structuredPayload: null,
         };
+      // Do not expose a recoverable terminal result until every attachment is saved.
+      if (streamed.outcome === "completed" && streamed.reply.generatedAttachments?.length) {
+        await attachGeneratedFiles({
+          conversation: assistantInput.conversation,
+          message: await persistProgress(assistantInput.conversation, "streaming", finalBody, streamed.replyingAgentId),
+          generatedAttachments: streamed.reply.generatedAttachments,
+          replyingAgentId: streamed.replyingAgentId,
+        });
+      }
       const finalMessage = await persistProgress(
         assistantInput.conversation,
         finalStatus,
@@ -680,20 +680,10 @@ export function automationService(db: Db, deps: AutomationServiceDeps = {}) {
         finalReplyPersistence.kind,
         finalReplyPersistence.approvalId,
       );
-      const finalMessageWithAttachments = streamed.outcome === "completed"
-        ? await attachGeneratedFiles({
-          conversation: assistantInput.conversation,
-          message: finalMessage,
-          generatedAttachments: streamed.reply.generatedAttachments,
-          replyingAgentId: streamed.replyingAgentId,
-        })
-        : finalMessage;
-      await finalizeRun(run.id, {
+      terminal = {
         status: finalStatus === "completed" ? "completed" : "failed",
-        terminalChatMessageId: finalMessageWithAttachments?.id ?? assistantProgressMessageId,
-        lastChatMessageId: finalMessageWithAttachments?.id ?? assistantProgressMessageId ?? userMessage.id,
-        completedAt: new Date(),
-      });
+        terminalChatMessageId: finalMessage?.id ?? currentProgressMessageId(),
+      };
     } catch (error) {
       const partialBody = userVisiblePartialBodyFromError(error);
       const failureReason = error instanceof Error ? error.message : String(error);
@@ -706,31 +696,26 @@ export function automationService(db: Db, deps: AutomationServiceDeps = {}) {
         automation.assigneeAgentId,
         {
           eventType: "automation_chat_run_result",
-          automationId: automation.id,
-          automationTitle: automation.title,
-          runId: run.id,
+          ...automationChatRunMetadata(automation, run, conversation.id),
           status: "failed",
           failureReason,
-          links: {
-            automation: `/automations/${automation.id}`,
-            chat: `/messenger/chat/${conversation.id}`,
-          },
         },
       );
-      await finalizeRun(run.id, {
-        status: "failed",
-        failureReason,
-        terminalChatMessageId: failedMessage?.id ?? assistantProgressMessageId,
-        lastChatMessageId: failedMessage?.id ?? assistantProgressMessageId ?? userMessage?.id ?? null,
-        completedAt: new Date(),
-      });
+      terminal = { status: "failed", failureReason, terminalChatMessageId: failedMessage?.id ?? currentProgressMessageId() };
       logger.warn({ err: error, automationId: automation.id, runId: run.id }, "automation chat output run failed");
     } finally {
-      releaseGeneration();
-      notifyChatChanged(conversation.orgId, conversation.id, {
-        automationId: automation.id,
-        runId: run.id,
-      });
+      try {
+        if (terminal?.terminalChatMessageId && userMessage) {
+          if (!deps.settleChatTerminal) throw new Error("Rust Automation terminal settlement is unavailable");
+          await deps.settleChatTerminal({ orgId: run.orgId, runId: run.id, sourceChatMessageId: userMessage.id,
+            terminalChatMessageId: terminal.terminalChatMessageId });
+        } else if (terminal) {
+          await finalizeRun(run.id, { ...terminal, lastChatMessageId: userMessage?.id ?? null, completedAt: new Date() });
+        }
+      } finally {
+        releaseGeneration();
+        notifyChatChanged(conversation.orgId, conversation.id, { automationId: automation.id, runId: run.id });
+      }
     }
   }
 
@@ -1397,7 +1382,21 @@ export function automationService(db: Db, deps: AutomationServiceDeps = {}) {
     });
 
     // Only the transaction that admitted a run owns its audit, notifications and worker.
-    if ("replay" in run) return run.replay;
+    if ("replay" in run) {
+      const prior = run.replay;
+      // A saved assistant reply can outlive the worker or the private listener.
+      // Reuse it after releasing the Automation lock. Rust verifies its turn and run.
+      if (prior.status !== "running" || !prior.linkedChatConversationId || !prior.startedChatMessageId ||
+        !prior.lastChatMessageId || prior.lastChatMessageId === prior.startedChatMessageId ||
+        hasActiveChatGeneration(prior.linkedChatConversationId)) return prior;
+      const reply = await chatSvc.getMessage(prior.linkedChatConversationId, prior.lastChatMessageId);
+      if (!reply || reply.role !== "assistant" || reply.status === "streaming") return prior;
+      if (!deps.settleChatTerminal) throw new Error("Rust Automation terminal settlement is unavailable");
+      await deps.settleChatTerminal({
+        orgId: prior.orgId, runId: prior.id, sourceChatMessageId: prior.startedChatMessageId, terminalChatMessageId: reply.id,
+      });
+      return await getAutomationRunById(prior.id) ?? prior;
+    }
     await notifyAutomationIssueCreated({ automation: input.automation, run });
 
     if (autoStartChatOutputRuns && input.automation.outputMode === "chat_output" && run.status === "running") {

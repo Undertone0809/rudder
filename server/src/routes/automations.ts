@@ -70,7 +70,10 @@ async function sendAutomationWrite(res: Response, request: () => Promise<RustFou
 
 export function automationRoutes(db: Db, rustBridge?: RustFoundationBridge) {
   const router = Router();
-  const svc = automationService(db, { nativeIssueDispatch: rustBridge?.nativeChatHostEnabled === true });
+  const svc = automationService(db, {
+    nativeIssueDispatch: rustBridge?.nativeChatHostEnabled === true,
+    settleChatTerminal: rustBridge?.settleAutomationChatTerminal,
+  });
   const access = accessService(db);
   const nativeAutomationReads = rustBridge?.publicIngressEnabled === true;
 

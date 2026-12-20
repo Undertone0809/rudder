@@ -882,6 +882,11 @@ async fn proxy_request(
     request: HttpRequest,
     payload: web::Payload,
 ) -> HttpResponse {
+    if crate::automation_chat_terminal::is_private_path(request.uri().path()) {
+        return state
+            .foundation
+            .json_error(StatusCode::NOT_FOUND, "route_not_found");
+    }
     if state.config.identity_auth.is_some()
         && let Some(binding) = managed_mcp::binding_reference(&request)
     {

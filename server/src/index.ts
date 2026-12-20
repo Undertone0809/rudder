@@ -1027,6 +1027,7 @@ async function startServerRuntime(
 
   if (config.heartbeatSchedulerEnabled) {
     const automations = automationService(db as any, {
+      settleChatTerminal: appHandle.settleAutomationChatTerminal,
       nativeIssueDispatch: publicIngress?.issueScheduleIntervalMs !== undefined,
     });
     ownInterval("heartbeat-scheduler-interval", setInterval(() => {

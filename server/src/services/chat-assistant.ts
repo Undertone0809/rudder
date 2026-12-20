@@ -527,14 +527,9 @@ export function chatAssistantService(
     const runtimeAgentType = runtimeSource.agentRuntimeType;
     const runtimeAgentId = runtimeSource.descriptor.runtimeAgentId;
     const resultSentinel = `${CHAT_RESULT_SENTINEL_PREFIX}${randomUUID()}__`;
-    const recoveredChatRun = input.resumeRunId
-      ? await chatRunsSvc.adoptRecoveredRun(
-          input.resumeRunId,
-          input.resumeRunOwnerToken ?? "",
-        )
-      : null;
-    const chatRun = recoveredChatRun
-      ?? await chatRunsSvc.createRun({
+    const chatRun = input.resumeRunId
+      ? await chatRunsSvc.adoptRecoveredRun(input.resumeRunId, input.resumeRunOwnerToken ?? "")
+      : await chatRunsSvc.createRun({
           conversation: input.conversation,
           agentId: runtimeAgentId,
           triggerDetail: input.stream ? "chat_assistant_reply_stream" : "chat_assistant_reply",
@@ -551,18 +546,19 @@ export function chatAssistantService(
             managedMcpPolicySnapshot: config.managedExternalMcpBindings ?? [],
           },
         });
-    if (!chatRun) {
-      throw new Error("The waiting Chat run could not be reattached");
-    }
+    if (!chatRun) throw new Error("The waiting Chat run could not be reattached");
     const runId = chatRun.id;
+    const { signal, ownerToken, beforeAttempt } = chatRunsSvc.bindExecution(runId, input.abortSignal);
     await input.onRunCreated?.(runId);
     let runFinalized = false;
+    let cancelled = false;
     const finalizeChatRun = async (
       finalState: Parameters<typeof chatRunsSvc.finalizeRun>[1],
     ) => {
-      const finalized = await chatRunsSvc.finalizeRun(runId, finalState);
+      const finalized = await chatRunsSvc.finalizeRun(runId, { ...finalState, expectedOwnerToken: ownerToken });
       runFinalized = true;
-      return finalized;
+      cancelled = finalized?.status === "cancelled";
+      if (!cancelled && finalized?.status !== finalState.status) throw new Error("Chat run ownership changed");
     };
     const finalizeUnhandledRunFailure = async (error: unknown) => {
       if (runFinalized) return;
@@ -599,17 +595,9 @@ export function chatAssistantService(
         || (safeTrim(sentinelStream.visibleText) ?? ""),
       );
     };
-    const isStopped = () => input.abortSignal?.aborted === true;
-    let removeAbortListener: (() => void) | null = null;
-    if (input.abortSignal) {
-      const abortSignal = input.abortSignal;
-      if (abortSignal.aborted) {
-        freezeStopCutoff();
-      } else {
-        abortSignal.addEventListener("abort", freezeStopCutoff, { once: true });
-        removeAbortListener = () => abortSignal.removeEventListener("abort", freezeStopCutoff);
-      }
-    }
+    const isStopped = () => signal.aborted || cancelled;
+    if (signal.aborted) freezeStopCutoff();
+    else signal.addEventListener("abort", freezeStopCutoff, { once: true });
     type StoppedReply = Extract<StreamChatAssistantReplyResult, { outcome: "stopped" }>;
     let stoppedReplyPromise: Promise<StoppedReply> | null = null;
     const finalizeStoppedReply = (): Promise<StoppedReply> => {
@@ -998,7 +986,7 @@ export function chatAssistantService(
       const resumeSession = input.resumeRunId
         ? {
             sessionId: chatRun.sessionIdBefore ?? null,
-            sessionParams: recoveredChatRun?.sessionParamsBeforeJson ?? null,
+            sessionParams: "sessionParamsBeforeJson" in chatRun ? asRecord(chatRun.sessionParamsBeforeJson) : null,
             sessionDisplayId: chatRun.sessionIdBefore ?? null,
           }
         : {
@@ -1059,7 +1047,7 @@ export function chatAssistantService(
               runId,
             ) ?? undefined
             : undefined,
-          abortSignal: input.abortSignal,
+          abortSignal: signal,
           controlCoordinator: input.controlCoordinator,
           onLog: async (stream, chunk) => {
             if (isStopped()) return;
@@ -1084,8 +1072,9 @@ export function chatAssistantService(
               agentRuntimeType,
               runId,
             ) ?? undefined,
-          onAttemptStart: (_attempt, attemptAdapter) => {
+          onAttemptStart: async (_attempt, attemptAdapter) => {
             assertCompatibilityRuntime(attemptAdapter.type);
+            await beforeAttempt();
             parser = attemptAdapter.parseStdoutLine;
           },
         });
@@ -1095,6 +1084,7 @@ export function chatAssistantService(
         assertCompatibilityRuntime(adapter.type);
         parser = adapter.parseStdoutLine;
         const repairConfig = projectPrimaryRuntimeConfig(config, runtimeAgentType);
+        await beforeAttempt();
         return adapter.execute({
           runId,
           agent: stubAgent({
@@ -1147,7 +1137,7 @@ export function chatAssistantService(
               runId,
             ) ?? undefined
             : undefined,
-          abortSignal: input.abortSignal,
+          abortSignal: signal,
           onLog: async () => undefined,
         });
       };
@@ -1168,7 +1158,10 @@ export function chatAssistantService(
           partialBodyFromRawAssistantText(assistantTextAccumulator.fullText, resultSentinel)
           || (safeTrim(sentinelStream.visibleText) ?? ""),
         );
-        await chatRunsSvc.markWaitingForNetwork(chatRun, networkSuspension);
+        if (!await chatRunsSvc.markWaitingForNetwork(chatRun, networkSuspension, ownerToken)) {
+          await beforeAttempt();
+          throw new Error("Chat run could not enter network recovery");
+        }
         await input.onWaitingForNetwork?.(networkSuspension);
         return {
           outcome: "waiting_for_network",
@@ -1317,7 +1310,7 @@ export function chatAssistantService(
         const errorCode: ChatRecoverableFailureCode = errorMessage.includes("without the required Rudder result sentinel")
           ? "chat_result_missing_sentinel"
           : "chat_result_malformed_json";
-        if (errorCode === "chat_result_missing_sentinel" && !input.abortSignal?.aborted) {
+        if (errorCode === "chat_result_missing_sentinel" && !isStopped()) {
           const priorText = resultText(result);
           if (priorText) {
             sentinelRepairAttempted = true;
@@ -1487,7 +1480,7 @@ export function chatAssistantService(
         },
       );
     } finally {
-      removeAbortListener?.();
+      signal.removeEventListener("abort", freezeStopCutoff);
       await cleanupPreparedAttachments?.().catch(() => undefined);
     }
   }

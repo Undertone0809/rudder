@@ -28,6 +28,7 @@ export type {
 import { requestActivityLinkRead, type ActivityLinkReadInput } from "./activity-link-read-bridge.js";
 import { requestActivityRead, type ActivityReadInput } from "./activity-read-bridge.js";
 import { requestApprovalRead, type ApprovalReadInput } from "./approval-read-bridge.js";
+import { createAutomationChatTerminalBridge, type SettleAutomationChatTerminal } from "./automation-chat-terminal-bridge.js";
 import { requestAutomationRead, type AutomationReadInput } from "./automation-read-bridge.js";
 import { assertAutomationWriteAuthorities, createAutomationWriteBridge, type AutomationWriteBridge } from "./automation-write-bridge.js";
 import { requestCostRead, type CostReadInput } from "./cost-read-bridge.js";
@@ -85,6 +86,7 @@ export interface RustFoundationBridge extends AutomationWriteBridge {
   nativeChatMessages?(actor: RustFoundationActor, orgId: string, input: NativeChatMessageReaderInput): Promise<RustFoundationResponse>;
   expireMcpOAuthSessions?(actor: RustFoundationActor, orgId: string): Promise<void>;
   automationRead?(actor: RustFoundationActor, orgId: string, input: AutomationReadInput): Promise<RustFoundationResponse>;
+  settleAutomationChatTerminal?: SettleAutomationChatTerminal;
   activityLinkRead?(actor: RustFoundationActor, orgId: string, input: ActivityLinkReadInput): Promise<RustFoundationResponse>;
   issueMetadataRead?(actor: RustFoundationActor, orgId: string, input: IssueMetadataReadInput): Promise<RustFoundationResponse>;
   organizationCatalogRead?(actor: RustFoundationActor, orgId: string, input: OrganizationCatalogReadInput): Promise<RustFoundationResponse>;
@@ -479,6 +481,9 @@ export function createRustFoundationBridge(options: RustFoundationBridgeOptions)
       if (!Array.isArray(receipt.privateMutationAuthorities) || !receipt.privateMutationAuthorities.includes("activity_create")) {
         throw new RustFoundationBridgeError("startup_failed", "Rust Activity write authority was not confirmed");
       }
+      if (!receipt.privateMutationAuthorities.includes("automation_chat_terminal")) {
+        throw new RustFoundationBridgeError("startup_failed", "Rust Automation terminal settlement authority was not confirmed");
+      }
       if (!Array.isArray(receipt.readOnlyAuthorities) || !receipt.readOnlyAuthorities.includes("browser_liveness")) {
         throw new RustFoundationBridgeError("startup_failed", "Rust Browser liveness authority was not confirmed");
       }
@@ -800,6 +805,7 @@ export function createRustFoundationBridge(options: RustFoundationBridgeOptions)
       return { status: response.status, contentType: response.headers.get("content-type") ?? "application/json",
         body: Buffer.from(await response.arrayBuffer()) };
     },
+    settleAutomationChatTerminal: createAutomationChatTerminalBridge({ ensureStarted, getBaseUrl: () => baseUrl, actorEnvelopeKey }),
     async runWorkspaceOrdinaryUpdate(actor, input) {
       await ensureStarted();
       if (!baseUrl) throw new RustFoundationBridgeError("request_failed", "Rust foundation bridge is not running");

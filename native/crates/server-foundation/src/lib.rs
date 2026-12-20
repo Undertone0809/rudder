@@ -69,6 +69,7 @@ mod activity_reads;
 pub(crate) mod agent_run_context;
 pub(crate) mod agent_run_worker;
 mod approval_reads;
+mod automation_chat_terminal;
 mod automation_reads;
 pub mod browser_auth;
 mod browser_liveness;
@@ -173,6 +174,7 @@ const PRIVATE_MUTATION_AUTHORITIES: &[&str] = &[
     "messenger_state",
     "calendar",
     "activity_create",
+    "automation_chat_terminal",
     "automation_create",
     "automation_update",
     "automation_delete",
@@ -1257,6 +1259,9 @@ impl AppState {
         let (status, reason) = match error {
             StoreError::NotFound => (StatusCode::NOT_FOUND, "mutation_target_not_found"),
             StoreError::NotOwned => (StatusCode::CONFLICT, "mutation_not_owned"),
+            StoreError::AutomationChatTerminalConflict(_) => {
+                (StatusCode::CONFLICT, "automation_chat_terminal_conflict")
+            }
             StoreError::GoalConflict => (StatusCode::CONFLICT, "goal_conflict"),
             StoreError::GoalForbidden => (StatusCode::FORBIDDEN, "goal_forbidden"),
             StoreError::OrganizationConflict(_) => (StatusCode::CONFLICT, "organization_conflict"),
@@ -1456,6 +1461,11 @@ impl AppState {
                 && ((org_id == browser_liveness::SCOPE
                     && action == browser_liveness::ACTION
                     && request.path() == browser_liveness::PRIVATE_PATH)
+                    || (org_id == automation_chat_terminal::SCOPE
+                        && action == automation_chat_terminal::ACTION
+                        && request.uri().path_and_query().is_some_and(|target| {
+                            target.as_str() == automation_chat_terminal::PRIVATE_PATH
+                        }))
                     || (org_id == "agent-core"
                         && action == "agent.core.execute"
                         && request.path() == "/internal/agent-core")
@@ -2877,6 +2887,10 @@ async fn request_guard(
             // The adapter serializes the established 10 MiB public JSON body again.
             activity_create::PRIVATE_BODY_LIMIT
         }
+        automation_chat_terminal::PRIVATE_PATH => state
+            .config
+            .max_request_bytes
+            .min(automation_chat_terminal::PRIVATE_BODY_LIMIT),
         _ => state.config.max_request_bytes,
     };
     let body = match payload.to_bytes_limited(limit).await {
@@ -3152,6 +3166,10 @@ impl ServerRuntime {
                 .route(
                     browser_liveness::PRIVATE_PATH,
                     web::post().to(browser_liveness::private_probe),
+                )
+                .route(
+                    automation_chat_terminal::PRIVATE_PATH,
+                    web::post().to(automation_chat_terminal::settle_run),
                 )
                 .service(
                     web::resource(public_ingress::automation_writes::PRIVATE_CREATE_PATH)

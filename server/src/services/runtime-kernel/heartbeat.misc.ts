@@ -19,6 +19,7 @@ import { parseObject } from "../../agent-runtimes/utils.js";
 import { conflict, notFound } from "../../errors.js";
 import { logger } from "../../middleware/logger.js";
 import { type BudgetEnforcementScope } from "../budgets.js";
+import { interruptOwnedChatRun } from "../chat-agent-runs.js";
 
 export { prioritizeProjectWorkspaceCandidatesForRun, type ResolvedWorkspaceForRun } from "../agent-run-context.js";
 
@@ -335,6 +336,7 @@ export function createHeartbeatMiscHandlers(context: any) {
       processExitedAt: run.status === "queued" ? new Date() : null,
     });
     if (!cancelled) return await getRun(run.id);
+    if (cancelled.invocationSource === "chat") interruptOwnedChatRun(cancelled.id);
 
     await setWakeupStatus(run.wakeupRequestId, "cancelled", {
       finishedAt: new Date(),

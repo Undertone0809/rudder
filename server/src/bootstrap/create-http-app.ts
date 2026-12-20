@@ -37,6 +37,7 @@ export interface HttpAppHandle {
   close(): Promise<void>;
   readonly publicIngressBaseUrl?: string | null;
   waitForPublicIngressReady?(): Promise<void>;
+  settleAutomationChatTerminal?: import("../services/automation-chat-terminal-bridge.js").SettleAutomationChatTerminal;
 }
 
 export function resolveViteHmrPort(serverPort: number): number {
@@ -350,6 +351,7 @@ export async function createHttpApp(
     }
     return {
       app, close,
+      settleAutomationChatTerminal: rustFoundationBridge.settleAutomationChatTerminal,
       get publicIngressBaseUrl() { return rustFoundationBridge.publicIngressBaseUrl ?? null; },
       waitForPublicIngressReady: () => rustFoundationBridge.waitForPublicIngressReady?.()
         ?? Promise.reject(new Error("Rust public ingress readiness is unavailable")),

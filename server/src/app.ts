@@ -14,6 +14,7 @@ export interface RudderAppHandle {
   close(): Promise<void>;
   readonly publicIngressBaseUrl?: string | null;
   waitForPublicIngressReady?(): Promise<void>;
+  settleAutomationChatTerminal?: import("./services/automation-chat-terminal-bridge.js").SettleAutomationChatTerminal;
 }
 
 type RudderAppStartupOptions = Pick<
@@ -75,6 +76,7 @@ export async function createRudderApp(
 
     return {
       app: httpApp.app,
+      settleAutomationChatTerminal: httpApp.settleAutomationChatTerminal,
       get publicIngressBaseUrl() { return httpApp.publicIngressBaseUrl; },
       waitForPublicIngressReady: httpApp.waitForPublicIngressReady,
       close: () => supervisor.dispose(),
