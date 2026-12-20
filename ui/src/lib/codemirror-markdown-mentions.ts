@@ -1,17 +1,7 @@
 import type { EditorView } from "@codemirror/view";
-import {
-  buildAgentMentionHref,
-  buildAutomationMentionHref,
-  buildChatMentionHref,
-  buildIssueMentionHref,
-  buildLibraryDirectoryMentionHref,
-  buildLibraryDocMentionHref,
-  buildLibraryEntryMentionHref,
-  buildLibraryFileMentionHref,
-  buildProjectMentionHref,
-} from "@rudderhq/shared";
 import type { MentionOption } from "../components/MarkdownEditor";
 import { buildMarkdownLink } from "./markdown-live-preview";
+import { mentionTokenDetails } from "./markdown-mention-token";
 
 export interface CodeMirrorMentionState {
   trigger: "@" | "$";
@@ -27,37 +17,8 @@ export function markdownMentionCompletion(
   option: MentionOption,
   intent?: "reference" | "wake",
 ) {
-  if (option.kind === "skill") {
-    if (!option.skillMarkdownTarget || !option.skillRefLabel) return "";
-    return `${buildMarkdownLink(option.skillRefLabel, option.skillMarkdownTarget)} `;
-  }
-  if (option.kind === "issue" && option.issueId) {
-    return `${buildMarkdownLink(option.name, buildIssueMentionHref(option.issueId, option.issueIdentifier ?? null, null, option.issueStatus ?? null))} `;
-  }
-  if (option.kind === "automation" && option.automationId) {
-    const title = option.automationTitle ?? option.name;
-    return `${buildMarkdownLink(title, buildAutomationMentionHref(option.automationId, title))} `;
-  }
-  if (option.kind === "chat" && option.chatConversationId) {
-    return `${buildMarkdownLink(option.name, buildChatMentionHref(option.chatConversationId, option.chatTitle ?? option.name))} `;
-  }
-  if (option.kind === "library_doc" && option.libraryDocumentId) {
-    return `${buildMarkdownLink(option.name, buildLibraryDocMentionHref(option.libraryDocumentId, option.libraryDocumentTitle ?? option.name))} `;
-  }
-  if (option.kind === "library_file" && option.libraryFilePath) {
-    const href = option.libraryEntryId
-      ? buildLibraryEntryMentionHref(option.libraryEntryId, option.name, option.libraryFilePath)
-      : buildLibraryFileMentionHref(option.libraryFilePath, option.name);
-    return `${buildMarkdownLink(option.name, href)} `;
-  }
-  if (option.kind === "library_directory" && option.libraryDirectoryPath) {
-    return `${buildMarkdownLink(option.name, buildLibraryDirectoryMentionHref(option.libraryDirectoryPath, option.name))} `;
-  }
-  if (option.kind === "project" && option.projectId) {
-    return `${buildMarkdownLink(option.name, buildProjectMentionHref(option.projectId, option.projectColor ?? null, option.projectIcon ?? null))} `;
-  }
-  const agentId = option.agentId ?? option.id.replace(/^agent:/u, "");
-  return `${buildMarkdownLink(option.name, buildAgentMentionHref(agentId, option.agentIcon ?? null, intent))} `;
+  const token = mentionTokenDetails(option, intent);
+  return token ? `${buildMarkdownLink(token.label, token.href)} ` : "";
 }
 
 export function mentionStateAtSelection(

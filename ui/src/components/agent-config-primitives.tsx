@@ -65,6 +65,26 @@ export const adapterLabels: Record<string, string> = {
   http: "HTTP",
 };
 
+/* ---- Shared input class ---- */
+export const inputClass =
+  "w-full rounded-md border border-border px-2.5 py-1.5 bg-transparent outline-none text-sm font-mono placeholder:text-muted-foreground/40";
+
+export function parseCommaArgs(value: string): string[] {
+  return value
+    .split(",")
+    .map((item) => item.trim())
+    .filter(Boolean);
+}
+
+export function formatArgList(value: unknown): string {
+  if (Array.isArray(value)) {
+    return value
+      .filter((item): item is string => typeof item === "string")
+      .join(", ");
+  }
+  return typeof value === "string" ? value : "";
+}
+
 /* ---- Primitive components ---- */
 
 export function HintIcon({ text }: { text: string }) {
@@ -107,21 +127,26 @@ export function Field({
   );
 }
 
-export function ToggleField({
-  label,
-  hint,
-  description,
-  checked,
-  onChange,
-}: {
+interface ToggleFieldProps {
   label: string;
   hint?: string;
   description?: string;
   checked: boolean;
   onChange: (v: boolean) => void;
-}) {
+}
+
+function ToggleRow({
+  label,
+  hint,
+  description,
+  checked,
+  onChange,
+  align,
+}: ToggleFieldProps & { align: "start" | "center" }) {
   return (
-    <div className="flex items-start justify-between gap-3">
+    <div className={align === "start"
+      ? "flex items-start justify-between gap-3"
+      : "flex items-center justify-between gap-3"}>
       <div className="min-w-0">
         <div className="flex items-center gap-1.5">
           <span className={description ? "text-sm text-foreground" : "text-xs text-muted-foreground"}>{label}</span>
@@ -135,7 +160,7 @@ export function ToggleField({
         checked={checked}
         size="sm"
         tone="success"
-        className="mt-0.5 shrink-0"
+        className={align === "start" ? "mt-0.5 shrink-0" : "shrink-0"}
         aria-label={label}
         onClick={() => onChange(!checked)}
       />
@@ -143,11 +168,11 @@ export function ToggleField({
   );
 }
 
+export function ToggleField(props: ToggleFieldProps) {
+  return <ToggleRow {...props} align="start" />;
+}
+
 export function ToggleWithNumber({
-  label,
-  hint,
-  description,
-  checked,
   onCheckedChange,
   number,
   onNumberChange,
@@ -155,11 +180,8 @@ export function ToggleWithNumber({
   numberHint,
   numberPrefix,
   showNumber,
-}: {
-  label: string;
-  hint?: string;
-  description?: string;
-  checked: boolean;
+  ...toggle
+}: Omit<ToggleFieldProps, "onChange"> & {
   onCheckedChange: (v: boolean) => void;
   number: number;
   onNumberChange: (v: number) => void;
@@ -170,25 +192,7 @@ export function ToggleWithNumber({
 }) {
   return (
     <div className="space-y-2">
-      <div className="flex items-center justify-between gap-3">
-        <div className="min-w-0">
-          <div className="flex items-center gap-1.5">
-            <span className={description ? "text-sm text-foreground" : "text-xs text-muted-foreground"}>{label}</span>
-            {hint && <HintIcon text={hint} />}
-          </div>
-          {description ? (
-            <p className="mt-1 max-w-[42rem] text-sm leading-snug text-muted-foreground">{description}</p>
-          ) : null}
-        </div>
-        <ToggleSwitch
-          checked={checked}
-          size="sm"
-          tone="success"
-          aria-label={label}
-          className="shrink-0"
-          onClick={() => onCheckedChange(!checked)}
-        />
-      </div>
+      <ToggleRow {...toggle} onChange={onCheckedChange} align="center" />
       {showNumber && (
         <div className="flex items-center gap-1.5 text-xs text-muted-foreground">
           {numberPrefix && <span>{numberPrefix}</span>}

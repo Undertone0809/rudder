@@ -204,42 +204,42 @@ function upsertSidePanelTarget(
   const matchingBrowser = target.kind === "browser" && target.dedupeKey
     ? tabs.find((candidate) => candidate.kind === "browser" && candidate.dedupeKey === target.dedupeKey)
     : undefined;
-  if (target.kind === "browser" && matchingBrowser?.kind === "browser") {
-    const matchingKey = sidePanelTargetKey(matchingBrowser);
-    const replacement = browserTargetForPhysicalReuse(target, matchingBrowser);
+  const matchingTarget = matchingBrowser
+    ?? tabs.find((candidate) => sidePanelTargetKey(candidate) === nextKey);
+  if (matchingTarget) {
+    const matchingKey = matchingBrowser ? sidePanelTargetKey(matchingBrowser) : nextKey;
+    const replacement = target.kind === "browser" && matchingTarget.kind === "browser"
+      ? browserTargetForPhysicalReuse(target, matchingTarget)
+      : target;
     return {
       activeKey: matchingKey,
       tabs: tabs.map((candidate) => (sidePanelTargetKey(candidate) === matchingKey ? replacement : candidate)),
       openResult: { admitted: true },
     };
   }
-  const matchingTarget = tabs.find((candidate) => sidePanelTargetKey(candidate) === nextKey);
-  if (matchingTarget) {
-    const replacement = target.kind === "browser" && matchingTarget.kind === "browser"
-      ? browserTargetForPhysicalReuse(target, matchingTarget)
-      : target;
-    return {
-      activeKey: nextKey,
-      tabs: tabs.map((candidate) => (sidePanelTargetKey(candidate) === nextKey ? replacement : candidate)),
-      openResult: { admitted: true },
-    };
+  if (target.kind === "browser") {
+    const count = tabs.filter((candidate) => candidate.kind === "browser").length;
+    if (!allowNewBrowserGuest || count >= MAX_BROWSER_TABS_PER_CONTEXT) {
+      return { activeKey, tabs, openResult: { admitted: false, reason: "browser_capacity" } };
+    }
   }
-  const nextTabs = [...tabs, target];
-  if (target.kind !== "browser") {
-    return { activeKey: nextKey, tabs: nextTabs, openResult: { admitted: true } };
-  }
-  const browserTabCount = tabs.filter((candidate) => candidate.kind === "browser").length;
-  if (
-    allowNewBrowserGuest
-    && browserTabCount < MAX_BROWSER_TABS_PER_CONTEXT
-  ) {
-    return { activeKey: nextKey, tabs: nextTabs, openResult: { admitted: true } };
-  }
+  return { activeKey: nextKey, tabs: [...tabs, target], openResult: { admitted: true } };
+}
 
+function withoutTarget(
+  state: SidePanelContextState,
+  key: string,
+  index: number,
+): SidePanelContextState {
+  const tabs = state.tabs.filter((candidate) => sidePanelTargetKey(candidate) !== key);
+  if (!tabs.length) return { activeKey: null, hasPanelState: true, open: false, tabs };
+  if (state.activeKey !== key) return { ...state, tabs };
+  const fallback = tabs[Math.min(Math.max(index, 0), tabs.length - 1)] ?? tabs.at(-1);
   return {
-    activeKey,
+    activeKey: fallback ? sidePanelTargetKey(fallback) : null,
+    hasPanelState: true,
+    open: true,
     tabs,
-    openResult: { admitted: false, reason: "browser_capacity" },
   };
 }
 
@@ -367,27 +367,28 @@ export function SidePanelProvider({ children }: { children: ReactNode }) {
     setCurrentContextKey((previousKey) => (previousKey === normalizedKey ? previousKey : normalizedKey));
   }, [notifyBeforeOpen]);
 
-  const openTarget = useCallback((
+  // A current-context callback keeps its render's key. An explicit open can
+  // target a background context, so check the current key again after writing.
+  function openInContext(
+    destination: { current: string; forceNew: boolean } | { context: string | null },
     target: SidePanelTarget,
     options?: SidePanelOpenOptions,
-  ): SidePanelOpenResult => {
+  ): SidePanelOpenResult {
     if (openSidePanelTargetOnMobile(target)) return { admitted: true };
     notifyBeforeOpen();
+    const currentContext = "current" in destination;
+    const key = currentContext ? destination.current : normalizeContextKey(destination.context);
+    const forceNew = currentContext && destination.forceNew;
     let openResult: SidePanelOpenResult = { admitted: true };
-    writeContextState(contextKey, (current) => {
-      const sideBrowserInstances = sidePanelBrowserInstances(
-        contextStatesRef.current,
-      );
+    const nextState = writeContextState(key, (current) => {
+      const instances = sidePanelBrowserInstances(contextStatesRef.current);
       const allowNewBrowserGuest = target.kind !== "browser"
-        || sideBrowserInstances.has(browserViewInstanceId(target))
-        || (
-          options?.allowNewBrowserGuest !== false
-          && sideBrowserInstances.size < MAX_BROWSER_TABS_PER_CONTEXT
-        );
+        || (!forceNew && instances.has(browserViewInstanceId(target)))
+        || (options?.allowNewBrowserGuest !== false && instances.size < MAX_BROWSER_TABS_PER_CONTEXT);
       const result = upsertSidePanelTarget(
         current.tabs,
         current.activeKey,
-        targetWithViewInstance(current.tabs, target, false),
+        targetWithViewInstance(current.tabs, target, forceNew),
         allowNewBrowserGuest,
       );
       openResult = result.openResult;
@@ -398,83 +399,29 @@ export function SidePanelProvider({ children }: { children: ReactNode }) {
         tabs: result.tabs,
       };
     });
-    setOpen(true);
-    return openResult;
-  }, [contextKey, notifyBeforeOpen, writeContextState]);
-
-  const openTargetInNewTab = useCallback((
-    target: SidePanelTarget,
-    options?: SidePanelOpenOptions,
-  ): SidePanelOpenResult => {
-    if (openSidePanelTargetOnMobile(target)) return { admitted: true };
-    notifyBeforeOpen();
-    let openResult: SidePanelOpenResult = { admitted: true };
-    writeContextState(contextKey, (current) => {
-      const sideBrowserInstances = sidePanelBrowserInstances(
-        contextStatesRef.current,
-      );
-      const allowNewBrowserGuest = target.kind !== "browser"
-        || (
-          options?.allowNewBrowserGuest !== false
-          && sideBrowserInstances.size < MAX_BROWSER_TABS_PER_CONTEXT
-        );
-      const result = upsertSidePanelTarget(
-        current.tabs,
-        current.activeKey,
-        targetWithViewInstance(current.tabs, target, true),
-        allowNewBrowserGuest,
-      );
-      openResult = result.openResult;
-      return {
-        activeKey: result.activeKey,
-        hasPanelState: true,
-        open: true,
-        tabs: result.tabs,
-      };
-    });
-    setOpen(true);
-    return openResult;
-  }, [contextKey, notifyBeforeOpen, writeContextState]);
-
-  const openTargetForContext = useCallback((
-    nextContextKey: string | null,
-    target: SidePanelTarget,
-    options?: SidePanelOpenOptions,
-  ): SidePanelOpenResult => {
-    if (openSidePanelTargetOnMobile(target)) return { admitted: true };
-    notifyBeforeOpen();
-    const normalizedKey = normalizeContextKey(nextContextKey);
-    let openResult: SidePanelOpenResult = { admitted: true };
-    const nextState = writeContextState(normalizedKey, (current) => {
-      const sideBrowserInstances = sidePanelBrowserInstances(
-        contextStatesRef.current,
-      );
-      const allowNewBrowserGuest = target.kind !== "browser"
-        || sideBrowserInstances.has(browserViewInstanceId(target))
-        || (
-          options?.allowNewBrowserGuest !== false
-          && sideBrowserInstances.size < MAX_BROWSER_TABS_PER_CONTEXT
-        );
-      const result = upsertSidePanelTarget(
-        current.tabs,
-        current.activeKey,
-        targetWithViewInstance(current.tabs, target, false),
-        allowNewBrowserGuest,
-      );
-      openResult = result.openResult;
-      return {
-        activeKey: result.activeKey,
-        hasPanelState: true,
-        open: true,
-        tabs: result.tabs,
-      };
-    });
-    if (normalizedKey === currentContextKeyRef.current) {
+    if (currentContext) {
+      setOpen(true);
+    } else if (key === currentContextKeyRef.current) {
       setCurrentContextState(nextState);
       setOpen(true);
     }
     return openResult;
-  }, [notifyBeforeOpen, writeContextState]);
+  }
+
+  const openTarget = useCallback<SidePanelContextValue["openTarget"]>(
+    (target, options) => openInContext({ current: contextKey, forceNew: false }, target, options),
+    [contextKey, notifyBeforeOpen, writeContextState],
+  );
+
+  const openTargetInNewTab = useCallback<SidePanelContextValue["openTargetInNewTab"]>(
+    (target, options) => openInContext({ current: contextKey, forceNew: true }, target, options),
+    [contextKey, notifyBeforeOpen, writeContextState],
+  );
+
+  const openTargetForContext = useCallback<SidePanelContextValue["openTargetForContext"]>(
+    (context, target, options) => openInContext({ context }, target, options),
+    [notifyBeforeOpen, writeContextState],
+  );
 
   const showPanel = useCallback(() => {
     notifyBeforeOpen();
@@ -571,35 +518,19 @@ export function SidePanelProvider({ children }: { children: ReactNode }) {
       return { detached: false, reason: "revision_mismatch", revision };
     }
     const target = current.tabs[detachingIndex]!;
-    const nextState = writeContextState(normalizedKey, (contextState) => {
-      const nextTabs = contextState.tabs.filter((candidate) => sidePanelTargetKey(candidate) !== exactKey);
-      if (nextTabs.length === 0) {
-        return { activeKey: null, hasPanelState: true, open: false, tabs: [] };
-      }
-      if (contextState.activeKey !== exactKey) return { ...contextState, tabs: nextTabs };
-      const fallbackTarget = nextTabs[Math.min(detachingIndex, nextTabs.length - 1)] ?? null;
-      return {
-        activeKey: fallbackTarget ? sidePanelTargetKey(fallbackTarget) : null,
-        hasPanelState: true,
-        open: true,
-        tabs: nextTabs,
-      };
-    });
+    const nextState = writeContextState(normalizedKey, (state) => (
+      withoutTarget(state, exactKey, detachingIndex)
+    ));
     if (normalizedKey === currentContextKeyRef.current) setOpen(nextState.open);
     return { detached: true, revision, target };
   }, [writeContextState]);
 
   const closeTarget = useCallback((key: string) => {
     writeContextState(contextKey, (current) => {
-      const closingIndex = current.tabs.findIndex((candidate) => sidePanelTargetKey(candidate) === key);
-      const nextTabs = current.tabs.filter((candidate) => sidePanelTargetKey(candidate) !== key);
-      if (nextTabs.length === 0) {
-        setOpen(false);
-        return { activeKey: null, hasPanelState: true, open: false, tabs: [] };
-      }
-      if (current.activeKey !== key) return { ...current, tabs: nextTabs };
-      const fallbackTarget = nextTabs[Math.min(Math.max(closingIndex, 0), nextTabs.length - 1)] ?? nextTabs.at(-1) ?? null;
-      return { activeKey: fallbackTarget ? sidePanelTargetKey(fallbackTarget) : null, hasPanelState: true, open: true, tabs: nextTabs };
+      const index = current.tabs.findIndex((candidate) => sidePanelTargetKey(candidate) === key);
+      const next = withoutTarget(current, key, index);
+      if (!next.tabs.length) setOpen(false);
+      return next;
     });
   }, [contextKey, writeContextState]);
 

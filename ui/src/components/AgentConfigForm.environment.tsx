@@ -41,9 +41,11 @@ export type { CreateConfigValues } from "@rudderhq/agent-runtime-utils";
 export function AdapterEnvironmentResult({
   result,
   label,
+  compact = false,
 }: {
   result: AgentRuntimeEnvironmentTestResult;
   label?: string;
+  compact?: boolean;
 }) {
   const displayStatus = normalizeRuntimeEnvironmentDisplayStatus(result.status) ?? "pass";
   const visibleChecks = filterRuntimeEnvironmentDisplayChecks(result);
@@ -57,17 +59,22 @@ export function AdapterEnvironmentResult({
       : "text-red-700 dark:text-red-300 border-red-300 dark:border-red-500/40 bg-red-50 dark:bg-red-500/10";
 
   return (
-    <div className={`rounded-md border px-3 py-2 text-xs ${statusClass}`}>
+    <div className={compact
+      ? `rounded-md border px-2.5 py-2 text-[11px] ${statusClass}`
+      : `rounded-md border px-3 py-2 text-xs ${statusClass}`}>
       <div className="flex items-center justify-between gap-2">
         <span className="font-medium">{label ? `${label}: ${statusLabel}` : statusLabel}</span>
-        <span className="text-[11px] opacity-80">
+        <span className={compact ? "opacity-80" : "text-[11px] opacity-80"}>
           {formatTime(result.testedAt)}
         </span>
       </div>
       {visibleChecks.length > 0 ? (
-        <div className="mt-2 space-y-1.5">
+        <div className={compact ? "mt-1.5 space-y-1" : "mt-2 space-y-1.5"}>
           {visibleChecks.map((check, idx) => (
-            <div key={`${check.code}-${idx}`} className="text-[11px] leading-relaxed break-words">
+            <div
+              key={`${check.code}-${idx}`}
+              className={compact ? "leading-relaxed break-words" : "text-[11px] leading-relaxed break-words"}
+            >
               <span className="font-medium uppercase tracking-wide opacity-80">
                 {check.level}
               </span>

@@ -60,6 +60,22 @@ async function createConfiguredOrganization(page: Page, name: string) {
   return { ...organization, chatAgent };
 }
 
+function seedMessengerChat(page: Page, orgId: string, chat: {
+  title: string;
+  summary: string;
+  preferredAgentId?: string;
+  contextLinks?: Array<{ entityType: "project"; entityId: string }>;
+}) {
+  return page.request.post(`/api/orgs/${orgId}/chats`, {
+    data: {
+      ...chat,
+      initialMessage: { body: chat.summary },
+      issueCreationMode: "manual_approval",
+      planMode: false,
+    },
+  });
+}
+
 function threadTestId(threadKey: string) {
   return `messenger-thread-${threadKey.replace(/[^a-zA-Z0-9_-]/g, "-")}`;
 }
@@ -789,13 +805,9 @@ test.describe("Messenger unified threads contract", () => {
       "Second unread thread below the fold",
       "Third unread thread below the fold",
     ].entries()) {
-      const targetChatRes = await page.request.post(`/api/orgs/${organization.id}/chats`, {
-        data: {
-          title,
-          summary: "Double-clicking Messenger should cycle through this unread thread.",
-          issueCreationMode: "manual_approval",
-          planMode: false,
-        },
+      const targetChatRes = await seedMessengerChat(page, organization.id, {
+        title,
+        summary: "Double-clicking Messenger should cycle through this unread thread.",
       });
       expect(targetChatRes.ok()).toBe(true);
       const targetChat = await targetChatRes.json() as { id: string; title: string };
@@ -826,13 +838,9 @@ test.describe("Messenger unified threads contract", () => {
     }
 
     for (let index = 0; index < 45; index += 1) {
-      const fillerRes = await page.request.post(`/api/orgs/${organization.id}/chats`, {
-        data: {
-          title: `Read filler chat ${String(index + 1).padStart(2, "0")}`,
-          summary: "This read chat keeps the unread target below the first loaded sidebar page.",
-          issueCreationMode: "manual_approval",
-          planMode: false,
-        },
+      const fillerRes = await seedMessengerChat(page, organization.id, {
+        title: `Read filler chat ${String(index + 1).padStart(2, "0")}`,
+        summary: "This read chat keeps the unread target below the first loaded sidebar page.",
       });
       expect(fillerRes.ok()).toBe(true);
     }
@@ -893,13 +901,9 @@ test.describe("Messenger unified threads contract", () => {
     expect(currentUserId).toBeTruthy();
 
     const organization = await createConfiguredOrganization(page, `Messenger-Rail-Dismiss-${Date.now()}`);
-    const chatRes = await page.request.post(`/api/orgs/${organization.id}/chats`, {
-      data: {
-        title: "Rail dismiss unread chat",
-        summary: "Right-clicking Messenger should dismiss this unread thread.",
-        issueCreationMode: "manual_approval",
-        planMode: false,
-      },
+    const chatRes = await seedMessengerChat(page, organization.id, {
+      title: "Rail dismiss unread chat",
+      summary: "Right-clicking Messenger should dismiss this unread thread.",
     });
     expect(chatRes.ok()).toBe(true);
     const chat = await chatRes.json() as { id: string };
@@ -954,13 +958,9 @@ test.describe("Messenger unified threads contract", () => {
   test("archives a Messenger chat from the sidebar and removes it from the thread list", async ({ page }) => {
     const organization = await createConfiguredOrganization(page, `Messenger-Archive-${Date.now()}`);
 
-    const chatRes = await page.request.post(`/api/orgs/${organization.id}/chats`, {
-      data: {
-        title: "Archive me",
-        summary: "This chat should disappear from Messenger after archiving.",
-        issueCreationMode: "manual_approval",
-        planMode: false,
-      },
+    const chatRes = await seedMessengerChat(page, organization.id, {
+      title: "Archive me",
+      summary: "This chat should disappear from Messenger after archiving.",
     });
     expect(chatRes.ok()).toBe(true);
     const chat = await chatRes.json();
@@ -1019,26 +1019,18 @@ test.describe("Messenger unified threads contract", () => {
     expect(projectRes.ok()).toBe(true);
     const project = await projectRes.json() as { id: string; name: string };
 
-    const projectChatRes = await page.request.post(`/api/orgs/${organization.id}/chats`, {
-      data: {
-        title: "Project agent thread",
-        summary: "This thread should appear under both its agent and project grouping.",
-        issueCreationMode: "manual_approval",
-        planMode: false,
-        preferredAgentId: agent.id,
-        contextLinks: [{ entityType: "project", entityId: project.id }],
-      },
+    const projectChatRes = await seedMessengerChat(page, organization.id, {
+      title: "Project agent thread",
+      summary: "This thread should appear under both its agent and project grouping.",
+      preferredAgentId: agent.id,
+      contextLinks: [{ entityType: "project", entityId: project.id }],
     });
     expect(projectChatRes.ok()).toBe(true);
     const projectChat = await projectChatRes.json() as { id: string };
 
-    const defaultedChatRes = await page.request.post(`/api/orgs/${organization.id}/chats`, {
-      data: {
-        title: "Defaulted agent thread",
-        summary: "The server should attach the organization default agent.",
-        issueCreationMode: "manual_approval",
-        planMode: false,
-      },
+    const defaultedChatRes = await seedMessengerChat(page, organization.id, {
+      title: "Defaulted agent thread",
+      summary: "The server should attach the organization default agent.",
     });
     expect(defaultedChatRes.ok()).toBe(true);
     const defaultedChat = await defaultedChatRes.json() as { id: string; preferredAgentId: string | null };
@@ -1148,14 +1140,10 @@ test.describe("Messenger unified threads contract", () => {
     const project = await projectRes.json() as { id: string };
 
     const createProjectChat = async (title: string) => {
-      const response = await page.request.post(`/api/orgs/${organization.id}/chats`, {
-        data: {
-          title,
-          summary: `${title} summary`,
-          issueCreationMode: "manual_approval",
-          planMode: false,
-          contextLinks: [{ entityType: "project", entityId: project.id }],
-        },
+      const response = await seedMessengerChat(page, organization.id, {
+        title,
+        summary: `${title} summary`,
+        contextLinks: [{ entityType: "project", entityId: project.id }],
       });
       expect(response.ok()).toBe(true);
       return response.json() as Promise<{ id: string }>;
@@ -1657,13 +1645,9 @@ test.describe("Messenger unified threads contract", () => {
   test("aligns the New chat entry with custom group cards", async ({ page }) => {
     const organization = await createConfiguredOrganization(page, `Messenger-New-Chat-Alignment-${Date.now()}`);
 
-    const chatRes = await page.request.post(`/api/orgs/${organization.id}/chats`, {
-      data: {
-        title: "Grouped alignment tab",
-        summary: "Alignment fixture",
-        issueCreationMode: "manual_approval",
-        planMode: false,
-      },
+    const chatRes = await seedMessengerChat(page, organization.id, {
+      title: "Grouped alignment tab",
+      summary: "Alignment fixture",
     });
     expect(chatRes.ok()).toBe(true);
     const chat = await chatRes.json() as { id: string };
@@ -1860,13 +1844,9 @@ test.describe("Messenger unified threads contract", () => {
     const organization = await createConfiguredOrganization(page, `Messenger-Arc-Groups-${Date.now()}`);
 
     async function createChat(title: string, summary = `${title} summary`) {
-      const res = await page.request.post(`/api/orgs/${organization.id}/chats`, {
-        data: {
-          title,
-          summary,
-          issueCreationMode: "manual_approval",
-          planMode: false,
-        },
+      const res = await seedMessengerChat(page, organization.id, {
+        title,
+        summary,
       });
       expect(res.ok()).toBe(true);
       return res.json() as Promise<{ id: string }>;
@@ -2183,13 +2163,9 @@ test.describe("Messenger unified threads contract", () => {
   test("groups aggregate issue and synthetic Messenger rows through the same group contract", async ({ page }) => {
     const organization = await createConfiguredOrganization(page, `Messenger-Nonchat-Groups-${Date.now()}`);
 
-    const chatRes = await page.request.post(`/api/orgs/${organization.id}/chats`, {
-      data: {
-        title: "Grouped contract chat",
-        summary: "Chat row keeps the group mixed with non-chat rows.",
-        issueCreationMode: "manual_approval",
-        planMode: false,
-      },
+    const chatRes = await seedMessengerChat(page, organization.id, {
+      title: "Grouped contract chat",
+      summary: "Chat row keeps the group mixed with non-chat rows.",
     });
     expect(chatRes.ok()).toBe(true);
     const chat = await chatRes.json() as { id: string };
@@ -2497,13 +2473,9 @@ test.describe("Messenger unified threads contract", () => {
     const organization = await createConfiguredOrganization(page, `Messenger-Custom-Group-Pin-${Date.now()}`);
 
     async function createChat(title: string) {
-      const res = await page.request.post(`/api/orgs/${organization.id}/chats`, {
-        data: {
-          title,
-          summary: `${title} summary`,
-          issueCreationMode: "manual_approval",
-          planMode: false,
-        },
+      const res = await seedMessengerChat(page, organization.id, {
+        title,
+        summary: `${title} summary`,
       });
       expect(res.ok()).toBe(true);
       return res.json() as Promise<{ id: string }>;
@@ -2674,13 +2646,9 @@ test.describe("Messenger unified threads contract", () => {
     const organization = await createConfiguredOrganization(page, `Messenger-Tab-Reorder-${Date.now()}`);
 
     async function createChat(title: string, summary = `${title} summary`) {
-      const res = await page.request.post(`/api/orgs/${organization.id}/chats`, {
-        data: {
-          title,
-          summary,
-          issueCreationMode: "manual_approval",
-          planMode: false,
-        },
+      const res = await seedMessengerChat(page, organization.id, {
+        title,
+        summary,
       });
       expect(res.ok()).toBe(true);
       return res.json() as Promise<{ id: string }>;
@@ -2809,25 +2777,17 @@ test.describe("Messenger unified threads contract", () => {
   test("pins a Messenger chat from the sidebar and promotes it above recent threads", async ({ page }) => {
     const organization = await createConfiguredOrganization(page, `Messenger-Pin-${Date.now()}`);
 
-    const olderChatRes = await page.request.post(`/api/orgs/${organization.id}/chats`, {
-      data: {
-        title: "Pinned older chat",
-        summary: "This chat should move above newer activity after pinning.",
-        issueCreationMode: "manual_approval",
-        planMode: false,
-      },
+    const olderChatRes = await seedMessengerChat(page, organization.id, {
+      title: "Pinned older chat",
+      summary: "This chat should move above newer activity after pinning.",
     });
     expect(olderChatRes.ok()).toBe(true);
     const olderChat = await olderChatRes.json();
     await page.waitForTimeout(25);
 
-    const newerChatRes = await page.request.post(`/api/orgs/${organization.id}/chats`, {
-      data: {
-        title: "Recent unpinned chat",
-        summary: "This chat is newer but not pinned.",
-        issueCreationMode: "manual_approval",
-        planMode: false,
-      },
+    const newerChatRes = await seedMessengerChat(page, organization.id, {
+      title: "Recent unpinned chat",
+      summary: "This chat is newer but not pinned.",
     });
     expect(newerChatRes.ok()).toBe(true);
     const newerChat = await newerChatRes.json();
@@ -2867,13 +2827,9 @@ test.describe("Messenger unified threads contract", () => {
     const organization = await createConfiguredOrganization(page, `Messenger-Pin-Hover-${Date.now()}`);
 
     async function createPinnedChat(title: string, summary: string) {
-      const chatRes = await page.request.post(`/api/orgs/${organization.id}/chats`, {
-        data: {
-          title,
-          summary,
-          issueCreationMode: "manual_approval",
-          planMode: false,
-        },
+      const chatRes = await seedMessengerChat(page, organization.id, {
+        title,
+        summary,
       });
       expect(chatRes.ok()).toBe(true);
       const chat = await chatRes.json();
@@ -2935,25 +2891,17 @@ test.describe("Messenger unified threads contract", () => {
   test("renders pinned Messenger chats from thread summaries before the full chat list responds", async ({ page }) => {
     const organization = await createConfiguredOrganization(page, `Messenger-Pin-Cold-${Date.now()}`);
 
-    const olderChatRes = await page.request.post(`/api/orgs/${organization.id}/chats`, {
-      data: {
-        title: "Pinned summary chat",
-        summary: "Pinned should render from the Messenger thread summary payload.",
-        issueCreationMode: "manual_approval",
-        planMode: false,
-      },
+    const olderChatRes = await seedMessengerChat(page, organization.id, {
+      title: "Pinned summary chat",
+      summary: "Pinned should render from the Messenger thread summary payload.",
     });
     expect(olderChatRes.ok()).toBe(true);
     const olderChat = await olderChatRes.json();
     await page.waitForTimeout(25);
 
-    const newerChatRes = await page.request.post(`/api/orgs/${organization.id}/chats`, {
-      data: {
-        title: "Recent unpinned summary chat",
-        summary: "This chat is newer but should stay in Recent.",
-        issueCreationMode: "manual_approval",
-        planMode: false,
-      },
+    const newerChatRes = await seedMessengerChat(page, organization.id, {
+      title: "Recent unpinned summary chat",
+      summary: "This chat is newer but should stay in Recent.",
     });
     expect(newerChatRes.ok()).toBe(true);
     const newerChat = await newerChatRes.json();
@@ -3032,14 +2980,10 @@ test.describe("Messenger unified threads contract", () => {
     expect(projectRes.ok()).toBe(true);
     const project = await projectRes.json();
 
-    const chatRes = await page.request.post(`/api/orgs/${organization.id}/chats`, {
-      data: {
-        title: "Messenger intake",
-        summary: "Clarify, route, and keep the conversation lightweight.",
-        issueCreationMode: "manual_approval",
-        planMode: false,
-        contextLinks: [{ entityType: "project", entityId: project.id }],
-      },
+    const chatRes = await seedMessengerChat(page, organization.id, {
+      title: "Messenger intake",
+      summary: "Clarify, route, and keep the conversation lightweight.",
+      contextLinks: [{ entityType: "project", entityId: project.id }],
     });
     expect(chatRes.ok()).toBe(true);
     const chat = await chatRes.json();
@@ -3254,24 +3198,16 @@ test.describe("Messenger unified threads contract", () => {
     expect(currentUserId).toBeTruthy();
 
     const organization = await createConfiguredOrganization(page, `Messenger-Split-Issues-${Date.now()}`);
-    const newerChatRes = await page.request.post(`/api/orgs/${organization.id}/chats`, {
-      data: {
-        title: "Split newer chat",
-        summary: "This chat should stay above the split issue.",
-        issueCreationMode: "manual_approval",
-        planMode: false,
-      },
+    const newerChatRes = await seedMessengerChat(page, organization.id, {
+      title: "Split newer chat",
+      summary: "This chat should stay above the split issue.",
     });
     expect(newerChatRes.ok()).toBe(true);
     const newerChat = await newerChatRes.json();
 
-    const olderChatRes = await page.request.post(`/api/orgs/${organization.id}/chats`, {
-      data: {
-        title: "Split older chat",
-        summary: "This chat should stay below the split issue.",
-        issueCreationMode: "manual_approval",
-        planMode: false,
-      },
+    const olderChatRes = await seedMessengerChat(page, organization.id, {
+      title: "Split older chat",
+      summary: "This chat should stay below the split issue.",
     });
     expect(olderChatRes.ok()).toBe(true);
     const olderChat = await olderChatRes.json();
@@ -4313,13 +4249,9 @@ test.describe("Messenger unified threads contract", () => {
   test("re-enters Messenger at the last opened thread for the same organization", async ({ page }) => {
     const organization = await createConfiguredOrganization(page, `Messenger-Memory-${Date.now()}`);
 
-    const firstChatRes = await page.request.post(`/api/orgs/${organization.id}/chats`, {
-      data: {
-        title: "Remember me",
-        summary: "This should become the remembered Messenger entry.",
-        issueCreationMode: "manual_approval",
-        planMode: false,
-      },
+    const firstChatRes = await seedMessengerChat(page, organization.id, {
+      title: "Remember me",
+      summary: "This should become the remembered Messenger entry.",
     });
     expect(firstChatRes.ok()).toBe(true);
     const firstChat = await firstChatRes.json();
@@ -4341,14 +4273,10 @@ test.describe("Messenger unified threads contract", () => {
   test("opening an unread Messenger chat clears both the thread badge and the rail badge", async ({ page }) => {
     const organization = await createConfiguredOrganization(page, `Messenger-Read-${Date.now()}`);
 
-    const chatRes = await page.request.post(`/api/orgs/${organization.id}/chats`, {
-      data: {
-        title: "Unread chat",
-        summary: "Unread badge regression check",
-        preferredAgentId: organization.chatAgent.id,
-        issueCreationMode: "manual_approval",
-        planMode: false,
-      },
+    const chatRes = await seedMessengerChat(page, organization.id, {
+      title: "Unread chat",
+      summary: "Unread badge regression check",
+      preferredAgentId: organization.chatAgent.id,
     });
     expect(chatRes.ok()).toBe(true);
     const chat = await chatRes.json();
@@ -4442,13 +4370,9 @@ test.describe("Messenger unified threads contract", () => {
   test("keeps legacy entry points redirecting into Messenger routes", async ({ page }) => {
     const organization = await createConfiguredOrganization(page, `Messenger-Redirects-${Date.now()}`);
 
-    const chatRes = await page.request.post(`/api/orgs/${organization.id}/chats`, {
-      data: {
-        title: "Redirect chat",
-        summary: "Legacy route redirect test",
-        issueCreationMode: "manual_approval",
-        planMode: false,
-      },
+    const chatRes = await seedMessengerChat(page, organization.id, {
+      title: "Redirect chat",
+      summary: "Legacy route redirect test",
     });
     expect(chatRes.ok()).toBe(true);
     const chat = await chatRes.json();
@@ -4477,14 +4401,10 @@ test.describe("Messenger unified threads contract", () => {
   test("uses the latest chat reply as the chat preview and keeps Messenger time labels aligned", async ({ page }) => {
     const organization = await createConfiguredOrganization(page, `Messenger-Preview-${Date.now()}`);
 
-    const chatRes = await page.request.post(`/api/orgs/${organization.id}/chats`, {
-      data: {
-        title: "Preview thread",
-        summary: "Fallback preview text that should be replaced by the assistant reply.",
-        preferredAgentId: organization.chatAgent.id,
-        issueCreationMode: "manual_approval",
-        planMode: false,
-      },
+    const chatRes = await seedMessengerChat(page, organization.id, {
+      title: "Preview thread",
+      summary: "Fallback preview text that should be replaced by the assistant reply.",
+      preferredAgentId: organization.chatAgent.id,
     });
     expect(chatRes.ok()).toBe(true);
     const chat = await chatRes.json();

@@ -50,6 +50,7 @@ test("Library markdown editor can mention global Rudder entities", async ({ page
   const chatRes = await page.request.post(`/api/orgs/${organization.id}/chats`, {
     data: {
       title: `MentionChat${suffix}`,
+      initialMessage: { body: "Editor setup." },
       summary: "Mention target chat.",
     },
   });
