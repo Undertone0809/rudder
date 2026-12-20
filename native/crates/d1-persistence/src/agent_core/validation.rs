@@ -799,7 +799,7 @@ impl<'a> EnvBinding<'a> {
                 if version.is_some_and(|value| {
                     if strict_keys {
                         value.as_str() != Some("latest")
-                            && !value.as_u64().is_some_and(|value| value > 0)
+                            && value.as_u64().is_none_or(|value| value == 0)
                     } else {
                         !valid_public_secret_version(value)
                     }
