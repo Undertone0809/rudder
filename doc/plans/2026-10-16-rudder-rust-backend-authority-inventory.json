@@ -57606,42 +57606,7 @@
       "review_status": "reviewed"
     }
   ],
-  "reviewed_legacy_fence_changes": [
-    {
-      "path": "server/src/services/automations.ts",
-      "base_sha256": "8ec723272a9ac0172a4ce4e89acff7133700942f6f7429ca15c601a0cdd60016",
-      "head_sha256": "87b8b4b290fde41a8071d5ae69d39bd737038b56ed13fa0d85cbbd0a39c16e3a",
-      "rust_authority": "native/crates/d1-persistence/src/automation_management/issue_dispatch.rs::dispatch and native/crates/server-foundation/src/public_ingress/automation_writes.rs::dispatch_alias",
-      "compatibility_boundary": "Reject Issue dispatch under Rust ownership, reject unowned triggers and preserve the next scheduled occurrence and skip audit, notifications and worker launch for replays. Chat and explicit off remain on the existing Node path.",
-      "retirement_criterion": "Remove when Rust owns Chat dispatch and the legacy Node listener is retired.",
-      "reviewer": "/root/issue_review20",
-      "review_reference": "Independent stage review of Issue dispatch against #513, source diff 80061c220ebb52800e8f60b88618acbe4978ad1c78760d19480dc95a1e0b23e9.",
-      "review_status": "reviewed",
-      "id": "automation-issue-dispatch-owner-v1",
-      "semantic_operation": "automation.dispatch",
-      "change_kind": "existing_operation_mapping",
-      "base_surface": {
-        "type": "database_call_candidate",
-        "signature": "server/src/services/automations.ts|db-call|db|transaction|async (tx) => { const txDb = tx as unknown as Db; await tx.execute( sql`select id from ${automations} … [sha256:34a1798d1b0e7448b205920fee32c7e27b07d52d6f1dab2dc2b425e69e9a9058]",
-        "line": 1168
-      },
-      "base_protected_surface": {
-        "type": "database_write_candidate",
-        "signature": "server/src/services/automations.ts|db-write-candidate|txDb|insert|automationRuns",
-        "line": 1195
-      },
-      "head_surface": {
-        "type": "database_call_candidate",
-        "signature": "server/src/services/automations.ts|db-call|db|transaction|async (tx) => { const txDb = tx as unknown as Db; const [locked] = await tx.execute<{ output_mode: str… [sha256:7df71d4b97eaca67653618492117876b1f0977e9c58d6ff8bd96031fd64667e7]",
-        "line": 1168
-      },
-      "head_protected_surface": {
-        "type": "database_write_candidate",
-        "signature": "server/src/services/automations.ts|db-write-candidate|txDb|insert|automationRuns",
-        "line": 1199
-      }
-    }
-  ],
+  "reviewed_legacy_fence_changes": [],
   "reviewed_transport_admissions": [
     {
       "mount_receiver": "router",
