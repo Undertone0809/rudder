@@ -2,8 +2,8 @@
 //! are organization-scoped; the D1 projection remains the response authority.
 
 use super::*;
+use crate::signed_read::internal_error;
 use actix_web::{HttpRequest, HttpResponse, http::Method, web};
-use futures_util::StreamExt;
 use rudder_d1_persistence::project_reads::{
     ProjectReferenceResolution, is_project_uuid_like, project_organization_id_in_snapshot,
     read_projects_in_snapshot, resolve_project_reference_in_snapshot,
@@ -62,17 +62,14 @@ pub(super) async fn dispatch_alias(
     let Some(endpoint) = endpoint_for_path(request.uri().path()) else {
         return HttpResponse::BadRequest().json(json!({"error":"Invalid Project reference"}));
     };
-    let mut body = Vec::new();
-    while let Some(chunk) = payload.next().await {
-        let Ok(chunk) = chunk else {
-            return HttpResponse::BadRequest().json(json!({"error":"Invalid request body"}));
-        };
-        if body.len().saturating_add(chunk.len()) > state.foundation.config.max_request_bytes {
-            return HttpResponse::PayloadTooLarge()
-                .json(json!({"error":"Request body is too large"}));
-        }
-        body.extend_from_slice(&chunk);
-    }
+    let body = try_response!(
+        super::read_request::load_api_body(
+            &mut payload,
+            state.foundation.config.max_request_bytes,
+            "Request body is too large"
+        )
+        .await
+    );
     execute(state, request, web::Bytes::from(body), endpoint).await
 }
 
@@ -106,10 +103,7 @@ async fn execute(
     body: web::Bytes,
     endpoint: Endpoint,
 ) -> HttpResponse {
-    if let Some(response) = malformed_public_json_response(&request, &body) {
-        return response;
-    }
-    if let Some(response) = private_host_rejection(&state, &request) {
+    if let Some(response) = super::read_request::body_or_host_rejection(&state, &request, &body) {
         return response;
     }
     if !matches!(*request.method(), Method::GET | Method::HEAD) {
@@ -117,12 +111,7 @@ async fn execute(
     }
     try_response!(state.check_forwarding(&request));
     let _permit = try_response!(state.foundation.admit().await);
-    if state.config.identity_auth.is_none() {
-        return state.foundation.json_error(
-            StatusCode::SERVICE_UNAVAILABLE,
-            "native_identity_unavailable",
-        );
-    }
+    try_response!(state.require_identity_auth());
 
     // Node does the global UUID detail existence lookup before company access.
     // Preserve that observable 404 ordering; aliases remain scoped and never
@@ -135,14 +124,7 @@ async fn execute(
         }
         _ => None,
     };
-    let pool = match &state.foundation.database {
-        DatabaseState::Configured(pool) => pool,
-        DatabaseState::Disabled => {
-            return state
-                .foundation
-                .json_error(StatusCode::SERVICE_UNAVAILABLE, "database_disabled");
-        }
-    };
+    let pool = try_response!(state.foundation.database_pool());
     let identity = try_response!(state.checked_identity(&request).await);
 
     let detail_query_org = match &endpoint {
@@ -163,18 +145,7 @@ async fn execute(
         };
     }
 
-    let mut tx = match pool.begin().await {
-        Ok(tx) => tx,
-        Err(_) => return internal_error(),
-    };
-    if sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
-        .execute(&mut *tx)
-        .await
-        .is_err()
-    {
-        return internal_error();
-    }
-
+    let mut tx = try_response!(read_snapshot(pool).await.map_err(|_| internal_error()));
     // The Node route ran after the global authentication middleware. Keep the
     // UUID existence-before-organization-check behavior, but never perform the
     // lookup for a request whose public identity has not been authenticated.
@@ -214,26 +185,12 @@ async fn execute(
             }
         }
     };
-    if matches!(&identity, NativeIngressIdentity::None) {
-        return HttpResponse::Unauthorized().json(json!({"error":"Unauthorized"}));
-    }
-    let Some((actor, session_id)) = agent_core::actor_and_session(&identity) else {
-        return HttpResponse::Unauthorized().json(json!({"error":"Unauthorized"}));
-    };
-    let Some(native_auth) = agent_core::native_authorizer(&identity, &actor, &session_id, &state)
-    else {
-        return HttpResponse::Unauthorized().json(json!({"error":"Unauthorized"}));
-    };
-    match native_auth.revalidate(&mut tx, &org_id).await {
-        Ok(MemberDirectoryNativeAccess::Authorized) => (),
-        Ok(MemberDirectoryNativeAccess::Unauthorized) => {
-            return HttpResponse::Unauthorized().json(json!({"error":"Unauthorized"}));
-        }
-        Ok(MemberDirectoryNativeAccess::Forbidden) => {
-            return forbidden_response(&identity);
-        }
-        Err(_) => return internal_error(),
-    }
+    let access = try_response!(RequestActor::authenticated(identity));
+    let native_auth = try_response!(access.authorizer(&state));
+    try_response!(
+        read_request::authorize_in_snapshot(&native_auth, &mut tx, &org_id, &access.identity,)
+            .await
+    );
     if !valid_project_organization_id(&org_id) {
         return HttpResponse::UnprocessableEntity().json(json!({
             "error":"Invalid Project read request",
@@ -319,10 +276,6 @@ fn valid_project_organization_id(value: &str) -> bool {
             .iter()
             .enumerate()
             .all(|(index, byte)| [8, 13, 18, 23].contains(&index) || byte.is_ascii_hexdigit())
-}
-
-fn internal_error() -> HttpResponse {
-    HttpResponse::InternalServerError().json(json!({"error":"Internal server error"}))
 }
 
 fn unavailable_error() -> HttpResponse {

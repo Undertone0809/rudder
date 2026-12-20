@@ -146,7 +146,7 @@ async fn execute(
     if matches!(&identity, NativeIngressIdentity::None) {
         return json_error(StatusCode::UNAUTHORIZED, "Unauthorized");
     }
-    let Some((actor, session_id)) = agent_core::actor_and_session(&identity) else {
+    let Some((actor, session_id)) = identity.actor_and_session() else {
         return json_error(StatusCode::UNAUTHORIZED, "Unauthorized");
     };
     let Some(native_auth) = agent_core::native_authorizer(&identity, &actor, &session_id, &state)
@@ -396,60 +396,19 @@ fn number_query(query: &QueryValues, key: &str, default: f64) -> f64 {
 }
 
 pub(super) fn js_number(raw: &str) -> Option<f64> {
-    let raw = raw.trim();
-    if raw.is_empty() {
+    let value = raw.trim();
+    if value.is_empty() {
         return Some(0.0);
     }
-    let (negative, unsigned) = if let Some(value) = raw.strip_prefix('-') {
-        (true, value)
-    } else if let Some(value) = raw.strip_prefix('+') {
-        (false, value)
-    } else {
-        (false, raw)
+    let Some((digits, radix)) = radix_digits(value) else {
+        return value.parse().ok();
     };
-    let prefix = unsigned.as_bytes().get(..2);
-    let has_radix_prefix = prefix.is_some_and(|prefix| {
-        prefix.eq_ignore_ascii_case(b"0x")
-            || prefix.eq_ignore_ascii_case(b"0b")
-            || prefix.eq_ignore_ascii_case(b"0o")
-    });
-    if (negative || raw.starts_with('+')) && has_radix_prefix {
-        return None;
-    }
-    let radix = if !negative && !raw.starts_with('+') {
-        if prefix.is_some_and(|prefix| prefix.eq_ignore_ascii_case(b"0x")) {
-            Some(16)
-        } else if prefix.is_some_and(|prefix| prefix.eq_ignore_ascii_case(b"0b")) {
-            Some(2)
-        } else if prefix.is_some_and(|prefix| prefix.eq_ignore_ascii_case(b"0o")) {
-            Some(8)
-        } else {
-            None
-        }
-    } else {
-        None
-    };
-    let Some(radix) = radix else {
-        return raw.parse::<f64>().ok();
-    };
-    let digits = &unsigned[2..];
     if digits.is_empty() {
         return None;
     }
-    let mut number = 0.0;
-    for digit in digits.bytes() {
-        let digit = match digit {
-            b'0'..=b'9' => usize::from(digit - b'0'),
-            b'a'..=b'f' => usize::from(digit - b'a' + 10),
-            b'A'..=b'F' => usize::from(digit - b'A' + 10),
-            _ => return None,
-        };
-        if digit >= radix {
-            return None;
-        }
-        number = number * radix as f64 + digit as f64;
-    }
-    Some(number)
+    digits.chars().try_fold(0.0, |number, digit| {
+        Some(number * f64::from(radix) + f64::from(digit.to_digit(radix)?))
+    })
 }
 
 fn js_parse_int(raw: &str) -> Option<f64> {
@@ -804,15 +763,7 @@ pub(super) async fn resolve_issue_reference(
 }
 
 fn legacy_issue_identifier(reference: &str) -> Option<String> {
-    let (prefix, number) = reference.split_once('-')?;
-    if prefix.is_empty()
-        || !prefix.as_bytes()[0].is_ascii_alphabetic()
-        || !prefix.bytes().all(|byte| byte.is_ascii_alphanumeric())
-        || number.is_empty()
-        || !number.bytes().all(|byte| byte.is_ascii_digit())
-    {
-        return None;
-    }
+    issue_identifier(reference)?;
     Some(reference.to_ascii_uppercase())
 }
 
@@ -824,22 +775,8 @@ fn short_run_reference(reference: &str) -> Option<String> {
             && prefix.bytes().all(|byte| byte.is_ascii_hexdigit()))
         .then(|| prefix.to_owned());
     }
-    (!is_uuid_like(&normalized)
-        && normalized.len() >= 8
-        && normalized.bytes().all(|byte| byte.is_ascii_hexdigit()))
-    .then_some(normalized)
-}
-
-fn is_uuid_like(value: &str) -> bool {
-    let bytes = value.as_bytes();
-    bytes.len() == 36
-        && [8, 13, 18, 23].iter().all(|index| bytes[*index] == b'-')
-        && matches!(bytes[14], b'1'..=b'5')
-        && matches!(bytes[19].to_ascii_lowercase(), b'8' | b'9' | b'a' | b'b')
-        && bytes
-            .iter()
-            .enumerate()
-            .all(|(index, byte)| [8, 13, 18, 23].contains(&index) || byte.is_ascii_hexdigit())
+    (normalized.len() >= 8 && normalized.bytes().all(|byte| byte.is_ascii_hexdigit()))
+        .then_some(normalized)
 }
 
 fn unique_short_run_ids(run_ids: Vec<String>) -> Vec<String> {
@@ -1009,6 +946,25 @@ mod tests {
         );
         assert_eq!(legacy_issue_identifier("old-14"), Some("OLD-14".to_owned()));
         assert_eq!(legacy_issue_identifier("bad-prefix"), None);
+        assert_eq!(legacy_issue_identifier("x1-000"), Some("X1-000".to_owned()));
+        for invalid in ["1A-2", "Å-1", "X-１", "a--1", "a-", " a-3", "a-2/"] {
+            assert_eq!(legacy_issue_identifier(invalid), None, "{invalid}");
+        }
+    }
+
+    #[test]
+    fn number_coercion_preserves_the_two_limit_contracts() {
+        for raw in [
+            "0XFF", "0o13", "0B10", "1.2e3", "-1.5", "0Ȳ", "0b22", "-0x1",
+        ] {
+            assert_eq!(crate::parse_query_number(raw), js_number(raw), "{raw}");
+        }
+        assert_eq!(crate::parse_query_number("0x+1"), Some(1.0));
+        assert_eq!(js_number("0x+1"), None);
+        assert_eq!(crate::parse_query_number("0x10000000000000000"), None);
+        assert_eq!(js_number("0x10000000000000000"), Some(2.0_f64.powi(64)));
+        assert_eq!(crate::parse_query_number(""), None);
+        assert_eq!(js_number(" "), Some(0.0));
     }
 
     #[test]

@@ -9,7 +9,6 @@ use actix_web::{
     http::{Method, StatusCode, header},
     web,
 };
-use futures_util::StreamExt;
 use ring::rand::{SecureRandom, SystemRandom};
 use serde_json::{Map, Value, json};
 use sqlx::{Pool, Postgres, Row, Transaction};
@@ -23,7 +22,6 @@ use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 use unicode_normalization::UnicodeNormalization;
 use url::Url;
 
-const MAX_BODY_BYTES: usize = 10 * 1024 * 1024;
 const RATE_WINDOW: Duration = Duration::from_secs(10);
 const RATE_LIMIT: u32 = 3;
 const RATE_LIMIT_FULL: &str = "Too many requests. Please try again later.";
@@ -173,15 +171,10 @@ pub(super) fn endpoint_for_path(path: &str) -> Option<EmailAuthEndpoint> {
         decoded = next;
     }
     let path = decoded.strip_suffix('/').unwrap_or(&decoded);
-    if path.eq_ignore_ascii_case("/api/auth/sign-up/email") {
-        Some(EmailAuthEndpoint::Registration)
-    } else if path.eq_ignore_ascii_case("/api/auth/sign-in/email") {
-        Some(EmailAuthEndpoint::Login)
-    } else if path.eq_ignore_ascii_case("/api/auth/sign-out") {
-        Some(EmailAuthEndpoint::Logout)
-    } else {
-        None
-    }
+    ROUTES
+        .iter()
+        .find(|(candidate, _)| path.eq_ignore_ascii_case(candidate))
+        .map(|(_, endpoint)| *endpoint)
 }
 
 /// Match Express/Better Call's case-insensitive and trailing-slash route
@@ -190,28 +183,20 @@ pub(super) fn reserved_path(path: &str) -> bool {
     endpoint_for_path(path).is_some()
 }
 
-pub(super) async fn sign_up(
-    state: web::Data<IngressState>,
-    request: HttpRequest,
-    payload: web::Payload,
-) -> HttpResponse {
-    handle(state, request, payload, EmailAuthEndpoint::Registration).await
-}
+const ROUTES: &[(&str, EmailAuthEndpoint)] = &[
+    ("/api/auth/sign-up/email", EmailAuthEndpoint::Registration),
+    ("/api/auth/sign-in/email", EmailAuthEndpoint::Login),
+    ("/api/auth/sign-out", EmailAuthEndpoint::Logout),
+];
 
-pub(super) async fn sign_in(
-    state: web::Data<IngressState>,
-    request: HttpRequest,
-    payload: web::Payload,
-) -> HttpResponse {
-    handle(state, request, payload, EmailAuthEndpoint::Login).await
-}
-
-pub(super) async fn sign_out(
-    state: web::Data<IngressState>,
-    request: HttpRequest,
-    payload: web::Payload,
-) -> HttpResponse {
-    handle(state, request, payload, EmailAuthEndpoint::Logout).await
+pub(super) fn configure(routes: &mut web::ServiceConfig) {
+    for &(path, endpoint) in ROUTES {
+        routes.route(
+            path,
+            web::post()
+                .to(move |state, request, payload| handle(state, request, payload, endpoint)),
+        );
+    }
 }
 
 pub(super) async fn handle(
@@ -278,24 +263,7 @@ pub(super) async fn handle(
         // Better Auth sign-out has no body schema and accepts an empty request.
         Map::new()
     } else {
-        let mut body = Vec::new();
-        while let Some(chunk) = payload.next().await {
-            let Ok(chunk) = chunk else {
-                return api_error(
-                    StatusCode::BAD_REQUEST,
-                    "Invalid JSON in request body",
-                    "BAD_REQUEST",
-                );
-            };
-            if body.len().saturating_add(chunk.len()) > MAX_BODY_BYTES {
-                return api_error(
-                    StatusCode::PAYLOAD_TOO_LARGE,
-                    "Payload too large",
-                    "PAYLOAD_TOO_LARGE",
-                );
-            }
-            body.extend_from_slice(&chunk);
-        }
+        let body = try_response!(super::read_request::load_auth_body(&mut payload).await);
         match parse_body(&request, &body) {
             Ok(fields) => fields,
             Err(error) => return error.into_response(),
@@ -1876,12 +1844,7 @@ mod tests {
             local_account: None,
             cli_auth_browser_auth: None,
         });
-        let app = test::init_service(
-            App::new()
-                .app_data(state)
-                .route("/api/auth/sign-in/email", web::post().to(sign_in)),
-        )
-        .await;
+        let app = test::init_service(App::new().app_data(state).configure(configure)).await;
         let response = test::call_service(
             &app,
             TestRequest::post()

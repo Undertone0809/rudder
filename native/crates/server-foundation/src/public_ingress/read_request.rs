@@ -5,46 +5,142 @@ use futures_util::StreamExt;
 use serde_json::{Value, json};
 use sqlx::{PgPool, Postgres, Transaction};
 
-#[allow(clippy::result_large_err)]
-pub(super) async fn load_body(
-    state: &IngressState,
-    payload: &mut web::Payload,
-) -> Result<Vec<u8>, HttpResponse> {
-    collect_body(state, payload, "Request body is too large").await
+const MAX_BODY_BYTES: usize = 10 * 1024 * 1024;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum BodyReadError {
+    Invalid,
+    TooLarge,
 }
 
-// Preserve the shorter 413 message used by these legacy write endpoints.
-// Other operations (including Issue writes) use load_body above.
-#[allow(clippy::result_large_err)]
-pub(super) async fn load_write_body(
-    state: &IngressState,
-    payload: &mut web::Payload,
-) -> Result<Vec<u8>, HttpResponse> {
-    collect_body(state, payload, "Request body too large").await
+impl BodyReadError {
+    fn status(self) -> StatusCode {
+        match self {
+            Self::Invalid => StatusCode::BAD_REQUEST,
+            Self::TooLarge => StatusCode::PAYLOAD_TOO_LARGE,
+        }
+    }
+
+    fn message(self, too_large: &str) -> &str {
+        match self {
+            Self::Invalid => "Invalid request body",
+            Self::TooLarge => too_large,
+        }
+    }
 }
 
-#[allow(clippy::result_large_err)]
-async fn collect_body(
-    state: &IngressState,
+pub(crate) async fn collect_body(
     payload: &mut web::Payload,
-    too_large: &'static str,
-) -> Result<Vec<u8>, HttpResponse> {
-    let max_bytes = state
-        .foundation
-        .config
-        .max_request_bytes
-        .min(10 * 1024 * 1024);
+    limit: usize,
+) -> Result<Vec<u8>, BodyReadError> {
     let mut body = Vec::new();
     while let Some(chunk) = payload.next().await {
-        let chunk = chunk.map_err(|_| {
-            HttpResponse::BadRequest().json(json!({"error":"Invalid request body"}))
-        })?;
-        if body.len().saturating_add(chunk.len()) > max_bytes {
-            return Err(HttpResponse::PayloadTooLarge().json(json!({"error":too_large})));
+        let chunk = chunk.map_err(|_| BodyReadError::Invalid)?;
+        if body.len().saturating_add(chunk.len()) > limit {
+            return Err(BodyReadError::TooLarge);
         }
         body.extend_from_slice(&chunk);
     }
     Ok(body)
+}
+
+fn limit(state: &IngressState) -> usize {
+    state
+        .foundation
+        .config
+        .max_request_bytes
+        .min(MAX_BODY_BYTES)
+}
+
+#[expect(
+    clippy::result_large_err,
+    reason = "Pass the Actix response straight to the handler"
+)]
+pub(super) async fn load_body(
+    state: &IngressState,
+    payload: &mut web::Payload,
+) -> Result<Vec<u8>, HttpResponse> {
+    load_api_body(payload, limit(state), "Request body is too large").await
+}
+
+// Preserve the shorter 413 message used by these legacy write endpoints.
+#[expect(
+    clippy::result_large_err,
+    reason = "Pass the Actix response straight to the handler"
+)]
+pub(super) async fn load_write_body(
+    state: &IngressState,
+    payload: &mut web::Payload,
+) -> Result<Vec<u8>, HttpResponse> {
+    load_api_body(payload, limit(state), "Request body too large").await
+}
+
+#[expect(
+    clippy::result_large_err,
+    reason = "Pass the Actix response straight to the handler"
+)]
+pub(super) async fn load_api_body(
+    payload: &mut web::Payload,
+    max_bytes: usize,
+    too_large: &str,
+) -> Result<Vec<u8>, HttpResponse> {
+    collect_body(payload, max_bytes).await.map_err(|error| {
+        HttpResponse::build(error.status()).json(json!({"error":error.message(too_large)}))
+    })
+}
+
+#[expect(
+    clippy::result_large_err,
+    reason = "Pass the Actix response straight to the handler"
+)]
+pub(super) async fn load_organization_body(
+    state: &IngressState,
+    request: &HttpRequest,
+    payload: &mut web::Payload,
+) -> Result<Vec<u8>, HttpResponse> {
+    collect_body(payload, limit(state)).await.map_err(|error| {
+        json_response(
+            request,
+            error.status(),
+            json!({"error":error.message("Request body is too large")}),
+        )
+    })
+}
+
+#[expect(
+    clippy::result_large_err,
+    reason = "Pass the Actix response straight to the handler"
+)]
+pub(super) async fn load_foundation_body(
+    state: &IngressState,
+    payload: &mut web::Payload,
+    invalid: &'static str,
+) -> Result<Vec<u8>, HttpResponse> {
+    collect_body(payload, state.foundation.config.max_request_bytes)
+        .await
+        .map_err(|error| {
+            let reason = match error {
+                BodyReadError::Invalid => invalid,
+                BodyReadError::TooLarge => "request_body_too_large",
+            };
+            state.foundation.json_error(error.status(), reason)
+        })
+}
+
+#[expect(
+    clippy::result_large_err,
+    reason = "Pass the Actix response straight to the handler"
+)]
+pub(super) async fn load_auth_body(payload: &mut web::Payload) -> Result<Vec<u8>, HttpResponse> {
+    collect_body(payload, MAX_BODY_BYTES)
+        .await
+        .map_err(|error| {
+            let (message, code) = match error {
+                BodyReadError::Invalid => ("Invalid JSON in request body", "BAD_REQUEST"),
+                BodyReadError::TooLarge => ("Payload too large", "PAYLOAD_TOO_LARGE"),
+            };
+            HttpResponse::build(error.status()).json(json!({ "message": message, "code": code }))
+        })
 }
 
 pub(super) fn body_or_host_rejection(
@@ -53,6 +149,23 @@ pub(super) fn body_or_host_rejection(
     body: &[u8],
 ) -> Option<HttpResponse> {
     malformed_public_json_response(request, body).or_else(|| private_host_rejection(state, request))
+}
+
+#[allow(clippy::result_large_err)]
+pub(super) async fn authorize_in_snapshot(
+    auth: &dyn rudder_d1_persistence::agent_core::NativeAgentAuthorizer,
+    tx: &mut PgConnection,
+    org: &str,
+    identity: &NativeIngressIdentity,
+) -> Result<(), HttpResponse> {
+    match auth.revalidate(tx, org).await {
+        Ok(MemberDirectoryNativeAccess::Authorized) => Ok(()),
+        Ok(MemberDirectoryNativeAccess::Unauthorized) => Err(unauthorized()),
+        Ok(MemberDirectoryNativeAccess::Forbidden) => {
+            Err(project_reads::forbidden_response(identity))
+        }
+        Err(_) => Err(internal_error()),
+    }
 }
 
 pub(super) struct ReadIdentity<'a> {
@@ -70,12 +183,7 @@ impl ReadIdentity<'_> {
     // original order, including the projections which resolve before BEGIN.
     #[allow(clippy::result_large_err)]
     pub(super) async fn snapshot(&self) -> Result<Transaction<'static, Postgres>, HttpResponse> {
-        let mut tx = self.pool.begin().await.map_err(|_| internal_error())?;
-        sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
-            .execute(&mut *tx)
-            .await
-            .map_err(|_| internal_error())?;
-        Ok(tx)
+        read_snapshot(self.pool).await.map_err(|_| internal_error())
     }
 
     #[allow(clippy::result_large_err)]
@@ -85,16 +193,8 @@ impl ReadIdentity<'_> {
         mut tx: Transaction<'_, Postgres>,
         org: &str,
     ) -> Result<(), HttpResponse> {
-        match auth.revalidate(&mut tx, org).await {
-            Ok(MemberDirectoryNativeAccess::Authorized) => {
-                tx.commit().await.map_err(|_| internal_error())
-            }
-            Ok(MemberDirectoryNativeAccess::Unauthorized) => Err(unauthorized()),
-            Ok(MemberDirectoryNativeAccess::Forbidden) => {
-                Err(project_reads::forbidden_response(&self.identity))
-            }
-            Err(_) => Err(internal_error()),
-        }
+        authorize_in_snapshot(&auth, &mut tx, org, &self.identity).await?;
+        tx.commit().await.map_err(|_| internal_error())
     }
 
     #[allow(clippy::result_large_err)]
@@ -120,17 +220,10 @@ pub(super) async fn resolve_identity<'a>(
     let foundation = &state.foundation;
     state.check_forwarding(request)?;
     let permit = foundation.admit().await?;
-    if state.config.identity_auth.is_none() {
-        return Err(foundation.json_error(
-            StatusCode::SERVICE_UNAVAILABLE,
-            "native_identity_unavailable",
-        ));
-    }
-    let DatabaseState::Configured(pool) = &foundation.database else {
-        return Err(foundation.json_error(StatusCode::SERVICE_UNAVAILABLE, "database_disabled"));
-    };
+    state.require_identity_auth()?;
+    let pool = foundation.database_pool()?;
     let identity = state.checked_identity(request).await?;
-    let (actor, session_id) = agent_core::actor_and_session(&identity).ok_or_else(unauthorized)?;
+    let (actor, session_id) = identity.actor_and_session().ok_or_else(unauthorized)?;
     Ok(ReadIdentity {
         pool,
         identity,
@@ -139,6 +232,29 @@ pub(super) async fn resolve_identity<'a>(
         state,
         _permit: permit,
     })
+}
+
+// Express's simple query parser preserves each repeated value in order.
+// Coerce each scalar before combining duplicates, including mixed-type arrays.
+pub(super) fn query_object(query: &str, decode: impl Fn(&str, String) -> Value) -> Value {
+    let mut object = serde_json::Map::new();
+    for (key, value) in url::form_urlencoded::parse(query.as_bytes()) {
+        let value = decode(&key, value.into_owned());
+        match object.entry(key.into_owned()) {
+            serde_json::map::Entry::Vacant(entry) => {
+                entry.insert(value);
+            }
+            serde_json::map::Entry::Occupied(mut entry) => {
+                let current = entry.get_mut();
+                if let Value::Array(values) = current {
+                    values.push(value);
+                } else {
+                    *current = Value::Array(vec![current.take(), value]);
+                }
+            }
+        }
+    }
+    Value::Object(object)
 }
 
 pub(super) fn query(request: &HttpRequest) -> std::collections::HashMap<String, Value> {

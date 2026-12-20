@@ -4,7 +4,7 @@ use crate::{
     AppState,
     signed_read::{SignedRead, internal_error, json_body},
 };
-use actix_web::{HttpRequest, HttpResponse, web};
+use actix_web::{HttpRequest, HttpResponse};
 use rudder_d1_persistence::{
     StoreError,
     overview_reads::{OverviewReadError, OverviewReadInput, read_overview},
@@ -19,19 +19,8 @@ const READ: SignedRead<OverviewReadInput> = SignedRead {
     validate: OverviewReadInput::validate,
 };
 
-pub(super) async fn overview_reads(
-    state: web::Data<AppState>,
-    request: HttpRequest,
-    body: web::Bytes,
-    org_id: web::Path<String>,
-) -> HttpResponse {
-    state
-        .overview_read(&request, org_id.as_str(), body.as_ref())
-        .await
-}
-
 impl AppState {
-    async fn overview_read(
+    pub(super) async fn overview_read(
         &self,
         request: &HttpRequest,
         org_id: &str,

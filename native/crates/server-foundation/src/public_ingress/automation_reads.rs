@@ -132,48 +132,14 @@ pub(super) async fn dispatch_alias(
 }
 
 fn runs_limit(request: &HttpRequest) -> f64 {
-    let values = url::form_urlencoded::parse(request.query_string().as_bytes())
-        .filter(|(key, _)| key == "limit")
-        .map(|(_, value)| value.into_owned())
-        .collect::<Vec<_>>();
-    match values.as_slice() {
-        [] => 50.0,
-        [value] => {
-            let limit = javascript_number(value);
-            if limit.is_finite() { limit } else { 50.0 }
-        }
+    let mut limits = url::form_urlencoded::parse(request.query_string().as_bytes())
+        .filter(|(key, _)| key == "limit");
+    match (limits.next(), limits.next()) {
+        (Some((_, value)), None) => run_reads::js_number(&value)
+            .filter(|n| n.is_finite())
+            .unwrap_or(50.0),
         _ => 50.0,
     }
-}
-
-fn javascript_number(raw: &str) -> f64 {
-    let value = raw.trim();
-    if value.is_empty() {
-        return 0.0;
-    }
-    for (prefix, radix) in [
-        ("0x", 16),
-        ("0X", 16),
-        ("0b", 2),
-        ("0B", 2),
-        ("0o", 8),
-        ("0O", 8),
-    ] {
-        if let Some(digits) = value.strip_prefix(prefix) {
-            if digits.is_empty() {
-                return f64::NAN;
-            }
-            let mut result = 0.0;
-            for character in digits.chars() {
-                let Some(digit) = character.to_digit(radix) else {
-                    return f64::NAN;
-                };
-                result = result * f64::from(radix) + f64::from(digit);
-            }
-            return result;
-        }
-    }
-    value.parse::<f64>().unwrap_or(f64::NAN)
 }
 
 fn not_found() -> HttpResponse {

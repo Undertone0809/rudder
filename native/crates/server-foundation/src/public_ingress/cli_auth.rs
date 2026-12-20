@@ -10,7 +10,7 @@
 
 mod persistence;
 
-use super::decoded_path;
+use super::{decoded_path, has_json_content_type};
 use crate::browser_auth::{self, BrowserActor, BrowserAuthConfig, BrowserAuthError};
 use crate::public_ingress_config::PublicIngressConfig;
 use crate::{DatabaseState, public_ingress_config::NativeIdentityAuthConfig};
@@ -19,7 +19,6 @@ use actix_web::{
     http::{Method, StatusCode, header},
     web,
 };
-use futures_util::StreamExt;
 use ring::rand::{SecureRandom, SystemRandom};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -27,7 +26,6 @@ use sqlx::{Postgres, Transaction};
 use std::fmt::Write as _;
 use url::Url;
 
-const MAX_BODY_BYTES: usize = 10 * 1024 * 1024;
 const NO_STORE: &str = "private, no-store, max-age=0";
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -176,7 +174,7 @@ pub(super) async fn handle(
             );
         }
     };
-    let body = match read_body(&mut payload).await {
+    let body = match super::read_request::load_auth_body(&mut payload).await {
         Ok(body) => body,
         Err(response) => return no_store(response),
     };
@@ -280,44 +278,12 @@ fn method_matches(endpoint: Endpoint, method: &Method) -> bool {
     }
 }
 
-async fn read_body(payload: &mut web::Payload) -> Result<Vec<u8>, HttpResponse> {
-    let mut body = Vec::new();
-    while let Some(chunk) = payload.next().await {
-        let chunk = chunk.map_err(|_| {
-            HttpResponse::BadRequest().json(json!({
-                "message": "Invalid JSON in request body",
-                "code": "BAD_REQUEST"
-            }))
-        })?;
-        if body.len().saturating_add(chunk.len()) > MAX_BODY_BYTES {
-            return Err(HttpResponse::PayloadTooLarge().json(json!({
-                "message": "Payload too large",
-                "code": "PAYLOAD_TOO_LARGE"
-            })));
-        }
-        body.extend_from_slice(&chunk);
-    }
-    Ok(body)
-}
-
 enum ParseBodyError {
     InvalidJson,
 }
 
 fn parse_json_body(request: &HttpRequest, body: &[u8]) -> Result<Option<Value>, ParseBodyError> {
-    let content_type = request
-        .headers()
-        .get(header::CONTENT_TYPE)
-        .and_then(|value| value.to_str().ok())
-        .unwrap_or_default();
-    if !content_type
-        .split(';')
-        .next()
-        .unwrap_or_default()
-        .trim()
-        .eq_ignore_ascii_case("application/json")
-        || body.is_empty()
-    {
+    if !has_json_content_type(request.headers()) || body.is_empty() {
         return Ok(None);
     }
     match serde_json::from_slice::<Value>(body) {

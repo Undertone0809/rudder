@@ -24,39 +24,20 @@ use uuid::Uuid;
 pub(super) mod attachments;
 mod comments;
 mod work_products;
+use comments::CommentAction;
+use work_products::Operation as ProductOperation;
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 enum Endpoint {
-    Collection {
-        organization_id: String,
-    },
-    Create {
-        organization_id: String,
-    },
-    Reorder {
-        organization_id: String,
-    },
-    Detail {
-        issue_id: String,
-    },
-    Update {
-        issue_id: String,
-    },
-    Delete {
-        issue_id: String,
-    },
+    Read(IssueTarget),
+    Write(IssueTarget, IssueCoreWriteOperation),
     IssueMetadata {
         issue_id: String,
         operation: IssueMetadataReadOperation,
     },
-    WorkProductCreate {
-        issue_ref: String,
-    },
-    WorkProductUpdate {
-        work_product_id: String,
-    },
-    WorkProductDelete {
-        work_product_id: String,
+    WorkProduct {
+        path_id: String,
+        operation: ProductOperation,
     },
     Follows {
         organization_id: String,
@@ -64,23 +45,9 @@ enum Endpoint {
     Checkout {
         issue_id: String,
     },
-    CommentList {
+    Comment {
         issue_id: String,
-    },
-    CommentCreate {
-        issue_id: String,
-    },
-    CommentGet {
-        issue_id: String,
-        comment_id: String,
-    },
-    CommentUpdate {
-        issue_id: String,
-        comment_id: String,
-    },
-    CommentDelete {
-        issue_id: String,
-        comment_id: String,
+        action: CommentAction,
     },
     AttachmentUpload {
         organization_id: String,
@@ -98,7 +65,13 @@ enum Endpoint {
     },
 }
 
-pub(super) enum IssuePathLookup {
+#[derive(Clone, Debug, Eq, PartialEq)]
+enum IssueTarget {
+    Organization(String),
+    Reference(String),
+}
+
+enum IssuePathLookup {
     Found { issue_id: String, org_id: String },
     Missing,
     Ambiguous,
@@ -142,24 +115,26 @@ pub(super) fn is_reserved_namespace(path: &str, _method: &Method) -> bool {
 fn endpoint_for_path(path: &str, method: &Method) -> Option<Endpoint> {
     let path = ApiPath::parse(path)?;
     Some(match (path.segments().as_slice(), method.as_str()) {
-        (["orgs", _, "issues"], "GET" | "HEAD") => Endpoint::Collection {
-            organization_id: path.decode(1)?,
-        },
-        (["orgs", _, "issues"], "POST") => Endpoint::Create {
-            organization_id: path.decode(1)?,
-        },
-        (["orgs", _, "issues", "reorder"], "POST") => Endpoint::Reorder {
-            organization_id: path.decode(1)?,
-        },
-        (["issues", _], "GET" | "HEAD") => Endpoint::Detail {
-            issue_id: path.decode(1)?,
-        },
-        (["issues", _], "PATCH") => Endpoint::Update {
-            issue_id: path.decode(1)?,
-        },
-        (["issues", _], "DELETE") => Endpoint::Delete {
-            issue_id: path.decode(1)?,
-        },
+        (["orgs", _, "issues"], "GET" | "HEAD") => {
+            Endpoint::Read(IssueTarget::Organization(path.decode(1)?))
+        }
+        (["orgs", _, "issues"], "POST") => Endpoint::Write(
+            IssueTarget::Organization(path.decode(1)?),
+            IssueCoreWriteOperation::Create,
+        ),
+        (["orgs", _, "issues", "reorder"], "POST") => Endpoint::Write(
+            IssueTarget::Organization(path.decode(1)?),
+            IssueCoreWriteOperation::Reorder,
+        ),
+        (["issues", _], "GET" | "HEAD") => Endpoint::Read(IssueTarget::Reference(path.decode(1)?)),
+        (["issues", _], "PATCH") => Endpoint::Write(
+            IssueTarget::Reference(path.decode(1)?),
+            IssueCoreWriteOperation::Update,
+        ),
+        (["issues", _], "DELETE") => Endpoint::Write(
+            IssueTarget::Reference(path.decode(1)?),
+            IssueCoreWriteOperation::Delete,
+        ),
         (["issues", _, "attachments"], "GET" | "HEAD") => Endpoint::IssueMetadata {
             issue_id: path.decode(1)?,
             operation: IssueMetadataReadOperation::Attachments,
@@ -184,14 +159,17 @@ fn endpoint_for_path(path: &str, method: &Method) -> Option<Endpoint> {
             issue_id: path.decode(1)?,
             operation: IssueMetadataReadOperation::WorkProducts,
         },
-        (["issues", _, "work-products"], "POST") => Endpoint::WorkProductCreate {
-            issue_ref: path.decode(1)?,
+        (["issues", _, "work-products"], "POST") => Endpoint::WorkProduct {
+            path_id: path.decode(1)?,
+            operation: ProductOperation::Create,
         },
-        (["work-products", _], "PATCH") => Endpoint::WorkProductUpdate {
-            work_product_id: path.decode(1)?,
+        (["work-products", _], "PATCH") => Endpoint::WorkProduct {
+            path_id: path.decode(1)?,
+            operation: ProductOperation::Update,
         },
-        (["work-products", _], "DELETE") => Endpoint::WorkProductDelete {
-            work_product_id: path.decode(1)?,
+        (["work-products", _], "DELETE") => Endpoint::WorkProduct {
+            path_id: path.decode(1)?,
+            operation: ProductOperation::Delete,
         },
         (["orgs", _, "issues", "follows"], "GET" | "HEAD") => Endpoint::Follows {
             organization_id: path.decode(1)?,
@@ -199,23 +177,25 @@ fn endpoint_for_path(path: &str, method: &Method) -> Option<Endpoint> {
         (["issues", _, "checkout"], "POST") => Endpoint::Checkout {
             issue_id: path.decode(1)?,
         },
-        (["issues", _, "comments"], "GET" | "HEAD") => Endpoint::CommentList {
+        (["issues", _, "comments"], "GET" | "HEAD") => Endpoint::Comment {
             issue_id: path.decode(1)?,
+            action: CommentAction::List,
         },
-        (["issues", _, "comments"], "POST") => Endpoint::CommentCreate {
+        (["issues", _, "comments"], "POST") => Endpoint::Comment {
             issue_id: path.decode(1)?,
+            action: CommentAction::Create,
         },
-        (["issues", _, "comments", _], "GET" | "HEAD") => Endpoint::CommentGet {
+        (["issues", _, "comments", _], "GET" | "HEAD") => Endpoint::Comment {
             issue_id: path.decode(1)?,
-            comment_id: path.decode(3)?,
+            action: CommentAction::Get(path.decode(3)?),
         },
-        (["issues", _, "comments", _], "PATCH") => Endpoint::CommentUpdate {
+        (["issues", _, "comments", _], "PATCH") => Endpoint::Comment {
             issue_id: path.decode(1)?,
-            comment_id: path.decode(3)?,
+            action: CommentAction::Update(path.decode(3)?),
         },
-        (["issues", _, "comments", _], "DELETE") => Endpoint::CommentDelete {
+        (["issues", _, "comments", _], "DELETE") => Endpoint::Comment {
             issue_id: path.decode(1)?,
-            comment_id: path.decode(3)?,
+            action: CommentAction::Delete(path.decode(3)?),
         },
         _ => return None,
     })
@@ -249,83 +229,24 @@ pub(super) async fn dispatch_alias(
     }
 
     match endpoint {
-        Endpoint::Collection { organization_id } => {
-            read_collection(state, request, &organization_id).await
-        }
-        Endpoint::Create { organization_id } => {
-            write_issue(
-                state,
-                request,
-                &body,
-                &organization_id,
-                IssueCoreWriteOperation::Create,
-            )
-            .await
-        }
-        Endpoint::Reorder { organization_id } => {
-            write_issue(
-                state,
-                request,
-                &body,
-                &organization_id,
-                IssueCoreWriteOperation::Reorder,
-            )
-            .await
-        }
-        Endpoint::Detail { issue_id } => read_issue(state, request, &issue_id).await,
-        Endpoint::Update { issue_id } => {
-            write_issue_by_reference(
-                state,
-                request,
-                &body,
-                &issue_id,
-                IssueCoreWriteOperation::Update,
-            )
-            .await
-        }
-        Endpoint::Delete { issue_id } => {
-            write_issue_by_reference(
-                state,
-                request,
-                &body,
-                &issue_id,
-                IssueCoreWriteOperation::Delete,
-            )
-            .await
+        Endpoint::Read(target) => read_issue(state, request, target).await,
+        Endpoint::Write(target, operation) => {
+            write_issue(state, request, &body, target, operation).await
         }
         Endpoint::IssueMetadata {
             issue_id,
             operation,
         } => read_metadata(state, request, &issue_id, operation).await,
-        Endpoint::WorkProductCreate { issue_ref } => {
-            work_products::create(state, request, &body, &issue_ref).await
-        }
-        Endpoint::WorkProductUpdate { work_product_id } => {
-            work_products::update(state, request, &body, &work_product_id).await
-        }
-        Endpoint::WorkProductDelete { work_product_id } => {
-            work_products::delete(state, request, &body, &work_product_id).await
+        Endpoint::WorkProduct { path_id, operation } => {
+            work_products::write(state, request, &body, operation, &path_id).await
         }
         Endpoint::Follows { organization_id } => {
             read_follows(state, request, &organization_id).await
         }
         Endpoint::Checkout { issue_id } => checkout(state, request, &body, &issue_id).await,
-        Endpoint::CommentList { issue_id } => comments::list(state, request, &issue_id).await,
-        Endpoint::CommentCreate { issue_id } => {
-            comments::create(state, request, &body, &issue_id).await
+        Endpoint::Comment { issue_id, action } => {
+            comments::execute(state, request, &body, &issue_id, action).await
         }
-        Endpoint::CommentGet {
-            issue_id,
-            comment_id,
-        } => comments::get(state, request, &issue_id, &comment_id).await,
-        Endpoint::CommentUpdate {
-            issue_id,
-            comment_id,
-        } => comments::update(state, request, &body, &issue_id, &comment_id).await,
-        Endpoint::CommentDelete {
-            issue_id,
-            comment_id,
-        } => comments::delete(state, request, &issue_id, &comment_id).await,
         Endpoint::AttachmentUpload { .. } => {
             unreachable!("attachment upload dispatched before body parsing")
         }
@@ -345,98 +266,78 @@ pub(super) async fn dispatch_alias(
     }
 }
 
-async fn read_collection(
-    state: web::Data<IngressState>,
-    request: HttpRequest,
-    organization_id: &str,
-) -> HttpResponse {
-    let Some(org_id) = canonical_org_id(organization_id) else {
-        return not_found("Organization not found");
-    };
-    let (identity, actor, session_id, run_id) =
-        try_response!(public_issue_actor(&state, &request).await);
-    let Some(authorizer) = agent_core::native_authorizer(&identity, &actor, &session_id, &state)
-    else {
-        return HttpResponse::Unauthorized().json(json!({"error":"Unauthorized"}));
-    };
-    let Some(pool) = configured_pool(&state) else {
-        return unavailable();
-    };
-    let filters = query_value(request.query_string());
-    let user_id = (actor.kind == "user").then_some(actor.id.as_str());
-    let _ = run_id;
-    match read_issue_core_with_native_auth(
-        pool,
-        &org_id,
-        None,
-        &filters,
-        user_id,
-        "/unused",
-        &authorizer,
-    )
-    .await
-    {
-        Ok(body) => HttpResponse::Ok().json(body),
-        Err(error) => issue_core_read_error(error),
+impl RequestActor {
+    #[allow(clippy::result_large_err)]
+    pub(super) async fn resolve_issue(
+        &self,
+        pool: &sqlx::PgPool,
+        reference: &str,
+        log_failure: impl FnOnce(sqlx::Error),
+    ) -> Result<(String, String), HttpResponse> {
+        let lookup = resolve_issue_path_reference(
+            pool,
+            reference,
+            actor_org_id(&self.identity),
+            self.user_id(),
+            matches!(&self.identity, NativeIngressIdentity::LocalImplicit),
+        )
+        .await
+        .map_err(|error| {
+            log_failure(error);
+            internal_error()
+        })?;
+        match lookup {
+            IssuePathLookup::Found { issue_id, org_id } => Ok((issue_id, org_id)),
+            IssuePathLookup::Missing => Err(not_found("Issue not found")),
+            IssuePathLookup::Ambiguous => Err(HttpResponse::Conflict().json(json!({
+                "error":"Issue ID short reference is ambiguous in this organization. Use a longer typed ref."
+            }))),
+            IssuePathLookup::Invalid => Err(HttpResponse::UnprocessableEntity().json(json!({
+                "error":"Issue ID must be a UUID, issue identifier, or typed iss_<prefix> reference"
+            }))),
+        }
     }
 }
 
 async fn read_issue(
     state: web::Data<IngressState>,
     request: HttpRequest,
-    issue_ref: &str,
+    mut target: IssueTarget,
 ) -> HttpResponse {
-    let (identity, actor, session_id, run_id) =
-        try_response!(public_issue_actor(&state, &request).await);
-    let Some(authorizer) = agent_core::native_authorizer(&identity, &actor, &session_id, &state)
-    else {
-        return HttpResponse::Unauthorized().json(json!({"error":"Unauthorized"}));
-    };
-    let Some(pool) = configured_pool(&state) else {
-        return unavailable();
-    };
-    let lookup = match resolve_issue_path_reference(
-        pool,
-        issue_ref,
-        actor_org_id(&identity),
-        (actor.kind == "user").then_some(actor.id.as_str()),
-        matches!(&identity, NativeIngressIdentity::LocalImplicit),
-    )
-    .await
-    {
-        Ok(lookup) => lookup,
-        Err(error) => {
-            tracing::warn!(error = %error, issue_ref, "Issue detail identity lookup failed");
-            return internal_error();
+    // Collection reads reject malformed organization IDs before authentication.
+    if let IssueTarget::Organization(id) = &mut target {
+        let Some(canonical) = canonical_org_id(id) else {
+            return not_found("Organization not found");
+        };
+        *id = canonical;
+    }
+    let (access, _) = try_response!(public_issue_actor(&state, &request).await);
+    let authorizer = try_response!(access.authorizer(&state));
+    let pool = try_response!(configured_pool(&state));
+    let (org_id, issue_id, filters, workspace_root) = match target {
+        IssueTarget::Organization(org_id) => (
+            org_id,
+            None,
+            query_value(request.query_string()),
+            "/unused".to_owned(),
+        ),
+        IssueTarget::Reference(issue_ref) => {
+            let (issue_id, org_id) = try_response!(access.resolve_issue(pool, &issue_ref, |error| {
+                tracing::warn!(error = %error, issue_ref, "Issue detail identity lookup failed");
+            }).await);
+            let workspace_root = match agent_core::organization_workspace_root(&org_id) {
+                Ok(path) => path,
+                Err(()) => return internal_error(),
+            };
+            (org_id, Some(issue_id), json!({}), workspace_root)
         }
     };
-    let (issue_id, org_id) = match lookup {
-        IssuePathLookup::Found { issue_id, org_id } => (issue_id, org_id),
-        IssuePathLookup::Missing => return not_found("Issue not found"),
-        IssuePathLookup::Ambiguous => {
-            return HttpResponse::Conflict().json(json!({
-                "error":"Issue ID short reference is ambiguous in this organization. Use a longer typed ref."
-            }));
-        }
-        IssuePathLookup::Invalid => {
-            return HttpResponse::UnprocessableEntity().json(json!({
-                "error":"Issue ID must be a UUID, issue identifier, or typed iss_<prefix> reference"
-            }));
-        }
-    };
-    let workspace_root = match agent_core::organization_workspace_root(&org_id) {
-        Ok(path) => path,
-        Err(()) => return internal_error(),
-    };
-    let filters = Value::Object(Default::default());
-    let user_id = (actor.kind == "user").then_some(actor.id.as_str());
-    let _ = run_id;
     match read_issue_core_with_native_auth(
         pool,
         &org_id,
-        Some(&issue_id),
+        issue_id.as_deref(),
         &filters,
-        user_id,
+        access.user_id(),
         &workspace_root,
         &authorizer,
     )
@@ -451,83 +352,28 @@ async fn write_issue(
     state: web::Data<IngressState>,
     request: HttpRequest,
     body: &web::Bytes,
-    organization_id: &str,
+    target: IssueTarget,
     operation: IssueCoreWriteOperation,
 ) -> HttpResponse {
-    execute_issue_write(state, request, body, Some(organization_id), None, operation).await
-}
-
-async fn write_issue_by_reference(
-    state: web::Data<IngressState>,
-    request: HttpRequest,
-    body: &web::Bytes,
-    issue_ref: &str,
-    operation: IssueCoreWriteOperation,
-) -> HttpResponse {
-    execute_issue_write(state, request, body, None, Some(issue_ref), operation).await
-}
-
-async fn execute_issue_write(
-    state: web::Data<IngressState>,
-    request: HttpRequest,
-    body: &web::Bytes,
-    organization_id: Option<&str>,
-    issue_ref: Option<&str>,
-    operation: IssueCoreWriteOperation,
-) -> HttpResponse {
-    let (identity, actor, session_id, run_id) =
-        try_response!(public_issue_actor(&state, &request).await);
+    let (access, run_id) = try_response!(public_issue_actor(&state, &request).await);
+    let actor = &access.actor;
     if operation == IssueCoreWriteOperation::Reorder && actor.kind != "user" {
         return HttpResponse::Forbidden().json(json!({"error":"Board authentication required"}));
     }
-    let Some(authorizer) = agent_core::native_authorizer(&identity, &actor, &session_id, &state)
-    else {
-        return HttpResponse::Unauthorized().json(json!({"error":"Unauthorized"}));
-    };
-    let Some(pool) = configured_pool(&state) else {
-        return unavailable();
-    };
-    let mut resolved_issue_id = None;
-    let org_id = if let Some(org_id) = organization_id {
-        let Some(org_id) = canonical_org_id(org_id) else {
-            return not_found("Organization not found");
-        };
-        org_id
-    } else {
-        let Some(issue_ref) = issue_ref else {
-            return internal_error();
-        };
-        let lookup = match resolve_issue_path_reference(
-            pool,
-            issue_ref,
-            actor_org_id(&identity),
-            (actor.kind == "user").then_some(actor.id.as_str()),
-            matches!(&identity, NativeIngressIdentity::LocalImplicit),
-        )
-        .await
-        {
-            Ok(lookup) => lookup,
-            Err(error) => {
+    let authorizer = try_response!(access.authorizer(&state));
+    let pool = try_response!(configured_pool(&state));
+    let (org_id, resolved_issue_id) = match target {
+        IssueTarget::Organization(org_id) => {
+            let Some(org_id) = canonical_org_id(&org_id) else {
+                return not_found("Organization not found");
+            };
+            (org_id, None)
+        }
+        IssueTarget::Reference(issue_ref) => {
+            let (issue_id, org_id) = try_response!(access.resolve_issue(pool, &issue_ref, |error| {
                 tracing::warn!(error = %error, issue_ref, "Issue mutation identity lookup failed");
-                return internal_error();
-            }
-        };
-        match lookup {
-            IssuePathLookup::Found { issue_id, org_id } => {
-                resolved_issue_id = Some(issue_id);
-                org_id
-            }
-            IssuePathLookup::Missing => return not_found("Issue not found"),
-            IssuePathLookup::Ambiguous => {
-                return HttpResponse::Conflict().json(json!({
-                    "error":"Issue ID short reference is ambiguous in this organization. Use a longer typed ref."
-                }));
-            }
-            IssuePathLookup::Invalid => {
-                return HttpResponse::UnprocessableEntity().json(json!({
-                    "error":"Issue ID must be a UUID, issue identifier, or typed iss_<prefix> reference"
-                }));
-            }
+            }).await);
+            (org_id, Some(issue_id))
         }
     };
     let input = if operation == IssueCoreWriteOperation::Delete && body.is_empty() {
@@ -537,11 +383,10 @@ async fn execute_issue_write(
     } else {
         return HttpResponse::UnprocessableEntity().json(json!({"error":"Invalid Issue request"}));
     };
-    let actor_agent_id = (actor.kind == "agent").then_some(actor.id.as_str());
     let write_actor = IssueCoreWriteActor {
         kind: &actor.kind,
         id: &actor.id,
-        agent_id: actor_agent_id,
+        agent_id: access.agent_id(),
         run_id: run_id.as_deref(),
         authorizer: &authorizer,
     };
@@ -571,59 +416,23 @@ async fn execute_issue_write(
 pub(super) async fn public_issue_actor(
     state: &IngressState,
     request: &HttpRequest,
-) -> Result<(NativeIngressIdentity, ActorIdentity, String, Option<String>), HttpResponse> {
-    if state.config.forwarding_policy.identity(request).is_err() {
-        return Err(state
-            .foundation
-            .json_error(StatusCode::BAD_REQUEST, "invalid_forwarding_identity"));
-    }
-    if state.config.identity_auth.is_none() {
-        return Err(state.foundation.json_error(
-            StatusCode::SERVICE_UNAVAILABLE,
-            "native_identity_unavailable",
-        ));
-    }
-    let identity = resolve_public_http_identity(state, request)
-        .await
-        .map_err(|(status, code)| state.foundation.json_error(status, code))?;
-    if let Some(response) = agent_run_context_mismatch_response(request, &identity) {
-        return Err(response);
-    }
-    let Some((actor, session_id)) = agent_core::actor_and_session(&identity) else {
-        return Err(HttpResponse::Unauthorized().json(json!({"error":"Unauthorized"})));
-    };
-    let run_id = checkout_run_id(request, &identity);
-    Ok((identity, actor, session_id, run_id))
+) -> Result<(RequestActor, Option<String>), HttpResponse> {
+    state.check_forwarding(request)?;
+    let identity = state.checked_identity(request).await?;
+    let actor = RequestActor::authenticated(identity)?;
+    let run_id = checkout_run_id(request, &actor.identity);
+    Ok((actor, run_id))
 }
 
 fn query_value(query: &str) -> Value {
-    let mut object = serde_json::Map::new();
-    for (key, value) in url::form_urlencoded::parse(query.as_bytes()) {
-        let key = key.into_owned();
-        let value = value.into_owned();
-        let value = match key.as_str() {
-            "limit" | "offset" => value
-                .parse::<u64>()
-                .ok()
-                .map_or(Value::String(value), |value| json!(value)),
-            "includeAutomationExecutions" => Value::Bool(matches!(value.as_str(), "true" | "1")),
-            _ => Value::String(value),
-        };
-        match object.entry(key) {
-            serde_json::map::Entry::Vacant(entry) => {
-                entry.insert(value);
-            }
-            serde_json::map::Entry::Occupied(mut entry) => {
-                if let Value::Array(values) = entry.get_mut() {
-                    values.push(value);
-                } else {
-                    let first = std::mem::replace(entry.get_mut(), Value::Null);
-                    *entry.get_mut() = json!([first, value]);
-                }
-            }
-        }
-    }
-    Value::Object(object)
+    read_request::query_object(query, |key, value| match key {
+        "limit" | "offset" => value
+            .parse::<u64>()
+            .ok()
+            .map_or(Value::String(value), |value| json!(value)),
+        "includeAutomationExecutions" => Value::Bool(matches!(value.as_str(), "true" | "1")),
+        _ => Value::String(value),
+    })
 }
 
 fn canonical_org_id(org_id: &str) -> Option<String> {
@@ -683,35 +492,12 @@ async fn read_metadata(
     issue_id: &str,
     operation: IssueMetadataReadOperation,
 ) -> HttpResponse {
-    let (identity, actor, _, _) = try_response!(public_issue_actor(&state, &request).await);
-    let Some(pool) = configured_pool(&state) else {
-        return unavailable();
-    };
-    let lookup = match resolve_issue_path_reference(
-        pool,
-        issue_id,
-        actor_org_id(&identity),
-        (actor.kind == "user").then_some(actor.id.as_str()),
-        matches!(&identity, NativeIngressIdentity::LocalImplicit),
-    )
-    .await
-    {
-        Ok(lookup) => lookup,
-        Err(error) => {
-            tracing::warn!(error = %error, issue_id, "Issue metadata identity lookup failed");
-            return internal_error();
-        }
-    };
-    let (issue_id, org_id) = match lookup {
-        IssuePathLookup::Found { issue_id, org_id } => (issue_id, org_id),
-        IssuePathLookup::Missing => return not_found("Issue not found"),
-        IssuePathLookup::Ambiguous => return HttpResponse::Conflict().json(json!({
-            "error":"Issue ID short reference is ambiguous in this organization. Use a longer typed ref."
-        })),
-        IssuePathLookup::Invalid => return HttpResponse::UnprocessableEntity().json(json!({
-            "error":"Issue ID must be a UUID, issue identifier, or typed iss_<prefix> reference"
-        })),
-    };
+    let (access, _) = try_response!(public_issue_actor(&state, &request).await);
+    let pool = try_response!(configured_pool(&state));
+    let (issue_id, org_id) =
+        try_response!(access.resolve_issue(pool, issue_id, |error| {
+        tracing::warn!(error = %error, issue_id, "Issue metadata identity lookup failed");
+    }).await);
     read_metadata_for_identity(
         state,
         request,
@@ -774,13 +560,9 @@ async fn read_metadata_for_identity(
     {
         return HttpResponse::Forbidden().json(json!({"error":"Board authentication required"}));
     }
-    let Some((actor, session_id)) = agent_core::actor_and_session(&identity) else {
-        return HttpResponse::Unauthorized().json(json!({"error":"Unauthorized"}));
-    };
-    let Some(authorizer) = agent_core::native_authorizer(&identity, &actor, &session_id, &state)
-    else {
-        return HttpResponse::Unauthorized().json(json!({"error":"Unauthorized"}));
-    };
+    let access = try_response!(RequestActor::authenticated(identity));
+    let actor = &access.actor;
+    let authorizer = try_response!(access.authorizer(&state));
     let user_id = if input.operation == IssueMetadataReadOperation::Follows {
         if actor.kind != "user" {
             return HttpResponse::Forbidden()
@@ -790,9 +572,7 @@ async fn read_metadata_for_identity(
     } else {
         None
     };
-    let Some(pool) = configured_pool(&state) else {
-        return unavailable();
-    };
+    let pool = try_response!(configured_pool(&state));
     match read_issue_metadata_with_native_auth(pool, org_id, &input, user_id, &authorizer).await {
         Ok(body) => HttpResponse::Ok()
             .content_type("application/json; charset=utf-8")
@@ -822,15 +602,11 @@ async fn checkout(
     body: &web::Bytes,
     issue_id: &str,
 ) -> HttpResponse {
-    let Some(value) = parse_json_object(body) else {
-        return HttpResponse::UnprocessableEntity()
-            .json(json!({"error":"Invalid issue checkout request"}));
-    };
-    let Some(checkout) = serde_json::from_value::<CheckoutBody>(value).ok() else {
-        return HttpResponse::UnprocessableEntity()
-            .json(json!({"error":"Invalid issue checkout request"}));
-    };
-    let (Some(agent_id), Some(expected_statuses)) = (checkout.agent_id, checkout.expected_statuses)
+    let Some(CheckoutBody {
+        agent_id: Some(agent_id),
+        expected_statuses: Some(expected_statuses),
+        ..
+    }) = parse_json_object(body).and_then(|value| serde_json::from_value(value).ok())
     else {
         return HttpResponse::UnprocessableEntity()
             .json(json!({"error":"Invalid issue checkout request"}));
@@ -844,52 +620,20 @@ async fn checkout(
     {
         return HttpResponse::Unauthorized().json(json!({"error":"Agent run id required"}));
     }
-    let Some((actor, session_id)) = agent_core::actor_and_session(&identity) else {
-        return HttpResponse::Unauthorized().json(json!({"error":"Unauthorized"}));
-    };
-    let Some(authorizer) = agent_core::native_authorizer(&identity, &actor, &session_id, &state)
-    else {
-        return HttpResponse::Unauthorized().json(json!({"error":"Unauthorized"}));
-    };
-    let Some(pool) = configured_pool(&state) else {
-        return unavailable();
-    };
-    let board_user_id = (actor.kind == "user").then_some(actor.id.as_str());
-    let lookup = match resolve_issue_path_reference(
-        pool,
-        issue_id,
-        actor_org_id(&identity),
-        board_user_id,
-        matches!(&identity, NativeIngressIdentity::LocalImplicit),
-    )
-    .await
-    {
-        Ok(lookup) => lookup,
-        Err(error) => {
-            tracing::warn!(error = %error, issue_id, "Issue checkout identity lookup failed");
-            return internal_error();
-        }
-    };
-    let (resolved_issue_id, org_id) = match lookup {
-        IssuePathLookup::Found { issue_id, org_id } => (issue_id, org_id),
-        IssuePathLookup::Missing => return not_found("Issue not found"),
-        IssuePathLookup::Ambiguous => {
-            return HttpResponse::Conflict().json(json!({
-                "error":"Issue ID short reference is ambiguous in this organization. Use a longer typed ref."
-            }));
-        }
-        IssuePathLookup::Invalid => {
-            return HttpResponse::UnprocessableEntity().json(json!({
-                "error":"Issue ID must be a UUID, issue identifier, or typed iss_<prefix> reference"
-            }));
-        }
-    };
+    let access = try_response!(RequestActor::authenticated(identity));
+    let actor = &access.actor;
+    let authorizer = try_response!(access.authorizer(&state));
+    let pool = try_response!(configured_pool(&state));
+    let (resolved_issue_id, org_id) =
+        try_response!(access.resolve_issue(pool, issue_id, |error| {
+        tracing::warn!(error = %error, issue_id, "Issue checkout identity lookup failed");
+    }).await);
     let input = IssueCheckoutRequest {
         org_id,
         issue_id: resolved_issue_id,
         agent_id,
         expected_statuses,
-        actor_run_id: checkout_run_id(&request, &identity),
+        actor_run_id: checkout_run_id(&request, &access.identity),
     };
     match execute_with_native_auth(pool, &actor.kind, &actor.id, &authorizer, &input).await {
         Ok((status, body)) => HttpResponse::build(
@@ -921,15 +665,7 @@ fn parse_json_object(body: &[u8]) -> Option<Value> {
     }
 }
 
-fn identity_agent_id(identity: &NativeIngressIdentity) -> Option<&str> {
-    match identity {
-        NativeIngressIdentity::AgentKey { agent_id, .. } => Some(agent_id),
-        NativeIngressIdentity::AgentJwt(identity) => Some(&identity.agent_id),
-        _ => None,
-    }
-}
-
-pub(super) async fn resolve_issue_path_reference(
+async fn resolve_issue_path_reference(
     pool: &sqlx::PgPool,
     raw: &str,
     scoped_org: Option<&str>,
@@ -1002,38 +738,17 @@ pub(super) async fn resolve_issue_path_reference(
 }
 
 fn parse_issue_identifier(raw: &str) -> Option<(&str, i32)> {
-    let (prefix, number) = raw.rsplit_once('-')?;
-    let mut characters = prefix.chars();
-    if !characters.next()?.is_ascii_alphabetic()
-        || !characters.all(|character| character.is_ascii_alphanumeric())
-        || number.is_empty()
-        || !number.bytes().all(|byte| byte.is_ascii_digit())
-    {
-        return None;
-    }
+    let (prefix, number) = issue_identifier(raw)?;
     Some((prefix, number.parse().ok()?))
 }
 
-fn has_short_reference_prefix(raw: &str) -> bool {
-    let bytes = raw.as_bytes();
-    bytes.len() >= 4 && bytes[..3].iter().all(u8::is_ascii_alphabetic) && bytes[3] == b'_'
-}
-
 fn parse_typed_issue_reference(raw: &str) -> Option<(&str, &str)> {
-    let prefix = raw.get(..4)?;
-    if prefix.as_bytes()[3] != b'_' {
+    if !has_short_reference_prefix(raw) {
         return None;
     }
-    if !prefix.as_bytes()[..3].iter().all(u8::is_ascii_alphabetic) {
-        return None;
-    }
-    let kind = std::str::from_utf8(&prefix.as_bytes()[..3]).ok()?;
-    let id = raw.get(4..)?;
-    (8..=32)
-        .contains(&id.len())
-        .then_some(())
-        .filter(|_| id.bytes().all(|byte| byte.is_ascii_hexdigit()))?;
-    Some((kind, id))
+    let id = &raw[4..];
+    ((8..=32).contains(&id.len()) && id.bytes().all(|byte| byte.is_ascii_hexdigit()))
+        .then_some((&raw[..3], id))
 }
 
 fn checkout_run_id(request: &HttpRequest, identity: &NativeIngressIdentity) -> Option<String> {
@@ -1044,10 +759,11 @@ fn checkout_run_id(request: &HttpRequest, identity: &NativeIngressIdentity) -> O
     }
 }
 
-fn configured_pool(state: &IngressState) -> Option<&sqlx::PgPool> {
+#[allow(clippy::result_large_err)]
+fn configured_pool(state: &IngressState) -> Result<&sqlx::PgPool, HttpResponse> {
     match &state.foundation.database {
-        DatabaseState::Configured(pool) => Some(pool),
-        DatabaseState::Disabled => None,
+        DatabaseState::Configured(pool) => Ok(pool),
+        DatabaseState::Disabled => Err(unavailable()),
     }
 }
 

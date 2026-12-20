@@ -4,7 +4,7 @@
 //! projections. Resource writes claim the individual legacy resource row in
 //! the same transaction as the mutation; they do not claim attached Projects.
 
-use super::agent_core::{actor_and_session, native_authorizer};
+use super::agent_core::native_authorizer;
 use super::*;
 use crate::native_session_auth::NativeIngressIdentity;
 use actix_web::http::Method;
@@ -138,7 +138,7 @@ pub(super) async fn handle(
             .json(json!({"error":crate::local_account_ingress::BOARD_ORIGIN_ERROR}));
     }
     let body = try_response!(read_request::load_write_body(&state, &mut payload).await);
-    let Some((actor, session_id)) = actor_and_session(&identity) else {
+    let Some((actor, session_id)) = identity.actor_and_session() else {
         return state
             .foundation
             .json_error(StatusCode::UNAUTHORIZED, "unauthorized");
@@ -185,16 +185,8 @@ pub(super) async fn handle(
                 }
                 Err(response) => return response,
             };
-            let DatabaseState::Configured(_) = &state.foundation.database else {
-                return state
-                    .foundation
-                    .json_error(StatusCode::SERVICE_UNAVAILABLE, "database_disabled");
-            };
-            let Some(store) = state.foundation.d1_mutations.as_ref() else {
-                return state
-                    .foundation
-                    .json_error(StatusCode::SERVICE_UNAVAILABLE, "database_disabled");
-            };
+            try_response!(state.foundation.database_pool());
+            let store = try_response!(state.foundation.mutation_store());
             let command = OrganizationResourceCreateCommand {
                 organization_id: organization_id.clone(),
                 actor_kind: "board".to_owned(),
@@ -246,16 +238,8 @@ pub(super) async fn handle(
                     Err(response) => return response,
                 }
             };
-            let DatabaseState::Configured(_) = &state.foundation.database else {
-                return state
-                    .foundation
-                    .json_error(StatusCode::SERVICE_UNAVAILABLE, "database_disabled");
-            };
-            let Some(store) = state.foundation.d1_mutations.as_ref() else {
-                return state
-                    .foundation
-                    .json_error(StatusCode::SERVICE_UNAVAILABLE, "database_disabled");
-            };
+            try_response!(state.foundation.database_pool());
+            let store = try_response!(state.foundation.mutation_store());
             let expected_resource_id = resource_id.clone();
             let command = OrganizationResourceCommand {
                 organization_id: organization_id.clone(),
@@ -326,16 +310,8 @@ async fn catalog_read(
     identity: &NativeIngressIdentity,
     authorizer: &dyn NativeAgentAuthorizer,
 ) -> HttpResponse {
-    let DatabaseState::Configured(_) = &state.foundation.database else {
-        return state
-            .foundation
-            .json_error(StatusCode::SERVICE_UNAVAILABLE, "database_disabled");
-    };
-    let Some(store) = state.foundation.d1_mutations.as_ref() else {
-        return state
-            .foundation
-            .json_error(StatusCode::SERVICE_UNAVAILABLE, "database_disabled");
-    };
+    try_response!(state.foundation.database_pool());
+    let store = try_response!(state.foundation.mutation_store());
     match store
         .organization_catalog_read_public(organization_id, input, authorizer)
         .await
@@ -406,14 +382,7 @@ fn parse_json(request: &HttpRequest, body: &[u8]) -> Result<Option<Value>, HttpR
         .headers()
         .get(header::CONTENT_TYPE)
         .and_then(|value| value.to_str().ok())
-        .is_some_and(|value| {
-            !value
-                .split(';')
-                .next()
-                .unwrap_or_default()
-                .trim()
-                .eq_ignore_ascii_case("application/json")
-        })
+        .is_some_and(|value| !is_json_media_type(value))
     {
         return Ok(None);
     }

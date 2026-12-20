@@ -9,41 +9,14 @@ use rudder_d1_persistence::issue_work_products::{
     update_with_native_auth as update_work_product_with_native_auth,
 };
 
-#[derive(Clone, Copy)]
-enum Operation {
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum Operation {
     Create,
     Update,
     Delete,
 }
 
-pub(super) async fn create(
-    state: web::Data<IngressState>,
-    request: HttpRequest,
-    body: &web::Bytes,
-    issue_ref: &str,
-) -> HttpResponse {
-    write(state, request, body, Operation::Create, issue_ref).await
-}
-
-pub(super) async fn update(
-    state: web::Data<IngressState>,
-    request: HttpRequest,
-    body: &web::Bytes,
-    work_product_id: &str,
-) -> HttpResponse {
-    write(state, request, body, Operation::Update, work_product_id).await
-}
-
-pub(super) async fn delete(
-    state: web::Data<IngressState>,
-    request: HttpRequest,
-    body: &web::Bytes,
-    work_product_id: &str,
-) -> HttpResponse {
-    write(state, request, body, Operation::Delete, work_product_id).await
-}
-
-async fn write(
+pub(super) async fn write(
     state: web::Data<IngressState>,
     request: HttpRequest,
     body: &web::Bytes,
@@ -63,55 +36,23 @@ async fn write(
             }
         }
     };
-    let (identity, actor, session_id, run_id) =
-        try_response!(super::public_issue_actor(&state, &request).await);
-    let Some(authorizer) = agent_core::native_authorizer(&identity, &actor, &session_id, &state)
-    else {
-        return HttpResponse::Unauthorized().json(json!({"error":"Unauthorized"}));
-    };
-    let Some(pool) = super::configured_pool(&state) else {
-        return super::unavailable();
-    };
-    let actor_agent_id = (actor.kind == "agent").then_some(actor.id.as_str());
+    let (access, run_id) = try_response!(super::public_issue_actor(&state, &request).await);
+    let authorizer = try_response!(access.authorizer(&state));
+    let pool = try_response!(super::configured_pool(&state));
+    let actor = &access.actor;
     let write_actor = IssueWorkProductWriteActor {
         kind: &actor.kind,
         id: &actor.id,
-        org_id: super::actor_org_id(&identity),
-        agent_id: actor_agent_id,
+        org_id: super::actor_org_id(&access.identity),
+        agent_id: access.agent_id(),
         run_id: run_id.as_deref(),
         authorizer: &authorizer,
     };
     let result = match operation {
         Operation::Create => {
-            let lookup = match super::resolve_issue_path_reference(
-                pool,
-                path_id,
-                super::actor_org_id(&identity),
-                (actor.kind == "user").then_some(actor.id.as_str()),
-                matches!(&identity, NativeIngressIdentity::LocalImplicit),
-            )
-            .await
-            {
-                Ok(lookup) => lookup,
-                Err(error) => {
-                    tracing::warn!(error = %error, issue_ref = path_id, "Work Product Issue lookup failed");
-                    return super::internal_error();
-                }
-            };
-            let (issue_id, org_id) = match lookup {
-                IssuePathLookup::Found { issue_id, org_id } => (issue_id, org_id),
-                IssuePathLookup::Missing => return super::not_found("Issue not found"),
-                IssuePathLookup::Ambiguous => {
-                    return HttpResponse::Conflict().json(json!({
-                        "error":"Issue ID short reference is ambiguous in this organization. Use a longer typed ref."
-                    }));
-                }
-                IssuePathLookup::Invalid => {
-                    return HttpResponse::UnprocessableEntity().json(json!({
-                        "error":"Issue ID must be a UUID, issue identifier, or typed iss_<prefix> reference"
-                    }));
-                }
-            };
+            let (issue_id, org_id) = try_response!(access.resolve_issue(pool, path_id, |error| {
+                tracing::warn!(error = %error, issue_ref = path_id, "Work Product Issue lookup failed");
+            }).await);
             create_work_product_with_native_auth(pool, &write_actor, &org_id, &issue_id, &input)
                 .await
                 .map(|body| (StatusCode::CREATED, body))

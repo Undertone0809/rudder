@@ -93,11 +93,11 @@ mod member_directory_auth;
 mod native_bearer_auth;
 mod native_session_auth;
 mod native_session_revocation;
-use member_directory_auth::{MemberDirectoryNativeAccess, MemberDirectoryNativeAuth};
+use member_directory_auth::{
+    MemberDirectoryNativeAccess, MemberDirectoryNativeAuth, read_snapshot,
+};
 use native_agent_jwt::NativeAgentJwtIdentity;
-use native_session_auth::NativeSessionIdentity;
 pub use native_session_revocation::NativeSessionRevocationRegistry;
-use public_ingress_config::NativeSessionAuthKind;
 mod goal_run_worker;
 pub mod native_chat_worker;
 
@@ -118,6 +118,7 @@ pub mod public_ingress_proxy;
 pub mod public_ingress_websocket;
 mod request_reads;
 mod run_workspace_reads;
+mod signed_command;
 mod signed_read;
 pub use public_ingress::PublicIngressRuntime;
 mod workspace_backup_files;
@@ -559,7 +560,7 @@ fn parse_member_directory_query(
     let limit = match query.limit.as_deref().map(str::trim) {
         None | Some("") => DEFAULT_MEMBER_DIRECTORY_LIMIT,
         Some(value) => {
-            let parsed = parse_member_directory_number(value)
+            let parsed = parse_query_number(value)
                 .filter(|parsed| parsed.is_finite() && parsed.fract() == 0.0)
                 .filter(|parsed| (1.0..=MAX_MEMBER_DIRECTORY_LIMIT as f64).contains(parsed))
                 .ok_or(MemberDirectoryQueryError::Limit)?;
@@ -588,28 +589,26 @@ fn parse_member_directory_query(
     })
 }
 
-fn parse_member_directory_number(value: &str) -> Option<f64> {
-    let (radix, digits) = if let Some(value) = value
-        .strip_prefix("0x")
-        .or_else(|| value.strip_prefix("0X"))
-    {
-        (16, value)
-    } else if let Some(value) = value
-        .strip_prefix("0b")
-        .or_else(|| value.strip_prefix("0B"))
-    {
-        (2, value)
-    } else if let Some(value) = value
-        .strip_prefix("0o")
-        .or_else(|| value.strip_prefix("0O"))
-    {
-        (8, value)
-    } else {
-        return value.parse::<f64>().ok();
+fn radix_digits(value: &str) -> Option<(&str, u32)> {
+    let rest = value.strip_prefix('0')?;
+    let radix = match rest.as_bytes().first()?.to_ascii_lowercase() {
+        b'x' => 16,
+        b'b' => 2,
+        b'o' => 8,
+        _ => return None,
     };
-    u64::from_str_radix(digits, radix)
-        .ok()
-        .map(|value| value as f64)
+    Some((&rest[1..], radix))
+}
+
+// These limits accept only radix-prefixed values representable by u64.
+// Run and Automation queries accumulate their digits directly into f64.
+fn parse_query_number(value: &str) -> Option<f64> {
+    match radix_digits(value) {
+        Some((digits, radix)) => u64::from_str_radix(digits, radix)
+            .ok()
+            .map(|value| value as f64),
+        None => value.parse().ok(),
+    }
 }
 
 fn decode_member_cursor(value: &str) -> Result<MemberCursor, MemberDirectoryQueryError> {
@@ -708,63 +707,49 @@ impl ServerConfig {
                 .parse()
                 .map_err(|_| ConfigError::invalid("RUDDER_NATIVE_LISTEN", "socket address"))?;
         }
-        config.max_request_bytes = bounded_usize(
+        config.max_request_bytes = bounded_integer(
             "RUDDER_NATIVE_MAX_REQUEST_BYTES",
-            optional_env("RUDDER_NATIVE_MAX_REQUEST_BYTES")?,
             DEFAULT_REQUEST_BYTES,
             1,
             MAX_REQUEST_BYTES,
         )?;
-        config.max_response_bytes = bounded_usize(
+        config.max_response_bytes = bounded_integer(
             "RUDDER_NATIVE_MAX_RESPONSE_BYTES",
-            optional_env("RUDDER_NATIVE_MAX_RESPONSE_BYTES")?,
             DEFAULT_RESPONSE_BYTES,
             1,
             MAX_RESPONSE_BYTES,
         )?;
-        config.max_websocket_message_bytes = bounded_usize(
+        config.max_websocket_message_bytes = bounded_integer(
             "RUDDER_NATIVE_MAX_WEBSOCKET_MESSAGE_BYTES",
-            optional_env("RUDDER_NATIVE_MAX_WEBSOCKET_MESSAGE_BYTES")?,
             DEFAULT_WEBSOCKET_MESSAGE_BYTES,
             1,
             MAX_WEBSOCKET_MESSAGE_BYTES,
         )?;
-        config.max_queue_depth = bounded_usize(
+        config.max_queue_depth = bounded_integer(
             "RUDDER_NATIVE_MAX_QUEUE_DEPTH",
-            optional_env("RUDDER_NATIVE_MAX_QUEUE_DEPTH")?,
             DEFAULT_QUEUE_DEPTH,
             1,
             MAX_QUEUE_DEPTH,
         )?;
-        config.max_database_connections = bounded_u32(
+        config.max_database_connections = bounded_integer(
             "RUDDER_NATIVE_MAX_DATABASE_CONNECTIONS",
-            optional_env("RUDDER_NATIVE_MAX_DATABASE_CONNECTIONS")?,
             DEFAULT_DATABASE_CONNECTIONS,
             1,
             MAX_DATABASE_CONNECTIONS,
         )?;
-        config.workers = bounded_usize(
-            "RUDDER_NATIVE_WORKERS",
-            optional_env("RUDDER_NATIVE_WORKERS")?,
-            DEFAULT_WORKERS,
-            1,
-            MAX_WORKERS,
-        )?;
+        config.workers = bounded_integer("RUDDER_NATIVE_WORKERS", DEFAULT_WORKERS, 1, MAX_WORKERS)?;
         config.database_acquire_timeout = duration_millis(
             "RUDDER_NATIVE_DATABASE_ACQUIRE_TIMEOUT_MS",
-            optional_env("RUDDER_NATIVE_DATABASE_ACQUIRE_TIMEOUT_MS")?,
             DEFAULT_DATABASE_ACQUIRE_TIMEOUT,
             MAX_DATABASE_ACQUIRE_TIMEOUT,
         )?;
         config.readiness_timeout = duration_millis(
             "RUDDER_NATIVE_READINESS_TIMEOUT_MS",
-            optional_env("RUDDER_NATIVE_READINESS_TIMEOUT_MS")?,
             DEFAULT_READINESS_TIMEOUT,
             MAX_READINESS_TIMEOUT,
         )?;
         config.shutdown_grace = duration_millis(
             "RUDDER_NATIVE_SHUTDOWN_GRACE_MS",
-            optional_env("RUDDER_NATIVE_SHUTDOWN_GRACE_MS")?,
             DEFAULT_SHUTDOWN_GRACE,
             MAX_SHUTDOWN_GRACE,
         )?;
@@ -853,40 +838,17 @@ fn optional_env(name: &str) -> Result<Option<String>, ConfigError> {
     })
 }
 
-fn bounded_usize(
+fn bounded_integer<T: std::str::FromStr + PartialOrd>(
     name: &str,
-    value: Option<String>,
-    default: usize,
-    minimum: usize,
-    maximum: usize,
-) -> Result<usize, ConfigError> {
-    let Some(value) = value else {
+    default: T,
+    minimum: T,
+    maximum: T,
+) -> Result<T, ConfigError> {
+    let Some(value) = optional_env(name)? else {
         return Ok(default);
     };
     let parsed = value
-        .parse::<usize>()
-        .map_err(|_| ConfigError::invalid(name, "positive integer"))?;
-    if !(minimum..=maximum).contains(&parsed) {
-        return Err(ConfigError::invalid(
-            name,
-            "value is outside the bounded range",
-        ));
-    }
-    Ok(parsed)
-}
-
-fn bounded_u32(
-    name: &str,
-    value: Option<String>,
-    default: u32,
-    minimum: u32,
-    maximum: u32,
-) -> Result<u32, ConfigError> {
-    let Some(value) = value else {
-        return Ok(default);
-    };
-    let parsed = value
-        .parse::<u32>()
+        .parse::<T>()
         .map_err(|_| ConfigError::invalid(name, "positive integer"))?;
     if !(minimum..=maximum).contains(&parsed) {
         return Err(ConfigError::invalid(
@@ -899,11 +861,10 @@ fn bounded_u32(
 
 fn duration_millis(
     name: &str,
-    value: Option<String>,
     default: Duration,
     maximum: Duration,
 ) -> Result<Duration, ConfigError> {
-    let Some(value) = value else {
+    let Some(value) = optional_env(name)? else {
         return Ok(default);
     };
     let millis = value
@@ -1260,6 +1221,43 @@ impl AppState {
         bounded_json(status, &body, self.config.max_response_bytes)
     }
 
+    #[allow(clippy::result_large_err)]
+    fn database_pool(&self) -> Result<&sqlx::PgPool, HttpResponse> {
+        match &self.database {
+            DatabaseState::Configured(pool) => Ok(pool),
+            DatabaseState::Disabled => {
+                Err(self.json_error(StatusCode::SERVICE_UNAVAILABLE, "database_disabled"))
+            }
+        }
+    }
+
+    #[allow(clippy::result_large_err)]
+    fn mutation_store(&self) -> Result<&MutationStore, HttpResponse> {
+        self.d1_mutations
+            .as_ref()
+            .ok_or_else(|| self.json_error(StatusCode::SERVICE_UNAVAILABLE, "database_disabled"))
+    }
+
+    #[allow(clippy::result_large_err)]
+    async fn revalidate_organization(
+        &self,
+        auth: &MemberDirectoryNativeAuth<'_>,
+        connection: &mut PgConnection,
+        org: &str,
+        failure: &'static str,
+    ) -> Result<(), HttpResponse> {
+        match auth.revalidate(connection, org).await {
+            Ok(MemberDirectoryNativeAccess::Authorized) => Ok(()),
+            Ok(MemberDirectoryNativeAccess::Unauthorized) => {
+                Err(self.json_error(StatusCode::UNAUTHORIZED, "unauthorized"))
+            }
+            Ok(MemberDirectoryNativeAccess::Forbidden) => {
+                Err(self.json_error(StatusCode::FORBIDDEN, "forbidden"))
+            }
+            Err(_) => Err(self.json_error(StatusCode::INTERNAL_SERVER_ERROR, failure)),
+        }
+    }
+
     fn mutation_error(&self, error: StoreError) -> HttpResponse {
         let (status, reason) = match error {
             StoreError::NotFound => (StatusCode::NOT_FOUND, "mutation_target_not_found"),
@@ -1569,79 +1567,10 @@ impl AppState {
             self.verify_member_directory_actor(request, org_id, body)
                 .map_err(|error| self.envelope_error(error))
         );
-        self.organization_member_directory_authorized(org_id, query)
-            .await
+        self.member_directory_response(org_id, query, None).await
     }
 
-    async fn organization_member_directory_authorized(
-        &self,
-        org_id: &str,
-        query: MemberDirectoryQuery,
-    ) -> HttpResponse {
-        self.organization_member_directory_with_native_auth(org_id, query, None)
-            .await
-    }
-
-    async fn organization_member_directory_with_native_auth(
-        &self,
-        org_id: &str,
-        query: MemberDirectoryQuery,
-        native_identity: Option<(&ActorIdentity, &str, &str)>,
-    ) -> HttpResponse {
-        let native_auth = native_identity.map(|(actor, session_id, token_hash)| {
-            MemberDirectoryNativeAuth::Bearer {
-                actor,
-                session_id,
-                token_hash,
-            }
-        });
-        self.organization_member_directory_with_native_identity(org_id, query, native_auth)
-            .await
-    }
-
-    async fn organization_member_directory_with_native_agent_jwt(
-        &self,
-        org_id: &str,
-        query: MemberDirectoryQuery,
-        identity: &NativeAgentJwtIdentity,
-    ) -> HttpResponse {
-        self.organization_member_directory_with_native_identity(
-            org_id,
-            query,
-            Some(MemberDirectoryNativeAuth::AgentJwt { identity }),
-        )
-        .await
-    }
-
-    async fn organization_member_directory_with_native_implicit_board(
-        &self,
-        org_id: &str,
-        query: MemberDirectoryQuery,
-    ) -> HttpResponse {
-        self.organization_member_directory_with_native_identity(
-            org_id,
-            query,
-            Some(MemberDirectoryNativeAuth::LocalImplicit),
-        )
-        .await
-    }
-
-    async fn organization_member_directory_with_native_session(
-        &self,
-        org_id: &str,
-        query: MemberDirectoryQuery,
-        identity: &NativeSessionIdentity,
-        kind: NativeSessionAuthKind,
-    ) -> HttpResponse {
-        self.organization_member_directory_with_native_identity(
-            org_id,
-            query,
-            Some(MemberDirectoryNativeAuth::Session { identity, kind }),
-        )
-        .await
-    }
-
-    async fn organization_member_directory_with_native_identity(
+    async fn member_directory_response(
         &self,
         org_id: &str,
         query: MemberDirectoryQuery,
@@ -1665,67 +1594,25 @@ impl AppState {
                 return self.json_error(StatusCode::BAD_REQUEST, "member_directory_invalid_cursor");
             }
         };
-        let DatabaseState::Configured(pool) = &self.database else {
-            return self.json_error(StatusCode::SERVICE_UNAVAILABLE, "database_disabled");
-        };
-        let mut transaction = match pool.begin().await {
-            Ok(transaction) => transaction,
-            Err(_) => {
-                return self.json_error(
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    "member_directory_query_failed",
-                );
-            }
-        };
-        if let Some(native_auth) = native_auth {
-            if sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
-                .execute(&mut *transaction)
-                .await
-                .is_err()
-            {
-                return self.json_error(
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    "member_directory_query_failed",
-                );
-            }
-            let access = match native_auth.revalidate(&mut transaction, org_id).await {
-                Ok(access) => access,
-                Err(_) => {
-                    return self.json_error(
-                        StatusCode::INTERNAL_SERVER_ERROR,
-                        "member_directory_query_failed",
-                    );
-                }
-            };
-            match access {
-                MemberDirectoryNativeAccess::Authorized => {}
-                MemberDirectoryNativeAccess::Unauthorized => {
-                    return self.json_error(StatusCode::UNAUTHORIZED, "unauthorized");
-                }
-                MemberDirectoryNativeAccess::Forbidden => {
-                    return self.json_error(StatusCode::FORBIDDEN, "forbidden");
-                }
-            }
-        }
-
-        let page = match self
-            .member_directory_page(&mut transaction, org_id, &options)
-            .await
-        {
-            Ok(page) => page,
-            Err(_) => {
-                return self.json_error(
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    "member_directory_query_failed",
-                );
-            }
-        };
-        if transaction.commit().await.is_err() {
-            return self.json_error(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "member_directory_query_failed",
+        let pool = try_response!(self.database_pool());
+        const FAILURE: &str = "member_directory_query_failed";
+        let failed = |_| self.json_error(StatusCode::INTERNAL_SERVER_ERROR, FAILURE);
+        let mut transaction = if let Some(auth) = native_auth {
+            let mut tx = try_response!(read_snapshot(pool).await.map_err(failed));
+            try_response!(
+                self.revalidate_organization(&auth, &mut tx, org_id, FAILURE)
+                    .await
             );
-        }
+            tx
+        } else {
+            try_response!(pool.begin().await.map_err(failed))
+        };
+        let page = try_response!(
+            self.member_directory_page(&mut transaction, org_id, &options)
+                .await
+                .map_err(failed)
+        );
+        try_response!(transaction.commit().await.map_err(failed));
         bounded_json(StatusCode::OK, &page, self.config.max_response_bytes)
     }
 
@@ -1838,9 +1725,7 @@ impl AppState {
                 "branding_color_or_logo_required",
             );
         }
-        let Some(store) = self.d1_mutations.as_ref() else {
-            return self.json_error(StatusCode::SERVICE_UNAVAILABLE, "database_disabled");
-        };
+        let store = try_response!(self.mutation_store());
         let scope = match store
             .organization_branding_scope_for_idempotency(org_id, idempotency_key)
             .await
@@ -1916,9 +1801,7 @@ impl AppState {
         {
             return self.json_error(StatusCode::UNPROCESSABLE_ENTITY, "project_goal_set_invalid");
         }
-        let Some(store) = self.d1_mutations.as_ref() else {
-            return self.json_error(StatusCode::SERVICE_UNAVAILABLE, "database_disabled");
-        };
+        let store = try_response!(self.mutation_store());
         let scope = match store
             .project_scope_for_idempotency(project_id, idempotency_key)
             .await
@@ -1932,9 +1815,7 @@ impl AppState {
         if scope.owner != "rust" {
             return self.json_error(StatusCode::CONFLICT, "mutation_not_owned");
         }
-        let DatabaseState::Configured(pool) = &self.database else {
-            return self.json_error(StatusCode::SERVICE_UNAVAILABLE, "database_disabled");
-        };
+        let pool = try_response!(self.database_pool());
         if let Some(patch) = input.project_patch {
             let run_id = if let Some(run_id) = input.run_id.as_deref() {
                 let valid = if actor.actor().kind == "agent" {
@@ -2127,9 +2008,7 @@ impl AppState {
                 return self.json_error(StatusCode::UNPROCESSABLE_ENTITY, "project_delete_invalid");
             }
         };
-        let Some(store) = self.d1_mutations.as_ref() else {
-            return self.json_error(StatusCode::SERVICE_UNAVAILABLE, "database_disabled");
-        };
+        let store = try_response!(self.mutation_store());
 
         // A durable delete receipt supplies the original fence/version even
         // after the Project and its fence row have been removed or recreated.
@@ -2203,9 +2082,7 @@ impl AppState {
                 );
             }
         };
-        let Some(store) = self.d1_mutations.as_ref() else {
-            return self.json_error(StatusCode::SERVICE_UNAVAILABLE, "database_disabled");
-        };
+        let store = try_response!(self.mutation_store());
         let command = OrganizationResourceCommand {
             organization_id: org_id.to_owned(),
             resource_id: resource_id.to_owned(),
@@ -2267,9 +2144,7 @@ impl AppState {
         {
             return self.json_error(StatusCode::UNPROCESSABLE_ENTITY, "project_create_invalid");
         }
-        let Some(store) = self.d1_mutations.as_ref() else {
-            return self.json_error(StatusCode::SERVICE_UNAVAILABLE, "database_disabled");
-        };
+        let store = try_response!(self.mutation_store());
         let actor_kind = match actor.actor().kind.as_str() {
             "user" => "board",
             "agent" => "agent",
@@ -2329,9 +2204,7 @@ impl AppState {
     }
 
     async fn workspace_backups_response(&self, org_id: &str, public: bool) -> HttpResponse {
-        let DatabaseState::Configured(pool) = &self.database else {
-            return self.json_error(StatusCode::SERVICE_UNAVAILABLE, "database_disabled");
-        };
+        let pool = try_response!(self.database_pool());
 
         let organization_exists = sqlx::query_scalar::<_, bool>(
             "SELECT EXISTS(SELECT 1 FROM organizations WHERE id::text = $1)",
@@ -2495,9 +2368,7 @@ impl AppState {
         backup_id: &str,
         directory_path: &str,
     ) -> HttpResponse {
-        let DatabaseState::Configured(pool) = &self.database else {
-            return self.json_error(StatusCode::SERVICE_UNAVAILABLE, "database_disabled");
-        };
+        let pool = try_response!(self.database_pool());
 
         let normalized_directory = match normalize_directory_path(directory_path) {
             Ok(path) => path,
@@ -2523,9 +2394,7 @@ impl AppState {
         backup_id: &str,
         file_path: &str,
     ) -> HttpResponse {
-        let DatabaseState::Configured(pool) = &self.database else {
-            return self.json_error(StatusCode::SERVICE_UNAVAILABLE, "database_disabled");
-        };
+        let pool = try_response!(self.database_pool());
 
         let normalized_file_path = match normalize_directory_path(file_path) {
             Ok(path) => path,
@@ -2553,9 +2422,7 @@ impl AppState {
     }
 
     async fn workspace_backup_download(&self, org_id: &str, backup_id: &str) -> HttpResponse {
-        let DatabaseState::Configured(pool) = &self.database else {
-            return self.json_error(StatusCode::SERVICE_UNAVAILABLE, "database_disabled");
-        };
+        let pool = try_response!(self.database_pool());
         let (artifact_path, archive_sha256) = try_response!(
             self.backup_artifact(pool, org_id, backup_id, BackupRead::Download)
                 .await
@@ -2800,15 +2667,19 @@ async fn organization_resource_mutate(
         .await
 }
 
-async fn project_create(
-    state: web::Data<AppState>,
-    request: HttpRequest,
-    body: web::Bytes,
-    org_id: web::Path<String>,
-) -> HttpResponse {
-    state
-        .project_create(&request, org_id.as_str(), body.as_ref())
-        .await
+// Actix extraction order is part of the private transport. The handler still
+// owns signature verification over the original request and exact body bytes.
+fn organization_post(
+    handler: impl AsyncFn(&AppState, &HttpRequest, &str, &[u8]) -> HttpResponse + Copy + 'static,
+) -> actix_web::Route {
+    web::post().to(
+        move |state: web::Data<AppState>,
+              request: HttpRequest,
+              body: web::Bytes,
+              org: web::Path<String>| async move {
+            handler(&state, &request, &org, &body).await
+        },
+    )
 }
 
 async fn workspace_backups(
@@ -2902,15 +2773,15 @@ impl ServerRuntime {
                 )
                 .route(
                     "/internal/orgs/{org_id}/calendar",
-                    web::post().to(calendar::calendar),
+                    organization_post(AppState::calendar),
                 )
                 .route(
                     "/internal/orgs/{org_id}/secrets",
-                    web::post().to(secrets::secrets),
+                    organization_post(AppState::secrets),
                 )
                 .route(
                     "/internal/orgs/{org_id}/messenger-state",
-                    web::post().to(messenger_state::messenger_state),
+                    organization_post(AppState::messenger_state),
                 )
                 .route(
                     "/internal/orgs/{org_id}/runtime-bindings",
@@ -2922,23 +2793,23 @@ impl ServerRuntime {
                 )
                 .route(
                     "/internal/orgs/{org_id}/run-reads",
-                    web::post().to(run_reads::run_reads),
+                    organization_post(AppState::run_read),
                 )
                 .route(
                     "/internal/orgs/{org_id}/live-run-reads",
-                    web::post().to(live_run_reads::live_run_reads),
+                    organization_post(AppState::live_run_read),
                 )
                 .route(
                     "/internal/orgs/{org_id}/cost-reads",
-                    web::post().to(cost_reads::cost_reads),
+                    organization_post(AppState::cost_read),
                 )
                 .route(
                     "/internal/orgs/{org_id}/request-reads",
-                    web::post().to(request_reads::request_reads),
+                    organization_post(AppState::request_read),
                 )
                 .route(
                     "/internal/orgs/{org_id}/activity-reads",
-                    web::post().to(activity_reads::activity_reads),
+                    organization_post(AppState::activity_read),
                 )
                 .route(
                     browser_liveness::PRIVATE_PATH,
@@ -3021,27 +2892,27 @@ impl ServerRuntime {
                 )
                 .route(
                     "/internal/orgs/{org_id}/approval-reads",
-                    web::post().to(approval_reads::approval_reads),
+                    organization_post(AppState::approval_read),
                 )
                 .route(
                     "/internal/orgs/{org_id}/overview-reads",
-                    web::post().to(overview_reads::overview_reads),
+                    organization_post(AppState::overview_read),
                 )
                 .route(
                     "/internal/orgs/{org_id}/run-workspace-reads",
-                    web::post().to(run_workspace_reads::run_workspace_reads),
+                    organization_post(AppState::run_workspace_read),
                 )
                 .route(
                     "/internal/orgs/{org_id}/issue-metadata-reads",
-                    web::post().to(issue_metadata_reads::issue_metadata_reads),
+                    organization_post(AppState::issue_metadata_read),
                 )
                 .route(
                     "/internal/orgs/{org_id}/issue-checkout",
-                    web::post().to(issue_checkout::issue_checkout),
+                    organization_post(AppState::issue_checkout),
                 )
                 .route(
                     "/internal/orgs/{org_id}/organization-catalog-reads",
-                    web::post().to(organization_catalog_reads::organization_catalog_reads),
+                    organization_post(AppState::organization_catalog_read),
                 )
                 .route(
                     "/internal/orgs/{org_id}/automation-reads",
@@ -3053,11 +2924,11 @@ impl ServerRuntime {
                 )
                 .route(
                     "/internal/orgs/{org_id}/goal-reads",
-                    web::post().to(goal_reads::goal_reads),
+                    organization_post(AppState::goal_read),
                 )
                 .route(
                     "/internal/orgs/{org_id}/project-reads",
-                    web::post().to(project_reads::project_reads),
+                    organization_post(AppState::project_read),
                 )
                 .route(
                     "/internal/orgs/{org_id}/workspace/backup-reads",
@@ -3101,7 +2972,7 @@ impl ServerRuntime {
                 )
                 .route(
                     "/api/orgs/{org_id}/projects",
-                    web::post().to(project_create),
+                    organization_post(AppState::project_create),
                 )
                 .service(
                     web::resource("/api/orgs/{org_id}/resources/{resource_id}")

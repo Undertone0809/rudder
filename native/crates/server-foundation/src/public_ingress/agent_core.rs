@@ -6,14 +6,12 @@ mod host_paths;
 use super::*;
 use crate::agent_core::response_error;
 use crate::{MemberDirectoryNativeAuth, native_session_auth::NativeIngressIdentity};
-use actix_web::http::header::CONTENT_TYPE;
-use futures_util::StreamExt;
 use rudder_d1_persistence::agent_core::{
     AgentCoreRequest, admit_agent, execute_agent_with_native_auth,
     execute_public_agent_create_with_native_auth, normalize_public_agent_create_input,
     normalize_public_input, parse_public_json_value,
 };
-use serde_json::{Map, Value, json};
+use serde_json::{Value, json};
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 enum Endpoint {
@@ -76,38 +74,7 @@ pub(super) async fn permissions(
 }
 
 pub(super) fn is_reserved_path(path: &str, method: &Method) -> bool {
-    endpoint_for_path(path).is_some_and(|endpoint| match endpoint {
-        Endpoint::Roster(_) => matches!(*method, Method::GET | Method::HEAD | Method::POST),
-        Endpoint::Detail(_) => matches!(*method, Method::GET | Method::HEAD | Method::PATCH),
-        Endpoint::Me => matches!(*method, Method::GET | Method::HEAD),
-        Endpoint::Permissions(_) => *method == Method::PATCH,
-        Endpoint::Configurations(_) | Endpoint::NameSuggestion(_) => {
-            matches!(*method, Method::GET | Method::HEAD)
-        }
-        Endpoint::Configuration(_) | Endpoint::Revisions(_) | Endpoint::Revision { .. } => {
-            matches!(*method, Method::GET | Method::HEAD)
-        }
-        Endpoint::Rollback { .. } => *method == Method::POST,
-        Endpoint::Keys(_) => matches!(*method, Method::GET | Method::HEAD | Method::POST),
-        Endpoint::KeyRevoke { .. } => *method == Method::DELETE,
-        Endpoint::InstructionsPath { .. } => {
-            matches!(*method, Method::GET | Method::HEAD | Method::PATCH)
-        }
-        Endpoint::InstructionsBundle(_) => {
-            matches!(*method, Method::GET | Method::HEAD | Method::PATCH)
-        }
-        Endpoint::InstructionsFile(_) => {
-            matches!(
-                *method,
-                Method::GET | Method::HEAD | Method::PUT | Method::DELETE
-            )
-        }
-        Endpoint::Inbox
-        | Endpoint::RuntimeState(_)
-        | Endpoint::TaskSessions(_)
-        | Endpoint::SchedulerHeartbeats => matches!(*method, Method::GET | Method::HEAD),
-        Endpoint::ResetSession(_) => *method == Method::POST,
-    })
+    endpoint_for_path(path).is_some_and(|endpoint| method_matches(method, &endpoint))
 }
 
 pub(super) fn is_detail_path(path: &str, method: &Method) -> bool {
@@ -133,20 +100,10 @@ pub(super) async fn dispatch_alias(
     let Some(endpoint) = endpoint_for_path(request.uri().path()) else {
         return not_found();
     };
-    let mut body = Vec::new();
-    while let Some(chunk) = payload.next().await {
-        let Ok(chunk) = chunk else {
-            return state
-                .foundation
-                .json_error(StatusCode::BAD_REQUEST, "invalid_request_body");
-        };
-        if body.len().saturating_add(chunk.len()) > state.foundation.config.max_request_bytes {
-            return state
-                .foundation
-                .json_error(StatusCode::PAYLOAD_TOO_LARGE, "request_body_too_large");
-        }
-        body.extend_from_slice(&chunk);
-    }
+    let body = try_response!(
+        super::read_request::load_foundation_body(&state, &mut payload, "invalid_request_body")
+            .await
+    );
     let body = web::Bytes::from(body);
     execute(state, request, body, endpoint).await
 }
@@ -195,43 +152,33 @@ fn endpoint_for_path(path: &str) -> Option<Endpoint> {
     })
 }
 
-fn method_matches(request: &HttpRequest, endpoint: &Endpoint) -> bool {
+fn method_matches(method: &Method, endpoint: &Endpoint) -> bool {
     match endpoint {
-        Endpoint::Roster(_) => {
-            matches!(*request.method(), Method::GET | Method::HEAD | Method::POST)
+        Endpoint::Roster(_) | Endpoint::Keys(_) => {
+            matches!(*method, Method::GET | Method::HEAD | Method::POST)
         }
-        Endpoint::Detail(_) => matches!(
-            *request.method(),
-            Method::GET | Method::HEAD | Method::PATCH
-        ),
-        Endpoint::Me => matches!(*request.method(), Method::GET | Method::HEAD),
-        Endpoint::Permissions(_) => *request.method() == Method::PATCH,
-        Endpoint::Configurations(_) | Endpoint::NameSuggestion(_) => {
-            matches!(*request.method(), Method::GET | Method::HEAD)
+        Endpoint::Detail(_)
+        | Endpoint::InstructionsPath { .. }
+        | Endpoint::InstructionsBundle(_) => {
+            matches!(*method, Method::GET | Method::HEAD | Method::PATCH)
         }
-        Endpoint::Configuration(_) | Endpoint::Revisions(_) | Endpoint::Revision { .. } => {
-            matches!(*request.method(), Method::GET | Method::HEAD)
-        }
-        Endpoint::Rollback { .. } => *request.method() == Method::POST,
-        Endpoint::Keys(_) => matches!(*request.method(), Method::GET | Method::HEAD | Method::POST),
-        Endpoint::KeyRevoke { .. } => *request.method() == Method::DELETE,
-        Endpoint::InstructionsPath { .. } => matches!(
-            *request.method(),
-            Method::GET | Method::HEAD | Method::PATCH
-        ),
-        Endpoint::InstructionsBundle(_) => matches!(
-            *request.method(),
-            Method::GET | Method::HEAD | Method::PATCH
-        ),
+        Endpoint::Permissions(_) => *method == Method::PATCH,
+        Endpoint::Rollback { .. } | Endpoint::ResetSession(_) => *method == Method::POST,
+        Endpoint::KeyRevoke { .. } => *method == Method::DELETE,
         Endpoint::InstructionsFile(_) => matches!(
-            *request.method(),
+            *method,
             Method::GET | Method::HEAD | Method::PUT | Method::DELETE
         ),
-        Endpoint::Inbox
+        Endpoint::Me
+        | Endpoint::Configurations(_)
+        | Endpoint::NameSuggestion(_)
+        | Endpoint::Configuration(_)
+        | Endpoint::Revisions(_)
+        | Endpoint::Revision { .. }
+        | Endpoint::Inbox
         | Endpoint::RuntimeState(_)
         | Endpoint::TaskSessions(_)
-        | Endpoint::SchedulerHeartbeats => matches!(*request.method(), Method::GET | Method::HEAD),
-        Endpoint::ResetSession(_) => *request.method() == Method::POST,
+        | Endpoint::SchedulerHeartbeats => matches!(*method, Method::GET | Method::HEAD),
     }
 }
 
@@ -267,19 +214,14 @@ async fn execute(
     if let Some(response) = super::private_host_rejection(&state, &request) {
         return response;
     }
-    if !method_matches(&request, &endpoint) {
+    if !method_matches(request.method(), &endpoint) {
         return not_found();
     }
     try_response!(state.check_forwarding(&request));
     let public_agent_create = is_agent_create_endpoint(&endpoint, &request);
     let public_agent_update =
         matches!(&endpoint, Endpoint::Detail(_)) && *request.method() == Method::PATCH;
-    if state.config.identity_auth.is_none() {
-        return state.foundation.json_error(
-            StatusCode::SERVICE_UNAVAILABLE,
-            "native_identity_unavailable",
-        );
-    }
+    try_response!(state.require_identity_auth());
     if public_agent_create {
         parsed_body = match normalize_public_agent_create_input(parsed_body.take()) {
             Ok(input) => Some(input),
@@ -370,7 +312,7 @@ async fn execute(
             .json(json!({"error":crate::local_account_ingress::BOARD_ORIGIN_ERROR}));
     }
     let _permit = try_response!(state.foundation.admit().await);
-    let Some((actor, session_id)) = actor_and_session(&identity) else {
+    let Some((actor, session_id)) = identity.actor_and_session() else {
         return state
             .foundation
             .json_error(StatusCode::UNAUTHORIZED, "unauthorized");
@@ -411,11 +353,7 @@ async fn execute(
             "hostname": facts.instructions_host.hostname,
         });
     }
-    let DatabaseState::Configured(pool) = &state.foundation.database else {
-        return state
-            .foundation
-            .json_error(StatusCode::SERVICE_UNAVAILABLE, "database_disabled");
-    };
+    let pool = try_response!(state.foundation.database_pool());
     let Some(key) = state.foundation.config.actor_envelope_key.as_ref() else {
         return state.foundation.json_error(
             StatusCode::SERVICE_UNAVAILABLE,
@@ -770,12 +708,7 @@ fn parse_public_json_body(
     public_body: &[u8],
     endpoint: &Endpoint,
 ) -> Result<Option<Value>, ()> {
-    let content_type = request
-        .headers()
-        .get(CONTENT_TYPE)
-        .and_then(|value| value.to_str().ok())
-        .unwrap_or_default();
-    if !is_json_content_type(content_type) || public_body.is_empty() {
+    if !has_json_content_type(request.headers()) || public_body.is_empty() {
         return Ok(None);
     }
     let body = if matches!(endpoint, Endpoint::Keys(_)) && *request.method() == Method::POST {
@@ -806,62 +739,8 @@ fn agent_response(method: &Method, status: u16, body: String) -> HttpResponse {
     response.body(body)
 }
 
-fn is_json_content_type(value: &str) -> bool {
-    let media_type = value.split(';').next().unwrap_or_default().trim();
-    media_type.eq_ignore_ascii_case("application/json")
-}
-
 fn query_value(query: &str) -> Value {
-    let mut object = Map::new();
-    for (key, value) in url::form_urlencoded::parse(query.as_bytes()) {
-        match object.entry(key.into_owned()) {
-            serde_json::map::Entry::Vacant(entry) => {
-                entry.insert(Value::String(value.into_owned()));
-            }
-            serde_json::map::Entry::Occupied(mut entry) => {
-                let current = entry.get_mut();
-                if let Value::Array(values) = current {
-                    values.push(Value::String(value.into_owned()));
-                } else {
-                    let first = std::mem::replace(current, Value::Null);
-                    *current = json!([first, value.into_owned()]);
-                }
-            }
-        }
-    }
-    Value::Object(object)
-}
-
-pub(super) fn actor_and_session(
-    identity: &NativeIngressIdentity,
-) -> Option<(ActorIdentity, String)> {
-    match identity {
-        NativeIngressIdentity::None => None,
-        NativeIngressIdentity::LocalImplicit => Some((
-            ActorIdentity::new("user", "local-board").ok()?,
-            "local-implicit".to_owned(),
-        )),
-        NativeIngressIdentity::Session(identity) => Some((
-            ActorIdentity::new("user", &identity.user_id).ok()?,
-            identity.session_id.clone(),
-        )),
-        NativeIngressIdentity::BoardKey {
-            user_id, key_id, ..
-        } => Some((
-            ActorIdentity::new("user", user_id).ok()?,
-            format!("board-key:{key_id}"),
-        )),
-        NativeIngressIdentity::AgentKey {
-            agent_id, key_id, ..
-        } => Some((
-            ActorIdentity::new("agent", agent_id).ok()?,
-            format!("agent-key:{key_id}"),
-        )),
-        NativeIngressIdentity::AgentJwt(identity) => Some((
-            ActorIdentity::new("agent", &identity.agent_id).ok()?,
-            format!("agent-jwt:{}", identity.agent_id),
-        )),
-    }
+    read_request::query_object(query, |_, value| Value::String(value))
 }
 
 pub(super) fn native_authorizer<'a>(
@@ -870,28 +749,50 @@ pub(super) fn native_authorizer<'a>(
     session_id: &'a str,
     state: &'a IngressState,
 ) -> Option<MemberDirectoryNativeAuth<'a>> {
+    authorizer_with_key(identity, Some((actor, session_id)), state)
+}
+
+// Goal and directory reads require a validated actor/session pair only
+// for key credentials. Sessions and JWTs are revalidated in the snapshot.
+#[allow(clippy::result_large_err)]
+pub(super) fn read_authorizer<'a>(
+    identity: &'a NativeIngressIdentity,
+    key: Option<&'a (ActorIdentity, String)>,
+    state: &'a IngressState,
+) -> Result<MemberDirectoryNativeAuth<'a>, HttpResponse> {
+    authorizer_with_key(identity, key.map(|(actor, id)| (actor, id.as_str())), state).ok_or_else(
+        || {
+            state
+                .foundation
+                .json_error(StatusCode::UNAUTHORIZED, "unauthorized")
+        },
+    )
+}
+
+fn authorizer_with_key<'a>(
+    identity: &'a NativeIngressIdentity,
+    key: Option<(&'a ActorIdentity, &'a str)>,
+    state: &'a IngressState,
+) -> Option<MemberDirectoryNativeAuth<'a>> {
     match identity {
         NativeIngressIdentity::None => None,
         NativeIngressIdentity::LocalImplicit => Some(MemberDirectoryNativeAuth::LocalImplicit),
         NativeIngressIdentity::Session(identity) => Some(MemberDirectoryNativeAuth::Session {
             identity,
-            kind: state
-                .config
-                .session_auth
-                .as_ref()
-                .map_or(NativeSessionAuthKind::BetterAuth, |config| config.kind),
+            kind: state.session_kind(),
         }),
         NativeIngressIdentity::BoardKey { token_hash, .. }
         | NativeIngressIdentity::AgentKey { token_hash, .. } => {
+            let (actor, session_id) = key?;
             Some(MemberDirectoryNativeAuth::Bearer {
                 actor,
                 session_id,
                 token_hash,
             })
         }
-        NativeIngressIdentity::AgentJwt(identity) => {
-            Some(MemberDirectoryNativeAuth::AgentJwt { identity })
-        }
+        NativeIngressIdentity::AgentJwt(identity) => Some(MemberDirectoryNativeAuth::AgentJwt {
+            identity: std::borrow::Cow::Borrowed(identity),
+        }),
     }
 }
 
@@ -967,11 +868,6 @@ pub(super) fn project_create_state_root(org_id: &str) -> Result<String, ()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use actix_web::test::TestRequest;
-
-    fn request(method: Method) -> HttpRequest {
-        TestRequest::default().method(method).to_http_request()
-    }
 
     #[test]
     fn detail_and_profile_update_routes_are_native_for_aliases_and_head() {
@@ -982,10 +878,7 @@ mod tests {
             );
             for method in [Method::GET, Method::HEAD, Method::PATCH] {
                 assert!(is_reserved_path(path, &method));
-                assert!(method_matches(
-                    &request(method.clone()),
-                    &Endpoint::Detail("agent-1".into())
-                ));
+                assert!(method_matches(&method, &Endpoint::Detail("agent-1".into())));
                 if matches!(method, Method::GET | Method::HEAD) {
                     assert!(is_detail_path(path, &method));
                 }
@@ -993,7 +886,7 @@ mod tests {
             for method in [Method::POST, Method::DELETE] {
                 assert!(!is_reserved_path(path, &method));
                 assert!(!method_matches(
-                    &request(method.clone()),
+                    &method,
                     &Endpoint::Detail("agent-1".into())
                 ));
             }
@@ -1065,7 +958,7 @@ mod tests {
             ] {
                 let should_match = allowed_methods.contains(&method);
                 assert_eq!(
-                    method_matches(&request(method.clone()), &expected),
+                    method_matches(&method, &expected),
                     should_match,
                     "{path} {method}"
                 );
@@ -1111,7 +1004,7 @@ mod tests {
         for (path, expected, methods) in cases {
             assert_eq!(endpoint_for_path(path), Some(expected.clone()));
             for method in methods {
-                let accepted = method_matches(&request(method.clone()), &expected);
+                let accepted = method_matches(&method, &expected);
                 let should_accept = match &expected {
                     Endpoint::InstructionsPath { .. } => {
                         matches!(method, Method::GET | Method::HEAD | Method::PATCH)
@@ -1136,7 +1029,7 @@ mod tests {
     fn instructions_routes_reject_unsupported_methods_and_malformed_paths() {
         let path = "/api/agents/agent-1/instructions-bundle";
         let endpoint = endpoint_for_path(path).expect("bundle route");
-        assert!(!method_matches(&request(Method::POST), &endpoint));
+        assert!(!method_matches(&Method::POST, &endpoint));
         assert_eq!(
             endpoint_for_path("/api/agents/agent-1/instructions-bundle/file/extra"),
             None
@@ -1198,7 +1091,7 @@ mod tests {
             ] {
                 let should_match = allowed_methods.contains(&method);
                 assert_eq!(
-                    method_matches(&request(method.clone()), &expected),
+                    method_matches(&method, &expected),
                     should_match,
                     "{path} {method}"
                 );
@@ -1252,7 +1145,7 @@ mod tests {
             ] {
                 let should_match = allowed_methods.contains(&method);
                 assert_eq!(
-                    method_matches(&request(method.clone()), &expected),
+                    method_matches(&method, &expected),
                     should_match,
                     "{path} {method}"
                 );

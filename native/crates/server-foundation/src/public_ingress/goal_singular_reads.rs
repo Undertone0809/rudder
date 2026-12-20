@@ -1,9 +1,6 @@
 //! Direct public Goal reads; resolution, native authorization and projection
 //! share the existing read-only transaction. Selected routes never proxy.
 use super::*;
-use crate::goal_reads::NativeGoalReadTarget;
-use crate::member_directory_auth::MemberDirectoryNativeAuth;
-use futures_util::StreamExt;
 
 pub(super) fn classify(request: &HttpRequest) -> Option<(String, GoalReadView)> {
     if !matches!(*request.method(), Method::GET | Method::HEAD) {
@@ -40,13 +37,6 @@ pub(super) fn classify(request: &HttpRequest) -> Option<(String, GoalReadView)> 
     Some((reference, view))
 }
 
-fn single_query_string(request: &HttpRequest, name: &str) -> Option<String> {
-    let mut values = url::form_urlencoded::parse(request.query_string().as_bytes())
-        .filter(|(key, _)| key == name);
-    let value = values.next()?.1.into_owned();
-    values.next().is_none().then_some(value)
-}
-
 pub(super) async fn dispatch(
     state: web::Data<IngressState>,
     request: HttpRequest,
@@ -54,24 +44,11 @@ pub(super) async fn dispatch(
     reference: String,
     view: GoalReadView,
 ) -> HttpResponse {
-    let mut body = Vec::new();
-    while let Some(chunk) = payload.next().await {
-        let Ok(chunk) = chunk else {
-            return state
-                .foundation
-                .json_error(StatusCode::BAD_REQUEST, "request_body_invalid");
-        };
-        if body.len().saturating_add(chunk.len()) > state.foundation.config.max_request_bytes {
-            return state
-                .foundation
-                .json_error(StatusCode::PAYLOAD_TOO_LARGE, "request_body_too_large");
-        }
-        body.extend_from_slice(&chunk);
-    }
-    if let Some(response) = malformed_public_json_response(&request, &body) {
-        return response;
-    }
-    if let Some(response) = private_host_rejection(&state, &request) {
+    let body = try_response!(
+        super::read_request::load_foundation_body(&state, &mut payload, "request_body_invalid")
+            .await
+    );
+    if let Some(response) = super::read_request::body_or_host_rejection(&state, &request, &body) {
         return response;
     }
     let identity = try_response!(state.checked_identity(&request).await);
@@ -100,73 +77,7 @@ pub(super) async fn dispatch(
         reference: &reference,
         agent_organization_id,
     };
-    let actor_session = agent_core::actor_and_session(&identity);
-    match &identity {
-        NativeIngressIdentity::Session(identity) => {
-            state
-                .foundation
-                .goal_read_with_native_auth(
-                    target,
-                    &input,
-                    MemberDirectoryNativeAuth::Session {
-                        identity,
-                        kind: state
-                            .config
-                            .session_auth
-                            .as_ref()
-                            .map_or(NativeSessionAuthKind::BetterAuth, |config| config.kind),
-                    },
-                    Some(&identity.user_id),
-                )
-                .await
-        }
-        NativeIngressIdentity::AgentKey { token_hash, .. }
-        | NativeIngressIdentity::BoardKey { token_hash, .. } => {
-            let Some((actor, session_id)) = actor_session.as_ref() else {
-                return state
-                    .foundation
-                    .json_error(StatusCode::UNAUTHORIZED, "unauthorized");
-            };
-            state
-                .foundation
-                .goal_read_with_native_auth(
-                    target,
-                    &input,
-                    MemberDirectoryNativeAuth::Bearer {
-                        actor,
-                        session_id,
-                        token_hash,
-                    },
-                    (actor.kind == "user").then_some(actor.id.as_str()),
-                )
-                .await
-        }
-        NativeIngressIdentity::AgentJwt(identity) => {
-            state
-                .foundation
-                .goal_read_with_native_auth(
-                    target,
-                    &input,
-                    MemberDirectoryNativeAuth::AgentJwt { identity },
-                    None,
-                )
-                .await
-        }
-        NativeIngressIdentity::LocalImplicit => {
-            state
-                .foundation
-                .goal_read_with_native_auth(
-                    target,
-                    &input,
-                    MemberDirectoryNativeAuth::LocalImplicit,
-                    Some("local-board"),
-                )
-                .await
-        }
-        NativeIngressIdentity::None => state
-            .foundation
-            .json_error(StatusCode::UNAUTHORIZED, "unauthorized"),
-    }
+    dispatch_goal_read(&state, target, &input, &identity).await
 }
 
 #[cfg(test)]

@@ -47,7 +47,7 @@ pub(super) async fn dispatch_alias(
         return response;
     }
     let access = try_response!(
-        WriteActor::resolve(
+        RequestActor::resolve(
             &state,
             &request,
             WriteScope::Board,
@@ -64,18 +64,7 @@ pub(super) async fn dispatch_alias(
     // The legacy adapters pass req.body unchanged into D1. No JSON body is
     // represented as null here, which the existing validator rejects after
     // authorization just like an absent private-command input.
-    let input = if !body.is_empty()
-        && request
-            .headers()
-            .get(header::CONTENT_TYPE)
-            .and_then(|v| v.to_str().ok())
-            .is_some_and(|v| {
-                v.split(';')
-                    .next()
-                    .unwrap_or_default()
-                    .trim()
-                    .eq_ignore_ascii_case("application/json")
-            }) {
+    let input = if !body.is_empty() && has_json_content_type(request.headers()) {
         match serde_json::from_slice::<Value>(&body) {
             Ok(value) => value,
             Err(_) => return error(500, "Internal server error"),

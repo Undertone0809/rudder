@@ -3,12 +3,13 @@
 //! Node fallback can replace these domain queries and public projections.
 mod projection;
 pub(crate) mod redaction;
+use crate::signed_command::{ActorScope, SignedCommand, error as json_error};
 use crate::{
-    ActorEnvelopeVerificationError, AppState, DatabaseState,
+    AppState,
     member_directory_auth::{MemberDirectoryNativeAccess, MemberDirectoryNativeAuth},
     native_session_auth::NativeIngressIdentity,
 };
-use actix_web::{HttpRequest, HttpResponse, http::StatusCode, web};
+use actix_web::{HttpRequest, HttpResponse, http::StatusCode};
 use redaction::{Redaction, redact_json};
 use serde::Deserialize;
 use sqlx::{PgPool, Row};
@@ -66,11 +67,6 @@ enum RunReadRequest {
     },
 }
 
-fn json_error(status: StatusCode, message: &str) -> HttpResponse {
-    HttpResponse::build(status)
-        .content_type("application/json; charset=utf-8")
-        .json(serde_json::json!({"error":message}))
-}
 fn db_error(error: impl std::fmt::Display) -> HttpResponse {
     // Do not expose SQL, paths, payloads, or credentials to public callers.
     tracing::warn!("native run read failed: {}", error);
@@ -473,15 +469,6 @@ SELECT id::text, true AS pinned, NULL::text AS issue_id FROM pinned UNION ALL SE
     }
 }
 
-pub(super) async fn run_reads(
-    state: web::Data<AppState>,
-    request: HttpRequest,
-    body: web::Bytes,
-    org: web::Path<String>,
-) -> HttpResponse {
-    state.run_read(&request, org.as_str(), &body).await
-}
-
 /// Execute the existing Run projection after native public identity has been
 /// revalidated for the target organization. Ownership is derived here from
 /// that verified identity; callers cannot supply an owner string.
@@ -555,32 +542,22 @@ fn native_run_forbidden_message(identity: &NativeIngressIdentity) -> &'static st
     }
 }
 
+const COMMAND: SignedCommand<RunReadRequest> = SignedCommand {
+    action: RUN_READ_ACTION,
+    scope: ActorScope::AnySignedActor,
+    unavailable: "Rust run reads are unavailable",
+    invalid: (StatusCode::UNPROCESSABLE_ENTITY, "Invalid run read request"),
+    validate: |input, _| !matches!(input, RunReadRequest::List{limit:Some(n),..} if *n == 0 || *n > 1000),
+};
+
 impl AppState {
-    async fn run_read(&self, request: &HttpRequest, org: &str, body: &[u8]) -> HttpResponse {
-        let actor = match self.verify_actor_envelope(request, org, RUN_READ_ACTION, None, body) {
-            Ok(actor) => actor,
-            Err(ActorEnvelopeVerificationError::Unconfigured) => {
-                return json_error(
-                    StatusCode::SERVICE_UNAVAILABLE,
-                    "Rust run reads are unavailable",
-                );
-            }
-            Err(ActorEnvelopeVerificationError::Invalid) => {
-                return json_error(StatusCode::UNAUTHORIZED, "Unauthorized");
-            }
-        };
-        let input = match serde_json::from_slice::<RunReadRequest>(body) {
-            Ok(input) if !matches!(&input, RunReadRequest::List{limit:Some(n),..} if *n == 0 || *n > 1000) => {
-                input
-            }
-            _ => return json_error(StatusCode::UNPROCESSABLE_ENTITY, "Invalid run read request"),
-        };
-        let DatabaseState::Configured(pool) = &self.database else {
-            return json_error(
-                StatusCode::SERVICE_UNAVAILABLE,
-                "Rust run reads are unavailable",
-            );
-        };
+    pub(super) async fn run_read(
+        &self,
+        request: &HttpRequest,
+        org: &str,
+        body: &[u8],
+    ) -> HttpResponse {
+        let (pool, actor, input) = try_response!(COMMAND.prepare(self, request, org, body));
         match read(pool, org, input, crate::run_visibility::owner(&actor)).await {
             Ok(response) => response,
             Err(error) => db_error(error),

@@ -8,11 +8,8 @@ use crate::{
     native_session_auth::{NativeIngressIdentity, NativeOrganizationScope},
 };
 use actix_web::http::Method;
-use futures_util::StreamExt;
 use rudder_d1_persistence::organization_reads::{read_organization, read_organizations};
 use serde_json::{Value, json};
-
-const MAX_BODY_BYTES: usize = 10 * 1024 * 1024;
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 enum Endpoint {
@@ -50,30 +47,9 @@ pub(super) async fn dispatch_alias(
             json!({"error":"Organization route not found"}),
         );
     };
-    let mut body = Vec::new();
-    while let Some(chunk) = payload.next().await {
-        let Ok(chunk) = chunk else {
-            return json_response(
-                &request,
-                StatusCode::BAD_REQUEST,
-                json!({"error":"Invalid request body"}),
-            );
-        };
-        if body.len().saturating_add(chunk.len())
-            > state
-                .foundation
-                .config
-                .max_request_bytes
-                .min(MAX_BODY_BYTES)
-        {
-            return json_response(
-                &request,
-                StatusCode::PAYLOAD_TOO_LARGE,
-                json!({"error":"Request body is too large"}),
-            );
-        }
-        body.extend_from_slice(&chunk);
-    }
+    let body = try_response!(
+        super::read_request::load_organization_body(&state, &request, &mut payload).await
+    );
     execute(state, request, web::Bytes::from(body), endpoint).await
 }
 
@@ -83,10 +59,7 @@ async fn execute(
     body: web::Bytes,
     endpoint: Endpoint,
 ) -> HttpResponse {
-    if let Some(response) = malformed_public_json_response(&request, &body) {
-        return response;
-    }
-    if let Some(response) = private_host_rejection(&state, &request) {
+    if let Some(response) = super::read_request::body_or_host_rejection(&state, &request, &body) {
         return response;
     }
     if !matches!(*request.method(), Method::GET | Method::HEAD) {
@@ -173,29 +146,13 @@ async fn execute(
             }
         }
         Endpoint::Detail(organization_id) => {
-            if matches!(&identity, NativeIngressIdentity::None) {
-                return json_response(
-                    &request,
-                    StatusCode::UNAUTHORIZED,
-                    json!({"error":"Unauthorized"}),
-                );
-            }
-            let Some((actor, session_id)) = agent_core::actor_and_session(&identity) else {
-                return json_response(
-                    &request,
-                    StatusCode::UNAUTHORIZED,
-                    json!({"error":"Unauthorized"}),
-                );
-            };
-            let Some(native_auth) =
-                agent_core::native_authorizer(&identity, &actor, &session_id, &state)
-            else {
-                return json_response(
-                    &request,
-                    StatusCode::UNAUTHORIZED,
-                    json!({"error":"Unauthorized"}),
-                );
-            };
+            let pair = identity.actor_and_session();
+            let (_, native_auth) = try_response!(organization_authorizer(
+                &state,
+                &request,
+                &identity,
+                pair.as_ref()
+            ));
             match native_auth.revalidate(&mut tx, &organization_id).await {
                 Ok(MemberDirectoryNativeAccess::Authorized) => {}
                 Ok(MemberDirectoryNativeAccess::Unauthorized) => {
@@ -235,6 +192,28 @@ async fn execute(
     response
 }
 
+// Use the organization response encoder, including its HEAD length, for
+// both a missing actor and a failed authorizer construction.
+#[allow(clippy::result_large_err)]
+pub(super) fn organization_authorizer<'a>(
+    state: &'a IngressState,
+    request: &HttpRequest,
+    identity: &'a NativeIngressIdentity,
+    pair: Option<&'a (ActorIdentity, String)>,
+) -> Result<(&'a ActorIdentity, MemberDirectoryNativeAuth<'a>), HttpResponse> {
+    let unauthorized = || {
+        json_response(
+            request,
+            StatusCode::UNAUTHORIZED,
+            json!({"error":"Unauthorized"}),
+        )
+    };
+    let (actor, session_id) = pair.ok_or_else(unauthorized)?;
+    let auth = agent_core::native_authorizer(identity, actor, session_id, state)
+        .ok_or_else(unauthorized)?;
+    Ok((actor, auth))
+}
+
 pub(super) async fn organization_list_scope(
     state: &IngressState,
     identity: &NativeIngressIdentity,
@@ -243,11 +222,7 @@ pub(super) async fn organization_list_scope(
     match identity {
         NativeIngressIdentity::LocalImplicit => Ok(None),
         NativeIngressIdentity::Session(session) => {
-            let kind = state
-                .config
-                .session_auth
-                .as_ref()
-                .map_or(NativeSessionAuthKind::BetterAuth, |config| config.kind);
+            let kind = state.session_kind();
             match crate::native_session_auth::organization_scope_in_snapshot(tx, session, kind)
                 .await
             {

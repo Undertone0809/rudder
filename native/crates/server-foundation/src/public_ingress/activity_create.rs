@@ -80,7 +80,7 @@ pub(super) async fn handle(
         Ok(input) => input,
         Err(issues) => return contract::invalid(issues),
     };
-    let Some((actor, session_id)) = agent_core::actor_and_session(&identity) else {
+    let Some((actor, session_id)) = identity.actor_and_session() else {
         return contract::error(StatusCode::FORBIDDEN, "Board access required");
     };
     if actor.kind != "user" {
