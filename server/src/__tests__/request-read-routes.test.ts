@@ -21,6 +21,7 @@ const cases = [
 ];
 function app(actor: Request["actor"] = BOARD, bridge?: RustFoundationBridge) {
   const result = express();
+  result.use(express.json());
   result.use((req, _res, next) => { req.actor = actor; next(); });
   result.use("/api", requestRoutes({} as Db, bridge));
   result.use(errorHandler);
@@ -93,7 +94,21 @@ describe("Request GET authority boundary", () => {
     }
     expect(requestRead).not.toHaveBeenCalled();
   });
-  it("omits only the selected public Request reads from Node", async () => {
+  it("keeps the compatibility writes only when no execution worker owns them", async () => {
+    const worker = app(BOARD, { nativeChatHostEnabled: true, publicIngressEnabled: true } as RustFoundationBridge);
+    const authOnly = app(BOARD, { publicIngressEnabled: true } as RustFoundationBridge);
+    for (const action of ["resolve", "cancel"]) {
+      const url = `/api/requests/${ID}/${action}`;
+      await request(worker).post(url).send({}).expect(404);
+      svc.readIdentity.mockResolvedValueOnce(null);
+      const body = action === "resolve" ? { resolution: "answered", response: "Done" } : {};
+      const response = await request(authOnly).post(url).send(body).expect(404);
+      expect(response.body.error).toBe("Request not found");
+    }
+    expect(svc.readIdentity).toHaveBeenCalledTimes(2);
+  });
+
+  it("omits the public Request reads from Node", async () => {
     const requestRead = vi.fn();
     const target = app(BOARD, { requestRead, publicIngressEnabled: true } as unknown as RustFoundationBridge);
     for (const { path } of cases) {

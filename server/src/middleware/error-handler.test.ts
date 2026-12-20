@@ -14,6 +14,25 @@ it("rejects oversized JSON before dispatch without echoing the body", async () =
     .expect(413, { error: "Request body too large" });
 });
 
+it("does not pass private decision parameters to either HTTP error logger", async () => {
+  const app = express();
+  const logged: unknown[] = [];
+  app.use(express.json());
+  app.post(["/api/requests/:id/resolve", "/api/approvals/:id/reject"], (req, res, next) => {
+    res.once("finish", () => {
+      const response = res as typeof res & { err?: Error; __errorContext?: unknown };
+      logged.push(response.err?.message, response.__errorContext);
+    });
+    next(new DrizzleQueryError("UPDATE decisions SET note = $1", [req.body.note], new Error("rollback")));
+  });
+  app.use(errorHandler);
+  for (const path of ["/api/requests/id/resolve", "/API/approvals/id/REJECT/"]) {
+    await request(app).post(path).send({ note: "private decision" }).expect(500, { error: "Internal server error" });
+  }
+  expect(logged).toHaveLength(4);
+  expect(JSON.stringify(logged)).not.toContain("private decision");
+});
+
 describe("HTTP error handling for unavailable database connections", () => {
   it("maps recognized PostgreSQL transport and server-unavailable errors to generic 503", async () => {
     const app = express();

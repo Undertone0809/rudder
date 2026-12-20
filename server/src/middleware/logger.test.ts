@@ -14,6 +14,18 @@ import {
   serializeHttpResponseForLogs,
 } from "./logger.js";
 
+it("omits decision bodies even on failed or aliased requests", () => {
+  const body = { response: "private answer", reason: "private reason", decisionNote: "private note" };
+  for (const originalUrl of [
+    "/api/requests/id/resolve",
+    "/API/Requests/id/Cancel/?retry=1",
+    "/api/approvals/id/reject",
+  ]) {
+    expect(requestBodyForLogs({ originalUrl, url: "/id" }, body)).toBe("[REDACTED]");
+  }
+  expect(requestBodyForLogs({ url: "/api/requests-archive" }, body)).toBe(body);
+});
+
 describe("HTTP request log levels", () => {
   it("silences only successful Browser liveness probes", () => {
     expect(httpRequestLogLevel(

@@ -53,6 +53,7 @@ mod project_reads;
 mod project_writes;
 mod read_request;
 mod request_reads;
+mod request_writes;
 mod run_reads;
 mod runtime_bindings;
 pub(crate) mod runtime_health;
@@ -591,6 +592,7 @@ impl PublicIngressRuntime {
         }
         if self.agent_run_worker.is_some() {
             receipt["automationIssueDispatch"] = serde_json::json!(true);
+            receipt["assistanceRequestWrites"] = serde_json::json!(true);
         }
         if let Some((ms, _)) = &self.issue_scheduler {
             receipt["issueScheduleIntervalMs"] = serde_json::json!(ms);
@@ -975,6 +977,12 @@ async fn proxy_request(
     }
     if automation_reads::is_reserved_path(request.uri().path(), request.method()) {
         return automation_reads::dispatch_alias(state, request, payload).await;
+    }
+    if state.config.agent_run_host.is_some()
+        && let Some((id, operation)) =
+            request_writes::endpoint(request.uri().path(), request.method())
+    {
+        return request_writes::handle(state, request, payload, &id, operation).await;
     }
     if request_reads::is_reserved_path(request.uri().path(), request.method()) {
         return request_reads::dispatch_alias(state, request, payload).await;
@@ -2652,6 +2660,8 @@ mod tests {
     mod organization_reads_http_tests;
     #[path = "request_read_http_tests.rs"]
     mod request_read_http_tests;
+    #[path = "request_write_http_tests.rs"]
+    mod request_write_http_tests;
     #[path = "run_read_http_tests.rs"]
     mod run_read_http_tests;
 

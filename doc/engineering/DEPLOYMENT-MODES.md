@@ -86,6 +86,11 @@ probe for `/api/health` while it still serves compatibility routes. If that
 listener goes down, the public health and readiness endpoints report the
 instance unavailable. Rust's `/healthz` continues to report process liveness.
 
+With the native execution worker, Rust handles Assistance Request resolution
+and cancellation, including the audit event and any eligible Issue wakeup.
+Startup checks this capability before removing the compatibility handlers.
+Identity-only and disabled public ingress retain the Node write handlers.
+
 The explicit `off` mode continues to serve the existing Node health response.
 
 The HTTP listener derives client IP and protocol from the actual socket and

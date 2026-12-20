@@ -190,6 +190,11 @@ jobs:
             2>&1 | tee -a "$RUNNER_TEMP/rust-d1-real-entry.log"
           cargo test --locked --manifest-path native/Cargo.toml \
             --package rudder-server-foundation-core --lib \
+            public_ingress::tests::request_write_http_tests:: \
+            -- --ignored --nocapture --test-threads=1 \
+            2>&1 | tee -a "$RUNNER_TEMP/rust-d1-real-entry.log"
+          cargo test --locked --manifest-path native/Cargo.toml \
+            --package rudder-server-foundation-core --lib \
             public_ingress::tests::observational_read_http_tests::native_observational_reads_cover_scope_privacy_paging_dates_and_no_fallback \
             -- --exact --ignored --nocapture --test-threads=1 \
             2>&1 | tee -a "$RUNNER_TEMP/rust-d1-real-entry.log"

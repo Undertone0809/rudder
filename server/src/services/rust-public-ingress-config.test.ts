@@ -35,7 +35,7 @@ describe("native execution startup transport", () => {
   };
   const startup = { databaseUrl: "postgres://test", actorEnvelopeKey: "test-actor", secretsMasterKeyFile: "/tmp/test-master.key" };
 
-  it("requires Issue dispatch with a worker even when timers are disabled", () => {
+  it("requires Issue dispatch and Assistance Request writes with a worker even when timers are disabled", () => {
     const receipt = {
       boundAddr: ingress.listenAddr, publicListener: true, approvalLifecycleWrites: true, organizationMutationOutbox: true,
     };
@@ -43,7 +43,9 @@ describe("native execution startup transport", () => {
     const worker = { ...ingress, nativeChatHost };
     expect(verifiedPublicIngressAddress(ingress, receipt, privateAddr)).toBe(ingress.listenAddr);
     expect(() => verifiedPublicIngressAddress(worker, receipt, privateAddr)).toThrow("Automation Issue dispatch");
-    expect(verifiedPublicIngressAddress(worker, { ...receipt, automationIssueDispatch: true }, privateAddr))
+    const issueDispatch = { ...receipt, automationIssueDispatch: true };
+    expect(() => verifiedPublicIngressAddress(worker, issueDispatch, privateAddr)).toThrow("Assistance Request writes");
+    expect(verifiedPublicIngressAddress(worker, { ...issueDispatch, assistanceRequestWrites: true }, privateAddr))
       .toBe(ingress.listenAddr);
   });
 

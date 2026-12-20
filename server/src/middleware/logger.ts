@@ -166,11 +166,17 @@ export function markBrowserHttpRequestBodySensitive(
   next();
 }
 
+// Answers, cancellation reasons and approval decisions are private free text.
+export function isDecisionRequest(req: object): boolean {
+  return /^\/api\/(?:requests|approvals)(?:\/|$)/u.test(requestPathname(req));
+}
+
 export function requestBodyForLogs(req: object, body: unknown): unknown {
   return (req as { __rudderSensitiveRequestBody?: boolean }).__rudderSensitiveRequestBody === true
     || isBrowserRequest(req)
     || isAuthRequest(req)
     || isSecretsMutationRequest(req)
+    || isDecisionRequest(req)
     || containsInlineAnnotations(body)
     ? REDACTED_REQUEST_BODY
     : body;
