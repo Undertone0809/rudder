@@ -1358,11 +1358,7 @@ impl HermesAcpTransport {
             .write_stdin(write_id.clone(), frame)
             .map_err(map_host_error)?;
         loop {
-            let remaining = deadline.saturating_duration_since(Instant::now());
-            if remaining.is_zero() {
-                return Err(HermesTransportError::WriteIndeterminate);
-            }
-            match self.host.receive(remaining) {
+            match self.host.receive_before(deadline) {
                 Ok(HostEvent::Lifecycle(value)) => {
                     self.observe_lifecycle(&value)?;
                     if rudder_native_process_transport::write_acknowledged(

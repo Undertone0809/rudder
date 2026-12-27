@@ -6,10 +6,12 @@ use crate::{
     issue_metadata_reads::{
         append_field, decoded_json_column, json_column, projection, timestamp_value,
     },
-    legacy_read_json::normalize_legacy_read_json,
+    legacy_read_json::{
+        arena::{decode_string_units as decode_string_token, encoded_string_units as encoded},
+        normalize_legacy_read_json,
+    },
 };
 use serde::Deserialize;
-use serde::de::Error as _;
 use sqlx::{PgConnection, PgPool, Row};
 
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
@@ -46,72 +48,6 @@ pub enum OrganizationCatalogReadError {
     Json(#[from] serde_json::Error),
 }
 
-fn decode_string_token(token: &str) -> Result<Vec<u16>, serde_json::Error> {
-    let fail = || serde_json::Error::custom("invalid JSON string token");
-    if token.len() < 2 || !token.starts_with('"') || !token.ends_with('"') {
-        return Err(fail());
-    }
-    let mut units = Vec::new();
-    let mut chars = token[1..token.len() - 1].chars();
-    while let Some(character) = chars.next() {
-        if character == '\\' {
-            let escaped = chars.next().ok_or_else(fail)?;
-            let unit = match escaped {
-                '"' => 0x22,
-                '\\' => 0x5c,
-                '/' => 0x2f,
-                'b' => 8,
-                'f' => 12,
-                'n' => 10,
-                'r' => 13,
-                't' => 9,
-                'u' => {
-                    let mut unit = 0;
-                    for _ in 0..4 {
-                        unit = unit * 16
-                            + chars
-                                .next()
-                                .and_then(|value| value.to_digit(16))
-                                .ok_or_else(fail)? as u16;
-                    }
-                    unit
-                }
-                _ => return Err(fail()),
-            };
-            units.push(unit);
-        } else {
-            if character == '"' || character <= '\u{001f}' {
-                return Err(fail());
-            }
-            units.extend_from_slice(character.encode_utf16(&mut [0; 2]));
-        }
-    }
-    Ok(units)
-}
-
-fn write_string(output: &mut String, units: &[u16]) {
-    use std::fmt::Write as _;
-    output.push('"');
-    for character in char::decode_utf16(units.iter().copied()) {
-        match character {
-            Ok('"') => output.push_str("\\\""),
-            Ok('\\') => output.push_str("\\\\"),
-            Ok(c) if c <= '\u{001f}' => {
-                write!(output, "\\u{:04x}", c as u32).unwrap();
-            }
-            Ok(c) => output.push(c),
-            Err(e) => {
-                write!(output, "\\u{:04x}", e.unpaired_surrogate()).unwrap();
-            }
-        }
-    }
-    output.push('"');
-}
-fn encoded(units: &[u16]) -> String {
-    let mut value = String::new();
-    write_string(&mut value, units);
-    value
-}
 fn key_is(key: &[u16], name: &str) -> bool {
     key.iter().copied().eq(name.encode_utf16())
 }

@@ -112,8 +112,13 @@ impl OwnerId {
         &self.0
     }
 
-    fn is_dispatchable(&self) -> bool {
-        matches!(self.as_str(), RUST_OWNER | LEGACY_OWNER)
+    fn require_dispatchable(&self) -> Result<(), AuthorityError> {
+        match self.as_str() {
+            RUST_OWNER | LEGACY_OWNER => Ok(()),
+            _ => Err(AuthorityError::UnknownOwner {
+                owner: self.clone(),
+            }),
+        }
     }
 }
 
@@ -160,12 +165,7 @@ impl ComponentAuthority {
     ) -> Result<Self, AuthorityError> {
         let component = component.into();
         let component_version = component_version.into();
-        validate_text(&component, "component")?;
-        validate_text(&component_version, "componentVersion")?;
-        validate_owner(&owner)?;
-        if epoch == 0 {
-            return Err(AuthorityError::InvalidField { field: "epoch" });
-        }
+        validate_component(&component, &component_version, &owner, epoch)?;
         let fencing_token = derive_fencing_token(&component, &component_version, &owner, epoch);
         Ok(Self {
             protocol_version: AUTHORITY_PROTOCOL_VERSION,
@@ -177,19 +177,23 @@ impl ComponentAuthority {
         })
     }
 
+    fn validate_epoch(&self, provided: u64) -> Result<(), AuthorityError> {
+        let current = self.epoch;
+        match provided.cmp(&current) {
+            std::cmp::Ordering::Less => Err(AuthorityError::StaleEpoch { provided, current }),
+            std::cmp::Ordering::Greater => Err(AuthorityError::FutureEpoch { provided, current }),
+            std::cmp::Ordering::Equal => Ok(()),
+        }
+    }
+
     fn validate(&self) -> Result<(), AuthorityError> {
-        if self.protocol_version != AUTHORITY_PROTOCOL_VERSION {
-            return Err(AuthorityError::UnsupportedProtocolVersion {
-                actual: self.protocol_version,
-                expected: AUTHORITY_PROTOCOL_VERSION,
-            });
-        }
-        validate_text(&self.component, "component")?;
-        validate_text(&self.component_version, "componentVersion")?;
-        validate_owner(&self.owner)?;
-        if self.epoch == 0 {
-            return Err(AuthorityError::InvalidField { field: "epoch" });
-        }
+        validate_version(self.protocol_version, AUTHORITY_PROTOCOL_VERSION)?;
+        validate_component(
+            &self.component,
+            &self.component_version,
+            &self.owner,
+            self.epoch,
+        )?;
         if self.fencing_token.len() != FENCING_TOKEN_BYTES
             || !self
                 .fencing_token
@@ -220,16 +224,13 @@ impl RouteClaim {
         component: impl Into<String>,
         owner: OwnerId,
     ) -> Result<Self, AuthorityError> {
-        let route = route.into();
-        let component = component.into();
-        validate_text(&route, "route")?;
-        validate_text(&component, "component")?;
-        validate_owner(&owner)?;
-        Ok(Self {
-            route,
-            component,
+        let claim = Self {
+            route: route.into(),
+            component: component.into(),
             owner,
-        })
+        };
+        claim.validate()?;
+        Ok(claim)
     }
 
     fn validate(&self) -> Result<(), AuthorityError> {
@@ -280,25 +281,13 @@ impl MigrationAuthority {
     }
 
     pub fn validate(&self) -> Result<(), AuthorityError> {
-        if self.protocol_version != AUTHORITY_PROTOCOL_VERSION {
-            return Err(AuthorityError::UnsupportedProtocolVersion {
-                actual: self.protocol_version,
-                expected: AUTHORITY_PROTOCOL_VERSION,
-            });
-        }
+        validate_version(self.protocol_version, AUTHORITY_PROTOCOL_VERSION)?;
 
         let mut components = BTreeMap::new();
         for authority in &self.authorities {
             authority.validate()?;
-            if !authority.owner.is_dispatchable() {
-                return Err(AuthorityError::UnknownOwner {
-                    owner: authority.owner.clone(),
-                });
-            }
-            if components
-                .insert(authority.component.clone(), authority)
-                .is_some()
-            {
+            authority.owner.require_dispatchable()?;
+            if components.insert(&authority.component, authority).is_some() {
                 return Err(AuthorityError::DualOwnership {
                     scope: format!("component:{}", authority.component),
                 });
@@ -308,16 +297,12 @@ impl MigrationAuthority {
         let mut routes = BTreeSet::new();
         for claim in &self.routes {
             claim.validate()?;
-            if !routes.insert(claim.route.clone()) {
+            if !routes.insert(&claim.route) {
                 return Err(AuthorityError::DualOwnership {
                     scope: format!("route:{}", claim.route),
                 });
             }
-            if !claim.owner.is_dispatchable() {
-                return Err(AuthorityError::UnknownOwner {
-                    owner: claim.owner.clone(),
-                });
-            }
+            claim.owner.require_dispatchable()?;
             let Some(authority) = components.get(&claim.component) else {
                 return Err(AuthorityError::UnknownComponent {
                     component: claim.component.clone(),
@@ -397,11 +382,7 @@ impl MigrationAuthority {
         validate_text(&request.to_component_version, "componentVersion")?;
         validate_owner(&request.from_owner)?;
         validate_owner(&request.to_owner)?;
-        if !request.to_owner.is_dispatchable() {
-            return Err(AuthorityError::UnknownOwner {
-                owner: request.to_owner,
-            });
-        }
+        request.to_owner.require_dispatchable()?;
 
         let index = self
             .authorities
@@ -411,18 +392,7 @@ impl MigrationAuthority {
                 component: request.component.clone(),
             })?;
         let current = &self.authorities[index];
-        if request.from_epoch < current.epoch {
-            return Err(AuthorityError::StaleEpoch {
-                provided: request.from_epoch,
-                current: current.epoch,
-            });
-        }
-        if request.from_epoch > current.epoch {
-            return Err(AuthorityError::FutureEpoch {
-                provided: request.from_epoch,
-                current: current.epoch,
-            });
-        }
+        current.validate_epoch(request.from_epoch)?;
         if request.from_owner != current.owner {
             return Err(AuthorityError::ComponentOwnerMismatch {
                 component: request.component,
@@ -601,12 +571,7 @@ impl LegacyBridgeRequestEnvelope {
         replay: &mut NonceReplayGuard,
     ) -> Result<(), AuthorityError> {
         authority.validate()?;
-        if self.protocol_version != LEGACY_BRIDGE_PROTOCOL_VERSION {
-            return Err(AuthorityError::UnsupportedProtocolVersion {
-                actual: self.protocol_version,
-                expected: LEGACY_BRIDGE_PROTOCOL_VERSION,
-            });
-        }
+        validate_version(self.protocol_version, LEGACY_BRIDGE_PROTOCOL_VERSION)?;
         if self.schema != LEGACY_BRIDGE_SCHEMA {
             return Err(AuthorityError::InvalidField { field: "schema" });
         }
@@ -614,18 +579,7 @@ impl LegacyBridgeRequestEnvelope {
         if self.component != authority.component {
             return Err(AuthorityError::ComponentMismatch);
         }
-        if self.authority_epoch < authority.epoch {
-            return Err(AuthorityError::StaleEpoch {
-                provided: self.authority_epoch,
-                current: authority.epoch,
-            });
-        }
-        if self.authority_epoch > authority.epoch {
-            return Err(AuthorityError::FutureEpoch {
-                provided: self.authority_epoch,
-                current: authority.epoch,
-            });
-        }
+        authority.validate_epoch(self.authority_epoch)?;
         if self.fencing_token != authority.fencing_token {
             return Err(AuthorityError::FencingTokenMismatch);
         }
@@ -657,7 +611,6 @@ impl LegacyBridgeRequestEnvelope {
         if self.body_sha256 != body_sha256(body) {
             return Err(AuthorityError::BodyHashMismatch);
         }
-        validate_nonce(&self.nonce)?;
         replay.claim(&self.nonce, self.expires_at, now)
     }
 }
@@ -727,9 +680,7 @@ impl Default for NonceReplayGuard {
 }
 
 pub fn body_sha256(body: &[u8]) -> String {
-    let mut hash = Sha256::new();
-    hash.update(body);
-    format!("{:x}", hash.finalize())
+    format!("{:x}", Sha256::digest(body))
 }
 
 pub fn hash_body(body: &[u8]) -> String {
@@ -753,6 +704,28 @@ fn derive_fencing_token(
     hash.update([0]);
     hash.update(epoch.to_be_bytes());
     format!("{:x}", hash.finalize())
+}
+
+fn validate_component(
+    component: &str,
+    version: &str,
+    owner: &OwnerId,
+    epoch: u64,
+) -> Result<(), AuthorityError> {
+    validate_text(component, "component")?;
+    validate_text(version, "componentVersion")?;
+    validate_owner(owner)?;
+    if epoch == 0 {
+        return Err(AuthorityError::InvalidField { field: "epoch" });
+    }
+    Ok(())
+}
+
+fn validate_version(actual: u16, expected: u16) -> Result<(), AuthorityError> {
+    if actual != expected {
+        return Err(AuthorityError::UnsupportedProtocolVersion { actual, expected });
+    }
+    Ok(())
 }
 
 fn validate_owner(owner: &OwnerId) -> Result<(), AuthorityError> {

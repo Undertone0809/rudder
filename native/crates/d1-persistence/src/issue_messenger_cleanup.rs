@@ -67,18 +67,17 @@ pub(crate) async fn remove_issue_group_entries(
             .await?;
     }
 
-    let deleted = sqlx::query(
+    let deleted = pg_query!(
         "DELETE FROM messenger_custom_group_entries \
          WHERE org_id=$1::uuid AND thread_key=$2",
+        [org_id, &thread_key],
     )
-    .bind(org_id)
-    .bind(&thread_key)
     .execute(&mut **tx)
     .await?
     .rows_affected();
 
     for (user_id, group_id) in groups {
-        sqlx::query(
+        pg_query!(
             "DELETE FROM messenger_custom_groups AS group_row \
              WHERE group_row.org_id=$1::uuid AND group_row.user_id=$2 AND group_row.id=$3::uuid \
                AND NOT EXISTS ( \
@@ -87,10 +86,8 @@ pub(crate) async fn remove_issue_group_entries(
                      AND entry.user_id=group_row.user_id \
                      AND entry.group_id=group_row.id \
                )",
+            [org_id, user_id, group_id],
         )
-        .bind(org_id)
-        .bind(user_id)
-        .bind(group_id)
         .execute(&mut **tx)
         .await?;
     }

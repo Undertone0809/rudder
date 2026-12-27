@@ -8,10 +8,7 @@ pub(super) async fn read(
     query: &HashMap<String, Value>,
 ) -> HttpResponse {
     let input = if let Some(id) = id {
-        let id = match decode(&id) {
-            Ok(id) => id,
-            Err(response) => return response,
-        };
+        let id = try_response!(decode(&id));
         if id.len() != 36
             || id.bytes().enumerate().any(|(index, byte)| {
                 if [8, 13, 18, 23].contains(&index) {

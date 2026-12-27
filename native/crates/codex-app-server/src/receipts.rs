@@ -209,11 +209,7 @@ impl TurnReceiptTracker {
             return Ok(());
         }
         let before_turn_dispatch = !self.capture_armed && self.active.is_none();
-        let after_terminal = self
-            .active
-            .as_ref()
-            .is_some_and(|active| active.terminal.is_some());
-        if before_turn_dispatch || after_terminal {
+        if before_turn_dispatch || self.has_terminal() {
             return Ok(());
         }
         let bytes = serde_json::to_vec(&params)
@@ -223,15 +219,11 @@ impl TurnReceiptTracker {
             return Err(TransportError::InvalidTurnReceipt);
         }
         if let Some(active) = self.active.as_mut() {
-            let identity = &self.identity;
-            let next_ordinal = &mut self.next_visible_ordinal;
-            let visible_output = &mut self.visible_output;
-            let visible_output_bytes = &mut self.visible_output_bytes;
             let mut output = VisibleOutputCapture {
-                identity,
-                next_ordinal,
-                receipts: visible_output,
-                bytes: visible_output_bytes,
+                identity: &self.identity,
+                next_ordinal: &mut self.next_visible_ordinal,
+                receipts: &mut self.visible_output,
+                bytes: &mut self.visible_output_bytes,
             };
             return active.observe(method, params, &mut output);
         }
@@ -395,25 +387,31 @@ impl ActiveTurn {
         if self.terminal.is_some() {
             return Ok(());
         }
+        let turn_id = if method == "turn/completed" {
+            &params["turn"]["id"]
+        } else {
+            &params["turnId"]
+        };
+        if exact_locator(&params["threadId"]) != Some(self.thread_id.as_str())
+            || exact_locator(turn_id) != Some(self.turn_id.as_str())
+        {
+            return Ok(());
+        }
         match method {
-            "item/started" => self.observe_item_started(&params, output),
+            "item/started" | "item/completed" => self.observe_item(method, &params["item"], output),
             "item/agentMessage/delta" => self.observe_delta(&params, output),
-            "item/completed" => self.observe_item(&params, output),
             "thread/tokenUsage/updated" => self.observe_usage(&params),
             "turn/completed" => self.observe_terminal(&params, output),
             _ => Ok(()),
         }
     }
 
-    fn observe_item_started(
+    fn observe_item(
         &mut self,
-        params: &Value,
+        method: &str,
+        item: &Value,
         output: &mut VisibleOutputCapture<'_>,
     ) -> Result<(), TransportError> {
-        if !self.matches_turn(params, "threadId", "turnId") {
-            return Ok(());
-        }
-        let item = &params["item"];
         let id = required_locator(&item["id"])?;
         if item["type"] != "agentMessage" {
             if self.final_answer_item_id.as_deref() == Some(id.as_str())
@@ -421,16 +419,14 @@ impl ActiveTurn {
             {
                 return Err(TransportError::InvalidTurnReceipt);
             }
-            self.discard_pending_deltas(&id);
+            self.take_pending_deltas(&id);
             return Ok(());
         }
-        let phase = optional_phase(&item["phase"])?;
+        let phase = self.item_phase(&id, item)?;
+        if method == "item/completed" {
+            return self.complete_item(id, phase, item, output);
+        }
         if let Some(current) = self.agent_messages.get_mut(&id) {
-            if let (Some(previous), Some(next)) = (&current.phase, &phase)
-                && previous != next
-            {
-                return Err(TransportError::InvalidTurnReceipt);
-            }
             if current.completed && current.phase.is_none() && phase.is_some() {
                 return Err(TransportError::InvalidTurnReceipt);
             }
@@ -453,22 +449,19 @@ impl ActiveTurn {
             );
         } else {
             self.agent_metadata_incomplete = true;
-            self.discard_pending_deltas(&id);
+            self.take_pending_deltas(&id);
         }
 
         if let Some(phase) = phase.as_deref() {
             if phase == "final_answer" {
                 self.set_final_answer_id(&id)?;
                 self.started_final_answer_item_id = Some(id.clone());
-                if let Some(current) = self.agent_messages.get_mut(&id) {
-                    current.phase = Some(phase.to_owned());
-                }
                 self.flush_pending_deltas(&id, output)?;
             } else {
                 if self.final_answer_item_id.as_deref() == Some(id.as_str()) {
                     return Err(TransportError::InvalidTurnReceipt);
                 }
-                self.discard_pending_deltas(&id);
+                self.take_pending_deltas(&id);
             }
         }
         Ok(())
@@ -479,9 +472,6 @@ impl ActiveTurn {
         params: &Value,
         output: &mut VisibleOutputCapture<'_>,
     ) -> Result<(), TransportError> {
-        if !self.matches_turn(params, "threadId", "turnId") {
-            return Ok(());
-        }
         let item_id = required_locator(&params["itemId"])?;
         let delta = params["delta"]
             .as_str()
@@ -515,92 +505,81 @@ impl ActiveTurn {
         self.buffer_delta(item_id, delta)
     }
 
-    fn observe_item(
+    fn item_phase(&self, id: &str, item: &Value) -> Result<Option<String>, TransportError> {
+        let phase = optional_phase(&item["phase"])?;
+        if let Some(previous) = self
+            .agent_messages
+            .get(id)
+            .and_then(|entry| entry.phase.as_ref())
+            && phase.as_ref().is_some_and(|next| previous != next)
+        {
+            return Err(TransportError::InvalidTurnReceipt);
+        }
+        Ok(phase)
+    }
+
+    // A snapshot with no phase inherits earlier evidence. Only item/started
+    // can enable delta delivery, even when a snapshot identifies the answer.
+    fn is_final_snapshot(&mut self, id: &str, phase: Option<&str>) -> Result<bool, TransportError> {
+        let known_final = self.final_answer_item_id.as_deref() == Some(id);
+        let metadata = self.agent_messages.get(id);
+        match phase {
+            Some("final_answer") => {
+                if self.agent_metadata_incomplete && metadata.is_none() && !known_final {
+                    return Err(TransportError::InvalidTurnReceipt);
+                }
+                self.set_final_answer_id(id)?;
+                Ok(true)
+            }
+            Some(_) if known_final => Err(TransportError::InvalidTurnReceipt),
+            Some(_) => Ok(false),
+            None => Ok(known_final
+                || metadata.and_then(|entry| entry.phase.as_deref()) == Some("final_answer")),
+        }
+    }
+
+    fn complete_item(
         &mut self,
-        params: &Value,
+        id: String,
+        phase: Option<String>,
+        item: &Value,
         output: &mut VisibleOutputCapture<'_>,
     ) -> Result<(), TransportError> {
-        if !self.matches_turn(params, "threadId", "turnId") {
-            return Ok(());
-        }
-        let item = &params["item"];
-        let id = required_locator(&item["id"])?;
-        if item["type"] != "agentMessage" {
-            if self.final_answer_item_id.as_deref() == Some(id.as_str())
-                || self.agent_messages.contains_key(&id)
-            {
-                return Err(TransportError::InvalidTurnReceipt);
-            }
-            self.discard_pending_deltas(&id);
-            return Ok(());
-        }
-        let phase = optional_phase(&item["phase"])?;
-        let metadata = self.agent_messages.get(&id);
-        if let (Some(previous), Some(next)) = (
-            metadata.and_then(|metadata| metadata.phase.as_deref()),
-            phase.as_deref(),
-        ) && previous != next
+        if self
+            .agent_messages
+            .get(&id)
+            .is_some_and(|entry| entry.completed)
         {
             return Err(TransportError::InvalidTurnReceipt);
         }
-        if let Some(metadata) = metadata
-            && metadata.completed
-        {
-            return Err(TransportError::InvalidTurnReceipt);
-        }
-        if phase.as_deref() == Some("final_answer") {
-            if self.agent_metadata_incomplete
-                && !self.agent_messages.contains_key(&id)
-                && self.final_answer_item_id.as_deref() != Some(id.as_str())
-            {
-                return Err(TransportError::InvalidTurnReceipt);
-            }
-            self.set_final_answer_id(&id)?;
-        } else if self.final_answer_item_id.as_deref() == Some(id.as_str()) && phase.is_some() {
-            return Err(TransportError::InvalidTurnReceipt);
-        }
-        let effective_final = phase.as_deref() == Some("final_answer")
-            || (phase.is_none()
-                && (self.final_answer_item_id.as_deref() == Some(id.as_str())
-                    || self
-                        .agent_messages
-                        .get(&id)
-                        .and_then(|metadata| metadata.phase.as_deref())
-                        == Some("final_answer")));
-        let metadata_slot_available = self.agent_messages.contains_key(&id)
-            || self.agent_messages.len() < MAX_TRACKED_AGENT_ITEMS;
+        let effective_final = self.is_final_snapshot(&id, phase.as_deref())?;
         if let Some(metadata) = self.agent_messages.get_mut(&id) {
-            metadata.phase = phase.clone().or_else(|| metadata.phase.clone());
+            if phase.is_some() {
+                metadata.phase = phase;
+            }
             metadata.completed = true;
-        } else if metadata_slot_available {
+        } else if self.agent_messages.len() < MAX_TRACKED_AGENT_ITEMS {
             self.agent_messages.insert(
                 id.clone(),
                 AgentMessageMetadata {
-                    phase: phase.clone(),
+                    phase,
                     completed: true,
                 },
             );
         } else {
             self.agent_metadata_incomplete = true;
         }
-        self.discard_pending_deltas(&id);
+        self.take_pending_deltas(&id);
         if !effective_final {
             return Ok(());
         }
-        let text = item["text"]
-            .as_str()
-            .filter(|text| text.len() <= MAX_FINAL_TEXT_BYTES)
-            .ok_or(TransportError::InvalidTurnReceipt)?
-            .to_owned();
+        let text = final_text(item)?;
         insert_item(&mut self.items, id.clone(), text.clone())?;
         self.flush_final_output_delta(output)?;
         self.emit_output(&id, VisibleOutputKind::Snapshot, text, output)
     }
 
     fn observe_usage(&mut self, params: &Value) -> Result<(), TransportError> {
-        if !self.matches_turn(params, "threadId", "turnId") {
-            return Ok(());
-        }
         let last = &params["tokenUsage"]["last"];
         let usage = TurnUsage {
             total_tokens: token_count(&last["totalTokens"])?,
@@ -620,9 +599,6 @@ impl ActiveTurn {
         params: &Value,
         output: &mut VisibleOutputCapture<'_>,
     ) -> Result<(), TransportError> {
-        if !self.matches_turn(params, "threadId", "turn.id") {
-            return Ok(());
-        }
         let status = match params["turn"]["status"].as_str() {
             Some("completed") => TurnStatus::Completed,
             Some("failed") => TurnStatus::Failed,
@@ -645,42 +621,9 @@ impl ActiveTurn {
                         }
                         continue;
                     }
-                    let phase = optional_phase(&item["phase"])?;
-                    if let (Some(previous), Some(next)) = (
-                        self.agent_messages
-                            .get(&id)
-                            .and_then(|metadata| metadata.phase.as_deref()),
-                        phase.as_deref(),
-                    ) && previous != next
-                    {
-                        return Err(TransportError::InvalidTurnReceipt);
-                    }
-                    let known_final = self.final_answer_item_id.as_deref() == Some(id.as_str());
-                    let started_phase = self
-                        .agent_messages
-                        .get(&id)
-                        .and_then(|metadata| metadata.phase.as_deref());
-                    let effective_final = phase.as_deref() == Some("final_answer")
-                        || (phase.is_none()
-                            && (known_final || started_phase == Some("final_answer")));
-                    if phase.as_deref() == Some("final_answer") {
-                        if self.agent_metadata_incomplete
-                            && !self.agent_messages.contains_key(&id)
-                            && !known_final
-                        {
-                            return Err(TransportError::InvalidTurnReceipt);
-                        }
-                        self.set_final_answer_id(&id)?;
-                    } else if known_final && phase.is_some() {
-                        return Err(TransportError::InvalidTurnReceipt);
-                    }
-                    if effective_final {
-                        let text = item["text"]
-                            .as_str()
-                            .filter(|text| text.len() <= MAX_FINAL_TEXT_BYTES)
-                            .ok_or(TransportError::InvalidTurnReceipt)?
-                            .to_owned();
-                        insert_item(&mut final_items, id.clone(), text)?;
+                    let phase = self.item_phase(&id, item)?;
+                    if self.is_final_snapshot(&id, phase.as_deref())? {
+                        insert_item(&mut final_items, id, final_text(item)?)?;
                     }
                 }
                 if final_items.len() > MAX_FINAL_ITEMS {
@@ -693,7 +636,7 @@ impl ActiveTurn {
                         }
                     } else {
                         insert_item(&mut self.items, id.clone(), text.clone())?;
-                        self.discard_pending_deltas(id);
+                        self.take_pending_deltas(id);
                         self.emit_output(id, VisibleOutputKind::Snapshot, text.clone(), output)?;
                     }
                 }
@@ -707,16 +650,6 @@ impl ActiveTurn {
         self.pending_delta_bytes = 0;
         self.terminal = Some((status, terminal_items));
         Ok(())
-    }
-
-    fn matches_turn(&self, params: &Value, thread_key: &str, turn_key: &str) -> bool {
-        let turn_id = if turn_key == "turn.id" {
-            exact_locator(&params["turn"]["id"])
-        } else {
-            exact_locator(&params[turn_key])
-        };
-        exact_locator(&params[thread_key]) == Some(self.thread_id.as_str())
-            && turn_id == Some(self.turn_id.as_str())
     }
 
     fn set_final_answer_id(&mut self, item_id: &str) -> Result<(), TransportError> {
@@ -745,13 +678,13 @@ impl ActiveTurn {
         Ok(())
     }
 
-    fn discard_pending_deltas(&mut self, item_id: &str) {
-        if let Some(deltas) = self.pending_deltas.remove(item_id) {
-            self.pending_delta_events = self.pending_delta_events.saturating_sub(deltas.len());
-            self.pending_delta_bytes = self
-                .pending_delta_bytes
-                .saturating_sub(deltas.iter().map(String::len).sum::<usize>());
-        }
+    fn take_pending_deltas(&mut self, item_id: &str) -> VecDeque<String> {
+        let deltas = self.pending_deltas.remove(item_id).unwrap_or_default();
+        self.pending_delta_events = self.pending_delta_events.saturating_sub(deltas.len());
+        self.pending_delta_bytes = self
+            .pending_delta_bytes
+            .saturating_sub(deltas.iter().map(String::len).sum::<usize>());
+        deltas
     }
 
     fn flush_pending_deltas(
@@ -759,13 +692,7 @@ impl ActiveTurn {
         item_id: &str,
         output: &mut VisibleOutputCapture<'_>,
     ) -> Result<(), TransportError> {
-        let Some(deltas) = self.pending_deltas.remove(item_id) else {
-            return Ok(());
-        };
-        self.pending_delta_events = self.pending_delta_events.saturating_sub(deltas.len());
-        self.pending_delta_bytes = self
-            .pending_delta_bytes
-            .saturating_sub(deltas.iter().map(String::len).sum::<usize>());
+        let deltas = self.take_pending_deltas(item_id);
         if self.items.contains_key(item_id) {
             return Ok(());
         }
@@ -843,6 +770,14 @@ impl ActiveTurn {
         });
         Ok(())
     }
+}
+
+fn final_text(item: &Value) -> Result<String, TransportError> {
+    item["text"]
+        .as_str()
+        .filter(|text| text.len() <= MAX_FINAL_TEXT_BYTES)
+        .map(str::to_owned)
+        .ok_or(TransportError::InvalidTurnReceipt)
 }
 
 fn optional_phase(value: &Value) -> Result<Option<String>, TransportError> {

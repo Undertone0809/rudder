@@ -24,7 +24,7 @@ use std::sync::{
     mpsc,
 };
 use std::thread::{self, JoinHandle};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 const EVENT_CAPACITY: usize = 128;
 const COMMAND_CAPACITY: usize = 16;
@@ -362,6 +362,16 @@ impl OwnedHost {
         Ok(event)
     }
 
+    /// Receive before an absolute deadline. An elapsed deadline does not
+    /// consume a queued event; cleanup drains use `receive(Duration::ZERO)`.
+    pub fn receive_before(&mut self, deadline: Instant) -> Result<HostEvent, HostError> {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            return Err(HostError::Timeout);
+        }
+        self.receive(remaining)
+    }
+
     pub fn matches_lifecycle(&self, value: &serde_json::Value) -> bool {
         value["requestId"] == self.request_id && value["ownerToken"] == self.owner_token
     }
@@ -447,6 +457,40 @@ mod tests {
 
     fn numbered_event(index: usize) -> HostEvent {
         HostEvent::Lifecycle(serde_json::json!({"index": index}))
+    }
+
+    #[test]
+    fn elapsed_receive_deadline_preserves_queued_events_for_cleanup() {
+        let (queue, events) = event_queue();
+        let connection = connection();
+        queue.emit(numbered_event(1)).unwrap();
+        queue.emit(numbered_event(2)).unwrap();
+        let mut owner = OwnedHost {
+            commands: None,
+            events,
+            queue,
+            host: None,
+            identity: identity_for(&connection, None).unwrap(),
+            cleanup_proof: None,
+            terminal_received: false,
+            request_id: connection.request_id,
+            owner_token: connection.owner_token,
+        };
+        assert!(matches!(
+            owner.receive_before(Instant::now()),
+            Err(HostError::Timeout)
+        ));
+        let HostEvent::Lifecycle(first) = owner.receive(Duration::ZERO).unwrap() else {
+            panic!("missing event after the elapsed deadline");
+        };
+        assert_eq!(first["index"], 1);
+        let HostEvent::Lifecycle(second) = owner
+            .receive_before(Instant::now() + Duration::from_secs(1))
+            .unwrap()
+        else {
+            panic!("missing event after the cleanup drain");
+        };
+        assert_eq!(second["index"], 2);
     }
 
     #[test]

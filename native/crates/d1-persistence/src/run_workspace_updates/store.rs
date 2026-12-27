@@ -11,30 +11,8 @@ pub(super) async fn workspace(conn: &mut PgConnection, id: &str) -> Result<Optio
 }
 pub(super) fn projection(raw: &str) -> Result<Value> {
     let row = boundary::parse(raw).map_err(|_| http(500, "Invalid workspace record"))?;
-    let mut result = serde_json::Map::new();
-    for (key, value) in row
-        .as_object()
-        .ok_or_else(|| http(500, "Invalid workspace record"))?
-    {
-        let mut parts = key.split('_');
-        let mut key = parts.next().unwrap_or("").to_owned();
-        for part in parts {
-            let mut chars = part.chars();
-            if let Some(c) = chars.next() {
-                key.extend(c.to_uppercase());
-            }
-            key.extend(chars);
-        }
-        let mut value = value.clone();
-        if key.ends_with("At")
-            && let Some(raw) = value.as_str()
-            && let Ok(date) =
-                time::OffsetDateTime::parse(raw, &time::format_description::well_known::Rfc3339)
-        {
-            value = json!(timestamp(date));
-        }
-        result.insert(key, value);
-    }
+    let mut result = crate::row_projection::command_row(row)
+        .ok_or_else(|| http(500, "Invalid workspace record"))?;
     let derived = result
         .get("derivedFromExecutionWorkspaceId")
         .cloned()
@@ -42,23 +20,7 @@ pub(super) fn projection(raw: &str) -> Result<Value> {
     result.insert("derivedFromRunWorkspaceId".into(), derived);
     Ok(Value::Object(result))
 }
-pub(super) fn timestamp(date: time::OffsetDateTime) -> String {
-    let date = date.to_offset(time::UtcOffset::UTC);
-    format!(
-        "{}.{:03}Z",
-        date.format(
-            &time::format_description::parse_borrowed::<2>(
-                "[year]-[month]-[day]T[hour]:[minute]:[second]"
-            )
-            .unwrap()
-        )
-        .unwrap(),
-        date.millisecond()
-    )
-}
-pub(super) fn now() -> String {
-    timestamp(time::OffsetDateTime::now_utc())
-}
+pub(super) use crate::row_projection::now;
 
 /// Fresh PostgreSQL facts are checked after every wait and before each effect.
 /// An authenticated ingress assertion is not a durable authorization lease.

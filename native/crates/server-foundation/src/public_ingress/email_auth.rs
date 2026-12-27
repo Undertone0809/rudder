@@ -9,7 +9,6 @@ use actix_web::{
     http::{Method, StatusCode, header},
     web,
 };
-use futures_util::StreamExt;
 use ring::rand::{SecureRandom, SystemRandom};
 use serde_json::{Map, Value, json};
 use sqlx::{Pool, Postgres, Row, Transaction};
@@ -23,7 +22,6 @@ use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 use unicode_normalization::UnicodeNormalization;
 use url::Url;
 
-const MAX_BODY_BYTES: usize = 10 * 1024 * 1024;
 const RATE_WINDOW: Duration = Duration::from_secs(10);
 const RATE_LIMIT: u32 = 3;
 const RATE_LIMIT_FULL: &str = "Too many requests. Please try again later.";
@@ -173,15 +171,10 @@ pub(super) fn endpoint_for_path(path: &str) -> Option<EmailAuthEndpoint> {
         decoded = next;
     }
     let path = decoded.strip_suffix('/').unwrap_or(&decoded);
-    if path.eq_ignore_ascii_case("/api/auth/sign-up/email") {
-        Some(EmailAuthEndpoint::Registration)
-    } else if path.eq_ignore_ascii_case("/api/auth/sign-in/email") {
-        Some(EmailAuthEndpoint::Login)
-    } else if path.eq_ignore_ascii_case("/api/auth/sign-out") {
-        Some(EmailAuthEndpoint::Logout)
-    } else {
-        None
-    }
+    ROUTES
+        .iter()
+        .find(|(candidate, _)| path.eq_ignore_ascii_case(candidate))
+        .map(|(_, endpoint)| *endpoint)
 }
 
 /// Match Express/Better Call's case-insensitive and trailing-slash route
@@ -190,28 +183,20 @@ pub(super) fn reserved_path(path: &str) -> bool {
     endpoint_for_path(path).is_some()
 }
 
-pub(super) async fn sign_up(
-    state: web::Data<IngressState>,
-    request: HttpRequest,
-    payload: web::Payload,
-) -> HttpResponse {
-    handle(state, request, payload, EmailAuthEndpoint::Registration).await
-}
+const ROUTES: &[(&str, EmailAuthEndpoint)] = &[
+    ("/api/auth/sign-up/email", EmailAuthEndpoint::Registration),
+    ("/api/auth/sign-in/email", EmailAuthEndpoint::Login),
+    ("/api/auth/sign-out", EmailAuthEndpoint::Logout),
+];
 
-pub(super) async fn sign_in(
-    state: web::Data<IngressState>,
-    request: HttpRequest,
-    payload: web::Payload,
-) -> HttpResponse {
-    handle(state, request, payload, EmailAuthEndpoint::Login).await
-}
-
-pub(super) async fn sign_out(
-    state: web::Data<IngressState>,
-    request: HttpRequest,
-    payload: web::Payload,
-) -> HttpResponse {
-    handle(state, request, payload, EmailAuthEndpoint::Logout).await
+pub(super) fn configure(routes: &mut web::ServiceConfig) {
+    for &(path, endpoint) in ROUTES {
+        routes.route(
+            path,
+            web::post()
+                .to(move |state, request, payload| handle(state, request, payload, endpoint)),
+        );
+    }
 }
 
 pub(super) async fn handle(
@@ -278,24 +263,7 @@ pub(super) async fn handle(
         // Better Auth sign-out has no body schema and accepts an empty request.
         Map::new()
     } else {
-        let mut body = Vec::new();
-        while let Some(chunk) = payload.next().await {
-            let Ok(chunk) = chunk else {
-                return api_error(
-                    StatusCode::BAD_REQUEST,
-                    "Invalid JSON in request body",
-                    "BAD_REQUEST",
-                );
-            };
-            if body.len().saturating_add(chunk.len()) > MAX_BODY_BYTES {
-                return api_error(
-                    StatusCode::PAYLOAD_TOO_LARGE,
-                    "Payload too large",
-                    "PAYLOAD_TOO_LARGE",
-                );
-            }
-            body.extend_from_slice(&chunk);
-        }
+        let body = try_response!(super::read_request::load_auth_body(&mut payload).await);
         match parse_body(&request, &body) {
             Ok(fields) => fields,
             Err(error) => return error.into_response(),
@@ -304,33 +272,9 @@ pub(super) async fn handle(
 
     match endpoint {
         EmailAuthEndpoint::Registration => {
-            let Some(name_value) = fields.get("name") else {
-                return validation_error(
-                    "name",
-                    "Invalid input: expected string, received undefined",
-                );
-            };
-            let Some(name) = name_value.as_str() else {
-                return validation_error("name", &type_error_message(name_value, "string"));
-            };
-            let Some(email_value) = fields.get("email") else {
-                return validation_error(
-                    "email",
-                    "Invalid input: expected string, received undefined",
-                );
-            };
-            let Some(email) = email_value.as_str() else {
-                return validation_error("email", &type_error_message(email_value, "string"));
-            };
-            let Some(password_value) = fields.get("password") else {
-                return validation_error(
-                    "password",
-                    "Invalid input: expected string, received undefined",
-                );
-            };
-            let Some(password) = password_value.as_str() else {
-                return validation_error("password", &type_error_message(password_value, "string"));
-            };
+            let name = try_response!(required_string(&fields, "name"));
+            let email = try_response!(required_string(&fields, "email"));
+            let password = try_response!(required_string(&fields, "password"));
             if !is_valid_email(email) {
                 return validation_error("email", "Invalid email address");
             }
@@ -362,28 +306,8 @@ pub(super) async fn handle(
                     return validation_error("image", &type_error_message(value, "string"));
                 }
             };
-            if let Some(value) = fields.get("callbackURL")
-                && !value.is_string()
-            {
-                return validation_error("callbackURL", &type_error_message(value, "string"));
-            }
-            if let Some(value) = fields.get("rememberMe")
-                && !value.is_boolean()
-            {
-                return validation_error("rememberMe", &type_error_message(value, "boolean"));
-            }
-            let callback = optional_string(&fields, "callbackURL");
-            if let Some(callback) = callback
-                && !callback.is_empty()
-                && !is_trusted_callback(callback, &email_config.trusted_origins)
-            {
-                return api_error(
-                    StatusCode::FORBIDDEN,
-                    "Invalid callbackURL",
-                    "INVALID_CALLBACK_URL",
-                );
-            }
-            let remember_me = fields.get("rememberMe").and_then(Value::as_bool) != Some(false);
+            let (_, remember_me) =
+                try_response!(session_options(&fields, &email_config.trusted_origins));
 
             // Better Auth validates the schema before applying disableSignUp.
             if email_config.disable_sign_up {
@@ -393,20 +317,7 @@ pub(super) async fn handle(
                     "EMAIL_PASSWORD_SIGN_UP_DISABLED",
                 );
             }
-            let Some(_permit) = acquire_admission(&state).await else {
-                return api_error(
-                    StatusCode::SERVICE_UNAVAILABLE,
-                    "Internal Server Error",
-                    "INTERNAL_SERVER_ERROR",
-                );
-            };
-            let DatabaseState::Configured(pool) = &state.foundation.database else {
-                return api_error(
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    "Internal Server Error",
-                    "INTERNAL_SERVER_ERROR",
-                );
-            };
+            let (_permit, pool) = try_response!(admit_email_database(&state).await);
             let normalized_email = email.to_lowercase();
             match sign_up_user(
                 pool,
@@ -450,63 +361,14 @@ pub(super) async fn handle(
             }
         }
         EmailAuthEndpoint::Login => {
-            let Some(email_value) = fields.get("email") else {
-                return validation_error(
-                    "email",
-                    "Invalid input: expected string, received undefined",
-                );
-            };
-            let Some(email) = email_value.as_str() else {
-                return validation_error("email", &type_error_message(email_value, "string"));
-            };
-            let Some(password_value) = fields.get("password") else {
-                return validation_error(
-                    "password",
-                    "Invalid input: expected string, received undefined",
-                );
-            };
-            let Some(password) = password_value.as_str() else {
-                return validation_error("password", &type_error_message(password_value, "string"));
-            };
+            let email = try_response!(required_string(&fields, "email"));
+            let password = try_response!(required_string(&fields, "password"));
             if !is_valid_email(email) {
                 return api_error(StatusCode::BAD_REQUEST, "Invalid email", "INVALID_EMAIL");
             }
-            if let Some(value) = fields.get("callbackURL")
-                && !value.is_string()
-            {
-                return validation_error("callbackURL", &type_error_message(value, "string"));
-            }
-            if let Some(value) = fields.get("rememberMe")
-                && !value.is_boolean()
-            {
-                return validation_error("rememberMe", &type_error_message(value, "boolean"));
-            }
-            let callback = optional_string(&fields, "callbackURL");
-            if let Some(callback) = callback
-                && !callback.is_empty()
-                && !is_trusted_callback(callback, &email_config.trusted_origins)
-            {
-                return api_error(
-                    StatusCode::FORBIDDEN,
-                    "Invalid callbackURL",
-                    "INVALID_CALLBACK_URL",
-                );
-            }
-            let remember_me = fields.get("rememberMe").and_then(Value::as_bool) != Some(false);
-            let Some(_permit) = acquire_admission(&state).await else {
-                return api_error(
-                    StatusCode::SERVICE_UNAVAILABLE,
-                    "Internal Server Error",
-                    "INTERNAL_SERVER_ERROR",
-                );
-            };
-            let DatabaseState::Configured(pool) = &state.foundation.database else {
-                return api_error(
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    "Internal Server Error",
-                    "INTERNAL_SERVER_ERROR",
-                );
-            };
+            let (callback, remember_me) =
+                try_response!(session_options(&fields, &email_config.trusted_origins));
+            let (_permit, pool) = try_response!(admit_email_database(&state).await);
             match sign_in_user(pool, &state, &request, email, password, remember_me).await {
                 Ok((user, token, dont_remember)) => {
                     let redirect = callback.is_some_and(|value| !value.is_empty());
@@ -849,6 +711,20 @@ fn session_metadata(
     (Some(client_ip), Some(user_agent))
 }
 
+#[allow(clippy::result_large_err)]
+async fn admit_email_database(
+    state: &IngressState,
+) -> Result<(crate::RequestPermit, &Pool<Postgres>), HttpResponse> {
+    let failure = |status| api_error(status, "Internal Server Error", "INTERNAL_SERVER_ERROR");
+    let permit = acquire_admission(state)
+        .await
+        .ok_or_else(|| failure(StatusCode::SERVICE_UNAVAILABLE))?;
+    let DatabaseState::Configured(pool) = &state.foundation.database else {
+        return Err(failure(StatusCode::INTERNAL_SERVER_ERROR));
+    };
+    Ok((permit, pool))
+}
+
 async fn acquire_admission(state: &IngressState) -> Option<crate::RequestPermit> {
     state.foundation.admission.acquire().await.ok()
 }
@@ -1181,6 +1057,52 @@ fn parse_body(request: &HttpRequest, body: &[u8]) -> Result<Map<String, Value>, 
         .as_object()
         .cloned()
         .ok_or_else(|| BodyParseError::InvalidObject(type_error_message(&value, "object")))
+}
+
+#[allow(clippy::result_large_err)]
+fn required_string<'a>(fields: &'a Map<String, Value>, key: &str) -> Result<&'a str, HttpResponse> {
+    let value = fields.get(key).ok_or_else(|| {
+        validation_error(key, "Invalid input: expected string, received undefined")
+    })?;
+    value
+        .as_str()
+        .ok_or_else(|| validation_error(key, &type_error_message(value, "string")))
+}
+
+#[allow(clippy::result_large_err)]
+fn session_options<'a>(
+    fields: &'a Map<String, Value>,
+    trusted_origins: &[String],
+) -> Result<(Option<&'a str>, bool), HttpResponse> {
+    if let Some(value) = fields.get("callbackURL")
+        && !value.is_string()
+    {
+        return Err(validation_error(
+            "callbackURL",
+            &type_error_message(value, "string"),
+        ));
+    }
+    if let Some(value) = fields.get("rememberMe")
+        && !value.is_boolean()
+    {
+        return Err(validation_error(
+            "rememberMe",
+            &type_error_message(value, "boolean"),
+        ));
+    }
+    let callback = optional_string(fields, "callbackURL");
+    if let Some(callback) = callback
+        && !callback.is_empty()
+        && !is_trusted_callback(callback, trusted_origins)
+    {
+        return Err(api_error(
+            StatusCode::FORBIDDEN,
+            "Invalid callbackURL",
+            "INVALID_CALLBACK_URL",
+        ));
+    }
+    let remember_me = fields.get("rememberMe").and_then(Value::as_bool) != Some(false);
+    Ok((callback, remember_me))
 }
 
 fn optional_string<'a>(fields: &'a Map<String, Value>, key: &str) -> Option<&'a str> {
@@ -1876,12 +1798,7 @@ mod tests {
             local_account: None,
             cli_auth_browser_auth: None,
         });
-        let app = test::init_service(
-            App::new()
-                .app_data(state)
-                .route("/api/auth/sign-in/email", web::post().to(sign_in)),
-        )
-        .await;
+        let app = test::init_service(App::new().app_data(state).configure(configure)).await;
         let response = test::call_service(
             &app,
             TestRequest::post()

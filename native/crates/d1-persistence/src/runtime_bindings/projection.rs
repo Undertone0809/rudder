@@ -48,7 +48,7 @@ pub(super) async fn binding_json(
     organization_id: &str,
     binding_id: &str,
 ) -> Result<Value> {
-    let value: Option<String> = sqlx::query_scalar(
+    let value: Option<String> = pg_scalar!(
         "SELECT jsonb_build_object(
            'id', b.id, 'orgId', b.org_id, 'conversationId', b.conversation_id,
            'targetType', b.target_type, 'targetId', b.target_id,
@@ -62,9 +62,8 @@ pub(super) async fn binding_json(
          )::text
          FROM runtime_bindings b
          WHERE b.org_id=$1::uuid AND b.id=$2::uuid",
+        [organization_id, binding_id],
     )
-    .bind(organization_id)
-    .bind(binding_id)
     .fetch_optional(&mut **tx)
     .await?;
     value
@@ -81,7 +80,7 @@ pub(super) async fn segment_json(
     binding_id: &str,
     segment_id: &str,
 ) -> Result<Value> {
-    let value: Option<String> = sqlx::query_scalar(
+    let value: Option<String> = pg_scalar!(
         "SELECT jsonb_build_object(
            'id', s.id, 'orgId', s.org_id, 'bindingId', s.binding_id,
            'runtimeType', s.runtime_type, 'segmentOrdinal', s.segment_ordinal,
@@ -93,10 +92,8 @@ pub(super) async fn segment_json(
          )::text
          FROM native_segments s
          WHERE s.org_id=$1::uuid AND s.binding_id=$2::uuid AND s.id=$3::uuid",
+        [organization_id, binding_id, segment_id],
     )
-    .bind(organization_id)
-    .bind(binding_id)
-    .bind(segment_id)
     .fetch_optional(&mut **tx)
     .await?;
     value

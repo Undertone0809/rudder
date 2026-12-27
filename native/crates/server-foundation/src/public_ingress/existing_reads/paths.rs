@@ -16,47 +16,35 @@ pub(super) fn endpoint(path: &str, method: &Method) -> Option<Endpoint> {
     if !matches!(*method, Method::GET | Method::HEAD) {
         return None;
     }
-    let path = path.strip_prefix('/')?;
-    let raw = path
-        .strip_suffix('/')
-        .unwrap_or(path)
-        .split('/')
-        .collect::<Vec<_>>();
-    if raw.iter().any(|part| part.is_empty()) {
-        return None;
-    }
-    let lower = raw
-        .iter()
-        .map(|p| p.to_ascii_lowercase())
-        .collect::<Vec<_>>();
-    let parts = lower.iter().map(String::as_str).collect::<Vec<_>>();
+    let path = ApiPath::parse(path)?;
+    let parts = path.segments();
     match parts.as_slice() {
-        ["api", "issues", _, "live-runs"] => Some(Endpoint::LiveIssue(raw[2].into())),
-        ["api", "orgs", _, tail @ ..] => {
+        ["issues", _, "live-runs"] => Some(Endpoint::LiveIssue(path.raw(1)?.into())),
+        ["orgs", _, tail @ ..] => {
             let read = match *tail {
-                ["live-runs"] => return Some(Endpoint::LiveOrg(raw[2].into())),
+                ["live-runs"] => return Some(Endpoint::LiveOrg(path.raw(1)?.into())),
                 ["secret-providers"] => BoardRead::Secret(true),
                 ["secrets"] => BoardRead::Secret(false),
                 ["calendar", "sources"] => BoardRead::Calendar("source.list", None),
                 ["calendar", "events"] => BoardRead::Calendar("event.list", None),
                 ["calendar", "events", _] => {
-                    BoardRead::Calendar("event.detail", Some(raw[5].into()))
+                    BoardRead::Calendar("event.detail", Some(path.raw(4)?.into()))
                 }
                 ["messenger", "saved-views"] => BoardRead::Saved(None),
-                ["messenger", "saved-views", _] => BoardRead::Saved(Some(raw[5].into())),
+                ["messenger", "saved-views", _] => BoardRead::Saved(Some(path.raw(4)?.into())),
                 ["workspace", "backups"] => BoardRead::Backup(None),
                 ["workspace", "backups", _, "files"] => {
-                    BoardRead::Backup(Some((raw[5].into(), "files")))
+                    BoardRead::Backup(Some((path.raw(4)?.into(), "files")))
                 }
                 ["workspace", "backups", _, "file"] => {
-                    BoardRead::Backup(Some((raw[5].into(), "file")))
+                    BoardRead::Backup(Some((path.raw(4)?.into(), "file")))
                 }
                 ["workspace", "backups", _, "download"] => {
-                    BoardRead::Backup(Some((raw[5].into(), "download")))
+                    BoardRead::Backup(Some((path.raw(4)?.into(), "download")))
                 }
                 _ => return None,
             };
-            Some(Endpoint::Board(raw[2].into(), read))
+            Some(Endpoint::Board(path.raw(1)?.into(), read))
         }
         _ => None,
     }

@@ -1,8 +1,9 @@
 //! Native public Messenger read ingress. The D1 domain owns aggregation,
 //! visibility and GET effects; Node is absent for these selected read shapes.
+use super::read_request::query;
 use super::*;
 use rudder_d1_persistence::messenger_reads::{self as domain, Read};
-use serde_json::{Value, json};
+use serde_json::Value;
 
 #[derive(Debug, PartialEq, Eq)]
 enum Endpoint {
@@ -14,33 +15,24 @@ enum Endpoint {
     System(String),
 }
 fn endpoint(path: &str, method: &Method) -> Option<(String, Endpoint)> {
-    if method != Method::GET && method != Method::HEAD {
+    if !matches!(*method, Method::GET | Method::HEAD) {
         return None;
     }
-    let path = path.strip_prefix('/')?;
-    let raw = path
-        .strip_suffix('/')
-        .unwrap_or(path)
-        .split('/')
-        .collect::<Vec<_>>();
-    if raw.iter().any(|part| part.is_empty()) {
+    let path = ApiPath::parse(path)?;
+    let parts = path.segments();
+    let ["orgs", _, "messenger", tail @ ..] = parts.as_slice() else {
         return None;
-    }
-    let lower = raw
-        .iter()
-        .map(|part| part.to_ascii_lowercase())
-        .collect::<Vec<_>>();
-    let parts = lower.iter().map(String::as_str).collect::<Vec<_>>();
-    let endpoint = match parts.as_slice() {
-        ["api", "orgs", _, "messenger", "groups"] => Endpoint::Groups,
-        ["api", "orgs", _, "messenger", "threads"] => Endpoint::Threads,
-        ["api", "orgs", _, "messenger", "chat", _] => Endpoint::Chat(raw[5].into()),
-        ["api", "orgs", _, "messenger", "issues"] => Endpoint::Issues,
-        ["api", "orgs", _, "messenger", "approvals"] => Endpoint::Approvals,
-        ["api", "orgs", _, "messenger", "system", _] => Endpoint::System(raw[5].into()),
+    };
+    let endpoint = match tail {
+        ["groups"] => Endpoint::Groups,
+        ["threads"] => Endpoint::Threads,
+        ["chat", _] => Endpoint::Chat(path.raw(4)?.into()),
+        ["issues"] => Endpoint::Issues,
+        ["approvals"] => Endpoint::Approvals,
+        ["system", _] => Endpoint::System(path.raw(4)?.into()),
         _ => return None,
     };
-    Some((raw[2].into(), endpoint))
+    Some((path.raw(1)?.into(), endpoint))
 }
 pub(super) fn is_reserved_path(path: &str, method: &Method) -> bool {
     endpoint(path, method).is_some()
@@ -53,59 +45,18 @@ pub(super) async fn dispatch(
     let Some((org, endpoint)) = endpoint(request.uri().path(), request.method()) else {
         return error(StatusCode::NOT_FOUND, "Not found");
     };
-    let body = match read_request::load_body(&state, &mut payload).await {
-        Ok(body) => body,
-        Err(response) => return response,
-    };
+    let body = try_response!(read_request::load_body(&state, &mut payload).await);
     if let Some(response) = read_request::body_or_host_rejection(&state, &request, &body) {
         return response;
     }
-    if state.config.forwarding_policy.identity(&request).is_err() {
-        return state
-            .foundation
-            .json_error(StatusCode::BAD_REQUEST, "invalid_forwarding_identity");
-    }
-    let _permit = match state.foundation.admission.acquire().await {
-        Ok(permit) => permit,
-        Err(AdmissionError::QueueFull) => {
-            return state
-                .foundation
-                .json_error(StatusCode::SERVICE_UNAVAILABLE, "request_queue_full");
-        }
-    };
-    if state.config.identity_auth.is_none() {
-        return state.foundation.json_error(
-            StatusCode::SERVICE_UNAVAILABLE,
-            "native_identity_unavailable",
-        );
-    }
-    let identity = match resolve_public_http_identity(&state, &request).await {
-        Ok(identity) => identity,
-        Err((status, reason)) => return state.foundation.json_error(status, reason),
-    };
-    if let Some(response) = agent_run_context_mismatch_response(&request, &identity) {
-        return response;
-    }
-    let Some((actor, session)) = agent_core::actor_and_session(&identity) else {
-        return error(StatusCode::UNAUTHORIZED, "Unauthorized");
-    };
-    let Some(auth) = agent_core::native_authorizer(&identity, &actor, &session, &state) else {
-        return error(StatusCode::UNAUTHORIZED, "Unauthorized");
-    };
-    let user = match crate::run_reads::native_run_owner(&identity) {
-        Ok(Some(user)) => user,
-        Ok(None) => return error(StatusCode::FORBIDDEN, "Board access required"),
-        Err(response) => return response,
-    };
-    let DatabaseState::Configured(pool) = &state.foundation.database else {
-        return state
-            .foundation
-            .json_error(StatusCode::SERVICE_UNAVAILABLE, "database_disabled");
-    };
-    let org = match decode(&org) {
-        Ok(org) => org,
-        Err(response) => return response,
-    };
+    try_response!(state.check_forwarding(&request));
+    let _permit = try_response!(state.foundation.admit().await);
+    let identity = try_response!(state.checked_identity(&request).await);
+    let access = try_response!(RequestActor::authenticated(identity));
+    let auth = try_response!(access.authorizer(&state));
+    let user = try_response!(access.board_user());
+    let pool = try_response!(state.foundation.database_pool());
+    let org = try_response!(decode(&org));
     let org = match Uuid::parse_str(&org) {
         Ok(org) => org.to_string(),
         Err(_) => return error(StatusCode::NOT_FOUND, "Organization not found"),
@@ -168,23 +119,7 @@ fn normalize_cursor(raw: &str) -> String {
 }
 #[allow(clippy::result_large_err)]
 fn decode(raw: &str) -> Result<String, HttpResponse> {
-    percent_encoding::percent_decode_str(raw)
-        .decode_utf8()
-        .map(|s| s.into_owned())
-        .map_err(|_| error(StatusCode::BAD_REQUEST, "Invalid path parameter"))
-}
-fn query(request: &HttpRequest) -> std::collections::HashMap<String, Value> {
-    let mut query = std::collections::HashMap::new();
-    for (key, value) in url::form_urlencoded::parse(request.query_string().as_bytes()) {
-        query
-            .entry(key.into_owned())
-            .and_modify(|old| match old {
-                Value::Array(values) => values.push(json!(value)),
-                old => *old = json!([old.clone(), value]),
-            })
-            .or_insert_with(|| json!(value));
-    }
-    query
+    crate::public_ingress::read_request::decode_path_parameter(raw, "Invalid path parameter")
 }
 /// Express Number.parseInt(value,10), followed by the existing bounded limit.
 fn parse_limit(raw: &str) -> Option<u32> {
@@ -211,9 +146,7 @@ fn parse_limit(raw: &str) -> Option<u32> {
         number.min(u32::MAX as f64) as u32
     })
 }
-fn error(status: StatusCode, message: &str) -> HttpResponse {
-    HttpResponse::build(status).json(json!({"error":message}))
-}
+use crate::public_ingress::api_error as error;
 #[cfg(test)]
 mod tests {
     use super::*;

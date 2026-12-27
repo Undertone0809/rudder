@@ -103,11 +103,10 @@ pub async fn load_goal_started_resources(
     transaction::uuid(&agent)?;
 
     let mut tx = crate::transaction::read_snapshot(pool).await?;
-    let exists: bool = sqlx::query_scalar(
+    let exists: bool = pg_scalar!(
         "SELECT EXISTS(SELECT 1 FROM agents WHERE org_id=$1::uuid AND id=$2::uuid)",
+        [&org, &agent],
     )
-    .bind(&org)
-    .bind(&agent)
     .fetch_one(&mut *tx)
     .await?;
     if !exists {
@@ -155,15 +154,14 @@ async fn load_automations(
     org: &str,
     agent: &str,
 ) -> Result<Vec<Automation>, StoreError> {
-    let rows = sqlx::query(
+    let rows = pg_query!(
         "SELECT id::text AS id,title,output_mode,
            to_char(last_triggered_at AT TIME ZONE 'UTC','YYYY-MM-DD\"T\"HH24:MI:SS.MS\"Z\"') AS last_triggered_at
          FROM automations
          WHERE org_id=$1::uuid AND assignee_agent_id=$2::uuid AND status<>'archived'
          ORDER BY title ASC,id ASC",
+        [org, agent],
     )
-    .bind(org)
-    .bind(agent)
     .fetch_all(&mut **tx)
     .await?;
     let mut automations = rows
@@ -185,16 +183,15 @@ async fn load_automations(
         .iter()
         .map(|automation| automation.id.clone())
         .collect::<Vec<_>>();
-    let triggers = sqlx::query(
+    let triggers = pg_query!(
         "SELECT automation_id::text AS automation_id,kind,label,enabled,
            to_char(next_run_at AT TIME ZONE 'UTC','YYYY-MM-DD\"T\"HH24:MI:SS.MS\"Z\"') AS next_run_at,
            to_char(last_fired_at AT TIME ZONE 'UTC','YYYY-MM-DD\"T\"HH24:MI:SS.MS\"Z\"') AS last_fired_at
          FROM automation_triggers
          WHERE org_id=$1::uuid AND automation_id=ANY($2::text[]::uuid[])
          ORDER BY created_at ASC,id ASC",
+        [org, ids],
     )
-    .bind(org)
-    .bind(ids)
     .fetch_all(&mut **tx)
     .await?;
     for row in triggers {
@@ -220,7 +217,7 @@ async fn load_integration_tools(
     // Match `listRuntimeToolsForAgent`: only active integrations, active
     // bindings, and enabled active tools are presented. Credential fields are
     // deliberately not selected.
-    let rows = sqlx::query(
+    let rows = pg_query!(
         "SELECT i.display_name AS integration_name,i.kind,i.scope,
            t.rudder_tool_name AS tool_name,t.external_tool_name,t.description
          FROM agent_custom_integration_bindings b
@@ -231,9 +228,8 @@ async fn load_integration_tools(
            AND t.status='active' AND t.enabled=true
            AND b.enabled_tool_ids ? t.id::text
          ORDER BY b.updated_at DESC,t.created_at ASC,t.id ASC",
+        [org, agent],
     )
-    .bind(org)
-    .bind(agent)
     .fetch_all(&mut **tx)
     .await?;
     rows.into_iter()
@@ -256,7 +252,7 @@ async fn load_recent_issues(
     org: &str,
     agent: &str,
 ) -> Result<Vec<RecentIssue>, StoreError> {
-    let rows = sqlx::query(
+    let rows = pg_query!(
         "SELECT id::text AS id,identifier,status,title,description,
            assignee_agent_id::text AS assignee_agent_id,assignee_user_id,
            reviewer_agent_id::text AS reviewer_agent_id,reviewer_user_id,
@@ -267,9 +263,8 @@ async fn load_recent_issues(
          WHERE org_id=$1::uuid AND (assignee_agent_id=$2::uuid OR reviewer_agent_id=$2::uuid OR created_by_agent_id=$2::uuid)
          ORDER BY updated_at DESC,created_at DESC,id DESC
          LIMIT 11",
+        [org, agent],
     )
-    .bind(org)
-    .bind(agent)
     .fetch_all(&mut **tx)
     .await?;
     rows.into_iter()
@@ -317,7 +312,7 @@ async fn load_recent_chats(
     org: &str,
     agent: &str,
 ) -> Result<Vec<RecentChat>, StoreError> {
-    let rows = sqlx::query(
+    let rows = pg_query!(
         "SELECT c.id::text AS id,c.title,c.summary,
            to_char(COALESCE(c.last_message_at,c.updated_at) AT TIME ZONE 'UTC','YYYY-MM-DD\"T\"HH24:MI:SS.MS\"Z\"') AS activity_at,
            (SELECT m.body FROM chat_messages m
@@ -334,9 +329,8 @@ async fn load_recent_chats(
          )
          ORDER BY COALESCE(c.last_message_at,c.updated_at) DESC,c.id DESC
          LIMIT 11",
+        [org, agent],
     )
-    .bind(org)
-    .bind(agent)
     .fetch_all(&mut **tx)
     .await?;
     rows.into_iter()

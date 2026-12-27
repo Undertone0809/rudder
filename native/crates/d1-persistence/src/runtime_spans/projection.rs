@@ -20,7 +20,7 @@ async fn span_json(
     organization_id: &str,
     span_id: &str,
 ) -> Result<Value> {
-    let value: Option<String> = sqlx::query_scalar(
+    let value: Option<String> = pg_scalar!(
         "SELECT jsonb_build_object(
            'id', s.id, 'orgId', s.org_id, 'runId', s.run_id,
            'bindingId', s.binding_id, 'segmentId', s.segment_id,
@@ -35,9 +35,8 @@ async fn span_json(
          )::text
          FROM run_runtime_spans s
          WHERE s.org_id=$1::uuid AND s.id=$2::uuid",
+        [organization_id, span_id],
     )
-    .bind(organization_id)
-    .bind(span_id)
     .fetch_optional(&mut **tx)
     .await?;
     parse(value, "Run span not found")
@@ -49,7 +48,7 @@ async fn segment_json(
     binding_id: &str,
     segment_id: &str,
 ) -> Result<Value> {
-    let value: Option<String> = sqlx::query_scalar(
+    let value: Option<String> = pg_scalar!(
         "SELECT jsonb_build_object(
            'id', s.id, 'orgId', s.org_id, 'bindingId', s.binding_id,
            'runtimeType', s.runtime_type, 'segmentOrdinal', s.segment_ordinal,
@@ -60,10 +59,8 @@ async fn segment_json(
          )::text
          FROM native_segments s
          WHERE s.org_id=$1::uuid AND s.binding_id=$2::uuid AND s.id=$3::uuid",
+        [organization_id, binding_id, segment_id],
     )
-    .bind(organization_id)
-    .bind(binding_id)
-    .bind(segment_id)
     .fetch_optional(&mut **tx)
     .await?;
     parse(value, "Native segment not found")

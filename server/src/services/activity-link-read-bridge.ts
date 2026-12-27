@@ -1,11 +1,8 @@
 import type { Db } from "@rudderhq/db";
 import { sql } from "drizzle-orm";
 import type { Response } from "express";
-import { randomUUID } from "node:crypto";
-import {
-  createRustActorEnvelope, RustFoundationBridgeError,
-  type RustFoundationActor, type RustFoundationBridge, type RustFoundationResponse,
-} from "./rust-foundation-bridge.js";
+import type { RustFoundationActor, RustFoundationBridge, RustFoundationResponse } from "./rust-foundation-bridge.js";
+import { signedOrganizationRequest } from "./rust-organization-request.js";
 
 export type ActivityLinkReadInput = {
   operation: "user-ledger" | "issue-runs" | "run-issues";
@@ -26,33 +23,14 @@ export type ActivityLinkReadInput = {
   legacyDateTimezone?: string;
 };
 
-export async function requestActivityLinkRead(
-  baseUrl: string,
-  secret: string,
-  timeoutMs: number,
-  actor: RustFoundationActor,
-  orgId: string,
-  input: ActivityLinkReadInput,
-): Promise<RustFoundationResponse> {
-  const path = `/internal/orgs/${encodeURIComponent(orgId)}/activity-link-reads`;
-  const body = Buffer.from(JSON.stringify(input.operation === "user-ledger"
+export const requestActivityLinkRead = signedOrganizationRequest<ActivityLinkReadInput>({
+  resource: "activity-link-reads",
+  action: "activity_link.read",
+  failureMessage: "Rust ActivityLink read request failed",
+  payload: (input) => input.operation === "user-ledger"
     ? { ...input, canonicalLocale: Intl.Collator().resolvedOptions().locale }
-    : input));
-  const requestId = randomUUID();
-  const envelope = createRustActorEnvelope({ actor, organizationId: orgId, method: "POST", path,
-    action: "activity_link.read", body, secret, requestId });
-  try {
-    const response = await fetch(`${baseUrl}${path}`, {
-      method: "POST",
-      headers: { "content-type": "application/json", "x-rudder-actor-envelope": JSON.stringify(envelope), "x-rudder-request-id": requestId },
-      body: body as unknown as BodyInit,
-      signal: AbortSignal.timeout(timeoutMs),
-    });
-    return { status: response.status, contentType: response.headers.get("content-type") ?? "application/json", body: Buffer.from(await response.arrayBuffer()) };
-  } catch (cause) {
-    throw new RustFoundationBridgeError("request_failed", "Rust ActivityLink read request failed", { cause });
-  }
-}
+    : input,
+});
 
 /** Selected GETs never fall back to Node projection or mutation ownership. */
 export async function sendActivityLinkRead(

@@ -150,16 +150,7 @@ impl ClaudeRuntimeProfile {
         if operator_home == managed_home {
             return Err(ClaudeError::InvalidLaunch);
         }
-        let config_dir = managed_home.join(".claude");
-        let canonical_config = canonical_directory(&config_dir)?;
-        if canonical_config != config_dir {
-            return Err(ClaudeError::InvalidLaunch);
-        }
-        Ok(Self {
-            operator_home,
-            managed_home: Some(managed_home),
-            config_dir,
-        })
+        Self::from_canonical_homes(operator_home, Some(managed_home))
     }
 
     /// Select the operator's existing Claude profile in place. The operator
@@ -168,14 +159,24 @@ impl ClaudeRuntimeProfile {
     /// rewritten by this constructor.
     pub fn operator_default(operator_home: PathBuf) -> Result<Self, ClaudeError> {
         let operator_home = canonical_directory(&operator_home)?;
-        let config_dir = operator_home.join(".claude");
+        Self::from_canonical_homes(operator_home, None)
+    }
+
+    fn from_canonical_homes(
+        operator_home: PathBuf,
+        managed_home: Option<PathBuf>,
+    ) -> Result<Self, ClaudeError> {
+        let config_dir = managed_home
+            .as_ref()
+            .unwrap_or(&operator_home)
+            .join(".claude");
         let canonical_config = canonical_directory(&config_dir)?;
         if canonical_config != config_dir {
             return Err(ClaudeError::InvalidLaunch);
         }
         Ok(Self {
             operator_home,
-            managed_home: None,
+            managed_home,
             config_dir,
         })
     }
@@ -1142,34 +1143,16 @@ impl ClaudeTransport {
     fn observe(&mut self, event: ClaudeEvent) -> Result<(), ClaudeError> {
         match &event {
             ClaudeEvent::SystemInit { session_id, .. } => {
-                if let Some(existing) = &self.session_id
-                    && existing != session_id
-                {
-                    return Err(ClaudeError::InvalidSession);
-                }
-                self.session_id = Some(session_id.clone());
+                self.observe_session(session_id)?;
             }
             ClaudeEvent::Assistant { session_id, .. }
             | ClaudeEvent::UserEcho { session_id, .. } => {
                 if let Some(session_id) = session_id {
-                    if let Some(existing) = &self.session_id {
-                        if existing != session_id {
-                            return Err(ClaudeError::InvalidSession);
-                        }
-                    } else {
-                        self.session_id = Some(session_id.clone());
-                    }
+                    self.observe_session(session_id)?;
                 }
             }
             ClaudeEvent::Result { session_id, .. } => {
-                if self
-                    .session_id
-                    .as_ref()
-                    .is_some_and(|existing| existing != session_id)
-                {
-                    return Err(ClaudeError::InvalidSession);
-                }
-                self.session_id = Some(session_id.clone());
+                self.observe_session(session_id)?;
                 if self.terminal.is_some() {
                     return Err(ClaudeError::InvalidEvent);
                 }
@@ -1190,6 +1173,17 @@ impl ClaudeTransport {
             return Err(ClaudeError::OutputOverflow);
         }
         self.events.push_back(event);
+        Ok(())
+    }
+
+    fn observe_session(&mut self, session_id: &ClaudeSessionSelector) -> Result<(), ClaudeError> {
+        if let Some(existing) = &self.session_id {
+            if existing != session_id {
+                return Err(ClaudeError::InvalidSession);
+            }
+        } else {
+            self.session_id = Some(session_id.clone());
+        }
         Ok(())
     }
 

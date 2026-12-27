@@ -2,8 +2,8 @@
 //! are organization-scoped; the D1 projection remains the response authority.
 
 use super::*;
+use crate::signed_read::internal_error;
 use actix_web::{HttpRequest, HttpResponse, http::Method, web};
-use futures_util::StreamExt;
 use rudder_d1_persistence::project_reads::{
     ProjectReferenceResolution, is_project_uuid_like, project_organization_id_in_snapshot,
     read_projects_in_snapshot, resolve_project_reference_in_snapshot,
@@ -62,84 +62,37 @@ pub(super) async fn dispatch_alias(
     let Some(endpoint) = endpoint_for_path(request.uri().path()) else {
         return HttpResponse::BadRequest().json(json!({"error":"Invalid Project reference"}));
     };
-    let mut body = Vec::new();
-    while let Some(chunk) = payload.next().await {
-        let Ok(chunk) = chunk else {
-            return HttpResponse::BadRequest().json(json!({"error":"Invalid request body"}));
-        };
-        if body.len().saturating_add(chunk.len()) > state.foundation.config.max_request_bytes {
-            return HttpResponse::PayloadTooLarge()
-                .json(json!({"error":"Request body is too large"}));
-        }
-        body.extend_from_slice(&chunk);
-    }
+    let body = try_response!(
+        super::read_request::load_api_body(
+            &mut payload,
+            state.foundation.config.max_request_bytes,
+            "Request body is too large"
+        )
+        .await
+    );
     execute(state, request, web::Bytes::from(body), endpoint).await
 }
 
 fn endpoint_for_path(path: &str) -> Option<Endpoint> {
-    let path = path.strip_prefix('/')?;
-    let path = path.strip_suffix('/').unwrap_or(path);
-    let segments: Vec<_> = path.split('/').collect();
-    if segments.iter().any(|segment| segment.is_empty()) {
-        return None;
-    }
-    match segments.as_slice() {
-        [api, projects, project_ref, resources]
-            if api.eq_ignore_ascii_case("api")
-                && projects.eq_ignore_ascii_case("projects")
-                && resources.eq_ignore_ascii_case("resources") =>
-        {
-            decode_capture(project_ref).map(Endpoint::Resources)
-        }
-        [api, orgs, org_id, projects]
-            if api.eq_ignore_ascii_case("api")
-                && orgs.eq_ignore_ascii_case("orgs")
-                && projects.eq_ignore_ascii_case("projects") =>
-        {
-            decode_capture(org_id).map(Endpoint::Collection)
-        }
-        [api, projects, project_ref]
-            if api.eq_ignore_ascii_case("api") && projects.eq_ignore_ascii_case("projects") =>
-        {
-            decode_capture(project_ref).map(Endpoint::Detail)
-        }
-        _ => None,
-    }
+    match_endpoint(path, |path, index| path.decode(index))
 }
 
+fn match_endpoint(
+    path: &str,
+    capture: impl Fn(&ApiPath<'_>, usize) -> Option<String>,
+) -> Option<Endpoint> {
+    let path = ApiPath::parse(path)?;
+    Some(match path.segments().as_slice() {
+        ["projects", _, "resources"] => Endpoint::Resources(capture(&path, 1)?),
+        ["orgs", _, "projects"] => Endpoint::Collection(capture(&path, 1)?),
+        ["projects", _] => Endpoint::Detail(capture(&path, 1)?),
+        _ => return None,
+    })
+}
+
+// Reserve the raw route even when the captured id fails UTF-8 decoding.
 fn endpoint_path_shape(path: &str) -> bool {
-    let Some(path) = path.strip_prefix('/') else {
-        return false;
-    };
-    let path = path.strip_suffix('/').unwrap_or(path);
-    let segments: Vec<_> = path.split('/').collect();
-    if segments.iter().any(|segment| segment.is_empty()) {
-        return false;
-    }
-    matches!(
-        segments.as_slice(),
-        [api, orgs, _org_id, projects]
-            if api.eq_ignore_ascii_case("api")
-                && orgs.eq_ignore_ascii_case("orgs")
-                && projects.eq_ignore_ascii_case("projects")
-    ) || matches!(
-        segments.as_slice(),
-        [api, projects, _project_ref, resources]
-            if api.eq_ignore_ascii_case("api")
-                && projects.eq_ignore_ascii_case("projects")
-                && resources.eq_ignore_ascii_case("resources")
-    ) || matches!(
-        segments.as_slice(),
-        [api, projects, _project_ref]
-            if api.eq_ignore_ascii_case("api") && projects.eq_ignore_ascii_case("projects")
-    )
-}
-
-fn decode_capture(value: &str) -> Option<String> {
-    percent_encoding::percent_decode_str(value)
-        .decode_utf8()
-        .ok()
-        .map(|value| value.into_owned())
+    match_endpoint(path, |path, index| path.raw(index).map(str::to_owned)).is_some()
 }
 
 fn route_not_found() -> HttpResponse {
@@ -152,34 +105,15 @@ async fn execute(
     body: web::Bytes,
     endpoint: Endpoint,
 ) -> HttpResponse {
-    if let Some(response) = malformed_public_json_response(&request, &body) {
-        return response;
-    }
-    if let Some(response) = private_host_rejection(&state, &request) {
+    if let Some(response) = super::read_request::body_or_host_rejection(&state, &request, &body) {
         return response;
     }
     if !matches!(*request.method(), Method::GET | Method::HEAD) {
         return route_not_found();
     }
-    if state.config.forwarding_policy.identity(&request).is_err() {
-        return state
-            .foundation
-            .json_error(StatusCode::BAD_REQUEST, "invalid_forwarding_identity");
-    }
-    let _permit = match state.foundation.admission.acquire().await {
-        Ok(permit) => permit,
-        Err(AdmissionError::QueueFull) => {
-            return state
-                .foundation
-                .json_error(StatusCode::SERVICE_UNAVAILABLE, "request_queue_full");
-        }
-    };
-    if state.config.identity_auth.is_none() {
-        return state.foundation.json_error(
-            StatusCode::SERVICE_UNAVAILABLE,
-            "native_identity_unavailable",
-        );
-    }
+    try_response!(state.check_forwarding(&request));
+    let _permit = try_response!(state.foundation.admit().await);
+    try_response!(state.require_identity_auth());
 
     // Node does the global UUID detail existence lookup before company access.
     // Preserve that observable 404 ordering; aliases remain scoped and never
@@ -192,21 +126,8 @@ async fn execute(
         }
         _ => None,
     };
-    let pool = match &state.foundation.database {
-        DatabaseState::Configured(pool) => pool,
-        DatabaseState::Disabled => {
-            return state
-                .foundation
-                .json_error(StatusCode::SERVICE_UNAVAILABLE, "database_disabled");
-        }
-    };
-    let identity = match resolve_public_http_identity(&state, &request).await {
-        Ok(identity) => identity,
-        Err((status, code)) => return state.foundation.json_error(status, code),
-    };
-    if let Some(response) = agent_run_context_mismatch_response(&request, &identity) {
-        return response;
-    }
+    let pool = try_response!(state.foundation.database_pool());
+    let identity = try_response!(state.checked_identity(&request).await);
 
     let detail_query_org = match &endpoint {
         Endpoint::Detail(reference) | Endpoint::Resources(reference) if detail_uuid.is_none() => {
@@ -226,18 +147,7 @@ async fn execute(
         };
     }
 
-    let mut tx = match pool.begin().await {
-        Ok(tx) => tx,
-        Err(_) => return internal_error(),
-    };
-    if sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
-        .execute(&mut *tx)
-        .await
-        .is_err()
-    {
-        return internal_error();
-    }
-
+    let mut tx = try_response!(read_snapshot(pool).await.map_err(|_| internal_error()));
     // The Node route ran after the global authentication middleware. Keep the
     // UUID existence-before-organization-check behavior, but never perform the
     // lookup for a request whose public identity has not been authenticated.
@@ -277,26 +187,12 @@ async fn execute(
             }
         }
     };
-    if matches!(&identity, NativeIngressIdentity::None) {
-        return HttpResponse::Unauthorized().json(json!({"error":"Unauthorized"}));
-    }
-    let Some((actor, session_id)) = agent_core::actor_and_session(&identity) else {
-        return HttpResponse::Unauthorized().json(json!({"error":"Unauthorized"}));
-    };
-    let Some(native_auth) = agent_core::native_authorizer(&identity, &actor, &session_id, &state)
-    else {
-        return HttpResponse::Unauthorized().json(json!({"error":"Unauthorized"}));
-    };
-    match native_auth.revalidate(&mut tx, &org_id).await {
-        Ok(MemberDirectoryNativeAccess::Authorized) => (),
-        Ok(MemberDirectoryNativeAccess::Unauthorized) => {
-            return HttpResponse::Unauthorized().json(json!({"error":"Unauthorized"}));
-        }
-        Ok(MemberDirectoryNativeAccess::Forbidden) => {
-            return forbidden_response(&identity);
-        }
-        Err(_) => return internal_error(),
-    }
+    let access = try_response!(RequestActor::authenticated(identity));
+    let native_auth = try_response!(access.authorizer(&state));
+    try_response!(
+        read_request::authorize_in_snapshot(&native_auth, &mut tx, &org_id, &access.identity,)
+            .await
+    );
     if !valid_project_organization_id(&org_id) {
         return HttpResponse::UnprocessableEntity().json(json!({
             "error":"Invalid Project read request",
@@ -382,29 +278,6 @@ fn valid_project_organization_id(value: &str) -> bool {
             .iter()
             .enumerate()
             .all(|(index, byte)| [8, 13, 18, 23].contains(&index) || byte.is_ascii_hexdigit())
-}
-
-fn trim_ecmascript_whitespace(value: &str) -> &str {
-    value.trim_matches(|ch| {
-        matches!(
-            ch,
-            '\u{0009}'..='\u{000d}'
-                | '\u{0020}'
-                | '\u{00a0}'
-                | '\u{1680}'
-                | '\u{2000}'..='\u{200a}'
-                | '\u{2028}'
-                | '\u{2029}'
-                | '\u{202f}'
-                | '\u{205f}'
-                | '\u{3000}'
-                | '\u{feff}'
-        )
-    })
-}
-
-fn internal_error() -> HttpResponse {
-    HttpResponse::InternalServerError().json(json!({"error":"Internal server error"}))
 }
 
 fn unavailable_error() -> HttpResponse {

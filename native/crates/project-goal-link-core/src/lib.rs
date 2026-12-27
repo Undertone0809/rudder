@@ -582,35 +582,17 @@ impl Operation {
 pub struct ValidatedLinkContext {
     state: ProjectGoalLinkState,
     actor: ValidatedActor,
-    organization_id: String,
-    project_org_id: String,
-    goal_org_id: String,
-    project_id: String,
-    goal_id: String,
-    version: u64,
-    fence_epoch: u64,
-    linked: bool,
-    cancelled: bool,
-    state_integrity: String,
 }
 
 impl ValidatedLinkContext {
     fn validate(&self) -> Result<(), LinkMutationError> {
         validate_actor_shape(&self.actor.actor)?;
-        validate_identifier(&self.organization_id)?;
-        validate_identifier(&self.project_org_id)?;
-        validate_identifier(&self.goal_org_id)?;
-        validate_identifier(&self.project_id)?;
-        validate_identifier(&self.goal_id)?;
-        if !is_sha256_hex(&self.actor.proof) || !is_sha256_hex(&self.state_integrity) {
+        self.state.validate_target()?;
+        if !is_sha256_hex(&self.actor.proof) || !is_sha256_hex(&self.state.integrity) {
             return Err(LinkMutationError::InvalidTargetContext);
         }
-        if self.actor.actor.organization_id() != self.organization_id {
-            return Err(LinkMutationError::CrossOrganization);
-        }
-        if self.project_org_id != self.organization_id || self.goal_org_id != self.organization_id {
-            return Err(LinkMutationError::CrossOrganization);
-        }
+        self.state
+            .check_organization(self.actor.actor.organization_id())?;
         if !self.actor.actor.can_mutate() {
             return Err(LinkMutationError::Unauthorized);
         }
@@ -638,43 +620,43 @@ impl<'a> ValidatedLinkContextView<'a> {
     }
 
     pub fn organization_id(&self) -> &str {
-        &self.context.organization_id
+        &self.context.state.organization_id
     }
 
     pub fn project_organization_id(&self) -> &str {
-        &self.context.project_org_id
+        &self.context.state.project_org_id
     }
 
     pub fn goal_organization_id(&self) -> &str {
-        &self.context.goal_org_id
+        &self.context.state.goal_org_id
     }
 
     pub fn project_id(&self) -> &str {
-        &self.context.project_id
+        &self.context.state.project_id
     }
 
     pub fn goal_id(&self) -> &str {
-        &self.context.goal_id
+        &self.context.state.goal_id
     }
 
     pub fn version(&self) -> u64 {
-        self.context.version
+        self.context.state.version
     }
 
     pub fn fence_epoch(&self) -> u64 {
-        self.context.fence_epoch
+        self.context.state.fence_epoch
     }
 
     pub fn linked(&self) -> bool {
-        self.context.linked
+        self.context.state.linked
     }
 
     pub fn cancelled(&self) -> bool {
-        self.context.cancelled
+        self.context.state.cancelled
     }
 
     pub fn state_integrity(&self) -> &str {
-        &self.context.state_integrity
+        &self.context.state.integrity
     }
 }
 
@@ -712,24 +694,17 @@ impl ProjectGoalLinkCommand {
         self.context.validate()?;
         validate_idempotency_key(&self.idempotency_key)?;
 
-        if state.organization_id != self.context.organization_id
-            || state.project_org_id != self.context.organization_id
-            || state.goal_org_id != self.context.organization_id
+        state.check_organization(&self.context.state.organization_id)?;
+        if state.project_id != self.context.state.project_id
+            || state.goal_id != self.context.state.goal_id
         {
-            return Err(LinkMutationError::CrossOrganization);
-        }
-        if state.project_id != self.context.project_id || state.goal_id != self.context.goal_id {
             return Err(LinkMutationError::TargetMismatch);
         }
         Ok(())
     }
 
     pub fn link_identifier(&self) -> Result<String, LinkMutationError> {
-        deterministic_link_identifier(
-            &self.context.organization_id,
-            &self.context.project_id,
-            &self.context.goal_id,
-        )
+        self.context.state.link_identifier()
     }
 
     /// Return the fingerprint for this already validated actor and target
@@ -747,10 +722,10 @@ impl ProjectGoalLinkCommand {
     pub fn as_integration_view(&self) -> Result<ProjectGoalLinkCommandView<'_>, LinkMutationError> {
         self.context.validate()?;
         validate_idempotency_key(&self.idempotency_key)?;
-        if self.expected_version != self.context.version {
+        if self.expected_version != self.context.state.version {
             return Err(LinkMutationError::StaleVersion);
         }
-        if self.fence_epoch != self.context.fence_epoch {
+        if self.fence_epoch != self.context.state.fence_epoch {
             return Err(LinkMutationError::StaleFence);
         }
         Ok(ProjectGoalLinkCommandView { command: self })
@@ -830,12 +805,46 @@ impl AppliedReceiptOutcome {
     }
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Eq, PartialEq)]
 struct LinkStateSnapshot {
     version: u64,
     fence_epoch: u64,
     linked: bool,
     cancelled: bool,
+}
+
+impl LinkStateSnapshot {
+    // Compute the entire transition before mutating state, including both
+    // checked increments on cancellation. Persisted receipts use the same rule.
+    fn transition(
+        mut self,
+        operation: Operation,
+    ) -> Result<(Self, AppliedReceiptOutcome), LinkMutationError> {
+        if self.cancelled {
+            return Err(LinkMutationError::Cancelled);
+        }
+        let linked = match operation {
+            Operation::Attach => true,
+            Operation::Detach => false,
+            Operation::Cancel => self.linked,
+        };
+        if operation != Operation::Cancel && self.linked == linked {
+            return Ok((self, AppliedReceiptOutcome::Noop));
+        }
+        self.version = self
+            .version
+            .checked_add(1)
+            .ok_or(LinkMutationError::VersionOverflow)?;
+        if operation == Operation::Cancel {
+            self.fence_epoch = self
+                .fence_epoch
+                .checked_add(1)
+                .ok_or(LinkMutationError::FenceOverflow)?;
+            self.cancelled = true;
+        }
+        self.linked = linked;
+        Ok((self, AppliedReceiptOutcome::Applied))
+    }
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -1095,18 +1104,7 @@ impl ProjectGoalLinkState {
             .applied_idempotency
             .get(&command.idempotency_key)
             .ok_or(LinkMutationError::InvalidReceipt)?;
-        if receipt.fingerprint != fingerprint || receipt.link_id != link_id {
-            return Err(LinkMutationError::InvalidReceipt);
-        }
-        validate_replay_receipt(self, command, receipt, &fingerprint, &link_id)?;
-        Ok(LinkMutationOutcome::AlreadyApplied {
-            version: receipt.version,
-            fence_epoch: receipt.fence_epoch,
-            linked: receipt.linked,
-            cancelled: receipt.cancelled,
-            link_id,
-            fingerprint,
-        })
+        replay_outcome(self, command, receipt, fingerprint, link_id)
     }
 
     /// Validate the authenticated actor and the adapter's current target
@@ -1120,12 +1118,7 @@ impl ProjectGoalLinkState {
         self.validate()?;
         let actor = authority.verify(binding)?;
 
-        if actor.actor.organization_id() != self.organization_id
-            || self.project_org_id != self.organization_id
-            || self.goal_org_id != self.organization_id
-        {
-            return Err(LinkMutationError::CrossOrganization);
-        }
+        self.check_organization(actor.actor.organization_id())?;
         if !target_verifier.target_exists_in_organization(
             &self.organization_id,
             &self.project_org_id,
@@ -1142,25 +1135,30 @@ impl ProjectGoalLinkState {
         Ok(ValidatedLinkContext {
             state: self.clone(),
             actor,
-            organization_id: self.organization_id.clone(),
-            project_org_id: self.project_org_id.clone(),
-            goal_org_id: self.goal_org_id.clone(),
-            project_id: self.project_id.clone(),
-            goal_id: self.goal_id.clone(),
-            version: self.version,
-            fence_epoch: self.fence_epoch,
-            linked: self.linked,
-            cancelled: self.cancelled,
-            state_integrity: self.integrity.clone(),
         })
     }
 
-    fn validate(&self) -> Result<(), LinkMutationError> {
+    fn check_organization(&self, organization_id: &str) -> Result<(), LinkMutationError> {
+        if self.organization_id != organization_id
+            || self.project_org_id != organization_id
+            || self.goal_org_id != organization_id
+        {
+            return Err(LinkMutationError::CrossOrganization);
+        }
+        Ok(())
+    }
+
+    fn validate_target(&self) -> Result<(), LinkMutationError> {
         validate_identifier(&self.organization_id)?;
         validate_identifier(&self.project_org_id)?;
         validate_identifier(&self.goal_org_id)?;
         validate_identifier(&self.project_id)?;
         validate_identifier(&self.goal_id)?;
+        Ok(())
+    }
+
+    fn validate(&self) -> Result<(), LinkMutationError> {
+        self.validate_target()?;
         let link_id = self.link_identifier()?;
         if !is_sha256_hex(&self.integrity) || self.integrity != self.computed_integrity() {
             return Err(LinkMutationError::InvalidReceipt);
@@ -1236,9 +1234,9 @@ impl ProjectGoalLinkState {
                 idempotency_key: key,
                 operation: command.operation,
                 outcome,
-                target_version: command.context.version,
-                target_fence_epoch: command.context.fence_epoch,
-                target_integrity: command.context.state_integrity.clone(),
+                target_version: command.context.state.version,
+                target_fence_epoch: command.context.state.fence_epoch,
+                target_integrity: command.context.state.integrity.clone(),
                 previous_version: previous.version,
                 previous_fence_epoch: previous.fence_epoch,
                 previous_linked: previous.linked,
@@ -1266,18 +1264,10 @@ impl ProjectGoalLinkState {
         let fingerprint = command.fingerprint()?;
         let link_id = command.link_identifier()?;
         if let Some(previous) = self.applied_idempotency.get(&command.idempotency_key) {
-            if previous.fingerprint == fingerprint && previous.link_id == link_id {
-                validate_replay_receipt(self, &command, previous, &fingerprint, &link_id)?;
-                return Ok(LinkMutationOutcome::AlreadyApplied {
-                    version: previous.version,
-                    fence_epoch: previous.fence_epoch,
-                    linked: previous.linked,
-                    cancelled: previous.cancelled,
-                    link_id,
-                    fingerprint,
-                });
+            if previous.fingerprint != fingerprint || previous.link_id != link_id {
+                return Err(LinkMutationError::IdempotencyConflict);
             }
-            return Err(LinkMutationError::IdempotencyConflict);
+            return replay_outcome(self, &command, previous, fingerprint, link_id);
         }
         if command.fence_epoch != self.fence_epoch {
             return Err(LinkMutationError::StaleFence);
@@ -1285,11 +1275,9 @@ impl ProjectGoalLinkState {
         if command.expected_version != self.version {
             return Err(LinkMutationError::StaleVersion);
         }
-        if command.context.version != self.version
-            || command.context.fence_epoch != self.fence_epoch
-            || command.context.linked != self.linked
-            || command.context.cancelled != self.cancelled
-            || command.context.state_integrity != self.integrity
+        let previous = self.snapshot();
+        if command.context.state.snapshot() != previous
+            || command.context.state.integrity != self.integrity
         {
             return Err(LinkMutationError::TargetStateMismatch);
         }
@@ -1300,76 +1288,35 @@ impl ProjectGoalLinkState {
             return Err(LinkMutationError::ReceiptCapacityExceeded);
         }
 
-        let previous = self.snapshot();
-
-        if matches!(command.operation, Operation::Cancel) {
-            let next_version = self
-                .version
-                .checked_add(1)
-                .ok_or(LinkMutationError::VersionOverflow)?;
-            let next_fence_epoch = self
-                .fence_epoch
-                .checked_add(1)
-                .ok_or(LinkMutationError::FenceOverflow)?;
-            self.version = next_version;
-            self.fence_epoch = next_fence_epoch;
-            self.cancelled = true;
-            self.record_receipt(
-                &command,
-                AppliedReceiptOutcome::Applied,
-                previous,
-                &fingerprint,
-                &link_id,
-            );
-            return Ok(LinkMutationOutcome::Applied {
-                version: self.version,
-                fence_epoch: self.fence_epoch,
-                linked: self.linked,
-                cancelled: self.cancelled,
+        let (next, outcome) = previous.transition(command.operation)?;
+        self.version = next.version;
+        self.fence_epoch = next.fence_epoch;
+        self.linked = next.linked;
+        self.cancelled = next.cancelled;
+        self.record_receipt(&command, outcome, previous, &fingerprint, &link_id);
+        let LinkStateSnapshot {
+            version,
+            fence_epoch,
+            linked,
+            cancelled,
+        } = next;
+        Ok(match outcome {
+            AppliedReceiptOutcome::Noop => LinkMutationOutcome::Noop {
+                version,
+                fence_epoch,
+                linked,
+                cancelled,
                 link_id,
                 fingerprint,
-            });
-        }
-
-        let requested_linked = matches!(command.operation, Operation::Attach);
-        if requested_linked == self.linked {
-            self.record_receipt(
-                &command,
-                AppliedReceiptOutcome::Noop,
-                previous,
-                &fingerprint,
-                &link_id,
-            );
-            return Ok(LinkMutationOutcome::Noop {
-                version: self.version,
-                fence_epoch: self.fence_epoch,
-                linked: self.linked,
-                cancelled: self.cancelled,
+            },
+            AppliedReceiptOutcome::Applied => LinkMutationOutcome::Applied {
+                version,
+                fence_epoch,
+                linked,
+                cancelled,
                 link_id,
                 fingerprint,
-            });
-        }
-
-        let next_version = self
-            .version
-            .checked_add(1)
-            .ok_or(LinkMutationError::VersionOverflow)?;
-        self.linked = requested_linked;
-        self.version = next_version;
-        self.record_receipt(
-            &command,
-            AppliedReceiptOutcome::Applied,
-            previous,
-            &fingerprint,
-            &link_id,
-        );
-        Ok(LinkMutationOutcome::Applied {
-            version: self.version,
-            fence_epoch: self.fence_epoch,
-            linked: self.linked,
-            cancelled: self.cancelled,
-            link_id,
-            fingerprint,
+            },
         })
     }
 }
@@ -1470,23 +1417,24 @@ fn canonical_target_bytes(
     validate_identifier(project_id)?;
     validate_identifier(goal_id)?;
 
-    let fields = [organization_id, project_id, goal_id];
-    let mut output = Vec::with_capacity(
-        LINK_IDENTIFIER_SCHEMA.len() + fields.iter().map(|field| field.len() + 8).sum::<usize>(),
-    );
-    append_domain_separator(&mut output, LINK_IDENTIFIER_SCHEMA);
-    for field in fields {
-        append_length_prefixed(&mut output, field);
-    }
-    Ok(output)
+    Ok(canonical_fields(
+        LINK_IDENTIFIER_SCHEMA,
+        &[organization_id, project_id, goal_id],
+    ))
 }
 
 fn canonical_actor_binding_bytes(actor: &Actor) -> Vec<u8> {
-    let fields = [actor.kind(), actor.organization_id(), actor.principal_id()];
+    canonical_fields(
+        ACTOR_BINDING_SCHEMA,
+        &[actor.kind(), actor.organization_id(), actor.principal_id()],
+    )
+}
+
+fn canonical_fields(schema: &str, fields: &[&str]) -> Vec<u8> {
     let mut output = Vec::with_capacity(
-        ACTOR_BINDING_SCHEMA.len() + fields.iter().map(|field| field.len() + 8).sum::<usize>(),
+        schema.len() + 1 + fields.iter().map(|field| field.len() + 8).sum::<usize>(),
     );
-    append_domain_separator(&mut output, ACTOR_BINDING_SCHEMA);
+    append_domain_separator(&mut output, schema);
     for field in fields {
         append_length_prefixed(&mut output, field);
     }
@@ -1496,31 +1444,25 @@ fn canonical_actor_binding_bytes(actor: &Actor) -> Vec<u8> {
 fn canonical_fingerprint_bytes(command: &ProjectGoalLinkCommand) -> Vec<u8> {
     let context = &command.context;
     let fields = [
-        context.organization_id.as_str(),
-        context.project_org_id.as_str(),
-        context.goal_org_id.as_str(),
-        context.project_id.as_str(),
-        context.goal_id.as_str(),
+        context.state.organization_id.as_str(),
+        context.state.project_org_id.as_str(),
+        context.state.goal_org_id.as_str(),
+        context.state.project_id.as_str(),
+        context.state.goal_id.as_str(),
         context.actor.actor.kind(),
         context.actor.actor.principal_id(),
         context.actor.proof.as_str(),
         command.operation.as_str(),
         command.idempotency_key.as_str(),
-        context.state_integrity.as_str(),
+        context.state.integrity.as_str(),
     ];
-    let mut output = Vec::with_capacity(
-        FINGERPRINT_SCHEMA.len() + fields.iter().map(|field| field.len() + 8).sum::<usize>() + 48,
-    );
-    append_domain_separator(&mut output, FINGERPRINT_SCHEMA);
-    for field in fields {
-        append_length_prefixed(&mut output, field);
-    }
+    let mut output = canonical_fields(FINGERPRINT_SCHEMA, &fields);
     output.extend_from_slice(&command.expected_version.to_be_bytes());
     output.extend_from_slice(&command.fence_epoch.to_be_bytes());
-    output.extend_from_slice(&context.version.to_be_bytes());
-    output.extend_from_slice(&context.fence_epoch.to_be_bytes());
-    append_bool(&mut output, context.linked);
-    append_bool(&mut output, context.cancelled);
+    output.extend_from_slice(&context.state.version.to_be_bytes());
+    output.extend_from_slice(&context.state.fence_epoch.to_be_bytes());
+    append_bool(&mut output, context.state.linked);
+    append_bool(&mut output, context.state.cancelled);
     output
 }
 
@@ -1534,74 +1476,53 @@ fn canonical_goal_set_fingerprint_bytes(command: &ProjectGoalSetReplacementComma
         "agent" => "ceo_agent",
         kind => kind,
     };
-    let mut output = Vec::new();
-    append_domain_separator(&mut output, GOAL_SET_FINGERPRINT_SCHEMA);
-    for field in [
-        context.organization_id.as_str(),
-        context.project_id.as_str(),
-        actor_kind,
-        context.actor.actor.principal_id(),
-        command.idempotency_key.as_str(),
-    ] {
-        append_length_prefixed(&mut output, field);
-    }
-    match command.run_id.as_deref() {
-        Some(run_id) => {
-            append_bool(&mut output, true);
-            append_length_prefixed(&mut output, run_id);
-        }
-        None => append_bool(&mut output, false),
-    }
+    let mut output = canonical_fields(
+        GOAL_SET_FINGERPRINT_SCHEMA,
+        &[
+            context.organization_id.as_str(),
+            context.project_id.as_str(),
+            actor_kind,
+            context.actor.actor.principal_id(),
+            command.idempotency_key.as_str(),
+        ],
+    );
+    append_optional(&mut output, command.run_id.as_deref());
     output.extend_from_slice(&command.expected_version.to_be_bytes());
     output.extend_from_slice(&command.fence_epoch.to_be_bytes());
-    output.extend_from_slice(&(context.goal_ids.len() as u64).to_be_bytes());
-    for goal_id in &context.goal_ids {
-        append_length_prefixed(&mut output, goal_id);
-    }
-    match context.primary_goal_after.as_deref() {
-        Some(primary) => {
-            append_bool(&mut output, true);
-            append_length_prefixed(&mut output, primary);
-        }
-        None => append_bool(&mut output, false),
-    }
+    append_goal_set(
+        &mut output,
+        &context.goal_ids,
+        context.primary_goal_after.as_deref(),
+    );
     output
 }
 
 fn canonical_goal_set_state_bytes(state: &ProjectGoalSetState) -> Vec<u8> {
-    let mut output = Vec::new();
-    append_domain_separator(&mut output, GOAL_SET_FINGERPRINT_SCHEMA);
-    for field in [state.organization_id.as_str(), state.project_id.as_str()] {
-        append_length_prefixed(&mut output, field);
-    }
-    output.extend_from_slice(&(state.goal_ids.len() as u64).to_be_bytes());
-    for goal_id in &state.goal_ids {
-        append_length_prefixed(&mut output, goal_id);
-    }
-    match state.primary_goal_after.as_deref() {
-        Some(primary) => {
-            append_bool(&mut output, true);
-            append_length_prefixed(&mut output, primary);
-        }
-        None => append_bool(&mut output, false),
-    }
+    let mut output = canonical_fields(
+        GOAL_SET_FINGERPRINT_SCHEMA,
+        &[state.organization_id.as_str(), state.project_id.as_str()],
+    );
+    append_goal_set(
+        &mut output,
+        &state.goal_ids,
+        state.primary_goal_after.as_deref(),
+    );
     output.extend_from_slice(&state.version.to_be_bytes());
     output.extend_from_slice(&state.fence_epoch.to_be_bytes());
     output
 }
 
 fn canonical_state_integrity_bytes(state: &ProjectGoalLinkState) -> Vec<u8> {
-    let mut output = Vec::new();
-    append_domain_separator(&mut output, STATE_INTEGRITY_SCHEMA);
-    for field in [
-        state.organization_id.as_str(),
-        state.project_org_id.as_str(),
-        state.goal_org_id.as_str(),
-        state.project_id.as_str(),
-        state.goal_id.as_str(),
-    ] {
-        append_length_prefixed(&mut output, field);
-    }
+    let mut output = canonical_fields(
+        STATE_INTEGRITY_SCHEMA,
+        &[
+            state.organization_id.as_str(),
+            state.project_org_id.as_str(),
+            state.goal_org_id.as_str(),
+            state.project_id.as_str(),
+            state.goal_id.as_str(),
+        ],
+    );
     output.extend_from_slice(&state.version.to_be_bytes());
     output.extend_from_slice(&state.fence_epoch.to_be_bytes());
     append_bool(&mut output, state.linked);
@@ -1626,6 +1547,21 @@ fn canonical_state_integrity_bytes(state: &ProjectGoalLinkState) -> Vec<u8> {
         append_length_prefixed(&mut output, &receipt.fingerprint);
     }
     output
+}
+
+fn append_goal_set(output: &mut Vec<u8>, goals: &[String], primary: Option<&str>) {
+    output.extend_from_slice(&(goals.len() as u64).to_be_bytes());
+    for goal in goals {
+        append_length_prefixed(output, goal);
+    }
+    append_optional(output, primary);
+}
+
+fn append_optional(output: &mut Vec<u8>, value: Option<&str>) {
+    append_bool(output, value.is_some());
+    if let Some(value) = value {
+        append_length_prefixed(output, value);
+    }
 }
 
 fn append_domain_separator(output: &mut Vec<u8>, schema: &str) {
@@ -1662,19 +1598,17 @@ fn validate_goal_set(
     if goal_ids.len() > MAX_GOAL_SET_SIZE {
         return Err(LinkMutationError::GoalSetTooLarge);
     }
-    let mut unique = BTreeSet::<String>::new();
+    let mut unique = BTreeSet::new();
     for goal_id in goal_ids {
         validate_identifier(goal_id)?;
-        if !unique.insert(goal_id.clone()) {
+        if !unique.insert(goal_id.as_str()) {
             return Err(LinkMutationError::DuplicateGoal);
         }
     }
     match (goal_ids.is_empty(), primary_goal_after) {
         (true, None) => Ok(()),
         (true, Some(_)) => Err(LinkMutationError::InvalidPrimaryGoal),
-        (false, Some(primary)) if unique.iter().any(|goal_id| goal_id.as_str() == primary) => {
-            Ok(())
-        }
+        (false, Some(primary)) if unique.contains(primary) => Ok(()),
         (false, _) => Err(LinkMutationError::InvalidPrimaryGoal),
     }
 }
@@ -1728,67 +1662,44 @@ fn validate_receipt(
         return Err(LinkMutationError::InvalidReceipt);
     }
 
-    let valid = match (receipt.operation, receipt.outcome) {
-        (Operation::Attach | Operation::Detach, AppliedReceiptOutcome::Noop) => {
-            receipt.previous_version == receipt.version
-                && receipt.previous_fence_epoch == receipt.fence_epoch
-                && match receipt.operation {
-                    Operation::Attach => receipt.previous_linked && receipt.linked,
-                    Operation::Detach => !receipt.previous_linked && !receipt.linked,
-                    Operation::Cancel => false,
-                }
-                && receipt.previous_cancelled == receipt.cancelled
-                && !receipt.cancelled
-        }
-        (Operation::Attach | Operation::Detach, AppliedReceiptOutcome::Applied) => {
-            receipt
-                .previous_version
-                .checked_add(1)
-                .is_some_and(|version| version == receipt.version)
-                && receipt.previous_fence_epoch == receipt.fence_epoch
-                && match receipt.operation {
-                    Operation::Attach => !receipt.previous_linked && receipt.linked,
-                    Operation::Detach => receipt.previous_linked && !receipt.linked,
-                    Operation::Cancel => false,
-                }
-                && receipt.previous_cancelled == receipt.cancelled
-                && !receipt.cancelled
-        }
-        (Operation::Cancel, AppliedReceiptOutcome::Applied) => {
-            receipt
-                .previous_version
-                .checked_add(1)
-                .is_some_and(|version| version == receipt.version)
-                && receipt
-                    .previous_fence_epoch
-                    .checked_add(1)
-                    .is_some_and(|fence_epoch| fence_epoch == receipt.fence_epoch)
-                && receipt.previous_linked == receipt.linked
-                && !receipt.previous_cancelled
-                && receipt.cancelled
-        }
-        (Operation::Cancel, AppliedReceiptOutcome::Noop) => false,
+    validate_transition(receipt)
+}
+
+fn validate_transition(receipt: &AppliedReceipt) -> Result<(), LinkMutationError> {
+    let previous = LinkStateSnapshot {
+        version: receipt.previous_version,
+        fence_epoch: receipt.previous_fence_epoch,
+        linked: receipt.previous_linked,
+        cancelled: receipt.previous_cancelled,
     };
-    if !valid {
+    let (next, outcome) = previous
+        .transition(receipt.operation)
+        .map_err(|_| LinkMutationError::InvalidReceipt)?;
+    if outcome != receipt.outcome
+        || next.version != receipt.version
+        || next.fence_epoch != receipt.fence_epoch
+        || next.linked != receipt.linked
+        || next.cancelled != receipt.cancelled
+    {
         return Err(LinkMutationError::InvalidReceipt);
     }
     Ok(())
 }
 
-fn validate_replay_receipt(
+fn replay_outcome(
     state: &ProjectGoalLinkState,
     command: &ProjectGoalLinkCommand,
     receipt: &AppliedReceipt,
-    fingerprint: &str,
-    link_id: &str,
-) -> Result<(), LinkMutationError> {
+    fingerprint: String,
+    link_id: String,
+) -> Result<LinkMutationOutcome, LinkMutationError> {
     if receipt.idempotency_key != command.idempotency_key
         || receipt.operation != command.operation
         || receipt.fingerprint != fingerprint
         || receipt.link_id != link_id
-        || receipt.target_version != command.context.version
-        || receipt.target_fence_epoch != command.context.fence_epoch
-        || receipt.target_integrity != command.context.state_integrity
+        || receipt.target_version != command.context.state.version
+        || receipt.target_fence_epoch != command.context.state.fence_epoch
+        || receipt.target_integrity != command.context.state.integrity
         || receipt.previous_version != command.expected_version
         || receipt.previous_fence_epoch != command.fence_epoch
     {
@@ -1802,28 +1713,15 @@ fn validate_replay_receipt(
         return Err(LinkMutationError::InvalidReceipt);
     }
 
-    let exact_outcome = match (command.operation, receipt.outcome) {
-        (Operation::Attach, AppliedReceiptOutcome::Applied) => {
-            !receipt.previous_linked && receipt.linked && !receipt.cancelled
-        }
-        (Operation::Attach, AppliedReceiptOutcome::Noop) => {
-            receipt.previous_linked && receipt.linked && !receipt.cancelled
-        }
-        (Operation::Detach, AppliedReceiptOutcome::Applied) => {
-            receipt.previous_linked && !receipt.linked && !receipt.cancelled
-        }
-        (Operation::Detach, AppliedReceiptOutcome::Noop) => {
-            !receipt.previous_linked && !receipt.linked && !receipt.cancelled
-        }
-        (Operation::Cancel, AppliedReceiptOutcome::Applied) => {
-            receipt.previous_linked == receipt.linked && receipt.cancelled
-        }
-        (Operation::Cancel, AppliedReceiptOutcome::Noop) => false,
-    };
-    if !exact_outcome {
-        return Err(LinkMutationError::InvalidReceipt);
-    }
-    Ok(())
+    validate_transition(receipt)?;
+    Ok(LinkMutationOutcome::AlreadyApplied {
+        version: receipt.version,
+        fence_epoch: receipt.fence_epoch,
+        linked: receipt.linked,
+        cancelled: receipt.cancelled,
+        link_id,
+        fingerprint,
+    })
 }
 
 fn is_sha256_hex(value: &str) -> bool {

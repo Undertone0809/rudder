@@ -15,42 +15,33 @@ mod store;
 mod tests;
 mod threads;
 
-use crate::{ActorEnvelopeVerificationError, AppState, DatabaseState};
-use actix_web::{HttpRequest, HttpResponse, http::StatusCode, web};
+use crate::AppState;
+use crate::signed_command::{ActorScope, SignedCommand};
+use actix_web::{HttpRequest, HttpResponse, http::StatusCode};
 use protocol::{Command, Request};
 use store::{Error, Scope};
 
 pub const MESSENGER_STATE_ACTION: &str = "messenger.state";
 
-pub(super) async fn messenger_state(
-    state: web::Data<AppState>,
-    request: HttpRequest,
-    body: web::Bytes,
-    org_id: web::Path<String>,
-) -> HttpResponse {
-    state.messenger_state(&request, &org_id, &body).await
-}
+const COMMAND: SignedCommand<Request> = SignedCommand {
+    action: MESSENGER_STATE_ACTION,
+    scope: ActorScope::Board,
+    unavailable: "Rust Messenger state is unavailable",
+    invalid: (
+        StatusCode::UNPROCESSABLE_ENTITY,
+        "Invalid Messenger state request",
+    ),
+    validate: |input, _| input.validate(),
+};
 
 impl AppState {
-    async fn messenger_state(&self, request: &HttpRequest, org: &str, body: &[u8]) -> HttpResponse {
-        let actor =
-            match self.verify_actor_envelope(request, org, MESSENGER_STATE_ACTION, None, body) {
-                Ok(actor) if actor.actor().kind == "user" => actor,
-                Ok(_) => return error_response(Error::Http(403, "Board access required")),
-                Err(ActorEnvelopeVerificationError::Unconfigured) => {
-                    return error_response(Error::Http(503, "Rust Messenger state is unavailable"));
-                }
-                Err(ActorEnvelopeVerificationError::Invalid) => {
-                    return error_response(Error::Http(401, "Unauthorized"));
-                }
-            };
-        let input = match serde_json::from_slice::<Request>(body) {
-            Ok(input) if input.validate() => input,
-            _ => return error_response(Error::Http(422, "Invalid Messenger state request")),
-        };
-        let DatabaseState::Configured(pool) = &self.database else {
-            return error_response(Error::Http(503, "Rust Messenger state is unavailable"));
-        };
+    pub(super) async fn messenger_state(
+        &self,
+        request: &HttpRequest,
+        org: &str,
+        body: &[u8],
+    ) -> HttpResponse {
+        let (pool, actor, input) = try_response!(COMMAND.prepare(self, request, org, body));
         // UUID canonicalization is required for the lock key as well as SQL.
         let org = match uuid::Uuid::parse_str(org) {
             Ok(org) => org.to_string(),

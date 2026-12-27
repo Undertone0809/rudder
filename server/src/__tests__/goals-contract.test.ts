@@ -1,4 +1,4 @@
-import { agents, calendarEvents, goalActivities, goalChangeProposals, goalOwnerAssignments, goalPlans, goalResultProposals, goals, heartbeatRuns } from "@rudderhq/db";
+import { agents, calendarEvents, goalActivities, goalOwnerAssignments, goalPlans, goals, heartbeatRuns } from "@rudderhq/db";
 import {
   activateGoalSchema,
   createGoalActivitySchema,
@@ -106,8 +106,6 @@ function createGoalDb(initialGoal = makeGoal()) {
     }],
     calendarEvents: [] as Array<Record<string, unknown>>,
     activities: [] as Array<Record<string, unknown>>,
-    changeProposals: [] as Array<Record<string, unknown>>,
-    resultProposals: [] as Array<Record<string, unknown>>,
     ownerAssignments: [] as Array<Record<string, unknown>>,
     plans: [] as Array<Record<string, unknown>>,
     selectedGoalId: initialGoal.id,
@@ -167,10 +165,6 @@ function createGoalDb(initialGoal = makeGoal()) {
           } else {
             rows = state.activities;
           }
-        } else if (table === goalChangeProposals) {
-          rows = state.changeProposals;
-        } else if (table === goalResultProposals) {
-          rows = state.resultProposals;
         }
         return Promise.resolve(rows).then(resolve, reject);
       },
@@ -599,24 +593,27 @@ describe("Goal contract", () => {
       ownerAgentId: OWNER_ID,
       focus: true,
     }));
-    state.resultProposals.push({
-      id: "result-1",
-      goalId: GOAL_ID,
-      status: "ready",
-      createdAt: new Date("2026-08-04T00:10:00.000Z"),
+    const time = new Date("2026-08-04T00:10:00.000Z");
+    const candidate = evaluationInput({
+      evidenceRefs: ["artifact://private-proof"],
+      criteria: [{ id: "result", status: "met" }],
+      resultPayload: { private: true },
+    });
+    const proposal = publicGoalResultProposal({
+      id: "result-1", orgId: ORG_ID, goalId: GOAL_ID, status: "ready", createdAt: time, updatedAt: time,
       riskSummary: "The contract revision is ready; see artifact://private-proof.",
       preflight: {
-        outcome: "achieved",
-        criteria: [{ id: "result", status: "met", missingEvidence: [] }],
+        mode: "target", outcome: "achieved", decision: null, evaluatedAt: time.toISOString(),
+        evidenceRefs: candidate.evidenceRefs,
+        criteria: [{ id: "result", status: "met", evaluator: "artifact", evidenceSatisfied: true, missingEvidence: [] }],
       },
-      candidate: {
-        evidenceRefs: ["artifact://private-proof"],
-        resultPayload: { private: true },
-      },
+      candidate,
       contractRevision: 9,
       candidateHash: "private-candidate-hash",
       idempotencyKey: "private-key",
       proposedByAgentId: OWNER_ID,
+      acceptedByActorType: null, acceptedByActorId: null, acceptanceIdempotencyKey: null, acceptedAt: null,
+      rejectedByActorType: null, rejectedByActorId: null, rejectedAt: null, rejectionFeedback: null, consumedAt: null,
     });
     const app = express();
     app.use(express.json());
@@ -624,9 +621,17 @@ describe("Goal contract", () => {
       req.actor = { type: "board", source: "local_implicit", userId: "board-user" };
       next();
     });
-    // Preserve the retained contract as this transport fixture's native response.
-    // The real Rust projection is independently checked by goal-read-real-entry.
-    const nativeWorkspace = await goalService(db).workspace(GOAL_ID);
+    // This fixture pins the bridge payload. Real SQL projection and redaction
+    // are checked through both public ingress modes in goal-read-real-entry.
+    const nativeWorkspace = {
+      goal: publicGoalView(state.goals[0] as Parameters<typeof publicGoalView>[0]),
+      facet: "ready_for_acceptance",
+      currentProgress: { summary: "No evidence-backed progress has been recorded yet.", sourceActivityId: null, evidence: [] },
+      agentAction: null,
+      nextStep: { summary: "Review the proposed result above.", wakeCondition: null },
+      attention: { kind: "result_proposal", reason: "Review the proposed Goal result and decide whether it is sufficient.", sourceId: proposal.id },
+      timeline: [], timelineNextCursor: null, changeProposals: [], resultProposals: [proposal],
+    };
     const goalRead = vi.fn().mockResolvedValue({
       status: 200, contentType: "application/json", body: Buffer.from(JSON.stringify(nativeWorkspace)),
     });
@@ -636,6 +641,7 @@ describe("Goal contract", () => {
     const response = await request(app).get(`/api/goals/${GOAL_ID}/workspace`);
 
     expect(response.status, JSON.stringify(response.body)).toBe(200);
+    expect(response.body).toStrictEqual(JSON.parse(JSON.stringify(nativeWorkspace)));
     expect(response.body.goal).toMatchObject({ id: GOAL_ID, ownerAgentId: OWNER_ID, focus: true });
     expect(Object.keys(response.body.goal)).not.toEqual(expect.arrayContaining([
       "objectiveMode",
@@ -691,7 +697,14 @@ describe("Goal contract", () => {
     const nativeAssigned = {
       count: 1,
       filters: { lifecycle: "active", focus: null, facet: null, limit: 20 },
-      goals: await goalService(db).workspaceCards(ORG_ID),
+      goals: [{
+        id: GOAL_ID, orgId: ORG_ID, title: "Ship the verified result", lifecycle: "active", status: "active",
+        ownerAgentId: OWNER_ID, ownerName: "Goal owner", focus: true, facet: "agent_advancing",
+        currentProgress: "No evidence-backed progress has been recorded yet.",
+        progressSummary: "No evidence-backed progress has been recorded yet.",
+        nextAction: "Verify the next result", nextStepSummary: "Verify the next result",
+        targetTime: null, attentionReason: null, updatedAt: "2026-08-04T00:00:00.000Z",
+      }],
     };
     const goalRead = vi.fn().mockResolvedValue({
       status: 200, contentType: "application/json", body: Buffer.from(JSON.stringify(nativeAssigned)),
@@ -702,6 +715,7 @@ describe("Goal contract", () => {
     const response = await request(app).get(`/api/orgs/${ORG_ID}/goals/assigned`);
 
     expect(response.status, JSON.stringify(response.body)).toBe(200);
+    expect(response.body).toStrictEqual(nativeAssigned);
     expect(response.body).toMatchObject({
       count: 1,
       filters: { lifecycle: "active", focus: null, facet: null, limit: 20 },
@@ -1162,20 +1176,13 @@ describe("Goal contract", () => {
     await expect(goalService(incomplete.db).evaluate(GOAL_ID, evaluationInput({ criteria: [{ id: "result", status: "met" }] }))).rejects.toMatchObject({ status: 409 });
   });
 
-  it("keeps closed Goals immutable and suppresses stale History attention", async () => {
+  it("keeps closed Goals immutable", async () => {
     const { db, state } = createGoalDb(makeGoal({
       lifecycle: "closed",
       status: "achieved",
       ownerAgentId: OWNER_ID,
       planRevision: 1,
     }));
-    state.changeProposals.push({
-      id: "stale-change-proposal",
-      goalId: GOAL_ID,
-      status: "pending",
-      rationale: "This obsolete decision must not appear in History.",
-      createdAt: new Date("2026-08-03T00:00:00.000Z"),
-    });
     const svc = goalService(db);
 
     await expect(svc.update(GOAL_ID, {
@@ -1183,10 +1190,6 @@ describe("Goal contract", () => {
       description: "This must remain immutable.",
     })).rejects.toMatchObject({ status: 409 });
     expect(state.goals[0]!.title).toBe("Ship the verified result");
-
-    const [card] = await svc.workspaceCards(ORG_ID);
-    expect(card?.facet).toBe("closed");
-    expect(card?.attentionReason).toBeNull();
   });
 
   it("makes activity submission idempotent and requires a terminal Run for closeout", async () => {

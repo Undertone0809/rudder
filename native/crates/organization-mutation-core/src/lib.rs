@@ -110,15 +110,9 @@ struct NullablePatchFingerprint<'a> {
 
 impl<'a> From<&'a Option<Option<String>>> for NullablePatchFingerprint<'a> {
     fn from(value: &'a Option<Option<String>>) -> Self {
-        match value {
-            None => Self {
-                present: false,
-                value: None,
-            },
-            Some(value) => Self {
-                present: true,
-                value: value.as_deref(),
-            },
+        Self {
+            present: value.is_some(),
+            value: value.as_ref().and_then(Option::as_deref),
         }
     }
 }
@@ -132,29 +126,13 @@ impl<'a> From<&'a Option<Option<String>>> for NullablePatchFingerprint<'a> {
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct OrganizationBrandingPatch {
-    #[serde(
-        default,
-        deserialize_with = "deserialize_non_nullable_string",
-        skip_serializing_if = "Option::is_none"
-    )]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
-    #[serde(
-        default,
-        deserialize_with = "deserialize_nullable_patch",
-        skip_serializing_if = "Option::is_none"
-    )]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub description: Option<Option<String>>,
-    #[serde(
-        default,
-        deserialize_with = "deserialize_nullable_patch",
-        skip_serializing_if = "Option::is_none"
-    )]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub brand_color: Option<Option<String>>,
-    #[serde(
-        default,
-        deserialize_with = "deserialize_nullable_patch",
-        skip_serializing_if = "Option::is_none"
-    )]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub logo_asset_id: Option<Option<String>>,
 }
 
@@ -246,60 +224,33 @@ pub struct OrganizationBrandingCommand {
     pub logo_asset_id: Option<Option<String>>,
 }
 
+// The constructors differ only in which authenticated actor is bound.
+macro_rules! branding_constructor {
+    ($name:ident, $actor:ident) => {
+        pub fn $name(
+            organization_id: impl Into<String>,
+            principal_id: impl Into<String>,
+            idempotency_key: impl Into<String>,
+            expected_version: u64,
+            fence_epoch: u64,
+        ) -> Self {
+            Self::with_actor(
+                Actor::$actor {
+                    organization_id: organization_id.into(),
+                    principal_id: principal_id.into(),
+                },
+                idempotency_key,
+                expected_version,
+                fence_epoch,
+            )
+        }
+    };
+}
+
 impl OrganizationBrandingCommand {
-    pub fn board(
-        organization_id: impl Into<String>,
-        principal_id: impl Into<String>,
-        idempotency_key: impl Into<String>,
-        expected_version: u64,
-        fence_epoch: u64,
-    ) -> Self {
-        Self::with_actor(
-            Actor::Board {
-                organization_id: organization_id.into(),
-                principal_id: principal_id.into(),
-            },
-            idempotency_key,
-            expected_version,
-            fence_epoch,
-        )
-    }
-
-    pub fn ceo_agent(
-        organization_id: impl Into<String>,
-        principal_id: impl Into<String>,
-        idempotency_key: impl Into<String>,
-        expected_version: u64,
-        fence_epoch: u64,
-    ) -> Self {
-        Self::with_actor(
-            Actor::CeoAgent {
-                organization_id: organization_id.into(),
-                principal_id: principal_id.into(),
-            },
-            idempotency_key,
-            expected_version,
-            fence_epoch,
-        )
-    }
-
-    pub fn agent(
-        organization_id: impl Into<String>,
-        principal_id: impl Into<String>,
-        idempotency_key: impl Into<String>,
-        expected_version: u64,
-        fence_epoch: u64,
-    ) -> Self {
-        Self::with_actor(
-            Actor::Agent {
-                organization_id: organization_id.into(),
-                principal_id: principal_id.into(),
-            },
-            idempotency_key,
-            expected_version,
-            fence_epoch,
-        )
-    }
+    branding_constructor!(board, Board);
+    branding_constructor!(ceo_agent, CeoAgent);
+    branding_constructor!(agent, Agent);
 
     fn with_actor(
         actor: Actor,
@@ -384,8 +335,7 @@ impl OrganizationBrandingCommand {
             fence_epoch: self.fence_epoch,
         };
         let encoded = serde_json::to_vec(&payload).map_err(|_| MutationError::FingerprintFailed)?;
-        let digest = Sha256::digest(encoded);
-        Ok(digest.iter().map(|byte| format!("{byte:02x}")).collect())
+        Ok(format!("{:x}", Sha256::digest(encoded)))
     }
 
     /// Expose the already validated command to a persistence adapter without

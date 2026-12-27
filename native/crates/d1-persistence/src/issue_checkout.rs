@@ -140,11 +140,10 @@ async fn execute_inner(
     // the existing Node writers: project -> issue -> agent -> org fence. Agent
     // status is checked after these locks. Lock only the project in the join
     // so concurrent checkouts cannot deadlock upgrading shared issue locks.
-    sqlx::query(
+    pg_query!(
         "SELECT p.id FROM projects p JOIN issues i ON i.project_id=p.id WHERE i.org_id=$1::uuid AND i.id=$2::uuid FOR KEY SHARE OF p",
+        [&request.org_id, &request.issue_id],
     )
-    .bind(&request.org_id)
-    .bind(&request.issue_id)
     .execute(&mut *tx)
     .await?;
     sqlx::query("SELECT id FROM issues WHERE org_id=$1::uuid ORDER BY id FOR UPDATE")
@@ -263,14 +262,14 @@ async fn execute_inner(
         return Err(conflict(&current));
     }
 
-    let updated = sqlx::query_scalar::<_, String>(
+    let updated = pg_scalar!(
+        String,
         "UPDATE issues SET assignee_agent_id=$3::uuid, assignee_user_id=NULL, checkout_run_id=$4::uuid, execution_run_id=$4::uuid, status='in_progress', started_at=clock_timestamp(), updated_at=clock_timestamp() WHERE org_id=$1::uuid AND id=$2::uuid AND status = ANY($5::text[]) AND (assignee_agent_id IS NULL OR (assignee_agent_id=$3::uuid AND (checkout_run_id IS NULL OR checkout_run_id=$4::uuid))) AND (execution_run_id IS NULL OR execution_run_id=$4::uuid) RETURNING to_jsonb(issues)::text",
+        [
+            &request.org_id, &request.issue_id, &agent_id, actor_run_id,
+            &request.expected_statuses,
+        ],
     )
-    .bind(&request.org_id)
-    .bind(&request.issue_id)
-    .bind(&agent_id)
-    .bind(actor_run_id)
-    .bind(&request.expected_statuses)
     .fetch_optional(&mut *tx)
     .await?;
 
@@ -285,13 +284,11 @@ async fn execute_inner(
             .as_deref()
             .is_none_or(|id| id == run_id)
     {
-        sqlx::query_scalar::<_, String>(
+        pg_scalar!(
+            String,
             "UPDATE issues SET checkout_run_id=$3::uuid, execution_run_id=$3::uuid, updated_at=clock_timestamp() WHERE org_id=$1::uuid AND id=$2::uuid AND status='in_progress' AND assignee_agent_id=$4::uuid AND checkout_run_id IS NULL AND (execution_run_id IS NULL OR execution_run_id=$3::uuid) RETURNING to_jsonb(issues)::text",
+            [&request.org_id, &request.issue_id, actor_run_id, &agent_id],
         )
-        .bind(&request.org_id)
-        .bind(&request.issue_id)
-        .bind(actor_run_id)
-    .bind(&agent_id)
         .fetch_optional(&mut *tx)
         .await?
         .unwrap_or_else(|| current.raw.clone())
@@ -304,14 +301,14 @@ async fn execute_inner(
     } else if actor_run_id.is_some() {
         if let Some(previous_run) = current.checkout_run_id.as_deref() {
             if stale_run(&mut tx, previous_run).await? {
-                sqlx::query_scalar::<_, String>(
-                "UPDATE issues SET checkout_run_id=$4::uuid, execution_run_id=$4::uuid, execution_locked_at=clock_timestamp(), updated_at=clock_timestamp() WHERE org_id=$1::uuid AND id=$2::uuid AND status='in_progress' AND assignee_agent_id=$3::uuid AND checkout_run_id=$5::uuid RETURNING to_jsonb(issues)::text",
-            )
-            .bind(&request.org_id)
-            .bind(&request.issue_id)
-            .bind(&agent_id)
-            .bind(actor_run_id)
-            .bind(previous_run)
+                pg_scalar!(
+                    String,
+                    "UPDATE issues SET checkout_run_id=$4::uuid, execution_run_id=$4::uuid, execution_locked_at=clock_timestamp(), updated_at=clock_timestamp() WHERE org_id=$1::uuid AND id=$2::uuid AND status='in_progress' AND assignee_agent_id=$3::uuid AND checkout_run_id=$5::uuid RETURNING to_jsonb(issues)::text",
+                    [
+                        &request.org_id, &request.issue_id, &agent_id, actor_run_id,
+                        previous_run,
+                    ],
+                )
             .fetch_optional(&mut *tx)
             .await?
             .unwrap_or_else(|| current.raw.clone())
@@ -475,11 +472,10 @@ pub(crate) async fn enqueue_issue_core_wakeup(
     wakeup: &IssueWakeupIntent,
     requested_by: &IssueWakeupActor<'_>,
 ) -> std::result::Result<Option<String>, IssueCheckoutError> {
-    let agent = sqlx::query(
+    let agent = pg_query!(
         "SELECT name,status,pause_reason,runtime_config,agent_runtime_type FROM agents WHERE org_id=$1::uuid AND id=$2::uuid",
+        [org, &wakeup.agent_id],
     )
-    .bind(org)
-    .bind(&wakeup.agent_id)
     .fetch_optional(&mut **tx)
     .await?
     .ok_or_else(|| http(404, "Agent not found"))?;
@@ -508,7 +504,7 @@ async fn enqueue_issue_wakeup_with_agent(
     requested_by: &IssueWakeupActor<'_>,
 ) -> std::result::Result<Option<String>, IssueCheckoutError> {
     let wake_on_demand = wake_on_demand_enabled(agent.runtime_config);
-    let issue_context = sqlx::query(
+    let issue_context = pg_query!(
         "SELECT i.id::text AS id, i.identifier, i.title, i.description, i.status, i.priority,
                 i.goal_id::text AS goal_id, i.project_id::text AS project_id,
                 i.execution_run_id::text AS execution_run_id,
@@ -521,9 +517,8 @@ async fn enqueue_issue_wakeup_with_agent(
          LEFT JOIN agents assignee ON assignee.org_id=i.org_id AND assignee.id=i.assignee_agent_id
          LEFT JOIN agents reviewer ON reviewer.org_id=i.org_id AND reviewer.id=i.reviewer_agent_id
          WHERE i.org_id=$1::uuid AND i.id=$2::uuid",
+        [org, issue_id],
     )
-    .bind(org)
-    .bind(issue_id)
     .fetch_one(&mut **tx)
     .await?;
     let id: String = issue_context.try_get("id")?;
@@ -577,12 +572,11 @@ async fn enqueue_issue_wakeup_with_agent(
         let active_matches = execution_run_id.as_deref() == Some(expected_run_id)
             && (assignee_agent_id.as_deref() == Some(wakeup.agent_id.as_str())
                 || reviewer_agent_id.as_deref() == Some(wakeup.agent_id.as_str()))
-            && sqlx::query_scalar::<_, bool>(
+            && pg_scalar!(
+                bool,
                 "SELECT EXISTS(SELECT 1 FROM heartbeat_runs WHERE org_id=$1::uuid AND id=$2::uuid AND agent_id=$3::uuid AND status='running')",
+                [org, expected_run_id, &wakeup.agent_id],
             )
-            .bind(org)
-            .bind(expected_run_id)
-            .bind(&wakeup.agent_id)
             .fetch_one(&mut **tx)
             .await?;
         if !active_matches {
@@ -681,7 +675,7 @@ async fn enqueue_issue_wakeup_with_agent(
     let mut finished = matches!(status, "skipped");
 
     if status == "queued" {
-        let active = sqlx::query(
+        let active = pg_query!(
             "SELECT r.id::text AS id, r.agent_id::text AS agent_id, r.status,
                     r.terminal_effects_pending, COALESCE(r.context_snapshot->>'issueId','') AS issue_id,
                     a.name AS agent_name
@@ -695,9 +689,8 @@ async fn enqueue_issue_wakeup_with_agent(
              ORDER BY CASE WHEN r.id=i.execution_run_id THEN 0 ELSE 1 END,
                       CASE WHEN r.status='running' THEN 0 ELSE 1 END, r.created_at
              LIMIT 1",
+            [org, issue_id],
         )
-        .bind(org)
-        .bind(issue_id)
         .fetch_optional(&mut **tx)
         .await?;
         if let Some(active) = active {
@@ -724,30 +717,29 @@ async fn enqueue_issue_wakeup_with_agent(
                 .eq_ignore_ascii_case(agent.name.trim())
                 && !terminal_effects_pending
             {
-                sqlx::query(
+                pg_query!(
                     "UPDATE heartbeat_runs SET context_snapshot=COALESCE(context_snapshot,'{}'::jsonb)||$3::jsonb,
                          goal_id=COALESCE(goal_id,$4::uuid),updated_at=clock_timestamp()
                      WHERE org_id=$1::uuid AND id=$2::uuid AND status IN ('queued','running')",
+                    [org, &active_run_id, context.to_string(), &goal_id],
                 )
-                .bind(org)
-                .bind(&active_run_id)
-                .bind(context.to_string())
-                .bind(&goal_id)
                 .execute(&mut **tx)
                 .await?;
                 status = "coalesced";
                 reason = "issue_execution_same_name";
                 linked_run_id = Some(active_run_id);
-                sqlx::query(
+                pg_query!(
                     "UPDATE issues SET execution_run_id=$3::uuid, execution_agent_name_key=$4,
                          execution_locked_at=COALESCE(execution_locked_at,clock_timestamp()),
                          updated_at=clock_timestamp()
                      WHERE org_id=$1::uuid AND id=$2::uuid",
+                    [
+                        org,
+                        issue_id,
+                        linked_run_id.as_deref(),
+                        agent.name.trim().to_lowercase(),
+                    ],
                 )
-                .bind(org)
-                .bind(issue_id)
-                .bind(linked_run_id.as_deref())
-                .bind(agent.name.trim().to_lowercase())
                 .execute(&mut **tx)
                 .await?;
                 finished = true;
@@ -779,25 +771,22 @@ async fn enqueue_issue_wakeup_with_agent(
     }
 
     if matches!(status, "deferred_agent_paused" | "deferred_issue_execution") {
-        let existing = sqlx::query(
+        let existing = pg_query!(
             "SELECT id::text AS id, payload, coalesced_count
              FROM agent_wakeup_requests
              WHERE org_id=$1::uuid AND agent_id=$2::uuid AND status=$3
                AND run_id IS NULL AND payload->>'issueId'=$4
              ORDER BY requested_at LIMIT 1
              FOR UPDATE",
+            [org, &wakeup.agent_id, status, issue_id],
         )
-        .bind(org)
-        .bind(&wakeup.agent_id)
-        .bind(status)
-        .bind(issue_id)
         .fetch_optional(&mut **tx)
         .await?;
         if let Some(existing) = existing {
             let existing_id: String = existing.try_get("id")?;
             let existing_payload: Option<Value> = existing.try_get("payload")?;
             let merged_payload = merge_deferred_wakeup_payload(existing_payload.as_ref(), &payload);
-            sqlx::query(
+            pg_query!(
                 "UPDATE agent_wakeup_requests SET payload=$3::jsonb,
                    coalesced_count=coalesced_count+1,reason=$4,
                    run_id=NULL,claimed_at=NULL,finished_at=NULL,error=NULL,
@@ -805,12 +794,8 @@ async fn enqueue_issue_wakeup_with_agent(
                      THEN clock_timestamp() ELSE requested_at END,
                    updated_at=clock_timestamp()
                  WHERE org_id=$1::uuid AND id=$2::uuid",
+                [org, &existing_id, merged_payload, reason, status],
             )
-            .bind(org)
-            .bind(&existing_id)
-            .bind(merged_payload)
-            .bind(reason)
-            .bind(status)
             .execute(&mut **tx)
             .await?;
             let run_id = sqlx::query_scalar::<_, Option<String>>(
@@ -824,40 +809,40 @@ async fn enqueue_issue_wakeup_with_agent(
         }
     }
 
-    let wakeup_id = sqlx::query_scalar::<_, String>(
+    let wakeup_id = pg_scalar!(
+        String,
         "INSERT INTO agent_wakeup_requests
            (org_id,agent_id,source,trigger_detail,reason,payload,status,execution_authority,
             requested_by_actor_type,requested_by_actor_id,run_id,finished_at)
          VALUES($1::uuid,$2::uuid,$3,$4,$5,$6::jsonb,$7,'legacy_ts',
             $8,$9,$10::uuid,CASE WHEN $11 THEN clock_timestamp() ELSE NULL END)
          RETURNING id::text",
+        [
+            org,
+            &wakeup.agent_id,
+            wakeup.source,
+            "system",
+            reason,
+            payload.to_string(),
+            status,
+            requested_by.kind,
+            requested_by.id,
+            linked_run_id.as_deref(),
+            finished,
+        ],
     )
-    .bind(org)
-    .bind(&wakeup.agent_id)
-    .bind(wakeup.source)
-    .bind("system")
-    .bind(reason)
-    .bind(payload.to_string())
-    .bind(status)
-    .bind(requested_by.kind)
-    .bind(requested_by.id)
-    .bind(linked_run_id.as_deref())
-    .bind(finished)
     .fetch_one(&mut **tx)
     .await?;
 
     let mut admitted_run_id = linked_run_id.clone();
     if status == "queued" {
-        let task_session = sqlx::query(
+        let task_session = pg_query!(
             "SELECT session_params_json::text AS session_params_json, session_display_id
              FROM agent_task_sessions
              WHERE org_id=$1::uuid AND agent_id=$2::uuid
                AND agent_runtime_type=$3 AND task_key=$4",
+            [org, &wakeup.agent_id, agent.runtime_type, issue_id],
         )
-        .bind(org)
-        .bind(&wakeup.agent_id)
-        .bind(agent.runtime_type)
-        .bind(issue_id)
         .fetch_optional(&mut **tx)
         .await?;
         let session_params_before = task_session
@@ -888,7 +873,8 @@ async fn enqueue_issue_wakeup_with_agent(
         } else {
             "none"
         };
-        let run_id = sqlx::query_scalar::<_, String>(
+        let run_id = pg_scalar!(
+            String,
             "INSERT INTO heartbeat_runs
                (org_id,agent_id,invocation_source,trigger_detail,status,wakeup_request_id,
                 execution_authority,goal_id,context_snapshot,session_reuse_scope,
@@ -896,38 +882,35 @@ async fn enqueue_issue_wakeup_with_agent(
              VALUES($1::uuid,$2::uuid,$4,$5,'queued',$3::uuid,
                 'legacy_ts',$6::uuid,$7::jsonb,$8,$9,$10::jsonb)
              RETURNING id::text",
+            [
+                org,
+                &wakeup.agent_id,
+                &wakeup_id,
+                wakeup.source,
+                "system",
+                &goal_id,
+                context.to_string(),
+                session_reuse_scope,
+                session_id_before,
+                session_params_before.as_ref().map(Value::to_string),
+            ],
         )
-        .bind(org)
-        .bind(&wakeup.agent_id)
-        .bind(&wakeup_id)
-        .bind(wakeup.source)
-        .bind("system")
-        .bind(&goal_id)
-        .bind(context.to_string())
-        .bind(session_reuse_scope)
-        .bind(session_id_before)
-        .bind(session_params_before.as_ref().map(Value::to_string))
         .fetch_one(&mut **tx)
         .await?;
         admitted_run_id = Some(run_id.clone());
-        sqlx::query(
+        pg_query!(
             "UPDATE agent_wakeup_requests SET run_id=$3::uuid,updated_at=clock_timestamp()
              WHERE org_id=$1::uuid AND id=$2::uuid",
+            [org, &wakeup_id, &run_id],
         )
-        .bind(org)
-        .bind(&wakeup_id)
-        .bind(&run_id)
         .execute(&mut **tx)
         .await?;
-        sqlx::query(
+        pg_query!(
             "UPDATE issues SET execution_run_id=$3::uuid,execution_agent_name_key=$4,
                  execution_locked_at=clock_timestamp(),updated_at=clock_timestamp()
              WHERE org_id=$1::uuid AND id=$2::uuid",
+            [org, issue_id, run_id, agent.name.trim().to_lowercase()],
         )
-        .bind(org)
-        .bind(issue_id)
-        .bind(run_id)
-        .bind(agent.name.trim().to_lowercase())
         .execute(&mut **tx)
         .await?;
     }
@@ -1075,18 +1058,7 @@ fn camelize_issue(value: Value) -> Value {
     };
     let mut output = serde_json::Map::new();
     for (key, value) in object {
-        let mut camel = String::new();
-        let mut upper = false;
-        for character in key.chars() {
-            if character == '_' {
-                upper = true;
-            } else if upper {
-                camel.extend(character.to_uppercase());
-                upper = false;
-            } else {
-                camel.push(character);
-            }
-        }
+        let camel = crate::row_projection::camel(&key);
         let value = if camel.ends_with("At") {
             value
                 .as_str()

@@ -7,7 +7,6 @@
 use super::*;
 use crate::native_session_auth::NativeIngressIdentity;
 use actix_web::http::Method;
-use futures_util::StreamExt;
 use rudder_d1_persistence::goal_run_cancellation::{
     NativeGoalRunCancelError, NativeGoalRunCancelTarget, request_authorized_cancel,
     resolve_native_goal_run_cancel_target,
@@ -18,21 +17,11 @@ pub(super) fn cancellation_reference(request: &HttpRequest) -> Option<String> {
     if *request.method() != Method::POST {
         return None;
     }
-    let path = request.uri().path().strip_prefix('/')?;
-    let path = path.strip_suffix('/').unwrap_or(path);
-    let parts = path.split('/').collect::<Vec<_>>();
-    if parts.len() != 4
-        || !parts[0].eq_ignore_ascii_case("api")
-        || !parts[1].eq_ignore_ascii_case("agent-runs")
-        || !parts[3].eq_ignore_ascii_case("cancel")
-    {
-        return None;
+    let path = ApiPath::parse(request.uri().path())?;
+    match path.segments().as_slice() {
+        ["agent-runs", _, "cancel"] => path.decode(1),
+        _ => None,
     }
-    percent_encoding::percent_decode_str(parts[2])
-        .decode_utf8()
-        .ok()
-        .map(|value| value.into_owned())
-        .filter(|value| !value.is_empty())
 }
 
 pub(super) async fn resolve_native_goal_cancel_target(
@@ -54,7 +43,7 @@ pub(super) async fn resolve_native_goal_cancel_target(
     let Ok(identity) = resolve_public_http_identity(state, request).await else {
         return resolve_native_goal_run_cancel_target(pool, reference, None, None).await;
     };
-    let Some((actor, session_id)) = agent_core::actor_and_session(&identity) else {
+    let Some((actor, session_id)) = identity.actor_and_session() else {
         return resolve_native_goal_run_cancel_target(pool, reference, None, None).await;
     };
     let Some(authorizer) = agent_core::native_authorizer(&identity, &actor, &session_id, state)
@@ -82,66 +71,13 @@ pub(super) async fn cancel_native_goal_run(
     // Express's JSON parser runs before its route handlers. Preserve its
     // malformed-body precedence only after D1 has established this native
     // route; legacy requests keep their original untouched Payload.
-    let max_bytes = state
-        .foundation
-        .config
-        .max_request_bytes
-        .min(10 * 1024 * 1024);
-    let mut body = Vec::new();
-    while let Some(chunk) = payload.next().await {
-        let Ok(chunk) = chunk else {
-            return HttpResponse::BadRequest().json(json!({"error":"Invalid request body"}));
-        };
-        if body.len().saturating_add(chunk.len()) > max_bytes {
-            return HttpResponse::PayloadTooLarge().json(json!({"error":"Request body too large"}));
-        }
-        body.extend_from_slice(&chunk);
-    }
-    if let Some(response) = malformed_public_json_response(&request, &body) {
+    let body = try_response!(read_request::load_write_body(&state, &mut payload).await);
+    if let Some(response) = read_request::body_or_host_rejection(&state, &request, &body) {
         return response;
     }
-    if let Some(response) = private_host_rejection(&state, &request) {
-        return response;
-    }
-    if state.config.forwarding_policy.identity(&request).is_err() {
-        return state
-            .foundation
-            .json_error(StatusCode::BAD_REQUEST, "invalid_forwarding_identity");
-    }
-    if state.config.identity_auth.is_none() {
-        return state.foundation.json_error(
-            StatusCode::SERVICE_UNAVAILABLE,
-            "native_identity_unavailable",
-        );
-    }
-    let identity = match resolve_public_http_identity(&state, &request).await {
-        Ok(identity) => identity,
-        Err((status, code)) => return state.foundation.json_error(status, code),
-    };
-    if let Some(response) = agent_run_context_mismatch_response(&request, &identity) {
-        return response;
-    }
-    if matches!(&identity, NativeIngressIdentity::Session(_))
-        && !crate::local_account_ingress::has_trusted_board_origin(&request)
-    {
-        return HttpResponse::Forbidden()
-            .json(json!({"error":crate::local_account_ingress::BOARD_ORIGIN_ERROR}));
-    }
-    let permit = match state.foundation.admission.acquire().await {
-        Ok(permit) => permit,
-        Err(_) => {
-            return state
-                .foundation
-                .json_error(StatusCode::SERVICE_UNAVAILABLE, "request_queue_full");
-        }
-    };
-    let Some((actor, session_id)) = agent_core::actor_and_session(&identity) else {
-        return HttpResponse::Unauthorized().json(json!({"error":"Unauthorized"}));
-    };
-    let Some(authorizer) = agent_core::native_authorizer(&identity, &actor, &session_id, &state)
-    else {
-        return HttpResponse::Unauthorized().json(json!({"error":"Unauthorized"}));
-    };
+    let (access, permit) = try_response!(RequestActor::admitted(&state, &request).await);
+    let authorizer = try_response!(access.authorizer(&state));
+    let actor = &access.actor;
     let DatabaseState::Configured(pool) = &state.foundation.database else {
         return state.foundation.json_error(
             StatusCode::SERVICE_UNAVAILABLE,

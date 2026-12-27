@@ -170,13 +170,12 @@ async fn claim_terminal_effects(
     let run_id = Uuid::parse_str(run_id)
         .map_err(|_| GoalCostError::InvalidReceipt)?
         .to_string();
-    let known_org: Option<String> = sqlx::query_scalar(
+    let known_org: Option<String> = pg_scalar!(
         "SELECT org_id::text FROM heartbeat_runs WHERE org_id=$1::uuid AND id=$2::uuid
            AND execution_authority='native_rust' AND goal_id IS NOT NULL
            AND scene='heartbeat' AND target_type='wakeup_request'",
+        [&organization_id, &run_id],
     )
-    .bind(&organization_id)
-    .bind(&run_id)
     .fetch_optional(pool)
     .await?;
     let Some(known_org) = known_org else {
@@ -190,7 +189,7 @@ async fn claim_terminal_effects(
         .map_err(map_organization_lock)?;
     mark_native_goal_write(&mut tx).await?;
     let claim_token = Uuid::new_v4().to_string();
-    let row = sqlx::query(
+    let row = pg_query!(
         "UPDATE heartbeat_runs SET terminal_effects_claim_token=$3,
              terminal_effects_claimed_at=statement_timestamp(),
              terminal_effects_attempt_count=terminal_effects_attempt_count+1,
@@ -204,11 +203,8 @@ async fn claim_terminal_effects(
            AND (terminal_effects_claim_token IS NULL OR terminal_effects_claimed_at IS NULL
              OR terminal_effects_claimed_at < statement_timestamp()-($4::bigint * interval '1 second'))
          RETURNING org_id::text AS org_id,agent_id::text AS agent_id,id::text AS run_id",
+        [&organization_id, &run_id, &claim_token, TERMINAL_EFFECTS_CLAIM_LEASE_SECONDS],
     )
-    .bind(&organization_id)
-    .bind(&run_id)
-    .bind(&claim_token)
-    .bind(TERMINAL_EFFECTS_CLAIM_LEASE_SECONDS)
     .fetch_optional(&mut *tx)
     .await?;
     let Some(row) = row else {
@@ -243,7 +239,7 @@ async fn write_cost_ledger(
         .map_err(map_organization_lock)?;
     mark_native_goal_write(&mut tx).await?;
 
-    let run_row = sqlx::query(
+    let run_row = pg_query!(
         "SELECT org_id::text AS org_id,agent_id::text AS agent_id,goal_id::text AS goal_id,
                 id::text AS run_id,status,error,usage_json::text AS usage_json,
                 result_json::text AS result_json,context_snapshot::text AS context_snapshot,
@@ -253,10 +249,8 @@ async fn write_cost_ledger(
            AND terminal_effects_pending=true AND terminal_effects_claim_token=$3
            AND process_exited_at IS NOT NULL
          FOR UPDATE",
+        [&claim.organization_id, &claim.run_id, &claim.claim_token],
     )
-    .bind(&claim.organization_id)
-    .bind(&claim.run_id)
-    .bind(&claim.claim_token)
     .fetch_optional(&mut *tx)
     .await?
     .ok_or(GoalCostError::InvalidReceipt)?;
@@ -404,17 +398,16 @@ async fn insert_cost_event(
     // Match the existing Node finalizer's adoption behavior. Older run costs
     // could have been written without an idempotency key; adopt only an exact
     // Goal-scoped match so a retry does not charge the same result twice.
-    let keyed_event_exists: bool = sqlx::query_scalar(
+    let keyed_event_exists: bool = pg_scalar!(
         "SELECT EXISTS(SELECT 1 FROM cost_events WHERE org_id=$1::uuid AND idempotency_key=$2)",
+        [&run.organization_id, &idempotency_key],
     )
-    .bind(&run.organization_id)
-    .bind(&idempotency_key)
     .fetch_one(&mut **tx)
     .await?;
     let legacy_id: Option<String> = if keyed_event_exists {
         None
     } else {
-        sqlx::query_scalar(
+        pg_scalar!(
             "SELECT id::text FROM cost_events
          WHERE org_id=$1::uuid AND heartbeat_run_id=$2::uuid
            AND idempotency_key IS NULL AND agent_id=$3::uuid
@@ -423,31 +416,31 @@ async fn insert_cost_event(
            AND billing_type=$7 AND model=$8 AND input_tokens=$9
            AND cached_input_tokens=$10 AND output_tokens=$11 AND cost_cents=$12
          ORDER BY created_at DESC,id DESC LIMIT 1",
+            [
+                &run.organization_id,
+                &run.run_id,
+                &run.agent_id,
+                &run.goal_id,
+                &ledger.provider,
+                &ledger.biller,
+                &ledger.billing_type,
+                &ledger.model,
+                ledger.input_tokens,
+                ledger.cached_input_tokens,
+                ledger.output_tokens,
+                ledger.cost_cents,
+            ],
         )
-        .bind(&run.organization_id)
-        .bind(&run.run_id)
-        .bind(&run.agent_id)
-        .bind(&run.goal_id)
-        .bind(&ledger.provider)
-        .bind(&ledger.biller)
-        .bind(&ledger.billing_type)
-        .bind(&ledger.model)
-        .bind(ledger.input_tokens)
-        .bind(ledger.cached_input_tokens)
-        .bind(ledger.output_tokens)
-        .bind(ledger.cost_cents)
         .fetch_optional(&mut **tx)
         .await?
     };
     if let Some(legacy_id) = legacy_id {
-        let adopted: Option<bool> = sqlx::query_scalar(
+        let adopted: Option<bool> = pg_scalar!(
             "UPDATE cost_events SET idempotency_key=$2
              WHERE org_id=$1::uuid AND id=$3::uuid AND idempotency_key IS NULL
              RETURNING true",
+            [&run.organization_id, &idempotency_key, legacy_id],
         )
-        .bind(&run.organization_id)
-        .bind(&idempotency_key)
-        .bind(legacy_id)
         .fetch_optional(&mut **tx)
         .await?;
         if adopted.is_some() {
@@ -457,38 +450,31 @@ async fn insert_cost_event(
         }
     }
 
-    let inserted = sqlx::query_scalar::<_, String>(
+    let inserted = pg_scalar!(
+        String,
         "INSERT INTO cost_events
            (org_id,agent_id,goal_id,heartbeat_run_id,idempotency_key,provider,biller,
             billing_type,model,input_tokens,cached_input_tokens,output_tokens,cost_cents,occurred_at)
          VALUES($1::uuid,$2::uuid,$3::uuid,$4::uuid,$5,$6,$7,$8,$9,$10,$11,$12,$13,statement_timestamp())
          ON CONFLICT (org_id,idempotency_key) DO NOTHING RETURNING id::text",
+        [
+            &run.organization_id, &run.agent_id, &run.goal_id, &run.run_id, &idempotency_key,
+            &ledger.provider, &ledger.biller, &ledger.billing_type, &ledger.model,
+            ledger.input_tokens, ledger.cached_input_tokens, ledger.output_tokens,
+            ledger.cost_cents,
+        ],
     )
-    .bind(&run.organization_id)
-    .bind(&run.agent_id)
-    .bind(&run.goal_id)
-    .bind(&run.run_id)
-    .bind(&idempotency_key)
-    .bind(&ledger.provider)
-    .bind(&ledger.biller)
-    .bind(&ledger.billing_type)
-    .bind(&ledger.model)
-    .bind(ledger.input_tokens)
-    .bind(ledger.cached_input_tokens)
-    .bind(ledger.output_tokens)
-    .bind(ledger.cost_cents)
     .fetch_optional(&mut **tx)
     .await?;
     let newly_inserted = inserted.is_some();
     if !newly_inserted {
-        let existing = sqlx::query(
+        let existing = pg_query!(
             "SELECT id::text AS id,agent_id::text AS agent_id,goal_id::text AS goal_id,
                     heartbeat_run_id::text AS run_id,provider,biller,billing_type,model,
                     input_tokens,cached_input_tokens,output_tokens,cost_cents
              FROM cost_events WHERE org_id=$1::uuid AND idempotency_key=$2",
+            [&run.organization_id, &idempotency_key],
         )
-        .bind(&run.organization_id)
-        .bind(&idempotency_key)
         .fetch_optional(&mut **tx)
         .await?
         .ok_or(GoalCostError::IdempotencyConflict)?;
@@ -531,22 +517,25 @@ async fn update_monthly_rollups(
         ("agent", run.agent_id.as_str()),
         ("organization", run.organization_id.as_str()),
     ] {
-        let inserted = sqlx::query_scalar::<_, String>(
+        let inserted = pg_scalar!(
+            String,
             "INSERT INTO cost_monthly_spend_rollups
                (org_id,scope_type,scope_id,month_start,spend_cents)
              VALUES($1::uuid,$2,$3,$4::timestamptz,$5)
              ON CONFLICT (org_id,scope_type,scope_id,month_start) DO NOTHING
              RETURNING id::text",
+            [
+                &run.organization_id,
+                scope_type,
+                scope_id,
+                &month_start,
+                ledger.cost_cents
+            ],
         )
-        .bind(&run.organization_id)
-        .bind(scope_type)
-        .bind(scope_id)
-        .bind(&month_start)
-        .bind(ledger.cost_cents)
         .fetch_optional(&mut **tx)
         .await?;
         if inserted.is_some() {
-            sqlx::query(
+            pg_query!(
                 "UPDATE cost_monthly_spend_rollups r
                  SET spend_cents=(SELECT COALESCE(sum(c.cost_cents),0)::int FROM cost_events c
                    WHERE c.org_id=$1::uuid AND c.occurred_at >= $4::timestamptz
@@ -554,26 +543,30 @@ async fn update_monthly_rollups(
                      AND ($2 <> 'agent' OR c.agent_id=$3::uuid)),updated_at=statement_timestamp()
                  WHERE r.org_id=$1::uuid AND r.scope_type=$2 AND r.scope_id=$3
                    AND r.month_start=$4::timestamptz",
+                [
+                    &run.organization_id,
+                    scope_type,
+                    scope_id,
+                    &month_start,
+                    &month_end
+                ],
             )
-            .bind(&run.organization_id)
-            .bind(scope_type)
-            .bind(scope_id)
-            .bind(&month_start)
-            .bind(&month_end)
             .execute(&mut **tx)
             .await?;
         } else {
-            sqlx::query(
+            pg_query!(
                 "UPDATE cost_monthly_spend_rollups SET spend_cents=spend_cents+$5,
                    updated_at=statement_timestamp()
                  WHERE org_id=$1::uuid AND scope_type=$2 AND scope_id=$3
                    AND month_start=$4::timestamptz",
+                [
+                    &run.organization_id,
+                    scope_type,
+                    scope_id,
+                    &month_start,
+                    ledger.cost_cents
+                ],
             )
-            .bind(&run.organization_id)
-            .bind(scope_type)
-            .bind(scope_id)
-            .bind(&month_start)
-            .bind(ledger.cost_cents)
             .execute(&mut **tx)
             .await?;
         }
@@ -585,14 +578,13 @@ async fn update_spent_monthly(
     tx: &mut Transaction<'_, Postgres>,
     run: &RunCostReceipt,
 ) -> Result<(), GoalCostError> {
-    let totals = sqlx::query(
+    let totals = pg_query!(
         "SELECT scope_type,scope_id,spend_cents FROM cost_monthly_spend_rollups
          WHERE org_id=$1::uuid AND month_start=date_trunc('month',statement_timestamp() AT TIME ZONE 'UTC') AT TIME ZONE 'UTC'
            AND ((scope_type='organization' AND scope_id=$1::text)
              OR (scope_type='agent' AND scope_id=$2::text))",
+        [&run.organization_id, &run.agent_id],
     )
-    .bind(&run.organization_id)
-    .bind(&run.agent_id)
     .fetch_all(&mut **tx)
     .await?;
     let mut agent_total = None;
@@ -655,7 +647,7 @@ async fn update_agent_runtime_state(
     };
     let session_id = run.result.get("sessionId").and_then(Value::as_str);
     let latest_terminal_error = run.error.as_deref();
-    sqlx::query(
+    pg_query!(
         "INSERT INTO agent_runtime_state AS current
            (agent_id,org_id,agent_runtime_type,session_id,last_run_id,last_run_status,
             total_input_tokens,total_output_tokens,total_cached_input_tokens,total_cost_cents,
@@ -698,17 +690,11 @@ async fn update_agent_runtime_state(
            total_cached_input_tokens=current.total_cached_input_tokens+EXCLUDED.total_cached_input_tokens,
            total_cost_cents=current.total_cost_cents+EXCLUDED.total_cost_cents,
            updated_at=statement_timestamp()",
+        [
+            &run.organization_id, &run.agent_id, session_id, &run.run_id, &run.status,
+            add_input, add_output, add_cached, add_cost, latest_terminal_error,
+        ],
     )
-    .bind(&run.organization_id)
-    .bind(&run.agent_id)
-    .bind(session_id)
-    .bind(&run.run_id)
-    .bind(&run.status)
-    .bind(add_input)
-    .bind(add_output)
-    .bind(add_cached)
-    .bind(add_cost)
-    .bind(latest_terminal_error)
     .execute(&mut **tx)
     .await?;
     Ok(())
@@ -726,12 +712,14 @@ async fn evaluate_and_complete(
         .map_err(map_organization_lock)?;
     mark_native_goal_write(&mut tx).await?;
 
-    let event = sqlx::query(
+    let event = pg_query!(
         "SELECT id::text AS id,budget_evaluated_at::text AS budget_evaluated_at
          FROM cost_events WHERE org_id=$1::uuid AND idempotency_key=$2",
+        [
+            &claim.organization_id,
+            format!("heartbeat-run-finalizer:{}", claim.run_id)
+        ],
     )
-    .bind(&claim.organization_id)
-    .bind(format!("heartbeat-run-finalizer:{}", claim.run_id))
     .fetch_optional(&mut *tx)
     .await?;
     if let Some(event) = event {
@@ -742,11 +730,10 @@ async fn evaluate_and_complete(
                 .bind(format!("heartbeat-run-budget:{event_id}"))
                 .execute(&mut *tx)
                 .await?;
-            let still_unevaluated: bool = sqlx::query_scalar(
+            let still_unevaluated: bool = pg_scalar!(
                 "SELECT budget_evaluated_at IS NULL FROM cost_events WHERE org_id=$1::uuid AND id=$2::uuid",
+                [&claim.organization_id, &event_id],
             )
-            .bind(&claim.organization_id)
-            .bind(&event_id)
             .fetch_one(&mut *tx)
             .await?;
             if still_unevaluated {
@@ -763,7 +750,7 @@ async fn evaluate_and_complete(
         }
     }
 
-    let completed = sqlx::query(
+    let completed = pg_query!(
         "UPDATE heartbeat_runs SET terminal_effects_pending=false,terminal_effects_json=NULL,
            terminal_effects_completed_json=NULL,terminal_effects_dead_lettered_json=NULL,
            terminal_effects_attempts_json=NULL,terminal_effects_next_attempt_at=NULL,
@@ -773,10 +760,8 @@ async fn evaluate_and_complete(
          WHERE org_id=$1::uuid AND id=$2::uuid AND execution_authority='native_rust'
            AND terminal_effects_pending=true AND terminal_effects_claim_token=$3
            AND process_exited_at IS NOT NULL RETURNING agent_id::text AS agent_id",
+        [&claim.organization_id, &claim.run_id, &claim.claim_token],
     )
-    .bind(&claim.organization_id)
-    .bind(&claim.run_id)
-    .bind(&claim.claim_token)
     .fetch_optional(&mut *tx)
     .await?;
     let Some(_completed) = completed else {
@@ -803,21 +788,19 @@ async fn reconcile_agent_status(
         .bind(agent_id)
         .fetch_optional(&mut **tx)
         .await?;
-    let active_count: i64 = sqlx::query_scalar(
+    let active_count: i64 = pg_scalar!(
         "SELECT count(*) FROM heartbeat_runs WHERE org_id=$1::uuid AND agent_id=$2::uuid
            AND (status='running' OR terminal_effects_pending=true)",
+        [org_id, agent_id],
     )
-    .bind(org_id)
-    .bind(agent_id)
     .fetch_one(&mut **tx)
     .await?;
-    let latest_terminal: Option<String> = sqlx::query_scalar(
+    let latest_terminal: Option<String> = pg_scalar!(
         "SELECT status FROM heartbeat_runs WHERE org_id=$1::uuid AND agent_id=$2::uuid
            AND status IN ('succeeded','failed','cancelled','timed_out')
          ORDER BY finished_at DESC,created_at DESC,id DESC LIMIT 1",
+        [org_id, agent_id],
     )
-    .bind(org_id)
-    .bind(agent_id)
     .fetch_optional(&mut **tx)
     .await?;
     let next_status = if active_count > 0 {
@@ -827,15 +810,13 @@ async fn reconcile_agent_status(
     } else {
         "error"
     };
-    sqlx::query(
+    pg_query!(
         "UPDATE agents SET status=$3,last_heartbeat_at=statement_timestamp(),
            updated_at=statement_timestamp()
          WHERE org_id=$1::uuid AND id=$2::uuid
            AND status NOT IN ('paused','terminated','pending_approval')",
+        [org_id, agent_id, next_status],
     )
-    .bind(org_id)
-    .bind(agent_id)
-    .bind(next_status)
     .execute(&mut **tx)
     .await?;
     Ok(())
@@ -849,19 +830,21 @@ async fn release_claim(
     let safe_error = error.chars().take(500).collect::<String>();
     let mut tx = pool.begin().await?;
     mark_native_goal_write(&mut tx).await?;
-    sqlx::query(
+    pg_query!(
         "UPDATE heartbeat_runs SET terminal_effects_claim_token=NULL,
            terminal_effects_claimed_at=NULL,terminal_effects_next_attempt_at=
              statement_timestamp()+$4::int*interval '1 second',
            terminal_effects_last_error=$5,updated_at=statement_timestamp()
          WHERE org_id=$1::uuid AND id=$2::uuid AND execution_authority='native_rust'
            AND terminal_effects_pending=true AND terminal_effects_claim_token=$3",
+        [
+            &claim.organization_id,
+            &claim.run_id,
+            &claim.claim_token,
+            1_i32,
+            safe_error
+        ],
     )
-    .bind(&claim.organization_id)
-    .bind(&claim.run_id)
-    .bind(&claim.claim_token)
-    .bind(1_i32)
-    .bind(safe_error)
     .execute(&mut *tx)
     .await?;
     tx.commit().await?;

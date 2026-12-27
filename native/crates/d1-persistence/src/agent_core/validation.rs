@@ -5,7 +5,8 @@ use super::{
     AgentCreateNodeOwned, AgentCreatePermissions, AgentCreateRequest,
     common::{Result, Tx, http, js_trim, uuid_like},
 };
-use crate::invalid_type as wrong;
+use crate::activity::secret_payload_key as sensitive_env_key;
+use crate::{empty_string_issue, invalid_type as wrong};
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use serde_json::{Map, Value, json};
 use std::{
@@ -73,6 +74,18 @@ fn enum_issue(key: &str, options: &[&str]) -> Value {
     })
 }
 
+fn desired_skill(skill: &Value, index: usize) -> std::result::Result<&str, Value> {
+    match skill.as_str() {
+        Some("") => Err(empty_string_issue(json!(["desiredSkills", index]))),
+        Some(value) => Ok(value),
+        None => Err(wrong(
+            "string",
+            Some(skill),
+            json!(["desiredSkills", index]),
+        )),
+    }
+}
+
 pub(super) fn validate(operation: &str, value: Option<&Value>) -> Result<Value> {
     if operation == "create" {
         let value =
@@ -85,89 +98,9 @@ pub(super) fn validate(operation: &str, value: Option<&Value>) -> Result<Value> 
     }
     if matches!(
         operation,
-        "instructions-path-get"
-            | "instructions-bundle-get"
-            | "instructions-file-get"
-            | "instructions-file-delete"
+        "instructions-path-patch" | "instructions-bundle-patch" | "instructions-file-put"
     ) {
-        return Ok(Value::Null);
-    }
-    if operation == "instructions-path-patch" {
-        let Some(Value::Object(object)) = value else {
-            return Err(http(422, "Invalid instructions path"));
-        };
-        let mut output = serde_json::Map::new();
-        match object.get("path") {
-            Some(Value::Null) | Some(Value::String(_)) => {
-                output.insert("path".into(), object["path"].clone())
-            }
-            _ => {
-                return Err(http(422, "Invalid instructions path"));
-            }
-        };
-        if let Some(key) = object.get("agentRuntimeConfigKey") {
-            if !key.is_string() || key.as_str().is_some_and(|s| s.trim().is_empty()) {
-                return Err(http(422, "Invalid agentRuntimeConfigKey"));
-            }
-            output.insert("agentRuntimeConfigKey".into(), key.clone());
-        }
-        return Ok(Value::Object(output));
-    }
-    if operation == "instructions-bundle-patch" {
-        let Some(Value::Object(object)) = value else {
-            return Err(http(422, "Invalid instructions bundle"));
-        };
-        let mut output = serde_json::Map::new();
-        if let Some(mode) = object.get("mode") {
-            if !matches!(mode.as_str(), Some("managed" | "external")) {
-                return Err(http(422, "Invalid instructions bundle mode"));
-            }
-            output.insert("mode".into(), mode.clone());
-        }
-        if let Some(root) = object.get("rootPath") {
-            if !(root.is_null() || root.is_string()) {
-                return Err(http(422, "Invalid instructions bundle rootPath"));
-            }
-            output.insert("rootPath".into(), root.clone());
-        }
-        if let Some(entry) = object.get("entryFile") {
-            if !entry.is_string() || entry.as_str().is_some_and(|s| s.trim().is_empty()) {
-                return Err(http(422, "Invalid instructions bundle entryFile"));
-            }
-            output.insert("entryFile".into(), entry.clone());
-        }
-        if let Some(clear) = object.get("clearLegacyPromptTemplate") {
-            if !clear.is_boolean() {
-                return Err(http(422, "Invalid clearLegacyPromptTemplate"));
-            }
-            output.insert("clearLegacyPromptTemplate".into(), clear.clone());
-        }
-        return Ok(Value::Object(output));
-    }
-    if operation == "instructions-file-put" {
-        let Some(Value::Object(object)) = value else {
-            return Err(http(422, "Invalid instructions file"));
-        };
-        let path = object
-            .get("path")
-            .and_then(Value::as_str)
-            .filter(|v| !v.trim().is_empty())
-            .ok_or_else(|| http(422, "Invalid instructions file path"))?;
-        let content = object
-            .get("content")
-            .and_then(Value::as_str)
-            .ok_or_else(|| http(422, "Invalid instructions file content"))?;
-        if !instruction_relative_path(path) || content.len() > MAX_INSTRUCTION_FILE_BYTES {
-            return Err(http(422, "Invalid instructions file"));
-        }
-        let mut output = json!({"path": path, "content": content});
-        if let Some(clear) = object.get("clearLegacyPromptTemplate") {
-            if !clear.is_boolean() {
-                return Err(http(422, "Invalid clearLegacyPromptTemplate"));
-            }
-            output["clearLegacyPromptTemplate"] = clear.clone();
-        }
-        return Ok(output);
+        return validate_instructions(operation, value);
     }
     if !matches!(operation, "key-create" | "reset-session" | "permissions") {
         return Ok(Value::Null);
@@ -191,30 +124,94 @@ pub(super) fn validate(operation: &str, value: Option<&Value>) -> Result<Value> 
             Err(validation_error(issues))
         };
     }
-    let (key, default, nullable) = if operation == "key-create" {
-        ("name", Some(json!("default")), false)
-    } else {
-        ("taskKey", None, true)
-    };
-    let mut output = json!({});
+    let create = operation == "key-create";
+    let key = if create { "name" } else { "taskKey" };
     match object.get(key) {
-        None => {
-            if let Some(default) = default {
-                output[key] = default
-            }
+        None if create => Ok(json!({"name":"default"})),
+        None => Ok(json!({})),
+        Some(Value::Null) if !create => Ok(json!({"taskKey":null})),
+        Some(Value::String(s)) if s.is_empty() => {
+            Err(validation_error(vec![empty_string_issue(json!([key]))]))
         }
-        Some(Value::Null) if nullable => output[key] = Value::Null,
-        Some(Value::String(s)) => {
-            if s.is_empty() {
-                return Err(validation_error(vec![
-                    json!({"code":"too_small","minimum":1,"type":"string","inclusive":true,"exact":false,"path":[key],"message":"String must contain at least 1 character(s)"}),
-                ]));
-            }
-            output[key] = json!(s);
-        }
-        value => return Err(validation_error(vec![wrong("string", value, json!([key]))])),
+        Some(Value::String(s)) => Ok(json!({(key):s})),
+        value => Err(type_error("string", value, &[key])),
     }
+}
+
+fn validate_instructions(operation: &str, value: Option<&Value>) -> Result<Value> {
+    let invalid = match operation {
+        "instructions-path-patch" => "Invalid instructions path",
+        "instructions-bundle-patch" => "Invalid instructions bundle",
+        _ => "Invalid instructions file",
+    };
+    let input = value
+        .and_then(Value::as_object)
+        .ok_or_else(|| http(422, invalid))?;
+    let nullable = |v: &Value| v.is_null() || v.is_string();
+    let mut output = match operation {
+        "instructions-path-patch" => {
+            let path = input
+                .get("path")
+                .filter(|v| nullable(v))
+                .ok_or_else(|| http(422, invalid))?;
+            json!({"path": path})
+        }
+        "instructions-bundle-patch" => json!({}),
+        _ => {
+            let path = nonempty(input.get("path"))
+                .ok_or_else(|| http(422, "Invalid instructions file path"))?;
+            let content = input
+                .get("content")
+                .and_then(Value::as_str)
+                .ok_or_else(|| http(422, "Invalid instructions file content"))?;
+            if instruction_relative_path(path).is_none()
+                || content.len() > MAX_INSTRUCTION_FILE_BYTES
+            {
+                return Err(http(422, invalid));
+            }
+            json!({"path": path, "content":content})
+        }
+    };
+    let mut optional = |key: &str, valid: fn(&Value) -> bool, message| {
+        if let Some(value) = input.get(key) {
+            if !valid(value) {
+                return Err(http(422, message));
+            }
+            output[key] = value.clone();
+        }
+        Ok(())
+    };
+    let text = |v: &Value| nonempty(Some(v)).is_some();
+    if operation == "instructions-path-patch" {
+        optional(
+            "agentRuntimeConfigKey",
+            text,
+            "Invalid agentRuntimeConfigKey",
+        )?;
+        return Ok(output);
+    }
+    if operation == "instructions-bundle-patch" {
+        optional(
+            "mode",
+            |v| matches!(v.as_str(), Some("managed" | "external")),
+            "Invalid instructions bundle mode",
+        )?;
+        optional("rootPath", nullable, "Invalid instructions bundle rootPath")?;
+        optional("entryFile", text, "Invalid instructions bundle entryFile")?;
+    }
+    optional(
+        "clearLegacyPromptTemplate",
+        Value::is_boolean,
+        "Invalid clearLegacyPromptTemplate",
+    )?;
     Ok(output)
+}
+
+/// Preserve the original string, including surrounding whitespace.
+fn nonempty(value: Option<&Value>) -> Option<&str> {
+    value
+        .and_then(Value::as_str)
+        .filter(|text| !text.trim().is_empty())
 }
 
 /// Validate the public PATCH /api/agents/:id schema. This intentionally strips
@@ -225,145 +222,97 @@ fn validate_update(value: Option<&Value>) -> Result<Value> {
         return Err(validation_error(vec![wrong("object", value, json!([]))]));
     };
 
-    let mut output = serde_json::Map::new();
+    enum Rule {
+        Name,
+        Choice(&'static [&'static str]),
+        Text,
+        Icon,
+        Skills,
+        AdapterConfig,
+        Config,
+        Cents,
+        Forbidden,
+        Metadata,
+        Boolean,
+    }
+    use Rule::*;
+
+    let mut output = Map::new();
     let mut issues = Vec::new();
-
-    if let Some(value) = object.get("name") {
-        match value {
-            Value::String(name) => {
-                let name = js_trim(name);
-                if !name.is_empty() {
-                    output.insert("name".into(), json!(name));
-                }
-            }
-            value => issues.push(wrong("string", Some(value), json!(["name"]))),
-        }
-    }
-    if let Some(value) = object.get("role") {
-        if value.as_str().is_some_and(|value| ROLES.contains(&value)) {
-            output.insert("role".into(), value.clone());
-        } else {
-            issues.push(enum_issue("role", ROLES));
-        }
-    }
-    for key in ["title", "capabilities"] {
-        if let Some(value) = object.get(key) {
-            if value.is_null() || value.is_string() {
-                output.insert(key.into(), value.clone());
-            } else {
-                issues.push(wrong("string", Some(value), json!([key])));
-            }
-        }
-    }
-    if let Some(value) = object.get("icon") {
-        let normalized = match value {
-            Value::Null => Some(Value::Null),
-            Value::String(icon) if js_trim(icon).is_empty() => Some(Value::Null),
-            Value::String(icon) if super::writes::supported_avatar_icon(js_trim(icon)) => {
-                Some(json!(js_trim(icon)))
-            }
-            _ => None,
+    // Iterate schema order rather than request key order, including when
+    // several fields contribute errors to a single response.
+    for (key, rule) in [
+        ("name", Name),
+        ("role", Choice(ROLES)),
+        ("title", Text),
+        ("capabilities", Text),
+        ("icon", Icon),
+        ("desiredSkills", Skills),
+        ("agentRuntimeType", Choice(PUBLIC_RUNTIME_TYPES)),
+        ("agentRuntimeConfig", AdapterConfig),
+        ("runtimeConfig", Config),
+        ("budgetMonthlyCents", Cents),
+        ("permissions", Forbidden),
+        ("metadata", Metadata),
+        ("replaceAgentRuntimeConfig", Boolean),
+        ("status", Choice(STATUSES)),
+        ("spentMonthlyCents", Cents),
+    ] {
+        let Some(value) = object.get(key) else {
+            continue;
         };
-        if let Some(icon) = normalized {
-            output.insert("icon".into(), icon);
-        } else {
-            issues.push(json!({"code":"custom","path":["icon"],"message":"Invalid input"}));
-        }
-    }
-    if let Some(value) = object.get("desiredSkills") {
-        match value.as_array() {
-            Some(skills) => {
-                for (index, skill) in skills.iter().enumerate() {
-                    match skill.as_str() {
-                        Some(value) if !value.is_empty() => (),
-                        Some(_) => issues.push(json!({
-                            "code":"too_small","minimum":1,"type":"string","inclusive":true,
-                            "exact":false,"path":["desiredSkills",index],
-                            "message":"String must contain at least 1 character(s)"
-                        })),
-                        None => issues.push(wrong(
-                            "string",
-                            Some(skill),
-                            json!(["desiredSkills", index]),
-                        )),
-                    }
-                }
-                output.insert("desiredSkills".into(), value.clone());
+        let type_issue = |expected| wrong(expected, Some(value), json!([key]));
+        let normalized = match rule {
+            Name => match value.as_str().map(js_trim) {
+                Some("") => continue,
+                Some(name) => Ok(json!(name)),
+                None => Err(type_issue("string")),
+            },
+            Choice(options) if !value.as_str().is_some_and(|v| options.contains(&v)) => {
+                Err(enum_issue(key, options))
             }
-            None => issues.push(wrong("array", Some(value), json!(["desiredSkills"]))),
+            Text if !value.is_null() && !value.is_string() => Err(type_issue("string")),
+            Icon => match value {
+                Value::Null => Ok(Value::Null),
+                Value::String(icon) if js_trim(icon).is_empty() => Ok(Value::Null),
+                Value::String(icon) if super::writes::supported_avatar_icon(js_trim(icon)) => {
+                    Ok(json!(js_trim(icon)))
+                }
+                _ => Err(json!({"code":"custom","path":[key],"message":"Invalid input"})),
+            },
+            Skills => match value.as_array() {
+                Some(skills) => {
+                    issues.extend(
+                        skills
+                            .iter()
+                            .enumerate()
+                            .filter_map(|(index, skill)| desired_skill(skill, index).err()),
+                    );
+                    Ok(value.clone())
+                }
+                None => Err(type_issue("array")),
+            },
+            AdapterConfig => match value.as_object() {
+                Some(config) => {
+                    validate_public_adapter_config_schema(config, &mut issues);
+                    Ok(value.clone())
+                }
+                None => Err(type_issue("record")),
+            },
+            Config if !value.is_object() => Err(type_issue("record")),
+            Metadata if !value.is_null() && !value.is_object() => Err(type_issue("record")),
+            Cents if !valid_nonnegative_integer(value) => Err(number_issue(value, key)),
+            Forbidden => Err(type_issue("never")),
+            Boolean if !value.is_boolean() => Err(type_issue("boolean")),
+            _ => Ok(value.clone()),
+        };
+        match normalized {
+            Ok(value) => {
+                output.insert(key.to_owned(), value);
+            }
+            Err(issue) => issues.push(issue),
         }
     }
-    if let Some(value) = object.get("agentRuntimeType") {
-        if value
-            .as_str()
-            .is_some_and(|value| PUBLIC_RUNTIME_TYPES.contains(&value))
-        {
-            output.insert("agentRuntimeType".into(), value.clone());
-        } else {
-            issues.push(enum_issue("agentRuntimeType", PUBLIC_RUNTIME_TYPES));
-        }
-    }
-    if let Some(value) = object.get("agentRuntimeConfig") {
-        if let Some(config) = value.as_object() {
-            validate_public_adapter_config_schema(config, &mut issues);
-            output.insert("agentRuntimeConfig".into(), value.clone());
-        } else {
-            issues.push(wrong("record", Some(value), json!(["agentRuntimeConfig"])));
-        }
-    }
-    if let Some(value) = object.get("runtimeConfig") {
-        if value.is_object() {
-            output.insert("runtimeConfig".into(), value.clone());
-        } else {
-            issues.push(wrong("record", Some(value), json!(["runtimeConfig"])));
-        }
-    }
-    if let Some(value) = object.get("budgetMonthlyCents") {
-        if valid_nonnegative_integer(value) {
-            output.insert("budgetMonthlyCents".into(), value.clone());
-        } else {
-            issues.push(number_issue(value, "budgetMonthlyCents"));
-        }
-    }
-    if let Some(value) = object.get("permissions") {
-        issues.push(wrong("never", Some(value), json!(["permissions"])));
-    }
-    if let Some(value) = object.get("metadata") {
-        if value.is_null() || value.is_object() {
-            output.insert("metadata".into(), value.clone());
-        } else {
-            issues.push(wrong("record", Some(value), json!(["metadata"])));
-        }
-    }
-    if let Some(value) = object.get("replaceAgentRuntimeConfig") {
-        if value.is_boolean() {
-            output.insert("replaceAgentRuntimeConfig".into(), value.clone());
-        } else {
-            issues.push(wrong(
-                "boolean",
-                Some(value),
-                json!(["replaceAgentRuntimeConfig"]),
-            ));
-        }
-    }
-    if let Some(value) = object.get("status") {
-        if value
-            .as_str()
-            .is_some_and(|value| STATUSES.contains(&value))
-        {
-            output.insert("status".into(), value.clone());
-        } else {
-            issues.push(enum_issue("status", STATUSES));
-        }
-    }
-    if let Some(value) = object.get("spentMonthlyCents") {
-        if valid_nonnegative_integer(value) {
-            output.insert("spentMonthlyCents".into(), value.clone());
-        } else {
-            issues.push(number_issue(value, "spentMonthlyCents"));
-        }
-    }
-
     if issues.is_empty() {
         Ok(Value::Object(output))
     } else {
@@ -391,28 +340,18 @@ fn number_issue(value: &Value, key: &str) -> Value {
     }
 }
 
+fn valid_public_secret_version(value: &Value) -> bool {
+    value.as_str() == Some("latest")
+        || value
+            .as_f64()
+            .is_some_and(|n| n.is_finite() && n.fract() == 0.0 && n > 0.0)
+}
+
 fn valid_public_env(value: &Value) -> bool {
     value.as_object().is_some_and(|values| {
-        values.values().all(|binding| match binding {
-            Value::String(_) => true,
-            Value::Object(binding) => match binding.get("type").and_then(Value::as_str) {
-                Some("plain") => binding.get("value").is_some_and(Value::is_string),
-                Some("secret_ref") => {
-                    binding
-                        .get("secretId")
-                        .and_then(Value::as_str)
-                        .is_some_and(|id| id == js_trim(id) && uuid_like(id))
-                        && binding.get("version").is_none_or(|version| {
-                            version.as_str() == Some("latest")
-                                || version.as_f64().is_some_and(|number| {
-                                    number.is_finite() && number.fract() == 0.0 && number > 0.0
-                                })
-                        })
-                }
-                _ => false,
-            },
-            _ => false,
-        })
+        values
+            .values()
+            .all(|binding| EnvBinding::parse(binding, EnvBindingMode::Public).is_some())
     })
 }
 
@@ -445,24 +384,17 @@ fn validate_public_adapter_config_schema(
             issues.push(json!({"code":"custom","path":path,"message":"modelFallbacks entries must be strings or runtime/model objects"}));
             continue;
         };
-        if record
-            .get("agentRuntimeType")
-            .and_then(Value::as_str)
-            .is_none_or(|runtime| runtime.trim().is_empty())
-        {
-            issues.push(json!({"code":"custom","path":["agentRuntimeConfig","modelFallbacks",index,"agentRuntimeType"],"message":"modelFallbacks entries must include agentRuntimeType"}));
-        } else if record
-            .get("agentRuntimeType")
-            .and_then(Value::as_str)
-            .is_some_and(|runtime| !PUBLIC_RUNTIME_TYPES.contains(&runtime))
-        {
-            issues.push(json!({"code":"custom","path":["agentRuntimeConfig","modelFallbacks",index,"agentRuntimeType"],"message":"modelFallbacks entries must include a valid agentRuntimeType"}));
+        let runtime_error = match nonempty(record.get("agentRuntimeType")) {
+            None => Some("modelFallbacks entries must include agentRuntimeType"),
+            Some(runtime) if !PUBLIC_RUNTIME_TYPES.contains(&runtime) => {
+                Some("modelFallbacks entries must include a valid agentRuntimeType")
+            }
+            _ => None,
+        };
+        if let Some(message) = runtime_error {
+            issues.push(json!({"code":"custom","path":["agentRuntimeConfig","modelFallbacks",index,"agentRuntimeType"],"message":message}));
         }
-        if record
-            .get("model")
-            .and_then(Value::as_str)
-            .is_none_or(|model| model.trim().is_empty())
-        {
+        if nonempty(record.get("model")).is_none() {
             issues.push(json!({"code":"custom","path":["agentRuntimeConfig","modelFallbacks",index,"model"],"message":"modelFallbacks entries must include model"}));
         }
         if let Some(nested) = record.get("config") {
@@ -477,6 +409,12 @@ fn validate_public_adapter_config_schema(
     }
 }
 
+pub(super) fn provider_model_format(model: &str) -> bool {
+    model
+        .split_once('/')
+        .is_some_and(|(provider, model)| !provider.trim().is_empty() && !model.trim().is_empty())
+}
+
 fn validate_create_model_format(agent_runtime_type: &str, config: &Value) -> Result<()> {
     let adapter = match agent_runtime_type {
         "opencode_local" => "OpenCode",
@@ -489,10 +427,7 @@ fn validate_create_model_format(agent_runtime_type: &str, config: &Value) -> Res
         .and_then(Value::as_str)
         .map(str::trim)
         .unwrap_or_default();
-    let mut parts = model.splitn(2, '/');
-    let provider = parts.next().unwrap_or_default().trim();
-    let model_id = parts.next().unwrap_or_default().trim();
-    if provider.is_empty() || model_id.is_empty() {
+    if !provider_model_format(model) {
         return Err(http(
             422,
             format!(
@@ -524,12 +459,11 @@ pub(super) fn normalize_public_agent_create(input: Option<Value>) -> Result<Valu
         )]));
     }
 
-    let mut public = serde_json::Map::new();
-    for &key in CREATE_FIELDS {
-        if let Some(value) = source.get(key) {
-            public.insert(key.to_owned(), value.clone());
-        }
-    }
+    let mut public: Map<_, _> = source
+        .iter()
+        .filter(|(key, _)| CREATE_FIELDS.contains(&key.as_str()))
+        .map(|(key, value)| (key.clone(), value.clone()))
+        .collect();
     if let Some(Value::Object(permissions)) = public.get_mut("permissions") {
         permissions.retain(|key, _| matches!(key.as_str(), "canCreateAgents" | "canManageSkills"));
     }
@@ -613,8 +547,7 @@ pub(super) fn normalize_public_agent_create(input: Option<Value>) -> Result<Valu
             .and_then(Value::as_str)
             .unwrap_or_default();
         let bundle_role = public.get("role").map(role_for_bundle).unwrap_or("default");
-        let files = super::instructions::default_create_bundle_files(bundle_role);
-        let mut files = files;
+        let mut files = super::instructions::default_create_bundle_files(bundle_role);
         if !js_trim(prompt).is_empty() {
             files.insert("SOUL.md".to_owned(), prompt.to_owned());
         }
@@ -630,8 +563,7 @@ pub(super) fn normalize_public_agent_create(input: Option<Value>) -> Result<Valu
         }
     }
     public.insert("nodeOwned".to_owned(), Value::Object(node_owned));
-    let normalized = validate("create", Some(&Value::Object(public)))?;
-    Ok(normalized)
+    validate("create", Some(&Value::Object(public)))
 }
 
 fn role_for_bundle(value: &Value) -> &str {
@@ -806,80 +738,105 @@ fn env_key(key: &str) -> bool {
         && chars.all(|c| c == '_' || c.is_ascii_alphanumeric())
 }
 
-fn instruction_relative_path(value: &str) -> bool {
-    let value = value.replace('\\', "/");
-    value.len() <= MAX_INSTRUCTION_PATH_BYTES
-        && !value.is_empty()
-        && !value.starts_with('/')
-        && value.split('/').all(|part| {
-            !part.is_empty()
-                && part != "."
-                && part != ".."
-                && !part.contains(':')
-                && !part.chars().any(char::is_control)
-        })
+fn instruction_relative_path(value: &str) -> Option<String> {
+    if value.len() > MAX_INSTRUCTION_PATH_BYTES {
+        return None;
+    }
+    super::instructions::bundle_path(value).ok()
 }
 
-fn normalized_env_binding(value: &Value, path: &str) -> Result<Value> {
-    match value {
-        Value::String(value) => Ok(json!({"type":"plain","value":value})),
-        Value::Object(object) => {
-            let kind = object.get("type").and_then(Value::as_str);
-            match kind {
-                Some("plain") => {
-                    if object
+#[derive(Clone, Copy, Eq, PartialEq)]
+enum EnvBindingMode {
+    Public,
+    Create,
+    Update,
+}
+
+/// The public schema and the private create/write contracts agree on the
+/// binding shape but deliberately differ in UUID whitespace, extra keys, and
+/// numeric version admission. Keep those differences explicit at this parser.
+enum EnvBinding<'a> {
+    Plain(&'a str),
+    SecretRef {
+        secret_id: &'a str,
+        version: Option<&'a Value>,
+    },
+}
+
+impl<'a> EnvBinding<'a> {
+    fn parse(value: &'a Value, mode: EnvBindingMode) -> Option<Self> {
+        if let Some(value) = value.as_str() {
+            return Some(Self::Plain(value));
+        }
+        let object = value.as_object()?;
+        let strict_keys = mode == EnvBindingMode::Create;
+        match object.get("type").and_then(Value::as_str)? {
+            "plain" => {
+                if strict_keys
+                    && object
                         .keys()
                         .any(|key| !matches!(key.as_str(), "type" | "value"))
-                        || !object.get("value").is_some_and(Value::is_string)
-                    {
-                        return Err(unsupported_field(path));
-                    }
-                    Ok(json!({"type":"plain","value":object["value"]}))
+                {
+                    return None;
                 }
-                Some("secret_ref") => {
-                    if object
+                Some(Self::Plain(object.get("value")?.as_str()?))
+            }
+            "secret_ref" => {
+                if strict_keys
+                    && object
                         .keys()
                         .any(|key| !matches!(key.as_str(), "type" | "secretId" | "version"))
-                        || !object
-                            .get("secretId")
-                            .is_some_and(|value| value.as_str().is_some_and(uuid_like))
-                    {
-                        return Err(unsupported_field(path));
-                    }
-                    let version = match object.get("version") {
-                        None => json!("latest"),
-                        Some(Value::String(value)) if value == "latest" => json!("latest"),
-                        Some(Value::Number(value))
-                            if value.as_u64().is_some_and(|value| value > 0) =>
-                        {
-                            Value::Number(value.clone())
-                        }
-                        _ => return Err(unsupported_field(path)),
-                    };
-                    Ok(json!({"type":"secret_ref","secretId":object["secretId"],"version":version}))
+                {
+                    return None;
                 }
-                _ => Err(unsupported_field(path)),
+                let secret_id = object.get("secretId")?.as_str()?;
+                if !uuid_like(secret_id)
+                    || (mode == EnvBindingMode::Public && secret_id != js_trim(secret_id))
+                {
+                    return None;
+                }
+                let version = object.get("version");
+                if version.is_some_and(|value| {
+                    if strict_keys {
+                        value.as_str() != Some("latest")
+                            && value.as_u64().is_none_or(|value| value == 0)
+                    } else {
+                        !valid_public_secret_version(value)
+                    }
+                }) {
+                    return None;
+                }
+                Some(Self::SecretRef { secret_id, version })
             }
+            _ => None,
         }
-        _ => Err(unsupported_field(path)),
+    }
+
+    fn normalized(&self) -> Value {
+        match self {
+            Self::Plain(value) => json!({"type":"plain","value":value}),
+            Self::SecretRef { secret_id, version } => json!({
+                "type":"secret_ref", "secretId":secret_id,
+                "version":version.cloned().unwrap_or_else(|| json!("latest")),
+            }),
+        }
     }
 }
 
-fn validate_env(value: &Value, path: &str) -> Result<Value> {
+fn validate_env<'a>(value: &'a Value, path: &str) -> Result<Vec<(&'a str, EnvBinding<'a>)>> {
     let Some(object) = value.as_object() else {
         return Err(unsupported_field(path));
     };
-    let mut output = serde_json::Map::new();
+    let mut output = Vec::with_capacity(object.len());
     for (key, value) in object {
+        let invalid = || unsupported_field(&format!("{path}.{key}"));
         if !env_key(key) {
-            return Err(unsupported_field(&format!("{path}.{key}")));
+            return Err(invalid());
         }
-        output.insert(
-            key.clone(),
-            normalized_env_binding(value, &format!("{path}.{key}"))?,
-        );
+        let binding = EnvBinding::parse(value, EnvBindingMode::Create).ok_or_else(invalid)?;
+        output.push((key.as_str(), binding));
     }
-    Ok(Value::Object(output))
+    Ok(output)
 }
 
 fn valid_runtime_type(value: &str) -> bool {
@@ -901,18 +858,14 @@ fn validate_model_fallbacks(value: &Value, path: &str) -> Result<()> {
         let Some(record) = fallback.as_object() else {
             return Err(unsupported_field(&item_path));
         };
-        let runtime = record
+        if !record
             .get("agentRuntimeType")
             .and_then(Value::as_str)
-            .filter(|value| !value.is_empty())
-            .filter(|value| valid_runtime_type(value))
-            .ok_or_else(|| unsupported_field(&format!("{item_path}.agentRuntimeType")))?;
-        let _ = runtime;
-        if record
-            .get("model")
-            .and_then(Value::as_str)
-            .is_none_or(|value| value.trim().is_empty())
+            .is_some_and(valid_runtime_type)
         {
+            return Err(unsupported_field(&format!("{item_path}.agentRuntimeType")));
+        }
+        if nonempty(record.get("model")).is_none() {
             return Err(unsupported_field(&format!("{item_path}.model")));
         }
         if let Some(config) = record.get("config") {
@@ -1010,11 +963,7 @@ fn apply_runtime_defaults(
     }
     match runtime_type {
         "codex_local" => {
-            if object
-                .get("model")
-                .and_then(Value::as_str)
-                .is_none_or(|value| value.trim().is_empty())
-            {
+            if nonempty(object.get("model")).is_none() {
                 let model = if creating {
                     NEW_CODEX_MODEL
                 } else {
@@ -1022,16 +971,9 @@ fn apply_runtime_defaults(
                 };
                 object.insert("model".to_owned(), json!(model));
             }
-            let has_reasoning_effort =
-                ["modelReasoningEffort", "reasoningEffort"]
-                    .iter()
-                    .any(|key| {
-                        object
-                            .get(*key)
-                            .and_then(Value::as_str)
-                            .is_some_and(|value| !value.trim().is_empty())
-                    });
-            if !has_reasoning_effort {
+            if nonempty(object.get("modelReasoningEffort")).is_none()
+                && nonempty(object.get("reasoningEffort")).is_none()
+            {
                 let effort = if creating
                     && object.get("model").and_then(Value::as_str).map(str::trim)
                         == Some(NEW_CODEX_MODEL)
@@ -1047,22 +989,14 @@ fn apply_runtime_defaults(
             }
         }
         "cursor" => {
-            if object
-                .get("model")
-                .and_then(Value::as_str)
-                .is_none_or(|value| value.trim().is_empty())
-            {
+            if nonempty(object.get("model")).is_none() {
                 object.insert("model".to_owned(), json!("auto"));
             }
         }
         "openclaw_gateway" => {
             let disable_device_auth =
                 parse_boolean_like(object.get("disableDeviceAuth")) == Some(true);
-            let has_device_key = object
-                .get("devicePrivateKeyPem")
-                .and_then(Value::as_str)
-                .is_some_and(|value| !value.trim().is_empty());
-            if !disable_device_auth && !has_device_key {
+            if !disable_device_auth && nonempty(object.get("devicePrivateKeyPem")).is_none() {
                 object.insert(
                     "devicePrivateKeyPem".to_owned(),
                     json!(generate_ed25519_private_key_pem()?),
@@ -1226,33 +1160,20 @@ pub(super) fn parse_create(value: &Value) -> Result<AgentCreateRequest> {
         Some(value) if value.is_object() => Some(value.clone()),
         value => return Err(type_error("object", value, &["metadata"])),
     };
-    let desired_skills = match object.get("desiredSkills") {
-        None => Vec::new(),
-        Some(Value::Array(values)) => values
-            .iter()
-            .enumerate()
-            .map(|(index, value)| match value {
-                Value::String(value) if value.is_empty() => Err(validation_error(vec![json!({
-                    "code":"too_small", "minimum":1, "type":"string", "inclusive":true,
-                    "exact":false, "path":["desiredSkills", index],
-                    "message":"String must contain at least 1 character(s)"
-                })])),
-                Value::String(value) => Ok(value.clone()),
-                other => Err(validation_error(vec![wrong(
-                    "string",
-                    Some(other),
-                    json!(["desiredSkills", index]),
-                )])),
-            })
-            .collect::<Result<Vec<_>>>()?
-            .into_iter()
-            .map(|value| js_trim(&value).to_owned())
-            .filter(|value| !value.is_empty())
-            .collect::<BTreeSet<_>>()
-            .into_iter()
-            .collect(),
-        value => return Err(type_error("array", value, &["desiredSkills"])),
-    };
+    let mut desired_skills = BTreeSet::new();
+    if let Some(value) = object.get("desiredSkills") {
+        let skills = value
+            .as_array()
+            .ok_or_else(|| type_error("array", Some(value), &["desiredSkills"]))?;
+        for (index, skill) in skills.iter().enumerate() {
+            let value =
+                desired_skill(skill, index).map_err(|issue| validation_error(vec![issue]))?;
+            let trimmed = js_trim(value);
+            if !trimmed.is_empty() {
+                desired_skills.insert(trimmed.to_owned());
+            }
+        }
+    }
     let node_owned = object.get("nodeOwned").map(parse_node_owned).transpose()?;
     Ok(AgentCreateRequest {
         name,
@@ -1265,7 +1186,7 @@ pub(super) fn parse_create(value: &Value) -> Result<AgentCreateRequest> {
         budget_monthly_cents,
         permissions,
         metadata,
-        desired_skills,
+        desired_skills: desired_skills.into_iter().collect(),
         node_owned,
     })
 }
@@ -1359,10 +1280,8 @@ fn parse_instructions_bundle(value: &Value) -> Result<AgentCreateInstructionsBun
             )
         })?
         .trim();
-    if !instruction_relative_path(entry) {
-        return Err(unsupported_field("nodeOwned.instructionsBundle.entryFile"));
-    }
-    let entry_file = entry.replace('\\', "/");
+    let entry_file = instruction_relative_path(entry)
+        .ok_or_else(|| unsupported_field("nodeOwned.instructionsBundle.entryFile"))?;
     let files = bundle.get("files");
     let files = files.and_then(Value::as_object).ok_or_else(|| {
         type_error(
@@ -1379,10 +1298,7 @@ fn parse_instructions_bundle(value: &Value) -> Result<AgentCreateInstructionsBun
     let mut total = entry_file.len();
     for (path, value) in files {
         let invalid_path = || unsupported_field(&format!("{FILES}.{path}"));
-        if !instruction_relative_path(path) {
-            return Err(invalid_path());
-        }
-        let normalized = path.replace('\\', "/");
+        let normalized = instruction_relative_path(path).ok_or_else(invalid_path)?;
         if !casefolded.insert(normalized.to_lowercase()) && normalized != entry_file {
             return Err(invalid_path());
         }
@@ -1482,40 +1398,28 @@ fn parse_intelligence_defaults(value: &Value) -> Result<AgentCreateIntelligenceD
             "lastVerifiedAt must be an RFC3339 timestamp",
         ));
     }
-    match status.as_str() {
+    let violation = match status.as_str() {
         "disabled" if last_error.is_some() || last_verified_at.is_some() => {
-            return Err(intelligence_constraint(
-                "disabled status cannot include lastError or lastVerifiedAt",
-            ));
+            Some("disabled status cannot include lastError or lastVerifiedAt")
         }
-        "configured" => {
-            if last_error.is_some() {
-                return Err(intelligence_constraint(
-                    "configured status cannot include lastError",
-                ));
-            }
-            if last_verified_at.is_none() {
-                return Err(intelligence_constraint(
-                    "configured status requires lastVerifiedAt",
-                ));
-            }
+        "configured" if last_error.is_some() => Some("configured status cannot include lastError"),
+        "configured" if last_verified_at.is_none() => {
+            Some("configured status requires lastVerifiedAt")
         }
-        "invalid" => {
+        "invalid"
             if last_error
                 .as_deref()
-                .is_none_or(|value| value.trim().is_empty())
-            {
-                return Err(intelligence_constraint(
-                    "invalid status requires a non-empty lastError",
-                ));
-            }
-            if last_verified_at.is_some() {
-                return Err(intelligence_constraint(
-                    "invalid status cannot include lastVerifiedAt",
-                ));
-            }
+                .is_none_or(|value| value.trim().is_empty()) =>
+        {
+            Some("invalid status requires a non-empty lastError")
         }
-        _ => {}
+        "invalid" if last_verified_at.is_some() => {
+            Some("invalid status cannot include lastVerifiedAt")
+        }
+        _ => None,
+    };
+    if let Some(message) = violation {
+        return Err(intelligence_constraint(message));
     }
 
     Ok(AgentCreateIntelligenceDefaults {
@@ -1542,27 +1446,6 @@ fn optional_nullable_string(value: Option<&Value>, path: &[&str]) -> Result<Opti
     }
 }
 
-fn sensitive_env_key(key: &str) -> bool {
-    let normalized = key.to_ascii_lowercase().replace(['-', '_'], "");
-    [
-        "apikey",
-        "accesstoken",
-        "auth",
-        "authorization",
-        "bearer",
-        "secret",
-        "passwd",
-        "password",
-        "credential",
-        "jwt",
-        "privatekey",
-        "cookie",
-        "connectionstring",
-    ]
-    .iter()
-    .any(|needle| normalized.contains(needle))
-}
-
 fn strict_secrets_enabled() -> bool {
     env::var("RUDDER_SECRETS_STRICT_MODE")
         .ok()
@@ -1586,37 +1469,65 @@ fn validate_plain_env(key: &str, value: &str, strict: bool) -> Result<()> {
 }
 
 async fn normalize_env(tx: &mut Tx<'_>, org: &str, value: &Value) -> Result<Value> {
-    let validated = validate_env(value, "agentRuntimeConfig.env")?;
-    let Some(object) = validated.as_object() else {
-        return Err(unsupported_field("agentRuntimeConfig.env"));
-    };
+    // Validate the entire create map before any persistence checks; update
+    // keeps its historical per-entry validation and lookup order below.
+    let bindings = validate_env(value, "agentRuntimeConfig.env")?;
     let strict = strict_secrets_enabled();
-    for (key, binding) in object {
-        match binding.get("type").and_then(Value::as_str) {
-            Some("plain") => {
-                let value = binding["value"].as_str().unwrap_or_default();
-                validate_plain_env(key, value, strict)?;
-            }
-            Some("secret_ref") => {
-                let secret_id = binding["secretId"].as_str().unwrap_or_default();
-                let exists = sqlx::query_scalar::<_, bool>(
-                    "SELECT EXISTS(SELECT 1 FROM organization_secrets WHERE id=$1::uuid AND org_id=$2::uuid AND purpose='user_managed')",
-                )
-                .bind(secret_id)
-                .bind(org)
-                .fetch_one(&mut **tx)
-                .await?;
-                if !exists {
-                    return Err(http(
-                        422,
-                        format!("Secret must belong to same organization: {secret_id}"),
-                    ));
+    let mut normalized = Map::new();
+    for (key, binding) in bindings {
+        check_env_binding(tx, org, key, &binding, ConfigWrite::Create, strict).await?;
+        normalized.insert(key.to_owned(), binding.normalized());
+    }
+    Ok(Value::Object(normalized))
+}
+
+async fn check_env_binding(
+    tx: &mut Tx<'_>,
+    org: &str,
+    key: &str,
+    binding: &EnvBinding<'_>,
+    mode: ConfigWrite,
+    strict: bool,
+) -> Result<()> {
+    match binding {
+        EnvBinding::Plain(value) => validate_plain_env(key, value, strict),
+        EnvBinding::SecretRef { secret_id, .. } => {
+            match mode {
+                ConfigWrite::Create => {
+                    let exists = sqlx::query_scalar::<_, bool>(
+                        "SELECT EXISTS(SELECT 1 FROM organization_secrets WHERE id=$1::uuid AND org_id=$2::uuid AND purpose='user_managed')",
+                    )
+                    .bind(*secret_id)
+                    .bind(org)
+                    .fetch_one(&mut **tx)
+                    .await?;
+                    if !exists {
+                        return Err(http(
+                            422,
+                            format!("Secret must belong to same organization: {secret_id}"),
+                        ));
+                    }
+                }
+                ConfigWrite::Update => {
+                    let secret = sqlx::query_as::<_, (String, String)>(
+                        "SELECT org_id::text,purpose FROM organization_secrets WHERE id=$1::uuid",
+                    )
+                    .bind(*secret_id)
+                    .fetch_optional(&mut **tx)
+                    .await?;
+                    let Some((secret_org, _purpose)) =
+                        secret.filter(|(_, purpose)| purpose == "user_managed")
+                    else {
+                        return Err(http(404, "Secret not found"));
+                    };
+                    if secret_org != org {
+                        return Err(http(422, "Secret must belong to same organization"));
+                    }
                 }
             }
-            _ => return Err(unsupported_field(&format!("agentRuntimeConfig.env.{key}"))),
+            Ok(())
         }
     }
-    Ok(validated)
 }
 
 #[derive(Clone, Copy)]
@@ -1695,63 +1606,10 @@ async fn normalize_update_env(tx: &mut Tx<'_>, org: &str, value: &Value) -> Resu
                 format!("Invalid environment variable name: {key}"),
             ));
         }
-        let invalid = || http(422, format!("Invalid environment binding for key: {key}"));
-        let plain = match binding {
-            Value::String(value) => Some(value.as_str()),
-            Value::Object(object)
-                if object.get("type").and_then(Value::as_str) == Some("plain") =>
-            {
-                Some(
-                    object
-                        .get("value")
-                        .and_then(Value::as_str)
-                        .ok_or_else(invalid)?,
-                )
-            }
-            _ => None,
-        };
-        if let Some(value) = plain {
-            validate_plain_env(key, value, strict)?;
-            normalized.insert(key.clone(), json!({"type":"plain","value":value}));
-            continue;
-        }
-        if binding.get("type").and_then(Value::as_str) != Some("secret_ref") {
-            return Err(invalid());
-        }
-        let secret_id = binding
-            .get("secretId")
-            .and_then(Value::as_str)
-            .filter(|value| uuid_like(value))
-            .ok_or_else(invalid)?;
-        let version = match binding.get("version") {
-            None => json!("latest"),
-            Some(value)
-                if value.as_str() == Some("latest")
-                    || value
-                        .as_f64()
-                        .is_some_and(|n| n.is_finite() && n.fract() == 0.0 && n > 0.0) =>
-            {
-                value.clone()
-            }
-            _ => return Err(invalid()),
-        };
-        let secret = sqlx::query_as::<_, (String, String)>(
-            "SELECT org_id::text,purpose FROM organization_secrets WHERE id=$1::uuid",
-        )
-        .bind(secret_id)
-        .fetch_optional(&mut **tx)
-        .await?;
-        let Some((secret_org, _purpose)) = secret.filter(|(_, purpose)| purpose == "user_managed")
-        else {
-            return Err(http(404, "Secret not found"));
-        };
-        if secret_org != org {
-            return Err(http(422, "Secret must belong to same organization"));
-        }
-        normalized.insert(
-            key.clone(),
-            json!({"type":"secret_ref","secretId":secret_id,"version":version}),
-        );
+        let binding = EnvBinding::parse(binding, EnvBindingMode::Update)
+            .ok_or_else(|| http(422, format!("Invalid environment binding for key: {key}")))?;
+        check_env_binding(tx, org, key, &binding, ConfigWrite::Update, strict).await?;
+        normalized.insert(key.clone(), binding.normalized());
     }
     Ok(Value::Object(normalized))
 }
@@ -1763,23 +1621,15 @@ pub(super) fn integration_settings(value: &Value) -> Result<Value> {
     if value.is_null() {
         return Ok(json!({}));
     }
-    let Some(object) = value.as_object() else {
-        return Err(validation_error(vec![wrong(
-            "object",
-            Some(value),
-            json!([]),
-        )]));
-    };
+    let object = value
+        .as_object()
+        .ok_or_else(|| type_error("object", Some(value), &[]))?;
     let Some(feishu) = object.get("feishu") else {
         return Ok(json!({}));
     };
-    let Some(feishu) = feishu.as_object() else {
-        return Err(validation_error(vec![wrong(
-            "object",
-            Some(feishu),
-            json!(["feishu"]),
-        )]));
-    };
+    let feishu = feishu
+        .as_object()
+        .ok_or_else(|| type_error("object", Some(feishu), &["feishu"]))?;
     let mut output = json!({});
     for key in [
         "dailySessionRolloverEnabled",

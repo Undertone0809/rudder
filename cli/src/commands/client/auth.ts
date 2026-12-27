@@ -6,10 +6,8 @@ import {
   revokeStoredBoardCredential,
 } from "../../client/board-auth.js";
 import {
-  addCommonClientOptions,
-  handleCommandError,
+  addClientAction,
   printOutput,
-  resolveCommandContext,
   type BaseClientOptions,
 } from "./common.js";
 
@@ -17,97 +15,79 @@ interface AuthLoginOptions extends BaseClientOptions {
   instanceAdmin?: boolean;
 }
 
-interface AuthLogoutOptions extends BaseClientOptions {}
-interface AuthWhoamiOptions extends BaseClientOptions {}
-
 export function registerClientAuthCommands(auth: Command): void {
-  addCommonClientOptions(
+  addClientAction(
     auth
       .command("login")
       .description("Authenticate the CLI for board-user access")
-      .option("--instance-admin", "Request instance-admin approval instead of plain board access", false)
-      .action(async (opts: AuthLoginOptions) => {
-        try {
-          const ctx = resolveCommandContext(opts);
-          const login = await loginBoardCli({
-            apiBase: ctx.api.apiBase,
-            requestedAccess: opts.instanceAdmin ? "instance_admin_required" : "board",
-            requestedCompanyId: ctx.orgId ?? null,
-            command: "rudder auth login",
-          });
-          printOutput(
-            {
-              ok: true,
-              apiBase: ctx.api.apiBase,
-              userId: login.userId ?? null,
-              approvalUrl: login.approvalUrl,
-            },
-            { json: ctx.json },
-          );
-        } catch (err) {
-          handleCommandError(err);
-        }
-      }),
+      .option("--instance-admin", "Request instance-admin approval instead of plain board access", false),
+    async (ctx, opts: AuthLoginOptions) => {
+      const login = await loginBoardCli({
+        apiBase: ctx.api.apiBase,
+        requestedAccess: opts.instanceAdmin ? "instance_admin_required" : "board",
+        requestedCompanyId: ctx.orgId ?? null,
+        command: "rudder auth login",
+      });
+      printOutput(
+        {
+          ok: true,
+          apiBase: ctx.api.apiBase,
+          userId: login.userId ?? null,
+          approvalUrl: login.approvalUrl,
+        },
+        { json: ctx.json },
+      );
+    },
     { includeCompany: true },
   );
 
-  addCommonClientOptions(
+  addClientAction(
     auth
       .command("logout")
-      .description("Remove the stored board-user credential for this API base")
-      .action(async (opts: AuthLogoutOptions) => {
-        try {
-          const ctx = resolveCommandContext(opts);
-          const credential = getStoredBoardCredential(ctx.api.apiBase);
-          if (!credential) {
-            printOutput({ ok: true, apiBase: ctx.api.apiBase, revoked: false, removedLocalCredential: false }, { json: ctx.json });
-            return;
-          }
-          let revoked = false;
-          try {
-            await revokeStoredBoardCredential({
-              apiBase: ctx.api.apiBase,
-              token: credential.token,
-            });
-            revoked = true;
-          } catch {
-            // Remove the local credential even if the server-side revoke fails.
-          }
-          const removedLocalCredential = removeStoredBoardCredential(ctx.api.apiBase);
-          printOutput(
-            {
-              ok: true,
-              apiBase: ctx.api.apiBase,
-              revoked,
-              removedLocalCredential,
-            },
-            { json: ctx.json },
-          );
-        } catch (err) {
-          handleCommandError(err);
-        }
-      }),
+      .description("Remove the stored board-user credential for this API base"),
+    async (ctx) => {
+      const credential = getStoredBoardCredential(ctx.api.apiBase);
+      if (!credential) {
+        printOutput({ ok: true, apiBase: ctx.api.apiBase, revoked: false, removedLocalCredential: false }, { json: ctx.json });
+        return;
+      }
+      let revoked = false;
+      try {
+        await revokeStoredBoardCredential({
+          apiBase: ctx.api.apiBase,
+          token: credential.token,
+        });
+        revoked = true;
+      } catch {
+        // Remove the local credential even if the server-side revoke fails.
+      }
+      const removedLocalCredential = removeStoredBoardCredential(ctx.api.apiBase);
+      printOutput(
+        {
+          ok: true,
+          apiBase: ctx.api.apiBase,
+          revoked,
+          removedLocalCredential,
+        },
+        { json: ctx.json },
+      );
+    },
   );
 
-  addCommonClientOptions(
+  addClientAction(
     auth
       .command("whoami")
-      .description("Show the current board-user identity for this API base")
-      .action(async (opts: AuthWhoamiOptions) => {
-        try {
-          const ctx = resolveCommandContext(opts);
-          const me = await ctx.api.get<{
-            user: { id: string; name: string; email: string } | null;
-            userId: string;
-            isInstanceAdmin: boolean;
-            companyIds: string[];
-            source: string;
-            keyId: string | null;
-          }>("/api/cli-auth/me");
-          printOutput(me, { json: ctx.json });
-        } catch (err) {
-          handleCommandError(err);
-        }
-      }),
+      .description("Show the current board-user identity for this API base"),
+    async (ctx) => {
+      const me = await ctx.api.get<{
+        user: { id: string; name: string; email: string } | null;
+        userId: string;
+        isInstanceAdmin: boolean;
+        companyIds: string[];
+        source: string;
+        keyId: string | null;
+      }>("/api/cli-auth/me");
+      printOutput(me, { json: ctx.json });
+    },
   );
 }

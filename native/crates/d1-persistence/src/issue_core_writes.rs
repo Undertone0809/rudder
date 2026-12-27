@@ -417,44 +417,14 @@ async fn create_issue(tx: &mut Tx<'_>, context: IssueCreateContext<'_>) -> Resul
     validate_choice(&status, &STATUSES, "Invalid Issue status")?;
     validate_choice(&priority, &PRIORITIES, "Invalid Issue priority")?;
     let description = optional_text(input, "description")?;
-    let project_id =
-        resolve_optional_entity_ref(tx, org, input, "projectId", "projects", "prj", "Project ID")
-            .await?;
+    let project_id = IssueReference::Project.optional(tx, org, input).await?;
     let project_workspace_id = optional_uuid(input, "projectWorkspaceId")?;
-    let goal_id =
-        resolve_optional_entity_ref(tx, org, input, "goalId", "goals", "gol", "Goal ID").await?;
-    let parent_id = resolve_optional_entity_ref(
-        tx,
-        org,
-        input,
-        "parentId",
-        "issues",
-        "iss",
-        "Parent issue ID",
-    )
-    .await?;
-    let mut assignee_agent_id = resolve_optional_entity_ref(
-        tx,
-        org,
-        input,
-        "assigneeAgentId",
-        "agents",
-        "agt",
-        "Assignee agent ID",
-    )
-    .await?;
+    let goal_id = IssueReference::Goal.optional(tx, org, input).await?;
+    let parent_id = IssueReference::Parent.optional(tx, org, input).await?;
+    let mut assignee_agent_id = IssueReference::Assignee.optional(tx, org, input).await?;
     let assignee_user_id =
         resolve_optional_user_ref(tx, org, input, "assigneeUserId", "Assignee user ID").await?;
-    let reviewer_agent_id = resolve_optional_entity_ref(
-        tx,
-        org,
-        input,
-        "reviewerAgentId",
-        "agents",
-        "agt",
-        "Reviewer agent ID",
-    )
-    .await?;
+    let reviewer_agent_id = IssueReference::Reviewer.optional(tx, org, input).await?;
     let reviewer_user_id =
         resolve_optional_user_ref(tx, org, input, "reviewerUserId", "Reviewer user ID").await?;
     let request_depth = match input.get("requestDepth") {
@@ -566,31 +536,14 @@ async fn create_issue(tx: &mut Tx<'_>, context: IssueCreateContext<'_>) -> Resul
     validate_user(tx, org, assignee_user_id.as_deref(), "Assignee").await?;
     validate_agent(tx, org, reviewer_agent_id.as_deref(), "Reviewer").await?;
     validate_user(tx, org, reviewer_user_id.as_deref(), "Reviewer").await?;
-    validate_reference(
-        tx,
-        "projects",
-        org,
-        project_id.as_deref(),
-        "Project not found",
-    )
-    .await?;
-    validate_reference(tx, "goals", org, goal_id.as_deref(), "Goal not found").await?;
-    validate_reference(
-        tx,
-        "project_workspaces",
-        org,
-        project_workspace_id.as_deref(),
-        "Project run directory not found",
-    )
-    .await?;
-    validate_reference(
-        tx,
-        "execution_workspaces",
-        org,
-        execution_workspace_id.as_deref(),
-        "Run workspace not found",
-    )
-    .await?;
+    for (table, id) in [
+        ("projects", project_id.as_deref()),
+        ("goals", goal_id.as_deref()),
+        ("project_workspaces", project_workspace_id.as_deref()),
+        ("execution_workspaces", execution_workspace_id.as_deref()),
+    ] {
+        validate_reference(tx, org, table, id).await?;
+    }
     let parent_project_id = if let Some(parent) = parent_id.as_deref() {
         if Uuid::parse_str(parent).is_err() {
             return Err(http(
@@ -705,12 +658,11 @@ async fn create_issue(tx: &mut Tx<'_>, context: IssueCreateContext<'_>) -> Resul
     .ok_or_else(|| http(404, "Organization not found"))?;
     let (issue_number, prefix) = counter;
     let identifier = format!("{prefix}-{issue_number}");
-    let board_order = sqlx::query_scalar::<_, i32>(
+    let board_order = pg_scalar!(
+        i32,
         "SELECT COALESCE(MAX(board_order),0)+$2 FROM issues WHERE org_id=$1::uuid AND status=$3",
+        [org, BOARD_ORDER_STEP, &status],
     )
-    .bind(org)
-    .bind(BOARD_ORDER_STEP)
-    .bind(&status)
     .fetch_one(&mut **tx)
     .await?;
     let id = Uuid::new_v4().to_string();
@@ -741,29 +693,14 @@ async fn create_issue(tx: &mut Tx<'_>, context: IssueCreateContext<'_>) -> Resul
     .bind(origin_kind).bind(origin_id).bind(origin_run_id)
     .fetch_one(&mut **tx).await?;
     for (attachment_id, asset_id) in staged_description_assets.attachments {
-        sqlx::query(
+        pg_query!(
             "INSERT INTO issue_attachments (id,org_id,issue_id,asset_id,usage) VALUES ($1::uuid,$2::uuid,$3::uuid,$4::uuid,'description_inline')",
+            [attachment_id, org, &id, asset_id],
         )
-        .bind(attachment_id)
-        .bind(org)
-        .bind(&id)
-        .bind(asset_id)
         .execute(&mut **tx)
         .await?;
     }
-    if !label_ids.is_empty() {
-        let mut query =
-            QueryBuilder::<Postgres>::new("INSERT INTO issue_labels (org_id,issue_id,label_id) ");
-        query.push_values(label_ids.iter(), |mut row, label| {
-            row.push_bind(org)
-                .push("::uuid,")
-                .push_bind(&id)
-                .push("::uuid,")
-                .push_bind(label)
-                .push("::uuid");
-        });
-        query.build().execute(&mut **tx).await?;
-    }
+    insert_issue_labels(tx, org, &id, &label_ids).await?;
     let issue = project_issue(tx, &row).await.map_err(|error| match error {
         crate::issue_checkout::IssueCheckoutError::Database(error) => {
             IssueCoreWriteError::Database(error)
@@ -956,18 +893,14 @@ async fn stage_issue_description_assets(
             )
         })?;
         let sha256 = format!("{:x}", Sha256::digest(&object.body));
-        let copied_asset_id = sqlx::query_scalar::<_, String>(
+        let copied_asset_id = pg_scalar!(
+            String,
             "INSERT INTO assets (org_id,provider,object_key,content_type,byte_size,sha256,original_filename,created_by_agent_id,created_by_user_id) VALUES ($1::uuid,$2,$3,$4,$5,$6,$7,$8::uuid,$9) RETURNING id::text",
+            [
+                org, storage.provider(), &copied_object_key, &content_type, byte_size, sha256,
+                original_filename, created_by_agent_id, created_by_user_id,
+            ],
         )
-        .bind(org)
-        .bind(storage.provider())
-        .bind(&copied_object_key)
-        .bind(&content_type)
-        .bind(byte_size)
-        .bind(sha256)
-        .bind(original_filename)
-        .bind(created_by_agent_id)
-        .bind(created_by_user_id)
         .fetch_one(&mut **tx)
         .await?;
         let attachment_id = Uuid::new_v4().to_string();
@@ -1112,11 +1045,7 @@ async fn update_issue(
             }
         }
     }
-    let mut next_status = if input.get("status").is_some() {
-        Some(required_text(input, "status")?)
-    } else {
-        None
-    };
+    let mut next_status = patch_text(input, "status")?;
     let mut comment_body = match input.get("comment") {
         None => None,
         Some(Value::String(value)) if !value.is_empty() => Some(value.clone()),
@@ -1179,77 +1108,38 @@ async fn update_issue(
             .to_owned(),
         );
     }
-    let next_title = if input.get("title").is_some() {
-        Some(required_text(input, "title")?)
-    } else {
-        None
-    };
+    let next_title = patch_text(input, "title")?;
     if next_title
         .as_deref()
         .is_some_and(|value| value.trim().is_empty())
     {
         return Err(http(422, "Issue title is required"));
     }
-    let next_priority = if input.get("priority").is_some() {
-        Some(required_text(input, "priority")?)
-    } else {
-        None
-    };
+    let next_priority = patch_text(input, "priority")?;
     if let Some(priority) = next_priority.as_deref() {
         validate_choice(priority, &PRIORITIES, "Invalid Issue priority")?;
     }
-    let assignee_agent = resolve_optional_entity_ref_field(
-        tx,
-        org,
-        input,
-        "assigneeAgentId",
-        "agents",
-        "agt",
-        "Assignee agent ID",
-    )
-    .await?;
+    let assignee_agent = IssueReference::Assignee.patch(tx, org, input).await?;
     let assignee_user =
         resolve_optional_user_ref_field(tx, org, input, "assigneeUserId", "Assignee user ID")
             .await?;
-    let reviewer_agent = resolve_optional_entity_ref_field(
-        tx,
-        org,
-        input,
-        "reviewerAgentId",
-        "agents",
-        "agt",
-        "Reviewer agent ID",
-    )
-    .await?;
+    let reviewer_agent = IssueReference::Reviewer.patch(tx, org, input).await?;
     let reviewer_user =
         resolve_optional_user_ref_field(tx, org, input, "reviewerUserId", "Reviewer user ID")
             .await?;
-    let next_assignee_agent = assignee_agent.clone().unwrap_or_else(|| {
-        current_value["assignee_agent_id"]
-            .as_str()
-            .map(ToOwned::to_owned)
-    });
-    let next_assignee_user = assignee_user.clone().unwrap_or_else(|| {
-        current_value["assignee_user_id"]
-            .as_str()
-            .map(ToOwned::to_owned)
-    });
-    let next_reviewer_agent = reviewer_agent.clone().unwrap_or_else(|| {
-        current_value["reviewer_agent_id"]
-            .as_str()
-            .map(ToOwned::to_owned)
-    });
-    let next_reviewer_user = reviewer_user.clone().unwrap_or_else(|| {
-        current_value["reviewer_user_id"]
-            .as_str()
-            .map(ToOwned::to_owned)
-    });
+    let next_assignee_agent = patched_id(&current_value, "assignee_agent_id", &assignee_agent);
+    let next_assignee_user = patched_id(&current_value, "assignee_user_id", &assignee_user);
+    let next_reviewer_agent = patched_id(&current_value, "reviewer_agent_id", &reviewer_agent);
+    let next_reviewer_user = patched_id(&current_value, "reviewer_user_id", &reviewer_user);
     let is_reviewer_agent = actor_agent_id
         .is_some_and(|agent_id| current_value["reviewer_agent_id"].as_str() == Some(agent_id));
+    let current_has_reviewer = current_value["reviewer_agent_id"].as_str().is_some()
+        || current_value["reviewer_user_id"].as_str().is_some();
     let mut reviewed_completion_normalized = false;
     if actor_kind == "agent" && next_status.as_deref() == Some("done") {
-        let can_complete = ((current_status == "in_review" || current_status == "blocked")
-            && is_reviewer_agent)
+        let reviewer_can_complete =
+            matches!(current_status, "in_review" | "blocked") && is_reviewer_agent;
+        let can_complete = reviewer_can_complete
             || (current_status == "in_progress"
                 && current_value["assignee_agent_id"].as_str() == actor_agent_id);
         if !can_complete {
@@ -1258,12 +1148,7 @@ async fn update_issue(
                 "Only the checked-out assignee or reviewer can complete issue",
             ));
         }
-        let has_reviewer = current_value["reviewer_agent_id"].as_str().is_some()
-            || current_value["reviewer_user_id"].as_str().is_some();
-        if has_reviewer
-            && !((current_status == "in_review" || current_status == "blocked")
-                && is_reviewer_agent)
-        {
+        if current_has_reviewer && !reviewer_can_complete {
             next_status = Some("in_review".to_owned());
             reviewed_completion_normalized = true;
         }
@@ -1293,8 +1178,6 @@ async fn update_issue(
             "An in_review Issue requires a reviewer agent or user",
         ));
     }
-    let current_has_reviewer = current_value["reviewer_agent_id"].as_str().is_some()
-        || current_value["reviewer_user_id"].as_str().is_some();
     let next_has_reviewer = next_reviewer_agent.is_some() || next_reviewer_user.is_some();
     if matches!(current_status, "in_review" | "blocked")
         && current_has_reviewer
@@ -1325,41 +1208,20 @@ async fn update_issue(
         return Err(http(403, "Agent can only assign work to itself"));
     }
 
-    let project_id = resolve_optional_entity_ref_field(
-        tx,
-        org,
-        input,
-        "projectId",
-        "projects",
-        "prj",
-        "Project ID",
-    )
-    .await?;
+    let project_id = IssueReference::Project.patch(tx, org, input).await?;
     let project_changed = project_id
         .as_ref()
         .is_some_and(|value| value.as_deref() != current_value["project_id"].as_str());
     let mut project_workspace_id = optional_field_uuid(input, "projectWorkspaceId")?;
-    let goal_id =
-        resolve_optional_entity_ref_field(tx, org, input, "goalId", "goals", "gol", "Goal ID")
-            .await?;
-    let parent_id = resolve_optional_entity_ref_field(
-        tx,
-        org,
-        input,
-        "parentId",
-        "issues",
-        "iss",
-        "Parent issue ID",
-    )
-    .await?;
+    let goal_id = IssueReference::Goal.patch(tx, org, input).await?;
+    let parent_id = IssueReference::Parent.patch(tx, org, input).await?;
     let mut execution_workspace_id = workspace_id(input)?;
     let execution_workspace_preference = workspace_preference(input)?;
     let execution_workspace_settings = workspace_settings(input)?;
-    let label_ids = if input.get("labelIds").is_some() {
-        Some(optional_uuid_array(input, "labelIds")?)
-    } else {
-        None
-    };
+    let label_ids = input
+        .get("labelIds")
+        .map(|_| optional_uuid_array(input, "labelIds"))
+        .transpose()?;
     if project_changed && input.get("projectWorkspaceId").is_none() {
         project_workspace_id = Some(None);
     }
@@ -1369,35 +1231,23 @@ async fn update_issue(
     {
         execution_workspace_id = Some(None);
     }
-    let next_project = match &project_id {
-        Some(value) => value.as_deref(),
-        None => current_value["project_id"].as_str(),
-    };
-    let next_project_workspace = match &project_workspace_id {
-        Some(value) => value.as_deref(),
-        None => current_value["project_workspace_id"].as_str(),
-    };
-    let next_execution_workspace = match &execution_workspace_id {
-        Some(value) => value.as_deref(),
-        None => current_value["execution_workspace_id"].as_str(),
-    };
+    let next_project = patched_id(&current_value, "project_id", &project_id);
+    let next_project_workspace = patched_id(
+        &current_value,
+        "project_workspace_id",
+        &project_workspace_id,
+    );
+    let next_execution_workspace = patched_id(
+        &current_value,
+        "execution_workspace_id",
+        &execution_workspace_id,
+    );
+    validate_reference(tx, org, "projects", next_project).await?;
     validate_reference(
         tx,
-        "projects",
         org,
-        project_id
-            .as_ref()
-            .and_then(|v| v.as_deref())
-            .or(next_project),
-        "Project not found",
-    )
-    .await?;
-    validate_reference(
-        tx,
         "goals",
-        org,
-        goal_id.as_ref().and_then(|v| v.as_deref()),
-        "Goal not found",
+        goal_id.as_ref().and_then(Option::as_deref),
     )
     .await?;
     validate_workspace_project(
@@ -1490,18 +1340,10 @@ async fn update_issue(
         None
     };
 
-    let assignee_changed = assignee_agent
-        .as_ref()
-        .is_some_and(|value| value.as_deref() != current_value["assignee_agent_id"].as_str())
-        || assignee_user
-            .as_ref()
-            .is_some_and(|value| value.as_deref() != current_value["assignee_user_id"].as_str());
-    let reviewer_changed = reviewer_agent
-        .as_ref()
-        .is_some_and(|value| value.as_deref() != current_value["reviewer_agent_id"].as_str())
-        || reviewer_user
-            .as_ref()
-            .is_some_and(|value| value.as_deref() != current_value["reviewer_user_id"].as_str());
+    let assignee_changed = next_assignee_agent != current_value["assignee_agent_id"].as_str()
+        || next_assignee_user != current_value["assignee_user_id"].as_str();
+    let reviewer_changed = next_reviewer_agent != current_value["reviewer_agent_id"].as_str()
+        || next_reviewer_user != current_value["reviewer_user_id"].as_str();
     let is_returning_to_creator = actor_kind == "agent"
         && actor_agent_id.is_some()
         && current_value["assignee_agent_id"].as_str() == actor_agent_id
@@ -1522,61 +1364,52 @@ async fn update_issue(
     let assignment_changed = assignee_changed;
     let supersede_assistance = block_audit.is_none()
         && (assignment_changed || has_material_issue_update_input(input) || comment_body.is_some());
-    let mut set = Vec::<(&str, FieldValue)>::new();
-    if let Some(value) = next_title {
-        set.push(("title", FieldValue::Text(Some(value))));
-    }
-    if let Some(value) = optional_field_text(input, "description")? {
-        set.push(("description", FieldValue::Text(value)));
-    }
-    if let Some(value) = next_status.clone() {
-        set.push(("status", FieldValue::Text(Some(value))));
-    }
-    if let Some(value) = next_priority {
-        set.push(("priority", FieldValue::Text(Some(value))));
-    }
-    if let Some(value) = project_id {
-        set.push(("project_id", FieldValue::Uuid(value)));
-    }
-    if let Some(value) = project_workspace_id {
-        set.push(("project_workspace_id", FieldValue::Uuid(value)));
-    }
-    if let Some(value) = goal_id {
-        set.push(("goal_id", FieldValue::Uuid(value)));
-    }
-    if let Some(value) = parent_id {
-        set.push(("parent_id", FieldValue::Uuid(value)));
-    }
-    if let Some(value) = assignee_agent {
-        set.push(("assignee_agent_id", FieldValue::Uuid(value)));
-    }
-    if let Some(value) = assignee_user {
-        set.push(("assignee_user_id", FieldValue::Text(value)));
-    }
-    if let Some(value) = reviewer_agent {
-        set.push(("reviewer_agent_id", FieldValue::Uuid(value)));
-    }
-    if let Some(value) = reviewer_user {
-        set.push(("reviewer_user_id", FieldValue::Text(value)));
-    }
-    if let Some(value) = optional_field_text(input, "billingCode")? {
-        set.push(("billing_code", FieldValue::Text(value)));
-    }
-    if let Some(value) = optional_field_json(input, "assigneeAgentRuntimeOverrides")? {
-        set.push(("assignee_agent_runtime_overrides", FieldValue::Json(value)));
-    }
-    if let Some(value) = execution_workspace_id {
-        set.push(("execution_workspace_id", FieldValue::Uuid(value)));
-    }
-    if let Some(value) = execution_workspace_preference {
-        set.push(("execution_workspace_preference", FieldValue::Text(value)));
-    }
-    if let Some(value) = execution_workspace_settings {
-        set.push(("execution_workspace_settings", FieldValue::Json(value)));
-    }
-    if let Some(value) = hidden_at {
-        set.push(("hidden_at", FieldValue::Timestamp(value)));
-    }
+    let mut set = Vec::new();
+    let mut assign = |column, value: Option<FieldValue>| {
+        if let Some(value) = value {
+            set.push((column, value));
+        }
+    };
+    let text = |value| FieldValue::Text(Some(value));
+    assign("title", next_title.map(text));
+    assign(
+        "description",
+        optional_field_text(input, "description")?.map(FieldValue::Text),
+    );
+    assign("status", next_status.clone().map(text));
+    assign("priority", next_priority.map(text));
+    assign("project_id", project_id.map(FieldValue::Uuid));
+    assign(
+        "project_workspace_id",
+        project_workspace_id.map(FieldValue::Uuid),
+    );
+    assign("goal_id", goal_id.map(FieldValue::Uuid));
+    assign("parent_id", parent_id.map(FieldValue::Uuid));
+    assign("assignee_agent_id", assignee_agent.map(FieldValue::Uuid));
+    assign("assignee_user_id", assignee_user.map(FieldValue::Text));
+    assign("reviewer_agent_id", reviewer_agent.map(FieldValue::Uuid));
+    assign("reviewer_user_id", reviewer_user.map(FieldValue::Text));
+    assign(
+        "billing_code",
+        optional_field_text(input, "billingCode")?.map(FieldValue::Text),
+    );
+    assign(
+        "assignee_agent_runtime_overrides",
+        optional_field_json(input, "assigneeAgentRuntimeOverrides")?.map(FieldValue::Json),
+    );
+    assign(
+        "execution_workspace_id",
+        execution_workspace_id.map(FieldValue::Uuid),
+    );
+    assign(
+        "execution_workspace_preference",
+        execution_workspace_preference.map(FieldValue::Text),
+    );
+    assign(
+        "execution_workspace_settings",
+        execution_workspace_settings.map(FieldValue::Json),
+    );
+    assign("hidden_at", hidden_at.map(FieldValue::Timestamp));
     if let Some(value) = input.get("requestDepth") {
         let depth = value
             .as_i64()
@@ -1707,20 +1540,7 @@ async fn update_issue(
             .bind(id)
             .execute(&mut **tx)
             .await?;
-        if !labels.is_empty() {
-            let mut query = QueryBuilder::<Postgres>::new(
-                "INSERT INTO issue_labels (org_id,issue_id,label_id) ",
-            );
-            query.push_values(labels.iter(), |mut row, label| {
-                row.push_bind(org)
-                    .push("::uuid,")
-                    .push_bind(id)
-                    .push("::uuid,")
-                    .push_bind(label)
-                    .push("::uuid");
-            });
-            query.build().execute(&mut **tx).await?;
-        }
+        insert_issue_labels(tx, org, id, &labels).await?;
     }
     let issue = project_issue(tx, &updated_raw)
         .await
@@ -1748,14 +1568,11 @@ async fn update_issue(
         .await?;
     }
     let comment = if let Some(body) = comment_body.as_deref() {
-        let raw = sqlx::query_scalar::<_, String>(
+        let raw = pg_scalar!(
+            String,
             "INSERT INTO issue_comments (org_id,issue_id,author_agent_id,author_user_id,body) VALUES ($1::uuid,$2::uuid,$3::uuid,$4,$5) RETURNING jsonb_build_object('id',id,'issueId',issue_id,'body',body,'authorAgentId',author_agent_id,'authorUserId',author_user_id,'createdAt',created_at)::text",
+            [org, id, actor_agent_id, (actor_kind == "user").then_some(actor_id), body],
         )
-        .bind(org)
-        .bind(id)
-        .bind(actor_agent_id)
-        .bind((actor_kind == "user").then_some(actor_id))
-        .bind(body)
         .fetch_one(&mut **tx)
         .await?;
         Some(serde_json::from_str::<Value>(&raw)?)
@@ -2126,12 +1943,11 @@ async fn claim_issue_block(
     .bind(issue_id)
     .fetch_all(&mut **tx)
     .await?;
-    let mut request_id = sqlx::query_scalar::<_, String>(
+    let mut request_id = pg_scalar!(
+        String,
         "SELECT id::text FROM requests WHERE org_id=$1::uuid AND issue_id=$2::uuid AND kind='assistance' AND status='open' AND blocker_fingerprint=$3 LIMIT 1",
+        [org, issue_id, &fingerprint],
     )
-    .bind(org)
-    .bind(issue_id)
-    .bind(&fingerprint)
     .fetch_optional(&mut **tx)
     .await?;
     if request_id.is_none() {
@@ -2157,12 +1973,11 @@ async fn claim_issue_block(
         .fetch_optional(&mut **tx)
         .await?;
         if request_id.is_none() {
-            request_id = sqlx::query_scalar::<_, String>(
+            request_id = pg_scalar!(
+                String,
                 "SELECT id::text FROM requests WHERE org_id=$1::uuid AND issue_id=$2::uuid AND kind='assistance' AND status='open' AND blocker_fingerprint=$3 LIMIT 1",
+                [org, issue_id, &fingerprint],
             )
-            .bind(org)
-            .bind(issue_id)
-            .bind(&fingerprint)
             .fetch_optional(&mut **tx)
             .await?;
         }
@@ -2302,48 +2117,31 @@ async fn claim_issue_block(
     let status_before = issue["status"].as_str().unwrap_or("backlog");
     let blocked = attempt >= BLOCK_AUDIT_REQUIRED_ATTEMPTS;
     let status_after = if blocked { "blocked" } else { status_before };
-    sqlx::query(
+    pg_query!(
         "INSERT INTO issue_block_audit_attempts (org_id,issue_id,request_id,run_id,root_run_id,previous_run_id,agent_id,continuation_kind,eligible,failure_class,blocker_fingerprint,attempt_number,required_attempts,status_before,status_after,reset_reason,blocker_reason,requested_action)
          VALUES ($1::uuid,$2::uuid,$3::uuid,$4::uuid,$5::uuid,$6::uuid,$7::uuid,$8,true,$9,$10,$11,$12,$13,$14,$15,$16,$16)",
+        [
+            org, issue_id, &request_id, run_id, root_run_id, previous_run_id, agent_id,
+            continuation_kind, failure_class, &fingerprint, attempt,
+            BLOCK_AUDIT_REQUIRED_ATTEMPTS, status_before, status_after, reset_reason, body,
+        ],
     )
-    .bind(org)
-    .bind(issue_id)
-    .bind(&request_id)
-    .bind(run_id)
-    .bind(root_run_id)
-    .bind(previous_run_id)
-    .bind(agent_id)
-    .bind(continuation_kind)
-    .bind(failure_class)
-    .bind(&fingerprint)
-    .bind(attempt)
-    .bind(BLOCK_AUDIT_REQUIRED_ATTEMPTS)
-    .bind(status_before)
-    .bind(status_after)
-    .bind(reset_reason)
-    .bind(body)
     .execute(&mut **tx)
     .await?;
     if blocked {
-        sqlx::query(
+        pg_query!(
             "UPDATE issues SET status='blocked',checkout_run_id=NULL,execution_run_id=NULL,execution_agent_name_key=NULL,execution_locked_at=NULL,updated_at=clock_timestamp()
              WHERE org_id=$1::uuid AND id=$2::uuid",
+            [org, issue_id],
         )
-        .bind(org)
-        .bind(issue_id)
         .execute(&mut **tx)
         .await?;
     }
-    sqlx::query(
+    pg_query!(
         "UPDATE requests SET prompt=$3,metadata=jsonb_build_object('blockerReason',$4,'requiredAttempts',$5,'attempt',$6),updated_at=clock_timestamp()
          WHERE id=$1::uuid AND org_id=$2::uuid AND status='open'",
+        [&request_id, org, body, body, BLOCK_AUDIT_REQUIRED_ATTEMPTS, attempt],
     )
-    .bind(&request_id)
-    .bind(org)
-    .bind(body)
-    .bind(body)
-    .bind(BLOCK_AUDIT_REQUIRED_ATTEMPTS)
-    .bind(attempt)
     .execute(&mut **tx)
     .await?;
     let request = request_json(tx, org, &request_id)
@@ -2467,20 +2265,16 @@ async fn append_issue_run_event(
     if exists {
         return Ok(());
     }
-    sqlx::query(
+    pg_query!(
         "INSERT INTO heartbeat_run_events (org_id,run_id,agent_id,seq,event_type,stream,level,message,payload,idempotency_key)
          SELECT $1::uuid,$2::uuid,$3::uuid,COALESCE(MAX(seq),0)+1,$4,'system',$5,$6,$7::jsonb,$8
          FROM heartbeat_run_events WHERE org_id=$1::uuid AND run_id=$2::uuid
          ON CONFLICT DO NOTHING",
+        [
+            org, event.run_id, event.agent_id, event.event_type, event.level, event.message,
+            event.payload.to_string(), event.idempotency_key,
+        ],
     )
-    .bind(org)
-    .bind(event.run_id)
-    .bind(event.agent_id)
-    .bind(event.event_type)
-    .bind(event.level)
-    .bind(event.message)
-    .bind(event.payload.to_string())
-    .bind(event.idempotency_key)
     .execute(&mut **tx)
     .await?;
     Ok(())
@@ -2648,28 +2442,23 @@ async fn request_issue_run_cancellation(
     linked_run_ids: &[String],
 ) -> Result<()> {
     const REASON: &str = "Cancelled because the linked Issue was cancelled";
-    sqlx::query(
+    pg_query!(
         "UPDATE agent_wakeup_requests SET status='cancelled',finished_at=clock_timestamp(),error=$3,updated_at=clock_timestamp()
          WHERE org_id=$1::uuid AND payload->>'issueId'=$2
            AND execution_authority='legacy_ts'
            AND status IN ('queued','claimed','deferred_issue_execution','deferred_agent_paused','deferred_goal_focus','deferred_goal_blocked')
            AND requested_at <= (SELECT execution_cancellation_at FROM issues WHERE org_id=$1::uuid AND id=$2::uuid)",
+        [org, issue_id, REASON],
     )
-    .bind(org)
-    .bind(issue_id)
-    .bind(REASON)
     .execute(&mut **tx)
     .await?;
-    sqlx::query(
+    pg_query!(
         "UPDATE heartbeat_runs SET error=$4,error_code='cancel_requested',updated_at=statement_timestamp()
          WHERE org_id=$1::uuid AND execution_authority='legacy_ts' AND status IN ('queued','running')
            AND (context_snapshot->>'issueId'=$2 OR id::text=ANY($3::text[]))
            AND created_at <= (SELECT execution_cancellation_at FROM issues WHERE org_id=$1::uuid AND id=$2::uuid)",
+        [org, issue_id, linked_run_ids, REASON],
     )
-    .bind(org)
-    .bind(issue_id)
-    .bind(linked_run_ids)
-    .bind(REASON)
     .execute(&mut **tx)
     .await?;
 
@@ -2677,7 +2466,8 @@ async fn request_issue_run_cancellation(
     // process owner observing the durable intent above. If an Issue is linked
     // to a run already owned by the native Goal worker, use its existing
     // cancellation primitive so that worker can stop and finalize the run.
-    let native_run_ids = sqlx::query_scalar::<_, String>(
+    let native_run_ids = pg_scalar!(
+        String,
         "SELECT r.id::text FROM heartbeat_runs r
          JOIN issues i ON i.org_id=r.org_id AND i.id=$2::uuid
          WHERE r.org_id=$1::uuid AND r.execution_authority='native_rust'
@@ -2685,10 +2475,8 @@ async fn request_issue_run_cancellation(
            AND (r.context_snapshot->>'issueId'=$2 OR r.id::text=ANY($3::text[]))
            AND r.created_at <= i.execution_cancellation_at
          ORDER BY r.created_at,r.id",
+        [org, issue_id, linked_run_ids],
     )
-    .bind(org)
-    .bind(issue_id)
-    .bind(linked_run_ids)
     .fetch_all(&mut **tx)
     .await?;
     for run_id in native_run_ids {
@@ -2823,26 +2611,8 @@ async fn reorder_issue(tx: &mut Tx<'_>, org: &str, actor_id: &str, input: &Value
     let id = resolve_entity_reference(tx, org, &id, "issues", "iss", "Issue ID").await?;
     let target_status = required_text(input, "targetStatus")?;
     validate_choice(&target_status, &STATUSES, "Invalid Issue status")?;
-    let previous = resolve_optional_entity_ref(
-        tx,
-        org,
-        input,
-        "previousIssueId",
-        "issues",
-        "iss",
-        "Previous issue ID",
-    )
-    .await?;
-    let next = resolve_optional_entity_ref(
-        tx,
-        org,
-        input,
-        "nextIssueId",
-        "issues",
-        "iss",
-        "Next issue ID",
-    )
-    .await?;
+    let previous = IssueReference::Previous.optional(tx, org, input).await?;
+    let next = IssueReference::Next.optional(tx, org, input).await?;
     let position = text_or(input, "position", "end")?;
     validate_choice(&position, &["start", "end"], "Invalid issue position")?;
     if previous.is_some() && previous == next {
@@ -2949,32 +2719,17 @@ async fn validate_agent(tx: &mut Tx<'_>, org: &str, id: Option<&str>, label: &st
                 &format!("{label} must belong to same organization"),
             ));
         }
-        if status == "pending_approval" {
-            return Err(http(
-                409,
-                &format!(
-                    "Cannot {} pending approval agents",
-                    if label == "Assignee" {
-                        "assign work to"
-                    } else {
-                        "select"
-                    }
-                ),
-            ));
-        }
-        if status == "terminated" {
-            return Err(http(
-                409,
-                &format!(
-                    "Cannot {} terminated agents",
-                    if label == "Assignee" {
-                        "assign work to"
-                    } else {
-                        "select"
-                    }
-                ),
-            ));
-        }
+        let unavailable = match status.as_str() {
+            "pending_approval" => "pending approval",
+            "terminated" => "terminated",
+            _ => return Ok(()),
+        };
+        let action = if label == "Assignee" {
+            "assign work to"
+        } else {
+            "select"
+        };
+        return Err(http(409, &format!("Cannot {action} {unavailable} agents")));
     }
     Ok(())
 }
@@ -3005,35 +2760,36 @@ async fn require_task_assign(tx: &mut Tx<'_>, org: &str, agent_id: &str) -> Resu
 
 async fn validate_reference(
     tx: &mut Tx<'_>,
-    table: &str,
     org: &str,
+    table: &str,
     id: Option<&str>,
-    message: &str,
 ) -> Result<()> {
     let Some(id) = id else { return Ok(()) };
     if Uuid::parse_str(id).is_err() {
         return Err(http(422, "Invalid reference ID"));
     }
-    let cross_org_message = match table {
-        "projects" => "Project must belong to same organization",
-        "goals" => "Goal must belong to same organization",
-        "project_workspaces" => "Project run directory must belong to same organization",
-        "execution_workspaces" => "Run workspace must belong to same organization",
+    let label = match table {
+        "projects" => "Project",
+        "goals" => "Goal",
+        "project_workspaces" => "Project run directory",
+        "execution_workspaces" => "Run workspace",
         _ => return Err(http(422, "Invalid reference")),
     };
     let query = format!("SELECT org_id::text FROM {table} WHERE id=$1::uuid");
     let actual_org = sqlx::query_scalar::<_, String>(&query)
         .bind(id)
         .fetch_optional(&mut **tx)
-        .await?;
-    let Some(actual_org) = actual_org else {
-        return Err(http(404, message));
-    };
+        .await?
+        .ok_or_else(|| http(404, &format!("{label} not found")))?;
     if actual_org != org {
-        return Err(http(422, cross_org_message));
+        return Err(http(
+            422,
+            &format!("{label} must belong to same organization"),
+        ));
     }
     Ok(())
 }
+
 async fn validate_workspace_project(
     tx: &mut Tx<'_>,
     org: &str,
@@ -3041,52 +2797,60 @@ async fn validate_workspace_project(
     project_workspace: Option<&str>,
     execution_workspace: Option<&str>,
 ) -> Result<()> {
-    for (table, id) in [
-        ("project_workspaces", project_workspace),
-        ("execution_workspaces", execution_workspace),
+    for (table, label, id) in [
+        (
+            "project_workspaces",
+            "Project run directory",
+            project_workspace,
+        ),
+        ("execution_workspaces", "Run workspace", execution_workspace),
     ] {
-        if let Some(id) = id {
-            let query =
-                format!("SELECT org_id::text,project_id::text FROM {table} WHERE id=$1::uuid");
-            let row = sqlx::query_as::<_, (String, Option<String>)>(&query)
+        let Some(id) = id else { continue };
+        let query = format!("SELECT org_id::text,project_id::text FROM {table} WHERE id=$1::uuid");
+        let (workspace_org, workspace_project) =
+            sqlx::query_as::<_, (String, Option<String>)>(&query)
                 .bind(id)
                 .fetch_optional(&mut **tx)
                 .await?
-                .ok_or_else(|| {
-                    http(
-                        404,
-                        if table == "project_workspaces" {
-                            "Project run directory not found"
-                        } else {
-                            "Run workspace not found"
-                        },
-                    )
-                })?;
-            let (workspace_org, workspace_project) = row;
-            if workspace_org != org {
-                return Err(http(
-                    422,
-                    if table == "project_workspaces" {
-                        "Project run directory must belong to same organization"
-                    } else {
-                        "Run workspace must belong to same organization"
-                    },
-                ));
-            }
-            if project.is_some_and(|project| workspace_project.as_deref() != Some(project)) {
-                return Err(http(
-                    422,
-                    if table == "project_workspaces" {
-                        "Project run directory must belong to the selected project"
-                    } else {
-                        "Run workspace must belong to the selected project"
-                    },
-                ));
-            }
+                .ok_or_else(|| http(404, &format!("{label} not found")))?;
+        if workspace_org != org {
+            return Err(http(
+                422,
+                &format!("{label} must belong to same organization"),
+            ));
+        }
+        if project.is_some_and(|project| workspace_project.as_deref() != Some(project)) {
+            return Err(http(
+                422,
+                &format!("{label} must belong to the selected project"),
+            ));
         }
     }
     Ok(())
 }
+
+async fn insert_issue_labels(
+    tx: &mut Tx<'_>,
+    org: &str,
+    id: &str,
+    label_ids: &[String],
+) -> Result<()> {
+    if !label_ids.is_empty() {
+        let mut query =
+            QueryBuilder::<Postgres>::new("INSERT INTO issue_labels (org_id,issue_id,label_id) ");
+        query.push_values(label_ids.iter(), |mut row, label| {
+            row.push_bind(org)
+                .push("::uuid,")
+                .push_bind(id)
+                .push("::uuid,")
+                .push_bind(label)
+                .push("::uuid");
+        });
+        query.build().execute(&mut **tx).await?;
+    }
+    Ok(())
+}
+
 async fn validate_labels(tx: &mut Tx<'_>, org: &str, ids: &[String]) -> Result<()> {
     if ids.is_empty() {
         return Ok(());
@@ -3259,6 +3023,13 @@ fn required_text(input: &Value, key: &str) -> Result<String> {
         .map(ToOwned::to_owned)
         .ok_or_else(|| http(422, &format!("{key} is required")))
 }
+fn patch_text(input: &Value, key: &str) -> Result<Option<String>> {
+    input
+        .get(key)
+        .map(|_| required_text(input, key))
+        .transpose()
+}
+
 fn text_or(input: &Value, key: &str, fallback: &str) -> Result<String> {
     match input.get(key) {
         None => Ok(fallback.to_owned()),
@@ -3273,6 +3044,19 @@ fn optional_text(input: &Value, key: &str) -> Result<Option<String>> {
         _ => Err(http(422, &format!("{key} must be a string or null"))),
     }
 }
+
+// An omitted ID keeps the current value. An explicit null clears it.
+fn patched_id<'a>(
+    current: &'a Value,
+    column: &str,
+    patch: &'a Option<Option<String>>,
+) -> Option<&'a str> {
+    match patch {
+        Some(value) => value.as_deref(),
+        None => current[column].as_str(),
+    }
+}
+
 fn optional_field_text(input: &Value, key: &str) -> Result<Option<Option<String>>> {
     input
         .get(key)
@@ -3285,38 +3069,59 @@ fn optional_uuid(input: &Value, key: &str) -> Result<Option<String>> {
         .transpose()
 }
 
-async fn resolve_optional_entity_ref(
-    tx: &mut Tx<'_>,
-    org: &str,
-    input: &Value,
-    key: &str,
-    table: &str,
-    prefix: &str,
-    label: &str,
-) -> Result<Option<String>> {
-    let Some(value) = optional_text(input, key)? else {
-        return Ok(None);
-    };
-    Ok(Some(
-        resolve_entity_reference(tx, org, &value, table, prefix, label).await?,
-    ))
+/// Keep the accepted wire key, lookup table, typed prefix, and validation
+/// label together for Issue filters, creation, updates, and reorder commands.
+#[derive(Clone, Copy)]
+pub(crate) enum IssueReference {
+    Project,
+    Goal,
+    Parent,
+    Assignee,
+    Reviewer,
+    Previous,
+    Next,
 }
 
-async fn resolve_optional_entity_ref_field(
-    tx: &mut Tx<'_>,
-    org: &str,
-    input: &Value,
-    key: &str,
-    table: &str,
-    prefix: &str,
-    label: &str,
-) -> Result<Option<Option<String>>> {
-    if input.get(key).is_none() {
-        return Ok(None);
+impl IssueReference {
+    fn fields(self) -> (&'static str, &'static str, &'static str, &'static str) {
+        match self {
+            Self::Project => ("projectId", "projects", "prj", "Project ID"),
+            Self::Goal => ("goalId", "goals", "gol", "Goal ID"),
+            Self::Parent => ("parentId", "issues", "iss", "Parent issue ID"),
+            Self::Assignee => ("assigneeAgentId", "agents", "agt", "Assignee agent ID"),
+            Self::Reviewer => ("reviewerAgentId", "agents", "agt", "Reviewer agent ID"),
+            Self::Previous => ("previousIssueId", "issues", "iss", "Previous issue ID"),
+            Self::Next => ("nextIssueId", "issues", "iss", "Next issue ID"),
+        }
     }
-    Ok(Some(
-        resolve_optional_entity_ref(tx, org, input, key, table, prefix, label).await?,
-    ))
+
+    pub(crate) fn key(self) -> &'static str {
+        self.fields().0
+    }
+
+    pub(crate) async fn resolve(self, tx: &mut Tx<'_>, org: &str, raw: &str) -> Result<String> {
+        let (_, table, prefix, label) = self.fields();
+        resolve_entity_reference(tx, org, raw, table, prefix, label).await
+    }
+
+    async fn optional(self, tx: &mut Tx<'_>, org: &str, input: &Value) -> Result<Option<String>> {
+        let Some(value) = optional_text(input, self.key())? else {
+            return Ok(None);
+        };
+        self.resolve(tx, org, &value).await.map(Some)
+    }
+
+    async fn patch(
+        self,
+        tx: &mut Tx<'_>,
+        org: &str,
+        input: &Value,
+    ) -> Result<Option<Option<String>>> {
+        if input.get(self.key()).is_none() {
+            return Ok(None);
+        }
+        self.optional(tx, org, input).await.map(Some)
+    }
 }
 
 pub(crate) async fn resolve_entity_reference(
@@ -3336,27 +3141,28 @@ pub(crate) async fn resolve_entity_reference(
     }
     let typed_message =
         format!("{label} must be a UUID or typed {expected_prefix}_<prefix> reference");
-    let Some((actual_prefix, short_prefix)) = value.split_once('_') else {
-        return Err(http(422, &typed_message));
-    };
-    if actual_prefix.len() != 3 || !actual_prefix.bytes().all(|byte| byte.is_ascii_alphabetic()) {
-        return Err(http(422, &typed_message));
-    }
-    if !actual_prefix.eq_ignore_ascii_case(expected_prefix)
-        || !(8..=32).contains(&short_prefix.len())
-        || !short_prefix.bytes().all(|byte| byte.is_ascii_hexdigit())
+    if expected_prefix.len() != 3
+        || !expected_prefix
+            .bytes()
+            .all(|byte| byte.is_ascii_alphabetic())
     {
         return Err(http(422, &typed_message));
     }
+    let short_prefix =
+        crate::short_ref_prefix(value, expected_prefix).ok_or_else(|| http(422, &typed_message))?;
     let query = format!(
         "SELECT id::text FROM {table} WHERE org_id=$1::uuid AND replace(lower(id::text),'-','') LIKE $2 || '%' ORDER BY id LIMIT 2"
     );
     let matches = sqlx::query_scalar::<_, String>(&query)
         .bind(org)
-        .bind(short_prefix.to_ascii_lowercase())
+        .bind(short_prefix)
         .fetch_all(&mut **tx)
         .await?;
-    match matches.as_slice() {
+    unique_reference(&matches, label)
+}
+
+fn unique_reference(matches: &[String], label: &str) -> Result<String> {
+    match matches {
         [id] => Ok(id.clone()),
         [] => Err(http(
             404,
@@ -3382,41 +3188,26 @@ pub(crate) async fn resolve_optional_user_ref(
         return Ok(None);
     };
     let value = value.trim();
-    let Some((prefix, short_prefix)) = value.split_once('_') else {
+    let Some((prefix, _)) = value.split_once('_') else {
         return Ok(Some(value.to_owned()));
     };
     if prefix.len() != 3 || !prefix.bytes().all(|byte| byte.is_ascii_alphabetic()) {
         return Ok(Some(value.to_owned()));
     }
-    if !prefix.eq_ignore_ascii_case("usr")
-        || !(8..=32).contains(&short_prefix.len())
-        || !short_prefix.bytes().all(|byte| byte.is_ascii_hexdigit())
-    {
+    let Some(short_prefix) = crate::short_ref_prefix(value, "usr") else {
         return Err(http(
             422,
             &format!("{label} must be a UUID or typed usr_<prefix> reference"),
         ));
-    }
+    };
     let matches = sqlx::query_scalar::<_, String>(
         "SELECT principal_id FROM organization_memberships WHERE org_id=$1::uuid AND principal_type='user' AND status='active' AND replace(lower(principal_id),'-','') LIKE $2 || '%' ORDER BY principal_id LIMIT 2",
     )
     .bind(org)
-    .bind(short_prefix.to_ascii_lowercase())
+    .bind(short_prefix)
     .fetch_all(&mut **tx)
     .await?;
-    match matches.as_slice() {
-        [id] => Ok(Some(id.clone())),
-        [] => Err(http(
-            404,
-            &format!("{label} short reference not found in this organization"),
-        )),
-        _ => Err(http(
-            409,
-            &format!(
-                "{label} short reference is ambiguous in this organization. Use a longer typed ref."
-            ),
-        )),
-    }
+    unique_reference(&matches, label).map(Some)
 }
 
 async fn resolve_optional_user_ref_field(

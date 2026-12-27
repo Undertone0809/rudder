@@ -5,164 +5,95 @@ use rudder_d1_persistence::issue_comments::{
     read_issue_comments_with_native_auth,
 };
 
-struct CommentRequestContext {
-    pool: sqlx::PgPool,
-    identity: NativeIngressIdentity,
-    actor: ActorIdentity,
-    session_id: String,
-    run_id: Option<String>,
-    issue_id: String,
-    org_id: String,
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(super) enum CommentAction {
+    List,
+    Get(String),
+    Create,
+    Update(String),
+    Delete(String),
 }
 
-#[allow(clippy::result_large_err)]
-async fn comment_request_context(
-    state: &IngressState,
-    request: &HttpRequest,
-    issue_ref: &str,
-) -> Result<CommentRequestContext, HttpResponse> {
-    let (identity, actor, session_id, run_id) = public_issue_actor(state, request).await?;
-    let Some(pool) = super::configured_pool(state).cloned() else {
-        return Err(unavailable());
-    };
-    let lookup = super::resolve_issue_path_reference(
-        &pool,
-        issue_ref,
-        super::actor_org_id(&identity),
-        (actor.kind == "user").then_some(actor.id.as_str()),
-        matches!(&identity, NativeIngressIdentity::LocalImplicit),
-    )
-    .await
-    .map_err(|error| {
-        tracing::warn!(%error, issue_ref, "Issue comment identity lookup failed");
-        internal_error()
-    })?;
-    let (issue_id, org_id) = match lookup {
-        super::IssuePathLookup::Found { issue_id, org_id } => (issue_id, org_id),
-        super::IssuePathLookup::Missing => return Err(not_found("Issue not found")),
-        super::IssuePathLookup::Ambiguous => {
-            return Err(HttpResponse::Conflict().json(json!({
-                "error":"Issue ID short reference is ambiguous in this organization. Use a longer typed ref."
-            })));
-        }
-        super::IssuePathLookup::Invalid => {
-            return Err(HttpResponse::UnprocessableEntity().json(json!({
-                "error":"Issue ID must be a UUID, issue identifier, or typed iss_<prefix> reference"
-            })));
-        }
-    };
-    Ok(CommentRequestContext {
-        pool,
-        identity,
-        actor,
-        session_id,
-        run_id,
-        issue_id,
-        org_id,
-    })
-}
-
-pub(super) async fn list(
-    state: web::Data<IngressState>,
-    request: HttpRequest,
-    issue_ref: &str,
-) -> HttpResponse {
-    let context = match comment_request_context(&state, &request, issue_ref).await {
-        Ok(context) => context,
-        Err(response) => return response,
-    };
-    let Some(authorizer) = agent_core::native_authorizer(
-        &context.identity,
-        &context.actor,
-        &context.session_id,
-        &state,
-    ) else {
-        return HttpResponse::Unauthorized().json(json!({"error":"Unauthorized"}));
-    };
-    let after = query_string_value(request.query_string(), "after")
-        .filter(|value| !value.trim().is_empty())
-        .or_else(|| {
-            query_string_value(request.query_string(), "afterCommentId")
-                .filter(|value| !value.trim().is_empty())
-        });
-    let order = query_string_value(request.query_string(), "order").unwrap_or_default();
-    let limit = query_string_value(request.query_string(), "limit")
-        .filter(|value| !value.trim().is_empty())
-        .and_then(|value| value.trim().parse::<f64>().ok())
-        .filter(|value| value.is_finite() && *value > 0.0)
-        .map(|value| value.floor().min(500.0) as i64);
-    match read_issue_comments_with_native_auth(
-        &context.pool,
-        &context.org_id,
-        &context.issue_id,
-        after.as_deref(),
-        &order,
-        limit,
-        &authorizer,
-    )
-    .await
-    {
-        Ok(comments) => HttpResponse::Ok().json(comments),
-        Err(error) => comment_error(error),
-    }
-}
-
-pub(super) async fn get(
-    state: web::Data<IngressState>,
-    request: HttpRequest,
-    issue_ref: &str,
-    comment_ref: &str,
-) -> HttpResponse {
-    let context = match comment_request_context(&state, &request, issue_ref).await {
-        Ok(context) => context,
-        Err(response) => return response,
-    };
-    let Some(authorizer) = agent_core::native_authorizer(
-        &context.identity,
-        &context.actor,
-        &context.session_id,
-        &state,
-    ) else {
-        return HttpResponse::Unauthorized().json(json!({"error":"Unauthorized"}));
-    };
-    match read_issue_comment_with_native_auth(
-        &context.pool,
-        &context.org_id,
-        &context.issue_id,
-        comment_ref,
-        &authorizer,
-    )
-    .await
-    {
-        Ok(comment) => HttpResponse::Ok().json(comment),
-        Err(error) => comment_error(error),
-    }
-}
-
-pub(super) async fn create(
+pub(super) async fn execute(
     state: web::Data<IngressState>,
     request: HttpRequest,
     body: &web::Bytes,
     issue_ref: &str,
+    action: CommentAction,
 ) -> HttpResponse {
-    let context = match comment_request_context(&state, &request, issue_ref).await {
-        Ok(context) => context,
-        Err(response) => return response,
+    let (access, run_id) = try_response!(public_issue_actor(&state, &request).await);
+    let pool = try_response!(configured_pool(&state));
+    let (issue_id, org_id) = try_response!(
+        access
+            .resolve_issue(pool, issue_ref, |error| {
+                tracing::warn!(%error, issue_ref, "Issue comment identity lookup failed");
+            })
+            .await
+    );
+    if matches!(action, CommentAction::Update(_) | CommentAction::Delete(_))
+        && access.actor.kind != "user"
+    {
+        return HttpResponse::Forbidden().json(json!({"error":"Board access required"}));
+    }
+    let authorizer = try_response!(access.authorizer(&state));
+    let (operation, comment_ref) = match action {
+        CommentAction::List => {
+            let after = single_query_string(&request, "after")
+                .filter(|value| !value.trim().is_empty())
+                .or_else(|| {
+                    single_query_string(&request, "afterCommentId")
+                        .filter(|value| !value.trim().is_empty())
+                });
+            let order = single_query_string(&request, "order").unwrap_or_default();
+            let limit = single_query_string(&request, "limit")
+                .filter(|value| !value.trim().is_empty())
+                .and_then(|value| value.trim().parse::<f64>().ok())
+                .filter(|value| value.is_finite() && *value > 0.0)
+                .map(|value| value.floor().min(500.0) as i64);
+            return match read_issue_comments_with_native_auth(
+                pool,
+                &org_id,
+                &issue_id,
+                after.as_deref(),
+                &order,
+                limit,
+                &authorizer,
+            )
+            .await
+            {
+                Ok(comments) => HttpResponse::Ok().json(comments),
+                Err(error) => comment_error(error),
+            };
+        }
+        CommentAction::Get(comment_ref) => {
+            return match read_issue_comment_with_native_auth(
+                pool,
+                &org_id,
+                &issue_id,
+                &comment_ref,
+                &authorizer,
+            )
+            .await
+            {
+                Ok(comment) => HttpResponse::Ok().json(comment),
+                Err(error) => comment_error(error),
+            };
+        }
+        CommentAction::Create => (IssueCommentWrite::Create, None),
+        CommentAction::Update(id) => (IssueCommentWrite::Update, Some(id)),
+        CommentAction::Delete(id) => (IssueCommentWrite::Delete, Some(id)),
     };
-    let Some(authorizer) = agent_core::native_authorizer(
-        &context.identity,
-        &context.actor,
-        &context.session_id,
-        &state,
-    ) else {
-        return HttpResponse::Unauthorized().json(json!({"error":"Unauthorized"}));
-    };
-    let Some(mut input) = parse_json_object(body) else {
+    let mut input = if operation == IssueCommentWrite::Delete {
+        json!({})
+    } else if let Some(input) = parse_json_object(body) {
+        input
+    } else {
         return HttpResponse::UnprocessableEntity().json(json!({"error":"Invalid comment body"}));
     };
-    if context.actor.kind == "agent"
+    if operation == IssueCommentWrite::Create
+        && access.actor.kind == "agent"
         && let Some(comment_body) = input.get("body").and_then(Value::as_str)
-        && let Ok(workspace_root) = agent_core::organization_workspace_root(&context.org_id)
+        && let Ok(workspace_root) = agent_core::organization_workspace_root(&org_id)
     {
         input["body"] = Value::String(normalize_local_library_path_markdown(
             comment_body,
@@ -170,128 +101,29 @@ pub(super) async fn create(
         ));
     }
     let comment_actor = IssueCommentActor {
-        kind: &context.actor.kind,
-        id: &context.actor.id,
-        agent_id: (context.actor.kind == "agent").then_some(context.actor.id.as_str()),
-        run_id: (context.actor.kind == "agent")
-            .then_some(context.run_id.as_deref())
-            .flatten(),
+        kind: &access.actor.kind,
+        id: &access.actor.id,
+        agent_id: access.agent_id(),
+        run_id: access.agent_id().and(run_id.as_deref()),
     };
     match apply_issue_comment_write_with_native_auth(
-        &context.pool,
-        &context.org_id,
-        &context.issue_id,
-        None,
-        IssueCommentWrite::Create,
+        pool,
+        &org_id,
+        &issue_id,
+        comment_ref.as_deref(),
+        operation,
         comment_actor,
         &input,
         &authorizer,
     )
     .await
     {
-        Ok(comment) => HttpResponse::Created().json(comment),
-        Err(error) => comment_error(error),
-    }
-}
-
-pub(super) async fn update(
-    state: web::Data<IngressState>,
-    request: HttpRequest,
-    body: &web::Bytes,
-    issue_ref: &str,
-    comment_ref: &str,
-) -> HttpResponse {
-    let context = match comment_request_context(&state, &request, issue_ref).await {
-        Ok(context) => context,
-        Err(response) => return response,
-    };
-    if context.actor.kind != "user" {
-        return HttpResponse::Forbidden().json(json!({"error":"Board access required"}));
-    }
-    let Some(authorizer) = agent_core::native_authorizer(
-        &context.identity,
-        &context.actor,
-        &context.session_id,
-        &state,
-    ) else {
-        return HttpResponse::Unauthorized().json(json!({"error":"Unauthorized"}));
-    };
-    let Some(input) = parse_json_object(body) else {
-        return HttpResponse::UnprocessableEntity().json(json!({"error":"Invalid comment body"}));
-    };
-    match apply_issue_comment_write_with_native_auth(
-        &context.pool,
-        &context.org_id,
-        &context.issue_id,
-        Some(comment_ref),
-        IssueCommentWrite::Update,
-        IssueCommentActor {
-            kind: &context.actor.kind,
-            id: &context.actor.id,
-            agent_id: None,
-            run_id: None,
-        },
-        &input,
-        &authorizer,
-    )
-    .await
-    {
+        Ok(comment) if operation == IssueCommentWrite::Create => {
+            HttpResponse::Created().json(comment)
+        }
         Ok(comment) => HttpResponse::Ok().json(comment),
         Err(error) => comment_error(error),
     }
-}
-
-pub(super) async fn delete(
-    state: web::Data<IngressState>,
-    request: HttpRequest,
-    issue_ref: &str,
-    comment_ref: &str,
-) -> HttpResponse {
-    let context = match comment_request_context(&state, &request, issue_ref).await {
-        Ok(context) => context,
-        Err(response) => return response,
-    };
-    if context.actor.kind != "user" {
-        return HttpResponse::Forbidden().json(json!({"error":"Board access required"}));
-    }
-    let Some(authorizer) = agent_core::native_authorizer(
-        &context.identity,
-        &context.actor,
-        &context.session_id,
-        &state,
-    ) else {
-        return HttpResponse::Unauthorized().json(json!({"error":"Unauthorized"}));
-    };
-    match apply_issue_comment_write_with_native_auth(
-        &context.pool,
-        &context.org_id,
-        &context.issue_id,
-        Some(comment_ref),
-        IssueCommentWrite::Delete,
-        IssueCommentActor {
-            kind: &context.actor.kind,
-            id: &context.actor.id,
-            agent_id: None,
-            run_id: None,
-        },
-        &json!({}),
-        &authorizer,
-    )
-    .await
-    {
-        Ok(comment) => HttpResponse::Ok().json(comment),
-        Err(error) => comment_error(error),
-    }
-}
-
-fn query_string_value(query: &str, key: &str) -> Option<String> {
-    let values = url::form_urlencoded::parse(query.as_bytes())
-        .filter(|(name, _)| name == key)
-        .map(|(_, value)| value.into_owned())
-        .collect::<Vec<_>>();
-    (values.len() == 1)
-        .then(|| values.into_iter().next())
-        .flatten()
 }
 
 fn normalize_local_library_path_markdown(

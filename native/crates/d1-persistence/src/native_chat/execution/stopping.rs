@@ -26,11 +26,10 @@ pub struct StopIntent {
 
 impl StopIntent {
     pub(super) async fn evidence(&self, tx: &mut auth::Tx<'_>, org: &str) -> Result<Value> {
-        Ok(sqlx::query_scalar(
+        Ok(pg_scalar!(
             "SELECT provider_evidence FROM chat_control_actions WHERE org_id=$1::uuid AND id=$2::uuid",
+            [org, &self.action_id],
         )
-        .bind(org)
-        .bind(&self.action_id)
         .fetch_one(&mut **tx)
         .await?)
     }
@@ -42,15 +41,13 @@ impl StopIntent {
         fence: &ExecutionFence,
         evidence: Value,
     ) -> Result<()> {
-        sqlx::query(
+        pg_query!(
             "UPDATE chat_control_actions
              SET local_disposition='stopped', resolved_at=clock_timestamp(),
                  updated_at=clock_timestamp(), provider_evidence=$3
              WHERE org_id=$1::uuid AND id=$2::uuid",
+            [&fence.organization_id, &self.action_id, evidence],
         )
-        .bind(&fence.organization_id)
-        .bind(&self.action_id)
-        .bind(evidence)
         .execute(&mut **tx)
         .await?;
         auth::authorize_execution_org(tx, actor, fence).await?;
@@ -83,7 +80,7 @@ pub async fn observe_stop(
     .await?;
     // This is only a hint. Every Stop operation re-locks the exact action and
     // every owner dimension before granting any authority.
-    let actions: Vec<String> = sqlx::query_scalar(
+    let actions: Vec<String> = pg_scalar!(
         "SELECT a.id::text FROM chat_control_actions a
          JOIN chat_generations g ON g.org_id=a.org_id AND g.id=a.expected_generation_id
          WHERE a.org_id=$1::uuid AND a.expected_generation_id=$2::uuid
@@ -92,10 +89,8 @@ pub async fn observe_stop(
            AND a.action_kind='stop' AND a.last_error IS NULL
            AND a.local_disposition IN ('stop_requested','stopping')
          ORDER BY a.id LIMIT 2",
+        [id.organization_id, id.generation_id, id.conversation_id],
     )
-    .bind(id.organization_id)
-    .bind(id.generation_id)
-    .bind(id.conversation_id)
     .fetch_all(&mut *tx)
     .await?;
     tx.commit().await?;
@@ -568,11 +563,10 @@ pub(super) async fn frozen_message(
     fence: &ExecutionFence,
     _stop: &StopIntent,
 ) -> Result<Option<String>> {
-    let hash: String = sqlx::query_scalar(
+    let hash: String = pg_scalar!(
         "SELECT frozen_body_hash FROM chat_generations WHERE org_id=$1::uuid AND id=$2::uuid",
+        [&fence.organization_id, &fence.generation_id],
     )
-    .bind(&fence.organization_id)
-    .bind(&fence.generation_id)
     .fetch_one(&mut **tx)
     .await?;
     let rows=sqlx::query("SELECT id::text,status,CASE WHEN octet_length(body)<=524288 THEN body END AS body,(structured_payload IS NULL OR structured_payload IN ('null'::jsonb,'{}'::jsonb)) AS supported FROM chat_messages WHERE org_id=$1::uuid AND conversation_id=$2::uuid AND run_id=$3::uuid AND role='assistant' ORDER BY id LIMIT 2 FOR UPDATE")
@@ -607,7 +601,7 @@ pub(super) async fn require_empty_frozen_prefix(
     stop: &StopIntent,
 ) -> Result<()> {
     let id = fence.identity();
-    let row = sqlx::query(
+    let row = pg_query!(
         "SELECT a.accepted_through_seq,a.frozen_body_hash,
                 g.accepted_through_seq AS generation_cutoff,g.frozen_body_hash AS generation_hash,
                 EXISTS(SELECT 1 FROM chat_messages m
@@ -616,11 +610,13 @@ pub(super) async fn require_empty_frozen_prefix(
          FROM chat_control_actions a JOIN chat_generations g
            ON g.org_id=a.org_id AND g.id=a.expected_generation_id
          WHERE a.org_id=$1::uuid AND a.id=$2::uuid AND a.expected_generation_id=$3::uuid",
+        [
+            id.organization_id,
+            &stop.action_id,
+            id.generation_id,
+            id.run_id
+        ],
     )
-    .bind(id.organization_id)
-    .bind(&stop.action_id)
-    .bind(id.generation_id)
-    .bind(id.run_id)
     .fetch_optional(&mut **tx)
     .await?
     .ok_or_else(|| http(409, "Native Chat Stop action is missing"))?;
@@ -710,11 +706,10 @@ async fn resolve_before_input(
     owner_mismatch: &'static str,
 ) -> Result<()> {
     let mut evidence = stop.evidence(tx, &fence.organization_id).await?;
-    let interrupt_disposition: String = sqlx::query_scalar(
+    let interrupt_disposition: String = pg_scalar!(
         "SELECT provider_disposition FROM chat_control_actions WHERE org_id=$1::uuid AND id=$2::uuid",
+        [&fence.organization_id, &stop.action_id],
     )
-    .bind(&fence.organization_id)
-    .bind(&stop.action_id)
     .fetch_one(&mut **tx)
     .await?;
     if interrupt_disposition != "not_sent" || evidence.get("interruptConnectionProof").is_some() {

@@ -65,10 +65,7 @@ pub(super) async fn read(
             }
         }
         BoardRead::Backup(Some((id, operation))) => {
-            let id = match decode(&id) {
-                Ok(id) => id,
-                Err(response) => return response,
-            };
+            let id = try_response!(decode(&id));
             let path = if operation == "download" {
                 ""
             } else {

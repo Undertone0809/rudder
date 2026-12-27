@@ -23,11 +23,10 @@ pub(super) async fn goal_context_raw(
     org: &str,
     goal: &Value,
 ) -> Result<GoalContextRaw, GoalReadError> {
-    let row = sqlx::query(
+    let row = pg_query!(
         "SELECT objective_mode,contract_revision,criteria::text AS criteria,autonomy_envelope::text AS autonomy_envelope,human_authorities::text AS human_authorities,evaluation_policy::text AS evaluation_policy,continuation_kind FROM goals WHERE org_id=$1::uuid AND id=$2::uuid",
+        [org, text(goal, "id")],
     )
-    .bind(org)
-    .bind(text(goal, "id"))
     .fetch_optional(&mut **tx)
     .await?
     .ok_or(StoreError::NotFound)?;
@@ -57,22 +56,19 @@ pub(super) async fn agent_context(
     }
     let goal_id = text(&goal.public, "id");
     let plan_revision = {
-        let revision: Option<i32> = sqlx::query_scalar(
+        let revision: Option<i32> = pg_scalar!(
             "SELECT plan_revision FROM goals WHERE org_id=$1::uuid AND id=$2::uuid",
+            [org, &goal_id],
         )
-        .bind(org)
-        .bind(&goal_id)
         .fetch_optional(&mut **tx)
         .await?;
         revision.unwrap_or(0)
     };
     let plan = if plan_revision > 0 {
-        sqlx::query(
+        pg_query!(
             "SELECT revision,summary,hypotheses::text AS hypotheses,selected_paths::text AS selected_paths,rejected_paths::text AS rejected_paths,sequencing::text AS sequencing,budget_allocations::text AS budget_allocations,invalidation_conditions::text AS invalidation_conditions FROM goal_plans WHERE org_id=$1::uuid AND goal_id=$2::uuid AND revision=$3 LIMIT 1",
+            [org, &goal_id, plan_revision],
         )
-        .bind(org)
-        .bind(&goal_id)
-        .bind(plan_revision)
         .fetch_optional(&mut **tx)
         .await?
     } else {
@@ -104,11 +100,10 @@ pub(super) async fn agent_context(
     } else {
         Value::Null
     };
-    let checkpoints = sqlx::query(
+    let checkpoints = pg_query!(
         "SELECT id::text AS id,org_id::text AS org_id,goal_id::text AS goal_id,run_id::text AS run_id,owner_agent_id::text AS owner_agent_id,submitted_by_agent_id::text AS submitted_by_agent_id,input_hash,idempotency_key,summary,evidence_refs::text AS evidence_refs,plan_payload::text AS plan_payload,plan_revision_before,plan_revision_after,continuation_kind,continuation_summary,wake_condition,continuation_wakeup_request_id::text AS continuation_wakeup_request_id,to_char(created_at AT TIME ZONE 'UTC','YYYY-MM-DD\"T\"HH24:MI:SS.MS\"Z\"') AS created_at FROM goal_checkpoints WHERE org_id=$1::uuid AND goal_id=$2::uuid ORDER BY created_at DESC LIMIT 3",
+        [org, &goal_id],
     )
-    .bind(org)
-    .bind(&goal_id)
     .fetch_all(&mut **tx)
     .await?;
     let mut recent_checkpoints = Vec::with_capacity(checkpoints.len());
@@ -269,11 +264,10 @@ async fn pending_continuation_wake(
     goal_id: &str,
     opaque: &mut Vec<OpaqueJson>,
 ) -> Result<Value, GoalReadError> {
-    let row = sqlx::query(
+    let row = pg_query!(
         "SELECT id::text AS id,status,CASE WHEN jsonb_typeof(payload->'planRevision')='number' THEN payload->'planRevision' ELSE 'null'::jsonb END::text AS plan_revision,CASE WHEN jsonb_typeof(payload->'checkpointId')='string' THEN payload->'checkpointId' ELSE 'null'::jsonb END::text AS checkpoint_id,CASE WHEN jsonb_typeof(payload->'continuation')='object' THEN (payload->'continuation')::text ELSE '{}' END AS continuation FROM agent_wakeup_requests WHERE org_id=$1::uuid AND payload->>'goalId'=$2 AND reason='goal_continuation' AND status IN ('queued','deferred_goal_focus','deferred_agent_paused','deferred_goal_blocked') AND run_id IS NULL ORDER BY requested_at DESC LIMIT 1",
+        [org, goal_id],
     )
-    .bind(org)
-    .bind(goal_id)
     .fetch_optional(&mut **tx)
     .await?;
     let Some(row) = row else {

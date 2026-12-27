@@ -89,14 +89,7 @@ fn profile_config(agent_runtime_type: &str, source: &Value) -> Value {
 }
 
 pub(super) fn feature_enabled() -> bool {
-    std::env::var("RUDDER_AGENT_CREATE_INTELLIGENCE_AVATAR_RUST_ENABLED")
-        .ok()
-        .is_some_and(|value| {
-            matches!(
-                value.trim().to_ascii_lowercase().as_str(),
-                "1" | "true" | "yes"
-            )
-        })
+    super::creation_flag_enabled("RUDDER_AGENT_CREATE_INTELLIGENCE_AVATAR_RUST_ENABLED")
 }
 
 pub(super) fn requested(request: &AgentCreateRequest) -> bool {

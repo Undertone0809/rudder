@@ -18,6 +18,57 @@ struct ReconcileInput {
     client_mutation_id: String,
 }
 
+fn read_input<T: serde::de::DeserializeOwned>(
+    request: &HttpRequest,
+    body: &[u8],
+) -> HttpResponseResult<T> {
+    if !request.query_string().is_empty() {
+        return Err(boxed(error(StatusCode::BAD_REQUEST, "query_not_allowed")));
+    }
+    if body.len() > 128 * 1024 {
+        return Err(boxed(error(
+            StatusCode::PAYLOAD_TOO_LARGE,
+            "chat_reconcile_too_large",
+        )));
+    }
+    if !send::is_json_content_type(request) {
+        return Err(boxed(error(
+            StatusCode::UNSUPPORTED_MEDIA_TYPE,
+            "json_required",
+        )));
+    }
+    serde_json::from_slice(body)
+        .map_err(|_| boxed(error(StatusCode::BAD_REQUEST, "invalid_chat_reconcile")))
+}
+
+// Hide whether a target in an inaccessible organization exists.
+fn reconcile_actor(actor: &BrowserActor, org: &str) -> HttpResponseResult<BrowserPrincipal> {
+    actor.native_chat_principal(org).map_err(|err| {
+        boxed(match err {
+            BrowserAuthError::Forbidden | BrowserAuthError::Unauthorized => {
+                error(StatusCode::NOT_FOUND, "chat_not_found")
+            }
+            BrowserAuthError::Unavailable => unavailable(),
+        })
+    })
+}
+
+fn lookup_response(
+    receipt: Result<Option<Value>, PersistenceError>,
+    client_mutation_id: &str,
+    project: impl FnOnce(Value) -> Option<Value>,
+) -> HttpResponse {
+    let value = match receipt {
+        Ok(Some(receipt)) => match project(receipt) {
+            Some(value) => value,
+            None => return unavailable(),
+        },
+        Ok(None) => json!({"outcome": "not_found", "clientMutationId": client_mutation_id}),
+        Err(error) => return result::<Value>(Err(error)),
+    };
+    result(Ok(value))
+}
+
 pub(super) async fn reconcile(
     state: web::Data<IngressState>,
     request: HttpRequest,
@@ -28,29 +79,8 @@ pub(super) async fn reconcile(
     if let Err(response) = canonical(&request, &chat, "reconcile") {
         return *response;
     }
-    if !request.query_string().is_empty() {
-        return error(StatusCode::BAD_REQUEST, "query_not_allowed");
-    }
-    if body.len() > 128 * 1024 {
-        return error(StatusCode::PAYLOAD_TOO_LARGE, "chat_reconcile_too_large");
-    }
-    if !request
-        .headers()
-        .get(header::CONTENT_TYPE)
-        .and_then(|value| value.to_str().ok())
-        .is_some_and(|value| {
-            value
-                .split(';')
-                .next()
-                .is_some_and(|kind| kind.trim().eq_ignore_ascii_case("application/json"))
-        })
-    {
-        return error(StatusCode::UNSUPPORTED_MEDIA_TYPE, "json_required");
-    }
-    let input: ReconcileInput = match serde_json::from_slice(&body) {
-        Ok(input) => input,
-        Err(_) => return error(StatusCode::BAD_REQUEST, "invalid_chat_reconcile"),
-    };
+    let input: ReconcileInput =
+        try_response!(read_input(&request, &body).map_err(|response| *response));
     let command = match input::submit_command(&chat, input.body, input.client_mutation_id) {
         Ok(command) => command,
         Err(error_) => return send::input_error(error_),
@@ -62,46 +92,22 @@ pub(super) async fn reconcile(
     // Reconciliation is read-only and is available without a process worker,
     // host config, or an execution slot. The shared request gate only bounds
     // concurrent public database work; it cannot reserve or dispatch a job.
-    let _request_permit = match state.foundation.admission.acquire().await {
-        Ok(permit) => permit,
-        Err(_) => return unavailable(),
-    };
+    let _request_permit = try_response!(admit(&state).await);
     let (pool, authenticated, organization_id) =
         match browser_actor(&state, &request, &chat, true).await {
             Ok(value) => value,
             Err(response) => return *response,
         };
-    let actor = match authenticated.native_chat_principal(&organization_id) {
-        Ok(actor) => actor,
-        Err(BrowserAuthError::Forbidden | BrowserAuthError::Unauthorized) => {
-            // Hide whether a target in an inaccessible organization exists.
-            return error(StatusCode::NOT_FOUND, "chat_not_found");
-        }
-        Err(BrowserAuthError::Unavailable) => return unavailable(),
-    };
-
-    match native_chat::lookup_submission(&pool, &actor, &organization_id, &command).await {
-        Ok(Some(receipt)) => {
-            let Some(projection) = send::reconciliation_projection(
-                receipt,
-                &organization_id,
-                &chat,
-                client_mutation_id,
-            ) else {
-                return unavailable();
-            };
-            HttpResponse::Ok()
-                .insert_header((header::CACHE_CONTROL, "no-store"))
-                .json(projection)
-        }
-        Ok(None) => HttpResponse::Ok()
-            .insert_header((header::CACHE_CONTROL, "no-store"))
-            .json(json!({
-                "outcome":"not_found",
-                "clientMutationId":client_mutation_id,
-            })),
-        Err(error_) => result::<Value>(Err(error_)),
-    }
+    let actor = try_response!(
+        reconcile_actor(&authenticated, &organization_id).map_err(|response| *response)
+    );
+    lookup_response(
+        native_chat::lookup_submission(&pool, &actor, &organization_id, &command).await,
+        client_mutation_id,
+        |receipt| {
+            send::reconciliation_projection(receipt, &organization_id, &chat, client_mutation_id)
+        },
+    )
 }
 
 pub(super) async fn first_send_reconcile(
@@ -119,68 +125,31 @@ pub(super) async fn first_send_reconcile(
     {
         return error(StatusCode::NOT_FOUND, "route_not_found");
     }
-    if !request.query_string().is_empty() {
-        return error(StatusCode::BAD_REQUEST, "query_not_allowed");
-    }
-    if body.len() > 128 * 1024 {
-        return error(StatusCode::PAYLOAD_TOO_LARGE, "chat_reconcile_too_large");
-    }
-    if !request
-        .headers()
-        .get(header::CONTENT_TYPE)
-        .and_then(|value| value.to_str().ok())
-        .is_some_and(|value| {
-            value
-                .split(';')
-                .next()
-                .is_some_and(|kind| kind.trim().eq_ignore_ascii_case("application/json"))
-        })
-    {
-        return error(StatusCode::UNSUPPORTED_MEDIA_TYPE, "json_required");
-    }
-    let input: FirstSendInput = match serde_json::from_slice(&body) {
-        Ok(input) => input,
-        Err(_) => return error(StatusCode::BAD_REQUEST, "invalid_chat_reconcile"),
-    };
+    let input: FirstSendInput =
+        try_response!(read_input(&request, &body).map_err(|response| *response));
     let client_mutation_id = input.client_mutation_id().to_owned();
     let command = match input.into_command() {
         Ok(command) => command,
         Err(error_) => return send::input_error(error_),
     };
-    let _request_permit = match state.foundation.admission.acquire().await {
-        Ok(permit) => permit,
-        Err(_) => return unavailable(),
-    };
+    let _request_permit = try_response!(admit(&state).await);
     let (pool, authenticated, organization_id) =
         match browser_actor_for_org(&state, &request, &organization_id, true).await {
             Ok(value) => value,
             Err(response) => return *response,
         };
-    let actor = match authenticated.native_chat_principal(&organization_id) {
-        Ok(actor) => actor,
-        Err(BrowserAuthError::Forbidden | BrowserAuthError::Unauthorized) => {
-            return error(StatusCode::NOT_FOUND, "chat_not_found");
-        }
-        Err(BrowserAuthError::Unavailable) => return unavailable(),
-    };
-
-    match native_chat::lookup_first_send_submission(&pool, &actor, &organization_id, &command).await
-    {
-        Ok(Some(receipt)) => {
-            let Some(projection) = send::first_send_reconciliation_projection(
+    let actor = try_response!(
+        reconcile_actor(&authenticated, &organization_id).map_err(|response| *response)
+    );
+    lookup_response(
+        native_chat::lookup_first_send_submission(&pool, &actor, &organization_id, &command).await,
+        &client_mutation_id,
+        |receipt| {
+            send::first_send_reconciliation_projection(
                 receipt,
                 &organization_id,
                 &client_mutation_id,
-            ) else {
-                return unavailable();
-            };
-            HttpResponse::Ok()
-                .insert_header((header::CACHE_CONTROL, "no-store"))
-                .json(projection)
-        }
-        Ok(None) => HttpResponse::Ok()
-            .insert_header((header::CACHE_CONTROL, "no-store"))
-            .json(json!({"outcome":"not_found","clientMutationId":client_mutation_id})),
-        Err(error_) => result::<Value>(Err(error_)),
-    }
+            )
+        },
+    )
 }

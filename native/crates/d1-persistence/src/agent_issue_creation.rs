@@ -77,16 +77,14 @@ pub async fn resolve_for_run(
             ))
         };
     }
-    let persisted: Option<String> = sqlx::query_scalar(
+    let persisted: Option<String> = pg_scalar!(
         "SELECT id::text FROM agent_issue_creation_requests
          WHERE org_id=$1::uuid AND agent_id=$2::uuid AND run_id=$3::uuid
            AND (status IN ('queued','running','deferred')
              OR (status='succeeded' AND created_issue_id IS NOT NULL))
          LIMIT 1 FOR UPDATE",
+        [org_id, agent_id, run_id],
     )
-    .bind(org_id)
-    .bind(agent_id)
-    .bind(run_id)
     .fetch_optional(&mut **tx)
     .await?;
     if ids.is_empty() && persisted.is_none() {
@@ -108,16 +106,13 @@ pub async fn resolve_for_run(
     let Some(request_id) = ids.first() else {
         return Ok(None);
     };
-    let matched: bool = sqlx::query_scalar(
+    let matched: bool = pg_scalar!(
         "SELECT EXISTS (SELECT 1 FROM agent_issue_creation_requests
          WHERE id=$1::uuid AND org_id=$2::uuid AND agent_id=$3::uuid
            AND (run_id IS NULL OR run_id=$4::uuid)
            AND status IN ('queued','running','deferred'))",
+        [request_id, org_id, agent_id, run_id],
     )
-    .bind(request_id)
-    .bind(org_id)
-    .bind(agent_id)
-    .bind(run_id)
     .fetch_one(&mut **tx)
     .await?;
     if !matched {
@@ -138,7 +133,7 @@ pub async fn complete_for_created_issue(
     request_id: &str,
     issue_id: &str,
 ) -> Result<(), AgentIssueCreationError> {
-    sqlx::query(
+    pg_query!(
         "UPDATE agent_issue_creation_requests request
          SET status='succeeded', run_id=$3::uuid, created_issue_id=$5::uuid,
              finished_at=clock_timestamp(), error=NULL, updated_at=clock_timestamp()
@@ -149,15 +144,11 @@ pub async fn complete_for_created_issue(
            AND EXISTS (SELECT 1 FROM issues i WHERE i.id=$5::uuid AND i.org_id=$1::uuid
              AND i.origin_kind='agent_issue_creation' AND i.origin_id=$4::text
              AND i.origin_run_id=$3::text AND i.created_by_agent_id=$2::uuid)",
+        [org_id, agent_id, run_id, request_id, issue_id],
     )
-    .bind(org_id)
-    .bind(agent_id)
-    .bind(run_id)
-    .bind(request_id)
-    .bind(issue_id)
     .execute(&mut **tx)
     .await?;
-    let Some(row) = sqlx::query(
+    let Some(row) = pg_query!(
         "SELECT request.requested_by_user_id, i.identifier, i.title, a.name AS agent_name
          FROM agent_issue_creation_requests request
          JOIN issues i ON i.id=request.created_issue_id AND i.org_id=request.org_id
@@ -167,12 +158,8 @@ pub async fn complete_for_created_issue(
            AND request.created_issue_id=$5::uuid AND request.status='succeeded'
            AND i.origin_kind='agent_issue_creation' AND i.origin_id=$4::text
            AND i.origin_run_id=$3::text AND i.created_by_agent_id=$2::uuid",
+        [org_id, agent_id, run_id, request_id, issue_id],
     )
-    .bind(org_id)
-    .bind(agent_id)
-    .bind(run_id)
-    .bind(request_id)
-    .bind(issue_id)
     .fetch_optional(&mut **tx)
     .await?
     else {

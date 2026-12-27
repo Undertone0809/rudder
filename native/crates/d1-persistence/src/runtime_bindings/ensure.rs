@@ -76,12 +76,11 @@ pub(super) async fn ensure_tx(
             "Agent is not selected for this Chat conversation",
         ));
     }
-    let agent = sqlx::query(
+    let agent = pg_query!(
         "SELECT agent_runtime_type, status FROM agents
          WHERE org_id=$1::uuid AND id=$2::uuid",
+        [organization_id, &agent_id],
     )
-    .bind(organization_id)
-    .bind(&agent_id)
     .fetch_optional(&mut **tx)
     .await?
     .ok_or_else(|| http(404, "Agent not found"))?;
@@ -103,7 +102,7 @@ pub(super) async fn ensure_tx(
         principal_scope_ref,
     };
 
-    let current = sqlx::query(
+    let current = pg_query!(
         "SELECT id::text AS id, agent_id::text AS agent_id, runtime_type,
                 host_id, profile_id, workspace_binding_id, instructions_revision,
                 capability_revision, principal_scope_ref, current_segment_id::text AS current_segment_id
@@ -111,9 +110,8 @@ pub(super) async fn ensure_tx(
          WHERE org_id=$1::uuid AND target_type='chat_conversation' AND target_id=$2
                AND status='active'
          FOR UPDATE",
+        [organization_id, conversation_id],
     )
-    .bind(organization_id)
-    .bind(conversation_id)
     .fetch_optional(&mut **tx)
     .await?;
 
@@ -122,16 +120,15 @@ pub(super) async fn ensure_tx(
         lock_binding(tx, organization_id, &binding_id).await?;
         // Re-read after acquiring the binding lock so the returned canonical
         // state is current even if a future writer shares this lock protocol.
-        let row = sqlx::query(
+        let row = pg_query!(
             "SELECT id::text AS id, agent_id::text AS agent_id, runtime_type,
                     host_id, profile_id, workspace_binding_id, instructions_revision,
                     capability_revision, principal_scope_ref, current_segment_id::text AS current_segment_id
              FROM runtime_bindings
              WHERE org_id=$1::uuid AND id=$2::uuid AND status='active'
              FOR UPDATE",
+            [organization_id, &binding_id],
         )
-        .bind(organization_id)
-        .bind(&binding_id)
         .fetch_optional(&mut **tx)
         .await?
         .ok_or_else(|| http(409, "Runtime binding changed while ensuring Chat"))?;
@@ -158,7 +155,7 @@ pub(super) async fn ensure_tx(
         return Err(http(409, "Current Native Chat binding is missing"));
     }
 
-    let binding_id: String = sqlx::query_scalar(
+    let binding_id: String = pg_scalar!(
         "INSERT INTO runtime_bindings
            (org_id, conversation_id, target_type, target_id, principal_scope_ref,
             agent_id, runtime_type, host_id, profile_id, workspace_binding_id,
@@ -166,39 +163,37 @@ pub(super) async fn ensure_tx(
          VALUES ($1::uuid, $2::uuid, 'chat_conversation', $2::uuid::text, $3, $4::uuid, $5, $6, $7,
                  $8, $9, $10, 'native', 0, 'active')
          RETURNING id::text",
+        [
+            organization_id,
+            conversation_id,
+            &identity.principal_scope_ref,
+            &identity.agent_id,
+            &identity.runtime_type,
+            &identity.host_id,
+            &identity.profile_id,
+            &identity.workspace_binding_id,
+            &identity.instructions_revision,
+            &identity.capability_revision,
+        ],
     )
-    .bind(organization_id)
-    .bind(conversation_id)
-    .bind(&identity.principal_scope_ref)
-    .bind(&identity.agent_id)
-    .bind(&identity.runtime_type)
-    .bind(&identity.host_id)
-    .bind(&identity.profile_id)
-    .bind(&identity.workspace_binding_id)
-    .bind(&identity.instructions_revision)
-    .bind(&identity.capability_revision)
     .fetch_one(&mut **tx)
     .await?;
     lock_binding(tx, organization_id, &binding_id).await?;
 
-    let segment_id: String = sqlx::query_scalar(
+    let segment_id: String = pg_scalar!(
         "INSERT INTO native_segments (org_id, binding_id, runtime_type, segment_ordinal, state)
          VALUES ($1::uuid, $2::uuid, $3, 0, 'pending')
          RETURNING id::text",
+        [organization_id, &binding_id, &identity.runtime_type],
     )
-    .bind(organization_id)
-    .bind(&binding_id)
-    .bind(&identity.runtime_type)
     .fetch_one(&mut **tx)
     .await?;
-    sqlx::query(
+    pg_query!(
         "UPDATE runtime_bindings
          SET current_segment_id=$3::uuid, updated_at=now()
          WHERE org_id=$1::uuid AND id=$2::uuid AND status='active'",
+        [organization_id, &binding_id, &segment_id],
     )
-    .bind(organization_id)
-    .bind(&binding_id)
-    .bind(&segment_id)
     .execute(&mut **tx)
     .await?;
 

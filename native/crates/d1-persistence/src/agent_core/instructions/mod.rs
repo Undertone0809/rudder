@@ -479,16 +479,13 @@ fn durable_bundle(bundle: &AgentCreateInstructionsBundle) -> io::Result<DurableB
     let mut files = BTreeMap::new();
     for (path, body) in &bundle.files {
         let path = bundle_path(path)?;
-        if let Some(previous) = casefolded.insert(path.to_lowercase(), path.clone())
-            && previous != path
-        {
-            return Err(invalid(
-                "Instruction bundle paths collide on a case-insensitive host",
-            ));
-        }
-        if files.insert(path, body.clone()).is_some() {
-            return Err(invalid("Duplicate instruction bundle path"));
-        }
+        insert_bundle_file(
+            &mut files,
+            &mut casefolded,
+            path,
+            body,
+            "Duplicate instruction bundle path",
+        )?;
     }
     Ok(DurableBundle {
         entry_file,
@@ -497,6 +494,26 @@ fn durable_bundle(bundle: &AgentCreateInstructionsBundle) -> io::Result<DurableB
         replace_existing: false,
         clear_legacy_prompt_template: bundle.clear_legacy_prompt_template,
     })
+}
+
+fn insert_bundle_file(
+    files: &mut BTreeMap<String, String>,
+    casefolded: &mut BTreeMap<String, String>,
+    path: String,
+    body: &str,
+    duplicate: &'static str,
+) -> io::Result<()> {
+    if let Some(previous) = casefolded.insert(path.to_lowercase(), path.clone())
+        && previous != path
+    {
+        return Err(invalid(
+            "Instruction bundle paths collide on a case-insensitive host",
+        ));
+    }
+    if files.insert(path, body.to_owned()).is_some() {
+        return Err(invalid(duplicate));
+    }
+    Ok(())
 }
 
 fn validate_bundle_limits(entry_file: &str, files: &BTreeMap<String, String>) -> io::Result<()> {
@@ -523,7 +540,7 @@ fn validate_bundle_limits(entry_file: &str, files: &BTreeMap<String, String>) ->
     Ok(())
 }
 
-fn bundle_path(value: &str) -> io::Result<String> {
+pub(super) fn bundle_path(value: &str) -> io::Result<String> {
     let value = value.replace('\\', "/");
     if value.is_empty()
         || value.starts_with('/')
@@ -551,30 +568,22 @@ pub(super) async fn enqueue_create_bundle(
     let bundle = durable_bundle(bundle).map_err(|error| http(422, error.to_string()))?;
     let files =
         serde_json::to_value(&bundle.files).map_err(|_| http(500, "Internal server error"))?;
-    sqlx::query(
+    pg_query!(
         "INSERT INTO agent_instruction_bundles
            (agent_id,org_id,entry_file,files,clear_legacy_prompt_template,state,attempts,next_attempt_at)
          VALUES ($1::uuid,$2::uuid,$3,$4::jsonb,$5,'pending',0,now())",
+        [
+            agent_id, org, &bundle.entry_file, files.to_string(),
+            bundle.clear_legacy_prompt_template,
+        ],
     )
-    .bind(agent_id)
-    .bind(org)
-    .bind(&bundle.entry_file)
-    .bind(files.to_string())
-    .bind(bundle.clear_legacy_prompt_template)
     .execute(&mut **tx)
     .await?;
     Ok(())
 }
 
 pub(super) fn create_feature_enabled() -> bool {
-    std::env::var("RUDDER_AGENT_CREATE_INSTRUCTIONS_DURABLE_ENABLED")
-        .ok()
-        .is_some_and(|value| {
-            matches!(
-                value.trim().to_ascii_lowercase().as_str(),
-                "1" | "true" | "yes"
-            )
-        })
+    super::creation_flag_enabled("RUDDER_AGENT_CREATE_INSTRUCTIONS_DURABLE_ENABLED")
 }
 
 struct BundleLocation {
@@ -632,16 +641,13 @@ fn decode_durable_bundle(
         let body = body
             .as_str()
             .ok_or_else(|| invalid("Invalid persisted instruction bundle content"))?;
-        if let Some(previous) = casefolded.insert(path.to_lowercase(), path.clone())
-            && previous != path
-        {
-            return Err(invalid(
-                "Instruction bundle paths collide on a case-insensitive host",
-            ));
-        }
-        if output.insert(path, body.to_owned()).is_some() {
-            return Err(invalid("Duplicate persisted instruction bundle path"));
-        }
+        insert_bundle_file(
+            &mut output,
+            &mut casefolded,
+            path,
+            body,
+            "Duplicate persisted instruction bundle path",
+        )?;
     }
     Ok(DurableBundle {
         entry_file,
@@ -681,13 +687,7 @@ fn materialize_bundle_locked(
     bundle: &DurableBundle,
     cwd: &Path,
 ) -> io::Result<PathBuf> {
-    if workspace_key.is_empty()
-        || !workspace_key
-            .bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-'))
-    {
-        return Err(invalid("Invalid Agent workspace key"));
-    }
+    validate_workspace_key(workspace_key)?;
     // storage::ensure creates the organization layout. Reject a pre-existing
     // agents/workspace/instructions symlink or foreign organization identity
     // before that call can follow it while creating children.
@@ -813,13 +813,7 @@ fn bundle_location(
     } else {
         js_trim(text(row, "workspaceKey")).to_owned()
     };
-    if workspace.is_empty()
-        || !workspace
-            .bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-'))
-    {
-        return Err(invalid("Invalid Agent workspace key"));
-    }
+    validate_workspace_key(&workspace)?;
     let agent_root = root.join("agents").join(&workspace);
     let managed = agent_root.join("instructions");
     let config = &row["agentRuntimeConfig"];
@@ -924,8 +918,7 @@ fn bundle_location(
     })
 }
 
-fn validated_workspace_key(row: &Value) -> io::Result<String> {
-    let workspace = super::reads::workspace_key(row);
+fn validate_workspace_key(workspace: &str) -> io::Result<()> {
     if workspace.is_empty()
         || !workspace
             .bytes()
@@ -933,6 +926,12 @@ fn validated_workspace_key(row: &Value) -> io::Result<String> {
     {
         return Err(invalid("Invalid Agent workspace key"));
     }
+    Ok(())
+}
+
+fn validated_workspace_key(row: &Value) -> io::Result<String> {
+    let workspace = super::reads::workspace_key(row);
+    validate_workspace_key(&workspace)?;
     Ok(workspace)
 }
 
@@ -1313,13 +1312,7 @@ fn instruction_path_key(
 }
 
 fn managed_root(host: &Host, org: &str, workspace: &str, cwd: &str) -> io::Result<PathBuf> {
-    if workspace.is_empty()
-        || !workspace
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
-    {
-        return Err(invalid("Invalid Agent workspace key"));
-    }
+    validate_workspace_key(workspace)?;
     let _ = cwd;
     let (storage_root, _) = storage::root(host, org)?;
     validate_workspace_for_io(host, org, &storage_root, workspace)?;
@@ -1334,8 +1327,7 @@ fn summary(root: &Path, entry: &str) -> io::Result<Vec<Value>> {
     let mut output = Vec::new();
     for file in files(root)? {
         let stat = disk::metadata(root.join(&file))?;
-        let lower = file.to_ascii_lowercase();
-        output.push(json!({"path":file,"size":stat.len(),"language":infer_language(&file),"markdown":lower.ends_with(".md"),"isEntryFile":file==entry,"editable":true,"deprecated":false,"virtual":false}));
+        output.push(instruction_file_summary(&file, stat.len(), entry));
     }
     Ok(output)
 }
@@ -1343,22 +1335,23 @@ fn summary(root: &Path, entry: &str) -> io::Result<Vec<Value>> {
 fn summary_for_contents(files: &BTreeMap<String, String>, entry: &str) -> Vec<Value> {
     let mut output = files
         .iter()
-        .map(|(path, body)| {
-            let lower = path.to_ascii_lowercase();
-            json!({
-                "path": path,
-                "size": body.len(),
-                "language": infer_language(path),
-                "markdown": lower.ends_with(".md"),
-                "isEntryFile": path == entry,
-                "editable": true,
-                "deprecated": false,
-                "virtual": false,
-            })
-        })
+        .map(|(path, body)| instruction_file_summary(path, body.len() as u64, entry))
         .collect::<Vec<_>>();
     output.sort_by(|left, right| left["path"].as_str().cmp(&right["path"].as_str()));
     output
+}
+
+fn instruction_file_summary(path: &str, size: u64, entry: &str) -> Value {
+    json!({
+        "path": path,
+        "size": size,
+        "language": infer_language(path),
+        "markdown": path.to_ascii_lowercase().ends_with(".md"),
+        "isEntryFile": path == entry,
+        "editable": true,
+        "deprecated": false,
+        "virtual": false,
+    })
 }
 
 /// Keep file language labels compatible with the legacy Node service.  These
@@ -1410,7 +1403,12 @@ fn legacy_prompt_summary(config: &serde_json::Map<String, Value>, files: &mut Ve
     {
         return;
     }
-    files.push(json!({
+    files.push(legacy_prompt_file_summary(content));
+    files.sort_by(|left, right| left["path"].as_str().cmp(&right["path"].as_str()));
+}
+
+fn legacy_prompt_file_summary(content: &str) -> Value {
+    json!({
         "path": "promptTemplate.legacy.md",
         "size": js_string_len(content),
         "language": "markdown",
@@ -1419,8 +1417,7 @@ fn legacy_prompt_summary(config: &serde_json::Map<String, Value>, files: &mut Ve
         "editable": true,
         "deprecated": true,
         "virtual": true,
-    }));
-    files.sort_by(|left, right| left["path"].as_str().cmp(&right["path"].as_str()));
+    })
 }
 
 fn legacy_prompt_active(config: &serde_json::Map<String, Value>, key: &str) -> bool {
@@ -1668,33 +1665,13 @@ pub(super) async fn read_operation(
             .and_then(Value::as_str)
             .map(js_trim)
             .ok_or_else(|| http(404, "Instructions file not found"))?;
-        return Ok(json!({
-            "path": path,
-            "size": js_string_len(content),
-            "language": "markdown",
-            "markdown": true,
-            "isEntryFile": false,
-            "editable": true,
-            "deprecated": true,
-            "virtual": true,
-            "content": content,
-        }));
+        let mut response = legacy_prompt_file_summary(content);
+        response["content"] = json!(content);
+        return Ok(response);
     }
-    preflight_root(&root, false).map_err(|error| {
-        if error.kind() == io::ErrorKind::NotFound {
-            http(404, "Instructions file not found")
-        } else {
-            http(422, error.to_string())
-        }
-    })?;
+    preflight_root(&root, false).map_err(file_preflight_response_error)?;
     let absolute = root.join(&path);
-    preflight_file(&absolute).map_err(|error| {
-        if error.kind() == io::ErrorKind::NotFound {
-            http(404, "Instructions file not found")
-        } else {
-            http(422, error.to_string())
-        }
-    })?;
+    preflight_file(&absolute).map_err(file_preflight_response_error)?;
     let metadata = lstat(&absolute)
         .map_err(|_| http(404, "Instructions file not found"))?
         .ok_or_else(|| http(404, "Instructions file not found"))?;
@@ -1703,9 +1680,54 @@ pub(super) async fn read_operation(
     }
     let content =
         disk::read_to_string(&absolute).map_err(|_| http(404, "Instructions file not found"))?;
-    Ok(
-        json!({"path":path,"size":metadata.len(),"language":infer_language(&path),"markdown":path.to_ascii_lowercase().ends_with(".md"),"isEntryFile":path==entry,"editable":true,"deprecated":false,"virtual":false,"content":content}),
-    )
+    let mut response = instruction_file_summary(&path, metadata.len(), &entry);
+    response["content"] = json!(content);
+    Ok(response)
+}
+
+fn managed_bundle_config(
+    config: &mut serde_json::Map<String, Value>,
+    root: &Path,
+    mode: &str,
+    entry: &str,
+    input: &Value,
+) {
+    config.insert("instructionsBundleMode".into(), json!(mode));
+    config.insert("instructionsRootPath".into(), json!(root.to_string_lossy()));
+    config.insert("instructionsEntryFile".into(), json!(entry));
+    config.insert(
+        "instructionsFilePath".into(),
+        json!(root.join(entry).to_string_lossy()),
+    );
+    if input
+        .get("clearLegacyPromptTemplate")
+        .and_then(Value::as_bool)
+        == Some(true)
+    {
+        config.remove("promptTemplate");
+        config.remove("bootstrapPromptTemplate");
+    }
+}
+
+fn read_text_files(root: &Path) -> Result<impl Iterator<Item = (String, String)> + '_> {
+    let paths = if root.is_dir() {
+        files(root).map_err(|_| http(500, "Internal server error"))?
+    } else {
+        Vec::new()
+    };
+    Ok(paths.into_iter().filter_map(|file| {
+        disk::read_to_string(root.join(&file))
+            .ok()
+            .map(|body| (file, body))
+    }))
+}
+
+fn file_preflight_response_error(error: io::Error) -> AgentCoreError {
+    if error.kind() == io::ErrorKind::NotFound {
+        http(404, "Instructions file not found")
+    } else {
+        http(422, error.to_string())
+    }
 }
 
 pub(super) async fn write_operation(
@@ -1761,18 +1783,10 @@ pub(super) async fn write_operation(
             Some(&json!({"path":"promptTemplate.legacy.md","size":js_string_len(exposed_content)})),
         )
         .await?;
-        return Ok(json!({
-            "path": "promptTemplate.legacy.md",
-            "size": js_string_len(exposed_content),
-            "language": "markdown",
-            "markdown": true,
-            "isEntryFile": false,
-            "editable": true,
-            "deprecated": true,
-            "virtual": true,
-            "content": exposed_content,
-            "agentRuntimeConfig": updated["agentRuntimeConfig"],
-        }));
+        let mut response = legacy_prompt_file_summary(exposed_content);
+        response["content"] = json!(exposed_content);
+        response["agentRuntimeConfig"] = updated["agentRuntimeConfig"].clone();
+        return Ok(response);
     }
     if op == "instructions-path-patch" {
         if before["instructionsBundleMode"].as_str() == Some("external") {
@@ -1844,45 +1858,15 @@ pub(super) async fn write_operation(
         )
         .map_err(|e| http(422, e.to_string()))?;
         preflight_root(&root, true).map_err(|error| http(422, error.to_string()))?;
-        config.insert("instructionsBundleMode".into(), json!(mode));
-        config.insert("instructionsRootPath".into(), json!(root.to_string_lossy()));
         let entry_file = input
             .get("entryFile")
             .and_then(Value::as_str)
             .unwrap_or("SOUL.md");
-        let entry_file = bundle_path(entry_file).map_err(|error| http(422, error.to_string()))?;
-        config.insert("instructionsEntryFile".into(), json!(entry_file));
-        config.insert(
-            "instructionsFilePath".into(),
-            json!(
-                root.join(
-                    config["instructionsEntryFile"]
-                        .as_str()
-                        .unwrap_or("SOUL.md")
-                )
-                .to_string_lossy()
-            ),
-        );
-        if input
-            .get("clearLegacyPromptTemplate")
-            .and_then(Value::as_bool)
-            == Some(true)
-        {
-            config.remove("promptTemplate");
-            config.remove("bootstrapPromptTemplate");
-        }
-        let entry = config["instructionsEntryFile"]
-            .as_str()
-            .unwrap_or("SOUL.md")
-            .to_owned();
-        let mut bundle_files = serde_json::Map::new();
-        if root.is_dir() {
-            for file in files(&root).map_err(|_| http(500, "Internal server error"))? {
-                if let Ok(body) = disk::read_to_string(root.join(&file)) {
-                    bundle_files.insert(file, json!(body));
-                }
-            }
-        }
+        let entry = bundle_path(entry_file).map_err(|error| http(422, error.to_string()))?;
+        managed_bundle_config(&mut config, &root, mode, &entry, input);
+        let mut bundle_files: serde_json::Map<String, Value> = read_text_files(&root)?
+            .map(|(path, content)| (path, json!(content)))
+            .collect();
         if bundle_files.is_empty() {
             bundle_files.insert(entry.clone(), json!(""));
         }
@@ -1975,12 +1959,8 @@ pub(super) async fn write_operation(
         for path in pending_bundle.deletions {
             desired.remove(&path);
         }
-    } else if root.is_dir() {
-        for file in files(&root).map_err(|_| http(500, "Internal server error"))? {
-            if let Ok(body) = disk::read_to_string(root.join(&file)) {
-                desired.insert(file, body);
-            }
-        }
+    } else {
+        desired.extend(read_text_files(&root)?);
     }
     let mut delete_marker = Vec::<String>::new();
     if op == "instructions-file-put" {
@@ -2005,28 +1985,7 @@ pub(super) async fn write_operation(
     sqlx::query("INSERT INTO agent_instruction_bundles (agent_id,org_id,entry_file,files,clear_legacy_prompt_template,state,attempts,next_attempt_at) VALUES ($1::uuid,$2::uuid,$3,$4::jsonb,$5,'pending',0,now()) ON CONFLICT(agent_id) DO UPDATE SET org_id=excluded.org_id,entry_file=excluded.entry_file,files=excluded.files,clear_legacy_prompt_template=excluded.clear_legacy_prompt_template,state='pending',attempts=0,next_attempt_at=now(),last_error=NULL,materialized_at=NULL,updated_at=now()")
         .bind(id).bind(ctx.org).bind(&entry).bind(files_value.to_string()).bind(clear_legacy_prompt_template).execute(&mut **tx).await?;
     let mut config = before.as_object().cloned().unwrap_or_default();
-    config.insert("instructionsBundleMode".into(), json!("managed"));
-    config.insert("instructionsRootPath".into(), json!(root.to_string_lossy()));
-    config.insert("instructionsEntryFile".into(), json!(entry));
-    config.insert(
-        "instructionsFilePath".into(),
-        json!(
-            root.join(
-                config["instructionsEntryFile"]
-                    .as_str()
-                    .unwrap_or("SOUL.md")
-            )
-            .to_string_lossy()
-        ),
-    );
-    if input
-        .get("clearLegacyPromptTemplate")
-        .and_then(Value::as_bool)
-        == Some(true)
-    {
-        config.remove("promptTemplate");
-        config.remove("bootstrapPromptTemplate");
-    }
+    managed_bundle_config(&mut config, &root, "managed", &entry, input);
     let mut response_files = summary_for_contents(&response_contents, &entry);
     legacy_prompt_summary(&config, &mut response_files);
     let updated = super::update(
@@ -2051,9 +2010,10 @@ pub(super) async fn write_operation(
     .await?;
     if op == "instructions-file-put" {
         let content = input["content"].as_str().unwrap_or("");
-        return Ok(
-            json!({"path":path,"size":content.len(),"language":infer_language(&path),"markdown":path.to_ascii_lowercase().ends_with(".md"),"isEntryFile":path==entry,"editable":true,"deprecated":false,"virtual":false,"content":content,"agentRuntimeConfig":updated["agentRuntimeConfig"]}),
-        );
+        let mut response = instruction_file_summary(&path, content.len() as u64, &entry);
+        response["content"] = json!(content);
+        response["agentRuntimeConfig"] = updated["agentRuntimeConfig"].clone();
+        return Ok(response);
     }
     Ok(
         json!({"agentId":id,"orgId":ctx.org,"mode":"managed","rootPath":root,"managedRootPath":root,"entryFile":entry,"resolvedEntryPath":root.join(&entry),"editable":true,"warnings":[],"legacyPromptTemplateActive":legacy_prompt_active(&config,"promptTemplate"),"legacyBootstrapPromptTemplateActive":legacy_prompt_active(&config,"bootstrapPromptTemplate"),"files":response_files}),
@@ -2198,14 +2158,12 @@ pub(super) async fn library_path(
             // when it fails. Only the actor that started the request may
             // commit the retry state; otherwise leave the pending row intact.
             revalidate_library_actor(tx, ctx, native_auth).await?;
-            sqlx::query(
+            pg_query!(
                 "UPDATE agent_instruction_bundles
                     SET state='repair',attempts=attempts+1,next_attempt_at=now(),last_error=$3,updated_at=now()
                   WHERE org_id=$1::uuid AND agent_id=$2::uuid AND state IN ('pending','repair')",
+                [ctx.org, &agent_id, error.chars().take(1024).collect::<String>()],
             )
-            .bind(ctx.org)
-            .bind(&agent_id)
-            .bind(error.chars().take(1024).collect::<String>())
             .execute(&mut **tx)
             .await?;
         } else {
@@ -2238,7 +2196,7 @@ pub(super) async fn library_path(
             if agent_exists.is_none() {
                 return Err(http(404, "Agent not found"));
             }
-            sqlx::query(
+            pg_query!(
                 "UPDATE agents
                     SET agent_runtime_config =
                       ((COALESCE(agent_runtime_config,'{}'::jsonb)
@@ -2251,22 +2209,19 @@ pub(super) async fn library_path(
                         - CASE WHEN $6 THEN ARRAY['promptTemplate','bootstrapPromptTemplate']::text[] ELSE ARRAY[]::text[] END),
                         updated_at=now()
                   WHERE org_id=$1::uuid AND id=$2::uuid",
+                [
+                    ctx.org, &agent_id, &managed_root, entry_file, &managed_entry,
+                    *clear_legacy,
+                ],
             )
-            .bind(ctx.org)
-            .bind(&agent_id)
-            .bind(&managed_root)
-            .bind(entry_file)
-            .bind(&managed_entry)
-            .bind(*clear_legacy)
             .execute(&mut **tx)
             .await?;
-            sqlx::query(
+            pg_query!(
                 "UPDATE agent_instruction_bundles
                     SET state='materialized',attempts=attempts+1,next_attempt_at=now(),last_error=NULL,materialized_at=now(),updated_at=now()
                   WHERE org_id=$1::uuid AND agent_id=$2::uuid AND state IN ('pending','repair')",
+                [ctx.org, &agent_id],
             )
-            .bind(ctx.org)
-            .bind(&agent_id)
             .execute(&mut **tx)
             .await?;
         }

@@ -10,14 +10,13 @@ use crate::local_account_auth::{
 use crate::native_session_auth::{
     NativeIngressIdentity, NativeSessionResolution, has_session_cookie,
 };
-use crate::public_ingress::IngressState;
+use crate::public_ingress::{BodyReadError, IngressState, collect_body};
 use crate::public_ingress_config::NativeSessionAuthKind;
 use actix_web::{
     HttpRequest, HttpResponse,
     http::{Method, StatusCode, header},
     web,
 };
-use futures_util::StreamExt;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 use url::Url;
@@ -37,49 +36,30 @@ pub(super) enum LocalAccountEndpoint {
 
 pub(super) fn endpoint_for_path(path: &str) -> Option<LocalAccountEndpoint> {
     let path = path.strip_suffix('/').unwrap_or(path);
-    if path.eq_ignore_ascii_case("/api/auth/local-exchange") {
-        Some(LocalAccountEndpoint::Exchange)
-    } else if path.eq_ignore_ascii_case("/api/auth/local-offline") {
-        Some(LocalAccountEndpoint::Offline)
-    } else if path.eq_ignore_ascii_case("/api/auth/local-claim") {
-        Some(LocalAccountEndpoint::Claim)
-    } else if path.eq_ignore_ascii_case("/api/auth/local-signout-all") {
-        Some(LocalAccountEndpoint::SignoutAll)
-    } else {
-        None
+    ROUTES
+        .iter()
+        .find(|(candidate, _)| path.eq_ignore_ascii_case(candidate))
+        .map(|(_, endpoint)| *endpoint)
+}
+
+const ROUTES: &[(&str, LocalAccountEndpoint)] = &[
+    ("/api/auth/local-exchange", LocalAccountEndpoint::Exchange),
+    ("/api/auth/local-offline", LocalAccountEndpoint::Offline),
+    ("/api/auth/local-claim", LocalAccountEndpoint::Claim),
+    (
+        "/api/auth/local-signout-all",
+        LocalAccountEndpoint::SignoutAll,
+    ),
+];
+
+pub(super) fn configure(routes: &mut web::ServiceConfig) {
+    for &(path, endpoint) in ROUTES {
+        routes.route(
+            path,
+            web::route()
+                .to(move |state, request, payload| handle(state, request, payload, endpoint)),
+        );
     }
-}
-
-pub(super) async fn local_exchange(
-    state: web::Data<IngressState>,
-    request: HttpRequest,
-    payload: web::Payload,
-) -> HttpResponse {
-    handle(state, request, payload, LocalAccountEndpoint::Exchange).await
-}
-
-pub(super) async fn local_offline(
-    state: web::Data<IngressState>,
-    request: HttpRequest,
-    payload: web::Payload,
-) -> HttpResponse {
-    handle(state, request, payload, LocalAccountEndpoint::Offline).await
-}
-
-pub(super) async fn local_claim(
-    state: web::Data<IngressState>,
-    request: HttpRequest,
-    payload: web::Payload,
-) -> HttpResponse {
-    handle(state, request, payload, LocalAccountEndpoint::Claim).await
-}
-
-pub(super) async fn local_signout_all(
-    state: web::Data<IngressState>,
-    request: HttpRequest,
-    payload: web::Payload,
-) -> HttpResponse {
-    handle(state, request, payload, LocalAccountEndpoint::SignoutAll).await
 }
 
 pub(super) async fn handle(
@@ -174,7 +154,7 @@ pub(super) async fn handle(
                 Err(error) => service_error(error, endpoint),
             }
         }
-        LocalAccountEndpoint::Claim => {
+        LocalAccountEndpoint::Claim | LocalAccountEndpoint::SignoutAll => {
             if !valid_ignored_json_body(&request, &body) {
                 return validation_error();
             }
@@ -186,31 +166,21 @@ pub(super) async fn handle(
             if requires_origin && !has_trusted_board_origin(&request) {
                 return api_error(StatusCode::FORBIDDEN, BOARD_ORIGIN_ERROR);
             }
-            match service.claim_legacy_installation(&user_id).await {
-                Ok(result) => HttpResponse::Ok().json(result),
-                Err(error) => service_error(error, endpoint),
-            }
-        }
-        LocalAccountEndpoint::SignoutAll => {
-            if !valid_ignored_json_body(&request, &body) {
-                return validation_error();
-            }
-            let (user_id, requires_origin) =
-                match require_local_board_identity(&state, &request).await {
-                    Ok(identity) => identity,
-                    Err(response) => return *response,
-                };
-            if requires_origin && !has_trusted_board_origin(&request) {
-                return api_error(StatusCode::FORBIDDEN, BOARD_ORIGIN_ERROR);
-            }
-            match service
-                .revoke_all_sessions_owned(user_id, state.foundation.session_revocation.clone())
-                .await
-            {
-                Ok(result) => HttpResponse::Ok().json(json!({
-                    "revokedSessionCount": result.revoked_session_count,
-                })),
-                Err(error) => service_error(error, endpoint),
+            if endpoint == LocalAccountEndpoint::Claim {
+                match service.claim_legacy_installation(&user_id).await {
+                    Ok(result) => HttpResponse::Ok().json(result),
+                    Err(error) => service_error(error, endpoint),
+                }
+            } else {
+                match service
+                    .revoke_all_sessions_owned(user_id, state.foundation.session_revocation.clone())
+                    .await
+                {
+                    Ok(result) => HttpResponse::Ok().json(json!({
+                        "revokedSessionCount": result.revoked_session_count,
+                    })),
+                    Err(error) => service_error(error, endpoint),
+                }
             }
         }
     }
@@ -230,21 +200,7 @@ async fn read_limited_body(
         return Err(BodyReadError::TooLarge);
     }
 
-    let mut body = Vec::new();
-    while let Some(chunk) = payload.next().await {
-        let chunk = chunk.map_err(|_| BodyReadError::Invalid)?;
-        if body.len().saturating_add(chunk.len()) > MAX_LOCAL_ACCOUNT_BODY_BYTES {
-            return Err(BodyReadError::TooLarge);
-        }
-        body.extend_from_slice(&chunk);
-    }
-    Ok(body)
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum BodyReadError {
-    Invalid,
-    TooLarge,
+    collect_body(&mut payload, MAX_LOCAL_ACCOUNT_BODY_BYTES).await
 }
 
 fn parse_json<T: DeserializeOwned>(
@@ -1068,12 +1024,9 @@ mod tests {
             local_account: None,
             cli_auth_browser_auth: None,
         });
-        let app = actix_test::init_service(
-            actix_web::App::new()
-                .app_data(state)
-                .route("/api/auth/local-claim", web::route().to(local_claim)),
-        )
-        .await;
+        let app =
+            actix_test::init_service(actix_web::App::new().app_data(state).configure(configure))
+                .await;
         let response = actix_test::call_service(
             &app,
             actix_test::TestRequest::post()
@@ -1117,12 +1070,9 @@ mod tests {
             local_account: None,
             cli_auth_browser_auth: None,
         });
-        let app = actix_test::init_service(
-            actix_web::App::new()
-                .app_data(state)
-                .route("/api/auth/local-claim", web::route().to(local_claim)),
-        )
-        .await;
+        let app =
+            actix_test::init_service(actix_web::App::new().app_data(state).configure(configure))
+                .await;
         let response = actix_test::call_service(
             &app,
             actix_test::TestRequest::get()

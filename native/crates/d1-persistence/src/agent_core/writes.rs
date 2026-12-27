@@ -192,25 +192,22 @@ async fn create(
 
     // Generate the id in PostgreSQL so the same transaction owns the id,
     // workspace key, row, membership, grant, activity, and budget policy.
-    let id = sqlx::query_scalar::<_, String>(
+    let id = pg_scalar!(
+        String,
         "INSERT INTO agents
            (org_id,name,role,title,icon,capabilities,agent_runtime_type,agent_runtime_config,runtime_config,
             budget_monthly_cents,spent_monthly_cents,permissions,metadata,status,last_heartbeat_at)
          VALUES ($1::uuid,$2,$3,$4,$5,$6,$7,$8::jsonb,$9::jsonb,$10,0,$11::jsonb,$12::jsonb,'idle',NULL)
          RETURNING id::text",
+        [
+            ctx.org, &unique_name, &request.role, request.title.as_deref(), &icon,
+            request.capabilities.as_deref(), &request.agent_runtime_type,
+            normalized_runtime_config.to_string(),
+            request.runtime_config.to_string(), request.budget_monthly_cents as i32,
+            serde_json::to_string(&request.permissions).map_err(|_| http(500, "Internal server error"))?,
+            request.metadata.as_ref().map(Value::to_string),
+        ],
     )
-    .bind(ctx.org)
-    .bind(&unique_name)
-    .bind(&request.role)
-    .bind(request.title.as_deref())
-    .bind(&icon)
-    .bind(request.capabilities.as_deref())
-    .bind(&request.agent_runtime_type)
-    .bind(normalized_runtime_config.to_string())
-    .bind(request.runtime_config.to_string())
-    .bind(request.budget_monthly_cents as i32)
-    .bind(serde_json::to_string(&request.permissions).map_err(|_| http(500, "Internal server error"))?)
-    .bind(request.metadata.as_ref().map(Value::to_string))
     .fetch_one(&mut **tx)
     .await?;
 
@@ -225,12 +222,10 @@ async fn create(
     .filter(|key| !key.trim().is_empty())
     .collect::<std::collections::BTreeSet<_>>();
     let workspace_key = derive_workspace_key(&unique_name, &id, &existing_keys)?;
-    sqlx::query(
+    pg_query!(
         "UPDATE agents SET workspace_key=$1,updated_at=now() WHERE org_id=$2::uuid AND id=$3::uuid",
+        [&workspace_key, ctx.org, &id],
     )
-    .bind(&workspace_key)
-    .bind(ctx.org)
-    .bind(&id)
     .execute(&mut **tx)
     .await?;
 

@@ -1007,23 +1007,37 @@ fn path_env(config: &Value) -> String {
     let host_path = host_path.or(env::var("Path").ok().filter(|value| !value.is_empty()));
     match configured_path {
         Some(value) if !value.is_empty() => value,
-        Some(_) => default_path(),
-        None => host_path.unwrap_or_else(default_path),
+        Some(_) => default_path().to_owned(),
+        None => host_path.unwrap_or_else(|| default_path().to_owned()),
     }
 }
 
-fn default_path() -> String {
-    #[cfg(windows)]
-    {
-        "C:\\Windows\\System32;C:\\Windows;C:\\Windows\\System32\\Wbem".to_owned()
-    }
-    #[cfg(not(windows))]
-    {
-        "/usr/local/bin:/opt/homebrew/bin:/usr/local/sbin:/usr/bin:/bin:/usr/sbin:/sbin".to_owned()
-    }
+#[cfg(windows)]
+fn default_path() -> &'static str {
+    r"C:\Windows\System32;C:\Windows;C:\Windows\System32\Wbem"
+}
+
+#[cfg(not(windows))]
+fn default_path() -> &'static str {
+    "/usr/local/bin:/opt/homebrew/bin:/usr/local/sbin:/usr/bin:/bin:/usr/sbin:/sbin"
+}
+
+#[derive(Clone, Copy, Eq, PartialEq)]
+enum CommandLookup {
+    Provider,
+    Process,
 }
 
 fn resolve_command(command: &str, cwd: &Path, config: &Value) -> Option<PathBuf> {
+    resolve_command_with(command, cwd, config, CommandLookup::Provider)
+}
+
+fn resolve_command_with(
+    command: &str,
+    cwd: &Path,
+    config: &Value,
+    mode: CommandLookup,
+) -> Option<PathBuf> {
     if command.trim().is_empty() {
         return None;
     }
@@ -1037,15 +1051,28 @@ fn resolve_command(command: &str, cwd: &Path, config: &Value) -> Option<PathBuf>
         return executable_file(&candidate).then_some(candidate);
     }
     for directory in env::split_paths(OsStr::new(&path_env(config))) {
-        let candidate = directory.join(command);
-        if executable_file(&candidate) {
-            return Some(candidate);
+        if mode == CommandLookup::Process && directory.as_os_str().is_empty() {
+            continue;
         }
         #[cfg(windows)]
-        for extension in command_path_extensions(config) {
-            let candidate = directory.join(format!("{command}{extension}"));
+        let try_literal = mode == CommandLookup::Provider || command_path.extension().is_some();
+        #[cfg(not(windows))]
+        let try_literal = true;
+        if try_literal {
+            let candidate = directory.join(command);
             if executable_file(&candidate) {
                 return Some(candidate);
+            }
+        }
+        // Windows Process resolution appends PATHEXT only to bare names;
+        // provider probes retain their literal-first lookup and extension order.
+        #[cfg(windows)]
+        if mode == CommandLookup::Provider || command_path.extension().is_none() {
+            for extension in command_path_extensions(config) {
+                let candidate = directory.join(format!("{command}{extension}"));
+                if executable_file(&candidate) {
+                    return Some(candidate);
+                }
             }
         }
     }
@@ -1063,8 +1090,10 @@ fn executable_file(path: &Path) -> bool {
         // a regular file; keep the same preflight boundary before CLI spawn.
         unsafe { libc::access(path.as_ptr(), libc::X_OK) == 0 }
     }
-    #[cfg(windows)]
+    #[cfg(not(unix))]
     {
+        // Node's Windows path probe uses fs.access(F_OK), so extension and
+        // existence are checked without a POSIX executable-bit requirement.
         std::fs::metadata(path).is_ok()
     }
 }
@@ -1135,7 +1164,16 @@ fn ensure_cwd(path: &Path, create_if_missing: bool) -> Result<(), String> {
 }
 
 fn command_error(command: &str, cwd: &Path, config: &Value) -> Option<String> {
-    if resolve_command(command, cwd, config).is_some() {
+    command_error_with(command, cwd, config, CommandLookup::Provider)
+}
+
+fn command_error_with(
+    command: &str,
+    cwd: &Path,
+    config: &Value,
+    mode: CommandLookup,
+) -> Option<String> {
+    if resolve_command_with(command, cwd, config, mode).is_some() {
         None
     } else if command.contains('/') || command.contains('\\') {
         let absolute = if Path::new(command).is_absolute() {
@@ -1264,6 +1302,12 @@ fn string_field<'a>(value: &'a Value, key: &str) -> &'a str {
     value.get(key).and_then(Value::as_str).unwrap_or_default()
 }
 
+fn error_message(value: &Value) -> Option<&str> {
+    value
+        .as_str()
+        .or_else(|| value.get("message").and_then(Value::as_str))
+}
+
 fn claude_summary(output: &ProcessOutput) -> (String, String) {
     let mut assistant_texts = Vec::new();
     let mut result_text = String::new();
@@ -1289,13 +1333,9 @@ fn claude_summary(output: &ProcessOutput) -> (String, String) {
                 result_text = string_field(&event, "result").trim().to_owned();
                 if let Some(values) = event.get("errors").and_then(Value::as_array) {
                     for value in values {
-                        let message = if let Some(message) = value.as_str() {
-                            message.to_owned()
-                        } else {
-                            string_field(value, "message").to_owned()
-                        };
-                        if !message.trim().is_empty() {
-                            errors.push(message);
+                        if let Some(message) = error_message(value).filter(|s| !s.trim().is_empty())
+                        {
+                            errors.push(message.to_owned());
                         }
                     }
                 }
@@ -1374,26 +1414,14 @@ fn opencode_summary(output: &ProcessOutput) -> (String, String) {
         {
             messages.push(text.trim().to_owned());
         }
-        if string_field(&event, "type") == "error" {
-            let err = event.get("error").unwrap_or(&Value::Null);
-            let message = err
-                .as_str()
-                .map(str::to_owned)
-                .or_else(|| {
-                    err.get("message")
-                        .and_then(Value::as_str)
-                        .map(str::to_owned)
-                })
-                .or_else(|| {
-                    event
-                        .get("message")
-                        .and_then(Value::as_str)
-                        .map(str::to_owned)
-                })
-                .unwrap_or_default();
-            if !message.is_empty() {
-                errors.push(message);
-            }
+        if string_field(&event, "type") == "error"
+            && let Some(message) = event
+                .get("error")
+                .and_then(error_message)
+                .or_else(|| event.get("message").and_then(Value::as_str))
+                .filter(|s| !s.is_empty())
+        {
+            errors.push(message.to_owned());
         }
     }
     (messages.join("\n\n").trim().to_owned(), errors.join("\n"))
@@ -1490,18 +1518,8 @@ fn cursor_summary(output: &ProcessOutput) -> (String, String) {
                         .or_else(|| event.get("message"))
                         .or_else(|| event.get("detail"))
                         .unwrap_or(&Value::Null);
-                    let text = value
-                        .as_str()
-                        .map(str::to_owned)
-                        .or_else(|| {
-                            value
-                                .get("message")
-                                .and_then(Value::as_str)
-                                .map(str::to_owned)
-                        })
-                        .unwrap_or_default();
-                    if !text.is_empty() {
-                        errors.push(text);
+                    if let Some(text) = error_message(value).filter(|s| !s.is_empty()) {
+                        errors.push(text.to_owned());
                     }
                 }
                 if string_field(&event, "type") == "result"
@@ -1519,6 +1537,99 @@ fn cursor_summary(output: &ProcessOutput) -> (String, String) {
 
 fn event_type_is_error(value: &Value) -> bool {
     string_field(value, "type") == "error"
+}
+
+enum HelloProbe {
+    Claude,
+    Codex,
+    OpenCode,
+    Pi,
+    Cursor,
+}
+
+impl HelloProbe {
+    fn outcome(self, output: &ProcessOutput, warned: bool) -> Option<String> {
+        let (name, (summary, errors), warnings): (_, _, &[&str]) = match self {
+            Self::Claude => ("Claude", claude_summary(output), &[]),
+            Self::Codex => (
+                "Codex",
+                codex_summary(output),
+                &[
+                    "not logged in",
+                    "login required",
+                    "authentication required",
+                    "unauthorized",
+                    "invalid api key",
+                    "api key required",
+                    "api_key_required",
+                ],
+            ),
+            Self::OpenCode => (
+                "OpenCode",
+                opencode_summary(output),
+                &[
+                    "authentication required",
+                    "api key",
+                    "invalid api key",
+                    "not logged in",
+                    "opencode auth login",
+                    "free usage exceeded",
+                    "providermodelnotfounderror",
+                    "model not found",
+                ],
+            ),
+            Self::Pi => (
+                "Pi",
+                pi_summary(output),
+                &[
+                    "authentication required",
+                    "api key",
+                    "invalid api key",
+                    "not logged in",
+                    "free usage exceeded",
+                    "membership benefits",
+                    "membership is active",
+                    "401",
+                    "unauthorized",
+                ],
+            ),
+            Self::Cursor => (
+                "Cursor",
+                cursor_summary(output),
+                &[
+                    "authentication required",
+                    "not authenticated",
+                    "not logged in",
+                    "unauthorized",
+                    "invalid api key",
+                    "cursor_api_key",
+                    "api key required",
+                    "run 'agent login' first",
+                    "usage limit",
+                    "get cursor pro",
+                    "quota",
+                    "rate limit",
+                    "too many requests",
+                    "429",
+                    "billing",
+                ],
+            ),
+        };
+        let evidence =
+            format!("{errors}\n{}\n{}", output.stdout, output.stderr).to_ascii_lowercase();
+        // Claude login prompts override even a successful greeting. Pi can
+        // report a failed turn in its event stream while exiting successfully.
+        if output.timed_out || (matches!(self, Self::Claude) && claude_auth_required(&evidence)) {
+            return Some(blocking_warn());
+        }
+        if output.status == Some(0) && (!matches!(self, Self::Pi) || errors.is_empty()) {
+            return (warned || !contains_hello(&summary)).then(blocking_warn);
+        }
+        if warnings.iter().any(|pattern| evidence.contains(pattern)) {
+            return Some(blocking_warn());
+        }
+        Some(format!("{name} hello probe failed."))
+    }
 }
 
 async fn test_claude(org_id: &str, config: &Value) -> Result<Option<String>, String> {
@@ -1604,19 +1715,7 @@ async fn test_claude(org_id: &str, config: &Value) -> Result<Option<String>, Str
         45,
     )
     .await?;
-    let (summary, parsed_errors) = claude_summary(&output);
-    let evidence =
-        format!("{parsed_errors}\n{}\n{}", output.stdout, output.stderr).to_ascii_lowercase();
-    if claude_auth_required(&evidence) {
-        warned = true;
-    } else if contains_hello(&summary) && (output.status == Some(0) || output.timed_out) {
-        warned |= output.timed_out;
-    } else if output.timed_out || output.status == Some(0) {
-        warned = true;
-    } else {
-        return Ok(Some("Claude hello probe failed.".to_owned()));
-    }
-    Ok(warned.then(blocking_warn))
+    Ok(HelloProbe::Claude.outcome(&output, warned))
 }
 
 async fn test_codex(org_id: &str, config: &Value) -> Result<Option<String>, String> {
@@ -1649,29 +1748,7 @@ async fn test_codex(org_id: &str, config: &Value) -> Result<Option<String>, Stri
         seconds,
     )
     .await?;
-    let (summary, parsed_error) = codex_summary(&output);
-    let evidence =
-        format!("{parsed_error}\n{}\n{}", output.stdout, output.stderr).to_ascii_lowercase();
-    if output.timed_out {
-        Ok(Some(blocking_warn()))
-    } else if output.status == Some(0) {
-        Ok((!contains_hello(&summary)).then(blocking_warn))
-    } else if [
-        "not logged in",
-        "login required",
-        "authentication required",
-        "unauthorized",
-        "invalid api key",
-        "api key required",
-        "api_key_required",
-    ]
-    .iter()
-    .any(|pattern| evidence.contains(pattern))
-    {
-        Ok(Some(blocking_warn()))
-    } else {
-        Ok(Some("Codex hello probe failed.".to_owned()))
-    }
+    Ok(HelloProbe::Codex.outcome(&output, false))
 }
 
 fn codex_probe_args(config: &Value) -> Vec<String> {
@@ -1740,7 +1817,7 @@ async fn test_opencode(config: &Value) -> Result<Option<String>, String> {
     };
     warned |= discovery_warning;
     let model = nonempty(config, "model").unwrap_or_default();
-    if !provider_model_format(&model) {
+    if !super::validation::provider_model_format(&model) {
         return Ok(Some(
             "OpenCode requires a configured model in provider/model format.".to_owned(),
         ));
@@ -1765,33 +1842,7 @@ async fn test_opencode(config: &Value) -> Result<Option<String>, String> {
         60,
     )
     .await?;
-    let (summary, parsed_error) = opencode_summary(&output);
-    let evidence =
-        format!("{parsed_error}\n{}\n{}", output.stdout, output.stderr).to_ascii_lowercase();
-    if output.timed_out {
-        warned = true;
-    } else if output.status == Some(0) {
-        if !contains_hello(&summary) {
-            warned = true;
-        }
-    } else if [
-        "authentication required",
-        "api key",
-        "invalid api key",
-        "not logged in",
-        "opencode auth login",
-        "free usage exceeded",
-        "providermodelnotfounderror",
-        "model not found",
-    ]
-    .iter()
-    .any(|pattern| evidence.contains(pattern))
-    {
-        warned = true;
-    } else {
-        return Ok(Some("OpenCode hello probe failed.".to_owned()));
-    }
-    Ok(warned.then(blocking_warn))
+    Ok(HelloProbe::OpenCode.outcome(&output, warned))
 }
 
 async fn test_pi(org_id: &str, config: &Value) -> Result<Option<String>, String> {
@@ -1820,7 +1871,7 @@ async fn test_pi(org_id: &str, config: &Value) -> Result<Option<String>, String>
         }
         _ => true,
     };
-    if !provider_model_format(&configured_model) {
+    if !super::validation::provider_model_format(&configured_model) {
         return Ok(Some(
             "Pi requires a configured model in provider/model format.".to_owned(),
         ));
@@ -1828,7 +1879,6 @@ async fn test_pi(org_id: &str, config: &Value) -> Result<Option<String>, String>
     let (provider, model_id) = configured_model
         .split_once('/')
         .unwrap_or(("", configured_model.as_str()));
-    let mut warned = discovery_warning;
     let mut args = vec![
         "-p".into(),
         "Respond with hello.".into(),
@@ -1847,34 +1897,7 @@ async fn test_pi(org_id: &str, config: &Value) -> Result<Option<String>, String>
     args.extend(["--tools".into(), "read".into()]);
     let args = append_extra_args(config, args);
     let output = run_command(&command, &args, &cwd, &probe_config, None, 60).await?;
-    let (summary, parsed_errors) = pi_summary(&output);
-    let evidence =
-        format!("{parsed_errors}\n{}\n{}", output.stdout, output.stderr).to_ascii_lowercase();
-    if output.timed_out {
-        warned = true;
-    } else if output.status == Some(0) && parsed_errors.is_empty() {
-        if !contains_hello(&summary) {
-            warned = true;
-        }
-    } else if [
-        "authentication required",
-        "api key",
-        "invalid api key",
-        "not logged in",
-        "free usage exceeded",
-        "membership benefits",
-        "membership is active",
-        "401",
-        "unauthorized",
-    ]
-    .iter()
-    .any(|pattern| evidence.contains(pattern))
-    {
-        warned = true;
-    } else {
-        return Ok(Some("Pi hello probe failed.".to_owned()));
-    }
-    Ok(warned.then(blocking_warn))
+    Ok(HelloProbe::Pi.outcome(&output, discovery_warning))
 }
 
 async fn test_cursor(config: &Value) -> Result<Option<String>, String> {
@@ -1886,7 +1909,7 @@ async fn test_cursor(config: &Value) -> Result<Option<String>, String> {
     if let Some(error) = command_error(&command, &cwd, config) {
         return Ok(Some(error));
     }
-    let mut warned = env_nonempty(config, "CURSOR_API_KEY").is_none();
+    let warned = env_nonempty(config, "CURSOR_API_KEY").is_none();
     if !command_basename_matches(&command, &["cursor-agent", "agent"]) {
         return Ok(warned.then(blocking_warn));
     }
@@ -1919,38 +1942,7 @@ async fn test_cursor(config: &Value) -> Result<Option<String>, String> {
         .unwrap_or(90)
         .max(1);
     let output = run_command(&command, &args, &cwd, config, None, seconds).await?;
-    let (summary, parsed_error) = cursor_summary(&output);
-    let evidence =
-        format!("{parsed_error}\n{}\n{}", output.stdout, output.stderr).to_ascii_lowercase();
-    if output.timed_out {
-        warned = true;
-    } else if output.status == Some(0) {
-        warned |= !contains_hello(&summary);
-    } else if [
-        "authentication required",
-        "not authenticated",
-        "not logged in",
-        "unauthorized",
-        "invalid api key",
-        "cursor_api_key",
-        "api key required",
-        "run 'agent login' first",
-        "usage limit",
-        "get cursor pro",
-        "quota",
-        "rate limit",
-        "too many requests",
-        "429",
-        "billing",
-    ]
-    .iter()
-    .any(|pattern| evidence.contains(pattern))
-    {
-        warned = true;
-    } else {
-        return Ok(Some("Cursor hello probe failed.".to_owned()));
-    }
-    Ok(warned.then(blocking_warn))
+    Ok(HelloProbe::Cursor.outcome(&output, warned))
 }
 
 fn extra_args(config: &Value) -> Vec<String> {
@@ -2033,13 +2025,6 @@ fn nonempty(config: &Value, key: &str) -> Option<String> {
         .map(str::trim)
         .filter(|value| !value.is_empty())
         .map(str::to_owned)
-}
-
-fn provider_model_format(model: &str) -> bool {
-    let Some((provider, model)) = model.split_once('/') else {
-        return false;
-    };
-    !provider.trim().is_empty() && !model.trim().is_empty()
 }
 
 fn opencode_model_ids(stdout: &str) -> Vec<String> {

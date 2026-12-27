@@ -159,176 +159,110 @@ pub enum NativeProviderStatus {
     Interrupted,
 }
 
-/// Atomically project a supported answer and close the exact owned execution.
-/// This private path records unknown cost, never a fabricated zero charge.
-/// Applicable billed-cost hard stops remain unsupported and retain the holds.
-pub async fn finalize(
-    pool: &PgPool,
-    actor: &impl NativeChatExecutionActor,
-    fence: &ExecutionFence,
-    turn: &TurnReceipt,
-    cleanup: &CleanupReceipt,
-) -> Result<Value> {
-    finalize_inner(
-        pool,
-        actor,
-        fence,
-        Some(ProviderTurn::Codex(turn)),
-        ProviderCleanup::Codex(cleanup),
-        None,
-        FinalizationMode::Provider,
-    )
-    .await
+// The same typed receipt pair supports completion, Stop after a turn, and
+// Stop before submission. Only the first two paths have a turn to validate.
+macro_rules! provider_finalizers {
+    (
+        $turn:ident($turn_ty:ty), $cleanup:ident($cleanup_ty:ty) $(, $validate:ident)?;
+        $(#[$complete_doc:meta])* $complete:ident,
+        $(#[$stopped_doc:meta])* $stopped:ident,
+        $(#[$before_doc:meta])* $before:ident
+    ) => {
+        $(#[$complete_doc])*
+        pub async fn $complete(
+            pool: &PgPool,
+            actor: &impl NativeChatExecutionActor,
+            fence: &ExecutionFence,
+            turn: &$turn_ty,
+            cleanup: &$cleanup_ty,
+        ) -> Result<Value> {
+            $($validate(turn)?;)?
+            let outcome = Finalization::Terminal(ProviderTurn::$turn(turn));
+            let cleanup = ProviderCleanup::$cleanup(cleanup);
+            finalize_inner(pool, actor, fence, outcome, cleanup).await
+        }
+
+        $(#[$stopped_doc])*
+        pub async fn $stopped(
+            pool: &PgPool,
+            actor: &impl NativeChatExecutionActor,
+            fence: &ExecutionFence,
+            turn: &$turn_ty,
+            cleanup: &$cleanup_ty,
+            stop: &super::stopping::StopIntent,
+        ) -> Result<Value> {
+            $($validate(turn)?;)?
+            let outcome = Finalization::Stopped(ProviderTurn::$turn(turn), stop);
+            let cleanup = ProviderCleanup::$cleanup(cleanup);
+            finalize_inner(pool, actor, fence, outcome, cleanup).await
+        }
+
+        $(#[$before_doc])*
+        pub async fn $before(
+            pool: &PgPool,
+            actor: &impl NativeChatExecutionActor,
+            fence: &ExecutionFence,
+            cleanup: &$cleanup_ty,
+            stop: &super::stopping::StopIntent,
+        ) -> Result<Value> {
+            let outcome = Finalization::BeforeSubmission(stop);
+            let cleanup = ProviderCleanup::$cleanup(cleanup);
+            finalize_inner(pool, actor, fence, outcome, cleanup).await
+        }
+    };
 }
 
-/// Atomically project a terminal Hermes ACP answer and close the exact owned
-/// execution. The Hermes session selector is checked against its private D1
-/// checkpoint and Segment; it is never represented as a Codex Thread/Turn.
-pub async fn finalize_hermes(
-    pool: &PgPool,
-    actor: &impl NativeChatExecutionActor,
-    fence: &ExecutionFence,
-    turn: &HermesTurnReceipt,
-    cleanup: &HermesCleanupReceipt,
-) -> Result<Value> {
-    finalize_inner(
-        pool,
-        actor,
-        fence,
-        Some(ProviderTurn::Hermes(turn)),
-        ProviderCleanup::Hermes(cleanup),
-        None,
-        FinalizationMode::Provider,
-    )
-    .await
+provider_finalizers! {
+    Codex(TurnReceipt), Codex(CleanupReceipt);
+    /// Atomically project a supported answer and close the exact owned execution.
+    /// This private path records unknown cost, never a fabricated zero charge.
+    /// Applicable billed-cost hard stops remain unsupported and retain the holds.
+    finalize,
+    /// Resolve operator Stop only from the exact terminal and same-connection
+    /// cleanup receipts. Provider status stays evidence; the operator outcome is cancelled.
+    finalize_stopped,
+    /// Cancel a claimed execution only when the durable checkpoint proves the
+    /// user input never crossed its effect-permit boundary. This is not a provider
+    /// terminal receipt; it preserves the frozen Stop projection and reports no
+    /// fabricated usage or cost.
+    finalize_stopped_before_submission
 }
 
-/// Atomically project a terminal Pi session-tree answer and close the exact
-/// owned execution. Pi identities remain provider-native in the receipt and
-/// finalization selector; they are never mapped to Codex Thread/Turn fields.
-pub async fn finalize_pi(
-    pool: &PgPool,
-    actor: &impl NativeChatExecutionActor,
-    fence: &ExecutionFence,
-    turn: &PiTurnReceipt,
-    cleanup: &PiCleanupReceipt,
-) -> Result<Value> {
-    finalize_inner(
-        pool,
-        actor,
-        fence,
-        Some(ProviderTurn::Pi(turn)),
-        ProviderCleanup::Pi(cleanup),
-        None,
-        FinalizationMode::Provider,
-    )
-    .await
+provider_finalizers! {
+    Hermes(HermesTurnReceipt), Hermes(HermesCleanupReceipt);
+    /// Atomically project a terminal Hermes ACP answer and close the exact owned
+    /// execution. The Hermes session selector is checked against its private D1
+    /// checkpoint and Segment; it is never represented as a Codex Thread/Turn.
+    finalize_hermes,
+    /// Resolve operator Stop from a same-connection Hermes terminal and cleanup
+    /// receipt. This never manufactures Codex identifiers or provider success.
+    finalize_hermes_stopped,
+    /// Resolve an unsubmitted Hermes Stop only from the exact owned host cleanup.
+    finalize_hermes_stopped_before_submission
 }
 
-/// Atomically project Claude Code or Cursor ACP terminal evidence. Provider
-/// session/request IDs stay in provider-specific checkpoint fields and are
-/// never copied into `provider_thread_id` or `provider_turn_id`.
-pub async fn finalize_native(
-    pool: &PgPool,
-    actor: &impl NativeChatExecutionActor,
-    fence: &ExecutionFence,
-    turn: &NativeProviderTurnReceipt,
-    cleanup: &HostCleanupProof,
-) -> Result<Value> {
-    validate_native_receipt(turn)?;
-    finalize_inner(
-        pool,
-        actor,
-        fence,
-        Some(ProviderTurn::Native(turn)),
-        ProviderCleanup::Host(cleanup),
-        None,
-        FinalizationMode::Provider,
-    )
-    .await
+provider_finalizers! {
+    Pi(PiTurnReceipt), Pi(PiCleanupReceipt);
+    /// Atomically project a terminal Pi session-tree answer and close the exact
+    /// owned execution. Pi identities remain provider-native in the receipt and
+    /// finalization selector; they are never mapped to Codex Thread/Turn fields.
+    finalize_pi,
+    finalize_pi_stopped,
+    finalize_pi_stopped_before_submission
 }
 
-/// Finalize a native provider only after its actual terminal result and owned
-/// cleanup. Stop freezes projection; cancellation ACK alone cannot enter here.
-pub async fn finalize_native_stopped(
-    pool: &PgPool,
-    actor: &impl NativeChatExecutionActor,
-    fence: &ExecutionFence,
-    turn: &NativeProviderTurnReceipt,
-    cleanup: &HostCleanupProof,
-    stop: &super::stopping::StopIntent,
-) -> Result<Value> {
-    validate_native_receipt(turn)?;
-    finalize_inner(
-        pool,
-        actor,
-        fence,
-        Some(ProviderTurn::Native(turn)),
-        ProviderCleanup::Host(cleanup),
-        Some(stop),
-        FinalizationMode::Provider,
-    )
-    .await
-}
-
-pub async fn finalize_pi_stopped(
-    pool: &PgPool,
-    actor: &impl NativeChatExecutionActor,
-    fence: &ExecutionFence,
-    turn: &PiTurnReceipt,
-    cleanup: &PiCleanupReceipt,
-    stop: &super::stopping::StopIntent,
-) -> Result<Value> {
-    finalize_inner(
-        pool,
-        actor,
-        fence,
-        Some(ProviderTurn::Pi(turn)),
-        ProviderCleanup::Pi(cleanup),
-        Some(stop),
-        FinalizationMode::Provider,
-    )
-    .await
-}
-
-/// Cleanup can settle a pre-input Stop only while the durable phase and empty
-/// frozen prefix still prove that no input permit was committed.
-pub async fn finalize_native_stopped_before_submission(
-    pool: &PgPool,
-    actor: &impl NativeChatExecutionActor,
-    fence: &ExecutionFence,
-    cleanup: &HostCleanupProof,
-    stop: &super::stopping::StopIntent,
-) -> Result<Value> {
-    finalize_inner(
-        pool,
-        actor,
-        fence,
-        None,
-        ProviderCleanup::Host(cleanup),
-        Some(stop),
-        FinalizationMode::Provider,
-    )
-    .await
-}
-
-pub async fn finalize_pi_stopped_before_submission(
-    pool: &PgPool,
-    actor: &impl NativeChatExecutionActor,
-    fence: &ExecutionFence,
-    cleanup: &PiCleanupReceipt,
-    stop: &super::stopping::StopIntent,
-) -> Result<Value> {
-    finalize_inner(
-        pool,
-        actor,
-        fence,
-        None,
-        ProviderCleanup::Pi(cleanup),
-        Some(stop),
-        FinalizationMode::Provider,
-    )
-    .await
+provider_finalizers! {
+    Native(NativeProviderTurnReceipt), Host(HostCleanupProof), validate_native_receipt;
+    /// Atomically project Claude Code or Cursor ACP terminal evidence. Provider
+    /// session/request IDs stay in provider-specific checkpoint fields and are
+    /// never copied into `provider_thread_id` or `provider_turn_id`.
+    finalize_native,
+    /// Finalize a native provider only after its actual terminal result and owned
+    /// cleanup. Stop freezes projection; cancellation ACK alone cannot enter here.
+    finalize_native_stopped,
+    /// Cleanup can settle a pre-input Stop only while the durable phase and empty
+    /// frozen prefix still prove that no input permit was committed.
+    finalize_native_stopped_before_submission
 }
 
 fn validate_native_receipt(turn: &NativeProviderTurnReceipt) -> Result<()> {
@@ -361,50 +295,6 @@ fn validate_native_receipt(turn: &NativeProviderTurnReceipt) -> Result<()> {
     Ok(())
 }
 
-/// Resolve operator Stop only from the exact terminal and same-connection
-/// cleanup receipts. Provider status stays evidence; the operator outcome is cancelled.
-pub async fn finalize_stopped(
-    pool: &PgPool,
-    actor: &impl NativeChatExecutionActor,
-    fence: &ExecutionFence,
-    turn: &TurnReceipt,
-    cleanup: &CleanupReceipt,
-    stop: &super::stopping::StopIntent,
-) -> Result<Value> {
-    finalize_inner(
-        pool,
-        actor,
-        fence,
-        Some(ProviderTurn::Codex(turn)),
-        ProviderCleanup::Codex(cleanup),
-        Some(stop),
-        FinalizationMode::Provider,
-    )
-    .await
-}
-
-/// Resolve operator Stop from a same-connection Hermes terminal and cleanup
-/// receipt. This never manufactures Codex identifiers or provider success.
-pub async fn finalize_hermes_stopped(
-    pool: &PgPool,
-    actor: &impl NativeChatExecutionActor,
-    fence: &ExecutionFence,
-    turn: &HermesTurnReceipt,
-    cleanup: &HermesCleanupReceipt,
-    stop: &super::stopping::StopIntent,
-) -> Result<Value> {
-    finalize_inner(
-        pool,
-        actor,
-        fence,
-        Some(ProviderTurn::Hermes(turn)),
-        ProviderCleanup::Hermes(cleanup),
-        Some(stop),
-        FinalizationMode::Provider,
-    )
-    .await
-}
-
 /// Resolve an exact operator Stop after the current prompt RPC ended with an
 /// error response following cancellation. This is neither a cancelled turn nor
 /// a pre-submission result; the numeric provider error remains explicit.
@@ -416,39 +306,9 @@ pub async fn finalize_hermes_prompt_error_stopped(
     cleanup: &HermesCleanupReceipt,
     stop: &super::stopping::StopIntent,
 ) -> Result<Value> {
-    finalize_inner(
-        pool,
-        actor,
-        fence,
-        Some(ProviderTurn::HermesPromptError(error)),
-        ProviderCleanup::Hermes(cleanup),
-        Some(stop),
-        FinalizationMode::Provider,
-    )
-    .await
-}
-
-/// Cancel a claimed execution only when the durable checkpoint proves the
-/// user input never crossed its effect-permit boundary. This is not a provider
-/// terminal receipt; it preserves the frozen Stop projection and reports no
-/// fabricated usage or cost.
-pub async fn finalize_stopped_before_submission(
-    pool: &PgPool,
-    actor: &impl NativeChatExecutionActor,
-    fence: &ExecutionFence,
-    cleanup: &CleanupReceipt,
-    stop: &super::stopping::StopIntent,
-) -> Result<Value> {
-    finalize_inner(
-        pool,
-        actor,
-        fence,
-        None,
-        ProviderCleanup::Codex(cleanup),
-        Some(stop),
-        FinalizationMode::Provider,
-    )
-    .await
+    let outcome = Finalization::Stopped(ProviderTurn::HermesPromptError(error), stop);
+    let cleanup = ProviderCleanup::Hermes(cleanup);
+    finalize_inner(pool, actor, fence, outcome, cleanup).await
 }
 
 /// Close a claimed Native execution when the provider never produced a
@@ -464,16 +324,9 @@ pub async fn finalize_failed(
     fence: &ExecutionFence,
     cleanup: &CleanupReceipt,
 ) -> Result<Value> {
-    finalize_inner(
-        pool,
-        actor,
-        fence,
-        None,
-        ProviderCleanup::Codex(cleanup),
-        None,
-        FinalizationMode::Failure,
-    )
-    .await
+    let outcome = Finalization::Failure;
+    let cleanup = ProviderCleanup::Codex(cleanup);
+    finalize_inner(pool, actor, fence, outcome, cleanup).await
 }
 
 /// Close only the executor's known pre-transaction output-limit rejection.
@@ -485,16 +338,9 @@ pub async fn finalize_output_limit_failure(
     fence: &ExecutionFence,
     cleanup: &CleanupReceipt,
 ) -> Result<Value> {
-    finalize_inner(
-        pool,
-        actor,
-        fence,
-        None,
-        ProviderCleanup::Codex(cleanup),
-        None,
-        FinalizationMode::OutputLimit,
-    )
-    .await
+    let outcome = Finalization::OutputLimit;
+    let cleanup = ProviderCleanup::Codex(cleanup);
+    finalize_inner(pool, actor, fence, outcome, cleanup).await
 }
 
 /// Hermes counterpart of [`finalize_failed`].
@@ -504,36 +350,9 @@ pub async fn finalize_hermes_failed(
     fence: &ExecutionFence,
     cleanup: &HermesCleanupReceipt,
 ) -> Result<Value> {
-    finalize_inner(
-        pool,
-        actor,
-        fence,
-        None,
-        ProviderCleanup::Hermes(cleanup),
-        None,
-        FinalizationMode::Failure,
-    )
-    .await
-}
-
-/// Resolve an unsubmitted Hermes Stop only from the exact owned host cleanup.
-pub async fn finalize_hermes_stopped_before_submission(
-    pool: &PgPool,
-    actor: &impl NativeChatExecutionActor,
-    fence: &ExecutionFence,
-    cleanup: &HermesCleanupReceipt,
-    stop: &super::stopping::StopIntent,
-) -> Result<Value> {
-    finalize_inner(
-        pool,
-        actor,
-        fence,
-        None,
-        ProviderCleanup::Hermes(cleanup),
-        Some(stop),
-        FinalizationMode::Provider,
-    )
-    .await
+    let outcome = Finalization::Failure;
+    let cleanup = ProviderCleanup::Hermes(cleanup);
+    finalize_inner(pool, actor, fence, outcome, cleanup).await
 }
 
 #[derive(Clone, Copy)]
@@ -599,11 +418,6 @@ impl<'a> ProviderTurn<'a> {
 
     fn provider_status(self) -> &'static str {
         match self {
-            Self::Codex(turn) => match turn.status() {
-                TurnStatus::Completed => "completed",
-                TurnStatus::Failed => "failed",
-                TurnStatus::Interrupted => "interrupted",
-            },
             Self::Hermes(turn) => match turn.stop_reason() {
                 HermesStopReason::EndTurn => "end_turn",
                 HermesStopReason::Cancelled => "cancelled",
@@ -611,15 +425,10 @@ impl<'a> ProviderTurn<'a> {
                 HermesStopReason::ApprovalRequired => "approval_required",
             },
             Self::HermesPromptError(_) => "error_response",
-            Self::Pi(turn) => match turn.status() {
-                PiTurnStatus::Completed => "completed",
-                PiTurnStatus::Failed => "failed",
-                PiTurnStatus::Interrupted => "interrupted",
-            },
-            Self::Native(turn) => match turn.status {
-                NativeProviderStatus::Completed => "completed",
-                NativeProviderStatus::Failed => "failed",
-                NativeProviderStatus::Interrupted => "interrupted",
+            Self::Codex(_) | Self::Pi(_) | Self::Native(_) => match self.status() {
+                TerminalStatus::Completed => "completed",
+                TerminalStatus::Failed => "failed",
+                TerminalStatus::Interrupted => "interrupted",
             },
         }
     }
@@ -644,25 +453,25 @@ impl<'a> ProviderTurn<'a> {
         }
     }
 
-    fn retry_predicate(self) -> ProviderRetryPredicate<'a> {
+    fn retry_predicate(self) -> FinalizationRetry<'a> {
         match self {
-            Self::Codex(turn) => ProviderRetryPredicate::Codex {
+            Self::Codex(turn) => FinalizationRetry::Codex {
                 thread_id: turn.thread_id(),
                 turn_id: turn.turn_id(),
             },
-            Self::Hermes(turn) => ProviderRetryPredicate::Hermes {
+            Self::Hermes(turn) => FinalizationRetry::Hermes {
                 session_id: turn.session().as_str(),
                 request_id: turn.request_id(),
             },
-            Self::HermesPromptError(error) => ProviderRetryPredicate::Hermes {
+            Self::HermesPromptError(error) => FinalizationRetry::Hermes {
                 session_id: error.session().as_str(),
                 request_id: error.request_id(),
             },
-            Self::Pi(turn) => ProviderRetryPredicate::Pi {
+            Self::Pi(turn) => FinalizationRetry::Pi {
                 session_id: turn.session_id(),
                 entry_id: turn.input_entry_id(),
             },
-            Self::Native(turn) => ProviderRetryPredicate::Native {
+            Self::Native(turn) => FinalizationRetry::Native {
                 provider: turn.provider,
                 session_id: &turn.session_id,
                 request_id: &turn.request_id,
@@ -704,47 +513,40 @@ impl<'a> ProviderTurn<'a> {
                             })))
             }
             Self::Native(turn) => {
-                let expected =
-                    match turn.provider {
-                        NativeProviderKind::Claude => {
-                            checkpoint.provider()
-                                == rudder_runtime_core::native_chat::NativeChatProvider::ClaudeLocal
-                                && checkpoint.claude_session().map(|s| s.as_str())
-                                    == Some(turn.session_id.as_str())
-                                && checkpoint.claude_prompt_request_id()
-                                    == Some(turn.request_id.as_str())
-                        }
-                        NativeProviderKind::Cursor => {
-                            checkpoint.provider()
-                                == rudder_runtime_core::native_chat::NativeChatProvider::CursorLocal
-                                && checkpoint.cursor_session().map(|s| s.as_str())
-                                    == Some(turn.session_id.as_str())
-                                && checkpoint.cursor_prompt_request_id()
-                                    == Some(turn.request_id.as_str())
-                        }
-                        NativeProviderKind::OpenCode => checkpoint.provider()
-                            == rudder_runtime_core::native_chat::NativeChatProvider::OpenCodeLocal
-                            && checkpoint.opencode_session().map(|s| s.as_str())
-                                == Some(turn.session_id.as_str())
-                            && checkpoint.opencode_prompt_request_id()
-                                == Some(turn.request_id.as_str()),
-                    };
+                use rudder_runtime_core::native_chat::NativeChatProvider;
+                let (provider, session, request_id) = match turn.provider {
+                    NativeProviderKind::Claude => (
+                        NativeChatProvider::ClaudeLocal,
+                        checkpoint.claude_session().map(|s| s.as_str()),
+                        checkpoint.claude_prompt_request_id(),
+                    ),
+                    NativeProviderKind::Cursor => (
+                        NativeChatProvider::CursorLocal,
+                        checkpoint.cursor_session().map(|s| s.as_str()),
+                        checkpoint.cursor_prompt_request_id(),
+                    ),
+                    NativeProviderKind::OpenCode => (
+                        NativeChatProvider::OpenCodeLocal,
+                        checkpoint.opencode_session().map(|s| s.as_str()),
+                        checkpoint.opencode_prompt_request_id(),
+                    ),
+                };
+                let expected = checkpoint.provider() == provider
+                    && session == Some(turn.session_id.as_str())
+                    && request_id == Some(turn.request_id.as_str());
                 // Only Claude has a combined first-write protocol. Its
                 // marker is committed with the exact source identity before
                 // dispatch; the provider session/result IDs arrive terminal.
                 expected
                     || (turn.provider == NativeProviderKind::Claude
-                        && checkpoint.provider()
-                            == rudder_runtime_core::native_chat::NativeChatProvider::ClaudeLocal
+                        && checkpoint.provider() == NativeChatProvider::ClaudeLocal
                         && checkpoint.claude_combined_input()
                         && matches!(
                             checkpoint.phase(),
                             NativeChatProtocolPhase::ThreadStartIndeterminate
                                 | NativeChatProtocolPhase::InputIndeterminate
                         )
-                        && checkpoint
-                            .claude_session()
-                            .is_none_or(|s| s.as_str() == turn.session_id))
+                        && session.is_none_or(|s| s == turn.session_id))
             }
         }
     }
@@ -861,7 +663,11 @@ impl<'a> ProviderCleanup<'a> {
     }
 }
 
-enum ProviderRetryPredicate<'a> {
+enum FinalizationRetry<'a> {
+    PreSubmissionStop {
+        action_id: &'a str,
+    },
+    Failure,
     Codex {
         thread_id: &'a str,
         turn_id: &'a str,
@@ -881,9 +687,107 @@ enum ProviderRetryPredicate<'a> {
     },
 }
 
-#[derive(Clone, Copy, PartialEq)]
-enum FinalizationMode {
-    Provider,
+impl FinalizationRetry<'_> {
+    async fn lookup(self, tx: &mut auth::Tx<'_>, fence: &ExecutionFence) -> Result<Option<Value>> {
+        // Every terminal retry uses the same ten identity binds. Only the
+        // provider evidence predicate varies, and all identifiers are static.
+        let predicate = match &self {
+            Self::PreSubmissionStop { .. } => {
+                "a.provider_turn_id IS NULL
+               AND r.result_json->'nativeChatFinalization'->>'controlActionId'=$11
+               AND EXISTS (
+                 SELECT 1 FROM chat_control_actions c
+                 WHERE c.org_id=$1::uuid AND c.id::text=$11
+                   AND c.expected_generation_id=$4::uuid
+                   AND c.local_disposition='stopped'
+                   AND c.provider_evidence->'stopResolution'->>'inputDisposition'='not_submitted'
+               )"
+            }
+            Self::Failure => {
+                "((r.status='failed' AND g.status='failed' AND a.status='failed')
+                 OR (r.status='cancelled' AND g.status='stopped' AND a.status='cancelled'))
+               AND r.result_json->'nativeChatFinalization'->'result'->>'projectionDisposition'
+                   IN ('failed_without_terminal_receipt','frozen_at_stop')"
+            }
+            Self::Codex { .. } => "a.provider_thread_id=$11 AND a.provider_turn_id=$12",
+            Self::Hermes { .. } => {
+                "a.provider_thread_id IS NULL AND a.provider_turn_id IS NULL
+               AND a.checkpoint_json->>'provider'='hermes_local'
+               AND a.checkpoint_json->>'hermesSession'=$11
+               AND a.checkpoint_json->>'hermesPromptRequestId'=$12"
+            }
+            Self::Pi { .. } => {
+                "a.provider_thread_id IS NULL AND a.provider_turn_id IS NULL
+               AND a.checkpoint_json->>'provider'='pi_local'
+               AND a.checkpoint_json->'piSession'->>'sessionId'=$11
+               AND a.checkpoint_json->>'piTurnEntryId'=$12"
+            }
+            Self::Native { provider, .. } => {
+                let (session_key, request_key) = match provider {
+                    NativeProviderKind::Claude => ("claudeSession", "claudePromptRequestId"),
+                    NativeProviderKind::Cursor => ("cursorSession", "cursorPromptRequestId"),
+                    NativeProviderKind::OpenCode => ("opencodeSession", "opencodePromptRequestId"),
+                };
+                &format!(
+                    "a.provider_thread_id IS NULL AND a.provider_turn_id IS NULL
+                   AND a.checkpoint_json->>'provider'=$11
+                   AND a.checkpoint_json->>'{session_key}'=$12
+                   AND a.checkpoint_json->>'{request_key}'=$13"
+                )
+            }
+        };
+        let sql = format!(
+            "SELECT r.result_json->'nativeChatFinalization' FROM heartbeat_runs r
+             JOIN chat_generations g ON g.org_id=r.org_id AND g.id=r.chat_generation_id
+             JOIN heartbeat_run_attempts a ON a.org_id=r.org_id AND a.run_id=r.id AND a.id=$7::uuid
+             WHERE r.org_id=$1::uuid AND r.id=$2::uuid AND r.execution_authority='native_rust'
+               AND r.chat_conversation_id=$3::uuid AND r.chat_generation_id=$4::uuid
+               AND r.execution_owner_token=$5 AND g.control_owner_token=$6 AND a.owner_token=$5
+               AND g.attempt_epoch=$8 AND a.generation_attempt_epoch=$8 AND a.attempt_epoch=$9
+               AND a.connection_epoch=$10 AND a.protocol_phase='execution_terminal_committed'
+               AND {predicate}"
+        );
+        let id = fence.identity();
+        let query = sqlx::query_scalar::<_, Option<Value>>(&sql)
+            .bind(id.organization_id)
+            .bind(id.run_id)
+            .bind(id.conversation_id)
+            .bind(id.generation_id)
+            .bind(fence.run_execution_owner_token())
+            .bind(fence.generation_control_owner_token())
+            .bind(id.attempt_id)
+            .bind(id.generation_attempt_epoch)
+            .bind(id.run_attempt_epoch)
+            .bind(id.connection_epoch);
+        let query = match self {
+            Self::PreSubmissionStop { action_id } => query.bind(action_id),
+            Self::Failure => query,
+            Self::Codex { thread_id, turn_id } => query.bind(thread_id).bind(turn_id),
+            Self::Hermes {
+                session_id,
+                request_id,
+            } => query.bind(session_id).bind(request_id.to_string()),
+            Self::Pi {
+                session_id,
+                entry_id,
+            } => query.bind(session_id).bind(entry_id),
+            Self::Native {
+                provider,
+                session_id,
+                request_id,
+            } => query
+                .bind(provider.checkpoint_provider())
+                .bind(session_id)
+                .bind(request_id),
+        };
+        Ok(query.fetch_optional(&mut **tx).await?.flatten())
+    }
+}
+
+enum Finalization<'a> {
+    Terminal(ProviderTurn<'a>),
+    Stopped(ProviderTurn<'a>, &'a super::stopping::StopIntent),
+    BeforeSubmission(&'a super::stopping::StopIntent),
     Failure,
     OutputLimit,
 }
@@ -892,13 +796,17 @@ async fn finalize_inner(
     pool: &PgPool,
     actor: &impl NativeChatExecutionActor,
     fence: &ExecutionFence,
-    turn: Option<ProviderTurn<'_>>,
+    outcome: Finalization<'_>,
     cleanup: ProviderCleanup<'_>,
-    stop: Option<&super::stopping::StopIntent>,
-    mode: FinalizationMode,
 ) -> Result<Value> {
-    let output_limit_failure = mode == FinalizationMode::OutputLimit;
-    let forced_failure = mode != FinalizationMode::Provider;
+    let output_limit_failure = matches!(outcome, Finalization::OutputLimit);
+    let forced_failure = matches!(outcome, Finalization::Failure | Finalization::OutputLimit);
+    let (turn, stop) = match outcome {
+        Finalization::Terminal(turn) => (Some(turn), None),
+        Finalization::Stopped(turn, stop) => (Some(turn), Some(stop)),
+        Finalization::BeforeSubmission(stop) => (None, Some(stop)),
+        Finalization::Failure | Finalization::OutputLimit => (None, None),
+    };
     let id = fence.identity();
     if actor.organization_id() != id.organization_id {
         return Err(http(403, "Organization access denied"));
@@ -1046,184 +954,17 @@ async fn finalize_inner(
     let stop_action_id = stop.map(|value| value.action_id.as_str());
     // Read-only retry under the same target serialization. A completed execution
     // has no live lease; it cannot pass the first-finalization owner checks.
-    let existing: Option<Value> = if pre_submission_stop {
-        sqlx::query_scalar(
-            "SELECT r.result_json->'nativeChatFinalization' FROM heartbeat_runs r
-             JOIN chat_generations g ON g.org_id=r.org_id AND g.id=r.chat_generation_id
-             JOIN heartbeat_run_attempts a ON a.org_id=r.org_id AND a.run_id=r.id AND a.id=$7::uuid
-             WHERE r.org_id=$1::uuid AND r.id=$2::uuid AND r.execution_authority='native_rust'
-               AND r.chat_conversation_id=$3::uuid AND r.chat_generation_id=$4::uuid
-               AND r.execution_owner_token=$5 AND g.control_owner_token=$6 AND a.owner_token=$5
-               AND g.attempt_epoch=$8 AND a.generation_attempt_epoch=$8 AND a.attempt_epoch=$9
-               AND a.connection_epoch=$10 AND a.protocol_phase='execution_terminal_committed'
-               AND a.provider_turn_id IS NULL
-               AND r.result_json->'nativeChatFinalization'->>'controlActionId'=$11
-               AND EXISTS (
-                 SELECT 1 FROM chat_control_actions c
-                 WHERE c.org_id=$1::uuid AND c.id::text=$11
-                   AND c.expected_generation_id=$4::uuid
-                   AND c.local_disposition='stopped'
-                   AND c.provider_evidence->'stopResolution'->>'inputDisposition'='not_submitted'
-               )",
-        )
-        .bind(id.organization_id)
-        .bind(id.run_id)
-        .bind(id.conversation_id)
-        .bind(id.generation_id)
-        .bind(fence.run_execution_owner_token())
-        .bind(fence.generation_control_owner_token())
-        .bind(id.attempt_id)
-        .bind(id.generation_attempt_epoch)
-        .bind(id.run_attempt_epoch)
-        .bind(id.connection_epoch)
-        .bind(
-            stop_action_id
-                .ok_or_else(|| http(409, "Pre-submission finalization requires a Stop action"))?,
-        )
-        .fetch_optional(&mut *tx)
-        .await?
-        .flatten()
+    let retry = if pre_submission_stop {
+        let action_id = stop_action_id
+            .ok_or_else(|| http(409, "Pre-submission finalization requires a Stop action"))?;
+        FinalizationRetry::PreSubmissionStop { action_id }
     } else if forced_failure || output_limit_failure {
-        sqlx::query_scalar(
-            "SELECT r.result_json->'nativeChatFinalization' FROM heartbeat_runs r
-             JOIN chat_generations g ON g.org_id=r.org_id AND g.id=r.chat_generation_id
-             JOIN heartbeat_run_attempts a ON a.org_id=r.org_id AND a.run_id=r.id AND a.id=$7::uuid
-             WHERE r.org_id=$1::uuid AND r.id=$2::uuid AND r.execution_authority='native_rust'
-               AND r.chat_conversation_id=$3::uuid AND r.chat_generation_id=$4::uuid
-               AND r.execution_owner_token=$5 AND g.control_owner_token=$6 AND a.owner_token=$5
-               AND g.attempt_epoch=$8 AND a.generation_attempt_epoch=$8 AND a.attempt_epoch=$9
-               AND a.connection_epoch=$10 AND a.protocol_phase='execution_terminal_committed'
-               AND ((r.status='failed' AND g.status='failed' AND a.status='failed')
-                 OR (r.status='cancelled' AND g.status='stopped' AND a.status='cancelled'))
-               AND r.result_json->'nativeChatFinalization'->'result'->>'projectionDisposition'
-                   IN ('failed_without_terminal_receipt','frozen_at_stop')",
-        )
-        .bind(id.organization_id)
-        .bind(id.run_id)
-        .bind(id.conversation_id)
-        .bind(id.generation_id)
-        .bind(fence.run_execution_owner_token())
-        .bind(fence.generation_control_owner_token())
-        .bind(id.attempt_id)
-        .bind(id.generation_attempt_epoch)
-        .bind(id.run_attempt_epoch)
-        .bind(id.connection_epoch)
-        .fetch_optional(&mut *tx)
-        .await?
-        .flatten()
+        FinalizationRetry::Failure
     } else {
-        let turn = turn.ok_or_else(|| http(409, "Provider retry requires a Turn receipt"))?;
-        match turn.retry_predicate() {
-            ProviderRetryPredicate::Codex { thread_id, turn_id } => {
-                sqlx::query_scalar(
-                    "SELECT r.result_json->'nativeChatFinalization' FROM heartbeat_runs r
-                     JOIN chat_generations g ON g.org_id=r.org_id AND g.id=r.chat_generation_id
-                     JOIN heartbeat_run_attempts a ON a.org_id=r.org_id AND a.run_id=r.id AND a.id=$7::uuid
-                     WHERE r.org_id=$1::uuid AND r.id=$2::uuid AND r.execution_authority='native_rust'
-                       AND r.chat_conversation_id=$3::uuid AND r.chat_generation_id=$4::uuid
-                       AND r.execution_owner_token=$5 AND g.control_owner_token=$6 AND a.owner_token=$5
-                       AND g.attempt_epoch=$8 AND a.generation_attempt_epoch=$8 AND a.attempt_epoch=$9
-                       AND a.connection_epoch=$10 AND a.protocol_phase='execution_terminal_committed'
-                       AND a.provider_thread_id=$11 AND a.provider_turn_id=$12",
-                )
-                .bind(id.organization_id).bind(id.run_id).bind(id.conversation_id).bind(id.generation_id)
-                .bind(fence.run_execution_owner_token()).bind(fence.generation_control_owner_token())
-                .bind(id.attempt_id).bind(id.generation_attempt_epoch).bind(id.run_attempt_epoch)
-                .bind(id.connection_epoch).bind(thread_id).bind(turn_id)
-                .fetch_optional(&mut *tx).await?.flatten()
-            }
-            ProviderRetryPredicate::Hermes { session_id, request_id } => {
-                sqlx::query_scalar(
-                    "SELECT r.result_json->'nativeChatFinalization' FROM heartbeat_runs r
-                     JOIN chat_generations g ON g.org_id=r.org_id AND g.id=r.chat_generation_id
-                     JOIN heartbeat_run_attempts a ON a.org_id=r.org_id AND a.run_id=r.id AND a.id=$7::uuid
-                     WHERE r.org_id=$1::uuid AND r.id=$2::uuid AND r.execution_authority='native_rust'
-                       AND r.chat_conversation_id=$3::uuid AND r.chat_generation_id=$4::uuid
-                       AND r.execution_owner_token=$5 AND g.control_owner_token=$6 AND a.owner_token=$5
-                       AND g.attempt_epoch=$8 AND a.generation_attempt_epoch=$8 AND a.attempt_epoch=$9
-                       AND a.connection_epoch=$10 AND a.protocol_phase='execution_terminal_committed'
-                       AND a.provider_thread_id IS NULL AND a.provider_turn_id IS NULL
-                       AND a.checkpoint_json->>'provider'='hermes_local'
-                       AND a.checkpoint_json->>'hermesSession'=$11
-                       AND a.checkpoint_json->>'hermesPromptRequestId'=$12",
-                )
-                .bind(id.organization_id).bind(id.run_id).bind(id.conversation_id).bind(id.generation_id)
-                .bind(fence.run_execution_owner_token()).bind(fence.generation_control_owner_token())
-                .bind(id.attempt_id).bind(id.generation_attempt_epoch).bind(id.run_attempt_epoch)
-                .bind(id.connection_epoch).bind(session_id).bind(request_id.to_string())
-                .fetch_optional(&mut *tx).await?.flatten()
-            }
-            ProviderRetryPredicate::Pi { session_id, entry_id } => {
-                sqlx::query_scalar(
-                    "SELECT r.result_json->'nativeChatFinalization' FROM heartbeat_runs r
-                     JOIN chat_generations g ON g.org_id=r.org_id AND g.id=r.chat_generation_id
-                     JOIN heartbeat_run_attempts a ON a.org_id=r.org_id AND a.run_id=r.id AND a.id=$7::uuid
-                     WHERE r.org_id=$1::uuid AND r.id=$2::uuid AND r.execution_authority='native_rust'
-                       AND r.chat_conversation_id=$3::uuid AND r.chat_generation_id=$4::uuid
-                       AND r.execution_owner_token=$5 AND g.control_owner_token=$6 AND a.owner_token=$5
-                       AND g.attempt_epoch=$8 AND a.generation_attempt_epoch=$8 AND a.attempt_epoch=$9
-                       AND a.connection_epoch=$10 AND a.protocol_phase='execution_terminal_committed'
-                       AND a.provider_thread_id IS NULL AND a.provider_turn_id IS NULL
-                       AND a.checkpoint_json->>'provider'='pi_local'
-                       AND a.checkpoint_json->'piSession'->>'sessionId'=$11
-                       AND a.checkpoint_json->>'piTurnEntryId'=$12",
-                )
-                .bind(id.organization_id).bind(id.run_id).bind(id.conversation_id).bind(id.generation_id)
-                .bind(fence.run_execution_owner_token()).bind(fence.generation_control_owner_token())
-                .bind(id.attempt_id).bind(id.generation_attempt_epoch).bind(id.run_attempt_epoch)
-                .bind(id.connection_epoch).bind(session_id).bind(entry_id)
-                .fetch_optional(&mut *tx).await?.flatten()
-            }
-            ProviderRetryPredicate::Native {
-                provider,
-                session_id,
-                request_id,
-            } => {
-                let provider_name = provider.checkpoint_provider();
-                let session_key = match provider {
-                    NativeProviderKind::Claude => "claudeSession",
-                    NativeProviderKind::Cursor => "cursorSession",
-                    NativeProviderKind::OpenCode => "opencodeSession",
-                };
-                let request_key = match provider {
-                    NativeProviderKind::Claude => "claudePromptRequestId",
-                    NativeProviderKind::Cursor => "cursorPromptRequestId",
-                    NativeProviderKind::OpenCode => "opencodePromptRequestId",
-                };
-                let query = format!(
-                    "SELECT r.result_json->'nativeChatFinalization' FROM heartbeat_runs r
-                     JOIN chat_generations g ON g.org_id=r.org_id AND g.id=r.chat_generation_id
-                     JOIN heartbeat_run_attempts a ON a.org_id=r.org_id AND a.run_id=r.id AND a.id=$7::uuid
-                     WHERE r.org_id=$1::uuid AND r.id=$2::uuid AND r.execution_authority='native_rust'
-                       AND r.chat_conversation_id=$3::uuid AND r.chat_generation_id=$4::uuid
-                       AND r.execution_owner_token=$5 AND g.control_owner_token=$6 AND a.owner_token=$5
-                       AND g.attempt_epoch=$8 AND a.generation_attempt_epoch=$8 AND a.attempt_epoch=$9
-                       AND a.connection_epoch=$10 AND a.protocol_phase='execution_terminal_committed'
-                       AND a.provider_thread_id IS NULL AND a.provider_turn_id IS NULL
-                       AND a.checkpoint_json->>'provider'=$11
-                       AND a.checkpoint_json->>'{session_key}'=$12
-                       AND a.checkpoint_json->>'{request_key}'=$13"
-                );
-                sqlx::query_scalar(&query)
-                    .bind(id.organization_id)
-                    .bind(id.run_id)
-                    .bind(id.conversation_id)
-                    .bind(id.generation_id)
-                    .bind(fence.run_execution_owner_token())
-                    .bind(fence.generation_control_owner_token())
-                    .bind(id.attempt_id)
-                    .bind(id.generation_attempt_epoch)
-                    .bind(id.run_attempt_epoch)
-                    .bind(id.connection_epoch)
-                    .bind(provider_name)
-                    .bind(session_id)
-                    .bind(request_id)
-                    .fetch_optional(&mut *tx)
-                    .await?
-                    .flatten()
-            }
-        }
+        turn.ok_or_else(|| http(409, "Provider retry requires a Turn receipt"))?
+            .retry_predicate()
     };
+    let existing = retry.lookup(&mut tx, fence).await?;
     if let Some(existing) = existing {
         if existing["fingerprint"].as_str() != Some(fingerprint.as_str()) {
             return Err(http(

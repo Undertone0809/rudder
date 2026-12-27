@@ -1,10 +1,5 @@
 use serde_json::Value;
-use std::{
-    env,
-    ffi::OsStr,
-    path::{Path, PathBuf},
-    time::Duration,
-};
+use std::{env, ffi::OsStr, path::PathBuf, time::Duration};
 
 const HTTP_PROBE_TIMEOUT: Duration = Duration::from_secs(3);
 
@@ -20,138 +15,20 @@ pub(super) async fn test_process(config: &Value) -> Result<Option<String>, Strin
     } else {
         PathBuf::from(configured_cwd)
     };
-    if !cwd.is_absolute() {
-        return Ok(Some(format!(
-            "Working directory must be an absolute path: \"{}\"",
-            cwd.display()
-        )));
-    }
-    match std::fs::metadata(&cwd) {
-        Ok(metadata) if metadata.is_dir() => {}
-        Ok(_) => {
-            return Ok(Some(format!(
-                "Working directory is not a directory: \"{}\"",
-                cwd.display()
-            )));
-        }
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-            return Ok(Some(format!(
-                "Working directory does not exist: \"{}\"",
-                cwd.display()
-            )));
-        }
-        Err(error) => return Ok(Some(error.to_string())),
+    if let Err(error) = super::ensure_cwd(&cwd, false) {
+        return Ok(Some(error));
     }
 
     let config_with_path = config_with_runtime_path(config);
-    if let Some(error) = process_command_error(&command, &cwd, &config_with_path) {
+    if let Some(error) = super::command_error_with(
+        &command,
+        &cwd,
+        &config_with_path,
+        super::CommandLookup::Process,
+    ) {
         return Ok(Some(error));
     }
     Ok(None)
-}
-
-fn process_command_error(command: &str, cwd: &Path, config: &Value) -> Option<String> {
-    if process_resolve_command(command, cwd, config) {
-        None
-    } else if command.contains('/') || command.contains('\\') {
-        let absolute = if Path::new(command).is_absolute() {
-            PathBuf::from(command)
-        } else {
-            cwd.join(command)
-        };
-        Some(format!(
-            "Command is not executable: \"{command}\" (resolved: \"{}\")",
-            absolute.display()
-        ))
-    } else {
-        Some(format!("Command not found in PATH: \"{command}\""))
-    }
-}
-
-fn process_resolve_command(command: &str, cwd: &Path, config: &Value) -> bool {
-    if command.trim().is_empty() {
-        return false;
-    }
-    let command_path = Path::new(command);
-    if command_path.is_absolute() || command.contains('/') || command.contains('\\') {
-        let candidate = if command_path.is_absolute() {
-            command_path.to_path_buf()
-        } else {
-            cwd.join(command_path)
-        };
-        return process_path_exists(&candidate);
-    }
-
-    let path = super::path_env(config);
-    for directory in
-        env::split_paths(OsStr::new(&path)).filter(|directory| !directory.as_os_str().is_empty())
-    {
-        #[cfg(windows)]
-        {
-            let extensions = process_path_extensions(config);
-            let has_extension = command_path.extension().is_some();
-            let candidates = if has_extension {
-                vec![directory.join(command)]
-            } else {
-                extensions
-                    .iter()
-                    .map(|extension| directory.join(format!("{command}{extension}")))
-                    .collect()
-            };
-            if candidates
-                .iter()
-                .any(|candidate| process_path_exists(candidate))
-            {
-                return true;
-            }
-        }
-        #[cfg(not(windows))]
-        if process_path_exists(&directory.join(command)) {
-            return true;
-        }
-    }
-    false
-}
-
-#[cfg(windows)]
-fn process_path_extensions(config: &Value) -> Vec<String> {
-    let path_ext = config
-        .get("env")
-        .and_then(Value::as_object)
-        .and_then(|env| env.get("PATHEXT"))
-        .and_then(Value::as_str)
-        .map(str::to_owned)
-        .or_else(|| env::var("PATHEXT").ok())
-        .unwrap_or_else(|| ".EXE;.CMD;.BAT;.COM".to_owned());
-    path_ext
-        .split(';')
-        .filter(|extension| !extension.is_empty())
-        .map(str::to_owned)
-        .collect()
-}
-
-#[cfg(unix)]
-fn process_path_exists(path: &Path) -> bool {
-    use std::os::unix::ffi::OsStrExt;
-
-    let Ok(path) = std::ffi::CString::new(path.as_os_str().as_bytes()) else {
-        return false;
-    };
-    // Match Node's fs.access(X_OK) check. It intentionally tests effective
-    // execute/search access rather than requiring a regular file itself.
-    unsafe { libc::access(path.as_ptr(), libc::X_OK) == 0 }
-}
-
-#[cfg(windows)]
-fn process_path_exists(path: &Path) -> bool {
-    // Node's Windows path probe uses fs.access(F_OK), so extension and
-    // existence are checked without a POSIX executable-bit requirement.
-    std::fs::metadata(path).is_ok()
-}
-
-#[cfg(not(any(unix, windows)))]
-fn process_path_exists(path: &Path) -> bool {
-    std::fs::metadata(path).is_ok()
 }
 
 fn config_with_runtime_path(config: &Value) -> Value {
@@ -183,21 +60,11 @@ fn config_with_runtime_path(config: &Value) -> Value {
     let path = primary_path
         .filter(|path| !path.is_empty())
         .or_else(|| alias_path.filter(|path| !path.is_empty()))
-        .unwrap_or_else(|| default_path_for_platform().to_owned());
+        .unwrap_or_else(|| super::default_path().to_owned());
     runtime_env.retain(|key, _| !key.eq_ignore_ascii_case("PATH"));
     runtime_env.insert("PATH".to_owned(), Value::String(path));
     normalized.insert("env".to_owned(), Value::Object(runtime_env));
     Value::Object(normalized)
-}
-
-#[cfg(windows)]
-fn default_path_for_platform() -> &'static str {
-    r"C:\Windows\System32;C:\Windows;C:\Windows\System32\Wbem"
-}
-
-#[cfg(not(windows))]
-fn default_path_for_platform() -> &'static str {
-    "/usr/local/bin:/opt/homebrew/bin:/usr/local/sbin:/usr/bin:/bin:/usr/sbin:/sbin"
 }
 
 pub(super) async fn test_http(config: &Value) -> Result<Option<String>, String> {

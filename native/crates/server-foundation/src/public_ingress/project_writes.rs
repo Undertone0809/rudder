@@ -4,8 +4,8 @@
 
 use super::*;
 use crate::native_session_auth::NativeIngressIdentity;
+use crate::signed_read::internal_error;
 use actix_web::http::Method;
-use futures_util::StreamExt;
 use rudder_d1_persistence::{
     ProjectCreateCommand, ProjectDeleteCommand, ProjectPatchCommand, ProjectPatchMutationOrigin,
     ResultState, StoreError,
@@ -19,7 +19,6 @@ use serde_json::{Map, Value, json};
 use sqlx::PgPool;
 use uuid::Uuid;
 
-const MAX_BODY_BYTES: usize = 10 * 1024 * 1024;
 const PROJECT_FIELDS: &[&str] = &[
     "goalId",
     "goalIds",
@@ -92,21 +91,7 @@ pub(super) async fn dispatch_alias(
     let Some(endpoint) = endpoint_for_path(request.uri().path(), request.method()) else {
         return not_found();
     };
-    let max_body_bytes = state
-        .foundation
-        .config
-        .max_request_bytes
-        .min(MAX_BODY_BYTES);
-    let mut body = Vec::new();
-    while let Some(chunk) = payload.next().await {
-        let Ok(chunk) = chunk else {
-            return HttpResponse::BadRequest().json(json!({"error":"Invalid request body"}));
-        };
-        if body.len().saturating_add(chunk.len()) > max_body_bytes {
-            return HttpResponse::PayloadTooLarge().json(json!({"error":"Request body too large"}));
-        }
-        body.extend_from_slice(&chunk);
-    }
+    let body = try_response!(read_request::load_write_body(&state, &mut payload).await);
     execute(state, request, web::Bytes::from(body), endpoint).await
 }
 
@@ -189,61 +174,14 @@ async fn execute(
     body: web::Bytes,
     endpoint: Endpoint,
 ) -> HttpResponse {
-    if let Some(response) = malformed_public_json_response(&request, &body) {
+    if let Some(response) = read_request::body_or_host_rejection(&state, &request, &body) {
         return response;
     }
-    if let Some(response) = private_host_rejection(&state, &request) {
-        return response;
-    }
-    if state.config.forwarding_policy.identity(&request).is_err() {
-        return state
-            .foundation
-            .json_error(StatusCode::BAD_REQUEST, "invalid_forwarding_identity");
-    }
-    if state.config.identity_auth.is_none() {
-        return state.foundation.json_error(
-            StatusCode::SERVICE_UNAVAILABLE,
-            "native_identity_unavailable",
-        );
-    }
-    let identity = match resolve_public_http_identity(&state, &request).await {
-        Ok(identity) => identity,
-        Err((status, code)) => return state.foundation.json_error(status, code),
-    };
-    if let Some(response) = agent_run_context_mismatch_response(&request, &identity) {
-        return response;
-    }
-    if matches!(&identity, NativeIngressIdentity::Session(_))
-        && !crate::local_account_ingress::has_trusted_board_origin(&request)
-    {
-        return HttpResponse::Forbidden()
-            .json(json!({"error":crate::local_account_ingress::BOARD_ORIGIN_ERROR}));
-    }
-    let _permit = match state.foundation.admission.acquire().await {
-        Ok(permit) => permit,
-        Err(_) => {
-            return state
-                .foundation
-                .json_error(StatusCode::SERVICE_UNAVAILABLE, "request_queue_full");
-        }
-    };
-    let Some((actor, session_id)) = agent_core::actor_and_session(&identity) else {
-        return HttpResponse::Unauthorized().json(json!({"error":"Unauthorized"}));
-    };
-    let Some(authorizer) = agent_core::native_authorizer(&identity, &actor, &session_id, &state)
-    else {
-        return HttpResponse::Unauthorized().json(json!({"error":"Unauthorized"}));
-    };
-    let DatabaseState::Configured(pool) = &state.foundation.database else {
-        return state
-            .foundation
-            .json_error(StatusCode::SERVICE_UNAVAILABLE, "database_disabled");
-    };
-    let Some(store) = state.foundation.d1_mutations.as_ref() else {
-        return state
-            .foundation
-            .json_error(StatusCode::SERVICE_UNAVAILABLE, "database_disabled");
-    };
+    let (access, _permit) = try_response!(RequestActor::admitted(&state, &request).await);
+    let authorizer = try_response!(access.authorizer(&state));
+    let actor = &access.actor;
+    let pool = try_response!(state.foundation.database_pool());
+    let store = try_response!(state.foundation.mutation_store());
 
     match endpoint {
         Endpoint::Create { organization_id } => {
@@ -274,7 +212,7 @@ async fn execute(
                 organization_id: organization_id.clone(),
                 actor_kind: actor_kind(&actor.kind).to_owned(),
                 actor_id: actor.id.clone(),
-                run_id: identity_run_id(&identity),
+                run_id: identity_run_id(&access.identity),
                 idempotency_key: request_idempotency_key(&request),
                 data,
                 activity_details: json!({}),
@@ -306,19 +244,20 @@ async fn execute(
             let Some(patch) = filtered_project_data(patch) else {
                 return invalid_project();
             };
-            let (organization_id, project_id) =
-                match resolve_project_target(pool, &request, &identity, &authorizer, &project_ref)
-                    .await
-                {
-                    Ok(target) => target,
-                    Err(response) => return response,
-                };
+            let (organization_id, project_id) = try_response!(resolve_project_target(
+                pool,
+                &request,
+                &access.identity,
+                &authorizer,
+                &project_ref,
+            )
+            .await);
             let command = ProjectPatchCommand {
                 organization_id: organization_id.clone(),
                 project_id: project_id.clone(),
                 actor_kind: actor_kind(&actor.kind).to_owned(),
                 actor_id: actor.id.clone(),
-                run_id: identity_run_id(&identity),
+                run_id: identity_run_id(&access.identity),
                 idempotency_key: request_idempotency_key(&request),
                 expected_version: 0,
                 fence_epoch: 0,
@@ -347,19 +286,22 @@ async fn execute(
         }
         Endpoint::Delete { project_ref } => {
             let key = request_idempotency_key(&request);
-            let target =
-                resolve_delete_target(pool, &request, &identity, &authorizer, &project_ref, &key)
-                    .await;
-            let (organization_id, project_id) = match target {
-                Ok(target) => target,
-                Err(response) => return response,
-            };
+            let target = resolve_delete_target(
+                pool,
+                &request,
+                &access.identity,
+                &authorizer,
+                &project_ref,
+                &key,
+            )
+            .await;
+            let (organization_id, project_id) = try_response!(target);
             let command = ProjectDeleteCommand {
                 organization_id: organization_id.clone(),
                 project_id: project_id.clone(),
                 actor_kind: actor_kind(&actor.kind).to_owned(),
                 actor_id: actor.id.clone(),
-                run_id: identity_run_id(&identity),
+                run_id: identity_run_id(&access.identity),
                 idempotency_key: key,
                 expected_version: 0,
                 fence_epoch: 0,
@@ -379,21 +321,22 @@ async fn execute(
             let Some(data) = parse_project_body(&request, &body, false) else {
                 return invalid_project_resource();
             };
-            let (organization_id, project_id) =
-                match resolve_project_target(pool, &request, &identity, &authorizer, &project_ref)
-                    .await
-                {
-                    Ok(target) => target,
-                    Err(response) => return response,
-                };
+            let (organization_id, project_id) = try_response!(resolve_project_target(
+                pool,
+                &request,
+                &access.identity,
+                &authorizer,
+                &project_ref,
+            )
+            .await);
             let operation = attachment_patch("attach", None, data);
             mutate_attachment(
                 &state,
                 store,
                 &authorizer,
                 &request,
-                &identity,
-                &actor,
+                &access.identity,
+                actor,
                 organization_id,
                 project_id,
                 operation,
@@ -406,13 +349,14 @@ async fn execute(
             attachment_id,
             operation,
         } => {
-            let (organization_id, project_id) =
-                match resolve_project_target(pool, &request, &identity, &authorizer, &project_ref)
-                    .await
-                {
-                    Ok(target) => target,
-                    Err(response) => return response,
-                };
+            let (organization_id, project_id) = try_response!(resolve_project_target(
+                pool,
+                &request,
+                &access.identity,
+                &authorizer,
+                &project_ref,
+            )
+            .await);
             let data = match operation {
                 AttachmentOperation::Remove => json!({}),
                 AttachmentOperation::Update => match parse_project_body(&request, &body, true) {
@@ -433,8 +377,8 @@ async fn execute(
                 store,
                 &authorizer,
                 &request,
-                &identity,
-                &actor,
+                &access.identity,
+                actor,
                 organization_id,
                 project_id,
                 operation,
@@ -517,23 +461,7 @@ async fn resolve_project_target(
     authorizer: &dyn NativeAgentAuthorizer,
     project_ref: &str,
 ) -> Result<(String, String), HttpResponse> {
-    resolve_project_target_response(pool, request, identity, authorizer, project_ref).await
-}
-
-// Returning HttpResponse preserves the established public status/body mapping.
-#[allow(clippy::result_large_err)]
-async fn resolve_project_target_response(
-    pool: &PgPool,
-    request: &HttpRequest,
-    identity: &NativeIngressIdentity,
-    authorizer: &dyn NativeAgentAuthorizer,
-    project_ref: &str,
-) -> Result<(String, String), HttpResponse> {
-    let mut tx = pool.begin().await.map_err(|_| internal_error())?;
-    sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
-        .execute(&mut *tx)
-        .await
-        .map_err(|_| internal_error())?;
+    let mut tx = read_snapshot(pool).await.map_err(|_| internal_error())?;
     let uuid_ref = is_project_uuid_like(project_ref);
     let org_id = if uuid_ref {
         match project_organization_id_in_snapshot(&mut tx, project_ref).await {
@@ -548,16 +476,7 @@ async fn resolve_project_target_response(
     } else {
         return Err(not_found());
     };
-    match authorizer.revalidate(&mut tx, &org_id).await {
-        Ok(rudder_d1_persistence::agent_core::NativeAgentAccess::Authorized) => (),
-        Ok(rudder_d1_persistence::agent_core::NativeAgentAccess::Unauthorized) => {
-            return Err(HttpResponse::Unauthorized().json(json!({"error":"Unauthorized"})));
-        }
-        Ok(rudder_d1_persistence::agent_core::NativeAgentAccess::Forbidden) => {
-            return Err(project_reads::forbidden_response(identity));
-        }
-        Err(_) => return Err(internal_error()),
-    }
+    read_request::authorize_in_snapshot(authorizer, &mut tx, &org_id, identity).await?;
     let project_id = if uuid_ref {
         project_ref.to_ascii_lowercase()
     } else {
@@ -606,44 +525,20 @@ async fn resolve_delete_target(
                 .json(json!({"error":"Project deletion receipt scope is ambiguous"})));
         }
         if let Some(org_id) = unique.into_iter().next() {
-            let mut tx = pool.begin().await.map_err(|_| internal_error())?;
-            sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
-                .execute(&mut *tx)
-                .await
-                .map_err(|_| internal_error())?;
-            match authorizer.revalidate(&mut tx, &org_id).await {
-                Ok(rudder_d1_persistence::agent_core::NativeAgentAccess::Authorized) => (),
-                Ok(rudder_d1_persistence::agent_core::NativeAgentAccess::Unauthorized) => {
-                    return Err(HttpResponse::Unauthorized().json(json!({"error":"Unauthorized"})));
-                }
-                Ok(rudder_d1_persistence::agent_core::NativeAgentAccess::Forbidden) => {
-                    return Err(project_reads::forbidden_response(identity));
-                }
-                Err(_) => return Err(internal_error()),
-            }
+            let mut tx = read_snapshot(pool).await.map_err(|_| internal_error())?;
+            read_request::authorize_in_snapshot(authorizer, &mut tx, &org_id, identity).await?;
             tx.commit().await.map_err(|_| internal_error())?;
             return Ok((org_id, project_ref.to_ascii_lowercase()));
         }
     }
-    resolve_project_target_response(pool, request, identity, authorizer, project_ref).await
+    resolve_project_target(pool, request, identity, authorizer, project_ref).await
 }
 
 fn parse_project_body(request: &HttpRequest, body: &[u8], allow_empty: bool) -> Option<Value> {
     if body.is_empty() {
         return allow_empty.then(|| json!({}));
     }
-    let is_json = request
-        .headers()
-        .get(header::CONTENT_TYPE)
-        .and_then(|value| value.to_str().ok())
-        .is_some_and(|value| {
-            value
-                .split(';')
-                .next()
-                .unwrap_or_default()
-                .trim()
-                .eq_ignore_ascii_case("application/json")
-        });
+    let is_json = has_json_content_type(request.headers());
     if !is_json {
         return allow_empty.then(|| json!({}));
     }
@@ -671,24 +566,6 @@ fn attachment_patch(kind: &str, attachment_id: Option<&str>, data: Value) -> Val
         operation.extend(data);
     }
     json!({"resourceAttachmentOperation": operation})
-}
-
-fn request_idempotency_key(request: &HttpRequest) -> String {
-    request
-        .headers()
-        .get("x-rudder-idempotency-key")
-        .and_then(|value| value.to_str().ok())
-        .map(str::trim)
-        .filter(|value| !value.is_empty() && value.len() <= 256)
-        .map(ToOwned::to_owned)
-        .unwrap_or_else(|| Uuid::new_v4().to_string())
-}
-
-fn identity_run_id(identity: &NativeIngressIdentity) -> Option<String> {
-    match identity {
-        NativeIngressIdentity::AgentJwt(identity) => Some(identity.run_id.clone()),
-        _ => None,
-    }
 }
 
 fn actor_kind(kind: &str) -> &'static str {
@@ -735,10 +612,6 @@ fn invalid_project() -> HttpResponse {
 
 fn invalid_project_resource() -> HttpResponse {
     HttpResponse::BadRequest().json(json!({"error":"Invalid project resource attachment"}))
-}
-
-fn internal_error() -> HttpResponse {
-    HttpResponse::InternalServerError().json(json!({"error":"Internal server error"}))
 }
 
 fn unavailable_error(code: &'static str) -> HttpResponse {

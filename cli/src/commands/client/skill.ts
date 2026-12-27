@@ -12,18 +12,12 @@ import {
 import { Command } from "commander";
 import { getAgentCliCapabilityById } from "../../agent-v1-registry.js";
 import {
-  addCommonClientOptions,
+  addClientAction,
   formatInlineRecord,
-  handleCommandError,
   printOutput,
-  resolveCommandContext,
   type BaseClientOptions,
 } from "./common.js";
 import { formatExamplesAndCautions } from "./help.js";
-
-interface SkillListOptions extends BaseClientOptions {
-  orgId?: string;
-}
 
 export function searchOrganizationSkills(rows: OrganizationSkillListItem[], query: string): OrganizationSkillListItem[] {
   const normalized = query.trim().toLocaleLowerCase("en-US");
@@ -67,83 +61,68 @@ interface SkillScanProjectsOptions extends BaseClientOptions {
 export function registerSkillCommands(program: Command): void {
   const skill = program.command("skill").description("Organization skill library operations");
 
-  addCommonClientOptions(
+  addClientAction(
     skill
       .command("list")
       .description(getAgentCliCapabilityById("skill.list").description)
-      .option("-O, --org-id <id>", "Organization ID")
-      .action(async (opts: SkillListOptions) => {
-        try {
-          const ctx = resolveCommandContext(opts, { requireCompany: true });
-          const rows = (await ctx.api.get<OrganizationSkillListItem[]>(`/api/orgs/${ctx.orgId}/skills`)) ?? [];
+      .option("-O, --org-id <id>", "Organization ID"),
+    async (ctx) => {
+      const rows = (await ctx.api.get<OrganizationSkillListItem[]>(`/api/orgs/${ctx.orgId}/skills`)) ?? [];
 
-          if (ctx.json) {
-            printOutput(rows, { json: true });
-            return;
-          }
+      if (ctx.json) {
+        printOutput(rows, { json: true });
+        return;
+      }
 
-          if (rows.length === 0) {
-            printOutput([], { json: false });
-            return;
-          }
+      if (rows.length === 0) {
+        printOutput([], { json: false });
+        return;
+      }
 
-          for (const row of rows) {
-            console.log(
-              formatInlineRecord({
-                id: row.id,
-                key: row.key,
-                slug: row.slug,
-                name: row.name,
-                sourceBadge: row.sourceBadge,
-                compatibility: row.compatibility,
-                attachedAgentCount: row.attachedAgentCount,
-              }),
-            );
-          }
-        } catch (err) {
-          handleCommandError(err);
-        }
-      }),
-    { includeCompany: false },
+      for (const row of rows) {
+        console.log(
+          formatInlineRecord({
+            id: row.id,
+            key: row.key,
+            slug: row.slug,
+            name: row.name,
+            sourceBadge: row.sourceBadge,
+            compatibility: row.compatibility,
+            attachedAgentCount: row.attachedAgentCount,
+          }),
+        );
+      }
+    },
+    { requireCompany: true },
   );
 
-  addCommonClientOptions(
+  addClientAction(
     skill
       .command("search")
       .description(getAgentCliCapabilityById("skill.search").description)
       .argument("<query>", "Skill name, slug, description, source, or selection key")
-      .option("-O, --org-id <id>", "Organization ID")
-      .action(async (query: string, opts: SkillListOptions) => {
-        try {
-          const ctx = resolveCommandContext(opts, { requireCompany: true });
-          const rows = (await ctx.api.get<OrganizationSkillListItem[]>(`/api/orgs/${ctx.orgId}/skills`)) ?? [];
-          printOutput(searchOrganizationSkills(rows, query), { json: ctx.json });
-        } catch (err) {
-          handleCommandError(err);
-        }
-      }),
-    { includeCompany: false },
+      .option("-O, --org-id <id>", "Organization ID"),
+    async (ctx, query: string) => {
+      const rows = (await ctx.api.get<OrganizationSkillListItem[]>(`/api/orgs/${ctx.orgId}/skills`)) ?? [];
+      printOutput(searchOrganizationSkills(rows, query), { json: ctx.json });
+    },
+    { requireCompany: true },
   );
 
-  addCommonClientOptions(
+  addClientAction(
     skill
       .command("get")
       .description(getAgentCliCapabilityById("skill.get").description)
       .argument("<skillId>", "Skill ID")
-      .option("-O, --org-id <id>", "Organization ID")
-      .action(async (skillId: string, opts: SkillListOptions) => {
-        try {
-          const ctx = resolveCommandContext(opts, { requireCompany: true });
-          const row = await ctx.api.get<OrganizationSkillDetail>(`/api/orgs/${ctx.orgId}/skills/${skillId}`);
-          printOutput(row, { json: ctx.json });
-        } catch (err) {
-          handleCommandError(err);
-        }
-      }),
-    { includeCompany: false },
+      .option("-O, --org-id <id>", "Organization ID"),
+    async (ctx, skillId: string) => {
+      const row = await ctx.api.get<OrganizationSkillDetail>(`/api/orgs/${ctx.orgId}/skills/${skillId}`);
+      printOutput(row, { json: ctx.json });
+    },
+    { requireCompany: true },
   );
 
-  addCommonClientOptions(
+  addClientAction(
     skill
       .command("file")
       .description(getAgentCliCapabilityById("skill.file").description)
@@ -165,23 +144,18 @@ export function registerSkillCommands(program: Command): void {
           "Prefer the skill UUID for slashful keys such as local/<hash>/<slug>.",
           "Read SKILL.md before assuming a skill's trigger or workflow behavior.",
         ],
-      }))
-      .action(async (skillId: string, opts: SkillFileOptions) => {
-        try {
-          const ctx = resolveCommandContext(opts, { requireCompany: true });
-          const query = new URLSearchParams({ path: opts.path ?? "SKILL.md" });
-          const row = await ctx.api.get<OrganizationSkillFileDetail>(
-            `/api/orgs/${ctx.orgId}/skills/${skillId}/files?${query.toString()}`,
-          );
-          printOutput(row, { json: ctx.json });
-        } catch (err) {
-          handleCommandError(err);
-        }
-      }),
-    { includeCompany: false },
+      })),
+    async (ctx, skillId: string, opts: SkillFileOptions) => {
+      const query = new URLSearchParams({ path: opts.path ?? "SKILL.md" });
+      const row = await ctx.api.get<OrganizationSkillFileDetail>(
+        `/api/orgs/${ctx.orgId}/skills/${skillId}/files?${query.toString()}`,
+      );
+      printOutput(row, { json: ctx.json });
+    },
+    { requireCompany: true },
   );
 
-  addCommonClientOptions(
+  addClientAction(
     skill
       .command("import")
       .description(getAgentCliCapabilityById("skill.import").description)
@@ -202,68 +176,53 @@ export function registerSkillCommands(program: Command): void {
           "Import organization-shared skills from durable shared paths, not disposable agent-private work directories.",
           "Importing a skill does not automatically enable it for every agent; update agent skill selections separately.",
         ],
-      }))
-      .action(async (opts: SkillImportOptions) => {
-        try {
-          const ctx = resolveCommandContext(opts, { requireCompany: true });
-          const payload = organizationSkillImportSchema.parse({ source: opts.source });
-          const result = await ctx.api.post<OrganizationSkillImportResult>(`/api/orgs/${ctx.orgId}/skills/import`, payload);
-          printOutput(result, { json: ctx.json });
-        } catch (err) {
-          handleCommandError(err);
-        }
-      }),
-    { includeCompany: false },
+      })),
+    async (ctx, opts: SkillImportOptions) => {
+      const payload = organizationSkillImportSchema.parse({ source: opts.source });
+      const result = await ctx.api.post<OrganizationSkillImportResult>(`/api/orgs/${ctx.orgId}/skills/import`, payload);
+      printOutput(result, { json: ctx.json });
+    },
+    { requireCompany: true },
   );
 
-  addCommonClientOptions(
+  addClientAction(
     skill
       .command("scan-local")
       .description(getAgentCliCapabilityById("skill.scan-local").description)
       .option("-O, --org-id <id>", "Organization ID")
-      .option("--roots <csv>", "Comma-separated local roots to scan")
-      .action(async (opts: SkillScanLocalOptions) => {
-        try {
-          const ctx = resolveCommandContext(opts, { requireCompany: true });
-          const payload = organizationSkillLocalScanRequestSchema.parse({
-            roots: parseCsv(opts.roots),
-          });
-          const result = await ctx.api.post<OrganizationSkillLocalScanResult>(
-            `/api/orgs/${ctx.orgId}/skills/scan-local`,
-            payload,
-          );
-          printOutput(result, { json: ctx.json });
-        } catch (err) {
-          handleCommandError(err);
-        }
-      }),
-    { includeCompany: false },
+      .option("--roots <csv>", "Comma-separated local roots to scan"),
+    async (ctx, opts: SkillScanLocalOptions) => {
+      const payload = organizationSkillLocalScanRequestSchema.parse({
+        roots: parseCsv(opts.roots),
+      });
+      const result = await ctx.api.post<OrganizationSkillLocalScanResult>(
+        `/api/orgs/${ctx.orgId}/skills/scan-local`,
+        payload,
+      );
+      printOutput(result, { json: ctx.json });
+    },
+    { requireCompany: true },
   );
 
-  addCommonClientOptions(
+  addClientAction(
     skill
       .command("scan-projects")
       .description(getAgentCliCapabilityById("skill.scan-projects").description)
       .option("-O, --org-id <id>", "Organization ID")
       .option("--project-ids <csv>", "Comma-separated project IDs")
-      .option("--workspace-ids <csv>", "Comma-separated workspace IDs")
-      .action(async (opts: SkillScanProjectsOptions) => {
-        try {
-          const ctx = resolveCommandContext(opts, { requireCompany: true });
-          const payload = organizationSkillProjectScanRequestSchema.parse({
-            projectIds: parseCsv(opts.projectIds),
-            workspaceIds: parseCsv(opts.workspaceIds),
-          });
-          const result = await ctx.api.post<OrganizationSkillProjectScanResult>(
-            `/api/orgs/${ctx.orgId}/skills/scan-projects`,
-            payload,
-          );
-          printOutput(result, { json: ctx.json });
-        } catch (err) {
-          handleCommandError(err);
-        }
-      }),
-    { includeCompany: false },
+      .option("--workspace-ids <csv>", "Comma-separated workspace IDs"),
+    async (ctx, opts: SkillScanProjectsOptions) => {
+      const payload = organizationSkillProjectScanRequestSchema.parse({
+        projectIds: parseCsv(opts.projectIds),
+        workspaceIds: parseCsv(opts.workspaceIds),
+      });
+      const result = await ctx.api.post<OrganizationSkillProjectScanResult>(
+        `/api/orgs/${ctx.orgId}/skills/scan-projects`,
+        payload,
+      );
+      printOutput(result, { json: ctx.json });
+    },
+    { requireCompany: true },
   );
 }
 

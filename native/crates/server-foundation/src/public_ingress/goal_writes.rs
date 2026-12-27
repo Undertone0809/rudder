@@ -3,9 +3,7 @@
 //! native transaction commits.
 
 use super::*;
-use crate::native_session_auth::NativeIngressIdentity;
 use actix_web::http::Method;
-use futures_util::StreamExt;
 use rudder_d1_persistence::{
     StoreError,
     goal_start::{
@@ -34,15 +32,6 @@ pub(super) fn is_reserved_path(path: &str, method: &Method) -> bool {
     endpoint_for_path(path, method).is_some()
 }
 
-pub(super) async fn create(
-    state: web::Data<IngressState>,
-    proxy: web::Data<PublicIngressProxy>,
-    request: HttpRequest,
-    payload: web::Payload,
-) -> HttpResponse {
-    dispatch_alias(state, proxy, request, payload).await
-}
-
 pub(super) async fn dispatch_alias(
     state: web::Data<IngressState>,
     proxy: web::Data<PublicIngressProxy>,
@@ -52,95 +41,42 @@ pub(super) async fn dispatch_alias(
     let Some(endpoint) = endpoint_for_path(request.uri().path(), request.method()) else {
         return HttpResponse::NotFound().json(json!({"error":"Goal route not found"}));
     };
-    let max_bytes = state
-        .foundation
-        .config
-        .max_request_bytes
-        .min(10 * 1024 * 1024);
-    let mut body = Vec::new();
-    while let Some(chunk) = payload.next().await {
-        let Ok(chunk) = chunk else {
-            return HttpResponse::BadRequest().json(json!({"error":"Invalid request body"}));
-        };
-        if body.len().saturating_add(chunk.len()) > max_bytes {
-            return HttpResponse::PayloadTooLarge().json(json!({"error":"Request body too large"}));
-        }
-        body.extend_from_slice(&chunk);
-    }
+    let body = try_response!(read_request::load_write_body(&state, &mut payload).await);
     execute(state, proxy, request, web::Bytes::from(body), endpoint).await
 }
 
 fn endpoint_for_path(path: &str, method: &Method) -> Option<Endpoint> {
-    let path = path.strip_prefix('/')?;
-    let path = path.strip_suffix('/').unwrap_or(path);
-    let parts = path.split('/').collect::<Vec<_>>();
-    if parts.iter().any(|part| part.is_empty()) {
-        return None;
-    }
-    if parts.len() == 4
-        && parts[0].eq_ignore_ascii_case("api")
-        && parts[1].eq_ignore_ascii_case("orgs")
-        && parts[3].eq_ignore_ascii_case("goals")
-        && *method == Method::POST
-    {
-        return Some(Endpoint::Create {
-            organization_id: decode_capture(parts[2])?,
-        });
-    }
-    if parts.len() == 5
-        && parts[0].eq_ignore_ascii_case("api")
-        && parts[1].eq_ignore_ascii_case("orgs")
-        && parts[3].eq_ignore_ascii_case("goals")
-        && parts[4].eq_ignore_ascii_case("start")
-        && *method == Method::POST
-    {
-        return Some(Endpoint::Start {
-            organization_id: decode_capture(parts[2])?,
-        });
-    }
-    if parts.len() == 5
-        && parts[0].eq_ignore_ascii_case("api")
-        && parts[1].eq_ignore_ascii_case("orgs")
-        && parts[3].eq_ignore_ascii_case("goals")
-        && parts[4].eq_ignore_ascii_case("start-preview")
-        && *method == Method::POST
-    {
-        return Some(Endpoint::StartPreview {
-            organization_id: decode_capture(parts[2])?,
-        });
-    }
-    if parts.len() == 3
-        && parts[0].eq_ignore_ascii_case("api")
-        && parts[1].eq_ignore_ascii_case("goals")
-    {
-        let goal_id = decode_capture(parts[2])?;
-        return match *method {
-            Method::PATCH => Some(Endpoint::Update { goal_id }),
-            Method::DELETE => Some(Endpoint::Delete { goal_id }),
-            _ => None,
-        };
-    }
-    if parts.len() == 4
-        && parts[0].eq_ignore_ascii_case("api")
-        && parts[1].eq_ignore_ascii_case("goals")
-    {
-        let goal_id = decode_capture(parts[2])?;
-        return match (parts[3].to_ascii_lowercase().as_str(), method.as_str()) {
-            ("activate", "POST") => Some(Endpoint::Activate { goal_id }),
-            ("plan", "POST") => Some(Endpoint::UpdatePlan { goal_id }),
-            ("activities", "POST") => Some(Endpoint::CreateActivity { goal_id }),
-            ("owner", "POST") => Some(Endpoint::AssignOwner { goal_id }),
-            _ => None,
-        };
-    }
-    None
-}
-
-fn decode_capture(value: &str) -> Option<String> {
-    percent_encoding::percent_decode_str(value)
-        .decode_utf8()
-        .ok()
-        .map(|value| value.into_owned())
+    let path = ApiPath::parse(path)?;
+    Some(match (path.segments().as_slice(), method.as_str()) {
+        (["orgs", _, "goals"], "POST") => Endpoint::Create {
+            organization_id: path.decode(1)?,
+        },
+        (["orgs", _, "goals", "start"], "POST") => Endpoint::Start {
+            organization_id: path.decode(1)?,
+        },
+        (["orgs", _, "goals", "start-preview"], "POST") => Endpoint::StartPreview {
+            organization_id: path.decode(1)?,
+        },
+        (["goals", _], "PATCH") => Endpoint::Update {
+            goal_id: path.decode(1)?,
+        },
+        (["goals", _], "DELETE") => Endpoint::Delete {
+            goal_id: path.decode(1)?,
+        },
+        (["goals", _, "activate"], "POST") => Endpoint::Activate {
+            goal_id: path.decode(1)?,
+        },
+        (["goals", _, "plan"], "POST") => Endpoint::UpdatePlan {
+            goal_id: path.decode(1)?,
+        },
+        (["goals", _, "activities"], "POST") => Endpoint::CreateActivity {
+            goal_id: path.decode(1)?,
+        },
+        (["goals", _, "owner"], "POST") => Endpoint::AssignOwner {
+            goal_id: path.decode(1)?,
+        },
+        _ => return None,
+    })
 }
 
 async fn execute(
@@ -150,10 +86,7 @@ async fn execute(
     body: web::Bytes,
     endpoint: Endpoint,
 ) -> HttpResponse {
-    if let Some(response) = malformed_public_json_response(&request, &body) {
-        return response;
-    }
-    if let Some(response) = private_host_rejection(&state, &request) {
+    if let Some(response) = read_request::body_or_host_rejection(&state, &request, &body) {
         return response;
     }
     let (operation, input, preview_input, start_input) = match &endpoint {
@@ -202,50 +135,10 @@ async fn execute(
     if matches!(&endpoint, Endpoint::Start { .. }) && !native_goal_runtime_configured(&state) {
         return forward_legacy_body(state, proxy, request, body).await;
     }
-    if state.config.forwarding_policy.identity(&request).is_err() {
-        return state
-            .foundation
-            .json_error(StatusCode::BAD_REQUEST, "invalid_forwarding_identity");
-    }
-    if state.config.identity_auth.is_none() {
-        return state.foundation.json_error(
-            StatusCode::SERVICE_UNAVAILABLE,
-            "native_identity_unavailable",
-        );
-    }
-    let identity = match resolve_public_http_identity(&state, &request).await {
-        Ok(identity) => identity,
-        Err((status, code)) => return state.foundation.json_error(status, code),
-    };
-    if let Some(response) = agent_run_context_mismatch_response(&request, &identity) {
-        return response;
-    }
-    if matches!(&identity, NativeIngressIdentity::Session(_))
-        && !crate::local_account_ingress::has_trusted_board_origin(&request)
-    {
-        return HttpResponse::Forbidden()
-            .json(json!({"error":crate::local_account_ingress::BOARD_ORIGIN_ERROR}));
-    }
-    let permit = match state.foundation.admission.acquire().await {
-        Ok(permit) => permit,
-        Err(_) => {
-            return state
-                .foundation
-                .json_error(StatusCode::SERVICE_UNAVAILABLE, "request_queue_full");
-        }
-    };
-    let Some((actor, session_id)) = agent_core::actor_and_session(&identity) else {
-        return HttpResponse::Unauthorized().json(json!({"error":"Unauthorized"}));
-    };
-    let Some(authorizer) = agent_core::native_authorizer(&identity, &actor, &session_id, &state)
-    else {
-        return HttpResponse::Unauthorized().json(json!({"error":"Unauthorized"}));
-    };
-    let DatabaseState::Configured(pool) = &state.foundation.database else {
-        return state
-            .foundation
-            .json_error(StatusCode::SERVICE_UNAVAILABLE, "database_disabled");
-    };
+    let (access, permit) = try_response!(RequestActor::admitted(&state, &request).await);
+    let authorizer = try_response!(access.authorizer(&state));
+    let actor = &access.actor;
+    let pool = try_response!(state.foundation.database_pool());
 
     if let Endpoint::StartPreview { organization_id } = &endpoint {
         if actor.kind != "user" {
@@ -340,7 +233,7 @@ async fn execute(
         Ok(value) => value.to_string(),
         Err(_) => return HttpResponse::NotFound().json(json!({"error":"Goal not found"})),
     };
-    let run_id = identity_run_id(&identity);
+    let run_id = identity_run_id(&access.identity);
     let context = GoalWriteContext {
         organization_id: &organization_id,
         actor_kind: actor.kind.as_str(),
@@ -406,31 +299,20 @@ enum BodyNormalizationError {
     InvalidJson,
 }
 
+fn goal_body(request: &HttpRequest, body: &[u8]) -> Result<Value, BodyNormalizationError> {
+    if body.is_empty() || !has_json_content_type(request.headers()) {
+        return Ok(Value::Object(Map::new()));
+    }
+    serde_json::from_slice(body).map_err(|_| BodyNormalizationError::InvalidJson)
+}
+
 fn normalized_body(
     request: &HttpRequest,
     body: &[u8],
     operation: GoalWriteOperation,
 ) -> Result<Value, BodyNormalizationError> {
     let is_delete = operation == GoalWriteOperation::Delete;
-    let mut value = if body.is_empty() {
-        Value::Object(Map::new())
-    } else if request
-        .headers()
-        .get(header::CONTENT_TYPE)
-        .and_then(|value| value.to_str().ok())
-        .is_some_and(|value| {
-            value
-                .split(';')
-                .next()
-                .unwrap_or_default()
-                .trim()
-                .eq_ignore_ascii_case("application/json")
-        })
-    {
-        serde_json::from_slice::<Value>(body).map_err(|_| BodyNormalizationError::InvalidJson)?
-    } else {
-        Value::Object(Map::new())
-    };
+    let mut value = goal_body(request, body)?;
     if is_delete {
         return Ok(Value::Object(Map::new()));
     }
@@ -532,25 +414,7 @@ fn normalized_preview_body(
     request: &HttpRequest,
     body: &[u8],
 ) -> Result<GoalStartPreviewInput, BodyNormalizationError> {
-    let value = if body.is_empty() {
-        Value::Object(Map::new())
-    } else if request
-        .headers()
-        .get(header::CONTENT_TYPE)
-        .and_then(|value| value.to_str().ok())
-        .is_some_and(|value| {
-            value
-                .split(';')
-                .next()
-                .unwrap_or_default()
-                .trim()
-                .eq_ignore_ascii_case("application/json")
-        })
-    {
-        serde_json::from_slice::<Value>(body).map_err(|_| BodyNormalizationError::InvalidJson)?
-    } else {
-        Value::Object(Map::new())
-    };
+    let value = goal_body(request, body)?;
     let Some(object) = value.as_object() else {
         return Err(BodyNormalizationError::BadRequest);
     };
@@ -579,25 +443,7 @@ fn normalized_start_body(
     request: &HttpRequest,
     body: &[u8],
 ) -> Result<GoalStartInput, BodyNormalizationError> {
-    let value = if body.is_empty() {
-        Value::Object(Map::new())
-    } else if request
-        .headers()
-        .get(header::CONTENT_TYPE)
-        .and_then(|value| value.to_str().ok())
-        .is_some_and(|value| {
-            value
-                .split(';')
-                .next()
-                .unwrap_or_default()
-                .trim()
-                .eq_ignore_ascii_case("application/json")
-        })
-    {
-        serde_json::from_slice::<Value>(body).map_err(|_| BodyNormalizationError::InvalidJson)?
-    } else {
-        Value::Object(Map::new())
-    };
+    let value = goal_body(request, body)?;
     if !value.is_object() {
         return Err(BodyNormalizationError::BadRequest);
     }
@@ -705,13 +551,6 @@ fn normalize_activation(object: &mut Map<String, Value>) {
                 });
             }
         }
-    }
-}
-
-fn identity_run_id(identity: &NativeIngressIdentity) -> Option<String> {
-    match identity {
-        NativeIngressIdentity::AgentJwt(identity) => Some(identity.run_id.clone()),
-        _ => None,
     }
 }
 

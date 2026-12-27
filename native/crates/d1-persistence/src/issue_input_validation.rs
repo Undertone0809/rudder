@@ -51,37 +51,17 @@ fn workspace_settings(value: &Value) -> bool {
             .is_none_or(|value| value.is_null() || workspace_strategy(value))
 }
 
-fn workspace_strategy(value: &Value) -> bool {
-    let Some(object) = strict_object(
-        value,
-        &[
-            "type",
-            "baseRef",
-            "branchTemplate",
-            "worktreeParentDir",
-            "provisionCommand",
-            "teardownCommand",
-        ],
-    ) else {
-        return false;
-    };
-    object.get("type").is_none_or(|value| {
-        matches!(
-            value.as_str(),
-            Some("project_primary" | "git_worktree" | "adapter_managed" | "cloud_sandbox")
-        )
-    }) && [
-        "baseRef",
-        "branchTemplate",
-        "worktreeParentDir",
-        "provisionCommand",
-        "teardownCommand",
-    ]
-    .iter()
-    .all(|key| {
-        object
-            .get(*key)
-            .is_none_or(|value| value.is_null() || value.is_string())
+pub(crate) fn workspace_strategy(value: &Value) -> bool {
+    value.as_object().is_some_and(|strategy| {
+        strategy.iter().all(|(key, value)| match key.as_str() {
+            "type" => matches!(
+                value.as_str(),
+                Some("project_primary" | "git_worktree" | "adapter_managed" | "cloud_sandbox")
+            ),
+            "baseRef" | "branchTemplate" | "worktreeParentDir" | "provisionCommand"
+            | "teardownCommand" => value.is_null() || value.is_string(),
+            _ => false,
+        })
     })
 }
 

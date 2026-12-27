@@ -10,7 +10,9 @@ use rudder_runtime_core::native_chat::{
     ClaudeSessionSelector, CursorSessionSelector, HermesSessionSelector, OpenCodeSessionSelector,
     PiSessionSelector,
 };
-use rudder_runtime_core::native_chat::{NativeChatProtocolCheckpoint, NativeChatProtocolPhase};
+use rudder_runtime_core::native_chat::{
+    NativeChatProtocolCheckpoint, NativeChatProtocolPhase, NativeChatProvider,
+};
 use serde_json::json;
 use sqlx::PgPool;
 
@@ -155,20 +157,22 @@ impl CheckpointTransition {
         expected_revision: u64,
     ) -> Result<NativeChatProtocolCheckpoint> {
         let proposed = match self {
-            Self::PrepareThreadStart => checkpoint.prepare_thread_start(expected_revision),
+            Self::PrepareThreadStart
+            | Self::PrepareHermesSessionStart
+            | Self::PreparePiSessionStart
+            | Self::PrepareClaudeSessionStart
+            | Self::PrepareOpenCodeSessionStart
+            | Self::PrepareCursorSessionStart => checkpoint.prepare_thread_start(expected_revision),
             Self::PrepareClaudeCombinedInput => {
                 checkpoint.prepare_claude_combined_input(expected_revision)
             }
-            Self::PrepareHermesSessionStart => checkpoint.prepare_thread_start(expected_revision),
-            Self::PreparePiSessionStart => checkpoint.prepare_thread_start(expected_revision),
-            Self::PrepareClaudeSessionStart
-            | Self::PrepareOpenCodeSessionStart
-            | Self::PrepareCursorSessionStart => checkpoint.prepare_thread_start(expected_revision),
             Self::RecordThread { thread_id } => {
                 checkpoint.record_thread(expected_revision, thread_id.clone())
             }
             Self::PrepareInput => checkpoint.prepare_input(expected_revision),
-            Self::MarkInputIndeterminate => checkpoint.mark_input_indeterminate(expected_revision),
+            Self::MarkInputIndeterminate | Self::MarkPiInputIndeterminate => {
+                checkpoint.mark_input_indeterminate(expected_revision)
+            }
             Self::RecordTurn { thread_id, turn_id } => {
                 checkpoint.record_turn(expected_revision, thread_id, turn_id.clone())
             }
@@ -185,9 +189,6 @@ impl CheckpointTransition {
             }
             Self::MarkHermesInputIndeterminate { request_id } => {
                 checkpoint.mark_hermes_input_indeterminate(expected_revision, *request_id)
-            }
-            Self::MarkPiInputIndeterminate => {
-                checkpoint.mark_input_indeterminate(expected_revision)
             }
             Self::RecordHermesTurn => checkpoint.record_hermes_turn(expected_revision),
             Self::ObserveHermesProviderTerminal {
@@ -335,6 +336,40 @@ pub enum EffectKind {
     SubmitOpenCodeInput,
     StartCursorSession,
     SubmitCursorInput,
+}
+
+impl EffectKind {
+    pub(super) fn provider(self) -> NativeChatProvider {
+        use NativeChatProvider::*;
+        match self {
+            Self::StartThread | Self::SubmitInput => CodexLocal,
+            Self::StartHermesSession | Self::SubmitHermesInput => HermesLocal,
+            Self::StartPiSession | Self::SubmitPiInput => PiLocal,
+            Self::StartClaudeSession
+            | Self::SubmitClaudeInput
+            | Self::SubmitClaudeCombinedInput => ClaudeLocal,
+            Self::StartOpenCodeSession | Self::SubmitOpenCodeInput => OpenCodeLocal,
+            Self::StartCursorSession | Self::SubmitCursorInput => CursorLocal,
+        }
+    }
+
+    fn submits_input(self) -> bool {
+        match self {
+            Self::StartThread
+            | Self::StartHermesSession
+            | Self::StartPiSession
+            | Self::StartClaudeSession
+            | Self::StartOpenCodeSession
+            | Self::StartCursorSession => false,
+            Self::SubmitInput
+            | Self::SubmitHermesInput
+            | Self::SubmitPiInput
+            | Self::SubmitClaudeInput
+            | Self::SubmitClaudeCombinedInput
+            | Self::SubmitOpenCodeInput
+            | Self::SubmitCursorInput => true,
+        }
+    }
 }
 
 pub struct CheckpointReceipt {
@@ -619,66 +654,19 @@ pub(super) async fn advance(
     }
     tx.commit().await?;
     let effect_permit = transition.effect_kind().map(|kind| {
-        let (source_message_id, input_fingerprint, session_id) = match kind {
-            EffectKind::StartThread
-            | EffectKind::StartHermesSession
-            | EffectKind::StartPiSession
-            | EffectKind::StartClaudeSession
-            | EffectKind::StartOpenCodeSession
-            | EffectKind::StartCursorSession => (None, None, None),
-            EffectKind::SubmitInput => (
+        let (source_message_id, input_fingerprint) = if kind.submits_input() {
+            (
                 locked.admitted_message_id.clone(),
                 locked.admitted_input_fingerprint.clone(),
-                None,
-            ),
-            EffectKind::SubmitHermesInput => (
-                locked.admitted_message_id.clone(),
-                locked.admitted_input_fingerprint.clone(),
-                snapshot
-                    .hermes_session
-                    .as_ref()
-                    .map(|session| session.as_str().to_owned()),
-            ),
-            EffectKind::SubmitPiInput => (
-                locked.admitted_message_id.clone(),
-                locked.admitted_input_fingerprint.clone(),
-                snapshot
-                    .pi_session
-                    .as_ref()
-                    .map(|session| session.session_id.clone()),
-            ),
-            EffectKind::SubmitClaudeInput => (
-                locked.admitted_message_id.clone(),
-                locked.admitted_input_fingerprint.clone(),
-                snapshot
-                    .claude_session
-                    .as_ref()
-                    .map(|s| s.as_str().to_owned()),
-            ),
-            EffectKind::SubmitClaudeCombinedInput => (
-                locked.admitted_message_id.clone(),
-                locked.admitted_input_fingerprint.clone(),
-                snapshot
-                    .claude_session
-                    .as_ref()
-                    .map(|s| s.as_str().to_owned()),
-            ),
-            EffectKind::SubmitOpenCodeInput => (
-                locked.admitted_message_id.clone(),
-                locked.admitted_input_fingerprint.clone(),
-                snapshot
-                    .opencode_session
-                    .as_ref()
-                    .map(|s| s.as_str().to_owned()),
-            ),
-            EffectKind::SubmitCursorInput => (
-                locked.admitted_message_id.clone(),
-                locked.admitted_input_fingerprint.clone(),
-                snapshot
-                    .cursor_session
-                    .as_ref()
-                    .map(|s| s.as_str().to_owned()),
-            ),
+            )
+        } else {
+            (None, None)
+        };
+        let provider = kind.provider();
+        let session_id = if kind.submits_input() && provider != NativeChatProvider::CodexLocal {
+            super::session_id(&next, provider).map(str::to_owned)
+        } else {
+            None
         };
         EffectPermit {
             kind,

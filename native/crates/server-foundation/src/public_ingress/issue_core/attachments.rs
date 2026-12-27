@@ -17,6 +17,22 @@ const DEFAULT_ATTACHMENT_BYTES: usize = 10 * 1024 * 1024;
 const MULTIPART_OVERHEAD_BYTES: usize = 64 * 1024;
 const MAX_METADATA_FIELD_BYTES: usize = 1024 * 1024;
 
+impl RequestActor {
+    pub(in crate::public_ingress) fn attachment_actor<'a>(
+        &'a self,
+        run_id: Option<&'a str>,
+        authorizer: &'a MemberDirectoryNativeAuth<'_>,
+    ) -> IssueAttachmentActor<'a> {
+        IssueAttachmentActor {
+            kind: &self.actor.kind,
+            id: &self.actor.id,
+            agent_id: self.agent_id(),
+            run_id,
+            authorizer,
+        }
+    }
+}
+
 struct UploadForm {
     filename: Option<String>,
     content_type: String,
@@ -36,22 +52,12 @@ pub(super) async fn upload(
     org_id: &str,
     issue_id: &str,
 ) -> HttpResponse {
-    let (identity, actor, session_id, run_id) =
-        match super::public_issue_actor(&state, &request).await {
-            Ok(actor) => actor,
-            Err(response) => return response,
-        };
+    let (access, run_id) = try_response!(super::public_issue_actor(&state, &request).await);
     let Some(org_id) = super::canonical_org_id(org_id) else {
         return super::not_found("Organization not found");
     };
-    let Some(authorizer) =
-        super::agent_core::native_authorizer(&identity, &actor, &session_id, &state)
-    else {
-        return HttpResponse::Unauthorized().json(json!({"error":"Unauthorized"}));
-    };
-    let Some(pool) = super::configured_pool(&state) else {
-        return super::unavailable();
-    };
+    let authorizer = try_response!(access.authorizer(&state));
+    let pool = try_response!(super::configured_pool(&state));
     if let Err(error) =
         validate_attachment_target_with_native_auth(pool, &org_id, issue_id, &authorizer).await
     {
@@ -60,14 +66,8 @@ pub(super) async fn upload(
     let Some(storage) = state.config.issue_asset_storage.as_deref() else {
         return storage_unavailable();
     };
-    let body = match read_upload_body(&mut payload).await {
-        Ok(body) => body,
-        Err(response) => return response,
-    };
-    let form = match parse_upload_form(&request, body).await {
-        Ok(form) => form,
-        Err(response) => return response,
-    };
+    let body = try_response!(read_upload_body(&mut payload).await);
+    let form = try_response!(parse_upload_form(&request, body).await);
     let Some(form) = form else {
         return HttpResponse::BadRequest().json(json!({"error":"Missing file field 'file'"}));
     };
@@ -95,14 +95,7 @@ pub(super) async fn upload(
     {
         return invalid_attachment_metadata();
     }
-    let actor_agent_id = (actor.kind == "agent").then_some(actor.id.as_str());
-    let write_actor = IssueAttachmentActor {
-        kind: &actor.kind,
-        id: &actor.id,
-        agent_id: actor_agent_id,
-        run_id: run_id.as_deref(),
-        authorizer: &authorizer,
-    };
+    let write_actor = access.attachment_actor(run_id.as_deref(), &authorizer);
     let input = IssueAttachmentCreate {
         org_id: &org_id,
         issue_id,
@@ -126,26 +119,13 @@ pub(super) async fn import_workspace_file(
     org_id: &str,
     issue_id: &str,
 ) -> HttpResponse {
-    let path = match validated_workspace_path(body) {
-        Ok(path) => path,
-        Err(response) => return response,
-    };
-    let (identity, actor, session_id, run_id) =
-        match super::public_issue_actor(&state, &request).await {
-            Ok(actor) => actor,
-            Err(response) => return response,
-        };
+    let path = try_response!(validated_workspace_path(body));
+    let (access, run_id) = try_response!(super::public_issue_actor(&state, &request).await);
     let Some(org_id) = super::canonical_org_id(org_id) else {
         return super::not_found("Organization not found");
     };
-    let Some(authorizer) =
-        super::agent_core::native_authorizer(&identity, &actor, &session_id, &state)
-    else {
-        return HttpResponse::Unauthorized().json(json!({"error":"Unauthorized"}));
-    };
-    let Some(pool) = super::configured_pool(&state) else {
-        return super::unavailable();
-    };
+    let authorizer = try_response!(access.authorizer(&state));
+    let pool = try_response!(super::configured_pool(&state));
     if let Err(error) =
         validate_attachment_target_with_native_auth(pool, &org_id, issue_id, &authorizer).await
     {
@@ -177,14 +157,7 @@ pub(super) async fn import_workspace_file(
             "error":format!("Unsupported attachment type: {}", if workspace_file.content_type.is_empty() { "unknown" } else { &workspace_file.content_type })
         }));
     }
-    let actor_agent_id = (actor.kind == "agent").then_some(actor.id.as_str());
-    let write_actor = IssueAttachmentActor {
-        kind: &actor.kind,
-        id: &actor.id,
-        agent_id: actor_agent_id,
-        run_id: run_id.as_deref(),
-        authorizer: &authorizer,
-    };
+    let write_actor = access.attachment_actor(run_id.as_deref(), &authorizer);
     let input = IssueAttachmentCreate {
         org_id: &org_id,
         issue_id,
@@ -206,18 +179,9 @@ pub(super) async fn content(
     request: HttpRequest,
     attachment_id: &str,
 ) -> HttpResponse {
-    let (identity, actor, session_id, _) = match super::public_issue_actor(&state, &request).await {
-        Ok(actor) => actor,
-        Err(response) => return response,
-    };
-    let Some(authorizer) =
-        super::agent_core::native_authorizer(&identity, &actor, &session_id, &state)
-    else {
-        return HttpResponse::Unauthorized().json(json!({"error":"Unauthorized"}));
-    };
-    let Some(pool) = super::configured_pool(&state) else {
-        return super::unavailable();
-    };
+    let (access, _) = try_response!(super::public_issue_actor(&state, &request).await);
+    let authorizer = try_response!(access.authorizer(&state));
+    let pool = try_response!(super::configured_pool(&state));
     let Some(attachment) = (match read_with_native_auth(pool, attachment_id, &authorizer).await {
         Ok(attachment) => attachment,
         Err(error) => return attachment_error(error),
@@ -270,27 +234,10 @@ pub(super) async fn delete(
     request: HttpRequest,
     attachment_id: &str,
 ) -> HttpResponse {
-    let (identity, actor, session_id, run_id) =
-        match super::public_issue_actor(&state, &request).await {
-            Ok(actor) => actor,
-            Err(response) => return response,
-        };
-    let Some(authorizer) =
-        super::agent_core::native_authorizer(&identity, &actor, &session_id, &state)
-    else {
-        return HttpResponse::Unauthorized().json(json!({"error":"Unauthorized"}));
-    };
-    let Some(pool) = super::configured_pool(&state) else {
-        return super::unavailable();
-    };
-    let actor_agent_id = (actor.kind == "agent").then_some(actor.id.as_str());
-    let write_actor = IssueAttachmentActor {
-        kind: &actor.kind,
-        id: &actor.id,
-        agent_id: actor_agent_id,
-        run_id: run_id.as_deref(),
-        authorizer: &authorizer,
-    };
+    let (access, run_id) = try_response!(super::public_issue_actor(&state, &request).await);
+    let authorizer = try_response!(access.authorizer(&state));
+    let pool = try_response!(super::configured_pool(&state));
+    let write_actor = access.attachment_actor(run_id.as_deref(), &authorizer);
     match delete_with_native_auth(
         pool,
         &write_actor,
@@ -311,20 +258,18 @@ pub(super) async fn delete(
 
 #[allow(clippy::result_large_err)]
 async fn read_upload_body(payload: &mut web::Payload) -> Result<web::Bytes, HttpResponse> {
-    let max_bytes = request_body_limit();
-    let mut body = Vec::new();
-    while let Some(chunk) = payload.next().await {
-        let Ok(chunk) = chunk else {
-            return Err(HttpResponse::BadRequest().json(json!({"error":"Invalid request body"})));
-        };
-        if body.len().saturating_add(chunk.len()) > max_bytes {
-            return Err(HttpResponse::UnprocessableEntity().json(json!({
+    use read_request::BodyReadError;
+    read_request::collect_body(payload, request_body_limit())
+        .await
+        .map(web::Bytes::from)
+        .map_err(|error| match error {
+            BodyReadError::Invalid => {
+                HttpResponse::BadRequest().json(json!({"error":"Invalid request body"}))
+            }
+            BodyReadError::TooLarge => HttpResponse::UnprocessableEntity().json(json!({
                 "error":format!("Attachment exceeds {} bytes", attachment_max_bytes())
-            })));
-        }
-        body.extend_from_slice(&chunk);
-    }
-    Ok(web::Bytes::from(body))
+            })),
+        })
 }
 
 #[allow(clippy::result_large_err)]

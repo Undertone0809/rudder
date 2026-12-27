@@ -5,7 +5,6 @@
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
-use std::collections::BTreeSet;
 use thiserror::Error;
 use time::{
     Date, OffsetDateTime, PlainDateTime, Time, UtcOffset,
@@ -242,6 +241,36 @@ fn patch(path: String, body: Value) -> RequestParts {
     (HttpMethod::Patch, path, Some(body))
 }
 
+fn run_list_query(input: &Map<String, Value>, skill: Option<String>) -> Vec<(String, String)> {
+    let mut query = vec![("projection".into(), "summary".into())];
+    let by_skill = skill.is_some();
+    if let Some(skill) = skill {
+        let key = if input.get("evidence").and_then(Value::as_str) == Some("loaded") {
+            "loadedSkill"
+        } else {
+            "usedSkill"
+        };
+        query.push((key.into(), skill));
+    } else {
+        optional_query(&mut query, "updatedAfter", input.get("updatedAfter"));
+        optional_query(&mut query, "runIdPrefix", input.get("runIdPrefix"));
+    }
+    optional_query(&mut query, "agentId", input.get("relatedAgentId"));
+    for key in ["status", "runtime", "issueId"] {
+        optional_query(&mut query, key, input.get(key));
+    }
+    if !by_skill {
+        for key in ["usedSkill", "loadedSkill"] {
+            optional_query(&mut query, key, input.get(key));
+        }
+    }
+    for key in ["createdBefore", "cursor"] {
+        optional_query(&mut query, key, input.get(key));
+    }
+    query.push(("limit".into(), positive(input.get("limit"), 50).to_string()));
+    query
+}
+
 fn map_request(
     id: &str,
     input: Map<String, Value>,
@@ -250,16 +279,23 @@ fn map_request(
 ) -> Result<DirectRequest, PlanError> {
     let org = || {
         encode_path_segment(
-            runtime_string(runtime.organization_id.as_deref()).expect("validated organization"),
+            trimmed_text(runtime.organization_id.as_deref()).expect("validated organization"),
         )
     };
-    let s = |key: &str| required_string(id, &input, key);
-    let segment = |key: &str| s(key).map(|value| encode_path_segment(&value));
+    let required = |key: &str| required_string(id, &input, key);
+    let positive_param = |key: &str, fallback| {
+        (
+            key.to_owned(),
+            positive(input.get(key), fallback).to_string(),
+        )
+    };
+    let offset_param = |key: &str| (key.to_owned(), nonnegative(input.get(key), 0).to_string());
+    let segment = |key: &str| required(key).map(|value| encode_path_segment(&value));
     let run_path = |suffix: &str| {
         segment("run").map(|run| format!("/api/run-intelligence/runs/{run}{suffix}"))
     };
     let mut query = Vec::new();
-    let (method, path, body) = match id {
+    let parts = match id {
         "agent.me" => get("/api/agents/me".into()),
         "agent.inbox" => get("/api/agents/me/inbox-lite".into()),
         "organization.members.list" => {
@@ -269,16 +305,14 @@ fn map_request(
             } else {
                 query.push(("type".into(), "all".into()));
             }
-            query.push(("limit".into(), positive(input.get("limit"), 50).to_string()));
+            query.push(positive_param("limit", 50));
             optional_query(&mut query, "cursor", input.get("cursor"));
             get(format!("/api/orgs/{}/members/directory", org()))
         }
         "organization.brand_color.update" => {
             let mut branding = Map::new();
             for key in ["brandColor", "logoAssetId"] {
-                if let Some(value) = input.get(key) {
-                    branding.insert(key.to_owned(), value.clone());
-                }
+                add_input_value(&mut branding, key, input.get(key));
             }
             patch(
                 format!("/api/orgs/{}/branding", org()),
@@ -286,7 +320,7 @@ fn map_request(
             )
         }
         "project.update" => {
-            if let Some(org_id) = runtime_string(runtime.organization_id.as_deref()) {
+            if let Some(org_id) = trimmed_text(runtime.organization_id.as_deref()) {
                 query.push(("orgId".into(), org_id.into()));
             }
             patch(
@@ -310,7 +344,7 @@ fn map_request(
         }
         "goal.list" => {
             query.push(("lifecycle".into(), string_or(&input, "lifecycle", "active")));
-            query.push(("limit".into(), positive(input.get("limit"), 20).to_string()));
+            query.push(positive_param("limit", 20));
             if let Some(Value::Bool(v)) = input.get("focus") {
                 query.push(("focus".into(), v.to_string()));
             }
@@ -439,14 +473,14 @@ fn map_request(
             let statuses = csv(input.get("expectedStatuses"), "todo,backlog,blocked");
             post(
                 format!("/api/issues/{}/checkout", segment("issue")?),
-                json!({"agentId":runtime_string(runtime.agent_id.as_deref()),"expectedStatuses":statuses}),
+                json!({"agentId":trimmed_text(runtime.agent_id.as_deref()),"expectedStatuses":statuses}),
             )
         }
         "issue.comment" => {
             let mut body = json!({
                 "body": required_string_any(id, &input, &["body", "comment"])?
             });
-            if input.get("reopen") == Some(&Value::Bool(true)) {
+            if true_value(&input, "reopen") {
                 body["reopen"] = json!(true)
             }
             post(format!("/api/issues/{}/comments", segment("issue")?), body)
@@ -459,29 +493,15 @@ fn map_request(
             }),
         ),
         "runs.create" => {
-            let mut body = json!({"task":s("task")?,"idempotencyKey":s("idempotencyKey")?});
+            let mut body =
+                json!({"task":required("task")?,"idempotencyKey":required("idempotencyKey")?});
             if let Some(target_agent_id) = optional_string(&input, "targetAgentId") {
                 body["targetAgentId"] = json!(target_agent_id);
             }
             post("/api/agent-runs/delegation".into(), body)
         }
         "runs.list" => {
-            query.push(("projection".into(), "summary".into()));
-            for (out, key) in [
-                ("updatedAfter", "updatedAfter"),
-                ("runIdPrefix", "runIdPrefix"),
-                ("agentId", "relatedAgentId"),
-                ("status", "status"),
-                ("runtime", "runtime"),
-                ("issueId", "issueId"),
-                ("usedSkill", "usedSkill"),
-                ("loadedSkill", "loadedSkill"),
-                ("createdBefore", "createdBefore"),
-                ("cursor", "cursor"),
-            ] {
-                optional_query(&mut query, out, input.get(key));
-            }
-            query.push(("limit".into(), positive(input.get("limit"), 50).to_string()));
+            query = run_list_query(&input, None);
             get(format!("/api/run-intelligence/orgs/{}/runs", org()))
         }
         "runs.get" => {
@@ -490,57 +510,31 @@ fn map_request(
         }
         "runs.events" => {
             query.extend([
-                (
-                    "afterSeq".into(),
-                    nonnegative(input.get("afterSeq"), 0).to_string(),
-                ),
-                (
-                    "limit".into(),
-                    positive(input.get("limit"), 200).to_string(),
-                ),
-                (
-                    "maxChars".into(),
-                    positive(input.get("maxChars"), 1200).to_string(),
-                ),
+                offset_param("afterSeq"),
+                positive_param("limit", 200),
+                positive_param("maxChars", 1200),
                 ("projection".into(), "compact".into()),
             ]);
             optional_query(&mut query, "cursor", input.get("cursor"));
             get(run_path("/events")?)
         }
         "runs.log" => {
-            query.extend([
-                (
-                    "offset".into(),
-                    nonnegative(input.get("offset"), 0).to_string(),
-                ),
-                (
-                    "limitBytes".into(),
-                    positive(input.get("limitBytes"), 256000).to_string(),
-                ),
-            ]);
+            query.extend([offset_param("offset"), positive_param("limitBytes", 256000)]);
             get(run_path("/log")?)
         }
         "runs.transcript" => {
+            let narrative = true_value(&input, "narrative");
+            let order = if narrative || true_value(&input, "chronological") {
+                "oldest"
+            } else {
+                "newest"
+            };
+            let include_outputs = narrative || true_value(&input, "includeOutput");
             query.extend([
-                (
-                    "contextTurns".into(),
-                    positive(input.get("contextTurns"), 1).to_string(),
-                ),
-                (
-                    "order".into(),
-                    if true_value(&input, "chronological") || true_value(&input, "narrative") {
-                        "oldest"
-                    } else {
-                        "newest"
-                    }
-                    .into(),
-                ),
+                positive_param("contextTurns", 1),
+                ("order".into(), order.into()),
                 ("output".into(), "compact".into()),
-                (
-                    "includeOutputs".into(),
-                    (true_value(&input, "includeOutput") || true_value(&input, "narrative"))
-                        .to_string(),
-                ),
+                ("includeOutputs".into(), include_outputs.to_string()),
                 (
                     "maxChars".into(),
                     positive(input.get("maxChars").or(input.get("maxOutputChars")), 1200)
@@ -553,18 +547,12 @@ fn map_request(
             optional_query(&mut query, "aroundError", input.get("aroundError"));
             optional_query(&mut query, "cursor", input.get("cursor"));
             if input.contains_key("turnLimit") {
-                query.push((
-                    "turnLimit".into(),
-                    positive(input.get("turnLimit"), 20).to_string(),
-                ))
+                query.push(positive_param("turnLimit", 20))
             }
             get(run_path("/transcript")?)
         }
         "runs.errors" => {
-            query.push((
-                "maxChars".into(),
-                positive(input.get("maxChars"), 1200).to_string(),
-            ));
+            query.push(positive_param("maxChars", 1200));
             optional_query(&mut query, "cursor", input.get("cursor"));
             get(run_path("/errors")?)
         }
@@ -573,13 +561,16 @@ fn map_request(
     };
     let headers = if id == "organization.brand_color.update" {
         vec![
-            ("x-rudder-idempotency-key".into(), s("idempotencyKey")?),
+            (
+                "x-rudder-idempotency-key".into(),
+                required("idempotencyKey")?,
+            ),
             ("x-rudder-required-authority".into(), "rust".into()),
         ]
     } else if id == "project.update" {
         let has_goal_mutation = input.contains_key("goalId") || input.contains_key("goalIds");
         let key = if has_goal_mutation || input.contains_key("idempotencyKey") {
-            s("idempotencyKey")?
+            required("idempotencyKey")?
         } else {
             uuid::Uuid::new_v4().to_string()
         };
@@ -591,20 +582,7 @@ fn map_request(
     } else {
         Vec::new()
     };
-    Ok(DirectRequest {
-        capability_id: id.into(),
-        method,
-        path,
-        query,
-        headers,
-        body,
-        context,
-        response_limit: if id.starts_with("browser.") {
-            BROWSER_RESPONSE_LIMIT
-        } else {
-            CORE_RESPONSE_LIMIT
-        },
-    })
+    Ok(request(id, parts, query, headers, context))
 }
 
 fn map_cli_fallback_requests(
@@ -618,25 +596,20 @@ fn map_cli_fallback_requests(
             .map(|org| format!("/api/orgs/{}{suffix}", encode_path_segment(org)))
     };
     let agent_path = || {
-        runtime_string(runtime.agent_id.as_deref())
+        trimmed_text(runtime.agent_id.as_deref())
             .map(|agent| format!("/api/agents/{}", encode_path_segment(agent)))
             .ok_or_else(|| PlanError::MissingContext("RUDDER_AGENT_ID".into()))
     };
-    let issue_path = || {
-        required_string(id, &input, "issue")
-            .map(|issue| format!("/api/issues/{}", encode_path_segment(&issue)))
+    let required = |key: &str| required_string(id, &input, key);
+    let resource = |collection: &str, key: &str| {
+        required(key).map(|value| format!("/api/{collection}/{}", encode_path_segment(&value)))
     };
-    let automation_path = || {
-        required_string(id, &input, "automation")
-            .map(|key| format!("/api/automations/{}", encode_path_segment(&key)))
-    };
-    let trigger_path = || {
-        required_string(id, &input, "trigger")
-            .map(|key| format!("/api/automation-triggers/{}", encode_path_segment(&key)))
-    };
+    let issue_path = || resource("issues", "issue");
+    let automation_path = || resource("automations", "automation");
+    let trigger_path = || resource("automation-triggers", "trigger");
     let mut requests = Vec::new();
     let mut query = Vec::new();
-    let (method, path, body) = match id {
+    let parts = match id {
         "issue.list" | "issue.search" => {
             for key in ["status", "assigneeAgentId", "projectId"] {
                 optional_query(&mut query, key, input.get(key));
@@ -652,12 +625,11 @@ fn map_cli_fallback_requests(
             let mut body = Map::new();
             add_optional_text(&mut body, "name", input.get("name"));
             add_optional_text(&mut body, "role", input.get("role"));
-            if cli_optional_scalar(input.get("title")).is_some()
-                && input.get("clearTitle").and_then(Value::as_bool) == Some(true)
+            if cli_optional_scalar(input.get("title")).is_some() && true_value(&input, "clearTitle")
             {
                 return invalid(id, "pass only one of title or clearTitle");
             }
-            if input.get("clearTitle").and_then(Value::as_bool) == Some(true) {
+            if true_value(&input, "clearTitle") {
                 body.insert("title".into(), Value::Null);
             } else {
                 add_optional_text(&mut body, "title", input.get("title"));
@@ -685,23 +657,14 @@ fn map_cli_fallback_requests(
             if body.is_empty() {
                 return invalid(id, "no agent fields to update");
             }
-            if let Some(org_id) = runtime_string(runtime.organization_id.as_deref()) {
+            if let Some(org_id) = trimmed_text(runtime.organization_id.as_deref()) {
                 query.push(("orgId".into(), org_id.to_owned()));
             }
             patch(agent, Value::Object(body))
         }
         "agent.skills.enable" => {
             let agent = agent_path()?;
-            let skills = input
-                .get("selectionRefs")
-                .and_then(Value::as_array)
-                .into_iter()
-                .flatten()
-                .filter_map(Value::as_str)
-                .map(str::trim)
-                .filter(|value| !value.is_empty())
-                .map(|value| Value::String(value.to_owned()))
-                .collect::<Vec<_>>();
+            let skills = trimmed_strings(input.get("selectionRefs"));
             if skills.is_empty() {
                 return invalid(id, "at least one skill selection is required");
             }
@@ -709,8 +672,8 @@ fn map_cli_fallback_requests(
         }
         "agent.skills.sync" => {
             let agent = agent_path()?;
-            required_string(id, &input, "desiredSkills")?;
-            let desired_skills = split_csv(&input, "desiredSkills", "");
+            required("desiredSkills")?;
+            let desired_skills = csv(input.get("desiredSkills"), "");
             post(
                 format!("{agent}/skills/sync"),
                 json!({"desiredSkills": desired_skills}),
@@ -718,23 +681,13 @@ fn map_cli_fallback_requests(
         }
         "agent.skills.create" => {
             let agent = agent_path()?;
-            let mut body = Map::new();
-            body.insert("name".into(), json!(required_string(id, &input, "name")?));
-            body.insert(
-                "slug".into(),
-                optional_string(&input, "slug").map_or(Value::Null, Value::String),
-            );
-            body.insert(
-                "description".into(),
-                optional_string(&input, "description").map_or(Value::Null, Value::String),
-            );
-            body.insert(
-                "markdown".into(),
-                optional_string(&input, "markdown")
-                    .or_else(|| optional_string(&input, "body"))
-                    .map_or(Value::Null, Value::String),
-            );
-            post(format!("{agent}/skills/private"), Value::Object(body))
+            let body = json!({
+                "name": required("name")?,
+                "slug": optional_string(&input, "slug"),
+                "description": optional_string(&input, "description"),
+                "markdown": optional_string(&input, "markdown").or_else(|| optional_string(&input, "body")),
+            });
+            post(format!("{agent}/skills/private"), body)
         }
         "issue.update" => {
             let mut body = Map::new();
@@ -776,13 +729,11 @@ fn map_cli_fallback_requests(
         }
         "issue.review" => {
             let comment = required_string_any(id, &input, &["comment", "body"])?;
-            let mut body = Map::new();
-            body.insert(
-                "reviewDecision".into(),
-                json!(required_string(id, &input, "decision")?),
-            );
-            body.insert("comment".into(), json!(comment));
-            patch(issue_path()?, Value::Object(body))
+            let decision = required("decision")?;
+            patch(
+                issue_path()?,
+                json!({"reviewDecision": decision,"comment":comment}),
+            )
         }
         "issue.commit" => {
             let mut body = Map::new();
@@ -814,7 +765,7 @@ fn map_cli_fallback_requests(
             get(org_path("/workspace/file")?)
         }
         "library.file.put" => {
-            let path = required_string(id, &input, "path")?;
+            let path = required("path")?;
             let content = input
                 .get("body")
                 .filter(|value| !value.is_null())
@@ -844,37 +795,32 @@ fn map_cli_fallback_requests(
         }
         "skill.import" => post(
             org_path("/skills/import")?,
-            json!({"source": required_string(id, &input, "source")?}),
+            json!({"source": required("source")?}),
         ),
-        "skill.scan-local" => {
+        "skill.scan-local" | "skill.scan-projects" => {
+            let (path, keys): (&str, &[&str]) = if id == "skill.scan-local" {
+                ("/skills/scan-local", &["roots"])
+            } else {
+                ("/skills/scan-projects", &["projectIds", "workspaceIds"])
+            };
             let mut body = Map::new();
-            if input.contains_key("roots") {
-                body.insert("roots".into(), json!(split_csv(&input, "roots", "")));
-            }
-            post(org_path("/skills/scan-local")?, Value::Object(body))
-        }
-        "skill.scan-projects" => {
-            let mut body = Map::new();
-            for key in ["projectIds", "workspaceIds"] {
+            for &key in keys {
                 if input.contains_key(key) {
-                    body.insert(key.into(), json!(split_csv(&input, key, "")));
+                    body.insert(key.into(), json!(csv(input.get(key), "")));
                 }
             }
-            post(org_path("/skills/scan-projects")?, Value::Object(body))
+            post(org_path(path)?, Value::Object(body))
         }
         "project.list" => get(org_path("/projects")?),
         "project.get" => {
-            if let Some(org_id) = runtime_string(runtime.organization_id.as_deref()) {
+            if let Some(org_id) = trimmed_text(runtime.organization_id.as_deref()) {
                 query.push(("orgId".into(), org_id.to_owned()));
             }
-            get(format!(
-                "/api/projects/{}",
-                encode_path_segment(&required_string(id, &input, "project")?)
-            ))
+            get(resource("projects", "project")?)
         }
         "project.create" => {
             let mut body = Map::new();
-            body.insert("name".into(), json!(required_string(id, &input, "name")?));
+            body.insert("name".into(), json!(required("name")?));
             for key in [
                 "description",
                 "status",
@@ -891,8 +837,7 @@ fn map_cli_fallback_requests(
             post(org_path("/projects")?, Value::Object(body))
         }
         "approval.get" | "approval.issues" | "approval.comment" => {
-            let approval = encode_path_segment(&required_string(id, &input, "approval")?);
-            let path = format!("/api/approvals/{approval}");
+            let path = resource("approvals", "approval")?;
             match id {
                 "approval.get" => get(path),
                 "approval.issues" => get(format!("{path}/issues")),
@@ -927,12 +872,12 @@ fn map_cli_fallback_requests(
         "plugin.search" | "plugin.get" => {
             let org_id = encode_path_segment(runtime_org(id, runtime)?);
             let path = if id == "plugin.search" {
-                required_string(id, &input, "query")?;
+                required("query")?;
                 format!("/api/orgs/{org_id}/plugins")
             } else {
                 format!(
                     "/api/orgs/{org_id}/plugins/{}",
-                    encode_path_segment(&required_string(id, &input, "plugin")?)
+                    encode_path_segment(&required("plugin")?)
                 )
             };
             get(path)
@@ -955,21 +900,16 @@ fn map_cli_fallback_requests(
             let automation = automation_path()?;
             let mut body = payload_object(id, input.get("payload"))?;
             merge_trigger_options(id, &mut body, &input, true)?;
-            if body
-                .get("kind")
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .is_none_or(str::is_empty)
-            {
+            if trimmed_text(body.get("kind").and_then(Value::as_str)).is_none() {
                 return invalid(id, "kind is required");
             }
-            post(format!("{automation}/triggers"), body)
+            post(format!("{automation}/triggers"), Value::Object(body))
         }
         "automation.triggers.update" => {
             let trigger = trigger_path()?;
             let mut body = payload_object(id, input.get("payload"))?;
             merge_trigger_options(id, &mut body, &input, false)?;
-            patch(trigger, body)
+            patch(trigger, Value::Object(body))
         }
         "automation.triggers.delete" => {
             let trigger = trigger_path()?;
@@ -983,10 +923,10 @@ fn map_cli_fallback_requests(
             let mut body = payload_object(id, input.get("payload"))?;
             merge_automation_options(&mut body, &input);
             if id == "automation.create" {
-                post(org_path("/automations")?, body)
+                post(org_path("/automations")?, Value::Object(body))
             } else {
                 let automation = automation_path()?;
-                patch(automation, body)
+                patch(automation, Value::Object(body))
             }
         }
         "automation.enable" | "automation.disable" => {
@@ -1000,50 +940,38 @@ fn map_cli_fallback_requests(
             let automation = automation_path()?;
             let mut body = Map::new();
             add_input_value(&mut body, "triggerId", input.get("triggerId"));
-            if let Some(payload) = cli_optional_json_object(id, input.get("payload"))? {
-                body.insert("payload".into(), payload);
+            match parse_payload(input.get("payload")) {
+                Ok(Some(payload)) => {
+                    body.insert("payload".into(), Value::Object(payload));
+                }
+                Ok(None) => {}
+                Err(detail) => return invalid(id, detail),
             }
             add_input_value(&mut body, "idempotencyKey", input.get("idempotencyKey"));
             body.insert(
                 "source".into(),
-                json!(
-                    input
-                        .get("source")
-                        .and_then(Value::as_str)
-                        .map(str::trim)
-                        .filter(|v| !v.is_empty())
-                        .unwrap_or("manual")
-                ),
+                json!(string_or(&input, "source", "manual")),
             );
             post(format!("{automation}/run"), Value::Object(body))
         }
         "chat.list" | "chat.search" => {
             if id == "chat.search" {
-                required_string(id, &input, "query")?;
+                required("query")?;
             }
-            query = vec![(
-                "status".into(),
-                input
-                    .get("status")
-                    .and_then(Value::as_str)
-                    .map(str::trim)
-                    .filter(|value| !value.is_empty())
-                    .unwrap_or(if id == "chat.search" { "all" } else { "active" })
-                    .into(),
-            )];
+            let fallback = if id == "chat.search" { "all" } else { "active" };
+            query.push(("status".into(), string_or(&input, "status", fallback)));
             optional_query(&mut query, "q", input.get("query"));
             get(org_path("/chats")?)
         }
         "chat.read" | "chat.get" | "chat.messages" | "chat.transcript" | "chat.send"
         | "chat.archive" => {
-            let chat = required_string(id, &input, "chat")?;
-            let chat_path = format!("/api/chats/{}", encode_path_segment(&chat));
+            let chat_path = resource("chats", "chat")?;
             match id {
                 "chat.get" => get(chat_path),
                 "chat.archive" => patch(chat_path, json!({"status":"archived"})),
                 "chat.send" => {
                     let mut body = Map::new();
-                    body.insert("body".into(), json!(required_string(id, &input, "body")?));
+                    body.insert("body".into(), json!(required("body")?));
                     add_optional_text(
                         &mut body,
                         "editUserMessageId",
@@ -1053,12 +981,11 @@ fn map_cli_fallback_requests(
                 }
                 _ => {
                     let limit = if id == "chat.read" {
-                        requests.push(cli_fallback_request(
+                        requests.push(request(
                             id,
-                            HttpMethod::Get,
-                            chat_path.clone(),
+                            get(chat_path.clone()),
                             Vec::new(),
-                            None,
+                            Vec::new(),
                             context.clone(),
                         ));
                         cli_positive(input.get("turnLimit").or_else(|| input.get("limit")), 20)
@@ -1086,65 +1013,30 @@ fn map_cli_fallback_requests(
         }
         "chat.create" => {
             let mut body = payload_object(id, input.get("payload"))?;
-            body["initialMessage"] = json!({"body": required_string(id, &input, "body")?});
-            let fields = body
-                .as_object_mut()
-                .expect("payload_object returns an object");
+            body.insert("initialMessage".into(), json!({"body": required("body")?}));
             for key in ["title", "summary", "preferredAgentId", "issueCreationMode"] {
-                add_optional_text(fields, key, input.get(key));
+                add_optional_text(&mut body, key, input.get(key));
             }
             if true_value(&input, "planMode") {
-                fields.insert("planMode".into(), json!(true));
+                body.insert("planMode".into(), json!(true));
             }
-            post(org_path("/chats")?, body)
+            post(org_path("/chats")?, Value::Object(body))
         }
         "runs.by-skill" => {
-            let evidence = input
-                .get("evidence")
-                .and_then(Value::as_str)
-                .unwrap_or("used");
-            query = vec![
-                ("projection".into(), "summary".into()),
-                (
-                    if evidence == "loaded" {
-                        "loadedSkill"
-                    } else {
-                        "usedSkill"
-                    }
-                    .into(),
-                    required_string(id, &input, "skill")?,
-                ),
-            ];
-            for (argument, key) in [
-                ("relatedAgentId", "agentId"),
-                ("status", "status"),
-                ("runtime", "runtime"),
-                ("issueId", "issueId"),
-                ("createdBefore", "createdBefore"),
-                ("cursor", "cursor"),
-            ] {
-                optional_query(&mut query, key, input.get(argument));
-            }
-            query.push(("limit".into(), positive(input.get("limit"), 50).to_string()));
+            query = run_list_query(&input, Some(required("skill")?));
             get(format!(
                 "/api/run-intelligence/orgs/{}/runs",
                 encode_path_segment(runtime_org(id, runtime)?)
             ))
         }
         "runs.cancel" | "runs.retry" => {
-            let run = required_string(id, &input, "run")?;
-            post(
-                format!(
-                    "/api/heartbeat-runs/{}/{}",
-                    encode_path_segment(&run),
-                    if id == "runs.cancel" {
-                        "cancel"
-                    } else {
-                        "retry"
-                    }
-                ),
-                json!({}),
-            )
+            let run = resource("heartbeat-runs", "run")?;
+            let action = if id == "runs.cancel" {
+                "cancel"
+            } else {
+                "retry"
+            };
+            post(format!("{run}/{action}"), json!({}))
         }
         _ => {
             return invalid(
@@ -1154,16 +1046,15 @@ fn map_cli_fallback_requests(
         }
     };
 
-    requests.push(cli_fallback_request(id, method, path, query, body, context));
+    requests.push(request(id, parts, query, Vec::new(), context));
     Ok(requests)
 }
 
-fn cli_fallback_request(
+fn request(
     id: &str,
-    method: HttpMethod,
-    path: String,
+    (method, path, body): RequestParts,
     query: Vec<(String, String)>,
-    body: Option<Value>,
+    headers: Vec<(String, String)>,
     context: RequiredContext,
 ) -> DirectRequest {
     DirectRequest {
@@ -1171,15 +1062,19 @@ fn cli_fallback_request(
         method,
         path,
         query,
-        headers: Vec::new(),
+        headers,
         body,
         context,
-        response_limit: CORE_RESPONSE_LIMIT,
+        response_limit: if id.starts_with("browser.") {
+            BROWSER_RESPONSE_LIMIT
+        } else {
+            CORE_RESPONSE_LIMIT
+        },
     }
 }
 
 fn runtime_org<'a>(id: &str, runtime: &'a ManagedRuntimeIdentity) -> Result<&'a str, PlanError> {
-    runtime_string(runtime.organization_id.as_deref())
+    trimmed_text(runtime.organization_id.as_deref())
         .ok_or_else(|| PlanError::MissingContext(format!("RUDDER_ORG_ID required by {id}")))
 }
 
@@ -1189,39 +1084,32 @@ fn add_input_value(body: &mut Map<String, Value>, key: &str, value: Option<&Valu
     }
 }
 
+fn trimmed_strings(value: Option<&Value>) -> Vec<&str> {
+    value
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|value| trimmed_text(value.as_str()))
+        .collect()
+}
+
 fn cli_project_create_value(key: &str, value: &Value) -> Value {
     if key == "goalIds" {
-        return Value::Array(
-            value
-                .as_array()
-                .into_iter()
-                .flatten()
-                .filter_map(Value::as_str)
-                .map(str::trim)
-                .filter(|entry| !entry.is_empty())
-                .map(|entry| Value::String(entry.to_owned()))
-                .collect(),
-        );
+        json!(trimmed_strings(Some(value)))
+    } else {
+        value.clone()
     }
-    value.clone()
 }
 
 fn add_optional_text(body: &mut Map<String, Value>, key: &str, value: Option<&Value>) {
-    if let Some(value) = value
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
-    {
+    if let Some(value) = trimmed_text(value.and_then(Value::as_str)) {
         body.insert(key.into(), json!(value));
     }
 }
 
 fn cli_optional_scalar(value: Option<&Value>) -> Option<String> {
     match value? {
-        Value::String(value) => {
-            let value = value.trim();
-            (!value.is_empty()).then(|| value.to_owned())
-        }
+        Value::String(value) => trimmed_text(Some(value)).map(str::to_owned),
         Value::Number(value) => value
             .as_f64()
             .filter(|value| value.is_finite())
@@ -1230,100 +1118,68 @@ fn cli_optional_scalar(value: Option<&Value>) -> Option<String> {
     }
 }
 
-fn cli_optional_json_object(id: &str, value: Option<&Value>) -> Result<Option<Value>, PlanError> {
-    let Some(value) = value.filter(|value| !value.is_null()) else {
-        return Ok(None);
-    };
+fn parse_payload(value: Option<&Value>) -> Result<Option<Map<String, Value>>, &'static str> {
     let parsed = match value {
-        Value::Object(_) => value.clone(),
-        Value::String(text) if text.trim().is_empty() => return Ok(None),
-        Value::String(text) => {
-            serde_json::from_str::<Value>(text.trim()).map_err(|_| PlanError::InvalidArgument {
-                capability: id.into(),
-                detail: "payload must be valid JSON".into(),
-            })?
+        None | Some(Value::Null) => return Ok(None),
+        Some(Value::Object(map)) => return Ok(Some(map.clone())),
+        Some(Value::String(text)) if text.trim().is_empty() => return Ok(None),
+        Some(Value::String(text)) => {
+            serde_json::from_str(text.trim()).map_err(|_| "payload must be valid JSON")?
         }
-        _ => return invalid(id, "payload must be a JSON object or JSON string"),
+        _ => return Err("payload must be a JSON object or JSON string"),
     };
-    if !parsed.is_object() {
-        return invalid(id, "payload must be a JSON object");
+    match parsed {
+        Value::Object(map) => Ok(Some(map)),
+        _ => Err("payload must be a JSON object"),
     }
-    Ok(Some(parsed))
 }
 
-fn payload_object(id: &str, payload: Option<&Value>) -> Result<Value, PlanError> {
-    let Some(payload) = payload else {
-        return Ok(json!({}));
-    };
-    let parsed = match payload {
-        Value::Object(_) => payload.clone(),
-        Value::String(text) if !text.trim().is_empty() => {
-            serde_json::from_str::<Value>(text.trim()).map_err(|_| PlanError::InvalidArgument {
-                capability: id.into(),
-                detail: "payload must be a JSON object".into(),
-            })?
-        }
-        Value::String(_) | Value::Null => return Ok(json!({})),
-        _ => {
-            return invalid(id, "payload must be a JSON object");
-        }
-    };
-    if !parsed.is_object() {
-        return invalid(id, "payload must be a JSON object");
+fn payload_object(id: &str, payload: Option<&Value>) -> Result<Map<String, Value>, PlanError> {
+    match parse_payload(payload) {
+        Ok(fields) => Ok(fields.unwrap_or_default()),
+        Err(_) => invalid(id, "payload must be a JSON object"),
     }
-    Ok(parsed)
 }
 
-fn merge_automation_options(body: &mut Value, input: &Map<String, Value>) {
-    let Some(body) = body.as_object_mut() else {
-        return;
-    };
-    for (source, target) in [
-        ("title", "title"),
-        ("assigneeAgentId", "assigneeAgentId"),
-        ("projectId", "projectId"),
-        ("goalId", "goalId"),
-        ("parentIssueId", "parentIssueId"),
-        ("priority", "priority"),
-        ("status", "status"),
-        ("outputMode", "outputMode"),
-        ("concurrencyPolicy", "concurrencyPolicy"),
-        ("catchUpPolicy", "catchUpPolicy"),
+fn merge_automation_options(body: &mut Map<String, Value>, input: &Map<String, Value>) {
+    for key in [
+        "title",
+        "assigneeAgentId",
+        "projectId",
+        "goalId",
+        "parentIssueId",
+        "priority",
+        "status",
+        "outputMode",
+        "concurrencyPolicy",
+        "catchUpPolicy",
     ] {
-        add_optional_text(body, target, input.get(source));
+        add_optional_text(body, key, input.get(key));
     }
     let instructions = input
         .get("instructions")
         .filter(|value| !value.is_null())
         .or_else(|| input.get("description"));
     add_optional_text(body, "instructions", instructions);
-    if input.get("notifyOnIssueCreated").and_then(Value::as_bool) == Some(true) {
+    if true_value(input, "notifyOnIssueCreated") {
         body.insert("notifyOnIssueCreated".into(), json!(true));
     }
 }
 
 fn merge_trigger_options(
     id: &str,
-    body: &mut Value,
+    body: &mut Map<String, Value>,
     input: &Map<String, Value>,
     include_kind: bool,
 ) -> Result<(), PlanError> {
-    let Some(body) = body.as_object_mut() else {
-        return invalid(id, "payload must be a JSON object");
-    };
     if include_kind {
         add_optional_text(body, "kind", input.get("kind"));
     }
-    for (source, target) in [
-        ("label", "label"),
-        ("cronExpression", "cronExpression"),
-        ("timezone", "timezone"),
-        ("signingMode", "signingMode"),
-    ] {
-        add_optional_text(body, target, input.get(source));
+    for key in ["label", "cronExpression", "timezone", "signingMode"] {
+        add_optional_text(body, key, input.get(key));
     }
-    let enabled = input.get("enabled").and_then(Value::as_bool) == Some(true);
-    let disabled = input.get("disabled").and_then(Value::as_bool) == Some(true);
+    let enabled = true_value(input, "enabled");
+    let disabled = true_value(input, "disabled");
     if enabled && disabled {
         return invalid(id, "pass only one of enabled or disabled");
     }
@@ -1355,62 +1211,36 @@ fn cli_positive(value: Option<&Value>, fallback: i64) -> i64 {
     parsed.filter(|value| *value > 0).unwrap_or(fallback)
 }
 
-fn split_csv(input: &Map<String, Value>, key: &str, fallback: &str) -> Vec<String> {
-    let source = match input.get(key) {
-        Some(Value::Array(values)) => values
-            .iter()
-            .filter_map(Value::as_str)
-            .map(str::trim)
-            .filter(|value| !value.is_empty())
-            .collect::<Vec<_>>()
-            .join(","),
-        Some(Value::String(value)) if !value.trim().is_empty() => value.clone(),
-        _ => fallback.to_owned(),
-    };
-    source
-        .split(',')
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
-        .map(str::to_owned)
-        .collect()
-}
-
 fn map_browser(id: &str, input: &Map<String, Value>) -> Result<RequestParts, PlanError> {
     let endpoint = match id {
         "browser.user-tabs" => "user_tabs",
         "browser.dom-cua" => "dom_cua",
         _ => id.strip_prefix("browser.").unwrap(),
     };
+    let required = |key: &str| required_string(id, input, key);
     let body = match id {
         "browser.tabs" | "browser.user-tabs" => json!({}),
-        "browser.open" => json!({"url":required_string(id,input,"url")?}),
+        "browser.open" => json!({"url":required("url")?}),
         "browser.navigate" => {
-            json!({"tabId":required_string(id,input,"tabId")?,"url":required_string(id,input,"url")?})
+            json!({"tabId":required("tabId")?,"url":required("url")?})
         }
         "browser.back" | "browser.forward" | "browser.reload" | "browser.read"
-        | "browser.close" => json!({"tabId":required_string(id,input,"tabId")?}),
+        | "browser.close" => json!({"tabId":required("tabId")?}),
         "browser.viewport" => {
             let mut body = project(input, &["action", "width", "height"], &[]);
             trim_project_strings(&mut body, &["action"]);
             body
         }
         "browser.visibility" => project(input, &["visible"], &[]),
-        "browser.click" => {
-            json!({
-                "tabId": required_string(id, input, "tabId")?,
-                "ref": required_string(id, input, "ref")?,
-            })
-        }
-        "browser.type" => {
-            let mut v = json!({
-                "tabId": required_string(id, input, "tabId")?,
-                "ref": required_string(id, input, "ref")?,
-                "text": required_string(id, input, "text")?,
-            });
-            if true_value(input, "submit") {
-                v["submit"] = json!(true)
+        "browser.click" | "browser.type" => {
+            let mut body = json!({"tabId":required("tabId")?, "ref":required("ref")?});
+            if id == "browser.type" {
+                body["text"] = json!(required("text")?);
+                if true_value(input, "submit") {
+                    body["submit"] = json!(true);
+                }
             }
-            v
+            body
         }
         _ => Value::Object(input.clone()),
     };
@@ -1629,12 +1459,9 @@ fn validate_schema(id: &str, value: &Value, schema: &Value, at: &str) -> Result<
             }
         }
         if schema["additionalProperties"] == Value::Bool(false) {
-            let known = properties
-                .map(|p| p.keys().cloned().collect::<BTreeSet<_>>())
-                .unwrap_or_default();
             let unknown: Vec<_> = object
                 .keys()
-                .filter(|k| !known.contains(*k))
+                .filter(|key| !properties.is_some_and(|p| p.contains_key(*key)))
                 .cloned()
                 .collect();
             if !unknown.is_empty() {
@@ -1695,13 +1522,13 @@ fn validate_browser_action(id: &str, input: &Map<String, Value>) -> Result<(), P
 }
 fn require_context(c: &RequiredContext, r: &ManagedRuntimeIdentity) -> Result<(), PlanError> {
     let mut missing = Vec::new();
-    if c.organization && runtime_string(r.organization_id.as_deref()).is_none() {
+    if c.organization && trimmed_text(r.organization_id.as_deref()).is_none() {
         missing.push("organization")
     };
-    if c.agent && runtime_string(r.agent_id.as_deref()).is_none() {
+    if c.agent && trimmed_text(r.agent_id.as_deref()).is_none() {
         missing.push("agent")
     };
-    if c.run && runtime_string(r.run_id.as_deref()).is_none() {
+    if c.run && trimmed_text(r.run_id.as_deref()).is_none() {
         missing.push("run")
     };
     if missing.is_empty() {
@@ -1716,14 +1543,11 @@ fn invalid<T>(id: &str, detail: &str) -> Result<T, PlanError> {
         detail: detail.into(),
     })
 }
-fn runtime_string(value: Option<&str>) -> Option<&str> {
+fn trimmed_text(value: Option<&str>) -> Option<&str> {
     value.map(str::trim).filter(|value| !value.is_empty())
 }
 fn required_string(id: &str, m: &Map<String, Value>, key: &str) -> Result<String, PlanError> {
-    optional_string(m, key).ok_or_else(|| PlanError::InvalidArgument {
-        capability: id.into(),
-        detail: format!("{key} is required"),
-    })
+    required_string_any(id, m, &[key])
 }
 fn required_string_any(
     id: &str,
@@ -1762,11 +1586,7 @@ fn trim_project_strings(value: &mut Value, keys: &[&str]) {
     }
 }
 fn optional_string(m: &Map<String, Value>, key: &str) -> Option<String> {
-    m.get(key)
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
-        .map(str::to_owned)
+    trimmed_text(m.get(key).and_then(Value::as_str)).map(str::to_owned)
 }
 fn rename(input: &Map<String, Value>, body: &mut Value, from: &str, to: &str) {
     if let Some(v) = input.get(from)
@@ -1776,8 +1596,8 @@ fn rename(input: &Map<String, Value>, body: &mut Value, from: &str, to: &str) {
     }
 }
 fn optional_query(q: &mut Vec<(String, String)>, key: &str, v: Option<&Value>) {
-    if let Some(s) = v.and_then(Value::as_str).filter(|s| !s.trim().is_empty()) {
-        q.push((key.into(), s.trim().into()));
+    if let Some(s) = trimmed_text(v.and_then(Value::as_str)) {
+        q.push((key.into(), s.into()));
     }
 }
 

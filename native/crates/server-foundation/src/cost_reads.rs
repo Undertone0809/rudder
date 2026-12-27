@@ -1,7 +1,10 @@
 //! Authenticated private transport for the Cost read capability. Kept apart
 //! from mutation endpoints so legacy ownership flags cannot gate public reads.
-use crate::{ActorEnvelopeVerificationError, AppState, DatabaseState};
-use actix_web::{HttpRequest, HttpResponse, http::StatusCode, web};
+use crate::{
+    AppState,
+    signed_read::{SignedRead, json_body},
+};
+use actix_web::{HttpRequest, HttpResponse, http::StatusCode};
 use rudder_d1_persistence::{
     StoreError,
     cost_reads::{CostReadInput, read_costs},
@@ -9,65 +12,28 @@ use rudder_d1_persistence::{
 
 pub const COST_READ_ACTION: &str = "cost.read";
 
-fn cost_read_error(status: StatusCode, code: &str) -> HttpResponse {
-    // These bytes cross the public API unchanged. Preserve the Node error
-    // contract consumed by HTTP/CLI clients instead of a private receipt shape.
-    let error = match status {
-        StatusCode::UNAUTHORIZED => "Unauthorized",
-        StatusCode::UNPROCESSABLE_ENTITY => "Invalid Cost read request",
-        StatusCode::SERVICE_UNAVAILABLE => "Rust Cost reads are unavailable",
-        _ => "Internal server error",
-    };
-    HttpResponse::build(status).json(serde_json::json!({ "error": error, "code": code }))
-}
-
-pub(super) async fn cost_reads(
-    state: web::Data<AppState>,
-    request: HttpRequest,
-    body: web::Bytes,
-    org_id: web::Path<String>,
-) -> HttpResponse {
-    state
-        .cost_read(&request, org_id.as_str(), body.as_ref())
-        .await
-}
+const READ: SignedRead<CostReadInput> = SignedRead {
+    action: COST_READ_ACTION,
+    label: "Cost",
+    invalid_code: "cost_read_invalid",
+    validate: CostReadInput::validate,
+};
 
 impl AppState {
-    async fn cost_read(&self, request: &HttpRequest, org_id: &str, body: &[u8]) -> HttpResponse {
-        // Authenticate before accepting any filters. The existing verifier
-        // binds actor/org/method/path/action/body and consumes the signed nonce.
-        match self.verify_actor_envelope(request, org_id, COST_READ_ACTION, None, body) {
-            Ok(_) => (),
-            Err(ActorEnvelopeVerificationError::Unconfigured) => {
-                return cost_read_error(
-                    StatusCode::SERVICE_UNAVAILABLE,
-                    "actor_envelope_unconfigured",
-                );
-            }
-            Err(ActorEnvelopeVerificationError::Invalid) => {
-                return cost_read_error(StatusCode::UNAUTHORIZED, "actor_envelope_invalid");
-            }
-        }
-        let input = match serde_json::from_slice::<CostReadInput>(body) {
-            Ok(input) if input.validate().is_ok() => input,
-            _ => return cost_read_error(StatusCode::UNPROCESSABLE_ENTITY, "cost_read_invalid"),
-        };
-        let DatabaseState::Configured(pool) = &self.database else {
-            return cost_read_error(StatusCode::SERVICE_UNAVAILABLE, "database_disabled");
-        };
+    pub(super) async fn cost_read(
+        &self,
+        request: &HttpRequest,
+        org_id: &str,
+        body: &[u8],
+    ) -> HttpResponse {
+        let (pool, _, input) = try_response!(READ.prepare(self, request, org_id, body));
         match read_costs(pool, org_id, &input).await {
-            // The legacy public list is complete and may exceed generic receipt
-            // caps. Do not truncate it as part of this compatibility cutover.
-            Ok(response) => HttpResponse::Ok()
-                .content_type("application/json")
-                .body(response),
+            Ok(response) => json_body(response),
             Err(StoreError::NotFound) => {
                 HttpResponse::NotFound().json(serde_json::json!({"error":"Organization not found"}))
             }
-            Err(StoreError::InvalidInput) => {
-                cost_read_error(StatusCode::UNPROCESSABLE_ENTITY, "cost_read_invalid")
-            }
-            Err(_) => cost_read_error(StatusCode::INTERNAL_SERVER_ERROR, "cost_read_failed"),
+            Err(StoreError::InvalidInput) => READ.invalid(),
+            Err(_) => READ.error(StatusCode::INTERNAL_SERVER_ERROR, "cost_read_failed"),
         }
     }
 }
@@ -159,7 +125,7 @@ mod tests {
             ),
             (StatusCode::UNAUTHORIZED, "Unauthorized"),
         ] {
-            let response = cost_read_error(status, "cost_read_failed");
+            let response = READ.error(status, "cost_read_failed");
             assert_eq!(response.status(), status);
             let bytes = actix_web::body::to_bytes(response.into_body())
                 .await

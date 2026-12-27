@@ -15,10 +15,8 @@ import {
 import { Command } from "commander";
 import { getAgentCliCapabilityById } from "../../agent-v1-registry.js";
 import {
-  addCommonClientOptions,
-  handleCommandError,
+  addClientAction,
   printOutput,
-  resolveCommandContext,
   type BaseClientOptions,
 } from "./common.js";
 import { formatExamplesAndCautions } from "./help.js";
@@ -83,7 +81,7 @@ export function registerAutomationCommands(program: Command): void {
   const automation = program.command("automation").description("Automation operations");
   const triggers = automation.command("triggers").description("Automation trigger operations");
 
-  addCommonClientOptions(
+  addClientAction(
     automation
       .command("list")
       .description(getAgentCliCapabilityById("automation.list").description)
@@ -91,80 +89,60 @@ export function registerAutomationCommands(program: Command): void {
       .option("--status <status>", "Filter by automation status")
       .option("--assignee-agent-id <id>", "Filter by assignee agent ID")
       .option("--project-id <id>", "Filter by project ID")
-      .option("--output-mode <mode>", "Filter by output mode")
-      .action(async (opts: AutomationListOptions) => {
-        try {
-          const ctx = resolveCommandContext(opts, { requireCompany: true });
-          const rows = (await ctx.api.get<AutomationListItem[]>(`/api/orgs/${ctx.orgId}/automations`)) ?? [];
-          const filtered = rows.filter((row) =>
-            (!opts.status || row.status === opts.status) &&
-            (!opts.assigneeAgentId || row.assigneeAgentId === opts.assigneeAgentId) &&
-            (!opts.projectId || row.projectId === opts.projectId) &&
-            (!opts.outputMode || row.outputMode === opts.outputMode),
-          );
-          printOutput(ctx.json ? filtered : filtered.map(formatAutomationListItem), { json: ctx.json });
-        } catch (err) {
-          handleCommandError(err);
-        }
-      }),
-    { includeCompany: false },
+      .option("--output-mode <mode>", "Filter by output mode"),
+    async (ctx, opts: AutomationListOptions) => {
+      const rows = (await ctx.api.get<AutomationListItem[]>(`/api/orgs/${ctx.orgId}/automations`)) ?? [];
+      const filtered = rows.filter((row) =>
+        (!opts.status || row.status === opts.status) &&
+        (!opts.assigneeAgentId || row.assigneeAgentId === opts.assigneeAgentId) &&
+        (!opts.projectId || row.projectId === opts.projectId) &&
+        (!opts.outputMode || row.outputMode === opts.outputMode),
+      );
+      printOutput(ctx.json ? filtered : filtered.map(formatAutomationListItem), { json: ctx.json });
+    },
+    { requireCompany: true },
   );
 
-  addCommonClientOptions(
+  addClientAction(
     automation
       .command("get")
       .description(getAgentCliCapabilityById("automation.get").description)
-      .argument("<automationId>", "Automation ID")
-      .action(async (automationId: string, opts: BaseClientOptions) => {
-        try {
-          const ctx = resolveCommandContext(opts);
-          const row = await ctx.api.get<AutomationDetail>(`/api/automations/${encodeURIComponent(automationId)}`);
-          printOutput(row, { json: ctx.json });
-        } catch (err) {
-          handleCommandError(err);
-        }
-      }),
+      .argument("<automationId>", "Automation ID"),
+    async (ctx, automationId: string) => {
+      const row = await ctx.api.get<AutomationDetail>(`/api/automations/${encodeURIComponent(automationId)}`);
+      printOutput(row, { json: ctx.json });
+    },
   );
 
-  addCommonClientOptions(
+  addClientAction(
     automation
       .command("runs")
       .description(getAgentCliCapabilityById("automation.runs").description)
       .argument("<automationId>", "Automation ID")
-      .option("--limit <n>", "Maximum runs to return", "50")
-      .action(async (automationId: string, opts: AutomationRunsOptions) => {
-        try {
-          const ctx = resolveCommandContext(opts);
-          const params = new URLSearchParams();
-          if (opts.limit) params.set("limit", opts.limit);
-          const rows = (await ctx.api.get<AutomationRunSummary[]>(
-            `/api/automations/${encodeURIComponent(automationId)}/runs?${params.toString()}`,
-          )) ?? [];
-          printOutput(ctx.json ? rows : rows.map(formatAutomationRun), { json: ctx.json });
-        } catch (err) {
-          handleCommandError(err);
-        }
-      }),
+      .option("--limit <n>", "Maximum runs to return", "50"),
+    async (ctx, automationId: string, opts: AutomationRunsOptions) => {
+      const params = new URLSearchParams();
+      if (opts.limit) params.set("limit", opts.limit);
+      const rows = (await ctx.api.get<AutomationRunSummary[]>(
+        `/api/automations/${encodeURIComponent(automationId)}/runs?${params.toString()}`,
+      )) ?? [];
+      printOutput(ctx.json ? rows : rows.map(formatAutomationRun), { json: ctx.json });
+    },
   );
 
-  addCommonClientOptions(
+  addClientAction(
     triggers
       .command("list")
       .description(getAgentCliCapabilityById("automation.triggers.list").description)
-      .argument("<automationId>", "Automation ID")
-      .action(async (automationId: string, opts: BaseClientOptions) => {
-        try {
-          const ctx = resolveCommandContext(opts);
-          const row = await ctx.api.get<AutomationDetail>(`/api/automations/${encodeURIComponent(automationId)}`);
-          const triggers = row?.triggers ?? [];
-          printOutput(triggers, { json: ctx.json });
-        } catch (err) {
-          handleCommandError(err);
-        }
-      }),
+      .argument("<automationId>", "Automation ID"),
+    async (ctx, automationId: string) => {
+      const row = await ctx.api.get<AutomationDetail>(`/api/automations/${encodeURIComponent(automationId)}`);
+      const triggers = row?.triggers ?? [];
+      printOutput(triggers, { json: ctx.json });
+    },
   );
 
-  addCommonClientOptions(
+  addClientAction(
     triggers
       .command("create")
       .description(getAgentCliCapabilityById("automation.triggers.create").description)
@@ -177,23 +155,18 @@ export function registerAutomationCommands(program: Command): void {
       .option("--cron-expression <expr>", "Schedule cron expression")
       .option("--timezone <timezone>", "Schedule timezone; defaults to UTC for schedule triggers")
       .option("--signing-mode <mode>", "Webhook signing mode")
-      .option("--replay-window-sec <seconds>", "Webhook replay window in seconds")
-      .action(async (automationId: string, opts: AutomationTriggerCreateOptions) => {
-        try {
-          const ctx = resolveCommandContext(opts);
-          const payload = createAutomationTriggerSchema.parse(buildAutomationTriggerPayload(opts));
-          const created = await ctx.api.post<AutomationTriggerMutationResult>(
-            `/api/automations/${encodeURIComponent(automationId)}/triggers`,
-            payload,
-          );
-          printOutput(created, { json: ctx.json });
-        } catch (err) {
-          handleCommandError(err);
-        }
-      }),
+      .option("--replay-window-sec <seconds>", "Webhook replay window in seconds"),
+    async (ctx, automationId: string, opts: AutomationTriggerCreateOptions) => {
+      const payload = createAutomationTriggerSchema.parse(buildAutomationTriggerPayload(opts));
+      const created = await ctx.api.post<AutomationTriggerMutationResult>(
+        `/api/automations/${encodeURIComponent(automationId)}/triggers`,
+        payload,
+      );
+      printOutput(created, { json: ctx.json });
+    },
   );
 
-  addCommonClientOptions(
+  addClientAction(
     triggers
       .command("update")
       .description(getAgentCliCapabilityById("automation.triggers.update").description)
@@ -205,59 +178,44 @@ export function registerAutomationCommands(program: Command): void {
       .option("--cron-expression <expr>", "Schedule cron expression")
       .option("--timezone <timezone>", "Schedule timezone")
       .option("--signing-mode <mode>", "Webhook signing mode")
-      .option("--replay-window-sec <seconds>", "Webhook replay window in seconds")
-      .action(async (triggerId: string, opts: AutomationTriggerUpdateOptions) => {
-        try {
-          const ctx = resolveCommandContext(opts);
-          const payload = updateAutomationTriggerSchema.parse(buildAutomationTriggerPayload(opts));
-          const updated = await ctx.api.patch<AutomationTrigger>(
-            `/api/automation-triggers/${encodeURIComponent(triggerId)}`,
-            payload,
-          );
-          printOutput(updated, { json: ctx.json });
-        } catch (err) {
-          handleCommandError(err);
-        }
-      }),
+      .option("--replay-window-sec <seconds>", "Webhook replay window in seconds"),
+    async (ctx, triggerId: string, opts: AutomationTriggerUpdateOptions) => {
+      const payload = updateAutomationTriggerSchema.parse(buildAutomationTriggerPayload(opts));
+      const updated = await ctx.api.patch<AutomationTrigger>(
+        `/api/automation-triggers/${encodeURIComponent(triggerId)}`,
+        payload,
+      );
+      printOutput(updated, { json: ctx.json });
+    },
   );
 
-  addCommonClientOptions(
+  addClientAction(
     triggers
       .command("delete")
       .description(getAgentCliCapabilityById("automation.triggers.delete").description)
-      .argument("<triggerId>", "Automation trigger ID")
-      .action(async (triggerId: string, opts: BaseClientOptions) => {
-        try {
-          const ctx = resolveCommandContext(opts);
-          await ctx.api.delete(`/api/automation-triggers/${encodeURIComponent(triggerId)}`);
-          printOutput({ id: triggerId, deleted: true }, { json: ctx.json });
-        } catch (err) {
-          handleCommandError(err);
-        }
-      }),
+      .argument("<triggerId>", "Automation trigger ID"),
+    async (ctx, triggerId: string) => {
+      await ctx.api.delete(`/api/automation-triggers/${encodeURIComponent(triggerId)}`);
+      printOutput({ id: triggerId, deleted: true }, { json: ctx.json });
+    },
   );
 
-  addCommonClientOptions(
+  addClientAction(
     triggers
       .command("rotate-secret")
       .description(getAgentCliCapabilityById("automation.triggers.rotate-secret").description)
-      .argument("<triggerId>", "Automation trigger ID")
-      .action(async (triggerId: string, opts: BaseClientOptions) => {
-        try {
-          const ctx = resolveCommandContext(opts);
-          const payload = rotateAutomationTriggerSecretSchema.parse({});
-          const rotated = await ctx.api.post<AutomationTriggerMutationResult>(
-            `/api/automation-triggers/${encodeURIComponent(triggerId)}/rotate-secret`,
-            payload,
-          );
-          printOutput(rotated, { json: ctx.json });
-        } catch (err) {
-          handleCommandError(err);
-        }
-      }),
+      .argument("<triggerId>", "Automation trigger ID"),
+    async (ctx, triggerId: string) => {
+      const payload = rotateAutomationTriggerSecretSchema.parse({});
+      const rotated = await ctx.api.post<AutomationTriggerMutationResult>(
+        `/api/automation-triggers/${encodeURIComponent(triggerId)}/rotate-secret`,
+        payload,
+      );
+      printOutput(rotated, { json: ctx.json });
+    },
   );
 
-  addCommonClientOptions(
+  addClientAction(
     automation
       .command("create")
       .description(getAgentCliCapabilityById("automation.create").description)
@@ -275,21 +233,16 @@ export function registerAutomationCommands(program: Command): void {
       .option("--output-mode <mode>", "Automation output mode")
       .option("--concurrency-policy <policy>", "Automation concurrency policy")
       .option("--catch-up-policy <policy>", "Automation catch-up policy")
-      .option("--notify-on-issue-created", "Notify when tracked issue output is created")
-      .action(async (opts: AutomationCreateOptions) => {
-        try {
-          const ctx = resolveCommandContext(opts, { requireCompany: true });
-          const payload = createAutomationSchema.parse(buildAutomationPayload(opts));
-          const created = await ctx.api.post<AutomationDetail>(`/api/orgs/${ctx.orgId}/automations`, payload);
-          printOutput(created, { json: ctx.json });
-        } catch (err) {
-          handleCommandError(err);
-        }
-      }),
-    { includeCompany: false },
+      .option("--notify-on-issue-created", "Notify when tracked issue output is created"),
+    async (ctx, opts: AutomationCreateOptions) => {
+      const payload = createAutomationSchema.parse(buildAutomationPayload(opts));
+      const created = await ctx.api.post<AutomationDetail>(`/api/orgs/${ctx.orgId}/automations`, payload);
+      printOutput(created, { json: ctx.json });
+    },
+    { requireCompany: true },
   );
 
-  addCommonClientOptions(
+  addClientAction(
     automation
       .command("update")
       .description(getAgentCliCapabilityById("automation.update").description)
@@ -307,56 +260,41 @@ export function registerAutomationCommands(program: Command): void {
       .option("--output-mode <mode>", "Automation output mode")
       .option("--concurrency-policy <policy>", "Automation concurrency policy")
       .option("--catch-up-policy <policy>", "Automation catch-up policy")
-      .option("--notify-on-issue-created", "Notify when tracked issue output is created")
-      .action(async (automationId: string, opts: AutomationUpdateOptions) => {
-        try {
-          const ctx = resolveCommandContext(opts);
-          const payload = updateAutomationSchema.parse(buildAutomationPayload(opts));
-          const updated = await ctx.api.patch<AutomationDetail>(`/api/automations/${encodeURIComponent(automationId)}`, payload);
-          printOutput(updated, { json: ctx.json });
-        } catch (err) {
-          handleCommandError(err);
-        }
-      }),
+      .option("--notify-on-issue-created", "Notify when tracked issue output is created"),
+    async (ctx, automationId: string, opts: AutomationUpdateOptions) => {
+      const payload = updateAutomationSchema.parse(buildAutomationPayload(opts));
+      const updated = await ctx.api.patch<AutomationDetail>(`/api/automations/${encodeURIComponent(automationId)}`, payload);
+      printOutput(updated, { json: ctx.json });
+    },
   );
 
-  addCommonClientOptions(
+  addClientAction(
     automation
       .command("enable")
       .description(getAgentCliCapabilityById("automation.enable").description)
-      .argument("<automationId>", "Automation ID")
-      .action(async (automationId: string, opts: BaseClientOptions) => {
-        try {
-          const ctx = resolveCommandContext(opts);
-          const updated = await ctx.api.patch<AutomationDetail>(`/api/automations/${encodeURIComponent(automationId)}`, {
-            status: "active",
-          });
-          printOutput(updated, { json: ctx.json });
-        } catch (err) {
-          handleCommandError(err);
-        }
-      }),
+      .argument("<automationId>", "Automation ID"),
+    async (ctx, automationId: string) => {
+      const updated = await ctx.api.patch<AutomationDetail>(`/api/automations/${encodeURIComponent(automationId)}`, {
+        status: "active",
+      });
+      printOutput(updated, { json: ctx.json });
+    },
   );
 
-  addCommonClientOptions(
+  addClientAction(
     automation
       .command("disable")
       .description(getAgentCliCapabilityById("automation.disable").description)
-      .argument("<automationId>", "Automation ID")
-      .action(async (automationId: string, opts: BaseClientOptions) => {
-        try {
-          const ctx = resolveCommandContext(opts);
-          const updated = await ctx.api.patch<AutomationDetail>(`/api/automations/${encodeURIComponent(automationId)}`, {
-            status: "paused",
-          });
-          printOutput(updated, { json: ctx.json });
-        } catch (err) {
-          handleCommandError(err);
-        }
-      }),
+      .argument("<automationId>", "Automation ID"),
+    async (ctx, automationId: string) => {
+      const updated = await ctx.api.patch<AutomationDetail>(`/api/automations/${encodeURIComponent(automationId)}`, {
+        status: "paused",
+      });
+      printOutput(updated, { json: ctx.json });
+    },
   );
 
-  addCommonClientOptions(
+  addClientAction(
     automation
       .command("run")
       .description(getAgentCliCapabilityById("automation.run").description)
@@ -380,22 +318,17 @@ export function registerAutomationCommands(program: Command): void {
           "Confirm the automation and trigger target before running; manual runs can create tracked issues or chats.",
           "Use an idempotency key for retried manual invocations so duplicate work is easier to detect.",
         ],
-      }))
-      .action(async (automationId: string, opts: AutomationRunOptions) => {
-        try {
-          const ctx = resolveCommandContext(opts);
-          const payload = runAutomationSchema.parse({
-            triggerId: opts.triggerId,
-            payload: opts.payload ? parseJsonOption(opts.payload, "--payload") : undefined,
-            idempotencyKey: opts.idempotencyKey,
-            source: opts.source,
-          });
-          const run = await ctx.api.post<AutomationRun>(`/api/automations/${encodeURIComponent(automationId)}/run`, payload);
-          printOutput(run, { json: ctx.json });
-        } catch (err) {
-          handleCommandError(err);
-        }
-      }),
+      })),
+    async (ctx, automationId: string, opts: AutomationRunOptions) => {
+      const payload = runAutomationSchema.parse({
+        triggerId: opts.triggerId,
+        payload: opts.payload ? parseJsonOption(opts.payload, "--payload") : undefined,
+        idempotencyKey: opts.idempotencyKey,
+        source: opts.source,
+      });
+      const run = await ctx.api.post<AutomationRun>(`/api/automations/${encodeURIComponent(automationId)}/run`, payload);
+      printOutput(run, { json: ctx.json });
+    },
   );
 }
 

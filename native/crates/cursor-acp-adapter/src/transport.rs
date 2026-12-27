@@ -437,14 +437,7 @@ impl CursorAcpTransport {
             return Err(CursorAcpTransportError::InvalidLaunch);
         }
         if self.terminal {
-            if self.cleanup_proof.is_none() {
-                self.cleanup_proof = self.host.take_cleanup_proof();
-            }
-            return self
-                .cleanup_proof
-                .as_ref()
-                .map(|_| ())
-                .ok_or(CursorAcpTransportError::Closed);
+            return self.require_cleanup_proof();
         }
         let stop = Command::Stop {
             protocol_version: Some(ProtocolVersion::default()),
@@ -477,26 +470,7 @@ impl CursorAcpTransport {
         // A bounded authority hook can still overrun its intended deadline.
         // Drain already-queued host events once without blocking so a terminal
         // emitted during that hook can mint and retain its exact cleanup proof.
-        for _ in 0..MAX_FINAL_HOST_DRAIN_EVENTS {
-            if self.terminal {
-                break;
-            }
-            match receive_cleanup(self, Duration::ZERO) {
-                Ok(()) => {}
-                Err(CursorAcpTransportError::Timeout) => break,
-                Err(error) => return Err(error),
-            }
-        }
-        if !self.terminal {
-            return Err(CursorAcpTransportError::Timeout);
-        }
-        if self.cleanup_proof.is_none() {
-            self.cleanup_proof = self.host.take_cleanup_proof();
-        }
-        self.cleanup_proof
-            .as_ref()
-            .map(|_| ())
-            .ok_or(CursorAcpTransportError::Closed)
+        self.drain_ready_cleanup(&mut receive_cleanup, CursorAcpTransportError::Timeout)
     }
 
     /// A disconnected/full command channel can race with a terminal lifecycle
@@ -506,19 +480,32 @@ impl CursorAcpTransport {
         &mut self,
         receive_cleanup: &mut impl FnMut(&mut Self, Duration) -> Result<(), CursorAcpTransportError>,
     ) -> Result<(), CursorAcpTransportError> {
+        self.drain_ready_cleanup(receive_cleanup, CursorAcpTransportError::Closed)
+    }
+
+    fn drain_ready_cleanup(
+        &mut self,
+        receive_cleanup: &mut impl FnMut(&mut Self, Duration) -> Result<(), CursorAcpTransportError>,
+        missing_terminal: CursorAcpTransportError,
+    ) -> Result<(), CursorAcpTransportError> {
         for _ in 0..MAX_FINAL_HOST_DRAIN_EVENTS {
             if self.terminal {
                 break;
             }
             match receive_cleanup(self, Duration::ZERO) {
                 Ok(()) => {}
-                Err(CursorAcpTransportError::Timeout | CursorAcpTransportError::Closed) => break,
+                Err(CursorAcpTransportError::Timeout) => break,
+                Err(error) if error == missing_terminal => break,
                 Err(error) => return Err(error),
             }
         }
         if !self.terminal {
-            return Err(CursorAcpTransportError::Closed);
+            return Err(missing_terminal);
         }
+        self.require_cleanup_proof()
+    }
+
+    fn require_cleanup_proof(&mut self) -> Result<(), CursorAcpTransportError> {
         if self.cleanup_proof.is_none() {
             self.cleanup_proof = self.host.take_cleanup_proof();
         }
@@ -765,11 +752,7 @@ impl CursorAcpTransport {
             .map_err(map_host_error)?;
         let deadline = Instant::now() + Duration::from_secs(5);
         loop {
-            let remaining = deadline.saturating_duration_since(Instant::now());
-            if remaining.is_zero() {
-                return Err(CursorAcpTransportError::WriteIndeterminate);
-            }
-            match self.host.receive(remaining) {
+            match self.host.receive_before(deadline) {
                 Ok(event) => {
                     if self.observe_write_ack_event(event, &write_id, expected_bytes, observe)? {
                         return Ok(());

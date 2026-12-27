@@ -12,14 +12,7 @@ use sqlx::Row;
 const MANAGED_MCP_CREATE_ENV: &str = "RUDDER_AGENT_CREATE_RUST_MANAGED_MCP_ENABLED";
 
 pub(super) fn feature_enabled() -> bool {
-    std::env::var(MANAGED_MCP_CREATE_ENV)
-        .ok()
-        .is_some_and(|value| {
-            matches!(
-                value.trim().to_ascii_lowercase().as_str(),
-                "1" | "true" | "yes"
-            )
-        })
+    super::creation_flag_enabled(MANAGED_MCP_CREATE_ENV)
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]

@@ -135,28 +135,22 @@ pub async fn create_with_native_auth(
         let sha256 = format!("{:x}", Sha256::digest(input.body));
         let created_by_agent_id = actor.agent_id.filter(|_| actor.kind == "agent");
         let created_by_user_id = (actor.kind == "user").then_some(actor.id);
-        let asset_id = sqlx::query_scalar::<_, String>(
+        let asset_id = pg_scalar!(
+            String,
             "INSERT INTO assets (org_id,provider,object_key,content_type,byte_size,sha256,original_filename,created_by_agent_id,created_by_user_id) VALUES ($1::uuid,$2,$3,$4,$5,$6,$7,$8::uuid,$9) RETURNING id::text",
+            [
+                &org, storage.provider(), &object_key, &content_type, byte_size, sha256,
+                input.original_filename.filter(|value| !value.is_empty()),
+                created_by_agent_id, created_by_user_id,
+            ],
         )
-        .bind(&org)
-        .bind(storage.provider())
-        .bind(&object_key)
-        .bind(&content_type)
-        .bind(byte_size)
-        .bind(sha256)
-        .bind(input.original_filename.filter(|value| !value.is_empty()))
-        .bind(created_by_agent_id)
-        .bind(created_by_user_id)
         .fetch_one(&mut *tx)
         .await?;
-        let attachment_id = sqlx::query_scalar::<_, String>(
+        let attachment_id = pg_scalar!(
+            String,
             "INSERT INTO issue_attachments (org_id,issue_id,asset_id,issue_comment_id,usage) VALUES ($1::uuid,$2::uuid,$3::uuid,$4::uuid,$5) RETURNING id::text",
+            [&org, &issue, &asset_id, comment.as_deref(), input.usage],
         )
-        .bind(&org)
-        .bind(&issue)
-        .bind(&asset_id)
-        .bind(comment.as_deref())
-        .bind(input.usage)
         .fetch_one(&mut *tx)
         .await?;
 
@@ -240,11 +234,10 @@ pub async fn read_with_native_auth(
         return Ok(None);
     };
     revalidate(&mut tx, &org, authorizer).await?;
-    let row = sqlx::query(
+    let row = pg_query!(
         "SELECT t.id::text AS id,t.org_id::text AS org_id,t.issue_id::text AS issue_id,a.object_key,a.content_type,a.byte_size,a.original_filename FROM issue_attachments t JOIN assets a ON a.org_id=t.org_id AND a.id=t.asset_id WHERE t.org_id=$1::uuid AND t.id=$2::uuid",
+        [&org, &id],
     )
-    .bind(&org)
-    .bind(&id)
     .fetch_optional(&mut *tx)
     .await?;
     tx.commit().await?;
@@ -286,11 +279,10 @@ pub async fn delete_with_native_auth(
     };
     lock_organization(&mut tx, &org).await?;
     revalidate(&mut tx, &org, actor.authorizer).await?;
-    let row = sqlx::query(
+    let row = pg_query!(
         "SELECT t.issue_id::text AS issue_id,a.object_key,a.id::text AS asset_id FROM issue_attachments t JOIN assets a ON a.org_id=t.org_id AND a.id=t.asset_id WHERE t.org_id=$1::uuid AND t.id=$2::uuid FOR UPDATE OF t,a",
+        [&org, &id],
     )
-    .bind(&org)
-    .bind(&id)
     .fetch_optional(&mut *tx)
     .await?;
     let Some(row) = row else {

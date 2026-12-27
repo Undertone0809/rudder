@@ -1,6 +1,6 @@
 use base64::Engine;
 use rudder_archive_core::{
-    ArchiveEntryInspection, ArchiveLimits, MANIFEST_PATH, inspect_manifest,
+    ArchiveEntryInspection, ArchiveLimits, MANIFEST_PATH, ManifestInspection, inspect_manifest,
     inspect_manifest_reader, read_file as read_archive_file,
 };
 use serde::{Deserialize, Serialize};
@@ -181,15 +181,17 @@ fn validate_entry_path(value: &str) -> Result<(), ArtifactError> {
     Ok(())
 }
 
+fn is_zip(path: &Path) -> bool {
+    path.extension()
+        .is_some_and(|extension| extension.eq_ignore_ascii_case("zip"))
+}
+
 fn read_bounded(path: &Path) -> Result<Vec<u8>, ArtifactError> {
     read_bounded_with_cancel(path, &AtomicBool::new(false))
 }
 
 fn read_bounded_with_cancel(path: &Path, cancelled: &AtomicBool) -> Result<Vec<u8>, ArtifactError> {
-    let limit = if path
-        .extension()
-        .is_some_and(|value| value.eq_ignore_ascii_case("zip"))
-    {
+    let limit = if is_zip(path) {
         MAX_ARCHIVE_BYTES
     } else {
         MAX_V1_ARTIFACT_BYTES
@@ -315,6 +317,18 @@ fn root_segment(root_path: &str) -> String {
     } else {
         basename.to_owned()
     }
+}
+
+const BACKUP_ARCHIVE_LIMITS: ArchiveLimits = ArchiveLimits {
+    max_archive_bytes: MAX_ARCHIVE_BYTES,
+    max_manifest_bytes: MAX_MANIFEST_BYTES,
+};
+
+fn decode_manifest(inspection: &ManifestInspection) -> Result<V2Manifest, ArtifactError> {
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(&inspection.manifest_base64)
+        .map_err(|_| ArtifactError::Invalid)?;
+    serde_json::from_slice(&bytes).map_err(|_| ArtifactError::Invalid)
 }
 
 fn validate_manifest(
@@ -644,10 +658,7 @@ pub(crate) fn prepare_download(
     expected_sha256: Option<&str>,
     cancelled: &AtomicBool,
 ) -> Result<DownloadArtifact, ArtifactError> {
-    if path
-        .extension()
-        .is_some_and(|extension| extension.eq_ignore_ascii_case("zip"))
-    {
+    if is_zip(path) {
         let mut file = File::open(path).map_err(|error| {
             if error.kind() == std::io::ErrorKind::NotFound {
                 ArtifactError::NotFound
@@ -678,19 +689,9 @@ pub(crate) fn prepare_download(
             file.seek(SeekFrom::Start(0))
                 .map_err(|_| ArtifactError::Invalid)?;
         }
-        let inspection = inspect_manifest_reader(
-            &mut file,
-            ArchiveLimits {
-                max_archive_bytes: MAX_ARCHIVE_BYTES,
-                max_manifest_bytes: MAX_MANIFEST_BYTES,
-            },
-        )
-        .map_err(|_| ArtifactError::Invalid)?;
-        let manifest_bytes = base64::engine::general_purpose::STANDARD
-            .decode(inspection.manifest_base64)
+        let inspection = inspect_manifest_reader(&mut file, BACKUP_ARCHIVE_LIMITS)
             .map_err(|_| ArtifactError::Invalid)?;
-        let manifest: V2Manifest =
-            serde_json::from_slice(&manifest_bytes).map_err(|_| ArtifactError::Invalid)?;
+        let manifest = decode_manifest(&inspection)?;
         validate_manifest(manifest, &inspection.entries, org_id)?;
         file.seek(SeekFrom::Start(0))
             .map_err(|_| ArtifactError::Invalid)?;
@@ -717,23 +718,10 @@ pub(crate) fn load_entries(
     let bytes = read_bounded(path)?;
     verify_sha256(&bytes, expected_sha256)?;
 
-    let entries = if path
-        .extension()
-        .is_some_and(|extension| extension.eq_ignore_ascii_case("zip"))
-    {
-        let inspection = inspect_manifest(
-            path,
-            ArchiveLimits {
-                max_archive_bytes: MAX_ARCHIVE_BYTES,
-                max_manifest_bytes: MAX_MANIFEST_BYTES,
-            },
-        )
-        .map_err(|_| ArtifactError::Invalid)?;
-        let manifest_bytes = base64::engine::general_purpose::STANDARD
-            .decode(inspection.manifest_base64)
-            .map_err(|_| ArtifactError::Invalid)?;
-        let manifest: V2Manifest =
-            serde_json::from_slice(&manifest_bytes).map_err(|_| ArtifactError::Invalid)?;
+    let entries = if is_zip(path) {
+        let inspection =
+            inspect_manifest(path, BACKUP_ARCHIVE_LIMITS).map_err(|_| ArtifactError::Invalid)?;
+        let manifest = decode_manifest(&inspection)?;
         validate_manifest(manifest, &inspection.entries, org_id)?
     } else {
         let artifact = load_v1_artifact(&bytes, org_id)?;
@@ -764,24 +752,11 @@ pub(crate) fn read_file(
 ) -> Result<Vec<u8>, ArtifactError> {
     let normalized_path =
         normalize_directory_path(file_path).map_err(|_| ArtifactError::Invalid)?;
-    if path
-        .extension()
-        .is_some_and(|extension| extension.eq_ignore_ascii_case("zip"))
-    {
+    if is_zip(path) {
         verify_sha256_file(path, expected_sha256)?;
-        let inspection = inspect_manifest(
-            path,
-            ArchiveLimits {
-                max_archive_bytes: MAX_ARCHIVE_BYTES,
-                max_manifest_bytes: MAX_MANIFEST_BYTES,
-            },
-        )
-        .map_err(|_| ArtifactError::Invalid)?;
-        let manifest_bytes = base64::engine::general_purpose::STANDARD
-            .decode(inspection.manifest_base64)
-            .map_err(|_| ArtifactError::Invalid)?;
-        let manifest: V2Manifest =
-            serde_json::from_slice(&manifest_bytes).map_err(|_| ArtifactError::Invalid)?;
+        let inspection =
+            inspect_manifest(path, BACKUP_ARCHIVE_LIMITS).map_err(|_| ArtifactError::Invalid)?;
+        let manifest = decode_manifest(&inspection)?;
         let root = root_segment(&manifest.identity.root_path);
         let target = manifest
             .entries

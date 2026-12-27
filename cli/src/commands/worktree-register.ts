@@ -1,59 +1,61 @@
 import type { Command } from "commander";
-import { worktreeCleanupCommand, worktreeEnvCommand } from "./worktree-cleanup.js";
-import { worktreeInitCommand, worktreeMakeCommand } from "./worktree-init.js";
-import {
-  DEFAULT_WORKTREE_HOME
-} from "./worktree-lib.js";
-import { worktreeListCommand, worktreeMergeHistoryCommand } from "./worktree-merge.js";
 
-export function registerWorktreeCommands(program: Command): void {
+export const DEFAULT_WORKTREE_HOME = "~/.rudder-worktrees";
+
+type WorktreeActions = Pick<
+  typeof import("./worktree.js"),
+  | "worktreeMakeCommand"
+  | "worktreeInitCommand"
+  | "worktreeEnvCommand"
+  | "worktreeListCommand"
+  | "worktreeMergeHistoryCommand"
+  | "worktreeCleanupCommand"
+>;
+
+function withInstanceOptions(command: Command): Command {
+  return command
+    .option("--instance <id>", "Explicit isolated instance id")
+    .option("--home <path>", `Home root for worktree instances (env: RUDDER_WORKTREES_DIR, default: ${DEFAULT_WORKTREE_HOME})`)
+    .option("--from-config <path>", "Source config.json to seed from")
+    .option("--from-data-dir <path>", "Source RUDDER_HOME used when deriving the source config")
+    .option("--from-instance <id>", "Source instance id when deriving the source config", "default")
+    .option("--server-port <port>", "Preferred server port", (value) => Number(value))
+    .option("--db-port <port>", "Preferred embedded Postgres port", (value) => Number(value))
+    .option("--seed-mode <mode>", "Seed profile: minimal or full (default: minimal)", "minimal")
+    .option("--no-seed", "Skip database seeding from the source instance")
+    .option("--force", "Replace existing repo-local config and isolated instance data", false);
+}
+
+export function registerWorktreeOptions(program: Command, actions: WorktreeActions): void {
   const worktree = program.command("worktree").description("Worktree-local Rudder instance helpers");
 
-  program
-    .command("worktree:make")
-    .description("Create ~/NAME as a git worktree, then initialize an isolated Rudder instance inside it")
-    .argument("<name>", "Worktree name — auto-prefixed with rudder- if needed (created at ~/rudder-NAME)")
-    .option("--start-point <ref>", "Remote ref to base the new branch on (env: RUDDER_WORKTREE_START_POINT)")
-    .option("--instance <id>", "Explicit isolated instance id")
-    .option("--home <path>", `Home root for worktree instances (env: RUDDER_WORKTREES_DIR, default: ${DEFAULT_WORKTREE_HOME})`)
-    .option("--from-config <path>", "Source config.json to seed from")
-    .option("--from-data-dir <path>", "Source RUDDER_HOME used when deriving the source config")
-    .option("--from-instance <id>", "Source instance id when deriving the source config", "default")
-    .option("--server-port <port>", "Preferred server port", (value) => Number(value))
-    .option("--db-port <port>", "Preferred embedded Postgres port", (value) => Number(value))
-    .option("--seed-mode <mode>", "Seed profile: minimal or full (default: minimal)", "minimal")
-    .option("--no-seed", "Skip database seeding from the source instance")
-    .option("--force", "Replace existing repo-local config and isolated instance data", false)
-    .action(worktreeMakeCommand);
+  withInstanceOptions(
+    program
+      .command("worktree:make")
+      .description("Create ~/NAME as a git worktree, then initialize an isolated Rudder instance inside it")
+      .argument("<name>", "Worktree name — auto-prefixed with rudder- if needed (created at ~/rudder-NAME)")
+      .option("--start-point <ref>", "Remote ref to base the new branch on (env: RUDDER_WORKTREE_START_POINT)"),
+  ).action(actions.worktreeMakeCommand);
 
-  worktree
-    .command("init")
-    .description("Create repo-local config/env and an isolated instance for this worktree")
-    .option("--name <name>", "Display name used to derive the instance id")
-    .option("--instance <id>", "Explicit isolated instance id")
-    .option("--home <path>", `Home root for worktree instances (env: RUDDER_WORKTREES_DIR, default: ${DEFAULT_WORKTREE_HOME})`)
-    .option("--from-config <path>", "Source config.json to seed from")
-    .option("--from-data-dir <path>", "Source RUDDER_HOME used when deriving the source config")
-    .option("--from-instance <id>", "Source instance id when deriving the source config", "default")
-    .option("--server-port <port>", "Preferred server port", (value) => Number(value))
-    .option("--db-port <port>", "Preferred embedded Postgres port", (value) => Number(value))
-    .option("--seed-mode <mode>", "Seed profile: minimal or full (default: minimal)", "minimal")
-    .option("--no-seed", "Skip database seeding from the source instance")
-    .option("--force", "Replace existing repo-local config and isolated instance data", false)
-    .action(worktreeInitCommand);
+  withInstanceOptions(
+    worktree
+      .command("init")
+      .description("Create repo-local config/env and an isolated instance for this worktree")
+      .option("--name <name>", "Display name used to derive the instance id"),
+  ).action(actions.worktreeInitCommand);
 
   worktree
     .command("env")
     .description("Print shell exports for the current worktree-local Rudder instance")
     .option("-c, --config <path>", "Path to config file")
     .option("--json", "Print JSON instead of shell exports")
-    .action(worktreeEnvCommand);
+    .action(actions.worktreeEnvCommand);
 
   program
     .command("worktree:list")
     .description("List git worktrees visible from this repo and whether they look like Rudder worktrees")
     .option("--json", "Print JSON instead of text output")
-    .action(worktreeListCommand);
+    .action(actions.worktreeListCommand);
 
   program
     .command("worktree:merge-history")
@@ -66,7 +68,7 @@ export function registerWorktreeCommands(program: Command): void {
     .option("--apply", "Apply the import after previewing the plan", false)
     .option("--dry", "Preview only and do not import anything", false)
     .option("--yes", "Skip the interactive confirmation prompt when applying", false)
-    .action(worktreeMergeHistoryCommand);
+    .action(actions.worktreeMergeHistoryCommand);
 
   program
     .command("worktree:cleanup")
@@ -75,6 +77,5 @@ export function registerWorktreeCommands(program: Command): void {
     .option("--instance <id>", "Explicit instance id (if different from the worktree name)")
     .option("--home <path>", `Home root for worktree instances (env: RUDDER_WORKTREES_DIR, default: ${DEFAULT_WORKTREE_HOME})`)
     .option("--force", "Bypass safety checks (uncommitted changes, unique commits)", false)
-    .action(worktreeCleanupCommand);
+    .action(actions.worktreeCleanupCommand);
 }
-

@@ -1,10 +1,9 @@
-use crate::activity::ActivityActor;
 use rudder_auth_core::VerifiedActor;
 use serde_json::{Value, json};
 use sqlx::{PgPool, Row};
 
-use super::context::{assert_current_lease_tx, lock_current_context};
-use super::projection::span_and_segment;
+use super::context::lock_current_context;
+use super::lifecycle::write_span_activity;
 use super::validation::{Result, canonical_uuid, http, owner_token};
 
 pub(super) async fn open(
@@ -79,23 +78,7 @@ pub(super) async fn open(
         if !matches {
             return Err(http(409, "Run span conflicts with the current attempt"));
         }
-        let result = span_and_segment(
-            &mut tx,
-            organization_id,
-            &span_id,
-            &context.binding_id,
-            &context.segment_id,
-        )
-        .await?;
-        assert_current_lease_tx(
-            &mut tx,
-            organization_id,
-            &context.run_id,
-            &context.owner_token,
-        )
-        .await?;
-        tx.commit().await?;
-        return Ok(result);
+        return context.commit_live(tx, organization_id, &span_id).await;
     }
 
     let span_id: String = sqlx::query_scalar(
@@ -118,7 +101,6 @@ pub(super) async fn open(
     .fetch_one(&mut *tx)
     .await?;
 
-    let audit = ActivityActor::from_identity(actor.actor(), Some(&context.run_id));
     let details = json!({
         "spanId": span_id,
         "bindingId": context.binding_id,
@@ -126,33 +108,15 @@ pub(super) async fn open(
         "attemptEpoch": context.attempt_epoch,
         "ordinal": context.attempt_index
     });
-    audit
-        .event(
-            organization_id,
-            "runtime.span.opened",
-            "run_runtime_span",
-            &span_id,
-            Some(&details),
-        )
-        .with_agent(audit.agent_id())
-        .write(&mut tx)
-        .await?;
-
-    let result = span_and_segment(
+    write_span_activity(
         &mut tx,
-        organization_id,
-        &span_id,
-        &context.binding_id,
-        &context.segment_id,
-    )
-    .await?;
-    assert_current_lease_tx(
-        &mut tx,
+        actor,
         organization_id,
         &context.run_id,
-        &context.owner_token,
+        "runtime.span.opened",
+        &span_id,
+        details,
     )
     .await?;
-    tx.commit().await?;
-    Ok(result)
+    context.commit_live(tx, organization_id, &span_id).await
 }

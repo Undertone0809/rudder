@@ -31,7 +31,7 @@ pub async fn sync_issue_status(
 
     let completed = status == "done";
     let failure_reason = (!completed).then(|| format!("Execution issue moved to {status}"));
-    let run = sqlx::query(
+    let run = pg_query!(
         "UPDATE automation_runs
          SET status=$3,
              failure_reason=CASE WHEN $3='failed' THEN $4 ELSE failure_reason END,
@@ -39,11 +39,11 @@ pub async fn sync_issue_status(
          WHERE id=$1::uuid AND org_id=$2::uuid
          RETURNING source,trigger_id::text AS trigger_id,
                    trigger_payload,linked_chat_conversation_id::text AS linked_chat_conversation_id",
+        [
+            run_id, org_id, if completed { "completed" } else { "failed" },
+            failure_reason.as_deref(),
+        ],
     )
-    .bind(run_id)
-    .bind(org_id)
-    .bind(if completed { "completed" } else { "failed" })
-    .bind(failure_reason.as_deref())
     .fetch_optional(&mut **tx)
     .await?;
     let Some(run) = run else {
@@ -58,14 +58,13 @@ pub async fn sync_issue_status(
     let Some(automation_id) = string_field(issue, "originId", "origin_id") else {
         return Ok(());
     };
-    let automation = sqlx::query(
+    let automation = pg_query!(
         "SELECT id::text AS id,title,description,project_id::text AS project_id,
                 assignee_agent_id::text AS assignee_agent_id,
                 assignee_agent_runtime_overrides,output_mode
          FROM automations WHERE id=$1::uuid AND org_id=$2::uuid",
+        [automation_id, org_id],
     )
-    .bind(automation_id)
-    .bind(org_id)
     .fetch_optional(&mut **tx)
     .await?;
     let Some(automation) = automation else {
@@ -145,42 +144,33 @@ pub async fn sync_issue_status(
             "issue": format!("/issues/{issue_id}"),
         },
     });
-    let message = sqlx::query(
+    let message = pg_query!(
         r#"INSERT INTO chat_messages
            (org_id,conversation_id,role,kind,status,body,structured_payload,created_at,updated_at)
          VALUES ($1::uuid,$2::uuid,'system','system_event','completed',$3,$4::jsonb,
                  $5::timestamptz,$5::timestamptz)
          RETURNING id::text AS id,
                    to_char(created_at AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') AS created_at"#,
+        [org_id, &conversation_id, &event_body, event_payload.to_string(), &occurred_at],
     )
-    .bind(org_id)
-    .bind(&conversation_id)
-    .bind(&event_body)
-    .bind(event_payload.to_string())
-    .bind(&occurred_at)
     .fetch_one(&mut **tx)
     .await?;
     let message_id: String = message.try_get("id")?;
     let created_at: String = message.try_get("created_at")?;
-    sqlx::query(
+    pg_query!(
         "UPDATE chat_conversations SET last_message_at=$3::timestamptz,updated_at=$3::timestamptz
          WHERE id=$1::uuid AND org_id=$2::uuid",
+        [&conversation_id, org_id, created_at],
     )
-    .bind(&conversation_id)
-    .bind(org_id)
-    .bind(created_at)
     .execute(&mut **tx)
     .await?;
-    sqlx::query(
+    pg_query!(
         "UPDATE automation_runs
          SET linked_chat_conversation_id=$3::uuid,terminal_chat_message_id=$4::uuid,
              last_chat_message_id=$4::uuid,updated_at=clock_timestamp()
          WHERE id=$1::uuid AND org_id=$2::uuid",
+        [run_id, org_id, &conversation_id, &message_id],
     )
-    .bind(run_id)
-    .bind(org_id)
-    .bind(&conversation_id)
-    .bind(&message_id)
     .execute(&mut **tx)
     .await?;
 
@@ -235,31 +225,31 @@ async fn create_automation_run_chat(
     };
     let prompt = automation_chat_prompt(base, automation_title, source, trigger_payload);
     let conversation_title = if title.is_empty() { "New chat" } else { title };
-    sqlx::query(
+    pg_query!(
         "INSERT INTO chat_conversations
            (id,org_id,title,summary,preferred_agent_id,model_override,effort_override,
             issue_creation_mode,plan_mode,created_by_user_id,created_at,last_message_at,updated_at)
          VALUES ($1::uuid,$2::uuid,$3,NULL,$4::uuid,$5,$6,'manual_approval',false,NULL,
                  $7::timestamptz,$7::timestamptz,$7::timestamptz)",
+        [
+            &conversation_id,
+            org_id,
+            conversation_title,
+            assignee_agent_id,
+            model,
+            effort.as_deref(),
+            &now,
+        ],
     )
-    .bind(&conversation_id)
-    .bind(org_id)
-    .bind(conversation_title)
-    .bind(assignee_agent_id)
-    .bind(model)
-    .bind(effort.as_deref())
-    .bind(&now)
     .execute(&mut **tx)
     .await?;
 
     if let Some(project_id) = project_id {
-        sqlx::query(
+        pg_query!(
             "INSERT INTO chat_context_links (org_id,conversation_id,entity_type,entity_id)
              VALUES ($1::uuid,$2::uuid,'project',$3) ON CONFLICT DO NOTHING",
+            [org_id, &conversation_id, project_id],
         )
-        .bind(org_id)
-        .bind(&conversation_id)
-        .bind(project_id)
         .execute(&mut **tx)
         .await?;
     }
@@ -273,20 +263,17 @@ async fn create_automation_run_chat(
         trigger_id,
     );
     let message_id = Uuid::new_v4().to_string();
-    sqlx::query(
+    pg_query!(
         "INSERT INTO chat_messages
            (id,org_id,conversation_id,role,kind,status,body,structured_payload,chat_turn_id,turn_variant,
             created_at,updated_at)
          VALUES ($1::uuid,$2::uuid,$3::uuid,'user','message','completed',$4,$5::jsonb,$6::uuid,0,
                  $7::timestamptz,$7::timestamptz)",
+        [
+            &message_id, org_id, &conversation_id, &prompt, payload.to_string(),
+            Uuid::new_v4().to_string(), &now,
+        ],
     )
-    .bind(&message_id)
-    .bind(org_id)
-    .bind(&conversation_id)
-    .bind(&prompt)
-    .bind(payload.to_string())
-    .bind(Uuid::new_v4().to_string())
-    .bind(&now)
     .execute(&mut **tx)
     .await?;
 
@@ -329,16 +316,13 @@ async fn create_automation_run_chat(
         .with_agent(Some(assignee_agent_id))
         .write(tx)
         .await?;
-    sqlx::query(
+    pg_query!(
         "UPDATE automation_runs
          SET linked_chat_conversation_id=$3::uuid,started_chat_message_id=$4::uuid,
              last_chat_message_id=$4::uuid,updated_at=now()
          WHERE id=$1::uuid AND org_id=$2::uuid",
+        [run_id, org_id, &conversation_id, &message_id],
     )
-    .bind(run_id)
-    .bind(org_id)
-    .bind(&conversation_id)
-    .bind(&message_id)
     .execute(&mut **tx)
     .await?;
     Ok(conversation_id)

@@ -116,17 +116,13 @@ async fn record_human_work_started(
     source_transition: &str,
 ) -> Result<(), StoreError> {
     let work_cycle_id = format!("{ISSUE_WORK_CYCLE_PREFIX}{issue_id}");
-    sqlx::query(
+    pg_query!(
         "INSERT INTO product_analytics_work_cycles
            (org_id,work_surface,work_id,work_cycle_id,actor_id,started_at)
          VALUES ($1::uuid,'issue',$2,$3,$4,COALESCE($5::timestamptz,clock_timestamp()))
          ON CONFLICT (org_id,work_cycle_id) DO NOTHING",
+        [org_id, issue_id, &work_cycle_id, user_id, occurred_at],
     )
-    .bind(org_id)
-    .bind(issue_id)
-    .bind(&work_cycle_id)
-    .bind(user_id)
-    .bind(occurred_at)
     .execute(&mut **tx)
     .await?;
 
@@ -286,25 +282,26 @@ async fn complete_issue_work_cycle(
 ) -> Result<(), StoreError> {
     let work_cycle_id = format!("{ISSUE_WORK_CYCLE_PREFIX}{}", update.issue_id);
     let mut tx = pool.begin().await?;
-    sqlx::query(
+    pg_query!(
         "INSERT INTO product_analytics_work_cycles
            (org_id,work_surface,work_id,work_cycle_id,actor_id)
          VALUES ($1::uuid,'issue',$2,$3,$4)
          ON CONFLICT (org_id,work_cycle_id) DO NOTHING",
+        [
+            update.org_id,
+            update.issue_id,
+            &work_cycle_id,
+            created_by_user_id
+        ],
     )
-    .bind(update.org_id)
-    .bind(update.issue_id)
-    .bind(&work_cycle_id)
-    .bind(created_by_user_id)
     .execute(&mut *tx)
     .await?;
-    let cycle = sqlx::query(
+    let cycle = pg_query!(
         "SELECT state,completion_revision,(invalidated_at IS NOT NULL) AS invalidated,root_run_ids
          FROM product_analytics_work_cycles
          WHERE org_id=$1::uuid AND work_cycle_id=$2 FOR UPDATE",
+        [update.org_id, &work_cycle_id],
     )
-    .bind(update.org_id)
-    .bind(&work_cycle_id)
     .fetch_optional(&mut *tx)
     .await?;
     let Some(cycle) = cycle else {
@@ -406,27 +403,26 @@ async fn complete_issue_work_cycle(
             .await?
         }
     };
-    sqlx::query(
+    pg_query!(
         "UPDATE product_analytics_work_cycles
          SET state='completed',completion_revision=$3,completed_at=clock_timestamp(),
              invalidated_at=NULL,root_run_ids=$4::jsonb,updated_at=clock_timestamp()
          WHERE org_id=$1::uuid AND work_cycle_id=$2",
+        [
+            update.org_id,
+            &work_cycle_id,
+            revision,
+            Value::Array(root_ids.into_iter().map(Value::String).collect()).to_string(),
+        ],
     )
-    .bind(update.org_id)
-    .bind(&work_cycle_id)
-    .bind(revision)
-    .bind(Value::Array(root_ids.into_iter().map(Value::String).collect()).to_string())
     .execute(&mut *tx)
     .await?;
-    sqlx::query(
+    pg_query!(
         "INSERT INTO product_analytics_work_cycle_revisions
            (org_id,work_cycle_id,completion_revision,completion_event_id,completed_at)
          VALUES ($1::uuid,$2,$3,$4::uuid,clock_timestamp()) ON CONFLICT DO NOTHING",
+        [update.org_id, &work_cycle_id, revision, event_id],
     )
-    .bind(update.org_id)
-    .bind(&work_cycle_id)
-    .bind(revision)
-    .bind(event_id)
     .execute(&mut *tx)
     .await?;
     tx.commit().await?;
@@ -440,12 +436,11 @@ async fn invalidate_reopened_issue_work_cycle(
 ) -> Result<(), StoreError> {
     let work_cycle_id = format!("{ISSUE_WORK_CYCLE_PREFIX}{issue_id}");
     let mut tx = pool.begin().await?;
-    let cycle = sqlx::query(
+    let cycle = pg_query!(
         "SELECT completion_revision FROM product_analytics_work_cycles
          WHERE org_id=$1::uuid AND work_cycle_id=$2 FOR UPDATE",
+        [org_id, &work_cycle_id],
     )
-    .bind(org_id)
-    .bind(&work_cycle_id)
     .fetch_optional(&mut *tx)
     .await?;
     let Some(cycle) = cycle else {
@@ -506,25 +501,21 @@ async fn update_cycle_invalidation(
     revision: i32,
     event_id: &str,
 ) -> Result<(), StoreError> {
-    sqlx::query(
+    pg_query!(
         "UPDATE product_analytics_work_cycle_revisions
          SET invalidated_at=clock_timestamp(),invalidation_reason_code='reopened',
              invalidation_event_id=$4::uuid,updated_at=clock_timestamp()
          WHERE org_id=$1::uuid AND work_cycle_id=$2 AND completion_revision=$3",
+        [org_id, work_cycle_id, revision, event_id],
     )
-    .bind(org_id)
-    .bind(work_cycle_id)
-    .bind(revision)
-    .bind(event_id)
     .execute(&mut **tx)
     .await?;
-    sqlx::query(
+    pg_query!(
         "UPDATE product_analytics_work_cycles
          SET state='invalidated',invalidated_at=clock_timestamp(),updated_at=clock_timestamp()
          WHERE org_id=$1::uuid AND work_cycle_id=$2",
+        [org_id, work_cycle_id],
     )
-    .bind(org_id)
-    .bind(work_cycle_id)
     .execute(&mut **tx)
     .await?;
     Ok(())
@@ -536,13 +527,11 @@ async fn count_cycle_events(
     work_cycle_id: &str,
     event_name: &str,
 ) -> Result<i64, StoreError> {
-    Ok(sqlx::query_scalar(
+    Ok(pg_scalar!(
         "SELECT count(*)::bigint FROM product_analytics_events
          WHERE org_id=$1::uuid AND work_cycle_id=$2 AND event_name=$3",
+        [org_id, work_cycle_id, event_name],
     )
-    .bind(org_id)
-    .bind(work_cycle_id)
-    .bind(event_name)
     .fetch_one(&mut **tx)
     .await?)
 }
@@ -556,13 +545,12 @@ pub(crate) async fn clear_comment_run_detached_warning(
 
 async fn clear_detached_run_warning(pool: &PgPool, run_id: &str) -> Result<(), StoreError> {
     let mut tx = pool.begin().await?;
-    let cleared = sqlx::query(
+    let cleared = pg_query!(
         "UPDATE heartbeat_runs SET error=NULL,error_code=NULL,updated_at=clock_timestamp()
          WHERE id=$1::uuid AND status='running' AND error_code=$2
          RETURNING id::text AS id,org_id::text AS org_id,agent_id::text AS agent_id",
+        [run_id, DETACHED_PROCESS_ERROR_CODE],
     )
-    .bind(run_id)
-    .bind(DETACHED_PROCESS_ERROR_CODE)
     .fetch_optional(&mut *tx)
     .await?;
     let Some(cleared) = cleared else {
@@ -579,17 +567,15 @@ async fn clear_detached_run_warning(pool: &PgPool, run_id: &str) -> Result<(), S
         .bind(&run_id)
         .execute(&mut *event_tx)
         .await?;
-    sqlx::query(
+    pg_query!(
         "INSERT INTO heartbeat_run_events
            (org_id,run_id,agent_id,seq,event_type,stream,level,message)
          SELECT $1::uuid,$2::uuid,$3::uuid,COALESCE(MAX(seq),0)+1,
                 'lifecycle','system','info',
                 'Detached child process reported activity; cleared detached warning'
          FROM heartbeat_run_events WHERE org_id=$1::uuid AND run_id=$2::uuid",
+        [org_id, run_id, agent_id],
     )
-    .bind(org_id)
-    .bind(run_id)
-    .bind(agent_id)
     .execute(&mut *event_tx)
     .await?;
     event_tx.commit().await?;

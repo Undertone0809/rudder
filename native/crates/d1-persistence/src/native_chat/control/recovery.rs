@@ -29,24 +29,12 @@ pub async fn recover_expired_claimed_stop(
 
     let org = actor.organization_id();
     let requested_hash = normalize_hash(&request.requested_body_hash)?;
-    let mut tx = pool.begin().await?;
-    sqlx::query("SET LOCAL statement_timeout = '5s'")
-        .execute(&mut *tx)
-        .await?;
-    let hint = target(
-        &mut tx,
-        actor,
-        &request.conversation_id,
-        &request.generation_id,
-    )
-    .await?;
-    runtime_bindings::lock_native_chat_target_tx(&mut tx, org, &request.conversation_id).await?;
-    runtime_bindings::authorize_chat_target_read_locked_tx(
-        &mut tx,
+    let (mut tx, hint, _) = lock_stop_target(
+        pool,
         actor,
         org,
         &request.conversation_id,
-        &hint.agent_id,
+        &request.generation_id,
     )
     .await?;
 
@@ -86,15 +74,8 @@ pub async fn recover_expired_claimed_stop(
     .fetch_optional(&mut *tx)
     .await?
     .ok_or_else(|| http(409, "Native Chat Run association changed"))?;
-    runtime_bindings::authorize_chat_target_run_mutation_tx(
-        &mut tx,
-        actor,
-        org,
-        &request.conversation_id,
-        &hint.agent_id,
-        &hint.run_id,
-    )
-    .await?;
+    hint.authorize_run_mutation(&mut tx, actor, org, &request.conversation_id)
+        .await?;
 
     // The newest Attempt is locked after Conversation, Generation, and Run.
     let attempt = sqlx::query(

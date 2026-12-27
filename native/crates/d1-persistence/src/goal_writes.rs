@@ -220,11 +220,7 @@ async fn resolve_goal_reference(
 }
 
 fn goal_short_ref_prefix(reference: &str) -> Option<String> {
-    let (kind, prefix) = reference.trim().split_once('_')?;
-    (kind.eq_ignore_ascii_case("gol")
-        && (8..=32).contains(&prefix.len())
-        && prefix.bytes().all(|byte| byte.is_ascii_hexdigit()))
-    .then(|| prefix.to_ascii_lowercase())
+    crate::short_ref_prefix(reference.trim(), "gol")
 }
 
 pub(super) async fn lock_goal(
@@ -448,7 +444,7 @@ async fn activate_with_options(
         &["commitment", "verification", "wait", "decision"],
     )?;
     let continuation_summary = required_trimmed(continuation, "summary")?;
-    let wake = nullable_trimmed(continuation, "wakeCondition")?;
+    let wake = optional_trimmed(continuation, "wakeCondition")?;
     let owner_current: Option<String> = current.try_get("owner_agent_id_text")?;
     let revision = 1;
     let result = sqlx::query(
@@ -538,7 +534,7 @@ async fn assign_owner(
         .transpose()?
         .unwrap_or(0)
         + 1;
-    let authority_ref = nullable_trimmed(input, "authorityRef")?;
+    let authority_ref = optional_trimmed(input, "authorityRef")?;
     let assignment_id: String = sqlx::query_scalar("INSERT INTO goal_owner_assignments (org_id,goal_id,agent_id,assignment_revision,assigned_by_authority_ref,starts_at) VALUES ($1::uuid,$2::uuid,$3::uuid,$4,$5,now()) RETURNING id::text")
         .bind(org).bind(id).bind(&agent_id).bind(revision).bind(authority_ref).fetch_one(&mut **tx).await?;
     sqlx::query("UPDATE goals SET owner_agent_id=$3::uuid,owner_agent_runtime_overrides=NULL,updated_at=now() WHERE org_id=$1::uuid AND id=$2::uuid AND lifecycle='active'")
@@ -659,12 +655,12 @@ async fn create_activity(
         })
         .collect::<Result<Vec<_>, StoreError>>()?;
     let occurred = optional_date(input, "occurredAt")?;
-    let idempotency = nullable_trimmed(input, "idempotencyKey")?;
+    let idempotency = optional_trimmed(input, "idempotencyKey")?;
     let contract_revision: i32 = current.try_get("contract_revision")?;
     let submitted = context.actor_agent_id;
     let owner_id: Option<String> = current.try_get("owner_agent_id_text")?;
     let activity_id = sqlx::query_scalar::<_, String>("INSERT INTO goal_activities (org_id,goal_id,contract_revision,submitted_by_agent_id,agent_owner_ref_at_time,commitment_ref,run_ref,activity_kind,summary,evidence_refs,idempotency_key,occurred_at) VALUES ($1::uuid,$2::uuid,$3,$4::uuid,$5::uuid,$6,$7::uuid,$8,$9,$10::jsonb,$11,COALESCE($12::timestamptz,now())) ON CONFLICT DO NOTHING RETURNING id::text")
-        .bind(org).bind(id).bind(contract_revision).bind(submitted).bind(owner_id.as_deref()).bind(nullable_trimmed(input, "commitmentRef")?)
+        .bind(org).bind(id).bind(contract_revision).bind(submitted).bind(owner_id.as_deref()).bind(optional_trimmed(input, "commitmentRef")?)
         .bind(run_ref.as_deref()).bind(&kind).bind(summary).bind(Value::Array(evidence).to_string()).bind(idempotency.as_deref()).bind(occurred)
         .fetch_optional(&mut **tx).await?;
     let (activity_id, inserted) = match activity_id {
@@ -676,27 +672,7 @@ async fn create_activity(
         ),
         None => return Err(StoreError::GoalConflict),
     };
-    let activities = read_goals_for_actor_in_transaction(
-        tx,
-        org,
-        &GoalReadRequest {
-            view: GoalReadView::Activities,
-            goal_id: Some(id.to_owned()),
-            cursor: None,
-            limit: None,
-            agent_id: None,
-            lifecycle: None,
-            focus: None,
-            facet: None,
-        },
-        None,
-    )
-    .await
-    .map_err(|error| match error {
-        crate::goal_reads::GoalReadError::Store(store) => store,
-        _ => StoreError::InvalidInput,
-    })?;
-    let array: Value = serde_json::from_str(&activities).map_err(|_| StoreError::InvalidReceipt)?;
+    let array = public_projection(tx, org, id, GoalReadView::Activities).await?;
     let activity = array
         .as_array()
         .and_then(|rows| rows.iter().find(|row| row["id"] == activity_id))
@@ -752,17 +728,17 @@ async fn require_invokable_owner(
     Ok(())
 }
 
-pub(super) async fn public_goal(
+async fn public_projection(
     tx: &mut Transaction<'_, sqlx::Postgres>,
     org: &str,
     id: &str,
-    detail: bool,
+    view: GoalReadView,
 ) -> Result<Value, StoreError> {
     let text = read_goals_for_actor_in_transaction(
         tx,
         org,
         &GoalReadRequest {
-            view: GoalReadView::Detail,
+            view,
             goal_id: Some(id.to_owned()),
             cursor: None,
             limit: None,
@@ -778,7 +754,16 @@ pub(super) async fn public_goal(
         crate::goal_reads::GoalReadError::Store(store) => store,
         _ => StoreError::InvalidInput,
     })?;
-    let mut value: Value = serde_json::from_str(&text).map_err(|_| StoreError::InvalidReceipt)?;
+    serde_json::from_str(&text).map_err(|_| StoreError::InvalidReceipt)
+}
+
+pub(super) async fn public_goal(
+    tx: &mut Transaction<'_, sqlx::Postgres>,
+    org: &str,
+    id: &str,
+    detail: bool,
+) -> Result<Value, StoreError> {
+    let mut value = public_projection(tx, org, id, GoalReadView::Detail).await?;
     if !detail && let Some(object) = value.as_object_mut() {
         object.remove("ownerAssignment");
         object.remove("plan");
@@ -887,79 +872,64 @@ fn required_trimmed<'a>(object: &'a impl AsObject, name: &str) -> Result<&'a str
         .filter(|value| !value.is_empty())
         .ok_or(StoreError::InvalidInput)
 }
+fn optional_string<'a>(
+    object: &'a impl AsObject,
+    name: &str,
+) -> Result<Option<&'a str>, StoreError> {
+    match object.object().get(name) {
+        None | Some(Value::Null) => Ok(None),
+        Some(value) => value.as_str().map(Some).ok_or(StoreError::InvalidInput),
+    }
+}
+
 fn optional_text(object: &impl AsObject, name: &str) -> Result<Option<String>, StoreError> {
-    match object.object().get(name) {
-        None | Some(Value::Null) => Ok(None),
-        Some(Value::String(value)) => Ok(Some(value.clone())),
-        _ => Err(StoreError::InvalidInput),
-    }
+    Ok(optional_string(object, name)?.map(str::to_owned))
 }
+
 fn optional_trimmed(object: &impl AsObject, name: &str) -> Result<Option<String>, StoreError> {
-    match object.object().get(name) {
-        None | Some(Value::Null) => Ok(None),
-        Some(Value::String(value)) => {
-            let value = value.trim();
-            if value.is_empty() {
-                Err(StoreError::InvalidInput)
-            } else {
-                Ok(Some(value.to_owned()))
-            }
-        }
-        _ => Err(StoreError::InvalidInput),
+    match optional_string(object, name)?.map(str::trim) {
+        Some("") => Err(StoreError::InvalidInput),
+        value => Ok(value.map(str::to_owned)),
     }
 }
-fn nullable_trimmed(object: &impl AsObject, name: &str) -> Result<Option<String>, StoreError> {
-    match object.object().get(name) {
-        None | Some(Value::Null) => Ok(None),
-        Some(Value::String(value)) => {
-            let value = value.trim();
-            if value.is_empty() {
-                Err(StoreError::InvalidInput)
-            } else {
-                Ok(Some(value.to_owned()))
-            }
-        }
-        _ => Err(StoreError::InvalidInput),
-    }
-}
+
 fn optional_uuid(object: &impl AsObject, name: &str) -> Result<Option<String>, StoreError> {
-    match object.object().get(name) {
-        None | Some(Value::Null) => Ok(None),
-        Some(Value::String(value)) => canonical_uuid(value).map(Some),
-        _ => Err(StoreError::InvalidInput),
-    }
+    optional_string(object, name)?
+        .map(canonical_uuid)
+        .transpose()
 }
+
 fn required_uuid(object: &impl AsObject, name: &str) -> Result<String, StoreError> {
     optional_uuid(object, name)?.ok_or(StoreError::InvalidInput)
 }
 fn optional_date(object: &impl AsObject, name: &str) -> Result<Option<String>, StoreError> {
-    match object.object().get(name) {
-        None | Some(Value::Null) => Ok(None),
-        Some(Value::String(value))
-            if time::OffsetDateTime::parse(
-                value,
-                &time::format_description::well_known::Rfc3339,
-            )
-            .is_ok() =>
-        {
-            Ok(Some(value.clone()))
-        }
-        _ => Err(StoreError::InvalidInput),
+    let value = optional_string(object, name)?;
+    if let Some(date) = value {
+        time::OffsetDateTime::parse(date, &time::format_description::well_known::Rfc3339)
+            .map_err(|_| StoreError::InvalidInput)?;
     }
+    Ok(value.map(str::to_owned))
 }
-fn required_enum(
-    object: &impl AsObject,
-    name: &str,
+
+pub(super) fn required_enum_value(
+    value: Option<&Value>,
     choices: &[&str],
 ) -> Result<String, StoreError> {
-    object
-        .object()
-        .get(name)
+    value
         .and_then(Value::as_str)
         .filter(|value| choices.contains(value))
         .map(str::to_owned)
         .ok_or(StoreError::InvalidInput)
 }
+
+fn required_enum(
+    object: &impl AsObject,
+    name: &str,
+    choices: &[&str],
+) -> Result<String, StoreError> {
+    required_enum_value(object.object().get(name), choices)
+}
+
 fn optional_enum(
     object: &impl AsObject,
     name: &str,
@@ -967,10 +937,10 @@ fn optional_enum(
 ) -> Result<Option<String>, StoreError> {
     match object.object().get(name) {
         None | Some(Value::Null) => Ok(None),
-        Some(Value::String(value)) if choices.contains(&value.as_str()) => Ok(Some(value.clone())),
-        _ => Err(StoreError::InvalidInput),
+        value => required_enum_value(value, choices).map(Some),
     }
 }
+
 fn required_array(object: &impl AsObject, name: &str) -> Result<Value, StoreError> {
     object
         .object()
@@ -980,16 +950,25 @@ fn required_array(object: &impl AsObject, name: &str) -> Result<Value, StoreErro
         .ok_or(StoreError::InvalidInput)
 }
 fn array_or_default(object: &impl AsObject, name: &str) -> Result<Value, StoreError> {
-    match object.object().get(name) {
-        None => Ok(json!([])),
-        Some(value) if value.is_array() => Ok(value.clone()),
+    array_or_empty(object.object().get(name))
+}
+
+fn object_or_default(object: &impl AsObject, name: &str) -> Result<Value, StoreError> {
+    optional_json_record(object.object().get(name))
+}
+
+pub(super) fn optional_json_record(value: Option<&Value>) -> Result<Value, StoreError> {
+    match value {
+        None => Ok(json!({})),
+        Some(Value::Object(object)) => Ok(Value::Object(object.clone())),
         _ => Err(StoreError::InvalidInput),
     }
 }
-fn object_or_default(object: &impl AsObject, name: &str) -> Result<Value, StoreError> {
-    match object.object().get(name) {
-        None => Ok(json!({})),
-        Some(value) if value.is_object() => Ok(value.clone()),
+
+pub(super) fn array_or_empty(value: Option<&Value>) -> Result<Value, StoreError> {
+    match value {
+        None => Ok(json!([])),
+        Some(Value::Array(array)) => Ok(Value::Array(array.clone())),
         _ => Err(StoreError::InvalidInput),
     }
 }

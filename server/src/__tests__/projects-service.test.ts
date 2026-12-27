@@ -617,25 +617,19 @@ describe("project service workspace resolution", () => {
       isPrimary: true,
     });
 
-    await expect(projectSvc.updateWorkspace(project.id, workspaceId, {
-      name: "Updated workspace",
-    })).rejects.toMatchObject({
-      status: 409,
-    });
-    const afterUpdate = await db
-      .select({ name: projectWorkspaces.name, isPrimary: projectWorkspaces.isPrimary })
-      .from(projectWorkspaces)
-      .where(eq(projectWorkspaces.id, workspaceId))
-      .then((rows) => rows[0]);
-    expect(afterUpdate).toEqual({ name: "Existing workspace", isPrimary: true });
-
-    await expect(projectSvc.removeWorkspace(project.id, workspaceId)).rejects.toMatchObject({
-      status: 409,
-    });
+    // A failed import must not demote the existing primary or insert a second row.
+    await expect(projectSvc.createWorkspace(project.id, {
+      cwd: "/tmp/rudder-workspace-fence-import",
+      isPrimary: true,
+    }, { importKey: "blocked-import", portableWorkspaceKey: "primary" })).rejects.toMatchObject({ status: 409 });
     expect(await db
-      .select({ id: projectWorkspaces.id })
+      .select({ id: projectWorkspaces.id, name: projectWorkspaces.name, isPrimary: projectWorkspaces.isPrimary })
       .from(projectWorkspaces)
-      .where(eq(projectWorkspaces.id, workspaceId))).toEqual([{ id: workspaceId }]);
+      .where(eq(projectWorkspaces.projectId, project.id)))
+      .toEqual([{ id: workspaceId, name: "Existing workspace", isPrimary: true }]);
+    for (const method of ["listWorkspaces", "updateWorkspace", "removeWorkspace"]) {
+      expect(projectSvc).not.toHaveProperty(method);
+    }
   });
 
   it("creates and returns project resource attachments from existing and inline org resources", async () => {

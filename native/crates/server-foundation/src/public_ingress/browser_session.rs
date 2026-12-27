@@ -55,25 +55,14 @@ async fn resolve(
             .foundation
             .json_error(StatusCode::BAD_REQUEST, "session_read_body_not_allowed");
     }
-    if state.config.forwarding_policy.identity(&request).is_err() {
-        return state
-            .foundation
-            .json_error(StatusCode::BAD_REQUEST, "invalid_forwarding_identity");
-    }
+    try_response!(state.check_forwarding(&request));
     let Some(config) = &state.config.browser_auth else {
         return state.foundation.json_error(
             StatusCode::SERVICE_UNAVAILABLE,
             "native_browser_auth_not_configured",
         );
     };
-    let _permit = match state.foundation.admission.acquire().await {
-        Ok(permit) => permit,
-        Err(_) => {
-            return state
-                .foundation
-                .json_error(StatusCode::SERVICE_UNAVAILABLE, "request_queue_full");
-        }
-    };
+    let _permit = try_response!(state.foundation.admit().await);
     let DatabaseState::Configured(pool) = &state.foundation.database else {
         return state
             .foundation

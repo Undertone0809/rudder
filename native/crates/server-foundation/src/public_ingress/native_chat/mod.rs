@@ -165,20 +165,55 @@ fn canonical(request: &HttpRequest, chat: &str, suffix: &str) -> Result<(), Box<
     Ok(())
 }
 
-// An authenticated identity is established before resolving the chat's org.
-// The result is only a request principal: D1 revalidates the exact credential,
-// org access, target and generation inside each operation transaction.
-async fn principal(
+#[expect(
+    clippy::result_large_err,
+    reason = "Pass the Actix response straight to the handler"
+)]
+async fn admit(state: &IngressState) -> Result<RequestPermit, HttpResponse> {
+    state
+        .foundation
+        .admission
+        .acquire()
+        .await
+        .map_err(|_| unavailable())
+}
+
+// The caller must hold the permit through the final database response.
+// D1 revalidates credentials, organization, target and generation in the transaction.
+#[expect(
+    clippy::result_large_err,
+    reason = "Pass the Actix response straight to the handler"
+)]
+async fn control_principal(
     state: &IngressState,
     request: &HttpRequest,
     chat: &str,
     mutation: bool,
-) -> HttpResponseResult<(PgPool, BrowserPrincipal)> {
-    let (pool, actor, organization_id) = browser_actor(state, request, chat, mutation).await?;
-    let principal = actor
-        .native_chat_principal(&organization_id)
-        .map_err(|error_| boxed(auth_error(error_)))?;
-    Ok((pool, principal))
+) -> Result<(RequestPermit, PgPool, BrowserPrincipal), HttpResponse> {
+    let permit = admit(state).await?;
+    let (pool, actor, org) = browser_actor(state, request, chat, mutation)
+        .await
+        .map_err(|response| *response)?;
+    let principal = actor.native_chat_principal(&org).map_err(auth_error)?;
+    Ok((permit, pool, principal))
+}
+
+#[expect(
+    clippy::result_large_err,
+    reason = "Pass the Actix response straight to the handler"
+)]
+async fn control_read(
+    state: &IngressState,
+    request: &HttpRequest,
+    chat: &str,
+    suffix: &str,
+    body: &[u8],
+) -> Result<(RequestPermit, PgPool, BrowserPrincipal), HttpResponse> {
+    canonical(request, chat, suffix).map_err(|response| *response)?;
+    if !body.is_empty() {
+        return Err(error(StatusCode::BAD_REQUEST, "body_not_allowed"));
+    }
+    control_principal(state, request, chat, false).await
 }
 
 // Retain the verified browser actor for paths such as admission that need a
@@ -281,14 +316,8 @@ async fn checkpoint(
         Ok(input) => input,
         Err(_) => return error(StatusCode::BAD_REQUEST, "invalid_checkpoint"),
     };
-    let _permit = match state.foundation.admission.acquire().await {
-        Ok(permit) => permit,
-        Err(_) => return unavailable(),
-    };
-    let (pool, actor) = match principal(&state, &request, &chat, true).await {
-        Ok(value) => value,
-        Err(response) => return *response,
-    };
+    let (_permit, pool, actor) =
+        try_response!(control_principal(&state, &request, &chat, true).await);
     result(
         control::record_client_checkpoint(
             &pool,
@@ -345,14 +374,8 @@ async fn stop(
         Ok(input) => input,
         Err(_) => return error(StatusCode::BAD_REQUEST, "complete_stop_fence_required"),
     };
-    let _permit = match state.foundation.admission.acquire().await {
-        Ok(permit) => permit,
-        Err(_) => return unavailable(),
-    };
-    let (pool, actor) = match principal(&state, &request, &chat, true).await {
-        Ok(value) => value,
-        Err(response) => return *response,
-    };
+    let (_permit, pool, actor) =
+        try_response!(control_principal(&state, &request, &chat, true).await);
     let authority = match control::read_stop_target_authority(
         &pool,
         &actor,
@@ -467,20 +490,8 @@ async fn events(
     body: web::Bytes,
     query: web::Query<EventsQuery>,
 ) -> HttpResponse {
-    if let Err(response) = canonical(&request, &chat, "events") {
-        return *response;
-    }
-    if !body.is_empty() {
-        return error(StatusCode::BAD_REQUEST, "body_not_allowed");
-    }
-    let _permit = match state.foundation.admission.acquire().await {
-        Ok(permit) => permit,
-        Err(_) => return unavailable(),
-    };
-    let (pool, actor) = match principal(&state, &request, &chat, false).await {
-        Ok(value) => value,
-        Err(response) => return *response,
-    };
+    let (_permit, pool, actor) =
+        try_response!(control_read(&state, &request, &chat, "events", &body).await);
     result(
         control::read_events(
             &pool,
@@ -510,20 +521,8 @@ async fn control_state(
     body: web::Bytes,
     query: web::Query<TurnQuery>,
 ) -> HttpResponse {
-    if let Err(response) = canonical(&request, &chat, "control") {
-        return *response;
-    }
-    if !body.is_empty() {
-        return error(StatusCode::BAD_REQUEST, "body_not_allowed");
-    }
-    let _permit = match state.foundation.admission.acquire().await {
-        Ok(permit) => permit,
-        Err(_) => return unavailable(),
-    };
-    let (pool, actor) = match principal(&state, &request, &chat, false).await {
-        Ok(value) => value,
-        Err(response) => return *response,
-    };
+    let (_permit, pool, actor) =
+        try_response!(control_read(&state, &request, &chat, "control", &body).await);
     result(
         control::read_control_state(
             &pool,
@@ -544,20 +543,8 @@ async fn turn(
     body: web::Bytes,
     query: web::Query<TurnQuery>,
 ) -> HttpResponse {
-    if let Err(response) = canonical(&request, &chat, "turn") {
-        return *response;
-    }
-    if !body.is_empty() {
-        return error(StatusCode::BAD_REQUEST, "body_not_allowed");
-    }
-    let _permit = match state.foundation.admission.acquire().await {
-        Ok(permit) => permit,
-        Err(_) => return unavailable(),
-    };
-    let (pool, actor) = match principal(&state, &request, &chat, false).await {
-        Ok(value) => value,
-        Err(response) => return *response,
-    };
+    let (_permit, pool, actor) =
+        try_response!(control_read(&state, &request, &chat, "turn", &body).await);
     result(
         control::read_turn_for_control(
             &pool,

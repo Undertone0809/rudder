@@ -13,13 +13,7 @@ pub(super) async fn read(
     if !body.is_empty() || !request.query_string().is_empty() {
         return error(StatusCode::BAD_REQUEST, "input_not_allowed");
     }
-    let _permit = match state.foundation.admission.acquire().await {
-        Ok(permit) => permit,
-        Err(_) => return unavailable(),
-    };
-    let (pool, actor) = match principal(&state, &request, &chat, false).await {
-        Ok(value) => value,
-        Err(response) => return *response,
-    };
+    let (_permit, pool, actor) =
+        try_response!(control_principal(&state, &request, &chat, false).await);
     result(control::read_recovery_state(&pool, &actor, &chat).await)
 }

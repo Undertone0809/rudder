@@ -3,7 +3,7 @@
 //! revalidation so selected ingress never forwards these reads to Node.
 
 use super::*;
-use crate::member_directory_auth::MemberDirectoryNativeAccess;
+use crate::signed_read::internal_error;
 use actix_web::http::Method;
 use rudder_d1_persistence::cost_reads::{
     CostReadInput, CostReadOperation, Granularity, read_costs,
@@ -23,22 +23,12 @@ fn endpoint_for_path(path: &str, method: &Method) -> Option<Endpoint> {
     if !matches!(*method, Method::GET | Method::HEAD) {
         return None;
     }
-    let path = path.strip_prefix('/')?;
-    let path = path.strip_suffix('/').unwrap_or(path);
-    let parts = path.split('/').collect::<Vec<_>>();
-    if parts.iter().any(|part| part.is_empty()) {
-        return None;
-    }
-    let [api, orgs, raw_org_id, costs, raw_operation] = parts.as_slice() else {
+    let path = ApiPath::parse(path)?;
+    let parts = path.segments();
+    let ["orgs", _, "costs", raw_operation] = parts.as_slice() else {
         return None;
     };
-    if !api.eq_ignore_ascii_case("api")
-        || !orgs.eq_ignore_ascii_case("orgs")
-        || !costs.eq_ignore_ascii_case("costs")
-    {
-        return None;
-    }
-    let operation = match raw_operation.to_ascii_lowercase().as_str() {
+    let operation = match *raw_operation {
         "summary" => CostReadOperation::Summary,
         "by-agent" => CostReadOperation::ByAgent,
         "trend" => CostReadOperation::Trend,
@@ -53,12 +43,8 @@ fn endpoint_for_path(path: &str, method: &Method) -> Option<Endpoint> {
         "finance-events" => CostReadOperation::FinanceEvents,
         _ => return None,
     };
-    let organization_id = percent_encoding::percent_decode_str(raw_org_id)
-        .decode_utf8()
-        .ok()?
-        .into_owned();
     Some(Endpoint {
-        organization_id,
+        organization_id: path.decode(1)?,
         operation,
     })
 }
@@ -75,74 +61,27 @@ pub(super) async fn dispatch_alias(
     let Some(endpoint) = endpoint_for_path(request.uri().path(), request.method()) else {
         return HttpResponse::NotFound().json(json!({"error":"Cost route not found"}));
     };
-    let body = match read_request::load_body(&state, &mut payload).await {
-        Ok(body) => body,
-        Err(response) => return response,
-    };
-    execute(state, request, web::Bytes::from(body), endpoint).await
-}
-
-async fn execute(
-    state: web::Data<IngressState>,
-    request: HttpRequest,
-    body: web::Bytes,
-    endpoint: Endpoint,
-) -> HttpResponse {
-    if let Some(response) = read_request::body_or_host_rejection(&state, &request, &body) {
-        return response;
-    }
-    if !matches!(*request.method(), Method::GET | Method::HEAD) {
-        return HttpResponse::NotFound().json(json!({"error":"Not found"}));
-    }
-    let read_identity = match read_request::resolve_identity(&state, &request).await {
-        Ok(identity) => identity,
-        Err(response) => return response,
-    };
-    let native_auth = match read_identity.authorizer() {
-        Ok(auth) => auth,
-        Err(response) => return response,
-    };
-    let (pool, identity) = (read_identity.pool, &read_identity.identity);
+    let read_identity =
+        try_response!(read_request::resolve_identity(&state, &request, &mut payload).await);
+    let auth = try_response!(read_identity.authorizer());
+    let pool = read_identity.pool;
 
     // Node ran assertCompanyAccess before parsing query values. Keep that
     // precedence and revalidate against current Rust-owned membership/key
     // state, including the requested organization, before accepting filters.
-    let mut authorization = match pool.begin().await {
-        Ok(tx) => tx,
-        Err(_) => return internal_error(),
-    };
-    if sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
-        .execute(&mut *authorization)
-        .await
-        .is_err()
-    {
-        return internal_error();
-    }
-    match native_auth
-        .revalidate(&mut authorization, &endpoint.organization_id)
-        .await
-    {
-        Ok(MemberDirectoryNativeAccess::Authorized) => (),
-        Ok(MemberDirectoryNativeAccess::Unauthorized) => {
-            return HttpResponse::Unauthorized().json(json!({"error":"Unauthorized"}));
-        }
-        Ok(MemberDirectoryNativeAccess::Forbidden) => {
-            return project_reads::forbidden_response(identity);
-        }
-        Err(_) => return internal_error(),
-    }
-    if authorization.commit().await.is_err() {
-        return internal_error();
-    }
+    let authorization = try_response!(read_identity.snapshot().await);
+    try_response!(
+        read_identity
+            .authorize(auth, authorization, &endpoint.organization_id)
+            .await
+    );
 
     let input = match cost_read_input(&request, endpoint.operation) {
         Ok(input) => input,
         Err(message) => return HttpResponse::BadRequest().json(json!({"error":message})),
     };
     match read_costs(pool, &endpoint.organization_id, &input).await {
-        Ok(response) => HttpResponse::Ok()
-            .content_type("application/json")
-            .body(response),
+        Ok(response) => crate::signed_read::json_body(response),
         Err(rudder_d1_persistence::StoreError::NotFound) => {
             HttpResponse::NotFound().json(json!({"error":"Organization not found"}))
         }
@@ -293,8 +232,4 @@ fn parse_local_datetime(raw: &str) -> Option<OffsetDateTime> {
     PrimitiveDateTime::parse(raw, &time::format_description::well_known::Iso8601::DEFAULT)
         .ok()
         .map(|parsed| parsed.assume_utc())
-}
-
-fn internal_error() -> HttpResponse {
-    HttpResponse::InternalServerError().json(json!({"error":"Internal server error"}))
 }

@@ -46,105 +46,79 @@ pub fn incomplete_codex_transcript_response(plan: &CodexTranscriptReadPlan, reas
 
 /// Strict signed-internal contract for one primary span per durable attempt.
 #[derive(Clone, Debug, Deserialize)]
-#[serde(tag = "operation", rename_all = "snake_case", deny_unknown_fields)]
+#[serde(
+    tag = "operation",
+    rename_all = "snake_case",
+    rename_all_fields = "camelCase",
+    deny_unknown_fields
+)]
 pub enum Request {
     Open {
-        #[serde(rename = "runId")]
         run_id: String,
-        #[serde(rename = "attemptId")]
         attempt_id: String,
-        #[serde(rename = "attemptEpoch")]
         attempt_epoch: i32,
-        #[serde(rename = "ownerToken")]
         owner_token: String,
-        #[serde(rename = "bindingId")]
         binding_id: String,
-        #[serde(rename = "segmentId")]
         segment_id: String,
     },
     BindLocator {
-        #[serde(rename = "spanId")]
         span_id: String,
-        #[serde(rename = "attemptId")]
         attempt_id: String,
-        #[serde(rename = "attemptEpoch")]
         attempt_epoch: i32,
-        #[serde(rename = "ownerToken")]
         owner_token: String,
-        #[serde(rename = "nativeSessionId")]
         native_session_id: String,
-        #[serde(default, rename = "rootSessionId")]
+        #[serde(default)]
         root_session_id: Option<String>,
-        #[serde(default, rename = "leafId")]
+        #[serde(default)]
         leaf_id: Option<String>,
     },
     Close {
-        #[serde(rename = "spanId")]
         span_id: String,
-        #[serde(rename = "runId")]
         run_id: String,
-        #[serde(rename = "attemptId")]
         attempt_id: String,
-        #[serde(rename = "attemptEpoch")]
         attempt_epoch: i32,
-        #[serde(rename = "ownerToken")]
         owner_token: String,
         completeness: String,
     },
     SealSegment {
-        #[serde(rename = "spanId")]
         span_id: String,
-        #[serde(rename = "runId")]
         run_id: String,
-        #[serde(rename = "attemptId")]
         attempt_id: String,
-        #[serde(rename = "attemptEpoch")]
         attempt_epoch: i32,
-        #[serde(rename = "ownerToken")]
         owner_token: String,
     },
     ReconcileSegment {
-        #[serde(rename = "spanId")]
         span_id: String,
-        #[serde(rename = "runId")]
         run_id: String,
-        #[serde(rename = "attemptId")]
         attempt_id: String,
-        #[serde(rename = "attemptEpoch")]
         attempt_epoch: i32,
-        #[serde(rename = "ownerToken")]
         owner_token: String,
     },
     Read {
-        #[serde(rename = "spanId")]
         span_id: String,
     },
     ReadTranscript {
-        #[serde(rename = "spanId")]
         span_id: String,
-        #[serde(default, rename = "afterSeq")]
+        #[serde(default)]
         after_seq: i32,
         #[serde(default = "default_transcript_limit")]
         limit: i32,
     },
     ReadMessageTranscript {
-        #[serde(rename = "conversationId")]
         conversation_id: String,
-        #[serde(rename = "messageId")]
         message_id: String,
-        #[serde(default, rename = "afterSeq")]
+        #[serde(default)]
         after_seq: i32,
         #[serde(default = "default_transcript_limit")]
         limit: i32,
     },
     ReadConversationMessages {
-        #[serde(rename = "conversationId")]
         conversation_id: String,
         #[serde(default = "default_message_limit")]
         limit: i32,
         #[serde(default)]
         cursor: Option<String>,
-        #[serde(default, rename = "includeTranscript")]
+        #[serde(default)]
         include_transcript: bool,
     },
 }

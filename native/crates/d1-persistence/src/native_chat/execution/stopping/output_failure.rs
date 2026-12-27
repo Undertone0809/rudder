@@ -7,7 +7,7 @@ pub(in crate::native_chat::execution) async fn observe_output_failure_stop(
     fence: &ExecutionFence,
 ) -> Result<Option<StopIntent>> {
     let id = fence.identity();
-    let actions: Vec<String> = sqlx::query_scalar(
+    let actions: Vec<String> = pg_scalar!(
         "SELECT a.id::text FROM chat_control_actions a
          JOIN chat_generations g ON g.org_id=a.org_id AND g.id=a.expected_generation_id
          WHERE a.org_id=$1::uuid AND a.expected_generation_id=$2::uuid
@@ -16,10 +16,8 @@ pub(in crate::native_chat::execution) async fn observe_output_failure_stop(
            AND a.action_kind='stop' AND a.last_error IS NULL
            AND a.local_disposition IN ('stop_requested','stopping','stopped')
          ORDER BY a.id LIMIT 2",
+        [id.organization_id, id.generation_id, id.conversation_id],
     )
-    .bind(id.organization_id)
-    .bind(id.generation_id)
-    .bind(id.conversation_id)
     .fetch_all(&mut **tx)
     .await?;
     match actions.as_slice() {
@@ -40,11 +38,10 @@ pub(in crate::native_chat::execution) async fn resolve_output_failure_stop(
     cleanup: &CleanupReceipt,
     result: &Value,
 ) -> Result<()> {
-    let mut evidence: Value = sqlx::query_scalar(
+    let mut evidence: Value = pg_scalar!(
         "SELECT provider_evidence FROM chat_control_actions WHERE org_id=$1::uuid AND id=$2::uuid",
+        [&fence.organization_id, &stop.action_id],
     )
-    .bind(&fence.organization_id)
-    .bind(&stop.action_id)
     .fetch_one(&mut **tx)
     .await?;
     let connection = pin::digest(

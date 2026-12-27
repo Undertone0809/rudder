@@ -371,23 +371,13 @@ pub async fn authorize_effect(
             | EffectKind::StartCursorSession),
             None,
         ) => {
-            let (provider, payload) = match kind {
-                EffectKind::StartHermesSession => {
-                    (NativeChatProvider::HermesLocal, Payload::StartHermesSession)
-                }
-                EffectKind::StartPiSession => {
-                    (NativeChatProvider::PiLocal, Payload::StartPiSession)
-                }
-                EffectKind::StartClaudeSession => {
-                    (NativeChatProvider::ClaudeLocal, Payload::StartClaudeSession)
-                }
-                EffectKind::StartOpenCodeSession => (
-                    NativeChatProvider::OpenCodeLocal,
-                    Payload::StartOpenCodeSession,
-                ),
-                EffectKind::StartCursorSession => {
-                    (NativeChatProvider::CursorLocal, Payload::StartCursorSession)
-                }
+            let provider = kind.provider();
+            let payload = match kind {
+                EffectKind::StartHermesSession => Payload::StartHermesSession,
+                EffectKind::StartPiSession => Payload::StartPiSession,
+                EffectKind::StartClaudeSession => Payload::StartClaudeSession,
+                EffectKind::StartOpenCodeSession => Payload::StartOpenCodeSession,
+                EffectKind::StartCursorSession => Payload::StartCursorSession,
                 _ => unreachable!(),
             };
             let has_identity = match provider {
@@ -421,21 +411,13 @@ pub async fn authorize_effect(
             | EffectKind::SubmitCursorInput),
             Some(input),
         ) => {
-            let (provider, submit): (_, fn(SessionInput) -> Payload) = match kind {
-                EffectKind::SubmitHermesInput => {
-                    (NativeChatProvider::HermesLocal, Payload::SubmitHermesInput)
-                }
-                EffectKind::SubmitPiInput => (NativeChatProvider::PiLocal, Payload::SubmitPiInput),
-                EffectKind::SubmitClaudeInput => {
-                    (NativeChatProvider::ClaudeLocal, Payload::SubmitClaudeInput)
-                }
-                EffectKind::SubmitOpenCodeInput => (
-                    NativeChatProvider::OpenCodeLocal,
-                    Payload::SubmitOpenCodeInput,
-                ),
-                EffectKind::SubmitCursorInput => {
-                    (NativeChatProvider::CursorLocal, Payload::SubmitCursorInput)
-                }
+            let provider = kind.provider();
+            let submit: fn(SessionInput) -> Payload = match kind {
+                EffectKind::SubmitHermesInput => Payload::SubmitHermesInput,
+                EffectKind::SubmitPiInput => Payload::SubmitPiInput,
+                EffectKind::SubmitClaudeInput => Payload::SubmitClaudeInput,
+                EffectKind::SubmitOpenCodeInput => Payload::SubmitOpenCodeInput,
+                EffectKind::SubmitCursorInput => Payload::SubmitCursorInput,
                 _ => unreachable!(),
             };
             let label = session_label(provider);

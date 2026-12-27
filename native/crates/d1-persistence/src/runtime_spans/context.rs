@@ -67,13 +67,12 @@ async fn lock_current_context_inner(
     }
     // Read the immutable association first, then lock Conversation before Run.
     // Side Chat destroy follows this order before its Run FK effects.
-    let hint = sqlx::query(
+    let hint = pg_query!(
         "SELECT agent_id::text AS agent_id,
                 chat_conversation_id::text AS conversation_id
          FROM heartbeat_runs WHERE org_id=$1::uuid AND id=$2::uuid",
+        [organization_id, run_id],
     )
-    .bind(organization_id)
-    .bind(run_id)
     .fetch_optional(&mut **tx)
     .await?
     .ok_or_else(|| http(404, "Run not found"))?;
@@ -92,16 +91,15 @@ async fn lock_current_context_inner(
     )
     .await?;
 
-    let run = sqlx::query(
+    let run = pg_query!(
         "SELECT id::text AS run_id, agent_id::text AS agent_id,
                 chat_conversation_id::text AS conversation_id, status,
                 execution_owner_token
          FROM heartbeat_runs
          WHERE org_id=$1::uuid AND id=$2::uuid
          FOR UPDATE",
+        [organization_id, run_id],
     )
-    .bind(organization_id)
-    .bind(run_id)
     .fetch_optional(&mut **tx)
     .await?
     .ok_or_else(|| http(404, "Run not found"))?;
@@ -149,16 +147,14 @@ async fn lock_current_context_inner(
     let agent_runtime_type =
         agent_runtime_type.ok_or_else(|| http(409, "Run Agent is not available"))?;
 
-    let attempt = sqlx::query(
+    let attempt = pg_query!(
         "SELECT id::text AS attempt_id, agent_id::text AS agent_id,
                 attempt_index, attempt_epoch, owner_token, runtime_type, status
          FROM heartbeat_run_attempts
          WHERE org_id=$1::uuid AND run_id=$2::uuid AND id=$3::uuid
          FOR UPDATE",
+        [organization_id, &run_id, attempt_id],
     )
-    .bind(organization_id)
-    .bind(&run_id)
-    .bind(attempt_id)
     .fetch_optional(&mut **tx)
     .await?
     .ok_or_else(|| http(404, "Run attempt not found"))?;
@@ -183,24 +179,11 @@ async fn lock_current_context_inner(
     // The immediate heartbeat_run_attempts.run_id FK takes KEY SHARE on the
     // Run row. Our Run FOR UPDATE lock prevents a newer attempt insert from
     // committing between this current-attempt check and the span transaction.
-    let has_newer_attempt: bool = sqlx::query_scalar(
-        "SELECT EXISTS(
-           SELECT 1 FROM heartbeat_run_attempts
-           WHERE org_id=$1::uuid AND run_id=$2::uuid AND attempt_index > $3
-         )",
-    )
-    .bind(organization_id)
-    .bind(&run_id)
-    .bind(attempt_index)
-    .fetch_one(&mut **tx)
-    .await?;
-    if has_newer_attempt {
-        return Err(http(409, "Run attempt is no longer current"));
-    }
+    runtime_bindings::require_current_attempt(tx, organization_id, &run_id, attempt_index).await?;
 
     let binding_id = canonical_uuid(binding_id, "binding id")?;
     let segment_id = canonical_uuid(segment_id, "segment id")?;
-    let bound = sqlx::query(
+    let bound = pg_query!(
         "SELECT b.agent_id::text AS binding_agent_id,
                 b.conversation_id::text AS binding_conversation_id,
                 b.target_type, b.target_id, b.runtime_type, b.principal_scope_ref,
@@ -211,10 +194,8 @@ async fn lock_current_context_inner(
          JOIN native_segments s ON s.org_id=b.org_id AND s.binding_id=b.id
          WHERE b.org_id=$1::uuid AND b.id=$2::uuid AND s.id=$3::uuid
          FOR UPDATE OF b, s",
+        [organization_id, &binding_id, &segment_id],
     )
-    .bind(organization_id)
-    .bind(&binding_id)
-    .bind(&segment_id)
     .fetch_optional(&mut **tx)
     .await?
     .ok_or_else(|| http(404, "Runtime binding segment not found"))?;
@@ -274,14 +255,12 @@ pub(super) async fn assert_current_lease_tx(
     run_id: &str,
     owner_token: &str,
 ) -> Result<()> {
-    let valid: bool = sqlx::query_scalar(
+    let valid: bool = pg_scalar!(
         "SELECT status='running' AND execution_owner_token=$3
                 AND COALESCE(execution_lease_expires_at > clock_timestamp(), false)
          FROM heartbeat_runs WHERE org_id=$1::uuid AND id=$2::uuid",
+        [organization_id, run_id, owner_token],
     )
-    .bind(organization_id)
-    .bind(run_id)
-    .bind(owner_token)
     .fetch_optional(&mut **tx)
     .await?
     .unwrap_or(false);

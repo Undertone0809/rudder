@@ -111,16 +111,34 @@ pub(super) async fn execute(
     if extra.is_empty() {
         extra = args(config, "args");
     }
-    let (command, mut argv, stdin, cwd) = match runtime {
-        "process" => (
-            string(config, "command", "").to_owned(),
-            args(config, "args"),
+    let with_stdin = |default, argv| {
+        (
+            string(config, "command", default),
+            argv,
             Some(request.prompt.clone()),
-            PathBuf::from(
+        )
+    };
+    let add_options = |argv: &mut Vec<String>, options: &[(&str, &str)]| {
+        for &(key, flag) in options {
+            if let Some(value) = config[key].as_str() {
+                argv.extend([flag.into(), value.into()]);
+            }
+        }
+    };
+    let add_turn_limit = |argv: &mut Vec<String>| {
+        if let Some(max) = config["maxTurnsPerRun"].as_u64().filter(|v| *v > 0) {
+            argv.extend(["--max-turns".into(), max.to_string()]);
+        }
+    };
+    let mut cwd = request.cwd.clone();
+    let (command, argv, stdin) = match runtime {
+        "process" => {
+            cwd = PathBuf::from(
                 std::env::var("RUDDER_NATIVE_HOST_PROCESS_WORKING_DIRECTORY")
                     .unwrap_or_else(|_| request.cwd.to_string_lossy().into()),
-            ),
-        ),
+            );
+            with_stdin("", args(config, "args"))
+        }
         "codex_local" => {
             let mut a = vec![
                 "exec".into(),
@@ -158,12 +176,7 @@ pub(super) async fn execute(
                 "skills.bundled.enabled=false".into(),
                 "-".into(),
             ]);
-            (
-                string(config, "command", "codex").into(),
-                a,
-                Some(request.prompt.clone()),
-                request.cwd.clone(),
-            )
+            with_stdin("codex", a)
         }
         "claude_local" => {
             let mut a = vec![
@@ -189,21 +202,10 @@ pub(super) async fn execute(
             if config["chrome"] == true {
                 a.push("--chrome".into());
             }
-            for (key, flag) in [("model", "--model"), ("effort", "--effort")] {
-                if let Some(v) = config[key].as_str() {
-                    a.extend([flag.into(), v.into()]);
-                }
-            }
-            if let Some(max) = config["maxTurnsPerRun"].as_u64().filter(|v| *v > 0) {
-                a.extend(["--max-turns".into(), max.to_string()]);
-            }
+            add_options(&mut a, &[("model", "--model"), ("effort", "--effort")]);
+            add_turn_limit(&mut a);
             a.append(&mut extra);
-            (
-                string(config, "command", "claude").into(),
-                a,
-                Some(request.prompt.clone()),
-                request.cwd.clone(),
-            )
+            with_stdin("claude", a)
         }
         "cursor" => {
             let mut a = vec![
@@ -227,12 +229,7 @@ pub(super) async fn execute(
                 a.push("--yolo".into());
             }
             a.append(&mut extra);
-            (
-                string(config, "command", "cursor-agent").into(),
-                a,
-                Some(request.prompt.clone()),
-                request.cwd.clone(),
-            )
+            with_stdin("cursor-agent", a)
         }
         "pi_local" => {
             let mut a = vec![
@@ -258,12 +255,7 @@ pub(super) async fn execute(
             }
             a.append(&mut extra);
             a.push(request.prompt.clone());
-            (
-                string(config, "command", "pi").into(),
-                a,
-                None,
-                request.cwd.clone(),
-            )
+            (string(config, "command", "pi"), a, None)
         }
         "opencode_local" => {
             let mut a = vec![
@@ -274,47 +266,30 @@ pub(super) async fn execute(
                 "--dir".into(),
                 request.cwd.to_string_lossy().into(),
             ];
-            for (key, flag) in [("model", "--model"), ("variant", "--variant")] {
-                if let Some(v) = config[key].as_str() {
-                    a.extend([flag.into(), v.into()]);
-                }
-            }
+            add_options(&mut a, &[("model", "--model"), ("variant", "--variant")]);
             if config["dangerouslySkipPermissions"] == true {
                 a.push("--dangerously-skip-permissions".into());
             }
             a.append(&mut extra);
-            (
-                string(config, "command", "opencode").into(),
-                a,
-                Some(request.prompt.clone()),
-                request.cwd.clone(),
-            )
+            with_stdin("opencode", a)
         }
         "hermes_local" => {
             let mut a = vec!["chat".into(), "-q".into(), request.prompt.clone()];
             if config["quiet"] != false {
                 a.push("-Q".into());
             }
-            for (key, flag) in [
-                ("model", "-m"),
-                ("provider", "--provider"),
-                ("toolsets", "-t"),
-            ] {
-                if let Some(v) = config[key].as_str() {
-                    a.extend([flag.into(), v.into()]);
-                }
-            }
-            if let Some(max) = config["maxTurnsPerRun"].as_u64().filter(|v| *v > 0) {
-                a.extend(["--max-turns".into(), max.to_string()]);
-            }
+            add_options(
+                &mut a,
+                &[
+                    ("model", "-m"),
+                    ("provider", "--provider"),
+                    ("toolsets", "-t"),
+                ],
+            );
+            add_turn_limit(&mut a);
             a.extend(["--source".into(), "tool".into(), "--yolo".into()]);
             a.append(&mut extra);
-            (
-                string(config, "hermesCommand", "hermes").into(),
-                a,
-                None,
-                request.cwd.clone(),
-            )
+            (string(config, "hermesCommand", "hermes"), a, None)
         }
         _ => {
             return Err(Error::Failed(
@@ -325,7 +300,7 @@ pub(super) async fn execute(
     if command.is_empty() {
         return Err(Error::Failed("Process adapter missing command".into()));
     }
-    let command = executable(&command, &cwd, &env)?;
+    let command = executable(command, &cwd, &env)?;
     let timeout = timeout(config);
     let grace = Duration::from_secs_f64(
         config["graceSec"]
@@ -346,16 +321,7 @@ pub(super) async fn execute(
     };
     let runtime = runtime.to_owned();
     tokio::task::spawn_blocking(move || {
-        let capture = process::run(
-            &owned,
-            command,
-            std::mem::take(&mut argv),
-            &cwd,
-            env,
-            stdin,
-            timeout,
-            grace,
-        )?;
+        let capture = process::run(&owned, command, argv, &cwd, env, stdin, timeout, grace)?;
         Ok(projection::parse(
             &runtime,
             &capture.stdout,
