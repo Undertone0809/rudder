@@ -8,15 +8,12 @@ import {
   type Issue,
 } from "@rudderhq/shared";
 import { Command } from "commander";
-import { readFile } from "node:fs/promises";
-import path from "node:path";
 import { getAgentCliCapabilityById } from "../../agent-v1-registry.js";
 import {
-  addCommonClientOptions,
+  addClientAction,
   formatInlineRecord,
-  handleCommandError,
   printOutput,
-  resolveCommandContext,
+  readTextInputFile,
   type BaseClientOptions,
 } from "./common.js";
 import { formatExamplesAndCautions } from "./help.js";
@@ -50,82 +47,67 @@ interface ApprovalCommentOptions extends BaseClientOptions {
 export function registerApprovalCommands(program: Command): void {
   const approval = program.command("approval").description("Approval operations");
 
-  addCommonClientOptions(
+  addClientAction(
     approval
       .command("list")
       .description("List approvals for an organization")
       .option("-O, --org-id <id>", "Organization ID")
-      .option("--status <status>", "Status filter")
-      .action(async (opts: ApprovalListOptions) => {
-        try {
-          const ctx = resolveCommandContext(opts, { requireCompany: true });
-          const params = new URLSearchParams();
-          if (opts.status) params.set("status", opts.status);
-          const query = params.toString();
-          const rows =
-            (await ctx.api.get<Approval[]>(`/api/orgs/${ctx.orgId}/approvals${query ? `?${query}` : ""}`)) ?? [];
+      .option("--status <status>", "Status filter"),
+    async (ctx, opts: ApprovalListOptions) => {
+      const params = new URLSearchParams();
+      if (opts.status) params.set("status", opts.status);
+      const query = params.toString();
+      const rows =
+        (await ctx.api.get<Approval[]>(`/api/orgs/${ctx.orgId}/approvals${query ? `?${query}` : ""}`)) ?? [];
 
-          if (ctx.json) {
-            printOutput(rows, { json: true });
-            return;
-          }
+      if (ctx.json) {
+        printOutput(rows, { json: true });
+        return;
+      }
 
-          if (rows.length === 0) {
-            printOutput([], { json: false });
-            return;
-          }
+      if (rows.length === 0) {
+        printOutput([], { json: false });
+        return;
+      }
 
-          for (const row of rows) {
-            console.log(
-              formatInlineRecord({
-                id: row.id,
-                type: row.type,
-                status: row.status,
-                requestedByAgentId: row.requestedByAgentId,
-                requestedByUserId: row.requestedByUserId,
-              }),
-            );
-          }
-        } catch (err) {
-          handleCommandError(err);
-        }
-      }),
-    { includeCompany: false },
+      for (const row of rows) {
+        console.log(
+          formatInlineRecord({
+            id: row.id,
+            type: row.type,
+            status: row.status,
+            requestedByAgentId: row.requestedByAgentId,
+            requestedByUserId: row.requestedByUserId,
+          }),
+        );
+      }
+    },
+    { requireCompany: true },
   );
 
-  addCommonClientOptions(
+  addClientAction(
     approval
       .command("get")
       .description(getAgentCliCapabilityById("approval.get").description)
-      .argument("<approvalId>", "Approval ID")
-      .action(async (approvalId: string, opts: BaseClientOptions) => {
-        try {
-          const ctx = resolveCommandContext(opts);
-          const row = await ctx.api.get<Approval>(`/api/approvals/${approvalId}`);
-          printOutput(row, { json: ctx.json });
-        } catch (err) {
-          handleCommandError(err);
-        }
-      }),
+      .argument("<approvalId>", "Approval ID"),
+    async (ctx, approvalId: string) => {
+      const row = await ctx.api.get<Approval>(`/api/approvals/${approvalId}`);
+      printOutput(row, { json: ctx.json });
+    },
   );
 
-  addCommonClientOptions(
+  addClientAction(
     approval
       .command("issues")
       .description(getAgentCliCapabilityById("approval.issues").description)
-      .argument("<approvalId>", "Approval ID")
-      .action(async (approvalId: string, opts: BaseClientOptions) => {
-        try {
-          const ctx = resolveCommandContext(opts);
-          const rows = (await ctx.api.get<Issue[]>(`/api/approvals/${approvalId}/issues`)) ?? [];
-          printOutput(rows, { json: ctx.json });
-        } catch (err) {
-          handleCommandError(err);
-        }
-      }),
+      .argument("<approvalId>", "Approval ID"),
+    async (ctx, approvalId: string) => {
+      const rows = (await ctx.api.get<Issue[]>(`/api/approvals/${approvalId}/issues`)) ?? [];
+      printOutput(rows, { json: ctx.json });
+    },
   );
 
-  addCommonClientOptions(
+  addClientAction(
     approval
       .command("create")
       .description(getAgentCliCapabilityById("approval.create").description)
@@ -133,27 +115,22 @@ export function registerApprovalCommands(program: Command): void {
       .requiredOption("--type <type>", "Approval type (hire_agent|approve_ceo_strategy)")
       .requiredOption("--payload <json>", "Approval payload as JSON object")
       .option("--requested-by-agent-id <id>", "Requesting agent ID")
-      .option("--issue-ids <csv>", "Comma-separated linked issue IDs")
-      .action(async (opts: ApprovalCreateOptions) => {
-        try {
-          const ctx = resolveCommandContext(opts, { requireCompany: true });
-          const payloadJson = parseJsonObject(opts.payload, "payload");
-          const payload = createApprovalSchema.parse({
-            type: opts.type,
-            payload: payloadJson,
-            requestedByAgentId: opts.requestedByAgentId,
-            issueIds: parseCsv(opts.issueIds),
-          });
-          const created = await ctx.api.post<Approval>(`/api/orgs/${ctx.orgId}/approvals`, payload);
-          printOutput(created, { json: ctx.json });
-        } catch (err) {
-          handleCommandError(err);
-        }
-      }),
-    { includeCompany: false },
+      .option("--issue-ids <csv>", "Comma-separated linked issue IDs"),
+    async (ctx, opts: ApprovalCreateOptions) => {
+      const payloadJson = parseJsonObject(opts.payload, "payload");
+      const payload = createApprovalSchema.parse({
+        type: opts.type,
+        payload: payloadJson,
+        requestedByAgentId: opts.requestedByAgentId,
+        issueIds: parseCsv(opts.issueIds),
+      });
+      const created = await ctx.api.post<Approval>(`/api/orgs/${ctx.orgId}/approvals`, payload);
+      printOutput(created, { json: ctx.json });
+    },
+    { requireCompany: true },
   );
 
-  addCommonClientOptions(
+  addClientAction(
     approval
       .command("approve")
       .description("Approve an approval request")
@@ -175,87 +152,67 @@ export function registerApprovalCommands(program: Command): void {
           "Read the approval and linked issues before approving; this is a governed mutation.",
           "approval approve/reject use --decision-note, while approval comment uses --body-file.",
         ],
-      }))
-      .action(async (approvalId: string, opts: ApprovalDecisionOptions) => {
-        try {
-          const ctx = resolveCommandContext(opts);
-          const payload = resolveApprovalSchema.parse({
-            decisionNote: opts.decisionNote,
-            decidedByUserId: opts.decidedByUserId,
-          });
-          const updated = await ctx.api.post<Approval>(`/api/approvals/${approvalId}/approve`, payload);
-          printOutput(updated, { json: ctx.json });
-        } catch (err) {
-          handleCommandError(err);
-        }
-      }),
+      })),
+    async (ctx, approvalId: string, opts: ApprovalDecisionOptions) => {
+      const payload = resolveApprovalSchema.parse({
+        decisionNote: opts.decisionNote,
+        decidedByUserId: opts.decidedByUserId,
+      });
+      const updated = await ctx.api.post<Approval>(`/api/approvals/${approvalId}/approve`, payload);
+      printOutput(updated, { json: ctx.json });
+    },
   );
 
-  addCommonClientOptions(
+  addClientAction(
     approval
       .command("reject")
       .description("Reject an approval request")
       .argument("<approvalId>", "Approval ID")
       .option("--decision-note <text>", "Decision note")
-      .option("--decided-by-user-id <id>", "Decision actor user ID")
-      .action(async (approvalId: string, opts: ApprovalDecisionOptions) => {
-        try {
-          const ctx = resolveCommandContext(opts);
-          const payload = resolveApprovalSchema.parse({
-            decisionNote: opts.decisionNote,
-            decidedByUserId: opts.decidedByUserId,
-          });
-          const updated = await ctx.api.post<Approval>(`/api/approvals/${approvalId}/reject`, payload);
-          printOutput(updated, { json: ctx.json });
-        } catch (err) {
-          handleCommandError(err);
-        }
-      }),
+      .option("--decided-by-user-id <id>", "Decision actor user ID"),
+    async (ctx, approvalId: string, opts: ApprovalDecisionOptions) => {
+      const payload = resolveApprovalSchema.parse({
+        decisionNote: opts.decisionNote,
+        decidedByUserId: opts.decidedByUserId,
+      });
+      const updated = await ctx.api.post<Approval>(`/api/approvals/${approvalId}/reject`, payload);
+      printOutput(updated, { json: ctx.json });
+    },
   );
 
-  addCommonClientOptions(
+  addClientAction(
     approval
       .command("request-revision")
       .description("Request revision for an approval")
       .argument("<approvalId>", "Approval ID")
       .option("--decision-note <text>", "Decision note")
-      .option("--decided-by-user-id <id>", "Decision actor user ID")
-      .action(async (approvalId: string, opts: ApprovalDecisionOptions) => {
-        try {
-          const ctx = resolveCommandContext(opts);
-          const payload = requestApprovalRevisionSchema.parse({
-            decisionNote: opts.decisionNote,
-            decidedByUserId: opts.decidedByUserId,
-          });
-          const updated = await ctx.api.post<Approval>(`/api/approvals/${approvalId}/request-revision`, payload);
-          printOutput(updated, { json: ctx.json });
-        } catch (err) {
-          handleCommandError(err);
-        }
-      }),
+      .option("--decided-by-user-id <id>", "Decision actor user ID"),
+    async (ctx, approvalId: string, opts: ApprovalDecisionOptions) => {
+      const payload = requestApprovalRevisionSchema.parse({
+        decisionNote: opts.decisionNote,
+        decidedByUserId: opts.decidedByUserId,
+      });
+      const updated = await ctx.api.post<Approval>(`/api/approvals/${approvalId}/request-revision`, payload);
+      printOutput(updated, { json: ctx.json });
+    },
   );
 
-  addCommonClientOptions(
+  addClientAction(
     approval
       .command("resubmit")
       .description(getAgentCliCapabilityById("approval.resubmit").description)
       .argument("<approvalId>", "Approval ID")
-      .option("--payload <json>", "Payload JSON object")
-      .action(async (approvalId: string, opts: ApprovalResubmitOptions) => {
-        try {
-          const ctx = resolveCommandContext(opts);
-          const payload = resubmitApprovalSchema.parse({
-            payload: opts.payload ? parseJsonObject(opts.payload, "payload") : undefined,
-          });
-          const updated = await ctx.api.post<Approval>(`/api/approvals/${approvalId}/resubmit`, payload);
-          printOutput(updated, { json: ctx.json });
-        } catch (err) {
-          handleCommandError(err);
-        }
-      }),
+      .option("--payload <json>", "Payload JSON object"),
+    async (ctx, approvalId: string, opts: ApprovalResubmitOptions) => {
+      const payload = resubmitApprovalSchema.parse({
+        payload: opts.payload ? parseJsonObject(opts.payload, "payload") : undefined,
+      });
+      const updated = await ctx.api.post<Approval>(`/api/approvals/${approvalId}/resubmit`, payload);
+      printOutput(updated, { json: ctx.json });
+    },
   );
 
-  addCommonClientOptions(
+  addClientAction(
     approval
       .command("comment")
       .description(getAgentCliCapabilityById("approval.comment").description)
@@ -276,19 +233,14 @@ export function registerApprovalCommands(program: Command): void {
           "Comments do not approve or reject; use approve/reject/request-revision for the durable decision.",
           "Use --body-file for multiline Markdown. Do not pass decision notes here.",
         ],
-      }))
-      .action(async (approvalId: string, opts: ApprovalCommentOptions) => {
-        try {
-          const ctx = resolveCommandContext(opts);
-          const body = await resolveBodyFile(opts.bodyFile);
-          const created = await ctx.api.post<ApprovalComment>(`/api/approvals/${approvalId}/comments`, {
-            body,
-          });
-          printOutput(created, { json: ctx.json });
-        } catch (err) {
-          handleCommandError(err);
-        }
-      }),
+      })),
+    async (ctx, approvalId: string, opts: ApprovalCommentOptions) => {
+      const body = await resolveBodyFile(opts.bodyFile);
+      const created = await ctx.api.post<ApprovalComment>(`/api/approvals/${approvalId}/comments`, {
+        body,
+      });
+      printOutput(created, { json: ctx.json });
+    },
   );
 }
 
@@ -297,24 +249,6 @@ async function resolveBodyFile(inputPath: string | undefined): Promise<string> {
     throw new Error("Provide --body-file <path>; use --body-file - for stdin");
   }
   return readTextInputFile(inputPath, "--body-file");
-}
-
-async function readTextInputFile(inputPath: string, optionName: string): Promise<string> {
-  if (inputPath === "-") {
-    return readStdinText();
-  }
-  const resolvedPath = path.resolve(process.cwd(), inputPath);
-  return readFile(resolvedPath, "utf8").catch((err: unknown) => {
-    throw new Error(`Unable to read ${optionName} ${inputPath}: ${err instanceof Error ? err.message : String(err)}`);
-  });
-}
-
-async function readStdinText(): Promise<string> {
-  const chunks: Buffer[] = [];
-  for await (const chunk of process.stdin) {
-    chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
-  }
-  return Buffer.concat(chunks).toString("utf8");
 }
 
 function parseCsv(value: string | undefined): string[] | undefined {

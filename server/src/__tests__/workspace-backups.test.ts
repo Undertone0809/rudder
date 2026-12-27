@@ -9,17 +9,23 @@ import {
   organizations,
   workspaceBackups,
 } from "@rudderhq/db";
-import { deriveOrganizationUrlKey } from "@rudderhq/shared";
+import { deriveOrganizationUrlKey, type WorkspaceBackupSummary } from "@rudderhq/shared";
 import { and, desc, eq, ne, sql } from "drizzle-orm";
 import { execFile } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
+import { createReadStream } from "node:fs";
 import fs from "node:fs/promises";
 import net from "node:net";
 import os from "node:os";
 import path from "node:path";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { resolveDefaultBackupDir, resolveOrganizationWorkspaceRoot } from "../home-paths.js";
-import { compareWorkspaceBackupFilenames } from "../services/workspace-backup-v2.js";
+import {
+  compareWorkspaceBackupFilenames,
+  inspectWorkspaceBackupV2ForService,
+  readWorkspaceBackupV2EntryForService,
+  resolveNativeArchiveBinary,
+} from "../services/workspace-backup-v2.js";
 import {
   reconcileWorkspaceBackupArtifactStorage,
   reconcileWorkspaceRestoreReceipts,
@@ -73,35 +79,16 @@ function sha256(value: string) {
   return createHash("sha256").update(value).digest("hex");
 }
 
-function expectZipContains(buffer: Buffer, value: string) {
-  expect(buffer.toString("utf8")).toContain(value);
-}
-
-function zipEntryDosHour(buffer: Buffer, expectedName: string) {
-  for (let offset = 0; offset + 46 <= buffer.byteLength;) {
-    if (buffer.readUInt32LE(offset) !== 0x02014b50) {
-      offset += 1;
-      continue;
-    }
-    const nameLength = buffer.readUInt16LE(offset + 28);
-    const extraLength = buffer.readUInt16LE(offset + 30);
-    const commentLength = buffer.readUInt16LE(offset + 32);
-    const name = buffer.subarray(offset + 46, offset + 46 + nameLength).toString("utf8");
-    if (name === expectedName) return buffer.readUInt16LE(offset + 12) >> 11;
-    offset += 46 + nameLength + extraLength + commentLength;
-  }
-  throw new Error(`ZIP entry not found: ${expectedName}`);
-}
-
-async function readDownloadContent(download: {
-  content?: Buffer;
-  contentStream?: AsyncIterable<Buffer | string>;
-}) {
-  if (download.content) return download.content;
-  if (!download.contentStream) throw new Error("Workspace backup download did not provide content");
-  const chunks: Buffer[] = [];
-  for await (const chunk of download.contentStream) chunks.push(Buffer.from(chunk));
-  return Buffer.concat(chunks);
+async function inspectBackup(backup: WorkspaceBackupSummary) {
+  expect(backup.status).toBe("succeeded");
+  const { artifactRef, orgId, archiveSha256 } = backup;
+  const inspected = await inspectWorkspaceBackupV2ForService(artifactRef, orgId, archiveSha256);
+  expect(inspected.manifest).toEqual(backup.manifest);
+  expect(inspected.archiveSize).toBe(backup.compressedSize);
+  return {
+    ...inspected,
+    read: (relativePath: string) => readWorkspaceBackupV2EntryForService(artifactRef, inspected.rootPath, relativePath),
+  };
 }
 
 async function unzipArchive(archivePath: string, outputDir: string): Promise<void> {
@@ -233,6 +220,7 @@ describe("workspace backup service", () => {
 
   afterEach(async () => {
     vi.restoreAllMocks();
+    vi.unstubAllEnvs();
     await db.delete(workspaceBackups);
     await db.delete(heartbeatRuns);
     await db.delete(agents);
@@ -277,10 +265,9 @@ describe("workspace backup service", () => {
     await fs.mkdir(path.join(workspaceRoot, "projects", "roadmap"), { recursive: true });
     await fs.writeFile(path.join(workspaceRoot, "projects", "roadmap", "roadmap.md"), "# Roadmap\n", "utf8");
     await fs.writeFile(path.join(workspaceRoot, "projects", "roadmap", "logo.bin"), Buffer.from([0, 1, 2, 255]));
-    await fs.writeFile(
-      path.join(workspaceRoot, "preview.txt"),
-      Buffer.alloc(workspaceBackupReadParity.limits.maxPreviewBytes + 1, "a"),
-    );
+    await fs.mkdir(path.join(workspaceRoot, "empty"));
+    const preview = Buffer.alloc(workspaceBackupReadParity.limits.maxPreviewBytes + 1, "a");
+    await fs.writeFile(path.join(workspaceRoot, "preview.txt"), preview);
 
     const backup = await service.create({ orgId });
 
@@ -293,50 +280,26 @@ describe("workspace backup service", () => {
     expect(path.basename(backup.artifactRef)).toContain(`workspace-${resolveOrganizationStorageKey(orgId)}-`);
     expect(path.basename(backup.artifactRef)).not.toContain(`workspace-${orgId}-`);
 
-    const root = await service.listFiles(orgId, backup.id);
-    expect(root.entries).toEqual(expect.arrayContaining([
-      expect.objectContaining({ name: "projects", path: "projects", isDirectory: true }),
+    const archive = await inspectBackup(backup);
+    expect(archive.manifest.entries).toEqual(expect.arrayContaining([
+      expect.objectContaining({ path: "projects", kind: "directory" }),
+      expect.objectContaining({ path: "empty", kind: "directory" }),
+      expect.objectContaining({ path: "projects/roadmap/logo.bin", kind: "file" }),
+      expect.objectContaining({ path: "projects/roadmap/roadmap.md", kind: "file" }),
     ]));
+    await fs.writeFile(path.join(workspaceRoot, "projects", "roadmap", "roadmap.md"), "changed live\n");
+    await expect(archive.read("projects/roadmap/roadmap.md")).resolves.toEqual(Buffer.from("# Roadmap\n"));
+    await expect(archive.read("projects/roadmap/logo.bin")).resolves.toEqual(Buffer.from([0, 1, 2, 255]));
+    expect((await archive.read("preview.txt")).equals(preview)).toBe(true);
 
-    const projectFiles = await service.listFiles(orgId, backup.id, "projects/roadmap");
-    expect(projectFiles.entries).toEqual(expect.arrayContaining([
-      expect.objectContaining({ name: "logo.bin", path: "projects/roadmap/logo.bin", isDirectory: false }),
-      expect.objectContaining({ name: "roadmap.md", path: "projects/roadmap/roadmap.md", isDirectory: false }),
-    ]));
-
-    const file = await service.readFile(orgId, backup.id, "projects/roadmap/roadmap.md");
-    expect(file).toMatchObject(workspaceBackupReadParity.preview.text);
-    expect(file.content).toBe("# Roadmap\n");
-
-    const binary = await service.readFile(orgId, backup.id, "projects/roadmap/logo.bin");
-    expect(binary).toMatchObject(workspaceBackupReadParity.preview.binary);
-    expect(binary.content).toBeNull();
-
-    const truncated = await service.readFile(orgId, backup.id, "preview.txt");
-    expect(truncated).toMatchObject(workspaceBackupReadParity.preview.truncatedText);
-    expect(truncated.content).toHaveLength(workspaceBackupReadParity.limits.maxPreviewBytes);
-
-    const download = await service.getDownload(orgId, backup.id);
-    expect(download).toEqual(expect.objectContaining({
-      artifactRef: backup.artifactRef,
-      filename: `${path.basename(backup.artifactRef, path.extname(backup.artifactRef))}.zip`,
-      contentType: "application/zip",
-    }));
-    expect(download.byteSize).toBeGreaterThan(0);
-    expect(download.archiveSha256).toBe(backup.archiveSha256);
-    const downloadContent = await readDownloadContent(download);
-    expectZipContains(downloadContent, "workspace-");
-    expectZipContains(downloadContent, "projects/roadmap/roadmap.md");
-    expectZipContains(downloadContent, "# Roadmap\n");
+    const hash = createHash("sha256");
+    for await (const chunk of createReadStream(backup.artifactRef)) hash.update(chunk);
+    expect(hash.digest("hex")).toBe(backup.archiveSha256);
     const unzipRoot = await fs.mkdtemp(path.join(os.tmpdir(), "rudder-workspace-backup-unzip-"));
     try {
-      const archivePath = path.join(unzipRoot, "workspace.zip");
-      const outputDir = path.join(unzipRoot, "out");
-      await fs.writeFile(archivePath, downloadContent);
-      await unzipArchive(archivePath, outputDir);
-      const [rootFolderName] = (await fs.readdir(outputDir)).filter((name) => name !== ".rudder-backup");
-      expect(rootFolderName).toBeTruthy();
-      const extractedRoot = path.join(outputDir, rootFolderName!);
+      await unzipArchive(backup.artifactRef, unzipRoot);
+      const extractedRoot = path.join(unzipRoot, path.basename(archive.rootPath));
+      await expect(fs.readdir(path.join(extractedRoot, "empty"))).resolves.toEqual([]);
       await expect(fs.readFile(path.join(extractedRoot, "projects", "roadmap", "roadmap.md"), "utf8"))
         .resolves.toBe("# Roadmap\n");
       await expect(fs.readFile(path.join(extractedRoot, "projects", "roadmap", "logo.bin")))
@@ -346,152 +309,26 @@ describe("workspace backup service", () => {
     }
   });
 
-  it("projects the shared filename corpus through the public list-files service", async () => {
-    const orgId = await createOrganization();
-    const backupId = randomUUID();
-    const createdAt = new Date("2026-09-03T12:00:00.000Z");
-    const artifactRef = path.join(resolveDefaultBackupDir(), `ordering-${backupId}.json`);
-    const entries = workspaceBackupReadParity.ordering.publicInput.map((filePath) => ({
-      path: filePath,
-      kind: "file" as const,
-      byteSize: 1,
-      sha256: sha256("x"),
-      dataBase64: "eA==",
-    }));
-    const artifact = {
-      version: 1 as const,
-      orgId,
-      instanceId: "test-instance",
-      createdAt: createdAt.toISOString(),
-      rootPath: `/fixture/${orgId}`,
-      entries,
-      warnings: [],
-    };
-    const serialized = JSON.stringify(artifact);
-    await fs.mkdir(path.dirname(artifactRef), { recursive: true });
-    await fs.writeFile(artifactRef, serialized, "utf8");
-    await db.insert(workspaceBackups).values({
-      id: backupId,
-      orgId,
-      status: "succeeded",
-      triggerSource: "manual",
-      artifactProvider: "local_file",
-      artifactRef,
-      archiveSha256: sha256(serialized),
-      treeSha256: "ordering-fixture",
-      manifest: {
-        version: 1,
-        orgId,
-        instanceId: "test-instance",
-        rootPath: artifact.rootPath,
-        createdAt: createdAt.toISOString(),
-        entryCount: entries.length,
-        fileCount: entries.length,
-        byteSize: entries.length,
-        treeSha256: "ordering-fixture",
-        activeRunCount: 0,
-        warnings: [],
-      },
-      startedAt: createdAt,
-      finishedAt: createdAt,
-      createdAt,
-      updatedAt: createdAt,
-    });
-
-    const root = await service.listFiles(orgId, backupId);
-    expect(root.entries).toEqual(workspaceBackupReadParity.ordering.publicExpected.map((name) => ({
-      name,
-      path: name,
-      isDirectory: false,
-    })));
-  });
-
-  it("projects legacy download timestamps through the shared timezone fixture", async () => {
-    const orgId = await createOrganization();
-    const backupId = randomUUID();
-    const createdAt = new Date("2026-09-03T12:00:00.000Z");
-    const artifactRef = path.join(resolveDefaultBackupDir(), `workspace-${backupId}.json`);
-    const fileBytes = Buffer.from("root");
-    const artifact = {
-      version: 1 as const,
-      orgId,
-      instanceId: "test-instance",
-      createdAt: createdAt.toISOString(),
-      rootPath: "/fixture/workspace",
-      entries: [{
-        path: "root.txt",
-        kind: "file" as const,
-        byteSize: fileBytes.byteLength,
-        mtimeMs: workspaceBackupReadParity.download.legacyMtimeMs,
-        sha256: sha256(fileBytes.toString("utf8")),
-        dataBase64: fileBytes.toString("base64"),
-      }],
-      warnings: [],
-    };
-    const serialized = JSON.stringify(artifact);
-    await fs.mkdir(path.dirname(artifactRef), { recursive: true });
-    await fs.writeFile(artifactRef, serialized, "utf8");
-    await db.insert(workspaceBackups).values({
-      id: backupId,
-      orgId,
-      status: "succeeded",
-      triggerSource: "manual",
-      artifactProvider: "local_file",
-      artifactRef,
-      archiveSha256: sha256(serialized),
-      treeSha256: "legacy-download-fixture",
-      manifest: { version: 1 },
-      startedAt: createdAt,
-      finishedAt: createdAt,
-      createdAt,
-      updatedAt: createdAt,
-    });
-
-    const originalTimezone = process.env.TZ;
-    try {
-      process.env.TZ = "UTC";
-      const utc = await readDownloadContent(await service.getDownload(orgId, backupId));
-      expect(zipEntryDosHour(utc, "workspace/root.txt"))
-        .toBe(workspaceBackupReadParity.download.utcHour);
-
-      process.env.TZ = "Asia/Shanghai";
-      const asiaShanghai = await readDownloadContent(await service.getDownload(orgId, backupId));
-      expect(zipEntryDosHour(asiaShanghai, "workspace/root.txt"))
-        .toBe(workspaceBackupReadParity.download.asiaShanghaiHour);
-    } finally {
-      if (originalTimezone === undefined) delete process.env.TZ;
-      else process.env.TZ = originalTimezone;
-    }
-  });
-
-  it("uses the bounded v2 file-backed path by default", async () => {
+  it("reads the file-backed v2 archive in explicit Node mode", async () => {
     const orgId = await createOrganization();
     const workspaceRoot = resolveOrganizationWorkspaceRoot(orgId);
     await fs.mkdir(workspaceRoot, { recursive: true });
     await fs.writeFile(path.join(workspaceRoot, "v2.txt"), "v2 content\n", "utf8");
-    const previousFlag = process.env.RUDDER_WORKSPACE_BACKUP_V2_ENABLED;
-    process.env.RUDDER_WORKSPACE_BACKUP_V2_ENABLED = "true";
-    try {
-      const backup = await service.create({ orgId });
-      expect(path.extname(backup.artifactRef)).toBe(".zip");
-      expect(backup.manifest).toMatchObject({
-        version: 2,
-        policyVersion: expect.any(String),
-        identity: expect.objectContaining({ orgId }),
-        treeSha256: backup.treeSha256,
-      });
-      await expect(service.listFiles(orgId, backup.id)).resolves.toMatchObject({
-        entries: expect.arrayContaining([expect.objectContaining({ path: "v2.txt", isDirectory: false })]),
-      });
-      await expect(service.readFile(orgId, backup.id, "v2.txt")).resolves.toMatchObject({ content: "v2 content\n" });
-      const download = await service.getDownload(orgId, backup.id);
-      expect(download.content).toBeUndefined();
-      expect(download.contentStream).toBeDefined();
-      await expect(readDownloadContent(download)).resolves.toEqual(await fs.readFile(backup.artifactRef));
-    } finally {
-      if (previousFlag === undefined) delete process.env.RUDDER_WORKSPACE_BACKUP_V2_ENABLED;
-      else process.env.RUDDER_WORKSPACE_BACKUP_V2_ENABLED = previousFlag;
-    }
+    vi.stubEnv("RUDDER_NATIVE_MODE", "node");
+    vi.stubEnv("RUDDER_WORKSPACE_BACKUP_V2_ENABLED", "true");
+    const backup = await service.create({ orgId });
+    expect(path.extname(backup.artifactRef)).toBe(".zip");
+    const archive = await inspectBackup(backup);
+    expect(archive.native).toBe(false);
+    expect(archive.fallbackWarning).toBeUndefined();
+    expect(archive.manifest).toMatchObject({
+      version: 2,
+      policyVersion: expect.any(String),
+      identity: { orgId },
+      treeSha256: backup.treeSha256,
+      entries: expect.arrayContaining([expect.objectContaining({ path: "v2.txt", kind: "file" })]),
+    });
+    await expect(archive.read("v2.txt")).resolves.toEqual(Buffer.from("v2 content\n"));
   });
 
   it("keeps the v1 writer available as an explicit legacy rollback", async () => {
@@ -499,49 +336,32 @@ describe("workspace backup service", () => {
     const workspaceRoot = resolveOrganizationWorkspaceRoot(orgId);
     await fs.mkdir(workspaceRoot, { recursive: true });
     await fs.writeFile(path.join(workspaceRoot, "legacy.txt"), "legacy\n", "utf8");
-    const previousFlag = process.env.RUDDER_WORKSPACE_BACKUP_V2_ENABLED;
-    process.env.RUDDER_WORKSPACE_BACKUP_V2_ENABLED = "false";
-    try {
-      const backup = await service.create({ orgId });
-      expect(path.extname(backup.artifactRef)).toBe(".json");
-      expect(JSON.parse(await fs.readFile(backup.artifactRef, "utf8"))).toMatchObject({ version: 1, orgId });
-    } finally {
-      if (previousFlag === undefined) delete process.env.RUDDER_WORKSPACE_BACKUP_V2_ENABLED;
-      else process.env.RUDDER_WORKSPACE_BACKUP_V2_ENABLED = previousFlag;
-    }
+    vi.stubEnv("RUDDER_WORKSPACE_BACKUP_V2_ENABLED", "false");
+    const backup = await service.create({ orgId });
+    expect(path.extname(backup.artifactRef)).toBe(".json");
+    expect(JSON.parse(await fs.readFile(backup.artifactRef, "utf8"))).toMatchObject({ version: 1, orgId });
   });
 
-  it("uses native inspect and extract for browse and restore when required", async () => {
+  it("uses native inspect and extract for readback and restore when required", async ({ skip }) => {
     const orgId = await createOrganization();
     const workspaceRoot = resolveOrganizationWorkspaceRoot(orgId);
     await fs.mkdir(workspaceRoot, { recursive: true });
     await fs.writeFile(path.join(workspaceRoot, "native-read.txt"), "from native archive\n", "utf8");
-    const { resolveNativeArchiveBinary } = await import("../services/workspace-backup-v2.js");
-    const nativePath = process.env.RUDDER_NATIVE_ARCHIVE_PATH?.trim() || resolveNativeArchiveBinary();
-    if (!(await fs.stat(nativePath).then((stat) => stat.isFile()).catch(() => false))) return;
-    const previousMode = process.env.RUDDER_NATIVE_MODE;
-    const previousV2 = process.env.RUDDER_WORKSPACE_BACKUP_V2_ENABLED;
-    const previousPath = process.env.RUDDER_NATIVE_ARCHIVE_PATH;
-    const previousToggle = process.env.RUDDER_WORKSPACE_BACKUP_V2_NATIVE;
-    process.env.RUDDER_NATIVE_MODE = "required";
-    process.env.RUDDER_WORKSPACE_BACKUP_V2_ENABLED = "true";
-    delete process.env.RUDDER_WORKSPACE_BACKUP_V2_NATIVE;
-    process.env.RUDDER_NATIVE_ARCHIVE_PATH = nativePath;
-    try {
-      const backup = await service.create({ orgId });
-      await expect(service.listFiles(orgId, backup.id)).resolves.toMatchObject({
-        entries: expect.arrayContaining([expect.objectContaining({ path: "native-read.txt", isDirectory: false })]),
-      });
-      await expect(service.readFile(orgId, backup.id, "native-read.txt")).resolves.toMatchObject({ content: "from native archive\n" });
-      await fs.writeFile(path.join(workspaceRoot, "native-read.txt"), "changed live\n", "utf8");
-      await service.restore(orgId, backup.id);
-      await expect(fs.readFile(path.join(workspaceRoot, "native-read.txt"), "utf8")).resolves.toBe("from native archive\n");
-    } finally {
-      if (previousMode === undefined) delete process.env.RUDDER_NATIVE_MODE; else process.env.RUDDER_NATIVE_MODE = previousMode;
-      if (previousV2 === undefined) delete process.env.RUDDER_WORKSPACE_BACKUP_V2_ENABLED; else process.env.RUDDER_WORKSPACE_BACKUP_V2_ENABLED = previousV2;
-      if (previousPath === undefined) delete process.env.RUDDER_NATIVE_ARCHIVE_PATH; else process.env.RUDDER_NATIVE_ARCHIVE_PATH = previousPath;
-      if (previousToggle === undefined) delete process.env.RUDDER_WORKSPACE_BACKUP_V2_NATIVE; else process.env.RUDDER_WORKSPACE_BACKUP_V2_NATIVE = previousToggle;
+    const nativePath = resolveNativeArchiveBinary();
+    const staged = await fs.stat(nativePath).then((stat) => stat.isFile(), () => false);
+    if (!staged && process.env.RUDDER_NATIVE_MODE !== "required") {
+      skip("Native archive binary is not staged");
     }
+    vi.stubEnv("RUDDER_NATIVE_MODE", "required");
+    vi.stubEnv("RUDDER_WORKSPACE_BACKUP_V2_ENABLED", "true");
+    vi.stubEnv("RUDDER_WORKSPACE_BACKUP_V2_NATIVE", undefined);
+    const backup = await service.create({ orgId });
+    const archive = await inspectBackup(backup);
+    expect(archive.native).toBe(true);
+    await expect(archive.read("native-read.txt")).resolves.toEqual(Buffer.from("from native archive\n"));
+    await fs.writeFile(path.join(workspaceRoot, "native-read.txt"), "changed live\n", "utf8");
+    await service.restore(orgId, backup.id);
+    await expect(fs.readFile(path.join(workspaceRoot, "native-read.txt"), "utf8")).resolves.toBe("from native archive\n");
   });
 
   it("records a bounded native fallback diagnostic before using the Node writer", async () => {
@@ -553,30 +373,19 @@ describe("workspace backup service", () => {
     await fs.writeFile(fakeNative, `#!/usr/bin/env node
 console.log(JSON.stringify({ok:true,protocolVersion:1,capabilities:[]}));
 `, { mode: 0o755 });
-    const previousV2 = process.env.RUDDER_WORKSPACE_BACKUP_V2_ENABLED;
-    const previousMode = process.env.RUDDER_NATIVE_MODE;
-    const previousNative = process.env.RUDDER_WORKSPACE_BACKUP_V2_NATIVE;
-    const previousPath = process.env.RUDDER_NATIVE_ARCHIVE_PATH;
-    process.env.RUDDER_WORKSPACE_BACKUP_V2_ENABLED = "true";
-    process.env.RUDDER_NATIVE_MODE = "auto";
-    process.env.RUDDER_WORKSPACE_BACKUP_V2_NATIVE = "true";
-    process.env.RUDDER_NATIVE_ARCHIVE_PATH = fakeNative;
-    try {
-      const backup = await service.create({ orgId });
-      expect(backup.status).toBe("succeeded");
-      expect(backup.warnings).toContainEqual(expect.stringMatching(/^Native archive fallback \[capability\/create_unavailable\]:/));
-      expect(backup.manifest).toMatchObject({
-        warnings: expect.arrayContaining([expect.stringMatching(/^Native archive fallback \[capability\/create_unavailable\]:/)]),
-      });
-      const inspected = await import("../services/workspace-backup-v2.js").then(({ inspectWorkspaceBackupV2File }) => inspectWorkspaceBackupV2File(backup.artifactRef));
-      expect(inspected.manifest).toEqual(backup.manifest);
-      await expect(service.readFile(orgId, backup.id, "fallback.txt")).resolves.toMatchObject({ content: "fallback\n" });
-    } finally {
-      if (previousV2 === undefined) delete process.env.RUDDER_WORKSPACE_BACKUP_V2_ENABLED; else process.env.RUDDER_WORKSPACE_BACKUP_V2_ENABLED = previousV2;
-      if (previousMode === undefined) delete process.env.RUDDER_NATIVE_MODE; else process.env.RUDDER_NATIVE_MODE = previousMode;
-      if (previousNative === undefined) delete process.env.RUDDER_WORKSPACE_BACKUP_V2_NATIVE; else process.env.RUDDER_WORKSPACE_BACKUP_V2_NATIVE = previousNative;
-      if (previousPath === undefined) delete process.env.RUDDER_NATIVE_ARCHIVE_PATH; else process.env.RUDDER_NATIVE_ARCHIVE_PATH = previousPath;
-    }
+    vi.stubEnv("RUDDER_WORKSPACE_BACKUP_V2_ENABLED", "true");
+    vi.stubEnv("RUDDER_NATIVE_MODE", "auto");
+    vi.stubEnv("RUDDER_WORKSPACE_BACKUP_V2_NATIVE", "true");
+    vi.stubEnv("RUDDER_NATIVE_ARCHIVE_PATH", fakeNative);
+    const backup = await service.create({ orgId });
+    expect(backup.status).toBe("succeeded");
+    const warning = expect.stringMatching(/^Native archive fallback \[capability\/create_unavailable\]:/);
+    expect(backup.warnings).toContainEqual(warning);
+    const archive = await inspectBackup(backup);
+    expect(archive.manifest.warnings).toContainEqual(warning);
+    expect(archive.native).toBe(false);
+    expect(archive.fallbackWarning).toMatch(/^Native archive fallback \[capability\/archive_inspectManifest_unavailable\]:/);
+    await expect(archive.read("fallback.txt")).resolves.toEqual(Buffer.from("fallback\n"));
   });
 
   it("migrates legacy full UUID backup artifact paths and metadata to the short storage key", async () => {
@@ -661,9 +470,9 @@ console.log(JSON.stringify({ok:true,protocolVersion:1,capabilities:[]}));
       rootPath: resolveOrganizationWorkspaceRoot(orgId),
     }));
     await expect(fs.stat(legacyArtifactRef)).rejects.toMatchObject({ code: "ENOENT" });
-    const migratedArtifact = JSON.parse(await fs.readFile(row!.artifactRef, "utf8")) as { rootPath: string };
-    expect(migratedArtifact.rootPath).toBe(resolveOrganizationWorkspaceRoot(orgId));
-    await expect(service.listFiles(orgId, backupId)).resolves.toMatchObject({ entries: [] });
+    const migrated = await fs.readFile(row!.artifactRef, "utf8");
+    expect(sha256(migrated)).toBe(row!.archiveSha256);
+    expect(JSON.parse(migrated)).toEqual({ ...artifact, rootPath: resolveOrganizationWorkspaceRoot(orgId) });
   });
 
   it("skips runtime and cache directories when creating workspace backups", async () => {
@@ -685,10 +494,9 @@ console.log(JSON.stringify({ok:true,protocolVersion:1,capabilities:[]}));
       "Skipped agents/vera--12345678/Library",
     ]));
 
-    const projectFiles = await service.listFiles(orgId, backup.id, "projects/roadmap");
-    expect(projectFiles.entries).toEqual([
-      expect.objectContaining({ name: "roadmap.md", path: "projects/roadmap/roadmap.md", isDirectory: false }),
-    ]);
+    const { manifest } = await inspectBackup(backup);
+    expect(manifest.entries.filter((entry) => entry.kind === "file").map((entry) => entry.path))
+      .toEqual(["projects/roadmap/roadmap.md"]);
   });
 
   it("restores a backup after live files change", async () => {
@@ -1225,19 +1033,21 @@ console.log(JSON.stringify({ok:true,protocolVersion:1,capabilities:[]}));
     await expect(visibleBackupRows(db!, orgId)).resolves.toEqual([]);
   });
 
-  it("blocks downloads when the artifact checksum no longer matches metadata", async () => {
+  it("rejects mismatched checksums and blocks restore of a corrupt archive", async () => {
     const orgId = await createOrganization();
     const workspaceRoot = resolveOrganizationWorkspaceRoot(orgId);
     await fs.mkdir(workspaceRoot, { recursive: true });
     await fs.writeFile(path.join(workspaceRoot, "scratch.txt"), "backup\n", "utf8");
 
     const backup = await service.create({ orgId });
+    await expect(inspectWorkspaceBackupV2ForService(backup.artifactRef, orgId, sha256("wrong")))
+      .rejects.toThrow("Workspace backup artifact checksum does not match the recorded backup metadata");
     await fs.writeFile(backup.artifactRef, "{\"tampered\":true}\n", "utf8");
-
-    await expect(service.getDownload(orgId, backup.id)).rejects.toMatchObject({ status: 422 });
-    await expect(service.getDownload(orgId, backup.id)).rejects.toThrow(
-      "Workspace backup v2 artifact is invalid:",
-    );
+    await expect(service.restore(orgId, backup.id)).rejects.toMatchObject({
+      status: 422,
+      message: expect.stringContaining("Workspace backup v2 artifact is invalid:"),
+    });
+    await expect(fs.readFile(path.join(workspaceRoot, "scratch.txt"), "utf8")).resolves.toBe("backup\n");
   });
 
   it("does not reuse a same-size corrupted artifact for scheduled unchanged detection", async () => {

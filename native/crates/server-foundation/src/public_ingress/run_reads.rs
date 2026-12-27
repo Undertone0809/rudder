@@ -52,94 +52,35 @@ fn endpoint_for_path(path: &str, method: &Method) -> Option<Endpoint> {
     if !matches!(*method, Method::GET | Method::HEAD) {
         return None;
     }
-    let path = path.strip_prefix('/')?;
-    let path = path.strip_suffix('/').unwrap_or(path);
-    let parts = path.split('/').collect::<Vec<_>>();
-    if parts.iter().any(|part| part.is_empty()) {
-        return None;
-    }
-    match parts.as_slice() {
-        [api, orgs, raw_org_id, heartbeat_runs]
-            if api.eq_ignore_ascii_case("api")
-                && orgs.eq_ignore_ascii_case("orgs")
-                && heartbeat_runs.eq_ignore_ascii_case("heartbeat-runs") =>
-        {
-            Some(Endpoint::List {
-                organization_id: decode_capture(raw_org_id)?,
-                surface: Surface::Heartbeat,
-            })
-        }
-        [api, orgs, raw_org_id, agent_runs]
-            if api.eq_ignore_ascii_case("api")
-                && orgs.eq_ignore_ascii_case("orgs")
-                && agent_runs.eq_ignore_ascii_case("agent-runs") =>
-        {
-            Some(Endpoint::List {
-                organization_id: decode_capture(raw_org_id)?,
-                surface: Surface::Agent,
-            })
-        }
-        [api, orgs, raw_org_id, agent_runs, overview]
-            if api.eq_ignore_ascii_case("api")
-                && orgs.eq_ignore_ascii_case("orgs")
-                && agent_runs.eq_ignore_ascii_case("agent-runs")
-                && overview.eq_ignore_ascii_case("overview") =>
-        {
-            Some(Endpoint::Overview {
-                organization_id: decode_capture(raw_org_id)?,
-            })
-        }
-        [api, surface, raw_reference]
-            if api.eq_ignore_ascii_case("api")
-                && (surface.eq_ignore_ascii_case("heartbeat-runs")
-                    || surface.eq_ignore_ascii_case("agent-runs")) =>
-        {
-            Some(Endpoint::Run {
-                reference: decode_capture(raw_reference)?,
-                surface: run_surface(surface),
-                operation: RunOperation::Detail,
-            })
-        }
-        [api, surface, raw_reference, leaf]
-            if api.eq_ignore_ascii_case("api")
-                && (surface.eq_ignore_ascii_case("heartbeat-runs")
-                    || surface.eq_ignore_ascii_case("agent-runs"))
-                && (leaf.eq_ignore_ascii_case("events")
-                    || leaf.eq_ignore_ascii_case("workspace-operations")
-                    || leaf.eq_ignore_ascii_case("log")) =>
-        {
-            Some(Endpoint::Run {
-                reference: decode_capture(raw_reference)?,
-                surface: run_surface(surface),
-                operation: if leaf.eq_ignore_ascii_case("log") {
-                    RunOperation::Log
-                } else if leaf.eq_ignore_ascii_case("events") {
-                    RunOperation::Events
-                } else {
-                    RunOperation::WorkspaceOperations
-                },
-            })
-        }
-        [api, operations, raw_id, log]
-            if api.eq_ignore_ascii_case("api")
-                && operations.eq_ignore_ascii_case("workspace-operations")
-                && log.eq_ignore_ascii_case("log") =>
-        {
-            Some(Endpoint::WorkspaceLog {
-                operation_id: decode_capture(raw_id)?,
-            })
-        }
-        [api, issues, raw_issue_reference, active_run]
-            if api.eq_ignore_ascii_case("api")
-                && issues.eq_ignore_ascii_case("issues")
-                && active_run.eq_ignore_ascii_case("active-run") =>
-        {
-            Some(Endpoint::Active {
-                issue_reference: decode_capture(raw_issue_reference)?,
-            })
-        }
-        _ => None,
-    }
+
+    let path = ApiPath::parse(path)?;
+    Some(match path.segments().as_slice() {
+        ["orgs", _, surface @ ("heartbeat-runs" | "agent-runs")] => Endpoint::List {
+            organization_id: path.decode(1)?,
+            surface: run_surface(surface),
+        },
+        ["orgs", _, "agent-runs", "overview"] => Endpoint::Overview {
+            organization_id: path.decode(1)?,
+        },
+        [surface @ ("heartbeat-runs" | "agent-runs"), _, tail @ ..] => Endpoint::Run {
+            reference: path.decode(1)?,
+            surface: run_surface(surface),
+            operation: match tail {
+                [] => RunOperation::Detail,
+                ["events"] => RunOperation::Events,
+                ["log"] => RunOperation::Log,
+                ["workspace-operations"] => RunOperation::WorkspaceOperations,
+                _ => return None,
+            },
+        },
+        ["workspace-operations", _, "log"] => Endpoint::WorkspaceLog {
+            operation_id: path.decode(1)?,
+        },
+        ["issues", _, "active-run"] => Endpoint::Active {
+            issue_reference: path.decode(1)?,
+        },
+        _ => return None,
+    })
 }
 
 fn run_surface(value: &str) -> Surface {
@@ -162,10 +103,7 @@ pub(super) async fn dispatch_alias(
     let Some(endpoint) = endpoint_for_path(request.uri().path(), request.method()) else {
         return HttpResponse::NotFound().json(json!({"error":"Run route not found"}));
     };
-    let body = match read_request::load_body(&state, &mut payload).await {
-        Ok(body) => body,
-        Err(response) => return response,
-    };
+    let body = try_response!(read_request::load_body(&state, &mut payload).await);
     if let Some(response) = malformed_public_json_response(&request, &body) {
         return response;
     }
@@ -250,7 +188,7 @@ async fn execute(
             operation,
         } => {
             let not_found = not_found_run_message(surface);
-            let (run_id, organization_id) = match resolve_run_reference(
+            let (run_id, organization_id) = try_response!(resolve_run_reference(
                 pool,
                 &state,
                 &identity,
@@ -258,11 +196,7 @@ async fn execute(
                 &reference,
                 not_found,
             )
-            .await
-            {
-                Ok(resolution) => resolution,
-                Err(response) => return response,
-            };
+            .await);
             if operation == RunOperation::Log {
                 return logs::read(
                     pool,
@@ -934,13 +868,6 @@ fn unique_short_run_ids(run_ids: Vec<String>) -> Vec<String> {
         .into_iter()
         .map(|id| format!("run_{id}"))
         .collect()
-}
-
-fn decode_capture(value: &str) -> Option<String> {
-    percent_encoding::percent_decode_str(value)
-        .decode_utf8()
-        .ok()
-        .map(|value| value.into_owned())
 }
 
 fn invalid_run_request() -> HttpResponse {

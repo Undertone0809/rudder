@@ -12,16 +12,12 @@ import {
   WORKSPACE_BACKUP_DEFAULT_RETENTION_DAYS,
   WORKSPACE_BACKUP_OFFLINE_INTERVAL_HOURS,
   WORKSPACE_BACKUP_RUNNING_INTERVAL_HOURS,
-  type OrganizationWorkspaceFileDetail,
-  type OrganizationWorkspaceFileEntry,
-  type OrganizationWorkspaceFileList,
   type WorkspaceBackupRestoreResult,
   type WorkspaceBackupSummary,
   type WorkspaceBackupTriggerSource
 } from "@rudderhq/shared";
 import { and, desc, eq, inArray, isNotNull, isNull, lte, ne, or, sql } from "drizzle-orm";
 import crypto from "node:crypto";
-import { createReadStream } from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { conflict, HttpError, notFound, unprocessable } from "../errors.js";
@@ -33,7 +29,6 @@ import {
 } from "../home-paths.js";
 import { organizationService } from "./orgs.js";
 import {
-  compareWorkspaceBackupFilenames,
   createWorkspaceBackupV2File,
   createWorkspaceBackupV2Native,
   formatWorkspaceBackupV2NativeFallback,
@@ -41,12 +36,10 @@ import {
   isWorkspaceBackupV2FeatureEnabled,
   isWorkspaceBackupV2NativeEnabled,
   readWorkspaceBackupV2EntryForService,
-  workspaceBackupV2NativeDiagnostic,
-  type WorkspaceBackupV2ReadPayload
+  workspaceBackupV2NativeDiagnostic
 } from "./workspace-backup-v2.js";
 
 const ARTIFACT_VERSION = 1;
-const MAX_PREVIEW_BYTES = 200_000;
 const SKIPPED_ENTRY_NAMES = new Set([
   ".DS_Store",
   ".cache",
@@ -139,24 +132,9 @@ type WorkspaceBackupArtifactMigrationSkip = {
   reason: string;
 };
 
-export type WorkspaceBackupDownload = {
-  artifactRef: string;
-  filename: string;
-  contentType: "application/json" | "application/zip";
-  byteSize: number;
-  archiveSha256: string | null;
-  content?: Buffer;
-  contentStream?: ReturnType<typeof createReadStream>;
-};
-
-type WorkspaceBackupV2Payload = {
-  filePath: string;
-} & WorkspaceBackupV2ReadPayload;
-
 type WorkspaceBackupPayload = {
-  raw: Buffer | null;
   artifact: WorkspaceBackupArtifact;
-  v2?: WorkspaceBackupV2Payload;
+  v2?: { filePath: string; rootPath: string };
 };
 
 export type WorkspaceRestoreReceiptPhase =
@@ -239,23 +217,6 @@ function timestamp(date = new Date()) {
   return `${date.getFullYear()}${pad(date.getMonth() + 1)}${pad(date.getDate())}-${pad(date.getHours())}${pad(date.getMinutes())}${pad(date.getSeconds())}`;
 }
 
-const CRC32_TABLE = new Uint32Array(256);
-for (let index = 0; index < 256; index += 1) {
-  let value = index;
-  for (let bit = 0; bit < 8; bit += 1) {
-    value = value & 1 ? 0xedb88320 ^ (value >>> 1) : value >>> 1;
-  }
-  CRC32_TABLE[index] = value >>> 0;
-}
-
-function crc32(buffer: Buffer): number {
-  let value = 0xffffffff;
-  for (const byte of buffer) {
-    value = CRC32_TABLE[(value ^ byte) & 0xff]! ^ (value >>> 8);
-  }
-  return (value ^ 0xffffffff) >>> 0;
-}
-
 function addDays(date: Date, days: number) {
   const normalizedDays = Math.max(1, Math.trunc(days));
   return new Date(date.getTime() + normalizedDays * 24 * 60 * 60 * 1000);
@@ -287,115 +248,6 @@ function compareCanonicalPaths(left: WorkspaceBackupArtifactEntry, right: Worksp
   if (left.path < right.path) return -1;
   if (left.path > right.path) return 1;
   return 0;
-}
-
-function writeUInt16(value: number) {
-  const buffer = Buffer.allocUnsafe(2);
-  buffer.writeUInt16LE(value, 0);
-  return buffer;
-}
-
-function writeUInt32(value: number) {
-  const buffer = Buffer.allocUnsafe(4);
-  buffer.writeUInt32LE(value >>> 0, 0);
-  return buffer;
-}
-
-function dosDateTime(date = new Date()): { time: number; date: number } {
-  const year = Math.max(1980, date.getFullYear());
-  const time = (date.getHours() << 11) | (date.getMinutes() << 5) | Math.floor(date.getSeconds() / 2);
-  const dosDate = ((year - 1980) << 9) | ((date.getMonth() + 1) << 5) | date.getDate();
-  return { time, date: dosDate };
-}
-
-function buildWorkspaceBackupZip(artifact: WorkspaceBackupArtifact, rootFolderName: string): Buffer {
-  const localParts: Buffer[] = [];
-  const centralParts: Buffer[] = [];
-  let offset = 0;
-  const sortedEntries = [...artifact.entries].sort(compareCanonicalPaths);
-  const normalizedRoot = sanitizeZipPathSegment(rootFolderName);
-  const createdAt = new Date(artifact.createdAt);
-  const zipEntries = [
-    {
-      path: `${normalizedRoot}/`,
-      data: Buffer.alloc(0),
-      isDirectory: true,
-      mtimeMs: createdAt.getTime(),
-    },
-    ...sortedEntries.map((entry) => ({
-      path: `${normalizedRoot}/${entry.path}${entry.kind === "directory" ? "/" : ""}`,
-      data: entry.kind === "file" ? Buffer.from(entry.dataBase64 ?? "", "base64") : Buffer.alloc(0),
-      isDirectory: entry.kind === "directory",
-      mtimeMs: entry.mtimeMs ?? createdAt.getTime(),
-    })),
-  ];
-
-  for (const entry of zipEntries) {
-    const name = Buffer.from(entry.path, "utf8");
-    const data = entry.data;
-    const checksum = crc32(data);
-    const { time, date } = dosDateTime(new Date(entry.mtimeMs));
-    const localHeader = Buffer.concat([
-      writeUInt32(0x04034b50),
-      writeUInt16(20),
-      writeUInt16(0x0800),
-      writeUInt16(0),
-      writeUInt16(time),
-      writeUInt16(date),
-      writeUInt32(checksum),
-      writeUInt32(data.byteLength),
-      writeUInt32(data.byteLength),
-      writeUInt16(name.byteLength),
-      writeUInt16(0),
-      name,
-    ]);
-    localParts.push(localHeader, data);
-
-    centralParts.push(Buffer.concat([
-      writeUInt32(0x02014b50),
-      writeUInt16(20),
-      writeUInt16(20),
-      writeUInt16(0x0800),
-      writeUInt16(0),
-      writeUInt16(time),
-      writeUInt16(date),
-      writeUInt32(checksum),
-      writeUInt32(data.byteLength),
-      writeUInt32(data.byteLength),
-      writeUInt16(name.byteLength),
-      writeUInt16(0),
-      writeUInt16(0),
-      writeUInt16(0),
-      writeUInt16(0),
-      writeUInt32(entry.isDirectory ? 0x10 : 0),
-      writeUInt32(offset),
-      name,
-    ]));
-    offset += localHeader.byteLength + data.byteLength;
-  }
-
-  const centralDirectory = Buffer.concat(centralParts);
-  const end = Buffer.concat([
-    writeUInt32(0x06054b50),
-    writeUInt16(0),
-    writeUInt16(0),
-    writeUInt16(zipEntries.length),
-    writeUInt16(zipEntries.length),
-    writeUInt32(centralDirectory.byteLength),
-    writeUInt32(offset),
-    writeUInt16(0),
-  ]);
-  return Buffer.concat([...localParts, centralDirectory, end]);
-}
-
-function sanitizeZipPathSegment(value: string): string {
-  return value.replaceAll("\\", "/").split("/").filter(Boolean).join("-") || "workspace";
-}
-
-function backupDownloadRootFolderName(artifact: WorkspaceBackupArtifact): string {
-  const basename = path.basename(artifact.rootPath);
-  if (basename && basename !== "workspaces") return basename;
-  return `workspace-${resolveOrganizationStorageKey(artifact.orgId)}`;
 }
 
 function addWarning(warnings: string[], warning: string) {
@@ -444,13 +296,6 @@ function resolveWithinRoot(rootPath: string, relativePath: string) {
     throw unprocessable("Backup path must stay inside the organization Library root");
   }
   return { resolvedRoot, resolvedTarget, normalizedPath: toPortableRelativePath(relative === "" ? "" : relative) };
-}
-
-function isBinaryBuffer(buffer: Buffer) {
-  for (const byte of buffer) {
-    if (byte === 0) return true;
-  }
-  return false;
 }
 
 function mapBackupRow(row: WorkspaceBackupRow): WorkspaceBackupSummary {
@@ -914,47 +759,6 @@ export async function reconcileWorkspaceBackupArtifactStorage(
   return { migrated, skipped };
 }
 
-function directChildrenFromArtifact(
-  artifact: WorkspaceBackupArtifact,
-  directoryPath: string,
-): OrganizationWorkspaceFileEntry[] {
-  const normalizedDirectory = assertSafeRelativePath(directoryPath);
-  const prefix = normalizedDirectory ? `${normalizedDirectory}/` : "";
-  const children = new Map<string, OrganizationWorkspaceFileEntry>();
-
-  for (const entry of artifact.entries) {
-    if (normalizedDirectory && entry.path === normalizedDirectory && entry.kind === "directory") continue;
-    if (!entry.path.startsWith(prefix)) continue;
-
-    const remainder = entry.path.slice(prefix.length);
-    if (!remainder) continue;
-    const [name] = remainder.split("/");
-    if (!name) continue;
-
-    const isNested = remainder.includes("/");
-    const childPath = prefix ? `${prefix}${name}` : name;
-    const current = children.get(childPath);
-    const isDirectory = isNested || entry.kind === "directory";
-    if (!current || isDirectory) {
-      children.set(childPath, {
-        name,
-        path: childPath,
-        isDirectory,
-      });
-    }
-  }
-
-  return [...children.values()].sort((left, right) => {
-    if (left.isDirectory !== right.isDirectory) return left.isDirectory ? -1 : 1;
-    return compareWorkspaceBackupFilenames(left.name, right.name);
-  });
-}
-
-function findArtifactFile(artifact: WorkspaceBackupArtifact, filePath: string) {
-  const normalized = assertSafeRelativePath(filePath);
-  return artifact.entries.find((entry) => entry.path === normalized && entry.kind === "file") ?? null;
-}
-
 async function fileExists(filePath: string) {
   try {
     return (await fs.stat(filePath)).isFile();
@@ -1219,7 +1023,7 @@ export function workspaceBackupService(db: Db) {
           })),
           warnings: manifest.warnings,
         };
-        return { raw: null, artifact, v2: { filePath: row.artifactRef, ...inspected } };
+        return { artifact, v2: { filePath: row.artifactRef, rootPath: inspected.rootPath } };
       } catch (error) {
         throw unprocessable(error instanceof Error ? `Workspace backup v2 artifact is invalid: ${error.message}` : "Workspace backup v2 artifact is invalid");
       }
@@ -1235,7 +1039,7 @@ export function workspaceBackupService(db: Db) {
     for (const entry of parsed.entries) {
       assertSafeRelativePath(entry.path);
     }
-    return { raw, artifact: parsed };
+    return { artifact: parsed };
   }
 
   async function readArtifact(row: WorkspaceBackupRow): Promise<WorkspaceBackupArtifact> {
@@ -1572,96 +1376,6 @@ export function workspaceBackupService(db: Db) {
     async create(input: WorkspaceBackupCreateInput): Promise<WorkspaceBackupSummary> {
       const runningRow = await claimBackup(input);
       return await finalizeClaimedBackup(runningRow);
-    },
-
-    async listFiles(orgId: string, backupId: string, directoryPath = ""): Promise<OrganizationWorkspaceFileList> {
-      const row = await getBackupRow(orgId, backupId);
-      const payload = await readArtifactPayload(row);
-      const artifact = payload.artifact;
-      const normalizedPath = assertSafeRelativePath(directoryPath);
-      const entries = directChildrenFromArtifact(artifact, normalizedPath);
-      return {
-        source: "org_root",
-        rootPath: `backup:${backupId}`,
-        repoUrl: null,
-        directoryPath: normalizedPath,
-        rootExists: true,
-        entries,
-        message: entries.length === 0 ? "This backup folder is empty." : null,
-      };
-    },
-
-    async readFile(orgId: string, backupId: string, filePath: string): Promise<OrganizationWorkspaceFileDetail> {
-      const row = await getBackupRow(orgId, backupId);
-      const payload = await readArtifactPayload(row);
-      const artifact = payload.artifact;
-      const normalizedPath = assertSafeRelativePath(filePath);
-      const file = findArtifactFile(artifact, normalizedPath);
-      if (!file) throw notFound("File not found inside the workspace backup");
-      const buffer = payload.v2
-        ? await readWorkspaceBackupV2EntryForService(payload.v2.filePath, payload.v2.rootPath, normalizedPath)
-        : file.dataBase64 ? Buffer.from(file.dataBase64, "base64") : null;
-      if (!buffer) throw notFound("File not found inside the workspace backup");
-      if (file.sha256 && sha256Buffer(buffer) !== file.sha256) throw unprocessable(`Workspace backup checksum mismatch: ${normalizedPath}`);
-      if (isBinaryBuffer(buffer)) {
-        return {
-          source: "org_root",
-          rootPath: `backup:${backupId}`,
-          repoUrl: null,
-          filePath: normalizedPath,
-          libraryEntryId: null,
-          mentionHref: null,
-          markdownLink: null,
-          rootExists: true,
-          content: null,
-          contentType: "application/octet-stream",
-          previewKind: "binary",
-          contentPath: null,
-          message: "Binary files are not previewed in workspace backups.",
-          truncated: false,
-        };
-      }
-      const truncated = buffer.byteLength > MAX_PREVIEW_BYTES;
-      return {
-        source: "org_root",
-        rootPath: `backup:${backupId}`,
-        repoUrl: null,
-        filePath: normalizedPath,
-        libraryEntryId: null,
-        mentionHref: null,
-        markdownLink: null,
-        rootExists: true,
-        content: buffer.subarray(0, MAX_PREVIEW_BYTES).toString("utf8"),
-        contentType: "text/plain",
-        previewKind: "text",
-        contentPath: null,
-        message: truncated ? "Preview truncated to the first 200 KB." : null,
-        truncated,
-      };
-    },
-
-    async getDownload(orgId: string, backupId: string): Promise<WorkspaceBackupDownload> {
-      const row = await getBackupRow(orgId, backupId);
-      const payload = await readArtifactPayload(row);
-      if (payload.v2) {
-        return {
-          artifactRef: row.artifactRef,
-          filename: `${path.basename(row.artifactRef, path.extname(row.artifactRef))}.zip`,
-          contentType: "application/zip",
-          byteSize: payload.v2.archiveSize,
-          archiveSha256: row.archiveSha256,
-          contentStream: createReadStream(row.artifactRef),
-        };
-      }
-      const zip = buildWorkspaceBackupZip(payload.artifact, backupDownloadRootFolderName(payload.artifact));
-      return {
-        artifactRef: row.artifactRef,
-        filename: `${path.basename(row.artifactRef, ".json")}.zip`,
-        contentType: "application/zip",
-        byteSize: zip.byteLength,
-        archiveSha256: sha256Buffer(zip),
-        content: zip,
-      };
     },
 
     async remove(orgId: string, backupId: string): Promise<WorkspaceBackupSummary> {

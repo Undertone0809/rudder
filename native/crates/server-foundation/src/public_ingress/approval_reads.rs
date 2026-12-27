@@ -6,6 +6,7 @@
 
 use super::*;
 use crate::native_session_auth::NativeIngressIdentity;
+use crate::signed_read::internal_error;
 use actix_web::http::Method;
 use rudder_d1_persistence::StoreError;
 use rudder_d1_persistence::approval_reads::{
@@ -34,141 +35,12 @@ pub(super) async fn dispatch_alias(
     let Some(endpoint) = endpoint_for_path(request.uri().path()) else {
         return HttpResponse::BadRequest().json(json!({"error":"Invalid Approval read request"}));
     };
-    let body = match read_request::load_body(&state, &mut payload).await {
-        Ok(body) => body,
-        Err(response) => return response,
-    };
-    execute(state, request, web::Bytes::from(body), endpoint).await
-}
-
-fn endpoint_for_path(path: &str) -> Option<Endpoint> {
-    let path = path.strip_prefix('/')?;
-    let path = path.strip_suffix('/').unwrap_or(path);
-    let parts = path.split('/').collect::<Vec<_>>();
-    if parts.iter().any(|part| part.is_empty()) {
-        return None;
-    }
-    match parts.as_slice() {
-        [api, orgs, organization_id, approvals]
-            if api.eq_ignore_ascii_case("api")
-                && orgs.eq_ignore_ascii_case("orgs")
-                && approvals.eq_ignore_ascii_case("approvals") =>
-        {
-            Some(Endpoint::List {
-                organization_id: decode_capture(organization_id)?,
-            })
-        }
-        [api, orgs, organization_id, labels]
-            if api.eq_ignore_ascii_case("api")
-                && orgs.eq_ignore_ascii_case("orgs")
-                && labels.eq_ignore_ascii_case("labels") =>
-        {
-            Some(Endpoint::Labels {
-                organization_id: decode_capture(organization_id)?,
-            })
-        }
-        [api, approvals, approval_id, issues]
-            if api.eq_ignore_ascii_case("api")
-                && approvals.eq_ignore_ascii_case("approvals")
-                && issues.eq_ignore_ascii_case("issues") =>
-        {
-            Some(Endpoint::Issues {
-                approval_id: decode_capture(approval_id)?,
-            })
-        }
-        [api, issues, issue_id, approvals]
-            if api.eq_ignore_ascii_case("api")
-                && issues.eq_ignore_ascii_case("issues")
-                && approvals.eq_ignore_ascii_case("approvals") =>
-        {
-            Some(Endpoint::IssueApprovals {
-                issue_reference: decode_capture(issue_id)?,
-            })
-        }
-        [api, approvals, approval_id]
-            if api.eq_ignore_ascii_case("api") && approvals.eq_ignore_ascii_case("approvals") =>
-        {
-            Some(Endpoint::Detail {
-                approval_id: decode_capture(approval_id)?,
-            })
-        }
-        _ => None,
-    }
-}
-
-fn endpoint_path_shape(path: &str) -> bool {
-    let Some(path) = path.strip_prefix('/') else {
-        return false;
-    };
-    let path = path.strip_suffix('/').unwrap_or(path);
-    let parts = path.split('/').collect::<Vec<_>>();
-    if parts.iter().any(|part| part.is_empty()) {
-        return false;
-    }
-    matches!(parts.as_slice(), [api, orgs, _, approvals]
-        if api.eq_ignore_ascii_case("api") && orgs.eq_ignore_ascii_case("orgs") && approvals.eq_ignore_ascii_case("approvals"))
-        || matches!(parts.as_slice(), [api, approvals, _]
-            if api.eq_ignore_ascii_case("api") && approvals.eq_ignore_ascii_case("approvals"))
-        || matches!(parts.as_slice(), [api, approvals, _, issues]
-            if api.eq_ignore_ascii_case("api") && approvals.eq_ignore_ascii_case("approvals") && issues.eq_ignore_ascii_case("issues"))
-        || matches!(parts.as_slice(), [api, issues, _, approvals]
-            if api.eq_ignore_ascii_case("api") && issues.eq_ignore_ascii_case("issues") && approvals.eq_ignore_ascii_case("approvals"))
-        || matches!(parts.as_slice(), [api, orgs, _, labels]
-            if api.eq_ignore_ascii_case("api") && orgs.eq_ignore_ascii_case("orgs") && labels.eq_ignore_ascii_case("labels"))
-}
-
-fn decode_capture(value: &str) -> Option<String> {
-    percent_encoding::percent_decode_str(value)
-        .decode_utf8()
-        .ok()
-        .map(|value| value.into_owned())
-}
-
-fn status_query(query: &str) -> Option<String> {
-    let values = url::form_urlencoded::parse(query.as_bytes())
-        .filter(|(key, _)| key == "status")
-        .map(|(_, value)| value.into_owned())
-        .collect::<Vec<_>>();
-    match values.as_slice() {
-        [] => None,
-        [single] if single.is_empty() => None,
-        [single] => Some(single.clone()),
-        _ => Some(values.join(",")),
-    }
-}
-
-async fn execute(
-    state: web::Data<IngressState>,
-    request: HttpRequest,
-    body: web::Bytes,
-    endpoint: Endpoint,
-) -> HttpResponse {
-    if let Some(response) = read_request::body_or_host_rejection(&state, &request, &body) {
-        return response;
-    }
-    if !matches!(*request.method(), Method::GET | Method::HEAD) {
-        return HttpResponse::NotFound().json(json!({"error":"Not found"}));
-    }
-    let read_identity = match read_request::resolve_identity(&state, &request).await {
-        Ok(identity) => identity,
-        Err(response) => return response,
-    };
-    let native_auth = match read_identity.authorizer() {
-        Ok(auth) => auth,
-        Err(response) => return response,
-    };
-    let (pool, identity) = (read_identity.pool, &read_identity.identity);
-    let mut authorization = match pool.begin().await {
-        Ok(tx) => tx,
-        Err(_) => return internal_error(),
-    };
-    if sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
-        .execute(&mut *authorization)
-        .await
-        .is_err()
-    {
-        return internal_error();
-    }
+    let read_identity =
+        try_response!(read_request::resolve_identity(&state, &request, &mut payload).await);
+    let auth = try_response!(read_identity.authorizer());
+    let pool = read_identity.pool;
+    let identity = &read_identity.identity;
+    let mut authorization = try_response!(read_identity.snapshot().await);
 
     let (organization_id, operation, target_id, target_kind) = match endpoint {
         Endpoint::List { organization_id } => {
@@ -225,22 +97,11 @@ async fn execute(
         }
     };
 
-    match native_auth
-        .revalidate(&mut authorization, &organization_id)
-        .await
-    {
-        Ok(MemberDirectoryNativeAccess::Authorized) => (),
-        Ok(MemberDirectoryNativeAccess::Unauthorized) => {
-            return HttpResponse::Unauthorized().json(json!({"error":"Unauthorized"}));
-        }
-        Ok(MemberDirectoryNativeAccess::Forbidden) => {
-            return project_reads::forbidden_response(identity);
-        }
-        Err(_) => return internal_error(),
-    }
-    if authorization.commit().await.is_err() {
-        return internal_error();
-    }
+    try_response!(
+        read_identity
+            .authorize(auth, authorization, &organization_id)
+            .await
+    );
 
     let timezone = match sqlx::query_scalar::<_, String>("SELECT current_setting('TimeZone')")
         .fetch_one(pool)
@@ -258,9 +119,7 @@ async fn execute(
         legacy_date_timezone: Some(timezone),
     };
     match read_approvals(pool, &organization_id, &input).await {
-        Ok(response) => HttpResponse::Ok()
-            .content_type("application/json")
-            .body(response),
+        Ok(response) => crate::signed_read::json_body(response),
         Err(ApprovalReadError::Store(StoreError::NotFound)) => {
             not_found(if target_kind == Some("issue") {
                 "Issue not found"
@@ -273,6 +132,54 @@ async fn execute(
                 .json(json!({"error":"Invalid Approval read request"}))
         }
         Err(_) => internal_error(),
+    }
+}
+
+fn endpoint_for_path(path: &str) -> Option<Endpoint> {
+    let path = ApiPath::parse(path)?;
+    Some(match path.segments().as_slice() {
+        ["orgs", _, "approvals"] => Endpoint::List {
+            organization_id: path.decode(1)?,
+        },
+        ["orgs", _, "labels"] => Endpoint::Labels {
+            organization_id: path.decode(1)?,
+        },
+        ["approvals", _, "issues"] => Endpoint::Issues {
+            approval_id: path.decode(1)?,
+        },
+        ["issues", _, "approvals"] => Endpoint::IssueApprovals {
+            issue_reference: path.decode(1)?,
+        },
+        ["approvals", _] => Endpoint::Detail {
+            approval_id: path.decode(1)?,
+        },
+        _ => return None,
+    })
+}
+
+// Reserve the raw route even when the captured id fails UTF-8 decoding.
+fn endpoint_path_shape(path: &str) -> bool {
+    ApiPath::parse(path).is_some_and(|path| {
+        matches!(
+            path.segments().as_slice(),
+            ["orgs", _, "approvals" | "labels"]
+                | ["approvals", _]
+                | ["approvals", _, "issues"]
+                | ["issues", _, "approvals"]
+        )
+    })
+}
+
+fn status_query(query: &str) -> Option<String> {
+    let values = url::form_urlencoded::parse(query.as_bytes())
+        .filter(|(key, _)| key == "status")
+        .map(|(_, value)| value.into_owned())
+        .collect::<Vec<_>>();
+    match values.as_slice() {
+        [] => None,
+        [single] if single.is_empty() => None,
+        [single] => Some(single.clone()),
+        _ => Some(values.join(",")),
     }
 }
 
@@ -484,31 +391,8 @@ fn has_typed_reference_prefix(value: &str) -> bool {
     })
 }
 
-fn trim_ecmascript_whitespace(value: &str) -> &str {
-    value.trim_matches(|ch| {
-        matches!(
-            ch,
-            '\u{0009}'..='\u{000d}'
-                | '\u{0020}'
-                | '\u{00a0}'
-                | '\u{1680}'
-                | '\u{2000}'..='\u{200a}'
-                | '\u{2028}'
-                | '\u{2029}'
-                | '\u{202f}'
-                | '\u{205f}'
-                | '\u{3000}'
-                | '\u{feff}'
-        )
-    })
-}
-
 fn not_found(message: &str) -> HttpResponse {
     HttpResponse::NotFound().json(json!({"error":message}))
-}
-
-fn internal_error() -> HttpResponse {
-    HttpResponse::InternalServerError().json(json!({"error":"Internal server error"}))
 }
 
 #[cfg(test)]

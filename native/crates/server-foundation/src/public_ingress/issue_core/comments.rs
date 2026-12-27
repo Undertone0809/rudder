@@ -67,10 +67,7 @@ pub(super) async fn list(
     request: HttpRequest,
     issue_ref: &str,
 ) -> HttpResponse {
-    let context = match comment_request_context(&state, &request, issue_ref).await {
-        Ok(context) => context,
-        Err(response) => return response,
-    };
+    let context = try_response!(comment_request_context(&state, &request, issue_ref).await);
     let Some(authorizer) = agent_core::native_authorizer(
         &context.identity,
         &context.actor,
@@ -113,10 +110,7 @@ pub(super) async fn get(
     issue_ref: &str,
     comment_ref: &str,
 ) -> HttpResponse {
-    let context = match comment_request_context(&state, &request, issue_ref).await {
-        Ok(context) => context,
-        Err(response) => return response,
-    };
+    let context = try_response!(comment_request_context(&state, &request, issue_ref).await);
     let Some(authorizer) = agent_core::native_authorizer(
         &context.identity,
         &context.actor,
@@ -145,10 +139,7 @@ pub(super) async fn create(
     body: &web::Bytes,
     issue_ref: &str,
 ) -> HttpResponse {
-    let context = match comment_request_context(&state, &request, issue_ref).await {
-        Ok(context) => context,
-        Err(response) => return response,
-    };
+    let context = try_response!(comment_request_context(&state, &request, issue_ref).await);
     let Some(authorizer) = agent_core::native_authorizer(
         &context.identity,
         &context.actor,
@@ -201,10 +192,7 @@ pub(super) async fn update(
     issue_ref: &str,
     comment_ref: &str,
 ) -> HttpResponse {
-    let context = match comment_request_context(&state, &request, issue_ref).await {
-        Ok(context) => context,
-        Err(response) => return response,
-    };
+    let context = try_response!(comment_request_context(&state, &request, issue_ref).await);
     if context.actor.kind != "user" {
         return HttpResponse::Forbidden().json(json!({"error":"Board access required"}));
     }
@@ -247,10 +235,7 @@ pub(super) async fn delete(
     issue_ref: &str,
     comment_ref: &str,
 ) -> HttpResponse {
-    let context = match comment_request_context(&state, &request, issue_ref).await {
-        Ok(context) => context,
-        Err(response) => return response,
-    };
+    let context = try_response!(comment_request_context(&state, &request, issue_ref).await);
     if context.actor.kind != "user" {
         return HttpResponse::Forbidden().json(json!({"error":"Board access required"}));
     }

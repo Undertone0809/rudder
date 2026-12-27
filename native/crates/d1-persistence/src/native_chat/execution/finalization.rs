@@ -159,176 +159,131 @@ pub enum NativeProviderStatus {
     Interrupted,
 }
 
-/// Atomically project a supported answer and close the exact owned execution.
-/// This private path records unknown cost, never a fabricated zero charge.
-/// Applicable billed-cost hard stops remain unsupported and retain the holds.
-pub async fn finalize(
-    pool: &PgPool,
-    actor: &impl NativeChatExecutionActor,
-    fence: &ExecutionFence,
-    turn: &TurnReceipt,
-    cleanup: &CleanupReceipt,
-) -> Result<Value> {
-    finalize_inner(
-        pool,
-        actor,
-        fence,
-        Some(ProviderTurn::Codex(turn)),
-        ProviderCleanup::Codex(cleanup),
-        None,
-        FinalizationMode::Provider,
-    )
-    .await
+// The same typed receipt pair supports completion, Stop after a turn, and
+// Stop before submission. Only the first two paths have a turn to validate.
+macro_rules! provider_finalizers {
+    (
+        $turn:ident($turn_ty:ty), $cleanup:ident($cleanup_ty:ty) $(, $validate:ident)?;
+        $(#[$complete_doc:meta])* $complete:ident,
+        $(#[$stopped_doc:meta])* $stopped:ident,
+        $(#[$before_doc:meta])* $before:ident
+    ) => {
+        $(#[$complete_doc])*
+        pub async fn $complete(
+            pool: &PgPool,
+            actor: &impl NativeChatExecutionActor,
+            fence: &ExecutionFence,
+            turn: &$turn_ty,
+            cleanup: &$cleanup_ty,
+        ) -> Result<Value> {
+            $($validate(turn)?;)?
+            finalize_inner(
+                pool,
+                actor,
+                fence,
+                Some(ProviderTurn::$turn(turn)),
+                ProviderCleanup::$cleanup(cleanup),
+                None,
+                FinalizationMode::Provider,
+            )
+            .await
+        }
+
+        $(#[$stopped_doc])*
+        pub async fn $stopped(
+            pool: &PgPool,
+            actor: &impl NativeChatExecutionActor,
+            fence: &ExecutionFence,
+            turn: &$turn_ty,
+            cleanup: &$cleanup_ty,
+            stop: &super::stopping::StopIntent,
+        ) -> Result<Value> {
+            $($validate(turn)?;)?
+            finalize_inner(
+                pool,
+                actor,
+                fence,
+                Some(ProviderTurn::$turn(turn)),
+                ProviderCleanup::$cleanup(cleanup),
+                Some(stop),
+                FinalizationMode::Provider,
+            )
+            .await
+        }
+
+        $(#[$before_doc])*
+        pub async fn $before(
+            pool: &PgPool,
+            actor: &impl NativeChatExecutionActor,
+            fence: &ExecutionFence,
+            cleanup: &$cleanup_ty,
+            stop: &super::stopping::StopIntent,
+        ) -> Result<Value> {
+            finalize_inner(
+                pool,
+                actor,
+                fence,
+                None,
+                ProviderCleanup::$cleanup(cleanup),
+                Some(stop),
+                FinalizationMode::Provider,
+            )
+            .await
+        }
+    };
 }
 
-/// Atomically project a terminal Hermes ACP answer and close the exact owned
-/// execution. The Hermes session selector is checked against its private D1
-/// checkpoint and Segment; it is never represented as a Codex Thread/Turn.
-pub async fn finalize_hermes(
-    pool: &PgPool,
-    actor: &impl NativeChatExecutionActor,
-    fence: &ExecutionFence,
-    turn: &HermesTurnReceipt,
-    cleanup: &HermesCleanupReceipt,
-) -> Result<Value> {
-    finalize_inner(
-        pool,
-        actor,
-        fence,
-        Some(ProviderTurn::Hermes(turn)),
-        ProviderCleanup::Hermes(cleanup),
-        None,
-        FinalizationMode::Provider,
-    )
-    .await
+provider_finalizers! {
+    Codex(TurnReceipt), Codex(CleanupReceipt);
+    /// Atomically project a supported answer and close the exact owned execution.
+    /// This private path records unknown cost, never a fabricated zero charge.
+    /// Applicable billed-cost hard stops remain unsupported and retain the holds.
+    finalize,
+    /// Resolve operator Stop only from the exact terminal and same-connection
+    /// cleanup receipts. Provider status stays evidence; the operator outcome is cancelled.
+    finalize_stopped,
+    /// Cancel a claimed execution only when the durable checkpoint proves the
+    /// user input never crossed its effect-permit boundary. This is not a provider
+    /// terminal receipt; it preserves the frozen Stop projection and reports no
+    /// fabricated usage or cost.
+    finalize_stopped_before_submission
 }
 
-/// Atomically project a terminal Pi session-tree answer and close the exact
-/// owned execution. Pi identities remain provider-native in the receipt and
-/// finalization selector; they are never mapped to Codex Thread/Turn fields.
-pub async fn finalize_pi(
-    pool: &PgPool,
-    actor: &impl NativeChatExecutionActor,
-    fence: &ExecutionFence,
-    turn: &PiTurnReceipt,
-    cleanup: &PiCleanupReceipt,
-) -> Result<Value> {
-    finalize_inner(
-        pool,
-        actor,
-        fence,
-        Some(ProviderTurn::Pi(turn)),
-        ProviderCleanup::Pi(cleanup),
-        None,
-        FinalizationMode::Provider,
-    )
-    .await
+provider_finalizers! {
+    Hermes(HermesTurnReceipt), Hermes(HermesCleanupReceipt);
+    /// Atomically project a terminal Hermes ACP answer and close the exact owned
+    /// execution. The Hermes session selector is checked against its private D1
+    /// checkpoint and Segment; it is never represented as a Codex Thread/Turn.
+    finalize_hermes,
+    /// Resolve operator Stop from a same-connection Hermes terminal and cleanup
+    /// receipt. This never manufactures Codex identifiers or provider success.
+    finalize_hermes_stopped,
+    /// Resolve an unsubmitted Hermes Stop only from the exact owned host cleanup.
+    finalize_hermes_stopped_before_submission
 }
 
-/// Atomically project Claude Code or Cursor ACP terminal evidence. Provider
-/// session/request IDs stay in provider-specific checkpoint fields and are
-/// never copied into `provider_thread_id` or `provider_turn_id`.
-pub async fn finalize_native(
-    pool: &PgPool,
-    actor: &impl NativeChatExecutionActor,
-    fence: &ExecutionFence,
-    turn: &NativeProviderTurnReceipt,
-    cleanup: &HostCleanupProof,
-) -> Result<Value> {
-    validate_native_receipt(turn)?;
-    finalize_inner(
-        pool,
-        actor,
-        fence,
-        Some(ProviderTurn::Native(turn)),
-        ProviderCleanup::Host(cleanup),
-        None,
-        FinalizationMode::Provider,
-    )
-    .await
+provider_finalizers! {
+    Pi(PiTurnReceipt), Pi(PiCleanupReceipt);
+    /// Atomically project a terminal Pi session-tree answer and close the exact
+    /// owned execution. Pi identities remain provider-native in the receipt and
+    /// finalization selector; they are never mapped to Codex Thread/Turn fields.
+    finalize_pi,
+    finalize_pi_stopped,
+    finalize_pi_stopped_before_submission
 }
 
-/// Finalize a native provider only after its actual terminal result and owned
-/// cleanup. Stop freezes projection; cancellation ACK alone cannot enter here.
-pub async fn finalize_native_stopped(
-    pool: &PgPool,
-    actor: &impl NativeChatExecutionActor,
-    fence: &ExecutionFence,
-    turn: &NativeProviderTurnReceipt,
-    cleanup: &HostCleanupProof,
-    stop: &super::stopping::StopIntent,
-) -> Result<Value> {
-    validate_native_receipt(turn)?;
-    finalize_inner(
-        pool,
-        actor,
-        fence,
-        Some(ProviderTurn::Native(turn)),
-        ProviderCleanup::Host(cleanup),
-        Some(stop),
-        FinalizationMode::Provider,
-    )
-    .await
-}
-
-pub async fn finalize_pi_stopped(
-    pool: &PgPool,
-    actor: &impl NativeChatExecutionActor,
-    fence: &ExecutionFence,
-    turn: &PiTurnReceipt,
-    cleanup: &PiCleanupReceipt,
-    stop: &super::stopping::StopIntent,
-) -> Result<Value> {
-    finalize_inner(
-        pool,
-        actor,
-        fence,
-        Some(ProviderTurn::Pi(turn)),
-        ProviderCleanup::Pi(cleanup),
-        Some(stop),
-        FinalizationMode::Provider,
-    )
-    .await
-}
-
-/// Cleanup can settle a pre-input Stop only while the durable phase and empty
-/// frozen prefix still prove that no input permit was committed.
-pub async fn finalize_native_stopped_before_submission(
-    pool: &PgPool,
-    actor: &impl NativeChatExecutionActor,
-    fence: &ExecutionFence,
-    cleanup: &HostCleanupProof,
-    stop: &super::stopping::StopIntent,
-) -> Result<Value> {
-    finalize_inner(
-        pool,
-        actor,
-        fence,
-        None,
-        ProviderCleanup::Host(cleanup),
-        Some(stop),
-        FinalizationMode::Provider,
-    )
-    .await
-}
-
-pub async fn finalize_pi_stopped_before_submission(
-    pool: &PgPool,
-    actor: &impl NativeChatExecutionActor,
-    fence: &ExecutionFence,
-    cleanup: &PiCleanupReceipt,
-    stop: &super::stopping::StopIntent,
-) -> Result<Value> {
-    finalize_inner(
-        pool,
-        actor,
-        fence,
-        None,
-        ProviderCleanup::Pi(cleanup),
-        Some(stop),
-        FinalizationMode::Provider,
-    )
-    .await
+provider_finalizers! {
+    Native(NativeProviderTurnReceipt), Host(HostCleanupProof), validate_native_receipt;
+    /// Atomically project Claude Code or Cursor ACP terminal evidence. Provider
+    /// session/request IDs stay in provider-specific checkpoint fields and are
+    /// never copied into `provider_thread_id` or `provider_turn_id`.
+    finalize_native,
+    /// Finalize a native provider only after its actual terminal result and owned
+    /// cleanup. Stop freezes projection; cancellation ACK alone cannot enter here.
+    finalize_native_stopped,
+    /// Cleanup can settle a pre-input Stop only while the durable phase and empty
+    /// frozen prefix still prove that no input permit was committed.
+    finalize_native_stopped_before_submission
 }
 
 fn validate_native_receipt(turn: &NativeProviderTurnReceipt) -> Result<()> {
@@ -361,50 +316,6 @@ fn validate_native_receipt(turn: &NativeProviderTurnReceipt) -> Result<()> {
     Ok(())
 }
 
-/// Resolve operator Stop only from the exact terminal and same-connection
-/// cleanup receipts. Provider status stays evidence; the operator outcome is cancelled.
-pub async fn finalize_stopped(
-    pool: &PgPool,
-    actor: &impl NativeChatExecutionActor,
-    fence: &ExecutionFence,
-    turn: &TurnReceipt,
-    cleanup: &CleanupReceipt,
-    stop: &super::stopping::StopIntent,
-) -> Result<Value> {
-    finalize_inner(
-        pool,
-        actor,
-        fence,
-        Some(ProviderTurn::Codex(turn)),
-        ProviderCleanup::Codex(cleanup),
-        Some(stop),
-        FinalizationMode::Provider,
-    )
-    .await
-}
-
-/// Resolve operator Stop from a same-connection Hermes terminal and cleanup
-/// receipt. This never manufactures Codex identifiers or provider success.
-pub async fn finalize_hermes_stopped(
-    pool: &PgPool,
-    actor: &impl NativeChatExecutionActor,
-    fence: &ExecutionFence,
-    turn: &HermesTurnReceipt,
-    cleanup: &HermesCleanupReceipt,
-    stop: &super::stopping::StopIntent,
-) -> Result<Value> {
-    finalize_inner(
-        pool,
-        actor,
-        fence,
-        Some(ProviderTurn::Hermes(turn)),
-        ProviderCleanup::Hermes(cleanup),
-        Some(stop),
-        FinalizationMode::Provider,
-    )
-    .await
-}
-
 /// Resolve an exact operator Stop after the current prompt RPC ended with an
 /// error response following cancellation. This is neither a cancelled turn nor
 /// a pre-submission result; the numeric provider error remains explicit.
@@ -422,29 +333,6 @@ pub async fn finalize_hermes_prompt_error_stopped(
         fence,
         Some(ProviderTurn::HermesPromptError(error)),
         ProviderCleanup::Hermes(cleanup),
-        Some(stop),
-        FinalizationMode::Provider,
-    )
-    .await
-}
-
-/// Cancel a claimed execution only when the durable checkpoint proves the
-/// user input never crossed its effect-permit boundary. This is not a provider
-/// terminal receipt; it preserves the frozen Stop projection and reports no
-/// fabricated usage or cost.
-pub async fn finalize_stopped_before_submission(
-    pool: &PgPool,
-    actor: &impl NativeChatExecutionActor,
-    fence: &ExecutionFence,
-    cleanup: &CleanupReceipt,
-    stop: &super::stopping::StopIntent,
-) -> Result<Value> {
-    finalize_inner(
-        pool,
-        actor,
-        fence,
-        None,
-        ProviderCleanup::Codex(cleanup),
         Some(stop),
         FinalizationMode::Provider,
     )
@@ -512,26 +400,6 @@ pub async fn finalize_hermes_failed(
         ProviderCleanup::Hermes(cleanup),
         None,
         FinalizationMode::Failure,
-    )
-    .await
-}
-
-/// Resolve an unsubmitted Hermes Stop only from the exact owned host cleanup.
-pub async fn finalize_hermes_stopped_before_submission(
-    pool: &PgPool,
-    actor: &impl NativeChatExecutionActor,
-    fence: &ExecutionFence,
-    cleanup: &HermesCleanupReceipt,
-    stop: &super::stopping::StopIntent,
-) -> Result<Value> {
-    finalize_inner(
-        pool,
-        actor,
-        fence,
-        None,
-        ProviderCleanup::Hermes(cleanup),
-        Some(stop),
-        FinalizationMode::Provider,
     )
     .await
 }

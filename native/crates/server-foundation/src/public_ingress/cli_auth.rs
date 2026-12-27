@@ -10,6 +10,7 @@
 
 mod persistence;
 
+use super::decoded_path;
 use crate::browser_auth::{self, BrowserActor, BrowserAuthConfig, BrowserAuthError};
 use crate::public_ingress_config::PublicIngressConfig;
 use crate::{DatabaseState, public_ingress_config::NativeIdentityAuthConfig};
@@ -151,20 +152,6 @@ pub(super) fn reserved_path(path: &str) -> bool {
         && parts
             .next()
             .is_some_and(|part| part.eq_ignore_ascii_case("cli-auth"))
-}
-
-fn decoded_path(path: &str) -> String {
-    let mut decoded = path.to_owned();
-    for _ in 0..4 {
-        let next = percent_encoding::percent_decode_str(&decoded)
-            .decode_utf8_lossy()
-            .into_owned();
-        if next == decoded {
-            break;
-        }
-        decoded = next;
-    }
-    decoded
 }
 
 pub(super) async fn handle(

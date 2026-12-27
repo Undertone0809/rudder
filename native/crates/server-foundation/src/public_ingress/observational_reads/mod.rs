@@ -6,9 +6,7 @@ mod overview;
 mod workspace;
 
 use super::*;
-use crate::{
-    member_directory_auth::MemberDirectoryNativeAccess, native_session_auth::NativeIngressIdentity,
-};
+use crate::native_session_auth::NativeIngressIdentity;
 use actix_web::http::Method;
 use serde_json::{Value, json};
 use sqlx::Row;
@@ -73,51 +71,16 @@ pub(super) async fn dispatch_alias(
     let Some(endpoint) = endpoint(request.uri().path(), request.method()) else {
         return error(StatusCode::NOT_FOUND, "Not found");
     };
-    let body = match read_request::load_body(&state, &mut payload).await {
-        Ok(body) => body,
-        Err(response) => return response,
-    };
-    if let Some(response) = read_request::body_or_host_rejection(&state, &request, &body) {
-        return response;
-    }
-    let read_identity = match read_request::resolve_identity(&state, &request).await {
-        Ok(identity) => identity,
-        Err(response) => return response,
-    };
-    let auth = match read_identity.authorizer() {
-        Ok(auth) => auth,
-        Err(response) => return response,
-    };
-    let (pool, identity) = (read_identity.pool, &read_identity.identity);
+    let read_identity =
+        try_response!(read_request::resolve_identity(&state, &request, &mut payload).await);
+    let auth = try_response!(read_identity.authorizer());
+    let pool = read_identity.pool;
+    let identity = &read_identity.identity;
     // Authentication precedes all target lookups, including missing or malformed IDs.
-    let (org, target) = match resolve_target(pool, &state, identity, &auth, &endpoint).await {
-        Ok(value) => value,
-        Err(response) => return response,
-    };
-    let mut tx = match pool.begin().await {
-        Ok(tx) => tx,
-        Err(_) => return internal_error(),
-    };
-    if sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
-        .execute(&mut *tx)
-        .await
-        .is_err()
-    {
-        return internal_error();
-    }
-    match auth.revalidate(&mut tx, &org).await {
-        Ok(MemberDirectoryNativeAccess::Authorized) => (),
-        Ok(MemberDirectoryNativeAccess::Unauthorized) => {
-            return error(StatusCode::UNAUTHORIZED, "Unauthorized");
-        }
-        Ok(MemberDirectoryNativeAccess::Forbidden) => {
-            return project_reads::forbidden_response(identity);
-        }
-        Err(_) => return internal_error(),
-    }
-    if tx.commit().await.is_err() {
-        return internal_error();
-    }
+    let (org, target) =
+        try_response!(resolve_target(pool, &state, identity, &auth, &endpoint).await);
+    let tx = try_response!(read_identity.snapshot().await);
+    try_response!(read_identity.authorize(auth, tx, &org).await);
     let query = query_values(request.query_string());
     match endpoint {
         Endpoint::Activity(_)

@@ -24,24 +24,12 @@ fn endpoint_for_path(path: &str, method: &Method) -> Option<Endpoint> {
     if !matches!(*method, Method::GET | Method::HEAD) {
         return None;
     }
-    let path = path.strip_prefix('/')?;
-    let path = path.strip_suffix('/').unwrap_or(path);
-    let parts = path.split('/').collect::<Vec<_>>();
-    if parts.iter().any(|part| part.is_empty()) {
-        return None;
-    }
-    match parts.as_slice() {
-        [api, orgs] if api.eq_ignore_ascii_case("api") && orgs.eq_ignore_ascii_case("orgs") => {
-            Some(Endpoint::Collection)
-        }
-        [api, orgs, raw_org_id]
-            if api.eq_ignore_ascii_case("api")
-                && orgs.eq_ignore_ascii_case("orgs")
-                && !raw_org_id.eq_ignore_ascii_case("stats")
-                && !raw_org_id.eq_ignore_ascii_case("issues") =>
-        {
-            decode_capture(raw_org_id).map(Endpoint::Detail)
-        }
+
+    let path = ApiPath::parse(path)?;
+    match path.segments().as_slice() {
+        ["orgs"] => Some(Endpoint::Collection),
+        ["orgs", "stats" | "issues"] => None,
+        ["orgs", _] => path.decode(1).map(Endpoint::Detail),
         _ => None,
     }
 }
@@ -347,13 +335,6 @@ fn forbidden_response(request: &HttpRequest, identity: &NativeIngressIdentity) -
     json_response(request, StatusCode::FORBIDDEN, json!({"error":message}))
 }
 
-fn decode_capture(value: &str) -> Option<String> {
-    percent_encoding::percent_decode_str(value)
-        .decode_utf8()
-        .ok()
-        .map(|value| value.into_owned())
-}
-
 fn internal_error(_state: &IngressState, request: &HttpRequest) -> HttpResponse {
     foundation_error(
         _state,
@@ -386,18 +367,6 @@ fn foundation_error(
             "reason": reason,
         }),
     )
-}
-
-fn json_response(request: &HttpRequest, status: StatusCode, body: Value) -> HttpResponse {
-    if request.method() == Method::HEAD {
-        let encoded = serde_json::to_vec(&body).unwrap_or_default();
-        HttpResponse::build(status)
-            .content_type("application/json")
-            .insert_header((header::CONTENT_LENGTH, encoded.len().to_string()))
-            .finish()
-    } else {
-        HttpResponse::build(status).json(body)
-    }
 }
 
 #[cfg(test)]

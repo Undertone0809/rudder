@@ -1,9 +1,8 @@
 //! Six local Calendar source/event writes over the public native listener.
 //! Existing D1 validators, policy, SQL and atomic receipts remain authoritative.
+use super::api_error_response as error;
 use super::*;
-use crate::native_session_auth::NativeIngressIdentity;
 use actix_web::http::Method;
-use futures_util::StreamExt;
 use rudder_d1_persistence::calendar::{CalendarError, execute_calendar_for_actor};
 use serde_json::{Value, json};
 
@@ -18,37 +17,19 @@ pub(super) fn is_reserved_path(path: &str, method: &Method) -> bool {
     endpoint_for_path(path, method).is_some()
 }
 fn endpoint_for_path(path: &str, method: &Method) -> Option<Endpoint> {
-    let path = path.strip_prefix('/')?;
-    let parts: Vec<_> = path.strip_suffix('/').unwrap_or(path).split('/').collect();
-    if parts.iter().any(|part| part.is_empty())
-        || !(parts.len() == 5 || parts.len() == 6)
-        || !parts[0].eq_ignore_ascii_case("api")
-        || !parts[1].eq_ignore_ascii_case("orgs")
-        || !parts[3].eq_ignore_ascii_case("calendar")
-    {
-        return None;
-    }
-    let operation = match (
-        parts[4].to_ascii_lowercase().as_str(),
-        parts.len(),
-        method.as_str(),
-    ) {
-        ("sources", 5, "POST") => "source.create",
-        ("sources", 6, "PATCH") => "source.update",
-        ("sources", 6, "DELETE") => "source.delete",
-        ("events", 5, "POST") => "event.create",
-        ("events", 6, "PATCH") => "event.update",
-        ("events", 6, "DELETE") => "event.delete",
+    let path = ApiPath::parse(path)?;
+    let operation = match (path.segments().as_slice(), method.as_str()) {
+        (["orgs", _, "calendar", "sources"], "POST") => "source.create",
+        (["orgs", _, "calendar", "sources", _], "PATCH") => "source.update",
+        (["orgs", _, "calendar", "sources", _], "DELETE") => "source.delete",
+        (["orgs", _, "calendar", "events"], "POST") => "event.create",
+        (["orgs", _, "calendar", "events", _], "PATCH") => "event.update",
+        (["orgs", _, "calendar", "events", _], "DELETE") => "event.delete",
         _ => return None,
     };
-    let decode = |raw: &str| {
-        percent_encoding::percent_decode_str(raw)
-            .decode_utf8_lossy()
-            .into_owned()
-    };
     Some(Endpoint {
-        organization_id: decode(parts[2]),
-        id: parts.get(5).map(|id| decode(id)),
+        organization_id: path.decode_lossy(1)?,
+        id: path.decode_lossy(4),
         operation,
     })
 }
@@ -61,66 +42,22 @@ pub(super) async fn dispatch_alias(
     let Some(endpoint) = endpoint_for_path(request.uri().path(), request.method()) else {
         return error(404, "Calendar route not found");
     };
-    let mut body = Vec::new();
-    while let Some(chunk) = payload.next().await {
-        let Ok(chunk) = chunk else {
-            return error(400, "Invalid request body");
-        };
-        if body.len().saturating_add(chunk.len())
-            > state
-                .foundation
-                .config
-                .max_request_bytes
-                .min(10 * 1024 * 1024)
-        {
-            return error(413, "Request body too large");
-        }
-        body.extend_from_slice(&chunk);
-    }
-    if let Some(response) = malformed_public_json_response(&request, &body) {
+    let body = try_response!(read_request::load_write_body(&state, &mut payload).await);
+    if let Some(response) = read_request::body_or_host_rejection(&state, &request, &body) {
         return response;
     }
-    if let Some(response) = private_host_rejection(&state, &request) {
-        return response;
-    }
-    if state.config.forwarding_policy.identity(&request).is_err() {
-        return state
-            .foundation
-            .json_error(StatusCode::BAD_REQUEST, "invalid_forwarding_identity");
-    }
-    if state.config.identity_auth.is_none() {
-        return error(503, "Rust Calendar is unavailable");
-    }
-    let identity = match resolve_public_http_identity(&state, &request).await {
-        Ok(identity) => identity,
-        Err((status, code)) => return state.foundation.json_error(status, code),
-    };
-    if let Some(response) = agent_run_context_mismatch_response(&request, &identity) {
-        return response;
-    }
-    let Some((actor, session_id)) = agent_core::actor_and_session(&identity) else {
-        return error(403, "Board access required");
-    };
-    if actor.kind != "user" {
-        return error(403, "Board access required");
-    }
-    if matches!(&identity, NativeIngressIdentity::Session(_))
-        && !crate::local_account_ingress::has_trusted_board_origin(&request)
-    {
-        return error(403, crate::local_account_ingress::BOARD_ORIGIN_ERROR);
-    }
-    let Some(authorizer) = agent_core::native_authorizer(&identity, &actor, &session_id, &state)
-    else {
-        return error(401, "Unauthorized");
-    };
-    let _permit = match state.foundation.admission.acquire().await {
-        Ok(permit) => permit,
-        Err(_) => {
-            return state
-                .foundation
-                .json_error(StatusCode::SERVICE_UNAVAILABLE, "request_queue_full");
-        }
-    };
+    let access = try_response!(
+        WriteActor::resolve(
+            &state,
+            &request,
+            WriteScope::Board,
+            "Rust Calendar is unavailable"
+        )
+        .await
+    );
+    let authorizer = try_response!(access.authorizer(&state));
+    let actor = &access.actor;
+    let _permit = try_response!(state.foundation.admit().await);
     let DatabaseState::Configured(pool) = &state.foundation.database else {
         return error(503, "Rust Calendar is unavailable");
     };
@@ -171,10 +108,6 @@ pub(super) async fn dispatch_alias(
         Err(CalendarError::Http(status, message)) => error(status, &message),
         Err(CalendarError::Database(_)) => error(500, "Internal server error"),
     }
-}
-fn error(status: u16, message: &str) -> HttpResponse {
-    HttpResponse::build(StatusCode::from_u16(status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR))
-        .json(json!({"error":message}))
 }
 
 #[cfg(test)]

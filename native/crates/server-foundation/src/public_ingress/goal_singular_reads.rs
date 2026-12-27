@@ -74,27 +74,8 @@ pub(super) async fn dispatch(
     if let Some(response) = private_host_rejection(&state, &request) {
         return response;
     }
-    if state.config.identity_auth.is_none() {
-        return state.foundation.json_error(
-            StatusCode::SERVICE_UNAVAILABLE,
-            "native_identity_unavailable",
-        );
-    }
-    let identity = match resolve_public_http_identity(&state, &request).await {
-        Ok(identity) => identity,
-        Err((status, code)) => return state.foundation.json_error(status, code),
-    };
-    if let Some(response) = agent_run_context_mismatch_response(&request, &identity) {
-        return response;
-    }
-    let _permit = match state.foundation.admission.acquire().await {
-        Ok(permit) => permit,
-        Err(AdmissionError::QueueFull) => {
-            return state
-                .foundation
-                .json_error(StatusCode::SERVICE_UNAVAILABLE, "request_queue_full");
-        }
-    };
+    let identity = try_response!(state.checked_identity(&request).await);
+    let _permit = try_response!(state.foundation.admit().await);
     let paged = matches!(view, GoalReadView::History | GoalReadView::Timeline);
     let input = GoalReadRequest {
         view,

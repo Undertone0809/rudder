@@ -623,6 +623,33 @@ async function callTool(
   }
 }
 
+const ISSUE_FIELDS = [
+  "description", "status", "priority", "assigneeAgentId", "projectId",
+  "goalId", "parentId", "requestDepth", "billingCode",
+];
+
+// These browser commands accept the same ordered strings as CLI positionals
+// and as named fields on the direct API. Never forward additional input here.
+const BROWSER_POSITIONAL_FIELDS = new Map<string, string[]>([
+  ["browser.tabs", []],
+  ["browser.user-tabs", []],
+  ["browser.open", ["url"]],
+  ["browser.navigate", ["tabId", "url"]],
+  ["browser.back", ["tabId"]],
+  ["browser.forward", ["tabId"]],
+  ["browser.reload", ["tabId"]],
+  ["browser.read", ["tabId"]],
+  ["browser.click", ["tabId", "ref"]],
+  ["browser.close", ["tabId"]],
+]);
+
+// Direct requests keep the complete payload. The CLI takes tabId separately.
+const BROWSER_TAB_INPUT_COMMANDS = new Set([
+  "browser.snapshot", "browser.locator", "browser.cua", "browser.dom-cua",
+  "browser.dialog", "browser.logs", "browser.download", "browser.assets",
+  "browser.content", "browser.wait", "browser.screenshot",
+]);
+
 async function callToolDirectlyIfSupported(
   toolName: string,
   rawArgs: unknown,
@@ -644,6 +671,17 @@ async function callToolDirectlyIfSupported(
     capabilityId, input, env, api, { requiredRuntimeString, requiredString, optionalString },
   );
   if (d1Result) return success(d1Result.data);
+  const fields = BROWSER_POSITIONAL_FIELDS.get(capabilityId);
+  if (fields || BROWSER_TAB_INPUT_COMMANDS.has(capabilityId) || capabilityId === "browser.clipboard") {
+    const action = capabilityId.slice("browser.".length).replaceAll("-", "_");
+    const payload = fields
+      ? Object.fromEntries(fields.map((key) => [key, requiredString(input, key)]))
+      : input;
+    return success(await api.post(`/api/browser/${action}`, payload));
+  }
+  const goalPath = () => `/api/goals/${encodeURIComponent(requiredAnyString(input, ["goal", "goalId"]))}`;
+  const issuePath = () => `/api/issues/${encodeURIComponent(requiredAnyString(input, ["issue", "issueId"]))}`;
+  const runPath = () => `/api/run-intelligence/runs/${encodeURIComponent(requiredString(input, "run"))}`;
   switch (capabilityId) {
     case "agent.me":
       return success(await api.get("/api/agents/me"));
@@ -672,7 +710,7 @@ async function callToolDirectlyIfSupported(
     case "goal.context":
       requiredRuntimeString(env, "RUDDER_AGENT_ID");
       return success(await api.get(
-        `/api/goals/${encodeURIComponent(requiredAnyString(input, ["goal", "goalId"]))}/agent-context`,
+        `${goalPath()}/agent-context`,
       ));
     case "goal.progress": {
       const payload = createGoalActivitySchema.parse({
@@ -682,7 +720,7 @@ async function callToolDirectlyIfSupported(
         idempotencyKey: requiredString(input, "idempotencyKey"),
       });
       return success(await api.post(
-        `/api/goals/${encodeURIComponent(requiredAnyString(input, ["goal", "goalId"]))}/activities`,
+        `${goalPath()}/activities`,
         payload,
       ));
     }
@@ -710,7 +748,7 @@ async function callToolDirectlyIfSupported(
         idempotencyKey: requiredString(input, "idempotencyKey"),
       });
       return success(await api.post(
-        `/api/goals/${encodeURIComponent(requiredAnyString(input, ["goal", "goalId"]))}/change-proposals`,
+        `${goalPath()}/change-proposals`,
         payload,
       ));
     }
@@ -727,7 +765,7 @@ async function callToolDirectlyIfSupported(
         idempotencyKey: requiredString(input, "idempotencyKey"),
       });
       return success(await api.post(
-        `/api/goals/${encodeURIComponent(requiredAnyString(input, ["goal", "goalId"]))}/result-proposals`,
+        `${goalPath()}/result-proposals`,
         payload,
       ));
     }
@@ -735,15 +773,7 @@ async function callToolDirectlyIfSupported(
       const orgId = requiredRuntimeString(env, "RUDDER_ORG_ID");
       const payload = createIssueSchema.parse({
         title: requiredString(input, "title"),
-        description: input.description,
-        status: input.status,
-        priority: input.priority,
-        assigneeAgentId: input.assigneeAgentId,
-        projectId: input.projectId,
-        goalId: input.goalId,
-        parentId: input.parentId,
-        requestDepth: input.requestDepth,
-        billingCode: input.billingCode,
+        ...Object.fromEntries(ISSUE_FIELDS.map((key) => [key, input[key]])),
         labelIds: input.labelIds,
       });
       return success(await api.post(
@@ -752,14 +782,14 @@ async function callToolDirectlyIfSupported(
       ));
     }
     case "issue.get":
-      return success(await api.get(`/api/issues/${encodeURIComponent(requiredAnyString(input, ["issue", "issueId"]))}`));
+      return success(await api.get(issuePath()));
     case "issue.context": {
       const params = new URLSearchParams();
       const wakeCommentId = optionalString(input.wakeCommentId);
       if (wakeCommentId) params.set("wakeCommentId", wakeCommentId);
       const query = params.toString();
       return success(await api.get(
-        `/api/issues/${encodeURIComponent(requiredAnyString(input, ["issue", "issueId"]))}/heartbeat-context${query ? `?${query}` : ""}`,
+        `${issuePath()}/heartbeat-context${query ? `?${query}` : ""}`,
       ));
     }
     case "issue.comments.list": {
@@ -767,12 +797,12 @@ async function callToolDirectlyIfSupported(
       appendOptionalQuery(params, "after", input.after);
       appendOptionalQuery(params, "order", input.order ?? "desc");
       return success(await api.get(
-        `/api/issues/${encodeURIComponent(requiredAnyString(input, ["issue", "issueId"]))}/comments?${params}`,
+        `${issuePath()}/comments?${params}`,
       ));
     }
     case "issue.comments.get":
       return success(await api.get(
-        `/api/issues/${encodeURIComponent(requiredAnyString(input, ["issue", "issueId"]))}/comments/${encodeURIComponent(requiredAnyString(input, ["comment", "commentId"]))}`,
+        `${issuePath()}/comments/${encodeURIComponent(requiredAnyString(input, ["comment", "commentId"]))}`,
       ));
     case "issue.checkout": {
       const expectedStatuses = parseCsvInput(input.expectedStatuses, "todo,backlog,blocked");
@@ -781,7 +811,7 @@ async function callToolDirectlyIfSupported(
         expectedStatuses,
       });
       return success(await api.post(
-        `/api/issues/${encodeURIComponent(requiredAnyString(input, ["issue", "issueId"]))}/checkout`,
+        `${issuePath()}/checkout`,
         payload,
       ));
     }
@@ -791,14 +821,14 @@ async function callToolDirectlyIfSupported(
         reopen: input.reopen === true ? true : undefined,
       });
       return success(await api.post(
-        `/api/issues/${encodeURIComponent(requiredAnyString(input, ["issue", "issueId"]))}/comments`,
+        `${issuePath()}/comments`,
         payload,
       ));
     }
     case "issue.done": {
       const comment = requiredAnyString(input, ["comment", "body"]);
       return success(await api.patch(
-        `/api/issues/${encodeURIComponent(requiredAnyString(input, ["issue", "issueId"]))}`,
+        issuePath(),
         { status: "done", comment },
       ));
     }
@@ -814,43 +844,24 @@ async function callToolDirectlyIfSupported(
       ));
     case "runs.get":
       return success(await api.get(
-        `/api/run-intelligence/runs/${encodeURIComponent(requiredString(input, "run"))}?projection=summary`,
+        `${runPath()}?projection=summary`,
       ));
     case "runs.events":
       return success(await api.get(
-        `/api/run-intelligence/runs/${encodeURIComponent(requiredString(input, "run"))}/events?${buildDirectRunEventsQuery(input)}`,
+        `${runPath()}/events?${buildDirectRunEventsQuery(input)}`,
       ));
     case "runs.log":
       return success(await api.get(
-        `/api/run-intelligence/runs/${encodeURIComponent(requiredString(input, "run"))}/log?${buildDirectRunLogQuery(input)}`,
+        `${runPath()}/log?${buildDirectRunLogQuery(input)}`,
       ));
     case "runs.transcript":
       return success(await api.get(
-        `/api/run-intelligence/runs/${encodeURIComponent(requiredString(input, "run"))}/transcript?${buildDirectRunTranscriptQuery(input)}`,
+        `${runPath()}/transcript?${buildDirectRunTranscriptQuery(input)}`,
       ));
     case "runs.errors":
       return success(await api.get(
-        `/api/run-intelligence/runs/${encodeURIComponent(requiredString(input, "run"))}/errors?${buildDirectRunErrorsQuery(input)}`,
+        `${runPath()}/errors?${buildDirectRunErrorsQuery(input)}`,
       ));
-    case "browser.tabs":
-      return success(await api.post("/api/browser/tabs", {}));
-    case "browser.user-tabs":
-      return success(await api.post("/api/browser/user_tabs", {}));
-    case "browser.open":
-      return success(await api.post("/api/browser/open", {
-        url: requiredString(input, "url"),
-      }));
-    case "browser.navigate":
-      return success(await api.post("/api/browser/navigate", {
-        tabId: requiredString(input, "tabId"),
-        url: requiredString(input, "url"),
-      }));
-    case "browser.back":
-    case "browser.forward":
-    case "browser.reload":
-      return success(await api.post(`/api/browser/${capabilityId.slice("browser.".length)}`, {
-        tabId: requiredString(input, "tabId"),
-      }));
     case "browser.viewport":
       return success(await api.post("/api/browser/viewport", {
         action: requiredString(input, "action"),
@@ -861,40 +872,12 @@ async function callToolDirectlyIfSupported(
       return success(await api.post("/api/browser/visibility", {
         ...(typeof input.visible === "boolean" ? { visible: input.visible } : {}),
       }));
-    case "browser.snapshot":
-    case "browser.locator":
-    case "browser.cua":
-    case "browser.dialog":
-    case "browser.clipboard":
-    case "browser.logs":
-    case "browser.download":
-    case "browser.assets":
-    case "browser.content":
-    case "browser.wait":
-      return success(await api.post(`/api/browser/${capabilityId.slice("browser.".length)}`, input));
-    case "browser.dom-cua":
-      return success(await api.post("/api/browser/dom_cua", input));
-    case "browser.read":
-      return success(await api.post("/api/browser/read", {
-        tabId: requiredString(input, "tabId"),
-      }));
-    case "browser.click":
-      return success(await api.post("/api/browser/click", {
-        tabId: requiredString(input, "tabId"),
-        ref: requiredString(input, "ref"),
-      }));
     case "browser.type":
       return success(await api.post("/api/browser/type", {
         tabId: requiredString(input, "tabId"),
         ref: requiredString(input, "ref"),
         text: requiredString(input, "text"),
         ...(input.submit === true ? { submit: true } : {}),
-      }));
-    case "browser.screenshot":
-      return success(await api.post("/api/browser/screenshot", input));
-    case "browser.close":
-      return success(await api.post("/api/browser/close", {
-        tabId: requiredString(input, "tabId"),
       }));
     default:
       return null;
@@ -906,13 +889,9 @@ function buildDirectRunsListQuery(input: Record<string, unknown>): string {
   appendOptionalQuery(params, "updatedAfter", input.updatedAfter);
   appendOptionalQuery(params, "runIdPrefix", input.runIdPrefix);
   appendOptionalQuery(params, "agentId", input.relatedAgentId);
-  appendOptionalQuery(params, "status", input.status);
-  appendOptionalQuery(params, "runtime", input.runtime);
-  appendOptionalQuery(params, "issueId", input.issueId);
-  appendOptionalQuery(params, "usedSkill", input.usedSkill);
-  appendOptionalQuery(params, "loadedSkill", input.loadedSkill);
-  appendOptionalQuery(params, "createdBefore", input.createdBefore);
-  appendOptionalQuery(params, "cursor", input.cursor);
+  for (const key of ["status", "runtime", "issueId", "usedSkill", "loadedSkill", "createdBefore", "cursor"]) {
+    appendOptionalQuery(params, key, input[key]);
+  }
   params.set("limit", String(parsePositiveInteger(input.limit, 50)));
   return params.toString();
 }
@@ -991,14 +970,8 @@ function hasLocalImageInputs(value: unknown): boolean {
 }
 
 function mcpApiClient(env: McpServerEnv, signal?: AbortSignal): RudderApiClient {
-  const apiBase = optionalString(env.RUDDER_API_URL);
-  if (!apiBase) {
-    const err = new Error("Rudder MCP runtime context is incomplete. Missing RUDDER_API_URL.");
-    (err as Error & { code?: string }).code = "rudder_mcp_missing_runtime_context";
-    throw err;
-  }
   return new RudderApiClient({
-    apiBase,
+    apiBase: requiredRuntimeString(env, "RUDDER_API_URL"),
     apiKey: optionalString(env.RUDDER_API_KEY) ?? undefined,
     agentId: optionalString(env.RUDDER_AGENT_ID) ?? undefined,
     runId: optionalString(env.RUDDER_RUN_ID) ?? undefined,
@@ -1127,268 +1100,185 @@ function parseCsvInput(value: unknown, fallback: string): string[] {
     .filter(Boolean);
 }
 
+// Only these commands use a fixed sequence of positional arguments followed by
+// ordinary value options. Keep the order explicit, independent of input key order.
+const SIMPLE_CLI_COMMANDS: Record<string, {
+  positional?: string[];
+  options?: string[];
+}> = {
+  "agent.me": {},
+  "agent.inbox": {},
+  "agent.capabilities": {},
+  "goal.context": { positional: ["goal"] },
+  "issue.get": { positional: ["issue"] },
+  "issue.list": { options: ["status", "assigneeAgentId", "projectId"] },
+  "issue.search": { positional: ["query"], options: ["status", "assigneeAgentId", "projectId"] },
+  "issue.context": { positional: ["issue"], options: ["wakeCommentId"] },
+  "issue.checkout": { positional: ["issue"], options: ["expectedStatuses"] },
+  "issue.comments.list": { positional: ["issue"], options: ["after", "order"] },
+  "issue.comments.get": { positional: ["issue", "comment"] },
+  "project.list": {},
+  "project.get": { positional: ["project"] },
+  "library.file.get": { positional: ["path"] },
+  "library.file.ref": { positional: ["path"] },
+  "library.file.link": { positional: ["path"] },
+  "approval.get": { positional: ["approval"] },
+  "approval.issues": { positional: ["approval"] },
+  "skill.list": {},
+  "skill.search": { positional: ["query"] },
+  "skill.get": { positional: ["skill"] },
+  "skill.file": { positional: ["skill"], options: ["path"] },
+  "skill.scan-local": { options: ["roots"] },
+  "skill.scan-projects": { options: ["projectIds", "workspaceIds"] },
+  "plugin.search": { positional: ["query"] },
+  "automation.list": { options: ["status", "assigneeAgentId", "projectId", "outputMode"] },
+  "automation.get": { positional: ["automation"] },
+  "automation.runs": { positional: ["automation"], options: ["limit"] },
+  "automation.triggers.list": { positional: ["automation"] },
+  "automation.triggers.delete": { positional: ["trigger"] },
+  "automation.triggers.rotate-secret": { positional: ["trigger"] },
+  "automation.enable": { positional: ["automation"] },
+  "automation.disable": { positional: ["automation"] },
+  "chat.list": { options: ["status", "query", "limit"] },
+  "chat.search": { positional: ["query"], options: ["status", "scope", "limit", "snippetChars"] },
+  "chat.get": { positional: ["chat"] },
+  "chat.archive": { positional: ["chat"] },
+  "runs.get": { positional: ["run"] },
+  "runs.events": { positional: ["run"], options: ["cursor", "afterSeq", "limit", "maxChars"] },
+  "runs.log": { positional: ["run"], options: ["maxChars", "offset", "limitBytes"] },
+  "runs.errors": { positional: ["run"], options: ["maxChars", "cursor"] },
+  "runs.cancel": { positional: ["run"] },
+  "runs.retry": { positional: ["run"] },
+};
+
 function cliArgsForCapability(
   capabilityId: string,
   input: Record<string, unknown>,
   tempFiles: TempFilePlan[],
   env: McpServerEnv,
 ): string[] {
-  getAgentCliCapabilityById(capabilityId);
+  // Legacy aliases are canonicalized by buildAgentV1ToolCallPlan before validation.
+  const args = capabilityId === "organization.members.list" ? ["org", "members"] : capabilityId.split(".");
+  const required = (key: string) => requiredString(input, key);
+  const options = (...keys: string[]) => {
+    for (const key of keys) {
+      const flag = key.replace(/[A-Z]/g, (letter) => `-${letter.toLowerCase()}`);
+      pushOptional(args, `--${flag}`, input[key]);
+    }
+    return args;
+  };
+  const fields = BROWSER_POSITIONAL_FIELDS.get(capabilityId);
+  if (fields) return [...args, ...fields.map(required)];
+  if (BROWSER_TAB_INPUT_COMMANDS.has(capabilityId)) {
+    args.push(required("tabId"));
+    const payload = { ...input };
+    delete payload.tabId;
+    if (capabilityId !== "browser.screenshot" || Object.keys(payload).length > 0) {
+      args.push("--input", JSON.stringify(payload));
+    }
+    return args;
+  }
+
+  if (Object.hasOwn(SIMPLE_CLI_COMMANDS, capabilityId)) {
+    const simple = SIMPLE_CLI_COMMANDS[capabilityId];
+    for (const key of simple.positional ?? []) args.push(required(key));
+    return options(...(simple.options ?? []));
+  }
 
   switch (capabilityId) {
-    case "agent.me":
-      return ["agent", "me"];
-    case "agent.inbox":
-      return ["agent", "inbox"];
-    case "agent.capabilities":
-      return ["agent", "capabilities"];
-    case "organization.members.list": {
-      const args = ["org", "members"];
+    case "organization.members.list":
       pushOptional(args, "--org-id", env.RUDDER_ORG_ID);
-      pushOptional(args, "--query", input.query);
+      options("query");
       pushOptional(args, "--type", input.type ?? "all");
-      pushOptional(args, "--limit", input.limit);
-      pushOptional(args, "--cursor", input.cursor);
-      return args;
-    }
+      return options("limit", "cursor");
     case "organization.brand_color.update":
       return d1Capabilities.organizationBrandColorCliArgs(input, env, requiredString, pushOptional);
-    case "agent.update": {
-      const args = ["agent", "update"];
-      pushRuntimeAgentArg(args, input, env, false);
-      pushOptional(args, "--name", input.name);
-      pushOptional(args, "--role", input.role);
-      pushOptional(args, "--title", input.title);
+    case "agent.update":
+      pushRuntimeAgentArg(args, env, false);
+      options("name", "role", "title");
       pushOptional(args, "--capabilities", input.capabilities ?? input.description);
       pushBoolean(args, "--clear-title", input.clearTitle);
       pushBoolean(args, "--clear-capabilities", input.clearCapabilities ?? input.clearDescription);
       return args;
-    }
-    case "agent.skills.create": {
-      const args = ["agent", "skills", "create"];
-      pushRuntimeAgentArg(args, input, env, false);
-      pushOptional(args, "--name", input.name);
-      pushOptional(args, "--slug", input.slug);
-      pushOptional(args, "--description", input.description);
+    case "agent.skills.create":
+      pushRuntimeAgentArg(args, env, false);
+      options("name", "slug", "description");
       pushOptional(args, "--markdown", input.markdown ?? input.body);
       pushBoolean(args, "--enable", input.enable);
       return args;
-    }
-    case "agent.skills.enable": {
-      const args = ["agent", "skills", "enable"];
-      pushRuntimeAgentArg(args, input, env, true);
+    case "agent.skills.enable":
+      pushRuntimeAgentArg(args, env, true);
       pushStringListArgs(args, input.selectionRefs ?? input.selections ?? input.skills, "selectionRefs");
       return args;
-    }
-    case "agent.skills.sync": {
-      const args = ["agent", "skills", "sync"];
-      pushRuntimeAgentArg(args, input, env, true);
-      pushOptional(args, "--desired-skills", input.desiredSkills);
-      return args;
-    }
-    case "goal.list": {
-      const args = ["goal", "list"];
+    case "agent.skills.sync":
+      pushRuntimeAgentArg(args, env, true);
+      return options("desiredSkills");
+    case "goal.list":
       pushOptional(args, "--lifecycle", input.lifecycle ?? "active");
       if (typeof input.focus === "boolean") args.push("--focus", String(input.focus));
-      pushOptional(args, "--facet", input.facet);
+      options("facet");
       if (input.limit !== undefined) args.push("--limit", String(input.limit));
       return args;
-    }
-    case "goal.context":
-      return ["goal", "context", requiredAnyString(input, ["goal", "goalId"])];
-    case "goal.progress": {
-      const args = [
-        "goal",
-        "progress",
-        requiredAnyString(input, ["goal", "goalId"]),
-        "--summary",
-        requiredString(input, "summary"),
-        "--evidence-refs",
-        JSON.stringify(input.evidenceRefs),
-        "--idempotency-key",
-        requiredString(input, "idempotencyKey"),
-      ];
-      pushOptional(args, "--activity-kind", input.activityKind);
-      return args;
-    }
-    case "goal.checkpoint": {
-      const args = [
-        "goal",
-        "checkpoint",
-        requiredAnyString(input, ["goal", "goalId"]),
-        "--summary",
-        requiredString(input, "summary"),
-        "--evidence-refs",
-        JSON.stringify(input.evidenceRefs),
-        "--expected-plan-revision",
-        String(input.expectedPlanRevision),
-        "--continuation",
-        JSON.stringify(input.continuation),
-        "--idempotency-key",
-        requiredString(input, "idempotencyKey"),
-      ];
+    case "goal.progress":
+    case "goal.checkpoint":
+      args.push(required("goal"), "--summary", required("summary"), "--evidence-refs", JSON.stringify(input.evidenceRefs));
+      if (capabilityId === "goal.checkpoint") {
+        args.push("--expected-plan-revision", String(input.expectedPlanRevision));
+        args.push("--continuation", JSON.stringify(input.continuation));
+      }
+      args.push("--idempotency-key", required("idempotencyKey"));
+      if (capabilityId === "goal.progress") return options("activityKind");
       if (input.plan !== undefined) args.push("--plan", JSON.stringify(input.plan));
       return args;
-    }
-    case "goal.change.propose": {
-      const args = [
-        "goal",
-        "change",
-        "propose",
-        requiredAnyString(input, ["goal", "goalId"]),
-        "--contract-revision",
-        String(input.contractRevision),
-        "--after-contract",
-        JSON.stringify(input.afterContract),
-        "--rationale",
-        requiredString(input, "rationale"),
-        "--idempotency-key",
-        requiredString(input, "idempotencyKey"),
-      ];
-      if (input.evidenceRefs !== undefined) {
-        args.push("--evidence-refs", JSON.stringify(input.evidenceRefs));
+    case "goal.change.propose":
+    case "goal.result.propose":
+      args.push(required("goal"), "--contract-revision", String(input.contractRevision));
+      if (capabilityId === "goal.change.propose") {
+        args.push("--after-contract", JSON.stringify(input.afterContract), "--rationale", required("rationale"));
+        args.push("--idempotency-key", required("idempotencyKey"));
+        if (input.evidenceRefs !== undefined) args.push("--evidence-refs", JSON.stringify(input.evidenceRefs));
+        return args;
       }
-      return args;
-    }
-    case "goal.result.propose": {
-      const args = [
-        "goal",
-        "result",
-        "propose",
-        requiredAnyString(input, ["goal", "goalId"]),
-        "--contract-revision",
-        String(input.contractRevision),
-        "--criteria",
-        JSON.stringify(input.criteria),
-        "--evidence-refs",
-        JSON.stringify(input.evidenceRefs),
-        "--risk-summary",
-        requiredString(input, "riskSummary"),
-        "--idempotency-key",
-        requiredString(input, "idempotencyKey"),
-      ];
+      args.push("--criteria", JSON.stringify(input.criteria), "--evidence-refs", JSON.stringify(input.evidenceRefs));
+      args.push("--risk-summary", required("riskSummary"), "--idempotency-key", required("idempotencyKey"));
       if (input.resultValue !== undefined) args.push("--result-value", JSON.stringify(input.resultValue));
-      pushOptional(args, "--decision", input.decision);
+      options("decision");
       if (input.resultPayload !== undefined) args.push("--result-payload", JSON.stringify(input.resultPayload));
       return args;
-    }
-    case "issue.create": {
-      const args = ["issue", "create", "--title", requiredString(input, "title")];
-      pushOptional(args, "--description", input.description);
-      pushOptional(args, "--status", input.status);
-      pushOptional(args, "--priority", input.priority);
-      pushOptional(args, "--assignee-agent-id", input.assigneeAgentId);
-      pushOptional(args, "--project-id", input.projectId);
-      pushOptional(args, "--goal-id", input.goalId);
-      pushOptional(args, "--parent-id", input.parentId);
-      pushOptional(args, "--request-depth", input.requestDepth);
-      pushOptional(args, "--billing-code", input.billingCode);
+    case "issue.create":
+      args.push("--title", required("title"));
+      options(...ISSUE_FIELDS);
       if (Array.isArray(input.labelIds)) {
         for (const labelId of input.labelIds) args.push("--label-id", String(labelId));
       }
       return args;
-    }
-    case "issue.get":
-      return ["issue", "get", requiredAnyString(input, ["issue", "issueId"])];
-    case "issue.list": {
-      const args = ["issue", "list"];
-      pushOptional(args, "--status", input.status);
-      pushOptional(args, "--assignee-agent-id", input.assigneeAgentId);
-      pushOptional(args, "--project-id", input.projectId);
-      return args;
-    }
-    case "issue.search": {
-      const args = ["issue", "search", requiredString(input, "query")];
-      pushOptional(args, "--status", input.status);
-      pushOptional(args, "--assignee-agent-id", input.assigneeAgentId);
-      pushOptional(args, "--project-id", input.projectId);
-      return args;
-    }
-    case "issue.context": {
-      const args = ["issue", "context", requiredAnyString(input, ["issue", "issueId"])];
-      pushOptional(args, "--wake-comment-id", input.wakeCommentId);
-      return args;
-    }
-    case "issue.checkout": {
-      const args = ["issue", "checkout", requiredAnyString(input, ["issue", "issueId"])];
-      pushOptional(args, "--expected-statuses", input.expectedStatuses);
-      return args;
-    }
-    case "issue.comment": {
-      const args = ["issue", "comment", requiredAnyString(input, ["issue", "issueId"])];
+    case "issue.comment":
+    case "approval.comment":
+      args.push(required(args[0]));
       pushBodyFile(args, "--body-file", firstNonBlankString(input, ["body", "comment"]), tempFiles);
-      pushImages(args, input.images);
-      if (input.reopen === true) args.push("--reopen");
-      return args;
-    }
-    case "issue.comments.list": {
-      const args = ["issue", "comments", "list", requiredAnyString(input, ["issue", "issueId"])];
-      pushOptional(args, "--after", input.after);
-      pushOptional(args, "--order", input.order);
-      return args;
-    }
-    case "issue.comments.get":
-      return ["issue", "comments", "get", requiredAnyString(input, ["issue", "issueId"]), requiredAnyString(input, ["comment", "commentId"])];
-    case "issue.update": {
-      const args = ["issue", "update", requiredAnyString(input, ["issue", "issueId"])];
-      pushOptional(args, "--title", input.title);
-      pushOptional(args, "--description", input.description);
-      pushOptional(args, "--status", input.status);
-      pushOptional(args, "--priority", input.priority);
-      pushOptional(args, "--assignee-agent-id", input.assigneeAgentId);
-      pushOptional(args, "--project-id", input.projectId);
-      pushOptional(args, "--goal-id", input.goalId);
-      pushOptional(args, "--parent-id", input.parentId);
-      pushOptional(args, "--request-depth", input.requestDepth);
-      pushOptional(args, "--billing-code", input.billingCode);
-      pushOptional(args, "--hidden-at", input.hiddenAt);
-      const comment = firstNonBlankString(input, ["comment", "body"]);
-      if (comment) {
-        pushBodyFile(args, "--comment-file", comment, tempFiles);
+      if (capabilityId === "issue.comment") {
+        pushImages(args, input.images);
+        pushBoolean(args, "--reopen", input.reopen);
       }
-      pushImages(args, input.images);
       return args;
-    }
-    case "issue.review": {
-      const args = ["issue", "review", requiredAnyString(input, ["issue", "issueId"]), "--decision", requiredString(input, "decision")];
-      pushBodyFile(args, "--comment-file", firstNonBlankString(input, ["comment", "body"]), tempFiles);
-      return args;
-    }
-    case "issue.commit": {
-      const args = ["issue", "commit", requiredAnyString(input, ["issue", "issueId"]), "--sha", requiredString(input, "sha"), "--message", requiredString(input, "message")];
-      pushOptional(args, "--branch", input.branch);
-      pushOptional(args, "--repo-path", input.repoPath);
-      pushOptional(args, "--workspace-path", input.workspacePath);
-      pushOptional(args, "--count", input.count);
-      return args;
-    }
-    case "issue.done": {
-      const args = ["issue", "done", requiredAnyString(input, ["issue", "issueId"])];
-      pushBodyFile(args, "--comment-file", firstNonBlankString(input, ["comment", "body"]), tempFiles);
-      pushImages(args, input.images);
-      return args;
-    }
+    case "issue.update":
+    case "issue.review":
+    case "issue.done":
     case "issue.block": {
-      const args = ["issue", "block", requiredAnyString(input, ["issue", "issueId"])];
-      pushBodyFile(args, "--comment-file", firstNonBlankString(input, ["comment", "body"]), tempFiles);
-      pushImages(args, input.images);
+      args.push(required("issue"));
+      if (capabilityId === "issue.update") options("title", ...ISSUE_FIELDS, "hiddenAt");
+      if (capabilityId === "issue.review") args.push("--decision", required("decision"));
+      const comment = firstNonBlankString(input, ["comment", "body"]);
+      if (comment || capabilityId !== "issue.update") pushBodyFile(args, "--comment-file", comment, tempFiles);
+      if (capabilityId !== "issue.review") pushImages(args, input.images);
       return args;
     }
-    case "project.list":
-      return ["project", "list"];
-    case "project.get":
-      return ["project", "get", requiredAnyString(input, ["project", "projectId"])];
-    case "project.create": {
-      const args = ["project", "create", "--name", requiredString(input, "name")];
-      pushOptional(args, "--description", input.description);
-      pushOptional(args, "--status", input.status);
-      pushOptional(args, "--goal-id", input.goalId);
-      pushOptional(args, "--goal-ids", input.goalIds);
-      pushOptional(args, "--lead-agent-id", input.leadAgentId);
-      pushOptional(args, "--target-date", input.targetDate);
-      pushOptional(args, "--color", input.color);
-      return args;
-    }
+    case "issue.commit":
+      args.push(required("issue"), "--sha", required("sha"), "--message", required("message"));
+      return options("branch", "repoPath", "workspacePath", "count");
+    case "project.create":
+      args.push("--name", required("name"));
+      return options("description", "status", "goalId", "goalIds", "leadAgentId", "targetDate", "color");
     case "project.update":
       return d1Capabilities.projectUpdateCliArgs(input, {
         requiredAnyString,
@@ -1396,354 +1286,105 @@ function cliArgsForCapability(
         optionalString,
         pushOptional,
       });
-    case "user.activity": {
-      const args = ["user", "activity"];
-      pushOptional(args, "--user", input.user);
-      pushOptional(args, "--since", input.since);
-      pushOptional(args, "--until", input.until);
-      pushOptional(args, "--include", input.include);
+    case "user.activity":
+      options("user", "since", "until", "include");
       pushOptional(args, "--agent-id", input.relatedAgentId);
-      pushOptional(args, "--project-id", input.projectId);
-      pushOptional(args, "--issue-id", input.issueId);
-      pushOptional(args, "--limit", input.limit);
-      pushOptional(args, "--cursor", input.cursor);
-      return args;
-    }
+      return options("projectId", "issueId", "limit", "cursor");
     case "library.file.list":
-      return ["library", "file", "list", optionalString(input.directory ?? input.path) ?? optionalString(env.RUDDER_PROJECT_LIBRARY_PATH) ?? "projects"];
-    case "library.file.get":
-      return ["library", "file", "get", requiredString(input, "path")];
-    case "library.file.ref":
-      return ["library", "file", "ref", requiredString(input, "path")];
-    case "library.file.link":
-      return ["library", "file", "link", requiredString(input, "path")];
-    case "library.file.put": {
-      const args = ["library", "file", "put", requiredString(input, "path")];
+      args.push(optionalString(input.directory ?? input.path) ?? optionalString(env.RUDDER_PROJECT_LIBRARY_PATH) ?? "projects");
+      return args;
+    case "library.file.put":
+      args.push(required("path"));
       pushBodyFile(args, "--body-file", input.body ?? input.content, tempFiles);
       return args;
-    }
-    case "approval.get":
-      return ["approval", "get", requiredAnyString(input, ["approval", "approvalId"])];
-    case "approval.issues":
-      return ["approval", "issues", requiredAnyString(input, ["approval", "approvalId"])];
-    case "approval.comment": {
-      const args = ["approval", "comment", requiredAnyString(input, ["approval", "approvalId"])];
-      pushBodyFile(args, "--body-file", firstNonBlankString(input, ["body", "comment"]), tempFiles);
-      return args;
-    }
-    case "skill.list":
-      return ["skill", "list"];
-    case "skill.search":
-      return ["skill", "search", requiredString(input, "query")];
-    case "skill.get":
-      return ["skill", "get", requiredAnyString(input, ["skill", "skillId"])];
-    case "skill.file": {
-      const args = ["skill", "file", requiredAnyString(input, ["skill", "skillId"])];
-      pushOptional(args, "--path", input.path);
-      return args;
-    }
-    case "skill.import": {
-      const args = ["skill", "import", "--source", requiredString(input, "source")];
-      return args;
-    }
-    case "skill.scan-local": {
-      const args = ["skill", "scan-local"];
-      pushOptional(args, "--roots", input.roots);
-      return args;
-    }
-    case "skill.scan-projects": {
-      const args = ["skill", "scan-projects"];
-      pushOptional(args, "--project-ids", input.projectIds);
-      pushOptional(args, "--workspace-ids", input.workspaceIds);
-      return args;
-    }
-    case "plugin.search":
-      return ["plugin", "search", requiredString(input, "query")];
+    case "skill.import":
+      return [...args, "--source", required("source")];
     case "plugin.get":
-      return ["plugin", "get", requiredAnyString(input, ["plugin", "pluginId"])];
-    case "browser.tabs":
-      return ["browser", "tabs"];
-    case "browser.user-tabs":
-      return ["browser", "user-tabs"];
-    case "browser.open":
-      return ["browser", "open", requiredString(input, "url")];
-    case "browser.navigate":
-      return ["browser", "navigate", requiredString(input, "tabId"), requiredString(input, "url")];
-    case "browser.back":
-      return ["browser", "back", requiredString(input, "tabId")];
-    case "browser.forward":
-      return ["browser", "forward", requiredString(input, "tabId")];
-    case "browser.reload":
-      return ["browser", "reload", requiredString(input, "tabId")];
-    case "browser.viewport": {
-      const args = ["browser", "viewport", "--action", requiredString(input, "action")];
-      pushOptional(args, "--width", input.width);
-      pushOptional(args, "--height", input.height);
-      return args;
-    }
-    case "browser.visibility": {
-      const args = ["browser", "visibility"];
+      return [...args, requiredAnyString(input, ["plugin", "pluginId"])];
+    case "browser.viewport":
+      args.push("--action", required("action"));
+      return options("width", "height");
+    case "browser.visibility":
       if (typeof input.visible === "boolean") args.push("--visible", String(input.visible));
       return args;
-    }
-    case "browser.snapshot":
-    case "browser.locator":
-    case "browser.cua":
-    case "browser.dom-cua":
-    case "browser.dialog":
-    case "browser.logs":
-    case "browser.download":
-    case "browser.assets":
-    case "browser.content":
-    case "browser.wait": {
-      const tabId = requiredString(input, "tabId");
-      const payload = { ...input };
-      delete payload.tabId;
-      return ["browser", capabilityId.slice("browser.".length), tabId, "--input", JSON.stringify(payload)];
-    }
     case "browser.clipboard":
-      return ["browser", "clipboard", "--input", JSON.stringify(input)];
-    case "browser.read":
-      return ["browser", "read", requiredString(input, "tabId")];
-    case "browser.click":
-      return ["browser", "click", requiredString(input, "tabId"), requiredString(input, "ref")];
-    case "browser.type": {
-      const args = ["browser", "type", requiredString(input, "tabId"), requiredString(input, "ref"), "--text", requiredString(input, "text")];
+      return [...args, "--input", JSON.stringify(input)];
+    case "browser.type":
+      args.push(required("tabId"), required("ref"), "--text", required("text"));
       pushBoolean(args, "--submit", input.submit);
       return args;
-    }
-    case "browser.screenshot": {
-      const tabId = requiredString(input, "tabId");
-      const payload = { ...input };
-      delete payload.tabId;
-      return Object.keys(payload).length > 0
-        ? ["browser", "screenshot", tabId, "--input", JSON.stringify(payload)]
-        : ["browser", "screenshot", tabId];
-    }
-    case "browser.close":
-      return ["browser", "close", requiredString(input, "tabId")];
-    case "automation.list": {
-      const args = ["automation", "list"];
-      pushOptional(args, "--status", input.status);
-      pushOptional(args, "--assignee-agent-id", input.assigneeAgentId);
-      pushOptional(args, "--project-id", input.projectId);
-      pushOptional(args, "--output-mode", input.outputMode);
-      return args;
-    }
-    case "automation.get":
-      return ["automation", "get", requiredAnyString(input, ["automation", "automationId"])];
-    case "automation.runs": {
-      const args = ["automation", "runs", requiredAnyString(input, ["automation", "automationId"])];
-      pushOptional(args, "--limit", input.limit);
-      return args;
-    }
-    case "automation.triggers.list":
-      return ["automation", "triggers", "list", requiredAnyString(input, ["automation", "automationId"])];
-    case "automation.triggers.create": {
-      const args = ["automation", "triggers", "create", requiredAnyString(input, ["automation", "automationId"])];
-      pushJson(args, "--payload", input.payload);
-      pushOptional(args, "--kind", input.kind);
-      pushOptional(args, "--label", input.label);
-      pushBoolean(args, "--enabled", input.enabled);
-      pushBoolean(args, "--disabled", input.disabled);
-      pushOptional(args, "--cron-expression", input.cronExpression);
-      pushOptional(args, "--timezone", input.timezone);
-      pushOptional(args, "--signing-mode", input.signingMode);
-      pushOptional(args, "--replay-window-sec", input.replayWindowSec);
-      return args;
-    }
+    case "automation.triggers.create":
     case "automation.triggers.update": {
-      const args = ["automation", "triggers", "update", requiredAnyString(input, ["trigger", "triggerId"])];
+      const create = capabilityId === "automation.triggers.create";
+      args.push(required(create ? "automation" : "trigger"));
       pushJson(args, "--payload", input.payload);
-      pushOptional(args, "--label", input.label);
+      if (create) options("kind");
+      options("label");
       pushBoolean(args, "--enabled", input.enabled);
       pushBoolean(args, "--disabled", input.disabled);
-      pushOptional(args, "--cron-expression", input.cronExpression);
-      pushOptional(args, "--timezone", input.timezone);
-      pushOptional(args, "--signing-mode", input.signingMode);
-      pushOptional(args, "--replay-window-sec", input.replayWindowSec);
-      return args;
+      return options("cronExpression", "timezone", "signingMode", "replayWindowSec");
     }
-    case "automation.triggers.delete":
-      return ["automation", "triggers", "delete", requiredAnyString(input, ["trigger", "triggerId"])];
-    case "automation.triggers.rotate-secret":
-      return ["automation", "triggers", "rotate-secret", requiredAnyString(input, ["trigger", "triggerId"])];
-    case "automation.create": {
-      const args = ["automation", "create"];
+    case "automation.create":
+    case "automation.update":
+      if (capabilityId === "automation.update") args.push(required("automation"));
       pushJson(args, "--payload", input.payload);
-      pushOptional(args, "--title", input.title);
+      options("title");
       pushOptional(args, "--instructions", input.instructions ?? input.description);
-      pushOptional(args, "--assignee-agent-id", input.assigneeAgentId);
-      pushOptional(args, "--project-id", input.projectId);
-      pushOptional(args, "--goal-id", input.goalId);
-      pushOptional(args, "--parent-issue-id", input.parentIssueId);
-      pushOptional(args, "--priority", input.priority);
-      pushOptional(args, "--status", input.status);
-      pushOptional(args, "--output-mode", input.outputMode);
-      pushOptional(args, "--concurrency-policy", input.concurrencyPolicy);
-      pushOptional(args, "--catch-up-policy", input.catchUpPolicy);
+      options(
+        "assigneeAgentId", "projectId", "goalId", "parentIssueId", "priority", "status",
+        "outputMode", "concurrencyPolicy", "catchUpPolicy",
+      );
       pushBoolean(args, "--notify-on-issue-created", input.notifyOnIssueCreated);
       return args;
-    }
-    case "automation.update": {
-      const args = ["automation", "update", requiredAnyString(input, ["automation", "automationId"])];
+    case "automation.run":
+      args.push(required("automation"));
+      options("triggerId");
       pushJson(args, "--payload", input.payload);
-      pushOptional(args, "--title", input.title);
-      pushOptional(args, "--instructions", input.instructions ?? input.description);
-      pushOptional(args, "--assignee-agent-id", input.assigneeAgentId);
-      pushOptional(args, "--project-id", input.projectId);
-      pushOptional(args, "--goal-id", input.goalId);
-      pushOptional(args, "--parent-issue-id", input.parentIssueId);
-      pushOptional(args, "--priority", input.priority);
-      pushOptional(args, "--status", input.status);
-      pushOptional(args, "--output-mode", input.outputMode);
-      pushOptional(args, "--concurrency-policy", input.concurrencyPolicy);
-      pushOptional(args, "--catch-up-policy", input.catchUpPolicy);
-      pushBoolean(args, "--notify-on-issue-created", input.notifyOnIssueCreated);
+      return options("idempotencyKey", "source");
+    case "chat.messages":
+    case "chat.transcript":
+    case "chat.read":
+      args.push(required("chat"));
+      options("limit");
+      if (capabilityId === "chat.read") options("turnLimit");
+      options("cursor", "maxOutputChars");
+      if (capabilityId !== "chat.transcript") {
+        pushBoolean(args, "--include-transcript", input.includeTranscript ?? input.includeOutput);
+      }
       return args;
-    }
-    case "automation.enable":
-      return ["automation", "enable", requiredAnyString(input, ["automation", "automationId"])];
-    case "automation.disable":
-      return ["automation", "disable", requiredAnyString(input, ["automation", "automationId"])];
-    case "automation.run": {
-      const args = ["automation", "run", requiredAnyString(input, ["automation", "automationId"])];
-      pushOptional(args, "--trigger-id", input.triggerId);
+    case "chat.create":
+      args.push("--body", required("body"));
       pushJson(args, "--payload", input.payload);
-      pushOptional(args, "--idempotency-key", input.idempotencyKey);
-      pushOptional(args, "--source", input.source);
-      return args;
-    }
-    case "chat.list": {
-      const args = ["chat", "list"];
-      pushOptional(args, "--status", input.status);
-      pushOptional(args, "--query", input.query);
-      pushOptional(args, "--limit", input.limit);
-      return args;
-    }
-    case "chat.search": {
-      const args = ["chat", "search", requiredString(input, "query")];
-      pushOptional(args, "--status", input.status);
-      pushOptional(args, "--scope", input.scope);
-      pushOptional(args, "--limit", input.limit);
-      pushOptional(args, "--snippet-chars", input.snippetChars);
-      return args;
-    }
-    case "chat.get":
-      return ["chat", "get", requiredAnyString(input, ["chat", "chatId"])];
-    case "chat.messages": {
-      const args = ["chat", "messages", requiredAnyString(input, ["chat", "chatId"])];
-      pushOptional(args, "--limit", input.limit);
-      pushOptional(args, "--cursor", input.cursor);
-      pushOptional(args, "--max-output-chars", input.maxOutputChars);
-      pushBoolean(args, "--include-transcript", input.includeTranscript ?? input.includeOutput);
-      return args;
-    }
-    case "chat.transcript": {
-      const args = ["chat", "transcript", requiredAnyString(input, ["chat", "chatId"])];
-      pushOptional(args, "--limit", input.limit);
-      pushOptional(args, "--cursor", input.cursor);
-      pushOptional(args, "--max-output-chars", input.maxOutputChars);
-      return args;
-    }
-    case "chat.read": {
-      const args = ["chat", "read", requiredAnyString(input, ["chat", "chatId"])];
-      pushOptional(args, "--limit", input.limit);
-      pushOptional(args, "--turn-limit", input.turnLimit);
-      pushOptional(args, "--cursor", input.cursor);
-      pushOptional(args, "--max-output-chars", input.maxOutputChars);
-      pushBoolean(args, "--include-transcript", input.includeTranscript ?? input.includeOutput);
-      return args;
-    }
-    case "chat.create": {
-      const args = ["chat", "create", "--body", requiredString(input, "body")];
-      pushJson(args, "--payload", input.payload);
-      pushOptional(args, "--title", input.title);
-      pushOptional(args, "--summary", input.summary);
-      pushOptional(args, "--preferred-agent-id", input.preferredAgentId);
-      pushOptional(args, "--issue-creation-mode", input.issueCreationMode);
+      options("title", "summary", "preferredAgentId", "issueCreationMode");
       pushBoolean(args, "--plan-mode", input.planMode);
       return args;
-    }
-    case "chat.send": {
-      const args = ["chat", "send", requiredAnyString(input, ["chat", "chatId"]), "--body", requiredString(input, "body")];
-      pushOptional(args, "--edit-user-message-id", input.editUserMessageId);
-      return args;
-    }
-    case "chat.archive":
-      return ["chat", "archive", requiredAnyString(input, ["chat", "chatId"])];
-    case "runs.create": {
-      const args = ["runs", "create", "--task", requiredString(input, "task"), "--idempotency-key", requiredString(input, "idempotencyKey")];
-      pushOptional(args, "--target-agent-id", input.targetAgentId);
-      return args;
-    }
-    case "runs.list": {
-      const args = ["runs", "list"];
-      pushOptional(args, "--updated-after", input.updatedAfter);
-      pushOptional(args, "--run-id-prefix", input.runIdPrefix);
+    case "chat.send":
+      args.push(required("chat"), "--body", required("body"));
+      return options("editUserMessageId");
+    case "runs.create":
+      args.push("--task", required("task"), "--idempotency-key", required("idempotencyKey"));
+      return options("targetAgentId");
+    case "runs.list":
+    case "runs.by-skill":
+      if (capabilityId === "runs.list") {
+        options("updatedAfter", "runIdPrefix");
+      } else {
+        args.push(required("skill"));
+        options("evidence");
+      }
       pushOptional(args, "--agent-id", input.relatedAgentId);
-      pushOptional(args, "--status", input.status);
-      pushOptional(args, "--runtime", input.runtime);
-      pushOptional(args, "--issue-id", input.issueId);
-      pushOptional(args, "--used-skill", input.usedSkill);
-      pushOptional(args, "--loaded-skill", input.loadedSkill);
-      pushOptional(args, "--created-before", input.createdBefore);
-      pushOptional(args, "--cursor", input.cursor);
-      pushOptional(args, "--limit", input.limit);
-      return args;
-    }
-    case "runs.by-skill": {
-      const args = ["runs", "by-skill", requiredString(input, "skill")];
-      pushOptional(args, "--evidence", input.evidence);
-      pushOptional(args, "--agent-id", input.relatedAgentId);
-      pushOptional(args, "--status", input.status);
-      pushOptional(args, "--runtime", input.runtime);
-      pushOptional(args, "--issue-id", input.issueId);
-      pushOptional(args, "--created-before", input.createdBefore);
-      pushOptional(args, "--cursor", input.cursor);
-      pushOptional(args, "--limit", input.limit);
-      return args;
-    }
-    case "runs.get":
-      return ["runs", "get", requiredString(input, "run")];
-    case "runs.events": {
-      const args = ["runs", "events", requiredString(input, "run")];
-      pushOptional(args, "--cursor", input.cursor);
-      pushOptional(args, "--after-seq", input.afterSeq);
-      pushOptional(args, "--limit", input.limit);
-      pushOptional(args, "--max-chars", input.maxChars);
-      return args;
-    }
-    case "runs.log": {
-      const args = ["runs", "log", requiredString(input, "run")];
-      pushOptional(args, "--max-chars", input.maxChars);
-      pushOptional(args, "--offset", input.offset);
-      pushOptional(args, "--limit-bytes", input.limitBytes);
-      return args;
-    }
-    case "runs.transcript": {
-      const args = ["runs", "transcript", requiredString(input, "run")];
+      options("status", "runtime", "issueId");
+      if (capabilityId === "runs.list") options("usedSkill", "loadedSkill");
+      return options("createdBefore", "cursor", "limit");
+    case "runs.transcript":
+      args.push(required("run"));
       pushBoolean(args, "--errors-only", input.errorsOnly);
-      pushOptional(args, "--around-error", input.aroundError);
-      pushOptional(args, "--context-turns", input.contextTurns);
-      pushOptional(args, "--cursor", input.cursor);
-      pushOptional(args, "--turn-limit", input.turnLimit);
+      options("aroundError", "contextTurns", "cursor", "turnLimit");
       pushBoolean(args, "--chronological", input.chronological);
       pushBoolean(args, "--narrative", input.narrative);
       pushOptional(args, "--max-chars", input.maxChars ?? input.maxOutputChars);
       pushBoolean(args, "--include-output", input.includeOutput);
       return args;
-    }
-    case "runs.errors": {
-      const args = ["runs", "errors", requiredString(input, "run")];
-      pushOptional(args, "--max-chars", input.maxChars);
-      pushOptional(args, "--cursor", input.cursor);
-      return args;
-    }
-    case "runs.cancel":
-      return ["runs", "cancel", requiredString(input, "run")];
-    case "runs.retry":
-      return ["runs", "retry", requiredString(input, "run")];
     default:
       throw new Error(`Rudder MCP tool is not implemented: ${capabilityId}`);
   }
@@ -1821,9 +1462,8 @@ function toolNameToCapabilityId(toolName: string): string | null {
 }
 
 function requiredString(input: Record<string, unknown>, key: string): string {
-  const value = input[key];
-  if (typeof value === "string" && value.trim().length > 0) return value.trim();
-  if (typeof value === "number" && Number.isFinite(value)) return String(value);
+  const value = optionalString(input[key]);
+  if (value !== null) return value;
   throw new Error(`Missing required argument: ${key}`);
 }
 
@@ -1910,7 +1550,6 @@ function pushStringListArgs(args: string[], value: unknown, key: string): void {
 
 function pushRuntimeAgentArg(
   args: string[],
-  _input: Record<string, unknown>,
   env: McpServerEnv,
   required: boolean,
 ): void {

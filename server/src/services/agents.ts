@@ -32,13 +32,13 @@ import {
   shortRefFor,
   uploadedAgentIconSchema,
 } from "@rudderhq/shared";
-import { and, desc, eq, gte, inArray, isNull, lt, ne, sql } from "drizzle-orm";
+import { and, eq, gte, inArray, isNull, lt, ne, sql } from "drizzle-orm";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import path from "node:path";
 import { deriveUniqueAgentWorkspaceKey } from "../agent-workspace-key.js";
-import { conflict, notFound, unprocessable } from "../errors.js";
+import { conflict, notFound } from "../errors.js";
 import { resolveHomeAwarePath, resolveOrganizationAgentsDir } from "../home-paths.js";
-import { REDACTED_EVENT_VALUE, sanitizeRecord } from "../redaction.js";
+import { sanitizeRecord } from "../redaction.js";
 import { pickUniqueAgentName } from "./agent-name-pool.js";
 import { normalizeAgentPermissions } from "./agent-permissions.js";
 import { ensureOrganizationManagedMcpBindingsForAgent } from "./mcp/managed-bindings.js";
@@ -130,13 +130,6 @@ function buildConfigSnapshot(
   };
 }
 
-function containsRedactedMarker(value: unknown): boolean {
-  if (value === REDACTED_EVENT_VALUE) return true;
-  if (Array.isArray(value)) return value.some((item) => containsRedactedMarker(item));
-  if (typeof value !== "object" || value === null) return false;
-  return Object.values(value as Record<string, unknown>).some((entry) => containsRedactedMarker(entry));
-}
-
 function hasConfigPatchFields(data: Partial<typeof agents.$inferInsert>) {
   return CONFIG_REVISION_FIELDS.some((field) => Object.prototype.hasOwnProperty.call(data, field));
 }
@@ -200,38 +193,6 @@ function diffConfigSnapshot(
   after: AgentConfigSnapshot,
 ): string[] {
   return CONFIG_REVISION_FIELDS.filter((field) => !jsonEqual(before[field], after[field]));
-}
-
-function configPatchFromSnapshot(snapshot: unknown): Partial<typeof agents.$inferInsert> {
-  if (!isPlainRecord(snapshot)) throw unprocessable("Invalid revision snapshot");
-
-  if (typeof snapshot.name !== "string" || snapshot.name.length === 0) {
-    throw unprocessable("Invalid revision snapshot: name");
-  }
-  if (typeof snapshot.role !== "string" || snapshot.role.length === 0) {
-    throw unprocessable("Invalid revision snapshot: role");
-  }
-  if (typeof snapshot.agentRuntimeType !== "string" || snapshot.agentRuntimeType.length === 0) {
-    throw unprocessable("Invalid revision snapshot: agentRuntimeType");
-  }
-  if (typeof snapshot.budgetMonthlyCents !== "number" || !Number.isFinite(snapshot.budgetMonthlyCents)) {
-    throw unprocessable("Invalid revision snapshot: budgetMonthlyCents");
-  }
-
-  return {
-    name: snapshot.name,
-    role: snapshot.role,
-    title: typeof snapshot.title === "string" || snapshot.title === null ? snapshot.title : null,
-    capabilities:
-      typeof snapshot.capabilities === "string" || snapshot.capabilities === null
-        ? snapshot.capabilities
-        : null,
-    agentRuntimeType: snapshot.agentRuntimeType,
-    agentRuntimeConfig: isPlainRecord(snapshot.agentRuntimeConfig) ? snapshot.agentRuntimeConfig : {},
-    runtimeConfig: isPlainRecord(snapshot.runtimeConfig) ? snapshot.runtimeConfig : {},
-    budgetMonthlyCents: Math.max(0, Math.floor(snapshot.budgetMonthlyCents)),
-    metadata: isPlainRecord(snapshot.metadata) || snapshot.metadata === null ? snapshot.metadata : null,
-  };
 }
 
 export function hasAgentShortnameCollision(
@@ -516,19 +477,6 @@ export function agentService(db: Db) {
     getById,
     getInternalById,
 
-    suggestName: async (orgId: string) => {
-      const existingAgents = await db
-        .select({
-          id: agents.id,
-          name: agents.name,
-          status: agents.status,
-        })
-        .from(agents)
-        .where(eq(agents.orgId, orgId));
-      const baseName = pickUniqueAgentName(existingAgents);
-      return deduplicateAgentName(baseName, existingAgents);
-    },
-
     create: async (
       orgId: string,
       data: Omit<typeof agents.$inferInsert, "orgId"> & { name?: string | null },
@@ -718,68 +666,6 @@ export function agentService(db: Db) {
       return updated ? normalizeAgentRow(updated) : null;
     },
 
-    updatePermissions: async (id: string, permissions: { canCreateAgents: boolean; canManageSkills?: boolean }) => {
-      const existing = await getById(id);
-      if (!existing) return null;
-
-      const nextPermissions = {
-        ...existing.permissions,
-        ...permissions,
-      };
-
-      const updated = await db
-        .update(agents)
-        .set({
-          permissions: normalizeAgentPermissions(nextPermissions, existing.role),
-          updatedAt: new Date(),
-        })
-        .where(eq(agents.id, id))
-        .returning()
-        .then((rows) => rows[0] ?? null);
-
-      return updated ? normalizeAgentRow(updated) : null;
-    },
-
-    listConfigRevisions: async (id: string) =>
-      db
-        .select()
-        .from(agentConfigRevisions)
-        .where(eq(agentConfigRevisions.agentId, id))
-        .orderBy(desc(agentConfigRevisions.createdAt)),
-
-    getConfigRevision: async (id: string, revisionId: string) =>
-      db
-        .select()
-        .from(agentConfigRevisions)
-        .where(and(eq(agentConfigRevisions.agentId, id), eq(agentConfigRevisions.id, revisionId)))
-        .then((rows) => rows[0] ?? null),
-
-    rollbackConfigRevision: async (
-      id: string,
-      revisionId: string,
-      actor: { agentId?: string | null; userId?: string | null },
-    ) => {
-      const revision = await db
-        .select()
-        .from(agentConfigRevisions)
-        .where(and(eq(agentConfigRevisions.agentId, id), eq(agentConfigRevisions.id, revisionId)))
-        .then((rows) => rows[0] ?? null);
-      if (!revision) return null;
-      if (containsRedactedMarker(revision.afterConfig)) {
-        throw unprocessable("Cannot roll back a revision that contains redacted secret values");
-      }
-
-      const patch = configPatchFromSnapshot(revision.afterConfig);
-      return updateAgent(id, patch, {
-        recordRevision: {
-          createdByAgentId: actor.agentId ?? null,
-          createdByUserId: actor.userId ?? null,
-          source: "rollback",
-          rolledBackFromRevisionId: revision.id,
-        },
-      });
-    },
-
     createApiKey: async (id: string, name: string) => {
       const existing = await getById(id);
       if (!existing) throw notFound("Agent not found");
@@ -821,21 +707,6 @@ export function agentService(db: Db) {
         })
         .from(agentApiKeys)
         .where(eq(agentApiKeys.agentId, id)),
-
-    revokeKey: async (keyId: string) => {
-      const rows = await db
-        .update(agentApiKeys)
-        .set({ revokedAt: new Date() })
-        .where(eq(agentApiKeys.id, keyId))
-        .returning();
-      return rows[0] ?? null;
-    },
-
-    runningForAgent: (agentId: string) =>
-      db
-        .select()
-        .from(heartbeatRuns)
-        .where(and(eq(heartbeatRuns.agentId, agentId), inArray(heartbeatRuns.status, ["queued", "running"]))),
 
     resolveByReference: async (orgId: string, reference: string) => {
       const raw = reference.trim();

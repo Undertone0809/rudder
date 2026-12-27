@@ -1,6 +1,6 @@
-import { randomUUID } from "node:crypto";
-import { createRustActorEnvelope, type RustFoundationActor } from "./rust-actor-envelope.js";
+import type { RustFoundationActor } from "./rust-actor-envelope.js";
 import type { RustFoundationResponse } from "./rust-foundation-bridge.js";
+import { signedOrganizationRequest } from "./rust-organization-request.js";
 
 export type NativeChatMessageReaderInput = {
   operation: "read_conversation_messages";
@@ -26,40 +26,7 @@ export async function callNativeChatMessages(
   }
 }
 
-export async function requestNativeChatMessages(
-  baseUrl: string,
-  secret: string,
-  timeoutMs: number,
-  actor: RustFoundationActor,
-  orgId: string,
-  input: NativeChatMessageReaderInput,
-): Promise<RustFoundationResponse> {
-  const path = `/internal/orgs/${encodeURIComponent(orgId)}/runtime-spans`;
-  const body = Buffer.from(JSON.stringify(input), "utf8");
-  const requestId = randomUUID();
-  const envelope = createRustActorEnvelope({
-    actor,
-    organizationId: orgId,
-    method: "POST",
-    path,
-    action: "runtime.span.read_conversation_messages",
-    body,
-    secret,
-    requestId,
-  });
-  const response = await fetch(`${baseUrl}${path}`, {
-    method: "POST",
-    headers: {
-      "content-type": "application/json",
-      "x-rudder-actor-envelope": JSON.stringify(envelope),
-      "x-rudder-request-id": requestId,
-    },
-    body: body as unknown as BodyInit,
-    signal: AbortSignal.timeout(timeoutMs),
-  });
-  return {
-    status: response.status,
-    contentType: response.headers.get("content-type") ?? "application/json",
-    body: Buffer.from(await response.arrayBuffer()),
-  };
-}
+export const requestNativeChatMessages = signedOrganizationRequest<NativeChatMessageReaderInput>({
+  resource: "runtime-spans",
+  action: "runtime.span.read_conversation_messages",
+});

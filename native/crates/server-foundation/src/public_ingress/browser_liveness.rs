@@ -9,11 +9,7 @@ pub(super) async fn handle(
     if let Some(response) = private_host_rejection(&state, &request) {
         return response;
     }
-    if state.config.forwarding_policy.identity(&request).is_err() {
-        return state
-            .foundation
-            .json_error(StatusCode::BAD_REQUEST, "invalid_forwarding_identity");
-    }
+    try_response!(state.check_forwarding(&request));
     let identity = {
         let Ok(_permit) = state.foundation.admission.acquire().await else {
             return state
